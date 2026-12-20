@@ -27,7 +27,7 @@ MarkRanges IndexReadRangesRefiner::refine(const MergeTreeReadTaskInfo & info, Ma
     if (!has_projection_ranges && !index_build_context->index_reader_pool->hasSkipIndexReader())
         return ranges;
 
-    /// The part's result is built once, so building it before the JOIN runtime filters would lose their pruning for the whole part.
+    /// Do not narrow the task by a result built before the JOIN runtime filters: it would read what they prune.
     if (!index_build_context->index_reader_pool->areRuntimeFiltersReady())
         return ranges;
 

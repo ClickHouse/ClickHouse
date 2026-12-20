@@ -582,6 +582,7 @@ struct RuntimeFilterIndexAnalysisDescriptor
 
     String filter_id;
 
+    [[nodiscard]] const ActionsDAG & getKey() const { return *key; }
     [[nodiscard]] const ActionsDAG::Node & getKeyNode() const { return *key->getOutputs().front(); }
     /// The columns of the read that the key is computed from.
     [[nodiscard]] const ActionsDAG::NodeRawConstPtrs & getKeyInputs() const { return key->getInputs(); }
@@ -637,8 +638,5 @@ const ActionsDAG::Node * buildRuntimeRangePredicate(
     const VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> & descriptors,
     ActionsDAG & dag,
     const ContextPtr & context);
-
-/// Whether every filter of the descriptors is registered and built, see `RuntimeFilter::isReady`.
-bool areRuntimeFiltersReady(const IRuntimeFilterLookup & lookup, const RuntimeFilterIndexAnalysisDescriptors & descriptors);
 
 }
