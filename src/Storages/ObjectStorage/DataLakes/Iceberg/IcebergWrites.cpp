@@ -37,6 +37,7 @@
 #include <Processors/Formats/Impl/AvroRowOutputFormat.h>
 #include <Processors/Transforms/SortingTransform.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
+#include <Storages/MergeTree/StreamFromMergeTreeSnapshot.h>
 #include <Storages/ObjectStorage/DataLakes/Common/AvroForIcebergDeserializer.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeStorageSettings.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/AvroSchema.h>
@@ -146,40 +147,6 @@ static constexpr auto MAX_TRANSACTION_RETRIES = 100;
 
 // NOLINTBEGIN(clang-analyzer-core.uninitialized.UndefReturn)
 // Clang analyzer wrongly thinks the avro GenericDatum value can be uninitialized.
-namespace
-{
-
-/// Whether an incremental refresh of a materialized view has a cursor different from the one of the current snapshot.
-/// A refresh that appends nothing (e.g. its query filters out all the new rows of the source) has still consumed these
-/// rows, so its cursor is committed in a snapshot without data files: otherwise the next refresh would start from the
-/// previous cursor (and fail if the source no longer keeps these rows). An unchanged cursor is not committed, so that
-/// an idle refresh does not add a snapshot.
-bool hasNewRefreshCursor(const Poco::JSON::Object::Ptr & metadata, const ContextPtr & context)
-{
-    auto streaming_cursor = context->getStreamingCursor();
-    if (!streaming_cursor)
-        return false;
-
-    const String cursor = refreshCursorToStorage(streaming_cursor->tree);
-    if (!metadata->has(Iceberg::f_current_snapshot_id) || metadata->isNull(Iceberg::f_current_snapshot_id) || !metadata->has(Iceberg::f_snapshots))
-        return true;
-
-    const auto current_snapshot_id = metadata->getValue<Int64>(Iceberg::f_current_snapshot_id);
-    auto snapshots = metadata->getArray(Iceberg::f_snapshots);
-    for (size_t i = 0; i < snapshots->size(); ++i)
-    {
-        const auto snapshot = snapshots->getObject(static_cast<UInt32>(i));
-        if (snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id) != current_snapshot_id)
-            continue;
-        if (!snapshot->has(Iceberg::f_summary))
-            return true;
-        const auto summary = snapshot->getObject(Iceberg::f_summary);
-        return !summary->has(Iceberg::f_refresh_cursor) || summary->getValue<String>(Iceberg::f_refresh_cursor) != cursor;
-    }
-    return true;
-}
-
-}
 
 String removeEscapedSlashes(const String & json_str)
 {
@@ -656,10 +623,6 @@ void IcebergStorageSink::consume(Chunk & chunk)
 
 void IcebergStorageSink::commitEarlyIfDue()
 {
-    /// The cursor of an incremental refresh commits atomically with all the data of the refresh.
-    if (context->getStreamingCursor())
-        return;
-
     if (snapshot_interval_ns == 0 || snapshot_watch.elapsedNanoseconds() < snapshot_interval_ns)
         return;
 
@@ -748,8 +711,12 @@ void IcebergStorageSink::finalizeBuffers()
     writer_per_partition_key.clear();
 }
 
-void IcebergWriteSession::commit()
+void IcebergWriteSession::commit(const QuerySnapshotPtr & snapshot)
 {
+    std::optional<String> refresh_cursor;
+    if (snapshot)
+        refresh_cursor = refreshCursorToStorage(getStreamCursor(*snapshot));
+
     std::vector<PartitionWriter *> writers;
     VectorWithMemoryTracking<IcebergColumnSketches::Finished> sketches;
     {
@@ -764,7 +731,7 @@ void IcebergWriteSession::commit()
     }
 
     std::lock_guard lock(commit_mutex);
-    commitWriters(std::move(writers), sketches);
+    commitWriters(std::move(writers), sketches, refresh_cursor);
 }
 
 void IcebergWriteSession::commitEarly(std::vector<PartitionWriter *> writers, IcebergColumnSketches * sketches)
@@ -774,14 +741,13 @@ void IcebergWriteSession::commitEarly(std::vector<PartitionWriter *> writers, Ic
         finished_sketches.push_back(finishColumnSketches(*sketches));
 
     std::lock_guard lock(commit_mutex);
-    commitWriters(std::move(writers), finished_sketches);
+    commitWriters(std::move(writers), finished_sketches, /*refresh_cursor=*/ std::nullopt);
 }
 
 void IcebergWriteSession::commitWriters(
-    std::vector<PartitionWriter *> writers, const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches)
+    std::vector<PartitionWriter *> writers, const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches, const std::optional<String> & refresh_cursor)
 {
-    /// An incremental refresh that appends nothing may still have to commit its cursor, see `hasNewRefreshCursor`.
-    if (writers.empty() && !hasNewRefreshCursor(metadata, context))
+    if (writers.empty())
         return;
 
     /// The files of the failed snapshot may still be published, and a later commit would reset the state that keeps them.
@@ -795,13 +761,7 @@ void IcebergWriteSession::commitWriters(
     {
         /// The previous snapshot of this insert advanced the table: base the next one on it, and on the catalog pointer to it.
         if (committed_any_snapshot)
-        {
             readLatestMetadata();
-
-            /// A concurrent commit has already committed the cursor, and there is nothing else to commit.
-            if (writers.empty() && !hasNewRefreshCursor(metadata, context))
-                return;
-        }
 
         writers_to_commit = std::move(writers);
         commit_outcome_unknown = false;
@@ -842,13 +802,9 @@ void IcebergWriteSession::commitWriters(
                 waitBeforeCommitRetry(delay_ms);
 
                 readLatestMetadata();
-
-                /// A concurrent commit has already committed the cursor, and there is nothing else to commit.
-                if (writers_to_commit.empty() && !hasNewRefreshCursor(metadata, context))
-                    return;
             }
 
-            if (initializeMetadata(sketches))
+            if (initializeMetadata(sketches, refresh_cursor))
             {
                 for (auto * partition_writer : writers_to_commit)
                 {
@@ -1136,7 +1092,7 @@ bool mergeManifestsOnAppend(
 
 }
 
-bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches)
+bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches, const std::optional<String> & refresh_cursor)
 {
     const auto & resolver = persistent_table_components.path_resolver;
     auto metadata_info = filename_generator.generateMetadataPathWithInfo();
@@ -1153,12 +1109,6 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
         total_data_files += static_cast<Int64>(partition_writer->writer.getDataFiles().size());
         partition_keys.insert(partition_writer->partition_key);
     }
-
-    /// Incremental refreshable-MV write: the streaming source filled the cursor on the query context;
-    /// embed it (as stored) so it commits atomically with these data files. Absent for plain inserts.
-    std::optional<String> refresh_cursor;
-    if (auto streaming_cursor = context->getStreamingCursor())
-        refresh_cursor = refreshCursorToStorage(streaming_cursor->tree);
 
     auto [new_snapshot, manifest_list_path] = MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).generateNextMetadata(
         filename_generator,
@@ -1209,8 +1159,14 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
             removeWrittenManifests();
     };
 
+    IcebergStatisticsNdvPendingWrite pending_statistics_write;
     try
     {
+        if (write_column_sketches)
+            statistics_file_path = writeIcebergTableStatisticsNdv(
+                sketches, /*union_with_parent=*/ true, metadata, new_snapshot, filename_generator, resolver, object_storage,
+                context, &pending_statistics_write);
+
         ManifestFileCacheKeys parent_manifests;
         std::optional<Iceberg::ManifestCompactionSearcher> compaction_searcher;
         if (auto merge_settings = Iceberg::getManifestMergeSettings(metadata, context->getSettingsRef());
@@ -1225,9 +1181,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
         }
         /// The manifests of the parent snapshot that the manifests of the insert have taken over.
         std::unordered_set<String> merged_manifests;
-        /// On a retry the manifests are reused and only the manifest list is written.
-        /// A snapshot of an incremental refresh that appends nothing has no data files, see `hasNewRefreshCursor`.
-        if (written_manifests.empty() && !writers_to_commit.empty())
+        if (written_manifests.empty())
         {
             /// Several sinks may write the same partition: group their files, so the manifest of a partition holds all of them.
             std::unordered_map<ChunkPartitioner::PartitionKey, std::vector<const MultipleFileWriter *>, ChunkPartitioner::PartitionKeyHasher>
@@ -1352,10 +1306,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
             snapshot.writeManifestListToObjectStorage(object_storage, resolver, context);
         }
 
-        if (write_column_sketches)
-            statistics_file_path = writeIcebergTableStatisticsNdv(
-                sketches, /*union_with_parent=*/ true, metadata, new_snapshot, filename_generator, resolver, object_storage,
-                context);
+        pending_statistics_write.wait();
 
         {
             fiu_do_on(FailPoints::iceberg_writes_cleanup,
@@ -1413,6 +1364,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
     }
     catch (...)
     {
+        pending_statistics_write.wait();
         /// The snapshot that references the files is published, or may be.
         if (!committed && !commit_outcome_unknown)
             removeDataFilesAndManifests();

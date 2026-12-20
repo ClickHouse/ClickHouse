@@ -66,26 +66,15 @@ $STREAMING_CLIENT --enable_materialized_cte=1 -q "
 "
 
 echo "--- an incremental refresh whose query stops the read early"
+# The read gives no cursor in the snapshot of the query, so the refresh fails, as for `MergeTree`.
 $STREAMING_CLIENT -q "
     CREATE TABLE src (k UInt64) ENGINE = Memory;
     CREATE TABLE tgt (k UInt64) ENGINE = MergeTree ORDER BY k;
     INSERT INTO src SELECT number FROM numbers(1000) SETTINGS max_block_size = 10, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 0;
 
-    CREATE MATERIALIZED VIEW mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO tgt EMPTY
-        AS SELECT DISTINCT toUInt64(1) AS k FROM src SETTINGS max_threads = 1;
+    CREATE MATERIALIZED VIEW mv REFRESH EVERY 10 YEAR SETTINGS refresh_retries = 0 APPEND INCREMENTAL TO tgt EMPTY
+        AS SELECT k FROM src LIMIT 1 SETTINGS max_block_size = 10, max_threads = 1;
     SYSTEM REFRESH VIEW mv;
-    SYSTEM WAIT VIEW mv;
-    SELECT count() FROM tgt;
-    -- No new rows in the source: nothing is appended.
-    SYSTEM REFRESH VIEW mv;
-    SYSTEM WAIT VIEW mv;
-    SELECT count() FROM tgt;
-    INSERT INTO src VALUES (1000);
-    SYSTEM REFRESH VIEW mv;
-    SYSTEM WAIT VIEW mv;
-    SELECT count() FROM tgt;
+    SYSTEM WAIT VIEW mv; -- { serverError REFRESH_FAILED }
     DROP TABLE mv;
-
-    CREATE MATERIALIZED VIEW mv REFRESH EVERY 10 YEAR APPEND INCREMENTAL TO tgt EMPTY
-        AS SELECT k FROM src LIMIT 1; -- { serverError NOT_IMPLEMENTED }
 "

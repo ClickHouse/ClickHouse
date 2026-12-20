@@ -4,6 +4,7 @@
 #include <Common/Exception.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Core/Settings.h>
 
 #include <Interpreters/TemporaryDataOnDisk.h>
@@ -32,6 +33,7 @@
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Interpreters/ProcessList.h>
 #include <Processors/QueryPlan/ReadFromMemoryStorageStep.h>
+#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/Transforms/FilterTransform.h>
 #include <Columns/FilterDescription.h>
@@ -39,6 +41,8 @@
 #include <Processors/ISource.h>
 #include <Core/Streaming/Settings.h>
 #include <Core/Streaming/CursorTree.h>
+#include <Core/Streaming/QuerySnapshots/CursorSnapshot.h>
+#include <Core/Streaming/QuerySnapshots/IQuerySnapshotParticipant.h>
 #include <Common/randomSeed.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -285,7 +289,8 @@ size_t StorageMemory::getMaxReadStreams(size_t num_streams, ContextPtr)
 /// the stream has not read yet are removed (by `max_rows_to_keep` or `max_bytes_to_keep`), the stream fails as well.
 ///
 /// The cursor is {'epoch': <random number of the server process>, 'generation': ..., 'block_number': <the last read block>}.
-/// It is meant for an incremental refresh of a materialized view, which the bounded stream reports it to. A cursor of
+/// It is meant for an incremental refresh of a materialized view: the bounded stream gives it in the snapshot of the query
+/// when it reaches its end (see `IQuerySnapshotParticipant`). A cursor of
 /// another process or of a generation that started empty (`TRUNCATE`) means that all the blocks are new; a cursor of a
 /// generation that a mutation rewrote cannot be resumed.
 ///
@@ -312,7 +317,9 @@ public:
         bool bounded_,
         bool tail_,
         CursorTreeNodePtr cursor_,
-        ContextPtr context_)
+        ContextPtr context_,
+        QuerySnapshotParticipantPtr query_snapshot_participant_,
+        String step_id_)
         : ISource(header_)
         , columns_to_read(std::move(columns_))
         , nested_arrays(std::move(nested_arrays_))
@@ -323,7 +330,8 @@ public:
         , resume_cursor(std::move(cursor_))
         , context(std::move(context_))
         , wakeup(storage->stream_subscribers->subscribe())
-        , pending_report(bounded ? context->getStreamingCursor() : nullptr)
+        , query_snapshot_participant(std::move(query_snapshot_participant_))
+        , step_id(std::move(step_id_))
     {
     }
 
@@ -342,41 +350,18 @@ public:
 
     Status prepare() override
     {
-        if (isCancelled())
+        /// A read that the query stopped before its end (e.g. by `LIMIT`) gives no cursor: the snapshot of the query is
+        /// not completed, and an incremental refresh fails rather than skip the blocks that were not read.
+        if (isCancelled() || getPort().isFinished())
         {
-            pending_report.finish();
             getPort().finish();
-            return Status::Finished;
-        }
-
-        if (getPort().isFinished())
-        {
-            /// The query does not need the rest of the rows (e.g. a `DISTINCT` by constants already has its result),
-            /// so it stopped the read. A bounded read still has to report the cursor after all its blocks: they are
-            /// consumed by the query, although they are not read, and the next incremental refresh must not get them
-            /// again, the same as in `MergeTreeBoundedStream::handleShutdown`. If the query was stopped by
-            /// an exception instead, it fails, and the reported cursor is discarded along with it.
-            /// If the read did not start, it returned nothing, and the cursor stays in place.
-            reportFinalCursorOfStoppedRead();
-            pending_report.finish();
             return Status::Finished;
         }
 
         if (is_async_state)
             return Status::Async;
 
-        const auto status = ISource::prepare();
-        if (status == Status::Finished)
-        {
-            /// The output can be closed by another thread after the check above (e.g. by a `DISTINCT` by constants
-            /// that got its row from another stream), and then `ISource::prepare` returns `Finished` for it.
-            /// It has to be handled in the same way, as the processor is not prepared again after `Finished`.
-            /// It does nothing if the read reached its end and reported the cursor from `tryGenerate`.
-            if (!isCancelled())
-                reportFinalCursorOfStoppedRead();
-            pending_report.finish();
-        }
-        return status;
+        return ISource::prepare();
     }
 
     int schedule() override { return wakeup->fd(); }
@@ -391,9 +376,6 @@ public:
 
     void onCancel() noexcept override
     {
-        /// The query fails, so the cursor does not matter.
-        pending_report.finish();
-
         try
         {
             wakeup->notify();
@@ -634,30 +616,24 @@ private:
         return Chunk(std::move(result_columns), num_rows);
     }
 
-    /// The cursor of a bounded read that the query stopped before its end: it is after all the blocks of the read.
-    void reportFinalCursorOfStoppedRead()
-    {
-        if (bounded && initialized)
-        {
-            next_block_number = end_block_number;
-            reportFinalCursor();
-        }
-    }
-
+    /// Gives the cursor after all the blocks of the bounded read to the requested snapshot of the query, if there is one
+    /// (only an incremental refresh of a materialized view requests it).
     void reportFinalCursor()
     {
-        /// Only an incremental refresh of a materialized view has the holder of the cursor.
-        auto streaming_cursor = context->getStreamingCursor();
-        if (!streaming_cursor || reported)
+        if (!query_snapshot_participant || reported)
+            return;
+
+        const auto snapshot_id = query_snapshot_participant->getRequestedSnapshotId();
+        if (!snapshot_id.has_value())
             return;
         reported = true;
 
-        auto cursor = std::make_shared<CursorTreeNode>();
-        cursor->setValue("epoch", static_cast<Int64>(processEpoch()));
-        cursor->setValue("generation", static_cast<Int64>(generation));
-        cursor->setValue("block_number", static_cast<Int64>(next_block_number) - 1);
-        streaming_cursor->merge(cursor);
-        pending_report.finish();
+        auto snapshot = std::make_shared<CursorProcessorSnapshot>();
+        snapshot->cursor = std::make_shared<CursorTreeNode>();
+        snapshot->cursor->setValue("epoch", static_cast<Int64>(processEpoch()));
+        snapshot->cursor->setValue("generation", static_cast<Int64>(generation));
+        snapshot->cursor->setValue("block_number", static_cast<Int64>(next_block_number) - 1);
+        query_snapshot_participant->addProcessorSnapshot(*snapshot_id, step_id, std::move(snapshot));
     }
 
     const NamesAndTypesList columns_to_read;
@@ -671,9 +647,9 @@ private:
     const CursorTreeNodePtr resume_cursor;
     const ContextPtr context;
     const MemoryTableWakeupPtr wakeup;
-    /// A bounded read for an incremental refresh is pending until it reports its cursor or finishes, so that a target
-    /// that commits the cursor with its data waits for it (see `WaitForStreamingCursorTransform`).
-    StreamingCursor::PendingReport pending_report;
+    /// Takes the cursor of a bounded read for the snapshot of the query, see `reportFinalCursor`.
+    const QuerySnapshotParticipantPtr query_snapshot_participant;
+    const String step_id;
     bool reported = false;
     bool initialized = false;
 
@@ -740,9 +716,19 @@ public:
             VirtualColumnUtils::buildSetsForDAGExcludingGlobalIn(query_info.prewhere_info->prewhere_actions, context);
     }
 
-    void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
+    void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override
     {
         const auto & stream_settings = *query_info.table_expression_modifiers->getStreamSettings();
+        const bool bounded = !stream_settings.subscribe_for_updates;
+
+        /// A bounded read takes part in the snapshot of the query (an incremental refresh resumes from its cursor).
+        QuerySnapshotParticipantPtr query_snapshot_participant = bounded ? settings.query_snapshot_participant : nullptr;
+        const auto step_id = getUniqID();
+        if (query_snapshot_participant)
+        {
+            query_snapshot_participant->registerStep(step_id, std::make_shared<CursorStepSnapshotFactory>());
+            query_snapshot_participant->registerProcessor(step_id);
+        }
 
         auto columns = storage_snapshot->getColumnsByNames(
             GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), required_source_columns);
@@ -769,7 +755,7 @@ public:
 
         auto source = std::make_shared<MemoryStreamingSource>(
             header, std::move(columns), std::move(nested_arrays), std::move(source_row_level_filter), storage,
-            !stream_settings.subscribe_for_updates, stream_settings.tail, stream_settings.cursor, context);
+            bounded, stream_settings.tail, stream_settings.cursor, context, std::move(query_snapshot_participant), step_id);
         source->setStorageLimits(query_info.storage_limits);
 
         Pipe pipe(std::move(source));
@@ -1051,27 +1037,31 @@ void StorageMemory::alter(const DB::AlterCommands & params, DB::ContextPtr conte
     /// Check that the resulting metadata does not exceed max_query_size before mutating any in-memory state.
     checkMetadataDoesNotExceedMaxQuerySize(table_id, new_metadata, context);
 
-    if (params.isSettingsAlter())
+    std::unique_lock<std::mutex> lock;
+    std::unique_ptr<MemorySettings> changed_settings_ptr;
+    std::unique_ptr<BlocksWithCounts> new_data;
+    if (std::ranges::any_of(params, &AlterCommand::isSettingsAlter))
     {
         const auto settings_changes_ast = new_metadata.getSettingsChanges();
         auto & settings_changes = settings_changes_ast->as<ASTSetQuery &>();
         const auto current_settings_snapshot = memory_settings.get();
         const auto & current_settings = *current_settings_snapshot;
-        auto changed_settings_ptr = std::make_unique<MemorySettings>(current_settings);
+        changed_settings_ptr = std::make_unique<MemorySettings>(current_settings);
         auto & changed_settings = *changed_settings_ptr;
         changed_settings.applyChanges(settings_changes.changes);
         changed_settings.sanityCheck();
 
         /// Installed under `mutex` together with the trimmed data, so that an `INSERT` finishing meanwhile
         /// (`MemorySink::onFinish`) evicts by either the old or the new limits, and never reads freed settings.
-        std::lock_guard lock(mutex);
+        /// Both are installed only after `alterTable` stored the new definition, so `mutex` is held until then.
+        lock = std::unique_lock(mutex);
 
         /// When modifying the values of max_bytes_to_keep and max_rows_to_keep to be smaller than the old values,
         /// the old data needs to be removed.
         if (!current_settings[MemorySetting::max_bytes_to_keep] || current_settings[MemorySetting::max_bytes_to_keep] > changed_settings[MemorySetting::max_bytes_to_keep]
             || !current_settings[MemorySetting::max_rows_to_keep] || current_settings[MemorySetting::max_rows_to_keep] > changed_settings[MemorySetting::max_rows_to_keep])
         {
-            auto new_data = std::make_unique<BlocksWithCounts>(*(data.get()));
+            new_data = std::make_unique<BlocksWithCounts>(*(data.get()));
             while (!new_data->blocks.empty()
                    && ((changed_settings[MemorySetting::max_bytes_to_keep] && new_data->bytes > changed_settings[MemorySetting::max_bytes_to_keep])
                        || (changed_settings[MemorySetting::max_rows_to_keep] && new_data->rows > changed_settings[MemorySetting::max_rows_to_keep])))
@@ -1091,13 +1081,18 @@ void StorageMemory::alter(const DB::AlterCommands & params, DB::ContextPtr conte
                 new_data->blocks.erase(new_data->blocks.begin());
                 ++new_data->first_block_number;
             }
-
-            setData(std::move(new_data));
         }
-        memory_settings.set(std::move(changed_settings_ptr));
     }
 
     DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(context, table_id, new_metadata, /*validate_new_create_query=*/true);
+
+    /// The new definition is stored, so applying it to the running table must not fail on a memory limit.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
+    if (new_data)
+        setData(std::move(new_data));
+    if (changed_settings_ptr)
+        memory_settings.set(std::move(changed_settings_ptr));
     setInMemoryMetadata(new_metadata);
 }
 
@@ -1332,6 +1327,9 @@ void StorageMemory::restoreDataImpl(const BackupPtr & backup, const String & dat
             new_rows += new_blocks.back().rows();
         }
     }
+
+    /// Under `mutex`, like `INSERT`, `ALTER` and mutations, so that they and this restore do not overwrite each other's data.
+    std::lock_guard lock(mutex);
 
     /// Append old blocks with the new ones.
     auto old_and_new_data = std::make_unique<BlocksWithCounts>(*(data.get()));
