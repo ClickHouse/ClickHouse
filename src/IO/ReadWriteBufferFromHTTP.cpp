@@ -231,6 +231,7 @@ ReadWriteBufferFromHTTP::ReadWriteBufferFromHTTP(
     std::optional<std::chrono::steady_clock::time_point> deadline_,
     const Poco::Net::HTTPBasicCredentials & credentials_,
     const RemoteHostFilter * remote_host_filter_,
+    const HTTPHeaderFilter * http_header_filter_,
     size_t buffer_size_,
     size_t max_redirects_,
     bool enable_url_encoding_,
@@ -255,6 +256,7 @@ ReadWriteBufferFromHTTP::ReadWriteBufferFromHTTP(
     , deadline(deadline_)
     , credentials(credentials_)
     , remote_host_filter(remote_host_filter_)
+    , http_header_filter(http_header_filter_)
     , buffer_size(buffer_size_)
     , max_redirects(max_redirects_)
     , enable_url_encoding(enable_url_encoding_)
@@ -287,6 +289,10 @@ ReadWriteBufferFromHTTP::ReadWriteBufferFromHTTP(
             read_settings.http_settings.retry_initial_backoff_ms,
             read_settings.http_settings.retry_max_backoff_ms);
 
+    /// The default User-Agent below is not user input and is not checked.
+    if (http_header_filter)
+        headers_to_check = http_header_entries;
+
     // Configure User-Agent if it not already set.
     const std::string user_agent = "User-Agent";
     auto iter = std::find_if(http_header_entries.begin(), http_header_entries.end(),
@@ -318,6 +324,12 @@ ReadWriteBufferFromHTTP::CallResult ReadWriteBufferFromHTTP::callImpl(
 {
     if (remote_host_filter)
         remote_host_filter->checkURL(current_uri);
+
+    if (http_header_filter)
+    {
+        http_header_filter->checkHeaders(headers_to_check);
+        http_header_filter->checkBasicCredentials(credentials);
+    }
 
     Poco::Net::HTTPRequest request(method_, current_uri.getPathAndQuery(), Poco::Net::HTTPRequest::HTTP_1_1);
     prepareRequest(request, range, with_request_body);
@@ -1244,6 +1256,7 @@ ReadWriteBufferFromHTTPPtr BuilderRWBufferFromHTTP::createWithBearerToken(
         deadline,
         bearer_token_.empty() ? fallback_credentials_ : no_credentials,
         remote_host_filter,
+        http_header_filter,
         buffer_size,
         max_redirects,
         enable_url_encoding,

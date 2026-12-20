@@ -22,6 +22,8 @@ struct IParameterLookup;
 using ParameterLookupPtr = std::shared_ptr<IParameterLookup>;
 struct IExchangeLookup;
 using ExchangeLookupPtr = std::shared_ptr<IExchangeLookup>;
+class IQuerySnapshotParticipant;
+using QuerySnapshotParticipantPtr = std::shared_ptr<IQuerySnapshotParticipant>;
 class IQueryConditionCacheSink;
 using QueryConditionCacheSinkPtr = std::shared_ptr<IQueryConditionCacheSink>;
 
@@ -39,10 +41,10 @@ struct BuildQueryPipelineSettings
     ProgressCallback progress_callback;
     TemporaryFileLookupPtr temporary_file_lookup;
     BlockMarshallingCallback block_marshalling_callback;
+    QuerySnapshotParticipantPtr query_snapshot_participant;
     ParameterLookupPtr parameter_lookup;
     ExchangeLookupPtr exchange_lookup;
     QueryConditionCacheSinkPtr query_condition_cache_sink; /// Set on stateless workers (a delta).
-
 
     size_t max_threads;
     size_t aggregation_memory_efficient_merge_threads;
