@@ -61,6 +61,8 @@ function run_case()
             SELECT count() AS c FROM system.parts
             WHERE database = currentDatabase() AND table = '$table' AND active GROUP BY partition)
     "
+
+    $CLICKHOUSE_CLIENT -q "DROP TABLE $table"
 }
 
 run_case t_kill "${CLICKHOUSE_TEST_UNIQUE_NAME}_kill" "" kill
