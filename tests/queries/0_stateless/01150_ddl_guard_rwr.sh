@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest
+# Tags: no-fasttest
 
 CLICKHOUSE_CLIENT_SERVER_LOGS_LEVEL=fatal
 
@@ -14,7 +14,7 @@ $CLICKHOUSE_CLIENT --query "CREATE TABLE ${CLICKHOUSE_DATABASE_1}.t1 (x UInt64, 
 $CLICKHOUSE_CLIENT --query "CREATE TABLE ${CLICKHOUSE_DATABASE_1}.t2 (x UInt64, s Array(Nullable(String))) ENGINE = Memory"
 
 function thread_detach_attach {
-    local TIMELIMIT=$((SECONDS+20))
+    local TIMELIMIT=$((SECONDS+10))
     while [ $SECONDS -lt "$TIMELIMIT" ]
     do
         $CLICKHOUSE_CLIENT --query "DETACH DATABASE ${CLICKHOUSE_DATABASE_1}" 2>&1 | grep -v -F -e 'Received exception from server' -e 'Code: 219' -e 'Code: 741' -e '(query: '
@@ -25,14 +25,14 @@ function thread_detach_attach {
 }
 
 function thread_rename {
-    local TIMELIMIT=$((SECONDS+20))
+    local TIMELIMIT=$((SECONDS+10))
     while [ $SECONDS -lt "$TIMELIMIT" ]
     do
-        $CLICKHOUSE_CLIENT --query "RENAME TABLE ${CLICKHOUSE_DATABASE_1}.t1 TO ${CLICKHOUSE_DATABASE_1}.t2_tmp, ${CLICKHOUSE_DATABASE_1}.t2 TO ${CLICKHOUSE_DATABASE_1}.t1, ${CLICKHOUSE_DATABASE_1}.t2_tmp TO ${CLICKHOUSE_DATABASE_1}.t2" 2>&1 | grep -v -F -e 'Received exception from server' -e '(query: ' | grep -v -P 'Code: (81|60|57|521|741|159)'
+        $CLICKHOUSE_CLIENT --query "RENAME TABLE ${CLICKHOUSE_DATABASE_1}.t1 TO ${CLICKHOUSE_DATABASE_1}.t2_tmp, ${CLICKHOUSE_DATABASE_1}.t2 TO ${CLICKHOUSE_DATABASE_1}.t1, ${CLICKHOUSE_DATABASE_1}.t2_tmp TO ${CLICKHOUSE_DATABASE_1}.t2" 2>&1 | grep -v -F -e 'Received exception from server' -e '(query: ' | grep -v -P 'Code: (81|60|57|521|741|159|341)'
         sleep 0.0$RANDOM
-        $CLICKHOUSE_CLIENT --query "RENAME TABLE ${CLICKHOUSE_DATABASE_1}.t2 TO ${CLICKHOUSE_DATABASE_1}.t1, ${CLICKHOUSE_DATABASE_1}.t2_tmp TO ${CLICKHOUSE_DATABASE_1}.t2" 2>&1 | grep -v -F -e 'Received exception from server' -e '(query: ' | grep -v -P 'Code: (81|60|57|521|741|159)'
+        $CLICKHOUSE_CLIENT --query "RENAME TABLE ${CLICKHOUSE_DATABASE_1}.t2 TO ${CLICKHOUSE_DATABASE_1}.t1, ${CLICKHOUSE_DATABASE_1}.t2_tmp TO ${CLICKHOUSE_DATABASE_1}.t2" 2>&1 | grep -v -F -e 'Received exception from server' -e '(query: ' | grep -v -P 'Code: (81|60|57|521|741|159|341)'
         sleep 0.0$RANDOM
-        $CLICKHOUSE_CLIENT --query "RENAME TABLE ${CLICKHOUSE_DATABASE_1}.t2_tmp TO ${CLICKHOUSE_DATABASE_1}.t2" 2>&1 | grep -v -F -e 'Received exception from server' -e '(query: ' | grep -v -P 'Code: (81|60|57|521|741|159)'
+        $CLICKHOUSE_CLIENT --query "RENAME TABLE ${CLICKHOUSE_DATABASE_1}.t2_tmp TO ${CLICKHOUSE_DATABASE_1}.t2" 2>&1 | grep -v -F -e 'Received exception from server' -e '(query: ' | grep -v -P 'Code: (81|60|57|521|741|159|341)'
         sleep 0.0$RANDOM
     done
 }

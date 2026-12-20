@@ -2,6 +2,7 @@
 
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
+#include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 #include <algorithm>
 
 
@@ -9,16 +10,17 @@ namespace DB::PrometheusQueryToSQL
 {
 
 ASTPtr transformGroupASTForAggregationOperator(
-    const PQT::AggregationOperator * operator_node,
+    const PrometheusQueryTree::AggregationOperator * operator_node,
     ASTPtr && group,
-    bool drop_metric_name,
-    bool & metric_name_dropped)
+    MetricNameCount & metric_name_count,
+    bool drop_metric_name)
 {
-    if (!operator_node->by && !operator_node->without)
+    if ((!operator_node->by && !operator_node->without)
+        || (operator_node->by && operator_node->labels.empty()))
     {
-        /// No by/without: aggregate all series into one with no tags (group 0).
-        metric_name_dropped = true;
-        return makeASTFunction("CAST", make_intrusive<ASTLiteral>(0u), make_intrusive<ASTLiteral>("UInt64"));
+        /// No grouping labels: aggregate all series into one with no tags (group 0).
+        metric_name_count = MetricNameCount::ZERO;
+        return timeSeriesNoTagsGroupToAST();
     }
 
     if (operator_node->by)
@@ -28,9 +30,9 @@ ASTPtr transformGroupASTForAggregationOperator(
         std::sort(tags_to_keep.begin(), tags_to_keep.end());
         tags_to_keep.erase(std::unique(tags_to_keep.begin(), tags_to_keep.end()), tags_to_keep.end());
 
-        /// The metric name is preserved only if it is explicitly listed in by() and wasn't already dropped.
-        if (!metric_name_dropped && !std::binary_search(tags_to_keep.begin(), tags_to_keep.end(), kMetricName))
-            metric_name_dropped = true;
+        /// The metric name is preserved only if it is explicitly listed in by().
+        if (!std::binary_search(tags_to_keep.begin(), tags_to_keep.end(), kMetricName))
+            metric_name_count = MetricNameCount::ZERO;
 
         return makeASTFunction(
             "timeSeriesRemoveAllTagsExcept",
@@ -43,17 +45,17 @@ ASTPtr transformGroupASTForAggregationOperator(
     /// without(labels): remove the specified labels and optionally __name__.
     std::vector<std::string_view> tags_to_remove{operator_node->labels.begin(), operator_node->labels.end()};
 
-    if (!metric_name_dropped && drop_metric_name)
+    if (drop_metric_name && (metric_name_count != MetricNameCount::ZERO))
     {
         tags_to_remove.push_back(kMetricName);
-        metric_name_dropped = true;
+        metric_name_count = MetricNameCount::ZERO;
     }
 
     std::sort(tags_to_remove.begin(), tags_to_remove.end());
     tags_to_remove.erase(std::unique(tags_to_remove.begin(), tags_to_remove.end()), tags_to_remove.end());
 
-    if (!metric_name_dropped && std::binary_search(tags_to_remove.begin(), tags_to_remove.end(), kMetricName))
-        metric_name_dropped = true;
+    if (std::binary_search(tags_to_remove.begin(), tags_to_remove.end(), kMetricName))
+        metric_name_count = MetricNameCount::ZERO;
 
     return makeASTFunction(
         "timeSeriesRemoveTags",
