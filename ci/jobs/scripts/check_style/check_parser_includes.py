@@ -46,6 +46,8 @@ ALLOWED = (
     "Core/Types.h",
     "Core/Types_fwd.h",
     "Core/UUID.h",
+    # The C library.
+    "sys/",
     # Third-party libraries.
     "Poco/",
     "boost/",
@@ -58,41 +60,15 @@ ALLOWED = (
 # or move the plain declaration it needs (an enum, a plain struct) to where the parser may see it.
 # Groups are separated by an empty line so that two changes removing different groups do not conflict.
 EXCEPTIONS = {
-
-
     ("src/Parsers/Kusto/KQLFunctions.cpp", "AggregateFunctions/AggregateFunctionFactory.h"),
-
-
-
 
     ("src/Parsers/ASTSetQuery.cpp", "Core/SettingsSecrets.h"),
     ("src/Parsers/Access/ASTSettingsProfileElement.cpp", "Core/SettingsSecrets.h"),
-
-
-
-
-
-
-
 
     ("src/Parsers/ASTAlterQuery.cpp", "Databases/DataLake/DataLakeConstants.h"),
     ("src/Parsers/ASTCreateIcebergWarehouseQuery.cpp", "Databases/DataLake/DataLakeConstants.h"),
 
     ("src/Parsers/ASTJSONHelpers.h", "Formats/FormatSettings.h"),
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 }
 
 # A comment may stand between `include` and the header.
