@@ -1189,23 +1189,38 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                     /// policy of another category (or a disabled one) says nothing about this index.
                     String col_name = index_name.substr(strlen(IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX));
                     bool is_legacy_implicit_index = false;
+                    /// The index is a `minmax` index of granularity 1 over a column of an eligible type, whatever the
+                    /// spelling of its type (`minmax` or `minmax()`), as an explicit declaration may have it.
+                    bool has_implicit_definition = false;
                     if (columns.has(col_name))
                     {
                         const auto & col_type = columns.get(col_name).type;
+                        const bool is_numeric = isNumber(col_type);
+                        const bool is_string = isString(col_type);
+                        const bool is_temporal = isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(col_type);
+                        const auto & declaration = index->as<ASTIndexDeclaration &>();
+                        const auto index_type = declaration.getType();
+                        const auto index_expression = declaration.getExpression();
+                        has_implicit_definition = (is_numeric || is_string || is_temporal)
+                            && declaration.granularity == ASTIndexDeclaration::DEFAULT_INDEX_GRANULARITY
+                            && index_type && index_type->name == "minmax"
+                            && (!index_type->arguments || index_type->arguments->children.empty())
+                            && index_expression && index_expression->as<ASTIdentifier>() && getIdentifierName(index_expression) == col_name;
                         const auto stored_and_enabled = [&](std::string_view name, bool enabled)
                         {
                             return enabled && is_stored_in_definition(name);
                         };
                         is_legacy_implicit_index
-                            = ((isNumber(col_type) && stored_and_enabled("add_minmax_index_for_numeric_columns", metadata.add_minmax_index_for_numeric_columns))
-                                || (isString(col_type) && stored_and_enabled("add_minmax_index_for_string_columns", metadata.add_minmax_index_for_string_columns))
-                                || (isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(col_type)
-                                    && stored_and_enabled("add_minmax_index_for_temporal_columns", metadata.add_minmax_index_for_temporal_columns)))
-                            && index->formatWithSecretsOneLine() == createImplicitMinMaxIndexAST(col_name)->formatWithSecretsOneLine();
+                            = index->formatWithSecretsOneLine() == createImplicitMinMaxIndexAST(col_name)->formatWithSecretsOneLine()
+                            && ((is_numeric && stored_and_enabled("add_minmax_index_for_numeric_columns", metadata.add_minmax_index_for_numeric_columns))
+                                || (is_string && stored_and_enabled("add_minmax_index_for_string_columns", metadata.add_minmax_index_for_string_columns))
+                                || (is_temporal && stored_and_enabled("add_minmax_index_for_temporal_columns", metadata.add_minmax_index_for_temporal_columns)));
                     }
 
-                    /// A backup made before 25.12 has the implicit indices too.
-                    if (is_fresh_definition && (args.mode != LoadingStrictnessLevel::RESTORE || !is_legacy_implicit_index))
+                    /// A backup made before 25.12 has the implicit indices too. A table whose stored definition does
+                    /// not prove the index implicit (its policy was inherited from the config defaults) keeps the
+                    /// index as an explicit one on `ATTACH`, and so does its backup: restore it the same way.
+                    if (is_fresh_definition && (args.mode != LoadingStrictnessLevel::RESTORE || !has_implicit_definition))
                         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot create table because index {} uses a reserved index name", index_name);
 
                     if (is_legacy_implicit_index)
