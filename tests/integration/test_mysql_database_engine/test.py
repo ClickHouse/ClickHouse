@@ -1080,7 +1080,6 @@ def test_restart_server_with_unreachable_mysql(started_cluster):
         )
         assert "test_table" in clickhouse_node.query("SHOW TABLES FROM test_unreachable_mysql")
 
-        # Shutdown lists the tables of every database, so stop while MySQL is still reachable.
         clickhouse_node.stop_clickhouse()
         with PartitionManager() as pm:
             # DROP black-holes the packets, so a connect hangs until connect_timeout.
