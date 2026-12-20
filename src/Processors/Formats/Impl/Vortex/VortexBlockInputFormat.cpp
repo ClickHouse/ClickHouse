@@ -12,6 +12,7 @@
 #include <Processors/Formats/Impl/ArrowIPC/ArrowIPCSchemaReader.h>
 #include <Processors/Formats/Impl/ArrowIPC/RecordBatchDecoder.h>
 #include <Processors/Formats/Impl/ArrowIPC/SchemaConverter.h>
+#include <Columns/ColumnConst.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/FilterDescription.h>
@@ -342,8 +343,9 @@ bool VortexBlockInputFormat::applyFilterSteps(DeliveredPiece & piece) const
     /// The rows of the piece that are left, empty while all are.
     IColumn::Filter kept;
     size_t rows = num_rows;
-    for (const auto & step : filter_steps)
+    for (size_t step_index = 0; step_index < filter_steps.size(); ++step_index)
     {
+        const auto & step = filter_steps[step_index];
         Block step_block;
         for (const auto & name : step.actions->getRequiredColumns())
             step_block.insert(block.getByName(name));
@@ -361,8 +363,16 @@ bool VortexBlockInputFormat::applyFilterSteps(DeliveredPiece & piece) const
             return false;
         if (passed == rows)
             continue;
-        for (auto & column : block)
-            column.column = column.column->filter(mask, passed);
+        /// A column that nothing reads any more is not filtered.
+        const auto & read_after = columns_read_after_step[step_index];
+        for (size_t position = 0; position < block.columns(); ++position)
+        {
+            auto & column = block.getByPosition(position);
+            if (read_after[position])
+                column.column = column.column->filter(mask, passed);
+            else
+                column.column = column.type->createColumnConstWithDefaultValue(passed);
+        }
         if (kept.empty())
             kept.assign(mask.begin(), mask.end());
         else
@@ -624,6 +634,17 @@ void VortexBlockInputFormat::prepareReader()
     read_header = getPort().getHeader();
     for (const auto & input : plan.step_inputs)
         read_header.insert({input.type->createColumn(), input.type, input.name});
+    columns_read_after_step.resize(filter_steps.size());
+    for (size_t step = 0; step < filter_steps.size(); ++step)
+    {
+        auto & read_after = columns_read_after_step[step];
+        read_after.assign(read_header.columns(), 0);
+        std::fill_n(read_after.begin(), getPort().getHeader().columns(), 1);
+        for (size_t later = step + 1; later < filter_steps.size(); ++later)
+            for (const auto & name : filter_steps[later].actions->getRequiredColumns())
+                if (auto position = read_header.findPositionByName(name))
+                    read_after[*position] = 1;
+    }
 
     const ArrowIPC::DictionaryRegistry no_dictionaries;
     requested_types = ArrowIPC::RecordBatchDecoder(*file_schema, format_settings, no_dictionaries).bindRequestedTypes(read_header);
@@ -1134,6 +1155,7 @@ void VortexBlockInputFormat::resetParser()
     top_k_threshold_pushed = false;
     read_header.clear();
     filter_steps.clear();
+    columns_read_after_step.clear();
     {
         std::lock_guard lock(buckets_mutex);
         matched_buckets.clear();

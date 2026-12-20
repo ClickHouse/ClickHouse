@@ -226,6 +226,8 @@ private:
     /// The header and then the inputs of `filter_steps` that it does not have.
     Block read_header;
     VectorWithMemoryTracking<Vortex::VortexFilterStep> filter_steps;
+    /// For each of `filter_steps`, the columns of `read_header` that the header or a later step reads.
+    VectorWithMemoryTracking<VectorWithMemoryTracking<UInt8>> columns_read_after_step;
 
     /// Cancellation can arrive on any thread, so the lifetime of the scan handle is serialized.
     std::mutex scan_mutex;
