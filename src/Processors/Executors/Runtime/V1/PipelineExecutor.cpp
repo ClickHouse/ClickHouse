@@ -345,12 +345,32 @@ void PipelineExecutor::setExceptionCallback(std::function<void()> callback)
     exception_callback = std::move(callback);
 }
 
+void PipelineExecutor::reportReadProgressOfFailedQuery() noexcept
+{
+    if (!read_progress_callback)
+        return;
+
+    try
+    {
+        /// A source may hold progress it got together with the failure, e.g. the reads of a failed task of a distributed plan.
+        for (const auto & processor : graph->getProcessors())
+            if (auto read_progress = processor->getReadProgress())
+                if (read_progress->counters.read_rows || read_progress->counters.read_bytes)
+                    read_progress_callback->onProgressOfFailedQuery(read_progress->counters.read_rows, read_progress->counters.read_bytes);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+    }
+}
+
 void PipelineExecutor::finalizeExecution(std::exception_ptr exception)
 {
     is_execution_finalized = true;
 
     if (exception)
     {
+        reportReadProgressOfFailedQuery();
         logProcessorsProfile(getExceptionErrorCode(exception), getExceptionMessage(exception, /*with_stacktrace=*/ false));
         return;
     }

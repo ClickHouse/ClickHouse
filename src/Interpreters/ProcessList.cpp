@@ -1054,10 +1054,15 @@ void ProcessList::killAllQueries(bool except_ddl_backups_and_restores)
     }
 }
 
-bool QueryStatus::updateProgressIn(const Progress & value)
+void QueryStatus::addProgressIn(const Progress & value)
 {
     CurrentThread::updateProgressIn(value);
     progress_in.incrementPiecewiseAtomically(value);
+}
+
+bool QueryStatus::updateProgressIn(const Progress & value)
+{
+    addProgressIn(value);
 
     if (priority_handle)
         priority_handle->waitIfNeed();

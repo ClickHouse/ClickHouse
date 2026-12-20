@@ -116,23 +116,41 @@ bool ReadProgressCallback::onProgress(uint64_t read_rows, uint64_t read_bytes, c
             quota->usedForQuery(normalized_query_hash, {{QuotaType::READ_ROWS, value.read_rows}, {QuotaType::READ_BYTES, value.read_bytes}});
     }
 
-    if (update_profile_events)
-    {
-        /// A pipeline without a process list element (e.g. loading a dictionary) can run in the thread group of a query.
-        QueryStatusPtr query_status = process_list_elem;
-        if (!query_status)
-            if (auto thread_group = CurrentThread::getGroup())
-                if (auto query_context = thread_group->query_context.lock())
-                    query_status = query_context->getProcessListElementSafe();
+    updateProfileEvents(read_rows, read_bytes);
+    return true;
+}
 
-        auto [selected_rows, selected_bytes] = query_status
-            ? query_status->addSelected(read_rows, read_bytes)
-            : std::pair<UInt64, UInt64>{read_rows, read_bytes};
-        ProfileEvents::increment(ProfileEvents::SelectedRows, selected_rows);
-        ProfileEvents::increment(ProfileEvents::SelectedBytes, selected_bytes);
+void ReadProgressCallback::onProgressOfFailedQuery(uint64_t read_rows, uint64_t read_bytes)
+{
+    if (process_list_elem)
+    {
+        Progress value{read_rows, read_bytes};
+        process_list_elem->addProgressIn(value);
+        if (quota)
+            quota->usedForQuery(normalized_query_hash, {{QuotaType::READ_ROWS, value.read_rows}, {QuotaType::READ_BYTES, value.read_bytes}},
+                /*check_exceeded=*/ false);
     }
 
-    return true;
+    updateProfileEvents(read_rows, read_bytes);
+}
+
+void ReadProgressCallback::updateProfileEvents(uint64_t read_rows, uint64_t read_bytes)
+{
+    if (!update_profile_events)
+        return;
+
+    /// A pipeline without a process list element (e.g. loading a dictionary) can run in the thread group of a query.
+    QueryStatusPtr query_status = process_list_elem;
+    if (!query_status)
+        if (auto thread_group = CurrentThread::getGroup())
+            if (auto query_context = thread_group->query_context.lock())
+                query_status = query_context->getProcessListElementSafe();
+
+    auto [selected_rows, selected_bytes] = query_status
+        ? query_status->addSelected(read_rows, read_bytes)
+        : std::pair<UInt64, UInt64>{read_rows, read_bytes};
+    ProfileEvents::increment(ProfileEvents::SelectedRows, selected_rows);
+    ProfileEvents::increment(ProfileEvents::SelectedBytes, selected_bytes);
 }
 
 }

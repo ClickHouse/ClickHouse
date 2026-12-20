@@ -299,6 +299,8 @@ public:
     }
 
     bool updateProgressIn(const Progress & value);
+    /// The same without waiting for the query's priority: for the progress applied after the query failed.
+    void addProgressIn(const Progress & value);
     bool updateProgressOut(const Progress & value);
 
     QueryStatusInfo getInfo(bool get_thread_list = false, bool get_profile_events = false, bool get_settings = false) const;
