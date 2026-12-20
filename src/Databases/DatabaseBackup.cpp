@@ -464,11 +464,21 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
         auto volume = std::make_shared<SingleDiskVolume>("_volume_backup_disk", disk);
 
         static constexpr double move_factor_for_single_disk_volume = 0.0;
+        {
+            std::lock_guard lock(registered_storage_policies_mutex);
+            registered_storage_policies.insert(storage_policy_name);
+        }
         /// Replaced, not reused: a policy left by an earlier open of a database with this name wraps the backups that open
         /// read, which can differ from the ones opened now.
         getContext()->addOrReplaceTemporaryStoragePolicy(
             std::make_shared<StoragePolicy>(storage_policy_name, Volumes{volume}, move_factor_for_single_disk_volume));
     }
+}
+
+bool DatabaseBackup::hasRegisteredStoragePolicy(const String & storage_policy_name) const
+{
+    std::lock_guard lock(registered_storage_policies_mutex);
+    return registered_storage_policies.contains(storage_policy_name);
 }
 
 void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMetadata & metadata, bool is_startup)
@@ -842,7 +852,7 @@ void DatabaseBackup::checkStoragePolicyOwner(const IStoragePolicy & storage_poli
     {
         auto database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
         const auto * database_backup = typeid_cast<const DatabaseBackup *>(database.get());
-        if (database_backup && buildStoragePolicyName(table_id.database_name, database_backup->config) == storage_policy.getName())
+        if (database_backup && database_backup->hasRegisteredStoragePolicy(storage_policy.getName()))
             return;
     }
 
