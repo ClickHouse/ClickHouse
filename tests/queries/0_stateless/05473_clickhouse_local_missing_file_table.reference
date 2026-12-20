@@ -16,3 +16,11 @@ FILE_DOESNT_EXIST
 FILE_DOESNT_EXIST
 1
 1
+--- the right argument of IN, as a name and as a subquery
+1	0
+FILE_DOESNT_EXIST
+FILE_DOESNT_EXIST
+1
+--- the right argument of IN that is not written as a path, and the left argument, are unknown identifiers
+UNKNOWN_IDENTIFIER
+UNKNOWN_IDENTIFIER

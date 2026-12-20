@@ -40,5 +40,16 @@ ${CLICKHOUSE_LOCAL} -q "SELECT * FROM ${DATABASE}.\`ns.missing\` SETTINGS enable
 ${CLICKHOUSE_LOCAL} -q "SELECT * FROM ${DATABASE}.ns.missing SETTINGS enable_table_namespaces = 1" 2>&1 | grep -cF "File does not exist: ${DIR_ABS}/ns.missing"
 ${CLICKHOUSE_LOCAL} -q "SELECT * FROM ${DATABASE}.\`ns.missing\` SETTINGS enable_table_namespaces = 1" 2>&1 | grep -cF "File does not exist: ${DIR_ABS}/ns.missing"
 
+# The right argument of `IN` can be a table: written as a name, it is reported as the subquery over it is.
+echo '--- the right argument of IN, as a name and as a subquery'
+${CLICKHOUSE_LOCAL} -q "SELECT 1 IN \`data.csv\`, 3 IN \`data.csv\`"
+${CLICKHOUSE_LOCAL} -q "SELECT 1 IN \`missing.csv\`" 2>&1 | grep -oF -e 'FILE_DOESNT_EXIST' -e 'UNKNOWN_TABLE' -e 'UNKNOWN_IDENTIFIER'
+${CLICKHOUSE_LOCAL} -q "SELECT 1 IN (SELECT * FROM 'missing.csv')" 2>&1 | grep -oF -e 'FILE_DOESNT_EXIST' -e 'UNKNOWN_TABLE' -e 'UNKNOWN_IDENTIFIER'
+${CLICKHOUSE_LOCAL} -q "SELECT 1 IN \`missing.csv\`" 2>&1 | grep -cF "File does not exist: ${DIR_ABS}/missing.csv"
+
+echo '--- the right argument of IN that is not written as a path, and the left argument, are unknown identifiers'
+${CLICKHOUSE_LOCAL} -q "SELECT 1 IN missing_table" 2>&1 | grep -oF -e 'FILE_DOESNT_EXIST' -e 'UNKNOWN_TABLE' -e 'UNKNOWN_IDENTIFIER'
+${CLICKHOUSE_LOCAL} -q "SELECT \`missing.csv\` IN (1, 2)" 2>&1 | grep -oF -e 'FILE_DOESNT_EXIST' -e 'UNKNOWN_TABLE' -e 'UNKNOWN_IDENTIFIER'
+
 cd "${CUR_DIR}" || exit 1
 rm -rf "${DIR}"

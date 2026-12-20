@@ -4357,6 +4357,23 @@ ProjectionNames QueryAnalyzer::resolveLambda(const QueryTreeNodePtr & lambda_nod
     return result_projection_names;
 }
 
+/// Whether the expression that is being resolved (the top of the stack of the scope) is the right argument
+/// of the `IN` function: the only place of an expression where the name of a table is expected.
+static bool isRightArgumentOfInFunction(const IdentifierResolveScope & scope)
+{
+    const auto & expressions_stack = scope.expressions_in_resolve_process_stack;
+    if (expressions_stack.size() < 2)
+        return false;
+
+    const auto & parent_expression = expressions_stack[static_cast<int32_t>(expressions_stack.size()) - 2];
+    const auto * function_node = parent_expression->as<FunctionNode>();
+    if (!function_node || !isNameOfInFunction(function_node->getFunctionName()))
+        return false;
+
+    const auto & arguments = function_node->getArguments().getNodes();
+    return arguments.size() == 2 && arguments[1] == expressions_stack.getTop();
+}
+
 /** Resolve expression node.
   * Argument node can be replaced with different node, or even with list node in case of matcher resolution.
   * Example: SELECT * FROM test_table;
@@ -4649,6 +4666,12 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                         }
                     }
                 }
+
+                /// The right argument of `IN` can be a table, and it was looked up as one. As for a table in `FROM`,
+                /// its database may know why it is missing, see `initializeQueryJoinTreeNode`. The left argument
+                /// was looked up as a table as well, but it has to be a value, so it stays an unknown identifier.
+                if (allow_table_expression && isRightArgumentOfInFunction(scope))
+                    IdentifierResolver::throwIfDatabaseCanExplainMissingTable(unresolved_identifier, scope.context);
 
                 std::string message_clarification;
                 if (allow_lambda_expression)
