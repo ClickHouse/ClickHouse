@@ -443,7 +443,7 @@ The hierarchy of privileges in ClickHouse is shown below:
       - `ALTER TABLE EXECUTE`
     - `ALTER VIEW`
       - `ALTER VIEW MODIFY QUERY`
-      - `ALTER VIEW REFRESH`
+      - `ALTER VIEW MODIFY REFRESH`
       - `ALTER VIEW MODIFY SQL SECURITY`
   - [`BACKUP`](#backup)
   - [`CLUSTER`](#cluster)
@@ -699,7 +699,7 @@ Allows executing [ALTER](/reference/statements/alter/index) queries according to
   - `ALTER FREEZE PARTITION`. Level: `TABLE`. Aliases: `FREEZE PARTITION`
   - `ALTER EXECUTE`. Level: `TABLE`. Aliases: `ALTER TABLE EXECUTE`
   - `ALTER VIEW`. Level: `GROUP`
-  - `ALTER VIEW REFRESH`. Level: `VIEW`. Aliases: `REFRESH VIEW`
+  - `ALTER VIEW MODIFY REFRESH`. Level: `VIEW`. Aliases: `ALTER TABLE MODIFY REFRESH` (since version 27.1)
   - `ALTER VIEW MODIFY QUERY`. Level: `VIEW`. Aliases: `ALTER TABLE MODIFY QUERY`
   - `ALTER VIEW MODIFY SQL SECURITY`. Level: `VIEW`. Aliases: `ALTER TABLE MODIFY SQL SECURITY`
 
@@ -714,6 +714,7 @@ Examples of how this hierarchy is treated:
 - The `ATTACH` operation needs the [CREATE](#create) privilege.
 - The `DETACH` operation needs the [DROP](#drop) privilege.
 - To stop mutation by the [KILL MUTATION](/reference/statements/kill#kill-mutation) query, you need to have a privilege to start this mutation. For example, if you want to stop the `ALTER UPDATE` query, you need the `ALTER UPDATE`, `ALTER TABLE`, or `ALTER` privilege.
+- Since version 27.1, the `ALTER TABLE ... MODIFY SAMPLE BY` query also needs the `SELECT` privilege on the columns that the new sampling expression reads. With `ON CLUSTER`, it needs `SELECT` on the whole table. It is not supported through an `Alias` table: run it on the target table.
 
 ### BACKUP {#backup}
 

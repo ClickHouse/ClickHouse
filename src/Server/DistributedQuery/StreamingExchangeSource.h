@@ -33,10 +33,11 @@ using DistributedQueryCancellationPtr = std::shared_ptr<DistributedQueryCancella
 ///
 /// A packet that states a body larger than `max_packet_body_bytes` is rejected. The body is allocated
 /// as its bytes arrive, so a large stated size alone does not allocate memory.
+///
+/// Its rows are not counted as read: the producer task reports the rows it read.
 class StreamingExchangeSource final : public ISource
 {
 public:
-    /// The task that sent the rows read them, so they are not counted as read again.
     explicit StreamingExchangeSource(
         SharedHeader header_,
         String query_id_,
@@ -48,7 +49,7 @@ public:
         bool output_is_serialized_ = false,
         bool advisory_ = false,
         UInt64 max_packet_body_bytes_ = StreamingExchangeProtocol::DEFAULT_MAX_DATA_PACKET_BODY_BYTES)
-        : ISource(output_is_serialized_ ? StreamingExchangeProtocol::packetStreamHeader() : header_, false)
+        : ISource(output_is_serialized_ ? StreamingExchangeProtocol::packetStreamHeader() : header_, /*enable_auto_progress=*/ false)
         , output_is_serialized(output_is_serialized_)
         , advisory(advisory_)
         , max_packet_body_bytes(max_packet_body_bytes_)

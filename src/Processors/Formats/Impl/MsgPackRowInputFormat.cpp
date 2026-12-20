@@ -909,6 +909,8 @@ void registerMsgPackSchemaReader(FormatFactory & factory)
             String result = getAdditionalFormatInfoForAllRowBasedFormats(settings);
             return result + fmt::format(", number_of_columns={}", settings.msgpack.number_of_columns);
     });
+    /// A row is as many values as there are columns.
+    factory.registerNumRowsDependOnColumnNamesChecker("MsgPack", [](const FormatSettings &) { return true; });
 }
 
 }
