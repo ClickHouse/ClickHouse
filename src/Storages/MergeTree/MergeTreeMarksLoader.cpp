@@ -210,8 +210,6 @@ MarkCache::MappedPtr MergeTreeMarksLoader::loadMarksImpl()
         return res;
     }
 
-    /// Convert a missing marks file (whether absent up front or vanished mid-read) into a diagnosable
-    /// typed error. Invoked from the error path only, so a successful load pays nothing.
     auto throw_if_marks_file_missing = [&]
     {
         throwIfMarksFileMissing(
