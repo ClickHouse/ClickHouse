@@ -139,7 +139,6 @@ bool isUsefulToPreFilterWith(const ActionsDAG::Node & node)
     return constant_filter.always_false;
 }
 
-/// One side of an interval: an existing comparison node of the expression with a constant, and the constant.
 struct RangeBound
 {
     const ActionsDAG::Node * node = nullptr;
@@ -147,17 +146,14 @@ struct RangeBound
     bool inclusive = false;
 };
 
-/// The interval a disjunct allows for one expression. A missing bound is unbounded.
 struct RangeInterval
 {
     std::optional<RangeBound> lower;
     std::optional<RangeBound> upper;
 };
 
-/// Whether the comparisons of an expression of `expression_type` with constants of `constant_type` order the expression
-/// against the constants the way `accurateLess` orders the constants: a number with an integer or a float, a string with
-/// a string. A decimal constant is not supported: an integer expression is compared with it at the decimal's scale, in a
-/// common type that depends on the order of the arguments, so without `decimal_check_overflow` the comparisons can wrap.
+/// Whether comparisons of the expression with such constants order it the way `accurateLess` orders the constants.
+/// Not decimal constants: an integer expression is compared with them in a common type that depends on the argument order.
 bool isRangeConstantSupported(const DataTypePtr & expression_type, const DataTypePtr & constant_type, const Field & value)
 {
     /// NULL compares as NULL and NaN as false with everything, so neither bounds an interval.
@@ -197,9 +193,7 @@ bool areRangeConstantTypesCompatible(const DataTypePtr & lhs, const DataTypePtr 
     return lhs_type->equals(*rhs_type);
 }
 
-/// Adds the bound that the comparison `node` puts on its non-constant argument to `interval`. Returns false if the node is
-/// not a range comparison of `expression` (set on the first call) with a supported constant, or if `interval` already has
-/// a bound on that side.
+/// Adds the bound of the range comparison `node` to `interval`. `expression` and `constant_type` are set on the first call.
 bool addRangeBound(const ActionsDAG::Node & node, const ActionsDAG::Node *& expression, DataTypePtr & constant_type, RangeInterval & interval)
 {
     if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base || node.children.size() != 2)
@@ -234,7 +228,6 @@ bool addRangeBound(const ActionsDAG::Node & node, const ActionsDAG::Node *& expr
     if (constant_type && !areRangeConstantTypesCompatible(constant_type, constant->result_type))
         return false;
 
-    /// `constant < expression` bounds the expression from below, like `expression > constant`.
     const bool is_lower = constant_on_right ? is_greater : is_less;
     auto & current = is_lower ? interval.lower : interval.upper;
     if (current)
@@ -247,7 +240,6 @@ bool addRangeBound(const ActionsDAG::Node & node, const ActionsDAG::Node *& expr
     return true;
 }
 
-/// Collects the comparisons of a disjunct, a single condition or a conjunction of them (possibly nested).
 bool collectRangeBounds(const ConditionList & condition, const ActionsDAG::Node *& expression, DataTypePtr & constant_type, RangeInterval & interval)
 {
     if (condition.condition_type == ConditionList::Or)
@@ -264,11 +256,9 @@ bool collectRangeBounds(const ConditionList & condition, const ActionsDAG::Node 
     return true;
 }
 
-/// For a disjunction whose every disjunct only bounds the same expression with constants, e.g. the partial predicate
-/// `x >= 0 AND x <= 2000 OR x >= 150 AND x <= 3000 OR x >= 50 AND x <= 25000` extracted from TPC-DS query 48, returns the
-/// single interval `x >= 0 AND x <= 25000` when the union of the intervals has no gap. Both bounds are existing comparison
-/// nodes of the disjuncts. Returns nothing if the union has a gap or is unbounded on both sides, or if anything else is
-/// involved. Each comparison yields NULL for a NULL expression, so the result is NULL exactly where the disjunction is.
+/// Merges a disjunction of intervals of one expression, e.g. `x >= 0 AND x <= 2000 OR x >= 150 AND x <= 3000`, into one
+/// interval of its existing comparisons, `x >= 0 AND x <= 3000`, when the union has no gap. A comparison is NULL for a
+/// NULL expression, so the result is NULL exactly where the disjunction is.
 std::optional<ConditionList> tryMergeRangeDisjunction(const ConditionList & disjunction)
 {
     if (disjunction.condition_type != ConditionList::Or || !disjunction.existing_nodes.empty() || disjunction.subconditions.size() < 2)
@@ -285,7 +275,6 @@ std::optional<ConditionList> tryMergeRangeDisjunction(const ConditionList & disj
         if (!collectRangeBounds(disjunct, expression, constant_type, interval) || (!interval.lower && !interval.upper))
             return {};
 
-        /// An empty interval (e.g. `x >= 5 AND x <= 3`) is not merged.
         if (interval.lower && interval.upper)
         {
             if (accurateLess(interval.upper->value, interval.lower->value))
@@ -297,7 +286,6 @@ std::optional<ConditionList> tryMergeRangeDisjunction(const ConditionList & disj
         intervals.push_back(std::move(interval));
     }
 
-    /// Order by lower bound: unbounded first, then by value, inclusive before exclusive.
     std::sort(intervals.begin(), intervals.end(), [](const RangeInterval & lhs, const RangeInterval & rhs)
     {
         if (!lhs.lower || !rhs.lower)
@@ -316,7 +304,6 @@ std::optional<ConditionList> tryMergeRangeDisjunction(const ConditionList & disj
         const auto & next = intervals[i];
         if (next.lower)
         {
-            /// A gap between the intervals: their union is not one interval.
             if (accurateLess(upper->value, next.lower->value))
                 return {};
             if (accurateEquals(upper->value, next.lower->value) && !upper->inclusive && !next.lower->inclusive)
@@ -371,8 +358,6 @@ ConditionList extractPartialPredicate(const ActionsDAG::Node & node, const NameS
             disjuction_template.subconditions.emplace_back(std::move(child_condition_template));
         }
 
-        /// The disjuncts often keep only ranges of one column from the original condition, which can overlap:
-        /// one interval is cheaper to evaluate for every row than the disjunction of all of them.
         if (auto merged = tryMergeRangeDisjunction(disjuction_template))
             return std::move(*merged);
 
