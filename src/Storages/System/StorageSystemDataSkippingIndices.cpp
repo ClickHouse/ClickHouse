@@ -92,6 +92,7 @@ protected:
 
         const auto access = context->getAccess();
         const bool check_access_for_databases = !access->isGranted(AccessType::SHOW_TABLES);
+        const bool check_access_for_columns = !access->isGranted(AccessType::SHOW_COLUMNS);
 
         size_t rows_count = 0;
         while (rows_count < max_block_size)
@@ -127,9 +128,19 @@ protected:
                     continue;
                 const auto indices = metadata_snapshot->getSecondaryIndices();
 
+                /// An index's expression and full type name the table's columns, so they need `SHOW COLUMNS`, as `DESCRIBE` does.
+                const auto * table_alias = table->as<StorageAlias>();
+                const bool can_show_columns = !check_access_for_columns
+                    || (access->isGranted(AccessType::SHOW_COLUMNS, database_name, table_name)
+                        && (!table_alias || table_alias->isTargetTableGranted(context, AccessType::SHOW_COLUMNS, {})));
+
                 const auto secondary_index_sizes = table->getSecondaryIndexSizes();
                 for (const auto & index : indices)
                 {
+                    /// The name of an implicitly created index is derived from its column's name.
+                    if (!can_show_columns && index.isImplicitlyCreated())
+                        continue;
+
                     ++rows_count;
 
                     size_t src_index = 0;
@@ -152,7 +163,7 @@ protected:
                     {
                         auto * expression = index.definition_ast->as<ASTIndexDeclaration>();
                         auto index_type = expression ? expression->getType() : nullptr;
-                        if (index_type)
+                        if (can_show_columns && index_type)
                             res_columns[res_index++]->insert(index_type->formatForLogging());
                         else
                             res_columns[res_index++]->insertDefault();
@@ -160,7 +171,7 @@ protected:
                     // 'expr' column
                     if (column_mask[src_index++])
                     {
-                        if (auto expression = index.expression_list_ast)
+                        if (auto expression = index.expression_list_ast; can_show_columns && expression)
                             res_columns[res_index++]->insert(expression->formatForLogging());
                         else
                             res_columns[res_index++]->insertDefault();
@@ -308,6 +319,8 @@ void ReadFromSystemDataSkippingIndices::initializePipeline(QueryPipelineBuilder 
 {
     MutableColumnPtr column = ColumnString::create();
 
+    const auto access = context->getAccess();
+    const bool need_to_check_access_for_databases = !access->isGranted(AccessType::SHOW_DATABASES);
     const auto databases = DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false});
     for (const auto & [database_name, database] : databases)
     {
@@ -316,6 +329,9 @@ void ReadFromSystemDataSkippingIndices::initializePipeline(QueryPipelineBuilder 
         if (database->isExternal())
             continue;
         if (database_name_filter && !database_name_filter(database_name))
+            continue;
+        /// Names the user may not SHOW never reach the query's condition.
+        if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, database_name))
             continue;
         column->insert(database_name);
     }
