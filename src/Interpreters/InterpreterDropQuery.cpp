@@ -438,6 +438,20 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
 
             auto [removed_ref_deps, removed_loading_deps, removed_view_deps]
                 = DatabaseCatalog::instance().removeDependencies(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
+
+            /// What has to be done as soon as the table is gone, also when `dropTable` reports an error after that.
+            auto on_table_gone = [&]
+            {
+                /// Only once the table is gone: a `dropTable` that throws before that leaves the table on disk, and
+                /// it is attached again at the next start, so it must keep blocking `DROP NAMED COLLECTION`.
+                NamedCollectionFactory::instance().removeDependencies(table_id);
+
+                /// We have to clear mmapio cache when dropping table from Ordinary database
+                /// to avoid reading old data if new table with the same name is created
+                if (database->getUUID() == UUIDHelpers::Nil)
+                    context_->clearMMappedFileCache();
+            };
+
             try
             {
                 if (!DatabaseCatalog::isPredefinedDatabase(table_id.database_name))
@@ -458,12 +472,12 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
                 /// table is irreversibly gone, while cleaning up after it (`DatabaseOnDisk::dropTable` removes
                 /// the data directories only after the metadata is renamed away and the table is detached).
                 /// So look whether the table is still there. Its name cannot be taken by another table
-                /// meanwhile: this query holds the `DDLGuard` of the name (or of the whole database).
+                /// meanwhile: the `DDLGuard` of the name is held, by this query or by the caller that set `no_ddl_lock`.
                 if (DatabaseCatalog::instance().isTableExist(table_id, context_))
                 {
                     /// The table keeps its metadata and is attached again at the next start, so it must keep its
                     /// dependencies: without them a table it depends on can be dropped while it still needs it.
-                    /// Its named-collection dependencies are still registered, see below.
+                    /// Its named-collection dependencies are still registered.
                     DatabaseCatalog::instance().addDependencies(table_id, removed_ref_deps, removed_loading_deps, removed_view_deps);
                 }
                 else
@@ -471,18 +485,11 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
                     /// The table is gone, so restoring its dependencies would make a table that does not exist
                     /// block the drop of the tables it depended on. The same for the named collections:
                     /// a dependency that is not keyed by UUID would be inherited by the next table with this name.
-                    NamedCollectionFactory::instance().removeDependencies(table_id);
+                    on_table_gone();
                 }
                 throw;
             }
-            /// Only once the table is gone: a `dropTable` that throws before that leaves the table on disk, and
-            /// it is attached again at the next start, so it must keep blocking `DROP NAMED COLLECTION`.
-            NamedCollectionFactory::instance().removeDependencies(table_id);
-
-            /// We have to clear mmapio cache when dropping table from Ordinary database
-            /// to avoid reading old data if new table with the same name is created
-            if (database->getUUID() == UUIDHelpers::Nil)
-                context_->clearMMappedFileCache();
+            on_table_gone();
         }
 
         db = database;
