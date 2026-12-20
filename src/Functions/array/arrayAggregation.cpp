@@ -429,6 +429,9 @@ struct ArrayAggregateImpl
             }
             else if constexpr (!is_floating_point<Element>)
             {
+                /// A product of integers is NaN only if it reached infinity before a zero element, so it is exactly zero.
+                if (isNaN(product))
+                    return 0.0;
                 /// A product of integers is never `-0`, unlike a product of `Float64`.
                 return product + 0.0;
             }

@@ -17,9 +17,11 @@ SELECT arrayProduct([toInt64(3037000499), toInt64(3037000499)]);
 SELECT arrayProduct(materialize([toInt64(-3037000499), toInt64(3037000499)]));
 SELECT arrayProduct(x -> toInt64(3037000499), [1, 2]);
 
-SELECT 'A zero product of integers is not negative';
+SELECT 'A zero product of integers is zero, not negative zero or NaN';
 SELECT arrayProduct(materialize([toInt64(-1), toInt64(0)]));
 SELECT arrayProduct(materialize([toInt64(-1000000000000000000), toInt64(1000000000000000000), toInt64(0)]));
+SELECT arrayProduct(arrayConcat(materialize(arrayWithConstant(18, toUInt64(1000000000000000000))), [toUInt64(0)]));
+SELECT arrayProduct(arrayConcat([toUInt64(0)], materialize(arrayWithConstant(18, toUInt64(1000000000000000000)))));
 
 SELECT 'Decimal product is exact';
 SELECT arrayProduct(materialize([toDecimal32(1.1, 1), toDecimal32(1.1, 1)]));

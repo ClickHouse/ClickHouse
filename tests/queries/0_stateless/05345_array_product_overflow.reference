@@ -11,7 +11,9 @@ Integer product within the integer range
 9223372030926249000
 -9223372030926249000
 9223372030926249000
-A zero product of integers is not negative
+A zero product of integers is zero, not negative zero or NaN
+0
+0
 0
 0
 Decimal product is exact
