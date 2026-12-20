@@ -667,12 +667,22 @@ SELECT compareSubstrings('Saxony', 'Anglo-Saxon', 0, 6, 5) AS result
 
 ## concat {#concat}
 
-Introduit dans : v1.1.0
+Introduit dans : v1.1.0
 
 Concatène les arguments fournis.
 
 Les arguments qui ne sont pas de type [`String`](/fr/reference/data-types/string) ou [`FixedString`](/fr/reference/data-types/fixedstring) sont convertis en chaînes de caractères à l’aide de leur sérialisation par défaut.
-Comme cela dégrade les performances, il n’est pas recommandé d’utiliser des arguments autres que String/FixedString.
+Comme cela dégrade les performances, il est déconseillé d’utiliser des arguments autres que String/FixedString.
+
+Lorsqu’il y a au moins deux arguments et qu’ils sont tous des tableaux, des maps ou des tuples, ils sont concaténés de la même manière qu’avec [`arrayConcat`](/fr/reference/functions/regular-functions/array-functions#arrayConcat), [`mapConcat`](/fr/reference/functions/regular-functions/tuple-map-functions#mapConcat) et [`tupleConcat`](/fr/reference/functions/regular-functions/tuple-functions#tupleConcat).
+
+Depuis la version 27.1, lorsque le premier argument est un tableau ou un tuple, les autres arguments y sont ajoutés :
+
+* Si le premier argument est un tableau, tout autre tableau lui est concaténé, et toute autre valeur y est ajoutée en tant qu’élément.
+* Si le premier argument est un tuple, tout autre tuple lui est concaténé, et toute autre valeur y est ajoutée en tant qu’élément.
+
+Les éléments ajoutés à un tableau doivent avoir un supertype commun avec les éléments des tableaux.
+Lorsque le paramètre [`function_concat_appends_elements_to_arrays_and_tuples`](/fr/reference/settings/session-settings#function_concat_appends_elements_to_arrays_and_tuples) est défini sur `0`, ces arguments sont convertis en chaînes de caractères, comme dans les versions antérieures.
 
 **Syntaxe**
 
@@ -682,11 +692,11 @@ concat([s1, s2, ...])
 
 **Arguments**
 
-* `s1, s2, ...` — N’importe quel nombre de valeurs de n’importe quel type. [`Any`](/fr/reference/data-types/index)
+* `s1, s2, ...` — Un nombre quelconque de valeurs de type arbitraire. [`Any`](/fr/reference/data-types/index)
 
 **Valeur renvoyée**
 
-Renvoie la String obtenue par concaténation des arguments. Si l’un des arguments est `NULL`, la fonction renvoie `NULL`. S’il n’y a aucun argument, elle renvoie une chaîne vide. [`Nullable(String)`](/fr/reference/data-types/nullable)
+Renvoie la String obtenue par concaténation des arguments. Si l’un des arguments est `NULL`, la fonction renvoie `NULL`. En l’absence d’arguments, elle renvoie une chaîne vide. Dans les cas décrits ci-dessus, renvoie un tableau, une map ou un tuple ; un `NULL` ajouté en tant qu’élément ne rend alors pas le résultat `NULL`. [`Nullable(String)`](/fr/reference/data-types/nullable) ou [`Array(T)`](/fr/reference/data-types/array) ou [`Map(K, V)`](/fr/reference/data-types/map) ou [`Tuple(T1, T2, ...)`](/fr/reference/data-types/tuple)
 
 **Exemples**
 
@@ -712,6 +722,30 @@ SELECT concat(42, 144)
 ┌─concat(42, 144)─┐
 │ 42144           │
 └─────────────────┘
+```
+
+**Ajout d&#39;un élément à un tableau**
+
+```sql title=Query
+SELECT [1, 2] || 3
+```
+
+```response title=Response
+┌─concat([1, 2], 3)─┐
+│ [1,2,3]           │
+└───────────────────┘
+```
+
+**Ajout d&#39;un élément à un tuple**
+
+```sql title=Query
+SELECT (1, 2) || 3
+```
+
+```response title=Response
+┌─concat((1, 2), 3)─┐
+│ (1,2,3)           │
+└───────────────────┘
 ```
 
 ## concatAssumeInjective {#concatAssumeInjective}

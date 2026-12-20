@@ -667,14 +667,24 @@ SELECT compareSubstrings('Saxony', 'Anglo-Saxon', 0, 6, 5) AS result
 
 ## concat {#concat}
 
-أُضيفت في: v1.1.0
+أُضيف في: v1.1.0
 
-يضمّ المعاملات المُعطاة إلى بعضها.
+يدمج الوسيطات المُعطاة.
 
-تُحوَّل المعاملات التي لا تكون من النوعين [`String`](/ar/reference/data-types/string) أو [`FixedString`](/ar/reference/data-types/fixedstring) إلى سلاسل نصية باستخدام آلية التسلسل الافتراضية الخاصة بها.
-ونظرًا إلى أن ذلك يخفّض الأداء، فلا يُنصح باستخدام معاملات ليست من نوع String/FixedString.
+تُحوَّل الوسيطات التي ليست من النوع [`String`](/ar/reference/data-types/string) أو [`FixedString`](/ar/reference/data-types/fixedstring) إلى سلاسل نصية باستخدام التسلسل الافتراضي الخاص بها.
+ونظرًا لأن ذلك يُضعف الأداء، فلا يُوصى باستخدام وسيطات من غير النوعين String/FixedString.
 
-**البنية**
+عند وجود وسيطتين أو أكثر وكانت جميعها مصفوفات أو خرائط أو صفوفًا مرتبة، فإنها تُدمج بالطريقة نفسها التي تعمل بها [`arrayConcat`](/ar/reference/functions/regular-functions/array-functions#arrayConcat) و[`mapConcat`](/ar/reference/functions/regular-functions/tuple-map-functions#mapConcat) و[`tupleConcat`](/ar/reference/functions/regular-functions/tuple-functions#tupleConcat).
+
+بدءًا من الإصدار 27.1، عندما تكون الوسيطة الأولى مصفوفة أو Tuple، تُضاف إليها الوسيطات الأخرى:
+
+* إذا كانت الوسيطة الأولى مصفوفة، تُدمج معها كل مصفوفة أخرى، وتصبح كل قيمة أخرى عنصرًا واحدًا.
+* إذا كانت الوسيطة الأولى Tuple، يُدمج معها كل Tuple آخر، وتصبح كل قيمة أخرى عنصرًا واحدًا.
+
+يجب أن يكون للعناصر المُضافة إلى مصفوفة نوع أعلى مشترك مع عناصر المصفوفات.
+عند ضبط الإعداد [`function_concat_appends_elements_to_arrays_and_tuples`](/ar/reference/settings/session-settings#function_concat_appends_elements_to_arrays_and_tuples) على `0`، تُحوَّل هذه الوسيطات إلى سلاسل نصية كما في الإصدارات السابقة.
+
+**الصيغة**
 
 ```sql
 concat([s1, s2, ...])
@@ -686,11 +696,11 @@ concat([s1, s2, ...])
 
 **القيمة المُعادة**
 
-تعيد الدالة قيمة من نوع String ناتجة عن دمج الوسيطات. إذا كانت أي من الوسيطات `NULL`، فستُعيد الدالة `NULL`. وإذا لم تكن هناك أي وسيطات، فستُعيد سلسلة فارغة. [`Nullable(String)`](/ar/reference/data-types/nullable)
+تُعيد قيمة String الناتجة عن ربط الوسيطات. إذا كانت أيٌّ من الوسيطات `NULL`، تُعيد الدالة `NULL`. وإذا لم تُمرَّر أي وسيطات، تُعيد سلسلة فارغة. وفي الحالات الموضحة أعلاه، تُعيد مصفوفة أو خريطة أو Tuple، ولا تؤدي إضافة `NULL` كعنصر إلى جعل النتيجة `NULL`. [`Nullable(String)`](/ar/reference/data-types/nullable) أو [`Array(T)`](/ar/reference/data-types/array) أو [`Map(K, V)`](/ar/reference/data-types/map) أو [`Tuple(T1, T2, ...)`](/ar/reference/data-types/tuple)
 
 **أمثلة**
 
-**دمج السلاسل النصية**
+**ربط السلاسل النصية**
 
 ```sql title=Query
 SELECT concat('Hello, ', 'World!')
@@ -702,7 +712,7 @@ SELECT concat('Hello, ', 'World!')
 └─────────────────────────────┘
 ```
 
-**دمج الأرقام**
+**ربط الأرقام**
 
 ```sql title=Query
 SELECT concat(42, 144)
@@ -712,6 +722,30 @@ SELECT concat(42, 144)
 ┌─concat(42, 144)─┐
 │ 42144           │
 └─────────────────┘
+```
+
+**إضافة عنصر إلى مصفوفة**
+
+```sql title=Query
+SELECT [1, 2] || 3
+```
+
+```response title=Response
+┌─concat([1, 2], 3)─┐
+│ [1,2,3]           │
+└───────────────────┘
+```
+
+**إضافة عنصر إلى Tuple**
+
+```sql title=Query
+SELECT (1, 2) || 3
+```
+
+```response title=Response
+┌─concat((1, 2), 3)─┐
+│ (1,2,3)           │
+└───────────────────┘
 ```
 
 ## concatAssumeInjective {#concatAssumeInjective}

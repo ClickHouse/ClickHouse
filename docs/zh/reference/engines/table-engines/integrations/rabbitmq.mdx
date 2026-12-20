@@ -75,7 +75,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 * `rabbitmq_max_block_size` - 从 RabbitMQ 刷新数据前收集的行数。默认值：[max&#95;insert&#95;block&#95;size](/zh/reference/settings/session-settings/max-insert#max_insert_block_size)。
 * `rabbitmq_flush_interval_ms` - 从 RabbitMQ 刷新数据的超时时间。默认值：[stream&#95;flush&#95;interval&#95;ms](/zh/reference/settings/session-settings/stream#stream_flush_interval_ms)。
 * `rabbitmq_queue_settings_list` - 允许在创建队列时设置 RabbitMQ 参数。可用设置：`x-max-length`、`x-max-length-bytes`、`x-message-ttl`、`x-expires`、`x-priority`、`x-max-priority`、`x-overflow`、`x-dead-letter-exchange`、`x-queue-type`。队列的 `durable` 设置会自动启用。
-* `rabbitmq_address` - 连接地址：`amqp(s)://user:password@host:port/vhost`。使用此设置或 `rabbitmq_host_port`；如果两者都已设置，则使用 `rabbitmq_address`。其主机和端口会根据 [remote&#95;url&#95;allow&#95;hosts](/zh/reference/settings/server-settings/settings/remote#remote_url_allow_hosts) 进行检查。
+* `rabbitmq_address` - 连接地址：`amqp(s)://user:password@host:port/vhost`。使用此设置或 `rabbitmq_host_port`；如果两者都已设置，则使用 `rabbitmq_address`。其主机和端口会根据 [remote&#95;url&#95;allow&#95;hosts](/zh/reference/settings/server-settings/settings/remote#remote_url_allow_hosts) 进行检查。用户名、密码和虚拟主机将按原样使用，不进行百分号解码。
 * `rabbitmq_vhost` - RabbitMQ vhost。默认值：`'/'`。
 * `rabbitmq_ca_file` - 包含受信任的 CA 证书的文件路径。配置后将验证服务器证书。参见 [SSL 连接](#ssl-connection)。自 27.1 版本起可用。
 * `rabbitmq_client_cert_file` - 向服务器出示的客户端证书路径。需要同时配置 `rabbitmq_client_key_file`。参见 [SSL 连接](#ssl-connection)。自 27.1 版本起可用。
@@ -208,6 +208,7 @@ exchange 类型选项：
 * 让不同的表共享队列，以便为同一组队列注册多个消费者，从而获得更好的性能。如果使用 `rabbitmq_num_consumers` 和/或 `rabbitmq_num_queues` 设置，那么在这些参数相同的情况下，可以实现队列的精确匹配。
 * 在并非所有消息都被成功消费时，能够从某些持久化队列恢复读取。要从某个特定队列恢复消费，请在 `rabbitmq_queue_base` 设置中指定其名称，并且不要指定 `rabbitmq_num_consumers` 和 `rabbitmq_num_queues` (默认为 1) 。要从为特定表声明的所有队列恢复消费，只需指定相同的设置：`rabbitmq_queue_base`、`rabbitmq_num_consumers`、`rabbitmq_num_queues`。默认情况下，队列名称对各表都是唯一的。
 * 复用队列，因为它们被声明为持久化且不会被自动删除。 (可通过任意 RabbitMQ CLI 工具删除。)
+* 支持重命名表或其所在的数据库。自 26.12 版本起，未设置 `rabbitmq_queue_base` 的表无法重命名，因为其队列和 exchange 的名称派生自数据库名和表名。这同样适用于 `EXCHANGE TABLES`、`RENAME DATABASE` 和 `CREATE OR REPLACE TABLE`。
 
 为了提高性能，接收到的消息会被分组为大小为 [max&#95;insert&#95;block&#95;size](/zh/reference/settings/session-settings/max-insert#max_insert_block_size) 的块。如果该块未能在 [stream&#95;flush&#95;interval&#95;ms](/zh/reference/settings/session-settings/stream#stream_flush_interval_ms) 毫秒内形成，则无论块是否完整，数据都会被 flush 到表中。当 broker 的预取窗口耗尽时，块也可能提前结束。
 

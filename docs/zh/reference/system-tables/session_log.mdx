@@ -76,6 +76,9 @@ ALTER TABLE system.session_log_1
 * `certificate_not_before` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/zh/reference/data-types/nullable)) — TLS 客户端证书自该时间起有效。如果未提供证书，则为 NULL。
 * `certificate_not_after` ([Nullable(DateTime64(0, &#39;UTC&#39;))](/zh/reference/data-types/nullable)) — TLS 客户端证书在该时间之后失效。如果未提供证书，则为 NULL。
 * `tls_sni` ([LowCardinality(String)](/zh/reference/data-types/lowcardinality)) — 客户端在 TLS 握手的服务器名称指示 (SNI) 扩展中请求的服务器名称，表明客户端访问服务器时所用的主机名。如果连接未加密或客户端未发送 SNI，则为空。
+* `tls_version` ([LowCardinality(String)](/zh/reference/data-types/lowcardinality)) — 尝试登录的连接上协商确定的 TLS 协议版本，例如 `TLSv1.3`。如果连接未加密，或并非通过原生 TCP 或 HTTP 接口建立，则为空。
+* `tls_cipher` ([LowCardinality(String)](/zh/reference/data-types/lowcardinality)) — 尝试登录的连接上协商确定的 TLS 密码套件，采用 OpenSSL 表示法，例如 TLS 1.3 下的 `TLS_AES_128_GCM_SHA256` 或 TLS 1.2 下的 `ECDHE-RSA-AES128-GCM-SHA256`。如果连接未加密，或并非通过原生 TCP 或 HTTP 接口建立，则为空。
+* `tls_group` ([LowCardinality(String)](/zh/reference/data-types/lowcardinality)) — 尝试登录的连接在 TLS 握手的密钥交换中所用的组，采用 OpenSSL 表示法，例如 `X25519MLKEM768` 或 `secp384r1`。如果连接未加密、并非通过原生 TCP 或 HTTP 接口建立，或所用的密钥交换不涉及组 (例如 TLS 1.2 的 RSA 密钥交换) ，则为空。
 * `http_host` ([LowCardinality(String)](/zh/reference/data-types/lowcardinality)) — 发起登录的 HTTP 请求中的 HTTP 请求头 `Host`，表明客户端访问服务器时所用的主机名 (可能还包括端口) 。如果不是通过 HTTP 登录，则为空。
 
 ## 示例 {#example}

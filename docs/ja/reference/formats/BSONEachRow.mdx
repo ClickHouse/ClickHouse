@@ -35,7 +35,7 @@ doc_type: 'reference'
 | [Float32/Float64](/ja/reference/data-types/float)                                          | `\x01` double                                                                                                                  |
 | [Date](/ja/reference/data-types/date)/[Date32](/ja/reference/data-types/date32)               | `\x10` int32                                                                                                                   |
 | [DateTime](/ja/reference/data-types/datetime)                                              | `\x12` int64                                                                                                                   |
-| [DateTime64](/ja/reference/data-types/datetime64)                                          | `\x09` datetime                                                                                                                |
+| [DateTime64](/ja/reference/data-types/datetime64)                                          | `\x09` datetime、エポックからのミリ秒数 (3 を超える精度はミリ秒に切り詰められます)                                                                            |
 | [Decimal32](/ja/reference/data-types/decimal)                                              | `\x10` int32                                                                                                                   |
 | [Decimal64](/ja/reference/data-types/decimal)                                              | `\x12` int64                                                                                                                   |
 | [Decimal128](/ja/reference/data-types/decimal)                                             | `\x05` binary, `\x00` binary subtype, size = 16                                                                                |
@@ -48,8 +48,8 @@ doc_type: 'reference'
 | [UUID](/ja/reference/data-types/uuid)                                                      | `\x05` binary, `\x04` uuid subtype, size = 16                                                                                  |
 | [Array](/ja/reference/data-types/array)                                                    | `\x04` array                                                                                                                   |
 | [Tuple](/ja/reference/data-types/tuple)                                                    | `\x04` array                                                                                                                   |
-| [Named Tuple](/ja/reference/data-types/tuple)                                              | `\x03` document                                                                                                                |
-| [Map](/ja/reference/data-types/map)                                                        | `\x03` document                                                                                                                |
+| [Named Tuple](/ja/reference/data-types/tuple)                                              | `\x03` ドキュメント                                                                                                                |
+| [Map](/ja/reference/data-types/map)                                                        | `\x03` ドキュメント                                                                                                                |
 | [IPv4](/ja/reference/data-types/ipv4)                                                      | `\x10` int32                                                                                                                   |
 | [IPv6](/ja/reference/data-types/ipv6)                                                      | `\x05` binary, `\x00` binary subtype                                                                                           |
 
@@ -59,7 +59,7 @@ doc_type: 'reference'
 | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `\x01` double                            | [Float32/Float64](/ja/reference/data-types/float)                                                                                                                          |
 | `\x02` string                            | [String](/ja/reference/data-types/string)/[FixedString](/ja/reference/data-types/fixedstring)                                                                                 |
-| `\x03` document                          | [Map](/ja/reference/data-types/map)/[Named Tuple](/ja/reference/data-types/tuple)                                                                                             |
+| `\x03` ドキュメント                          | [Map](/ja/reference/data-types/map)/[Named Tuple](/ja/reference/data-types/tuple)                                                                                             |
 | `\x04` array                             | [Array](/ja/reference/data-types/array)/[Tuple](/ja/reference/data-types/tuple)                                                                                               |
 | `\x05` binary, `\x00` binary subtype     | [String](/ja/reference/data-types/string)/[FixedString](/ja/reference/data-types/fixedstring)/[IPv6](/ja/reference/data-types/ipv6)                                              |
 | `\x05` binary, `\x02` old binary subtype | [String](/ja/reference/data-types/string)/[FixedString](/ja/reference/data-types/fixedstring)                                                                                 |
@@ -67,12 +67,17 @@ doc_type: 'reference'
 | `\x05` binary, `\x04` uuid subtype       | [UUID](/ja/reference/data-types/uuid)                                                                                                                                      |
 | `\x07` ObjectId                          | [String](/ja/reference/data-types/string)/[FixedString](/ja/reference/data-types/fixedstring)                                                                                 |
 | `\x08` boolean                           | [Bool](/ja/reference/data-types/boolean)                                                                                                                                   |
-| `\x09` datetime                          | [DateTime64](/ja/reference/data-types/datetime64)                                                                                                                          |
+| `\x09` datetime                          | [DateTime64](/ja/reference/data-types/datetime64) (ミリ秒からカラムの精度に変換され、`DateTime64(3, 'UTC')` として推論されます)                                                                      |
 | `\x0A` null value                        | [NULL](/ja/reference/data-types/nullable)                                                                                                                                  |
 | `\x0D` JavaScript code                   | [String](/ja/reference/data-types/string)/[FixedString](/ja/reference/data-types/fixedstring)                                                                                 |
 | `\x0E` symbol                            | [String](/ja/reference/data-types/string)/[FixedString](/ja/reference/data-types/fixedstring)                                                                                 |
 | `\x10` int32                             | [Int32/UInt32](/ja/reference/data-types/int-uint)/[Decimal32](/ja/reference/data-types/decimal)/[IPv4](/ja/reference/data-types/ipv4)/[Enum8/Enum16](/ja/reference/data-types/enum) |
 | `\x12` int64                             | [Int64/UInt64](/ja/reference/data-types/int-uint)/[Decimal64](/ja/reference/data-types/decimal)/[DateTime64](/ja/reference/data-types/datetime64)                                |
+
+バージョン 27.1 以降、`DateTime64` 値はミリ秒を基準に相互変換されます。
+それ以前のバージョンでは、値はカラムの精度で書き込まれていました。
+たとえば、以前のバージョンで `DateTime64(6)` から書き込まれたファイルには、マイクロ秒単位の値が格納されています。
+これを読み込むには、そのカラムに `DateTime64(3)` を使用し、`fromUnixTimestamp64Micro(toUnixTimestamp64Milli(x))` で変換してください。
 
 そのほかの BSON 型はサポートされていません。加えて、異なる整数型間の変換も行われます。
 たとえば、BSON の `int32` 値を ClickHouse に [`UInt8`](/ja/reference/data-types/int-uint) として挿入できます。

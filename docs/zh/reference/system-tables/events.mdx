@@ -86,6 +86,10 @@ import SystemTableCloud from '/snippets/zh/_system_table_cloud.mdx';
 
 自适应聚合暂存到其分区缓冲区中的 key 字节数。
 
+### AdaptiveAggregationStagedRecordBytes {#adaptiveaggregationstagedrecordbytes}
+
+自适应聚合写入其分区缓冲区的记录字节数，包括键、参数值，以及当 `argMin`、`argMax` 等函数选中不同的行时，记录额外保留的参数值副本。若某条记录被同一键的后续行替换，该记录会移出缓冲区，但其字节数仍计入统计。
+
 ### AdaptiveAggregationStagedRecords {#adaptiveaggregationstagedrecords}
 
 自适应聚合暂存到其分区缓冲区中的延迟记录数。
@@ -3325,6 +3329,18 @@ Iceberg 分区剪枝期间跳过的文件数量
 
 借助 manifest 列表中的分区摘要，被跳过而未读取的 Iceberg manifest 文件数量
 
+### IcebergRESTCatalogCommitConflicts {#icebergrestcatalogcommitconflicts}
+
+因其他提交已抢先修改该表，而被 Iceberg REST 目录服务器以 409 `CommitFailedException` 拒绝的表提交次数。
+
+### IcebergRESTCatalogRequests {#icebergrestcatalogrequests}
+
+发送到 Iceberg REST 目录服务器的请求数 (包括失败的请求) 。
+
+### IcebergRESTCatalogServerErrors {#icebergrestcatalogservererrors}
+
+发送至 Iceberg REST 目录服务器并收到 5xx 状态码响应的请求数。
+
 ### IcebergRuntimeFilterPrunedFiles {#icebergruntimefilterprunedfiles}
 
 因 manifest 中记录的取值范围不可能包含 JOIN 运行时过滤器中的任何键而被跳过的 Iceberg 数据文件数量
@@ -6191,11 +6207,15 @@ JOIN 运行时过滤器为进行读取时裁剪而检查的粒度数
 
 ### RuntimeFilterGranulesDropped {#runtimefiltergranulesdropped}
 
-读取时被 JOIN 运行时过滤器裁剪掉的粒度数量
+读取时被 JOIN 运行时过滤器裁剪掉的粒度数量。如果某个数据分片的索引读取结果构建完成后过滤器才就绪，导致该结果需要重新构建，则该计数还包括该分片此前已启动的任务所读取的粒度
 
 ### RuntimeFilterIndexAnalysisReads {#runtimefilterindexanalysisreads}
 
 已配置为在读取时利用 JOIN 运行时过滤器对粒度进行剪枝的读取次数。当某次读取携带描述符到达其管道，且存在可用于剪枝的主键或跳过索引时即计数，无论之后是否实际检查任何粒度。因此，该计数表明描述符在读取步骤的每次重建后均得以保留。
+
+### RuntimeFilterIndexReadResultRebuilds {#runtimefilterindexreadresultrebuilds}
+
+数据分片的索引读取结果构建完成后，因 JOIN 运行时过滤器才就绪而重新构建该结果的次数
 
 ### RuntimeFilterLookupsBeforeBuildFinished {#runtimefilterlookupsbeforebuildfinished}
 
@@ -6459,7 +6479,7 @@ POST、DELETE、PUT 和 PATCH 请求中可重试错误的数量，不包括由�
 
 ### SchemaInferenceCacheNumRowsMisses {#schemainferencecachenumrowsmisses}
 
-请求的数据源已在缓存中，但从文件进行计数时，行数不在缓存中或是使用其他列名计数的次数
+请求的数据源已在缓存中，但从文件进行计数时，行数不在缓存中或是使用其他列名或类型计数的次数
 
 ### SchemaInferenceCacheSchemaHits {#schemainferencecacheschemahits}
 
@@ -7308,6 +7328,10 @@ MergeTree 表复用该查询此前已为其获取的存储快照的次数，参�
 ### TableFunctionExecute {#tablefunctionexecute}
 
 表函数调用次数。
+
+### TextFormatRowsParsedInBatches {#textformatrowsparsedinbatches}
+
+文本格式 (`CSV`、`TabSeparated`) 中按行批次逐列解析 (而非逐行解析) 的行数 (参见设置 `input_format_text_batch_parsing`) 。
 
 ### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
 

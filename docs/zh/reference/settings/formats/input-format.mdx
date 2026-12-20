@@ -463,7 +463,7 @@ Hive Text File 中 map 键值对之间的分隔符
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.4"},{"label": "1"},{"label": "忽略不必要的字段，并且不解析它们。启用后，对于格式无效或包含重复字段的 JSON 字符串，可能不会抛出异常"}]}]} />
 
-忽略不必要的字段，并且不解析它们。启用后，对于格式无效或包含重复字段的 JSON 字符串，可能不会抛出异常
+忽略不必要的字段，并且不解析它们。启用后，对于格式无效或包含重复字段的 JSON 字符串，可能不会抛出异常。当 `input_format_skip_unknown_fields` 处于禁用状态时，此设置不生效。
 
 ## input_format_json_infer_array_of_dynamic_from_array_of_different_types {#input_format_json_infer_array_of_dynamic_from_array_of_different_types}
 
@@ -1151,6 +1151,8 @@ Parquet 读取器 输出的平均块字节数
 
 启用后，如果某个字段在同一行中出现多次，将保留其第一个值并跳过其余匹配项，而不会抛出 `Duplicate field found` 异常。此时，schema 推断会根据该字段的第一个值推断其类型。
 
+当 `input_format_json_ignore_unnecessary_fields` 和 `input_format_skip_unknown_fields` 均处于启用状态 (默认) 时，`JSONEachRow` 在读取完一行的所有列后不会再检查后续字段，因此即使禁用此设置，在此之后重复出现的字段也会被跳过。
+
 支持的格式：
 
 * `JSONEachRow` 以及以相同方式读取 JSON 对象的格式 (`JSONStringsEachRow`、`JSONObjectEachRow`、`JSON` 中的行) ，包括通过 `input_format_import_nested_json` 读取的嵌套字段
@@ -1187,6 +1189,14 @@ Parquet 读取器 输出的平均块字节数
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": ""},{"label": "`SQLite` 输入格式的新增设置：要读取的表名。"}]}]} />
 
 指定从 SQLite 输入中读取数据的表名。如果为空，则使用 SQLite 数据库中的第一个表。
+
+## input_format_text_batch_parsing {#input_format_text_batch_parsing}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "新增设置。`CSV` 和 `TabSeparated` 格式的数据按行分批次解析，速度更快。"}]}]} />
+
+按行分批次解析 `CSV` 和 `TabSeparated` 系列格式的数据：先确定接下来数十行中所有字段的边界，再逐列转换值。这比逐个字段解析更快。解析结果和错误均不受此设置影响。
 
 ## input_format_try_infer_dates {#input_format_try_infer_dates}
 

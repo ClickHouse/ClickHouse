@@ -87,6 +87,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Сколько байтов ключей адаптивная агрегация временно поместила в буферы своих партиций.
 
+### AdaptiveAggregationStagedRecordBytes {#adaptiveaggregationstagedrecordbytes}
+
+Объём записей в байтах, записанных адаптивной агрегацией в свои буферы партиций: ключи, значения аргументов, а также дополнительные копии значений аргументов, которые запись хранит, когда функции, например `argMin` и `argMax`, выбирают разные строки. Запись, заменённая более поздней строкой с тем же ключом, удаляется из буфера, но её байты продолжают учитываться.
+
 ### AdaptiveAggregationStagedRecords {#adaptiveaggregationstagedrecords}
 
 Сколько промежуточных записей адаптивная агрегация подготовила в своих буферах партиций.
@@ -3326,6 +3330,18 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество файлов манифеста Iceberg, пропущенных без чтения благодаря сводкам по партициям из списка файлов манифеста
 
+### IcebergRESTCatalogCommitConflicts {#icebergrestcatalogcommitconflicts}
+
+Количество коммитов в таблицы, отклонённых сервером REST-каталога Iceberg с ошибкой 409 `CommitFailedException`, поскольку таблица уже была изменена другим коммитом.
+
+### IcebergRESTCatalogRequests {#icebergrestcatalogrequests}
+
+Количество запросов к серверу REST-каталога Iceberg, включая завершившиеся с ошибкой.
+
+### IcebergRESTCatalogServerErrors {#icebergrestcatalogservererrors}
+
+Количество запросов к серверу REST-каталога Iceberg, на которые был получен ответ со статусом 5xx.
+
 ### IcebergRuntimeFilterPrunedFiles {#icebergruntimefilterprunedfiles}
 
 Количество файлов данных Iceberg, пропущенных из-за того, что границы в их манифестах не могут содержать ключ фильтра времени выполнения JOIN
@@ -6192,11 +6208,15 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### RuntimeFilterGranulesDropped {#runtimefiltergranulesdropped}
 
-Количество гранул, отсечённых при чтении с помощью JOIN Runtime Filters
+Количество гранул, отсечённых при чтении с помощью JOIN Runtime Filters. Для части данных, результат чтения индекса которой был построен заново, поскольку фильтры стали готовы уже после его построения, также учитываются гранулы, прочитанные ранее запущенными задачами этой части данных
 
 ### RuntimeFilterIndexAnalysisReads {#runtimefilterindexanalysisreads}
 
 Количество чтений, настроенных на отсечение гранул с помощью фильтра времени выполнения JOIN непосредственно при чтении. Счётчик увеличивается, когда чтение достигает своего конвейера с дескрипторами и при этом имеет первичный ключ или индекс пропуска данных, по которому можно выполнить отсечение, — независимо от того, будет ли затем проверена хотя бы одна гранула. Таким образом, это значение показывает, что дескрипторы сохранились после всех перестроений шага чтения.
+
+### RuntimeFilterIndexReadResultRebuilds {#runtimefilterindexreadresultrebuilds}
+
+Количество случаев, когда результат чтения индекса для части данных строился заново, поскольку JOIN Runtime Filters стали доступны уже после его построения
 
 ### RuntimeFilterLookupsBeforeBuildFinished {#runtimefilterlookupsbeforebuildfinished}
 
@@ -6460,7 +6480,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### SchemaInferenceCacheNumRowsMisses {#schemainferencecachenumrowsmisses}
 
-Количество случаев, когда запрошенный источник есть в кеше, но число строк не закешировано или было подсчитано с другими именами столбцов при подсчёте по файлам
+Количество случаев, когда запрошенный источник есть в кеше, но число строк не закешировано или было подсчитано с другими именами столбцов или типами при подсчёте по файлам
 
 ### SchemaInferenceCacheSchemaHits {#schemainferencecacheschemahits}
 
@@ -7309,6 +7329,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### TableFunctionExecute {#tablefunctionexecute}
 
 Количество вызовов табличной функции.
+
+### TextFormatRowsParsedInBatches {#textformatrowsparsedinbatches}
+
+Количество строк в текстовых форматах (`CSV`, `TabSeparated`), разобранных не построчно, а пакетами строк по столбцам (см. настройку `input_format_text_batch_parsing`).
 
 ### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
 

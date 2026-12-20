@@ -87,6 +87,8 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name AS table_function()
 
 指定した[table function](/ja/reference/functions/table-functions/index)と同じ結果を返すテーブルを作成します。作成されたテーブルも、指定した対応する table function と同じように動作します。
 
+バージョン 27.1 以降、`AS merge(...)` で作成したテーブルは `Merge` エンジンのテーブルとして保存されます。`SHOW CREATE TABLE` では `ENGINE` 形式で表示されます。サーバー設定 `create_table_as_table_function_with_engine` を使用すると、従来の動作を維持できます。
+
 ### SELECT クエリでテーブルを作成する {#from-select-query}
 
 ```sql

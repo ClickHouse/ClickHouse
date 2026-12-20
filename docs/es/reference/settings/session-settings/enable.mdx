@@ -1011,13 +1011,16 @@ Habilita el valor `trino` de la configuración `dialect`.
 
 Cuando `dialect` tiene el valor `trino`, las consultas se escriben en SQL de Trino: la
 sintaxis específica de Trino (literales `ARRAY[...]`, `TRY_CAST`, `UNNEST`, tipos `ROW`, `OFFSET` antes de `LIMIT`)
-se traduce a ClickHouse SQL y los nombres de funciones de Trino se asignan a sus
+se traduce a SQL de ClickHouse y los nombres de funciones de Trino se asignan a sus
 equivalentes en ClickHouse. La consulta `SET` se sigue analizando como SQL sin procesar, de modo que sea posible
 volver a cambiar el dialecto.
 
-El dialecto también alinea la semántica de las consultas con la de Trino: `join_use_nulls` se activa,
-`use_variant_as_common_type` se desactiva y el analizador de consultas se activa.
+El dialecto también alinea la semántica de las consultas con la de Trino: se activan `join_use_nulls` y (desde
+la versión 26.12) `group_by_use_nulls`, `use_variant_as_common_type` se
+desactiva y el analizador de consultas se activa.
 Una cláusula `SETTINGS` explícita en la consulta sigue teniendo precedencia.
+Desde la versión 27.1, también se activa `sql_compatible_division_for_integers`: al dividir
+dos enteros con `/` se obtiene el cociente truncado hacia cero, como en Trino.
 
 ## enable_unaligned_array_join {#enable_unaligned_array_join}
 

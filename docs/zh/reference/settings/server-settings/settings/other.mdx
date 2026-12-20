@@ -169,7 +169,7 @@ ClickHouse 每隔 x 秒重新加载一次内置字典。因此，无需重启服
 
 * `min_part_size` – 数据分区片段的最小大小。
 * `min_part_size_ratio` – 数据分区片段大小与表大小的比率。
-* `method` – 压缩方法。可选值：`lz4`、`lz4hc`、`zstd`、`deflate_qpl`。
+* `method` – 压缩方法：编解码器家族的名称，例如 `lz4`、`lz4hc`、`zstd` 或 `deflate_qpl`。
 * `level` – 压缩级别。请参见[编解码器](/zh/reference/statements/create/table/codec#general-purpose-codecs)。
 
 <Note>
@@ -180,6 +180,7 @@ ClickHouse 每隔 x 秒重新加载一次内置字典。因此，无需重启服
 
 * 如果某个数据分区片段匹配某组条件，ClickHouse 会使用指定的压缩方法。
 * 如果某个数据分区片段匹配多组条件，ClickHouse 会使用最后一个匹配到的条件集 (`<case>` 部分会按顺序检查，每个匹配项都会覆盖之前的选择) 。
+* 自 27.1 版本起，仅适用于部分数据类型的压缩方法 (例如 `FPC` 或 `T64`) 只会用于这些类型的列。其他列、统计信息和跳数索引则沿用不考虑此 `<case>` 时所选定的方法。
 
 <Note>
   如果某个数据分区片段不满足任何条件，ClickHouse 会使用与大小相关的内置默认值：小于 100 MB 时使用 `LZ4`，等于或大于该值时使用 `ZSTD(3)`。与上述 `min_part_size` 条件一样，这里的大小是在选择编解码器时 (即数据写入之前) 已知的大小：刚插入的 part 为插入块的未压缩大小，merge 或 mutation 则为源 parts 的大小。所以，小规模插入会以 `LZ4` 写入，而大规模插入则会直接以 `ZSTD(3)` 写入。因此，会使输入变小的重写操作 (例如 `TTL DELETE` 或 collapsing merge) 是按输入大小来归类的，可能产生一个低于阈值却仍使用 `ZSTD(3)` 的 part。
@@ -260,6 +261,16 @@ ClickHouse 重新加载配置并检查是否有新更改的频率
     <flush_on_crash>false</flush_on_crash>
 </crash_log>
 ```
+
+## create_table_as_table_function_with_engine {#create_table_as_table_function_with_engine}
+
+<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />
+
+如果为 true，新的 `CREATE TABLE t AS merge(...)` 查询将存储为 `CREATE TABLE t (columns) ENGINE = Merge(...)`。参数仅由接收该查询的服务端求值一次。`ON CLUSTER` 中的其他主机以及 `Replicated` 数据库的其他副本将收到重写后的查询。
+
+如果为 false，查询将按原样存储。
+
+此前已创建的表不受影响。自 27.1 版本起可用。
 
 ## create_union_system_log_tables {#create_union_system_log_tables}
 

@@ -29,6 +29,9 @@ Esta tabla del sistema se utiliza para implementar la consulta `SHOW PROCESSLIST
 * `initial_port` ([UInt16](/es/reference/data-types/int-uint)) — El puerto del cliente desde el que se inició la consulta inicial en la misma cadena de consultas.
 * `interface` ([Enum8(&#39;Unknown&#39; = 0, &#39;TCP&#39; = 1, &#39;HTTP&#39; = 2, &#39;gRPC&#39; = 3, &#39;MySQL&#39; = 4, &#39;PostgreSQL&#39; = 5, &#39;Local&#39; = 6, &#39;TCP&#95;Interserver&#39; = 7, &#39;Prometheus&#39; = 8, &#39;Background&#39; = 9, &#39;ArrowFlight&#39; = 10, &#39;IcebergRESTCatalog&#39; = 11)](/es/reference/data-types/enum)) — La interfaz utilizada para enviar la consulta, según lo informado por el cliente. `Unknown` si la interfaz informada no es una de las que este servidor reconoce.
 * `tls_sni` ([String](/es/reference/data-types/string)) — El nombre de servidor que el cliente solicitó en la extensión Server Name Indication (SNI) del handshake TLS. Indica qué nombre del host utilizó el cliente para dirigirse al servidor. En una consulta distribuida, contiene el valor de la consulta inicial. Está vacío si la conexión no era segura o si el cliente no envió SNI.
+* `tls_version` ([String](/es/reference/data-types/string)) — La versión del protocolo TLS negociada en la conexión por la que este servidor recibió la consulta, por ejemplo `TLSv1.3`. Está vacío si la conexión no era segura o no llegó a través de la interfaz TCP nativa o HTTP. A diferencia de `tls_sni`, no se reenvía con una consulta distribuida: en una consulta secundaria, describe la conexión desde el initiator.
+* `tls_cipher` ([String](/es/reference/data-types/string)) — El conjunto de algoritmos criptográficos TLS negociado en la conexión por la que este servidor recibió la consulta, en notación de OpenSSL, por ejemplo `TLS_AES_128_GCM_SHA256` para TLS 1.3 o `ECDHE-RSA-AES128-GCM-SHA256` para TLS 1.2. Está vacío si la conexión no era segura o no llegó a través de la interfaz TCP nativa o HTTP. Al igual que `tls_version`, no se reenvía con una consulta distribuida: en una consulta secundaria, describe la conexión desde el initiator.
+* `tls_group` ([String](/es/reference/data-types/string)) — El grupo utilizado para el intercambio de claves del handshake TLS en la conexión por la que este servidor recibió la consulta, en notación de OpenSSL, por ejemplo `X25519MLKEM768` o `secp384r1`. Está vacío si la conexión no era segura, no llegó a través de la interfaz TCP nativa o HTTP, o utilizó un intercambio de claves sin grupo, como el intercambio de claves RSA de TLS 1.2. Al igual que `tls_version`, no se reenvía con una consulta distribuida: en una consulta secundaria, describe la conexión desde el initiator.
 * `os_user` ([String](/es/reference/data-types/string)) — Nombre de usuario del sistema operativo que ejecuta clickhouse-client.
 * `client_hostname` ([String](/es/reference/data-types/string)) — Nombre de host de la máquina cliente donde se ejecuta clickhouse-client u otro cliente TCP.
 * `client_name` ([String](/es/reference/data-types/string)) — Nombre de clickhouse-client u otro cliente TCP.
@@ -53,17 +56,17 @@ Esta tabla del sistema se utiliza para implementar la consulta `SHOW PROCESSLIST
 * `total_bytes_approx` ([UInt64](/es/reference/data-types/int-uint)) — Estimación del tamaño total, en bytes, de los datos que se deben leer, tal como están almacenados (el tamaño de los archivos de datos de una tabla en el almacenamiento de objetos). Es 0 a menos que una fuente de la consulta lo informe: las lecturas de tablas de Delta Lake lo hacen (consulte el parámetro de configuración `delta_lake_report_scan_totals_upfront`), al igual que los servidores remotos en el procesamiento distribuido. Utilícelo para conocer el progreso de una consulta cuando no se conoce `total_rows_approx`. Cuenta archivos completos, mientras que `read_bytes` cuenta solo los datos de las columnas que se leen, por lo que debe compararse con `ProfileEvents['ObjectStorageFinishedObjectsBytes']`, el tamaño de los archivos que la consulta ha terminado de leer.
 * `written_rows` ([UInt64](/es/reference/data-types/int-uint)) — Número de filas escritas en el almacenamiento.
 * `written_bytes` ([UInt64](/es/reference/data-types/int-uint)) — Número de bytes escritos en el almacenamiento.
-* `memory_usage` ([Int64](/es/reference/data-types/int-uint)) — Cantidad de RAM utilizada por la consulta. Es posible que no incluya algunos tipos de memoria dedicada.
+* `memory_usage` ([Int64](/es/reference/data-types/int-uint)) — Cantidad de RAM que utiliza la consulta. Es posible que no incluya algunos tipos de memoria dedicada
 * `peak_memory_usage` ([Int64](/es/reference/data-types/int-uint)) — Pico actual de uso de memoria.
-* `spillable_memory_bytes` ([Int64](/es/reference/data-types/int-uint)) — Memoria actual que puede volcarse a disco.
+* `spillable_memory_bytes` ([Int64](/es/reference/data-types/int-uint)) — Memoria actual susceptible de volcado a disco.
 * `query` ([String](/es/reference/data-types/string)) — Texto de la consulta. En el caso de INSERT, no incluye los datos que se van a insertar.
-* `normalized_query_hash` ([UInt64](/es/reference/data-types/int-uint)) — Valor hash numérico idéntico para consultas que solo difieren en los valores de los literales.
+* `normalized_query_hash` ([UInt64](/es/reference/data-types/int-uint)) — Valor hash numérico que es idéntico para las consultas que solo difieren en los valores de los literales.
 * `query_kind` ([String](/es/reference/data-types/string)) — Tipo de consulta: SELECT, INSERT, etc.
-* `thread_ids` ([Array(UInt64)](/es/reference/data-types/array)) — Lista de identificadores de todos los hilos que participaron en esta consulta.
-* `peak_threads_usage` ([UInt64](/es/reference/data-types/int-uint)) — Número máximo de hilos simultáneos que ejecutan la consulta.
+* `thread_ids` ([Array(UInt64)](/es/reference/data-types/array)) — Lista de identificadores de todos los threads que participaron en esta consulta.
+* `peak_threads_usage` ([UInt64](/es/reference/data-types/int-uint)) — Número máximo de threads simultáneos que ejecutan la consulta.
 * `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/es/reference/data-types/map)) — ProfileEvents calculados para esta consulta.
-* `Settings` ([Map(LowCardinality(String), LowCardinality(String))](/es/reference/data-types/map)) — Lista de ajustes de nivel de usuario modificados.
-* `current_database` ([String](/es/reference/data-types/string)) — El nombre de la base de datos actual.
+* `Settings` ([Map(LowCardinality(String), LowCardinality(String))](/es/reference/data-types/map)) — Lista de configuración a nivel de usuario modificada.
+* `current_database` ([String](/es/reference/data-types/string)) — Nombre de la base de datos actual.
 * `is_internal` ([UInt8](/es/reference/data-types/int-uint)) — Indica si se trata de una consulta auxiliar ejecutada internamente.
 
 **Alias:**

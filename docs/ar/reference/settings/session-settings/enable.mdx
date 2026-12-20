@@ -1014,9 +1014,12 @@ WHERE (_part, _part_offset) IN (
 ClickHouse. يظل استعلام `SET` محللًا بصيغة SQL عادية، بحيث يمكن إعادة
 تبديل اللهجة.
 
-تتوافق دلالات الاستعلام أيضًا مع Trino: إذ يُفعّل `join_use_nulls`،
-ويُعطّل `use_variant_as_common_type`، ويُفعّل محلّل الاستعلامات.
+تتوافق دلالات الاستعلام أيضًا مع Trino: إذ يُفعّل `join_use_nulls` و(منذ
+الإصدار 26.12) `group_by_use_nulls`، ويُعطّل `use_variant_as_common_type`،
+ويُفعّل محلّل الاستعلامات.
 وتظل عبارة `SETTINGS` الصريحة في الاستعلام ذات أولوية أعلى.
+ومنذ الإصدار 27.1، يُفعّل `sql_compatible_division_for_integers` أيضًا: إذ تُعيد قسمة
+عددين صحيحين باستخدام `/` خارجَ القسمة مبتورًا باتجاه الصفر، كما هو الحال في Trino.
 
 ## enable_unaligned_array_join {#enable_unaligned_array_join}
 

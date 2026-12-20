@@ -31,6 +31,23 @@ Valores possíveis:
 * Um inteiro positivo, o tamanho em bytes.
 * `0` — sem valor mínimo; o estado é gravado assim que o limiar é atingido.
 
+## min_bytes_before_external_sort {#min_bytes_before_external_sort}
+
+<SettingsInfoBlock type="UInt64" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Nova configuração: o tamanho mínimo dos dados de um fluxo de ordenação antes que o `ORDER BY` externo os grave em disco, para que `max_bytes_ratio_before_external_sort` tenha efeito mesmo com um valor alto de `max_bytes_before_external_sort`."}]}]} />
+
+O tamanho mínimo, em bytes, dos dados de um fluxo de ordenação antes que o `ORDER BY` externo os grave em disco.
+
+Quando definido, um fluxo grava seus dados em disco assim que eles ultrapassam este valor e, além disso, ultrapassam `max_bytes_before_external_sort` ou a memória da consulta excede `max_bytes_ratio_before_external_sort`. Dessa forma, `max_bytes_ratio_before_external_sort` tem efeito mesmo com um valor alto de `max_bytes_before_external_sort`, e uma consulta que o excede por causa de outros operadores (por exemplo, uma junção hash que mantém uma tabela grande) não grava cada bloco como um pequeno arquivo separado.
+
+O valor é limitado por `max_bytes_before_external_sort` e pelo limiar de `max_bytes_ratio_before_external_sort`, ambos divididos pelo número de fluxos, de modo que a memória que os fluxos mantêm abaixo desse valor fica restrita a esses limiares.
+
+Valores possíveis:
+
+* Um inteiro positivo, que indica o tamanho em bytes.
+* `0` — um fluxo só grava em disco quando ultrapassa `max_bytes_before_external_sort` e a memória da consulta excede `max_bytes_ratio_before_external_sort`.
+
 ## min_bytes_to_spill {#min_bytes_to_spill}
 
 <BetaBadge />

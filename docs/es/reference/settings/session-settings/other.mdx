@@ -17,13 +17,15 @@ import { CloudOnlyBadge } from "/snippets/es/components/CloudOnlyBadge/CloudOnly
 
 Estos ajustes están disponibles en [system.settings](/es/reference/system-tables/settings) y se generan automáticamente a partir del [código fuente](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-## adaptive_aggregator_combine_arg_min_max {#adaptive_aggregator_combine_arg_min_max}
+## adaptive_aggregator_combine_rows {#adaptive_aggregator_combine_rows}
+
+**Alias**: `adaptive_aggregator_combine_arg_min_max`
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nueva configuración para combinar filas con la misma clave en el agregador adaptativo cuando todas las funciones de agregación son argMax, argMin, max o min sobre la misma columna."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Renombrado desde `adaptive_aggregator_combine_arg_min_max`, que ahora es un alias de este, porque el parámetro de configuración también combina las filas de otras funciones de agregación que no las necesitan por sí mismas, como ocurre con any, count o uniq de valores repetidos."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "Nueva configuración para combinar filas con la misma clave en el agregador adaptativo cuando todas las funciones de agregación son argMax, argMin, max o min sobre la misma columna. En ese momento, el parámetro de configuración se llamaba `adaptive_aggregator_combine_arg_min_max`, que ahora es un alias de este."}]}]} />
 
-Permite que el agregador adaptativo (consulte `enable_adaptive_aggregator`) combine en una sola las filas con la misma clave que llegan próximas entre sí, cuando todas las funciones de agregación son `argMax`, `argMin`, `argAndMax`, `argAndMin`, `max` o `min` sobre la misma columna de tipo integer, `Decimal32`, `Decimal64`, fecha, hora, `Enum` o `IPv4`, opcionalmente junto con `any` y `count`. Así, las consultas de deduplicación como `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` consumen menos memoria y a menudo se ejecutan más rápido, sobre todo cuando la tabla está ordenada por la clave o por tiempo. Los resultados son los mismos, salvo en cuál de entre varias filas con el mismo valor de ordenación devuelve `argMax` o `argMin`, y de qué fila toma su valor `any`: puede ser la fila que selecciona `argMax` o `argMin`. En cualquier caso, la agregación en paralelo tampoco determina ninguno de los dos.
+Permite que el agregador adaptativo (consulte `enable_adaptive_aggregator`) combine en una sola las filas con la misma clave que llegan próximas entre sí, cuando las funciones de agregación lo permiten, como ocurre con `argMax`, `argMin`, `max`, `min`, `any`, `count` y `uniq`. Así, las consultas de deduplicación como `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` consumen menos memoria y a menudo se ejecutan más rápido, sobre todo cuando la tabla está ordenada por la clave o por tiempo. Los resultados son los mismos, salvo en cuál de entre varias filas con el mismo valor de ordenación devuelve `argMax` o `argMin`, y de qué fila toma su valor `any`: puede ser la fila que selecciona `argMax` o `argMin`. En cualquier caso, la agregación en paralelo tampoco determina ninguno de los dos. Un `GROUP BY` sin funciones de agregación, o con `count` como única función, no conserva ningún valor de las filas, por lo que el agregador adaptativo combina sus filas con la misma clave independientemente de lo que indique este parámetro de configuración.
 
 ## adaptive_aggregator_disable_thaw {#adaptive_aggregator_disable_thaw}
 
@@ -566,6 +568,46 @@ INSERT INTO tab SELECT number, number / 50 FROM numbers(100, 100) SETTINGS exclu
 ALTER TABLE tab MATERIALIZE INDEX idx_a; -- this query can be used to explicitly materialize the index
 
 SET exclude_materialize_skip_indexes_on_insert = DEFAULT; -- reset setting to default
+```
+
+## exclude_materialize_statistics_on_insert {#exclude_materialize_statistics_on_insert}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": ""},{"label": "Nuevo ajuste. Excluye las columnas indicadas de la materialización de estadísticas durante las operaciones INSERT"}]}]} />
+
+Excluye las columnas especificadas de la construcción y el almacenamiento de estadísticas durante las operaciones INSERT. Las estadísticas de las columnas excluidas se seguirán construyendo y almacenando [durante las fusiones](/es/reference/settings/merge-tree-settings/materialize#materialize_statistics_on_merge) o mediante una consulta explícita
+[MATERIALIZE STATISTICS](/es/reference/statements/alter/statistics).
+
+Este parámetro de configuración se aplica tanto a las estadísticas declaradas explícitamente (cláusula `STATISTICS`) como a las creadas implícitamente (mediante el parámetro de configuración
+[auto&#95;statistics&#95;types](/es/reference/settings/merge-tree-settings/other#auto_statistics_types)).
+
+El valor es una lista de nombres de columnas separados por comas. Los espacios alrededor de las comas son opcionales: `'a,b'` y `'a, b'` representan la misma lista.
+Si un nombre de columna contiene un punto, una coma, un espacio u otro carácter especial, escríbalo entre comillas invertidas o como literal de cadena.
+Los nombres de columnas desconocidos se ignoran. La lista solo se analiza cuando el INSERT construye estadísticas.
+
+Ejemplo:
+
+```sql
+CREATE TABLE tab
+(
+    a UInt64,
+    b UInt64,
+    c String
+)
+ENGINE = MergeTree ORDER BY a
+SETTINGS auto_statistics_types = 'basic';
+
+SET exclude_materialize_statistics_on_insert = 'b'; -- inserted parts get no statistics for `b`
+--SET exclude_materialize_statistics_on_insert = 'b, c'; -- neither column would get statistics on insert
+
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100); -- only `a` and `c` get statistics
+
+-- since it is a session setting it can be set on a per-query level
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100, 100)
+SETTINGS exclude_materialize_statistics_on_insert = 'c';
+
+ALTER TABLE tab MATERIALIZE STATISTICS b; -- this query can be used to explicitly materialize statistics
+
+SET exclude_materialize_statistics_on_insert = DEFAULT; -- reset setting to default
 ```
 
 ## execute_exists_as_scalar_subquery {#execute_exists_as_scalar_subquery}
@@ -1473,7 +1515,7 @@ No haga que `readonly` sea modificable con `readonly = 1`: de lo contrario, una 
 
 Para fines de prueba. Antes de cada consulta, aplica `DETACH` y luego `ATTACH` a cada tabla de la base de datos actual con esta probabilidad, independientemente de las tablas que utilice la consulta y de su tipo.
 
-Solo se vuelven a adjuntar las tablas de las bases de datos `Atomic` y `Ordinary`, salvo la base de datos `system`. Se omiten las tablas que mantienen sus datos solo en memoria (`Memory`, `Buffer`, `Set` y `Join` con `persistent = 0`), los diccionarios, las tablas con bloqueos de acción (p. ej., tras `SYSTEM STOP MERGES`), las tablas que están en uso por otra consulta o DDL y las tablas a las que el propio usuario no puede aplicar `DETACH` y `ATTACH`. También se omiten las tablas de una vista materializada o de un alias con bloqueos de acción. Dentro de una transacción no se vuelve a adjuntar nada. Solo se ven afectadas las consultas iniciales, no las internas ni las secundarias.
+Solo se vuelven a adjuntar las tablas de las bases de datos `Atomic` y `Ordinary`, salvo la base de datos `system`. Se omiten las tablas que mantienen sus datos solo en memoria (`Memory`, `Buffer`, `Set` y `Join` con `persistent = 0`), los diccionarios, las tablas con bloqueos de acción (p. ej., tras `SYSTEM STOP MERGES`), las tablas que están en uso por otra consulta o DDL, las tablas temporales de un `CREATE ... AS SELECT` o `CREATE OR REPLACE` en ejecución y las tablas a las que el propio usuario no puede aplicar `DETACH` y `ATTACH`. También se omiten las tablas de una vista materializada o de un alias con bloqueos de acción. Dentro de una transacción no se vuelve a adjuntar nada. Solo se ven afectadas las consultas iniciales, no las internas ni las secundarias.
 
 Valores posibles:
 

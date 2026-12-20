@@ -463,7 +463,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.4"},{"label": "1"},{"label": "تجاهل الحقول غير الضرورية وعدم تحليلها. قد لا يؤدي تفعيل هذا الخيار إلى إطلاق استثناءات عند وجود سلاسل JSON بتنسيق غير صالح أو تحتوي على حقول مكررة"}]}]} />
 
-تجاهل الحقول غير الضرورية وعدم تحليلها. قد لا يؤدي تفعيل هذا الخيار إلى إطلاق استثناءات عند وجود سلاسل JSON بتنسيق غير صالح أو تحتوي على حقول مكررة
+تجاهل الحقول غير الضرورية وعدم تحليلها. قد لا يؤدي تفعيل هذا الخيار إلى إطلاق استثناءات عند وجود سلاسل JSON بتنسيق غير صالح أو تحتوي على حقول مكررة. لا يكون لهذا الإعداد أي تأثير عندما يكون `input_format_skip_unknown_fields` معطّلاً.
 
 ## input_format_json_infer_array_of_dynamic_from_array_of_different_types {#input_format_json_infer_array_of_dynamic_from_array_of_different_types}
 
@@ -1152,7 +1152,9 @@ curl -sS --globoff -H 'Accept: application/json' --no-buffer \
 
 عند تفعيله، يحتفظ الحقل الذي يتكرر في الصف بقيمته الأولى، وتُتخطّى مرات ظهوره الأخرى بدلاً من إطلاق الاستثناء `Duplicate field found`. وعندئذٍ يُحدَّد نوع هذا الحقل عند استنتاج المخطط بناءً على قيمته الأولى.
 
-الصيغ المدعومة:
+عندما يكون الإعدادان `input_format_json_ignore_unnecessary_fields` و`input_format_skip_unknown_fields` مفعّلين (وهو الوضع الافتراضي)، لا تفحص الصيغة `JSONEachRow` الحقول التالية بمجرد قراءة جميع أعمدة الصف، ولذلك يُتخطّى أي حقل يتكرر فيها حتى عندما يكون هذا الإعداد معطّلاً.
+
+التنسيقات المدعومة:
 
 * `JSONEachRow` والصيغ التي تقرأ كائنات JSON بالطريقة نفسها (`JSONStringsEachRow`، و`JSONObjectEachRow`، وصفوف `JSON`)، بما في ذلك الحقول المتداخلة التي تُقرأ باستخدام `input_format_import_nested_json`
 * `BSONEachRow`
@@ -1188,6 +1190,14 @@ curl -sS --globoff -H 'Accept: application/json' --no-buffer \
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": ""},{"label": "إعداد جديد لصيغة الإدخال `SQLite`: اسم الجدول المراد قراءة البيانات منه."}]}]} />
 
 اسم الجدول الذي تُقرأ منه البيانات في مُدخَلات SQLite. إذا تُركت القيمة فارغة، فسيُستخدم أول جدول في قاعدة بيانات SQLite.
+
+## input_format_text_batch_parsing {#input_format_text_batch_parsing}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "إعداد جديد. تُحلَّل بيانات الصيغتين `CSV` و`TabSeparated` على دفعات من الصفوف، وهذا أسرع."}]}]} />
+
+تحليل بيانات عائلتي الصيغ `CSV` و`TabSeparated` على دفعات من الصفوف: إذ تُحدَّد أولًا حدود جميع الحقول في بضع عشرات من الصفوف التالية، ثم تُحوَّل القيم عمودًا تلو الآخر. وهذا أسرع من تحليل الحقول واحدًا تلو الآخر. ولا تتأثر البيانات المُحلَّلة ولا الأخطاء بهذا الإعداد.
 
 ## input_format_try_infer_dates {#input_format_try_infer_dates}
 

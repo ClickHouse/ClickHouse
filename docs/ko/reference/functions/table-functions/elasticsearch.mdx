@@ -131,7 +131,8 @@ SELECT * FROM elasticsearch(my_elasticsearch, index = 'logs');
 * 프레디케이트는 푸시다운되지 않습니다. `WHERE` 조건은 문서를 다운로드한 후 ClickHouse에서 적용되므로, Elasticsearch 측에서 필터링하려면 `query` 인수를 사용하십시오.
 * `query`는 페이지의 `size`와 함께 전송됩니다. 따라서 `k`가 없는 `knn` 쿼리처럼 결과가 `size`에 따라 달라지는 쿼리는 `page_size`에 따라 다른 문서 집합을 반환합니다. 이러한 매개변수는 명시적으로 지정하십시오.
 * 각 페이지는 별도의 검색 요청으로 전송되며, Elasticsearch는 `query`에 포함된 `now-1h`와 같은 날짜 연산을 요청마다 새로 평가합니다. 특정 시점은 문서는 고정하지만 시계는 고정하지 않으므로, 시간에 의존하는 `query`는 계속 이동하는 경계 부근의 문서를 아무런 경고 없이 누락할 수 있습니다. `query`에는 절대 날짜를 사용하십시오.
-* 각 읽기 작업은 특정 시점을 연 뒤, `_doc` 기준으로 정렬하고 동순위는 `_shard_doc`으로 구분하는 `search_after`를 사용해 결과를 페이지 단위로 순회하고, 마지막에 특정 시점을 닫습니다. 페이지 요청이 하나의 세그먼트에서라도 실패하거나 Elasticsearch에서 시간 초과되면, 부분 결과를 반환하지 않고 오류가 발생합니다.
+* 각 읽기 작업은 특정 시점을 연 뒤, `search_after`를 사용해 결과를 페이지 단위로 순회하고, 마지막에 특정 시점을 닫습니다. Elasticsearch 8.0 이상에서는 페이지가 `_doc` 기준으로 정렬되고 동순위는 `_shard_doc`으로 구분되며, Elasticsearch 7에서는 `_shard_doc` 기준으로만 정렬됩니다. 페이지 요청이 하나의 세그먼트에서라도 실패하거나 Elasticsearch에서 시간 초과되면, 부분 결과를 반환하지 않고 오류가 발생합니다.
+* 각 읽기 작업은 Elasticsearch 버전을 확인하기 위한 `GET /` 요청으로 시작하며, 이 요청에는 해당 클러스터 권한(privilege)이 필요합니다. Elasticsearch가 이 요청을 HTTP 상태 403으로 거부하면 페이지는 `_shard_doc` 기준으로만 정렬됩니다. 결과는 동일하지만, [elasticsearch#155559](https://github.com/elastic/elasticsearch/issues/155559) 수정이 적용되지 않은 Elasticsearch 8.2 이상에서는 각 페이지가 인덱스 전체를 스캔할 수 있어 대용량 인덱스를 읽는 작업이 매우 느려집니다. 이를 방지하려면 사용자 또는 API Key에 `GET /`에 대한 권한을 부여하십시오.
 * Elasticsearch 7.12 이상이 필요합니다. 이 함수는 특정 시점 API와 `_shard_doc` 정렬 필드를 사용하므로, 이전 버전의 Elasticsearch와 OpenSearch는 첫 번째 요청을 거부합니다.
 * `page_size`는 Elasticsearch의 `index.max_result_window` 인덱스 설정값(기본값 `10000`)을 초과할 수 없습니다.
 

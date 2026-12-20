@@ -17,13 +17,15 @@ import { CloudOnlyBadge } from "/snippets/ru/components/CloudOnlyBadge/CloudOnly
 
 Эти настройки доступны в [system.settings](/ru/reference/system-tables/settings) и автоматически генерируются на основе [исходного кода](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-## adaptive_aggregator_combine_arg_min_max {#adaptive_aggregator_combine_arg_min_max}
+## adaptive_aggregator_combine_rows {#adaptive_aggregator_combine_rows}
+
+**Псевдонимы**: `adaptive_aggregator_combine_arg_min_max`
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Новая настройка для объединения строк с одинаковым ключом в адаптивном агрегаторе, если каждая агрегатная функция — argMax, argMin, max или min по одному и тому же столбцу."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Переименована из `adaptive_aggregator_combine_arg_min_max`, которая теперь является её псевдонимом, поскольку настройка также объединяет строки других агрегатных функций, которым они сами по себе не нужны, например any, count или uniq по повторяющимся значениям."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "Новая настройка для объединения строк с одинаковым ключом в адаптивном агрегаторе, если каждая агрегатная функция — argMax, argMin, max или min по одному и тому же столбцу. Тогда настройка называлась `adaptive_aggregator_combine_arg_min_max`; теперь это имя является её псевдонимом."}]}]} />
 
-Позволяет адаптивному агрегатору (см. `enable_adaptive_aggregator`) объединять в одну строки с одинаковым ключом, поступающие близко друг к другу, если каждая агрегатная функция — это `argMax`, `argMin`, `argAndMax`, `argAndMin`, `max` или `min` по одному и тому же столбцу целочисленного типа, типа `Decimal32`, `Decimal64`, даты, времени, `Enum` или `IPv4`, при необходимости вместе с `any` и `count`. В этом случае запросы дедупликации, например `SELECT id, argMax(value, updated_at) FROM t GROUP BY id`, расходуют меньше памяти и часто выполняются быстрее — особенно если таблица отсортирована по ключу или по времени. Результаты не меняются, за исключением двух моментов: какую из нескольких строк с одинаковым значением упорядочивания возвращает `argMax` или `argMin` и из какой строки `any` берёт значение — это может оказаться строка, выбранная `argMax` или `argMin`. При параллельной агрегации ни то, ни другое в любом случае не определено.
+Позволяет адаптивному агрегатору (см. `enable_adaptive_aggregator`) объединять в одну строки с одинаковым ключом, поступающие близко друг к другу, если это допускают агрегатные функции, как, например, `argMax`, `argMin`, `max`, `min`, `any`, `count` и `uniq`. В этом случае запросы дедупликации, например `SELECT id, argMax(value, updated_at) FROM t GROUP BY id`, расходуют меньше памяти и часто выполняются быстрее — особенно если таблица отсортирована по ключу или по времени. Результаты не меняются, за исключением двух моментов: какую из нескольких строк с одинаковым значением упорядочивания возвращает `argMax` или `argMin` и из какой строки `any` берёт значение — это может оказаться строка, выбранная `argMax` или `argMin`. При параллельной агрегации ни то, ни другое в любом случае не определено. `GROUP BY` без агрегатных функций или с единственной функцией `count` не хранит значений строк, поэтому адаптивный агрегатор объединяет его строки с одинаковым ключом независимо от значения этой настройки.
 
 ## adaptive_aggregator_disable_thaw {#adaptive_aggregator_disable_thaw}
 
@@ -566,6 +568,46 @@ INSERT INTO tab SELECT number, number / 50 FROM numbers(100, 100) SETTINGS exclu
 ALTER TABLE tab MATERIALIZE INDEX idx_a; -- this query can be used to explicitly materialize the index
 
 SET exclude_materialize_skip_indexes_on_insert = DEFAULT; -- reset setting to default
+```
+
+## exclude_materialize_statistics_on_insert {#exclude_materialize_statistics_on_insert}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": ""},{"label": "Новая настройка. Исключает указанные столбцы из материализации статистики при выполнении INSERT"}]}]} />
+
+Исключает указанные столбцы из построения и сохранения статистики при выполнении INSERT. Статистика для исключённых столбцов по-прежнему будет строиться и сохраняться [при слияниях](/ru/reference/settings/merge-tree-settings/materialize#materialize_statistics_on_merge) или явным запросом
+[MATERIALIZE STATISTICS](/ru/reference/statements/alter/statistics).
+
+Настройка применяется как к явно объявленной статистике (секция `STATISTICS`), так и к неявно созданной статистике (через настройку
+[auto&#95;statistics&#95;types](/ru/reference/settings/merge-tree-settings/other#auto_statistics_types)).
+
+Значение — список имён столбцов через запятую. Пробелы вокруг запятых необязательны: `'a,b'` и `'a, b'` — это один и тот же список.
+Имя столбца, содержащее точку, запятую, пробел или другой специальный символ, указывайте в обратных кавычках или в виде строкового литерала.
+Неизвестные имена столбцов игнорируются. Список разбирается только в том случае, если INSERT строит статистику.
+
+Пример:
+
+```sql
+CREATE TABLE tab
+(
+    a UInt64,
+    b UInt64,
+    c String
+)
+ENGINE = MergeTree ORDER BY a
+SETTINGS auto_statistics_types = 'basic';
+
+SET exclude_materialize_statistics_on_insert = 'b'; -- inserted parts get no statistics for `b`
+--SET exclude_materialize_statistics_on_insert = 'b, c'; -- neither column would get statistics on insert
+
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100); -- only `a` and `c` get statistics
+
+-- since it is a session setting it can be set on a per-query level
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100, 100)
+SETTINGS exclude_materialize_statistics_on_insert = 'c';
+
+ALTER TABLE tab MATERIALIZE STATISTICS b; -- this query can be used to explicitly materialize statistics
+
+SET exclude_materialize_statistics_on_insert = DEFAULT; -- reset setting to default
 ```
 
 ## execute_exists_as_scalar_subquery {#execute_exists_as_scalar_subquery}
@@ -1473,7 +1515,7 @@ a   Tuple(
 
 Используется для тестирования. Перед каждым запросом с заданной вероятностью выполняет `DETACH` и затем снова `ATTACH` для каждой таблицы текущей базы данных — независимо от того, какие таблицы использует запрос и каков его вид.
 
-Повторно присоединяются только таблицы баз данных `Atomic` и `Ordinary`, за исключением базы данных `system`. Пропускаются таблицы, хранящие данные только в памяти (`Memory`, `Buffer`, `Set` и `Join` с `persistent = 0`), словари, таблицы с блокировками действий (например, после `SYSTEM STOP MERGES`), таблицы, которые в данный момент используются другим запросом или DDL-операцией, а также таблицы, для которых пользователь не может самостоятельно выполнить `DETACH` и `ATTACH`. Таблицы materialized view или псевдонима с блокировками действий также пропускаются. Внутри транзакции повторное присоединение не выполняется. Настройка влияет только на исходные запросы, но не на внутренние и вторичные.
+Повторно присоединяются только таблицы баз данных `Atomic` и `Ordinary`, за исключением базы данных `system`. Пропускаются таблицы, хранящие данные только в памяти (`Memory`, `Buffer`, `Set` и `Join` с `persistent = 0`), словари, таблицы с блокировками действий (например, после `SYSTEM STOP MERGES`), таблицы, которые в данный момент используются другим запросом или DDL-операцией, временные таблицы выполняющегося запроса `CREATE ... AS SELECT` или `CREATE OR REPLACE`, а также таблицы, для которых пользователь не может самостоятельно выполнить `DETACH` и `ATTACH`. Таблицы materialized view или псевдонима с блокировками действий также пропускаются. Внутри транзакции повторное присоединение не выполняется. Настройка влияет только на исходные запросы, но не на внутренние и вторичные.
 
 Возможные значения:
 

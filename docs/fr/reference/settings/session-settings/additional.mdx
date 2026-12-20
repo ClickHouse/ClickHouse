@@ -84,6 +84,8 @@ SETTINGS additional_table_filters = {'table_1': 'x != 2'}
 └───┴──────┘
 ```
 
+Depuis la version 27.1, les filtres ne sont pas appliqués à l&#39;intérieur d&#39;une vue dont la requête contient une fonction de table avec des identifiants, que `SHOW CREATE` affiche sous la forme `[HIDDEN]`.
+
 Les filtres portant sur une table lue via une vue avec `SQL SECURITY DEFINER` ou `NONE` ne sont pas appliqués à l&#39;intérieur de la vue.
 
 <Warning>

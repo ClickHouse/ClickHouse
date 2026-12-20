@@ -667,12 +667,22 @@ SELECT compareSubstrings('Saxony', 'Anglo-Saxon', 0, 6, 5) AS result
 
 ## concat {#concat}
 
-Добавленный в: v1.1.0
+Добавлено в: v1.1.0
 
-Объединяет указанные аргументы.
+Объединяет переданные аргументы.
 
-Аргументы, не относящиеся к типам [`String`](/ru/reference/data-types/string) или [`FixedString`](/ru/reference/data-types/fixedstring), преобразуются в строки с использованием сериализации по умолчанию.
-Поскольку это снижает производительность, использовать аргументы, отличные от String/FixedString, не рекомендуется.
+Аргументы, тип которых отличается от [`String`](/ru/reference/data-types/string) или [`FixedString`](/ru/reference/data-types/fixedstring), преобразуются в строки с использованием сериализации по умолчанию.
+Поскольку это снижает производительность, использовать аргументы других типов, кроме String/FixedString, не рекомендуется.
+
+Если аргументов два или более и все они являются массивами, словарями или Tuple, они объединяются так же, как это делают функции [`arrayConcat`](/ru/reference/functions/regular-functions/array-functions#arrayConcat), [`mapConcat`](/ru/reference/functions/regular-functions/tuple-map-functions#mapConcat) и [`tupleConcat`](/ru/reference/functions/regular-functions/tuple-functions#tupleConcat).
+
+Начиная с версии 27.1, если первый аргумент является массивом или Tuple, остальные аргументы добавляются к нему:
+
+* Если первый аргумент — массив, все остальные массивы присоединяются к нему, а любое другое значение добавляется как отдельный элемент.
+* Если первый аргумент — Tuple, все остальные Tuple присоединяются к нему, а любое другое значение добавляется как отдельный элемент.
+
+Элементы, добавляемые в массив, должны иметь общий супертип с элементами массивов.
+Если настройка [`function_concat_appends_elements_to_arrays_and_tuples`](/ru/reference/settings/session-settings#function_concat_appends_elements_to_arrays_and_tuples) равна `0`, такие аргументы преобразуются в строки, как в предыдущих версиях.
 
 **Синтаксис**
 
@@ -686,7 +696,7 @@ concat([s1, s2, ...])
 
 **Возвращаемое значение**
 
-Возвращает строку String, полученную путём конкатенации аргументов. Если какой-либо из аргументов равен `NULL`, функция возвращает `NULL`. Если аргументы отсутствуют, возвращается пустая строка. [`Nullable(String)`](/ru/reference/data-types/nullable)
+Возвращает значение типа String, полученное конкатенацией аргументов. Если хотя бы один из аргументов равен `NULL`, функция возвращает `NULL`. Если аргументы не переданы, возвращается пустая строка. В описанных выше случаях возвращает массив, Map или Tuple; при этом `NULL`, добавленный в качестве элемента, не делает результат равным `NULL`. [`Nullable(String)`](/ru/reference/data-types/nullable) или [`Array(T)`](/ru/reference/data-types/array) или [`Map(K, V)`](/ru/reference/data-types/map) или [`Tuple(T1, T2, ...)`](/ru/reference/data-types/tuple)
 
 **Примеры**
 
@@ -702,7 +712,7 @@ SELECT concat('Hello, ', 'World!')
 └─────────────────────────────┘
 ```
 
-**Объединение чисел**
+**Конкатенация чисел**
 
 ```sql title=Query
 SELECT concat(42, 144)
@@ -712,6 +722,30 @@ SELECT concat(42, 144)
 ┌─concat(42, 144)─┐
 │ 42144           │
 └─────────────────┘
+```
+
+**Добавление элемента в массив**
+
+```sql title=Query
+SELECT [1, 2] || 3
+```
+
+```response title=Response
+┌─concat([1, 2], 3)─┐
+│ [1,2,3]           │
+└───────────────────┘
+```
+
+**Добавление элемента в Tuple**
+
+```sql title=Query
+SELECT (1, 2) || 3
+```
+
+```response title=Response
+┌─concat((1, 2), 3)─┐
+│ (1,2,3)           │
+└───────────────────┘
 ```
 
 ## concatAssumeInjective {#concatAssumeInjective}

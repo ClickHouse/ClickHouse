@@ -16,7 +16,7 @@ import { BetaBadge } from "/snippets/ko/components/BetaBadge/BetaBadge.jsx";
 
 이 엔진은 읽기 전용입니다. 문서는 `_search` API를 통해 페이지 단위로 가져옵니다. 이때 [특정 시점(point in time)](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results#search-after)을 사용하므로, 인덱스가 수정되는 중에도 쿼리는 인덱스의 일관된 스냅샷을 조회합니다.
 
-이 엔진은 특정 시점 API와 `_shard_doc` 정렬 필드를 사용하므로 Elasticsearch 7.12 이상이 필요합니다. OpenSearch에는 `_shard_doc` 필드가 없으므로 지원되지 않습니다. 이보다 이전 버전의 서버는 첫 번째 요청부터 오류를 반환하며 거부합니다.
+이 엔진은 특정 시점 API와 `_shard_doc` 정렬 필드를 사용하므로 Elasticsearch 7.12 이상이 필요합니다. OpenSearch에는 `_shard_doc` 필드가 없으므로 지원되지 않습니다. 이보다 이전 버전의 서버는 첫 번째 요청부터 오류를 반환하며 거부합니다. 읽기 작업마다 `GET /` 요청으로 Elasticsearch 버전을 조회하며, 이 요청에는 해당 클러스터 권한(privilege)이 필요합니다. 이 권한이 없으면 Elasticsearch 8.2 이상에서 대용량 인덱스를 읽을 때 매우 느려질 수 있습니다. 자세한 내용은 [`elasticsearch` 테이블 함수의 제한 사항](/ko/reference/functions/table-functions/elasticsearch#limitations)을 참조하십시오.
 
 ## 테이블 생성 {#creating-a-table}
 

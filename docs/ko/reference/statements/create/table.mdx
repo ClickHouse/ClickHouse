@@ -87,6 +87,8 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name AS table_function()
 
 지정된 [테이블 함수](/ko/reference/functions/table-functions/index)와 동일한 결과를 반환하는 테이블을 생성합니다. 생성된 테이블은 지정한 해당 테이블 함수와 동일한 방식으로 동작합니다.
 
+27.1 버전부터 `AS merge(...)`로 생성한 테이블은 `Merge` 엔진 테이블로 저장됩니다. `SHOW CREATE TABLE`은 `ENGINE` 형식으로 표시합니다. 이전 동작을 유지하려면 서버 설정 `create_table_as_table_function_with_engine`을 사용하세요.
+
 ### SELECT 쿼리로 테이블 생성 {#from-select-query}
 
 ```sql

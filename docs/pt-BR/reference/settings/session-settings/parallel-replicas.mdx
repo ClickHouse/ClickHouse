@@ -81,7 +81,7 @@ Prefira expressões simples que usem chaves primárias.
 Se a configuração for usada em um cluster composto por um único shard com várias réplicas, essas réplicas serão convertidas em shards virtuais.
 Caso contrário, ela se comportará da mesma forma que a chave `SAMPLE`, usando várias réplicas de cada shard.
 
-A expressão é verificada em relação aos grants de `SELECT` em nível de coluna do usuário. Para uma VIEW com `SQL SECURITY DEFINER` ou `NONE`, ela é aplicada às colunas da VIEW; o body da VIEW é lido sem essa verificação.
+A expressão é verificada em relação aos grants de `SELECT` em nível de coluna do usuário. Para uma visão com `SQL SECURITY DEFINER` ou `NONE`, ela é aplicada às colunas da visão; o body da visão é lido sem essa verificação. A partir da versão 27.1, o mesmo vale para uma visão cuja consulta contém uma função de tabela com credenciais, que o `SHOW CREATE` exibe como `[HIDDEN]`.
 
 ## parallel_replicas_custom_key_range_lower {#parallel_replicas_custom_key_range_lower}
 

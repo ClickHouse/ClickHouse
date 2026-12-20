@@ -166,7 +166,7 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "input_format_*",
-      count: 146,
+      count: 147,
       settings: [
         { name: "input_format_allow_errors_num", path: "/input-format#input_format_allow_errors_num", default: "0" },
         { name: "input_format_allow_errors_ratio", path: "/input-format#input_format_allow_errors_ratio", default: "0" },
@@ -324,6 +324,7 @@ const FormatSettingsExplorer = ({ href: baseRoute }) => {
         { name: "input_format_skip_duplicated_fields", path: "/input-format#input_format_skip_duplicated_fields", default: "0" },
         { name: "input_format_skip_unknown_fields", path: "/input-format#input_format_skip_unknown_fields", default: "1" },
         { name: "input_format_sqlite_table_name", path: "/input-format#input_format_sqlite_table_name", default: '""' },
+        { name: "input_format_text_batch_parsing", path: "/input-format#input_format_text_batch_parsing", default: "1" },
         { name: "input_format_try_infer_dates", path: "/input-format#input_format_try_infer_dates", default: "1" },
         { name: "input_format_try_infer_datetimes", path: "/input-format#input_format_try_infer_datetimes", default: "1" },
         { name: "input_format_try_infer_datetimes_only_datetime64", path: "/input-format#input_format_try_infer_datetimes_only_datetime64", default: "0" },

@@ -31,6 +31,23 @@ import { BetaBadge } from "/snippets/ru/components/BetaBadge/BetaBadge.jsx";
 * Положительное целое число — размер в байтах.
 * `0` — минимум не задан: состояние записывается сразу по достижении порога.
 
+## min_bytes_before_external_sort {#min_bytes_before_external_sort}
+
+<SettingsInfoBlock type="UInt64" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Новая настройка: минимальный размер данных одного потока сортировки, при достижении которого внешний `ORDER BY` записывает их на диск, чтобы `max_bytes_ratio_before_external_sort` действовала даже при большом значении `max_bytes_before_external_sort`."}]}]} />
+
+Минимальный размер в байтах данных одного потока сортировки, при достижении которого внешний `ORDER BY` записывает их на диск.
+
+Если настройка задана, поток записывает свои данные на диск, как только их объём превышает это значение и при этом либо превышает `max_bytes_before_external_sort`, либо потребление памяти запросом превышает `max_bytes_ratio_before_external_sort`. Благодаря этому `max_bytes_ratio_before_external_sort` действует даже при большом значении `max_bytes_before_external_sort`, а запрос, превысивший этот порог из-за других операторов (например, hash JOIN, удерживающего большую таблицу), не записывает каждый блок в отдельный маленький файл.
+
+Значение ограничено сверху `max_bytes_before_external_sort` и порогом `max_bytes_ratio_before_external_sort`, каждый из которых делится на количество потоков, поэтому объём памяти, удерживаемый потоками ниже этого значения, не выходит за эти пороговые значения.
+
+Возможные значения:
+
+* Положительное целое число — размер в байтах.
+* `0` — поток записывает данные на диск, только когда их объём превышает `max_bytes_before_external_sort`, а потребление памяти запросом превышает `max_bytes_ratio_before_external_sort`.
+
 ## min_bytes_to_spill {#min_bytes_to_spill}
 
 <BetaBadge />

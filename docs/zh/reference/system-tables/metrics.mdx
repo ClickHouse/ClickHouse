@@ -914,6 +914,18 @@ ZooKeeper 中持有的临时节点数。
 
 当前正在按二级键过滤标记范围的线程数
 
+### FormatEncodingThreads {#formatencodingthreads}
+
+用于编码输出数据的线程池中的线程数。
+
+### FormatEncodingThreadsActive {#formatencodingthreadsactive}
+
+用于编码输出的线程池中正在执行任务的线程数。
+
+### FormatEncodingThreadsScheduled {#formatencodingthreadsscheduled}
+
+用于编码输出的线程池中已排队或正在运行的作业数量。
+
 ### FormatParsingThreads {#formatparsingthreads}
 
 用于解析输入数据的线程池中的线程数。
@@ -1685,18 +1697,6 @@ ParallelFormattingOutputFormatThreads 线程池中处于排队或活跃状态的
 ### ParallelWithQueryThreads {#parallelwithquerythreads}
 
 用于处理 PARALLEL WITH 查询的线程池中的线程数。
-
-### ParquetEncoderThreads {#parquetencoderthreads}
-
-ParquetBlockOutputFormat 线程池中的线程数。
-
-### ParquetEncoderThreadsActive {#parquetencoderthreadsactive}
-
-ParquetBlockOutputFormat 线程池中正在执行任务的线程数。
-
-### ParquetEncoderThreadsScheduled {#parquetencoderthreadsscheduled}
-
-ParquetBlockOutputFormat 线程池中已排队或正在运行的作业数量。
 
 ### ParquetMetadataCacheBytes {#parquetmetadatacachebytes}
 

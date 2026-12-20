@@ -17,13 +17,15 @@ import { CloudOnlyBadge } from "/snippets/ar/components/CloudOnlyBadge/CloudOnly
 
 تتوفّر هذه الإعدادات في [system.settings](/ar/reference/system-tables/settings)، وهي مُولَّدة تلقائيًا من [المصدر](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-## adaptive_aggregator_combine_arg_min_max {#adaptive_aggregator_combine_arg_min_max}
+## adaptive_aggregator_combine_rows {#adaptive_aggregator_combine_rows}
+
+**الأسماء البديلة**: `adaptive_aggregator_combine_arg_min_max`
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "إعداد جديد لدمج الصفوف ذات المفتاح نفسه في المُجمِّع التكيّفي عندما تكون كل دالة تجميعية هي argMax أو argMin أو max أو min وفق العمود نفسه."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "أُعيدت تسميته من `adaptive_aggregator_combine_arg_min_max`، الذي أصبح الآن اسمًا بديلًا له، لأن الإعداد يدمج أيضًا صفوف الدوال التجميعية الأخرى التي لا تحتاج إليها بمفردها، كما في any أو count أو uniq للقيم المتكررة."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "إعداد جديد لدمج الصفوف ذات المفتاح نفسه في المُجمِّع التكيّفي عندما تكون كل دالة تجميعية هي argMax أو argMin أو max أو min وفق العمود نفسه. وكان اسم الإعداد آنذاك `adaptive_aggregator_combine_arg_min_max`، الذي أصبح الآن اسمًا بديلًا له."}]}]} />
 
-يتيح للمُجمِّع التكيّفي (راجع `enable_adaptive_aggregator`) دمج الصفوف ذات المفتاح نفسه التي تصل متقاربةً في صف واحد، عندما تكون كل دالة تجميعية هي `argMax` أو `argMin` أو `argAndMax` أو `argAndMin` أو `max` أو `min` وفق العمود نفسه، على أن يكون من نوع عدد صحيح أو `Decimal32` أو `Decimal64` أو تاريخ أو وقت أو `Enum` أو `IPv4`، مع إمكانية استخدام `any` و`count` اختياريًا. وبذلك تستهلك استعلامات إزالة التكرار مثل `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` ذاكرةً أقل وتُنفَّذ في الغالب بسرعة أكبر، ولا سيما عندما يكون الجدول مرتّبًا حسب المفتاح أو حسب الوقت. وتبقى النتائج كما هي، باستثناء الصف الذي تُعيده `argMax` أو `argMin` من بين عدة صفوف تتساوى في قيمة الترتيب، والصف الذي تأخذ منه `any` قيمتها؛ إذ قد يكون هو الصف نفسه الذي تختاره `argMax` أو `argMin`. علمًا بأن التجميع المتوازي لا يضمن أيًّا منهما أصلًا.
+يتيح للمُجمِّع التكيّفي (راجع `enable_adaptive_aggregator`) دمج الصفوف ذات المفتاح نفسه التي تصل متقاربةً في صف واحد، عندما تسمح الدوال التجميعية بذلك، كما هو الحال مع `argMax` و`argMin` و`max` و`min` و`any` و`count` و`uniq`. وبذلك تستهلك استعلامات إزالة التكرار مثل `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` ذاكرةً أقل وتُنفَّذ في الغالب بسرعة أكبر، ولا سيما عندما يكون الجدول مرتّبًا حسب المفتاح أو حسب الوقت. وتبقى النتائج كما هي، باستثناء الصف الذي تُعيده `argMax` أو `argMin` من بين عدة صفوف تتساوى في قيمة الترتيب، والصف الذي تأخذ منه `any` قيمتها؛ إذ قد يكون هو الصف نفسه الذي تختاره `argMax` أو `argMin`. علمًا بأن التجميع المتوازي لا يضمن أيًّا منهما أصلًا. أما `GROUP BY` من دون دوال تجميعية، أو مع `count` بوصفها الدالة الوحيدة، فلا يحتفظ بأي قيم من الصفوف، ولذلك يدمج المُجمِّع التكيّفي صفوفه ذات المفتاح نفسه بغض النظر عن قيمة هذا الإعداد.
 
 ## adaptive_aggregator_disable_thaw {#adaptive_aggregator_disable_thaw}
 
@@ -566,6 +568,46 @@ INSERT INTO tab SELECT number, number / 50 FROM numbers(100, 100) SETTINGS exclu
 ALTER TABLE tab MATERIALIZE INDEX idx_a; -- this query can be used to explicitly materialize the index
 
 SET exclude_materialize_skip_indexes_on_insert = DEFAULT; -- reset setting to default
+```
+
+## exclude_materialize_statistics_on_insert {#exclude_materialize_statistics_on_insert}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": ""},{"label": "إعداد جديد. يستثني الأعمدة المحددة من تجسيد الإحصائيات أثناء عمليات INSERT"}]}]} />
+
+يستثني الأعمدة المحددة من بناء الإحصائيات وتخزينها أثناء عمليات INSERT. ومع ذلك، تظل إحصائيات الأعمدة المستثناة تُبنى وتُخزَّن [أثناء عمليات الدمج](/ar/reference/settings/merge-tree-settings/materialize#materialize_statistics_on_merge) أو عبر استعلام
+[MATERIALIZE STATISTICS](/ar/reference/statements/alter/statistics) صريح.
+
+ينطبق هذا الإعداد على الإحصائيات المُعرَّفة صراحةً (عبارة `STATISTICS`) والإحصائيات المُنشأة ضمنيًا (عبر الإعداد
+[auto&#95;statistics&#95;types](/ar/reference/settings/merge-tree-settings/other#auto_statistics_types)).
+
+القيمة قائمة بأسماء الأعمدة مفصولة بفواصل، والمسافات حول الفواصل اختيارية: `'a,b'` و`'a, b'` تمثلان القائمة نفسها.
+اكتب اسم العمود الذي يحتوي على نقطة أو فاصلة أو مسافة أو أي محرف خاص آخر بين علامتي اقتباس مائلتين (backquotes) أو كقيمة حرفية من نوع string.
+تُتجاهَل أسماء الأعمدة غير المعروفة، ولا تُحلَّل القائمة إلا عندما تبني عملية INSERT الإحصائيات.
+
+مثال:
+
+```sql
+CREATE TABLE tab
+(
+    a UInt64,
+    b UInt64,
+    c String
+)
+ENGINE = MergeTree ORDER BY a
+SETTINGS auto_statistics_types = 'basic';
+
+SET exclude_materialize_statistics_on_insert = 'b'; -- inserted parts get no statistics for `b`
+--SET exclude_materialize_statistics_on_insert = 'b, c'; -- neither column would get statistics on insert
+
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100); -- only `a` and `c` get statistics
+
+-- since it is a session setting it can be set on a per-query level
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100, 100)
+SETTINGS exclude_materialize_statistics_on_insert = 'c';
+
+ALTER TABLE tab MATERIALIZE STATISTICS b; -- this query can be used to explicitly materialize statistics
+
+SET exclude_materialize_statistics_on_insert = DEFAULT; -- reset setting to default
 ```
 
 ## execute_exists_as_scalar_subquery {#execute_exists_as_scalar_subquery}
@@ -1472,7 +1514,7 @@ priority الاستعلام. 1 هي الأعلى، وكلما زادت القي�
 
 لأغراض الاختبار. قبل كل استعلام، يُنفَّذ `DETACH` ثم `ATTACH` لكل جدول في قاعدة البيانات الحالية بهذا الاحتمال، بغض النظر عن الجداول التي يستخدمها الاستعلام وعن نوعه.
 
-لا يُعاد إرفاق إلا جداول قواعد البيانات من نوع `Atomic` و`Ordinary`، باستثناء قاعدة البيانات `system`. وتُتجاهَل الجداول التي تحتفظ ببياناتها في الذاكرة فقط (`Memory` و`Buffer` و`Set` و`Join` مع `persistent = 0`)، والقواميس، والجداول التي عليها أقفال إجراءات (مثلًا بعد `SYSTEM STOP MERGES`)، والجداول التي يستخدمها حاليًا استعلام آخر أو عملية DDL، والجداول التي لا يستطيع المستخدم تنفيذ `DETACH` و`ATTACH` عليها بنفسه. وتُتجاهَل كذلك جداول العرض المُجسَّد أو الاسم البديل التي عليها أقفال إجراءات. ولا يُعاد إرفاق أي شيء داخل معاملة. ويقتصر التأثير على الاستعلامات الأولية فقط، دون الاستعلامات الداخلية والثانوية.
+لا يُعاد إرفاق إلا جداول قواعد البيانات من نوع `Atomic` و`Ordinary`، باستثناء قاعدة البيانات `system`. وتُتجاهَل الجداول التي تحتفظ ببياناتها في الذاكرة فقط (`Memory` و`Buffer` و`Set` و`Join` مع `persistent = 0`)، والقواميس، والجداول التي عليها أقفال إجراءات (مثلًا بعد `SYSTEM STOP MERGES`)، والجداول التي يستخدمها حاليًا استعلام آخر أو عملية DDL، والجداول المؤقتة لعملية `CREATE ... AS SELECT` أو `CREATE OR REPLACE` قيد التشغيل، والجداول التي لا يستطيع المستخدم تنفيذ `DETACH` و`ATTACH` عليها بنفسه. وتُتجاهَل كذلك جداول العرض المُجسَّد أو الاسم البديل التي عليها أقفال إجراءات. ولا يُعاد إرفاق أي شيء داخل معاملة. ويقتصر التأثير على الاستعلامات الأولية فقط، دون الاستعلامات الداخلية والثانوية.
 
 القيم الممكنة:
 

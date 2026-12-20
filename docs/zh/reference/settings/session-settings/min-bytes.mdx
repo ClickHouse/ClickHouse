@@ -31,6 +31,23 @@ import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
 * 正整数，表示以字节为单位的大小。
 * `0` — 不设最小值，一旦达到阈值即写出状态。
 
+## min_bytes_before_external_sort {#min_bytes_before_external_sort}
+
+<SettingsInfoBlock type="UInt64" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "新增设置：外部 `ORDER BY` 将单个排序流的数据写入磁盘前，该数据所需达到的最小大小。这样即使 `max_bytes_before_external_sort` 设置得较大，`max_bytes_ratio_before_external_sort` 也能生效。"}]}]} />
+
+外部 `ORDER BY` 将单个排序流的数据写入磁盘前，该数据所需达到的最小大小 (以字节为单位) 。
+
+设置此值后，只有当某个流的数据大于该值，并且满足以下任一条件时，该流才会将数据写入磁盘：数据大于 `max_bytes_before_external_sort`，或查询的内存超过 `max_bytes_ratio_before_external_sort`。因此，即使 `max_bytes_before_external_sort` 设置得较大，`max_bytes_ratio_before_external_sort` 也能生效；对于因其他运算符 (例如持有大表的哈希连接) 而导致内存超出该阈值的查询，也不会把每个块都单独写成一个小文件。
+
+该值的上限为 `max_bytes_before_external_sort` 与 `max_bytes_ratio_before_external_sort` 对应的阈值 (两者均除以流的数量) ，因此各流在低于该值时占用的内存不会超出这些阈值。
+
+可选值：
+
+* 正整数，表示以字节为单位的大小。
+* `0` — 仅当流的数据大于 `max_bytes_before_external_sort` 且查询的内存超过 `max_bytes_ratio_before_external_sort` 时，该流才会写入磁盘。
+
 ## min_bytes_to_spill {#min_bytes_to_spill}
 
 <BetaBadge />

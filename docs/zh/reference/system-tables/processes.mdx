@@ -29,6 +29,9 @@ import SystemTableCloud from '/snippets/zh/_system_table_cloud.mdx';
 * `initial_port` ([UInt16](/zh/reference/data-types/int-uint)) — 同一查询链中初始查询发起时使用的客户端端口。
 * `interface` ([Enum8(&#39;Unknown&#39; = 0, &#39;TCP&#39; = 1, &#39;HTTP&#39; = 2, &#39;gRPC&#39; = 3, &#39;MySQL&#39; = 4, &#39;PostgreSQL&#39; = 5, &#39;Local&#39; = 6, &#39;TCP&#95;Interserver&#39; = 7, &#39;Prometheus&#39; = 8, &#39;Background&#39; = 9, &#39;ArrowFlight&#39; = 10, &#39;IcebergRESTCatalog&#39; = 11)](/zh/reference/data-types/enum)) — 客户端报告的、发送该查询所使用的接口。如果报告的接口不是该服务器所能识别的接口，则为 `Unknown`。
 * `tls_sni` ([String](/zh/reference/data-types/string)) — 客户端在 TLS 握手的服务器名称指示 (SNI) 扩展中请求的服务器名称，可据此看出客户端访问服务器时所用的主机名。对于分布式查询，该值取自初始查询。如果连接未加密或客户端未发送 SNI，则为空。
+* `tls_version` ([String](/zh/reference/data-types/string)) — 该服务器接收此查询时所用连接上协商确定的 TLS 协议版本，例如 `TLSv1.3`。如果连接未加密，或者并非通过原生 TCP 或 HTTP 接口建立，则为空。与 `tls_sni` 不同，该值不会随分布式查询转发：对于次级查询，它描述的是来自发起服务器的连接。
+* `tls_cipher` ([String](/zh/reference/data-types/string)) — 该服务器接收此查询时所用连接上协商确定的 TLS 密码套件，采用 OpenSSL 表示法，例如 TLS 1.3 的 `TLS_AES_128_GCM_SHA256` 或 TLS 1.2 的 `ECDHE-RSA-AES128-GCM-SHA256`。如果连接未加密，或者并非通过原生 TCP 或 HTTP 接口建立，则为空。与 `tls_version` 一样，该值不会随分布式查询转发：对于次级查询，它描述的是来自发起服务器的连接。
+* `tls_group` ([String](/zh/reference/data-types/string)) — 该服务器接收此查询时所用连接在 TLS 握手密钥交换中使用的组，采用 OpenSSL 表示法，例如 `X25519MLKEM768` 或 `secp384r1`。如果连接未加密、并非通过原生 TCP 或 HTTP 接口建立，或者使用了不涉及组的密钥交换 (例如 TLS 1.2 的 RSA 密钥交换) ，则为空。与 `tls_version` 一样，该值不会随分布式查询转发：对于次级查询，它描述的是来自发起服务器的连接。
 * `os_user` ([String](/zh/reference/data-types/string)) — 运行 clickhouse-client 的操作系统用户名。
 * `client_hostname` ([String](/zh/reference/data-types/string)) — 运行 clickhouse-client 或其他 TCP 客户端的客户端主机名。
 * `client_name` ([String](/zh/reference/data-types/string)) — clickhouse-client 或其他 TCP 客户端的名称。
@@ -53,18 +56,18 @@ import SystemTableCloud from '/snippets/zh/_system_table_cloud.mdx';
 * `total_bytes_approx` ([UInt64](/zh/reference/data-types/int-uint)) — 预计需要读取的数据按存储时大小计算的总字节数 (即表在对象存储中的数据文件大小) 。只有当查询的某个数据源报告该值时才会填充，否则为 0：读取 Delta Lake 表时会报告该值 (参见设置 `delta_lake_report_scan_totals_upfront`) ，分布式处理中的远程服务器也会报告该值。当 `total_rows_approx` 未知时，可使用该值衡量查询进度。该值按整个文件计算，而 `read_bytes` 仅计算所读取列的数据，因此应将其与 `ProfileEvents['ObjectStorageFinishedObjectsBytes']` (即查询已读取完毕的文件大小) 进行比较。
 * `written_rows` ([UInt64](/zh/reference/data-types/int-uint)) — 写入存储的行数。
 * `written_bytes` ([UInt64](/zh/reference/data-types/int-uint)) — 写入存储的字节数。
-* `memory_usage` ([Int64](/zh/reference/data-types/int-uint)) — 查询使用的 RAM 量，可能不包括某些类型的专用内存。
+* `memory_usage` ([Int64](/zh/reference/data-types/int-uint)) — 查询使用的 RAM 量。可能不包括某些类型的专用内存
 * `peak_memory_usage` ([Int64](/zh/reference/data-types/int-uint)) — 当前内存使用量的峰值。
 * `spillable_memory_bytes` ([Int64](/zh/reference/data-types/int-uint)) — 当前可落盘的内存量。
-* `query` ([String](/zh/reference/data-types/string)) — 查询文本。对于 INSERT，不包含待插入的数据。
-* `normalized_query_hash` ([UInt64](/zh/reference/data-types/int-uint)) — 数值哈希值；例如，仅字面量值不同的查询具有相同的哈希值。
-* `query_kind` ([String](/zh/reference/data-types/string)) — 查询类型，例如 SELECT、INSERT 等。
+* `query` ([String](/zh/reference/data-types/string)) — 查询文本。对于 INSERT 查询，不包含待插入的数据。
+* `normalized_query_hash` ([UInt64](/zh/reference/data-types/int-uint)) — 数值型哈希值，仅字面量值不同的查询具有相同的哈希值。
+* `query_kind` ([String](/zh/reference/data-types/string)) — 查询类型，如 SELECT、INSERT 等。
 * `thread_ids` ([Array(UInt64)](/zh/reference/data-types/array)) — 参与此查询的所有线程的标识符列表。
-* `peak_threads_usage` ([UInt64](/zh/reference/data-types/int-uint)) — 同时执行该查询的线程数峰值。
-* `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/zh/reference/data-types/map)) — 此查询的 ProfileEvents。
+* `peak_threads_usage` ([UInt64](/zh/reference/data-types/int-uint)) — 同时执行该查询的最大线程数。
+* `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/zh/reference/data-types/map)) — 针对此查询统计的 ProfileEvents。
 * `Settings` ([Map(LowCardinality(String), LowCardinality(String))](/zh/reference/data-types/map)) — 已修改的用户级设置列表。
 * `current_database` ([String](/zh/reference/data-types/string)) — 当前数据库的名称。
-* `is_internal` ([UInt8](/zh/reference/data-types/int-uint)) — 指示该查询是否为内部执行的辅助查询。
+* `is_internal` ([UInt8](/zh/reference/data-types/int-uint)) — 表示是否为内部执行的辅助查询。
 
 **别名：**
 

@@ -17,13 +17,15 @@ import { CloudOnlyBadge } from "/snippets/pt-BR/components/CloudOnlyBadge/CloudO
 
 Essas configurações estão disponíveis em [system.settings](/pt-BR/reference/system-tables/settings) e são autogeradas a partir do [código-fonte](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-## adaptive_aggregator_combine_arg_min_max {#adaptive_aggregator_combine_arg_min_max}
+## adaptive_aggregator_combine_rows {#adaptive_aggregator_combine_rows}
+
+**Nomes alternativos**: `adaptive_aggregator_combine_arg_min_max`
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração para combinar linhas com a mesma chave no agregador adaptativo quando todas as funções de agregação forem argMax, argMin, max ou min pela mesma coluna."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Renomeada de `adaptive_aggregator_combine_arg_min_max`, que agora é um alias dela, porque a configuração também combina as linhas de outras funções de agregação que, por si só, não precisam delas, como any, count ou uniq de valores repetidos."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "Nova configuração para combinar linhas com a mesma chave no agregador adaptativo quando todas as funções de agregação forem argMax, argMin, max ou min pela mesma coluna. Na época, a configuração se chamava `adaptive_aggregator_combine_arg_min_max`, que agora é um alias dela."}]}]} />
 
-Permite que o agregador adaptativo (consulte `enable_adaptive_aggregator`) combine em uma única linha as linhas com a mesma chave que chegam próximas umas das outras, quando todas as funções de agregação forem `argMax`, `argMin`, `argAndMax`, `argAndMin`, `max` ou `min` pela mesma coluna do tipo inteiro, `Decimal32`, `Decimal64`, data, hora, `Enum` ou `IPv4`, opcionalmente com `any` e `count`. Com isso, consultas de desduplicação como `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` usam menos memória e, muitas vezes, são executadas mais rapidamente, sobretudo quando a tabela está ordenada pela chave ou por tempo. Os resultados são os mesmos, exceto por qual linha, dentre várias com o mesmo valor de ordenação, é retornada por `argMax` ou `argMin`, e por qual linha fornece o valor de `any`: pode ser a linha selecionada por `argMax` ou `argMin`. De todo modo, a agregação paralela não define nenhum dos dois.
+Permite que o agregador adaptativo (consulte `enable_adaptive_aggregator`) combine em uma única linha as linhas com a mesma chave que chegam próximas umas das outras, quando as funções de agregação permitem isso, como é o caso de `argMax`, `argMin`, `max`, `min`, `any`, `count` e `uniq`. Com isso, consultas de desduplicação como `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` usam menos memória e, muitas vezes, são executadas mais rapidamente, sobretudo quando a tabela está ordenada pela chave ou por tempo. Os resultados são os mesmos, exceto por qual linha, dentre várias com o mesmo valor de ordenação, é retornada por `argMax` ou `argMin`, e por qual linha fornece o valor de `any`: pode ser a linha selecionada por `argMax` ou `argMin`. De todo modo, a agregação paralela não define nenhum dos dois. Um `GROUP BY` sem funções de agregação, ou com `count` como única função, não mantém nenhum valor das linhas; portanto, o agregador adaptativo combina suas linhas com a mesma chave independentemente do valor desta configuração.
 
 ## adaptive_aggregator_disable_thaw {#adaptive_aggregator_disable_thaw}
 
@@ -566,6 +568,46 @@ INSERT INTO tab SELECT number, number / 50 FROM numbers(100, 100) SETTINGS exclu
 ALTER TABLE tab MATERIALIZE INDEX idx_a; -- this query can be used to explicitly materialize the index
 
 SET exclude_materialize_skip_indexes_on_insert = DEFAULT; -- reset setting to default
+```
+
+## exclude_materialize_statistics_on_insert {#exclude_materialize_statistics_on_insert}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": ""},{"label": "Nova configuração. Exclui as colunas fornecidas da materialização de estatísticas durante operações INSERT"}]}]} />
+
+Impede que as estatísticas das colunas especificadas sejam construídas e armazenadas durante operações INSERT. As estatísticas das colunas excluídas continuarão sendo construídas e armazenadas [durante a mesclagem](/pt-BR/reference/settings/merge-tree-settings/materialize#materialize_statistics_on_merge) ou por meio de uma consulta explícita
+[MATERIALIZE STATISTICS](/pt-BR/reference/statements/alter/statistics).
+
+A configuração se aplica tanto a estatísticas declaradas explicitamente (cláusula `STATISTICS`) quanto a estatísticas criadas implicitamente (por meio da configuração
+[auto&#95;statistics&#95;types](/pt-BR/reference/settings/merge-tree-settings/other#auto_statistics_types)).
+
+O valor é uma lista de nomes de colunas separados por vírgula. Os espaços ao redor das vírgulas são opcionais: `'a,b'` e `'a, b'` representam a mesma lista.
+Nomes de colunas que contenham ponto, vírgula, espaço ou outro caractere especial devem ser escritos entre crases ou como um literal de string.
+Nomes de colunas desconhecidos são ignorados. A lista só é interpretada quando o INSERT constrói estatísticas.
+
+Exemplo:
+
+```sql
+CREATE TABLE tab
+(
+    a UInt64,
+    b UInt64,
+    c String
+)
+ENGINE = MergeTree ORDER BY a
+SETTINGS auto_statistics_types = 'basic';
+
+SET exclude_materialize_statistics_on_insert = 'b'; -- inserted parts get no statistics for `b`
+--SET exclude_materialize_statistics_on_insert = 'b, c'; -- neither column would get statistics on insert
+
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100); -- only `a` and `c` get statistics
+
+-- since it is a session setting it can be set on a per-query level
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100, 100)
+SETTINGS exclude_materialize_statistics_on_insert = 'c';
+
+ALTER TABLE tab MATERIALIZE STATISTICS b; -- this query can be used to explicitly materialize statistics
+
+SET exclude_materialize_statistics_on_insert = DEFAULT; -- reset setting to default
 ```
 
 ## execute_exists_as_scalar_subquery {#execute_exists_as_scalar_subquery}
@@ -1473,7 +1515,7 @@ Não permita alterar a própria configuração `readonly` quando `readonly = 1`:
 
 Para fins de teste. Antes de cada consulta, executa `DETACH` e, em seguida, `ATTACH` em cada tabela do banco de dados atual com esta probabilidade, independentemente das tabelas usadas pela consulta e do tipo dela.
 
-Somente tabelas de bancos de dados `Atomic` e `Ordinary` são reanexadas, com exceção do banco de dados `system`. São ignorados: tabelas que mantêm seus dados apenas em memória (`Memory`, `Buffer`, `Set` e `Join` com `persistent = 0`), dicionários, tabelas com bloqueios de ação (por exemplo, após `SYSTEM STOP MERGES`), tabelas em uso no momento por outra consulta ou DDL e tabelas nas quais o próprio usuário não tem permissão para executar `DETACH` e `ATTACH`. As tabelas de uma visão materializada ou de um alias com bloqueios de ação também são ignoradas. Nenhuma tabela é reanexada dentro de uma transação. Apenas as consultas iniciais são afetadas; as internas e as secundárias, não.
+Somente tabelas de bancos de dados `Atomic` e `Ordinary` são reanexadas, com exceção do banco de dados `system`. São ignorados: tabelas que mantêm seus dados apenas em memória (`Memory`, `Buffer`, `Set` e `Join` com `persistent = 0`), dicionários, tabelas com bloqueios de ação (por exemplo, após `SYSTEM STOP MERGES`), tabelas em uso no momento por outra consulta ou DDL, as tabelas temporárias de um `CREATE ... AS SELECT` ou `CREATE OR REPLACE` em execução e tabelas nas quais o próprio usuário não tem permissão para executar `DETACH` e `ATTACH`. As tabelas de uma visão materializada ou de um alias com bloqueios de ação também são ignoradas. Nenhuma tabela é reanexada dentro de uma transação. Apenas as consultas iniciais são afetadas; as internas e as secundárias, não.
 
 Valores possíveis:
 

@@ -281,7 +281,7 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Например, если установить значение `0.6`, `ORDER BY` сможет использовать `60%` доступной памяти (в пределах `max_memory_usage` запроса и ограничений для server/user/merges) в начале выполнения, после чего начнёт использовать внешнюю сортировку. Кэш страниц в пространстве пользователя сверх `page_cache_min_size` учитывается как доступная память.
 
-Обратите внимание, что ограничение `max_bytes_before_external_sort` по-прежнему действует: сброс на диск выполняется только в том случае, если блок сортировки превышает `max_bytes_before_external_sort`.
+Обратите внимание, что ограничение `max_bytes_before_external_sort` по-прежнему действует: сброс на диск выполняется только в том случае, если блок сортировки превышает `max_bytes_before_external_sort`, кроме случая, когда задана настройка `min_bytes_before_external_sort`.
 
 ## max_bytes_to_read {#max_bytes_to_read}
 

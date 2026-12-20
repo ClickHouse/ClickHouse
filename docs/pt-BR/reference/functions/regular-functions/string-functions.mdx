@@ -669,10 +669,20 @@ SELECT compareSubstrings('Saxony', 'Anglo-Saxon', 0, 6, 5) AS result
 
 Introduzido em: v1.1.0
 
-Concatena os argumentos especificados.
+Concatena os argumentos fornecidos.
 
-Argumentos que não são dos tipos [`String`](/pt-BR/reference/data-types/string) ou [`FixedString`](/pt-BR/reference/data-types/fixedstring) são convertidos em strings usando a serialização padrão.
-Como isso reduz o desempenho, não é recomendável usar argumentos diferentes de String/FixedString.
+Argumentos que não são dos tipos [`String`](/pt-BR/reference/data-types/string) ou [`FixedString`](/pt-BR/reference/data-types/fixedstring) são convertidos em strings usando sua serialização padrão.
+Como isso reduz o desempenho, não é recomendado usar argumentos que não sejam String/FixedString.
+
+Quando há dois ou mais argumentos e todos são arrays, mapas ou tuplas, eles são concatenados da mesma forma que em [`arrayConcat`](/pt-BR/reference/functions/regular-functions/array-functions#arrayConcat), [`mapConcat`](/pt-BR/reference/functions/regular-functions/tuple-map-functions#mapConcat) e [`tupleConcat`](/pt-BR/reference/functions/regular-functions/tuple-functions#tupleConcat).
+
+A partir da versão 27.1, quando o primeiro argumento é um array ou uma tupla, os demais argumentos são acrescentados a ele:
+
+* Se o primeiro argumento for um array, todos os outros arrays são concatenados a ele, e cada um dos demais valores se torna um elemento.
+* Se o primeiro argumento for uma tupla, todas as outras tuplas são concatenadas a ela, e cada um dos demais valores se torna um elemento.
+
+Os elementos adicionados a um array devem ter um supertipo comum com os elementos dos arrays.
+Com a configuração [`function_concat_appends_elements_to_arrays_and_tuples`](/pt-BR/reference/settings/session-settings#function_concat_appends_elements_to_arrays_and_tuples) definida como `0`, esses argumentos são convertidos em strings, como nas versões anteriores.
 
 **Sintaxe**
 
@@ -682,11 +692,11 @@ concat([s1, s2, ...])
 
 **Argumentos**
 
-* `s1, s2, ...` — Qualquer número de valores de tipo arbitrário. [`Any`](/pt-BR/reference/data-types/index)
+* `s1, s2, ...` — Qualquer quantidade de valores de tipo arbitrário. [`Any`](/pt-BR/reference/data-types/index)
 
 **Valor retornado**
 
-Retorna a String resultante da concatenação dos argumentos. Se algum dos argumentos for `NULL`, a função retorna `NULL`. Se não houver argumentos, retorna uma string vazia. [`Nullable(String)`](/pt-BR/reference/data-types/nullable)
+Retorna a String criada pela concatenação dos argumentos. Se algum dos argumentos for `NULL`, a função retorna `NULL`. Se não houver argumentos, retorna uma string vazia. Retorna um array, um mapa ou uma tupla nos casos descritos acima, em que um `NULL` adicionado como elemento não torna o resultado `NULL`. [`Nullable(String)`](/pt-BR/reference/data-types/nullable) ou [`Array(T)`](/pt-BR/reference/data-types/array) ou [`Map(K, V)`](/pt-BR/reference/data-types/map) ou [`Tuple(T1, T2, ...)`](/pt-BR/reference/data-types/tuple)
 
 **Exemplos**
 
@@ -712,6 +722,30 @@ SELECT concat(42, 144)
 ┌─concat(42, 144)─┐
 │ 42144           │
 └─────────────────┘
+```
+
+**Adicionar um elemento a um array**
+
+```sql title=Query
+SELECT [1, 2] || 3
+```
+
+```response title=Response
+┌─concat([1, 2], 3)─┐
+│ [1,2,3]           │
+└───────────────────┘
+```
+
+**Adicionando um elemento a uma tupla**
+
+```sql title=Query
+SELECT (1, 2) || 3
+```
+
+```response title=Response
+┌─concat((1, 2), 3)─┐
+│ (1,2,3)           │
+└───────────────────┘
 ```
 
 ## concatAssumeInjective {#concatAssumeInjective}

@@ -463,7 +463,7 @@ Activé par défaut.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.4"},{"label": "1"},{"label": "Ignorer les champs inutiles sans les analyser. Son activation peut faire qu’aucune exception ne soit levée pour des chaînes JSON au format invalide ou contenant des champs dupliqués"}]}]} />
 
-Ignorer les champs inutiles sans les analyser. Son activation peut faire qu’aucune exception ne soit levée pour des chaînes JSON au format invalide ou contenant des champs dupliqués
+Ignorer les champs inutiles sans les analyser. Son activation peut faire qu’aucune exception ne soit levée pour des chaînes JSON au format invalide ou contenant des champs dupliqués. Ce paramètre n’a aucun effet lorsque `input_format_skip_unknown_fields` est désactivé.
 
 ## input_format_json_infer_array_of_dynamic_from_array_of_different_types {#input_format_json_infer_array_of_dynamic_from_array_of_different_types}
 
@@ -1152,6 +1152,8 @@ Active ou désactive l’omission des occurrences répétées d’un champ au se
 
 Lorsque ce paramètre est activé, un champ qui apparaît plusieurs fois dans une ligne conserve sa première valeur et ses autres occurrences sont ignorées, au lieu de lever l’exception `Duplicate field found`. L’inférence de schéma infère alors le type de ce champ à partir de sa première valeur.
 
+Lorsque `input_format_json_ignore_unnecessary_fields` et `input_format_skip_unknown_fields` sont activés (comportement par défaut), `JSONEachRow` ne vérifie pas les champs qui suivent une fois toutes les colonnes d’une ligne lues ; un champ répété à cet endroit est donc ignoré même lorsque ce paramètre est désactivé.
+
 Formats pris en charge :
 
 * `JSONEachRow` et les formats qui lisent les objets JSON de la même manière (`JSONStringsEachRow`, `JSONObjectEachRow`, les lignes de `JSON`), y compris les champs imbriqués lus avec `input_format_import_nested_json`
@@ -1188,6 +1190,14 @@ Valeurs possibles :
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": ""},{"label": "Nouveau paramètre pour le format d'entrée `SQLite` : le nom de la table à lire."}]}]} />
 
 Nom de la table de l&#39;entrée SQLite dans laquelle lire les données. Si ce paramètre est vide, la première table de la base de données SQLite est utilisée.
+
+## input_format_text_batch_parsing {#input_format_text_batch_parsing}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Nouveau paramètre. Les données aux formats `CSV` et `TabSeparated` sont analysées par batch de lignes, ce qui est plus rapide."}]}]} />
+
+Analyse les données des familles de formats `CSV` et `TabSeparated` par batch de lignes : les limites de tous les champs des quelques dizaines de lignes suivantes sont d&#39;abord déterminées, puis les valeurs sont converties colonne par colonne. Cette méthode est plus rapide qu&#39;une analyse champ par champ. Les données analysées et les erreurs ne dépendent pas de ce paramètre.
 
 ## input_format_try_infer_dates {#input_format_try_infer_dates}
 

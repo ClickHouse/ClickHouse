@@ -75,7 +75,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 * `rabbitmq_max_block_size` - عدد الـ صفوف التي تُجمع قبل `flush` البيانات من RabbitMQ. القيمة الافتراضية: [max&#95;insert&#95;block&#95;size](/ar/reference/settings/session-settings/max-insert#max_insert_block_size).
 * `rabbitmq_flush_interval_ms` - `timeout` الخاص بعملية `flush` البيانات من RabbitMQ. القيمة الافتراضية: [stream&#95;flush&#95;interval&#95;ms](/ar/reference/settings/session-settings/stream#stream_flush_interval_ms).
 * `rabbitmq_queue_settings_list` - يتيح ضبط إعدادات RabbitMQ عند إنشاء قائمة انتظار. الإعدادات المتاحة: `x-max-length` و`x-max-length-bytes` و`x-message-ttl` و`x-expires` و`x-priority` و`x-max-priority` و`x-overflow` و`x-dead-letter-exchange` و`x-queue-type`. يتم تمكين الإعداد `durable` تلقائيًا للـ قائمة انتظار.
-* `rabbitmq_address` - عنوان الـ اتصال: `amqp(s)://user:password@host:port/vhost`. استخدم هذا الإعداد أو `rabbitmq_host_port`؛ وإذا تم ضبط كليهما، فسيُستخدم `rabbitmq_address`. يتم التحقق من مضيفه ومنفذه مقابل [remote&#95;url&#95;allow&#95;hosts](/ar/reference/settings/server-settings/settings/remote#remote_url_allow_hosts).
+* `rabbitmq_address` - عنوان الـ اتصال: `amqp(s)://user:password@host:port/vhost`. استخدم هذا الإعداد أو `rabbitmq_host_port`؛ وإذا تم ضبط كليهما، فسيُستخدم `rabbitmq_address`. يتم التحقق من مضيفه ومنفذه مقابل [remote&#95;url&#95;allow&#95;hosts](/ar/reference/settings/server-settings/settings/remote#remote_url_allow_hosts). يُستخدم اسم المستخدم وكلمة المرور والمضيف الافتراضي (vhost) كما هي مكتوبة، دون فك ترميز النسبة المئوية (percent-decoding).
 * `rabbitmq_vhost` - ‏RabbitMQ vhost. القيمة الافتراضية: `'/'`.
 * `rabbitmq_ca_file` - مسار ملف يحتوي على شهادات جهات إصدار الشهادات الموثوقة، ويُستخدم للتحقق من شهادة الخادم. راجع [اتصال SSL](#ssl-connection). متاح بدءًا من الإصدار 27.1.
 * `rabbitmq_client_cert_file` - مسار شهادة العميل التي تُقدَّم إلى الخادم. يتطلب `rabbitmq_client_key_file`. راجع [اتصال SSL](#ssl-connection). متاح بدءًا من الإصدار 27.1.
@@ -183,14 +183,14 @@ CREATE TABLE queue (
 
 ## الوصف {#description}
 
-لا يُعد `SELECT` مفيدًا كثيرًا لقراءة الرسائل (إلا لأغراض Debug)، لأن كل رسالة لا يمكن قراءتها إلا مرة واحدة. والأكثر عملية هو إنشاء مسارات في الوقت الفعلي باستخدام [العروض المُجسَّدة](/ar/reference/statements/create/view). وللقيام بذلك:
+لا يُعد `SELECT` مفيدًا كثيرًا لقراءة الرسائل (إلا لأغراض Debug)، لأن كل رسالة لا يمكن قراءتها إلا مرة واحدة. والأكثر عملية هو إنشاء مسارات في الوقت الفعلي باستخدام [العروض المُجسَّدة](/ar/reference/statements/create/view). وللقيام بذلك:
 
 1. استخدم المحرّك لإنشاء مستهلك RabbitMQ واعتبره تدفق بيانات.
 2. أنشئ جدولًا بالبنية المطلوبة.
-3. أنشئ عرضًا مُجسَّدًا يحوّل البيانات من المحرّك ويضعها في جدول أُنشئ مسبقًا.
+3. أنشئ عرضًا مُجسَّدًا يحوّل البيانات من المحرّك ويضعها في جدول أُنشئ مسبقًا.
 
 عند ربط `MATERIALIZED VIEW` بالمحرّك، يبدأ في جمع البيانات في الخلفية. يتيح لك ذلك الاستمرار في تلقي الرسائل من RabbitMQ وتحويلها إلى الصيغة المطلوبة باستخدام `SELECT`.
-يمكن لجدول RabbitMQ واحد أن يحتوي على أي عدد تريده من العروض المُجسَّدة.
+يمكن لجدول RabbitMQ واحد أن يحتوي على أي عدد تريده من العروض المُجسَّدة.
 
 يمكن توجيه البيانات استنادًا إلى `rabbitmq_exchange_type` و`rabbitmq_routing_key_list` المحددَين.
 لا يمكن أن يوجد أكثر من exchange واحد لكل جدول. ويمكن مشاركة exchange واحد بين عدة جداول، مما يتيح التوجيه إلى عدة جداول في الوقت نفسه.
@@ -208,6 +208,7 @@ CREATE TABLE queue (
 * للسماح لجداول مختلفة بمشاركة قوائم الانتظار، بحيث يمكن تسجيل عدة مستهلكين لقوائم الانتظار نفسها، مما يحسن الأداء. وعند استخدام الإعدادين `rabbitmq_num_consumers` و/أو `rabbitmq_num_queues`، تتحقق المطابقة التامة لقوائم الانتظار إذا كانت هذه المعلمات متماثلة.
 * لإتاحة استعادة القراءة من قوائم انتظار durable محددة عندما لا تكون كل الرسائل قد استُهلكت بنجاح. لاستئناف الاستهلاك من قائمة انتظار واحدة محددة، اضبط اسمها في الإعداد `rabbitmq_queue_base` ولا تحدد `rabbitmq_num_consumers` و`rabbitmq_num_queues` (القيمة الافتراضية هي 1). ولاستئناف الاستهلاك من جميع قوائم الانتظار التي أُعلنت لجدول محدد، ما عليك سوى تحديد الإعدادات نفسها: `rabbitmq_queue_base` و`rabbitmq_num_consumers` و`rabbitmq_num_queues`. افتراضيًا، ستكون أسماء قوائم الانتظار فريدة لكل جدول.
 * لإعادة استخدام قوائم الانتظار لأنها مُعلنة كـ durable ولا تُحذف تلقائيًا. (يمكن حذفها عبر أي أداة من أدوات RabbitMQ CLI.)
+* لإتاحة إعادة تسمية الجدول أو قاعدة البيانات التي ينتمي إليها. منذ الإصدار 26.12، لا يمكن إعادة تسمية جدول لم يُحدَّد له `rabbitmq_queue_base`، لأن أسماء قوائم الانتظار والـ exchanges الخاصة به مشتقة من اسمي قاعدة البيانات والجدول. ويشمل ذلك `EXCHANGE TABLES` و`RENAME DATABASE` و`CREATE OR REPLACE TABLE`.
 
 لتحسين الأداء، تُجمَّع الرسائل المستلمة في كتل بحجم [max&#95;insert&#95;block&#95;size](/ar/reference/settings/session-settings/max-insert#max_insert_block_size). وإذا لم تتشكّل الكتلة خلال [stream&#95;flush&#95;interval&#95;ms](/ar/reference/settings/session-settings/stream#stream_flush_interval_ms) مللي ثانية، فستُفرَّغ البيانات إلى الجدول بغض النظر عن اكتمال الكتلة. وقد تنتهي الكتلة أيضًا قبل اكتمالها عند استنفاد نافذة الجلب المسبق (prefetch) لدى الوسيط.
 
@@ -218,7 +219,7 @@ CREATE TABLE queue (
 
 بالنسبة إلى استعلام الإدراج، توجد بيانات وصفية للرسالة تُضاف لكل رسالة منشورة: `messageID` والعلامة `republished` (تكون قيمته true إذا نُشرت أكثر من مرة) — ويمكن الوصول إليهما عبر headers الرسالة.
 
-لا تستخدم الجدول نفسه لعمليات إدراج والعروض المُجسَّدة.
+لا تستخدم الجدول نفسه لعمليات إدراج والعروض المُجسَّدة.
 
 مثال:
 

@@ -22,6 +22,14 @@ El procesamiento aproximado de consultas puede ser útil en los siguientes casos
   Solo puede usar muestreo con tablas de la familia [MergeTree](/es/reference/engines/table-engines/mergetree-family/mergetree), y solo si la expresión de muestreo se especificó durante la creación de la tabla (consulte [motor MergeTree](/es/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-creating-a-table)).
 </Note>
 
+A partir de la versión 27.1, un `SAMPLE` especificado en una vista se aplica a la tabla que lee cada `SELECT` de la vista. Esa tabla debe admitir muestreo, como se indicó anteriormente. Una vista no admite muestreo si:
+
+* un `SELECT` de la vista tiene un `JOIN`, una subconsulta en `FROM`, su propio `SAMPLE` o ninguna tabla;
+* la vista usa `INTERSECT` o `EXCEPT`;
+* la vista es `SQL SECURITY NONE`, o `SQL SECURITY DEFINER` y la lee un usuario distinto de su definidor.
+
+Las versiones anteriores ignoraban `SAMPLE` en una vista, salvo que la vista fuera un `SELECT` simple de una única tabla `Distributed`.
+
 A continuación se enumeran las características del muestreo de datos:
 
 * El muestreo de datos es un mecanismo determinista. El resultado de la misma consulta `SELECT .. SAMPLE` siempre es el mismo.
@@ -36,9 +44,7 @@ Para la cláusula `SAMPLE` se admite la siguiente sintaxis:
 | `SAMPLE n`                     | Aquí, `n` es un entero suficientemente grande. La consulta se ejecuta sobre una muestra de al menos `n` filas (pero no significativamente más que eso). Por ejemplo, `SAMPLE 10000000` ejecuta la consulta sobre un mínimo de 10 000 000 filas. [Más información](#sample-n) |
 | `SAMPLE k OFFSET m`            | Aquí, `k` y `m` son números entre 0 y 1. La consulta se ejecuta sobre una muestra de una fracción `k` de los datos. Los datos utilizados para la muestra se desplazan en una fracción `m`. [Más información](#sample-k-offset-m)                                             |
 
-<div id="sample-k">
-  ## SAMPLE K
-</div>
+## SAMPLE K {#sample-k}
 
 Aquí, `k` es un número entre 0 y 1 (se admiten tanto la notación fraccionaria como la decimal). Por ejemplo, `SAMPLE 1/2` o `SAMPLE 0.5`.
 
@@ -58,9 +64,7 @@ ORDER BY PageViews DESC LIMIT 1000
 
 En este ejemplo, la consulta se ejecuta sobre una muestra del 0.1 (10%) de los datos. Los valores de las funciones de agregación no se corrigen automáticamente, por lo que, para obtener un resultado aproximado, el valor de `count()` se multiplica manualmente por 10.
 
-<div id="sample-n">
-  ## SAMPLE N
-</div>
+## SAMPLE N {#sample-n}
 
 Aquí, `n` es un entero lo bastante grande. Por ejemplo, `SAMPLE 10000000`.
 
@@ -96,9 +100,7 @@ FROM visits
 SAMPLE 10000000
 ```
 
-<div id="sample-k-offset-m">
-  ## SAMPLE K OFFSET M
-</div>
+## SAMPLE K OFFSET M {#sample-k-offset-m}
 
 Aquí, `k` y `m` son números entre 0 y 1. A continuación se muestran ejemplos.
 

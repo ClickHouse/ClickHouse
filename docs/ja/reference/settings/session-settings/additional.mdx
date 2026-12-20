@@ -84,6 +84,8 @@ SETTINGS additional_table_filters = {'table_1': 'x != 2'}
 └───┴──────┘
 ```
 
+バージョン 27.1 以降、認証情報を含むテーブル関数 (`SHOW CREATE` では `[HIDDEN]` と表示されます) をクエリ内で使用しているビューでは、その内部でフィルタが適用されません。
+
 `SQL SECURITY DEFINER` または `NONE` を使用するビューを介して読み取られるテーブルに対するフィルタは、ビュー内では適用されません。
 
 <Warning>

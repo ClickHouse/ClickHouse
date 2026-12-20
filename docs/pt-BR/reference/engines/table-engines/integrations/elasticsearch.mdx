@@ -16,7 +16,7 @@ O motor `Elasticsearch` permite ler documentos de um índice no [Elasticsearch](
 
 O motor é read-only. Os documentos são obtidos em páginas por meio da API `_search`, usando um [ponto no tempo](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results#search-after) para que a consulta enxergue um snapshot consistente do índice, mesmo enquanto ele estiver sendo modificado.
 
-É necessário usar o Elasticsearch 7.12 ou posterior, pois o motor depende da API de ponto no tempo e do campo de ordenação `_shard_doc`. O OpenSearch não é suportado, já que não possui o campo `_shard_doc`. Servidores mais antigos rejeitam a primeira requisição com um erro.
+É necessário usar o Elasticsearch 7.12 ou posterior, pois o motor depende da API de ponto no tempo e do campo de ordenação `_shard_doc`. O OpenSearch não é suportado, já que não possui o campo `_shard_doc`. Servidores mais antigos rejeitam a primeira requisição com um erro. Cada leitura obtém a versão do Elasticsearch por meio de uma requisição `GET /`, o que exige o privilégio de cluster correspondente: sem ele, a leitura de um índice grande no Elasticsearch 8.2 ou posterior pode ficar muito lenta. Consulte as [limitações da função de tabela `elasticsearch`](/pt-BR/reference/functions/table-functions/elasticsearch#limitations).
 
 ## Criando uma tabela {#creating-a-table}
 

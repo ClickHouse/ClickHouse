@@ -50,9 +50,7 @@ FROM table
 |> AGGREGATE count() AS c GROUP BY y
 ```
 
-<div id="final-modifier">
-  ## Modificador FINAL
-</div>
+## Modificador FINAL {#final-modifier}
 
 Cuando se especifica `FINAL`, ClickHouse fusiona por completo los datos antes de devolver el resultado. Esto también aplica todas las transformaciones de datos que se producen durante las fusiones del motor de tabla correspondiente.
 
@@ -64,11 +62,11 @@ Se aplica al seleccionar datos de tablas que usan los siguientes motores de tabl
 * `CollapsingMergeTree`
 * `VersionedCollapsingMergeTree`
 
+A partir de la versión 27.1, `FINAL` escrito sobre una vista se aplica a las tablas que lee la consulta de la vista, igual que el parámetro de configuración [final](/es/reference/settings/session-settings/other#final). Las versiones anteriores lo ignoraban, salvo que la vista fuera un `SELECT` simple de una única tabla `Distributed`.
+
 Las consultas `SELECT` con `FINAL` se ejecutan en paralelo. La configuración [max&#95;final&#95;threads](/es/reference/settings/session-settings/max#max_final_threads) limita el número de hilos utilizados.
 
-<div id="drawbacks">
-  ### Desventajas
-</div>
+### Desventajas {#drawbacks}
 
 Las consultas que usan `FINAL` se ejecutan ligeramente más lento que consultas similares que no usan `FINAL` porque:
 
@@ -81,9 +79,7 @@ Como alternativa a usar `FINAL`, a veces es posible utilizar consultas distintas
 
 `FINAL` puede aplicarse automáticamente mediante la configuración [FINAL](/es/reference/settings/session-settings/other#final) a todas las tablas de una consulta usando una sesión o un perfil de usuario.
 
-<div id="example-usage">
-  ### Ejemplo de uso
-</div>
+### Ejemplo de uso {#example-usage}
 
 Uso de la palabra clave `FINAL`
 
@@ -104,9 +100,7 @@ SET final = 1;
 SELECT x, y FROM mytable WHERE x > 1;
 ```
 
-<div id="aliases-and-final">
-  ### Alias y FINAL
-</div>
+### Alias y FINAL {#aliases-and-final}
 
 Cuando una tabla tiene un alias, `FINAL` va después del alias. Esto se aprecia con mayor claridad en las consultas de [`JOIN`](/es/reference/statements/select/join), donde las tablas suelen llevar alias:
 
@@ -118,9 +112,7 @@ INNER JOIN table2 AS t2 FINAL ON t1.id = t2.id;
 
 `FINAL` es un modificador de la referencia de tabla, por lo que debe ir después de la expresión completa `table [AS alias]`. Colocarlo antes del alias (`FROM table1 FINAL AS t1`) es un error de sintaxis.
 
-<div id="implementation-details">
-  ## Detalles de implementación
-</div>
+## Detalles de implementación {#implementation-details}
 
 Si se omite la cláusula `FROM`, los datos se leerán de la tabla `system.one`.
 La tabla `system.one` contiene exactamente una fila (esta tabla cumple la misma función que la tabla DUAL de otros DBMS).

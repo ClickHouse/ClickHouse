@@ -87,6 +87,8 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name AS table_function()
 
 Cria uma tabela com o mesmo resultado da [função de tabela](/pt-BR/reference/functions/table-functions/index) especificada. A tabela criada também funcionará da mesma forma que a função de tabela correspondente.
 
+A partir da versão 27.1, uma tabela criada com `AS merge(...)` é armazenada como uma tabela do motor `Merge`. `SHOW CREATE TABLE` exibe a forma com `ENGINE`. A configuração do servidor `create_table_as_table_function_with_engine` preserva o comportamento anterior.
+
 ### Criar uma tabela com uma consulta SELECT {#from-select-query}
 
 ```sql

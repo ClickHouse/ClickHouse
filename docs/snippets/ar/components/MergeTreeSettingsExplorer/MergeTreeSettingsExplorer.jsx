@@ -214,10 +214,11 @@ const MergeTreeSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "exclude_*",
-      count: 2,
+      count: 3,
       settings: [
         { name: "exclude_deleted_rows_for_part_size_in_merge", path: "/exclude#exclude_deleted_rows_for_part_size_in_merge", default: "0" },
-        { name: "exclude_materialize_skip_indexes_on_merge", path: "/exclude#exclude_materialize_skip_indexes_on_merge", default: '""' }
+        { name: "exclude_materialize_skip_indexes_on_merge", path: "/exclude#exclude_materialize_skip_indexes_on_merge", default: '""' },
+        { name: "exclude_materialize_statistics_on_merge", path: "/exclude#exclude_materialize_statistics_on_merge", default: '""' }
       ],
       children: []
     },

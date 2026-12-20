@@ -16,7 +16,7 @@ import { BetaBadge } from "/snippets/ja/components/BetaBadge/BetaBadge.jsx";
 
 このエンジンは読み取り専用です。ドキュメントは `_search` API によってページ単位でフェッチされます。その際に [point in time](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results#search-after) (特定の時点) を使用するため、インデックスが変更されている最中でも、クエリはインデックスの一貫したスナップショットを参照できます。
 
-Elasticsearch 7.12 以降が必要です。このエンジンは point in time API と `_shard_doc` ソートフィールドを利用しているためです。OpenSearch には `_shard_doc` フィールドが存在しないため、サポートされていません。これより古いバージョンのサーバーでは、最初のリクエストがエラーとなり拒否されます。
+Elasticsearch 7.12 以降が必要です。このエンジンは point in time API と `_shard_doc` ソートフィールドを利用しているためです。OpenSearch には `_shard_doc` フィールドが存在しないため、サポートされていません。これより古いバージョンのサーバーでは、最初のリクエストがエラーとなり拒否されます。読み取りのたびに `GET /` リクエストで Elasticsearch のバージョンを取得するため、対応するクラスター権限が必要です。この権限がない場合、Elasticsearch 8.2 以降で大きなインデックスを読み取ると、非常に遅くなることがあります。詳しくは [`elasticsearch` テーブル関数の制限事項](/ja/reference/functions/table-functions/elasticsearch#limitations)を参照してください。
 
 ## テーブルの作成 {#creating-a-table}
 

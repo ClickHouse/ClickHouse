@@ -33,7 +33,12 @@ import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHi
 
 启用后，合并操作会为新的 parts 构建并存储统计信息。
 否则，这些统计信息可通过显式执行 [MATERIALIZE STATISTICS](/zh/reference/statements/alter/statistics)
-或[在 INSERT 时](/zh/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert)创建/存储
+或[在 INSERT 时](/zh/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert)创建/存储。
+
+变更不受此设置影响。重写某一列的变更 (例如 `ALTER TABLE ... UPDATE`) 会为该列构建统计信息；重写整个分片的变更 (例如 `ALTER TABLE ... DELETE` 或针对紧凑数据分片的变更)
+则会为所有列构建统计信息。
+
+如需更细粒度的控制，另请参见 [exclude&#95;materialize&#95;statistics&#95;on&#95;merge](/zh/reference/settings/merge-tree-settings/exclude#exclude_materialize_statistics_on_merge)。
 
 ## materialize_ttl_recalculate_only {#materialize_ttl_recalculate_only}
 

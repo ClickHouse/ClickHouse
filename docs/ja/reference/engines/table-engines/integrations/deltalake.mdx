@@ -163,6 +163,8 @@ Delta Lake への書き込みは、既定では無効になっているベータ
   書き込みは S3 と GCS でサポートされており、Azure ではバージョン 26.9 以降でサポートされています。
 </Note>
 
+バージョン 26.12 以降では、`INSERT` は `delta.checkpointInterval` 回 (既定値は 10) のコミットごとにチェックポイントを書き込みます。そのため、テーブルの読み取り時にログ全体を再適用する必要はありません。
+
 ### データキャッシュ {#data-cache}
 
 `Delta Lake` テーブルエンジンおよびテーブル関数は、`S3`、`AzureBlobStorage`、`HDFS` ストレージと同様に、データキャッシュをサポートしています。詳細は [&quot;S3テーブルエンジン&quot;](/ja/reference/engines/table-engines/integrations/s3#data-cache) を参照してください。

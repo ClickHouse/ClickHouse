@@ -50,9 +50,7 @@ FROM table
 |> AGGREGATE count() AS c GROUP BY y
 ```
 
-<div id="final-modifier">
-  ## FINAL 修饰符
-</div>
+## FINAL 修饰符 {#final-modifier}
 
 指定 `FINAL` 时，ClickHouse 会在返回结果前将数据完全合并。对于给定的表引擎，这还会执行所有在合并过程中发生的数据转换。
 
@@ -64,11 +62,11 @@ FROM table
 * `CollapsingMergeTree`
 * `VersionedCollapsingMergeTree`
 
+从 27.1 版本开始，对视图使用的 `FINAL` 会作用于该视图查询所读取的表，效果与 [final](/zh/reference/settings/session-settings/other#final) 设置相同。在更早的版本中，该修饰符会被忽略，除非该视图只是对单个 `Distributed` 表执行简单的 `SELECT`。
+
 带有 `FINAL` 的 `SELECT` 查询会并行执行。[max&#95;final&#95;threads](/zh/reference/settings/session-settings/max#max_final_threads) 设置会限制使用的线程数。
 
-<div id="drawbacks">
-  ### 缺点
-</div>
+### 缺点 {#drawbacks}
 
 使用 `FINAL` 的查询比不使用 `FINAL` 的类似查询执行速度略慢，原因如下：
 
@@ -81,9 +79,7 @@ FROM table
 
 还可以通过会话或用户 profile，使用 [FINAL](/zh/reference/settings/session-settings/other#final) 设置将 `FINAL` 自动应用于查询中的所有表。
 
-<div id="example-usage">
-  ### 示例用法
-</div>
+### 示例用法 {#example-usage}
 
 `FINAL` 关键字的用法
 
@@ -104,9 +100,7 @@ SET final = 1;
 SELECT x, y FROM mytable WHERE x > 1;
 ```
 
-<div id="aliases-and-final">
-  ### 别名和 FINAL
-</div>
+### 别名和 FINAL {#aliases-and-final}
 
 当表使用别名时，`FINAL` 应放在别名之后。在 [`JOIN`](/zh/reference/statements/select/join) 查询中，这一点尤其明显，因为表通常都会使用别名：
 
@@ -118,9 +112,7 @@ INNER JOIN table2 AS t2 FINAL ON t1.id = t2.id;
 
 `FINAL` 是作用于表引用的修饰符，因此必须紧跟在完整的 `table [AS alias]` 表达式之后。把它放在别名之前 (`FROM table1 FINAL AS t1`) 会触发语法错误。
 
-<div id="implementation-details">
-  ## 实现细节
-</div>
+## 实现细节 {#implementation-details}
 
 如果省略 `FROM` 子句，数据将从 `system.one` 表中读取。
 `system.one` 表恰好只包含一行 (该表的作用与其他 DBMS 中的 DUAL 表相同) 。

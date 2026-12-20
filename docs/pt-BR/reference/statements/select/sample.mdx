@@ -22,6 +22,14 @@ O processamento aproximado de consultas pode ser útil nos seguintes casos:
   Você só pode usar amostragem com tabelas da família [MergeTree](/pt-BR/reference/engines/table-engines/mergetree-family/mergetree), e apenas se a expressão de amostragem tiver sido especificada durante a criação da tabela (consulte [motor MergeTree](/pt-BR/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-creating-a-table)).
 </Note>
 
+A partir da versão 27.1, `SAMPLE` aplicado a uma visão passa a valer para a tabela lida por cada `SELECT` da visão. Essa tabela deve oferecer suporte à amostragem, conforme descrito acima. Uma visão não oferece suporte à amostragem se:
+
+* um `SELECT` da visão tiver um `JOIN`, uma subconsulta em `FROM`, seu próprio `SAMPLE` ou nenhuma tabela;
+* a visão usar `INTERSECT` ou `EXCEPT`;
+* a visão for `SQL SECURITY NONE`, ou `SQL SECURITY DEFINER` e for lida por um usuário diferente do seu definidor.
+
+Versões anteriores ignoravam `SAMPLE` em uma visão, a menos que a visão fosse um `SELECT` simples de uma única tabela `Distributed`.
+
 As características da amostragem de dados estão listadas abaixo:
 
 * A amostragem de dados é um mecanismo determinístico. O resultado da mesma consulta `SELECT .. SAMPLE` é sempre o mesmo.
@@ -36,9 +44,7 @@ Para a cláusula `SAMPLE`, a seguinte sintaxe é compatível:
 | `SAMPLE n`                 | Aqui, `n` é um número inteiro suficientemente grande. A consulta é executada sobre uma amostra de pelo menos `n` linhas (mas não significativamente mais do que isso). Por exemplo, `SAMPLE 10000000` executa a consulta sobre um mínimo de 10.000.000 de linhas. [Leia mais](#sample-n) |
 | `SAMPLE k OFFSET m`        | Aqui, `k` e `m` são números de 0 a 1. A consulta é executada sobre uma amostra da fração `k` dos dados. Os dados usados na amostra são deslocados pela fração `m`. [Leia mais](#sample-k-offset-m)                                                                                       |
 
-<div id="sample-k">
-  ## SAMPLE K
-</div>
+## SAMPLE K {#sample-k}
 
 Aqui, `k` é um número de 0 a 1 (há suporte tanto para notação fracionária quanto decimal). Por exemplo, `SAMPLE 1/2` ou `SAMPLE 0.5`.
 
@@ -58,9 +64,7 @@ ORDER BY PageViews DESC LIMIT 1000
 
 Neste exemplo, a consulta é executada em uma amostra de 0,1 (10%) dos dados. Os valores das funções de agregação não são corrigidos automaticamente; portanto, para obter um resultado aproximado, o valor de `count()` é multiplicado manualmente por 10.
 
-<div id="sample-n">
-  ## SAMPLE N
-</div>
+## SAMPLE N {#sample-n}
 
 Aqui, `n` é um inteiro suficientemente grande. Por exemplo, `SAMPLE 10000000`.
 
@@ -96,9 +100,7 @@ FROM visits
 SAMPLE 10000000
 ```
 
-<div id="sample-k-offset-m">
-  ## SAMPLE K OFFSET M
-</div>
+## SAMPLE K OFFSET M {#sample-k-offset-m}
 
 Aqui, `k` e `m` são números entre 0 e 1. Os exemplos são mostrados abaixo.
 

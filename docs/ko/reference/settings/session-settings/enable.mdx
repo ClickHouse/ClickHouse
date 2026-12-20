@@ -1003,9 +1003,12 @@ Prometheus 스타일의 time series 리샘플링, rate 및 delta 계산에 사�
 ClickHouse SQL로 변환되고, Trino 함수 이름은 ClickHouse의 동등한 함수로 매핑됩니다.
 방언을 다시 전환할 수 있도록 `SET` 쿼리는 일반 SQL로 계속 구문 분석됩니다.
 
-이 방언은 쿼리 의미도 Trino에 맞춥니다. 즉, `join_use_nulls`는 켜지고,
-`use_variant_as_common_type`은 꺼지며, 쿼리 분석기는 켜집니다.
+이 방언은 쿼리 의미도 Trino에 맞춥니다. 즉, `join_use_nulls`와 (버전
+26.12부터) `group_by_use_nulls`는 켜지고, `use_variant_as_common_type`은
+꺼지며, 쿼리 분석기는 켜집니다.
 쿼리에 명시적으로 지정한 `SETTINGS` 절은 계속 우선 적용됩니다.
+버전 27.1부터는 `sql_compatible_division_for_integers`도 켜집니다. 즉, Trino와 마찬가지로
+두 정수를 `/`로 나누면 0 방향으로 소수부를 버린 몫이 반환됩니다.
 
 ## enable_unaligned_array_join {#enable_unaligned_array_join}
 

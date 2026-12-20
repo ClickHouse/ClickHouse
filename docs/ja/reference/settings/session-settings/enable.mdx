@@ -999,7 +999,9 @@ Prometheus 風の時系列のリサンプリング、rate、delta の計算を�
 
 `dialect` を `trino` に設定すると、クエリは Trino SQL で記述します。Trino 固有の構文 (`ARRAY[...]` literals、`TRY_CAST`、`UNNEST`、`ROW` 型、`LIMIT` の前の `OFFSET`) は ClickHouse SQL に変換され、Trino の関数名は ClickHouse の同等のものにマッピングされます。`SET` クエリは引き続き通常の SQL としてパースされるため、ダイアレクトを元に戻すことができます。
 
-このダイアレクトでは、クエリのセマンティクスも Trino に合わせられます。`join_use_nulls` が有効化され、`use_variant_as_common_type` が無効化され、クエリ アナライザが有効化されます。クエリ内で明示的に指定した `SETTINGS` 句 は引き続き優先されます。
+このダイアレクトでは、クエリのセマンティクスも Trino に合わせられます。`join_use_nulls` と (バージョン 26.12 以降) `group_by_use_nulls` が有効化され、`use_variant_as_common_type` が無効化され、クエリ アナライザが有効化されます。
+クエリ内で明示的に指定した `SETTINGS` 句 は引き続き優先されます。
+バージョン 27.1 以降では、`sql_compatible_division_for_integers` も有効化されます。2 つの整数を `/` で除算すると、Trino と同様に、ゼロ方向への切り捨てが行われた商が返されます。
 
 ## enable_unaligned_array_join {#enable_unaligned_array_join}
 

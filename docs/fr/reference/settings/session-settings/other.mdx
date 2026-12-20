@@ -17,13 +17,15 @@ import { CloudOnlyBadge } from "/snippets/fr/components/CloudOnlyBadge/CloudOnly
 
 Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tables/settings) et sont générés automatiquement à partir du [code source](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
-## adaptive_aggregator_combine_arg_min_max {#adaptive_aggregator_combine_arg_min_max}
+## adaptive_aggregator_combine_rows {#adaptive_aggregator_combine_rows}
+
+**Alias** : `adaptive_aggregator_combine_arg_min_max`
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nouveau paramètre permettant de combiner les lignes ayant la même clé dans l’agrégateur adaptatif lorsque toutes les fonctions d’agrégation sont argMax, argMin, max ou min sur la même colonne."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Renommé à partir de `adaptive_aggregator_combine_arg_min_max`, qui en est désormais un alias, car le paramètre combine également les lignes d’autres fonctions d’agrégation qui n’en ont pas besoin en elles-mêmes, comme any, count ou uniq sur des valeurs répétées."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "Nouveau paramètre permettant de combiner les lignes ayant la même clé dans l’agrégateur adaptatif lorsque toutes les fonctions d’agrégation sont argMax, argMin, max ou min sur la même colonne. Le paramètre s’appelait alors `adaptive_aggregator_combine_arg_min_max`, qui en est désormais un alias."}]}]} />
 
-Permet à l’agrégateur adaptatif (voir `enable_adaptive_aggregator`) de fusionner en une seule ligne les lignes de même clé qui arrivent à faible intervalle, lorsque toutes les fonctions d’agrégation sont `argMax`, `argMin`, `argAndMax`, `argAndMin`, `max` ou `min` sur la même colonne de type integer, `Decimal32`, `Decimal64`, date, heure, `Enum` ou `IPv4`, éventuellement accompagnées de `any` et `count`. Les requêtes de déduplication telles que `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` consomment alors moins de mémoire et s’exécutent souvent plus rapidement, surtout lorsque la table est triée par clé ou par date. Les résultats sont identiques, à deux exceptions près : la ligne renvoyée par `argMax` ou `argMin` parmi plusieurs lignes ayant la même valeur de tri, et la ligne dont `any` tire sa valeur, qui peut être celle sélectionnée par `argMax` ou `argMin`. Quoi qu’il en soit, l’agrégation parallèle ne garantit ni l’une ni l’autre.
+Permet à l’agrégateur adaptatif (voir `enable_adaptive_aggregator`) de fusionner en une seule ligne les lignes de même clé qui arrivent à faible intervalle, lorsque les fonctions d’agrégation le permettent, comme c’est le cas pour `argMax`, `argMin`, `max`, `min`, `any`, `count` et `uniq`. Les requêtes de déduplication telles que `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` consomment alors moins de mémoire et s’exécutent souvent plus rapidement, surtout lorsque la table est triée par clé ou par date. Les résultats sont identiques, à deux exceptions près : la ligne renvoyée par `argMax` ou `argMin` parmi plusieurs lignes ayant la même valeur de tri, et la ligne dont `any` tire sa valeur, qui peut être celle sélectionnée par `argMax` ou `argMin`. Quoi qu’il en soit, l’agrégation parallèle ne garantit ni l’une ni l’autre. Un `GROUP BY` sans fonction d’agrégation, ou dont la seule fonction d’agrégation est `count`, ne conserve aucune valeur des lignes ; l’agrégateur adaptatif combine donc ses lignes de même clé quelle que soit la valeur de ce paramètre.
 
 ## adaptive_aggregator_disable_thaw {#adaptive_aggregator_disable_thaw}
 
@@ -566,6 +568,46 @@ INSERT INTO tab SELECT number, number / 50 FROM numbers(100, 100) SETTINGS exclu
 ALTER TABLE tab MATERIALIZE INDEX idx_a; -- this query can be used to explicitly materialize the index
 
 SET exclude_materialize_skip_indexes_on_insert = DEFAULT; -- reset setting to default
+```
+
+## exclude_materialize_statistics_on_insert {#exclude_materialize_statistics_on_insert}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": ""},{"label": "Nouveau paramètre. Exclut les colonnes indiquées de la matérialisation des statistiques lors des INSERT"}]}]} />
+
+Exclut les colonnes spécifiées de la construction et du stockage des statistiques lors des INSERT. Les statistiques des colonnes exclues seront tout de même construites et stockées [lors des fusions](/fr/reference/settings/merge-tree-settings/materialize#materialize_statistics_on_merge) ou par une requête explicite
+[MATERIALIZE STATISTICS](/fr/reference/statements/alter/statistics).
+
+Ce paramètre s’applique aux statistiques déclarées explicitement (clause `STATISTICS`) et aux statistiques créées implicitement (via le paramètre
+[auto&#95;statistics&#95;types](/fr/reference/settings/merge-tree-settings/other#auto_statistics_types)).
+
+La valeur est une liste de noms de colonnes séparés par des virgules. Les espaces autour des virgules sont facultatifs : `'a,b'` et `'a, b'` désignent la même liste.
+Tout nom de colonne contenant un point, une virgule, un espace ou un autre caractère spécial doit être écrit entre accents graves (backquotes) ou sous forme de littéral de type string.
+Les noms de colonnes inconnus sont ignorés. La liste n’est analysée que lorsque l’INSERT construit des statistiques.
+
+Exemple :
+
+```sql
+CREATE TABLE tab
+(
+    a UInt64,
+    b UInt64,
+    c String
+)
+ENGINE = MergeTree ORDER BY a
+SETTINGS auto_statistics_types = 'basic';
+
+SET exclude_materialize_statistics_on_insert = 'b'; -- inserted parts get no statistics for `b`
+--SET exclude_materialize_statistics_on_insert = 'b, c'; -- neither column would get statistics on insert
+
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100); -- only `a` and `c` get statistics
+
+-- since it is a session setting it can be set on a per-query level
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100, 100)
+SETTINGS exclude_materialize_statistics_on_insert = 'c';
+
+ALTER TABLE tab MATERIALIZE STATISTICS b; -- this query can be used to explicitly materialize statistics
+
+SET exclude_materialize_statistics_on_insert = DEFAULT; -- reset setting to default
 ```
 
 ## execute_exists_as_scalar_subquery {#execute_exists_as_scalar_subquery}
@@ -1473,7 +1515,7 @@ Ne rendez pas `readonly` lui-même modifiable lorsque `readonly = 1` : une sessi
 
 À des fins de test. Avant chaque requête, exécute `DETACH` puis `ATTACH` sur chaque table de la base de données courante avec cette probabilité, indépendamment des tables utilisées par la requête et de son type.
 
-Seules les tables des bases de données `Atomic` et `Ordinary` sont rattachées, à l&#39;exception de la base de données `system`. Sont ignorées : les tables qui conservent leurs données uniquement en mémoire (`Memory`, `Buffer`, `Set` et `Join` avec `persistent = 0`), les dictionnaires, les tables soumises à des verrous d&#39;action (par exemple après `SYSTEM STOP MERGES`), les tables en cours d&#39;utilisation par une autre requête ou une opération DDL, ainsi que les tables sur lesquelles l&#39;utilisateur ne peut pas lui-même exécuter `DETACH` et `ATTACH`. Les tables d&#39;une vue matérialisée ou d&#39;un alias soumis à des verrous d&#39;action sont également ignorées. Aucune table n&#39;est rattachée au sein d&#39;une transaction. Seules les requêtes initiales sont concernées, à l&#39;exclusion des requêtes internes et secondaires.
+Seules les tables des bases de données `Atomic` et `Ordinary` sont rattachées, à l&#39;exception de la base de données `system`. Sont ignorées : les tables qui conservent leurs données uniquement en mémoire (`Memory`, `Buffer`, `Set` et `Join` avec `persistent = 0`), les dictionnaires, les tables soumises à des verrous d&#39;action (par exemple après `SYSTEM STOP MERGES`), les tables en cours d&#39;utilisation par une autre requête ou une opération DDL, les tables temporaires d&#39;une requête `CREATE ... AS SELECT` ou `CREATE OR REPLACE` en cours d&#39;exécution, ainsi que les tables sur lesquelles l&#39;utilisateur ne peut pas lui-même exécuter `DETACH` et `ATTACH`. Les tables d&#39;une vue matérialisée ou d&#39;un alias soumis à des verrous d&#39;action sont également ignorées. Aucune table n&#39;est rattachée au sein d&#39;une transaction. Seules les requêtes initiales sont concernées, à l&#39;exclusion des requêtes internes et secondaires.
 
 Valeurs possibles :
 

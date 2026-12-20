@@ -87,6 +87,8 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name AS table_function()
 
 ينشئ جدولًا يعطي النتيجة نفسها التي تعطيها [دالة الجدول](/ar/reference/functions/table-functions/index) المحددة. كما سيعمل الجدول المُنشأ بالطريقة نفسها التي تعمل بها دالة الجدول المقابلة المحددة.
 
+بدءًا من الإصدار 27.1، يُخزَّن الجدول المُنشأ باستخدام `AS merge(...)` بوصفه جدولًا يعتمد محرك `Merge`. ويعرض `SHOW CREATE TABLE` صيغة `ENGINE`. ويُبقي إعداد الخادم `create_table_as_table_function_with_engine` على السلوك القديم.
+
 ### إنشاء جدول باستخدام استعلام SELECT {#from-select-query}
 
 ```sql

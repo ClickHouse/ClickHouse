@@ -29,6 +29,9 @@ import SystemTableCloud from '/snippets/ko/_system_table_cloud.mdx';
 * `initial_port` ([UInt16](/ko/reference/data-types/int-uint)) — 동일한 쿼리 체인에서 원본 쿼리가 시작된 클라이언트 포트입니다.
 * `interface` ([Enum8(&#39;Unknown&#39; = 0, &#39;TCP&#39; = 1, &#39;HTTP&#39; = 2, &#39;gRPC&#39; = 3, &#39;MySQL&#39; = 4, &#39;PostgreSQL&#39; = 5, &#39;Local&#39; = 6, &#39;TCP&#95;Interserver&#39; = 7, &#39;Prometheus&#39; = 8, &#39;Background&#39; = 9, &#39;ArrowFlight&#39; = 10, &#39;IcebergRESTCatalog&#39; = 11)](/ko/reference/data-types/enum)) — 클라이언트가 보고한, 쿼리 전송에 사용된 인터페이스입니다. 보고된 인터페이스를 이 서버가 인식하지 못하는 경우 `Unknown`입니다.
 * `tls_sni` ([String](/ko/reference/data-types/string)) — 클라이언트가 TLS 핸드셰이크의 SNI(Server Name Indication) 확장 기능에서 요청한 서버 이름입니다. 클라이언트가 서버에 접속할 때 사용한 호스트 이름을 나타냅니다. 분산 쿼리에서는 원본 쿼리의 값입니다. 보안 연결이 아니거나 클라이언트가 SNI를 보내지 않은 경우 비어 있습니다.
+* `tls_version` ([String](/ko/reference/data-types/string)) — 이 서버가 쿼리를 수신한 연결에서 협상된 TLS 프로토콜 버전입니다(예: `TLSv1.3`). 보안 연결이 아니거나 네이티브 TCP 또는 HTTP 인터페이스를 통해 들어오지 않은 경우 비어 있습니다. `tls_sni`와 달리 분산 쿼리와 함께 전달되지 않으며, 보조 쿼리에서는 initiator로부터의 연결을 나타냅니다.
+* `tls_cipher` ([String](/ko/reference/data-types/string)) — 이 서버가 쿼리를 수신한 연결에서 협상된 TLS 암호 스위트로, OpenSSL 표기법을 따릅니다(예: TLS 1.3에서는 `TLS_AES_128_GCM_SHA256`, TLS 1.2에서는 `ECDHE-RSA-AES128-GCM-SHA256`). 보안 연결이 아니거나 네이티브 TCP 또는 HTTP 인터페이스를 통해 들어오지 않은 경우 비어 있습니다. `tls_version`과 마찬가지로 분산 쿼리와 함께 전달되지 않으며, 보조 쿼리에서는 initiator로부터의 연결을 나타냅니다.
+* `tls_group` ([String](/ko/reference/data-types/string)) — 이 서버가 쿼리를 수신한 연결에서 TLS 핸드셰이크의 키 교환에 사용된 그룹으로, OpenSSL 표기법을 따릅니다(예: `X25519MLKEM768` 또는 `secp384r1`). 보안 연결이 아니거나, 네이티브 TCP 또는 HTTP 인터페이스를 통해 들어오지 않았거나, TLS 1.2의 RSA 키 교환처럼 그룹이 없는 키 교환을 사용한 경우 비어 있습니다. `tls_version`과 마찬가지로 분산 쿼리와 함께 전달되지 않으며, 보조 쿼리에서는 initiator로부터의 연결을 나타냅니다.
 * `os_user` ([String](/ko/reference/data-types/string)) — clickhouse-client를 실행하는 운영 체제 사용자 이름입니다.
 * `client_hostname` ([String](/ko/reference/data-types/string)) — clickhouse-client 또는 다른 TCP 클라이언트가 실행되는 클라이언트 머신의 호스트명입니다.
 * `client_name` ([String](/ko/reference/data-types/string)) — clickhouse-client 또는 다른 TCP 클라이언트의 이름입니다.
@@ -53,18 +56,18 @@ import SystemTableCloud from '/snippets/ko/_system_table_cloud.mdx';
 * `total_bytes_approx` ([UInt64](/ko/reference/data-types/int-uint)) — 읽어야 할 데이터의 총 크기(바이트) 추정치로, 저장된 상태를 기준으로 합니다(객체 스토리지에 있는 테이블 데이터 파일의 크기). 쿼리의 소스가 이 값을 보고하지 않으면 0입니다. Delta Lake 테이블 읽기는 이 값을 보고하며(`delta_lake_report_scan_totals_upfront` 설정 참조), 분산 처리 시 원격 서버도 이 값을 보고합니다. `total_rows_approx`를 알 수 없을 때 쿼리 진행 상황을 파악하는 데 사용하십시오. 이 값은 파일 전체를 계산하는 반면 `read_bytes`는 읽은 컬럼의 데이터만 계산하므로, 쿼리가 읽기를 완료한 파일의 크기인 `ProfileEvents['ObjectStorageFinishedObjectsBytes']`와 비교하십시오.
 * `written_rows` ([UInt64](/ko/reference/data-types/int-uint)) — 스토리지에 기록된 행 수입니다.
 * `written_bytes` ([UInt64](/ko/reference/data-types/int-uint)) — 스토리지에 기록된 바이트 수입니다.
-* `memory_usage` ([Int64](/ko/reference/data-types/int-uint)) — 쿼리가 사용하는 RAM 크기입니다. 일부 유형의 전용 메모리는 포함되지 않을 수 있습니다.
-* `peak_memory_usage` ([Int64](/ko/reference/data-types/int-uint)) — 현재까지의 최대 메모리 사용량입니다.
+* `memory_usage` ([Int64](/ko/reference/data-types/int-uint)) — 쿼리가 사용하는 RAM 양입니다. 일부 유형의 전용 메모리는 포함되지 않을 수 있습니다.
+* `peak_memory_usage` ([Int64](/ko/reference/data-types/int-uint)) — 현재까지의 메모리 사용량(memory usage) 최대치입니다.
 * `spillable_memory_bytes` ([Int64](/ko/reference/data-types/int-uint)) — 현재 디스크 유출(spill)이 가능한 메모리 양입니다.
-* `query` ([String](/ko/reference/data-types/string)) — 쿼리 텍스트입니다. INSERT의 경우 삽입할 데이터는 포함하지 않습니다.
-* `normalized_query_hash` ([UInt64](/ko/reference/data-types/int-uint)) — 리터럴 값만 다른 쿼리에서는 동일한 값을 갖는 등의 숫자 해시값입니다.
-* `query_kind` ([String](/ko/reference/data-types/string)) — 쿼리 유형입니다. 예: SELECT, INSERT
-* `thread_ids` ([Array(UInt64)](/ko/reference/data-types/array)) — 이 쿼리에 참여한 모든 스레드의 식별자 목록입니다.
-* `peak_threads_usage` ([UInt64](/ko/reference/data-types/int-uint)) — 쿼리를 실행한 동시 스레드의 최대 수입니다.
+* `query` ([String](/ko/reference/data-types/string)) — 쿼리 텍스트(query text)입니다. INSERT 쿼리에는 삽입할 데이터가 포함되지 않습니다.
+* `normalized_query_hash` ([UInt64](/ko/reference/data-types/int-uint)) — 리터럴(literals) 값만 다른 쿼리에 대해 동일하게 계산되는 숫자 해시 값입니다.
+* `query_kind` ([String](/ko/reference/data-types/string)) — 쿼리 유형입니다(예: SELECT, INSERT 등).
+* `thread_ids` ([Array(UInt64)](/ko/reference/data-types/array)) — 이 쿼리 실행에 참여한 모든 스레드의 식별자(identifiers) 목록입니다.
+* `peak_threads_usage` ([UInt64](/ko/reference/data-types/int-uint)) — 쿼리를 동시에 실행한 스레드 수의 최댓값입니다.
 * `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/ko/reference/data-types/map)) — 이 쿼리에 대해 계산된 ProfileEvents입니다.
-* `Settings` ([Map(LowCardinality(String), LowCardinality(String))](/ko/reference/data-types/map)) — 수정된 사용자 수준 설정 목록입니다.
+* `Settings` ([Map(LowCardinality(String), LowCardinality(String))](/ko/reference/data-types/map)) — 변경된 사용자 수준 설정 목록입니다.
 * `current_database` ([String](/ko/reference/data-types/string)) — 현재 데이터베이스(current database)의 이름입니다.
-* `is_internal` ([UInt8](/ko/reference/data-types/int-uint)) — 내부적으로 실행되는 보조 쿼리인지 여부를 나타냅니다.
+* `is_internal` ([UInt8](/ko/reference/data-types/int-uint)) — 내부적으로 실행된 보조 쿼리인지 여부를 나타냅니다.
 
 **별칭:**
 

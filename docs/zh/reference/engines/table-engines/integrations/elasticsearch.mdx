@@ -16,7 +16,7 @@ import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
 
 该引擎为只读引擎。文档通过 `_search` API 分页拉取，并借助[时间点](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results#search-after) (时间点) 机制，确保即使索引正在被修改，查询看到的也始终是该索引的一致性快照。
 
-要求 Elasticsearch 7.12 或更高版本：该引擎依赖时间点 API 和 `_shard_doc` 排序字段。不支持 OpenSearch，因为它没有 `_shard_doc` 字段。如果服务器版本较旧，第一个请求就会被拒绝并返回错误。
+要求 Elasticsearch 7.12 或更高版本：该引擎依赖时间点 API 和 `_shard_doc` 排序字段。不支持 OpenSearch，因为它没有 `_shard_doc` 字段。如果服务器版本较旧，第一个请求就会被拒绝并返回错误。每次读取都会通过 `GET /` 请求获取 Elasticsearch 版本，这需要相应的集群特权；若缺少该特权，从 Elasticsearch 8.2 或更高版本读取大型索引时可能会非常慢。请参阅 [`elasticsearch` 表函数的限制](/zh/reference/functions/table-functions/elasticsearch#limitations)。
 
 ## 创建表 {#creating-a-table}
 

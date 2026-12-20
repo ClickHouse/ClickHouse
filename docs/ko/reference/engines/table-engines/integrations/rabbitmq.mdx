@@ -75,7 +75,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 * `rabbitmq_max_block_size` - RabbitMQ에서 데이터를 플러시하기 전에 수집할 행 수입니다. 기본값: [max&#95;insert&#95;block&#95;size](/ko/reference/settings/session-settings/max-insert#max_insert_block_size).
 * `rabbitmq_flush_interval_ms` - RabbitMQ에서 데이터를 플러시하기 위한 timeout입니다. 기본값: [stream&#95;flush&#95;interval&#95;ms](/ko/reference/settings/session-settings/stream#stream_flush_interval_ms).
 * `rabbitmq_queue_settings_list` - 큐를 생성할 때 RabbitMQ 설정을 지정할 수 있습니다. 사용 가능한 설정: `x-max-length`, `x-max-length-bytes`, `x-message-ttl`, `x-expires`, `x-priority`, `x-max-priority`, `x-overflow`, `x-dead-letter-exchange`, `x-queue-type`. 큐에서는 `durable` 설정이 자동으로 활성화됩니다.
-* `rabbitmq_address` - 연결에 사용할 주소입니다: `amqp(s)://user:password@host:port/vhost`. 이 설정 또는 `rabbitmq_host_port`를 사용하십시오. 둘 다 설정된 경우 `rabbitmq_address`가 사용됩니다. 해당 host와 port는 [remote&#95;url&#95;allow&#95;hosts](/ko/reference/settings/server-settings/settings/remote#remote_url_allow_hosts)와 대조하여 확인됩니다.
+* `rabbitmq_address` - 연결에 사용할 주소입니다: `amqp(s)://user:password@host:port/vhost`. 이 설정 또는 `rabbitmq_host_port`를 사용하십시오. 둘 다 설정된 경우 `rabbitmq_address`가 사용됩니다. 해당 host와 port는 [remote&#95;url&#95;allow&#95;hosts](/ko/reference/settings/server-settings/settings/remote#remote_url_allow_hosts)와 대조하여 확인됩니다. 사용자, 비밀번호, 가상 호스트는 퍼센트 디코딩 없이 작성된 그대로 사용됩니다.
 * `rabbitmq_vhost` - RabbitMQ vhost입니다. 기본값: `'/'`.
 * `rabbitmq_ca_file` - 신뢰할 수 있는 CA 인증서가 포함된 파일의 경로입니다. 이 파일로 서버 인증서를 검증합니다. [SSL 연결](#ssl-connection)을 참조하십시오. 버전 27.1부터 사용할 수 있습니다.
 * `rabbitmq_client_cert_file` - 서버에 제시할 클라이언트 인증서의 경로입니다. `rabbitmq_client_key_file`이 필요합니다. [SSL 연결](#ssl-connection)을 참조하십시오. 버전 27.1부터 사용할 수 있습니다.
@@ -206,8 +206,9 @@ Exchange 유형 옵션:
 `rabbitmq_queue_base` 설정은 다음과 같은 경우에 사용할 수 있습니다:
 
 * 서로 다른 테이블이 큐를 공유하도록 하여, 동일한 큐에 여러 consumer를 등록할 수 있게 함으로써 성능을 높일 수 있습니다. `rabbitmq_num_consumers` 및/또는 `rabbitmq_num_queues` 설정을 사용하는 경우, 이러한 매개변수가 같으면 큐를 정확히 일치시킬 수 있습니다.
-* 모든 메시지가 성공적으로 처리되지 않았을 때 특정 durable 큐에서 읽기를 복원할 수 있습니다. 특정 큐 하나에서 읽기를 재개하려면 `rabbitmq_queue_base` 설정에 해당 큐 이름을 지정하고 `rabbitmq_num_consumers` 및 `rabbitmq_num_queues`는 지정하지 마십시오(기본값은 1). 특정 테이블에 대해 선언된 모든 큐에서 읽기를 재개하려면 `rabbitmq_queue_base`, `rabbitmq_num_consumers`, `rabbitmq_num_queues`에 이전과 동일한 설정을 지정하면 됩니다. 기본적으로 큐 이름은 테이블마다 고유합니다.
+* 모든 메시지가 성공적으로 처리되지 않았을 때 특정 durable 큐에서 읽기를 복원할 수 있습니다. 특정 큐 하나에서 활용을 재개하려면 `rabbitmq_queue_base` 설정에 해당 큐 이름을 지정하고 `rabbitmq_num_consumers` 및 `rabbitmq_num_queues`는 지정하지 마십시오(기본값은 1). 특정 테이블에 대해 선언된 모든 큐에서 활용을 재개하려면 `rabbitmq_queue_base`, `rabbitmq_num_consumers`, `rabbitmq_num_queues`에 이전과 동일한 설정을 지정하면 됩니다. 기본적으로 큐 이름은 테이블마다 고유합니다.
 * 큐가 durable로 선언되어 있고 자동 삭제되지 않으므로 재사용할 수 있습니다. (RabbitMQ CLI 도구를 사용해 삭제할 수 있습니다.)
+* 테이블 또는 해당 데이터베이스의 이름을 변경할 수 있습니다. 버전 26.12부터는 `rabbitmq_queue_base`가 없는 테이블의 이름을 변경할 수 없습니다. 해당 테이블의 큐 및 exchange 이름이 데이터베이스 이름과 테이블 이름에서 파생되기 때문입니다. 여기에는 `EXCHANGE TABLES`, `RENAME DATABASE`, `CREATE OR REPLACE TABLE`도 포함됩니다.
 
 성능을 높이기 위해 수신된 메시지는 [max&#95;insert&#95;block&#95;size](/ko/reference/settings/session-settings/max-insert#max_insert_block_size) 크기의 블록으로 그룹화됩니다. [stream&#95;flush&#95;interval&#95;ms](/ko/reference/settings/session-settings/stream#stream_flush_interval_ms) 밀리초 안에 블록이 형성되지 않으면, 블록이 완전하지 않더라도 데이터가 테이블로 플러시됩니다. 브로커의 prefetch 윈도가 소진되면 블록이 더 일찍 종료될 수도 있습니다.
 

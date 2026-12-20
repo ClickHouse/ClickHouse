@@ -51,7 +51,7 @@ FROM table
 ```
 
 <div id="final-modifier">
-  ## مُعدِّل FINAL
+  ## مُعدِّل FINAL {#final-modifier}
 </div>
 
 عند تحديد `FINAL`، يدمج ClickHouse البيانات دمجًا كاملًا قبل إرجاع النتيجة. ويؤدي ذلك أيضًا إلى تنفيذ جميع تحويلات البيانات التي تحدث أثناء عمليات الدمج في محرك الجدول المعني.
@@ -64,10 +64,12 @@ FROM table
 * `CollapsingMergeTree`
 * `VersionedCollapsingMergeTree`
 
-تُنفَّذ استعلامات `SELECT` التي تتضمن `FINAL` بالتوازي. ويحدّد الإعداد [max&#95;final&#95;threads](/ar/reference/settings/session-settings/max#max_final_threads) عدد سلاسل التنفيذ المستخدمة.
+بدءًا من الإصدار 27.1، عند كتابة `FINAL` مع عرض، يُطبَّق على الجداول التي يقرأ منها استعلام العرض، تمامًا كما يفعل الإعداد [final](/ar/reference/settings/session-settings/other#final). أما الإصدارات السابقة فكانت تتجاهله، ما لم يكن العرض مجرد استعلام `SELECT` بسيط من جدول `Distributed` واحد.
+
+تُنفَّذ استعلامات `SELECT` التي تتضمن `FINAL` بالتوازي. ويحدّد الإعداد [max&#95;final&#95;threads](/ar/reference/settings/session-settings/max#max_final_threads) عدد سلاسل التنفيذ المستخدمة.
 
 <div id="drawbacks">
-  ### السلبيات
+  ### السلبيات {#drawbacks}
 </div>
 
 تُنفَّذ الاستعلامات التي تستخدم `FINAL` بشكل أبطأ قليلًا من الاستعلامات المماثلة التي لا تستخدم `FINAL` للأسباب التالية:
@@ -82,7 +84,7 @@ FROM table
 يمكن تطبيق `FINAL` تلقائيًا باستخدام إعداد [FINAL](/ar/reference/settings/session-settings/other#final) على جميع الجداول في الاستعلام باستخدام جلسة أو ملف تعريف مستخدم.
 
 <div id="example-usage">
-  ### مثال على الاستخدام
+  ### مثال على الاستخدام {#example-usage}
 </div>
 
 استخدام الكلمة المفتاحية `FINAL`
@@ -105,7 +107,7 @@ SELECT x, y FROM mytable WHERE x > 1;
 ```
 
 <div id="aliases-and-final">
-  ### الأسماء المستعارة وFINAL
+  ### الأسماء المستعارة وFINAL {#aliases-and-final}
 </div>
 
 عندما يكون للجدول اسم مستعار، يأتي `FINAL` بعد الاسم المستعار. ويظهر ذلك بوضوح أكبر في استعلامات [`JOIN`](/ar/reference/statements/select/join)، حيث تُستخدم عادةً أسماء مستعارة للجداول:
@@ -119,7 +121,7 @@ INNER JOIN table2 AS t2 FINAL ON t1.id = t2.id;
 يُعد `FINAL` مُعدِّلًا على مرجع الجدول، لذا يجب أن يأتي بعد الصيغة الكاملة `table [AS alias]`. ووضعه قبل الاسم المستعار (`FROM table1 FINAL AS t1`) يُعد خطأً نحويًا.
 
 <div id="implementation-details">
-  ## تفاصيل التنفيذ
+  ## تفاصيل التنفيذ {#implementation-details}
 </div>
 
 إذا حُذف بند `FROM`، فستُقرأ البيانات من جدول `system.one`.

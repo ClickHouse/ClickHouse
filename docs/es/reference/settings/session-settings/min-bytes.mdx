@@ -31,6 +31,23 @@ Valores posibles:
 * Un entero positivo, el tamaño en bytes.
 * `0` — sin mínimo; el estado se escribe en cuanto se alcanza el umbral.
 
+## min_bytes_before_external_sort {#min_bytes_before_external_sort}
+
+<SettingsInfoBlock type="UInt64" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Nueva configuración: el tamaño mínimo de los datos de un flujo de ordenación antes de que el `ORDER BY` externo los escriba en disco, de modo que `max_bytes_ratio_before_external_sort` surta efecto incluso con un valor elevado de `max_bytes_before_external_sort`."}]}]} />
+
+Tamaño mínimo, en bytes, de los datos de un flujo de ordenación antes de que el `ORDER BY` externo los escriba en disco.
+
+Si se establece, un flujo escribe sus datos en disco en cuanto superan este valor y, además, superan `max_bytes_before_external_sort` o la memoria de la consulta supera `max_bytes_ratio_before_external_sort`. De este modo, `max_bytes_ratio_before_external_sort` surte efecto incluso con un valor elevado de `max_bytes_before_external_sort`, y una consulta que lo supera a causa de otros operadores (por ejemplo, una unión hash que mantiene una tabla grande) no escribe cada bloque como un archivo pequeño independiente.
+
+El valor está limitado por `max_bytes_before_external_sort` y por el umbral de `max_bytes_ratio_before_external_sort`, ambos divididos entre el número de flujos, de modo que la memoria que retienen los flujos por debajo de dicho valor queda acotada por estos umbrales.
+
+Valores posibles:
+
+* Un entero positivo, que indica el tamaño en bytes.
+* `0` — un flujo solo escribe en disco cuando supera `max_bytes_before_external_sort` y la memoria de la consulta supera `max_bytes_ratio_before_external_sort`.
+
 ## min_bytes_to_spill {#min_bytes_to_spill}
 
 <BetaBadge />

@@ -914,6 +914,18 @@ SYSTEM DROP FILESYSTEM CACHE 실행 시 키를 병렬로 삭제하는 데 사용
 
 현재 secondary keys를 기준으로 마크 범위를 필터링하는 작업을 수행 중인 스레드 수
 
+### FormatEncodingThreads {#formatencodingthreads}
+
+출력 인코딩에 사용되는 스레드 풀에 있는 스레드 수입니다.
+
+### FormatEncodingThreadsActive {#formatencodingthreadsactive}
+
+출력 인코딩에 사용되는 스레드 풀에서 작업을 수행 중인 스레드 수입니다.
+
+### FormatEncodingThreadsScheduled {#formatencodingthreadsscheduled}
+
+출력 인코딩에 사용되는 스레드 풀의 큐에 대기 중이거나 실행 중인 작업 수입니다.
+
 ### FormatParsingThreads {#formatparsingthreads}
 
 입력 파싱에 사용되는 스레드 풀의 스레드 수입니다.
@@ -1685,18 +1697,6 @@ PARALLEL WITH 쿼리 처리를 위해 스레드 풀에서 대기 중이거나 �
 ### ParallelWithQueryThreads {#parallelwithquerythreads}
 
 PARALLEL WITH 쿼리 처리를 위한 스레드 풀의 스레드 수입니다.
-
-### ParquetEncoderThreads {#parquetencoderthreads}
-
-ParquetBlockOutputFormat의 스레드 풀에 있는 스레드 수입니다.
-
-### ParquetEncoderThreadsActive {#parquetencoderthreadsactive}
-
-작업을 수행 중인 ParquetBlockOutputFormat 스레드 풀의 스레드 수입니다.
-
-### ParquetEncoderThreadsScheduled {#parquetencoderthreadsscheduled}
-
-ParquetBlockOutputFormat 스레드 풀의 큐에 대기 중이거나 실행 중인 작업 수입니다.
 
 ### ParquetMetadataCacheBytes {#parquetmetadatacachebytes}
 

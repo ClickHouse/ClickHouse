@@ -87,6 +87,8 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name AS table_function()
 
 创建一个表，其结果与指定的[表函数](/zh/reference/functions/table-functions/index)相同。创建后的表也会像所指定的对应表函数一样工作。
 
+自 27.1 版本起，以 `AS merge(...)` 方式创建的表会存储为 `Merge` 引擎的表，`SHOW CREATE TABLE` 也会以 `ENGINE` 形式显示该表。如需保留旧行为，可使用服务器设置 `create_table_as_table_function_with_engine`。
+
 ### 使用 SELECT 查询创建表 {#from-select-query}
 
 ```sql

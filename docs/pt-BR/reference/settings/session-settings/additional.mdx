@@ -84,6 +84,8 @@ SETTINGS additional_table_filters = {'table_1': 'x != 2'}
 └───┴──────┘
 ```
 
+Desde a versão 27.1, os filtros não são aplicados dentro de uma view cuja consulta contém uma função de tabela com credenciais, que o `SHOW CREATE` exibe como `[HIDDEN]`.
+
 Filtros definidos sobre uma tabela lida por meio de uma view com `SQL SECURITY DEFINER` ou `NONE` não são aplicados dentro da view.
 
 <Warning>

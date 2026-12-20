@@ -78,6 +78,24 @@ SimpleAggregateFunction(aggregate_function_name, types_of_arguments...)
 CREATE TABLE simple (id UInt64, val SimpleAggregateFunction(sum, Double)) ENGINE=AggregatingMergeTree ORDER BY id;
 ```
 
+## تغيير النوع باستخدام `ALTER` {#changing-the-type-with-alter}
+
+بدءًا من الإصدار 27.1، يرفض `ALTER TABLE ... MODIFY COLUMN` تغيير الدالة التجميعية لعمود من نوع `SimpleAggregateFunction` أو تغيير معلماتها.
+كما يرفض التحويل بين `SimpleAggregateFunction` تشمل `Tuple` بأكمله و`Tuple` عناصره من نوع `SimpleAggregateFunction`.
+ويفشل التنفيذ حينها مع الخطأ `CANNOT_CONVERT_TYPE`.
+والسبب أن القيم المخزَّنة هي نتائج الدالة القديمة، ومن ثَمّ فإن عمليات الدمج باستخدام الدالة الجديدة ستُعيد نتائج خاطئة.
+
+التغييرات التالية مسموح بها:
+
+* تغيير أنواع الوسيطات فقط، مثل التحويل من `SimpleAggregateFunction(max, UInt32)` إلى `SimpleAggregateFunction(max, UInt64)`. وتُحوَّل القيم حينها كما لو كان النوع عاديًا.
+* التحويل إلى النوع العادي، مثل التحويل من `SimpleAggregateFunction(sum, UInt64)` إلى `UInt64`، والعكس.
+
+ويُقبَل أيضًا التحويل إلى النوع العادي ثم إلى دالة أخرى، سواء عبر استعلامَي `ALTER` منفصلين أو عبر أمرَي `MODIFY COLUMN` ضمن استعلام واحد.
+لكن ذلك لا يُعيد حساب القيم المخزَّنة: إذ تظل محتفظة بنتائج الدالة القديمة، وتُطبِّق عمليات الدمج الدالةَ الجديدة عليها.
+
+يُرفَض `MODIFY COLUMN ... ADD ENUM VALUES` على عمود من نوع `SimpleAggregateFunction`، لأن النوع الجديد سيصبح `Enum` عاديًا.
+استخدم بدلًا من ذلك `MODIFY COLUMN` مع النوع الجديد كاملًا، مثل `SimpleAggregateFunction(min, Enum8('a' = 1, 'b' = 2, 'c' = 3))`.
+
 ## محتوى ذو صلة {#related-content}
 
 * مدونة: [استخدام مُركِّبات التجميع في ClickHouse](https://clickhouse.com/blog/aggregate-functions-combinators-in-clickhouse-for-arrays-maps-and-states)

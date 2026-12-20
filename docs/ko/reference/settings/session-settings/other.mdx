@@ -17,13 +17,15 @@ import { CloudOnlyBadge } from "/snippets/ko/components/CloudOnlyBadge/CloudOnly
 
 다음 설정은 [system.settings](/ko/reference/system-tables/settings)에서 확인할 수 있으며, [소스](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp)를 기반으로 자동 생성됩니다.
 
-## adaptive_aggregator_combine_arg_min_max {#adaptive_aggregator_combine_arg_min_max}
+## adaptive_aggregator_combine_rows {#adaptive_aggregator_combine_rows}
+
+**별칭(Aliases)**: `adaptive_aggregator_combine_arg_min_max`
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "모든 집계 함수가 동일한 컬럼 기준의 argMax, argMin, max 또는 min일 때 적응형 집계기에서 같은 키의 행을 결합하는 새로운 설정입니다."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "이 설정은 반복되는 값에 대한 any, count 또는 uniq처럼 자체적으로는 행이 필요하지 않은 다른 집계 함수의 행도 결합하므로 `adaptive_aggregator_combine_arg_min_max`에서 이름이 변경되었으며, 기존 이름은 이제 이 설정의 별칭입니다."}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "모든 집계 함수가 동일한 컬럼 기준의 argMax, argMin, max 또는 min일 때 적응형 집계기에서 같은 키의 행을 결합하는 새로운 설정입니다. 당시 이 설정의 이름은 `adaptive_aggregator_combine_arg_min_max`였으며, 이는 이제 이 설정의 별칭입니다."}]}]} />
 
-모든 집계 함수가 동일한 정수(integer), `Decimal32`, `Decimal64`, 날짜, 시간, `Enum` 또는 `IPv4` 컬럼을 기준으로 하는 `argMax`, `argMin`, `argAndMax`, `argAndMin`, `max` 또는 `min`이고, 필요에 따라 `any` 및 `count`가 함께 사용되는 경우, 적응형 집계기(adaptive aggregator)(`enable_adaptive_aggregator` 참조)가 짧은 간격으로 연이어 도착하는 같은 키의 행을 하나로 결합할 수 있도록 합니다. 이렇게 하면 `SELECT id, argMax(value, updated_at) FROM t GROUP BY id`와 같은 중복 제거 쿼리가 메모리를 더 적게 사용하며, 실행 속도도 빨라지는 경우가 많습니다. 특히 테이블이 키 또는 시간 기준으로 정렬되어 있을 때 효과가 가장 큽니다. 결과는 동일합니다. 다만 정렬 기준 값이 같은 행이 여러 개일 때 `argMax` 또는 `argMin`이 그중 어떤 행을 반환하는지, 그리고 `any`가 어떤 행에서 값을 가져오는지는 달라질 수 있으며, `any`는 `argMax` 또는 `argMin`이 선택한 행의 값을 가져올 수도 있습니다. 이 두 가지는 병렬 집계에서도 원래 정의되어 있지 않습니다.
+`argMax`, `argMin`, `max`, `min`, `any`, `count`, `uniq`처럼 집계 함수가 허용하는 경우, 적응형 집계기(adaptive aggregator)(`enable_adaptive_aggregator` 참조)가 짧은 간격으로 연이어 도착하는 같은 키의 행을 하나로 결합할 수 있도록 합니다. 이렇게 하면 `SELECT id, argMax(value, updated_at) FROM t GROUP BY id`와 같은 중복 제거 쿼리가 메모리를 더 적게 사용하며, 실행 속도도 빨라지는 경우가 많습니다. 특히 테이블이 키 또는 시간 기준으로 정렬되어 있을 때 효과가 가장 큽니다. 결과는 동일합니다. 다만 정렬 기준 값이 같은 행이 여러 개일 때 `argMax` 또는 `argMin`이 그중 어떤 행을 반환하는지, 그리고 `any`가 어떤 행에서 값을 가져오는지는 달라질 수 있으며, `any`는 `argMax` 또는 `argMin`이 선택한 행의 값을 가져올 수도 있습니다. 이 두 가지는 병렬 집계에서도 원래 정의되어 있지 않습니다. 집계 함수가 없거나 `count`만 사용하는 `GROUP BY`는 행의 값을 보관하지 않으므로, 적응형 집계기는 이 설정과 관계없이 같은 키의 행을 결합합니다.
 
 ## adaptive_aggregator_disable_thaw {#adaptive_aggregator_disable_thaw}
 
@@ -555,6 +557,46 @@ INSERT INTO tab SELECT number, number / 50 FROM numbers(100, 100) SETTINGS exclu
 ALTER TABLE tab MATERIALIZE INDEX idx_a; -- this query can be used to explicitly materialize the index
 
 SET exclude_materialize_skip_indexes_on_insert = DEFAULT; -- reset setting to default
+```
+
+## exclude_materialize_statistics_on_insert {#exclude_materialize_statistics_on_insert}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": ""},{"label": "새 설정입니다. INSERT 시 지정된 컬럼을 통계 머티리얼라이즈 대상에서 제외합니다"}]}]} />
+
+INSERT 시 지정된 컬럼은 통계 구축 및 저장 대상에서 제외됩니다. 제외된 컬럼의 통계는 [머지 중에](/ko/reference/settings/merge-tree-settings/materialize#materialize_statistics_on_merge) 또는 명시적인
+[MATERIALIZE STATISTICS](/ko/reference/statements/alter/statistics) 쿼리를 통해 계속 구축되고 저장됩니다.
+
+이 설정은 명시적으로 선언된 통계(`STATISTICS` 절)와 암시적으로 생성된 통계([auto&#95;statistics&#95;types](/ko/reference/settings/merge-tree-settings/other#auto_statistics_types)
+설정을 통해 생성된 통계) 모두에 적용됩니다.
+
+값은 쉼표로 구분된 컬럼 이름(Column Names) 목록입니다. 쉼표 앞뒤의 공백은 선택 사항이므로 `'a,b'`와 `'a, b'`는 동일한 목록입니다.
+점, 쉼표, 공백 또는 기타 특수 문자가 포함된 컬럼명은 백쿼트로 감싸거나 문자열 리터럴(Literal)로 작성하십시오.
+알 수 없는 컬럼 이름은 무시됩니다. 목록은 INSERT 과정에서 통계를 구축할 때에만 파싱됩니다.
+
+예시:
+
+```sql
+CREATE TABLE tab
+(
+    a UInt64,
+    b UInt64,
+    c String
+)
+ENGINE = MergeTree ORDER BY a
+SETTINGS auto_statistics_types = 'basic';
+
+SET exclude_materialize_statistics_on_insert = 'b'; -- inserted parts get no statistics for `b`
+--SET exclude_materialize_statistics_on_insert = 'b, c'; -- neither column would get statistics on insert
+
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100); -- only `a` and `c` get statistics
+
+-- since it is a session setting it can be set on a per-query level
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100, 100)
+SETTINGS exclude_materialize_statistics_on_insert = 'c';
+
+ALTER TABLE tab MATERIALIZE STATISTICS b; -- this query can be used to explicitly materialize statistics
+
+SET exclude_materialize_statistics_on_insert = DEFAULT; -- reset setting to default
 ```
 
 ## execute_exists_as_scalar_subquery {#execute_exists_as_scalar_subquery}
@@ -1462,7 +1504,7 @@ a   Tuple(
 
 테스트 목적으로 사용합니다. 각 쿼리를 실행하기 전에 이 확률에 따라 현재 데이터베이스(current database)의 모든 테이블을 `DETACH`한 후 다시 `ATTACH`합니다. 쿼리가 어떤 테이블을 사용하는지, 쿼리 유형이 무엇인지와 관계없이 적용됩니다.
 
-`system` 데이터베이스를 제외한 `Atomic` 및 `Ordinary` 데이터베이스의 테이블만 다시 ATTACH됩니다. 데이터를 메모리에만 유지하는 테이블(`Memory`, `Buffer`, 그리고 `persistent = 0`인 `Set` 및 `Join`), 딕셔너리, 작업 잠금이 걸린 테이블(예: `SYSTEM STOP MERGES` 실행 후), 다른 쿼리나 DDL에서 사용 중인 테이블, 그리고 사용자가 직접 `DETACH` 및 `ATTACH`할 수 없는 테이블은 건너뜁니다. 작업 잠금이 걸린 materialized view 또는 별칭의 테이블도 건너뜁니다. 트랜잭션(transaction) 내에서는 어떤 테이블도 다시 ATTACH되지 않습니다. 최초 쿼리(initial queries)에만 적용되며, 내부 쿼리와 보조 쿼리에는 적용되지 않습니다.
+`system` 데이터베이스를 제외한 `Atomic` 및 `Ordinary` 데이터베이스의 테이블만 다시 ATTACH됩니다. 데이터를 메모리에만 유지하는 테이블(`Memory`, `Buffer`, 그리고 `persistent = 0`인 `Set` 및 `Join`), 딕셔너리, 작업 잠금이 걸린 테이블(예: `SYSTEM STOP MERGES` 실행 후), 다른 쿼리나 DDL에서 사용 중인 테이블, 실행 중인 `CREATE ... AS SELECT` 또는 `CREATE OR REPLACE`의 임시 테이블, 그리고 사용자가 직접 `DETACH` 및 `ATTACH`할 수 없는 테이블은 건너뜁니다. 작업 잠금이 걸린 materialized view 또는 별칭의 테이블도 건너뜁니다. 트랜잭션(transaction) 내에서는 어떤 테이블도 다시 ATTACH되지 않습니다. 최초 쿼리(initial queries)에만 적용되며, 내부 쿼리와 보조 쿼리에는 적용되지 않습니다.
 
 가능한 값:
 

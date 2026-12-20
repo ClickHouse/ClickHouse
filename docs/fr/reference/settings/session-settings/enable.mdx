@@ -1014,9 +1014,12 @@ est traduite en ClickHouse SQL, et les noms de fonctions Trino sont mis en corre
 équivalents ClickHouse. La requête `SET` reste analysée comme du SQL ordinaire, ce qui permet de
 revenir au dialecte précédent.
 
-Le dialecte aligne également la sémantique des requêtes sur celle de Trino : `join_use_nulls` est activé,
-`use_variant_as_common_type` est désactivé et l&#39;analyseur de requêtes est activé.
+Le dialecte aligne également la sémantique des requêtes sur celle de Trino : `join_use_nulls` et (depuis
+la version 26.12) `group_by_use_nulls` sont activés, `use_variant_as_common_type` est
+désactivé et l&#39;analyseur de requêtes est activé.
 Une clause `SETTINGS` explicite dans la requête conserve la préséance.
+Depuis la version 27.1, `sql_compatible_division_for_integers` est également activé : la division
+de deux entiers avec `/` renvoie le quotient tronqué vers zéro, comme dans Trino.
 
 ## enable_unaligned_array_join {#enable_unaligned_array_join}
 

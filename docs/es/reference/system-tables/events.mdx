@@ -87,6 +87,10 @@ Número de veces que un thread de la agregación adaptativa escribió en disco s
 
 Cuántos bytes de claves preparó la agregación adaptativa en sus búferes de partición.
 
+### AdaptiveAggregationStagedRecordBytes {#adaptiveaggregationstagedrecordbytes}
+
+Número de bytes de registros que la agregación adaptativa escribió en sus búferes de partición: claves, valores de argumentos y las copias adicionales de valores de argumentos que un registro conserva cuando funciones como `argMin` y `argMax` eligen filas distintas. Cuando una fila posterior con la misma clave reemplaza un registro, este sale del búfer, pero sus bytes siguen contabilizados.
+
 ### AdaptiveAggregationStagedRecords {#adaptiveaggregationstagedrecords}
 
 Cuántos registros diferidos preparó la agregación adaptativa en sus búferes de partición.
@@ -3326,6 +3330,18 @@ Número de archivos omitidos durante la poda de particiones en Iceberg
 
 Número de manifest files de Iceberg omitidos sin llegar a leerse, a partir de los resúmenes de partición del manifest list
 
+### IcebergRESTCatalogCommitConflicts {#icebergrestcatalogcommitconflicts}
+
+Número de commits de tablas que el servidor del catálogo REST de Iceberg rechazó con un error 409 `CommitFailedException` porque otro commit había modificado la tabla antes.
+
+### IcebergRESTCatalogRequests {#icebergrestcatalogrequests}
+
+Número de solicitudes al servidor del catálogo REST de Iceberg, incluidas las solicitudes fallidas.
+
+### IcebergRESTCatalogServerErrors {#icebergrestcatalogservererrors}
+
+Número de solicitudes al servidor del catálogo REST de Iceberg que recibieron una respuesta con un código de estado 5xx.
+
 ### IcebergRuntimeFilterPrunedFiles {#icebergruntimefilterprunedfiles}
 
 Número de archivos de datos de Iceberg omitidos porque los límites de su manifiesto no pueden contener ninguna clave de un filtro en tiempo de ejecución de JOIN
@@ -6192,11 +6208,15 @@ Número de gránulos examinados para el pruning en tiempo de lectura por los JOI
 
 ### RuntimeFilterGranulesDropped {#runtimefiltergranulesdropped}
 
-Número de gránulos descartados en el momento de la lectura por los filtros en tiempo de ejecución de JOIN
+Número de gránulos descartados en el momento de la lectura por los filtros de JOIN en tiempo de ejecución. Para una parte cuyo resultado de lectura del índice se volvió a construir porque los filtros quedaron listos después de su construcción, también incluye en el recuento los gránulos que ya habían leído las tareas de esa parte iniciadas con anterioridad
 
 ### RuntimeFilterIndexAnalysisReads {#runtimefilterindexanalysisreads}
 
 Número de lecturas configuradas para descartar gránulos con un filtro en tiempo de ejecución de JOIN durante la lectura. Se contabiliza cuando la lectura llega a su canalización con los descriptores y dispone de una clave primaria o un índice de omisión de datos con el que descartarlos, se examine o no posteriormente algún gránulo, por lo que indica que los descriptores se conservaron tras todas las reconstrucciones del paso de lectura.
+
+### RuntimeFilterIndexReadResultRebuilds {#runtimefilterindexreadresultrebuilds}
+
+Número de veces que se volvió a construir el resultado de lectura del índice de una parte porque los filtros de JOIN en tiempo de ejecución estuvieron listos después de haberse construido
 
 ### RuntimeFilterLookupsBeforeBuildFinished {#runtimefilterlookupsbeforebuildfinished}
 
@@ -6460,7 +6480,7 @@ Número de veces que se encuentra el número de filas en la caché de esquemas d
 
 ### SchemaInferenceCacheNumRowsMisses {#schemainferencecachenumrowsmisses}
 
-Número de veces que la fuente solicitada está en caché, pero la cantidad de filas no lo está o se contó con otros nombres de columnas al contar desde archivos
+Número de veces que la fuente solicitada está en caché, pero la cantidad de filas no lo está o se contó con otros nombres de columnas o tipos al contar desde archivos
 
 ### SchemaInferenceCacheSchemaHits {#schemainferencecacheschemahits}
 
@@ -7309,6 +7329,10 @@ Tiempo total que los hilos de procesamiento (consultas y otras tareas) dedican a
 ### TableFunctionExecute {#tablefunctionexecute}
 
 Número de llamadas a funciones de tabla.
+
+### TextFormatRowsParsedInBatches {#textformatrowsparsedinbatches}
+
+Número de filas de formatos de texto (`CSV`, `TabSeparated`) analizadas en lotes de filas, columna por columna (consulte el parámetro de configuración `input_format_text_batch_parsing`), en lugar de fila por fila.
 
 ### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
 

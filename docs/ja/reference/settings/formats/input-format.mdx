@@ -463,7 +463,7 @@ JSONCompact/JSONCompactEachRow 入力フォーマットの行で、カラム数�
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.4"},{"label": "1"},{"label": "不要なフィールドは無視し、パースしません。これを有効にすると、無効な形式の JSON 文字列や重複したフィールドを含む JSON 文字列でも例外がスローされない場合があります"}]}]} />
 
-不要なフィールドは無視し、パースしません。これを有効にすると、無効な形式の JSON 文字列や重複したフィールドを含む JSON 文字列でも例外がスローされない場合があります
+不要なフィールドは無視し、パースしません。これを有効にすると、無効な形式の JSON 文字列や重複したフィールドを含む JSON 文字列でも例外がスローされない場合があります。`input_format_skip_unknown_fields` が無効の場合、この設定は効果がありません。
 
 ## input_format_json_infer_array_of_dynamic_from_array_of_different_types {#input_format_json_infer_array_of_dynamic_from_array_of_different_types}
 
@@ -1151,6 +1151,8 @@ Protobufフォーマットのスキーマ推論時に、サポートされてい
 
 有効にすると、1行内に複数回出現するフィールドは最初の値が保持され、`Duplicate field found` 例外をスローする代わりに、それ以降の出現箇所はスキップされます。この場合、スキーマ推論ではそのフィールドの型が最初の値から推論されます。
 
+`input_format_json_ignore_unnecessary_fields` と `input_format_skip_unknown_fields` が有効な場合 (デフォルト) 、`JSONEachRow` は行のすべてのカラムを読み取った時点で以降のフィールドをチェックしなくなります。そのため、その位置で繰り返されたフィールドは、この設定が無効であってもスキップされます。
+
 対応フォーマット:
 
 * `JSONEachRow` および同じ方法で JSON オブジェクトを読み取るフォーマット (`JSONStringsEachRow`、`JSONObjectEachRow`、`JSON` の行) 。`input_format_import_nested_json` で読み取られるネストされたフィールドも対象です
@@ -1187,6 +1189,14 @@ Protobufフォーマットのスキーマ推論時に、サポートされてい
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": ""},{"label": "`SQLite` 入力フォーマット用の新しい設定: 読み取り対象のテーブル名。"}]}]} />
 
 SQLite 入力でデータの読み取り元となるテーブルの名前です。空の場合は、SQLite データベース内の最初のテーブルが使用されます。
+
+## input_format_text_batch_parsing {#input_format_text_batch_parsing}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "新しい設定。`CSV` および `TabSeparated` フォーマットのデータを行のバッチ単位でパースするため、高速になります。"}]}]} />
+
+`CSV` および `TabSeparated` ファミリーのフォーマットのデータを、行のバッチ単位でパースします。まず後続の数十行に含まれるすべてのフィールドの境界を特定し、その後でカラムごとに値を変換します。フィールドを 1 つずつパースするよりも高速です。パース結果のデータやエラーは、この設定の影響を受けません。
 
 ## input_format_try_infer_dates {#input_format_try_infer_dates}
 

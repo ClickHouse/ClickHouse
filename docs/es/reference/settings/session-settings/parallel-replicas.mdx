@@ -78,10 +78,10 @@ El valor puede ser cualquier expresión entera.
 
 Se prefieren las expresiones simples que usan claves primarias.
 
-Si la configuración se usa en un clúster que consta de un solo segmento con varias réplicas, esas réplicas se convertirán en segmentos virtuales.
+Si la configuración se usa en un cluster que consta de un solo segmento con varias réplicas, esas réplicas se convertirán en segmentos virtuales.
 De lo contrario, se comportará igual que con la clave `SAMPLE`: usará varias réplicas de cada segmento.
 
-La expresión se comprueba con respecto a los permisos `SELECT` de nivel de columna del usuario. En el caso de una vista con `SQL SECURITY DEFINER` o `NONE`, se aplica a las columnas de la vista; el cuerpo de la vista se lee sin ella.
+La expresión se comprueba con respecto a los permisos `SELECT` de nivel de columna del usuario. En el caso de una vista con `SQL SECURITY DEFINER` o `NONE`, se aplica a las columnas de la vista; el cuerpo de la vista se lee sin ella. A partir de la versión 27.1, lo mismo se aplica a una vista cuya consulta contiene una función de tabla con credenciales, que `SHOW CREATE` muestra como `[HIDDEN]`.
 
 ## parallel_replicas_custom_key_range_lower {#parallel_replicas_custom_key_range_lower}
 

@@ -17,13 +17,15 @@ import { CloudOnlyBadge } from "/snippets/ja/components/CloudOnlyBadge/CloudOnly
 
 これらの設定は [system.settings](/ja/reference/system-tables/settings) で参照でき、[ソースコード](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) から自動生成されています。
 
-## adaptive_aggregator_combine_arg_min_max {#adaptive_aggregator_combine_arg_min_max}
+## adaptive_aggregator_combine_rows {#adaptive_aggregator_combine_rows}
+
+**別名**: `adaptive_aggregator_combine_arg_min_max`
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "すべての集約関数が同一カラムに対する argMax、argMin、max、min のいずれかである場合に、アダプティブアグリゲータで同じキーの行を結合するための新しい設定。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "この設定は、any、count、または繰り返し値に対する uniq のように、それ自体では行を必要としない他の集約関数の行も結合するため、`adaptive_aggregator_combine_arg_min_max` からリネームされました。旧名は現在この設定の別名です。"}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "すべての集約関数が同一カラムに対する argMax、argMin、max、min のいずれかである場合に、アダプティブアグリゲータで同じキーの行を結合するための新しい設定。当時の設定名は `adaptive_aggregator_combine_arg_min_max` で、現在はこの設定の別名です。"}]}]} />
 
-すべての集約関数が、同一の整数、`Decimal32`、`Decimal64`、日付、時刻、`Enum`、または `IPv4` カラムに対する `argMax`、`argMin`、`argAndMax`、`argAndMin`、`max`、`min` のいずれかである場合 (`any` および `count` の併用も可)、アダプティブアグリゲータ (`enable_adaptive_aggregator` を参照) が、近接して到着した同じキーの行を 1 つにまとめられるようにします。これにより、`SELECT id, argMax(value, updated_at) FROM t GROUP BY id` のような重複排除クエリのメモリ使用量が減り、多くの場合は実行速度も向上します。特に、テーブルがキーまたは時刻でソート済みの場合に効果が大きくなります。結果は変わりませんが、順序付けの値が等しい行が複数ある場合に `argMax` または `argMin` がどの行を返すか、また `any` がどの行から値を取得するかは異なる可能性があります。`any` の値は `argMax` または `argMin` が選択した行から取得される場合があります。なお、これらはいずれも並列集約ではもともと定義されていません。
+`argMax`、`argMin`、`max`、`min`、`any`、`count`、`uniq` のように集約関数が許容する場合に、アダプティブアグリゲータ (`enable_adaptive_aggregator` を参照) が、近接して到着した同じキーの行を 1 つにまとめられるようにします。これにより、`SELECT id, argMax(value, updated_at) FROM t GROUP BY id` のような重複排除クエリのメモリ使用量が減り、多くの場合は実行速度も向上します。特に、テーブルがキーまたは時刻でソート済みの場合に効果が大きくなります。結果は変わりませんが、順序付けの値が等しい行が複数ある場合に `argMax` または `argMin` がどの行を返すか、また `any` がどの行から値を取得するかは異なる可能性があります。`any` の値は `argMax` または `argMin` が選択した行から取得される場合があります。なお、これらはいずれも並列集約ではもともと定義されていません。集約関数を含まない `GROUP BY`、または集約関数が `count` のみの `GROUP BY` は行の値を保持しないため、アダプティブアグリゲータはこの設定の値にかかわらず、同じキーの行を結合します。
 
 ## adaptive_aggregator_disable_thaw {#adaptive_aggregator_disable_thaw}
 
@@ -554,6 +556,46 @@ INSERT INTO tab SELECT number, number / 50 FROM numbers(100, 100) SETTINGS exclu
 ALTER TABLE tab MATERIALIZE INDEX idx_a; -- this query can be used to explicitly materialize the index
 
 SET exclude_materialize_skip_indexes_on_insert = DEFAULT; -- reset setting to default
+```
+
+## exclude_materialize_statistics_on_insert {#exclude_materialize_statistics_on_insert}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": ""},{"label": "新しい設定。INSERT時に、指定したカラムを統計情報のマテリアライズ対象から除外します"}]}]} />
+
+INSERT時に、指定したカラムの統計情報を構築・保存しないようにします。除外されたカラムの統計情報も、[マージ時](/ja/reference/settings/merge-tree-settings/materialize#materialize_statistics_on_merge)、または明示的な
+[MATERIALIZE STATISTICS](/ja/reference/statements/alter/statistics) クエリによって引き続き構築・保存されます。
+
+この設定は、明示的に宣言された統計情報 (`STATISTICS` 句) と、暗黙的に作成される統計情報 (設定
+[auto&#95;statistics&#95;types](/ja/reference/settings/merge-tree-settings/other#auto_statistics_types) によるもの) の両方に適用されます。
+
+値はカンマ区切りのカラム名のリストです。カンマ前後のスペースは任意で、`'a,b'` と `'a, b'` は同じリストとして扱われます。
+ドット、カンマ、スペースなどの特殊文字を含む列名は、バッククォートで囲むか、文字列リテラルとして記述してください。
+存在しないカラム名は無視されます。リストは、INSERT で統計情報を構築する場合にのみパースされます。
+
+例:
+
+```sql
+CREATE TABLE tab
+(
+    a UInt64,
+    b UInt64,
+    c String
+)
+ENGINE = MergeTree ORDER BY a
+SETTINGS auto_statistics_types = 'basic';
+
+SET exclude_materialize_statistics_on_insert = 'b'; -- inserted parts get no statistics for `b`
+--SET exclude_materialize_statistics_on_insert = 'b, c'; -- neither column would get statistics on insert
+
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100); -- only `a` and `c` get statistics
+
+-- since it is a session setting it can be set on a per-query level
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100, 100)
+SETTINGS exclude_materialize_statistics_on_insert = 'c';
+
+ALTER TABLE tab MATERIALIZE STATISTICS b; -- this query can be used to explicitly materialize statistics
+
+SET exclude_materialize_statistics_on_insert = DEFAULT; -- reset setting to default
 ```
 
 ## execute_exists_as_scalar_subquery {#execute_exists_as_scalar_subquery}
@@ -1453,7 +1495,7 @@ Pulsar からの読み取りを再試行するまでの待機時間です。
 
 テスト用の設定です。各クエリの実行前に、この確率で現在のデータベース内の各テーブルを `DETACH` してから再度 `ATTACH` します。クエリがどのテーブルを使用するか、またクエリの種類は問いません。
 
-再アタッチの対象は、`system` データベースを除く `Atomic` および `Ordinary` データベースのテーブルのみです。データをメモリ内にのみ保持するテーブル (`Memory`、`Buffer`、および `persistent = 0` の `Set` と `Join`) 、Dictionary、アクションロックが設定されたテーブル (例: `SYSTEM STOP MERGES` の実行後) 、他のクエリや DDL で使用中のテーブル、およびユーザー自身では `DETACH` と `ATTACH` を実行できないテーブルはスキップされます。アクションロックが設定された materialized view や別名のテーブルもスキップされます。トランザクション内では再アタッチは一切行われません。影響を受けるのは初期クエリのみで、内部クエリやセカンダリクエリは対象外です。
+再アタッチの対象は、`system` データベースを除く `Atomic` および `Ordinary` データベースのテーブルのみです。データをメモリ内にのみ保持するテーブル (`Memory`、`Buffer`、および `persistent = 0` の `Set` と `Join`) 、Dictionary、アクションロックが設定されたテーブル (例: `SYSTEM STOP MERGES` の実行後) 、他のクエリや DDL で使用中のテーブル、実行中の `CREATE ... AS SELECT` または `CREATE OR REPLACE` の一時テーブル、およびユーザー自身では `DETACH` と `ATTACH` を実行できないテーブルはスキップされます。アクションロックが設定された materialized view や別名のテーブルもスキップされます。トランザクション内では再アタッチは一切行われません。影響を受けるのは初期クエリのみで、内部クエリやセカンダリクエリは対象外です。
 
 設定可能な値:
 

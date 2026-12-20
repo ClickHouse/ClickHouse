@@ -169,7 +169,7 @@ Configurações de compressão de dados para tabelas com o motor [MergeTree](/pt
 
 * `min_part_size` – O tamanho mínimo de uma parte de dados.
 * `min_part_size_ratio` – A razão entre o tamanho da parte de dados e o tamanho da tabela.
-* `method` – Método de compressão. Valores aceitos: `lz4`, `lz4hc`, `zstd`,`deflate_qpl`.
+* `method` – Método de compressão: o nome de uma família de codecs, por exemplo, `lz4`, `lz4hc`, `zstd` ou `deflate_qpl`.
 * `level` – Nível de compressão. Consulte [Codecs](/pt-BR/reference/statements/create/table/codec#general-purpose-codecs).
 
 <Note>
@@ -180,6 +180,7 @@ Configurações de compressão de dados para tabelas com o motor [MergeTree](/pt
 
 * Se uma parte de dados corresponder a um conjunto de condições, o ClickHouse usará o método de compressão especificado.
 * Se uma parte de dados corresponder a vários conjuntos de condições, o ClickHouse usará o último conjunto de condições correspondente (as seções `<case>` são verificadas em ordem, e cada uma que corresponder sobrescreve a escolha anterior).
+* A partir da versão 27.1, um método que se aplica apenas a alguns tipos de dados, como `FPC` ou `T64`, é usado somente nas colunas desses tipos. As demais colunas, as estatísticas e os índices de salto de dados usam o método que seria escolhido sem esta seção `<case>`.
 
 <Note>
   Se nenhuma condição for atendida para uma parte de dados, o ClickHouse usará o padrão interno sensível ao tamanho: `LZ4` abaixo de 100 MB e `ZSTD(3)` a partir desse valor. Assim como nas condições `min_part_size` acima, o tamanho considerado é aquele conhecido no momento em que o codec precisa ser escolhido, antes de os dados serem gravados: o tamanho não comprimido do bloco inserido para uma parte recém-inserida e o tamanho das partes de origem para um merge ou uma mutation. Dessa forma, inserts pequenos são gravados com `LZ4`, e inserts grandes já são gravados diretamente com `ZSTD(3)`. Uma reescrita que reduz sua entrada, como um `TTL DELETE` ou um merge com collapsing, é, portanto, classificada pelo tamanho da entrada e pode produzir uma parte abaixo do limiar que ainda assim usa `ZSTD(3)`.
@@ -260,6 +261,16 @@ O arquivo de configuração padrão do servidor `config.xml` contém a seguinte 
     <flush_on_crash>false</flush_on_crash>
 </crash_log>
 ```
+
+## create_table_as_table_function_with_engine {#create_table_as_table_function_with_engine}
+
+<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />
+
+Se true, uma nova consulta `CREATE TABLE t AS merge(...)` é armazenada como `CREATE TABLE t (columns) ENGINE = Merge(...)`. Os argumentos são avaliados uma única vez, pelo servidor que recebe a consulta. Os demais hosts de `ON CLUSTER` e as demais réplicas de um banco de dados `Replicated` recebem a consulta reescrita.
+
+Se false, a consulta é armazenada exatamente como foi escrita.
+
+Tabelas criadas anteriormente não são alteradas. Disponível a partir da versão 27.1.
 
 ## create_union_system_log_tables {#create_union_system_log_tables}
 

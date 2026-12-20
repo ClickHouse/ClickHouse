@@ -15,6 +15,8 @@ Contient des informations sur les projections existantes dans toutes les tables.
 
 Les valeurs des colonnes `total_rows`, `data_compressed_bytes` et `data_uncompressed_bytes` correspondent à la somme calculée sur les parties actives de la table qui contiennent la projection. Elles restent donc à zéro tant que la projection n&#39;a pas été construite, par exemple par des insertions effectuées après son ajout ou par `ALTER TABLE ... MATERIALIZE PROJECTION`. Pour connaître la taille de chaque part de projection, consultez [system.projection&#95;parts](/fr/operations/system-tables/projection_parts).
 
+Les colonnes `sorting_key` et `query` restent vides si vous ne disposez pas du privilège `SHOW COLUMNS` sur la table, c&#39;est-à-dire le privilège requis par `DESCRIBE` et `SHOW CREATE TABLE`. Avant la version 27.1, le privilège `SHOW TABLES` suffisait.
+
 ## Colonnes {#columns}
 
 * `database` ([String](/fr/reference/data-types/string)) — Nom de la base de données.

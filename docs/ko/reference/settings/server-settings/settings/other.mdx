@@ -169,7 +169,7 @@ cgroup observer를 비활성화하려면 이 값을 `0`으로 설정하십시오
 
 * `min_part_size` – 데이터 파트(data part)의 최소 크기입니다.
 * `min_part_size_ratio` – 데이터 파트 크기와 테이블 크기의 비율입니다.
-* `method` – 압축 방식입니다. 허용되는 값: `lz4`, `lz4hc`, `zstd`,`deflate_qpl`.
+* `method` – 압축 방식입니다. 코덱 계열의 이름을 지정합니다(예: `lz4`, `lz4hc`, `zstd`, `deflate_qpl`).
 * `level` – 압축 수준입니다. [코덱](/ko/reference/statements/create/table/codec#general-purpose-codecs)을 참조하십시오.
 
 <Note>
@@ -180,6 +180,7 @@ cgroup observer를 비활성화하려면 이 값을 `0`으로 설정하십시오
 
 * 데이터 파트가 조건 Set과 일치하면 ClickHouse는 지정된 압축 방식을 사용합니다.
 * 데이터 파트가 여러 조건 Set과 일치하면 ClickHouse는 가장 마지막에 일치한 조건 Set을 사용합니다(`<case>` 섹션은 순서대로 검사되며, 일치하는 항목이 나올 때마다 이전 선택을 재정의합니다).
+* 버전 27.1부터는 `FPC`나 `T64`처럼 일부 데이터 타입에만 적용되는 방식은 해당 타입의 컬럼에만 사용됩니다. 나머지 컬럼, 통계 및 건너뛰기 인덱스(skip indices)는 이 `<case>`가 없었다면 선택되었을 방식을 사용합니다.
 
 <Note>
   데이터 파트에 대해 충족되는 조건이 없으면 ClickHouse는 크기를 고려한 기본 내장 설정을 사용합니다. 즉, 100MB 미만이면 `LZ4`, 그 이상이면 `ZSTD(3)`를 사용합니다. 위의 `min_part_size` 조건과 마찬가지로, 여기서의 크기는 데이터가 기록되기 전 코덱을 선택해야 하는 시점에 알려진 크기입니다. 즉, 새로 삽입된 파트의 경우 삽입된 블록(inserted block)의 압축되지 않은 크기이며, 머지나 mutation의 경우 소스 파트들의 크기입니다. 그래서 작은 삽입은 `LZ4`로 기록되고, 큰 삽입은 처음부터 `ZSTD(3)`로 기록됩니다. 따라서 `TTL DELETE`나 축약 머지처럼 입력보다 결과가 작아지는 재작성은 입력 크기를 기준으로 분류되며, 임계값 미만인데도 `ZSTD(3)`로 압축된 파트가 만들어질 수 있습니다.
@@ -260,6 +261,16 @@ ClickHouse가 구성을 다시 로드하고 새로운 변경 사항이 있는지
     <flush_on_crash>false</flush_on_crash>
 </crash_log>
 ```
+
+## create_table_as_table_function_with_engine {#create_table_as_table_function_with_engine}
+
+<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />
+
+true이면 새로운 `CREATE TABLE t AS merge(...)` 쿼리가 `CREATE TABLE t (columns) ENGINE = Merge(...)` 형태로 저장됩니다. 인수는 쿼리를 수신한 서버에서 한 번만 평가됩니다. `ON CLUSTER`의 다른 호스트와 `Replicated` 데이터베이스의 다른 레플리카에는 재작성된 쿼리가 전달됩니다.
+
+false이면 쿼리가 작성된 그대로 저장됩니다.
+
+이미 생성된 테이블은 변경되지 않습니다. 버전 27.1부터 사용할 수 있습니다.
 
 ## create_union_system_log_tables {#create_union_system_log_tables}
 

@@ -1,6 +1,6 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
   // Le moteur de rendu de production de Mintlify évalue le composant exporté sans
-  // conserver les liaisons de portée module. L'état initialisé de façon paresseuse (lazy state) conserve les données générées dans
+  // conserver les liaisons de portée du module. L'initialisation paresseuse de l'état conserve les données générées dans
   // cette portée d'évaluation, tout en ne les construisant qu'une seule fois par montage.
   const [entries] = useState(() => [
     {
@@ -1070,9 +1070,10 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "function_*",
-      count: 6,
+      count: 7,
       settings: [
         { name: "function_base58_max_input_size", path: "/function#function_base58_max_input_size", default: "10000" },
+        { name: "function_concat_appends_elements_to_arrays_and_tuples", path: "/function#function_concat_appends_elements_to_arrays_and_tuples", default: "1" },
         { name: "function_date_trunc_return_type_behavior", path: "/function#function_date_trunc_return_type_behavior", default: "0" },
         { name: "function_locate_has_mysql_compatible_argument_order", path: "/function#function_locate_has_mysql_compatible_argument_order", default: "1" },
         { name: "function_range_max_elements_in_block", path: "/function#function_range_max_elements_in_block", default: "500000000" },
@@ -1956,9 +1957,10 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "min_bytes_*",
-      count: 4,
+      count: 5,
       settings: [
         { name: "min_bytes_before_external_group_by", path: "/min-bytes#min_bytes_before_external_group_by", default: "0" },
+        { name: "min_bytes_before_external_sort", path: "/min-bytes#min_bytes_before_external_sort", default: "0" },
         { name: "min_bytes_to_spill", path: "/min-bytes#min_bytes_to_spill", default: "67108864" },
         { name: "min_bytes_to_use_direct_io", path: "/min-bytes#min_bytes_to_use_direct_io", default: "0" },
         { name: "min_bytes_to_use_mmap_io", path: "/min-bytes#min_bytes_to_use_mmap_io", default: "0" }
@@ -3216,15 +3218,18 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "write_through_distributed_cache_*",
-      count: 1,
-      settings: [{ name: "write_through_distributed_cache_buffer_size", path: "/write-through-distributed-cache#write_through_distributed_cache_buffer_size", default: "0" }],
+      count: 2,
+      settings: [
+        { name: "write_through_distributed_cache_buffer_size", path: "/write-through-distributed-cache#write_through_distributed_cache_buffer_size", default: "0" },
+        { name: "write_through_distributed_cache_skip_object_storage_write", path: "/write-through-distributed-cache#write_through_distributed_cache_skip_object_storage_write", default: "0" }
+      ],
       children: []
     },
     {
       label: "Autres",
-      count: 170,
+      count: 171,
       settings: [
-        { name: "adaptive_aggregator_combine_arg_min_max", path: "/other#adaptive_aggregator_combine_arg_min_max", default: "1" },
+        { name: "adaptive_aggregator_combine_rows", path: "/other#adaptive_aggregator_combine_rows", default: "1" },
         { name: "adaptive_aggregator_disable_thaw", path: "/other#adaptive_aggregator_disable_thaw", default: "0" },
         { name: "adaptive_aggregator_freeze_threshold", path: "/other#adaptive_aggregator_freeze_threshold", default: "16384" },
         { name: "adaptive_aggregator_freeze_threshold_bytes", path: "/other#adaptive_aggregator_freeze_threshold_bytes", default: "4194304" },
@@ -3267,6 +3272,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "exact_rows_before_limit", path: "/other#exact_rows_before_limit", default: "0" },
         { name: "except_default_mode", path: "/other#except_default_mode", default: "ALL" },
         { name: "exclude_materialize_skip_indexes_on_insert", path: "/other#exclude_materialize_skip_indexes_on_insert", default: '""' },
+        { name: "exclude_materialize_statistics_on_insert", path: "/other#exclude_materialize_statistics_on_insert", default: '""' },
         { name: "execute_exists_as_scalar_subquery", path: "/other#execute_exists_as_scalar_subquery", default: "1" },
         { name: "explain_query_plan_default", path: "/other#explain_query_plan_default", default: "pretty" },
         { name: "explain_syntax_single_record", path: "/other#explain_syntax_single_record", default: "1" },
@@ -3399,6 +3405,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     }
   ])
   const [settingAliases] = useState(() => ({
+    adaptive_aggregator_combine_rows: ["adaptive_aggregator_combine_arg_min_max"],
     allow_ai_functions: ["allow_experimental_ai_functions"],
     allow_correlated_subqueries: ["allow_experimental_correlated_subqueries"],
     allow_database_glue_catalog: ["allow_experimental_database_glue_catalog"],

@@ -16,7 +16,7 @@ import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
 
 هذا المحرك للقراءة فقط. تُجلب المستندات على صفحات عبر واجهة برمجة التطبيقات `_search`، باستخدام [نقطة زمنية](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results#search-after) تضمن أن يرى الاستعلام لقطة متسقة من الفهرس حتى أثناء تعديله.
 
-يتطلب المحرك الإصدار 7.12 من Elasticsearch أو أحدث، لأنه يعتمد على واجهة برمجة تطبيقات النقطة الزمنية وعلى حقل الفرز `_shard_doc`. أما OpenSearch فغير مدعوم، لأنه لا يحتوي على الحقل `_shard_doc`. وإذا كان الخادم أقدم من ذلك، فسيرفض الطلب الأول ويُرجع error.
+يتطلب المحرك الإصدار 7.12 من Elasticsearch أو أحدث، لأنه يعتمد على واجهة برمجة تطبيقات النقطة الزمنية وعلى حقل الفرز `_shard_doc`. أما OpenSearch فغير مدعوم، لأنه لا يحتوي على الحقل `_shard_doc`. وإذا كان الخادم أقدم من ذلك، فسيرفض الطلب الأول ويُرجع error. تجلب كل عملية قراءة إصدار Elasticsearch عبر طلب `GET /`، وهو ما يتطلب امتياز العنقود المقابل؛ فبدونه قد تصبح قراءة فهرس كبير من Elasticsearch 8.2 أو أحدث بطيئة جدًا. راجع [قيود دالة الجدول `elasticsearch`](/ar/reference/functions/table-functions/elasticsearch#limitations).
 
 ## إنشاء جدول {#creating-a-table}
 

@@ -10,17 +10,13 @@ doc_type: 'reference'
 
 JSON文字列にランダムな変化を与えます。
 
-<div id="syntax">
-  ## 構文
-</div>
+## 構文 {#syntax}
 
 ```sql
 fuzzJSON({ named_collection [, option=value [,..]] | json_str[, random_seed] })
 ```
 
-<div id="arguments">
-  ## 引数
-</div>
+## 引数 {#arguments}
 
 | 引数                                 | 説明                                                                 |
 | ---------------------------------- | ------------------------------------------------------------------ |
@@ -30,24 +26,20 @@ fuzzJSON({ named_collection [, option=value [,..]] | json_str[, random_seed] })
 | `random_seed` (UInt64)             | 安定した結果を生成するための手動の random seed。                                     |
 | `reuse_output` (boolean)           | ファジング処理の出力を、次の fuzzer への入力として再利用します。                               |
 | `malform_output` (boolean)         | JSON object として parse できない文字列を生成します。                               |
-| `max_output_length` (UInt64)       | 生成または変更された JSON 文字列の最大許容長。                                         |
+| `max_output_length` (UInt64)       | 生成または摂動を加えた JSON 文字列の最大許容長。                                         |
 | `probability` (Float64)            | JSON フィールド (キー・バリューの組) をファズする確率。[0, 1] の範囲内である必要があります。             |
 | `max_nesting_level` (UInt64)       | JSON データ内で許可されるネスト構造の最大深さ。                                         |
 | `max_array_size` (UInt64)          | JSON array の最大許容サイズ。                                               |
 | `max_object_size` (UInt64)         | JSON object の1階層あたりの最大フィールド数。                                      |
 | `max_string_value_length` (UInt64) | String 型の値の最大長。                                                    |
-| `min_key_length` (UInt64)          | キーの最小長。1 以上である必要があります。                                             |
+| `min_key_length` (UInt64)          | キーの最小長。[1, 65536] の範囲内である必要があります。                                  |
 | `max_key_length` (UInt64)          | キーの最大長。指定する場合は `min_key_length` 以上である必要があります。                      |
 
-<div id="returned-value">
-  ## 戻り値
-</div>
+## 戻り値 {#returned-value}
 
 摂動を加えたJSON文字列を含む1つのカラムを持つテーブルオブジェクト。
 
-<div id="usage-example">
-  ## 使用例
-</div>
+## 使用例 {#usage-example}
 
 ```sql
 CREATE NAMED COLLECTION json_fuzzer AS json_str='{}';

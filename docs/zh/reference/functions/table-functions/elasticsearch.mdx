@@ -131,7 +131,8 @@ SELECT * FROM elasticsearch(my_elasticsearch, index = 'logs');
 * 谓词不会被下推。`WHERE` 条件要等文档下载完成后才会在 ClickHouse 中应用；如需在 Elasticsearch 端进行过滤，请使用 `query` 参数。
 * 发送 `query` 时会附带一个数据页的 `size`。如果查询结果取决于 `size` (例如未指定 `k` 的 `knn` 查询) ，则返回的文档集合将随 `page_size` 而变化。请显式指定此类参数。
 * 每个数据页都是一次独立的搜索请求，Elasticsearch 会在每次请求时重新计算 `query` 中的日期运算表达式 (例如 `now-1h`) 。时间点只会冻结文档，而不会冻结时钟，因此依赖时间的 `query` 可能会在不报错的情况下跳过移动边界附近的文档。请在 `query` 中使用绝对日期。
-* 每次读取都会打开一个时间点，通过按 `_doc` 排序 (并以 `_shard_doc` 作为决胜字段) 的 `search_after` 对结果进行分页遍历，并在结束时关闭该时间点。如果某个数据页请求在任一分片上失败，或在 Elasticsearch 中超时，则会引发错误，而不会返回部分结果。
+* 每次读取都会打开一个时间点，通过 `search_after` 对结果进行分页遍历，并在结束时关闭该时间点。在 Elasticsearch 8.0 及更高版本中，数据页按 `_doc` 排序 (并以 `_shard_doc` 作为决胜字段) ；在 Elasticsearch 7 中，则仅按 `_shard_doc` 排序。如果某个数据页请求在任一分片上失败，或在 Elasticsearch 中超时，则会引发错误，而不会返回部分结果。
+* 每次读取都会先发送一个 `GET /` 请求以获取 Elasticsearch 版本，这需要相应的集群特权。如果 Elasticsearch 以 HTTP 状态 403 拒绝该请求，则数据页仅按 `_shard_doc` 排序。结果不受影响，但在 Elasticsearch 8.2 及更高版本中，若未包含 [elasticsearch#155559](https://github.com/elastic/elasticsearch/issues/155559) 的修复，每个数据页都可能扫描整个索引，导致读取大型索引时极其缓慢。为避免这种情况，请为用户或 API key 授予 `GET /` 所需的特权。
 * 需要 Elasticsearch 7.12 或更高版本：该函数依赖时间点 API 和 `_shard_doc` 排序字段，因此较旧版本以及 OpenSearch 会拒绝第一个请求。
 * `page_size` 不能超过 Elasticsearch 的 `index.max_result_window` 索引设置 (默认为 `10000`) 。
 

@@ -668,10 +668,20 @@ SELECT compareSubstrings('Saxony', 'Anglo-Saxon', 0, 6, 5) AS result
 
 도입 버전: v1.1.0
 
-지정된 인수를 연결합니다.
+주어진 인수를 이어 붙입니다.
 
-[`String`](/ko/reference/data-types/string) 또는 [`FixedString`](/ko/reference/data-types/fixedstring) 타입이 아닌 인수는 기본 직렬화(serialization)를 사용해 문자열로 변환됩니다.
-이 경우 성능이 저하되므로 String/FixedString이 아닌 인수는 사용하지 않는 것이 좋습니다.
+[`String`](/ko/reference/data-types/string) 또는 [`FixedString`](/ko/reference/data-types/fixedstring) 타입이 아닌 인수는 기본 직렬화를 사용하여 문자열로 변환됩니다.
+이로 인해 성능이 저하되므로 String/FixedString이 아닌 인수는 사용하지 않는 것이 좋습니다.
+
+인수가 2개 이상이고 모두 배열, 맵(Map) 또는 튜플인 경우에는 [`arrayConcat`](/ko/reference/functions/regular-functions/array-functions#arrayConcat), [`mapConcat`](/ko/reference/functions/regular-functions/tuple-map-functions#mapConcat), [`tupleConcat`](/ko/reference/functions/regular-functions/tuple-functions#tupleConcat)과 동일한 방식으로 이어 붙입니다.
+
+버전 27.1부터는 첫 번째 인수가 배열 또는 튜플이면 나머지 인수가 첫 번째 인수에 추가됩니다.
+
+* 첫 번째 인수가 배열이면 나머지 배열은 모두 첫 번째 인수에 이어 붙여지고, 배열이 아닌 각 값은 하나의 원소로 추가됩니다.
+* 첫 번째 인수가 튜플이면 나머지 튜플은 모두 첫 번째 인수에 이어 붙여지고, 튜플이 아닌 각 값은 하나의 원소로 추가됩니다.
+
+배열에 추가되는 원소는 배열의 원소와 공통 상위 타입(common supertype)을 가져야 합니다.
+[`function_concat_appends_elements_to_arrays_and_tuples`](/ko/reference/settings/session-settings#function_concat_appends_elements_to_arrays_and_tuples) 설정을 `0`으로 지정하면 이러한 인수는 이전 버전과 마찬가지로 문자열로 변환됩니다.
 
 **구문**
 
@@ -681,15 +691,15 @@ concat([s1, s2, ...])
 
 **인수**
 
-* `s1, s2, ...` — 개수 제한이 없는 임의의 타입의 값입니다. [`Any`](/ko/reference/data-types/index)
+* `s1, s2, ...` — 임의 타입의 값을 개수 제한 없이 지정할 수 있습니다. [`Any`](/ko/reference/data-types/index)
 
 **반환 값**
 
-인수를 이어 붙여 생성한 String을 반환합니다. 인수 중 하나라도 `NULL`이면 함수는 `NULL`을 반환합니다. 인수가 없으면 빈 문자열을 반환합니다. [`Nullable(String)`](/ko/reference/data-types/nullable)
+인수를 이어 붙여 만든 String을 반환합니다. 인수 중 하나라도 `NULL`이면 함수는 `NULL`을 반환합니다. 인수가 없으면 빈 문자열을 반환합니다. 앞서 설명한 경우에는 배열, 맵(Map) 또는 튜플을 반환하며, 이때 원소로 추가된 `NULL`이 있어도 결과는 `NULL`이 되지 않습니다. [`Nullable(String)`](/ko/reference/data-types/nullable) 또는 [`Array(T)`](/ko/reference/data-types/array) 또는 [`Map(K, V)`](/ko/reference/data-types/map) 또는 [`Tuple(T1, T2, ...)`](/ko/reference/data-types/tuple)
 
 **예시**
 
-**문자열 연결**
+**문자열 이어 붙이기**
 
 ```sql title=Query
 SELECT concat('Hello, ', 'World!')
@@ -711,6 +721,30 @@ SELECT concat(42, 144)
 ┌─concat(42, 144)─┐
 │ 42144           │
 └─────────────────┘
+```
+
+**배열에 원소 추가하기**
+
+```sql title=Query
+SELECT [1, 2] || 3
+```
+
+```response title=Response
+┌─concat([1, 2], 3)─┐
+│ [1,2,3]           │
+└───────────────────┘
+```
+
+**튜플에 원소 추가하기**
+
+```sql title=Query
+SELECT (1, 2) || 3
+```
+
+```response title=Response
+┌─concat((1, 2), 3)─┐
+│ (1,2,3)           │
+└───────────────────┘
 ```
 
 ## concatAssumeInjective {#concatAssumeInjective}

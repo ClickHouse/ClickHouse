@@ -21,6 +21,19 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 関数 `base58Encode`、`base58Decode`、`tryBase58Decode` に対する単一の入力値の最大サイズを、バイト単位で指定します。汎用的な `base58` 変換は入力長に対して二次的な計算量になるため、大きな値が 1 つあるだけでも非常に長時間実行されることがあります。`base58` は短いデータ (キー、ハッシュ値、アドレス) 向けであるため、デフォルトの 10 KB は十分に余裕のある安全しきい値です。`base58Encode` と `base58Decode` は、これより大きい入力に対して `TOO_LARGE_STRING_SIZE` 例外をスローし、`tryBase58Decode` は空文字列を返します。値 `0` を指定すると制限は無効になります (この設定が導入される前の動作です) 。線形時間の `base32` および `base64` 関数には影響しません。
 
+## function_concat_appends_elements_to_arrays_and_tuples {#function_concat_appends_elements_to_arrays_and_tuples}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "`concat` と `||` は、すべての引数を文字列に変換するのではなく、先頭の配列またはタプルに値を要素として追加します。"}]}]} />
+
+最初の引数が配列またはタプルで、それ以外の引数の一部が同じ種類でない場合に、関数 [concat](/ja/reference/functions/regular-functions/string-functions#concat) および `||` 演算子がどのように動作するかを制御します。
+
+設定可能な値:
+
+* 0 — 27.1 より前のバージョンと同様に、すべての引数を文字列に変換して連結します。`[1, 2] || 3` は `'[1,2]3'` を返します。
+* 1 — それ以外の値を要素として追加します。`[1, 2] || 3` は `[1, 2, 3]` を、`(1, 2) || 3` は `(1, 2, 3)` を返します。
+
 ## function_date_trunc_return_type_behavior {#function_date_trunc_return_type_behavior}
 
 <SettingsInfoBlock type="UInt64" default_value="0" />

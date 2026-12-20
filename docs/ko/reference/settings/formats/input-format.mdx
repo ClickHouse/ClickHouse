@@ -463,7 +463,7 @@ named tuple을 파싱할 때 JSON 객체에서 누락된 원소에 기본값을 
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.4"},{"label": "1"},{"label": "불필요한 필드는 무시하고 파싱하지 않습니다. 이 옵션을 활성화하면 형식이 잘못되었거나 중복된 필드가 있는 JSON 문자열에서 예외가 발생하지 않을 수 있습니다"}]}]} />
 
-불필요한 필드는 무시하고 파싱하지 않습니다. 이 옵션을 활성화하면 형식이 잘못되었거나 중복된 필드가 있는 JSON 문자열에서 예외가 발생하지 않을 수 있습니다
+불필요한 필드는 무시하고 파싱하지 않습니다. 이 옵션을 활성화하면 형식이 잘못되었거나 중복된 필드가 있는 JSON 문자열에서 예외가 발생하지 않을 수 있습니다. `input_format_skip_unknown_fields`가 비활성화되어 있으면 이 설정은 적용되지 않습니다.
 
 ## input_format_json_infer_array_of_dynamic_from_array_of_different_types {#input_format_json_infer_array_of_dynamic_from_array_of_different_types}
 
@@ -1150,6 +1150,8 @@ Protobuf 포맷의 스키마 추론 시 지원되지 않는 타입의 필드를 
 
 활성화하면 한 행에 두 번 이상 나타나는 필드는 `Duplicate field found` 예외를 발생시키지 않고 첫 번째 값을 유지하며, 나머지 출현은 건너뜁니다. 이 경우 스키마 추론은 해당 필드의 유형을 첫 번째 값을 기준으로 추론합니다.
 
+`input_format_json_ignore_unnecessary_fields`와 `input_format_skip_unknown_fields`가 활성화되어 있으면(기본값) `JSONEachRow`는 한 행의 모든 컬럼을 읽은 뒤에 이어지는 필드를 검사하지 않으므로, 이 위치에서 반복되는 필드는 이 설정이 비활성화되어 있어도 건너뜁니다.
+
 지원 형식:
 
 * `JSONEachRow` 및 JSON 객체를 같은 방식으로 읽는 포맷(`JSONStringsEachRow`, `JSONObjectEachRow`, `JSON`의 행). `input_format_import_nested_json`으로 읽는 중첩된 필드도 포함됩니다.
@@ -1186,6 +1188,14 @@ Protobuf 포맷의 스키마 추론 시 지원되지 않는 타입의 필드를 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": ""},{"label": "`SQLite` 입력 형식에 대한 새로운 설정: 읽을 테이블의 이름입니다."}]}]} />
 
 SQLite 입력에서 데이터를 읽어 올 테이블의 이름입니다. 비어 있으면 SQLite 데이터베이스의 첫 번째 테이블을 사용합니다.
+
+## input_format_text_batch_parsing {#input_format_text_batch_parsing}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "새 설정입니다. `CSV` 및 `TabSeparated` 포맷의 데이터를 행 배치 단위로 파싱하므로 처리 속도가 더 빠릅니다."}]}]} />
+
+`CSV` 및 `TabSeparated` 포맷 계열의 데이터를 행 배치 단위로 파싱합니다. 먼저 이어지는 수십 개 행에서 모든 필드의 경계를 찾은 다음, 컬럼별로 차례대로 값을 변환합니다. 이 방식은 필드를 하나씩 순서대로 파싱하는 것보다 빠릅니다. 파싱된 데이터와 오류는 이 설정의 영향을 받지 않습니다.
 
 ## input_format_try_infer_dates {#input_format_try_infer_dates}
 

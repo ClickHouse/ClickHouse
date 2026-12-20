@@ -83,6 +83,8 @@ SETTINGS additional_table_filters = {'table_1': 'x != 2'}
 └───┴──────┘
 ```
 
+自 27.1 版本起，如果视图的查询中包含带有凭证的表函数 (这些凭证在 `SHOW CREATE` 中显示为 `[HIDDEN]`) ，则不会在该视图内部应用过滤器。
+
 通过具有 `SQL SECURITY DEFINER` 或 `NONE` 的视图读取表时，不会在视图内部应用针对该表的过滤器。
 
 <Warning>

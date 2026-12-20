@@ -163,6 +163,8 @@ Delta Lake 写入目前处于 Beta 阶段，默认禁用，必须使用 `SET all
   支持向 S3 和 GCS 写入，自版本 26.9 起也支持向 Azure 写入。
 </Note>
 
+自版本 26.12 起，`INSERT` 每完成 `delta.checkpointInterval` 次提交 (默认为 10) 就会写入一个检查点，因此读取该表时无需重放完整日志。
+
 ### 数据缓存 {#data-cache}
 
 `DeltaLake` 表引擎和表函数支持数据缓存，与 `S3`、`AzureBlobStorage` 和 `HDFS` 存储相同。更多详情，请参见[&quot;S3 表引擎&quot;](/zh/reference/engines/table-engines/integrations/s3#data-cache)。

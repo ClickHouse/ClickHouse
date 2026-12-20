@@ -14,6 +14,16 @@ doc_type: 'reference'
 
 每一行描述一个数据部分。
 
+部分 TTL 相关列的内容取决于您对该表拥有的特权：
+
+* 如果没有 `SHOW COLUMNS` 特权，`move_ttl_info.expression`、`recompression_ttl_info.expression`、`group_by_ttl_info.expression` 和
+  `rows_where_ttl_info.expression` 将为空字符串；`DESCRIBE` 和
+  `SHOW CREATE TABLE` 同样需要该特权。
+* 如果没有 `SELECT` 特权，这些 TTL 规则的 `min` 和 `max` 值以及 `delete_ttl_info_min` 和 `delete_ttl_info_max` 均为零，
+  因为这些值是根据表中的行计算得出的。
+
+在 27.1 版本之前，只需拥有 `SHOW TABLES` 特权即可。
+
 ## 列 {#columns}
 
 * `partition` ([String](/zh/reference/data-types/string)) — 分区标识符 (由表分区键表达式生成的字符串表示形式) 。

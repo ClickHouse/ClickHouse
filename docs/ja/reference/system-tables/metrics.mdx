@@ -914,6 +914,18 @@ cache 内の領域確保を試みているスレッド数
 
 現在、セカンダリキーによるマーク範囲のフィルタリングを実行中のスレッド数
 
+### FormatEncodingThreads {#formatencodingthreads}
+
+出力のエンコーディングに使用されるスレッドプール内のスレッド数。
+
+### FormatEncodingThreadsActive {#formatencodingthreadsactive}
+
+出力のエンコーディングに使用されるスレッドプールでタスクを実行中のスレッド数。
+
+### FormatEncodingThreadsScheduled {#formatencodingthreadsscheduled}
+
+出力のエンコーディングに使用されるスレッドプールでキューに入っているジョブ、または実行中のジョブの数。
+
 ### FormatParsingThreads {#formatparsingthreads}
 
 入力のパースに使用するスレッドプール内のスレッド数。
@@ -1685,18 +1697,6 @@ PARALLEL WITH クエリを処理するスレッドプール内で、キューに
 ### ParallelWithQueryThreads {#parallelwithquerythreads}
 
 PARALLEL WITH クエリを処理するためのスレッドプール内のスレッド数。
-
-### ParquetEncoderThreads {#parquetencoderthreads}
-
-ParquetBlockOutputFormat スレッドプール内のスレッド数。
-
-### ParquetEncoderThreadsActive {#parquetencoderthreadsactive}
-
-ParquetBlockOutputFormat のスレッドプールでタスクを実行中のスレッド数。
-
-### ParquetEncoderThreadsScheduled {#parquetencoderthreadsscheduled}
-
-ParquetBlockOutputFormat のスレッドプールでキューに入っているジョブ、または実行中のジョブの数。
 
 ### ParquetMetadataCacheBytes {#parquetmetadatacachebytes}
 

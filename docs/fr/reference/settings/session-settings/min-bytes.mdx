@@ -31,6 +31,23 @@ Valeurs possibles :
 * Un entier positif, correspondant à la taille en octets.
 * `0` — aucun minimum : l’état est écrit dès que le seuil est atteint.
 
+## min_bytes_before_external_sort {#min_bytes_before_external_sort}
+
+<SettingsInfoBlock type="UInt64" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Nouveau paramètre : taille minimale des données d'un flux de tri avant que l'`ORDER BY` externe ne les écrive sur disque, afin que `max_bytes_ratio_before_external_sort` s'applique même lorsque `max_bytes_before_external_sort` a une valeur élevée."}]}]} />
+
+Taille minimale, en octets, des données d&#39;un flux de tri avant que l&#39;`ORDER BY` externe ne les écrive sur disque.
+
+Lorsque ce paramètre est défini, un flux écrit ses données sur disque dès qu&#39;elles dépassent cette valeur et que, soit elles dépassent `max_bytes_before_external_sort`, soit la mémoire de la requête dépasse `max_bytes_ratio_before_external_sort`. Ainsi, `max_bytes_ratio_before_external_sort` s&#39;applique même lorsque `max_bytes_before_external_sort` a une valeur élevée, et une requête qui dépasse ce seuil à cause d&#39;autres opérateurs, par exemple une jointure de hachage qui conserve une table volumineuse, n&#39;écrit pas chaque bloc dans un petit fichier distinct.
+
+La valeur est plafonnée par `max_bytes_before_external_sort` et par le seuil de `max_bytes_ratio_before_external_sort`, tous deux divisés par le nombre de flux, de sorte que la mémoire conservée par les flux en deçà de cette valeur reste bornée par ces seuils.
+
+Valeurs possibles :
+
+* Un entier positif, la taille en octets.
+* `0` — un flux n&#39;écrit sur disque que lorsqu&#39;il dépasse `max_bytes_before_external_sort` et que la mémoire de la requête dépasse `max_bytes_ratio_before_external_sort`.
+
 ## min_bytes_to_spill {#min_bytes_to_spill}
 
 <BetaBadge />

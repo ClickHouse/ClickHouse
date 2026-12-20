@@ -81,7 +81,7 @@ materialized view から読み取るクエリで並列レプリカを使用で�
 この設定を、単一の分片と複数のレプリカで構成されるクラスターで使用した場合、それらのレプリカは仮想分片に変換されます。
 それ以外の場合は、`SAMPLE` キーと同様に動作し、各分片の複数のレプリカを使用します。
 
-この式は、ユーザーのカラムレベルの `SELECT` 権限に照らして検査されます。`SQL SECURITY DEFINER` または `NONE` が指定された VIEW の場合、検査は VIEW のカラムに対して適用され、VIEW のボディはその検査なしで読み取られます。
+この式は、ユーザーのカラムレベルの `SELECT` 権限に照らして検査されます。`SQL SECURITY DEFINER` または `NONE` が指定された ビュー の場合、検査は ビュー のカラムに対して適用され、ビュー のボディはその検査なしで読み取られます。バージョン 27.1 以降では、認証情報 (`SHOW CREATE` では `[HIDDEN]` と表示されます) を含むテーブル関数をクエリ内で使用している ビュー にも同様に適用されます。
 
 ## parallel_replicas_custom_key_range_lower {#parallel_replicas_custom_key_range_lower}
 

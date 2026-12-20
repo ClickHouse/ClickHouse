@@ -31,6 +31,23 @@ import { BetaBadge } from "/snippets/ja/components/BetaBadge/BetaBadge.jsx";
 * 正の整数 (バイト単位のサイズ)。
 * `0` — 最小値なし。しきい値に達した時点で直ちに状態が書き込まれます。
 
+## min_bytes_before_external_sort {#min_bytes_before_external_sort}
+
+<SettingsInfoBlock type="UInt64" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "新しい設定: 外部 `ORDER BY` が 1 つのソートストリームのデータをディスクに書き込む前に必要な、データの最小サイズ。これにより、`max_bytes_before_external_sort` が大きい場合でも `max_bytes_ratio_before_external_sort` が有効になります。"}]}]} />
+
+外部 `ORDER BY` が 1 つのソートストリームのデータをディスクに書き込む前に必要な、データの最小サイズ (バイト単位) です。
+
+この設定を指定すると、ストリームのデータがこの値より大きく、かつ `max_bytes_before_external_sort` より大きいか、クエリのメモリ使用量が `max_bytes_ratio_before_external_sort` を超えた時点で、ストリームはデータをディスクに書き込みます。これにより、`max_bytes_before_external_sort` が大きい場合でも `max_bytes_ratio_before_external_sort` が有効になります。また、他の演算子 (たとえば大きなテーブルを保持するハッシュ結合など) が原因でこのしきい値を超えたクエリが、すべてのブロックを個別の小さなファイルとして書き込むこともなくなります。
+
+この値の上限は、`max_bytes_before_external_sort` と `max_bytes_ratio_before_external_sort` のしきい値 (いずれもストリーム数で割った値) によって決まります。そのため、この値未満でストリームが保持するメモリは、これらのしきい値の範囲内に収まります。
+
+設定可能な値:
+
+* 正の整数 (バイト単位のサイズ) 。
+* `0` — ストリームのデータが `max_bytes_before_external_sort` より大きく、かつクエリのメモリ使用量が `max_bytes_ratio_before_external_sort` を超えた場合にのみ、ディスクに書き込みます。
+
 ## min_bytes_to_spill {#min_bytes_to_spill}
 
 <BetaBadge />

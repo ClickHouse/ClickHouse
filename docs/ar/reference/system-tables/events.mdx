@@ -87,6 +87,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد بايتات المفاتيح التي جهّزها التجميع التكيفي في المخازن المؤقتة لتقسيماته.
 
+### AdaptiveAggregationStagedRecordBytes {#adaptiveaggregationstagedrecordbytes}
+
+عدد بايتات السجلات التي كتبها التجميع التكيّفي في الذاكرات المؤقتة للتقسيمات، وتشمل: المفاتيح، وقيم الوسائط، والنسخ الإضافية من قيم الوسائط التي يحتفظ بها السجل عندما تختار دوال مثل `argMin` و`argMax` صفوفًا مختلفة. وعندما يستبدل صفٌّ لاحق للمفتاح نفسه سجلًّا ما، يُزال هذا السجل من الذاكرة المؤقتة، لكن بايتاته تبقى محسوبة.
+
 ### AdaptiveAggregationStagedRecords {#adaptiveaggregationstagedrecords}
 
 عدد السجلات المؤجلة التي جهّزها التجميع التكيفي في المخازن المؤقتة لتقسيماته.
@@ -3326,6 +3330,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد ملفات البيان في Iceberg التي جرى تخطيها دون قراءتها، اعتمادًا على ملخّصات التقسيم في قائمة البيان
 
+### IcebergRESTCatalogCommitConflicts {#icebergrestcatalogcommitconflicts}
+
+عدد عمليات تثبيت الجدول التي رفضها خادم كتالوج REST الخاص بـ Iceberg بالخطأ 409 `CommitFailedException`، لأن عملية تثبيت أخرى سبقتها إلى تعديل الجدول.
+
+### IcebergRESTCatalogRequests {#icebergrestcatalogrequests}
+
+عدد الطلبات المُرسَلة إلى خادم كتالوج REST الخاص بـ Iceberg، بما فيها الطلبات الفاشلة.
+
+### IcebergRESTCatalogServerErrors {#icebergrestcatalogservererrors}
+
+عدد الطلبات المُرسلة إلى خادم كتالوج REST الخاص بـ Iceberg والتي تلقّت استجابة برمز حالة 5xx.
+
 ### IcebergRuntimeFilterPrunedFiles {#icebergruntimefilterprunedfiles}
 
 عدد ملفات بيانات Iceberg التي جرى تجاهلها لأن حدودها المسجّلة في ملف البيان لا يمكن أن تتضمن أي مفتاح من مفاتيح مرشّح JOIN أثناء التنفيذ
@@ -6192,11 +6208,15 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### RuntimeFilterGranulesDropped {#runtimefiltergranulesdropped}
 
-عدد الحبيبات التي تم استبعادها عند القراءة بواسطة مرشح وقت التشغيل الخاص بـ JOIN
+عدد الحبيبات التي تم استبعادها عند القراءة بواسطة مرشحات JOIN وقت التشغيل. وبالنسبة إلى الجزء الذي أُعيد بناء نتيجة قراءة فهرسه لأن عوامل التصفية أصبحت جاهزة بعد بنائها، يشمل العدد أيضًا الحبيبات التي قرأتها مهام هذا الجزء التي بدأت قبل ذلك
 
 ### RuntimeFilterIndexAnalysisReads {#runtimefilterindexanalysisreads}
 
 عدد عمليات القراءة المُهيَّأة لاستبعاد حبيبات البيانات باستخدام مرشّح JOIN أثناء التنفيذ في وقت القراءة. يُحتسب هذا العدد عندما تصل عملية القراءة إلى مسار تنفيذ الاستعلام الخاص بها حاملةً الواصفات، ويتوفر لها مفتاح أساسي أو فهرس تخطٍّ تستبعد به الحبيبات، سواء فُحِصت أي حبيبة لاحقًا أم لا. ولذلك يدل هذا العدد على أن الواصفات صمدت أمام جميع عمليات إعادة البناء التي خضعت لها خطوة القراءة.
+
+### RuntimeFilterIndexReadResultRebuilds {#runtimefilterindexreadresultrebuilds}
+
+عدد المرات التي أُعيد فيها بناء نتيجة قراءة الفهرس لجزء ما، لأن مرشحات JOIN وقت التشغيل أصبحت جاهزة بعد أن بُنيت تلك النتيجة
 
 ### RuntimeFilterLookupsBeforeBuildFinished {#runtimefilterlookupsbeforebuildfinished}
 
@@ -6460,7 +6480,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### SchemaInferenceCacheNumRowsMisses {#schemainferencecachenumrowsmisses}
 
-عدد المرات التي يكون فيها المصدر المطلوب موجودًا في ذاكرة التخزين المؤقت، بينما لا يكون عدد الصفوف مخزنًا فيها أو يكون قد عُدّ باستخدام أسماء أعمدة أخرى عند العد من الملفات
+عدد المرات التي يكون فيها المصدر المطلوب موجودًا في ذاكرة التخزين المؤقت، بينما لا يكون عدد الصفوف مخزنًا فيها أو يكون قد عُدّ باستخدام أسماء أعمدة أو أنواع أخرى عند العد من الملفات
 
 ### SchemaInferenceCacheSchemaHits {#schemainferencecacheschemahits}
 
@@ -7309,6 +7329,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 ### TableFunctionExecute {#tablefunctionexecute}
 
 عدد مرات استدعاء table function.
+
+### TextFormatRowsParsedInBatches {#textformatrowsparsedinbatches}
+
+عدد صفوف تنسيقات النص (`CSV`، `TabSeparated`) التي حُلِّلت على دفعات من الصفوف، عمودًا تلو الآخر (راجع الإعداد `input_format_text_batch_parsing`)، بدلًا من تحليلها صفًا تلو الآخر.
 
 ### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
 

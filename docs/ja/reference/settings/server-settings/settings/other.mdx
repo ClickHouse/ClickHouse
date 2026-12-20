@@ -170,7 +170,7 @@ cgroup オブザーバーを無効にするには、この値を `0` に設定�
 
 * `min_part_size` – data part の最小サイズ。
 * `min_part_size_ratio` – data part のサイズとテーブルサイズの比率。
-* `method` – 圧縮方式。有効な値: `lz4`, `lz4hc`, `zstd`,`deflate_qpl`。
+* `method` – 圧縮方式。コーデックファミリーの名前を指定します (例: `lz4`、`lz4hc`、`zstd`、`deflate_qpl`) 。
 * `level` – 圧縮レベル。[コーデック](/ja/reference/statements/create/table/codec#general-purpose-codecs) を参照してください。
 
 <Note>
@@ -181,6 +181,7 @@ cgroup オブザーバーを無効にするには、この値を `0` に設定�
 
 * data part が条件セットに一致した場合、ClickHouse は指定された圧縮方式を使用します。
 * data part が複数の条件セットに一致した場合、ClickHouse は最後に一致した条件セットを使用します (`<case>` セクションは順に評価され、一致するたびに前の選択が上書きされます) 。
+* バージョン 27.1 以降、`FPC` や `T64` のように一部のデータ型にのみ適用される方式は、それらの型のカラムにのみ使用されます。その他のカラム、統計、スキップ索引には、この `<case>` がない場合に選択される方式が使用されます。
 
 <Note>
   data part がどの条件にも一致しない場合、ClickHouse はサイズに応じた組み込みのデフォルトを使用します。100 MB 未満では `LZ4`、それ以上では `ZSTD(3)` です。上記の `min_part_size` の条件と同様に、ここでのサイズはコーデックを選択する時点、つまりデータが書き込まれる前に判明しているサイズです。挿入直後のパーツでは挿入されるブロックの非圧縮サイズ、マージやミューテーションではソースパーツのサイズになります。そのため、小さな挿入処理は `LZ4` で書き込まれ、大きな挿入処理は最初から `ZSTD(3)` で書き込まれます。したがって、`TTL DELETE` や折りたたみマージのように入力より小さくなる書き換えは入力サイズに基づいて分類され、しきい値を下回るサイズでありながら `ZSTD(3)` となるパーツが生成されることがあります。
@@ -261,6 +262,16 @@ ClickHouse が設定を再読み込みし、新たな変更があるかどうか
     <flush_on_crash>false</flush_on_crash>
 </crash_log>
 ```
+
+## create_table_as_table_function_with_engine {#create_table_as_table_function_with_engine}
+
+<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />
+
+true の場合、新たに実行される `CREATE TABLE t AS merge(...)` クエリは `CREATE TABLE t (columns) ENGINE = Merge(...)` として保存されます。引数は、クエリを受信したサーバーで一度だけ評価されます。`ON CLUSTER` の他のホストや `Replicated` データベースの他のレプリカには、書き換えられたクエリが渡されます。
+
+false の場合、クエリは記述されたとおりに保存されます。
+
+既存のテーブルは変更されません。バージョン 27.1 以降で利用できます。
 
 ## create_union_system_log_tables {#create_union_system_log_tables}
 

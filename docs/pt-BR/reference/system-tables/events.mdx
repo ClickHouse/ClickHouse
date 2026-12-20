@@ -87,6 +87,10 @@ Número de vezes que uma thread da agregação adaptativa gravou em disco seus r
 
 Quantos bytes de chave a agregação adaptativa armazenou temporariamente em seus buffers de partição.
 
+### AdaptiveAggregationStagedRecordBytes {#adaptiveaggregationstagedrecordbytes}
+
+Quantidade de bytes de registros que a agregação adaptativa gravou em seus buffers de partição: chaves, valores dos argumentos e as cópias extras de valores dos argumentos que um registro mantém quando funções como `argMin` e `argMax` escolhem linhas diferentes. Quando um registro é substituído por uma linha posterior da mesma chave, ele sai do buffer, mas seus bytes continuam sendo contabilizados.
+
 ### AdaptiveAggregationStagedRecords {#adaptiveaggregationstagedrecords}
 
 Quantos registros atrasados a agregação adaptativa armazenou temporariamente em seus buffers de partição.
@@ -3326,6 +3330,18 @@ Número de arquivos ignorados durante a poda de partições do Iceberg
 
 Número de arquivos de manifesto do Iceberg ignorados sem serem lidos, com base nos resumos de partição da manifest list
 
+### IcebergRESTCatalogCommitConflicts {#icebergrestcatalogcommitconflicts}
+
+Número de commits em tabelas que o servidor do catálogo REST do Iceberg rejeitou com 409 `CommitFailedException` porque outro commit alterou a tabela primeiro.
+
+### IcebergRESTCatalogRequests {#icebergrestcatalogrequests}
+
+Número de requisições ao servidor do catálogo REST do Iceberg, incluindo as que falharam.
+
+### IcebergRESTCatalogServerErrors {#icebergrestcatalogservererrors}
+
+Número de requisições ao servidor do catálogo REST do Iceberg que receberam uma resposta com status 5xx.
+
 ### IcebergRuntimeFilterPrunedFiles {#icebergruntimefilterprunedfiles}
 
 Número de arquivos de dados do Iceberg ignorados porque os limites registrados no manifesto não podem conter nenhuma chave de um filtro de JOIN em tempo de execução
@@ -6192,11 +6208,15 @@ Número de grânulos examinados para pruning em tempo de leitura pelos JOIN Runt
 
 ### RuntimeFilterGranulesDropped {#runtimefiltergranulesdropped}
 
-Número de grânulos descartados durante a leitura pelos JOIN Runtime Filters
+Número de grânulos descartados durante a leitura pelos Filtros de Tempo de Execução de JOIN. Para uma parte cujo resultado de leitura do índice foi construído novamente porque os filtros ficaram prontos após sua construção, também contabiliza os grânulos que as tarefas dessa parte iniciadas anteriormente já haviam lido
 
 ### RuntimeFilterIndexAnalysisReads {#runtimefilterindexanalysisreads}
 
 Número de leituras configuradas para eliminar grânulos com um JOIN runtime filter no momento da leitura. É contabilizado quando a leitura chega ao seu pipeline levando os descritores e dispõe de uma chave primária ou de um índice de exclusão para eliminá-los, independentemente de algum grânulo ser examinado depois. Assim, indica que os descritores sobreviveram a todas as reconstruções da etapa de leitura.
+
+### RuntimeFilterIndexReadResultRebuilds {#runtimefilterindexreadresultrebuilds}
+
+Número de vezes em que o resultado da leitura do índice de uma parte foi reconstruído porque os Filtros de Tempo de Execução de JOIN ficaram prontos depois de ele já ter sido construído
 
 ### RuntimeFilterLookupsBeforeBuildFinished {#runtimefilterlookupsbeforebuildfinished}
 
@@ -6460,7 +6480,7 @@ Número de vezes em que o número de linhas é encontrado no cache de esquema du
 
 ### SchemaInferenceCacheNumRowsMisses {#schemainferencecachenumrowsmisses}
 
-Número de vezes em que a fonte solicitada está no cache, mas a quantidade de linhas não está no cache ou foi contada com outros nomes de colunas durante a contagem a partir dos arquivos
+Número de vezes em que a fonte solicitada está no cache, mas a quantidade de linhas não está no cache ou foi contada com outros nomes de colunas ou tipos durante a contagem a partir dos arquivos
 
 ### SchemaInferenceCacheSchemaHits {#schemainferencecacheschemahits}
 
@@ -7309,6 +7329,10 @@ Tempo total gasto pelas threads de processamento (consultas e outras tarefas) ex
 ### TableFunctionExecute {#tablefunctionexecute}
 
 Número de chamadas de funções de tabela.
+
+### TextFormatRowsParsedInBatches {#textformatrowsparsedinbatches}
+
+Número de linhas de formatos de texto (`CSV`, `TabSeparated`) interpretadas em lotes de linhas, coluna por coluna (consulte a configuração `input_format_text_batch_parsing`), em vez de linha por linha.
 
 ### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
 

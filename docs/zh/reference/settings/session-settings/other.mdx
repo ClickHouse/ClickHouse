@@ -17,13 +17,15 @@ import { CloudOnlyBadge } from "/snippets/zh/components/CloudOnlyBadge/CloudOnly
 
 这些设置可在 [system.settings](/zh/reference/system-tables/settings) 中查看，由 [源代码](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) 自动生成。
 
-## adaptive_aggregator_combine_arg_min_max {#adaptive_aggregator_combine_arg_min_max}
+## adaptive_aggregator_combine_rows {#adaptive_aggregator_combine_rows}
+
+**别名**: `adaptive_aggregator_combine_arg_min_max`
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置：当所有聚合函数均为按同一列计算的 argMax、argMin、max 或 min 时，在自适应聚合器中合并相同键的行。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "由 `adaptive_aggregator_combine_arg_min_max` 重命名而来，原名称现为其别名。重命名的原因是该设置也会合并其他聚合函数的行，而这些聚合函数本身并不需要这些行，例如对重复值计算的 any、count 或 uniq。"}]}, {"id": "row-2","items": [{"label": "26.12"},{"label": "1"},{"label": "新增设置：当所有聚合函数均为按同一列计算的 argMax、argMin、max 或 min 时，在自适应聚合器中合并相同键的行。该设置当时名为 `adaptive_aggregator_combine_arg_min_max`，现为其别名。"}]}]} />
 
-当所有聚合函数均为按同一个整数、`Decimal32`、`Decimal64`、日期、时间、`Enum` 或 `IPv4` 列计算的 `argMax`、`argMin`、`argAndMax`、`argAndMin`、`max` 或 `min` (也可以同时包含 `any` 和 `count`) 时，允许自适应聚合器 (参见 `enable_adaptive_aggregator`) 将相近时间内到达的相同键的行合并为一行。这样，诸如 `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` 之类的去重查询会占用更少内存，且通常运行得更快；当表按键或按时间排序时，效果最为明显。查询结果保持不变，唯一的区别在于：当多行的排序值相等时，`argMax` 或 `argMin` 返回其中哪一行，以及 `any` 从哪一行取值——可能会取自 `argMax` 或 `argMin` 选中的那一行。而在并行聚合中，这两者本来就是不确定的。
+当聚合函数允许时 (如 `argMax`、`argMin`、`max`、`min`、`any`、`count` 和 `uniq`) ，允许自适应聚合器 (参见 `enable_adaptive_aggregator`) 将相近时间内到达的相同键的行合并为一行。这样，诸如 `SELECT id, argMax(value, updated_at) FROM t GROUP BY id` 之类的去重查询会占用更少内存，且通常运行得更快；当表按键或按时间排序时，效果最为明显。查询结果保持不变，唯一的区别在于：当多行的排序值相等时，`argMax` 或 `argMin` 返回其中哪一行，以及 `any` 从哪一行取值——可能会取自 `argMax` 或 `argMin` 选中的那一行。而在并行聚合中，这两者本来就是不确定的。不含聚合函数、或仅含 `count` 这一个聚合函数的 `GROUP BY` 不会保留行中的任何值，因此无论此设置取何值，自适应聚合器都会合并其相同键的行。
 
 ## adaptive_aggregator_disable_thaw {#adaptive_aggregator_disable_thaw}
 
@@ -544,6 +546,46 @@ INSERT INTO tab SELECT number, number / 50 FROM numbers(100, 100) SETTINGS exclu
 ALTER TABLE tab MATERIALIZE INDEX idx_a; -- this query can be used to explicitly materialize the index
 
 SET exclude_materialize_skip_indexes_on_insert = DEFAULT; -- reset setting to default
+```
+
+## exclude_materialize_statistics_on_insert {#exclude_materialize_statistics_on_insert}
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": ""},{"label": "新增设置。在执行 INSERT 操作期间，将指定列排除在统计信息物化之外"}]}]} />
+
+在执行 INSERT 操作期间，不为指定列构建和存储统计信息。被排除列的统计信息仍会[在合并期间](/zh/reference/settings/merge-tree-settings/materialize#materialize_statistics_on_merge)或通过显式的
+[MATERIALIZE STATISTICS](/zh/reference/statements/alter/statistics) 查询进行构建和存储。
+
+该设置既适用于显式声明的统计信息 (`STATISTICS` 子句) ，也适用于隐式创建的统计信息 (通过设置
+[auto&#95;statistics&#95;types](/zh/reference/settings/merge-tree-settings/other#auto_statistics_types)) 。
+
+该值为以逗号分隔的列名列表。逗号两侧的空格可有可无：`'a,b'` 和 `'a, b'` 表示同一个列表。
+如果列名包含点号、逗号、空格或其他特殊字符，请用反引号将其括起来，或将其写为字符串字面量。
+未知的列名会被忽略。仅当 INSERT 构建统计信息时才会解析该列表。
+
+示例：
+
+```sql
+CREATE TABLE tab
+(
+    a UInt64,
+    b UInt64,
+    c String
+)
+ENGINE = MergeTree ORDER BY a
+SETTINGS auto_statistics_types = 'basic';
+
+SET exclude_materialize_statistics_on_insert = 'b'; -- inserted parts get no statistics for `b`
+--SET exclude_materialize_statistics_on_insert = 'b, c'; -- neither column would get statistics on insert
+
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100); -- only `a` and `c` get statistics
+
+-- since it is a session setting it can be set on a per-query level
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100, 100)
+SETTINGS exclude_materialize_statistics_on_insert = 'c';
+
+ALTER TABLE tab MATERIALIZE STATISTICS b; -- this query can be used to explicitly materialize statistics
+
+SET exclude_materialize_statistics_on_insert = DEFAULT; -- reset setting to default
 ```
 
 ## execute_exists_as_scalar_subquery {#execute_exists_as_scalar_subquery}
@@ -1445,7 +1487,7 @@ a   Tuple(
 
 仅用于测试。在执行每个查询之前，按此概率对当前数据库中的每个表执行 `DETACH` 后再重新 `ATTACH`，无论查询使用了哪些表，也无论查询属于何种类型。
 
-仅重新附加 `Atomic` 和 `Ordinary` 数据库中的表，`system` 数据库除外。以下对象会被跳过：仅在内存中保存数据的表 (`Memory`、`Buffer`、`Set` 以及 `persistent = 0` 的 `Join`) 、字典、带有操作锁的表 (例如执行 `SYSTEM STOP MERGES` 之后) 、当前正被其他查询或 DDL 使用的表，以及用户自身无权执行 `DETACH` 和 `ATTACH` 的表。带有操作锁的 materialized view 或别名所对应的表同样会被跳过。在事务内不会重新附加任何表。此设置仅影响初始查询，不影响内部查询和次级查询。
+仅重新附加 `Atomic` 和 `Ordinary` 数据库中的表，`system` 数据库除外。以下对象会被跳过：仅在内存中保存数据的表 (`Memory`、`Buffer`、`Set` 以及 `persistent = 0` 的 `Join`) 、字典、带有操作锁的表 (例如执行 `SYSTEM STOP MERGES` 之后) 、当前正被其他查询或 DDL 使用的表、正在运行的 `CREATE ... AS SELECT` 或 `CREATE OR REPLACE` 所使用的临时表，以及用户自身无权执行 `DETACH` 和 `ATTACH` 的表。带有操作锁的 materialized view 或别名所对应的表同样会被跳过。在事务内不会重新附加任何表。此设置仅影响初始查询，不影响内部查询和次级查询。
 
 可选值：
 

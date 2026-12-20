@@ -29,6 +29,9 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 * `initial_port` ([UInt16](/ar/reference/data-types/int-uint)) — منفذ العميل الذي أُطلق منه الاستعلام الأولي ضمن سلسلة الاستعلام نفسها.
 * `interface` ([Enum8(&#39;Unknown&#39; = 0, &#39;TCP&#39; = 1, &#39;HTTP&#39; = 2, &#39;gRPC&#39; = 3, &#39;MySQL&#39; = 4, &#39;PostgreSQL&#39; = 5, &#39;Local&#39; = 6, &#39;TCP&#95;Interserver&#39; = 7, &#39;Prometheus&#39; = 8, &#39;Background&#39; = 9, &#39;ArrowFlight&#39; = 10, &#39;IcebergRESTCatalog&#39; = 11)](/ar/reference/data-types/enum)) — الواجهة المُستخدمة لإرسال الاستعلام، وفقًا لما يبلّغ عنه العميل. تكون القيمة `Unknown` إذا لم تكن الواجهة المُبلّغ عنها من الواجهات التي يتعرّف عليها هذا الخادم.
 * `tls_sni` ([String](/ar/reference/data-types/string)) — اسم الخادم الذي طلبه العميل في إضافة Server Name Indication (SNI) ضمن مصافحة TLS. ويُظهر اسم المضيف الذي استخدمه العميل لمخاطبة الخادم. وفي الاستعلام الموزّع، تكون هذه القيمة هي قيمة الاستعلام الأولي. تكون القيمة فارغة إذا لم يكن الاتصال آمنًا أو لم يُرسل العميل SNI.
+* `tls_version` ([String](/ar/reference/data-types/string)) — إصدار بروتوكول TLS المتفق عليه في الاتصال الذي تلقّى هذا الخادم الاستعلام عبره، مثل `TLSv1.3`. تكون القيمة فارغة إذا لم يكن الاتصال آمنًا أو لم يصل عبر البروتوكول الأصلي أو واجهة HTTP. وعلى خلاف `tls_sni`، لا تُمرَّر هذه القيمة مع الاستعلام الموزّع: ففي الاستعلام الثانوي تصف الاتصال القادم من المُبادِر.
+* `tls_cipher` ([String](/ar/reference/data-types/string)) — مجموعة خوارزميات التشفير في TLS المتفق عليها في الاتصال الذي تلقّى هذا الخادم الاستعلام عبره، بصيغة OpenSSL، مثل `TLS_AES_128_GCM_SHA256` في TLS 1.3 أو `ECDHE-RSA-AES128-GCM-SHA256` في TLS 1.2. تكون القيمة فارغة إذا لم يكن الاتصال آمنًا أو لم يصل عبر البروتوكول الأصلي أو واجهة HTTP. وكما هو الحال مع `tls_version`، لا تُمرَّر هذه القيمة مع الاستعلام الموزّع: ففي الاستعلام الثانوي تصف الاتصال القادم من المُبادِر.
+* `tls_group` ([String](/ar/reference/data-types/string)) — المجموعة المستخدمة لتبادل المفاتيح في مصافحة TLS في الاتصال الذي تلقّى هذا الخادم الاستعلام عبره، بصيغة OpenSSL، مثل `X25519MLKEM768` أو `secp384r1`. تكون القيمة فارغة إذا لم يكن الاتصال آمنًا، أو لم يصل عبر البروتوكول الأصلي أو واجهة HTTP، أو استخدم تبادل مفاتيح لا يعتمد على مجموعة، مثل تبادل مفاتيح RSA في TLS 1.2. وكما هو الحال مع `tls_version`، لا تُمرَّر هذه القيمة مع الاستعلام الموزّع: ففي الاستعلام الثانوي تصف الاتصال القادم من المُبادِر.
 * `os_user` ([String](/ar/reference/data-types/string)) — اسم مستخدم نظام التشغيل الذي يشغّل clickhouse-client.
 * `client_hostname` ([String](/ar/reference/data-types/string)) — اسم مضيف جهاز العميل الذي يعمل عليه clickhouse-client أو عميل TCP آخر.
 * `client_name` ([String](/ar/reference/data-types/string)) — اسم clickhouse-client أو عميل TCP آخر.
@@ -53,18 +56,18 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 * `total_bytes_approx` ([UInt64](/ar/reference/data-types/int-uint)) — تقدير الحجم الإجمالي بالبايتات للبيانات المطلوب قراءتها كما هي مخزّنة (حجم ملفات بيانات الجدول في تخزين الكائنات). تكون قيمته 0 ما لم يُبلّغ عنه أحد مصادر الاستعلام: إذ تُبلّغ عنه عمليات قراءة جداول Delta Lake (انظر الإعداد `delta_lake_report_scan_totals_upfront`)، وكذلك الخوادم البعيدة في المعالجة الموزعة. استخدمه لتتبّع تقدّم الاستعلام عندما تكون قيمة `total_rows_approx` غير معروفة. وبما أنه يحتسب الملفات كاملةً بينما لا يحتسب `read_bytes` إلا بيانات الأعمدة المقروءة، فقارنه بـ `ProfileEvents['ObjectStorageFinishedObjectsBytes']`، أي حجم الملفات التي أنهى الاستعلام قراءتها.
 * `written_rows` ([UInt64](/ar/reference/data-types/int-uint)) — عدد الصفوف المكتوبة إلى التخزين.
 * `written_bytes` ([UInt64](/ar/reference/data-types/int-uint)) — عدد البايتات المكتوبة إلى التخزين.
-* `memory_usage` ([Int64](/ar/reference/data-types/int-uint)) — مقدار ذاكرة RAM التي يستخدمها الاستعلام. وقد لا يشمل بعض أنواع الذاكرة المخصصة.
+* `memory_usage` ([Int64](/ar/reference/data-types/int-uint)) — مقدار ذاكرة RAM التي يستخدمها الاستعلام. قد لا يشمل بعض أنواع الذاكرة المخصصة
 * `peak_memory_usage` ([Int64](/ar/reference/data-types/int-uint)) — الذروة الحالية لاستخدام الذاكرة.
-* `spillable_memory_bytes` ([Int64](/ar/reference/data-types/int-uint)) — مقدار الذاكرة الحالي القابل للكتابة إلى القرص.
-* `query` ([String](/ar/reference/data-types/string)) — نص الاستعلام. بالنسبة إلى INSERT، لا يشمل البيانات المراد إدراجها.
-* `normalized_query_hash` ([UInt64](/ar/reference/data-types/int-uint)) — قيمة hash رقمية متطابقة، على سبيل المثال، للاستعلامات التي لا تختلف إلا في قيم القيم الحرفية.
-* `query_kind` ([String](/ar/reference/data-types/string)) — نوع الاستعلام: SELECT أو INSERT، إلخ.
-* `thread_ids` ([Array(UInt64)](/ar/reference/data-types/array)) — قائمة معرّفات جميع سلاسل التنفيذ التي شاركت في هذا الاستعلام.
-* `peak_threads_usage` ([UInt64](/ar/reference/data-types/int-uint)) — الحد الأقصى لعدد سلاسل التنفيذ المتزامنة التي تنفذ الاستعلام.
-* `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/ar/reference/data-types/map)) — أحداث ProfileEvents المحسوبة لهذا الاستعلام.
-* `Settings` ([Map(LowCardinality(String), LowCardinality(String))](/ar/reference/data-types/map)) — قائمة الإعدادات المعدّلة على مستوى المستخدم.
+* `spillable_memory_bytes` ([Int64](/ar/reference/data-types/int-uint)) — حجم الذاكرة الحالية القابلة للكتابة على القرص.
+* `query` ([String](/ar/reference/data-types/string)) — نص الاستعلام. في حالة INSERT، لا يتضمن البيانات المراد إدراجها.
+* `normalized_query_hash` ([UInt64](/ar/reference/data-types/int-uint)) — قيمة تجزئة رقمية تتطابق بين الاستعلامات التي لا تختلف إلا في قيم القيم الحرفية.
+* `query_kind` ([String](/ar/reference/data-types/string)) — نوع الاستعلام، مثل SELECT وINSERT وغيرها.
+* `thread_ids` ([Array(UInt64)](/ar/reference/data-types/array)) — قائمة معرّفات جميع خيوط التنفيذ التي شاركت في هذا الاستعلام.
+* `peak_threads_usage` ([UInt64](/ar/reference/data-types/int-uint)) — الحد الأقصى لعدد خيوط التنفيذ التي تنفّذ الاستعلام في آنٍ واحد.
+* `ProfileEvents` ([Map(LowCardinality(String), UInt64)](/ar/reference/data-types/map)) — قيم ProfileEvents المحسوبة لهذا الاستعلام.
+* `Settings` ([Map(LowCardinality(String), LowCardinality(String))](/ar/reference/data-types/map)) — قائمة الإعدادات على مستوى المستخدم التي جرى تعديلها.
 * `current_database` ([String](/ar/reference/data-types/string)) — اسم قاعدة البيانات الحالية.
-* `is_internal` ([UInt8](/ar/reference/data-types/int-uint)) — يشير إلى ما إذا كان استعلامًا مساعدًا يُنفذ داخليًا.
+* `is_internal` ([UInt8](/ar/reference/data-types/int-uint)) — يشير إلى ما إذا كان الاستعلام استعلامًا مساعدًا يُنفَّذ داخليًا.
 
 **الأسماء المستعارة:**
 

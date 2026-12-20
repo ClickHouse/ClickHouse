@@ -50,9 +50,7 @@ FROM table
 |> AGGREGATE count() AS c GROUP BY y
 ```
 
-<div id="final-modifier">
-  ## Модификатор FINAL
-</div>
+## Модификатор FINAL {#final-modifier}
 
 Когда указан `FINAL`, ClickHouse полностью сливает данные перед возвратом результата. При этом также выполняются все преобразования данных, происходящие во время слияний для данного движка таблицы.
 
@@ -64,11 +62,11 @@ FROM table
 * `CollapsingMergeTree`
 * `VersionedCollapsingMergeTree`
 
+Начиная с версии 27.1, `FINAL`, указанный для представления, применяется к таблицам, из которых читает запрос представления, — так же, как и настройка [final](/ru/reference/settings/session-settings/other#final). В более ранних версиях он игнорировался, если только представление не было простым запросом `SELECT` из одной таблицы `Distributed`.
+
 Запросы `SELECT` с `FINAL` выполняются параллельно. Настройка [max&#95;final&#95;threads](/ru/reference/settings/session-settings/max#max_final_threads) ограничивает количество используемых потоков.
 
-<div id="drawbacks">
-  ### Недостатки
-</div>
+### Недостатки {#drawbacks}
 
 Запросы, использующие `FINAL`, выполняются немного медленнее, чем аналогичные запросы без `FINAL`, потому что:
 
@@ -81,9 +79,7 @@ FROM table
 
 `FINAL` можно применять автоматически ко всем таблицам в запросе с помощью настройки [FINAL](/ru/reference/settings/session-settings/other#final), используя сеанс или профиль пользователя.
 
-<div id="example-usage">
-  ### Пример использования
-</div>
+### Пример использования {#example-usage}
 
 Использование модификатора `FINAL`
 
@@ -104,9 +100,7 @@ SET final = 1;
 SELECT x, y FROM mytable WHERE x > 1;
 ```
 
-<div id="aliases-and-final">
-  ### Псевдонимы и FINAL
-</div>
+### Псевдонимы и FINAL {#aliases-and-final}
 
 Если у таблицы есть псевдоним, `FINAL` ставится после него. Это особенно заметно в запросах [`JOIN`](/ru/reference/statements/select/join), где таблицам обычно назначают псевдонимы:
 
@@ -118,9 +112,7 @@ INNER JOIN table2 AS t2 FINAL ON t1.id = t2.id;
 
 `FINAL` — это модификатор ссылки на таблицу, поэтому он должен стоять после всей конструкции `table [AS alias]`. Если поставить его перед псевдонимом (`FROM table1 FINAL AS t1`), это вызовет синтаксическую ошибку.
 
-<div id="implementation-details">
-  ## Подробности реализации
-</div>
+## Подробности реализации {#implementation-details}
 
 Если предложение `FROM` опущено, данные будут считываться из таблицы `system.one`.
 Таблица `system.one` содержит ровно одну строку (эта таблица служит той же цели, что и таблица DUAL в других СУБД).

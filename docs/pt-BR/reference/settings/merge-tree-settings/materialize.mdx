@@ -31,9 +31,15 @@ Consulte também [exclude&#95;materialize&#95;skip&#95;indexes&#95;on&#95;merge]
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.1"},{"label": "1"},{"label": "Nova configuração"}]}]} />
 
-Quando ativada, as mesclagens geram e armazenam estatísticas para novas partes.
+Quando habilitada, as mesclagens criam e armazenam estatísticas para novas partes.
 Caso contrário, elas podem ser criadas/armazenadas explicitamente com [MATERIALIZE STATISTICS](/pt-BR/reference/statements/alter/statistics)
-ou [durante INSERTs](/pt-BR/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert)
+ou [durante INSERTs](/pt-BR/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert).
+
+As mutações não usam esta configuração. Uma mutação que reescreve uma coluna, como `ALTER TABLE ... UPDATE`, gera estatísticas
+para essa coluna, e uma que reescreve uma parte inteira, como `ALTER TABLE ... DELETE` ou uma mutação de uma parte compacta, gera
+estatísticas para todas as colunas.
+
+Veja também [exclude&#95;materialize&#95;statistics&#95;on&#95;merge](/pt-BR/reference/settings/merge-tree-settings/exclude#exclude_materialize_statistics_on_merge) para um controle mais granular.
 
 ## materialize_ttl_recalculate_only {#materialize_ttl_recalculate_only}
 

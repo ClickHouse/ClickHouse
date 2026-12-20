@@ -669,10 +669,20 @@ SELECT compareSubstrings('Saxony', 'Anglo-Saxon', 0, 6, 5) AS result
 
 Introducido en: v1.1.0
 
-Concatena los argumentos especificados.
+Concatena los argumentos proporcionados.
 
 Los argumentos que no son de tipo [`String`](/es/reference/data-types/string) o [`FixedString`](/es/reference/data-types/fixedstring) se convierten en cadenas mediante su serialización predeterminada.
-Como esto reduce el rendimiento, no se recomienda usar argumentos distintos de String/FixedString.
+Dado que esto reduce el rendimiento, no se recomienda usar argumentos que no sean String/FixedString.
+
+Cuando hay dos o más argumentos y todos son matrices, mapas o tuplas, se concatenan del mismo modo que lo hacen [`arrayConcat`](/es/reference/functions/regular-functions/array-functions#arrayConcat), [`mapConcat`](/es/reference/functions/regular-functions/tuple-map-functions#mapConcat) y [`tupleConcat`](/es/reference/functions/regular-functions/tuple-functions#tupleConcat).
+
+A partir de la versión 27.1, cuando el primer argumento es una matriz o una tupla, los demás argumentos se le añaden:
+
+* Si el primer argumento es una matriz, cada una de las demás matrices se concatena a ella y cada uno de los demás valores se convierte en un elemento.
+* Si el primer argumento es una tupla, cada una de las demás tuplas se concatena a ella y cada uno de los demás valores se convierte en un elemento.
+
+Los elementos añadidos a una matriz deben tener un supertipo común con los elementos de las matrices.
+Si el parámetro de configuración [`function_concat_appends_elements_to_arrays_and_tuples`](/es/reference/settings/session-settings#function_concat_appends_elements_to_arrays_and_tuples) se establece en `0`, dichos argumentos se convierten en cadenas, como en versiones anteriores.
 
 **Sintaxis**
 
@@ -682,11 +692,11 @@ concat([s1, s2, ...])
 
 **Argumentos**
 
-* `s1, s2, ...` — Cualquier cantidad de valores de cualquier tipo. [`Any`](/es/reference/data-types/index)
+* `s1, s2, ...` — Cualquier número de valores de cualquier tipo. [`Any`](/es/reference/data-types/index)
 
 **Valor devuelto**
 
-Devuelve la cadena creada al concatenar los argumentos. Si alguno de los argumentos es `NULL`, la función devuelve `NULL`. Si no hay argumentos, devuelve una cadena vacía. [`Nullable(String)`](/es/reference/data-types/nullable)
+Devuelve el String resultante de concatenar los argumentos. Si alguno de los argumentos es `NULL`, la función devuelve `NULL`. Si no hay argumentos, devuelve una cadena vacía. En los casos descritos anteriormente, devuelve una matriz, un mapa o una tupla; en ellos, un `NULL` añadido como elemento no hace que el resultado sea `NULL`. [`Nullable(String)`](/es/reference/data-types/nullable) o [`Array(T)`](/es/reference/data-types/array) o [`Map(K, V)`](/es/reference/data-types/map) o [`Tuple(T1, T2, ...)`](/es/reference/data-types/tuple)
 
 **Ejemplos**
 
@@ -712,6 +722,30 @@ SELECT concat(42, 144)
 ┌─concat(42, 144)─┐
 │ 42144           │
 └─────────────────┘
+```
+
+**Agregar un elemento a una matriz**
+
+```sql title=Query
+SELECT [1, 2] || 3
+```
+
+```response title=Response
+┌─concat([1, 2], 3)─┐
+│ [1,2,3]           │
+└───────────────────┘
+```
+
+**Añadir un elemento a una tupla**
+
+```sql title=Query
+SELECT (1, 2) || 3
+```
+
+```response title=Response
+┌─concat((1, 2), 3)─┐
+│ (1,2,3)           │
+└───────────────────┘
 ```
 
 ## concatAssumeInjective {#concatAssumeInjective}

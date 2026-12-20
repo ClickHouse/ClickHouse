@@ -461,9 +461,9 @@ Habilitado por padrão.
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "24.4"},{"label": "1"},{"label": "Ignora campos desnecessários sem analisá-los. Ao habilitar esta opção, exceções podem não ser geradas para strings JSON com formato inválido ou campos duplicados"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "24.4"},{"label": "1"},{"label": "Ignora campos desnecessários sem interpretá-los. Ao habilitar esta opção, exceções podem não ser geradas para strings JSON com formato inválido ou campos duplicados"}]}]} />
 
-Ignora campos desnecessários sem analisá-los. Ao habilitar esta opção, exceções podem não ser geradas para strings JSON com formato inválido ou campos duplicados
+Ignora campos desnecessários sem interpretá-los. Ao habilitar esta opção, exceções podem não ser geradas para strings JSON com formato inválido ou campos duplicados. Não tem efeito quando `input_format_skip_unknown_fields` está desabilitado.
 
 ## input_format_json_infer_array_of_dynamic_from_array_of_different_types {#input_format_json_infer_array_of_dynamic_from_array_of_different_types}
 
@@ -1152,6 +1152,8 @@ Habilita ou desabilita a omissão de ocorrências repetidas de um campo em uma m
 
 Quando essa configuração está habilitada, apenas o primeiro valor de um campo que aparece mais de uma vez na mesma linha é mantido. As demais ocorrências são ignoradas, em vez de provocar a exceção `Duplicate field found`. Nesse caso, a inferência de esquema determina o tipo desse campo a partir do primeiro valor.
 
+Enquanto `input_format_json_ignore_unnecessary_fields` e `input_format_skip_unknown_fields` estiverem habilitadas (o padrão), o `JSONEachRow` não verifica os campos seguintes depois que todas as colunas de uma linha tiverem sido lidas. Por isso, um campo repetido nesse trecho é ignorado mesmo quando esta configuração está desabilitada.
+
 Formatos suportados:
 
 * `JSONEachRow` e os formatos que leem objetos JSON da mesma maneira (`JSONStringsEachRow`, `JSONObjectEachRow`, as linhas de `JSON`), incluindo os campos aninhados lidos com `input_format_import_nested_json`
@@ -1188,6 +1190,14 @@ Valores possíveis:
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": ""},{"label": "Nova configuração para o formato de entrada `SQLite`: o nome da tabela a ser lida."}]}]} />
 
 Nome da tabela da entrada SQLite a partir da qual os dados serão lidos. Se estiver vazio, será usada a primeira tabela do banco de dados SQLite.
+
+## input_format_text_batch_parsing {#input_format_text_batch_parsing}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "Nova configuração. Os dados dos formatos `CSV` e `TabSeparated` são convertidos em lotes de linhas, o que é mais rápido."}]}]} />
+
+Interpreta os dados das famílias de formatos `CSV` e `TabSeparated` em lotes de linhas: primeiro são identificados os limites de todos os campos das próximas dezenas de linhas e, em seguida, os valores são convertidos coluna por coluna. Isso é mais rápido do que fazer o parsing campo a campo. Os dados convertidos e os erros não dependem desta configuração.
 
 ## input_format_try_infer_dates {#input_format_try_infer_dates}
 

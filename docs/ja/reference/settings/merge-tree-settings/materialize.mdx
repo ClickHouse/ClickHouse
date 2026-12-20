@@ -31,9 +31,15 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.1"},{"label": "1"},{"label": "新しい設定"}]}]} />
 
-有効にすると、マージ時に新しいパーツの統計情報が生成されて保存されます。
+有効にすると、マージ時に新しいパーツの統計情報が構築されて保存されます。
 無効な場合は、明示的な [MATERIALIZE STATISTICS](/ja/reference/statements/alter/statistics)
-または [INSERT時](/ja/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert) に生成して保存できます
+または [INSERT時](/ja/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert) に生成して保存できます。
+
+ミューテーションはこの設定を使用しません。`ALTER TABLE ... UPDATE` のようにカラムを書き換えるミューテーションはそのカラムの統計情報を構築し、
+`ALTER TABLE ... DELETE` や compact パーツのミューテーションのようにパーツ全体を書き換えるミューテーションは、
+すべてのカラムの統計情報を構築します。
+
+よりきめ細かな制御については、[exclude&#95;materialize&#95;statistics&#95;on&#95;merge](/ja/reference/settings/merge-tree-settings/exclude#exclude_materialize_statistics_on_merge) も参照してください。
 
 ## materialize_ttl_recalculate_only {#materialize_ttl_recalculate_only}
 

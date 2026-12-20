@@ -163,6 +163,8 @@ As gravações no Delta Lake são um recurso Beta desabilitado por padrão e dev
   As gravações funcionam com S3 e GCS, e com o Azure a partir da versão 26.9.
 </Note>
 
+A partir da versão 26.12, um `INSERT` grava um ponto de verificação a cada `delta.checkpointInterval` commits (10 por padrão), de modo que a leitura da tabela não reaplica todo o seu log.
+
 ### Cache de dados {#data-cache}
 
 O motor de tabela e a função de tabela `DeltaLake` são compatíveis com cache de dados, assim como os armazenamentos `S3`, `AzureBlobStorage` e `HDFS`. Consulte [&quot;motor de tabela S3&quot;](/pt-BR/reference/engines/table-engines/integrations/s3#data-cache) para mais detalhes.

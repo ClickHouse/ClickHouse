@@ -12,11 +12,11 @@ import { BetaBadge } from "/snippets/ru/components/BetaBadge/BetaBadge.jsx";
 
 <BetaBadge />
 
-Движок `Elasticsearch` позволяет читать документы из индекса в [Elasticsearch](https://www.elastic.co/elasticsearch). Каждый документ возвращается в виде одной строки: его `_source` представлен одним столбцом типа [JSON](/ru/reference/data-types/newjson), а ID документа и имя индекса доступны как виртуальные столбцы.
+Движок `Elasticsearch` позволяет читать документы из индекса в [Elasticsearch](https://www.elastic.co/elasticsearch). Каждый документ возвращается в виде одной строки: его `_source` представлен одним столбцом типа [JSON](/ru/reference/data-types/newjson), а идентификатор документа и имя индекса доступны как виртуальные столбцы.
 
 Движок работает только в режиме чтения. Документы извлекаются постранично через API `_search` с использованием [момента времени](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results#search-after) (момент времени), поэтому запрос видит согласованный снимок индекса, даже если индекс в это время изменяется.
 
-Требуется Elasticsearch версии 7.12 или новее: движок использует API момента времени и поле сортировки `_shard_doc`. OpenSearch не поддерживается, так как в нём нет поля `_shard_doc`. Сервер более старой версии отклонит первый же запрос с ошибкой.
+Требуется Elasticsearch версии 7.12 или новее: движок использует API момента времени и поле сортировки `_shard_doc`. OpenSearch не поддерживается, так как в нём нет поля `_shard_doc`. Сервер более старой версии отклонит первый же запрос с ошибкой. При каждом чтении версия Elasticsearch определяется запросом `GET /`, для которого требуется соответствующая привилегия кластера: без неё чтение большого индекса из Elasticsearch 8.2 или новее может выполняться очень медленно. См. [ограничения табличной функции `elasticsearch`](/ru/reference/functions/table-functions/elasticsearch#limitations).
 
 ## Создание таблицы {#creating-a-table}
 

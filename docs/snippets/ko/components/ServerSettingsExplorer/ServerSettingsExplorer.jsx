@@ -1472,7 +1472,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "기타",
-      count: 137,
+      count: 138,
       settings: [
         { name: "abort_on_logical_error", path: "/other#abort_on_logical_error", default: "0" },
         { name: "ai_function_allow_sql_named_collections", path: "/other#ai_function_allow_sql_named_collections", default: "1" },
@@ -1491,6 +1491,7 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
         { name: "config_reload_interval_ms", path: "/other#config_reload_interval_ms", default: "2000" },
         { name: "core_dump", path: "/other#core_dump" },
         { name: "crash_log", path: "/other#crash_log" },
+        { name: "create_table_as_table_function_with_engine", path: "/other#create_table_as_table_function_with_engine", default: "1" },
         { name: "create_union_system_log_tables", path: "/other#create_union_system_log_tables" },
         { name: "database_atomic_delay_before_drop_table_sec", path: "/other#database_atomic_delay_before_drop_table_sec", default: "480" },
         { name: "dead_letter_queue", path: "/other#dead_letter_queue" },

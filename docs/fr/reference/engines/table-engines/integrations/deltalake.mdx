@@ -163,6 +163,8 @@ Les écritures Delta Lake sont une fonctionnalité Beta désactivée par défaut
   Les écritures fonctionnent avec S3 et GCS, et avec Azure à partir de la version 26.9.
 </Note>
 
+Depuis la version 26.12, une instruction `INSERT` écrit un point de contrôle tous les `delta.checkpointInterval` commits (10 par défaut), ce qui évite de rejouer l’intégralité du journal lors de la lecture de la table.
+
 ### Cache de données {#data-cache}
 
 Le moteur de table et la fonction de table `DeltaLake` prennent en charge le cache de données, à l’instar des stockages `S3`, `AzureBlobStorage` et `HDFS`. Voir [&quot;moteur de table S3&quot;](/fr/reference/engines/table-engines/integrations/s3#data-cache) pour plus de détails.

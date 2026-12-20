@@ -81,7 +81,7 @@ import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
 如果该设置用于由单个分片和多个副本组成的集群，这些副本将被转换为虚拟分片。
 否则，其行为将与 `SAMPLE` 键相同，即会使用每个分片的多个副本。
 
-该表达式会依据用户的列级 `SELECT` 授权进行检查。对于使用 `SQL SECURITY DEFINER` 或 `NONE` 的视图，该检查应用于视图的列；读取视图主体时不会应用该检查。
+该表达式会依据用户的列级 `SELECT` 授权进行检查。对于使用 `SQL SECURITY DEFINER` 或 `NONE` 的视图，该检查应用于视图的列；读取视图主体时不会应用该检查。自 27.1 版本起，如果视图的查询中包含带凭证的表函数 (`SHOW CREATE` 会将其显示为 `[HIDDEN]`) ，同样适用此规则。
 
 ## parallel_replicas_custom_key_range_lower {#parallel_replicas_custom_key_range_lower}
 

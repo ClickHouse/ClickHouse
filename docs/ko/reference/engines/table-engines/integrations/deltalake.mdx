@@ -163,6 +163,8 @@ Delta Lake 쓰기는 기본적으로 비활성화되어 있는 베타 기능이�
   쓰기는 S3 및 GCS에서 동작하며, Azure는 26.9 버전부터 동작합니다.
 </Note>
 
+26.12 버전부터는 `INSERT` 시 커밋 `delta.checkpointInterval`회(기본값 10)마다 체크포인트를 기록하므로, 테이블을 읽을 때 전체 로그를 재적용할 필요가 없습니다.
+
 ### 데이터 캐시 {#data-cache}
 
 `DeltaLake` 테이블 엔진과 테이블 함수는 `S3`, `AzureBlobStorage`, `HDFS` 스토리지와 마찬가지로 데이터 캐시를 지원합니다. 자세한 내용은 [&quot;S3 테이블 엔진&quot;](/ko/reference/engines/table-engines/integrations/s3#data-cache)을 참조하십시오.

@@ -22,6 +22,14 @@ doc_type: 'reference'
   只有 MergeTree [家族](/zh/reference/engines/table-engines/mergetree-family/mergetree)中的表才能使用采样，而且仅当在创建表时指定了采样表达式时才可用 (参见 [MergeTree engine](/zh/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-creating-a-table)) 。
 </Note>
 
+从 27.1 版本开始，在视图上使用的 `SAMPLE` 会作用于该视图中每个 `SELECT` 所读取的表。该表必须如上所述支持采样。在以下情况下，视图不支持采样：
+
+* 视图中的某个 `SELECT` 包含 `JOIN`、`FROM` 中的子查询或其自身的 `SAMPLE`，或者不读取任何表；
+* 视图使用了 `INTERSECT` 或 `EXCEPT`；
+* 视图为 `SQL SECURITY NONE`，或者为 `SQL SECURITY DEFINER` 且由其 definer 以外的用户读取。
+
+在更早的版本中，视图上的 `SAMPLE` 会被忽略，除非该视图只是从单个 `Distributed` 表进行的简单 `SELECT`。
+
 数据采样具有以下特性：
 
 * 数据采样是一种确定性机制。相同的 `SELECT .. SAMPLE` 查询，结果始终相同。
@@ -36,9 +44,7 @@ doc_type: 'reference'
 | `SAMPLE n`          | 其中 `n` 是一个足够大的整数。查询会在至少 `n` 行的样本上执行 (但不会明显超过这个数量) 。例如，`SAMPLE 10000000` 表示在至少 10,000,000 行上运行查询。[阅读更多](#sample-n) |
 | `SAMPLE k OFFSET m` | 其中 `k` 和 `m` 是 0 到 1 之间的数。查询会在占全部数据 `k` 比例的样本上执行，所使用的样本数据会按 `m` 的比例进行偏移。[阅读更多](#sample-k-offset-m)                |
 
-<div id="sample-k">
-  ## SAMPLE K
-</div>
+## SAMPLE K {#sample-k}
 
 这里的 `k` 是一个 0 到 1 之间的数 (支持分数和小数两种表示方式) 。例如，`SAMPLE 1/2` 或 `SAMPLE 0.5`。
 
@@ -58,9 +64,7 @@ ORDER BY PageViews DESC LIMIT 1000
 
 在此示例中，查询是在 0.1 (10%) 的数据样本上执行的。聚合函数的值不会自动校正，因此要得到近似结果，需要将 `count()` 的值手动乘以 10。
 
-<div id="sample-n">
-  ## SAMPLE N
-</div>
+## SAMPLE N {#sample-n}
 
 这里的 `n` 是一个足够大的整数。例如，`SAMPLE 10000000`。
 
@@ -96,9 +100,7 @@ FROM visits
 SAMPLE 10000000
 ```
 
-<div id="sample-k-offset-m">
-  ## SAMPLE K OFFSET M
-</div>
+## SAMPLE K OFFSET M {#sample-k-offset-m}
 
 这里的 `k` 和 `m` 是介于 0 和 1 之间的数字。示例如下。
 

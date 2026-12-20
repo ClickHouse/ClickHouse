@@ -83,6 +83,8 @@ SETTINGS additional_table_filters = {'table_1': 'x != 2'}
 └───┴──────┘
 ```
 
+27.1 버전부터는 자격 증명이 포함된 테이블 함수를 쿼리에 사용하는 뷰 내부에는 필터가 적용되지 않습니다. 이러한 자격 증명은 `SHOW CREATE`에서 `[HIDDEN]`으로 표시됩니다.
+
 `SQL SECURITY DEFINER` 또는 `NONE`을 사용하는 뷰를 통해 읽는 테이블에 설정된 필터는 뷰 내부에 적용되지 않습니다.
 
 <Warning>

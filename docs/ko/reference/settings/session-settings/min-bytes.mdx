@@ -31,6 +31,23 @@ import { BetaBadge } from "/snippets/ko/components/BetaBadge/BetaBadge.jsx";
 * 양의 정수(바이트 단위 크기).
 * `0` — 최솟값 없음. 임계값에 도달하는 즉시 상태를 기록합니다.
 
+## min_bytes_before_external_sort {#min_bytes_before_external_sort}
+
+<SettingsInfoBlock type="UInt64" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "새로운 설정: 외부 `ORDER BY`가 디스크에 쓰기 전 정렬(sorting) 스트림 하나가 가지는 데이터의 최소 크기입니다. 이를 통해 `max_bytes_before_external_sort` 값이 크더라도 `max_bytes_ratio_before_external_sort`가 적용됩니다."}]}]} />
+
+외부 `ORDER BY`가 디스크에 쓰기 전 정렬(sorting) 스트림 하나가 가지는 데이터의 최소 크기(바이트 단위)입니다.
+
+이 설정을 지정하면 스트림은 데이터가 이 값보다 크면서, `max_bytes_before_external_sort`보다 크거나 쿼리의 메모리가 `max_bytes_ratio_before_external_sort`를 초과할 때 데이터를 디스크에 씁니다. 따라서 `max_bytes_before_external_sort` 값이 크더라도 `max_bytes_ratio_before_external_sort`가 적용되며, 다른 연산자(operators)(예: 큰 테이블을 보유한 해시 조인) 때문에 이 비율을 초과한 쿼리가 모든 블록을 각각 별도의 작은 파일로 쓰는 일을 방지합니다.
+
+이 값의 상한은 `max_bytes_before_external_sort` 및 `max_bytes_ratio_before_external_sort`의 임계값을 각각 스트림 수로 나눈 값으로 제한됩니다. 따라서 이 값 미만에서 스트림이 보유하는 메모리는 이러한 임계값 이내로 유지됩니다.
+
+가능한 값:
+
+* 양의 정수(바이트 단위 크기).
+* `0` — 스트림은 데이터가 `max_bytes_before_external_sort`보다 크고 쿼리의 메모리가 `max_bytes_ratio_before_external_sort`를 초과하는 경우에만 디스크에 씁니다.
+
 ## min_bytes_to_spill {#min_bytes_to_spill}
 
 <BetaBadge />

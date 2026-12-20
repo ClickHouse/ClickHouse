@@ -671,8 +671,18 @@ SELECT compareSubstrings('Saxony', 'Anglo-Saxon', 0, 6, 5) AS result
 
 指定された引数を連結します。
 
-[`String`](/ja/reference/data-types/string) または [`FixedString`](/ja/reference/data-types/fixedstring) 型以外の引数は、デフォルトのシリアライゼーションを使用して文字列に変換されます。
-ただし、これによりパフォーマンスが低下するため、String/FixedString 以外の引数の使用は推奨されません。
+[`String`](/ja/reference/data-types/string) 型または [`FixedString`](/ja/reference/data-types/fixedstring) 型以外の引数は、デフォルトのシリアライゼーションによって文字列に変換されます。
+これはパフォーマンスの低下につながるため、String/FixedString 以外の引数の使用は推奨されません。
+
+引数が 2 つ以上あり、そのすべてが配列、Map、またはタプルである場合は、[`arrayConcat`](/ja/reference/functions/regular-functions/array-functions#arrayConcat)、[`mapConcat`](/ja/reference/functions/regular-functions/tuple-map-functions#mapConcat)、[`tupleConcat`](/ja/reference/functions/regular-functions/tuple-functions#tupleConcat) と同様に連結されます。
+
+バージョン 27.1 以降では、最初の引数が配列またはタプルの場合、残りの引数はその最初の引数に追加されます。
+
+* 最初の引数が配列の場合、他の配列はそこに連結され、配列以外の値はそれぞれ 1 つの要素として追加されます。
+* 最初の引数がタプルの場合、他のタプルはそこに連結され、タプル以外の値はそれぞれ 1 つの要素として追加されます。
+
+配列に追加される要素は、配列の要素と共通のスーパータイプを持つ必要があります。
+設定 [`function_concat_appends_elements_to_arrays_and_tuples`](/ja/reference/settings/session-settings#function_concat_appends_elements_to_arrays_and_tuples) を `0` にすると、以前のバージョンと同様に、こうした引数は文字列に変換されます。
 
 **構文**
 
@@ -682,11 +692,11 @@ concat([s1, s2, ...])
 
 **引数**
 
-* `s1, s2, ...` — 任意の型の値を任意の数だけ指定できます。[`Any`](/ja/reference/data-types/index)
+* `s1, s2, ...` — 任意の型の値を任意の個数指定します。[`Any`](/ja/reference/data-types/index)
 
 **戻り値**
 
-引数を連結して生成された文字列を返します。引数のいずれかが `NULL` の場合、この関数は `NULL` を返します。引数がない場合は、空文字列を返します。[`Nullable(String)`](/ja/reference/data-types/nullable)
+引数を連結した String を返します。いずれかの引数が `NULL` の場合、関数は `NULL` を返します。引数が指定されていない場合は空文字列を返します。上記のケースでは配列、Map、またはタプルを返します。この場合、要素として追加された `NULL` によって結果が `NULL` になることはありません。[`Nullable(String)`](/ja/reference/data-types/nullable) または [`Array(T)`](/ja/reference/data-types/array) または [`Map(K, V)`](/ja/reference/data-types/map) または [`Tuple(T1, T2, ...)`](/ja/reference/data-types/tuple)
 
 **例**
 
@@ -712,6 +722,30 @@ SELECT concat(42, 144)
 ┌─concat(42, 144)─┐
 │ 42144           │
 └─────────────────┘
+```
+
+**配列に要素を追加する**
+
+```sql title=Query
+SELECT [1, 2] || 3
+```
+
+```response title=Response
+┌─concat([1, 2], 3)─┐
+│ [1,2,3]           │
+└───────────────────┘
+```
+
+**タプルに要素を追加する**
+
+```sql title=Query
+SELECT (1, 2) || 3
+```
+
+```response title=Response
+┌─concat((1, 2), 3)─┐
+│ (1,2,3)           │
+└───────────────────┘
 ```
 
 ## concatAssumeInjective {#concatAssumeInjective}

@@ -16,7 +16,7 @@ Le moteur `Elasticsearch` permet de lire les documents d&#39;un index [Elasticse
 
 Le moteur fonctionne en lecture seule. Les documents sont récupérés par pages via l&#39;API `_search`, à l&#39;aide d&#39;un [point in time](https://www.elastic.co/docs/reference/elasticsearch/rest-apis/paginate-search-results#search-after), afin qu&#39;une requête dispose d&#39;un snapshot cohérent de l&#39;index, même si celui-ci est modifié en cours de lecture.
 
-Elasticsearch 7.12 ou une version ultérieure est requis : le moteur s&#39;appuie sur l&#39;API point in time et sur le champ de tri `_shard_doc`. OpenSearch n&#39;est pas pris en charge, car il ne dispose pas du champ `_shard_doc`. Un serveur plus ancien rejette la première requête avec une erreur.
+Elasticsearch 7.12 ou une version ultérieure est requis : le moteur s&#39;appuie sur l&#39;API point in time et sur le champ de tri `_shard_doc`. OpenSearch n&#39;est pas pris en charge, car il ne dispose pas du champ `_shard_doc`. Un serveur plus ancien rejette la première requête avec une erreur. Chaque lecture récupère la version d&#39;Elasticsearch via une requête `GET /`, qui nécessite le privilège de cluster correspondant : sans ce privilège, la lecture d&#39;un index volumineux sur Elasticsearch 8.2 ou une version ultérieure peut être très lente. Consultez les [limitations de la fonction de table `elasticsearch`](/fr/reference/functions/table-functions/elasticsearch#limitations).
 
 ## Créer une table {#creating-a-table}
 

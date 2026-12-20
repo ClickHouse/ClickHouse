@@ -35,7 +35,7 @@ doc_type: 'reference'
 | [Float32/Float64](/zh/reference/data-types/float)                                          | `\x01` double                                                                                                 |
 | [Date](/zh/reference/data-types/date)/[Date32](/zh/reference/data-types/date32)               | `\x10` int32                                                                                                  |
 | [DateTime](/zh/reference/data-types/datetime)                                              | `\x12` int64                                                                                                  |
-| [DateTime64](/zh/reference/data-types/datetime64)                                          | `\x09` datetime                                                                                               |
+| [DateTime64](/zh/reference/data-types/datetime64)                                          | `\x09` datetime，自纪元起的毫秒数 (precision 大于 3 时会被截断为毫秒)                                                            |
 | [Decimal32](/zh/reference/data-types/decimal)                                              | `\x10` int32                                                                                                  |
 | [Decimal64](/zh/reference/data-types/decimal)                                              | `\x12` int64                                                                                                  |
 | [Decimal128](/zh/reference/data-types/decimal)                                             | `\x05` binary, `\x00` 二进制子类型, size = 16                                                                       |
@@ -45,7 +45,7 @@ doc_type: 'reference'
 | [Int256/UInt256](/zh/reference/data-types/int-uint)                                        | `\x05` binary, `\x00` 二进制子类型, size = 32                                                                       |
 | [Int512/UInt512](/zh/reference/data-types/int-uint)                                        | `\x05` binary, `\x00` 二进制子类型, size = 64                                                                       |
 | [String](/zh/reference/data-types/string)/[FixedString](/zh/reference/data-types/fixedstring) | `\x05` binary、`\x00` 二进制子类型；如果启用了 output&#95;format&#95;bson&#95;string&#95;as&#95;string 设置，则为 `\x02` string |
-| [UUID](/zh/reference/data-types/uuid)                                                      | `\x05` binary, `\x04` UUID 子类型, size = 16                                                                 |
+| [UUID](/zh/reference/data-types/uuid)                                                      | `\x05` binary, `\x04` UUID 子类型, size = 16                                                                     |
 | [Array](/zh/reference/data-types/array)                                                    | `\x04` 数组                                                                                                     |
 | [Tuple](/zh/reference/data-types/tuple)                                                    | `\x04` 数组                                                                                                     |
 | [命名元组](/zh/reference/data-types/tuple)                                                     | `\x03` 文档                                                                                                     |
@@ -67,12 +67,17 @@ doc_type: 'reference'
 | `\x05` binary, `\x04` UUID 子类型   | [UUID](/zh/reference/data-types/uuid)                                                                                                                                      |
 | `\x07` ObjectId                  | [String](/zh/reference/data-types/string)/[FixedString](/zh/reference/data-types/fixedstring)                                                                                 |
 | `\x08` boolean                   | [Bool](/zh/reference/data-types/boolean)                                                                                                                                   |
-| `\x09` datetime                  | [DateTime64](/zh/reference/data-types/datetime64)                                                                                                                          |
+| `\x09` datetime                  | [DateTime64](/zh/reference/data-types/datetime64)，由毫秒转换为该列的 precision，推断类型为 `DateTime64(3, 'UTC')`                                                                         |
 | `\x0A` NULL 值                    | [NULL](/zh/reference/data-types/nullable)                                                                                                                                  |
 | `\x0D` JavaScript 代码             | [String](/zh/reference/data-types/string)/[FixedString](/zh/reference/data-types/fixedstring)                                                                                 |
 | `\x0E` symbol                    | [String](/zh/reference/data-types/string)/[FixedString](/zh/reference/data-types/fixedstring)                                                                                 |
 | `\x10` int32                     | [Int32/UInt32](/zh/reference/data-types/int-uint)/[Decimal32](/zh/reference/data-types/decimal)/[IPv4](/zh/reference/data-types/ipv4)/[Enum8/Enum16](/zh/reference/data-types/enum) |
 | `\x12` int64                     | [Int64/UInt64](/zh/reference/data-types/int-uint)/[Decimal64](/zh/reference/data-types/decimal)/[DateTime64](/zh/reference/data-types/datetime64)                                |
+
+自 27.1 版本起，`DateTime64` 值在读写时会与毫秒相互转换。
+早期版本则按该列的 precision 写入值。
+例如，早期版本从 `DateTime64(6)` 写入的文件中存储的是微秒。
+要读取此类文件，请将该列指定为 `DateTime64(3)`，并使用 `fromUnixTimestamp64Micro(toUnixTimestamp64Milli(x))` 进行转换。
 
 不支持其他 BSON 类型。此外，它还会在不同整数类型之间进行转换。
 例如，可以将 BSON `int32` 值作为 [`UInt8`](/zh/reference/data-types/int-uint) 插入 ClickHouse。

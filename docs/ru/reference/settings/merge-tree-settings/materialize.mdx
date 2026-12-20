@@ -33,7 +33,13 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 
 Если параметр включен, при слиянии для новых частей будет создаваться и сохраняться статистика.
 В противном случае ее можно создать/сохранить явной командой [MATERIALIZE STATISTICS](/ru/reference/statements/alter/statistics)
-или [во время INSERT](/ru/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert)
+или [при выполнении INSERT](/ru/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert).
+
+Мутации не используют эту настройку. Мутация, которая переписывает столбец (например, `ALTER TABLE ... UPDATE`), создает статистику
+для этого столбца, а мутация, которая переписывает часть целиком (например, `ALTER TABLE ... DELETE` или мутация компактной части), создает
+статистику для всех столбцов.
+
+См. также настройку [exclude&#95;materialize&#95;statistics&#95;on&#95;merge](/ru/reference/settings/merge-tree-settings/exclude#exclude_materialize_statistics_on_merge), позволяющую управлять этим поведением более детализированно.
 
 ## materialize_ttl_recalculate_only {#materialize_ttl_recalculate_only}
 

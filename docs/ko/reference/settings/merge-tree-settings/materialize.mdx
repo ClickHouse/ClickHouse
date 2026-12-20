@@ -35,6 +35,12 @@ import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHi
 그렇지 않으면 명시적으로 [MATERIALIZE STATISTICS](/ko/reference/statements/alter/statistics)를 실행하거나
 [INSERT 시](/ko/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert)에 생성하여 저장할 수 있습니다.
 
+뮤테이션에는 이 설정이 적용되지 않습니다. `ALTER TABLE ... UPDATE`처럼 컬럼을 재작성하는 뮤테이션은 해당 컬럼의 통계를 생성하고,
+`ALTER TABLE ... DELETE`나 컴팩트 파트(compact part)에 대한 뮤테이션처럼 파트 전체를 재작성하는 뮤테이션은
+모든 컬럼의 통계를 생성합니다.
+
+보다 세분화된 제어가 필요하면 [exclude&#95;materialize&#95;statistics&#95;on&#95;merge](/ko/reference/settings/merge-tree-settings/exclude#exclude_materialize_statistics_on_merge)도 참고하십시오.
+
 ## materialize_ttl_recalculate_only {#materialize_ttl_recalculate_only}
 
 <SettingsInfoBlock type="Bool" default_value="0" />

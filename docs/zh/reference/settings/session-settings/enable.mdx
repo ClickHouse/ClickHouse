@@ -994,9 +994,12 @@ materialized view 在刷新时并不使用创建它的会话的设置，因此�
 会被转换为 ClickHouse SQL，Trino 函数名会被映射为对应的 ClickHouse 函数。
 `SET` 查询仍按普通 SQL 解析，以便能够切换回其他方言。
 
-该方言还会使查询语义与 Trino 保持一致：开启 `join_use_nulls`，关闭
-`use_variant_as_common_type`，并开启查询分析器。
+该方言还会使查询语义与 Trino 保持一致：开启 `join_use_nulls` 和
+(自版本 26.12 起) `group_by_use_nulls`，关闭 `use_variant_as_common_type`，
+并开启查询分析器。
 查询中显式指定的 `SETTINGS` 子句仍具有更高优先次序。
+自版本 27.1 起，还会开启 `sql_compatible_division_for_integers`：使用 `/` 对
+两个整数相除时，返回向零截断的商，与 Trino 的行为一致。
 
 ## enable_unaligned_array_join {#enable_unaligned_array_join}
 

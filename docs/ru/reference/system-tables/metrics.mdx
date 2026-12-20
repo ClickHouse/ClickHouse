@@ -915,6 +915,18 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество потоков, в данный момент выполняющих фильтрацию диапазонов меток по вторичным ключам
 
+### FormatEncodingThreads {#formatencodingthreads}
+
+Количество потоков в пуле потоков, используемом для кодирования вывода.
+
+### FormatEncodingThreadsActive {#formatencodingthreadsactive}
+
+Количество потоков, выполняющих задачу, из пула потоков, используемого для кодирования вывода.
+
+### FormatEncodingThreadsScheduled {#formatencodingthreadsscheduled}
+
+Количество заданий в очереди или выполняющихся заданий в пуле потоков, используемом для кодирования вывода.
+
 ### FormatParsingThreads {#formatparsingthreads}
 
 Количество потоков в пуле потоков, используемом для парсинга входных данных.
@@ -1686,18 +1698,6 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### ParallelWithQueryThreads {#parallelwithquerythreads}
 
 Количество потоков в пуле, предназначенном для обработки запросов PARALLEL WITH.
-
-### ParquetEncoderThreads {#parquetencoderthreads}
-
-Количество потоков в пуле потоков ParquetBlockOutputFormat.
-
-### ParquetEncoderThreadsActive {#parquetencoderthreadsactive}
-
-Количество потоков из пула потоков ParquetBlockOutputFormat, выполняющих задачу.
-
-### ParquetEncoderThreadsScheduled {#parquetencoderthreadsscheduled}
-
-Количество задач в очереди или выполняющихся задач в пуле потоков ParquetBlockOutputFormat.
 
 ### ParquetMetadataCacheBytes {#parquetmetadatacachebytes}
 
