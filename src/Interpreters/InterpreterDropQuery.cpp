@@ -471,9 +471,10 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
                 /// An exception does not tell whether the table survived: `dropTable` can also throw once the
                 /// table is irreversibly gone, while cleaning up after it (`DatabaseOnDisk::dropTable` removes
                 /// the data directories only after the metadata is renamed away and the table is detached).
-                /// So look whether the table is still there. Its name cannot be taken by another table
-                /// meanwhile: the `DDLGuard` of the name is held, by this query or by the caller that set `no_ddl_lock`.
-                if (DatabaseCatalog::instance().isTableExist(table_id, context_))
+                /// So look at the table itself: a database marks a table as detached when it takes the table out,
+                /// and clears the mark when it puts the table back to undo a failed drop. The mark is used
+                /// instead of a lookup in the database, because a lookup may have to ask a remote service.
+                if (!table->is_detached)
                 {
                     /// The table keeps its metadata and is attached again at the next start, so it must keep its
                     /// dependencies: without them a table it depends on can be dropped while it still needs it.
