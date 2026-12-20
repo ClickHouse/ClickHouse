@@ -1,8 +1,4 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
-#include <algorithm>
-#include <memory>
-#include <optional>
-#include <stack>
 #include <Planner/PlannerExpressionAnalysis.h>
 
 #include <Columns/ColumnConst.h>
@@ -39,6 +35,7 @@
 
 #include <Core/Settings.h>
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <stack>
