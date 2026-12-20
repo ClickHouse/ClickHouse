@@ -18,15 +18,16 @@ INNER ANY JOIN
 ) AS r ON l.k = r.k;
 
 -- Joins that set used flags while the flags exceed L2 defer each match until its prefetched flag arrives.
+-- 1048577 right keys are the fewest that take 4194304 cells (4 MiB of flags) whether the table grows or is preallocated.
 -- The right keys are not unique, and some left keys have no match. `l.m` and `r.m` tell matched rows from defaults.
--- Each 1000-row block is one search batch, and several of them end between two rows of one key.
+-- Each 1000-row block on the left is one search batch, and several of them end between two rows of one key.
 -- The expected values on the right come from `GROUP BY` over both sides, without a join.
 SET join_use_nulls = 0, max_bytes_before_external_join = 0, max_bytes_ratio_before_external_join = 0;
 SET max_block_size = 1000, min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
 
 DROP VIEW IF EXISTS amac_left;
 DROP VIEW IF EXISTS amac_right;
-DROP VIEW IF EXISTS amac_expected;
+DROP TABLE IF EXISTS amac_expected;
 
 CREATE VIEW amac_left AS
 SELECT number AS i, if(number < 8195, 31 * intDiv(number, 64) + number % 64 % 31, 3000000 + number) AS id,
@@ -34,11 +35,12 @@ SELECT number AS i, if(number < 8195, 31 * intDiv(number, 64) + number % 64 % 31
 FROM numbers(8200);
 
 CREATE VIEW amac_right AS
-SELECT number AS v, if(number < 2097152, number, number % 2097152 * 4096) AS id,
+SELECT number AS v, if(number < 1048577, number, number % 1048577 * 2048) AS id,
     id * toUInt64(11400714819323198485) AS k, toUInt8(1) AS m
-FROM numbers(2097152 + 512);
+FROM numbers(1048577 + 512)
+SETTINGS max_block_size = 65536;
 
-CREATE VIEW amac_expected AS
+CREATE TABLE amac_expected ENGINE = Memory AS
 SELECT id, countIf(s = 0) AS cl, sumIf(x, s = 0) AS sl, minIf(x, s = 0) AS first_l, countIf(s = 1) AS cr, sumIf(x, s = 1) AS sr
 FROM (SELECT id, i AS x, 0 AS s FROM amac_left UNION ALL SELECT id, v AS x, 1 AS s FROM amac_right)
 GROUP BY id;
@@ -66,4 +68,4 @@ FROM amac_left AS l RIGHT ANY JOIN amac_right AS r ON l.k = r.k;
 
 DROP VIEW amac_left;
 DROP VIEW amac_right;
-DROP VIEW amac_expected;
+DROP TABLE amac_expected;
