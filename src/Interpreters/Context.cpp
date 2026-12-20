@@ -5,14 +5,10 @@
 #include <map>
 #include <set>
 #include <optional>
-#include <ranges>
-#include <boost/algorithm/string/classification.hpp>
-#include <boost/algorithm/string/split.hpp>
 #include <memory>
 #include <Poco/UUID.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Poco/Util/Application.h>
-#include <Common/EventFD.h>
 #include <Common/OpenSSLHelpers.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/CurrentThread.h>
@@ -56,7 +52,6 @@
 #include <Coordination/KeeperDispatcher.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <Core/Settings.h>
-#include <Core/Streaming/CursorTree.h>
 #include <Formats/FormatEncodingRunner.h>
 #include <Formats/FormatFactory.h>
 #include <Databases/DatabaseReplicatedSettings.h>
@@ -3612,6 +3607,22 @@ std::shared_ptr<const DistributedPlanLocalObject> Context::getDistributedPlanLoc
     return distributed_plan_local_object;
 }
 
+void Context::shareDistributedPlanLocalObject(const Context & from)
+{
+    if (from.distributed_plan_local_object)
+        distributed_plan_local_object = from.distributed_plan_local_object;
+}
+
+void Context::forkDistributedPlanLocalObject()
+{
+    if (!distributed_plan_local_object)
+        return;
+    auto own = std::make_shared<DistributedPlanLocalObject>();
+    if (const auto entry = distributed_plan_local_object->get())
+        own->add(entry->kind, entry->name);
+    distributed_plan_local_object = std::move(own);
+}
+
 void Context::addQueryFactoriesInfo(QueryLogFactories factory_type, const String & created_object) const
 {
     if (suppress_query_factories_info)
@@ -4389,10 +4400,11 @@ void Context::checkSettingsConstraintsForSettingsReset(const std::vector<String>
         *settings, after_reset->getSettingsRef(), names, source);
 }
 
-void Context::clampSettingsConstraintsForSettingsReset(std::vector<String> & names, SettingsChanges & clamped_changes, SettingSource source)
+void Context::clampSettingsConstraintsForSettingsReset(
+    std::vector<String> & names, SettingsChanges & clamped_changes, std::vector<String> & unchanged_names, SettingSource source)
 {
     SharedLockGuard lock(mutex);
-    getSettingsConstraintsAndCurrentProfilesWithLock()->constraints.clampResetToDefault(*settings, names, clamped_changes, source);
+    getSettingsConstraintsAndCurrentProfilesWithLock()->constraints.clampResetToDefault(*settings, names, clamped_changes, unchanged_names, source);
 }
 
 void Context::checkSettingsConstraintsForSettingsReset(
@@ -4453,20 +4465,20 @@ void Context::clampToSettingsConstraints(SettingsChanges & changes, SettingSourc
     clampToSettingsConstraintsWithLock(changes, source);
 }
 
-SettingsChanges Context::applyNestedQuerySettingsClamped(const SettingsChanges & changes, const std::vector<String> & default_settings)
+NestedQuerySettings Context::applyNestedQuerySettingsClamped(const SettingsChanges & changes, const std::vector<String> & default_settings)
 {
     /// Clamping the whole clause as a batch would check every change against the settings as they were
     /// before the clause - so `SETTINGS use_query_cache = 1, use_query_cache = 0` could resolve differently
     /// from the last-wins reading the clause has everywhere else. `clampToSettingsConstraintsRejectingInvalidChanges`
     /// keeps a change that does not change the value, so clamping one change at a time does not lose the batch's
     /// `compatibility` marker: `SETTINGS use_variant_as_common_type = 1, compatibility = '25.12'` keeps the `1`.
-    SettingsChanges effective_changes;
+    NestedQuerySettings effective;
     for (const auto & change : changes)
     {
         SettingsChanges single_change{change};
         clampToSettingsConstraintsRejectingInvalidChanges(single_change, SettingSource::QUERY);
         applySettingsChanges(single_change);
-        effective_changes.insert(effective_changes.end(), single_change.begin(), single_change.end());
+        effective.changes.insert(effective.changes.end(), single_change.begin(), single_change.end());
     }
 
     if (!default_settings.empty())
@@ -4476,12 +4488,18 @@ SettingsChanges Context::applyNestedQuerySettingsClamped(const SettingsChanges &
         reportObsoleteSettingsReset(default_settings);
         auto allowed_resets = default_settings;
         SettingsChanges clamped_resets;
-        clampSettingsConstraintsForSettingsReset(allowed_resets, clamped_resets, SettingSource::QUERY);
+        std::vector<String> unchanged_resets;
+        clampSettingsConstraintsForSettingsReset(allowed_resets, clamped_resets, unchanged_resets, SettingSource::QUERY);
         resetSettingsToDefaultValue(allowed_resets);
         applySettingsChanges(clamped_resets);
+
+        for (const auto & name : default_settings)
+            if (std::ranges::contains(allowed_resets, name) || std::ranges::contains(unchanged_resets, name))
+                effective.default_settings.push_back(name);
+        effective.changes.insert(effective.changes.end(), clamped_resets.begin(), clamped_resets.end());
     }
 
-    return effective_changes;
+    return effective;
 }
 
 void Context::clampToSettingsConstraintsRejectingInvalidChanges(SettingsChanges & changes, SettingSource source)
@@ -5374,178 +5392,6 @@ std::shared_ptr<const BackupsInMemoryHolder> Context::getBackupsInMemory() const
 {
     return const_cast<Context *>(this)->getBackupsInMemory();
 }
-
-void Context::setStreamingCursor(std::shared_ptr<StreamingCursor> cursor)
-{
-    streaming_cursor = std::move(cursor);
-}
-
-std::shared_ptr<StreamingCursor> Context::getStreamingCursor() const
-{
-    return streaming_cursor;
-}
-
-void StreamingCursor::merge(const CursorTreeNodePtr & cursor)
-{
-    mergeAt({}, cursor);
-}
-
-void StreamingCursor::mergeAt(const Strings & sub_path, const CursorTreeNodePtr & cursor)
-{
-    if (parent)
-    {
-        Strings full_path = path;
-        full_path.insert(full_path.end(), sub_path.begin(), sub_path.end());
-        parent->mergeAt(full_path, cursor);
-        return;
-    }
-
-    auto wrapped = cursor;
-    for (const auto & key : sub_path | std::views::reverse)
-    {
-        auto node = std::make_shared<CursorTreeNode>();
-        node->setSubtree(key, std::move(wrapped));
-        wrapped = std::move(node);
-    }
-    auto canonical = buildCursorTree(cursorTreeToMap(wrapped));
-
-    /// The path in the persisted form, where a key with a dot is split.
-    Strings canonical_path;
-    for (const auto & key : sub_path)
-    {
-        Strings parts;
-        boost::split(parts, key, boost::is_any_of("."));
-        canonical_path.insert(canonical_path.end(), parts.begin(), parts.end());
-    }
-
-    std::lock_guard lock(mutex);
-    if (!tree)
-        tree = std::make_shared<CursorTreeNode>();
-
-    /// The first report under this path replaces the cursor of the previous refresh there.
-    if (reported_paths.insert(canonical_path).second)
-    {
-        if (canonical_path.empty())
-        {
-            tree = std::make_shared<CursorTreeNode>();
-        }
-        else
-        {
-            CursorTreeNode * node = tree.get();
-            for (size_t i = 0; i + 1 < canonical_path.size() && node; ++i)
-                node = node->hasSubtree(canonical_path[i]) ? node->getSubtree(canonical_path[i]).get() : nullptr;
-            if (node && node->hasSubtree(canonical_path.back()))
-                node->setSubtree(canonical_path.back(), std::make_shared<CursorTreeNode>());
-        }
-    }
-
-    mergeCursors(tree, canonical);
-}
-
-std::shared_ptr<StreamingCursor> StreamingCursor::createChild(std::shared_ptr<StreamingCursor> parent, Strings path)
-{
-    auto child = std::make_shared<StreamingCursor>();
-    child->parent = std::move(parent);
-    child->path = std::move(path);
-    return child;
-}
-
-StreamingCursor::StreamingCursor() = default;
-StreamingCursor::~StreamingCursor() = default;
-
-StreamingCursor & StreamingCursor::root()
-{
-    StreamingCursor * node = this;
-    while (node->parent)
-        node = node->parent.get();
-    return *node;
-}
-
-StreamingCursor::PendingReport::PendingReport(std::shared_ptr<StreamingCursor> holder_)
-{
-    if (!holder_)
-        return;
-
-    /// Keep the root alive: the children of a composite read hold their parents.
-    StreamingCursor * root_holder = &holder_->root();
-    std::shared_ptr<StreamingCursor> root_ptr(holder_, root_holder);
-    {
-        std::lock_guard lock(root_holder->mutex);
-        ++root_holder->pending_reports;
-    }
-    holder = std::move(root_ptr);
-    finished.store(false);
-}
-
-StreamingCursor::PendingReport::PendingReport(PendingReport && other) noexcept
-    : holder(std::move(other.holder))
-    , finished(other.finished.exchange(true))
-{
-}
-
-StreamingCursor::PendingReport & StreamingCursor::PendingReport::operator=(PendingReport && other) noexcept
-{
-    if (this != &other)
-    {
-        finish();
-        holder = std::move(other.holder);
-        finished.store(other.finished.exchange(true));
-    }
-    return *this;
-}
-
-StreamingCursor::PendingReport::~PendingReport()
-{
-    finish();
-}
-
-void StreamingCursor::PendingReport::finish() noexcept
-{
-    /// Only the first call releases the read; `holder` stays as is, so a concurrent call does not race on it.
-    if (finished.exchange(true))
-        return;
-
-    chassert(holder);
-    auto & finished_holder = holder;
-    std::lock_guard lock(finished_holder->mutex);
-    chassert(finished_holder->pending_reports > 0);
-    if (--finished_holder->pending_reports == 0)
-    {
-#if defined(OS_LINUX) || defined(OS_DARWIN)
-        for (const auto & event : finished_holder->no_pending_reports_waiters)
-        {
-            /// Writing to an eventfd fails only on a counter overflow, which cannot happen for a single write.
-            [[maybe_unused]] const bool written = event->write();
-            chassert(written);
-        }
-#endif
-        finished_holder->no_pending_reports_waiters.clear();
-    }
-}
-
-bool StreamingCursor::hasPendingReports()
-{
-    auto & root_holder = root();
-    std::lock_guard lock(root_holder.mutex);
-    return root_holder.pending_reports > 0;
-}
-
-void StreamingCursor::notifyWhenNoPendingReports(std::shared_ptr<EventFD> event)
-{
-    auto & root_holder = root();
-    std::lock_guard lock(root_holder.mutex);
-    if (root_holder.pending_reports > 0)
-    {
-        root_holder.no_pending_reports_waiters.push_back(std::move(event));
-        return;
-    }
-
-#if defined(OS_LINUX) || defined(OS_DARWIN)
-    if (!event->write())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot notify the end of the pending reports of a streaming cursor");
-#endif
-}
-
 
 void Context::setProgressCallback(ProgressCallback callback)
 {

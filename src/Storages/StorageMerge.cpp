@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <ranges>
 #include <boost/algorithm/string/classification.hpp>
 #include <boost/algorithm/string/split.hpp>
 #include <cmath>
@@ -30,6 +31,7 @@
 #include <Core/QueryProcessingStage.h>
 #include <Core/Settings.h>
 #include <Core/Streaming/CursorTree.h>
+#include <Core/Streaming/QuerySnapshots/IQuerySnapshotParticipant.h>
 #include <Core/Streaming/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -102,6 +104,8 @@
 #include <Storages/StorageFile.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/MergeTree/StreamFromMergeTreeSnapshot.h>
+#include <Storages/MergeTree/Streaming/MergeTreeCommitOrderSourceSnapshot.h>
 #include <Storages/StorageMerge.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageURL.h>
@@ -115,6 +119,7 @@
 #include <Common/assert_cast.h>
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Core/NamesAndTypes.h>
 #include <Functions/FunctionFactory.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -167,6 +172,125 @@ extern const int ILLEGAL_STREAM;
 
 namespace
 {
+
+/// The processor snapshot of a read of a child of a `Merge` table, with the path of its cursor in the cursor of the `Merge` table.
+struct MergeChildStreamSnapshot final : public IProcessorSnapshot
+{
+    Strings path;
+    ProcessorSnapshotPtr snapshot;
+};
+
+/// The snapshot of a streaming read from a `Merge` table: the cursor of the `Merge` table, a map from the path of a child
+/// to the cursor of the child.
+///
+/// It starts from the cursor the read started from, so that a child that is not read this time (e.g. a table that does not
+/// match the `Merge` table for a while) keeps its position. The first cursor given under a path replaces the cursor of the
+/// child there (the parallel streams of one child are merged together), so the entries that the read no longer has (e.g.
+/// dropped partitions) are retired instead of accumulating forever. The trees are merged in the form they are persisted
+/// in, where a key with a dot is split into a path.
+struct MergeStreamSnapshot final : public IStreamStepSnapshot
+{
+    SetWithMemoryTracking<Strings> replaced_paths;
+
+    void addProcessorSnapshot(std::shared_ptr<const IProcessorSnapshot> processor_snapshot) override
+    {
+        const auto & child = typeid_cast<const MergeChildStreamSnapshot &>(*processor_snapshot);
+        auto wrapped = typeid_cast<const MergeTreeCommitOrderSourceSnapshot &>(*child.snapshot).cursor;
+        for (const auto & key : child.path | std::views::reverse)
+        {
+            auto node = std::make_shared<CursorTreeNode>();
+            node->setSubtree(key, std::move(wrapped));
+            wrapped = std::move(node);
+        }
+        auto canonical = buildCursorTree(cursorTreeToMap(wrapped));
+
+        Strings canonical_path;
+        for (const auto & key : child.path)
+        {
+            Strings parts;
+            boost::split(parts, key, boost::is_any_of("."));
+            canonical_path.insert(canonical_path.end(), parts.begin(), parts.end());
+        }
+
+        if (replaced_paths.insert(canonical_path).second)
+        {
+            if (canonical_path.empty())
+            {
+                cursor = std::make_shared<CursorTreeNode>();
+            }
+            else
+            {
+                CursorTreeNode * node = cursor.get();
+                for (size_t i = 0; i + 1 < canonical_path.size() && node; ++i)
+                    node = node->hasSubtree(canonical_path[i]) ? node->getSubtree(canonical_path[i]).get() : nullptr;
+                if (node && node->hasSubtree(canonical_path.back()))
+                    node->setSubtree(canonical_path.back(), std::make_shared<CursorTreeNode>());
+            }
+        }
+
+        mergeCursors(cursor, canonical);
+    }
+
+    void mergeStepSnapshot(const IStepSnapshot & other) override
+    {
+        mergeCursors(cursor, typeid_cast<const MergeStreamSnapshot &>(other).cursor);
+    }
+};
+
+class MergeStreamSnapshotFactory final : public IStepSnapshotFactory
+{
+public:
+    explicit MergeStreamSnapshotFactory(CursorTreeNodePtr initial_cursor_) : initial_cursor(std::move(initial_cursor_)) {}
+
+    std::shared_ptr<IStepSnapshot> createStepSnapshot() const override
+    {
+        auto snapshot = std::make_shared<MergeStreamSnapshot>();
+        /// A copy, as the snapshot changes its cursor in place.
+        snapshot->cursor = initial_cursor ? buildCursorTree(cursorTreeToMap(initial_cursor)) : std::make_shared<CursorTreeNode>();
+        return snapshot;
+    }
+
+private:
+    const CursorTreeNodePtr initial_cursor;
+};
+
+/// The participant in the snapshot of the query for the read of a child of a `Merge` table: the steps of the child give
+/// their cursors to the one step of the `Merge` table, under the path of the child, see `MergeStreamSnapshot`.
+class MergeChildQuerySnapshotParticipant final : public IQuerySnapshotParticipant
+{
+public:
+    MergeChildQuerySnapshotParticipant(QuerySnapshotParticipantPtr parent_, String step_id_, Strings path_)
+        : parent(std::move(parent_)), step_id(std::move(step_id_)), path(std::move(path_))
+    {
+    }
+
+    void requestSnapshot(const String &) override
+    {
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A snapshot is requested from the participant of a child of a Merge table");
+    }
+
+    std::optional<String> getRequestedSnapshotId() override { return parent->getRequestedSnapshotId(); }
+
+    /// The steps of the child give their cursors to the step of the `Merge` table.
+    void registerStep(const String &, StepSnapshotFactoryPtr) override {}
+
+    void registerProcessor(const String &) override { parent->registerProcessor(step_id); }
+
+    bool hasProcessors() override { return parent->hasProcessors(); }
+
+    void addProcessorSnapshot(const String & snapshot_id, const String &, ProcessorSnapshotPtr snapshot) override
+    {
+        auto child_snapshot = std::make_shared<MergeChildStreamSnapshot>();
+        child_snapshot->path = path;
+        child_snapshot->snapshot = std::move(snapshot);
+        parent->addProcessorSnapshot(snapshot_id, step_id, std::move(child_snapshot));
+    }
+
+private:
+    const QuerySnapshotParticipantPtr parent;
+    const String step_id;
+    const Strings path;
+};
 
 bool queryHasOrderBy(const SelectQueryInfo & query_info)
 {
@@ -317,7 +441,11 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTables(
     size_t max_tables_to_look)
 {
     DatabaseNameOrRegexp database_name_or_regexp(source_database_name_or_regexp, database_is_regexp, source_database_name_or_regexp, source_table_regexp, {});
-    return getColumnsDescriptionFromSourceTablesImpl(query_context, database_name_or_regexp, max_tables_to_look, nullptr, nullptr);
+    auto res = getColumnsDescriptionFromSourceTablesImpl(query_context, database_name_or_regexp, max_tables_to_look, nullptr, nullptr);
+    /// Merge does not support TTL or subcolumn codecs.
+    res.clearColumnTTLs();
+    res.clearSubcolumnCodecs();
+    return res;
 }
 
 ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTables(const ContextPtr & query_context, SourceMetadata * source_metadata) const
@@ -326,8 +454,6 @@ ColumnsDescription StorageMerge::getColumnsDescriptionFromSourceTables(const Con
     auto res = getColumnsDescriptionFromSourceTablesImpl(query_context, database_name_or_regexp, max_tables_to_look, this, source_metadata);
     if (res.empty())
         throw Exception{DB::ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE, "There are no tables satisfied provided regexp, you must specify table structure manually"};
-    /// Merge does not support TTL.
-    res.clearColumnTTLs();
     return res;
 }
 
@@ -1210,10 +1336,15 @@ static bool queryHasSubquerySets(const SelectQueryInfo & query_info)
 ///     call 1 would be built as pass-throughs. The verdict has to be applied in both directions, and
 ///     that is what the branches below do.
 static QueryPlanOptimizationSettings getChildPlanOptimizationSettings(
-    const ContextPtr & context, const SelectQueryInfo & query_info, QueryPlan & child_plan)
+    const ContextPtr & context,
+    const SelectQueryInfo & query_info,
+    QueryPlan & child_plan,
+    const std::shared_ptr<const DistributedPlanLocalObject> & child_local_object)
 {
     QueryPlanOptimizationSettings optimization_settings(context);
     optimization_settings.enable_parallel_replicas = false;
+    /// What this child resolved is in its own record, not in the one of the outer query.
+    optimization_settings.distributed_plan_local_object = child_local_object;
 
     /// A child referencing an outer subquery set cannot ship it, so it is never asked to decide and
     /// runs locally. This must come first: a decision taken here would insert the logical exchanges
@@ -1264,7 +1395,7 @@ void ReadFromMerge::addFilter(FilterDAGInfo filter)
             child.plan.addStep(std::move(filter_step));
 
             /// Push down this newly added filter if possible
-            child.plan.optimize(getChildPlanOptimizationSettings(context, query_info, child.plan));
+            child.plan.optimize(getChildPlanOptimizationSettings(context, query_info, child.plan, child.distributed_plan_local_object));
         }
     }
 
@@ -1345,9 +1476,17 @@ static void reconcileSiblingPipelineHeaders(std::span<const std::unique_ptr<Quer
     }
 }
 
-void ReadFromMerge::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
+void ReadFromMerge::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
     filterTablesAndCreateChildrenPlans();
+
+    /// A streaming read of an incremental refresh: the reads of the children give their cursors in one step of the
+    /// snapshot of the query, each under its own path, see `MergeStreamSnapshot`.
+    const String step_id = getUniqID();
+    const bool takes_snapshot = settings.query_snapshot_participant && query_info.isStream();
+    if (takes_snapshot)
+        settings.query_snapshot_participant->registerStep(
+            step_id, std::make_shared<MergeStreamSnapshotFactory>(query_info.table_expression_modifiers->getStreamSettings()->cursor));
 
     if (selected_tables.empty())
     {
@@ -1369,7 +1508,17 @@ void ReadFromMerge::initializePipeline(QueryPipelineBuilder & pipeline, const Bu
         const bool concat_streams = concat_max_bytes_to_prefetch && child_plan.plan.isInitialized()
             && QueryPlanOptimizations::givesConsecutiveRangesOfOnePart(*child_plan.plan.getRootNode());
 
-        auto source_pipeline = buildPipeline(child_plan, common_processed_stage);
+        QuerySnapshotParticipantPtr child_participant;
+        if (takes_snapshot)
+        {
+            if (!child_plan.stream_cursor_path)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "The child of a streaming read from {} has no path of its cursor",
+                    storage_merge->getStorageID().getNameForLogs());
+            child_participant = std::make_shared<MergeChildQuerySnapshotParticipant>(
+                settings.query_snapshot_participant, step_id, *child_plan.stream_cursor_path);
+        }
+
+        auto source_pipeline = buildPipeline(child_plan, common_processed_stage, child_participant);
 
         if (source_pipeline && source_pipeline->initialized())
         {
@@ -1599,6 +1748,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
         try
         {
             auto modified_context = Context::createCopy(context);
+            /// The child decides `make_distributed_plan` for itself, see `getChildPlanOptimizationSettings`.
+            modified_context->forkDistributedPlanLocalObject();
             /// A child is read by its bound identity: names generated for it and its stored definitions are read as written.
             modified_context->setAllowCompoundTableIdentifierQualification(false);
             /// See `getChildPlanOptimizationSettings`: a child plan must never use parallel
@@ -1819,8 +1970,9 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 }
             }
 
+            std::optional<Strings> stream_cursor_path;
             if (query_info.isStream())
-                setStreamForChild(modified_query_info, modified_context, table);
+                stream_cursor_path = setStreamForChild(modified_query_info, modified_context, table);
 
             /// Filter DAGs can be modified by optimizations, so each child must own its own copy:
             /// otherwise optimizing one child's plan invalidates the sibling headers that were
@@ -1886,6 +2038,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 current_streams);
 
             child.plan.addInterpreterContext(modified_context);
+            child.distributed_plan_local_object = modified_context->getDistributedPlanLocalObject();
+            child.stream_cursor_path = std::move(stream_cursor_path);
 
             /// Bucket numbers depend on the aggregation key types, and the merging step merges the children's buckets as they are.
             if (child.plan.isInitialized() && common_processed_stage == QueryProcessingStage::WithMergeableState && query_info.need_aggregate)
@@ -1893,6 +2047,12 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
             if (child.plan.isInitialized())
             {
+                /// The `ALIAS` columns and the row policy of the child are analyzed in the query's context, but what they
+                /// resolve is used by the child.
+                auto conversion_context = Context::createCopy(context);
+                conversion_context->shareDistributedPlanLocalObject(*modified_context);
+                child.plan.addInterpreterContext(conversion_context);
+
                 /// Source tables could have different but convertible types, like numeric types of different width.
                 /// We must return streams with structure equals to structure of Merge table.
                 convertAndFilterSourceStream(
@@ -1903,7 +2063,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                     merge_storage_snapshot->metadata->getColumns(),
                     aliases,
                     row_policy_data_opt,
-                    context,
+                    conversion_context,
                     child,
                     is_smallest_column_requested,
                     column_names_to_read);
@@ -1921,7 +2081,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
                 removeDelayedMaterializingCTEsStepFor(child.plan, outer_materialized_ctes);
 
-                child.plan.optimize(getChildPlanOptimizationSettings(modified_context, query_info, child.plan));
+                child.plan.optimize(getChildPlanOptimizationSettings(modified_context, query_info, child.plan, child.distributed_plan_local_object));
             }
 
             res.emplace_back(std::move(child));
@@ -2132,7 +2292,7 @@ QueryTreeNodePtr replaceTableExpressionAndRemoveJoin(
 
 }
 
-void ReadFromMerge::setStreamForChild(
+std::optional<Strings> ReadFromMerge::setStreamForChild(
     SelectQueryInfo & modified_query_info,
     const ContextMutablePtr & modified_context,
     const StorageWithLockAndName & storage_with_lock_and_name) const
@@ -2161,10 +2321,11 @@ void ReadFromMerge::setStreamForChild(
     /// so the subtree of a name with dots is found by its parts.
     Strings path;
 
-    /// An incremental refresh of a materialized view: the bounded read of every table reports its cursor in the
-    /// holder of the refresh. The tables matching the `Merge` table may change, so they are checked on every refresh.
-    auto streaming_cursor = modified_context->getStreamingCursor();
-    if (streaming_cursor)
+    /// An incremental refresh of a materialized view: the bounded read of every table gives its cursor in the snapshot
+    /// of the refresh, see `initializePipeline`. The tables matching the `Merge` table may change, so they are checked
+    /// on every refresh.
+    const bool incremental_refresh = modified_context->isIncrementalRefresh();
+    if (incremental_refresh)
     {
         StorageMaterializedView::validateIncrementalRefreshSource(storage);
 
@@ -2202,8 +2363,9 @@ void ReadFromMerge::setStreamForChild(
     if (auto * table_node = modified_query_info.table_expression ? modified_query_info.table_expression->as<TableNode>() : nullptr)
         table_node->setTableExpressionModifiers(child_modifiers);
 
-    if (streaming_cursor)
-        modified_context->setStreamingCursor(StreamingCursor::createChild(std::move(streaming_cursor), std::move(path)));
+    if (incremental_refresh)
+        return path;
+    return std::nullopt;
 }
 
 SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & modified_context,
@@ -2570,7 +2732,8 @@ static bool sortingKeysSharePrefix(const KeyDescription & lhs, const KeyDescript
 
 QueryPipelineBuilderPtr ReadFromMerge::buildPipeline(
     ChildPlan & child,
-    QueryProcessingStage::Enum processed_stage) const
+    QueryProcessingStage::Enum processed_stage,
+    const QuerySnapshotParticipantPtr & query_snapshot_participant) const
 {
     if (!child.plan.isInitialized())
         return nullptr;
@@ -2579,10 +2742,12 @@ QueryPipelineBuilderPtr ReadFromMerge::buildPipeline(
     /// this is the run that materializes the logical exchanges inserted into the child plan when
     /// it was optimized at creation. See `getChildPlanOptimizationSettings` for why a child plan
     /// referencing a subquery set must not be distributed.
-    auto optimization_settings = getChildPlanOptimizationSettings(context, query_info, child.plan);
+    auto optimization_settings = getChildPlanOptimizationSettings(context, query_info, child.plan, child.distributed_plan_local_object);
     /// All optimizations will be done at plans creation
     optimization_settings.optimize_plan = false;
-    auto builder = child.plan.buildQueryPipeline(optimization_settings, BuildQueryPipelineSettings(context));
+    BuildQueryPipelineSettings build_pipeline_settings(context);
+    build_pipeline_settings.query_snapshot_participant = query_snapshot_participant;
+    auto builder = child.plan.buildQueryPipeline(optimization_settings, build_pipeline_settings);
 
     if (!builder->initialized())
         return builder;
@@ -4114,8 +4279,20 @@ void registerStorageMerge(StorageFactory & factory)
         engine_args[1] = evaluateConstantExpressionAsLiteral(engine_args[1], args.getLocalContext());
         String table_name_regexp = checkAndGetLiteralArgument<String>(engine_args[1], "table_name_regexp");
 
+        ColumnsDescription columns = args.columns;
+        if (columns.empty())
+        {
+            columns = StorageMerge::getColumnsDescriptionFromSourceTables(
+                args.getLocalContext(), source_database_name_or_regexp, is_regexp, table_name_regexp,
+                args.getLocalContext()->getSettingsRef()[Setting::merge_table_max_tables_to_look_for_schema_inference]);
+            if (columns.empty())
+                throw Exception(ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
+                    "There are no tables satisfied provided regexp, you must specify table structure manually");
+            columns = columns.cloneNamesTypesAndDefaults();
+        }
+
         return std::make_shared<StorageMerge>(
-            args.table_id, args.columns, args.comment, source_database_name_or_regexp, is_regexp, table_name_regexp, args.getLocalContext());
+            args.table_id, columns, args.comment, source_database_name_or_regexp, is_regexp, table_name_regexp, args.getLocalContext());
     },
     SecretArgumentsSpec{},
     {

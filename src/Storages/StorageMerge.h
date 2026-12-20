@@ -19,6 +19,8 @@ using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
 
 struct QueryPlanResourceHolder;
 
+struct DistributedPlanLocalObject;
+
 class ReadFromMergeTree;
 
 struct RowPolicyFilter;
@@ -316,8 +318,9 @@ private:
 
     using Aliases = std::vector<AliasData>;
 
-    /// Give a child of a streaming read its part of the cursor (and of the holder of the final cursor of an incremental refresh).
-    void setStreamForChild(
+    /// Give a child of a streaming read its part of the cursor. For an incremental refresh, returns the path of the cursor
+    /// of the child in the cursor of the `Merge` table, under which the child gives its cursor in the snapshot of the query.
+    std::optional<Strings> setStreamForChild(
         SelectQueryInfo & modified_query_info,
         const ContextMutablePtr & modified_context,
         const StorageWithLockAndName & storage_with_lock_and_name) const;
@@ -382,6 +385,11 @@ private:
         bool forget_aggregation_buckets = false;
         /// Set when the child's plan applies the child's row policy itself (interpreter plan, or the read's row-level filter).
         bool applies_row_policy = false;
+        /// The child's own record of the objects of the initiator it resolved, see `getChildPlanOptimizationSettings`.
+        std::shared_ptr<const DistributedPlanLocalObject> distributed_plan_local_object = nullptr;
+        /// Set for a streaming read of an incremental refresh: the path of the cursor of the child in the cursor of the
+        /// `Merge` table, under which the child gives its cursor in the snapshot of the query, see `setStreamForChild`.
+        std::optional<Strings> stream_cursor_path = std::nullopt;
     };
 
     /// Answer of `getExpandableReads`, unset until it is asked for. The parallel-replicas pass asks first
@@ -418,7 +426,8 @@ private:
 
     QueryPipelineBuilderPtr buildPipeline(
         ChildPlan & child,
-        QueryProcessingStage::Enum processed_stage) const;
+        QueryProcessingStage::Enum processed_stage,
+        const QuerySnapshotParticipantPtr & query_snapshot_participant) const;
 
     static void convertAndFilterSourceStream(
         const Block & header,

@@ -6,11 +6,10 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 
+#include <Core/Streaming/QuerySnapshots/IQuerySnapshotParticipant.h>
 #include <Core/Streaming/Settings.h>
 
 #include <Processors/IProcessor.h>
-
-#include <Interpreters/StreamingCursor.h>
 
 #include <atomic>
 #include <optional>
@@ -23,7 +22,6 @@ namespace DB
 /// Source of a bounded stream read: reads one round and reports where the read ended.
 class MergeTreeBoundedStream final : public IProcessor
 {
-    Status prepareImpl();
     Status handleRunningPipeline();
     Status handleStoppedRead();
     void surfaceFinalCursor();
@@ -38,7 +36,9 @@ public:
         Names user_requested_columns_,
         size_t requested_num_streams_,
         UInt64 max_block_size_,
-        MergeTreeBoundsSubscriptionPtr subscription_);
+        MergeTreeBoundsSubscriptionPtr subscription_,
+        QuerySnapshotParticipantPtr query_snapshot_participant_,
+        String step_id_);
 
     [[nodiscard]] String getName() const override { return "MergeTreeBoundedStream"; }
     bool isUnboundedSource() const override { return false; }
@@ -56,17 +56,17 @@ private:
     const MergeTreeBoundsSubscriptionPtr subscription;
     const StreamSettings stream_settings;
     const ReadRoundContext reading_context;
+    const QuerySnapshotParticipantPtr query_snapshot_participant;
+    const String step_id;
     const LoggerPtr log;
 
     /// Runtime information
     ReadState read_state;
     ReadBudget read_budget;
     ReadManager read_manager;
-    /// Whether the cursor of the read was reported to the query, see `surfaceFinalCursor`. Also read by
+    /// Whether the cursor of the read was given to the snapshot of the query, see `surfaceFinalCursor`. Also read by
     /// `onUpdatePorts`, which the executor may call while another thread prepares this processor.
     std::atomic<bool> final_cursor_surfaced = false;
-    /// A read for an incremental refresh is pending until it reports its cursor or finishes.
-    StreamingCursor::PendingReport pending_report;
 
     /// Reconfiguration
     std::optional<ReadRound> round;
@@ -82,6 +82,8 @@ ProcessorPtr makeMergeTreeBoundedStream(
     Names user_requested_columns,
     size_t requested_num_streams,
     UInt64 max_block_size,
-    MergeTreeBoundsSubscriptionPtr subscription);
+    MergeTreeBoundsSubscriptionPtr subscription,
+    QuerySnapshotParticipantPtr query_snapshot_participant,
+    String step_id);
 
 }
