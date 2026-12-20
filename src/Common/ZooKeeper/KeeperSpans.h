@@ -54,16 +54,9 @@ struct SpanDescriptor
     HistogramMetrics::Metric & histogram;
 };
 
-/// The spans and latency histograms of one Keeper request (`Coordination::ZooKeeperRequest::spans`).
-///
-/// There are two kinds of operations:
-/// - An operation whose start and finish are known at one call (`ReceiveRequest`, `ReadProcess`, `PreCommit`, `Commit`)
-///   is recorded with `record`, which keeps no state in the request.
-/// - An operation that finishes later than it starts (the client and dispatcher queues, `ReadWaitForWrite`,
-///   `SendResponse`) is started with `maybeInitialize` and finished with `maybeFinalize`. A request has at most one such
-///   operation open at a time: each one finishes before the next one starts. So one start time and one span pointer are
-///   enough, and every request, also each subrequest of a multi request, which never records an operation, carries
-///   16 bytes instead of a start time and a span pointer for each operation.
+/// The spans and latency histograms of one Keeper request. `record` takes an operation whose start and finish are known
+/// at one call and keeps no state. Other operations go through `maybeInitialize` and `maybeFinalize`, and a request has
+/// at most one of them open at a time: each one finishes before the next one starts.
 class ZooKeeperOpentelemetrySpans
 {
 public:
@@ -80,8 +73,6 @@ public:
             std::chrono::system_clock::now().time_since_epoch()).count();
     }
 
-    /// Records an operation that started at `start_time_us` and finished at `finish_time_us`: observes its histogram and,
-    /// if there is a tracing context, logs its span.
     template <typename MakeAttributes>
     static void record(
         KeeperSpan::Operation operation,
@@ -101,8 +92,7 @@ public:
         finalizeSpan(span, make_attributes(), status, error_message, finish_time_us);
     }
 
-    /// Starts an operation that `maybeFinalize` finishes later. Starting one while another is open drops the open one,
-    /// as if it had never started.
+    /// Drops the open operation, if any, without observing it.
     void maybeInitialize(
         KeeperSpan::Operation operation,
         const OpenTelemetry::TracingContext * parent_context,
@@ -155,7 +145,6 @@ private:
         const String & error_message = {},
         UInt64 finish_time_us = now());
 
-    /// `maybeFinalize` of an operation that is not the open one: it was never started, or another one started after it.
     static void onFinalizeNotOpen(KeeperSpan::Operation operation);
 
     static_assert(KeeperSpan::Count < 256);
@@ -167,10 +156,8 @@ private:
 
     [[nodiscard]] UInt64 openStartTimeUs() const { return open_operation_and_start_time >> 8; }
 
-    /// The open operation in the low 8 bits and its start time in the others (microseconds since the epoch fit in 56 bits
-    /// until the year 4253), or `KeeperSpan::Count` if no operation is open.
+    /// The open operation (`KeeperSpan::Count` if none) in the low 8 bits, its start time in microseconds in the others.
     UInt64 open_operation_and_start_time = KeeperSpan::Count;
-    /// The span of the open operation, if it has a tracing context.
     std::unique_ptr<OpenTelemetry::Span> open_span;
 };
 

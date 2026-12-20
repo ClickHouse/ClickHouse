@@ -1230,8 +1230,7 @@ void KeeperRequestDispatcher::responseThread()
                     callback = it->second.response_callback;
             }
 
-            /// Finish the queue wait before the callback: the callback starts the `SendResponse` operation of the request,
-            /// and from then on the session's handler thread owns its spans (a request has one open operation at a time).
+            /// Before the callback: it starts the request's `SendResponse` operation and hands its spans to the handler thread.
             if (callback && response_for_session.request)
             {
                 response_for_session.request->spans.maybeFinalize(

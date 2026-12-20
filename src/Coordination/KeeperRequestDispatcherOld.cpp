@@ -258,8 +258,7 @@ void KeeperRequestDispatcherOld::requestThread()
         };
 
         KeeperRequestForSession request;
-        /// Set for a request taken from `pending_request`: the read loop below finished its `DispatcherRequestsQueue`
-        /// operation when it popped the request, so it must not be finished again.
+        /// The read loop below finishes the `DispatcherRequestsQueue` operation of the request it saves in `pending_request`.
         bool queue_wait_finished = false;
 
         const auto & dynamic_settings = keeper_context->getCoordinationSettings();
@@ -634,9 +633,8 @@ void KeeperRequestDispatcherOld::responseThread()
 
             const UInt64 dequeue_time_us = ZooKeeperOpentelemetrySpans::now();
 
-            /// Finish the queue wait before `setResponse`: the session's callback starts the `SendResponse` operation of
-            /// the request, and from then on the session's handler thread owns its spans (a request has one open operation
-            /// at a time).
+            /// Before `setResponse`: the session callback starts the request's `SendResponse` operation and hands its spans
+            /// to the handler thread.
             if (response_for_session.request)
             {
                 response_for_session.request->spans.maybeFinalize(
