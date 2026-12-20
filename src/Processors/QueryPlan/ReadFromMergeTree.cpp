@@ -444,7 +444,6 @@ namespace Setting
     extern const SettingsString force_optimize_projection_name;
     extern const SettingsBool force_primary_key;
     extern const SettingsString ignore_data_skipping_indexes;
-    extern const SettingsBool make_distributed_plan;
     extern const SettingsBool prefer_optimize_projection;
     extern const SettingsUInt64 max_number_of_partitions_for_independent_aggregation;
     extern const SettingsUInt64 max_number_of_partitions_for_independent_distinct;
@@ -3430,9 +3429,8 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
 ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(bool find_exact_ranges) const
 {
     const auto & settings = context->getSettingsRef();
-    /// The ranges are still needed to coordinate replicas or tasks, and to choose a forced or preferred projection.
-    const bool skip_ranges_analysis = no_rows_needed && !is_parallel_reading_from_replicas
-        && !settings[Setting::make_distributed_plan] && !settings[Setting::force_optimize_projection]
+    /// The ranges are still needed to coordinate replicas, and to choose a forced or preferred projection.
+    const bool skip_ranges_analysis = no_rows_needed && !is_parallel_reading_from_replicas && !settings[Setting::force_optimize_projection]
         && !settings[Setting::prefer_optimize_projection] && settings[Setting::force_optimize_projection_name].value.empty();
 
     analyzed_result_ptr = selectRangesToRead(
@@ -4435,11 +4433,11 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     /// statistics could save, so parts are pruned by statistics only if the primary key leaves enough marks.
     res_parts = MergeTreeDataSelectExecutor::filterPartsByStatistics(
         res_parts, metadata_snapshot, query_info_, mutations_snapshot, indexes->key_condition,
-        settings[Setting::min_marks_per_part_to_load_statistics], context_, log, result.index_stats);
+        settings[Setting::min_marks_per_part_to_load_statistics], context_, log, result.index_stats,
+        /*deferred_parts=*/nullptr, /*deferred_statistics_columns=*/nullptr, indexes->primary_key_probe_cache.get());
 
     result.sampling = MergeTreeDataSelectExecutor::getSampling(
         query_info_,
-        metadata_snapshot->getColumns().getAllPhysical(),
         res_parts,
         indexes->key_condition,
         data,
@@ -5747,6 +5745,11 @@ static bool isFilledFromDefaultInSomePart(
         return column_in_table && isNullableOrLowCardinalityNullable(column_in_part->type)
             && !isNullableOrLowCardinalityNullable(column_in_table->type);
     });
+}
+
+bool ReadFromMergeTree::fillsColumnFromDefaultInSomePart(const String & column_name) const
+{
+    return isFilledFromDefaultInSomePart(column_name, getParts(), storage_snapshot->metadata, mutations_snapshot, context);
 }
 
 /// The columns the assignments and the predicate of an `UPDATE` or a `DELETE` read.
@@ -7863,7 +7866,7 @@ ReadFromMergeTree::PartsForPrewhere ReadFromMergeTree::getPartsForPrewhere(const
     res.parts = MergeTreeDataSelectExecutor::filterPartsByStatistics(
         res.parts, getStorageMetadata(), query_info, mutations_snapshot, indexes->key_condition,
         min_marks_per_part_to_load_statistics, getContext(), log, unused_stats, &parts_with_deferred_statistics,
-        &deferred_statistics_columns);
+        &deferred_statistics_columns, indexes->primary_key_probe_cache.get());
 
     if (!selectivity_estimator_columns || !settings[Setting::use_statistics] || !getStorageMetadata()->hasStatistics())
     {
@@ -7874,7 +7877,8 @@ ReadFromMergeTree::PartsForPrewhere ReadFromMergeTree::getPartsForPrewhere(const
     /// The range analysis has not run yet. Bound the number of marks to read by the primary key, to not
     /// load statistics for a read that is cheaper than loading them.
     res.use_statistics = !MergeTreeDataSelectExecutor::hasFewerMarksToReadThan(
-        res.parts, getStorageMetadata(), indexes->key_condition, min_marks_to_load_statistics(res.parts), settings, log);
+        res.parts, getStorageMetadata(), indexes->key_condition, min_marks_to_load_statistics(res.parts), settings, log,
+        indexes->primary_key_probe_cache.get());
 
     /// The statistics are loaded for ordering the conditions anyway, so prune the parts whose statistics
     /// were not loaded above as well, if ordering loads every statistic their pruning needs. The others were checked above.
@@ -8725,7 +8729,8 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     const auto & table_expression_modifiers = query_info.table_expression_modifiers;
 
     UInt8 flags = 0;
-    if (table_expression_modifiers && table_expression_modifiers->hasFinal())
+    /// A table without modifiers can be read with the query-level FINAL.
+    if (query_info.isFinal())
         flags |= 1;
     if (table_expression_modifiers && table_expression_modifiers->hasSampleSizeRatio())
         flags |= 2;
