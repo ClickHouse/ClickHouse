@@ -897,18 +897,26 @@ def test_named_freeze_tolerates_only_recoverable_counter_states(started_cluster)
 
 
 def test_freeze_recovery_skips_read_only_disk(started_cluster):
-    # A read-only disk can never be a FREEZE destination, so it holds no identifier
-    # the recovery scan has to observe. Consulting it anyway makes an unreachable one
-    # fail every FREEZE that has to recover the counter, including the very first
-    # FREEZE on a server, where no counter file exists yet. The `web_unreachable`
-    # disk resolves paths over HTTP against a port nothing listens on, so any attempt
-    # to inspect it raises rather than answering.
+    # A disk FREEZE is rejected on (web, plain metadata) can never be a FREEZE
+    # destination, so it holds no identifier the recovery scan has to observe.
+    # Consulting it anyway makes an unreachable one fail every FREEZE that has to
+    # recover the counter, including the very first FREEZE on a server, where no
+    # counter file exists yet. `web_unreachable` and `s3_plain_unreachable` resolve
+    # paths over HTTP against ports nothing listens on, so any attempt to inspect
+    # them raises rather than answering.
     instance = node_read_only
     counter = "/var/lib/clickhouse/shadow/increment.txt"
     try:
         assert (
             instance.query(
                 "SELECT is_read_only FROM system.disks WHERE name = 'web_unreachable'"
+            ).strip()
+            == "1"
+        )
+        assert (
+            instance.query(
+                "SELECT is_write_once FROM system.disks "
+                "WHERE name = 's3_plain_unreachable'"
             ).strip()
             == "1"
         )
@@ -988,13 +996,10 @@ def test_freeze_recovery_skips_read_only_disk(started_cluster):
         # identifier - the reuse this scan exists to prevent. Only a disk FREEZE can
         # never write to may be skipped.
         #
-        # Inspecting a disk takes several metadata calls, and a disk can serve the
-        # earlier ones and only reach its backing store on a later one, so the filter
-        # must cover every call rather than just the first. A self-referential symlink
-        # named like a backup produces exactly that shape: `iterateDirectory` yields
-        # the name, and the `existsDirectory` that follows raises ELOOP. Permission
-        # bits cannot express this here, because root resolves a directory regardless
-        # of its search bit.
+        # A self-referential symlink named like a backup produces that shape:
+        # `iterateDirectory` yields the name, and the `existsDirectory` that follows
+        # raises ELOOP. Permission bits cannot express this here, because root
+        # resolves a directory regardless of its search bit.
         instance.exec_in_container(
             [
                 "bash",

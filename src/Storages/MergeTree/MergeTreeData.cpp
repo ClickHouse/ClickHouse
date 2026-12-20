@@ -11133,6 +11133,49 @@ void MergeTreeData::removePartContributionToColumnAndSecondaryIndexSizes(const D
     }
 }
 
+static bool isPartitionCommandSupportedOnDisk(PartitionCommand::Type command_type, const IDisk & disk)
+{
+    bool can_execute_alter_on_disk = true;
+
+    switch (disk.getDataSourceDescription().metadata_type)
+    {
+        case MetadataStorageType::Plain:
+        {
+            can_execute_alter_on_disk = false;
+            break;
+        }
+        case MetadataStorageType::PlainRewritable:
+        {
+            const static auto supported_commands = {
+                PartitionCommand::DROP_PARTITION,
+                PartitionCommand::DROP_DETACHED_PARTITION,
+                PartitionCommand::ATTACH_PARTITION,
+                PartitionCommand::MOVE_PARTITION,
+                PartitionCommand::REPLACE_PARTITION,
+            };
+
+            can_execute_alter_on_disk = std::ranges::contains(supported_commands, command_type);
+            break;
+        }
+        case MetadataStorageType::StaticWeb:
+        case MetadataStorageType::WebIndex:
+        {
+            can_execute_alter_on_disk = false;
+            break;
+        }
+        case MetadataStorageType::None:
+        case MetadataStorageType::Local:
+        case MetadataStorageType::Keeper:
+        case MetadataStorageType::Memory:
+        {
+            can_execute_alter_on_disk = true;
+            break;
+        }
+    }
+
+    return can_execute_alter_on_disk;
+}
+
 void MergeTreeData::checkAlterPartitionIsPossible(
     const PartitionCommands & commands, const StorageMetadataPtr & /*metadata_snapshot*/, const Settings & settings, ContextPtr local_context) const
 {
@@ -11146,46 +11189,7 @@ void MergeTreeData::checkAlterPartitionIsPossible(
 
         for (const auto & disk : disks)
         {
-            const auto data_source_description = disk->getDataSourceDescription();
-            bool can_execute_alter_on_disk = true;
-
-            switch (data_source_description.metadata_type)
-            {
-                case MetadataStorageType::Plain:
-                {
-                    can_execute_alter_on_disk = false;
-                    break;
-                }
-                case MetadataStorageType::PlainRewritable:
-                {
-                    const static auto supported_commands = {
-                        PartitionCommand::DROP_PARTITION,
-                        PartitionCommand::DROP_DETACHED_PARTITION,
-                        PartitionCommand::ATTACH_PARTITION,
-                        PartitionCommand::MOVE_PARTITION,
-                        PartitionCommand::REPLACE_PARTITION,
-                    };
-
-                    can_execute_alter_on_disk = std::ranges::contains(supported_commands, command.type);
-                    break;
-                }
-                case MetadataStorageType::StaticWeb:
-                case MetadataStorageType::WebIndex:
-                {
-                    can_execute_alter_on_disk = false;
-                    break;
-                }
-                case MetadataStorageType::None:
-                case MetadataStorageType::Local:
-                case MetadataStorageType::Keeper:
-                case MetadataStorageType::Memory:
-                {
-                    can_execute_alter_on_disk = true;
-                    break;
-                }
-            }
-
-            if (!can_execute_alter_on_disk)
+            if (!isPartitionCommandSupportedOnDisk(command.type, *disk))
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Partition operation ALTER TABLE {} is not supported for disk '{}'", command.typeToString(), disk->getName());
         }
 
@@ -15854,7 +15858,7 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
         /// configured disks (the counter is server-global), deduplicating by
         /// physical path so delegate/cache disks layered over the same storage
         /// are not scanned twice.
-        std::unordered_set<String> scanned_paths;
+        UnorderedSetWithMemoryTracking<String> scanned_paths;
         for (const auto & [disk_name, disk] : getContext()->getDisksMap())
         {
             /// A broken disk cannot be scanned now and may hold numeric
@@ -15879,75 +15883,32 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
                 continue;
             }
 
+            /// FREEZE is rejected on this disk, so it holds no identifier this server
+            /// allocated. Read-only-ness alone does not establish that
+            /// (`DiskLocal::checkAccessImpl`, `ReadOnlyDiskWrapper`).
+            if (!isPartitionCommandSupportedOnDisk(PartitionCommand::FREEZE_PARTITION, *disk))
+                continue;
+
             if (!scanned_paths.insert(disk->getPath()).second)
                 continue;
 
-            /// Tolerated only for web-backed metadata, which FREEZE cannot write to, so
-            /// nothing it hides can be an allocated identifier. Read-only-ness alone does
-            /// not establish that (`DiskLocal::checkAccessImpl`, `ReadOnlyDiskWrapper`),
-            /// so every other disk fails closed.
-            /// All three exception types below are needed: `DiskLocal` calls
-            /// `std::filesystem` directly, so it throws `std::filesystem_error`, which
-            /// derives from neither `DB::Exception` nor `Poco::Exception`.
-            auto skip_uninspectable_never_frozen_disk = [&](const String & reason)
-            {
-                const auto metadata_type = disk->getDataSourceDescription().metadata_type;
-                if (metadata_type != MetadataStorageType::StaticWeb && metadata_type != MetadataStorageType::WebIndex)
-                    return false;
-
-                LOG_INFO(
-                    log,
-                    "Web-backed disk '{}' could not be inspected ({}), so it was skipped while "
-                    "recovering the FREEZE backup counter from an empty or missing "
-                    "shadow/increment.txt. FREEZE cannot write to such a disk, so it holds no "
-                    "backup identifier this server allocated.",
-                    disk_name,
-                    reason);
-                return true;
-            };
-
-            /// Every metadata call below inspects this one disk, so they must share the
-            /// filter: a disk can answer the first from cached metadata and only reach
-            /// its backing store on a later one. Aborting a partial scan is safe because
-            /// entries seen before the failure are counted and the bound only rises.
-            try
-            {
-                if (!disk->existsDirectory(shadow_relative))
-                    continue;
-
-                /// This is collision-avoidance, so the scan must observe EVERY
-                /// existing numeric `shadow/<N>`. A failure that could hide one
-                /// fails the FREEZE rather than silently producing a too-low bound
-                /// that would let the recovered counter reuse an allocated
-                /// directory. Only successfully inspected non-numeric names are
-                /// skipped.
-                /// A backup is always a directory, and the iterator also yields plain
-                /// files, so the name alone does not identify one. Counting a numeric
-                /// file would raise the bound over identifiers that are still free,
-                /// and one named the counter's maximum would refuse every recovery.
-                for (auto it = disk->iterateDirectory(shadow_relative); it->isValid(); it->next())
-                    if (auto value = numeric_dir_value(it->name());
-                        value && disk->existsDirectory(pathToGenericString(fs::path(shadow_relative) / it->name())))
-                        max_existing_id = std::max(max_existing_id, *value);
-            }
-            catch (const Exception & e)
-            {
-                if (!skip_uninspectable_never_frozen_disk(e.message()))
-                    throw;
+            if (!disk->existsDirectory(shadow_relative))
                 continue;
-            }
-            catch (const Poco::Exception & e)
-            {
-                if (!skip_uninspectable_never_frozen_disk(e.displayText()))
-                    throw;
-                continue;
-            }
-            catch (const std::filesystem::filesystem_error & e)
-            {
-                if (!skip_uninspectable_never_frozen_disk(e.what()))
-                    throw;
-                continue;
-            }
+
+            /// This is collision-avoidance, so the scan must observe EVERY
+            /// existing numeric `shadow/<N>`. A failure that could hide one
+            /// fails the FREEZE rather than silently producing a too-low bound
+            /// that would let the recovered counter reuse an allocated
+            /// directory. Only successfully inspected non-numeric names are
+            /// skipped.
+            /// A backup is always a directory, and the iterator also yields plain
+            /// files, so the name alone does not identify one. Counting a numeric
+            /// file would raise the bound over identifiers that are still free,
+            /// and one named the counter's maximum would refuse every recovery.
+            for (auto it = disk->iterateDirectory(shadow_relative); it->isValid(); it->next())
+                if (auto value = numeric_dir_value(it->name());
+                    value && disk->existsDirectory(pathToGenericString(fs::path(shadow_relative) / it->name())))
+                    max_existing_id = std::max(max_existing_id, *value);
         }
 
         /// The recovered counter becomes this bound plus one, so a backup already
