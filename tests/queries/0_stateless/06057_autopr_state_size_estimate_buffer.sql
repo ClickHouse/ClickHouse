@@ -23,10 +23,10 @@ SETTINGS optimize_aggregation_in_order = 0, group_by_two_level_threshold = 1, gr
          enable_adaptive_aggregator = 0, max_threads = 2, log_comment = 'ssb_two_level';
 
 -- The functions are listed in another order, so that this query does not reuse the statistics of the previous one.
+-- A tiny `max_block_size` makes the aggregation in order emit a batch every couple of keys.
 SELECT k, max(v), min(v), sum(v), avg(v), any(v), anyLast(v), count(), groupBitOr(v), groupBitAnd(v), groupBitXor(v)
 FROM t GROUP BY k FORMAT Null
-SETTINGS optimize_aggregation_in_order = 1, optimize_read_in_order = 1, aggregation_in_order_max_block_bytes = 1,
-         max_threads = 2, log_comment = 'ssb_in_order';
+SETTINGS optimize_aggregation_in_order = 1, optimize_read_in_order = 1, max_block_size = 2, max_threads = 2, log_comment = 'ssb_in_order';
 
 SET enable_parallel_replicas=0, automatic_parallel_replicas_mode=0;
 
@@ -36,7 +36,7 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT count()
 FROM system.query_log
-WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
+WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
   AND type = 'QueryFinish' AND log_comment IN ('ssb_two_level', 'ssb_in_order');
 
 -- Both queries estimate thousands of tables. Prints a row only if a query was not estimated, or if its IO buffers
@@ -47,7 +47,7 @@ FROM
     SELECT log_comment, ProfileEvents['IOBufferAllocs'] AS allocs, ProfileEvents['IOBufferAllocBytes'] AS bytes,
            ProfileEvents['RuntimeDataflowStatisticsOutputBytes'] AS output
     FROM system.query_log
-    WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 15 MINUTE AND current_database = currentDatabase()
+    WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
       AND type = 'QueryFinish' AND log_comment IN ('ssb_two_level', 'ssb_in_order')
 )
 WHERE output = 0 OR allocs < 2000 OR bytes >= allocs * 262144
