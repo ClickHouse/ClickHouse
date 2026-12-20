@@ -10,13 +10,17 @@ doc_type: 'reference'
 
 `Executable` 和 `ExecutablePool` 表引擎允许你定义一个表，其行由你定义的脚本生成 (通过将行写入 **stdout**) 。可执行脚本存储在 `user_scripts` 目录中，并且可以从任意源读取数据。
 
+<Note>
+  启用 [`filesystem_isolation`](/zh/reference/settings/server-settings/settings/other#filesystem_isolation) 服务器设置后 (软件包安装的 `config.xml` 默认启用该设置) ，脚本会在服务器的隔离文件系统中运行。脚本可以从 `user_scripts_path` 启动，但其解释器、所需的库以及要读取的文件都必须通过 `filesystem_isolation_paths` 设为可见。默认的 Docker 镜像基于 `FROM scratch` 构建，不包含命令行环境和解释器。参见[启用文件系统隔离时的可执行用户定义函数](/zh/reference/functions/regular-functions/udf#filesystem-isolation)。
+</Note>
+
 * `Executable` 表：每次查询都会运行脚本
 * `ExecutablePool` 表：维护一个持久进程池，并在读取时从池中取出进程
 
 你还可以选择包含一个或多个输入查询，将其结果流式传输到 **stdin** 供脚本读取。
 
 <div id="creating-an-executable-table">
-  ## 创建 `Executable` 表
+  ## 创建 `Executable` 表 {#creating-an-executable-table}
 </div>
 
 `Executable` 表引擎需要两个参数：脚本名称和输入数据的格式。你还可以选择传入一个或多个输入查询：
@@ -100,7 +104,7 @@ SELECT * FROM my_executable_table
 ```
 
 <div id="passing-query-results-to-a-script">
-  ## 将查询结果传递给脚本
+  ## 将查询结果传递给脚本 {#passing-query-results-to-a-script}
 </div>
 
 Hacker News 网站的用户会发表评论。Python 提供了一个自然语言处理工具包 (`nltk`) ，其中的 `SentimentIntensityAnalyzer` 可用于判断评论是正面、负面还是中性——并为其赋予一个介于 -1 (非常负面的评论) 到 1 (非常正面的评论) 之间的值。让我们创建一个 `Executable` 表，使用 `nltk` 计算 Hacker News 评论的情感倾向。
@@ -201,7 +205,7 @@ FROM sentiment
 ```
 
 <div id="creating-an-executablepool-table">
-  ## 创建 `ExecutablePool` 表
+  ## 创建 `ExecutablePool` 表 {#creating-an-executablepool-table}
 </div>
 
 `ExecutablePool` 的语法与 `Executable` 类似，但 `ExecutablePool` 表有几个其特有的重要设置：
