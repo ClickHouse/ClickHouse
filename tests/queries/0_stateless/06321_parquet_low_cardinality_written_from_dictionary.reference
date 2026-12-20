@@ -1,0 +1,44 @@
+strings: the same
+strings, one value: the same
+strings, all distinct: the same
+strings, empty and long: the same
+strings, small blocks: the same
+strings, small pages: the same
+strings, small batches: the same
+strings, rows limit of a page: the same
+strings, small row groups: the same
+strings, data page v2: the same
+strings, no bloom filter and page index: the same
+strings, dictionary too big: the same
+strings, dictionary too big later: the same
+strings, no dictionary: the same
+strings, no parallel encoding: the same
+strings, a half of the dictionary: the same
+strings, a small part of the column: the same
+nullable strings: the same
+array of strings: the same
+array of strings, small pages: the same
+array of nullable strings: the same
+map of strings: the same
+tuple of strings: the same
+UInt8: the same
+Int16: the same
+Int64: the same
+UInt64: the same
+Float32: the same
+Float64: the same
+Float64, ALP: the same
+Date: the same
+Date32: the same
+DateTime: the same
+FixedString: the same
+FixedString as string: the same
+UUID: the same
+IPv4: the same
+IPv6: the same
+UInt128: the same
+Int256: the same
+Int256 as bytes: the same
+Bool: the same
+100000	100	value_0	value_99	33334	10	200000	5	0	0	0
+1000

@@ -1,0 +1,155 @@
+--- create ---
+schema 0
+  1 i int required
+  2 s string required
+  3 n string optional
+  4 a list<8: string> required
+  5 m map<9: string, 10: string> required
+  6 t struct<11: x string, 12: y int> required
+  7 k int optional
+property {"0":[2,3,7,8,9,10,11]}
+i	Int32
+s	LowCardinality(String)
+n	LowCardinality(Nullable(String))
+a	Array(LowCardinality(String))
+m	Map(LowCardinality(String), LowCardinality(Nullable(String)))
+t	Tuple(x LowCardinality(String), y Int32)
+k	LowCardinality(Nullable(Int32))
+--- insert and select ---
+1	a	x	['p','q']	{'k1':'v1','k2':NULL}	('tx',10)	100
+2	b	\N	[]	{}	('ty',20)	\N
+3	a	x	['p']	{'k1':'v1'}	('tx',30)	100
+LowCardinality(String)	LowCardinality(Nullable(String))	Array(LowCardinality(String))	Map(LowCardinality(String), LowCardinality(Nullable(String)))	Tuple(x LowCardinality(String), y Int32)	LowCardinality(Nullable(Int32))
+1
+3
+a	2	['x']
+b	1	[]
+--- add a column ---
+Iceberg spec doesn't allow to add non-nullable columns
+schema 1
+  1 i int required
+  2 s string required
+  3 n string optional
+  4 a list<8: string> required
+  5 m map<9: string, 10: string> required
+  6 t struct<11: x string, 12: y int> required
+  7 k int optional
+  13 x string optional
+property {"0":[2,3,7,8,9,10,11],"1":[2,3,7,8,9,10,11,13]}
+1	a	\N	LowCardinality(Nullable(String))
+2	b	\N	LowCardinality(Nullable(String))
+3	a	\N	LowCardinality(Nullable(String))
+4	c	new	LowCardinality(Nullable(String))
+--- a column stops being LowCardinality ---
+schema 2
+  1 i int required
+  2 s string required
+  3 n string optional
+  4 a list<8: string> required
+  5 m map<9: string, 10: string> required
+  6 t struct<11: x string, 12: y int> required
+  7 k int optional
+  13 x string optional
+property {"0":[2,3,7,8,9,10,11],"1":[2,3,7,8,9,10,11,13],"2":[3,7,8,9,10,11,13]}
+1	a	String
+2	b	String
+3	a	String
+4	c	String
+5	d	String
+2
+--- the schema of an old snapshot has the types that it had ---
+1	a	LowCardinality(String)	LowCardinality(Nullable(String))
+2	b	LowCardinality(String)	LowCardinality(Nullable(String))
+3	a	LowCardinality(String)	LowCardinality(Nullable(String))
+1	a	LowCardinality(String)
+2	b	LowCardinality(String)
+3	a	LowCardinality(String)
+--- a column becomes LowCardinality, another is widened ---
+schema 5
+  1 i int required
+  2 s string required
+  3 n string optional
+  4 a list<8: string> required
+  5 m map<9: string, 10: string> required
+  6 t struct<11: x string, 12: y int> required
+  7 k long optional
+  13 x string optional
+property {"0":[2,3,7,8,9,10,11],"1":[2,3,7,8,9,10,11,13],"2":[3,7,8,9,10,11,13],"3":[2,3,7,8,9,10,11,13],"5":[2,7,8,9,10,11,13]}
+1	a	x	100	LowCardinality(String)	Nullable(String)	LowCardinality(Nullable(Int64))
+2	b	\N	\N	LowCardinality(String)	Nullable(String)	LowCardinality(Nullable(Int64))
+3	a	x	100	LowCardinality(String)	Nullable(String)	LowCardinality(Nullable(Int64))
+4	c	y	200	LowCardinality(String)	Nullable(String)	LowCardinality(Nullable(Int64))
+5	d	\N	\N	LowCardinality(String)	Nullable(String)	LowCardinality(Nullable(Int64))
+1
+3
+5
+--- rename and drop ---
+schema 7
+  1 i int required
+  2 s2 string required
+  3 n string optional
+  5 m map<9: string, 10: string> required
+  6 t struct<11: x string, 12: y int> required
+  7 k long optional
+  13 x string optional
+property {"0":[2,3,7,8,9,10,11],"1":[2,3,7,8,9,10,11,13],"2":[3,7,8,9,10,11,13],"3":[2,3,7,8,9,10,11,13],"5":[2,7,8,9,10,11,13]}
+1	a	LowCardinality(String)	{'k1':'v1','k2':NULL}	('tx',10)
+2	b	LowCardinality(String)	{}	('ty',20)
+3	a	LowCardinality(String)	{'k1':'v1'}	('tx',30)
+4	c	LowCardinality(String)	{'k3':'v3'}	('tz',40)
+5	d	LowCardinality(String)	{}	('tz',50)
+--- after the table is attached again ---
+i	Int32
+s2	LowCardinality(String)
+n	Nullable(String)
+m	Map(LowCardinality(String), LowCardinality(Nullable(String)))
+t	Tuple(x LowCardinality(String), y Int32)
+k	LowCardinality(Nullable(Int64))
+x	LowCardinality(Nullable(String))
+1	a	x	100	\N
+2	b	\N	\N	\N
+3	a	x	100	\N
+4	c	y	200	new
+5	d	\N	\N	\N
+1	a	LowCardinality(String)
+2	b	LowCardinality(String)
+3	a	LowCardinality(String)
+--- a schema added by another engine keeps the LowCardinality fields ---
+1	a	LowCardinality(String)	LowCardinality(Nullable(String))
+2	b	LowCardinality(String)	LowCardinality(Nullable(String))
+3	a	LowCardinality(String)	LowCardinality(Nullable(String))
+4	c	LowCardinality(String)	LowCardinality(Nullable(String))
+5	d	LowCardinality(String)	LowCardinality(Nullable(String))
+Table property `clickhouse.low-cardinality-field-ids` is not a JSON object from schema ids to arrays of field ids
+--- partitioned by LowCardinality columns ---
+schema 0
+  1 i int required
+  2 s string required
+  3 n string optional
+  4 v string required
+property {"0":[2,3,4]}
+a	x1	2	30
+a	y1	2	18
+a	\N	4	36
+b	x1	2	14
+b	y1	2	26
+b	\N	4	52
+c	x1	2	22
+c	y1	2	34
+c	\N	4	44
+1
+13
+--- delete, compaction, update ---
+b	x1	2	14
+b	\N	4	52
+c	x1	2	22
+c	\N	4	44
+b	x1	2	14
+b	\N	4	52
+c	x1	2	22
+c	\N	4	44
+b	x1	w	2	14
+b	\N	w	4	52
+c	x1	v	2	22
+c	\N	v	4	44
+LowCardinality(String)	LowCardinality(Nullable(String))	LowCardinality(String)
