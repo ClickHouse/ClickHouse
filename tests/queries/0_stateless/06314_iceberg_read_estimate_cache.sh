@@ -98,4 +98,5 @@ ${CLICKHOUSE_CLIENT} --query "
 echo '--- the cache size is changeable without a restart'
 ${CLICKHOUSE_CLIENT} --query "SELECT name, changeable_without_restart FROM system.server_settings WHERE name = 'iceberg_read_estimate_cache_size'"
 
+${CLICKHOUSE_CLIENT} --query "DROP TABLE ice; DROP TABLE mt;"
 rm -rf "${LAKE}"
