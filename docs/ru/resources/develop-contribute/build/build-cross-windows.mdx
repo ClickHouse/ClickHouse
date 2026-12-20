@@ -135,11 +135,11 @@ PowerShell, PowerShell 7, Git Bash и MSYS2; `clickhouse.exe local` с запр�
 * 116 сторонних библиотек, среди которых OpenSSL, Boost, zlib-ng, zstd, LZ4, re2, Abseil,
   cctz, c-ares и Snappy;
 * вся библиотека Poco — Foundation, Net, XML, JSON, Util и NetSSL;
-* все библиотеки в `src` и `programs`, которые компонуются в нативный PE-файл `clickhouse.exe`.
+* все библиотеки в `src` и `programs`, которые связываются в нативный PE-файл `clickhouse.exe`.
 
 Цель `clickhouse-windows-ported`, определённая в `cmake/windows/ported_targets.cmake`, охватывает первые два
 пункта. Она собирается наряду с `clickhouse`, а не входит в её состав, поскольку формируется
-из списка contrib, а не из того, что фактически компонуется в бинарный файл. Благодаря этому
+из списка contrib, а не из того, что фактически связывается в бинарный файл. Благодаря этому
 сторонняя библиотека, от которой пока ничего не зависит, всё равно остаётся покрытой.
 
 Цель формируется из списка contrib, а не является его копией, написанной вручную, поэтому
@@ -152,10 +152,9 @@ PowerShell, PowerShell 7, Git Bash и MSYS2; `clickhouse.exe local` с запр�
 | Компонент                                                                           | Причина                                                                                                                                                                                  |
 | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `libuv`                                                                             | Требуется выбрать исходники из `src/win/`. Используется только через nats-io, Cassandra и AMQP-CPP.                                                                                      |
-| `libxml2`                                                                           | Требует `iconv.h`, а использование `off_t` предполагает модель LP64. Используется только через libhdfs3 и Azure SDK.                                                                     |
 | `libarchive`                                                                        | Её `config.h` в `contrib/libarchive-cmake` описывает POSIX-хост. Пока не появится вариант для Windows, `clickhouse-local` на этой платформе не может читать архивы.                      |
 | `jemalloc`                                                                          | Собирается, но её `pages_map` не поддерживает наше освобождение памяти на основе `MADV_DONTNEED`. Клиенту не нужен пользовательский аллокатор.                                           |
-| Keeper, JIT, синтаксический анализатор DWARF, `libfiu`, `liburing`, `numactl`, Rust | Компоненты server-side, специфичные для Linux либо не имеющие цели Windows в образе CI. См. `cmake/target.cmake`.                                                                        |
+| Keeper, JIT, синтаксический анализатор DWARF, `libfiu`, `liburing`, `numactl`, Rust | Компоненты server-side, специфичные для Linux либо не имеющие цели для Windows в образе CI. См. `cmake/target.cmake`.                                                                    |
 | `Poco::Net::NetworkInterface`, `MulticastSocket`                                    | Реализации для Windows в вышестоящем проекте нужны члены классов, которые в нашем форке Poco удалены вместе с остальной поддержкой Windows. В ClickHouse ни один из них не используется. |
 
 ## Оставшаяся работа {#remaining-work}

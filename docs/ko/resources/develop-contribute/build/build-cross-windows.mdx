@@ -149,7 +149,6 @@ Windows용으로 빌드되지 않는 항목과 그 이유는 다음과 같습니
 | 구성 요소                                                        | 사유                                                                                                                                    |
 | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `libuv`                                                      | `src/win/` 소스를 선택하도록 설정해야 합니다. nats-io, Cassandra, AMQP-CPP를 통해서만 사용됩니다.                                                              |
-| `libxml2`                                                    | `iconv.h`가 필요하며, `off_t` 사용 방식이 LP64를 전제로 합니다. libhdfs3와 Azure SDK를 통해서만 사용됩니다.                                                       |
 | `libarchive`                                                 | `contrib/libarchive-cmake`의 `config.h`가 POSIX 호스트 기준으로 작성되어 있습니다. Windows용 파일이 마련되기 전까지 Windows의 `clickhouse-local`은 아카이브를 읽을 수 없습니다. |
 | `jemalloc`                                                   | 빌드는 되지만, `pages_map`이 `MADV_DONTNEED` 기반 메모리 회수를 지원하지 못합니다. 클라이언트에는 사용자 정의 메모리 할당자가 필요하지 않습니다.                                        |
 | Keeper, JIT, DWARF 파서, `libfiu`, `liburing`, `numactl`, Rust | 서버 측 전용이거나 Linux 전용이거나, CI image에 Windows 타깃이 없습니다. `cmake/target.cmake`를 참조하십시오.                                                     |

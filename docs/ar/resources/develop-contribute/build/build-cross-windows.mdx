@@ -136,7 +136,7 @@ PowerShell وPowerShell 7 وGit Bash وMSYS2؛ و`clickhouse.exe local` مع ا�
 
 * بيئة تشغيل C++: ‏libc++ و libc++abi و LLVM libunwind (التي تتولى تشغيل SEH على `x86_64`) و
   الدوال المضمّنة في compiler-rt؛
-* 116 من مكتبات الجهات الخارجية، من بينها OpenSSL و Boost و zlib-ng و zstd و LZ4 و re2 و Abseil و
+* ‏116 من مكتبات الجهات الخارجية، من بينها OpenSSL و Boost و zlib-ng و zstd و LZ4 و re2 و Abseil و
   cctz و c-ares و Snappy؛
 * مكتبة Poco بالكامل: Foundation و Net و XML و JSON و Util و NetSSL؛
 * جميع المكتبات ضمن `src` و `programs`، التي تُربط معًا في ملف PE أصلي هو `clickhouse.exe`.
@@ -156,10 +156,9 @@ PowerShell وPowerShell 7 وGit Bash وMSYS2؛ و`clickhouse.exe local` مع ا�
 | المكوّن                                                                               | السبب                                                                                                                                                                                     |
 | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `libuv`                                                                               | يتطلب اختيار مصادر `src/win/` الخاصة به. ولا يُستخدم إلا عبر nats-io و Cassandra و AMQP-CPP.                                                                                              |
-| `libxml2`                                                                             | يتطلب `iconv.h`، كما أن استخدامه لـ `off_t` يفترض نموذج LP64. ولا يُستخدم إلا عبر libhdfs3 و Azure SDK.                                                                                   |
 | `libarchive`                                                                          | يصف ملف `config.h` الخاص به في `contrib/libarchive-cmake` مضيفًا متوافقًا مع POSIX. وإلى أن يتوفر ملف مماثل لنظام Windows، لن يتمكن `clickhouse-local` من قراءة الأرشيفات على هذا النظام. |
 | `jemalloc`                                                                            | يُبنى، لكن `pages_map` الخاص به لا يدعم التطهير المعتمد على `MADV_DONTNEED` لدينا. كما أن العميل لا يحتاج إلى مُخصِّص ذاكرة مخصص.                                                         |
-| Keeper، و JIT، والمحلل النحوي لـ DWARF، و `libfiu`، و `liburing`، و `numactl`، و Rust | مكونات server-side، أو خاصة بنظام Linux، أو لا يتوفر لها هدف Windows في صورة CI. راجع `cmake/target.cmake`.                                                                               |
+| Keeper، و JIT، والمحلل النحوي لـ DWARF، و `libfiu`، و `liburing`، و `numactl`، و Rust | مكونات server-side أو خاصة بنظام Linux، أو لا يتوفر لها هدف Windows في صورة CI. راجع `cmake/target.cmake`.                                                                                |
 | `Poco::Net::NetworkInterface`، `MulticastSocket`                                      | يتطلب تنفيذ Windows في المصدر الأصلي أعضاءً أزالها التفريع الخاص بنا من Poco مع بقية دعمه لنظام Windows. ولا يستخدم ClickHouse أيًّا منهما.                                               |
 
 ## العمل المتبقي {#remaining-work}

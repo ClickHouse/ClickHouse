@@ -7,42 +7,42 @@
       "versionId": "9cbe33c1dbb615c7d8632c847277cf81e8fa71f0376e101f3c1b96ac8c9896e3",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-20T03:27:41.872Z",
+          "updatedAt": "2026-12-20T03:40:36.068Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "ja": {
-          "updatedAt": "2026-12-20T03:27:41.995Z",
+          "updatedAt": "2026-12-20T03:40:36.185Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "ko": {
-          "updatedAt": "2026-12-20T03:27:42.101Z",
+          "updatedAt": "2026-12-20T03:40:36.301Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-20T03:27:42.216Z",
+          "updatedAt": "2026-12-20T03:40:36.410Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "ru": {
-          "updatedAt": "2026-12-20T03:27:42.320Z",
+          "updatedAt": "2026-12-20T03:40:36.517Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "zh": {
-          "updatedAt": "2026-12-20T03:27:42.423Z",
+          "updatedAt": "2026-12-20T03:40:36.624Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "ar": {
-          "updatedAt": "2026-12-20T03:27:42.525Z",
+          "updatedAt": "2026-12-20T03:40:36.729Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         },
         "fr": {
-          "updatedAt": "2026-12-20T03:27:42.628Z",
+          "updatedAt": "2026-12-20T03:40:36.834Z",
           "fileName": "docs.json",
           "postProcessHash": "2b2117f99cf5fef769663e9c6076bbaff1efab6aeed7be50c39646199548280b"
         }
@@ -158611,47 +158611,47 @@
     },
     {
       "fileId": "8d575e946745f3bafb4ba04117944aacd22dfffb6567328a754bd3202f4e044f",
-      "versionId": "0732b3d4c6dabc5342e5494ced1f99c00e6036a9544d4887675992dd93f2676c",
+      "versionId": "1f2848a80a5b4cad1dae2d2ad07e5038e9a2eb041438a3d8a2b236b478f80f6e",
       "translations": {
-        "es": {
-          "updatedAt": "2026-12-19T06:37:28.260Z",
-          "fileName": "es/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "4130c2e2e1570203d87ae3ab3fc2640fb1b35e42b5b6438d6a990efba0217843"
-        },
         "ja": {
-          "updatedAt": "2026-12-19T06:37:28.260Z",
+          "updatedAt": "2026-12-20T03:40:38.998Z",
           "fileName": "ja/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "15028c03315aad77d50215c2032a54d4332dd90cae9501d67838d9bf127635ba"
-        },
-        "ko": {
-          "updatedAt": "2026-12-19T06:37:28.260Z",
-          "fileName": "ko/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "200c3d84861d9e8022d4f240d36f3f23bdfcc73fff60ba7c295e4408d4f8b341"
+          "postProcessHash": "4c3da09ea15c65ee9318bcf2f3058c93f86ac94392d2ae4fb07a63d25a73fc47"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-19T06:37:28.260Z",
+          "updatedAt": "2026-12-20T03:40:38.999Z",
           "fileName": "pt-BR/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "c98f3dbcd0b970803258eb5c185d68bd98841ee324c2a5914c32c3e2ab6e85ad"
-        },
-        "ru": {
-          "updatedAt": "2026-12-19T06:37:28.261Z",
-          "fileName": "ru/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "90ea8ff82c0c828117ae4c74006741a2ba806e8a415e277de3a5c69bc4ccd62d"
+          "postProcessHash": "15c064c508a3366d6e796054bb9b8cdb1430bd6a72367c1d77b6f8c74515ea40"
         },
         "zh": {
-          "updatedAt": "2026-12-19T06:37:28.261Z",
+          "updatedAt": "2026-12-20T03:40:38.999Z",
           "fileName": "zh/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "db3115f2fca3cc79cf5cf30991fd86b1499b66dbe6e2824cad6d654df47d5b47"
+          "postProcessHash": "04c148e4048227bea41f1392cd41e43ed2e564719f2eae6d58ec3790005d926f"
         },
-        "ar": {
-          "updatedAt": "2026-12-19T06:37:28.261Z",
-          "fileName": "ar/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "dc77b357c470e0a4bd6e444fc2664d6fac668d3f95f06764571130bdf08de9e9"
+        "es": {
+          "updatedAt": "2026-12-20T03:40:39.000Z",
+          "fileName": "es/resources/develop-contribute/build/build-cross-windows.mdx",
+          "postProcessHash": "875767c6e05c7158092505337ed77ccdfca001f35816855c8eea264b739675ff"
+        },
+        "ko": {
+          "updatedAt": "2026-12-20T03:40:39.000Z",
+          "fileName": "ko/resources/develop-contribute/build/build-cross-windows.mdx",
+          "postProcessHash": "1986e0d8ed5958b26c2fc64ee4fb831c7c62bf6146d2565314eaddd06ab2bbe6"
         },
         "fr": {
-          "updatedAt": "2026-12-19T06:37:28.261Z",
+          "updatedAt": "2026-12-20T03:40:39.000Z",
           "fileName": "fr/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "7133e6dafdf3524207b41844639ccaa19163cf85e9fe213f02f152a03eedfe4e"
+          "postProcessHash": "a8ce0b5b27892ed298bb265e89b5d096fbd77d2e89febe89553b27e8cfb81607"
+        },
+        "ar": {
+          "updatedAt": "2026-12-20T03:40:39.001Z",
+          "fileName": "ar/resources/develop-contribute/build/build-cross-windows.mdx",
+          "postProcessHash": "fc6620e4dd686f6b9f86830ffe816101b66a8cc54e54bf5dc909443ad109ca40"
+        },
+        "ru": {
+          "updatedAt": "2026-12-20T03:40:39.001Z",
+          "fileName": "ru/resources/develop-contribute/build/build-cross-windows.mdx",
+          "postProcessHash": "73812360f10d701b88c011dad7b3a1d112c92a912ed9acd4d4cb7e0207bfa483"
         }
       },
       "fileName": "resources/develop-contribute/build/build-cross-windows.mdx"

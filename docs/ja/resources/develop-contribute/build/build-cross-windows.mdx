@@ -141,10 +141,9 @@ Windows 向けにビルドされないものとその理由:
 | コンポーネント                                                  | 理由                                                                                                                                  |
 | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `libuv`                                                  | `src/win/` のソースを選択する必要があります。nats-io、Cassandra、AMQP-CPP 経由でのみ使用されます。                                                                 |
-| `libxml2`                                                | `iconv.h` を必要とし、`off_t` の使い方が LP64 を前提としています。libhdfs3 と Azure SDK 経由でのみ使用されます。                                                      |
 | `libarchive`                                             | `contrib/libarchive-cmake` 内の `config.h` は POSIX ホストを前提に記述されています。Windows 用のものが用意されるまで、Windows 上の `clickhouse-local` はアーカイブを読み込めません。 |
 | `jemalloc`                                               | ビルドは可能ですが、`pages_map` が当プロジェクトの `MADV_DONTNEED` ベースのパージに対応できません。クライアントにカスタムアロケータは不要です。                                              |
-| Keeper、JIT、DWARF パーサー、`libfiu`、`liburing`、`numactl`、Rust | サーバー側専用、Linux 固有、または CI イメージに Windows ターゲットが存在しないためです。`cmake/target.cmake` を参照してください。                                               |
+| Keeper、JIT、DWARF パーサー、`libfiu`、`liburing`、`numactl`、Rust | サーバー側専用、Linux 固有、または CI イメージに Windows ターゲットがないためです。`cmake/target.cmake` を参照してください。                                                  |
 | `Poco::Net::NetworkInterface`、`MulticastSocket`          | アップストリームの Windows 実装には、当プロジェクトの Poco フォークで Windows サポートの他の部分とともに削除したメンバーが必要です。ClickHouse ではどちらも使用していません。                            |
 
 ## 残りの作業 {#remaining-work}

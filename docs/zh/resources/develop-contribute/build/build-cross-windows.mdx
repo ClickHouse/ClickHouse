@@ -146,7 +146,6 @@ PowerShell、PowerShell 7、Git Bash 和 MSYS2 中运行安装脚本；运行 `c
 | 组件                                                      | 原因                                                                                                              |
 | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `libuv`                                                 | 需要选用其 `src/win/` 下的源文件。仅被 nats-io、Cassandra 和 AMQP-CPP 引用。                                                      |
-| `libxml2`                                               | 依赖 `iconv.h`，且其对 `off_t` 的用法假定了 LP64 模型。仅被 libhdfs3 和 Azure SDK 引用。                                             |
 | `libarchive`                                            | `contrib/libarchive-cmake` 中的 `config.h` 针对的是 POSIX 主机。在提供 Windows 版本之前，Windows 上的 `clickhouse-local` 无法读取归档文件。 |
 | `jemalloc`                                              | 可以构建，但其 `pages_map` 无法配合我们基于 `MADV_DONTNEED` 的内存回收机制。客户端也无需自定义分配器。                                              |
 | Keeper、JIT、DWARF 解析器、`libfiu`、`liburing`、`numactl`、Rust | 属于服务端组件、仅适用于 Linux，或 CI 镜像中没有 Windows 目标。参见 `cmake/target.cmake`。                                               |
