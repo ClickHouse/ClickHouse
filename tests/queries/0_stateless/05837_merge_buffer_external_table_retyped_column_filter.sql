@@ -59,3 +59,26 @@ CREATE TABLE m_outer_chain (id UInt32, b UInt64, a UInt64) ENGINE = Merge(curren
 CREATE TABLE m_outer_chain_b (id UInt32, b UInt64, a UInt32) ENGINE = Merge(currentDatabase(), '^m_inner_chain$');
 SELECT id, b, a FROM m_outer_chain;
 SELECT id, b, a FROM m_outer_chain_b;
+
+DROP TABLE m_outer_chain_b;
+DROP TABLE m_outer_chain;
+DROP TABLE m_inner_chain;
+DROP TABLE m_outer;
+DROP TABLE m_inner;
+DROP TABLE d_leaf;
+DROP TABLE t_leaf;
+DROP TABLE b_dt;
+DROP TABLE m_dt;
+DROP TABLE t_mydt;
+DROP TABLE t_dt;
+DROP TABLE m_la;
+DROP TABLE t_la;
+DROP TABLE m_as;
+DROP TABLE m_lc;
+DROP TABLE m_nl;
+DROP TABLE m_a;
+DROP TABLE b_n;
+DROP TABLE m_n;
+DROP TABLE t_mya;
+DROP TABLE t_my;
+DROP TABLE t_l;
