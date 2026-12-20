@@ -7,15 +7,13 @@
 -- so the final assertion can prove none of them leaks. They used to leak in plaintext in SHOW CREATE
 -- and logged query text.
 
--- Engine form: SHOW CREATE hides every secret; the non-secret extra_credentials identifier
--- (role_arn) stays visible while external_id is hidden.
+-- Engine form: SHOW CREATE hides every secret, external_id included. No role_arn here: it makes the
+-- CREATE call STS AssumeRole on sts.amazonaws.com, and this test must not depend on network access.
 DROP TABLE IF EXISTS t_04510;
 CREATE TABLE t_04510 (x UInt8)
 ENGINE = S3('http://localhost:11111/test/04510', 'ak', 'SEKRIT_SAK',
             session_token = 'SEKRIT_ST',
-            google_adc_client_secret = 'SEKRIT_ADCCS',
-            google_adc_refresh_token = 'SEKRIT_ADCRT',
-            extra_credentials(role_arn = 'visible_role_arn', external_id = 'SEKRIT_EID'),
+            extra_credentials(external_id = 'SEKRIT_EID'),
             format = 'TSV');
 SHOW CREATE TABLE t_04510 SETTINGS format_display_secrets_in_show_and_select = 0;
 DROP TABLE t_04510;
@@ -74,12 +72,13 @@ DROP TABLE t_04510_gcs;
 -- The forms below all fail at analysis (empty host / missing collection) before any network access,
 -- and are logged with secrets replaced. Each carries a unique marker checked by the final assertion.
 
--- Explicit-url function form.
+-- Explicit-url function form. The non-secret extra_credentials identifier (role_arn) stays visible
+-- while external_id is hidden.
 SELECT * FROM s3('url_basic', 'ak', 'SEKRIT_SAK',
                  session_token = 'SEKRIT_ST',
                  google_adc_client_secret = 'SEKRIT_ADCCS',
                  google_adc_refresh_token = 'SEKRIT_ADCRT',
-                 extra_credentials(external_id = 'SEKRIT_EID'),
+                 extra_credentials(role_arn = 'visible_role_arn', external_id = 'SEKRIT_EID'),
                  format = 'TSV', structure = 'x UInt8'); -- { serverError BAD_ARGUMENTS }
 
 -- extra_credentials placed between two named secret overrides must be masked as a nested map,
@@ -115,8 +114,7 @@ SELECT * FROM s3('url_dup', 'ak', 'sk',
                  structure = 'x UInt8'); -- { serverError BAD_ARGUMENTS }
 
 -- A nested map with a malformed child (not `key = value`) must fail closed in formatting.
--- The analyzer rejects `extra_credentials` as an unknown function; with `enable_analyzer = 0`
--- the S3 URI validation is reached first.
+-- The analyzer rejects `extra_credentials` as an unknown function.
 SELECT * FROM s3('url_badmap', 'ak', 'SEKRIT_SAK',
                  extra_credentials('SEKRIT_RAWCRED'),
                  format = 'TSV', structure = 'x UInt8'); -- { serverError UNKNOWN_FUNCTION, BAD_ARGUMENTS }
@@ -258,6 +256,8 @@ BACKUP TABLE nonexistent_04510 TO Null(); -- { serverError UNKNOWN_TABLE }
 -- rejected only after the statement is logged, and AzureQueue has no backup engine at all. The last
 -- two statements are the controls: a connection string hides its AccountKey, and the three-argument
 -- shape has nothing to hide, so it stays visible verbatim.
+-- Let statements without explicit credentials reach argument validation instead of `ACCESS_DENIED`.
+SET s3_allow_server_credentials_in_user_queries = 1;
 BACKUP TABLE nonexistent_04510 TO AzureBlobStorage('http://localhost:11111/acct', 'cont', 'blob',
                  'SEKRIT_AZTO4'); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 BACKUP TABLE nonexistent_04510 TO AzureBlobStorage(nc_04510_missing, 'dir',
@@ -498,7 +498,6 @@ DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 -- run_passes = 0 keeps the table function unresolved: the masking visitor runs before the passes
 -- either way, and resolution would touch the storage (URI validation, credential checks), which
 -- varies across test configurations.
-SET enable_analyzer = 1;
 EXPLAIN QUERY TREE run_passes = 0 SELECT * FROM s3('https://user:SEKRIT_PW@localhost:11111/test/04510qt?X-Amz-Signature=SEKRIT_SIG', 'ak', 'SEKRIT_SAK', 'TSV', 'x UInt8');
 EXPLAIN QUERY TREE run_passes = 0 SELECT * FROM s3('http://localhost:11111/test/04510qt', NOSIGN, 'TSV', 'x UInt8', headers('Authorization' = 'SEKRIT_HDR'));
 EXPLAIN QUERY TREE run_passes = 0 SELECT * FROM s3('http://localhost:11111/test/04510qt', 'ak', 'SEKRIT_SAK', 'TSV', 'x UInt8', extra_credentials(external_id = 'SEKRIT_EID'));

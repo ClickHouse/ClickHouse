@@ -15,6 +15,7 @@
 #include <Common/Exception.h>
 #include <Common/ErrorCodes.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/iota.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDate32.h>
@@ -960,7 +961,7 @@ TEST(UniqueKeyEncoding, CompoundKeyShuffleSort)
     Columns cols{std::move(col_u), std::move(col_s), std::move(col_i)};
 
     std::vector<size_t> rows(N);
-    std::iota(rows.begin(), rows.end(), 0);
+    iota(rows.data(), rows.size(), size_t{0});
 
     auto order_by_encoding = rows;
     std::sort(order_by_encoding.begin(), order_by_encoding.end(),
@@ -1174,8 +1175,8 @@ TEST(UniqueKeyEncoding, DISABLED_MicrobenchCompoundUInt64String1M)
 }
 
 /// ---------- unsupported-type rejection ----------
-/// `UniqueKeyEncoding` does not yet implement Array / Tuple /
-/// LowCardinality. The DDL surface accepts bare column identifiers
+/// `UniqueKeyEncoding` does not yet implement Array / Tuple.
+/// The DDL surface accepts bare column identifiers
 /// without filtering by data type, so the encoder is the contract that
 /// rejects these — `encodeBlock` throws `NOT_IMPLEMENTED`. Pin the
 /// specific error code here so a future encoder addition is forced to
@@ -1208,7 +1209,7 @@ namespace
 
 TEST(UniqueKeyEncoding, ArrayThrowsNotImplemented)
 {
-    auto type_arr = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+    auto type_arr = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
     auto col = type_arr->createColumn();
     col->insertDefault();
 
@@ -1219,8 +1220,8 @@ TEST(UniqueKeyEncoding, ArrayThrowsNotImplemented)
 
 TEST(UniqueKeyEncoding, TupleThrowsNotImplemented)
 {
-    DataTypes inner{std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeUInt64>()};
-    auto type_tup = std::make_shared<DataTypeTuple>(inner);
+    DataTypes inner{make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeUInt64>()};
+    auto type_tup = make_intrusive<DataTypeTuple>(inner);
     auto col = type_tup->createColumn();
     col->insertDefault();
 
@@ -1229,15 +1230,61 @@ TEST(UniqueKeyEncoding, TupleThrowsNotImplemented)
     expectEncodeRowThrowsNotImplemented(cols, "Tuple(UInt64,UInt64)");
 }
 
-TEST(UniqueKeyEncoding, LowCardinalityThrowsNotImplemented)
+TEST(UniqueKeyEncoding, LowCardinalityMatchesFullColumn)
 {
-    auto type_lc = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto type_lc = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
     auto col = type_lc->createColumn();
-    col->insertDefault();
+    col->insert(Field(String("banana")));
+    col->insert(Field(String("apple")));
+    col->insert(Field(String("banana")));
+    col->insert(Field(String("")));
 
-    Columns cols;
-    cols.push_back(std::move(col));
-    expectEncodeRowThrowsNotImplemented(cols, "LowCardinality(String)");
+    auto full = col->convertToFullColumnIfLowCardinality();
+
+    Columns lc_cols{std::move(col)};
+    Columns full_cols{std::move(full)};
+
+    VectorWithMemoryTracking<String> lc_out;
+    VectorWithMemoryTracking<String> full_out;
+    UniqueKeyEncoding::encodeBlock(lc_cols, /*permutation=*/nullptr, 4096, lc_out);
+    UniqueKeyEncoding::encodeBlock(full_cols, /*permutation=*/nullptr, 4096, full_out);
+
+    ASSERT_EQ(lc_out.size(), 4u);
+    ASSERT_EQ(full_out.size(), 4u);
+    for (size_t r = 0; r < 4u; ++r)
+        EXPECT_EQ(lc_out[r], full_out[r]) << "LC row " << r << " must match full-column encoding";
+}
+
+TEST(UniqueKeyEncoding, LowCardinalityNullableMatchesFullColumn)
+{
+    auto type_lc = make_intrusive<DataTypeLowCardinality>(
+        make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()));
+    auto col = type_lc->createColumn();
+    col->insert(Field(String("x")));
+    col->insert(Field(String("y")));
+    col->insert(Field());   /// NULL
+    col->insert(Field(String("x")));
+    col->insert(Field());   /// NULL
+
+    auto full = col->convertToFullColumnIfLowCardinality();
+
+    Columns lc_cols{std::move(col)};
+    Columns full_cols{std::move(full)};
+
+    VectorWithMemoryTracking<String> lc_out;
+    VectorWithMemoryTracking<String> full_out;
+    UniqueKeyEncoding::encodeBlock(lc_cols, /*permutation=*/nullptr, 4096, lc_out);
+    UniqueKeyEncoding::encodeBlock(full_cols, /*permutation=*/nullptr, 4096, full_out);
+
+    ASSERT_EQ(lc_out.size(), 5u);
+    ASSERT_EQ(full_out.size(), 5u);
+    for (size_t r = 0; r < 5u; ++r)
+        EXPECT_EQ(lc_out[r], full_out[r]) << "LC(Nullable) row " << r << " must match full-column encoding";
+
+    EXPECT_EQ(lc_out[2], String("\x01", 1));
+    EXPECT_EQ(lc_out[2], lc_out[4]);
+    EXPECT_TRUE(agrees(lc_cols, 0, 2));
+    EXPECT_TRUE(agrees(lc_cols, 1, 2));
 }
 
 /// ---------------------------------------------------------------------------
@@ -1255,8 +1302,8 @@ TEST(UniqueKeyEncoding, LowCardinalityThrowsNotImplemented)
 /// ---------------------------------------------------------------------------
 TEST(UniqueKeyEncoding, NullableTupleAllNullThrowsNotImplemented)
 {
-    DataTypes inner{std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeUInt64>()};
-    auto type_tup = std::make_shared<DataTypeTuple>(inner);
+    DataTypes inner{make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeUInt64>()};
+    auto type_tup = make_intrusive<DataTypeTuple>(inner);
     auto nested = type_tup->createColumn();
     nested->insertDefault();
     auto null_map = ColumnUInt8::create();
@@ -1276,8 +1323,8 @@ TEST(UniqueKeyEncoding, NullableTupleAllNullThrowsNotImplemented)
 /// ---------------------------------------------------------------------------
 TEST(UniqueKeyEncoding, NullableUnsupportedNullRowDirectSerializeThrowsNotImplemented)
 {
-    DataTypes inner{std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeUInt64>()};
-    auto type_tup = std::make_shared<DataTypeTuple>(inner);
+    DataTypes inner{make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeUInt64>()};
+    auto type_tup = make_intrusive<DataTypeTuple>(inner);
     auto nested = type_tup->createColumn();
     nested->insertDefault();
     auto null_map = ColumnUInt8::create();

@@ -77,8 +77,15 @@ void StorageFromMergeTreeProjection::read(
         try
         {
             /// resolve against the projection's own columns; anything it can't provide throws below
-            filter_info = buildFilterInfo(
-                row_policy_filter->expression->clone(), query_info.table_expression, query_info.planner_context);
+            /// a row policy is a stored definition: read table names in it as written
+            auto filter_query_tree = buildFilterQueryTree(
+                row_policy_filter->expression->clone(),
+                query_info.table_expression,
+                query_info.planner_context->getQueryContext(),
+                query_info.planner_context->isViewSourceInSubqueries(),
+                /*check_access_rights=*/ false,
+                /*allow_compound_table_identifier_qualification=*/ false);
+            filter_info = buildFilterInfo(std::move(filter_query_tree), query_info.table_expression, query_info.planner_context);
         }
         catch (const Exception & e)
         {
@@ -142,6 +149,15 @@ void StorageFromMergeTreeProjection::read(
         auto it = created_projections.find(projection->name);
         if (it != created_projections.end())
         {
+            /// likewise for pending alter and metadata mutations (e.g. `MODIFY COLUMN`, `DROP COLUMN`, `RENAME COLUMN`),
+            /// which the parent read applies on the fly via `AlterConversions` but the projection read does not.
+            /// The snapshot counters also include already finished mutations, so check the commands for this part.
+            if (has_row_policy && !snapshot_data.mutations_snapshot->getOnFlyMutationCommandsForPart(part.data_part).empty())
+                throw Exception(ErrorCodes::ACCESS_DENIED,
+                    "Cannot read from projection `{}` of table {} under a row policy while part {} has unmaterialized "
+                    "mutations, since the projection may show stale values the policy would hide",
+                    projection->name, parent_storage_id.getNameForLogs(), part.data_part->name);
+
             projection_parts.push_back(
                 RangesInDataPart(it->second, part.data_part, part.part_index_in_query, part.part_starting_offset_in_query));
         }
