@@ -9235,7 +9235,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                     /// columns are constant), and columns with identical names must have identical structure
                     /// in a Block. Collisions between two plain columns (e.g. same-named columns of joined
                     /// tables) keep the historical behavior and are not renamed.
-                    need_rename = !projection_nodes[it->second]->isEqual(
+                    need_rename = !projection_nodes[it->second]->isEqualLocal(
                         *projection_nodes[i], IQueryTreeNode::CompareOptions{.compare_aliases = false});
                 }
 

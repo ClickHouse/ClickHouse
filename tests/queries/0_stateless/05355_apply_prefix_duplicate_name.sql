@@ -49,6 +49,9 @@ SELECT * FROM (SELECT tuple(* APPLY (toTypeName, 'f_')), tuple(* APPLY (toString
 SELECT tuple(* APPLY (toString, 'f_')), tuple(* APPLY (x -> (toTypeName(x) AS f_a))) FROM (SELECT materialize(1) AS a) FORMAT TSVWithNames;
 SELECT * FROM (SELECT tuple(* APPLY (toString, 'f_')), tuple(* APPLY (x -> (toTypeName(x) AS f_a))) FROM (SELECT materialize(1) AS a)) FORMAT TSVWithNames;
 SELECT * FROM (SELECT arrayMap(y -> tuple(* APPLY (x -> (toTypeName(x) AS f_a))), [1]), arrayMap(y -> tuple(* APPLY (toString, 'f_')), [1]) FROM (SELECT materialize(1) AS a)) FORMAT TSVWithNames;
+SELECT * FROM (SELECT tuple(l.* APPLY (x -> l.number, 'f_')), tuple(l.* APPLY (x -> r.number, 'f_')) FROM numbers(2) AS l CROSS JOIN numbers(2) AS r) ORDER BY ALL FORMAT TSVWithNames;
+SELECT * FROM (SELECT tuple(l.number AS x), tuple(r.number AS x) FROM numbers(2) AS l CROSS JOIN numbers(2) AS r) ORDER BY ALL FORMAT TSVWithNames;
+SELECT tuple(l.* APPLY (x -> r.number, 'f_')), tuple(l.* APPLY (x -> r.number, 'f_')) FROM numbers(1) AS l CROSS JOIN numbers(1) AS r FORMAT TSVWithNames;
 SELECT tuple(toTypeName(a) AS f_a), tuple(toString(a) AS f_a) FROM (SELECT 1 AS a) FORMAT TSVWithNames;
 
 SELECT * APPLY (x -> x, 'f_') FROM (SELECT 1 AS a) GROUP BY ALL WITH ROLLUP ORDER BY ALL SETTINGS group_by_use_nulls = 1 FORMAT TSVWithNames;
