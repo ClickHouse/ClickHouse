@@ -7,14 +7,14 @@ float_col	Nullable(Float32)
 double_col	Nullable(Float64)
 decimal_col	Nullable(Decimal(18, 5))
 date_col	Nullable(Date32)
-time_col	Nullable(Int64)
+time_col	Nullable(Time64(6))
 timestamp_col	Nullable(DateTime64(6))
 timestamptz_col	Nullable(DateTime64(6, \'UTC\'))
 string_col	Nullable(String)
 uuid_col	Nullable(UUID)
 binary_col	Nullable(String)
 list_col	Array(Nullable(Float64))
-1	true	42	9223372036854775807	3.14	2.718281828459045	123456.78901	2025-04-05	45296123456	2025-04-05 12:34:56.123456	2025-04-05 12:34:56.123456	Hello Iceberg	550e8400-e29b-41d4-a716-446655440000	[1.1,2.2,3.3]	DEADBEEF
+1	true	42	9223372036854775807	3.14	2.718281828459045	123456.78901	2025-04-05	12:34:56.123456	2025-04-05 12:34:56.123456	2025-04-05 12:34:56.123456	Hello Iceberg	550e8400-e29b-41d4-a716-446655440000	[1.1,2.2,3.3]	DEADBEEF
 types/all_spark_types
 col0	Nullable(Bool)
 col1	Nullable(Int32)

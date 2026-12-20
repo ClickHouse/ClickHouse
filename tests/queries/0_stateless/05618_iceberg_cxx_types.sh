@@ -13,7 +13,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # clickhouse-local allows `icebergLocal` only for paths inside the current directory.
 cd "$CUR_DIR/data_iceberg/iceberg_cxx" || exit 1
 
-# Iceberg `time` is read as the number of microseconds since midnight: 45296123456 is 12:34:56.123456.
+# Iceberg `time` is read as `Time64(6)`.
 $CLICKHOUSE_LOCAL --session_timezone UTC -q "
 SELECT 'types/all_trino_types';
 DESCRIBE icebergLocal('types/all_trino_types') SETTINGS describe_compact_output = 1;
