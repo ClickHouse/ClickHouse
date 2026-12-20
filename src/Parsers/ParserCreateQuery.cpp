@@ -2216,7 +2216,7 @@ Creates a table with the same result as that of the [table function](/reference/
 
 Since version 27.1, a table created `AS merge(...)`, `AS null(...)`, `AS generateRandom(...)` or `AS dictionary(...)` is stored as a table of the engine of the table function: `Merge`, `Null`, `GenerateRandom` or `Dictionary`. `SHOW CREATE TABLE` shows the `ENGINE` form. For `null`, `generateRandom` and `dictionary`, a query with a column list, and a copy `AS` such a table, is stored as written.
 
-Since version 27.1, a table created `AS url(...)`, `AS s3(...)`, `AS gcs(...)`, `AS cosn(...)`, `AS oss(...)`, `AS azureBlobStorage(...)` or `AS hdfs(...)` is also stored as a table of the engine: `URL`, `S3`, `GCS`, `COSN`, `OSS`, `AzureBlobStorage` or `HDFS`. The engine takes the same arguments without `structure`. For these, a query with a column list, a call with `SETTINGS`, a relative URL (`url_base`, `s3_base`), and a `url` that has a `*` in its path or names another backend (`s3://`, `file://`, ...) is stored as written.
+Since version 27.1, a table created `AS url(...)`, `AS s3(...)`, `AS gcs(...)`, `AS cosn(...)`, `AS oss(...)`, `AS azureBlobStorage(...)` or `AS hdfs(...)` is also stored as a table of the engine: `URL`, `S3`, `GCS`, `COSN`, `OSS`, `AzureBlobStorage` or `HDFS`. The engine takes the same arguments without `structure`. For these, a query with a column list, a call with `SETTINGS`, a relative URL (`url_base`, `s3_base`), and a `url` that has a `*` in its path or a `Range` header, or names another backend (`s3://`, `file://`, ...) is stored as written.
 
 Since version 27.1, a table created `AS file(...)` is also stored as a table of the `File` engine: `File(format, path[, compression])`. A query with a column list, an array of paths, a file of the `Distributed` format, and a file descriptor (`clickhouse-local`) is stored as written. Such a table works as one created with `ENGINE = File`. It reads and writes with the format settings of the server and of its `SETTINGS` clause, not of the query. Its Hive partition columns follow `use_hive_partitioning` when the table is created or attached.
 
@@ -2224,7 +2224,7 @@ Since version 27.1, a table created `AS redis(...)`, `AS jdbc(...)`, `AS odbc(..
 
 For these, a query with a column list, `jdbc` and `odbc` over a named collection, and a named collection with a key that is set to an expression is stored as written. Such a table reads with the columns stored when it was created. A `JDBC` or `ODBC` table does not ask the bridge for the structure again.
 
-The server setting `create_table_as_table_function_with_engine` keeps the old behavior.
+The server setting `create_table_as_table_function_with_engine = false` keeps the old behavior.
 
 ### Create a table with a SELECT query {#from-select-query}
 
