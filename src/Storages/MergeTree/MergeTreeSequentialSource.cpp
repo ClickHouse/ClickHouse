@@ -492,6 +492,7 @@ Pipe createMergeTreeSequentialSource(
             info->task_columns,
             info_for_reader,
             storage_snapshot,
+            /*index_read_tasks*/ {},
             options,
             info->patch_parts,
             all_read_columns,

@@ -490,6 +490,7 @@ void addPatchPartsColumns(
     MergeTreeReadTaskColumns & result,
     const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
     const StorageSnapshotPtr & storage_snapshot,
+    const IndexReadTasks & index_read_tasks,
     const GetColumnsOptions & options,
     const PatchPartsForReader & patch_parts,
     const Names & all_columns_to_read,
@@ -562,7 +563,7 @@ void addPatchPartsColumns(
 
     /// A key column absent from the part is materialized from its DEFAULT expression over this step's
     /// block alone, where an absent input of that expression yields its type's default, not its value.
-    injectRequiredColumns(data_part_info_for_reader, storage_snapshot, options.with_subcolumns, names_to_read);
+    injectRequiredColumns(data_part_info_for_reader, storage_snapshot, index_read_tasks, options.with_subcolumns, names_to_read);
 
     for (const auto & name : names_to_read)
     {
