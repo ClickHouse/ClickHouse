@@ -789,6 +789,9 @@ void registerDatabaseOverlay(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args)
     {
+        /// Startup and short `ATTACH DATABASE` reuse a stored definition that was accepted when the database was created.
+        const bool is_fresh_definition = !args.isLoadingFromExistingMetadata() && !args.create_query.attach_short_syntax;
+
         Strings sources;
         for (auto & arg : args.engine_args)
         {
@@ -798,7 +801,7 @@ void registerDatabaseOverlay(DatabaseFactory & factory)
         if (sources.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Overlay database requires at least one source database");
 
-        if (args.mode <= LoadingStrictnessLevel::CREATE)
+        if (is_fresh_definition)
         {
             for (const auto & source : sources)
             {
