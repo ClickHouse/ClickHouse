@@ -41,21 +41,34 @@ struct CollectedNames
 /// side of `IN`, which a mutation qualifies with the database and the analyzer may still read as a column. The other
 /// table identifiers, the names in `dictGet` / `joinGet`, must be constants, and the identifiers of a subquery belong
 /// to its own tables. Without the database, the table's name stands in: the hosts of `ON CLUSTER` qualify with their own.
-void collectNamesAsWritten(const ASTPtr & ast, const StorageID & table_id, CollectedNames & collected)
+/// `lambda_parameters` are the parameters of the enclosing lambdas: in `x -> x.s` the name `x.s` is not a column `x`.
+void collectNamesAsWritten(const ASTPtr & ast, const StorageID & table_id, const NameSet & lambda_parameters, CollectedNames & collected)
 {
     /// In `WHERE id IN (SELECT k FROM src WHERE v = 'x')` the names `k` and `v` belong to `src`.
     if (ast->as<ASTSubquery>())
         return;
 
-    if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && identifier->compound() && !identifier->as<ASTTableIdentifier>())
+    if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && identifier->compound() && !identifier->as<ASTTableIdentifier>()
+        && !lambda_parameters.contains(identifier->name_parts[0]))
         collected.dotted_names_as_written.insert(identifier->name());
 
-    if (const auto * function = ast->as<ASTFunction>();
-        function && functionIsInOrGlobalInOperator(function->name) && function->arguments && function->arguments->children.size() == 2)
+    const auto * function = ast->as<ASTFunction>();
+    if (function && function->name == "lambda")
+    {
+        NameSet inner_parameters = lambda_parameters;
+        for (const auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
+            inner_parameters.insert(name);
+        collectNamesAsWritten(function->arguments->children[1], table_id, inner_parameters, collected);
+        return;
+    }
+
+    if (function && functionIsInOrGlobalInOperator(function->name) && function->arguments && function->arguments->children.size() == 2)
     {
         if (const auto * operand = function->arguments->children[1]->as<ASTTableIdentifier>())
         {
             StorageID operand_id = operand->getTableId();
+            if (!operand_id.hasDatabase() && lambda_parameters.contains(operand_id.table_name))
+                return;
             if (!operand_id.hasDatabase())
                 operand_id.database_name = table_id.hasDatabase() ? table_id.database_name : table_id.table_name;
             collected.in_operands.push_back({operand_id.database_name, operand_id.table_name});
@@ -63,7 +76,7 @@ void collectNamesAsWritten(const ASTPtr & ast, const StorageID & table_id, Colle
     }
 
     for (const auto & child : ast->children)
-        collectNamesAsWritten(child, table_id, collected);
+        collectNamesAsWritten(child, table_id, lambda_parameters, collected);
 }
 
 /// Returns the identifiers of `expressions` that may be columns of the table `table_id`: the ones that remain after the
@@ -92,7 +105,7 @@ CollectedNames collectNames(const ASTs & expressions, const StorageID & table_id
         MarkTableIdentifiersVisitor::Data mark_tables_data{aliases};
         MarkTableIdentifiersVisitor(mark_tables_data).visit(copy);
 
-        collectNamesAsWritten(copy, table_id, collected);
+        collectNamesAsWritten(copy, table_id, /* lambda_parameters= */ {}, collected);
 
         /// `t.col` and `db.t.col` become `col`. The table has no columns here, so nothing else happens: no check that
         /// the column exists, no expansion of `*`.
@@ -118,15 +131,34 @@ Names filterColumnNamesWithMetadata(const CollectedNames & collected, const Stor
     /// of that name, so such a name is required too when it is a column.
     const NameSet required = collected.identifiers.requiredColumns();
     Names names;
+
+    /// A dotted name that is no column or subcolumn of the table as it is now may become one through an earlier command
+    /// of the statement, like `hidden.s` after `MODIFY COLUMN hidden Tuple(s String)`. It is read through the column it
+    /// starts with, so every prefix that is a column is required too.
+    const auto add_columns_of_unknown_name = [&](const String & name)
+    {
+        for (size_t pos = name.find('.'); pos != String::npos; pos = name.find('.', pos + 1))
+            if (const String prefix = name.substr(0, pos); is_column(prefix))
+                names.push_back(prefix);
+    };
+
     for (const auto & [name, _] : collected.identifiers.required_names)
+    {
         if (required.contains(name) || is_column(name))
             names.push_back(name);
+        if (!is_column(name))
+            add_columns_of_unknown_name(name);
+    }
 
     /// A dotted name as written that is a column or a subcolumn is read as such, whatever the stripped copy says.
     /// A subcolumn is checked as its column at the end.
     for (const auto & name : collected.dotted_names_as_written)
+    {
         if (is_column(name))
             names.push_back(name);
+        else
+            add_columns_of_unknown_name(name);
+    }
 
     /// An operand of `IN` is read as a column when the mutated table is named like its database, `db.x` as `x`, or when
     /// a column is, `db.x` as the subcolumn `x` of the column `db`.

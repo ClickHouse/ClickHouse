@@ -18,3 +18,5 @@ a3	ALIAS	concat(a2, \'!\')
 tup	DEFAULT	tuple(public)
 a4	ALIAS	tup.x
 a5	ALIAS	t.a
+-- denied: a field that an earlier command of the statement adds to a revoked column
+hidden_1

@@ -56,7 +56,21 @@ EOF
 
 ${CLICKHOUSE_CLIENT} --query "SELECT name, default_kind, default_expression FROM system.columns WHERE database = '$db' AND table = 'records' ORDER BY position"
 
+# `hidden.s` is no subcolumn of the table as it is, but the earlier command makes it one, so the column `hidden` is read.
+echo "-- denied: a field that an earlier command of the statement adds to a revoked column"
+${CLICKHOUSE_CLIENT} <<EOF
+CREATE TABLE $db.schema (id UInt64, public String, hidden Tuple(p String)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO $db.schema VALUES (1, 'public_1', tuple('hidden_1'));
+GRANT SELECT, ALTER MODIFY COLUMN, ALTER ADD COLUMN ON $db.schema TO $user;
+REVOKE SELECT(hidden) ON $db.schema FROM $user;
+EOF
+${CLICKHOUSE_CLIENT} --user "$user" <<EOF
+ALTER TABLE $db.schema MODIFY COLUMN hidden Tuple(s String), ADD COLUMN leak String ALIAS hidden.s; -- { serverError ACCESS_DENIED }
+EOF
+${CLICKHOUSE_CLIENT} --query "SELECT hidden.p FROM $db.schema"
+
 ${CLICKHOUSE_CLIENT} <<EOF
 DROP USER IF EXISTS $user;
 DROP TABLE IF EXISTS $db.records;
+DROP TABLE IF EXISTS $db.schema;
 EOF

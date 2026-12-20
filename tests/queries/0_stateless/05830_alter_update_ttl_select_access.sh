@@ -81,8 +81,33 @@ ALTER TABLE $db.t UPDATE public = t.a WHERE 1;
 SELECT id, public FROM $db.t;
 EOF
 
+# `hidden.s` is no subcolumn of the table as it is, but the earlier command makes it one, so the column `hidden` is read.
+echo "-- denied: a field that an earlier command of the statement adds to a revoked column"
+${CLICKHOUSE_CLIENT} <<EOF
+CREATE TABLE $db.schema (id UInt64, public String, hidden Tuple(p String)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO $db.schema VALUES (1, 'public_1', tuple('hidden_1'));
+GRANT SELECT, ALTER MODIFY COLUMN, ALTER UPDATE ON $db.schema TO $user;
+REVOKE SELECT(hidden) ON $db.schema FROM $user;
+EOF
+${CLICKHOUSE_CLIENT} --user "$user" <<EOF
+ALTER TABLE $db.schema MODIFY COLUMN hidden Tuple(s String), UPDATE public = hidden.s WHERE 1; -- { serverError ACCESS_DENIED }
+EOF
+${CLICKHOUSE_CLIENT} --query "SELECT id, public, hidden.p FROM $db.schema"
+
+# `x` in `x -> x.s` is the parameter of the lambda, not the column `x`.
+echo "-- allowed: a lambda parameter named like a column the user cannot read"
+${CLICKHOUSE_CLIENT} <<EOF
+CREATE TABLE $db.l (id UInt64, public String, arr Array(Tuple(s String)), x Tuple(s String)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO $db.l VALUES (1, 'public_1', [tuple('arr_1')], tuple('x_1'));
+GRANT SELECT(arr), ALTER UPDATE ON $db.l TO $user;
+EOF
+${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 --query "ALTER TABLE $db.l UPDATE public = arrayStringConcat(arrayMap(x -> x.s, arr)) WHERE 1"
+${CLICKHOUSE_CLIENT} --query "SELECT id, public FROM $db.l"
+
 ${CLICKHOUSE_CLIENT} <<EOF
 DROP USER IF EXISTS $user;
 DROP TABLE IF EXISTS $db.records;
 DROP TABLE IF EXISTS $db.t;
+DROP TABLE IF EXISTS $db.schema;
+DROP TABLE IF EXISTS $db.l;
 EOF
