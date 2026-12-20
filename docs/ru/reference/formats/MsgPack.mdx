@@ -15,15 +15,11 @@ doc_type: 'reference'
 | -------------- | --------------- | --------- |
 | ✔              | ✔               |           |
 
-<div id="description">
-  ## Описание
-</div>
+## Описание {#description}
 
 ClickHouse поддерживает чтение и запись файлов данных в формате [MessagePack](https://msgpack.org/).
 
-<div id="data-types-matching">
-  ## Соответствие типов данных
-</div>
+## Соответствие типов данных {#data-types-matching}
 
 | Тип данных MessagePack (`INSERT`)                                  | Тип данных ClickHouse                                                         | Тип данных MessagePack (`SELECT`)  |
 | ------------------------------------------------------------------ | ----------------------------------------------------------------------------- | ---------------------------------- |
@@ -43,14 +39,12 @@ ClickHouse поддерживает чтение и запись файлов д
 | `uint 32`                                                          | [`IPv4`](/ru/reference/data-types/ipv4)                                          | `uint 32`                          |
 | `bin 8`                                                            | [`String`](/ru/reference/data-types/string)                                      | `bin 8`                            |
 | `int 8`                                                            | [`Enum8`](/ru/reference/data-types/enum)                                         | `int 8`                            |
-| `bin 8`                                                            | [`(U)Int128`/`(U)Int256`](/ru/reference/data-types/int-uint)                     | `bin 8`                            |
+| `bin 8`                                                            | [`(U)Int128`/`(U)Int256`/`(U)Int512`](/ru/reference/data-types/int-uint)         | `bin 8`                            |
 | `int 32`                                                           | [`Decimal32`](/ru/reference/data-types/decimal)                                  | `int 32`                           |
 | `int 64`                                                           | [`Decimal64`](/ru/reference/data-types/decimal)                                  | `int 64`                           |
-| `bin 8`                                                            | [`Decimal128`/`Decimal256`](/ru/reference/data-types/decimal)                    | `bin 8 `                           |
+| `bin 8`                                                            | [`Decimal128`/`Decimal256`/`Decimal512`](/ru/reference/data-types/decimal)       | `bin 8 `                           |
 
-<div id="example-usage">
-  ## Пример использования
-</div>
+## Пример использования {#example-usage}
 
 Запись в файл &quot;.msgpk&quot;:
 
@@ -60,9 +54,7 @@ $ clickhouse-client --query="INSERT INTO msgpack VALUES ([0, 1, 2, 3, 42, 253, 2
 $ clickhouse-client --query="SELECT * FROM msgpack FORMAT MsgPack" > tmp_msgpack.msgpk;
 ```
 
-<div id="format-settings">
-  ## Настройки формата
-</div>
+## Настройки формата {#format-settings}
 
 | Параметр                                                                                                                           | Описание                                                                                                                   | По умолчанию |
 | ---------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | ------------ |

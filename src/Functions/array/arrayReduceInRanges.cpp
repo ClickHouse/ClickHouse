@@ -21,6 +21,8 @@
 
 #include <Common/scope_guard_safe.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -86,7 +88,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & /*arguments*/) const override
     {
-        return std::make_shared<DataTypeArray>(aggregate_function->getResultType());
+        return make_intrusive<DataTypeArray>(aggregate_function->getResultType());
     }
 
     /// The aggregate that the string argument names decides this: a `groupArraySample` without a seed
@@ -120,18 +122,18 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
 
     const IColumn * ranges_col_array = arguments[1].column.get();
     const IColumn * ranges_col_tuple = nullptr;
-    const ColumnArray::Offsets * ranges_offsets = nullptr;
+    std::optional<ColumnArray::OffsetsView> ranges_offsets;
     if (const ColumnArray * arr = checkAndGetColumn<ColumnArray>(ranges_col_array))
     {
         ranges_col_tuple = &arr->getData();
-        ranges_offsets = &arr->getOffsets();
+        ranges_offsets = arr->getOffsets();
     }
     else if (const ColumnConst * const_arr = checkAndGetColumnConst<ColumnArray>(ranges_col_array))
     {
         materialized_columns.emplace_back(const_arr->convertToFullColumn());
         const auto & materialized_arr = typeid_cast<const ColumnArray &>(*materialized_columns.back());
         ranges_col_tuple = &materialized_arr.getData();
-        ranges_offsets = &materialized_arr.getOffsets();
+        ranges_offsets = materialized_arr.getOffsets();
     }
     else
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} as argument of function {}", ranges_col_array->getName(), getName());
@@ -146,24 +148,24 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
     const size_t num_arguments_columns = arguments.size() - 2;
 
     VectorWithMemoryTracking<const IColumn *> aggregate_arguments_vec(num_arguments_columns);
-    const ColumnArray::Offsets * offsets = nullptr;
+    std::optional<ColumnArray::OffsetsView> offsets;
 
     for (size_t i = 0; i < num_arguments_columns; ++i)
     {
         const IColumn * col = arguments[i + 2].column.get();
 
-        const ColumnArray::Offsets * offsets_i = nullptr;
+        std::optional<ColumnArray::OffsetsView> offsets_i;
         if (const ColumnArray * arr = checkAndGetColumn<ColumnArray>(col))
         {
             aggregate_arguments_vec[i] = &arr->getData();
-            offsets_i = &arr->getOffsets();
+            offsets_i = arr->getOffsets();
         }
         else if (const ColumnConst * const_arr = checkAndGetColumnConst<ColumnArray>(col))
         {
             materialized_columns.emplace_back(const_arr->convertToFullColumn());
             const auto & materialized_arr = typeid_cast<const ColumnArray &>(*materialized_columns.back());
             aggregate_arguments_vec[i] = &materialized_arr.getData();
-            offsets_i = &materialized_arr.getOffsets();
+            offsets_i = materialized_arr.getOffsets();
         }
         else
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} as argument of function {}", col->getName(), getName());
@@ -241,14 +243,19 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
         while (const auto * func = typeid_cast<const AggregateFunctionState *>(true_func))
             true_func = func->getNestedFunction().get();
 
+        /// Adds the rows [from, to) of the current array to one state, in order.
+        auto add_rows = [&](AggregateDataPtr place, size_t from, size_t to)
+        {
+            true_func->addBatchConsecutivePlaces(begin + from, begin + to, place, 0, aggregate_arguments, arena.get());
+        };
+
         /// Pre-aggregate to the initial level
         for (size_t j = 0; j < place_offsets[0]; ++j)
         {
             size_t local_begin = j * minimum_step;
             size_t local_end = (j + 1) * minimum_step;
 
-            for (size_t k = local_begin; k < local_end; ++k)
-                true_func->add(places[j], aggregate_arguments, begin + k, arena.get());
+            add_rows(places[j], local_begin, local_end);
         }
 
         /// Pre-aggregate to the higher levels by merging
@@ -332,8 +339,7 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
                 /// In this case, we can use pre-aggregated data.
 
                 /// Aggregate rows before
-                for (size_t k = local_begin; k < place_begin * minimum_step; ++k)
-                    true_func->add(place, aggregate_arguments, begin + k, arena.get());
+                add_rows(place, local_begin, place_begin * minimum_step);
 
                 /// Aggregate using pre-aggretated data
                 {
@@ -357,15 +363,13 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
                 }
 
                 /// Aggregate rows after
-                for (size_t k = place_end * minimum_step; k < local_end; ++k)
-                    true_func->add(place, aggregate_arguments, begin + k, arena.get());
+                add_rows(place, place_end * minimum_step, local_end);
             }
             else
             {
                 /// In this case, we can not use pre-aggregated data.
 
-                for (size_t k = local_begin; k < local_end; ++k)
-                    true_func->add(place, aggregate_arguments, begin + k, arena.get());
+                add_rows(place, local_begin, local_end);
             }
             /// We should use insertMergeResultInto to insert result into ColumnAggregateFunction
             /// correctly if result contains AggregateFunction's states
@@ -402,7 +406,7 @@ public:
 
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        return std::make_shared<DataTypeArray>(resolveAggregateFunction(arguments)->getResultType());
+        return make_intrusive<DataTypeArray>(resolveAggregateFunction(arguments)->getResultType());
     }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type) const override
