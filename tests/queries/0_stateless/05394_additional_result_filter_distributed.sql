@@ -63,6 +63,8 @@ CREATE VIEW t_v2 AS SELECT number FROM t_d2;
 SELECT number AS x FROM t_v2 ORDER BY x SETTINGS additional_result_filter = 'x < 2', optimize_trivial_view_pushdown_to_distributed = 1;
 SELECT y AS z FROM (SELECT number AS y FROM remote('127.0.0.1', numbers(10))) ORDER BY z SETTINGS additional_result_filter = 'z < 3';
 SELECT number AS x FROM numbers(10) WHERE number IN (SELECT number FROM remote('127.0.0.1', numbers(5))) ORDER BY x SETTINGS additional_result_filter = 'x < 3';
+SELECT number AS x FROM numbers(10) WHERE number IN (SELECT number FROM remote('127.0.0.1', numbers(5))) ORDER BY x SETTINGS additional_result_filter = 'x < 3', rewrite_in_to_join = 1;
+SELECT number AS z FROM numbers(3) WHERE number IN (SELECT number FROM view(SELECT number FROM numbers(3))) ORDER BY z SETTINGS additional_result_filter = 'z < 2', rewrite_in_to_join = 1;
 
 -- A header-only plan (the schema of `view()` or of a parameterized view) must not evaluate the filter either.
 CREATE VIEW t_pv AS SELECT number FROM t_d1 WHERE number < {n:UInt64};

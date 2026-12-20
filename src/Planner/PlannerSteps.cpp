@@ -741,7 +741,7 @@ void addInToJoinStepsIfPossible(
         subquery_options.forceMaterializeCTE();
         subquery_options.ignore_limits = false;
         Planner subquery_planner(subquery, subquery_options, std::make_shared<GlobalPlannerContext>(
-            nullptr, nullptr, nullptr, collectFiltersForAnalysis(subquery, select_query_options, /*post_filter=*/ nullptr)));
+            nullptr, nullptr, nullptr, collectFiltersForAnalysis(subquery, subquery_options, /*post_filter=*/ nullptr)));
         subquery_planner.buildQueryPlanIfNeeded();
         auto subquery_plan = std::move(subquery_planner).extractQueryPlan();
 
