@@ -130,9 +130,8 @@ void NativeReader::resetParser()
     use_index = false;
 }
 
-/// The key of the size hint of a substream: `hash` of the column name, extended by the substream path. A `Variant`
-/// element is named by its type, so the names of a path can be as long as the type name: when they exceed 1 KiB in
-/// total, there is no key, and the substream is read without a hint.
+/// A `Variant` element is named by its type, so the names of a path can be as long as a type name.
+/// A path whose names exceed 1 KiB in total gets no key, and its substream is read without a size hint.
 static std::optional<String> getAvgValueSizeHintKey(SipHash hash, const ISerialization::SubstreamPath & path)
 {
     static constexpr size_t max_names_size = 1024;
