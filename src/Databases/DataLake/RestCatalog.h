@@ -17,6 +17,7 @@
 namespace DB
 {
 class ReadBuffer;
+class HTTPException;
 }
 
 namespace DataLake
@@ -99,6 +100,12 @@ public:
 
     bool isTransactional() const override { return true; }
 
+    /// Only the plain Iceberg REST catalog: the catalogs derived from it are not known to serve views.
+    bool supportsViews() const override;
+
+    std::shared_ptr<const DB::Iceberg::ViewMetadata> tryGetViewMetadata(
+        const std::string & namespace_name, const std::string & view_name) const override;
+
     /// The Iceberg REST spec makes the server write the metadata file on create.
     bool writesInitialMetadata() const override { return true; }
 
@@ -118,6 +125,9 @@ public:
         /// `snapshot-loading-mode` from `defaults` and from `overrides`, empty if absent.
         std::string default_snapshot_loading_mode;
         std::string override_snapshot_loading_mode;
+        /// Whether the `endpoints` of the catalog configuration include the view endpoints,
+        /// or nothing if the configuration does not list its endpoints (servers older than the endpoint discovery).
+        std::optional<bool> lists_view_endpoints;
 
         [[nodiscard]] std::string toString() const;
     };
@@ -225,9 +235,19 @@ protected:
     /// `limit` is a soft cap on the number of returned names; 0 means no limit.
     DB::Names listTablesInNamespace(const std::string & base_namespace, size_t limit = 0) const;
 
+    /// Non-recursive list of the views directly in `base_namespace`, empty unless `supportsViews`.
+    DB::Names listViewsInNamespace(const std::string & base_namespace) const;
+
+    /// The objects of `collection` (`tables` or `views`) directly in `base_namespace`, as `namespace.name`.
+    DB::Names listInNamespace(const std::string & base_namespace, const std::string & collection, size_t limit) const;
+
     CatalogTables listTablesInNamespaceDirect(const std::string & namespace_name) const override;
 
+    /// Parses a `ListTablesResponse`, which is also the response that lists views.
     DB::Names parseTables(DB::ReadBuffer & buf, const std::string & base_namespace, size_t limit, String & next_page_token) const;
+
+    /// A server that does not list its endpoints may not implement the view endpoints: it answers a request to them with one of these.
+    bool isViewEndpointNotImplemented(const DB::HTTPException & e) const;
 
     bool getTableMetadataImpl(
         const std::string & namespace_name,

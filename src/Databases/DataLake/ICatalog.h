@@ -22,6 +22,11 @@ namespace DB
 struct DatabaseDataLakeSettings;
 }
 
+namespace DB::Iceberg
+{
+struct ViewMetadata;
+}
+
 namespace DataLake
 {
 
@@ -178,6 +183,9 @@ struct CatalogTable
     /// Whether ClickHouse can read this table (Iceberg for Glue/REST/Hive, Delta for Unity).
     /// Mixed catalogs set it from the bulk listing so SHOW TABLES can hide unreadable tables.
     bool is_readable = true;
+
+    /// An Iceberg view rather than a table, see `ICatalog::supportsViews`.
+    bool is_view = false;
 };
 
 using CatalogTables = std::vector<CatalogTable>;
@@ -267,6 +275,16 @@ public:
         const std::string & namespace_name,
         const std::string & table_name,
         TableMetadata & result) const = 0;
+
+    /// Whether the catalog can hold Iceberg views. Its listings then include them, marked `is_view`.
+    [[nodiscard]] virtual bool supportsViews() const { return false; }
+
+    /// The metadata of the Iceberg view `view_name` in the given namespace, or `nullptr` if there is no such view.
+    [[nodiscard]] virtual std::shared_ptr<const DB::Iceberg::ViewMetadata> tryGetViewMetadata(
+        const std::string & /*namespace_name*/, const std::string & /*view_name*/) const
+    {
+        return nullptr;
+    }
 
     /// Get storage type, where Iceberg tables' data is stored.
     /// E.g. one of S3, Azure, Local, HDFS.
@@ -378,7 +396,8 @@ public:
 
 protected:
     /// List tables directly in `namespace_name` (non-recursive), as fully-qualified
-    /// `namespace.table` entries carrying an `is_readable` flag like getTables().
+    /// `namespace.table` entries carrying an `is_readable` flag like getTables(),
+    /// and the views of the namespace if the catalog `supportsViews`.
     [[nodiscard]] virtual CatalogTables listTablesInNamespaceDirect(const std::string & namespace_name) const = 0;
 
     /// Name of the warehouse,

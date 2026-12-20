@@ -3816,3 +3816,225 @@ def test_soak_delta_lake_insert_and_read(started_cluster):
     log.assert_constant_per_iteration("point_read", [], SOAK_ITERATIONS)
     sampler.assert_bounded()
     node.query(f"DROP TABLE {table}")
+
+
+VIEWS_DATABASE = "demo_views"
+VIEWS_SPARK_CATALOG = "rest_views"
+
+VIEWS_TABLE_SCHEMA = Schema(
+    NestedField(field_id=1, name="id", field_type=LongType(), required=False),
+    NestedField(field_id=2, name="name", field_type=StringType(), required=False),
+)
+
+
+def create_views_table(started_cluster, catalog, namespace, table_name, num_rows=5):
+    """An Iceberg table `id Nullable(Int64), name Nullable(String)` with the rows (i, 'n<i>')."""
+    table = catalog.create_table(
+        identifier=f"{namespace}.{table_name}",
+        schema=VIEWS_TABLE_SCHEMA,
+        location=f"s3://warehouse-rest/{namespace}/{table_name}",
+    )
+    arrow_schema = pa.schema([pa.field("id", pa.int64()), pa.field("name", pa.string())])
+    table.append(pa.Table.from_pylist([{"id": i, "name": f"n{i}"} for i in range(num_rows)], schema=arrow_schema))
+    return table
+
+
+def create_view_via_rest(started_cluster, namespace, name, sql, dialect="clickhouse", fields=None, default_namespace=None):
+    """Creates a view through the REST API, so that it can have SQL in any dialect, which Spark cannot write."""
+    fields = fields or [
+        {"id": 1, "name": "id", "required": False, "type": "long"},
+        {"id": 2, "name": "name", "required": False, "type": "string"},
+    ]
+    body = {
+        "name": name,
+        "schema": {"type": "struct", "schema-id": 0, "fields": fields},
+        "view-version": {
+            "version-id": 1,
+            "schema-id": 0,
+            "timestamp-ms": int(time.time() * 1000),
+            "summary": {"engine-name": "clickhouse-integration-test"},
+            "representations": [{"type": "sql", "sql": sql, "dialect": dialect}],
+            "default-namespace": [namespace] if default_namespace is None else default_namespace,
+        },
+        "properties": {},
+    }
+    response = requests.post(
+        f"http://localhost:{started_cluster.iceberg_rest_catalog_port}/v1/namespaces/{namespace}/views", json=body
+    )
+    assert response.status_code == 200, response.text
+
+
+def drop_view_via_rest(started_cluster, namespace, name):
+    response = requests.delete(
+        f"http://localhost:{started_cluster.iceberg_rest_catalog_port}/v1/namespaces/{namespace}/views/{name}"
+    )
+    assert response.status_code in (200, 204), response.text
+
+
+def get_spark_with_rest_catalog(started_cluster):
+    """A Spark session with the REST catalog of the cluster as its default catalog."""
+    import pyspark
+
+    # The Iceberg extensions, which Spark needs for views, are a static setting: a session created without them cannot get them.
+    active = pyspark.sql.SparkSession.getActiveSession()
+    if active is not None:
+        active.stop()
+    return (
+        pyspark.sql.SparkSession.builder.appName("test_database_iceberg_views")
+        .config("spark.sql.extensions", "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions")
+        .config(f"spark.sql.catalog.{VIEWS_SPARK_CATALOG}", "org.apache.iceberg.spark.SparkCatalog")
+        .config(f"spark.sql.catalog.{VIEWS_SPARK_CATALOG}.type", "rest")
+        .config(f"spark.sql.catalog.{VIEWS_SPARK_CATALOG}.uri", f"http://localhost:{started_cluster.iceberg_rest_catalog_port}")
+        .config("spark.sql.defaultCatalog", VIEWS_SPARK_CATALOG)
+        .master("local")
+        .getOrCreate()
+    )
+
+
+def test_views_created_by_spark(started_cluster):
+    node = started_cluster.instances["node1"]
+    namespace = f"test_views_spark_{uuid.uuid4().hex[:8]}"
+
+    catalog = load_catalog_impl(started_cluster)
+    catalog.create_namespace(namespace)
+    create_views_table(started_cluster, catalog, namespace, "t")
+
+    spark = get_spark_with_rest_catalog(started_cluster)
+    try:
+        spark.sql(f"USE {VIEWS_SPARK_CATALOG}.{namespace}")
+        spark.sql("CREATE VIEW spark_view AS SELECT id, name FROM t WHERE id >= 2")
+        # The schema of the view names the columns `key` and `label`, the query `id` and `upper(name)`: they match by position.
+        spark.sql("CREATE VIEW spark_view_renamed (key, label) AS SELECT id, upper(name) FROM t")
+    finally:
+        spark.stop()
+
+    create_clickhouse_iceberg_database(started_cluster, node, VIEWS_DATABASE)
+    view = f"{VIEWS_DATABASE}.`{namespace}.spark_view`"
+    renamed_view = f"{VIEWS_DATABASE}.`{namespace}.spark_view_renamed`"
+
+    # Views are listed with the tables, as views.
+    assert node.query(f"SHOW TABLES FROM {VIEWS_DATABASE} LIKE '{namespace}.%'") == (
+        f"{namespace}.spark_view\n{namespace}.spark_view_renamed\n{namespace}.t\n"
+    )
+    assert node.query(
+        f"SELECT name FROM system.tables WHERE database = '{VIEWS_DATABASE}' AND name LIKE '{namespace}.%' AND engine = 'View' ORDER BY name",
+        settings={"show_data_lake_catalogs_in_system_tables": 1},
+    ) == (f"{namespace}.spark_view\n{namespace}.spark_view_renamed\n")
+    assert node.query(
+        f"SELECT table_type FROM information_schema.tables WHERE table_schema = '{VIEWS_DATABASE}' AND table_name = '{namespace}.spark_view'",
+        settings={"show_data_lake_catalogs_in_system_tables": 1},
+    ) == "VIEW\n"
+    assert int(node.query(f"EXISTS TABLE {view}")) == 1
+
+    # The schema of the view comes from its metadata, whatever the dialect of its SQL.
+    assert node.query(f"DESCRIBE TABLE {view} FORMAT TSV") == "id\tNullable(Int64)\t\t\t\t\t\nname\tNullable(String)\t\t\t\t\t\n"
+    assert node.query(f"DESCRIBE TABLE {renamed_view} FORMAT TSV").startswith("key\tNullable(Int64)")
+
+    # ClickHouse does not run Spark SQL unless it is told to, but SHOW CREATE still shows it.
+    error = node.query_and_get_error(f"SELECT * FROM {view}")
+    assert "has no SQL representation in a dialect that ClickHouse runs" in error, error
+    assert "SQL in dialect 'spark'" in error, error
+    show_create = node.query(f"SHOW CREATE TABLE {view}")
+    assert "CREATE VIEW" in show_create and "SQL in dialect" in show_create and "FROM t WHERE id >= 2" in show_create, show_create
+
+    spark_settings = {"iceberg_view_dialects": "clickhouse, spark"}
+    assert node.query(f"SELECT id, name FROM {view} ORDER BY id", settings=spark_settings) == "2\tn2\n3\tn3\n4\tn4\n"
+    assert node.query(f"SELECT key, label FROM {renamed_view} ORDER BY key", settings=spark_settings) == (
+        "0\tN0\n1\tN1\n2\tN2\n3\tN3\n4\tN4\n"
+    )
+    show_create = node.query(f"SHOW CREATE TABLE {view}", settings=spark_settings)
+    assert f"FROM {VIEWS_DATABASE}.`{namespace}.t` AS t" in show_create, show_create
+
+    # Views cannot be dropped yet.
+    assert "dropping Iceberg views is not supported" in node.query_and_get_error(f"DROP VIEW {view}")
+
+    for name in ["spark_view", "spark_view_renamed"]:
+        drop_view_via_rest(started_cluster, namespace, name)
+
+
+def test_views_in_clickhouse_dialect(started_cluster):
+    node = started_cluster.instances["node1"]
+    namespace = f"test_views_ch_{uuid.uuid4().hex[:8]}"
+    other_namespace = f"{namespace}_other"
+
+    catalog = load_catalog_impl(started_cluster)
+    catalog.create_namespace(namespace)
+    catalog.create_namespace(other_namespace)
+    create_views_table(started_cluster, catalog, namespace, "t")
+
+    # `t` is resolved in the default namespace of the view, not in the namespace the view is in.
+    create_view_via_rest(started_cluster, other_namespace, "by_default_namespace", "SELECT id, name FROM t WHERE id < 2", default_namespace=[namespace])
+    create_view_via_rest(started_cluster, other_namespace, "qualified", f"SELECT id, name FROM {namespace}.t WHERE id = 4")
+    # The result is cast to the schema of the view.
+    create_view_via_rest(
+        started_cluster,
+        namespace,
+        "cast",
+        "SELECT id, name FROM t WHERE id = 1",
+        fields=[{"id": 1, "name": "id_string", "required": False, "type": "string"}, {"id": 2, "name": "name", "required": False, "type": "string"}],
+    )
+    create_view_via_rest(
+        started_cluster,
+        namespace,
+        "too_many_columns",
+        "SELECT id, name FROM t",
+        fields=[{"id": 1, "name": "id", "required": False, "type": "long"}],
+    )
+    # A view of a view, and two views that read each other.
+    create_view_via_rest(
+        started_cluster,
+        namespace,
+        "nested",
+        f"SELECT count() AS id, 'total' AS name FROM {other_namespace}.by_default_namespace",
+    )
+    create_view_via_rest(started_cluster, namespace, "cycle_a", "SELECT id, name FROM cycle_b")
+    create_view_via_rest(started_cluster, namespace, "cycle_b", "SELECT id, name FROM cycle_a")
+    create_view_via_rest(started_cluster, namespace, "trino_only", "SELECT id, name FROM t", dialect="trino")
+    create_view_via_rest(started_cluster, namespace, "table_function", "SELECT number AS id, 'x' AS name FROM numbers(3)")
+
+    create_clickhouse_iceberg_database(started_cluster, node, VIEWS_DATABASE)
+
+    def full_name(ns, view):
+        return f"{VIEWS_DATABASE}.`{ns}.{view}`"
+
+    assert node.query(f"SELECT * FROM {full_name(other_namespace, 'by_default_namespace')} ORDER BY id") == "0\tn0\n1\tn1\n"
+    assert node.query(f"SELECT * FROM {full_name(other_namespace, 'qualified')}") == "4\tn4\n"
+    assert node.query(f"SELECT id_string, toTypeName(id_string) FROM {full_name(namespace, 'cast')}") == "1\tNullable(String)\n"
+    assert node.query(f"SELECT * FROM {full_name(namespace, 'nested')}") == "2\ttotal\n"
+
+    error = node.query_and_get_error(f"SELECT * FROM {full_name(namespace, 'too_many_columns')}")
+    assert "Number of aliases does not match number of projection columns" in error, error
+
+    error = node.query_and_get_error(f"SELECT * FROM {full_name(namespace, 'cycle_a')}")
+    assert f"refers to itself: {namespace}.cycle_a -> {namespace}.cycle_b -> {namespace}.cycle_a" in error, error
+
+    error = node.query_and_get_error(
+        f"SELECT * FROM {full_name(namespace, 'nested')}", settings={"max_iceberg_view_depth": 1}
+    )
+    assert "nested deeper than allowed by the setting `max_iceberg_view_depth`" in error, error
+
+    error = node.query_and_get_error(f"SELECT * FROM {full_name(namespace, 'trino_only')}")
+    assert "SQL in dialect 'trino'" in error, error
+
+    error = node.query_and_get_error(f"SELECT * FROM {full_name(namespace, 'table_function')}")
+    assert "uses the table function `numbers`" in error, error
+
+    # A view that cannot run can still be described and listed, and does not break the system tables that read every table.
+    assert node.query(f"DESCRIBE TABLE {full_name(namespace, 'cycle_a')} FORMAT TSV").startswith("id\tNullable(Int64)")
+    assert "SQL in dialect" in node.query(f"SHOW CREATE TABLE {full_name(namespace, 'table_function')}")
+    node.query(
+        f"SELECT count() FROM system.iceberg_history WHERE database = '{VIEWS_DATABASE}' AND startsWith(table, '{namespace}')"
+    )
+
+    for ns, name in [
+        (other_namespace, "by_default_namespace"),
+        (other_namespace, "qualified"),
+        (namespace, "cast"),
+        (namespace, "too_many_columns"),
+        (namespace, "nested"),
+        (namespace, "cycle_a"),
+        (namespace, "cycle_b"),
+        (namespace, "trino_only"),
+        (namespace, "table_function"),
+    ]:
+        drop_view_via_rest(started_cluster, ns, name)

@@ -37,6 +37,7 @@
 #include <filesystem>
 
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadata.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergViewMetadata.h>
 #include <Server/HTTP/HTMLForm.h>
 #include <Formats/FormatFactory.h>
 
@@ -102,6 +103,8 @@ namespace DataLake
 
 static constexpr auto CONFIG_ENDPOINT = "config";
 static constexpr auto NAMESPACES_ENDPOINT = "namespaces";
+/// As the catalog configuration lists it in its `endpoints`.
+static constexpr auto LIST_VIEWS_ENDPOINT = "GET /v1/{prefix}/namespaces/{namespace}/views";
 /// A token without a known expiration is reported to consumers as expiring this soon,
 /// so that they ask for a fresh one on the next request.
 static constexpr auto UNKNOWN_EXPIRATION_TOKEN_LIFETIME = std::chrono::minutes(1);
@@ -356,6 +359,19 @@ RestCatalog::Config RestCatalog::loadConfig(const CatalogState & catalog_state, 
     };
     warn_if_unknown("defaults", result.default_snapshot_loading_mode);
     warn_if_unknown("overrides", result.override_snapshot_loading_mode);
+
+    /// Endpoint discovery: a server lists the endpoints it implements as "<method> <path>".
+    if (object->has("endpoints") && !object->isNull("endpoints"))
+    {
+        const auto endpoints = object->getArray("endpoints");
+        if (!endpoints)
+            throw DB::Exception(DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "`endpoints` of the catalog configuration is not an array");
+        bool lists_view_endpoints = false;
+        for (size_t i = 0; i < endpoints->size(); ++i)
+            if (endpoints->get(static_cast<unsigned>(i)).toString() == LIST_VIEWS_ENDPOINT)
+                lists_view_endpoints = true;
+        result.lists_view_endpoints = lists_view_endpoints;
+    }
 
     LOG_DEBUG(log, "Parsed catalog configuration settings: {}", result.toString());
     return result;
@@ -1331,21 +1347,21 @@ bool RestCatalog::empty() const
 CatalogTables RestCatalog::getTables() const
 {
     auto & pool = getContext()->getIcebergCatalogThreadpool();
-    DB::Names tables;
+    CatalogTables result;
     std::mutex mutex;
 
     {
-        /// Ensure tables and mutex (capture by reference) outlive runner
+        /// Ensure result and mutex (capture by reference) outlive runner
         DB::ThreadPoolCallbackRunnerLocal<void> runner(pool, DB::ThreadName::DATALAKE_REST_CATALOG);
 
         auto execute_for_each_namespace = [&](const std::string & current_namespace)
         {
             runner.enqueueAndKeepTrack(
-            [=, &tables, &mutex, this]
+            [=, &result, &mutex, this]
             {
-                auto tables_in_namespace = listTablesInNamespace(current_namespace);
+                auto objects_in_namespace = listTablesInNamespaceDirect(current_namespace);
                 std::lock_guard lock(mutex);
-                std::move(tables_in_namespace.begin(), tables_in_namespace.end(), std::back_inserter(tables));
+                std::move(objects_in_namespace.begin(), objects_in_namespace.end(), std::back_inserter(result));
             });
         };
 
@@ -1359,11 +1375,6 @@ CatalogTables RestCatalog::getTables() const
         runner.waitForAllToFinishAndRethrowFirstError();
     }
 
-    /// A REST catalog is Iceberg-only, so every listed table is readable.
-    CatalogTables result;
-    result.reserve(tables.size());
-    for (auto & name : tables)
-        result.push_back(CatalogTable{.name = std::move(name)});
     return result;
 }
 
@@ -1385,9 +1396,12 @@ CatalogTables RestCatalog::listTablesInNamespaceDirect(const std::string & names
     /// A REST catalog is Iceberg-only, so every listed table is readable.
     CatalogTables result;
     auto names = listTablesInNamespace(namespace_name);
-    result.reserve(names.size());
+    auto view_names = listViewsInNamespace(namespace_name);
+    result.reserve(names.size() + view_names.size());
     for (auto & name : names)
         result.push_back(CatalogTable{.name = std::move(name)});
+    for (auto & name : view_names)
+        result.push_back(CatalogTable{.name = std::move(name), .is_view = true});
     return result;
 }
 
@@ -1638,10 +1652,35 @@ RestCatalog::Namespaces RestCatalog::parseNamespaces(DB::ReadBuffer & buf, const
 
 DB::Names RestCatalog::listTablesInNamespace(const std::string & base_namespace, size_t limit) const
 {
+    return listInNamespace(base_namespace, "tables", limit);
+}
+
+DB::Names RestCatalog::listViewsInNamespace(const std::string & base_namespace) const
+{
+    if (!supportsViews())
+        return {};
+
+    try
+    {
+        return listInNamespace(base_namespace, "views", /* limit */ 0);
+    }
+    catch (const DB::HTTPException & e)
+    {
+        if (isViewEndpointNotImplemented(e))
+        {
+            LOG_DEBUG(log, "The catalog does not list the views of namespace `{}`, so it is taken to have none: {}", base_namespace, e.displayText());
+            return {};
+        }
+        throw;
+    }
+}
+
+DB::Names RestCatalog::listInNamespace(const std::string & base_namespace, const std::string & collection, size_t limit) const
+{
     const auto state_snapshot = state.get();
 
     auto encoded_namespace = encodeNamespaceForURI(base_namespace);
-    const std::string endpoint = std::filesystem::path(NAMESPACES_ENDPOINT) / encoded_namespace / "tables";
+    const std::string endpoint = std::filesystem::path(NAMESPACES_ENDPOINT) / encoded_namespace / collection;
 
     DB::Names tables;
     String page_token;
@@ -1689,8 +1728,8 @@ DB::Names RestCatalog::listTablesInNamespace(const std::string & base_namespace,
                 throw DB::Exception(
                     DB::ErrorCodes::DATALAKE_DATABASE_ERROR,
                     "Iceberg REST catalog returned a `next-page-token` (`{}`) already seen on this "
-                    "request while listing tables in namespace `{}` — refusing to loop.",
-                    next_page_token, base_namespace);
+                    "request while listing {} in namespace `{}` — refusing to loop.",
+                    next_page_token, collection, base_namespace);
             page_token = std::move(next_page_token);
         }
     }
@@ -1700,7 +1739,7 @@ DB::Names RestCatalog::listTablesInNamespace(const std::string & base_namespace,
         /// error names the namespace, so no page collected so far is trustworthy: report none.
         if (isNamespaceNotFound(e))
         {
-            LOG_DEBUG(log, "Namespace `{}` disappeared while listing its tables: {}", base_namespace, e.displayText());
+            LOG_DEBUG(log, "Namespace `{}` disappeared while listing its {}: {}", base_namespace, collection, e.displayText());
             return {};
         }
         throw;
@@ -1757,6 +1796,81 @@ DB::Names RestCatalog::parseTables(DB::ReadBuffer & buf, const std::string & bas
     catch (DB::Exception & e)
     {
         e.addMessage("while parsing JSON: " + json_str);
+        throw;
+    }
+}
+
+bool RestCatalog::supportsViews() const
+{
+    /// A server that does not list its endpoints is assumed to implement the view endpoints, as the Java client does.
+    return getCatalogType() == DB::DatabaseDataLakeCatalogType::ICEBERG_REST && state.get()->config.lists_view_endpoints.value_or(true);
+}
+
+bool RestCatalog::isViewEndpointNotImplemented(const DB::HTTPException & e) const
+{
+    /// A server that lists its endpoints says whether it implements the view endpoints, so an error from it is an error.
+    if (state.get()->config.lists_view_endpoints.has_value())
+        return false;
+
+    using Status = Poco::Net::HTTPResponse::HTTPStatus;
+    switch (e.getHTTPStatus())
+    {
+        case Status::HTTP_BAD_REQUEST:
+        case Status::HTTP_NOT_FOUND:
+        case Status::HTTP_METHOD_NOT_ALLOWED:
+        case Status::HTTP_NOT_ACCEPTABLE:
+        case Status::HTTP_NOT_IMPLEMENTED:
+            return true;
+        default:
+            return false;
+    }
+}
+
+std::shared_ptr<const DB::Iceberg::ViewMetadata> RestCatalog::tryGetViewMetadata(const std::string & namespace_name, const std::string & view_name) const
+{
+    if (!supportsViews())
+        return nullptr;
+
+    LOG_DEBUG(log, "Loading view {} in namespace {}", view_name, namespace_name);
+
+    const auto state_snapshot = state.get();
+    const std::string endpoint = std::filesystem::path(NAMESPACES_ENDPOINT) / encodeNamespaceForURI(namespace_name) / "views" / view_name;
+
+    String json_str;
+    try
+    {
+        auto buf = createReadBuffer(
+            *state_snapshot, state_snapshot->config.prefix / endpoint, /* params */ {}, /* headers */ {}, /* auth_headers */ std::nullopt);
+        if (buf->eof())
+            return nullptr;
+        readJSONObjectPossiblyInvalid(json_str, *buf);
+    }
+    catch (const DB::HTTPException & e)
+    {
+        /// HTTP 404 means that there is no such view: it can be a table, or nothing. Any other error propagates, as for tables.
+        if (e.getHTTPStatus() == Poco::Net::HTTPResponse::HTTPStatus::HTTP_NOT_FOUND || isViewEndpointNotImplemented(e))
+        {
+            LOG_DEBUG(log, "View {}.{} does not exist: {}", namespace_name, view_name, e.displayText());
+            return nullptr;
+        }
+        throw;
+    }
+
+    /// `LoadViewResult`: `metadata-location`, `metadata` and `config`.
+    Poco::JSON::Parser parser;
+    const auto json = parser.parse(json_str);
+    const auto object = json.type() == typeid(Poco::JSON::Object::Ptr) ? json.extract<Poco::JSON::Object::Ptr>() : nullptr;
+    if (!object || !object->isObject("metadata"))
+        throw DB::Exception(
+            DB::ErrorCodes::DATALAKE_DATABASE_ERROR, "The Iceberg REST catalog returned no `metadata` for view {}.{}", namespace_name, view_name);
+
+    try
+    {
+        return std::make_shared<const DB::Iceberg::ViewMetadata>(DB::Iceberg::ViewMetadata::parse(object->getObject("metadata")));
+    }
+    catch (DB::Exception & e)
+    {
+        e.addMessage("while parsing the metadata of view {}.{}", namespace_name, view_name);
         throw;
     }
 }

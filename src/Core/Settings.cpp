@@ -10844,6 +10844,16 @@ see `iceberg_insert_commit_retry_initial_backoff_ms`.
 Either to throw error or not if we don't have rights to get table's metadata in database engine DataLakeCatalog.
 )", 0, \
         {"26.1", true, true, "New setting."}) \
+    DECLARE(String, iceberg_view_dialects, "clickhouse", R"(
+Comma-separated list of the SQL dialects in which ClickHouse runs the SQL of an Iceberg view of a `DataLakeCatalog` database, in order of preference. A view can store its SQL in several dialects, and a query of the view runs the SQL in the first of these dialects that it has.
+
+The SQL is parsed and run as ClickHouse SQL whatever its dialect: it is not translated. Allow another dialect, such as `spark` or `trino`, only if the SQL that views store in it is also valid ClickHouse SQL with the same meaning. A query of a view without SQL in an allowed dialect throws an exception that names the dialects the view has.
+)", 0, \
+        {"26.12", "", "clickhouse", "New setting."}) \
+    DECLARE(UInt64, max_iceberg_view_depth, 16, R"(
+Maximum depth of nested Iceberg views of a `DataLakeCatalog` database: a view that reads another view, which reads another view, and so on. A query of a view that is nested deeper, or that refers to itself, throws an exception.
+)", 0, \
+        {"26.12", 0, 16, "New setting."}) \
     DECLARE(Float, min_os_cpu_wait_time_ratio_to_throw, 0.0, "Min ratio between OS CPU wait (OSCPUWaitMicroseconds metric) and busy (OSCPUVirtualTimeMicroseconds metric) times to consider rejecting queries. Linear interpolation between min and max ratio is used to calculate the probability, the probability is 0 at this point.", 0, \
         {"25.5", 0, 0, "Setting values were changed and backported to 25.4"}, \
         {"25.4", 0, 0, "New setting"}) \
