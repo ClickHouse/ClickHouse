@@ -49,6 +49,11 @@ INSERT INTO t_06316_rows VALUES (0), (1), (2), (3);
 SELECT groupArray(id) FROM t_06316_rows PREWHERE rowNumberInBlock() = 0 AND id > 0;
 DROP TABLE t_06316_rows;
 
+-- A condition is not moved to PREWHERE before a default that depends on the rows of its block.
+INSERT INTO FUNCTION file(currentDatabase() || '_06316_rows.vortex') SELECT number AS id FROM numbers(4) SETTINGS engine_file_truncate_on_insert = 1;
+SELECT groupArray((id, d)) FROM file(currentDatabase() || '_06316_rows.vortex', Vortex, 'id UInt64, d UInt64 DEFAULT rowNumberInBlock()')
+WHERE id % 2 = 1 SETTINGS max_threads = 1;
+
 -- The rows the filter removes are removed from the marks of the omitted values too, which fill the default column.
 SET engine_file_truncate_on_insert = 1;
 INSERT INTO FUNCTION file(currentDatabase() || '_06316.vortex') SELECT id, s FROM t_06316;
