@@ -19,9 +19,11 @@
 #include <string.h> // FD_SET needs memset on some platforms, so we can't use <cstring>
 #if defined(POCO_HAVE_FD_EPOLL)
 #include <sys/epoll.h>
+#include "Poco/Net/WaitUntilDeadline.h"
 #elif defined(POCO_HAVE_FD_POLL)
 #include "Poco/SharedPtr.h"
 #include <poll.h>
+#include "Poco/Net/WaitUntilDeadline.h"
 #endif
 
 
@@ -167,21 +169,7 @@ int Socket::select(SocketList& readList, SocketList& writeList, SocketList& exce
     std::vector<epoll_event> eventsOut(epollSize);
 
     Poco::Timespan remainingTime(timeout);
-    int rc;
-    do
-    {
-        Poco::Timestamp start;
-        rc = epoll_wait(epollfd, eventsOut.data(), epollSize, remainingTime.totalMilliseconds());
-        if (rc < 0 && SocketImpl::lastError() == POCO_EINTR)
-        {
-            Poco::Timestamp end;
-            Poco::Timespan waited = end - start;
-            if (waited < remainingTime)
-                remainingTime -= waited;
-            else
-                remainingTime = 0;
-        }
-    } while (rc < 0 && SocketImpl::lastError() == POCO_EINTR);
+    int rc = waitUntilDeadline(remainingTime, [&](int timeoutMs) { return epoll_wait(epollfd, eventsOut.data(), epollSize, timeoutMs); });
 
     ::close(epollfd);
     if (rc < 0)
@@ -251,20 +239,7 @@ int Socket::select(SocketList& readList, SocketList& writeList, SocketList& exce
 	}
 
 	Poco::Timespan remainingTime(timeout);
-	int rc;
-	do
-	{
-		Poco::Timestamp start;
-		rc = ::poll(pPollArr, nfd, remainingTime.totalMilliseconds());
-		if (rc < 0 && SocketImpl::lastError() == POCO_EINTR)
-		{
-			Poco::Timestamp end;
-			Poco::Timespan waited = end - start;
-			if (waited < remainingTime) remainingTime -= waited;
-			else remainingTime = 0;
-		}
-	}
-	while (rc < 0 && SocketImpl::lastError() == POCO_EINTR);
+	int rc = waitUntilDeadline(remainingTime, [&](int timeoutMs) { return ::poll(pPollArr, nfd, timeoutMs); });
 	if (rc < 0) SocketImpl::error();
 
 	SocketList readyReadList;
