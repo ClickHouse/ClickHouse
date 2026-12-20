@@ -99,7 +99,7 @@ namespace
     /// under any name: it can be renamed, moved to another database or exchanged with another table. The name of a table
     /// therefore doesn't tell which `TimeSeries` table writes to it, and this is the way back from the table to that table.
     /// A table adds itself at the end of its constructor and removes itself at the beginning of its destructor, so the tables
-    /// found here stay usable while the mutex is held.
+    /// found here stay usable while the mutex is held. Only their names are taken under the mutex.
     struct InnerTargetOwners
     {
         std::mutex mutex;
@@ -605,7 +605,9 @@ void StorageTimeSeries::clearCachesOfTablesWritingTo(const StorageID & table_id,
             /// A table of an unsupported version has no caches, and `clearCaches` refuses it.
             if (isTimeSeriesVersionSupported(time_series->getVersion()))
                 time_series->clearCaches();
-            continue;
+
+            /// The search goes on from this table as from any other one: a `TimeSeries` table can be a target
+            /// of another `TimeSeries` table, which then has the rows of this one in its caches too.
         }
 
         /// An inner target is written to by the table owning it. The owner knows the target by its UUID, whatever its name is now.
@@ -615,10 +617,7 @@ void StorageTimeSeries::clearCachesOfTablesWritingTo(const StorageID & table_id,
             std::lock_guard lock{inner_target_owners.mutex};
             auto [begin, end] = inner_target_owners.owners.equal_range(uuid);
             for (auto it = begin; it != end; ++it)
-            {
-                if (isTimeSeriesVersionSupported(it->second->getVersion()))
-                    it->second->clearCaches();
-            }
+                tables_to_visit.push_back(it->second->getStorageID());
         }
 
         /// The owner of an inner table is also found by the name of the table: this is how a `TimeSeries` table knows its

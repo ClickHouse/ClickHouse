@@ -21,4 +21,8 @@ other	[3]	gauge
 2
 0
 2
+-- a TimeSeries table is a target of another TimeSeries table
+1
+1
+1
 -- a table with external targets only is still not truncated by its name

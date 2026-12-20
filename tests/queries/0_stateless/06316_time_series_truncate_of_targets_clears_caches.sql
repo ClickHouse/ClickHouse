@@ -100,10 +100,27 @@ INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.ts_alias (metric_name, tags, samp
 INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.ts_real (metric_name, tags, samples) VALUES ('real', map('env', 'a'), [(toDateTime64('2100-01-01 00:00:01', 3), 2.)]);
 SELECT count() FROM real_tags;
 
+SELECT '-- a TimeSeries table is a target of another TimeSeries table';
+CREATE TABLE ts_store ENGINE = TimeSeries;
+CREATE TABLE ts_writer ENGINE = TimeSeries SETTINGS version = 9 METRIC FAMILIES ts_store;
+INSERT INTO ts_writer (metric_family, type) VALUES ('written', 'gauge');
+-- Parallel replicas are disabled for these queries: the initiator sends the argument of `timeSeriesMetricFamilies` to the
+-- replicas unqualified, so they look the table up in the `default` database, see https://github.com/ClickHouse/ClickHouse/issues/118130.
+SELECT count() FROM timeSeriesMetricFamilies(ts_store) SETTINGS enable_parallel_replicas = 0;
+TRUNCATE TABLE ts_store;
+INSERT INTO ts_writer (metric_family, type) VALUES ('written', 'gauge');
+SELECT count() FROM timeSeriesMetricFamilies(ts_store) SETTINGS enable_parallel_replicas = 0;
+-- The same when an inner table of the target is truncated, and the target itself is not.
+TRUNCATE TABLES FROM {CLICKHOUSE_DATABASE:Identifier} LIKE '.inner%.metricfamilies.%';
+INSERT INTO ts_writer (metric_family, type) VALUES ('written', 'gauge');
+SELECT count() FROM timeSeriesMetricFamilies(ts_store) SETTINGS enable_parallel_replicas = 0;
+
 SELECT '-- a table with external targets only is still not truncated by its name';
 TRUNCATE TABLE ts_external; -- { serverError INCORRECT_QUERY }
 
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+DROP TABLE ts_writer;
+DROP TABLE ts_store;
 DROP TABLE ts_owned;
 DROP TABLE ts_external;
 DROP TABLE tags_alias;
