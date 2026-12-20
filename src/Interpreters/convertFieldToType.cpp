@@ -687,7 +687,19 @@ const IDataType * compositeElementHint(const IDataType * element_hint, const IDa
     return nullptr;
 }
 
-Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
+/// With `null_elements_as_default`, a NULL that `element_type` cannot hold becomes its default.
+Field convertCompositeElement(
+    const Field & src, const IDataType & element_type, const IDataType * element_hint, const FormatSettings & format_settings,
+    bool strict, bool convert_inexact_floats, bool null_elements_as_default)
+{
+    if (null_elements_as_default && src.isNull() && !element_type.isNullable())
+        return convertFieldToType(element_type.getDefault(), element_type, nullptr, format_settings, strict, convert_inexact_floats);
+    return convertFieldToType(src, element_type, element_hint, format_settings, strict, convert_inexact_floats, null_elements_as_default);
+}
+
+Field convertFieldToTypeImpl(
+    const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict,
+    bool convert_inexact_floats, bool null_elements_as_default = false)
 {
     /// A non-Null constant of `Nullable(T)` / `LowCardinality(T)` is a plain value of `T`, and the caller only unwraps
     /// the target type. Unwrap a temporal source hint too, so that such a constant takes the typed `Date` / `DateTime`
@@ -1308,7 +1320,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             Array res(src_arr_size);
             for (size_t i = 0; i < src_arr_size; ++i)
             {
-                res[i] = convertFieldToType(src_arr[i], element_type, element_hint, format_settings, strict, convert_inexact_floats);
+                res[i] = convertCompositeElement(
+                    src_arr[i], element_type, element_hint, format_settings, strict, convert_inexact_floats, null_elements_as_default);
                 if (isUnconvertibleElement(src_arr[i], res[i], element_type, strict))
                 {
                     // See the comment for Tuples below.
@@ -1346,7 +1359,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
                 const auto & element_type = *(type_tuple->getElements()[i]);
                 const IDataType * element_hint = compositeElementHint(
                     tuple_source ? tuple_source->getElements()[i].get() : nullptr, element_type, strict, convert_inexact_floats);
-                res[i] = convertFieldToType(src_tuple[i], element_type, element_hint, format_settings, strict, convert_inexact_floats);
+                res[i] = convertCompositeElement(
+                    src_tuple[i], element_type, element_hint, format_settings, strict, convert_inexact_floats, null_elements_as_default);
                 if (isUnconvertibleElement(src_tuple[i], res[i], element_type, strict))
                 {
                     /*
@@ -1544,12 +1558,14 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
                 Tuple updated_entry(2);
 
-                updated_entry[0] = convertFieldToType(key, key_type, key_hint, format_settings, strict, convert_inexact_floats);
+                updated_entry[0] = convertCompositeElement(
+                    key, key_type, key_hint, format_settings, strict, convert_inexact_floats, null_elements_as_default);
 
                 if (isUnconvertibleElement(key, updated_entry[0], key_type, strict))
                     have_unconvertible_element = true;
 
-                updated_entry[1] = convertFieldToType(value, value_type, value_hint, format_settings, strict, convert_inexact_floats);
+                updated_entry[1] = convertCompositeElement(
+                    value, value_type, value_hint, format_settings, strict, convert_inexact_floats, null_elements_as_default);
                 if (isUnconvertibleElement(value, updated_entry[1], value_type, strict))
                     have_unconvertible_element = true;
 
@@ -1828,7 +1844,9 @@ Field tryConvertFieldToTypeExact(const Field & from_value, const IDataType & to_
     return converted;
 }
 
-Field convertFieldToType(const Field & from_value, const IDataType & to_type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
+Field convertFieldToType(
+    const Field & from_value, const IDataType & to_type, const IDataType * from_type_hint, const FormatSettings & format_settings,
+    bool strict, bool convert_inexact_floats, bool null_elements_as_default)
 {
     checkStackSize();
 
@@ -1852,7 +1870,7 @@ Field convertFieldToType(const Field & from_value, const IDataType & to_type, co
             return from_value;
         return convertFieldToTypeImpl(from_value, nested_type, from_type_hint, format_settings, strict, convert_inexact_floats);
     }
-    return convertFieldToTypeImpl(from_value, to_type, from_type_hint, format_settings, strict, convert_inexact_floats);
+    return convertFieldToTypeImpl(from_value, to_type, from_type_hint, format_settings, strict, convert_inexact_floats, null_elements_as_default);
 }
 
 

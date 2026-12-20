@@ -741,14 +741,13 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
 
     Field & expression_value = value_raw.first;
 
-    if (format_settings.null_as_default)
-        tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);
-
     /// This materializes a value into a column (the `INSERT` VALUES expression fallback), so convert
     /// to the nearest representable floating-point value like CAST, consistent with the streaming
     /// literal path and the `values` table function (issue #43144). This is not a pruning/comparison
     /// path, so the lossy float conversion is safe here. See `convert_inexact_floats` in the header.
-    Field value = convertFieldToType(expression_value, type, value_raw.second.get(), format_settings, /*strict=*/false, /*convert_inexact_floats=*/true);
+    Field value = convertFieldToType(
+        expression_value, type, value_raw.second.get(), format_settings, /*strict=*/false, /*convert_inexact_floats=*/true,
+        /*null_elements_as_default=*/format_settings.null_as_default);
 
     /// Check that we are indeed allowed to insert a NULL.
     if (value.isNull() && !canContainNull(type))
@@ -769,6 +768,8 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
     /// Instead try to create a column with single element and cast it to the destination type.
     if (type.hasDynamicStructure())
     {
+        if (format_settings.null_as_default)
+            tryToReplaceNullFieldsInComplexTypesWithDefaultValues(expression_value, type);
         ColumnPtr const_column = value_raw.second->createColumnConst(1, expression_value);
         auto casted_column = castColumn(ColumnWithTypeAndName(const_column, value_raw.second, ""), type.getPtr(), nullptr);
         column.insertFrom(*casted_column->convertToFullColumnIfConst(), 0);

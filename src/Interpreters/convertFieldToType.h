@@ -75,7 +75,9 @@ class IDataType;
   * is rounded only when `convert_inexact_floats` is set. An element that does not fit makes the whole
   * composite Null in both modes, also when the element type is `Nullable`. For a caller with
   * `convert_inexact_floats` (and not `strict`), an element of type `Time` / `Time64` is converted from the
-  * element type of `from_type_hint`, as for a plain column of that type.
+  * element type of `from_type_hint`, as for a plain column of that type. With `null_elements_as_default`, a NULL
+  * element of a `Tuple`, `Array` or `Map` (also nested in one another) that its element type cannot hold becomes
+  * that type's default instead, as `input_format_null_as_default` puts it.
   *
   * This makes the IN operator use exact value semantics:
   *   CAST(1, 'Bool') IN (1)   -> 1  (1 is representable as Bool, matches true)
@@ -93,7 +95,8 @@ Field convertFieldToType(
     const IDataType * from_type_hint = nullptr,
     const FormatSettings & format_settings = {},
     bool strict = false,
-    bool convert_inexact_floats = false);
+    bool convert_inexact_floats = false,
+    bool null_elements_as_default = false);
 
 /// Same as convertFieldToType but returns empty Field in case of an exception.
 Field tryConvertFieldToType(const Field & from_value, const IDataType & to_type, const IDataType * from_type_hint = nullptr, const FormatSettings & format_settings = {}, bool strict = false, bool convert_inexact_floats = false);

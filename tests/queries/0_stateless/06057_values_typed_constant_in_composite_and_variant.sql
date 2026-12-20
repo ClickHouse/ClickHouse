@@ -59,3 +59,14 @@ SET input_format_values_deduce_templates_of_expressions = 0;
 INSERT INTO t_typed_constant_nested VALUES (tuple(toDate('1970-01-02'), [2]), tuple(toDateTime('1970-01-02 12:34:56'), CAST(1 AS Dynamic)), tuple(toDateTime('1970-01-02 12:34:56'), CAST(1 AS Dynamic)));
 SELECT x.2 = [true], toUInt8(x.2[1]), t, v, variantType(v) FROM t_typed_constant_nested;
 DROP TABLE t_typed_constant_nested;
+
+-- With `input_format_null_as_default`, a NULL element gets the default of its element type, whatever its source type.
+DROP TABLE IF EXISTS t_typed_constant_null;
+CREATE TABLE t_typed_constant_null (n UInt8, t Time, a Array(Time64(3)), b Array(Time), tup Tuple(Time64(3), Time), m Map(String, Time64(3))) ENGINE = Memory;
+SET input_format_values_deduce_templates_of_expressions = 0, input_format_null_as_default = 1;
+INSERT INTO t_typed_constant_null VALUES (1, toDate('1970-01-02'), [CAST(NULL AS Nullable(DateTime('Asia/Tokyo')))], [NULL, toDate('1970-01-02')],
+    tuple(CAST(NULL AS Nullable(DateTime('Asia/Tokyo'))), CAST(NULL AS Nullable(Date32))), map('k', CAST(NULL AS Nullable(DateTime('Asia/Tokyo')))));
+INSERT INTO t_typed_constant_null VALUES (2, toDate('1970-01-02'), [CAST(NULL AS Nullable(Date32))], [toDate('1970-01-02'), NULL],
+    tuple(CAST(NULL AS Nullable(Date32)), CAST(NULL AS Nullable(DateTime('Asia/Tokyo')))), map('k', CAST(NULL AS Nullable(Date32))));
+SELECT n, a, b[n], b[3 - n] = t, tup, m FROM t_typed_constant_null ORDER BY n;
+DROP TABLE t_typed_constant_null;
