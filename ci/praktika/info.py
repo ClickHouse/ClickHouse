@@ -165,6 +165,16 @@ class Info:
         return self.env.EVENT_TYPE == Workflow.Event.MERGE_QUEUE
 
     @property
+    def target_branch(self):
+        """The branch the commit lands on: the base branch of a PR, the queue's base branch in the merge
+        queue (`gh-readonly-queue/<base branch>/pr-<number>-<sha>`), else the pushed branch."""
+        if self.pr_number > 0:
+            return self.base_branch
+        if self.is_merge_queue_event:
+            return self.git_branch.removeprefix("gh-readonly-queue/").split("/pr-")[0]
+        return self.git_branch
+
+    @property
     def is_push_event(self):
         return self.env.EVENT_TYPE == "push"
 

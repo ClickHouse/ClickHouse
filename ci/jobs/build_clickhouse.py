@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
-from ci.defs.defs import ArtifactNames, BuildTypes, ToolSet
+from ci.defs.defs import ArtifactConfigs, ArtifactNames, BuildTypes, ToolSet
 from ci.jobs.scripts import clang_tidy_changed_files
 from ci.jobs.scripts.clickhouse_version import CHVersion
 from ci.jobs.scripts import qemu_smoke
@@ -104,6 +104,17 @@ BUILD_TYPE_TO_DEB_PACKAGE_TYPE = {
     BuildTypes.AMD_RELEASE: "release",
     BuildTypes.ARM_RELEASE: "release",
 }
+
+PACKAGE_ARTIFACTS = {
+    a.name for a in ArtifactConfigs.clickhouse_debians + ArtifactConfigs.clickhouse_rpms + ArtifactConfigs.clickhouse_tgzs
+}
+
+
+def provides_packages(job_config):
+    # A run without a job config (e.g. a manual one) builds the packages.
+    provides = (job_config or {}).get("provides")
+    return not isinstance(provides, list) or bool(PACKAGE_ARTIFACTS.intersection(provides))
+
 
 # Outputs that nothing reads after a CI build: the artifacts of these builds are
 # `programs/self-extracting/clickhouse`, the packages and `unit_tests_dbms` (see `ci/defs/`),
@@ -404,14 +415,7 @@ def uses_thinlto_cache(info, cmake_cmd, release_type, official, is_private):
     is_profile_diff_baseline = official and not is_private and release_type == BuildTypes.ARM_RELEASE
     if is_profile_diff_baseline:
         return False
-    if info.pr_number > 0:
-        branch = info.base_branch
-    elif info.is_merge_queue_event:
-        # The merge queue builds `gh-readonly-queue/<base branch>/pr-<number>-<sha>`, which becomes the next master commit.
-        branch = info.git_branch.removeprefix("gh-readonly-queue/").split("/pr-")[0]
-    else:
-        branch = info.git_branch
-    return branch == Settings.MAIN_BRANCH
+    return info.target_branch == Settings.MAIN_BRANCH
 
 
 def records_access_time(directory):
@@ -1216,6 +1220,7 @@ def main():
         and JobStages.PACKAGE in stages
         and build_type in BUILD_TYPE_TO_DEB_PACKAGE_TYPE
         and not info.is_local_run
+        and provides_packages(info.job_config)
     ):
         if "amd" in build_type:
             deb_arch = "amd64"
