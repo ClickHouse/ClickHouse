@@ -201,7 +201,7 @@ public:
 
     explicit AggregateFunctionProduct(const DataTypes & argument_types_)
         : IAggregateFunctionDataHelper<Data, AggregateFunctionProduct<T>>(
-            argument_types_, {}, makeNullable(std::make_shared<DataTypeNumber<Float64>>()))
+            argument_types_, {}, makeNullable(make_intrusive<DataTypeNumber<Float64>>()))
         , decimal_scale(is_decimal<T> ? getDecimalScale(*argument_types_[0]) : 0)
     {
     }
