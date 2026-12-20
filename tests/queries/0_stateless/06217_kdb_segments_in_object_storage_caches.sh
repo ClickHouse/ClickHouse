@@ -89,8 +89,19 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "$(queries_of_read "$DIR/hdb" filesystem_ca
 echo "--- The filesystem cache: the second read"
 $CLICKHOUSE_CLIENT --enable_kdb 1 -q "$(queries_of_read "$DIR/hdb" filesystem_cache_warm "$FILESYSTEM_CACHE")"
 
+# What the six queries did is in the log after it is flushed. It is waited for, not longer than for a minute.
+for _ in {1..120}
+do
+    $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
+    QUERIES_IN_LOG=$($CLICKHOUSE_CLIENT -q "
+        SELECT count() FROM system.query_log
+        WHERE event_date >= yesterday() AND current_database = currentDatabase() AND type = 'QueryFinish'
+            AND log_comment IN ('${RUN}_filesystem_cache_cold', '${RUN}_filesystem_cache_warm')")
+    [ "$QUERIES_IN_LOG" == 6 ] && break
+    sleep 0.5
+done
+
 $CLICKHOUSE_CLIENT -q "
-    SYSTEM FLUSH LOGS query_log;
     SELECT replaceOne(log_comment, '${RUN}_', '') AS name, count() AS queries,
         sum(ProfileEvents['S3GetObject']) > 0 AS files_are_asked_from_the_storage,
         sum(ProfileEvents['CachedReadBufferCacheWriteBytes']) > 0 AS cache_is_written,
