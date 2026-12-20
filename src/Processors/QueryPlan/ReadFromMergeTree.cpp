@@ -6351,10 +6351,8 @@ bool ReadFromMergeTree::pinPartsToReceivedMarks()
         received_ranges.erase(it);
     }
 
-    /// A part merged away after the coordinator's snapshot is Outdated here, but still holds the data the
-    /// coordinator selected. It is read with this snapshot's mutations, which are those the coordinator
-    /// applied to it if adding the part does not change the info they are selected by (`createStorageSnapshot`).
-    /// A part replaced by a mutation or by an applied patch has a lower data version and keeps the error.
+    /// A part merged away after the coordinator's snapshot is Outdated here but still holds the selected data.
+    /// This snapshot's mutations are right for it only if adding it leaves the snapshot info unchanged.
     if (!received_ranges.empty() && !storage_snapshot->metadata->hasUniqueKey())
     {
         MergeTreeData::DataPartsVector snapshot_data_parts;
@@ -6403,8 +6401,7 @@ bool ReadFromMergeTree::pinPartsToReceivedMarks()
 
             task_parts->emplace_back(part, nullptr, next_part_index++, next_part_offset, it->second, RangesInDataPartReadHints{});
             next_part_offset += part->rows_count;
-            /// The worker's plan optimizations filtered the parts by virtual columns over the snapshot, which lacks
-            /// this part; the filter is still applied to its rows.
+            /// `part_values` was built over the snapshot, which lacks this part; the filter still applies to its rows.
             if (indexes && indexes->part_values)
                 indexes->part_values->insert(part->name);
             it = received_ranges.erase(it);
