@@ -4,6 +4,7 @@
 
 #include <DataTypes/NestedUtils.h>
 #include <Formats/FormatFilterInfo.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Processors/Formats/Impl/Vortex/VortexExpressionConverter.h>
 #include <Storages/MergeTree/KeyCondition.h>
@@ -15,9 +16,11 @@
 
 #include <fmt/ranges.h>
 
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
-#include <boost/algorithm/string/predicate.hpp>
+#include <boost/algorithm/string/case_conv.hpp>
 
 #include <vortex_ffi.h>
 
@@ -42,11 +45,43 @@ namespace DB::Vortex
 namespace
 {
 
-/// Translates the filter DAG into a Vortex expression: NOTs are pushed into the atoms first, then
-/// every top-level conjunct is translated on its own, and the ones that do not translate are
-/// dropped - the scan may keep more rows than the condition, never fewer, and ClickHouse reapplies
-/// the full WHERE afterwards.
-VortexExpressionPtr buildFilter(
+/// The file fields to read for the header, in header order.
+VectorWithMemoryTracking<std::string>
+planColumns(const Block & header, const ArrowIPC::ArrowSchema & file_schema, const FormatSettings & format_settings)
+{
+    const bool case_insensitive = format_settings.arrow.case_insensitive_column_matching;
+    auto normalize = [&](std::string name)
+    {
+        if (case_insensitive)
+            boost::to_lower(name);
+        return name;
+    };
+    UnorderedMapWithMemoryTracking<std::string, VectorWithMemoryTracking<std::string>> fields_by_name;
+    for (const auto & field : file_schema.fields)
+        fields_by_name[normalize(field.name)].push_back(field.name);
+
+    VectorWithMemoryTracking<std::string> column_names;
+    UnorderedSetWithMemoryTracking<std::string> added_column_names;
+    auto add_column_name = [&](const std::string & name)
+    {
+        auto it = fields_by_name.find(normalize(name));
+        if (it == fields_by_name.end())
+            return;
+        for (const auto & field_name : it->second)
+            if (added_column_names.emplace(field_name).second)
+                column_names.push_back(field_name);
+    };
+    for (const auto & column : header)
+    {
+        add_column_name(column.name);
+        /// A subcolumn is extracted from its whole field.
+        add_column_name(Nested::extractTableName(column.name));
+    }
+    return column_names;
+}
+
+/// Pushes the conjuncts of WHERE that translate. ClickHouse applies the whole WHERE again.
+void planFilter(
     const Block & header,
     const ArrowIPC::ArrowSchema & file_schema,
     const FormatFilterInfo & filter_info,
@@ -59,24 +94,7 @@ VortexExpressionPtr buildFilter(
 
     ActionsDAGWithInversionPushDown inverted(filter_info.filter_actions_dag->getOutputs().front(), context, /* boolean_context */ true);
     if (!inverted.predicate)
-        return nullptr;
-
-    /// The top-level conjuncts, in their original order.
-    VectorWithMemoryTracking<const ActionsDAG::Node *> conjuncts;
-    VectorWithMemoryTracking<const ActionsDAG::Node *> stack{inverted.predicate};
-    while (!stack.empty())
-    {
-        const auto * node = stack.back();
-        stack.pop_back();
-        RPNBuilderTreeNode tree_node(node, context);
-        if (auto function_node = tree_node.toFunctionNodeOrNull(); function_node && function_node->getFunctionName() == "and")
-        {
-            for (size_t i = function_node->getArgumentsSize(); i > 0; --i)
-                stack.push_back(function_node->getArgumentAt(i - 1).getDAGNode());
-            continue;
-        }
-        conjuncts.push_back(node);
-    }
+        return;
 
     /// With a per-file column mapper (data lake schema evolution) the header and the file use the
     /// names of the schema the file was written under, while the filter uses the current names.
@@ -95,20 +113,38 @@ VortexExpressionPtr buildFilter(
 
     VortexExpressionConverter converter(
         header, file_schema, format_settings, comparison_format_settings, file_column_names ? &*file_column_names : nullptr);
-    VortexExpressionPtr filter;
+    const auto conjuncts = ActionsDAG::extractConjunctionAtomsInWrittenOrder(inverted.predicate);
     for (const auto * conjunct : conjuncts)
     {
         auto expression = converter.tryConvert(RPNBuilderTreeNode(conjunct, context), /* allow_widening */ true);
         if (!expression)
             continue;
         ++plan.filter_conjuncts_pushed;
-        if (filter)
-            filter = buildVortexExpression(vortex_ffi_expr_and, filter.get(), expression.get());
-        else
-            filter = std::move(expression);
+        plan.filter = plan.filter ? buildVortexExpression(vortex_ffi_expr_and, plan.filter.get(), expression.get()) : std::move(expression);
     }
     plan.filter_conjuncts_total = conjuncts.size();
-    return filter;
+
+    ProfileEvents::increment(ProfileEvents::VortexFilterPushdownConjunctsPushed, plan.filter_conjuncts_pushed);
+    ProfileEvents::increment(
+        ProfileEvents::VortexFilterPushdownConjunctsDropped, plan.filter_conjuncts_total - plan.filter_conjuncts_pushed);
+}
+
+/// Adds the threshold of `ORDER BY ... LIMIT` to the filter.
+void planTopK(
+    const Block & header,
+    const ArrowIPC::ArrowSchema & file_schema,
+    const FormatTopKFilterInfo & top_k_filter,
+    const FormatSettings & format_settings,
+    VortexScanPlan & plan)
+{
+    /// The threshold is a value of the sort column's type, no string is parsed.
+    VortexExpressionConverter converter(header, file_schema, format_settings, /* comparison_format_settings */ nullptr);
+    auto threshold = converter.tryConvertTopKThreshold(top_k_filter);
+    if (!threshold)
+        return;
+    ProfileEvents::increment(ProfileEvents::VortexTopKFilterPushdown);
+    plan.filter = plan.filter ? buildVortexExpression(vortex_ffi_expr_and, plan.filter.get(), threshold.get()) : std::move(threshold);
+    plan.has_top_k_threshold = true;
 }
 
 }
@@ -121,50 +157,17 @@ VortexScanPlan planVortexScan(
     const LoggerPtr & log)
 {
     VortexScanPlan plan;
-
-    /// Request the header's columns that the file actually has; the rest are filled with default
-    /// values, and if none is left there is no scan at all, only a row count.
-    ///
-    /// A header entry can also name a subcolumn, `name.sub`, which `ArrowIPC::buildChunk` can only
-    /// extract once the whole field `name` has been read - hence the second name per column.
-    /// With case-insensitive matching all fields equal to the name up to case are read, `ArrowIPC::buildChunk` picks one.
-    const bool case_insensitive = format_settings.arrow.case_insensitive_column_matching;
-    UnorderedSetWithMemoryTracking<std::string> added_column_names;
-    auto add_column_name = [&](const std::string & name)
-    {
-        for (const auto & field : file_schema.fields)
-            if ((case_insensitive ? boost::iequals(field.name, name) : field.name == name) && added_column_names.emplace(field.name).second)
-                plan.column_names.push_back(field.name);
-    };
-    for (const auto & column : header)
-    {
-        add_column_name(column.name);
-        add_column_name(Nested::extractTableName(column.name));
-    }
+    /// No columns means no scan, only a row count.
+    plan.column_names = planColumns(header, file_schema, format_settings);
 
     if (filter_info)
         plan.rows_to_read = filter_info->rows_to_read.get();
 
     const bool push_down = !plan.column_names.empty() && format_settings.vortex.filter_push_down && filter_info;
     if (push_down && filter_info->filter_actions_dag)
-    {
-        plan.filter = buildFilter(header, file_schema, *filter_info, format_settings, plan);
-        ProfileEvents::increment(ProfileEvents::VortexFilterPushdownConjunctsPushed, plan.filter_conjuncts_pushed);
-        ProfileEvents::increment(
-            ProfileEvents::VortexFilterPushdownConjunctsDropped, plan.filter_conjuncts_total - plan.filter_conjuncts_pushed);
-    }
-
+        planFilter(header, file_schema, *filter_info, format_settings, plan);
     if (push_down && filter_info->top_k_filter)
-    {
-        /// The threshold is a value of the sort column's type, no string is parsed.
-        VortexExpressionConverter converter(header, file_schema, format_settings, /* comparison_format_settings */ nullptr);
-        if (auto threshold = converter.tryConvertTopKThreshold(*filter_info->top_k_filter))
-        {
-            ProfileEvents::increment(ProfileEvents::VortexTopKFilterPushdown);
-            plan.filter = plan.filter ? buildVortexExpression(vortex_ffi_expr_and, plan.filter.get(), threshold.get()) : std::move(threshold);
-            plan.has_top_k_threshold = true;
-        }
-    }
+        planTopK(header, file_schema, *filter_info->top_k_filter, format_settings, plan);
 
     LOG_TEST(
         log,
