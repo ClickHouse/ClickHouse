@@ -84,10 +84,27 @@ struct ToValidUTF8Impl
                     ++invalid_rows;
                 }
             }
-            if (invalid_rows > (block_end - block) / 4)
+            const size_t rows = block_end - block;
+            const size_t by_row_end = std::min(input_rows_count, row + rows_by_row_after_invalid);
+            bool by_row = invalid_rows > rows / 4;
+            /// `writeValidUTF8` converts the non-ASCII characters of a short row with scalar code, while the block checks them
+            /// with vectors, so with 1/7 to 1/4 invalid rows the next rows switch only if sampled rows have few non-ASCII bytes.
+            if (!by_row && invalid_rows > rows / 7)
+            {
+                const size_t step = std::max<size_t>(1, (by_row_end - row) / 32);
+                by_row = true;
+                for (size_t k = 0; by_row && k < 32 && row + k * step < by_row_end; ++k)
+                {
+                    const size_t i = row + k * step;
+                    size_t non_ascii = 0;
+                    for (size_t j = row_begin(i); j < offsets[i]; ++j)
+                        non_ascii += static_cast<UInt8>(chars[j]) >> 7;
+                    by_row = non_ascii <= 16;
+                }
+            }
+            if (by_row)
             {
                 block_rows = min_block_rows;
-                const size_t by_row_end = std::min(input_rows_count, row + rows_by_row_after_invalid);
                 for (; row < by_row_end; ++row)
                 {
                     writeValidUTF8(chars + row_begin(row), chars + offsets[row], write_buffer);
