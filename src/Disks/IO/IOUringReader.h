@@ -79,7 +79,8 @@ public:
 
     bool isSupported() const { return is_supported; }
     std::future<Result> submit(Request request) override;
-    Result execute(Request request) override {
+    Result execute(Request request) override
+    {
         return SynchronousReader::read(request);
     }
 
