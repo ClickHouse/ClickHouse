@@ -51,7 +51,6 @@
 #include <Analyzer/Passes/LogicalExpressionOptimizerPass.h>
 
 #include <Common/DateLUTImpl.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 
 #include <Planner/CollectSets.h>
