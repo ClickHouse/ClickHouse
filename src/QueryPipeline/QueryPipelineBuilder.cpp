@@ -5,6 +5,7 @@
 #include <Core/SortDescription.h>
 #include <Core/UUID.h>
 #include <IO/WriteHelpers.h>
+#include <Interpreters/ConstantJoin.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/IJoin.h>
@@ -992,7 +993,9 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
         right->resize(1);
 
         /// Squash like the parallel build, but into small blocks: the last block is added only after the read ends.
-        if (min_block_size_rows > 0 || min_block_size_bytes > 0)
+        /// Not for `ConstantJoin`: its cartesian product emits each stored right block whole for every left row,
+        /// so a squashed block would make the output blocks larger than `max_joined_block_size_rows`.
+        if ((min_block_size_rows > 0 || min_block_size_bytes > 0) && !typeid_cast<const ConstantJoin *>(join.get()))
         {
             static constexpr size_t serial_build_squash_rows = 8192;
             static constexpr size_t serial_build_squash_bytes = 64 * 1024;
