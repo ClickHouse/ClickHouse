@@ -16,9 +16,12 @@ system stop merges many_mutations;
 select x, y from many_mutations order by x;
 "
 
+# 20 queries of 1000 commands apply the same 20000 commands in one mutation, with 20 mutation entries instead of 20000
+commands=$(yes "update y = y + 1 where 1" | head -n 1000 | paste -sd, -)
+
 job()
 {
-   yes "alter table many_mutations update y = y + 1 where 1;" | head -n 1000 | $CLICKHOUSE_CLIENT --max_execution_time 120 --lock_acquire_timeout 120
+   $CLICKHOUSE_CLIENT --max_execution_time 120 --lock_acquire_timeout 120 -q "alter table many_mutations $commands"
 }
 
 job &
