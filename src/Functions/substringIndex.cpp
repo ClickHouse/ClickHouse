@@ -8,9 +8,13 @@
 #include <Functions/PositionImpl.h>
 #include <Interpreters/Context_fwd.h>
 #include <base/find_symbols.h>
+#include <base/simd.h>
+#include <base/simd_intrinsics.h>
 #include <Common/StringUtils.h>
 #include <Common/UTF8Helpers.h>
 #include <Common/register_objects.h>
+
+#include <bit>
 
 namespace DB
 {
@@ -23,6 +27,167 @@ namespace ErrorCodes
 
 namespace
 {
+
+#if CH_SIMD_X86 || CH_SIMD_ARM
+    /// Compares bytes with one byte, 16 or 64 at once.
+    struct EqualBytes
+    {
+        /// `mask` has `bits_per_byte` bits per equal byte, byte 0 lowest, so the n-th equal byte is found with bit operations
+        /// rather than a loop over the bytes.
+#    if CH_SIMD_X86
+        static constexpr size_t bits_per_byte = 1;
+#    else
+        /// NEON has no instruction that gathers a bit per byte: take a nibble per byte, and one bit of each nibble.
+        static constexpr size_t bits_per_byte = 4;
+#    endif
+
+        UInt8x16 byte;
+#    if CH_SIMD_ARM
+        UInt8x64 byte64;
+#    endif
+
+        explicit EqualBytes(char c)
+            : byte(UInt8x16{} + static_cast<uint8_t>(c))
+#    if CH_SIMD_ARM
+            , byte64(UInt8x64{} + static_cast<uint8_t>(c))
+#    endif
+        {
+        }
+
+        /// The equal bytes among the 16 from `p`.
+        UInt64 mask(const char * p) const
+        {
+            UInt8x16 bytes;
+            SIMD::load(bytes, p);
+#    if CH_SIMD_X86
+            return SIMD::bitMask<16>(SIMD::equal(bytes, byte));
+#    else
+            UInt8x16 equal;
+            SIMD::equal(bytes, byte, equal);
+            return getNibbleMask(equal) & 0x1111111111111111ULL;
+#    endif
+        }
+
+        /// Whether any of the 64 bytes from `p` is equal. On x86, one bit mask of four 16-byte compares: 64-byte vectors
+        /// would make every return of the caller, short strings included, run `vzeroupper`. On AArch64, one minimum across
+        /// the lanes.
+        bool any64(const char * p) const
+        {
+#    if CH_SIMD_X86
+            UInt8x16 any_equal{};
+            for (size_t i = 0; i < 64; i += 16)
+            {
+                UInt8x16 bytes;
+                UInt8x16 equal;
+                SIMD::load(bytes, p + i);
+                SIMD::equal(bytes, byte, equal);
+                any_equal |= equal;
+            }
+            return SIMD::bitMask16(any_equal) != 0;
+#    else
+            UInt8x64 bytes;
+            SIMD::load(bytes, p);
+            return SIMD::anyZero(UInt8x64(bytes ^ byte64));
+#    endif
+        }
+    };
+
+    /// The byte index of the `n`-th lowest set bit of `mask`, counting from 1. `mask` has at least `n` set bits.
+    size_t nthEqualByte(UInt64 mask, UInt64 n)
+    {
+        for (; n > 1; --n)
+            mask &= mask - 1;
+        return static_cast<size_t>(std::countr_zero(mask)) / EqualBytes::bits_per_byte;
+    }
+#endif
+
+    /// The `n`-th occurrence of `c` in [begin, end), counting from 1, or nullptr if there are fewer.
+    const char * findNthByte(const char * begin, const char * end, char c, UInt64 n)
+    {
+#if CH_SIMD_X86 || CH_SIMD_ARM
+        if (end - begin >= 16)
+        {
+            const EqualBytes equal_bytes(c);
+            const char * pos = begin;
+            while (end - pos >= 16)
+            {
+                /// After the first 64 bytes, skip the next 64 at once while they do not contain the byte: a long span without
+                /// it costs one test per 64 bytes.
+                if (pos != begin && (pos - begin) % 64 == 0)
+                {
+                    while (end - pos >= 64 && !equal_bytes.any64(pos))
+                        pos += 64;
+                    if (end - pos < 16)
+                        break;
+                }
+                if (const UInt64 mask = equal_bytes.mask(pos))
+                {
+                    const auto matches = static_cast<UInt64>(std::popcount(mask));
+                    if (matches >= n)
+                        return pos + nthEqualByte(mask, n);
+                    n -= matches;
+                }
+                pos += 16;
+            }
+            /// The last block overlaps the previous one, and its bytes before `pos` are dropped: nothing outside [begin, end) is read.
+            if (pos < end)
+            {
+                const UInt64 mask = equal_bytes.mask(end - 16) >> ((16 - (end - pos)) * EqualBytes::bits_per_byte);
+                if (static_cast<UInt64>(std::popcount(mask)) >= n)
+                    return pos + nthEqualByte(mask, n);
+            }
+            return nullptr;
+        }
+#endif
+        for (const char * pos = begin; pos < end; ++pos)
+            if (*pos == c && --n == 0)
+                return pos;
+        return nullptr;
+    }
+
+    /// The `n`-th occurrence of `c` in [begin, end), counting from 1 from the end, or nullptr if there are fewer.
+    const char * findNthByteFromEnd(const char * begin, const char * end, char c, UInt64 n)
+    {
+#if CH_SIMD_X86 || CH_SIMD_ARM
+        if (end - begin >= 16)
+        {
+            const EqualBytes equal_bytes(c);
+            const char * pos = end;
+            while (pos - begin >= 16)
+            {
+                /// After the last 64 bytes, skip the previous 64 at once while they do not contain the byte.
+                if (pos != end && (end - pos) % 64 == 0)
+                {
+                    while (pos - begin >= 64 && !equal_bytes.any64(pos - 64))
+                        pos -= 64;
+                    if (pos - begin < 16)
+                        break;
+                }
+                pos -= 16;
+                if (const UInt64 mask = equal_bytes.mask(pos))
+                {
+                    const auto matches = static_cast<UInt64>(std::popcount(mask));
+                    if (matches >= n)
+                        return pos + nthEqualByte(mask, matches - n + 1);
+                    n -= matches;
+                }
+            }
+            /// The first block overlaps the next one, and its bytes from `pos` on are dropped: nothing outside [begin, end) is read.
+            if (pos > begin)
+            {
+                const UInt64 mask = equal_bytes.mask(begin) & ((UInt64(1) << ((pos - begin) * EqualBytes::bits_per_byte)) - 1);
+                const auto matches = static_cast<UInt64>(std::popcount(mask));
+                if (matches >= n)
+                    return begin + nthEqualByte(mask, matches - n + 1);
+            }
+            return nullptr;
+        }
+#endif
+        for (const char * pos = end; pos > begin;)
+            if (*--pos == c && --n == 0)
+                return pos;
+        return nullptr;
+    }
 
     class FunctionSubstringIndex final : public IFunction
     {
@@ -116,6 +281,10 @@ namespace
         }
 
     protected:
+        /// The delimiter is one code point. Both searches compare bytes, so a one-byte delimiter is found at the same positions
+        /// by the byte search; a delimiter of several bytes is not ASCII, and needs the searcher.
+        [[nodiscard]] bool needsUTF8Searcher(const String & delim) const { return is_utf8 && delim.size() > 1; }
+
         void vectorVector(
             const ColumnString * str_column,
             const String & delim,
@@ -127,9 +296,7 @@ namespace
             res_data.reserve(str_column->getChars().size() / 2);
             res_offsets.reserve(input_rows_count);
 
-            bool is_actually_utf8 = is_utf8
-                && !(isAllASCII(str_column->getChars().data(), str_column->getChars().size())
-                    && isAllASCII(reinterpret_cast<const UInt8 *>(delim.data()), delim.size()));
+            const bool is_actually_utf8 = needsUTF8Searcher(delim);
             std::unique_ptr<PositionCaseSensitiveUTF8::SearcherInBigHaystack> searcher
                 = is_actually_utf8 ? std::make_unique<PositionCaseSensitiveUTF8::SearcherInBigHaystack>(delim.data(), delim.size()) : nullptr;
 
@@ -159,9 +326,7 @@ namespace
             res_data.reserve(str_column->getChars().size() / 2);
             res_offsets.reserve(input_rows_count);
 
-            bool is_actually_utf8 = is_utf8
-                && !(isAllASCII(str_column->getChars().data(), str_column->getChars().size())
-                    && isAllASCII(reinterpret_cast<const UInt8 *>(delim.data()), delim.size()));
+            const bool is_actually_utf8 = needsUTF8Searcher(delim);
             std::unique_ptr<PositionCaseSensitiveUTF8::SearcherInBigHaystack> searcher
                 = is_actually_utf8 ? std::make_unique<PositionCaseSensitiveUTF8::SearcherInBigHaystack>(delim.data(), delim.size()) : nullptr;
 
@@ -190,9 +355,7 @@ namespace
             res_data.reserve(str.size() * rows / 2);
             res_offsets.reserve(rows);
 
-            bool is_actually_utf8 = is_utf8
-                && !(isAllASCII(reinterpret_cast<const UInt8 *>(str.data()), str.size())
-                    && isAllASCII(reinterpret_cast<const UInt8 *>(delim.data()), delim.size()));
+            const bool is_actually_utf8 = needsUTF8Searcher(delim);
             std::unique_ptr<PositionCaseSensitiveUTF8::SearcherInBigHaystack> searcher
                 = is_actually_utf8 ? std::make_unique<PositionCaseSensitiveUTF8::SearcherInBigHaystack>(delim.data(), delim.size()) : nullptr;
 
@@ -282,20 +445,18 @@ namespace
             if (count == 0)
                 return {};
 
-            const auto * pos = count > 0 ? str_ref.data() : str_ref.data() + str_ref.size() - 1;
-            const auto * end = count > 0 ? str_ref.data() + str_ref.size() : str_ref.data() - 1;
-            int d = count > 0 ? 1 : -1;
-
-            for (; count; pos += d)
+            const char * begin = str_ref.data();
+            const char * end = begin + str_ref.size();
+            if (count > 0)
             {
-                if (pos == end)
-                    return str_ref;
-                if (*pos == delim)
-                    count -= d;
+                const char * pos = findNthByte(begin, end, delim, static_cast<UInt64>(count));
+                return pos ? std::string_view(begin, static_cast<size_t>(pos - begin)) : str_ref;
             }
-            pos -= d;
-            return {
-                d > 0 ? str_ref.data() : pos + 1, static_cast<size_t>(d > 0 ? pos - str_ref.data() : str_ref.data() + str_ref.size() - pos - 1)};
+
+            /// Correct for the minimum Int64 as well.
+            const UInt64 count_from_end = 0 - static_cast<UInt64>(count);
+            const char * pos = findNthByteFromEnd(begin, end, delim, count_from_end);
+            return pos ? std::string_view(pos + 1, static_cast<size_t>(end - pos - 1)) : str_ref;
         }
 
     private:

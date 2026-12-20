@@ -2,7 +2,7 @@
     <!--
         Byte-mode leftPad, rightPad, and substringIndex do not need to inspect whether the input is ASCII.
         The input depends on `number`, so it is a ColumnString and the old paths scan the full input buffer.
-        The UTF-8 queries are controls: their ASCII scan is still needed for byte-path selection.
+        The `leftPadUTF8` query is a control: its ASCII scan is still needed for byte-path selection.
     -->
     <settings>
         <max_threads>1</max_threads>
