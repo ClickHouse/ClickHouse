@@ -27,6 +27,8 @@ public:
     bool replace_access = false;
     bool replace_granted_roles = false;
     bool current_grants = false;
+    /// Access types unknown to this server, found while parsing a stored definition (attach mode).
+    Strings unknown_access_types;
 
     boost::intrusive_ptr<ASTRolesOrUsersSet> grantees;
 

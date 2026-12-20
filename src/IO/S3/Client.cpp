@@ -10,14 +10,15 @@
 #include <boost/algorithm/string/trim.hpp>
 #include <Poco/URI.h>
 #include <aws/core/utils/crypto/Hash.h>
-#include <Poco/MD5Engine.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Stopwatch.h>
 #include <Common/Exception.h>
 #include <Common/Hex.h>
+#include <Common/MD5.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/SipHash.h>
+#include <Common/StringUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <aws/core/Aws.h>
@@ -293,6 +294,29 @@ ProviderType deduceProviderType(std::string_view url)
     return ProviderType::UNKNOWN;
 }
 
+std::optional<S3::URI> getRegionalURIForGlobalEndpoint(
+    std::string_view initial_endpoint, std::string_view bucket, std::string_view region, bool use_virtual_addressing)
+{
+    if (region.empty() || !std::ranges::all_of(region, [](char c) { return isLowerAlphaASCII(c) || isNumericASCII(c) || c == '-'; }))
+        return std::nullopt;
+
+    Poco::URI endpoint{std::string(initial_endpoint)};
+    if (endpoint.getHost() != "s3.amazonaws.com")
+        return std::nullopt;
+    endpoint.setHost(fmt::format("s3.{}.amazonaws.com", region));
+
+    S3::URI result;
+    result.endpoint = endpoint.getScheme() + "://" + endpoint.getAuthority();
+    result.bucket = bucket;
+    result.is_virtual_hosted_style = use_virtual_addressing;
+    result.uri = endpoint;
+    if (use_virtual_addressing)
+        result.uri.setHost(fmt::format("{}.{}", bucket, endpoint.getHost()));
+    else
+        result.uri.setPath(fmt::format("/{}", bucket));
+    return result;
+}
+
 }
 
 Client::Client(
@@ -462,6 +486,45 @@ Model::HeadObjectOutcome Client::HeadObject(HeadObjectRequest & request) const
     return outcome;
 }
 
+template <typename RequestType>
+std::optional<S3::URI> Client::getURIForRequest(const RequestType & request) const
+{
+    const auto & bucket = request.GetBucket();
+    if (auto uri = getURIForBucket(bucket); uri.has_value())
+        return uri;
+
+    auto regional_uri = getRegionalURIForGlobalEndpoint(
+        initial_endpoint, bucket, request.getRegionOverride(), client_settings.use_virtual_addressing);
+    if (!regional_uri)
+        return std::nullopt;
+
+    /// Checks the URL the request is resolved to: the SDK sends a bucket that is not a valid host label path style.
+    const auto & remote_host_filter = client_configuration.remote_host_filter;
+    const Poco::URI regional_endpoint(regional_uri->endpoint);
+    if (!remote_host_filter.isBucketAllowed(regional_endpoint.getHost(), regional_endpoint.getPort(), String(bucket)))
+    {
+        auto resolved_request = request; // NOLINT(performance-unnecessary-copy-initialization): modified by the const overrideURI
+        resolved_request.overrideURI(*regional_uri);
+        auto & endpoint_provider = const_cast<Client &>(*this).accessEndpointProvider();
+        auto resolved = endpoint_provider->ResolveEndpoint(resolved_request.GetEndpointContextParams());
+        if (!resolved.IsSuccess())
+        {
+            LOG_DEBUG(log, "Sending requests for bucket {} to the global endpoint: cannot resolve the regional endpoint: {}",
+                bucket, resolved.GetError().GetMessage());
+            return std::nullopt;
+        }
+        const Poco::URI resolved_url(resolved.GetResult().GetURL().c_str());
+        if (!remote_host_filter.checkURL(resolved_url, /*throw_on_error*/ false))
+        {
+            LOG_DEBUG(log, "Sending requests for bucket {} to the global endpoint: host {} is not allowed by remote_url_allow_hosts",
+                bucket, resolved_url.getHost());
+            return std::nullopt;
+        }
+    }
+
+    return regional_uri;
+}
+
 Model::HeadObjectOutcome Client::headObjectInternal(HeadObjectRequest & request) const
 {
     const auto & bucket = request.GetBucket();
@@ -480,7 +543,7 @@ Model::HeadObjectOutcome Client::headObjectInternal(HeadObjectRequest & request)
         request.overrideRegion(std::move(region));
     }
 
-    if (auto uri = getURIForBucket(bucket); uri.has_value())
+    if (auto uri = getURIForRequest(request); uri.has_value())
         request.overrideURI(std::move(*uri));
 
     auto result = HeadObject(static_cast<const Model::HeadObjectRequest&>(request));
@@ -502,14 +565,16 @@ Model::HeadObjectOutcome Client::headObjectInternal(HeadObjectRequest & request)
     // maybe we detect a correct region
     if (!detect_region)
     {
-        if (auto region = GetErrorMarshaller()->ExtractRegion(error); !region.empty() && region != explicit_region)
+        if (auto region = GetErrorMarshaller()->ExtractRegion(error); !region.empty())
         {
+            /// Also the explicit region: `getURIForRequest` takes the bucket's region from the request.
             request.overrideRegion(region);
-            insertRegionOverride(bucket, region);
+            if (region != explicit_region)
+                insertRegionOverride(bucket, region);
         }
     }
 
-    auto bucket_uri = getURIForBucket(bucket);
+    auto bucket_uri = getURIForRequest(request);
     if (!bucket_uri)
     {
         if (auto maybe_error = updateURIForBucketForHead(bucket); maybe_error.has_value())
@@ -522,7 +587,7 @@ Model::HeadObjectOutcome Client::headObjectInternal(HeadObjectRequest & request)
             request.overrideRegion(std::move(region));
         }
 
-        bucket_uri = getURIForBucket(bucket);
+        bucket_uri = getURIForRequest(request);
         if (!bucket_uri)
         {
             LOG_ERROR(log, "Missing resolved URI for bucket {}, maybe the cache was cleaned", bucket);
@@ -585,10 +650,11 @@ Model::CreateMultipartUploadOutcome Client::CreateMultipartUpload(CreateMultipar
         request, [this](Model::CreateMultipartUploadRequest & req) { return CreateMultipartUpload(req); });
 }
 
-bool Client::isObjectWrittenWithIdempotencyId(
-    const Aws::String & bucket, const Aws::String & key, const Aws::String & idempotency_id, bool warn_if_unproven) const
+bool Client::isWriteAlreadyApplied(
+    const Aws::String & bucket, const Aws::String & key, const Aws::String & idempotency_id, bool warn_if_unproven,
+    const PutObjectRequest * body_only_put) const
 {
-    if (idempotency_id.empty())
+    if (idempotency_id.empty() && !body_only_put)
         return false;
 
     Expect404ResponseScope scope; /// The object is absent whenever the write did not land.
@@ -618,8 +684,29 @@ bool Client::isObjectWrittenWithIdempotencyId(
 
     const auto & metadata = head_outcome.GetResult().GetMetadata();
     auto it = metadata.find(IDEMPOTENCY_ID_METADATA_KEY);
-    if (it != metadata.end() && it->second == idempotency_id)
+    if (!idempotency_id.empty() && it != metadata.end() && it->second == idempotency_id)
         return true;
+
+    if (body_only_put)
+    {
+        /// The HTTP client has read the body to its end, which leaves the stream failed.
+        auto & body = *body_only_put->GetBody();
+        body.clear();
+        body.seekg(0);
+        /// Not the SDK's MD5: it is unavailable under FIPS.
+        MD5Hasher hasher;
+        char chunk[4096];
+        while (const size_t n = static_cast<size_t>(body.read(chunk, sizeof(chunk)).gcount()))
+            hasher.update(chunk, n);
+        const auto digest = hasher.finalize();
+        const auto md5 = Aws::Utils::HashingUtils::HexEncode(
+            Aws::Utils::ByteBuffer(reinterpret_cast<const unsigned char *>(digest.data()), digest.size()));
+        const auto & head = head_outcome.GetResult();
+        /// The ETag of an object written by one PUT is the MD5 of its bytes. S3 quotes it.
+        if (body.eof() && (head.GetETag() == md5 || head.GetETag() == "\"" + md5 + "\"")
+            && head.GetContentType() == body_only_put->GetContentType())
+            return true;
+    }
 
     LOG_IMPL(log, logs_level, priority, "The object at the key is another write's. Key: {}, Bucket: {}", key, bucket);
     return false;
@@ -644,7 +731,7 @@ Model::CompleteMultipartUploadOutcome Client::CompleteMultipartUpload(CompleteMu
         /// A 412 can be an ordinary lost race for the key; an upload id the server no longer has cannot.
         const bool warn_if_unproven = outcome.GetError().GetErrorType() == Aws::S3::S3Errors::NO_SUCH_UPLOAD;
 
-        if (isObjectWrittenWithIdempotencyId(bucket, key, request.getIdempotencyId(), warn_if_unproven))
+        if (isWriteAlreadyApplied(bucket, key, request.getIdempotencyId(), warn_if_unproven))
         {
             LOG_INFO(
                 log,
@@ -697,12 +784,19 @@ Model::PutObjectOutcome Client::PutObject(PutObjectRequest & request) const
         });
 
     /// A replayed conditional PUT fails its own condition; only the stamped id tells that from a lost race.
+    /// A store that does not overwrite objects (Amazon S3 Tables) fails a replayed unconditional PUT too.
     if (!outcome.IsSuccess() && outcome.GetError().GetExceptionName() == "PreconditionFailed")
     {
         const auto & key = request.GetKey();
         const auto & bucket = request.GetBucket();
 
-        if (isObjectWrittenWithIdempotencyId(bucket, key, request.getIdempotencyId(), /* warn_if_unproven= */ false))
+        /// Any other header sets a property of the object: metadata, a condition, encryption, a checksum...
+        const bool body_only = request.GetBody() && client_configuration.extra_headers.empty()
+            && std::ranges::all_of(
+                request.GetRequestSpecificHeaders(), [](const auto & header) { return header.first == "content-length"; });
+
+        if (isWriteAlreadyApplied(
+                bucket, key, request.getIdempotencyId(), /* warn_if_unproven= */ false, body_only ? &request : nullptr))
         {
             LOG_INFO(log, "Object was put by an earlier attempt of this write. Key: {}, Bucket: {}", key, bucket);
             outcome = Aws::S3::Model::PutObjectOutcome(Aws::S3::Model::PutObjectResult());
@@ -802,7 +896,7 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         request.overrideRegion(std::move(region));
     }
 
-    if (auto uri = getURIForBucket(bucket); uri.has_value())
+    if (auto uri = getURIForRequest(request); uri.has_value())
         request.overrideURI(std::move(*uri));
 
 
@@ -873,6 +967,8 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         if (checkIfWrongRegionDefined(bucket, error, new_region))
         {
             request.overrideRegion(new_region);
+            if (auto uri = getURIForRequest(request); uri.has_value())
+                request.overrideURI(std::move(*uri));
             continue;
         }
 
@@ -885,11 +981,15 @@ Client::doRequest(RequestType & request, RequestFn request_fn) const
         // maybe we detect a correct region
         if (!detect_region || is_illegal_constraint_exception)
         {
-            if (auto region = GetErrorMarshaller()->ExtractRegion(error); !region.empty() && region != explicit_region)
+            if (auto region = GetErrorMarshaller()->ExtractRegion(error); !region.empty())
             {
-                LOG_INFO(log, "Detected new region: {}", region);
+                /// Also the explicit region: the endpoint below takes the bucket's region from the request.
                 request.overrideRegion(region);
-                insertRegionOverride(bucket, region);
+                if (region != explicit_region)
+                {
+                    LOG_INFO(log, "Detected new region: {}", region);
+                    insertRegionOverride(bucket, region);
+                }
             }
         }
 
@@ -1513,6 +1613,10 @@ std::unique_ptr<S3::Client> ClientFactory::create( // NOLINT
         credentials_configuration.use_environment_credentials =
             credentials_configuration.use_environment_credentials || (credentials.IsEmpty() && !credentials_configuration.role_arn.empty());
 
+    /// The web identity credentials provider calls STS in the region of this S3 client,
+    /// which `updateSchemeAndRegion` took from the `region` setting or from the endpoint.
+    credentials_configuration.s3_client_region = client_configuration.region;
+
     auto credentials_provider = getCredentialsProvider(client_configuration, credentials, credentials_configuration);
 
     /// Only after the credentials providers have taken their copies of the configuration: their
@@ -1559,7 +1663,7 @@ PocoHTTPClientConfiguration ClientFactory::createClientConfiguration( // NOLINT
 {
     auto context = Context::getGlobalContextInstance();
     chassert(context);
-    auto proxy_configuration_resolver = ProxyConfigurationResolverProvider::get(ProxyConfiguration::protocolFromString(protocol), context->getConfigRef());
+    auto proxy_configuration_resolver = ProxyConfigurationResolverProvider::get(ProxyConfiguration::protocolFromString(protocol), context->getConfigRefSlow());
 
     auto per_request_configuration = [=]{ return proxy_configuration_resolver->resolve(); };
     auto error_report = [=](const ProxyConfiguration & req) { proxy_configuration_resolver->errorReport(req); };
