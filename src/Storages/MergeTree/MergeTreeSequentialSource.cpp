@@ -53,6 +53,7 @@ namespace Setting
 
 namespace MergeTreeSetting
 {
+    extern const MergeTreeSettingsBool cache_temporarily_for_merges;
     extern const MergeTreeSettingsBool force_read_through_cache_for_merges;
 }
 
@@ -72,6 +73,7 @@ public:
         StorageSnapshotPtr storage_snapshot_,
         MergeTreeReadTaskInfoPtr read_task_info_,
         std::optional<MarkRanges> mark_ranges_,
+        std::shared_ptr<std::atomic<size_t>> filtered_rows_count_,
         bool read_with_direct_io_,
         bool allow_remote_fs_prefetch);
 
@@ -89,6 +91,10 @@ protected:
 private:
     void updateRowsToRead(size_t mark_number);
 
+    /// Drops the rows of `columns` whose part-local offset — `begin` for the first row —
+    /// is set in the task's `delete_bitmap`. Returns the surviving row count.
+    size_t applyDeleteBitmapFilter(Columns & columns, UInt64 begin, size_t num_rows);
+
     const MergeTreeData & storage;
     StorageSnapshotPtr storage_snapshot;
     MergeTreeReadTaskInfoPtr read_task_info;
@@ -102,6 +108,10 @@ private:
     MergeTreeReadTask::Readers readers;
     MergeTreeReadersChain readers_chain;
     PatchJoinCachePtr patch_join_cache;
+
+    /// Counter of rows filtered out by this source (rows of a projection part
+    /// whose parent rows were dropped by the merge).
+    std::shared_ptr<std::atomic<size_t>> filtered_rows_count;
 
     /// Should read using direct IO
     bool read_with_direct_io;
@@ -123,6 +133,7 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
     StorageSnapshotPtr storage_snapshot_,
     MergeTreeReadTaskInfoPtr read_task_info_,
     std::optional<MarkRanges> mark_ranges_,
+    std::shared_ptr<std::atomic<size_t>> filtered_rows_count_,
     bool read_with_direct_io_,
     bool allow_remote_fs_prefetch)
     : ISource(std::move(result_header))
@@ -131,6 +142,7 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
     , read_task_info(std::move(read_task_info_))
     , mark_ranges(std::move(mark_ranges_).value_or(MarkRanges{MarkRange(0, read_task_info->data_part_info->getMarksCount())}))
     , mark_cache(storage.getContext()->getMarkCache())
+    , filtered_rows_count(std::move(filtered_rows_count_))
     , read_with_direct_io(read_with_direct_io_)
 {
     const auto data_part = read_task_info->data_part_info->getDataPart();
@@ -167,12 +179,7 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
 
     const auto & context = storage.getContext();
     ReadSettings read_settings = context->getReadSettings();
-    const bool read_if_exists_otherwise_bypass
-        = !(*storage.getSettings())[MergeTreeSetting::force_read_through_cache_for_merges];
-    read_settings.filesystem_cache_settings.read_if_exists_otherwise_bypass = read_if_exists_otherwise_bypass;
-#if ENABLE_DISTRIBUTED_CACHE
-    read_settings.distributed_cache_settings.read_if_exists_otherwise_bypass = read_if_exists_otherwise_bypass;
-#endif
+    setMergeCachePolicy(read_settings, *storage.getSettings());
 
     if (!allow_remote_fs_prefetch)
         read_settings.remote_fs_settings.prefetch = false;
@@ -281,6 +288,8 @@ try
     if (read_result.num_rows > current_rows_to_read)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Read {} rows, more than requested to read: {}", read_result.num_rows, current_rows_to_read);
 
+    const UInt64 chunk_first_row
+        = index_granularity.getMarkStartingRow(current_mark) + index_granularity.getMarkRows(current_mark) - current_rows_to_read;
     current_rows_to_read -= read_result.num_rows;
 
     if (!current_rows_to_read)
@@ -292,6 +301,12 @@ try
     const auto & result_header = getPort().getHeader();
     const auto & reader_header = readers_chain.getSampleBlock();
 
+    size_t num_result_rows = read_result.num_rows;
+
+    /// Rows of a projection part whose parent rows were dropped by the merge are filtered out.
+    /// Empty filter means that all rows survive.
+    IColumn::Filter parent_rows_filter;
+
     Columns result_columns;
     result_columns.reserve(result_header.columns());
 
@@ -301,25 +316,54 @@ try
         auto pos = reader_header.getPositionByName(name);
         auto & result_column = result_columns.emplace_back(std::move(read_result.columns[pos]));
 
-        /// When read_task_info->merged_part_offsets we need to adjust parent part offset in projection because it will
-        /// be different when parent has order by column and merge will change order of rows.
+        /// `_parent_part_offset` of projection parts of different parent parts has to point to the merged parent part.
+        /// If the parent merge concatenates the parent parts, the offset is shifted by the part's starting offset,
+        /// otherwise it is translated by `merged_part_offsets`. A merge of the temporary parts of one rebuilt projection
+        /// has no `merged_part_offsets`: their offsets already point to the new parent part.
         if (read_task_info->merged_part_offsets && read_task_info->data_part_info->isProjectionPart() && name == "_parent_part_offset")
         {
             chassert(read_task_info->merged_part_offsets->isFinalized());
 
-            /// Use `IColumn::mutate` instead of `assumeMutableRef` so the column is cloned
-            /// when it is shared. Mutating a shared column in place is a copy-on-write violation.
+            /// `convertToFullColumnIfSparse` on a non-sparse column returns `getPtr()`, which shares
+            /// the same column. We then need unique ownership to mutate the offset data below, so
+            /// route through `IColumn::mutate`, which clones when shared and is a no-op otherwise.
+            /// Hold the mutable pointer locally so the `assert_cast` below can produce a non-const reference.
             auto mutable_column = IColumn::mutate(result_column->convertToFullColumnIfSparse());
             auto & offset_data = assert_cast<ColumnUInt64 &>(*mutable_column).getData();
-            if (read_task_info->merged_part_offsets->isMappingEnabled())
-            {
-                for (auto & offset : offset_data)
-                    offset = (*read_task_info->merged_part_offsets)[read_task_info->part_index_in_query, offset];
-            }
-            else
+            if (isConcatenatedPartOffsets(read_task_info->merged_part_offsets))
             {
                 for (auto & offset : offset_data)
                     offset += read_task_info->part_starting_offset_in_query;
+            }
+            else if (const auto * offsets_with_drops = typeid_cast<const MergedPartOffsetsWithDrops *>(read_task_info->merged_part_offsets.get()))
+            {
+                size_t num_filtered = 0;
+                parent_rows_filter.assign(offset_data.size(), static_cast<UInt8>(1));
+
+                for (size_t row = 0; row < offset_data.size(); ++row)
+                {
+                    auto new_offset = offsets_with_drops->tryGetNewOffset(read_task_info->part_index_in_query, offset_data[row]);
+                    if (new_offset)
+                    {
+                        offset_data[row] = *new_offset;
+                    }
+                    else
+                    {
+                        parent_rows_filter[row] = 0;
+                        ++num_filtered;
+                    }
+                }
+
+                if (num_filtered == 0)
+                    parent_rows_filter.clear();
+                else
+                    num_result_rows -= num_filtered;
+            }
+            else
+            {
+                const auto & offsets = assert_cast<const MergedPartOffsets &>(*read_task_info->merged_part_offsets);
+                for (auto & offset : offset_data)
+                    offset = offsets[read_task_info->part_index_in_query, offset];
             }
             result_column = std::move(mutable_column);
         }
@@ -331,7 +375,21 @@ try
         result_column = std::move(mutable_column);
     }
 
-    auto result = Chunk(std::move(result_columns), read_result.num_rows);
+    if (!parent_rows_filter.empty())
+    {
+        for (auto & result_column : result_columns)
+            result_column = result_column->filter(parent_rows_filter, num_result_rows);
+
+        if (filtered_rows_count)
+            *filtered_rows_count += read_result.num_rows - num_result_rows;
+    }
+
+    if (read_task_info->delete_bitmap && !read_task_info->delete_bitmap->empty())
+        num_result_rows = applyDeleteBitmapFilter(result_columns, chunk_first_row, num_result_rows);
+
+    /// NOTE: this chunk may have zero rows if all rows were filtered out,
+    /// but it must be returned anyway because an empty chunk finishes the source.
+    auto result = Chunk(std::move(result_columns), num_result_rows);
     /// Part level is useful for next step for merging non-merge tree table
     bool add_part_level = storage.merging_params.mode != MergeTreeData::MergingParams::Ordinary;
 
@@ -346,6 +404,19 @@ catch (...)
     if (!isRetryableException(std::current_exception()) && !isQueryCancellation(std::current_exception()))
         read_task_info->data_part_info->reportBroken();
     throw;
+}
+
+size_t MergeTreeSequentialSource::applyDeleteBitmapFilter(Columns & columns, UInt64 begin, size_t num_rows)
+{
+    IColumn::Filter filter(num_rows, 1);
+    const size_t dead = read_task_info->delete_bitmap->clearInFilter(begin, num_rows, filter.data());
+    if (dead == 0)
+        return num_rows;
+
+    const size_t kept = num_rows - dead;
+    for (auto & column : columns)
+        column = column->filter(filter, kept);
+    return kept;
 }
 
 void MergeTreeSequentialSource::finish()
@@ -381,6 +452,7 @@ Pipe createMergeTreeSequentialSource(
     info->merged_part_offsets = std::move(merged_part_offsets);
     info->part_index_in_query = data_part.part_index_in_query;
     info->part_starting_offset_in_query = data_part.part_starting_offset_in_query;
+    info->delete_bitmap = std::move(data_part.delete_bitmap);
     info->const_virtual_fields.emplace("_part_index", info->part_index_in_query);
     info->const_virtual_fields.emplace("_part_starting_offset", info->part_starting_offset_in_query);
     /// No `SAMPLE` clause reaches this path, so the sample factor is 1 - the same value
@@ -432,6 +504,7 @@ Pipe createMergeTreeSequentialSource(
         storage_snapshot,
         std::move(info),
         std::move(mark_ranges),
+        filtered_rows_count,
         read_with_direct_io,
         allow_remote_fs_prefetch);
 
@@ -491,7 +564,7 @@ public:
     {
     }
 
-    String getName() const override { return fmt::format("ReadFromPart({})", data_part.data_part->name); }
+    [[nodiscard]] String getName() const override { return fmt::format("ReadFromPart({})", data_part.data_part->name); }
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
     {
@@ -540,7 +613,7 @@ public:
         pipeline.init(Pipe(std::move(source)));
     }
 
-    QueryPlanStepPtr clone() const override
+    [[nodiscard]] QueryPlanStepPtr clone() const override
     {
         return std::make_unique<ReadFromPart>(
             type,
@@ -644,6 +717,26 @@ bool canPrefetchInMergeOrMutation(
     }
 
     return estimated_memory <= settings[Setting::filesystem_prefetch_max_memory_usage];
+}
+
+void setMergeCachePolicy(ReadSettings & read_settings, const MergeTreeSettings & storage_settings)
+{
+    const bool read_if_exists_otherwise_bypass = !storage_settings[MergeTreeSetting::force_read_through_cache_for_merges];
+    read_settings.filesystem_cache_settings.read_if_exists_otherwise_bypass = read_if_exists_otherwise_bypass;
+    read_settings.filesystem_cache_settings.cache_temporarily
+        = read_if_exists_otherwise_bypass && storage_settings[MergeTreeSetting::cache_temporarily_for_merges];
+#if ENABLE_DISTRIBUTED_CACHE
+    read_settings.distributed_cache_settings.read_if_exists_otherwise_bypass = read_if_exists_otherwise_bypass;
+#endif
+}
+
+ReadSettings getMergeReadSettings(const ContextPtr & context, const MergeTreeSettings & storage_settings)
+{
+    ReadSettings read_settings = context->getReadSettings();
+    setMergeCachePolicy(read_settings, storage_settings);
+    addThrottler(read_settings.remote_throttler, context->getMergesThrottler());
+    addThrottler(read_settings.local_throttler, context->getMergesThrottler());
+    return read_settings;
 }
 
 }

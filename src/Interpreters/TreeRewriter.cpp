@@ -14,7 +14,7 @@
 #include <Interpreters/ComparisonTupleEliminationVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
-#include <Interpreters/ExpressionActions.h> /// getSmallestColumn()
+#include <Interpreters/ExpressionActions.h> /// getCheapestColumnToRead()
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/GetAggregatesVisitor.h>
 #include <Interpreters/GroupingSetsRewriterVisitor.h>
@@ -210,7 +210,7 @@ struct CustomizeAggregateFunctionsMoveSuffixData
 
     const String & customized_func_suffix;
 
-    String moveSuffixAhead(const String & name) const
+    [[nodiscard]] String moveSuffixAhead(const String & name) const
     {
         auto prefix = name.substr(0, name.size() - customized_func_suffix.size());
 
@@ -910,48 +910,10 @@ ASTs getAggregates(ASTPtr & query, const ASTSelectQuery & select_query)
         if (node.arguments)
         {
             for (auto & arg : node.arguments->children)
-            {
                 assertNoAggregates(arg, "inside another aggregate function");
-                // We also can't have window functions inside aggregate functions,
-                // because the window functions are calculated later.
-                assertNoWindows(arg, "inside an aggregate function");
-            }
         }
     }
     return data.aggregates;
-}
-
-ASTs getWindowFunctions(ASTPtr & query, const ASTSelectQuery & select_query)
-{
-    /// There can not be window functions inside the WHERE, PREWHERE and HAVING
-    if (select_query.having())
-        assertNoWindows(select_query.having(), "in HAVING");
-    if (select_query.where())
-        assertNoWindows(select_query.where(), "in WHERE");
-    if (select_query.prewhere())
-        assertNoWindows(select_query.prewhere(), "in PREWHERE");
-    if (select_query.window())
-        assertNoWindows(select_query.window(), "in WINDOW");
-
-    GetAggregatesVisitor::Data data;
-    GetAggregatesVisitor(data).visit(query);
-
-    /// Window functions cannot be inside aggregates or other window functions.
-    /// Aggregate functions can be inside window functions because they are
-    /// calculated earlier.
-    for (const ASTPtr & ast : data.window_functions)
-    {
-        const ASTFunction & node = typeid_cast<const ASTFunction &>(*ast);
-
-        if (node.arguments)
-            for (auto & arg : node.arguments->children)
-                assertNoWindows(arg, "inside another window function");
-
-        if (node.window_definition)
-            assertNoWindows(node.window_definition, "inside window definition");
-    }
-
-    return data.window_functions;
 }
 
 class MarkTupleLiteralsAsLegacyData
@@ -1155,39 +1117,9 @@ bool TreeRewriterResult::collectUsedColumns(const ASTPtr & query, bool is_select
         /// You need to read at least one column to find the number of rows.
         /// We will find a column with minimum <compressed_size, type_size, uncompressed_size>.
         /// Because it is the column that is cheapest to read.
-        struct ColumnSizeTuple
-        {
-            size_t compressed_size;
-            size_t type_size;
-            size_t uncompressed_size;
-            String name;
-
-            bool operator<(const ColumnSizeTuple & that) const
-            {
-                return std::tie(compressed_size, type_size, uncompressed_size)
-                    < std::tie(that.compressed_size, that.type_size, that.uncompressed_size);
-            }
-        };
-
-        std::vector<ColumnSizeTuple> columns;
-        if (storage)
-        {
-            auto column_sizes = storage->getColumnSizes();
-            for (const auto & source_column : columns_for_fallback)
-            {
-                auto c = column_sizes.find(source_column.name);
-                if (c == column_sizes.end())
-                    continue;
-                size_t type_size = source_column.type->haveMaximumSizeOfValue() ? source_column.type->getMaximumSizeOfValueInMemory() : 100;
-                columns.emplace_back(ColumnSizeTuple{c->second.data_compressed, type_size, c->second.data_uncompressed, source_column.name});
-            }
-        }
-
-        if (!columns.empty())
-            required.insert(std::min_element(columns.begin(), columns.end())->name);
-        else if (!columns_for_fallback.empty())
-            /// If we have no information about columns sizes, choose a column of minimum size of its data type.
-            required.insert(ExpressionActions::getSmallestColumn(columns_for_fallback).name);
+        if (!columns_for_fallback.empty())
+            required.insert(ExpressionActions::getCheapestColumnToRead(
+                columns_for_fallback, storage ? storage->getColumnSizes() : IStorage::ColumnSizeByName{}).name);
     }
     else if (is_select && storage_snapshot && !columns_context.has_array_join)
     {
@@ -1583,8 +1515,6 @@ TreeRewriterResultPtr TreeRewriter::analyzeSelect(
         collectJoinedColumns(*result.analyzed_join, *table_join_ast, tables_with_columns, result.aliases, getContext());
 
     result.aggregates = getAggregates(query, *select_query);
-    result.window_function_asts = getWindowFunctions(query, *select_query);
-    result.expressions_with_window_function = getExpressionsWithWindowFunctions(query);
 
     result.collectUsedColumns(query, true);
 
@@ -1621,8 +1551,6 @@ TreeRewriterResultPtr TreeRewriter::analyzeSelect(
                 TreeOptimizer::optimizeGroupByFunctionKeys(select_query);
 
             result.aggregates = getAggregates(query, *select_query);
-            result.window_function_asts = getWindowFunctions(query, *select_query);
-            result.expressions_with_window_function = getExpressionsWithWindowFunctions(query);
             result.collectUsedColumns(query, true);
         }
     }

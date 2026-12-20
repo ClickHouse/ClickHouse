@@ -43,6 +43,11 @@ extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 namespace
 {
 
+ASTPtr parseCodec(const String & codec)
+{
+    ParserCodec codec_parser;
+    return parseQuery(codec_parser, "(" + codec + ")", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+}
 
 struct AggregationFunctionEstimateCompressionRatioData
 {
@@ -53,8 +58,7 @@ struct AggregationFunctionEstimateCompressionRatioData
 
     [[maybe_unused]] ~AggregationFunctionEstimateCompressionRatioData()
     {
-        /// Real cancellation can happen only in case of exception
-        /// In other cases the data will be read via finalizeAndGetSizes()
+        /// Only insertResultInto finalizes the calculator: serialize and merge read the sizes of an open one.
         if (calculator)
             calculator->cancel();
     }
@@ -73,17 +77,14 @@ private:
     {
         Data & data_ref = data(place);
 
-        /// When aggregating on windows transformed columns, the function WindowTransform::appendChunk
-        /// calls updateAggregationState + writeOutCurrentRow in a loop.
-        /// writeOutCurrentRow finalizes the buffer to flush and compute sizes, but doesn't deletes it.
-        /// Ideally on finalized buffers we could "reinitialize" without reconstructing the whole object buffer.
-        if (!data_ref.calculator || data_ref.calculator->isFinalized())
+        if (!data_ref.calculator)
             data_ref.calculator = std::make_unique<CompressedSizeCalculator>(
                 getCodecOrDefault(),
                 roundCompressBlockSizeToWholeValues(block_size_bytes.value_or(DBMS_DEFAULT_BUFFER_SIZE), *argument_types[0]));
     }
 
-    std::pair<UInt64, UInt64> finalizeAndGetSizes(ConstAggregateDataPtr __restrict place) const
+    /// Does not modify the state: serialize and merge may read one shared state from several threads at once.
+    std::pair<UInt64, UInt64> getSizes(ConstAggregateDataPtr __restrict place) const
     {
         const Data & data_ref = data(place);
 
@@ -92,8 +93,6 @@ private:
 
         if (data_ref.calculator)
         {
-            data_ref.calculator->finalize();
-
             uncompressed_size += data_ref.calculator->getUncompressedBytes();
             compressed_size += data_ref.calculator->getCompressedBytes();
         }
@@ -105,9 +104,7 @@ private:
     {
         if (codec.has_value())
         {
-            ParserCodec codec_parser;
-            auto ast
-                = parseQuery(codec_parser, "(" + codec.value() + ")", 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+            auto ast = parseCodec(codec.value());
             /// The aggregate compresses the serialized values directly, so a declarative codec would measure nothing.
             CompressionCodecFactory::instance().checkCodecChainIsNotDeclarative(ast);
             return CompressionCodecFactory::instance().get(ast, argument_types[0]);
@@ -116,6 +113,12 @@ private:
     }
 
 public:
+    void checkAllowedBySettings(const Settings & settings) const override
+    {
+        if (codec.has_value())
+            CompressionCodecFactory::instance().checkCodecChainIsEnabled(parseCodec(codec.value()), CodecValidationSettings(settings));
+    }
+
     [[maybe_unused]] explicit AggregateFunctionEstimateCompressionRatio(
         const DataTypes & arguments, const Array & params, std::optional<String> codec_, std::optional<UInt64> block_size_bytes_)
         : IAggregateFunctionDataHelper(arguments, params, createResultType())
@@ -128,7 +131,7 @@ public:
 
     String getName() const override { return "estimateCompressionRatio"; }
 
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeFloat64>(); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeFloat64>(); }
 
     bool allocatesMemoryInArena() const override { return false; }
 
@@ -142,7 +145,7 @@ public:
         SerializationInfoPtr info = type_ptr->getSerializationInfo(*column);
         SerializationPtr type_serialization_ptr = type_ptr->getSerialization(*info);
 
-        type_serialization_ptr->serializeBinary(*column, row_num, *data(place).calculator, {});
+        type_serialization_ptr->serializeBinary(*column, row_num, *data(place).calculator, getDefaultFormatSettings());
     }
 
     void addBatchSparseSinglePlace(
@@ -186,7 +189,7 @@ public:
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
-        auto [uncompressed_size, compressed_size] = finalizeAndGetSizes(rhs);
+        auto [uncompressed_size, compressed_size] = getSizes(rhs);
 
         data(place).merged_uncompressed_size += uncompressed_size;
         data(place).merged_compressed_size += compressed_size;
@@ -194,7 +197,7 @@ public:
 
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t>) const override
     {
-        auto [uncompressed_size, compressed_size] = finalizeAndGetSizes(place);
+        auto [uncompressed_size, compressed_size] = getSizes(place);
 
         writeVarUInt(uncompressed_size, buf);
         writeVarUInt(compressed_size, buf);
@@ -208,7 +211,11 @@ public:
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
     {
-        auto [uncompressed_size, compressed_size] = finalizeAndGetSizes(place);
+        /// Finalized here because the reset below must not destroy an open buffer.
+        if (data(place).calculator)
+            data(place).calculator->finalize();
+
+        auto [uncompressed_size, compressed_size] = getSizes(place);
 
         /// Persist finalized sizes so the next add()/resetCalculatorIfNeeded() cycle
         /// preserves all previously accumulated data. Without this, window functions
