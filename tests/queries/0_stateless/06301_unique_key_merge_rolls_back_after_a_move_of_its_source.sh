@@ -62,3 +62,4 @@ $CLIENT -q "SELECT count() FROM system.part_log
     AND event_type = 'MergePartsStart'"
 $CLIENT -q "SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active ORDER BY name"
 $CLIENT -q "SELECT count(), uniqExact(k) FROM t"
+$CLIENT -q "DROP TABLE t"
