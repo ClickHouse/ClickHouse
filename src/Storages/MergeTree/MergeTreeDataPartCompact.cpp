@@ -224,8 +224,7 @@ void MergeTreeDataPartCompact::loadIndexGranularity()
     catch (...)
     {
         /// Compact parts keep all marks in a single "data" marks file.
-        throwIfMarksFileMissing(
-            getDataPartStorage(), checksums, getColumns(), name, index_granularity_info.getMarksFilePath(DATA_FILE_NAME));
+        throwIfMarksFileMissing(getDataPartStorage(), checksums, name, index_granularity_info.getMarksFilePath(DATA_FILE_NAME));
         throw;
     }
 }

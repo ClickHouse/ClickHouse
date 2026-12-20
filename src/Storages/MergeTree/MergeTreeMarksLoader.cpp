@@ -2,8 +2,6 @@
 #include <Compression/CompressedReadBufferFromFile.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
-#include <IO/WriteBufferFromString.h>
-#include <IO/Operators.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -219,7 +217,6 @@ MarkCache::MappedPtr MergeTreeMarksLoader::loadMarksImpl()
         throwIfMarksFileMissing(
             *data_part_storage,
             data_part_reader->getChecksums(),
-            data_part_reader->getColumns(),
             data_part_reader->getPartName(),
             mrk_path);
     };
@@ -518,57 +515,20 @@ std::future<MarkCache::MappedPtr> MergeTreeMarksLoader::loadMarksAsync()
 void throwIfMarksFileMissing(
     const IDataPartStorage & data_part_storage,
     const MergeTreeDataPartChecksums & checksums,
-    const NamesAndTypesList & columns,
     const String & part_name,
     const String & mrk_path)
 {
     if (data_part_storage.existsFile(mrk_path))
         return;
 
-    const bool listed_in_checksums = checksums.files.contains(mrk_path);
-
-    WriteBufferFromOwnString checksums_files;
-    for (const auto & [name, _] : checksums.files)
-    {
-        if (checksums_files.count())
-            checksums_files << ", ";
-        checksums_files << name;
-    }
-
-    WriteBufferFromOwnString on_disk_files;
-    try
-    {
-        for (auto it = data_part_storage.iterate(); it->isValid(); it->next())
-        {
-            if (on_disk_files.count())
-                on_disk_files << ", ";
-            on_disk_files << it->name();
-        }
-    }
-    catch (...)
-    {
-        on_disk_files << "<failed to list directory: " << getCurrentExceptionMessage(false) << ">";
-    }
-
-    /// The listings name every column of the part, and the exception can reach a user who may see only some of them.
-    LOG_ERROR(
-        getLogger("MergeTreeMarksLoader"),
-        "Marks file '{}' is missing in part '{}' at '{}'. Part columns: [{}]. Checksums files: [{}]. Files on disk: [{}].",
-        mrk_path,
-        part_name,
-        data_part_storage.getFullPath(),
-        columns.toString(),
-        checksums_files.str(),
-        on_disk_files.str());
-
+    /// No listing of the part's columns or files: the message can reach a user who may see only some of the columns.
     throw Exception(
         ErrorCodes::NO_FILE_IN_DATA_PART,
-        "Marks file '{}' does not exist on disk in part '{}' at '{}'. The file is {} in the part's checksums. "
-        "The files of the part are listed in the server log.",
+        "Marks file '{}' does not exist on disk in part '{}' at '{}'. The file is {} in the part's checksums.",
         mrk_path,
         part_name,
         data_part_storage.getFullPath(),
-        listed_in_checksums ? "listed" : "NOT listed");
+        checksums.files.contains(mrk_path) ? "listed" : "NOT listed");
 }
 
 void addMarksToCache(const IMergeTreeDataPart & part, const PlainMarksByName & cached_marks, MarkCache * mark_cache)

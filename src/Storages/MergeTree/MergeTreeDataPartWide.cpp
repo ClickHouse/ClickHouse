@@ -449,8 +449,7 @@ void MergeTreeDataPartWide::loadIndexGranularity()
     catch (...)
     {
         /// index_granularity_info may have been adjusted inside the impl, so the path is recomputed here.
-        throwIfMarksFileMissing(
-            getDataPartStorage(), checksums, getColumns(), name, index_granularity_info.getMarksFilePath(*any_column_filename));
+        throwIfMarksFileMissing(getDataPartStorage(), checksums, name, index_granularity_info.getMarksFilePath(*any_column_filename));
         throw;
     }
 }

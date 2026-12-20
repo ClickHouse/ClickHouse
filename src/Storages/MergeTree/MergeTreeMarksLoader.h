@@ -102,14 +102,13 @@ struct MergeTreeSettings;
 class IDataPartStorage;
 struct MergeTreeDataPartChecksums;
 
-/// If a marks file expected by a part is missing on disk, logs the part's columns and its checksums and
-/// on-disk listings, then throws a typed NO_FILE_IN_DATA_PART naming the part, the file and whether it is
-/// listed in the checksums. Returns (no throw) when the file is actually present. Call only from the error
-/// path of a marks read so a successful load pays nothing and a file vanishing mid-read is still diagnosed.
+/// If a marks file expected by a part is missing on disk, throws a typed NO_FILE_IN_DATA_PART naming the part,
+/// the file and whether it is listed in the checksums. Returns (no throw) when the file is actually present.
+/// Call only from the error path of a marks read so a successful load pays nothing and a file vanishing
+/// mid-read is still diagnosed.
 void throwIfMarksFileMissing(
     const IDataPartStorage & data_part_storage,
     const MergeTreeDataPartChecksums & checksums,
-    const NamesAndTypesList & columns,
     const String & part_name,
     const String & mrk_path);
 
