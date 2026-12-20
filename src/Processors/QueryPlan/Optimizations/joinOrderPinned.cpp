@@ -30,6 +30,7 @@
 namespace ProfileEvents
 {
     extern const Event JoinOrderPinsApplied;
+    extern const Event JoinOrderPinsNotApplied;
     extern const Event JoinOrderImportedRelationsApplied;
 }
 
@@ -507,6 +508,9 @@ DPJoinEntryPtr tryBuildPinnedJoinOrder(QueryGraph & query_graph)
     std::ranges::sort(graph_leaves);
     names_repeat |= std::ranges::adjacent_find(graph_leaves) != graph_leaves.end();
 
+    /// Whether an order names all tables of the graph: then it was meant for the graph, and the graph without an order is
+    /// worth a warning.
+    bool graph_is_named = false;
     std::string_view all_orders = parameter->second;
     while (!all_orders.empty())
     {
@@ -518,6 +522,7 @@ DPJoinEntryPtr tryBuildPinnedJoinOrder(QueryGraph & query_graph)
 
         /// The order can name a larger join than this graph (the query split it): take its part with these tables.
         const auto order = OrderParser(order_text).parse();
+        graph_is_named |= std::ranges::includes(leafNames(*order), graph_leaves);
         /// Copies of a CTE make graphs with the same tables; an order of another copy can group them otherwise.
         const OrderNode * subtree = findSubtree(*order, graph_leaves);
         if (!subtree || !hasRelationsAsSubtrees(*subtree, relation_of_leaves))
@@ -545,6 +550,18 @@ DPJoinEntryPtr tryBuildPinnedJoinOrder(QueryGraph & query_graph)
         ProfileEvents::increment(ProfileEvents::JoinOrderPinsApplied);
         LOG_DEBUG(getJoinOrderOptimizerLogger(), "Join order from `{}`: {}", CascadesParams::JOIN_ORDER, order_text);
         return result;
+    }
+    if (graph_is_named)
+    {
+        ProfileEvents::increment(ProfileEvents::JoinOrderPinsNotApplied);
+        VectorWithMemoryTracking<String> relations;
+        for (size_t relation = 0; relation < query_graph.relation_stats.size(); ++relation)
+            relations.push_back(relationName(query_graph, relation));
+        LOG_WARNING(getJoinOrderOptimizerLogger(),
+            "No order of `{}` can be built from the join graph of the relations [{}], although an order names all of its "
+            "tables: the tables of the graph must be one part of the order, and each relation one part of that. The search "
+            "chooses the order of this graph",
+            CascadesParams::JOIN_ORDER, fmt::join(relations, "], ["));
     }
     return nullptr;
 }

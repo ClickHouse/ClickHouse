@@ -610,6 +610,7 @@
     M(JoinOrderImportedRelationsApplied, "Number of relations of join graphs whose estimates came from the `relations` of the `_internal_cascades_statistics` query parameter.", ValueType::Number) \
     M(PrewhereOrderPinsApplied, "Number of reads whose PREWHERE conditions and their order came from the `_internal_prewhere_order` query parameter.", ValueType::Number) \
     M(JoinOrderPinsApplied, "Number of join graphs whose order came from the `_internal_join_order` query parameter instead of the search.", ValueType::Number) \
+    M(JoinOrderPinsNotApplied, "Number of join graphs whose tables an order of the `_internal_join_order` query parameter names, but whose relations no such order keeps together, so the search chose their order.", ValueType::Number) \
     M(CascadesPlansPinned, "Number of Cascades plans built with pins from the `_internal_cascades_choose` query parameter.", ValueType::Number) \
     M(CascadesPlansNotPinned, "Number of Cascades plans built while the `_internal_cascades_choose` query parameter was set but had no pins for the plan.", ValueType::Number) \
     M(CascadesImportedStatisticsApplied, "Number of Cascades memo groups whose statistics came from the `_internal_cascades_statistics` query parameter instead of the derivation.", ValueType::Number) \

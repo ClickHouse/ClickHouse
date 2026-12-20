@@ -55,6 +55,19 @@ SELECT count(), sum(cd_a.k)
 FROM cd_a JOIN cd_d ON cd_a.k = cd_d.k
 WHERE EXISTS (SELECT 1 FROM cd_b JOIN cd_c ON cd_b.k = cd_c.k WHERE cd_b.k = cd_a.k); -- { serverError BAD_ARGUMENTS }
 
+-- With a limit on the size of a join the semi join stays out of the graph, so no graph can be built in the given order.
+-- The order names all tables of the graphs, so `JoinOrderPinsNotApplied` counts them and the search chooses their order.
+SELECT 'Semi join, outside the join graph';
+SET param__internal_join_order = '((cd_a ⋈ cd_b) ⋈ cd_c) ⋈ cd_d';
+SELECT count(), sum(cd_a.k)
+FROM cd_a JOIN cd_d ON cd_a.k = cd_d.k
+WHERE EXISTS (SELECT 1 FROM cd_b JOIN cd_c ON cd_b.k = cd_c.k WHERE cd_b.k = cd_a.k)
+SETTINGS max_rows_in_join = 1000000000, log_comment = '06319_not_applied', send_logs_level = 'error';
+SYSTEM FLUSH LOGS query_log;
+SELECT ProfileEvents['JoinOrderPinsNotApplied'] > 0, ProfileEvents['JoinOrderPinsApplied']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND log_comment = '06319_not_applied' AND type = 'QueryFinish';
+
 SELECT 'Without a pin';
 SET param__internal_join_order = '';
 SELECT count(), sum(bc.bv), sum(bc.cv)

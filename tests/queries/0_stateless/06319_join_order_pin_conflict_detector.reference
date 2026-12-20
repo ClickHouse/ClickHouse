@@ -94,6 +94,9 @@ Aggregating
                Output: k
 25	300
 Semi join, before the inner join of its side
+Semi join, outside the join graph
+25	300
+1	0
 Without a pin
 80	300	300
 25	300
