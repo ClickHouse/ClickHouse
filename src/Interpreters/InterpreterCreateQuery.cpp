@@ -2604,6 +2604,11 @@ void InterpreterCreateQuery::rewriteTableFunctionToTableEngine(ASTCreateQuery & 
         || !getContext()->getServerSettings()[ServerSetting::create_table_as_table_function_with_engine])
         return;
 
+    /// A catalog database does not record an engine with arguments. An `ON CLUSTER` initiator may not have the database.
+    auto database = DatabaseCatalog::instance().tryGetDatabase(create.getDatabase());
+    if (!database || database->isDatalakeCatalog())
+        return;
+
     /// A copy is parsed, because parsing may change the arguments.
     auto table_function = TableFunctionFactory::instance().get(
         create.as_table_function->clone(), getContext(), /*is_replayed_definition=*/ false, /*creates_table=*/ true);
@@ -2615,6 +2620,9 @@ void InterpreterCreateQuery::rewriteTableFunctionToTableEngine(ASTCreateQuery & 
     /// The engine refuses a column `TTL` and subcolumn codecs; a copy `AS` a table or a structure argument may have them.
     if (properties.columns_copied_from_as_table || properties.columns_inferred_from_table_function)
     {
+        /// With a column list an `Iceberg` or `DeltaLake` engine may create the table in the storage. Without one it reads the columns of the existing table.
+        if (table_function->tableEngineReadsColumnsFromSource())
+            properties.columns = {};
         properties.columns.clearColumnTTLs();
         properties.columns.clearSubcolumnCodecs();
         create.columns_list->setOrReplace(create.columns_list->columns, formatColumns(properties.columns));

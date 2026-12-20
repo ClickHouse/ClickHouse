@@ -162,6 +162,10 @@ public:
     /// `columns_inferred_from_this_call`: the query has no column list, so the table's columns are the structure of this call.
     virtual ASTPtr getTableEngineDefinition(bool /*columns_inferred_from_this_call*/) const { return nullptr; }
 
+    /// Whether the engine of `getTableEngineDefinition` has to read the columns itself: with a column list it may create
+    /// the table in the storage (`Iceberg`, `DeltaLake`).
+    virtual bool tableEngineReadsColumnsFromSource() const { return false; }
+
     /// The function sets the expression of `INSERT INTO FUNCTION ... PARTITION BY`.
     /// Only the interpreter of `INSERT INTO FUNCTION` calls it.
     void setPartitionBy(const ASTPtr & partition_by_) { partition_by = partition_by_; }

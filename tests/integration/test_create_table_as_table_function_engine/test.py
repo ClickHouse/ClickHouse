@@ -25,6 +25,13 @@ nodes = (node_on, node_off)
 ENGINE_FORM = "ENGINE = Merge('default', '^src_')"
 FUNCTION_FORM = "AS merge('default', '^src_')"
 
+ICEBERG_PATH = "/var/lib/clickhouse/user_files/ice_3b/"
+DELTA_PATH = "/var/lib/clickhouse/user_files/delta_3b/"
+DELTA_SETTINGS = {
+    "allow_delta_lake_create_table": 1,
+    "allow_delta_lake_writes": 1,
+}
+
 
 @pytest.fixture(scope="module", autouse=True)
 def started_cluster():
@@ -114,6 +121,100 @@ def test_replicated_database(started_cluster):
 
     for node in nodes:
         node.query("DROP DATABASE rdb SYNC")
+
+
+def test_iceberg_reads_existing_table(started_cluster):
+    for node in nodes:
+        node.query("DROP DATABASE IF EXISTS rdb SYNC")
+        node.query("DROP TABLE IF EXISTS default.t_ice SYNC")
+        node.query("DROP TABLE IF EXISTS default.ice_src SYNC")
+        node.exec_in_container(["bash", "-c", f"rm -rf {ICEBERG_PATH}"], user="root")
+        node.query(
+            f"CREATE TABLE default.ice_src (x Int64) ENGINE = IcebergLocal('{ICEBERG_PATH}', 'Parquet')"
+        )
+
+    def check(table):
+        for node in nodes:
+            create = show_create(node, table)
+            assert "ENGINE = IcebergLocal(" in create
+            assert "`x` Int64" in create
+
+    # No host gets a column list: each one reads the columns of the Iceberg table that it has, and creates nothing.
+    node_on.query(
+        f"CREATE TABLE default.t_ice ON CLUSTER c AS icebergLocal('{ICEBERG_PATH}', 'Parquet')"
+    )
+    check("default.t_ice")
+
+    zookeeper_path = f"/test/rdb_{uuid.uuid4()}"
+    node_on.query(
+        f"CREATE DATABASE rdb ENGINE = Replicated('{zookeeper_path}', 's1', 'r_on')"
+    )
+    node_off.query(
+        f"CREATE DATABASE rdb ENGINE = Replicated('{zookeeper_path}', 's1', 'r_off')"
+    )
+
+    node_on.query(f"CREATE TABLE rdb.t_ice AS icebergLocal('{ICEBERG_PATH}', 'Parquet')")
+    node_off.query("SYSTEM SYNC DATABASE REPLICA rdb")
+    check("rdb.t_ice")
+
+    node_on.query("DROP TABLE default.t_ice ON CLUSTER c SYNC")
+    for node in nodes:
+        node.query("DROP DATABASE rdb SYNC")
+        node.query("DROP TABLE default.ice_src SYNC")
+        node.exec_in_container(["bash", "-c", f"rm -rf {ICEBERG_PATH}"], user="root")
+
+
+def test_delta_lake_host_does_not_write(started_cluster):
+    node_on.query("DROP TABLE IF EXISTS default.t_delta ON CLUSTER c SYNC")
+    node_on.query("DROP TABLE IF EXISTS default.delta_src SYNC")
+    for node in nodes:
+        node.exec_in_container(["bash", "-c", f"rm -rf {DELTA_PATH}"], user="root")
+
+    # Only `node_on` has the Delta Lake table.
+    node_on.query(
+        f"CREATE TABLE default.delta_src (id Int32, name String) ENGINE = DeltaLakeLocal('{DELTA_PATH}', Parquet)",
+        settings=DELTA_SETTINGS,
+    )
+    node_on.query(
+        "INSERT INTO default.delta_src VALUES (1, 'a')", settings=DELTA_SETTINGS
+    )
+
+    # The settings of the query reach `node_off`. With a column list, they would let it write a new table.
+    _, error = node_on.query_and_get_answer_with_error(
+        f"CREATE TABLE default.t_delta ON CLUSTER c AS deltaLakeLocal('{DELTA_PATH}')",
+        settings=DELTA_SETTINGS,
+    )
+
+    assert "ENGINE = DeltaLakeLocal(" in show_create(node_on, "default.t_delta")
+    node_off.exec_in_container(
+        ["bash", "-c", f"test ! -e {DELTA_PATH}_delta_log"], user="root"
+    )
+    assert "node_off" in error
+
+    node_on.query("DROP TABLE IF EXISTS default.t_delta ON CLUSTER c SYNC")
+    node_on.query("DROP TABLE default.delta_src SYNC")
+    for node in nodes:
+        node.exec_in_container(["bash", "-c", f"rm -rf {DELTA_PATH}"], user="root")
+
+
+def test_on_cluster_initiator_without_database(started_cluster):
+    for node in nodes:
+        node.query("DROP DATABASE IF EXISTS db3b SYNC")
+    node_off.query("CREATE DATABASE db3b")
+
+    # `node_on` does not have the database, so it does not know its engine: it sends the query as written.
+    error = node_on.query_and_get_error(
+        "CREATE TABLE db3b.t_null ON CLUSTER c AS null('x UInt8')"
+    )
+    assert "UNKNOWN_DATABASE" in error
+
+    create = node_off.query_with_retry(
+        "SHOW CREATE TABLE db3b.t_null FORMAT TSVRaw", retry_count=120, sleep_time=0.5
+    )
+    assert "AS `null`(" in create
+    assert "ENGINE" not in create
+
+    node_off.query("DROP DATABASE db3b SYNC")
 
 
 def test_table_engine_grant(started_cluster):

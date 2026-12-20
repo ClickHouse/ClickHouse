@@ -660,7 +660,7 @@ Changing this setting affects only tables created afterwards; the stored definit
 </Note>
 )", 0)  \
     DECLARE(Bool, create_table_as_table_function_with_engine, true, R"(
-If true, a new `CREATE TABLE t AS f(...)` query is stored as `CREATE TABLE t (columns) ENGINE = E(...)`, where `E` is the table engine of the table function `f`. This applies to the table functions `merge`, `null`, `generateRandom`, `dictionary`, `url`, `s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage`, `hdfs`, `file`, `redis`, `jdbc`, `odbc`, `elasticsearch`, `arrowFlight` and `bigquery`. The arguments are evaluated once, by the server that receives the query. The other hosts of `ON CLUSTER` and the other replicas of a `Replicated` database get the rewritten query.
+If true, a new `CREATE TABLE t AS f(...)` query is stored as `CREATE TABLE t (columns) ENGINE = E(...)`, where `E` is the table engine of the table function `f`. This applies to the table functions `merge`, `null`, `generateRandom`, `dictionary`, `url`, `s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage`, `hdfs`, `file`, `redis`, `jdbc`, `odbc`, `elasticsearch`, `arrowFlight`, `bigquery`, `iceberg`, `icebergS3`, `icebergAzure`, `icebergHDFS`, `icebergLocal`, `deltaLake`, `deltaLakeS3`, `deltaLakeAzure`, `deltaLakeLocal` and `hudi`. The arguments are evaluated once, by the server that receives the query. The other hosts of `ON CLUSTER` and the other replicas of a `Replicated` database get the rewritten query.
 
 For `null`, `generateRandom` and `dictionary`, a query with a column list, and a copy `AS` such a table, is stored as written.
 
@@ -669,6 +669,8 @@ For `url`, `s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage` and `hdfs`, the engine
 For `file`, the engine is `File(format, path[, compression])`. A query with a column list, an array of paths, a file of the `Distributed` format, and a file descriptor (`clickhouse-local`) is stored as written.
 
 For `redis`, the engine is `Redis(host:port[, db_index[, password[, pool_size]]]) PRIMARY KEY key`. For `jdbc` and `odbc`, it is `JDBC` or `ODBC(datasource, external_database, external_table)`. For `elasticsearch`, `arrowFlight` and `bigquery`, the engine (`Elasticsearch`, `ArrowFlight`, `BigQuery`) takes the same arguments, `elasticsearch` without `structure` and with its `SETTINGS` as the `SETTINGS` of the table. For these, a query with a column list, `jdbc` and `odbc` over a named collection, and a named collection with a key that is set to an expression is stored as written.
+
+For the `iceberg*`, `deltaLake*` and `hudi` functions, the engine (`Iceberg*`, `DeltaLake*`, `Hudi`) takes the same arguments without `structure`. An `Iceberg` or `DeltaLake` table reads its columns from the existing table when it is created. For these, a query with a column list, a call with `SETTINGS`, an `iceberg*` or `deltaLake*` call with a `structure`, a session that reads a change data feed (`delta_lake_snapshot_start_version`), a table in a `DataLakeCatalog` database or in a database that this server does not have (`ON CLUSTER`), and every `paimon*` call is stored as written.
 
 If false, the query is stored as written.
 

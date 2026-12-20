@@ -1,0 +1,29 @@
+--- the definitions
+t_ice	IcebergLocal	CREATE TABLE db.t_ice (`id` Int64, `s` String) ENGINE = IcebergLocal(\'DIR/\', \'Parquet\')
+t_ice_auto	IcebergLocal	CREATE TABLE db.t_ice_auto (`id` Int64, `s` String) ENGINE = IcebergLocal(\'DIR/\', \'Parquet\')
+t_ice_cdf	Proxy	CREATE TABLE db.t_ice_cdf (`id` Int64, `s` String) AS icebergLocal(\'DIR/\', \'Parquet\')
+t_ice_copy	Proxy	CREATE TABLE db.t_ice_copy (`id` Int64, `s` String) AS icebergLocal(\'DIR/\', \'Parquet\')
+t_ice_list	Proxy	CREATE TABLE db.t_ice_list (`id` Int64, `s` String) AS icebergLocal(\'DIR/\', \'Parquet\')
+t_ice_settings	Proxy	CREATE TABLE db.t_ice_settings (`id` Int64, `s` String) AS icebergLocal(\'DIR/\', \'Parquet\', SETTINGS iceberg_timezone_for_timestamptz = \'UTC\')
+t_ice_structure	IcebergLocal	CREATE TABLE db.t_ice_structure (`id` Int64) AS icebergLocal(\'DIR/\', \'Parquet\', \'id Int64\')
+--- the table reads the existing Iceberg table
+1	a
+2	b
+--- metadata files written by the CREATE queries
+0
+--- the table reads the latest snapshot
+3
+--- after the table is attached again
+3
+--- hudi
+t_hudi	HudiS3	CREATE TABLE db.t_hudi (`id` UInt64) ENGINE = Hudi(s3_conn, filename = \'HUDI/\', format = \'Parquet\')
+0
+1
+2
+--- hudi after the table is attached again
+0
+1
+2
+--- paimon
+t_paimon	Proxy	1
+t_paimon_enabled	Proxy	1

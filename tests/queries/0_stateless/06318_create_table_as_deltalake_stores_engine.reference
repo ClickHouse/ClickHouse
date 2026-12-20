@@ -1,0 +1,21 @@
+--- files written to the log by the CREATE queries
+0
+--- files written to the log with allow_delta_lake_create_table
+0
+--- the definitions
+t_delta	DeltaLakeLocal	CREATE TABLE db.t_delta (`id` Int32, `name` String) ENGINE = DeltaLakeLocal(\'P\')
+t_delta_create	DeltaLakeLocal	CREATE TABLE db.t_delta_create (`id` Int32, `name` String) ENGINE = DeltaLakeLocal(\'P\')
+t_delta_list	Proxy	CREATE TABLE db.t_delta_list (`id` Int32, `name` String) AS deltaLakeLocal(\'P\')
+t_delta_structure	DeltaLakeLocal	CREATE TABLE db.t_delta_structure (`id` Int32) AS deltaLakeLocal(\'P\', \'Parquet\', \'id Int32\')
+--- the table reads the existing Delta Lake table
+0	0
+1	1
+2	2
+3	3
+4	4
+--- after the table is attached again
+0	0
+1	1
+2	2
+3	3
+4	4

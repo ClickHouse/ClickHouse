@@ -1955,6 +1955,29 @@ def test_create_without_engine_arguments_outside_catalog(started_cluster):
     assert "requires 1 to" in str(exc.value), str(exc.value)
 
 
+def test_create_as_table_function_is_refused(started_cluster):
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_create_as_table_function_{uuid.uuid4()}"
+    table_name = f"{test_ref}_table"
+    root_namespace = f"{test_ref}_namespace"
+
+    catalog = load_catalog_impl(started_cluster)
+
+    create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
+    create_clickhouse_iceberg_table(started_cluster, node, root_namespace, table_name, "(x String)")
+    assert len(catalog.list_tables(root_namespace)) == 1
+
+    # A table function is not stored as its engine in a catalog database: such a table would not be in the catalog.
+    error = node.query_and_get_error(
+        f"CREATE TABLE {CATALOG_NAME}.`{root_namespace}.t3b` "
+        f"AS icebergS3('http://minio1:9001/warehouse-rest/{table_name}/', '{minio_access_key}', '{minio_secret_key}')",
+        settings={"allow_database_iceberg": 1, "write_full_path_in_iceberg_metadata": 1},
+    )
+    assert "NOT_IMPLEMENTED" in error
+    assert len(catalog.list_tables(root_namespace)) == 1
+
+
 def test_create_gzip_metadata(started_cluster):
     # Catalog-backed CREATE TABLE from ClickHouse with gzip metadata
     # compression exercises IcebergMetadata::createInitial and the
