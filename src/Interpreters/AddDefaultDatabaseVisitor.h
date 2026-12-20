@@ -20,7 +20,6 @@
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
 #include <Parsers/Access/ASTCreateRowPolicyQuery.h>
-#include <Interpreters/ApplyWithSubqueryVisitor.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/Context.h>
@@ -145,18 +144,15 @@ public:
         bool eval = false;
     };
 
-    /// The temporary tables of the session that the select query, the column list and the table function of a `CREATE` read. Qualifies the other
-    /// names in them, so pass copies. The names of common table expressions are tables only in the column list: `CREATE` qualifies them there.
+    /// The temporary tables of the session that the select query, the column list and the table function of a `CREATE` may read.
+    /// Qualifies the other names in them, so pass copies.
     TemporaryTablesOfQuery collectTemporaryTables(ASTPtr & select, ASTPtr & columns, ASTPtr & table_function)
     {
         collect_temporary_tables = true;
-        scope_context = context;
-        with_names_hide_tables = true;
         if (select)
             visit(select);
         if (table_function)
             visit(table_function);
-        with_names_hide_tables = false;
         if (columns)
             visit(columns);
         return {std::move(temporary_tables), join_get_with_computed_table, eval};
@@ -194,21 +190,14 @@ private:
     bool only_replace_current_database_function = false;
     bool only_replace_in_join = false;
 
-    /// The temporary tables left unqualified go to `temporary_tables`; with `with_names_hide_tables`, each name of a `WITH` clause hides a table.
+    /// The temporary tables left unqualified go to `temporary_tables`.
     bool collect_temporary_tables = false;
-    bool with_names_hide_tables = false;
     mutable std::set<String> temporary_tables;
     mutable bool join_get_with_computed_table = false;
     mutable bool eval = false;
-    /// The context of the query being collected, with the `SETTINGS` clauses of it and of the enclosing queries applied.
-    mutable ContextPtr scope_context;
 
     void visit(ASTSelectWithUnionQuery & select, ASTPtr &) const
     {
-        auto enclosing_scope_context = scope_context;
-        if (collect_temporary_tables)
-            scope_context = ApplyWithSubqueryVisitor::getScopeContext(select, scope_context);
-
         for (auto & child : select.list_of_selects->children)
         {
             if (child->as<ASTSelectQuery>())
@@ -220,8 +209,6 @@ private:
             else if (child->as<ASTSelectWithUnionQuery>())
                 tryVisit<ASTSelectWithUnionQuery>(child);
         }
-
-        scope_context = enclosing_scope_context;
     }
 
     void visit(ASTSelectQuery & select, ASTPtr &) const
@@ -233,14 +220,6 @@ private:
         /// and are forgotten when the walk leaves it: another select query of the same `UNION`, or
         /// a sibling subquery, may use the same name for a table, which has to be qualified.
         auto enclosing_with_aliases = with_aliases;
-        auto enclosing_scope_context = scope_context;
-        if (collect_temporary_tables)
-        {
-            scope_context = ApplyWithSubqueryVisitor::getScopeContext(select, scope_context);
-            /// The analyzer resolves the names of the common table expressions of the enclosing queries as tables here.
-            if (!ApplyWithSubqueryVisitor::seesEnclosingWithStatement(scope_context))
-                with_aliases.clear();
-        }
         addWithAliases(select);
 
         /// The right argument of IN may refer to an alias of an expression defined elsewhere
@@ -266,7 +245,6 @@ private:
 
         expression_aliases = std::move(enclosing_query_aliases);
         with_aliases = std::move(enclosing_with_aliases);
-        scope_context = enclosing_scope_context;
     }
 
     /// Add the names of the common table expressions declared by the `WITH` clause of the select query.
@@ -282,7 +260,7 @@ private:
                 const bool is_recursive = select.recursive_with && getRecursiveBodyBranches(with_element->subquery);
                 with_aliases[with_element->name].push_back(
                 {
-                    .hides_table = select.recursive_with || with_names_hide_tables,
+                    .hides_table = select.recursive_with,
                     .is_recursive = is_recursive,
                     .is_keyed = is_recursive && with_element->key_columns,
                 });
@@ -413,10 +391,6 @@ private:
 
     void visit(ASTSelectIntersectExceptQuery & select, ASTPtr &) const
     {
-        auto enclosing_scope_context = scope_context;
-        if (collect_temporary_tables)
-            scope_context = ApplyWithSubqueryVisitor::getScopeContext(select, scope_context);
-
         for (auto & child : select.getListOfSelects())
         {
             if (child->as<ASTSelectQuery>())
@@ -426,8 +400,6 @@ private:
             else if (child->as<ASTSelectWithUnionQuery>())
                 tryVisit<ASTSelectWithUnionQuery>(child);
         }
-
-        scope_context = enclosing_scope_context;
     }
 
     void visit(ASTTablesInSelectQuery & tables, ASTPtr &) const
@@ -491,17 +463,7 @@ private:
 
         /// A table function can be an argument of another table function, e.g. `remote('127.0.0.1', merge('tables_regexp'))`.
         for (auto & argument : arguments)
-        {
-            /// The common table expressions of the enclosing queries are not visible in the query of `view(...)`, unlike in a scalar subquery.
-            if (collect_temporary_tables && argument->as<ASTSelectWithUnionQuery>())
-            {
-                auto enclosing_with_aliases = std::move(with_aliases);
-                with_aliases.clear();
-                visit(argument);
-                with_aliases = std::move(enclosing_with_aliases);
-            }
             visitTableFunction(*argument);
-        }
     }
 
     /// Whether the function is `currentDatabase` or one of its aliases (`DATABASE`, `SCHEMA`, `current_database`),
@@ -544,16 +506,17 @@ private:
         /// resolvable name to qualify here.
         if (identifier.isParam())
             return;
-        /// This is a common table expression of an enclosing select query.
-        if (isWithAlias(identifier.name()))
-            return;
         /// There is temporary table with such name, should not be rewritten.
         if (external_tables.contains(identifier.shortName()))
         {
+            /// Also when a common table expression has this name: where the analyzer resolves the name as the table depends on the reference.
             if (collect_temporary_tables)
                 temporary_tables.insert(identifier.shortName());
             return;
         }
+        /// This is a common table expression of an enclosing select query.
+        if (isWithAlias(identifier.name()))
+            return;
 
         auto qualified_identifier = make_intrusive<ASTTableIdentifier>(database_name, identifier.name());
         if (!identifier.alias.empty())

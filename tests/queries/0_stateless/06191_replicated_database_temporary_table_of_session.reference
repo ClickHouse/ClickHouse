@@ -10,20 +10,30 @@ common table expression outside a table function: is a temporary table of the se
 0
 table of the database: OK
 7
-common table expression: OK
-5
-common table expression in a scalar subquery of a table function: OK
-5
-common table expression in a subquery: OK
-5
+common table expression: is a temporary table of the session
+0
+common table expression in a scalar subquery of a table function: is a temporary table of the session
+0
+common table expression in a subquery: is a temporary table of the session
+0
+common table expressions that read each other: is a temporary table of the session
+0
+recursive common table expression: is a temporary table of the session
+0
 common table expression hidden from a subquery: is a temporary table of the session
 0
 common table expression hidden by the settings of a subquery: is a temporary table of the session
 0
 common table expression hidden from a subquery on cluster: is a temporary table of the session
 0
-common table expression of the subquery itself: OK
-6
+common table expression of the subquery itself: is a temporary table of the session
+0
+common table expression of another name: OK
+5
+recursive common table expression of another name: OK
+1
+2
+3
 database that is not replicated: OK
 1
 materialized view on cluster: is a temporary table of the session
@@ -75,9 +85,11 @@ argument of a table function over a table of the database: OK
 7
 argument of a table function in a database that is not replicated: OK
 1
-common table expression in the argument of a table function: OK
-5
-common table expression in the query of a table function on cluster: OK
+common table expression in the argument of a table function: is a temporary table of the session
+0
+common table expression in the query of a table function on cluster: is a temporary table of the session
+0
+common table expression of another name in the query of a table function on cluster: OK
 5
 common table expression outside a table function in the argument of a table function: is a temporary table of the session
 0

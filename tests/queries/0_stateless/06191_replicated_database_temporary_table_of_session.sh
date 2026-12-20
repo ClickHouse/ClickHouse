@@ -67,17 +67,18 @@ run_in_session "table of the database" \
     "CREATE MATERIALIZED VIEW $db.copy_pub ENGINE = Memory POPULATE AS SELECT x FROM $db.pub"
 ${CLICKHOUSE_CLIENT} -q "SELECT x FROM $db.copy_pub"
 
-run_in_session "common table expression" \
+# A common table expression named like a temporary table of the session is refused: whether the analyzer reads the table
+# for that name depends on where it is referenced.
+refused "common table expression" t_cte \
     "CREATE TABLE $db.t_cte ENGINE = Memory AS WITH shadowed AS (SELECT 5 AS x) SELECT x FROM shadowed"
-${CLICKHOUSE_CLIENT} -q "SELECT x FROM $db.t_cte"
-
-run_in_session "common table expression in a scalar subquery of a table function" \
+refused "common table expression in a scalar subquery of a table function" t_cte_scalar \
     "CREATE TABLE $db.t_cte_scalar ENGINE = Memory AS WITH shadowed AS (SELECT toUInt8(5) AS x) SELECT count() AS c FROM numbers(assumeNotNull((SELECT x FROM shadowed)))"
-${CLICKHOUSE_CLIENT} -q "SELECT c FROM $db.t_cte_scalar"
-
-run_in_session "common table expression in a subquery" \
+refused "common table expression in a subquery" t_cte_subquery \
     "CREATE TABLE $db.t_cte_subquery ENGINE = Memory AS WITH shadowed AS (SELECT toUInt8(5) AS x) SELECT x FROM (SELECT x FROM shadowed)"
-${CLICKHOUSE_CLIENT} -q "SELECT x FROM $db.t_cte_subquery"
+refused "common table expressions that read each other" t_cte_cycle \
+    "CREATE TABLE $db.t_cte_cycle ENGINE = Memory AS WITH shadowed AS (SELECT x FROM other), other AS (SELECT x FROM shadowed) SELECT x FROM shadowed"
+refused "recursive common table expression" t_cte_recursive \
+    "CREATE TABLE $db.t_cte_recursive ENGINE = Memory AS WITH RECURSIVE shadowed AS (SELECT toUInt8(1) AS x UNION ALL SELECT x + 1 FROM shadowed WHERE x < 3) SELECT x FROM shadowed"
 refused "common table expression hidden from a subquery" t_cte_hidden \
     "SET enable_global_with_statement = 0; CREATE TABLE $db.t_cte_hidden ENGINE = Memory AS WITH shadowed AS (SELECT toUInt8(5) AS x) SELECT x FROM (SELECT x FROM shadowed)"
 refused "common table expression hidden by the settings of a subquery" t_cte_hidden_settings \
@@ -85,9 +86,15 @@ refused "common table expression hidden by the settings of a subquery" t_cte_hid
 run_in_session "common table expression hidden from a subquery on cluster" \
     "SET enable_global_with_statement = 0; CREATE TABLE $db_atomic.t_cte_hidden_oc ON CLUSTER test_shard_localhost ENGINE = Memory AS WITH shadowed AS (SELECT toUInt8(5) AS x) SELECT x FROM (SELECT x FROM shadowed)"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.tables WHERE database = '$db_atomic' AND name = 't_cte_hidden_oc'"
-run_in_session "common table expression of the subquery itself" \
+refused "common table expression of the subquery itself" t_cte_own \
     "SET enable_global_with_statement = 0; CREATE TABLE $db.t_cte_own ENGINE = Memory AS SELECT x FROM (WITH shadowed AS (SELECT toUInt8(6) AS x) SELECT x FROM shadowed)"
-${CLICKHOUSE_CLIENT} -q "SELECT x FROM $db.t_cte_own"
+
+run_in_session "common table expression of another name" \
+    "CREATE TABLE $db.t_cte_other ENGINE = Memory AS WITH c AS (SELECT toUInt8(5) AS x) SELECT x FROM (SELECT x FROM c)"
+${CLICKHOUSE_CLIENT} -q "SELECT x FROM $db.t_cte_other"
+run_in_session "recursive common table expression of another name" \
+    "CREATE TABLE $db.t_cte_recursive_other ENGINE = Memory AS WITH RECURSIVE c AS (SELECT toUInt8(1) AS x UNION ALL SELECT x + 1 FROM c WHERE x < 3) SELECT x FROM c"
+${CLICKHOUSE_CLIENT} -q "SELECT x FROM $db.t_cte_recursive_other ORDER BY x"
 
 run_in_session "database that is not replicated" \
     "CREATE TABLE $db_atomic.t ENGINE = Memory AS SELECT x FROM shadowed"
@@ -157,12 +164,14 @@ ${CLICKHOUSE_CLIENT} -q "SELECT x FROM $db.t_function_pub"
 run_in_session "argument of a table function in a database that is not replicated" \
     "CREATE TABLE $db_atomic.t_function AS values('x UInt8', (SELECT x FROM shadowed))"
 ${CLICKHOUSE_CLIENT} -q "SELECT x FROM $db_atomic.t_function"
-run_in_session "common table expression in the argument of a table function" \
+refused "common table expression in the argument of a table function" t_function_cte \
     "CREATE TABLE $db.t_function_cte AS values('x UInt8', (WITH shadowed AS (SELECT toUInt8(5) AS x) SELECT x FROM shadowed))"
-${CLICKHOUSE_CLIENT} -q "SELECT x FROM $db.t_function_cte"
 run_in_session "common table expression in the query of a table function on cluster" \
     "CREATE TABLE $db_atomic.t_function_cte_oc ON CLUSTER test_shard_localhost AS view(WITH shadowed AS (SELECT toUInt8(5) AS x) SELECT x FROM shadowed)"
-${CLICKHOUSE_CLIENT} -q "SELECT x FROM $db_atomic.t_function_cte_oc"
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.tables WHERE database = '$db_atomic' AND name = 't_function_cte_oc'"
+run_in_session "common table expression of another name in the query of a table function on cluster" \
+    "CREATE TABLE $db_atomic.t_function_cte_other_oc ON CLUSTER test_shard_localhost AS view(WITH c AS (SELECT toUInt8(5) AS x) SELECT x FROM c)"
+${CLICKHOUSE_CLIENT} -q "SELECT x FROM $db_atomic.t_function_cte_other_oc"
 refused "common table expression outside a table function in the argument of a table function" t_function_cte_view \
     "CREATE TABLE $db.t_function_cte_view AS values('x UInt8', (WITH shadowed AS (SELECT toUInt8(5) AS x) SELECT x FROM view(SELECT x FROM shadowed)))"
 refused "query of eval" t_eval \

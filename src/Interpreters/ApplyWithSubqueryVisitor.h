@@ -51,12 +51,6 @@ public:
     static void visit(ASTSelectWithUnionQuery & select, size_t max_expanded_ast_elements);
     static void visit(ASTSelectWithUnionQuery & select, ExpandedASTBudget & budget);
 
-    /// The context in which the analyzer resolves the names of a select query, a union, an `INTERSECT` or an `EXCEPT`:
-    /// `context` with its `SETTINGS` clause applied.
-    static ContextPtr getScopeContext(const IAST & query, const ContextPtr & context);
-    /// Whether a select query sees the common table expressions of the enclosing ones in its scope context.
-    static bool seesEnclosingWithStatement(const ContextPtr & context);
-
 private:
     static void visit(ASTPtr & ast, const Data & data);
     static void visit(ASTSelectQuery & ast, const Data & data);
