@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/TypeTree.h>
 
 #include <Columns/getLeastSuperColumn.h>
 #include <Columns/ColumnConst.h>
@@ -156,11 +157,11 @@ Block buildCommonHeaderForUnion(const SharedHeaders & queries_headers, SelectUni
 namespace
 {
 
-/// Collect a type together with all its nested types, in forEachChild pre-order.
+/// Collect a type together with all its nested types, in pre-order.
 DataTypes flattenTypeTree(const DataTypePtr & type)
 {
-    DataTypes result{type};
-    type->forEachChild([&](const IDataType & child) { result.push_back(child.getPtr()); });
+    DataTypes result;
+    forEachInTypeTree(*type, [&](const IDataType & node) { result.push_back(node.getPtr()); });
     return result;
 }
 
