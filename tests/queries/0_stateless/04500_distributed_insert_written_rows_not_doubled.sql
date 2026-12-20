@@ -1,8 +1,7 @@
--- Tags: no-parallel, no-replicated-database, distributed, no-parallel-replicas
--- Tag reason: creates a Distributed table over a two-shards-localhost cluster and checks
--- global system.query_log / system.view_refreshes accounting. The exact written_rows /
--- written_bytes values depend on the distributed execution path, so pin the routing settings
--- that select the local-shard synchronous path this test exercises. no-parallel-replicas keeps
+-- Tags: no-replicated-database, distributed, no-parallel-replicas
+-- Tag reason: the exact written_rows / written_bytes values depend on the distributed
+-- execution path, so pin the routing settings that select the local-shard synchronous path
+-- this test exercises. no-parallel-replicas keeps
 -- the runner from injecting enable_parallel_replicas + cluster_for_parallel_replicas, which
 -- reroutes the INSERT / the system.query_log SELECT through a cluster with no local replica.
 
