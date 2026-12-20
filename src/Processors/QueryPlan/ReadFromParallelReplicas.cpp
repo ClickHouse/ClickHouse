@@ -141,10 +141,19 @@ void ReadFromParallelReplicasStep::enableGroupByTopK(size_t top_k_limit)
 }
 
 /// The fragment ends with the partial aggregation, under `BlocksMarshallingStep` if the blocks are marshalled.
-static AggregatingStep & getFragmentAggregatingStep(const QueryPlan & query_plan)
+static QueryPlan::Node & getFragmentTopNode(const QueryPlan & query_plan)
 {
     auto * node = query_plan.getRootNode();
     if (typeid_cast<const BlocksMarshallingStep *>(node->step.get()))
+        node = node->children.front();
+    return *node;
+}
+
+/// The partial aggregation, under the sorting that `enforceAggregationInOrder` adds, if it was called.
+static AggregatingStep & getFragmentAggregatingStep(const QueryPlan & query_plan)
+{
+    auto * node = &getFragmentTopNode(query_plan);
+    if (typeid_cast<const SortingStep *>(node->step.get()))
         node = node->children.front();
 
     auto * aggregating_step = typeid_cast<AggregatingStep *>(node->step.get());
@@ -165,6 +174,10 @@ void ReadFromParallelReplicasStep::enableMemoryBoundMerging()
 
 void ReadFromParallelReplicasStep::enforceAggregationInOrder(const SortDescription & sort_description)
 {
+    /// The plan can be optimized more than once.
+    if (typeid_cast<const SortingStep *>(getFragmentTopNode(*query_plan).step.get()))
+        return;
+
     const auto & aggregating_step = getFragmentAggregatingStep(*query_plan);
     auto sorting = std::make_unique<SortingStep>(
         aggregating_step.getOutputHeader(), sort_description, 0, SortingStep::Settings(context->getSettingsRef()));
