@@ -22,10 +22,22 @@ function cleanup()
 }
 trap cleanup EXIT
 
-# A fragment of the plan, identified by the initiator it is rooted at, that has started reading.
+# A fragment of the plan, identified by the initiator it is rooted at, that has read the table, while it
+# still reads or after it finished. Only the fragments that read the table count the rows as read.
 function wait_for_two_reading_fragments() {
-    for _ in {1..600}; do
-        if [[ $(${CLICKHOUSE_CLIENT} --query "SELECT countIf(read_rows > 0) FROM system.processes WHERE initial_query_id = '$1' AND query_id != '$1'") -ge 2 ]]; then
+    for _ in {1..300}; do
+        ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
+        if [[ $(${CLICKHOUSE_CLIENT} --query "
+            SELECT uniqExact(query_id) FROM
+            (
+                SELECT query_id FROM system.processes
+                WHERE initial_query_id = '$1' AND query_id != '$1' AND read_rows > 0
+                UNION ALL
+                SELECT query_id FROM system.query_log
+                WHERE event_date >= yesterday() AND event_time >= now() - 600
+                  AND initial_query_id = '$1' AND query_id != '$1' AND type = 'QueryFinish' AND read_rows > 0
+            )
+            SETTINGS enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0") -ge 2 ]]; then
             return 0
         fi
         sleep 0.1
