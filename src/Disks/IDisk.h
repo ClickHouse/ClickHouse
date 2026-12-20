@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
+#include <base/pathToString.h>
 #include <Interpreters/Context_fwd.h>
 #include <Core/Defines.h>
 #include <Core/Names.h>
@@ -582,13 +583,17 @@ public:
     /// Was disk created to be used without storage configuration?
     bool isCustomDisk() const { return custom_disk_settings_hash != 0; }
     UInt128 getCustomDiskSettings() const { return custom_disk_settings_hash; }
-    void markDiskAsCustom(UInt128 settings_hash, bool uses_server_credentials)
+    void markDiskAsCustom(UInt128 settings_hash, bool uses_server_credentials, NameSet named_collections = {})
     {
         custom_disk_settings_hash = settings_hash;
         custom_disk_uses_server_credentials = uses_server_credentials;
+        custom_disk_named_collections = std::move(named_collections);
     }
     /// A custom disk that uses the server's own credentials, directly or through the disk it wraps.
     bool customDiskUsesServerCredentials() const { return custom_disk_uses_server_credentials; }
+    /// The named collections that a custom disk takes its settings from, those of the disks it wraps included: using the
+    /// disk requires `NAMED COLLECTION` on them, see `DiskFromAST::ensureDiskIsAllowed`.
+    const NameSet & getCustomDiskNamedCollections() const { return custom_disk_named_collections; }
 
     virtual DiskPtr getDelegateDiskIfExists() const { return nullptr; }
 
@@ -643,6 +648,7 @@ private:
     // 0 means the disk is not custom, the disk is predefined in the config
     UInt128 custom_disk_settings_hash = 0;
     bool custom_disk_uses_server_credentials = false;
+    NameSet custom_disk_named_collections;
 
     /// The configuration the disk was created from, see keepConfigurationAlive.
     std::shared_ptr<const ConfigurationWithUsageTracking> creation_config;
@@ -688,7 +694,7 @@ public:
 /// Return full path to a file on disk.
 inline String fullPath(const DiskPtr & disk, const String & path)
 {
-    return fs::path(disk->getPath()) / path;
+    return pathToGenericString(pathFromString(disk->getPath()) / pathFromString(path));
 }
 
 /// Return parent path for the specified path.
@@ -697,20 +703,20 @@ inline String parentPath(const String & path)
     if (path == "/")
         return "/";
     if (path.ends_with('/'))
-        return fs::path(path).parent_path().parent_path() / "";
-    return fs::path(path).parent_path() / "";
+        return pathToGenericString(pathFromString(path).parent_path().parent_path() / "");
+    return pathToGenericString(pathFromString(path).parent_path() / "");
 }
 
 /// Return file name for the specified path.
 inline String fileName(const String & path)
 {
-    return fs::path(path).filename();
+    return pathToGenericString(pathFromString(path).filename());
 }
 
 /// Return directory path for the specified path.
 inline String directoryPath(const String & path)
 {
-    return fs::path(path).parent_path() / "";
+    return pathToGenericString(pathFromString(path).parent_path() / "");
 }
 
 
