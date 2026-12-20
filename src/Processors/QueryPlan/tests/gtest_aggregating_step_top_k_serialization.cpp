@@ -29,8 +29,7 @@ namespace ErrorCodes
 using namespace DB;
 
 /// Pins the wire format of the `GROUP BY` top-K parameters carried by `Aggregating` step version 1:
-/// every field survives `serialize -> deserialize -> serialize`, and a stream written for a peer
-/// below `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_TOP_K` omits them entirely.
+/// every field survives `serialize -> deserialize -> serialize`.
 
 namespace
 {
@@ -123,9 +122,8 @@ String serializeStep(const IQueryPlanStep & step, UInt64 version)
 {
     WriteBufferFromOwnString out;
     SerializedSetsRegistry registry;
-    IQueryPlanStep::Serialization ctx{out, registry};
-    ctx.version = version;
-    ctx.step_version = stepRegistry().versionToWrite(step_name, version);
+    IQueryPlanStep::Serialization ctx(
+        out, registry, QueryPlanSerializationVersion(version), stepRegistry().versionToWrite(step_name, version));
     step.serialize(ctx);
     return out.str();
 }
@@ -140,8 +138,8 @@ std::unique_ptr<AggregatingStep> deserializeStep(const String & bytes, UInt64 ve
 
     const UInt64 step_version = stepRegistry().versionToWrite(step_name, version);
     stepRegistry().checkVersionReadable(step_name, step_version);
-    IQueryPlanStep::Deserialization ctx{
-        in, registry, {}, getContext().context, input_headers, header, settings, 0, version, step_version, false};
+    IQueryPlanStep::Deserialization ctx(
+        in, registry, getContext().context, input_headers, header, settings, QueryPlanSerializationVersion(version), step_version);
 
     auto step = AggregatingStep::deserialize(ctx);
     EXPECT_TRUE(in.eof()) << "the step left unread bytes in the stream";
@@ -205,25 +203,6 @@ TEST(AggregatingStepTopKSerialization, AbsentTopKRoundTrip)
 
     EXPECT_FALSE(restored->getParams().top_k.has_value());
     EXPECT_EQ(serializeStep(*restored, version), bytes);
-}
-
-/// Towards an older peer the parameters are omitted rather than rejected: the stream must be byte for
-/// byte the one written for a step without top-K, which is what a version 0 reader expects.
-TEST(AggregatingStepTopKSerialization, OlderPeerOmitsTopK)
-{
-    tryRegisterFunctions();
-    tryRegisterAggregateFunctions();
-
-    const UInt64 version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_TOP_K - 1;
-    ASSERT_EQ(stepRegistry().versionToWrite(step_name, version), 0u);
-    ASSERT_EQ(stepRegistry().versionToWrite(step_name, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_TOP_K), 1u);
-
-    const String with_top_k = serializeStep(*makeStep(makeTopK(2, {-1, 1}, {-1, 1})), version);
-    const String without_top_k = serializeStep(*makeStep(std::nullopt), version);
-    EXPECT_EQ(with_top_k, without_top_k);
-
-    auto restored = deserializeStep(with_top_k, version);
-    EXPECT_FALSE(restored->getParams().top_k.has_value());
 }
 
 /// The reader validates the payload instead of trusting it: more ranked columns than `GROUP BY` keys

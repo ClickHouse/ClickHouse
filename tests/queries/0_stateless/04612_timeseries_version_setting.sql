@@ -66,6 +66,7 @@ SELECT count() FROM prometheusQuery(ts_version_9, 'up', 1000);
 SELECT count() FROM prometheusQuery(ts_version_10, 'up', 1000);
 
 SELECT '--- a table of version 0 is stored without the setting, as the servers before the setting wrote it ---';
+-- The stored definition has no version, but create_table_query prints it: a CREATE query without it gets the latest version.
 SELECT extract(create_table_query, 'version = (\d+)')
     FROM system.tables WHERE database = currentDatabase() AND name = 'ts_version_0';
 ALTER TABLE ts_version_0 MODIFY COMMENT 'c';

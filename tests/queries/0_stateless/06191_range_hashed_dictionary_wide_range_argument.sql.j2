@@ -1,0 +1,84 @@
+-- `dictGet`, `dictGetOrDefault`, `dictGetOrNull` and `dictHas` take a range argument of the 128- and 256-bit types
+-- that a range can have, so ranges with bounds outside of `Int64` are found.
+-- https://github.com/ClickHouse/ClickHouse/issues/142076
+
+{#
+    `values` are the bounds of the three ranges of the key: [v0, v1], [v2, v3] and [v4, v5].
+    `points` are the values to look up, of the type of the range.
+-#}
+{%- set cases = [
+    {'type': 'Int128', 'complex_key': False,
+        'values': ['-170141183460469231731687303715884105728', '-100000000000000000000', '0', '100', '100000000000000000000', '170141183460469231731687303715884105727'],
+        'points': ['-170141183460469231731687303715884105728', '-100000000000000000000', '-99999999999999999999', '50', '99999999999999999999', '100000000000000000000', '170141183460469231731687303715884105727']},
+    {'type': 'UInt128', 'complex_key': True,
+        'values': ['0', '100', '100000000000000000000', '170141183460469231731687303715884105728', '300000000000000000000000000000000000000', '340282366920938463463374607431768211455'],
+        'points': ['0', '50', '101', '170141183460469231731687303715884105727', '170141183460469231731687303715884105728', '170141183460469231731687303715884105729', '340282366920938463463374607431768211455']},
+    {'type': 'Int256', 'complex_key': False,
+        'values': ['-57896044618658097711785492504343953926634992332820282019728792003956564819968', '-1000000000000000000000000000000000000000000000000000000000000', '-100', '100', '1000000000000000000000000000000000000000000000000000000000000', '57896044618658097711785492504343953926634992332820282019728792003956564819967'],
+        'points': ['-57896044618658097711785492504343953926634992332820282019728792003956564819968', '-1000000000000000000000000000000000000000000000000000000000000', '-999999999999999999999999999999999999999999999999999999999999', '0', '999999999999999999999999999999999999999999999999999999999999', '1000000000000000000000000000000000000000000000000000000000000', '57896044618658097711785492504343953926634992332820282019728792003956564819967']},
+    {'type': 'UInt256', 'complex_key': True,
+        'values': ['0', '100', '1000000000000000000000000000000000000000000000000000000000000', '57896044618658097711785492504343953926634992332820282019728792003956564819968', '100000000000000000000000000000000000000000000000000000000000000000000000000000', '115792089237316195423570985008687907853269984665640564039457584007913129639935'],
+        'points': ['0', '100', '101', '57896044618658097711785492504343953926634992332820282019728792003956564819967', '57896044618658097711785492504343953926634992332820282019728792003956564819968', '57896044618658097711785492504343953926634992332820282019728792003956564819969', '115792089237316195423570985008687907853269984665640564039457584007913129639935']},
+    {'type': 'Decimal128(6)', 'complex_key': False,
+        'values': ['-99999999999999999999999999999999.999999', '-1000000000000000000', '-0.5', '0.5', '1000000000000000000', '99999999999999999999999999999999.999999'],
+        'points': ['-99999999999999999999999999999999.999999', '-1000000000000000000', '-999999999999999999.999999', '0.25', '999999999999999999.999999', '1000000000000000000', '99999999999999999999999999999999.999999']},
+    {'type': 'Decimal256(8)', 'complex_key': True,
+        'values': ['-99999999999999999999999999999999999999999999999999999999999999999999.99999999', '-10000000000000000000000000000000000000000', '-0.5', '0.5', '10000000000000000000000000000000000000000', '99999999999999999999999999999999999999999999999999999999999999999999.99999999'],
+        'points': ['-99999999999999999999999999999999999999999999999999999999999999999999.99999999', '-10000000000000000000000000000000000000000', '-9999999999999999999999999999999999999999.99999999', '0.25', '9999999999999999999999999999999999999999.99999999', '10000000000000000000000000000000000000000', '99999999999999999999999999999999999999999999999999999999999999999999.99999999']},
+] -%}
+
+{%- for case in cases %}
+{%- set type = case['type'] %}
+{%- set v = case['values'] %}
+{%- set points = case['points'] %}
+{%- set complex_key = case['complex_key'] %}
+{%- set key = 'tuple(toUInt64(1))' if complex_key else 'toUInt64(1)' %}
+
+SELECT '{{ type }}', '{{ 'complex key' if complex_key else 'simple key' }}';
+
+DROP DICTIONARY IF EXISTS wide_range_dictionary;
+DROP TABLE IF EXISTS wide_range_source;
+
+CREATE TABLE wide_range_source (id UInt64, lower {{ type }}, upper {{ type }}, value String) ENGINE = Memory;
+
+INSERT INTO wide_range_source VALUES
+    (1, '{{ v[0] }}', '{{ v[1] }}', 'first'), (1, '{{ v[2] }}', '{{ v[3] }}', 'second'), (1, '{{ v[4] }}', '{{ v[5] }}', 'third');
+
+CREATE DICTIONARY wide_range_dictionary (id UInt64, lower {{ type }}, upper {{ type }}, value String)
+PRIMARY KEY id
+SOURCE(CLICKHOUSE(TABLE 'wide_range_source'))
+LAYOUT({{ 'COMPLEX_KEY_RANGE_HASHED' if complex_key else 'RANGE_HASHED' }}())
+RANGE(MIN lower MAX upper)
+LIFETIME(0);
+
+SELECT
+    arrayMap(point -> dictGet('wide_range_dictionary', 'value', {{ key }}, point), points),
+    arrayMap(point -> dictGetOrDefault('wide_range_dictionary', 'value', {{ key }}, point, '-'), points),
+    arrayMap(point -> dictGetOrNull('wide_range_dictionary', 'value', {{ key }}, point), points),
+    arrayMap(point -> dictHas('wide_range_dictionary', {{ key }}, point), points)
+FROM (SELECT CAST([{% for point in points %}'{{ point }}'{{ ', ' if not loop.last }}{% endfor %}] AS Array({{ type }})) AS points);
+
+SELECT
+    dictGet('wide_range_dictionary', 'value', {{ key }}, CAST('{{ points[6] }}' AS {{ type }})),
+    dictGetString('wide_range_dictionary', 'value', {{ key }}, CAST('{{ points[6] }}' AS {{ type }}));
+{% endfor %}
+
+DROP DICTIONARY wide_range_dictionary;
+DROP TABLE wide_range_source;
+
+SELECT 'a wide argument for a narrower range';
+
+CREATE TABLE cross_source (id UInt64, lower Int32, upper Int32, value String) ENGINE = Memory;
+INSERT INTO cross_source VALUES (1, 0, 100, 'ok');
+CREATE DICTIONARY cross_dictionary (id UInt64, lower Int32, upper Int32, value String) PRIMARY KEY id
+SOURCE(CLICKHOUSE(TABLE 'cross_source')) LAYOUT(RANGE_HASHED()) RANGE(MIN lower MAX upper) LIFETIME(0);
+
+SELECT dictGet('cross_dictionary', 'value', toUInt64(1), toInt128(50)), dictGet('cross_dictionary', 'value', toUInt64(1), toUInt256(50)),
+    dictGet('cross_dictionary', 'value', toUInt64(1), toDecimal128(50, 6)), dictHas('cross_dictionary', toUInt64(1), toInt256(50));
+-- A value outside of the range type is refused as for a 64-bit argument, not wrapped around.
+SELECT dictGet('cross_dictionary', 'value', toUInt64(1), toInt64(4294967346)); -- { serverError CANNOT_CONVERT_TYPE }
+SELECT dictGet('cross_dictionary', 'value', toUInt64(1), toInt128(4294967346)); -- { serverError CANNOT_CONVERT_TYPE }
+SELECT dictGet('cross_dictionary', 'value', toUInt64(1), toInt128('18446744073709551666')); -- { serverError CANNOT_CONVERT_TYPE }
+
+DROP DICTIONARY cross_dictionary;
+DROP TABLE cross_source;

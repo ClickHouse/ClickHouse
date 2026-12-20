@@ -12,6 +12,7 @@ struct ObjectStorageQueueSettingsImpl;
 struct MutableColumnsAndConstraints;
 class StorageObjectStorageQueue;
 class SettingsChanges;
+struct Settings;
 struct StorageID;
 
 /// List of available types supported in ObjectStorageQueueSettings object
@@ -74,6 +75,11 @@ struct ObjectStorageQueueSettings
 
     void loadFromQuery(ASTStorage & storage_def, bool is_attach, const StorageID & storage_id);
 
+    /// Returns a copy of `changes` with the legacy `s3queue_` prefix stripped
+    /// (and `enable_logging_to_s3queue_log` renamed), for callers that derive
+    /// other settings (e.g. format settings) from the SETTINGS clause.
+    static SettingsChanges normalizeChanges(const SettingsChanges & changes);
+
     void applyChanges(const SettingsChanges & changes);
 
     Field get(const std::string & name);
@@ -84,6 +90,9 @@ struct ObjectStorageQueueSettings
     static std::string resolveName(std::string_view name);
 
     static Field castValueUtil(std::string_view name, const Field & value);
+
+    /// The format settings whose values in `settings` differ from the defaults.
+    static SettingsChanges getFormatSettingsChanges(const Settings & settings);
 
 private:
     std::unique_ptr<ObjectStorageQueueSettingsImpl> impl;
