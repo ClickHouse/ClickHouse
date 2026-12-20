@@ -9,6 +9,7 @@
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeMap.h>
 #include <Disks/createVolume.h>
 #include <IO/HashingWriteBuffer.h>
 #include <IO/WriteHelpers.h>
@@ -117,6 +118,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool propagate_types_serialization_versions_to_nested_types;
     extern const MergeTreeSettingsMergeTreeMapSerializationVersion map_serialization_version;
     extern const MergeTreeSettingsMergeTreeMapSerializationVersion map_serialization_version_for_zero_level_parts;
+    extern const MergeTreeSettingsBool map_normalize_keys;
     extern const MergeTreeSettingsBool materialize_projections_on_insert;
 }
 
@@ -882,6 +884,9 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     const auto & data_settings = data.getSettings();
     const auto & global_settings = context->getSettingsRef();
 
+    if ((*data_settings)[MergeTreeSetting::map_normalize_keys])
+        normalizeBlockMapKeys(block);
+
     auto columns = metadata_snapshot->getColumns().getAllPhysical().filter(block.getNames());
 
     /// Do not write _block_number and _block_offset for 0-level parts: block number is not known on this step.
@@ -975,6 +980,8 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     {
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterMergingBlocksMicroseconds);
         block = mergeBlock(std::move(block), metadata_snapshot, sort_description, perm_ptr, data.merging_params);
+        if ((*data_settings)[MergeTreeSetting::map_normalize_keys])
+            normalizeBlockMapKeys(block);
 
         /// The merge may drop rows, so the min/max index of the part is computed again from the merged rows.
         /// Otherwise it may hold values of no stored row, and it is used to answer queries such as `max` of a column.
@@ -1144,6 +1151,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         (*data_settings)[MergeTreeSetting::nullable_serialization_version],
         (*data_settings)[MergeTreeSetting::map_serialization_version_for_zero_level_parts],
         (*data_settings)[MergeTreeSetting::propagate_types_serialization_versions_to_nested_types],
+        (*data_settings)[MergeTreeSetting::map_normalize_keys],
     };
     SerializationInfoByName infos(columns, settings);
     infos.add(block);
@@ -1384,7 +1392,10 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeProjectionPartImpl(
         (*data_settings)[MergeTreeSetting::nullable_serialization_version],
         (*data_settings)[MergeTreeSetting::map_serialization_version_for_zero_level_parts],
         (*data_settings)[MergeTreeSetting::propagate_types_serialization_versions_to_nested_types],
+        (*data_settings)[MergeTreeSetting::map_normalize_keys],
     };
+    if (settings.map_normalize_keys)
+        normalizeBlockMapKeys(block);
     SerializationInfoByName infos(columns, settings);
     infos.add(block);
     removeSparseColumnsNotSerializedAsSparse(block, columns, infos);

@@ -271,6 +271,11 @@ public:
 
     const SerializationInfoByName & getSerializationInfos() const { return serialization_infos; }
 
+    bool hasNormalizedMapKeys() const
+    {
+        return serialization_infos.getSettings().map_normalize_keys;
+    }
+
     const SecondaryIndexColumnTypes & getSecondaryIndexColumnTypes() const { return secondary_index_column_types; }
     void setSecondaryIndexColumnTypes(SecondaryIndexColumnTypes value) { secondary_index_column_types = std::move(value); }
 

@@ -206,15 +206,100 @@ bool tryFindKeyPositionsLowCardinality(
     return true;
 }
 
+/// Fast lookup for strictly ascending unique UTF-8 `ColumnString` keys (guaranteed when a part
+/// carries the `map_normalize_keys` stamp). Because duplicate keys are absent, a cross-row
+/// relative-offset prediction is exact (O(1) on schema-stable rows) and narrows any miss before
+/// choosing early-exit linear scan (small slices) or `lower_bound` binary search (wide slices).
+void findKeyPositionsStringSorted(
+    const ColumnString & keys_column,
+    ColumnArray::OffsetsView offsets,
+    std::string_view target,
+    size_t start,
+    size_t end,
+    PaddedPODArray<size_t> & matched_positions)
+{
+    constexpr size_t BINARY_SEARCH_THRESHOLD = 16;
+    const size_t num_rows = end - start;
+    matched_positions.resize(num_rows);
+    size_t prev_rel = 0;
+
+    for (size_t i = 0; i < num_rows; ++i)
+    {
+        const size_t row = start + i;
+        const size_t row_begin = offsets[ssize_t(row) - 1];
+        const size_t row_end = offsets[row];
+        const size_t row_len = row_end - row_begin;
+        if (row_len == 0)
+        {
+            matched_positions[i] = KEY_NOT_FOUND;
+            continue;
+        }
+
+        size_t lo = row_begin;
+        size_t hi = row_end;
+        if (prev_rel < row_len)
+        {
+            const size_t cand_pos = row_begin + prev_rel;
+            const int cmp = keys_column.getDataAt(cand_pos).compare(target);
+            if (cmp == 0)
+            {
+                matched_positions[i] = cand_pos;
+                continue;
+            }
+            if (cmp < 0)
+                lo = cand_pos + 1;
+            else
+                hi = cand_pos;
+        }
+
+        size_t found = KEY_NOT_FOUND;
+        if (hi - lo < BINARY_SEARCH_THRESHOLD)
+        {
+            for (size_t pos = lo; pos < hi; ++pos)
+            {
+                const int cmp = keys_column.getDataAt(pos).compare(target);
+                if (cmp >= 0)
+                {
+                    if (cmp == 0)
+                    {
+                        found = pos;
+                        prev_rel = pos - row_begin;
+                    }
+                    break;
+                }
+            }
+        }
+        else
+        {
+            const size_t search_end = hi;
+            while (lo < hi)
+            {
+                const size_t mid = lo + ((hi - lo) >> 1);
+                if (keys_column.getDataAt(mid) < target)
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+            if (lo < search_end && keys_column.getDataAt(lo) == target)
+            {
+                found = lo;
+                prev_rel = lo - row_begin;
+            }
+        }
+        matched_positions[i] = found;
+    }
+}
+
 /// Dispatches to the appropriate specialized matcher based on the key column type,
-/// then calls findKeyPositions with that matcher.
+/// then calls findKeyPositions (or findKeyPositionsStringSorted when keys are normalized).
 void findKeyPositionsDispatch(
     const IColumn & keys_column,
     ColumnArray::OffsetsView offsets,
     const IColumn & key,
     size_t start,
     size_t end,
-    PaddedPODArray<size_t> & matched_positions)
+    PaddedPODArray<size_t> & matched_positions,
+    bool sorted_keys)
 {
     TypeIndex type_id = keys_column.getDataType();
 
@@ -265,6 +350,11 @@ void findKeyPositionsDispatch(
             const auto & typed_col = assert_cast<const ColumnString &>(keys_column);
             const auto & key_col = assert_cast<const ColumnString &>(key);
             auto key_ref = key_col.getDataAt(0);
+            if (sorted_keys)
+            {
+                findKeyPositionsStringSorted(typed_col, offsets, key_ref, start, end, matched_positions);
+                return;
+            }
             KeyMatcherString matcher{typed_col.getChars(), typed_col.getOffsets(), key_ref.data(), key_ref.size()};
             findKeyPositions(offsets, matcher, start, end, matched_positions);
             return;
@@ -550,7 +640,8 @@ void extractKeyValueFromMap(
     const IColumn & key,
     IColumn & result,
     size_t start,
-    size_t end)
+    size_t end,
+    bool sorted_keys)
 {
     const auto & array_column = assert_cast<const ColumnArray &>(nested_column);
     const auto & tuple_column = assert_cast<const ColumnTuple &>(array_column.getData());
@@ -560,7 +651,7 @@ void extractKeyValueFromMap(
 
     /// Phase 1: find the position of the requested key in each row.
     PaddedPODArray<size_t> matched_positions;
-    findKeyPositionsDispatch(keys_column, offsets, key, start, end, matched_positions);
+    findKeyPositionsDispatch(keys_column, offsets, key, start, end, matched_positions, sorted_keys);
 
     /// Phase 2: extract values at the matched positions.
     extractValuesDispatch(values_column, result, matched_positions);

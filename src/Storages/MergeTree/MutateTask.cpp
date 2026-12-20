@@ -22,6 +22,7 @@
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/NestedUtils.h>
@@ -132,6 +133,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool propagate_types_serialization_versions_to_nested_types;
     extern const MergeTreeSettingsBool share_nested_offsets;
     extern const MergeTreeSettingsMergeTreeMapSerializationVersion map_serialization_version;
+    extern const MergeTreeSettingsBool map_normalize_keys;
     extern const MergeTreeSettingsBool enable_row_mask_update_coalescing;
     extern const MergeTreeSettingsUInt64 max_row_mask_update_coalescing_keys;
     extern const MergeTreeSettingsUInt64 max_row_mask_update_coalescing_key_bytes;
@@ -1676,27 +1678,57 @@ getColumnsForNewDataPart(
         }
     }
 
+    const auto table_settings = source_part->storage.getSettings();
+    /// Path A (`rewrites_all_columns == true`, e.g. `REWRITE PARTS`, `DELETE`, Compact mutations):
+    /// every column flows through `PartMergerWriter`, which normalizes `cur_block` whenever
+    /// `new_data_part->hasNormalizedMapKeys()` is true, so the output part upgrades cleanly.
+    /// Path B (`rewrites_all_columns == false`, Wide partial mutations): columns absent from
+    /// `updated_header` are hardlinked from `source_part`; keep `map_normalize_keys = false`
+    /// if any hardlinked column from an un-normalized source part is a normalizable `Map(String, V)`.
+    const bool target_map_normalize_keys = (*table_settings)[MergeTreeSetting::map_normalize_keys];
+    bool has_hardlinked_unnormalized_map = false;
+    if (!rewrites_all_columns && !source_part->hasNormalizedMapKeys())
+    {
+        for (const auto & src_col : source_part->getColumns())
+        {
+            if (removed_columns.contains(src_col.name))
+                continue;
+            auto rename_it = renamed_columns_from_to.find(src_col.name);
+            const String & new_name = rename_it == renamed_columns_from_to.end() ? src_col.name : rename_it->second;
+            if (!storage_columns_set.contains(new_name) || updated_header.has(new_name))
+                continue;
+            if (DataTypeMap::isNormalizableMapType(*src_col.type))
+            {
+                has_hardlinked_unnormalized_map = true;
+                break;
+            }
+        }
+    }
+    const bool output_map_normalize_keys = target_map_normalize_keys && !has_hardlinked_unnormalized_map;
+
     SerializationInfo::Settings source_part_serialization_settings = SerializationInfo::Settings
     {
-        static_cast<double>((*source_part->storage.getSettings())[MergeTreeSetting::ratio_of_defaults_for_sparse_serialization]),
+        static_cast<double>((*table_settings)[MergeTreeSetting::ratio_of_defaults_for_sparse_serialization]),
         false,
-        (*source_part->storage.getSettings())[MergeTreeSetting::compute_exact_num_defaults_for_sparse_columns],
+        (*table_settings)[MergeTreeSetting::compute_exact_num_defaults_for_sparse_columns],
         serialization_infos.getSettings().version,
         serialization_infos.getSettings().string_serialization_version,
         serialization_infos.getSettings().nullable_serialization_version,
         serialization_infos.getSettings().map_serialization_version,
         serialization_infos.getSettings().propagate_types_serialization_versions_to_nested_types,
+        serialization_infos.getSettings().map_normalize_keys,
     };
     SerializationInfo::Settings storage_serialization_settings = SerializationInfo::Settings
     {
-        static_cast<double>((*source_part->storage.getSettings())[MergeTreeSetting::ratio_of_defaults_for_sparse_serialization]),
+        static_cast<double>((*table_settings)[MergeTreeSetting::ratio_of_defaults_for_sparse_serialization]),
         false,
-        (*source_part->storage.getSettings())[MergeTreeSetting::compute_exact_num_defaults_for_sparse_columns],
-        (*source_part->storage.getSettings())[MergeTreeSetting::serialization_info_version],
-        (*source_part->storage.getSettings())[MergeTreeSetting::string_serialization_version],
-        (*source_part->storage.getSettings())[MergeTreeSetting::nullable_serialization_version],
-        (*source_part->storage.getSettings())[MergeTreeSetting::map_serialization_version],
-        (*source_part->storage.getSettings())[MergeTreeSetting::propagate_types_serialization_versions_to_nested_types],
+        (*table_settings)[MergeTreeSetting::compute_exact_num_defaults_for_sparse_columns],
+        (*table_settings)[MergeTreeSetting::serialization_info_version],
+        (*table_settings)[MergeTreeSetting::string_serialization_version],
+        (*table_settings)[MergeTreeSetting::nullable_serialization_version],
+        (*table_settings)[MergeTreeSetting::map_serialization_version],
+        (*table_settings)[MergeTreeSetting::propagate_types_serialization_versions_to_nested_types],
+        output_map_normalize_keys,
     };
 
     SerializationInfo::Settings settings;
@@ -1709,6 +1741,10 @@ getColumnsForNewDataPart(
     /// Otherwise use fresh settings from storage.
     else
         settings = storage_serialization_settings;
+
+    settings.map_normalize_keys = output_map_normalize_keys;
+    if (output_map_normalize_keys && settings.version < MergeTreeSerializationInfoVersion::WITH_TYPES)
+        settings.version = MergeTreeSerializationInfoVersion::WITH_TYPES;
 
     if (!serialization_infos.getMissingColumns().empty())
     {
@@ -1767,6 +1803,19 @@ getColumnsForNewDataPart(
                     rebuilt_info = old_info->createWithType(*source_type, *storage_type, settings);
 
                 new_serialization_infos.emplace(new_name, std::move(rebuilt_info));
+                continue;
+            }
+
+            if (DataTypeMap::isNormalizableMapType(*source_type)
+                && old_info->getSettings().map_normalize_keys != settings.map_normalize_keys)
+            {
+                auto updated_settings = old_info->getSettings();
+                updated_settings.map_normalize_keys = settings.map_normalize_keys;
+                if (updated_settings.map_normalize_keys && updated_settings.version < MergeTreeSerializationInfoVersion::WITH_TYPES)
+                    updated_settings.version = MergeTreeSerializationInfoVersion::WITH_TYPES;
+                new_serialization_infos.emplace(
+                    new_name,
+                    std::make_shared<SerializationInfo>(old_info->getKindStack(), updated_settings, old_info->getData()));
                 continue;
             }
 
@@ -3442,6 +3491,9 @@ bool PartMergerWriter::mutateOriginalPartAndPrepareProjections()
         /// Drain `TTLCalcTransform` without writing the columns that were only read to calculate TTLs.
         if (ctx->recalculate_ttl_only)
             continue;
+
+        if (ctx->new_data_part->hasNormalizedMapKeys())
+            normalizeBlockMapKeys(cur_block);
 
         ctx->out->write(cur_block);
 

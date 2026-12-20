@@ -367,6 +367,16 @@ SerializationPtr IDataType::getSerialization(const SerializationInfoSettings & s
     if (custom_serialization)
         return custom_serialization;
 
+    /// Only top-level `Map(String, V)` columns participate in `map_normalize_keys`.
+    /// Clear the flag automatically for every other container (`Array`, `Tuple`, `Nullable`,
+    /// `Variant`, `Dynamic`, `JSON`, etc.) so nested `Map`s never falsely assume sorted keys.
+    if (settings.map_normalize_keys && !isMap(*this))
+    {
+        auto nested_settings = settings;
+        nested_settings.map_normalize_keys = false;
+        return doGetSerialization(nested_settings);
+    }
+
     return doGetSerialization(settings);
 }
 

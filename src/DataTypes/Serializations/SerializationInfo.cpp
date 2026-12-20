@@ -45,6 +45,7 @@ constexpr auto KEY_STRING_SERIALIZATION_VERSION = "string";
 constexpr auto KEY_NULLABLE_SERIALIZATION_VERSION = "nullable";
 constexpr auto KEY_MAP_SERIALIZATION_VERSION = "map";
 constexpr auto KEY_PROPAGATE_DATA_TYPES_SERIALIZATION_VERSIONS_TO_NESTED_TYPES = "propagate_types_serialization_versions_to_nested_types";
+constexpr auto KEY_MAP_NORMALIZE_KEYS = "map_normalize_keys";
 constexpr auto KEY_MISSING_COLUMNS = "missing_columns";
 constexpr auto KEY_MISSING_COL_NAME = "name";
 constexpr auto KEY_MISSING_COL_TYPE = "type";
@@ -546,6 +547,12 @@ void SerializationInfoByName::writeJSON(WriteBuffer & out) const
         writeJSONKeyValue(KEY_PROPAGATE_DATA_TYPES_SERIALIZATION_VERSIONS_TO_NESTED_TYPES, settings.propagate_types_serialization_versions_to_nested_types, out);
     }
 
+    if (version >= MergeTreeSerializationInfoVersion::WITH_TYPES && settings.map_normalize_keys)
+    {
+        writeChar(',', out);
+        writeJSONKeyValue(KEY_MAP_NORMALIZE_KEYS, settings.map_normalize_keys, out);
+    }
+
     if (version >= MergeTreeSerializationInfoVersion::WITH_TYPES)
     {
         writeChar(',', out);
@@ -632,6 +639,7 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
     Poco::JSON::Object::Ptr type_versions_obj;
     Poco::JSON::Array::Ptr missing_columns_array;
     bool propagate_types_serialization_versions_to_nested_types = false;
+    bool map_normalize_keys = false;
     for (const auto & [key, value] : *object)
     {
         if (key == KEY_VERSION)
@@ -649,6 +657,12 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
         else if (key == KEY_PROPAGATE_DATA_TYPES_SERIALIZATION_VERSIONS_TO_NESTED_TYPES)
         {
             propagate_types_serialization_versions_to_nested_types = value.extract<bool>();
+        }
+        else if (version >= MergeTreeSerializationInfoVersion::WITH_TYPES && key == KEY_MAP_NORMALIZE_KEYS)
+        {
+            if (!value.isBoolean())
+                throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid boolean value for field '{}' in MergeTreeSerializationInfo JSON", key);
+            map_normalize_keys = value.extract<bool>();
         }
         else if (version >= MergeTreeSerializationInfoVersion::WITH_MISSING_COLUMNS && key == KEY_MISSING_COLUMNS)
         {
@@ -712,7 +726,8 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
         string_serialization_version,
         nullable_serialization_version,
         map_serialization_version,
-        propagate_types_serialization_versions_to_nested_types);
+        propagate_types_serialization_versions_to_nested_types,
+        map_normalize_keys);
 
     SerializationInfoByName infos(settings);
     if (columns_array)

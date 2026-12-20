@@ -643,6 +643,13 @@ public:
 
     bool supportsSubcolumnOptimizationWithFinal() const override;
     bool hasBucketedMapSerialization() const override;
+    bool hasNormalizedMapKeys() const override;
+    static bool hasNormalizedMapKeys(const MergeTreeSettings & settings);
+    /// Returns true if `source_part` requires Map key normalization to produce `target_columns`.
+    static bool sourcePartNeedsMapNormalization(
+        const IMergeTreeDataPart & source_part,
+        const AlterConversions * part_alter_conversions,
+        const NamesAndTypesList & target_columns);
 
     bool supportsTTL() const override { return true; }
 

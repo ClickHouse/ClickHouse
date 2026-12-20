@@ -24,6 +24,7 @@ struct SerializationInfoSettings
     MergeTreeNullableSerializationVersion nullable_serialization_version = MergeTreeNullableSerializationVersion::BASIC;
     MergeTreeMapSerializationVersion map_serialization_version = MergeTreeMapSerializationVersion::BASIC;
     bool propagate_types_serialization_versions_to_nested_types = false;
+    bool map_normalize_keys = false;
 
     SerializationInfoSettings() = default;
 
@@ -35,7 +36,8 @@ struct SerializationInfoSettings
         MergeTreeStringSerializationVersion string_serialization_version_,
         MergeTreeNullableSerializationVersion nullable_serialization_version_,
         MergeTreeMapSerializationVersion map_serialization_version_,
-        bool propagate_types_serialization_versions_to_nested_types_);
+        bool propagate_types_serialization_versions_to_nested_types_,
+        bool map_normalize_keys_ = false);
 
     bool operator==(const SerializationInfoSettings & other) const = default;
 

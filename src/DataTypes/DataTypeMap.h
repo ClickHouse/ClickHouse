@@ -61,6 +61,9 @@ public:
     SerializationPtr doGetSerialization(const SerializationInfoSettings & settings) const override;
 
     static bool isValidKeyType(DataTypePtr key_type);
+    /// Whether `map_type` is eligible for `map_normalize_keys` (top-level `Map(String, V)`).
+    static bool isNormalizableMap(const DataTypeMap & map_type);
+    static bool isNormalizableMapType(const IDataType & type);
 
     size_t getNumberOfChildren() const override { return 2; }
     const DataTypePtr & getChild(size_t index) const override
@@ -80,6 +83,15 @@ private:
     /// or the key does not parse as the key type.
     MutableColumnPtr tryParseSubcolumnKey(std::string_view subcolumn_name) const;
 };
+
+class Block;
+
+/// Sorts keys ascending by raw UTF-8 bytes and drops duplicate keys (keeping first value)
+/// for a top-level `Map(String, V)` column. No-op for all other column types.
+ColumnPtr normalizeMapColumnKeys(const ColumnPtr & column, const IDataType & type);
+
+/// Normalizes all top-level `Map(String, V)` columns in `block` in place.
+void normalizeBlockMapKeys(Block & block);
 
 }
 

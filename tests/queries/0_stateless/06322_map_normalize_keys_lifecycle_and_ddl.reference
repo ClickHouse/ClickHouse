@@ -1,0 +1,41 @@
+=== 1. Legacy un-normalized + new normalized mixed parts & horizontal/vertical merge ===
+8	5200	5296	5384
+8	5200	5296	5384
+8	8	5200	5296	5384
+8	5200	5296	5384
+=== 2. ADD COLUMN DEFAULT & key-type evolution Map(Int64, String) -> Map(String, String) ===
+1	1	9	two	twenty
+1	1	9	two	twenty
+1	['2','20','9']	two	twenty	['a','z']	1	9
+2	['a','b']			['c','d']	0	0
+=== 3. Renamed column with pending un-normalized lightweight UPDATE patch part ===
+1	900	912	923
+2	0	0	0
+3	0	0	0
+1	900	912	923
+2	0	0	0
+3	0	0	0
+1	24	1	900	912	923
+2	1	1	0	0	0
+3	2	1	0	0	0
+4	1	1	0	0	0
+1	24	1	900	912	923
+2	1	1	0	0	0
+3	2	1	0	0	0
+4	1	1	0	0	0
+=== 4. MutateTask Path A (REWRITE PARTS) & Path B (Wide hardlink preserves un-normalized stamp) ===
+3	0	300	369
+3	300	369
+2	2	100	146
+1	ok	24	1	500	512	523
+2	applied	2	1	0	0	0
+1	ok	24	1	500	512	523
+2	applied	2	1	0	0	0
+100	0	5050	0	200	200
+100	200	100
+=== 5. Column TTL DEFAULT reset normalizes expired Map on merge ===
+1	24	1	800	823	0
+2	2	1	0	0	1
+=== 6. DDL guardrails ===
+1	['a','k','z']	5	5	[2,1]	['z','a']
+OK

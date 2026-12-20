@@ -1,0 +1,19 @@
+=== 1. Core normalization: UTF-8 sort, keep-first dedup, Wide/Compact, dynamic values, ineligible types ===
+['','61','610062','7A','CF80']	5	20	30	10	40	0	['a','z']	{"x":1}	{"x":2}	['a','z']	7	hi	['a','z']	11	dyn_z	[20,5]	['z','a']	['z','a']	['z','a']	['z','a']	['z','a']
+['','61','610062','7A','CF80']	5	20	30	10	40	0	['a','z']	{"x":1}	{"x":2}	['a','z']	7	hi	['a','z']	11	dyn_z	[20,5]	['z','a']	['z','a']	['z','a']	['z','a']	['z','a']
+=== 2. Binary search vs linear parity on basic and with_buckets (Wide & Compact) ===
+basic_wide_diffs	0
+basic_compact_diffs	0
+buckets_diffs	0
+=== 3. Analyzer gating, filter_only anti-double-read, shadowing, secrets, skip index preservation ===
+0
+1	0	0
+0
+0
+0
+0
+2	777
+0
+1
+=== 4. Specialized engines: AggregatingMergeTree (sumMap) + optimize_on_insert ===
+1	['a','b','m','z']	12	7	3	9

@@ -22,7 +22,8 @@ void extractKeyValueFromMap(
     const IColumn & key,
     IColumn & result,
     size_t start,
-    size_t end);
+    size_t end,
+    bool sorted_keys = false);
 
 /// Tells whether the table has a real column (or a subcolumn of one) with the given name.
 using IsShadowingColumn = std::function<bool(const String &)>;

@@ -84,6 +84,7 @@ struct SubcolumnSupportAnswers
     std::optional<bool> tuple_element_only;
     std::optional<bool> map_keys_and_values;
     std::optional<bool> bucketed_map_serialization;
+    std::optional<bool> normalized_map_keys;
 };
 
 using SubcolumnSupportCache = std::unordered_map<const IStorage *, SubcolumnSupportAnswers>;
@@ -92,7 +93,7 @@ SubcolumnSupportAnswers & getSubcolumnSupportAnswers(const IStorage & storage, S
 {
     auto it = cache.find(&storage);
     if (it == cache.end())
-        it = cache.emplace(&storage, SubcolumnSupportAnswers{storage.supportsOptimizationToSubcolumns(), std::nullopt, std::nullopt, std::nullopt}).first;
+        it = cache.emplace(&storage, SubcolumnSupportAnswers{storage.supportsOptimizationToSubcolumns(), std::nullopt, std::nullopt, std::nullopt, std::nullopt}).first;
     return it->second;
 }
 
@@ -386,9 +387,10 @@ void optimizeFunctionArrayElementForMap(QueryTreeNodePtr & node, FunctionNode & 
     if (function_arguments_nodes.size() != 2)
         return;
 
-    /// The key must be a compile-time constant — dynamic key lookups cannot be rewritten to a fixed subcolumn.
+    /// The key must be an unmasked compile-time constant — dynamic keys cannot be rewritten
+    /// and masked constants must not leak into subcolumn identifiers.
     const auto * second_argument_constant_node = function_arguments_nodes[1]->as<ConstantNode>();
-    if (!second_argument_constant_node)
+    if (!second_argument_constant_node || second_argument_constant_node->isMasked())
         return;
 
     const auto & data_type_map = assert_cast<const DataTypeMap &>(*ctx.column.type);
@@ -1337,21 +1339,40 @@ const std::unordered_set<std::string_view> map_keys_or_values_transformers =
     "mapKeys", "mapValues", "mapContainsKey", "has", "notHas", "mapContainsValue", "mapContainsKeyLike", "mapContainsValueLike",
 };
 
+bool storageHasBucketedMap(const QueryTreeNodePtr & column_source, SubcolumnSupportCache & cache)
+{
+    auto storage = getStorageForColumnSource(column_source);
+    if (!storage)
+        return false;
+    auto & answers = getSubcolumnSupportAnswers(*storage, cache);
+    if (!answers.bucketed_map_serialization)
+        answers.bucketed_map_serialization = storage->hasBucketedMapSerialization();
+    return *answers.bucketed_map_serialization;
+}
+
 /// A storage may permit only tuple element rewrites (see IStorage::supportsOptimizationToTupleElementSubcolumns) and the `Map`
 /// keys/values rewrites (see IStorage::supportsOptimizationToMapKeysAndValuesSubcolumns) while still refusing every other
 /// transformer. Applied by both passes through getTypedNodesForOptimization, so their decisions cannot diverge.
 bool storageAllowsTransformer(
-    const IStorage & storage, const IDataType & type, const String & function_name, SubcolumnSupportCache & cache)
+    const IStorage & storage, const IDataType & type, const String & function_name, SubcolumnSupportCache & cache, bool is_subcolumn = false)
 {
     auto & answers = getSubcolumnSupportAnswers(storage, cache);
 
-    /// Without buckets the key subcolumn `m.key_<key>` reads the whole Map, so `m['key']` is not rewritten to it.
+    /// Without buckets the key subcolumn `m.key_<key>` reads the whole Map, so `m['key']` is rewritten
+    /// only for bucketed maps or top-level `Map(String, V)` columns with `map_normalize_keys` (ordered lookup).
     if (function_name == "arrayElement" && isMap(type))
     {
         if (!answers.bucketed_map_serialization)
             answers.bucketed_map_serialization = storage.hasBucketedMapSerialization();
         if (!*answers.bucketed_map_serialization)
-            return false;
+        {
+            if (is_subcolumn || !DataTypeMap::isNormalizableMapType(type))
+                return false;
+            if (!answers.normalized_map_keys)
+                answers.normalized_map_keys = storage.hasNormalizedMapKeys();
+            if (!*answers.normalized_map_keys)
+                return false;
+        }
     }
 
     if (answers.all_transformers)
@@ -1413,12 +1434,14 @@ getTypedNodesForOptimization(const QueryTreeNodePtr & node, const ContextPtr & c
     if (view_source && view_source->getStorageID().getFullNameNotQuoted() == storage->getStorageID().getFullNameNotQuoted())
         return {};
 
-    if (!storageAllowsTransformer(*storage, *column.type, function_node->getFunctionName(), subcolumn_support_cache)
-        || storage_snapshot->metadata->isVirtualColumn(column.name))
+    if (storage_snapshot->metadata->isVirtualColumn(column.name))
         return {};
 
     auto column_in_table = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), column.name);
     if (!column_in_table || !column_in_table->type->equals(*column.type))
+        return {};
+
+    if (!storageAllowsTransformer(*storage, *column.type, function_node->getFunctionName(), subcolumn_support_cache, column_in_table->isSubcolumn()))
         return {};
 
     return std::make_tuple(function_node, first_argument_column_node, column_source);
@@ -1837,6 +1860,22 @@ private:
         auto transformer_key = std::make_pair(column.type->getTypeId(), function_node.getFunctionName());
         if (node_transformers.contains(transformer_key))
         {
+            const bool is_basic_map_array_element = transformer_key.first == TypeIndex::Map
+                && transformer_key.second == "arrayElement"
+                && !storageHasBucketedMap(column_source, subcolumn_support_cache);
+            if (is_basic_map_array_element)
+            {
+                const auto & args = function_node.getArguments().getNodes();
+                if (args.size() != 2)
+                    return;
+                const auto * key = args[1]->as<ConstantNode>();
+                if (!key || key->isMasked() || key->getValue().getType() != Field::Types::String)
+                    return;
+                String subcol_name = column.name + "." + String(DataTypeMap::KEY_SUBCOLUMN_PREFIX) + key->getValue().safeGet<String>();
+                if (sourceHasColumn(column_source, subcol_name))
+                    return;
+            }
+
             if (isMap(column.type) && !maps_on_storages_rejecting_subcolumns_in_prewhere.contains(qualified_name)
                 && storageRejectsMapSubcolumnsInPrewhere(column_source, subcolumn_support_cache))
                 maps_on_storages_rejecting_subcolumns_in_prewhere.insert(qualified_name);
@@ -1861,11 +1900,29 @@ private:
                         }
                     }
                 }
+                else if (column.type->getTypeId() == TypeIndex::Map && function_node.getFunctionName() == "arrayElement")
+                {
+                    auto it = key_subscript_keys.find(qualified_name);
+                    if (it != key_subscript_keys.end())
+                    {
+                        const auto & args = function_node.getArguments().getNodes();
+                        if (args.size() == 2)
+                        {
+                            if (const auto * key = args[1]->as<ConstantNode>();
+                                key && key->getValue().getType() == Field::Types::String
+                                && it->second.contains(key->getValue().safeGet<String>()))
+                                is_index_safe = false;
+                        }
+                    }
+                }
 
                 if (is_index_safe)
                     ++optimized_identifiers_index_safe_count[qualified_name];
             }
-            if (transformers_optimize_in_filter_with_full_column.contains(transformer_key)
+            /// On non-bucketed (`basic`) `Map` parts, `m.key_<k>` still reads the entire `Map`, so
+            /// disallow `filter_only` to prevent reading the full `Map` twice across `PREWHERE` and main.
+            if (!is_basic_map_array_element
+                && transformers_optimize_in_filter_with_full_column.contains(transformer_key)
                 && !in_where_prewhere_stack.empty() && in_where_prewhere_stack.back()
                 && (!transformers_optimize_only_in_prewhere_with_full_column.contains(transformer_key)
                     || (!in_prewhere_stack.empty() && in_prewhere_stack.back())))
@@ -2067,6 +2124,8 @@ public:
                 && !in_where_prewhere_stack.empty()
                 && in_where_prewhere_stack.back()
                 && !filter_nodes_not_to_rewrite.back().contains(node.get())
+                && !(transformer_key.first == TypeIndex::Map && transformer_key.second == "arrayElement"
+                    && !storageHasBucketedMap(column_source, subcolumn_support_cache))
                 && (!transformers_optimize_only_in_prewhere_with_full_column.contains(transformer_key)
                     || (!in_prewhere_stack.empty() && in_prewhere_stack.back())))
                 should_optimize = true;

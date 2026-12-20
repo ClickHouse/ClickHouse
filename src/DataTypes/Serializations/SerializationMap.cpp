@@ -39,12 +39,16 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
 }
 
-UInt128 SerializationMap::getHash(const SerializationPtr & nested_, MergeTreeMapSerializationVersion serialization_version_)
+UInt128 SerializationMap::getHash(
+    const SerializationPtr & nested_,
+    MergeTreeMapSerializationVersion serialization_version_,
+    bool normalized_keys_)
 {
     SipHash hash;
     hash.update("Map");
     hash.update(nested_->getHash());
     hash.update(static_cast<UInt8>(serialization_version_));
+    hash.update(normalized_keys_);
     return hash.get128();
 }
 
@@ -54,13 +58,15 @@ SerializationMap::SerializationMap(
     const DataTypePtr & key_type_,
     const DataTypePtr & value_type_,
     const SerializationPtr & nested_serialization_,
-    MergeTreeMapSerializationVersion serialization_version_)
+    MergeTreeMapSerializationVersion serialization_version_,
+    bool normalized_keys_)
     : key_serialization(key_serialization_)
     , value_serialization(value_serialization_)
     , key_type(key_type_)
     , value_type(value_type_)
     , nested_serialization(nested_serialization_)
     , serialization_version(serialization_version_)
+    , normalized_keys(normalized_keys_)
 {
 }
 
@@ -163,14 +169,15 @@ SerializationPtr SerializationMap::create(
     const DataTypePtr & key_type_,
     const DataTypePtr & value_type_,
     const SerializationPtr & nested_serialization_,
-    MergeTreeMapSerializationVersion serialization_version_)
+    MergeTreeMapSerializationVersion serialization_version_,
+    bool normalized_keys_)
 {
     if (!nested_serialization_->supportsPooling())
         return std::shared_ptr<ISerialization>(
-            new SerializationMap(key_serialization_, value_serialization_, key_type_, value_type_, nested_serialization_, serialization_version_));
+            new SerializationMap(key_serialization_, value_serialization_, key_type_, value_type_, nested_serialization_, serialization_version_, normalized_keys_));
     return ISerialization::pooled(
-        getHash(nested_serialization_, serialization_version_),
-        [&] { return new SerializationMap(key_serialization_, value_serialization_, key_type_, value_type_, nested_serialization_, serialization_version_); });
+        getHash(nested_serialization_, serialization_version_, normalized_keys_),
+        [&] { return new SerializationMap(key_serialization_, value_serialization_, key_type_, value_type_, nested_serialization_, serialization_version_, normalized_keys_); });
 }
 
 namespace

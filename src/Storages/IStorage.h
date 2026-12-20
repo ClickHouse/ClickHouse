@@ -259,6 +259,9 @@ public:
     /// can be read without reading the whole column. Gates the `m['key']` -> `m.key_<key>` rewrite.
     virtual bool hasBucketedMapSerialization() const { return false; }
 
+    /// Returns true if the storage normalizes top-level `Map(String, V)` keys via `map_normalize_keys`.
+    virtual bool hasNormalizedMapKeys() const { return false; }
+
     /// Returns true if the storage supports transactions for SELECT, INSERT and ALTER queries.
     /// Storage may throw an exception later if some query kind is not fully supported.
     /// This method can return true for readonly engines that return the same rows for reading (such as SystemNumbers)

@@ -1,5 +1,6 @@
 #include <DataTypes/Serializations/SerializationInfoSettings.h>
 
+#include <Common/Exception.h>
 #include <Common/SipHash.h>
 #include <Common/assert_cast.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -7,6 +8,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
 
 SerializationInfoSettings::SerializationInfoSettings(
     double ratio_of_defaults_for_sparse_,
@@ -16,7 +22,8 @@ SerializationInfoSettings::SerializationInfoSettings(
     MergeTreeStringSerializationVersion string_serialization_version_,
     MergeTreeNullableSerializationVersion nullable_serialization_version_,
     MergeTreeMapSerializationVersion map_serialization_version_,
-    bool propagate_types_serialization_versions_to_nested_types_)
+    bool propagate_types_serialization_versions_to_nested_types_,
+    bool map_normalize_keys_)
     : ratio_of_defaults_for_sparse(ratio_of_defaults_for_sparse_)
     , choose_kind(choose_kind_)
     , compute_exact_num_defaults(compute_exact_num_defaults_)
@@ -25,16 +32,21 @@ SerializationInfoSettings::SerializationInfoSettings(
     , nullable_serialization_version(nullable_serialization_version_)
     , map_serialization_version(map_serialization_version_)
     , propagate_types_serialization_versions_to_nested_types(propagate_types_serialization_versions_to_nested_types_)
+    , map_normalize_keys(map_normalize_keys_)
 {
     /// New type specialized serialization version is valid only when using MergeTreeSerializationInfoVersion::WITH_TYPES.
     /// For older versions, it is automatically defaulted to preserve compatibility.
     /// This includes `propagate_types_serialization_versions_to_nested_types`, which older versions cannot persist.
     if (version < MergeTreeSerializationInfoVersion::WITH_TYPES)
     {
+        if (map_normalize_keys)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting 'map_normalize_keys' requires serialization_info_version >= 'with_types'");
+
         string_serialization_version = MergeTreeStringSerializationVersion::SINGLE_STREAM;
         nullable_serialization_version = MergeTreeNullableSerializationVersion::BASIC;
         map_serialization_version = MergeTreeMapSerializationVersion::BASIC;
         propagate_types_serialization_versions_to_nested_types = false;
+        map_normalize_keys = false;
     }
 }
 
@@ -48,7 +60,8 @@ void SerializationInfoSettings::tryDowngradeToBasic()
     bool no_specialization = string_serialization_version == MergeTreeStringSerializationVersion::SINGLE_STREAM
         && nullable_serialization_version == MergeTreeNullableSerializationVersion::BASIC
         && map_serialization_version == MergeTreeMapSerializationVersion::BASIC
-        && !propagate_types_serialization_versions_to_nested_types;
+        && !propagate_types_serialization_versions_to_nested_types
+        && !map_normalize_keys;
 
     if (no_specialization)
         version = MergeTreeSerializationInfoVersion::BASIC;
@@ -82,6 +95,7 @@ void SerializationInfoSettings::updateHash(SipHash & hash) const
     hash.update(static_cast<int>(nullable_serialization_version));
     hash.update(static_cast<int>(map_serialization_version));
     hash.update(propagate_types_serialization_versions_to_nested_types);
+    hash.update(map_normalize_keys);
 }
 
 SerializationInfoSettings SerializationInfoSettings::enableAllSupportedSerializations(bool with_string_size_stream)
