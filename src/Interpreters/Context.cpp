@@ -2871,6 +2871,11 @@ RowPolicyFilterPtr Context::getRowPolicyFilter(const String & database, const St
     return getAccess()->getRowPolicyFilter(database, table_name, filter_type);
 }
 
+bool Context::hasRestrictingRowPolicyFilter(RowPolicyFilterType filter_type) const
+{
+    return getAccess()->hasRestrictingRowPolicyFilter(filter_type);
+}
+
 
 std::shared_ptr<const EnabledQuota> Context::getQuota() const
 {
