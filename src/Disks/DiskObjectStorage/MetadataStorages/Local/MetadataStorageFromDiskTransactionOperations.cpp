@@ -1,15 +1,11 @@
-#include <base/pathToString.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/DiskObjectStorageMetadata.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDiskTransactionOperations.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDisk.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Disks/IDisk.h>
 
-#include <IO/PlatformFileIO.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
-
-#include <Common/ErrnoException.h>
 
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -36,7 +32,6 @@ namespace ErrorCodes
     extern const int FILE_DOESNT_EXIST;
     extern const int TOO_DEEP_RECURSION;
     extern const int FAULT_INJECTED;
-    extern const int CANNOT_STAT;
 }
 
 namespace FailPoints
@@ -64,25 +59,6 @@ std::optional<DiskObjectStorageMetadata> tryReadMetadataFile(const std::string &
     return object_metadata;
 }
 
-/// `fs::relative(leaf, root)` in string space, for a `leaf` found by walking the directory `root`. Both are
-/// `/`-separated virtual paths of the disk; going through `std::filesystem` would treat `\` as a separator
-/// and decode the bytes through the active code page on Windows.
-std::string relativeVirtualPath(std::string_view leaf, std::string_view root)
-{
-    std::string_view rest = leaf;
-    while (root.ends_with('/'))
-        root.remove_suffix(1);
-
-    if (!rest.starts_with(root) || (rest.size() > root.size() && !root.empty() && rest[root.size()] != '/'))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Path {} is not inside the directory {}", leaf, root);
-
-    rest.remove_prefix(root.size());
-    while (rest.starts_with('/'))
-        rest.remove_prefix(1);
-
-    return rest.empty() ? "." : std::string(rest);
-}
-
 }
 
 SetLastModifiedOperation::SetLastModifiedOperation(std::string path_, Poco::Timestamp new_timestamp_, IDisk & disk_)
@@ -100,15 +76,31 @@ void SetLastModifiedOperation::execute()
 
 void SetLastModifiedOperation::undo()
 {
-    if (old_timestamp)
-        disk.setLastModified(path, *old_timestamp);
+    disk.setLastModified(path, old_timestamp);
 }
 
-WriteFileOperation::WriteFileOperation(std::string path_, std::string data_, IDisk & disk_, bool sync_)
+ChmodOperation::ChmodOperation(std::string path_, mode_t mode_, IDisk & disk_)
+    : path(std::move(path_))
+    , mode(mode_)
+    , disk(disk_)
+{
+}
+
+void ChmodOperation::execute()
+{
+    old_mode = disk.stat(path).st_mode;
+    disk.chmod(path, mode);
+}
+
+void ChmodOperation::undo()
+{
+    disk.chmod(path, old_mode);
+}
+
+WriteFileOperation::WriteFileOperation(std::string path_, std::string data_, IDisk & disk_)
     : path(std::move(path_))
     , data(std::move(data_))
     , disk(disk_)
-    , sync(sync_)
 {
 }
 
@@ -116,6 +108,7 @@ void WriteFileOperation::execute()
 {
     if (auto buf = disk.readFileIfExists(path, getReadSettings()))
     {
+        file_existed = true;
         fiu_do_on(FailPoints::write_file_operation_fail_on_read,
         {
             throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault in WriteFileOperation read");
@@ -125,41 +118,34 @@ void WriteFileOperation::execute()
         prev_data = file_data;
     }
 
-    write_attempted = true;
     auto buf = disk.writeFile(path);
     writeString(data, *buf);
     buf->finalize();
-    /// sync after finalize is a documented WriteBuffer contract, and the descriptor of a
-    /// finalized WriteBufferFromFile is still open.
-    if (sync)
-        buf->sync();
 }
 
 void WriteFileOperation::undo()
 {
-    if (!write_attempted)
-        return;
-
     if (prev_data.has_value())
     {
+        chassert(file_existed);
         auto buf = disk.writeFile(path);
         writeString(prev_data.value(), *buf);
         buf->finalize();
     }
-    else if (disk.existsFile(path))
+    else if (!file_existed)
     {
-        disk.removeFile(path);
+        disk.removeFileIfExists(path);
     }
+    // else: file existed but the file content is unchanged, leave it alone.
 }
 
-UnlinkFileOperation::UnlinkFileOperation(std::string path_, bool if_exists_, bool should_remove_objects_, const std::string & compatible_key_prefix_, IDisk & disk_, StoredObjects & objects_to_remove_, bool sync_)
+UnlinkFileOperation::UnlinkFileOperation(std::string path_, bool if_exists_, bool should_remove_objects_, const std::string & compatible_key_prefix_, IDisk & disk_, StoredObjects & objects_to_remove_)
     : path(std::move(path_))
     , if_exists(if_exists_)
     , should_remove_objects(should_remove_objects_)
     , compatible_key_prefix(compatible_key_prefix_)
     , disk(disk_)
     , objects_to_remove(objects_to_remove_)
-    , sync(sync_)
 {
 }
 
@@ -173,7 +159,7 @@ void UnlinkFileOperation::tryUnlinkMetadataFile()
     if (ref_count > 0)
     {
         object_metadata->ref_count -= 1;
-        write_operation = std::make_unique<WriteFileOperation>(path, object_metadata->serializeToString(), disk, sync);
+        write_operation = std::make_unique<WriteFileOperation>(path, object_metadata->serializeToString(), disk);
         write_operation->execute();
     }
 
@@ -197,7 +183,7 @@ void UnlinkFileOperation::execute()
     /// We need to move file to the random name for the possible undo and to save the fs hardlink count
     auto tmp_path = getRandomASCIIString(32);
     disk.moveFile(path, tmp_path);
-    tmp_file_path = std::move(tmp_path);
+    tmp_file_path = tmp_path;
 }
 
 void UnlinkFileOperation::undo()
@@ -225,17 +211,12 @@ CreateDirectoryOperation::CreateDirectoryOperation(std::string path_, IDisk & di
 
 void CreateDirectoryOperation::execute()
 {
-    if (disk.existsDirectory(path))
-        return;
-
     disk.createDirectory(path);
-    created = true;
 }
 
 void CreateDirectoryOperation::undo()
 {
-    if (created)
-        disk.removeDirectory(path);
+    disk.removeDirectory(path);
 }
 
 CreateDirectoryRecursiveOperation::CreateDirectoryRecursiveOperation(std::string path_, IDisk & disk_)
@@ -246,10 +227,10 @@ CreateDirectoryRecursiveOperation::CreateDirectoryRecursiveOperation(std::string
 
 void CreateDirectoryRecursiveOperation::execute()
 {
-    fs::path p = pathFromString(path);
-    while (!disk.existsFileOrDirectory(pathToGenericString(p)))
+    fs::path p(path);
+    while (!disk.existsFileOrDirectory(p))
     {
-        paths_created.push_back(pathToGenericString(p));
+        paths_created.push_back(p);
         if (!p.has_parent_path())
             break;
 
@@ -284,13 +265,12 @@ void RemoveDirectoryOperation::undo()
         disk.createDirectory(path);
 }
 
-RemoveRecursiveOperation::RemoveRecursiveOperation(std::string path_, IMetadataTransaction::ShouldRemoveObjectsPredicate should_remove_objects_, const std::string & compatible_key_prefix_, IDisk & disk_, StoredObjects & objects_to_remove_, bool sync_)
+RemoveRecursiveOperation::RemoveRecursiveOperation(std::string path_, IMetadataTransaction::ShouldRemoveObjectsPredicate should_remove_objects_, const std::string & compatible_key_prefix_, IDisk & disk_, StoredObjects & objects_to_remove_)
     : path(path_)
     , should_remove_objects(std::move(should_remove_objects_))
     , compatible_key_prefix(compatible_key_prefix_)
     , disk(disk_)
     , objects_to_remove(objects_to_remove_)
-    , sync(sync_)
 {
 }
 
@@ -304,12 +284,12 @@ void RemoveRecursiveOperation::traverseFile(const std::string & leaf)
     if (ref_count > 0)
     {
         object_metadata->ref_count -= 1;
-        write_operations.push_back(std::make_unique<WriteFileOperation>(leaf, object_metadata->serializeToString(), disk, sync));
+        write_operations.push_back(std::make_unique<WriteFileOperation>(leaf, object_metadata->serializeToString(), disk));
         write_operations.back()->execute();
     }
 
     if (ref_count == 0)
-        if (!should_remove_objects || should_remove_objects(relativeVirtualPath(leaf, path)))
+        if (!should_remove_objects || should_remove_objects(fs::relative(leaf, path)))
             removed_objects.append_range(object_metadata->objects);
 }
 
@@ -318,15 +298,8 @@ void RemoveRecursiveOperation::traverseDirectory(const std::string & mid_path)
     for (auto it = disk.iterateDirectory(mid_path); it->isValid(); it->next())
     {
         const std::string next_to_visit = it->path();
-
-        /// The disk behind local metadata storage is a local disk, so the entry's identity can be
-        /// read from the filesystem directly. Not through `disk.stat`: `struct stat` cannot carry
-        /// a Windows file identity (the CRT reports `st_ino` as zero for every file), and a zero
-        /// key would make every directory after the first look like a revisit.
-        PlatformFileVersion file_version;
-        if (0 != platformFileVersion(pathToString(pathFromString(disk.getPath()) / pathFromString(next_to_visit)), file_version))
-            ErrnoException::throwFromPath(ErrorCodes::CANNOT_STAT, next_to_visit, "Cannot stat file {}", next_to_visit);
-        const bool is_new_path = visited_file_ids.emplace(file_version.device_id, file_version.file_id).second;
+        const int64_t path_inode = disk.stat(next_to_visit).st_ino;
+        const bool is_new_path = visited_inodes.emplace(path_inode).second;
 
         /// Hardlinks will point to the same inode for different files.
         /// So here we need to remove file in any case.
@@ -366,7 +339,7 @@ void RemoveRecursiveOperation::undo()
     else if (temp_directory_path.has_value())
         disk.moveDirectory(temp_directory_path.value(), path);
 
-    for (auto & write_op : write_operations | std::views::reverse)
+    for (auto & write_op : write_operations)
         write_op->undo();
 }
 
@@ -380,12 +353,11 @@ void RemoveRecursiveOperation::finalize()
         disk.removeRecursive(temp_directory_path.value());
 }
 
-CreateHardlinkOperation::CreateHardlinkOperation(std::string path_from_, std::string path_to_, const std::string & compatible_key_prefix_, IDisk & disk_, bool sync_)
+CreateHardlinkOperation::CreateHardlinkOperation(std::string path_from_, std::string path_to_, const std::string & compatible_key_prefix_, IDisk & disk_)
     : path_from(std::move(path_from_))
     , path_to(std::move(path_to_))
     , compatible_key_prefix(compatible_key_prefix_)
     , disk(disk_)
-    , sync(sync_)
 {
 }
 
@@ -396,12 +368,10 @@ void CreateHardlinkOperation::execute()
         throw Exception(ErrorCodes::FILE_DOESNT_EXIST, "Can't create hardlink for file {}", path_from);
 
     object_metadata->ref_count += 1;
-    write_operation = std::make_unique<WriteFileOperation>(path_from, object_metadata->serializeToString(), disk, sync);
+    write_operation = std::make_unique<WriteFileOperation>(path_from, object_metadata->serializeToString(), disk);
     write_operation->execute();
 
-    const bool destination_existed = disk.existsFileOrDirectory(path_to);
     disk.createHardLink(path_from, path_to);
-    link_created = !destination_existed;
 }
 
 void CreateHardlinkOperation::undo()
@@ -409,8 +379,7 @@ void CreateHardlinkOperation::undo()
     if (write_operation)
         write_operation->undo();
 
-    if (link_created)
-        disk.removeFileIfExists(path_to);
+    disk.removeFileIfExists(path_to);
 }
 
 MoveFileOperation::MoveFileOperation(std::string path_from_, std::string path_to_, IDisk & disk_)
@@ -423,13 +392,11 @@ MoveFileOperation::MoveFileOperation(std::string path_from_, std::string path_to
 void MoveFileOperation::execute()
 {
     disk.moveFile(path_from, path_to);
-    moved = true;
 }
 
 void MoveFileOperation::undo()
 {
-    if (moved)
-        disk.moveFile(path_to, path_from);
+    disk.moveFile(path_to, path_from);
 }
 
 MoveDirectoryOperation::MoveDirectoryOperation(std::string path_from_, std::string path_to_, IDisk & disk_)
@@ -442,24 +409,19 @@ MoveDirectoryOperation::MoveDirectoryOperation(std::string path_from_, std::stri
 void MoveDirectoryOperation::execute()
 {
     disk.moveDirectory(path_from, path_to);
-    moved = true;
 }
 
 void MoveDirectoryOperation::undo()
 {
-    if (!moved)
-        return;
-
     disk.moveDirectory(path_to, path_from);
 }
 
-ReplaceFileOperation::ReplaceFileOperation(std::string path_from_, std::string path_to_, const std::string & compatible_key_prefix_, IDisk & disk_, StoredObjects & objects_to_remove_, bool sync_)
+ReplaceFileOperation::ReplaceFileOperation(std::string path_from_, std::string path_to_, const std::string & compatible_key_prefix_, IDisk & disk_, StoredObjects & objects_to_remove_)
     : path_from(path_from_)
     , path_to(path_to_)
     , compatible_key_prefix(compatible_key_prefix_)
     , disk(disk_)
     , objects_to_remove(objects_to_remove_)
-    , sync(sync_)
 {
 }
 
@@ -467,7 +429,7 @@ void ReplaceFileOperation::execute()
 {
     if (disk.existsFile(path_to))
     {
-        unlink_operation = std::make_unique<UnlinkFileOperation>(path_to, /*if_exists=*/false, /*should_remove_objects=*/true, compatible_key_prefix, disk, objects_to_remove, sync);
+        unlink_operation = std::make_unique<UnlinkFileOperation>(path_to, /*if_exists=*/false, /*should_remove_objects=*/true, compatible_key_prefix, disk, objects_to_remove);
         unlink_operation->execute();
     }
 
@@ -490,12 +452,11 @@ void ReplaceFileOperation::finalize()
         unlink_operation->finalize();
 }
 
-WriteInlineDataOperation::WriteInlineDataOperation(std::string path_, std::string inline_data_, const std::string & compatible_key_prefix_, IDisk & disk_, bool sync_)
+WriteInlineDataOperation::WriteInlineDataOperation(std::string path_, std::string inline_data_, const std::string & compatible_key_prefix_, IDisk & disk_)
     : path(std::move(path_))
     , inline_data(std::move(inline_data_))
     , compatible_key_prefix(compatible_key_prefix_)
     , disk(disk_)
-    , sync(sync_)
 {
 }
 
@@ -504,7 +465,7 @@ void WriteInlineDataOperation::execute()
     auto object_metadata = tryReadMetadataFile(compatible_key_prefix, path, disk).value_or(DiskObjectStorageMetadata(disk.getPath(), path));
     object_metadata.inline_data = inline_data;
 
-    write_operation = std::make_unique<WriteFileOperation>(path, object_metadata.serializeToString(), disk, sync);
+    write_operation = std::make_unique<WriteFileOperation>(path, object_metadata.serializeToString(), disk);
     write_operation->execute();
 }
 
@@ -514,13 +475,12 @@ void WriteInlineDataOperation::undo()
         write_operation->undo();
 }
 
-RewriteFileOperation::RewriteFileOperation(std::string path_, StoredObjects objects_, const std::string & compatible_key_prefix_, IDisk & disk_, StoredObjects & objects_to_remove_, bool sync_)
+RewriteFileOperation::RewriteFileOperation(std::string path_, StoredObjects objects_, const std::string & compatible_key_prefix_, IDisk & disk_, StoredObjects & objects_to_remove_)
     : path(path_)
     , objects(std::move(objects_))
     , compatible_key_prefix(compatible_key_prefix_)
     , disk(disk_)
     , objects_to_remove(objects_to_remove_)
-    , sync(sync_)
 {
 }
 
@@ -530,7 +490,7 @@ void RewriteFileOperation::execute()
     object_metadata.inline_data.clear();
     removed_objects = std::exchange(object_metadata.objects, objects);
 
-    write_operation = std::make_unique<WriteFileOperation>(path, object_metadata.serializeToString(), disk, sync);
+    write_operation = std::make_unique<WriteFileOperation>(path, object_metadata.serializeToString(), disk);
     write_operation->execute();
 }
 
@@ -545,24 +505,20 @@ void RewriteFileOperation::finalize()
     objects_to_remove.append_range(std::move(removed_objects));
 }
 
-AddBlobOperation::AddBlobOperation(std::string path_, StoredObject object_, const std::string & compatible_key_prefix_, IDisk & disk_, StoredObjects & objects_to_remove_, bool sync_)
+AddBlobOperation::AddBlobOperation(std::string path_, StoredObject object_, const std::string & compatible_key_prefix_, IDisk & disk_)
     : path(path_)
     , object(std::move(object_))
     , compatible_key_prefix(compatible_key_prefix_)
     , disk(disk_)
-    , objects_to_remove(objects_to_remove_)
-    , sync(sync_)
 {
 }
 
 void AddBlobOperation::execute()
 {
     auto object_metadata = tryReadMetadataFile(compatible_key_prefix, path, disk).value_or(DiskObjectStorageMetadata(disk.getPath(), path));
-    /// An empty append has no data to record; the file is still written.
-    if (object.bytes_size > 0)
-        object_metadata.objects.push_back(object);
+    object_metadata.objects.push_back(object);
 
-    write_operation = std::make_unique<WriteFileOperation>(path, object_metadata.serializeToString(), disk, sync);
+    write_operation = std::make_unique<WriteFileOperation>(path, object_metadata.serializeToString(), disk);
     write_operation->execute();
 }
 
@@ -572,18 +528,10 @@ void AddBlobOperation::undo()
         write_operation->undo();
 }
 
-void AddBlobOperation::finalize()
-{
-    /// The writer may have created the empty object (local object storage), and nothing references it.
-    if (object.bytes_size == 0)
-        objects_to_remove.push_back(object);
-}
-
-SetReadonlyFileOperation::SetReadonlyFileOperation(std::string path_, const std::string & compatible_key_prefix_, IDisk & disk_, bool sync_)
+SetReadonlyFileOperation::SetReadonlyFileOperation(std::string path_, const std::string & compatible_key_prefix_, IDisk & disk_)
     : path(std::move(path_))
     , compatible_key_prefix(compatible_key_prefix_)
     , disk(disk_)
-    , sync(sync_)
 {
 }
 
@@ -595,7 +543,7 @@ void SetReadonlyFileOperation::execute()
 
     object_metadata->read_only = true;
 
-    write_operation = std::make_unique<WriteFileOperation>(path, object_metadata->serializeToString(), disk, sync);
+    write_operation = std::make_unique<WriteFileOperation>(path, object_metadata->serializeToString(), disk);
     write_operation->execute();
 }
 
@@ -605,13 +553,12 @@ void SetReadonlyFileOperation::undo()
         write_operation->undo();
 }
 
-TruncateMetadataFileOperation::TruncateMetadataFileOperation(std::string path_, size_t target_size_, const std::string & compatible_key_prefix_, IDisk & disk_, StoredObjects & objects_to_remove_, bool sync_)
+TruncateMetadataFileOperation::TruncateMetadataFileOperation(std::string path_, size_t target_size_, const std::string & compatible_key_prefix_, IDisk & disk_, StoredObjects & objects_to_remove_)
     : path(std::move(path_))
     , target_size(std::move(target_size_))
     , compatible_key_prefix(compatible_key_prefix_)
     , disk(disk_)
     , objects_to_remove(objects_to_remove_)
-    , sync(sync_)
 {
 }
 
@@ -639,7 +586,7 @@ void TruncateMetadataFileOperation::execute()
     if (current_size != target_size)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "File {} can't be truncated to size {}", path, target_size);
 
-    write_operation = std::make_unique<WriteFileOperation>(path, object_metadata->serializeToString(), disk, sync);
+    write_operation = std::make_unique<WriteFileOperation>(path, object_metadata->serializeToString(), disk);
     write_operation->execute();
 }
 

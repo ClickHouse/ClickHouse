@@ -39,10 +39,10 @@ getArgument(const ASTPtr & arguments, size_t argument_index, const char * argume
     using NearestResultType = NearestFieldType<T>;
     const auto field_type = Field::TypeToEnum<NearestResultType>::value;
     const ASTLiteral * argument = nullptr;
-    if (arguments && arguments->children.size() > argument_index)
-        argument = arguments->children[argument_index]->as<ASTLiteral>();
 
-    if (!argument || argument->value.getType() != field_type)
+    if (!arguments || arguments->children.size() <= argument_index
+        || !(argument = arguments->children[argument_index]->as<ASTLiteral>())
+        || argument->value.getType() != field_type)
     {
         if constexpr (Kind == ArgumentKind::Optional)
             return {};
@@ -63,7 +63,7 @@ getArgument(const ASTPtr & arguments, size_t argument_index, const char * argume
 static DataTypePtr create(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return make_intrusive<DataTypeDateTime>();
+        return std::make_shared<DataTypeDateTime>();
 
     const auto scale = getArgument<UInt64, ArgumentKind::Optional>(arguments, 0, "scale", "DateTime");
     const auto timezone = getArgument<String, ArgumentKind::Optional>(arguments, scale ? 1 : 0, "timezone", "DateTime");
@@ -74,15 +74,15 @@ static DataTypePtr create(const ASTPtr & arguments)
 
     /// If scale is defined, the data type is DateTime when scale = 0 otherwise the data type is DateTime64
     if (scale && scale.value() != 0)
-        return make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(scale.value()), timezone.value_or(String{}));
+        return std::make_shared<DataTypeDateTime64>(scale.value(), timezone.value_or(String{}));
 
-    return make_intrusive<DataTypeDateTime>(timezone.value_or(String{}));
+    return std::make_shared<DataTypeDateTime>(timezone.value_or(String{}));
 }
 
 static DataTypePtr create32(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return make_intrusive<DataTypeDateTime>();
+        return std::make_shared<DataTypeDateTime>();
 
     if (arguments->children.size() != 1)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -90,13 +90,13 @@ static DataTypePtr create32(const ASTPtr & arguments)
 
     const auto timezone = getArgument<String, ArgumentKind::Mandatory>(arguments, 0, "timezone", "DateTime32");
 
-    return make_intrusive<DataTypeDateTime>(timezone);
+    return std::make_shared<DataTypeDateTime>(timezone);
 }
 
 static DataTypePtr create64(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return make_intrusive<DataTypeDateTime64>(DataTypeDateTime64::default_scale);
+        return std::make_shared<DataTypeDateTime64>(DataTypeDateTime64::default_scale);
 
     if (arguments->children.size() > 2)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -105,7 +105,7 @@ static DataTypePtr create64(const ASTPtr & arguments)
     const auto scale = getArgument<UInt64, ArgumentKind::Mandatory>(arguments, 0, "scale", "DateTime64");
     const auto timezone = getArgument<String, ArgumentKind::Optional>(arguments, 1, "timezone", "DateTime64");
 
-    return make_intrusive<DataTypeDateTime64>(static_cast<UInt32>(scale), timezone.value_or(String{}));
+    return std::make_shared<DataTypeDateTime64>(scale, timezone.value_or(String{}));
 }
 
 void registerDataTypeDateTime(DataTypeFactory & factory)
@@ -137,7 +137,7 @@ The point in time is saved as a [Unix timestamp](https://en.wikipedia.org/wiki/U
 
 Timezone agnostic Unix timestamp is stored in tables, and the timezone is used to transform it to text format or back during data import/export or to make calendar calculations on the values (example: `toDate`, `toHour` functions etc.). The time zone is not stored in the rows of the table (or in resultset), but is stored in the column metadata.
 
-The supported time zone names are exactly the ones that `SELECT * FROM system.time_zones` lists: the [IANA Time Zone Database](https://www.iana.org/time-zones) that is shipped with the server, so that results do not depend on the host's own database. [The list](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) is also available at Wikipedia. A fixed offset from UTC, spelled `Fixed/UTC±HH:MM:SS`, e.g. `Fixed/UTC+05:30:00`, is accepted as well; such a name is what reading an Arrow or ORC timestamp column with a fixed-offset time zone produces. Any other name is rejected.
+A list of supported time zones can be found in the [IANA Time Zone Database](https://www.iana.org/time-zones) and also can be queried by `SELECT * FROM system.time_zones`. [The list](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) is also available at Wikipedia.
 
 You can explicitly set a time zone for `DateTime`-type columns when creating a table. Example: `DateTime('UTC')`. If the time zone isn't set, ClickHouse uses the value of the [timezone](/reference/settings/server-settings/settings/other#timezone) parameter in the server settings or the operating system settings at the moment of the ClickHouse server start.
 
@@ -453,7 +453,7 @@ FROM dt64;
 static DataTypePtr createTime(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return make_intrusive<DataTypeTime>();
+        return std::make_shared<DataTypeTime>();
 
     const auto scale = getArgument<UInt64, ArgumentKind::Optional>(arguments, 0, "scale", "Time");
     const auto timezone = getArgument<String, ArgumentKind::Optional>(arguments, scale ? 1 : 0, "timezone", "Time");
@@ -469,15 +469,15 @@ static DataTypePtr createTime(const ASTPtr & arguments)
 
     /// If scale is defined, the data type is Time when scale = 0 otherwise the data type is Time64
     if (scale && scale.value() != 0)
-        return make_intrusive<DataTypeTime64>(static_cast<UInt32>(scale.value()));
+        return std::make_shared<DataTypeTime64>(scale.value());
 
-    return make_intrusive<DataTypeTime>();
+    return std::make_shared<DataTypeTime>();
 }
 
 static DataTypePtr createTime64(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return make_intrusive<DataTypeTime64>(DataTypeTime64::default_scale);
+        return std::make_shared<DataTypeTime64>(DataTypeTime64::default_scale);
 
     if (arguments->children.size() > 2)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -491,7 +491,7 @@ static DataTypePtr createTime64(const ASTPtr & arguments)
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
             "Specifying timezone for Time64 type is not allowed");
 
-    return make_intrusive<DataTypeTime64>(static_cast<UInt32>(scale));
+    return std::make_shared<DataTypeTime64>(scale);
 }
 
 void registerDataTypeTime(DataTypeFactory & factory)

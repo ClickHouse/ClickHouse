@@ -22,7 +22,6 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
 #include <Common/assert_cast.h>
-#include <Common/checkStackSize.h>
 #include <IO/WriteBuffer.h>
 #include <IO/NetUtils.h>
 
@@ -43,7 +42,7 @@ constexpr std::string_view ARROW_MAGIC = "ARROW1";
 
 /// Builds the integer index column (and its type) for a dictionary-encoded field from global indices.
 std::pair<DataTypePtr, MutableColumnPtr> makeIndexColumn(
-    PaddedSpan<const Int64> indexes, const ArrowIPC::OutputDictionary & dict)
+    const PaddedPODArray<Int64> & indexes, const ArrowIPC::OutputDictionary & dict)
 {
     auto fill = [&](auto * column)
     {
@@ -72,26 +71,26 @@ std::pair<DataTypePtr, MutableColumnPtr> makeIndexColumn(
         {
             auto col = ColumnInt64::create();
             fill(col.get());
-            return {make_intrusive<DataTypeInt64>(), std::move(col)};
+            return {std::make_shared<DataTypeInt64>(), std::move(col)};
         }
         auto col = ColumnUInt64::create();
         fill(col.get());
-        return {make_intrusive<DataTypeUInt64>(), std::move(col)};
+        return {std::make_shared<DataTypeUInt64>(), std::move(col)};
     }
     if (dict.index_is_signed)
     {
         auto col = ColumnInt32::create();
         fill(col.get());
-        return {make_intrusive<DataTypeInt32>(), std::move(col)};
+        return {std::make_shared<DataTypeInt32>(), std::move(col)};
     }
     auto col = ColumnUInt32::create();
     fill(col.get());
-    return {make_intrusive<DataTypeUInt32>(), std::move(col)};
+    return {std::make_shared<DataTypeUInt32>(), std::move(col)};
 }
 
 template <typename T>
 void mapIndexesToGlobal(
-    PaddedSpan<const T> local_indexes, PaddedSpan<const Int64> local_to_global,
+    const PaddedPODArray<T> & local_indexes, const PaddedPODArray<Int64> & local_to_global,
     PaddedPODArray<Int64> & out, PaddedPODArray<UInt8> * out_null_map)
 {
     for (size_t row = 0; row < local_indexes.size(); ++row)
@@ -105,7 +104,7 @@ void mapIndexesToGlobal(
 
 /// Translates a LowCardinality column's per-batch local dictionary indexes into accumulated global ones.
 void mapIndexesToGlobal(
-    const IColumn & local_indexes, PaddedSpan<const Int64> local_to_global,
+    const IColumn & local_indexes, const PaddedPODArray<Int64> & local_to_global,
     PaddedPODArray<Int64> & out, PaddedPODArray<UInt8> * out_null_map)
 {
     switch (local_indexes.getDataType())
@@ -267,15 +266,13 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::encodeDictionaryCol
 
     auto [index_type, index_column] = makeIndexColumn(indexes, dict);
     if (value_nullable)
-        return {ColumnNullable::create(std::move(index_column), std::move(index_null_map)), make_intrusive<DataTypeNullable>(index_type)};
+        return {ColumnNullable::create(std::move(index_column), std::move(index_null_map)), std::make_shared<DataTypeNullable>(index_type)};
     return {std::move(index_column), std::move(index_type)};
 }
 
 std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::substituteDictionaries(
     const ColumnPtr & column, const DataTypePtr & type, const ArrowIPC::DictPlan & plan)
 {
-    checkStackSize();
-
     if (!plan.hasAnyDictionary())
         return {column, type};
 
@@ -302,7 +299,7 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::substituteDictionar
     {
         const auto & nullable = assert_cast<const ColumnNullable &>(*column);
         auto [nested, nested_type] = substituteDictionaries(nullable.getNestedColumnPtr(), removeNullable(type), plan);
-        return {ColumnNullable::create(nested, nullable.tryGetNullMapColumnPtr()), make_intrusive<DataTypeNullable>(nested_type)};
+        return {ColumnNullable::create(nested, nullable.getNullMapColumnPtr()), std::make_shared<DataTypeNullable>(nested_type)};
     }
 
     /// No dictionary at this node, but a descendant has one: rebuild the container with its children
@@ -314,7 +311,7 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::substituteDictionar
         const auto & array = assert_cast<const ColumnArray &>(*column);
         const auto & array_type = assert_cast<const DataTypeArray &>(*t);
         auto [child, child_type] = substituteDictionaries(array.getDataPtr(), array_type.getNestedType(), plan.children.at(0));
-        return {ColumnArray::create(child, array.getOffsetsPtr()), make_intrusive<DataTypeArray>(child_type)};
+        return {ColumnArray::create(child, array.getOffsetsPtr()), std::make_shared<DataTypeArray>(child_type)};
     }
     if (which.isTuple())
     {
@@ -332,8 +329,8 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::substituteDictionar
             sub_types.push_back(std::move(sub_type));
         }
         auto new_type = tuple_type.hasExplicitNames()
-            ? make_intrusive<DataTypeTuple>(sub_types, tuple_type.getElementNames())
-            : make_intrusive<DataTypeTuple>(sub_types);
+            ? std::make_shared<DataTypeTuple>(sub_types, tuple_type.getElementNames())
+            : std::make_shared<DataTypeTuple>(sub_types);
         return {ColumnTuple::create(sub_columns), std::move(new_type)};
     }
     if (which.isMap())
@@ -348,7 +345,7 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::substituteDictionar
         auto [sub_value, sub_value_type] = substituteDictionaries(entries.getColumnPtr(1), map_type.getValueType(), plan.children.at(1));
         return {
             ColumnMap::create(sub_key, sub_value, nested_array.getOffsetsPtr()),
-            make_intrusive<DataTypeMap>(sub_key_type, sub_value_type)};
+            std::make_shared<DataTypeMap>(sub_key_type, sub_value_type)};
     }
 
     /// `hasAnyDictionary()` was true but no container matched — should not happen, since a dictionary only
@@ -437,8 +434,7 @@ void ArrowIPCBlockOutputFormat::writeChunk(Chunk chunk)
             offset,
             num_rows,
             format_settings.arrow.output_fixed_string_as_fixed_byte_array,
-            format_settings.arrow.output_max_record_batch_bytes,
-            format_settings.arrow.output_variant_as_json_string ? &format_settings : nullptr);
+            format_settings.arrow.output_max_record_batch_bytes);
         /// A row that does not fit on its own cannot be represented at all; let the encoder reject it.
         rows = std::min(std::max<size_t>(rows, 1), num_rows - offset);
 

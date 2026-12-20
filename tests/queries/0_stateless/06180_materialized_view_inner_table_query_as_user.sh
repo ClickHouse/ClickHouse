@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-replicated-database
+# Tag no-replicated-database: in this release a `Replicated` database runs the entry without the user, see 06181 on master.
 # `TRUNCATE` and `DROP` of a materialized view run the query for its inner table with the access rights of the user.
 # The grant on the inner table itself is not required. But when the table under the inner name forwards the operation
 # to another table, as an `Alias` does for `TRUNCATE`, the grant on that table is required.
