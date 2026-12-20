@@ -319,6 +319,39 @@ void IAggregateFunction::addBatchSparseSinglePlace(
         addManyDefaults(place, &values, num_defaults, arena);
 }
 
+void IAggregateFunction::addBatchSparseSinglePlaceInOrder(
+    size_t row_begin, size_t row_end, AggregateDataPtr __restrict place, const IColumn ** columns, Arena * arena) const
+{
+    const auto & column_sparse = assert_cast<const ColumnSparse &>(*columns[0]);
+    const auto * values = &column_sparse.getValuesColumn();
+    const auto & offsets = column_sparse.getOffsetsData();
+
+    /// Add the gaps of default rows and the runs of consecutive non-default rows one after another.
+    /// The value of the `i`-th non-default row is at `i + 1` in `values`, the default value is at 0.
+    /// It is not a template in `IAggregateFunctionHelper`: the virtual calls are per run, not per row,
+    /// and a copy for every aggregate function would grow the code considerably.
+    size_t from = std::lower_bound(offsets.begin(), offsets.end(), row_begin) - offsets.begin();
+    size_t to = std::lower_bound(offsets.begin(), offsets.end(), row_end) - offsets.begin();
+    size_t row = row_begin;
+
+    while (from < to)
+    {
+        if (offsets[from] > row)
+            addManyDefaults(place, &values, offsets[from] - row, arena);
+
+        size_t run_end = from + 1;
+        while (run_end < to && offsets[run_end] == offsets[run_end - 1] + 1)
+            ++run_end;
+
+        addBatchSinglePlace(from + 1, run_end + 1, place, &values, arena, -1);
+        row = offsets[run_end - 1] + 1;
+        from = run_end;
+    }
+
+    if (row < row_end)
+        addManyDefaults(place, &values, row_end - row, arena);
+}
+
 void IAggregateFunction::addBatchLookupTable8(
     size_t /* row_begin */,
     size_t /* row_end */,
