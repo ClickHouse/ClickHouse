@@ -28,6 +28,8 @@ cleanup()
     for user in "${users[@]}"; do
         $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${user}"
     done
+    $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS t SYNC"
+    $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS t_r SYNC"
 }
 
 trap cleanup EXIT
