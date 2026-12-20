@@ -228,8 +228,8 @@ namespace
                 "Incremental refresh source table {} has engine {}, which does not support streaming",
                 source->getStorageID().getNameForLogs(), source->getName());
 
-        /// The refresh resumes from the cursor that the read reports through `Context::getStreamingCursor`, and only
-        /// a `MergeTree` read reports it. A source of another engine that supports STREAM (e.g. a queue) would be
+        /// The refresh resumes from the cursor that the read gives in the snapshot of the query, and only
+        /// a `MergeTree` read gives it. A source of another engine that supports STREAM (e.g. a queue) would be
         /// read from the beginning on every refresh, appending the same rows again.
         const auto * merge_tree = castStorage<MergeTreeData>(source, DeferredTable::Load).get();
         if (!merge_tree)
@@ -591,6 +591,8 @@ void StorageMaterializedView::readImpl(
 {
     auto view_metadata = getInMemoryMetadataPtr(local_context, false);
     auto context = view_metadata->getSQLSecurityOverriddenContext(local_context);
+    /// The target read is a part of the outer plan, whose fallback decision reads the outer query's record.
+    context->shareDistributedPlanLocalObject(*local_context);
 
     StoragePtr storage;
     TableLockHolder lock;
@@ -902,6 +904,7 @@ StorageMaterializedView::prepareRefresh(RefreshMode mode, ContextMutablePtr refr
         refresh_context->setSetting("enable_parallel_replicas", Field(UInt64{0}));
         refresh_context->setSetting("parallel_replicas_for_non_replicated_merge_tree", Field(UInt64{0}));
         refresh_context->setSetting("allow_insert_into_iceberg", Field(UInt64{1}));
+        refresh_context->setSetting("iceberg_insert_snapshot_interval_minutes", Field(Float64{0}));
     }
 
     if (!append)
@@ -1283,12 +1286,31 @@ void StorageMaterializedView::renameInMemory(const StorageID & new_table_id)
 using StorageIDSet = std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual>;
 
 /// Whether the rows written to `table` can be gone after a restart. `nullopt` if that cannot be told yet.
-static std::optional<bool> keepsDataOnlyInMemory(StoragePtr table, bool follow_dependent_views, const ContextPtr & context, StorageIDSet & visited)
+static std::optional<bool> keepsDataOnlyInMemory(
+    StoragePtr table, bool follow_dependent_views, const ContextPtr & context, StorageIDSet & visited, DeferredTable deferred_table)
 {
     bool unknown = false;
     /// `Alias` and a materialized view keep their rows in the table they point to.
     for (size_t depth = 0; table && depth < max_storage_proxy_depth; ++depth)
     {
+        if (deferred_table == DeferredTable::Skip)
+        {
+            /// A table that is not loaded yet is not known yet.
+            if (dynamic_cast<const StorageProxy *>(castStorage<IStorage>(table, DeferredTable::Skip).get()))
+                return std::nullopt;
+        }
+        else
+        {
+            try
+            {
+                castStorage<IStorage>(table, DeferredTable::Load);
+            }
+            catch (...)
+            {
+                /// Ok: a table that cannot be loaded yet is not known yet either.
+                return std::nullopt;
+            }
+        }
         /// A `Buffer` holds inserted rows in memory until it flushes them, even with a destination.
         if (castStorage<StorageMemory>(table, DeferredTable::Load) || castStorage<StorageBuffer>(table, DeferredTable::Load))
             return true;
@@ -1303,7 +1325,7 @@ static std::optional<bool> keepsDataOnlyInMemory(StoragePtr table, bool follow_d
                 auto view = castStorage<StorageMaterializedView>(DatabaseCatalog::instance().tryGetTable(view_id, context), DeferredTable::Load);
                 if (!view)
                     continue;
-                auto res = keepsDataOnlyInMemory(view->tryGetTargetTable(), true, context, visited);
+                auto res = keepsDataOnlyInMemory(view->tryGetTargetTable(), true, context, visited, deferred_table);
                 if (!res)
                     unknown = true;
                 else if (*res)
@@ -1351,7 +1373,7 @@ static std::optional<bool> keepsDataOnlyInMemory(StoragePtr table, bool follow_d
     return false;
 }
 
-std::optional<bool> StorageMaterializedView::refreshTargetKeepsDataOnlyInMemory() const
+std::optional<bool> StorageMaterializedView::refreshTargetKeepsDataOnlyInMemory(DeferredTable deferred_table) const
 {
     if (!refresher)
         return false;
@@ -1361,7 +1383,7 @@ std::optional<bool> StorageMaterializedView::refreshTargetKeepsDataOnlyInMemory(
     if (!target)
         return false;
     StorageIDSet visited;
-    return keepsDataOnlyInMemory(target, refresher->isAppend(), getContext(), visited);
+    return keepsDataOnlyInMemory(target, refresher->isAppend(), getContext(), visited, deferred_table);
 }
 
 void StorageMaterializedView::startup()
@@ -1375,7 +1397,7 @@ void StorageMaterializedView::startup()
     }
 
     if (refresher)
-        refresher->startup(refreshTargetKeepsDataOnlyInMemory());
+        refresher->startup(refreshTargetKeepsDataOnlyInMemory(DeferredTable::Skip));
 }
 
 void StorageMaterializedView::flushAndPrepareForShutdown()
