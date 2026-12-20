@@ -10,7 +10,7 @@
 namespace DB::GPU
 {
 
-/** A device `GROUP BY` of integer keys and short strings, at most 8 bytes together, in one hash table of cuco that the
+/** A device `GROUP BY` of integer keys and short strings, at most 32 bytes together, in one hash table of cuco that the
   * batches of several lanes go into at once, by atomics. A string key takes as many of the bytes as the integers leave
   * to each string, its length and then its bytes: a row of a longer string goes to a `CudfGroupBy` beside the table,
   * whose groups, of other keys than those of the table, come out in parts after the table's. A row whose key does not fit within the load of the table is kept aside and added
@@ -20,7 +20,7 @@ namespace DB::GPU
 class CucoGroupBy final : public IGroupByStrategy
 {
 public:
-    /// Keys of integers and strings, the integers and two bytes of each string at most 8 bytes together; `count`, `sum`
+    /// Keys of integers and strings, the integers and two bytes of each string at most 32 bytes together; `count`, `sum`
     /// and `avg` of numbers, `min` and `max` of integers.
     static bool canGroup(GPUSpan<GPUElementType> keys, GPUSpan<GPUElementType> values, GPUSpan<GPUGroupByAggregate> aggregates);
 
@@ -46,8 +46,10 @@ public:
     DeviceColumnView key(size_t part, size_t index) const override;
     DeviceColumnView value(size_t part, size_t index) const override;
 
-private:
+    /// Of a width of the keys each, in the source file.
     struct Impl;
+
+private:
     std::unique_ptr<Impl> impl;
 };
 

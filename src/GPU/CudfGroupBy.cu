@@ -1011,8 +1011,8 @@ __host__ CudfGroupBy::CudfGroupBy(
     size_t num_lanes,
     size_t num_buckets)
 {
-    if (values.empty() || aggregates.empty())
-        throwGPUError("a `GROUP BY` without values or aggregates");
+    if ((keys.empty() && values.empty()) || aggregates.empty())
+        throwGPUError("a `GROUP BY` without keys and values, or without aggregates");
     if (num_buckets == 0 || num_buckets > static_cast<size_t>(std::numeric_limits<int>::max()))
         throwGPUError(("a `GROUP BY` split into " + std::to_string(num_buckets) + " buckets").c_str());
 
@@ -1054,8 +1054,8 @@ __host__ DeviceColumnView CudfGroupBy::value(size_t part, size_t index) const
 __host__ CudfSortedGroupBy::CudfSortedGroupBy(
     GPUSpan<GPUElementType> keys, GPUSpan<GPUElementType> values, GPUSpan<GPUGroupByAggregate> aggregates, size_t num_lanes)
 {
-    if (keys.empty() || values.empty() || aggregates.empty())
-        throwGPUError("a `GROUP BY` of sorted batches without keys, values or aggregates");
+    if (keys.empty() || aggregates.empty())
+        throwGPUError("a `GROUP BY` of sorted batches without keys or aggregates");
     checkAggregates(aggregates, values.size());
     impl = guarded("making a `GROUP BY` of sorted batches", [&] { return std::make_unique<Impl>(keys, values, aggregates, num_lanes); });
 }

@@ -338,9 +338,10 @@ GPUAggregatingStep::GPUAggregatingStep(
         if (!key || !key->type->equals(*output_header->getByPosition(i).type))
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Key {} of a GROUP BY on the GPU is not of the type it emits", keys[i]);
     }
-    /// A `GROUP BY` on the device groups at least a column of values, and also without keys as it does with them.
-    if (std::ranges::none_of(aggregates, [](const Aggregate & aggregate) { return aggregate.argument.has_value(); }))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "A GROUP BY on the GPU of {} keys and aggregates of no column", keys.size());
+    /// A `GROUP BY` on the device groups at least a column: a key, of which a `count` counts the rows, or a column of
+    /// values, also without keys as it does with them.
+    if (keys.empty() && std::ranges::none_of(aggregates, [](const Aggregate & aggregate) { return aggregate.argument.has_value(); }))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A GROUP BY on the GPU of no keys and of aggregates of no column");
     for (size_t i = 0; i < aggregates.size(); ++i)
     {
         const Aggregate & aggregate = aggregates[i];
