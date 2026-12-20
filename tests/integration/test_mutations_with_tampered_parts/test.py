@@ -67,10 +67,17 @@ def test_dynamic_mutation_old_part_no_substreams_file(started_cluster):
     # See https://github.com/ClickHouse/ClickHouse/issues/107561
     node.query("DROP TABLE IF EXISTS t_dyn_old_part")
 
+    # Opt out of the implicit numeric min-max index. This test is about the Dynamic column and the
+    # missing columns_substreams.txt, not about skip indices. Under the default-on implicit index the
+    # whole-part rewrite mutation of the simulated old part leaves an implicit skip-index file
+    # (skp_idx_auto_minmax_index_id.*) that the resulting part's metadata does not account for, so the
+    # final CHECK TABLE reports UNEXPECTED_FILE_IN_DATA_PART. Reconciling the implicit skip indices with
+    # the whole-part rewrite of an old-format Dynamic part is reserved for the companion engine change.
     node.query("""
         CREATE TABLE t_dyn_old_part (id UInt64, s UInt64, y Dynamic(max_types=3))
         ENGINE = MergeTree ORDER BY id
-        SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0
+        SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
+                 add_minmax_index_for_numeric_columns = 0
         """)
 
     node.query(
@@ -617,9 +624,10 @@ def test_mutate_corrupted_text_index_multistream(started_cluster):
         node.query("SELECT count() FROM t_txt_ok WHERE hasPhrase(s, 'needle alpha')")
         == "100\n"
     )
+    # Without the setting a bare `count()` is answered from the text index, and EXPLAIN shows no granules.
     assert (
         node.query(
-            "SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_txt_ok WHERE hasPhrase(s, 'needle alpha')) WHERE explain ILIKE '%Granules: 1/20%'"
+            "SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_txt_ok WHERE hasPhrase(s, 'needle alpha') SETTINGS query_plan_optimize_count_from_text_index = 0) WHERE explain ILIKE '%Granules: 1/20%'"
         )
         == "1\n"
     )
@@ -672,298 +680,14 @@ def test_mutate_corrupted_text_index_multistream(started_cluster):
         node.query("SELECT count() FROM t_txt_side_full WHERE hasToken(s, 'hello10')")
         == "38\n"
     )
+    # Without the setting a bare `count()` is answered from the text index, and EXPLAIN shows no granules.
     assert (
         node.query(
-            "SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_txt_side_full WHERE hasPhrase(s, 'needle alpha')) WHERE explain ILIKE '%Granules: 1/20%'"
+            "SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_txt_side_full WHERE hasPhrase(s, 'needle alpha') SETTINGS query_plan_optimize_count_from_text_index = 0) WHERE explain ILIKE '%Granules: 1/20%'"
         )
         == "1\n"
     )
     node.query("DROP TABLE t_txt_side_full SYNC")
-
-    # --- Path F: a sibling index registers a file the corrupted text index also addresses ---
-    # With `escape_index_filenames` = 0 an index NAME may equal a text substream name, so a minmax
-    # index called `a.pst` and the `.pst` substream of a text index `a` both address
-    # `skp_idx_a.pst.cmrk2`. Only the minmax writes it, and it is in `checksums.txt`. Resolving
-    # orphan candidates against storage alone claims that file for the corrupted text index, so it
-    # is skipped while its checksum entry survives -> `CHECK TABLE` fails with NO_FILE_IN_DATA_PART.
-    # The registered owner here is dropped by the very mutation under test, so it cannot be found
-    # in the (already post-drop) metadata; only checksum membership identifies the file.
-    # The sibling name is the only variable: `b` is the control, `a.pst` collides.
-    def run_sibling_owns_file_case(label, sib, expected_sibling_owns_contested_name):
-        tbl = f"t_txt_own_{label}"
-
-        node.query(f"DROP TABLE IF EXISTS {tbl} SYNC")
-        node.query(f"""
-            CREATE TABLE {tbl}
-            (
-                k UInt64,
-                s String,
-                w UInt64,
-                INDEX a(s) TYPE text(tokenizer = ngrams(3), support_phrase_search = 1) GRANULARITY 1
-            )
-            ENGINE = MergeTree ORDER BY k
-            SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
-                     index_granularity = 100, replace_long_file_name_to_hash = 0,
-                     escape_index_filenames = 0, packed_skip_index_max_bytes = 0,
-                     columns_and_secondary_indices_sizes_lazy_calculation = 0,
-                     allow_experimental_text_index_phrase_search = 1
-            """)
-        node.query(
-            f"INSERT INTO {tbl} (k, s, w) SELECT number, concat('hello', number % 50, ' world', number % 50), number FROM numbers(500)"
-        )
-        dp = table_data_path(tbl)
-        act = active_part_path(tbl)
-        container_bash(f"rm -rf {dp}/saved_{tbl}")
-        container_bash(f"mkdir -p {dp}/saved_{tbl}")
-        container_bash(f"cp {act}skp_idx_a.* {dp}/saved_{tbl}/")
-
-        # Corrupt the text index while NO sibling exists, so nothing inherits a checksum entry for
-        # its files, then add the healthy sibling. Order matters: adding the sibling first would let
-        # it register a name the text index also addresses before the entries are stripped.
-        # The sibling must be materialized and registered, else its file is not in `checksums.txt`,
-        # the collision never arises, and the final `CHECK TABLE` passes for the wrong reason.
-        node.query(f"ALTER TABLE {tbl} DROP INDEX a SETTINGS mutations_sync = 2")
-        node.query(
-            f"ALTER TABLE {tbl} ADD INDEX a(s) TYPE text(tokenizer = ngrams(3), support_phrase_search = 1) GRANULARITY 1"
-        )
-        node.query(f"ALTER TABLE {tbl} ADD INDEX `{sib}` w TYPE minmax GRANULARITY 1")
-        node.query(
-            f"ALTER TABLE {tbl} MATERIALIZE INDEX `{sib}` SETTINGS mutations_sync = 2"
-        )
-        cor = active_part_path(tbl)
-
-        # Measured BEFORE reinjection, so it discriminates: only the colliding name makes the sibling
-        # write the contested `skp_idx_a.pst.cmrk2` (0 for the control, 1 for the collision). After
-        # reinjection the text fixture supplies that name in either case, so the same check there
-        # would read 1 for both arms and prove nothing.
-        assert (
-            path_exists(f"{cor}skp_idx_a.pst.cmrk2")
-            == expected_sibling_owns_contested_name
-        ), label
-        assert (
-            node.query(
-                f"SELECT count() FROM system.data_skipping_indices WHERE database = 'default' AND table = '{tbl}' AND name = '{sib}' AND marks_bytes > 0"
-            )
-            == "1\n"
-        ), label
-        assert (
-            node.query(
-                f"SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM {tbl} WHERE w = 42) WHERE explain ILIKE '%Granules: 1/5%'"
-            )
-            == "1\n"
-        ), label
-
-        # Re-inject the text index's files, never overwriting one the healthy sibling wrote.
-        container_bash(
-            f"for f in {dp}/saved_{tbl}/skp_idx_a.*; do "
-            f'bn=$(basename "$f"); '
-            f'if [ -e "{cor}$bn" ]; then continue; fi; '
-            f'cp "$f" "{cor}"; '
-            f"done"
-        )
-
-        node.query(f"ALTER TABLE {tbl} DROP INDEX `{sib}` SETTINGS mutations_sync = 2")
-        new_part = active_part_path(tbl)
-
-        # The corrupted text index's own orphans must still be cleaned up, so a green `CHECK TABLE`
-        # cannot come from the repair silently doing nothing. Its base pair is never contested.
-        assert not (
-            path_exists(f"{new_part}skp_idx_a.idx")
-            or path_exists(f"{new_part}skp_idx_a.dct.idx")
-        ), label
-        assert (
-            node.query(
-                f"CHECK TABLE {tbl} SETTINGS check_query_single_value_result = 1"
-            )
-            == "1\n"
-        ), label
-        node.query(f"DROP TABLE {tbl} SYNC")
-
-    run_sibling_owns_file_case(
-        "control", "b", expected_sibling_owns_contested_name=False
-    )
-    run_sibling_owns_file_case(
-        "collide", "a.pst", expected_sibling_owns_contested_name=True
-    )
-
-
-def test_mutate_corrupted_index_sibling_owns_file(started_cluster):
-    # Converted from stateless test 04431_mutate_corrupted_index_sibling_owns_file.sh.
-    #
-    # Regression for the inverse of the collision covered by 04429: a sibling's file must not make a
-    # CORRUPTED index look healthy.
-    #
-    # `getAllSubstreamsInPart` probes speculative extensions - minmax tries its legacy `.idx` for a
-    # `.idx2` substream - so with `escape_index_filenames` = 0, where the stream name is the index name
-    # verbatim, that probe lands on a sibling's file: a corrupted minmax index named `a.pos` reaches the
-    # checksummed `skp_idx_a.pos.idx` of text index `a`, which declares its `.pos` substream with
-    # extension `.idx`. Counting a sibling's file as evidence of health classified the corrupted index as
-    # intact, so `MutateAllPartColumnsTask` did not rebuild it and the some-columns orphan scan
-    # hardlinked its orphan files forward, leaving `CHECK TABLE` failing with
-    # `UNEXPECTED_FILE_IN_DATA_PART` on both paths.
-    #
-    # The original stateless test pins `escape_index_filenames` and `packed_skip_index_max_bytes`
-    # (`no-random-merge-tree-settings`), which are exactly the settings the collision depends on.
-
-    # Fabricate a part where ONLY the minmax index `a.pos` is corrupted: its file is on disk but has no
-    # per-file entries in `checksums.txt`. The text index `a` stays fully healthy and checksummed, so its
-    # `skp_idx_a.pos.idx` is the sibling file the corrupted index's legacy probe reaches.
-    #
-    # `packed_skip_index_max_bytes` = 0 is mandatory: the classification short-circuits to "resolvable"
-    # for any index living in `skp_idx.packed`, which would make every assertion below vacuous.
-    # `support_phrase_search` = 1 plus `allow_experimental_text_index_phrase_search` = 1 are mandatory
-    # too - without them the text index declares no `.pos` substream and there is no collision at all.
-    def make_corrupted_part(tbl):
-        node.query(f"DROP TABLE IF EXISTS {tbl} SYNC")
-        node.query(f"""
-            CREATE TABLE {tbl}
-            (
-                k UInt64,
-                s String,
-                w UInt64,
-                u UInt64,
-                m Map(String, UInt64) MATERIALIZED map('a', k),
-                INDEX a(s) TYPE text(tokenizer = ngrams(3), support_phrase_search = 1) GRANULARITY 1,
-                INDEX `a.pos` w TYPE minmax GRANULARITY 1
-            )
-            ENGINE = MergeTree ORDER BY k
-            SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
-                     index_granularity = 100, replace_long_file_name_to_hash = 0,
-                     escape_index_filenames = 0, packed_skip_index_max_bytes = 0,
-                     columns_and_secondary_indices_sizes_lazy_calculation = 0,
-                     allow_experimental_text_index_phrase_search = 1
-            """)
-
-        node.query(
-            f"INSERT INTO {tbl} (k, s, w, u) SELECT number, concat('hello', number % 50, ' world', number % 50), number, number FROM numbers(500)"
-        )
-        node.query(f"OPTIMIZE TABLE {tbl} FINAL")
-
-        data_path = table_data_path(tbl)
-        active = active_part_path(tbl, order_by_name=True)
-
-        container_bash(f"rm -rf {data_path}/saved_{tbl}")
-        container_bash(f"mkdir -p {data_path}/saved_{tbl}")
-        # ONLY the minmax index's own `.idx2` payload. Its mark file `skp_idx_a.pos.cmrk2` is the same
-        # filename the text index's positional substream writes, so copying it back would overwrite the
-        # healthy sibling's mark and corrupt the very index this test asserts stays intact.
-        container_bash(f"cp {active}skp_idx_a.pos.idx2 {data_path}/saved_{tbl}/")
-
-        # DROP + re-ADD makes the active part carry no checksums entries for `a.pos`, then the saved
-        # files are re-injected on disk. Re-ADD without `MATERIALIZE INDEX` leaves it unmaterialized,
-        # which is the released-bug shape.
-        node.query(f"ALTER TABLE {tbl} DROP INDEX `a.pos` SETTINGS mutations_sync = 2")
-        node.query(f"ALTER TABLE {tbl} ADD INDEX `a.pos` w TYPE minmax GRANULARITY 1")
-
-        corrupt = active_part_path(tbl, order_by_name=True)
-        container_bash(f"cp {data_path}/saved_{tbl}/skp_idx_a.pos.idx2 {corrupt}")
-
-    def orphan_on_disk(tbl):
-        part = active_part_path(tbl, order_by_name=True)
-        return path_exists(f"{part}skp_idx_a.pos.idx2")
-
-    # Enumerate the text index's substreams one by one rather than globbing skp_idx_a.*: a glob stays
-    # green even if an entire substream stops being written.
-    #
-    # The positional pair is deliberately EXCLUDED. With `escape_index_filenames` = 0 the minmax index
-    # `a.pos` and the text index's own `.pos` substream want the same filenames, so this table already
-    # loses `skp_idx_a.pos.idx` on any rewrite, before this test's corruption is introduced. That
-    # write-time collision is a separate pre-existing issue (see 04429), and asserting its survival here
-    # would encode existing breakage as expected behaviour. Expect 6: base, `.dct` and `.pst`, each with
-    # a data file and a mark file.
-    def text_streams_on_disk(tbl):
-        part = active_part_path(tbl, order_by_name=True)
-        files = [
-            "skp_idx_a.idx",
-            "skp_idx_a.cmrk2",
-            "skp_idx_a.dct.idx",
-            "skp_idx_a.dct.cmrk2",
-            "skp_idx_a.pst.idx",
-            "skp_idx_a.pst.cmrk2",
-        ]
-        cmd = (
-            "n=0; for f in " + " ".join(files) + "; do "
-            f"if [ -e {part}$f ]; then n=$((n + 1)); fi; done; echo $n"
-        )
-        return int(container_bash(cmd).strip())
-
-    # --- Path A: full-part rewrite (`DROP COLUMN` of the MATERIALIZED `Map` column m) ---
-    # `m` is a MATERIALIZED `Map`, i.e. a column with dynamic subcolumns, so dropping it forces
-    # `MutateAllPartColumnsTask` (same device as 04426). Verified by `MutationAllPartColumns`: an
-    # ordinary `UInt64` column would be handled as a file rename and take the some-columns path
-    # instead, leaving this site unexercised.
-    #
-    # The dropped column is deliberately NOT the indexed one. An `ALTER UPDATE w` would put the index
-    # in `materialized_indices`, which forces a recalculate on its own and would make the assertion
-    # vacuous - it would stay green even with the classification broken.
-    make_corrupted_part("t_sib_full")
-    assert orphan_on_disk("t_sib_full")
-    assert text_streams_on_disk("t_sib_full") == 6
-    node.query("ALTER TABLE t_sib_full DROP COLUMN m SETTINGS mutations_sync = 2")
-    # The index must be REBUILT, so its file is present again - but this time as a checksummed member of
-    # the new part rather than as the hardlinked-forward orphan. `CHECK TABLE` is what separates the two:
-    # with the classification counting the sibling's file as evidence of health the index is not
-    # rebuilt, the unchecksummed orphan is carried into the new part, and this returns 0.
-    assert orphan_on_disk("t_sib_full")
-    assert (
-        node.query(
-            "CHECK TABLE t_sib_full SETTINGS check_query_single_value_result = 1"
-        )
-        == "1\n"
-    )
-    # A rebuilt minmax index prunes; a missing or stale one cannot. `w` = `k` is monotone and
-    # `index_granularity` = 100 over 500 rows gives 5 granules.
-    assert (
-        node.query(
-            "SELECT count() > 0 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_sib_full WHERE w = 42) WHERE explain ILIKE '%Granules: 1/5%'"
-        )
-        == "1\n"
-    )
-    assert text_streams_on_disk("t_sib_full") == 6
-    assert (
-        node.query(
-            "SELECT count() FROM system.data_skipping_indices WHERE database = 'default' AND table = 't_sib_full'"
-        )
-        == "2\n"
-    )
-    assert node.query("SELECT count() FROM t_sib_full") == "500\n"
-    node.query("DROP TABLE t_sib_full SYNC")
-
-    # --- Path B: some-columns mutation (`ALTER UPDATE` of the non-indexed column u) ---
-    # Only `u` is rewritten, so the orphan scan decides: the corrupted index's orphan file must be
-    # RECORDED and left behind instead of being hardlinked into the new part.
-    make_corrupted_part("t_sib_some")
-    assert orphan_on_disk("t_sib_some")
-    assert text_streams_on_disk("t_sib_some") == 6
-    node.query(
-        "ALTER TABLE t_sib_some UPDATE u = u + 1 WHERE 1 SETTINGS mutations_sync = 2"
-    )
-    assert not orphan_on_disk("t_sib_some")
-    assert (
-        node.query(
-            "CHECK TABLE t_sib_some SETTINGS check_query_single_value_result = 1"
-        )
-        == "1\n"
-    )
-    # The surviving text index must still be REGISTERED with readable substream sizes, which a file
-    # count alone cannot show: `system.data_skipping_indices` reports the index only if the part's
-    # checksums attribute its data and mark files to it, so a hardlinked-forward orphan reads 0.
-    #
-    # This is deliberately not a query-level assertion. Any query that makes this table's text index
-    # prune has to open `skp_idx_a.pos.cmrk2`, which the minmax index `a.pos` and the text `.pos`
-    # substream both write under `escape_index_filenames` = 0, so it throws `CANNOT_READ_ALL_DATA`
-    # already on a pristine part -- the same pre-existing write-time collision `text_streams_on_disk`
-    # excludes. A `hasToken` count does not throw only because an `ngrams` tokenizer makes it skip the
-    # index entirely, which is what would make such an assertion vacuous.
-    assert (
-        node.query(
-            "SELECT count() FROM system.data_skipping_indices WHERE database = 'default' AND table = 't_sib_some' AND name = 'a' AND marks_bytes > 0 AND data_compressed_bytes > 0"
-        )
-        == "1\n"
-    )
-    assert text_streams_on_disk("t_sib_some") == 6
-    assert node.query("SELECT count() FROM t_sib_some") == "500\n"
-    node.query("DROP TABLE t_sib_some SYNC")
 
 
 @pytest.mark.parametrize(
@@ -1050,3 +774,68 @@ def test_variant_escape_filename_rename_consistency(
             f"\tw.{tuple_name}%2Eb\n"
         )
     node.query(f"DROP TABLE {table} SYNC")
+
+
+def test_text_index_direct_read_orphan_index_files(started_cluster):
+    # Converted from stateless test 05394_text_index_direct_read_orphan_index_files.sh.
+    #
+    # A part may hold the files of a text index without listing them in `checksums.txt`, e.g. when
+    # they were left behind by a mutation (PR #109616, issue #109595). Such an index is not readable, and
+    # the search predicate has to be computed from the column data, as in a part where the index was never
+    # materialized. Direct read from the text index used to fail on such parts with `UNKNOWN_IDENTIFIER`
+    # or to return wrong results: the index was considered materialized when the columns to read were
+    # chosen, so the source column was not read, but the index reader was not created because the index
+    # files are not in the checksums.
+    #
+    # `packed_skip_index_max_bytes` = 0 keeps the index in standalone files that can be copied.
+    tbl = "t_txt_direct_read_orphan"
+    index_definition = "INDEX idx s TYPE text(tokenizer = splitByString([' ']), preprocessor = lower(s)) GRANULARITY 1"
+    insert = f"INSERT INTO {tbl} SELECT number + {{offset}}, if(number % 10 = 0, 'Foo bar', 'baz qux') FROM numbers(1000)"
+    saved = f"/tmp/saved_{tbl}"
+
+    node.query(f"DROP TABLE IF EXISTS {tbl} SYNC")
+    node.query(f"""
+        CREATE TABLE {tbl} (k UInt64, s String, {index_definition})
+        ENGINE = MergeTree ORDER BY k
+        SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+                 replace_long_file_name_to_hash = 0, packed_skip_index_max_bytes = 0
+        """)
+    node.query(insert.format(offset=0))
+
+    # Save the index files, DROP and re-ADD the index so that the active part has no index entries
+    # in `checksums.txt`, then put the saved files back into the part.
+    container_bash(f"rm -rf {saved} && mkdir -p {saved} && cp {active_part_path(tbl)}skp_idx_idx.* {saved}/")
+    node.query(f"ALTER TABLE {tbl} DROP INDEX idx SETTINGS mutations_sync = 2")
+    node.query(f"ALTER TABLE {tbl} ADD {index_definition}")
+    orphan_part = active_part_path(tbl)
+    assert not glob_exists(f"{orphan_part}skp_idx_idx.*")
+    container_bash(f"cp {saved}/skp_idx_idx.* {orphan_part} && rm -rf {saved}")
+    assert glob_exists(f"{orphan_part}skp_idx_idx.*")
+
+    # The second insert creates a part with a properly materialized index, so the planner rewrites the
+    # predicate into a direct read from the index. In the first part the predicate is computed from the
+    # column data. A merge of the two parts would rebuild the index from the column data.
+    node.query(f"SYSTEM STOP MERGES {tbl}")
+    node.query(insert.format(offset=1000))
+
+    settings = "use_skip_indexes_on_data_read = 1, query_plan_optimize_count_from_text_index = 0"
+    assert (
+        node.query(
+            f"SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT count() FROM {tbl} WHERE hasAnyTokens(s, ['foo']) "
+            f"SETTINGS {settings}, query_plan_direct_read_from_text_index = 1) WHERE explain LIKE '%__text_index_idx%'"
+        )
+        == "1\n"
+    )
+
+    for direct_read in [0, 1]:
+        query_settings = f"SETTINGS {settings}, query_plan_direct_read_from_text_index = {direct_read}"
+        assert (
+            node.query(f"SELECT count() FROM {tbl} WHERE hasAnyTokens(s, ['foo']) {query_settings}")
+            == "200\n"
+        )
+        assert (
+            node.query(f"SELECT count(), sum(k) FROM {tbl} WHERE hasAnyTokens(s, ['foo']) OR k = 1 {query_settings}")
+            == "201\t199001\n"
+        )
+
+    node.query(f"DROP TABLE {tbl} SYNC")

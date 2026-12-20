@@ -10,7 +10,7 @@ ${CLICKHOUSE_CLIENT} --query "
 
     CREATE TABLE t_mutate_profile_events (key UInt64, id UInt64, v1 UInt64, v2 UInt64)
     ENGINE = MergeTree ORDER BY id PARTITION BY key
-    SETTINGS min_bytes_for_wide_part = 0;
+    SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 
     INSERT INTO t_mutate_profile_events SELECT 1, number, number, number FROM numbers(10000);
     INSERT INTO t_mutate_profile_events SELECT 2, number, number, number FROM numbers(10000);
