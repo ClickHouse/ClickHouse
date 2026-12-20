@@ -363,6 +363,8 @@ WHERE explain LIKE '%Algorithm:%';
 SELECT 'narrow build', if(explain LIKE '%FullSortingMergeJoin%', 'merge join', 'hash join') FROM (EXPLAIN PLAN
     SELECT sum(probe.v + build_narrow.v) FROM probe RIGHT JOIN build_narrow ON probe.k = build_narrow.k)
 WHERE explain LIKE '%Algorithm:%';
+SELECT 'narrow build filter', countIf(explain LIKE '%BuildRuntimeFilter%') FROM (EXPLAIN PLAN
+    SELECT sum(probe.v + build_narrow.v) FROM probe RIGHT JOIN build_narrow ON probe.k = build_narrow.k);
 SELECT 'parallel_hash', if(explain LIKE '%FullSortingMergeJoin%', 'merge join', 'hash join') FROM (EXPLAIN PLAN
     SELECT sum(sorted1.v + sorted2.v) FROM sorted1 LEFT JOIN sorted2 ON sorted1.k = sorted2.k)
 WHERE explain LIKE '%Algorithm:%'

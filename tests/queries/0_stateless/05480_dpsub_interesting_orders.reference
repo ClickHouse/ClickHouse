@@ -108,6 +108,7 @@ tiny right	hash join
 tiny left	hash join
 unsorted	hash join
 narrow build	hash join
+narrow build filter	1
 parallel_hash	hash join
 take last row	hash join
 -- join_use_nulls = 1: a key of the null-supplying side used above the join makes the join key toNullable(k), and the merge joins stay sharded
