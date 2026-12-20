@@ -1220,6 +1220,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
 
     QueryGraph query_graph;
     query_graph.relation_stats = std::move(query_graph_builder.relation_stats);
+    nameRelations(query_graph.relation_stats, query_graph_builder.inputs);
     VectorWithMemoryTracking<UInt64> relation_hashes;
     for (const auto * input : query_graph_builder.inputs)
         relation_hashes.push_back(relationContentHash(*input));

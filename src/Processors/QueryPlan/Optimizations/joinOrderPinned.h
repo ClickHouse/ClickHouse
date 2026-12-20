@@ -13,7 +13,7 @@ namespace DB
 /// `Join` line of `EXPLAIN`: `R0 ⋈ (partsupp ⋈ part ⋈ (supplier ⋈ (nation ⋈ region)))`. A join is left-associative,
 /// parentheses group, and the left operand is the left (probe) side. Any join symbol of `EXPLAIN` (`⋈`, `⟕`, `×`,
 /// ...) separates the operands: the kind of each join comes from the query, not from the symbol. A relation is named
-/// as in `EXPLAIN`, by its table name or `R<n>`; an estimate in square brackets after a name (`part[132000]`) is
+/// as in `EXPLAIN` (see `nameRelations`); an estimate in square brackets after a name (`part[132000]`) is
 /// ignored, so a line of `EXPLAIN` can be copied as it is. An order applies to the graph whose relations it names,
 /// all of them, each once.
 ///
@@ -29,6 +29,11 @@ DPJoinEntryPtr tryBuildPinnedJoinOrder(QueryGraph & query_graph);
 /// `relation_hashes` are `relationContentHash` of the relations: an estimate with a hash applies to the relation with
 /// that hash, one without a hash to a relation of its name.
 void applyImportedRelationStatistics(QueryGraph & query_graph, const VectorWithMemoryTracking<UInt64> & relation_hashes);
+
+/// Names the relations of a join graph so that a join order can address each of them, the same in every planning of the
+/// query: a relation without a name (a subquery without an alias) gets the tables that it reads, `{customer, date_dim}`,
+/// or `R<n>` if it reads no table, and relations with the same name get their position among them, `{customer, date_dim}#2`.
+void nameRelations(VectorWithMemoryTracking<RelationStats> & relation_stats, const VectorWithMemoryTracking<QueryPlan::Node *> & inputs);
 
 /// A hash of the content of the steps of the plan of a relation, the same in every planning of the query.
 UInt64 relationContentHash(const QueryPlan::Node & node);

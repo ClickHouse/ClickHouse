@@ -6,6 +6,9 @@
 #include <Processors/QueryPlan/Optimizations/joinOrderBitSet.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderDP.h>
 #include <Processors/QueryPlan/Optimizations/calculateStepContentHash.h>
+#include <Processors/QueryPlan/SourceStepWithFilter.h>
+#include <Storages/IStorage.h>
+#include <Storages/StorageSnapshot.h>
 #include <Common/SipHash.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/JoinOperator.h>
@@ -14,6 +17,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <algorithm>
@@ -96,6 +100,14 @@ private:
             return inner;
         }
         const size_t start = pos;
+        /// The name of a subquery is the tables that it reads, `{customer, date_dim}`, with spaces and commas inside.
+        if (pos < text.size() && text[pos] == '{')
+        {
+            const size_t end = text.find('}', pos);
+            if (end == std::string_view::npos)
+                fail("a missing '}'");
+            pos = end + 1;
+        }
         while (pos < text.size() && !isSpace(text[pos]) && text[pos] != '(' && text[pos] != ')' && text[pos] != '['
                && !startsWithSymbol())
             ++pos;
@@ -319,6 +331,48 @@ private:
     SelectivityCache expression_selectivity;
 };
 
+}
+
+namespace
+{
+
+/// The tables that the plan of a relation reads, `{customer, date_dim}`; empty if it reads none.
+String readTablesName(const QueryPlan::Node & node)
+{
+    SetWithMemoryTracking<String> tables;
+    VectorWithMemoryTracking<const QueryPlan::Node *> stack{&node};
+    while (!stack.empty())
+    {
+        const auto * current = stack.back();
+        stack.pop_back();
+        if (const auto * source = dynamic_cast<const SourceStepWithFilter *>(current->step.get()); source && source->getStorageSnapshot())
+            tables.insert(source->getStorageSnapshot()->storage.getStorageID().getTableName());
+        stack.insert(stack.end(), current->children.begin(), current->children.end());
+    }
+    return tables.empty() ? String{} : fmt::format("{{{}}}", fmt::join(tables, ", "));
+}
+
+}
+
+void nameRelations(VectorWithMemoryTracking<RelationStats> & relation_stats, const VectorWithMemoryTracking<QueryPlan::Node *> & inputs)
+{
+    for (size_t relation = 0; relation < relation_stats.size(); ++relation)
+    {
+        auto & name = relation_stats[relation].table_name;
+        if (name.empty() && relation < inputs.size())
+            name = readTablesName(*inputs[relation]);
+        if (name.empty())
+            name = fmt::format("R{}", relation);
+    }
+
+    UnorderedMapWithMemoryTracking<String, size_t> count_of_name;
+    for (const auto & stats : relation_stats)
+        if (!stats.composite)
+            ++count_of_name[stats.table_name];
+    UnorderedMapWithMemoryTracking<String, size_t> position_of_name;
+    for (auto & stats : relation_stats)
+        if (!stats.composite && count_of_name[stats.table_name] > 1)
+            stats.table_name = fmt::format("{}#{}", stats.table_name, ++position_of_name[stats.table_name]);
 }
 
 UInt64 relationContentHash(const QueryPlan::Node & node)
