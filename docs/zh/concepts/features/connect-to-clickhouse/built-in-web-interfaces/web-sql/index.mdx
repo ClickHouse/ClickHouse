@@ -6,9 +6,9 @@ title: 'Web SQL 界面（Play）'
 doc_type: 'reference'
 ---
 
-Web SQL 界面 (Play) 是 ClickHouse 内置的浏览器查询界面。任何 ClickHouse HTTP 端口都会在 `/play` 路径下提供该界面 (例如 `http://localhost:8123/play`) 。您可以通过它编写和运行查询，以表格或图表形式查看结果，还可以复制查询的 URL 来共享查询。
+Web SQL 界面 (Play) 是 ClickHouse 内置的浏览器查询界面。任何 ClickHouse HTTP 端口都会在 `/play` 路径下提供该界面 (例如 `http://localhost:8123/play`) 。您可以通过它编写和运行查询，以表格、原始文本或图片 (例如由 `FORMAT Chart` 绘制的图表) 形式查看结果，还可以复制查询的 URL 来共享查询。
 
-整个界面都包含在 `programs/server/play.html` 中。这是一个自包含的单页面，直接由 ClickHouse 二进制文件提供，不依赖任何框架，也无需构建步骤。唯一的例外是图表渲染：首次以图表形式显示结果时，系统会从第三方 CDN 惰性加载 `uPlot` 图表库，因此在离线或出站受限的部署环境中无法使用图表。
+整个界面都包含在 `programs/server/play.html` 中。这是一个自包含的单页面，直接由 ClickHouse 二进制文件提供，不依赖任何框架，也无需构建步骤。它唯一按需加载的脚本是用于 `EXPLAIN ... graph = 1` 的 `Graphviz` 渲染器，该脚本同样由 ClickHouse 服务器本身提供，因此页面不会加载任何第三方代码。
 
 ## 查询选项卡 {#query-tabs}
 
