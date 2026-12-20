@@ -37,11 +37,10 @@ To configure IP filters:
 4. If you selected **Specific locations**, add entries [manually](#adding-entries-manually), [import them from a JSON file](#importing-ip-list-json), or both.
 5. Click **Save** to apply the changes, or **Cancel** to discard them.
 
-{/* TODO (Amogh): Is "no filters configured = all IPs allowed" (see the warning below) still true now that the Anywhere / Specific locations / Nowhere options exist? */}
 <Warning>
 **Production best practices**
 
-If no IP filters are configured, connections from all IP addresses are permitted. For production workloads, restrict access to known IP addresses or CIDR ranges. Consider limiting access to:
+With **Anywhere** selected, connections from all IP addresses are permitted. For production workloads, select **Specific locations** and restrict access to known IP addresses or CIDR ranges. Consider limiting access to:
 - Your application servers
 - VPN gateway IP addresses
 - Bastion hosts for administrative access
