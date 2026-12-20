@@ -231,6 +231,16 @@ bool ZooKeeperWithFaultInjection::tryGet(
     return executeWithFaultSync(__func__, path, [&]() { return keeper->tryGet(path, res, stat, watch, code); });
 }
 
+bool ZooKeeperWithFaultInjection::tryGetWatch(
+    const std::string & path,
+    std::string & res,
+    Coordination::Stat * stat,
+    Coordination::WatchCallbackPtrOrEventPtr watch_callback,
+    Coordination::Error * code)
+{
+    return executeWithFaultSync(__func__, path, [&]() { return keeper->tryGetWatch(path, res, stat, watch_callback, code); });
+}
+
 std::string ZooKeeperWithFaultInjection::get(const std::string & path, Coordination::Stat * stat, const Coordination::EventPtr & watch)
 {
     return executeWithFaultSync(__func__, path, [&]() { return keeper->get(path, stat, watch); });

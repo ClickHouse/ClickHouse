@@ -169,6 +169,13 @@ public:
         const Coordination::EventPtr & watch = nullptr,
         Coordination::Error * code = nullptr);
 
+    bool tryGetWatch(
+        const std::string & path,
+        std::string & res,
+        Coordination::Stat * stat,
+        Coordination::WatchCallbackPtrOrEventPtr watch_callback,
+        Coordination::Error * code = nullptr);
+
     std::string get(const std::string & path, Coordination::Stat * stat = nullptr, const Coordination::EventPtr & watch = nullptr);
 
     zkutil::ZooKeeper::MultiGetResponse get(const std::vector<std::string> & paths);

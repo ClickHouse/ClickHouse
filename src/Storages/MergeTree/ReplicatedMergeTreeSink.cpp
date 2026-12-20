@@ -1432,11 +1432,18 @@ void ReplicatedMergeTreeSink::waitForQuorum(
 
     while (true)
     {
-        Coordination::EventPtr event = std::make_shared<Poco::Event>();
+        auto event = std::make_shared<Poco::Event>();
+        auto deleted = std::make_shared<std::atomic<bool>>(false);
+        auto watch = std::make_shared<Coordination::WatchCallback>(
+            [event, deleted](const Coordination::WatchResponse & response)
+            {
+                *deleted = response.type == Coordination::DELETED;
+                event->set();
+            });
 
         std::string value;
         /// `get` instead of `exists` so that `watch` does not leak if the node is no longer there.
-        if (!zookeeper->tryGet(quorum_path, value, nullptr, event))
+        if (!zookeeper->tryGetWatch(quorum_path, value, nullptr, watch))
             break;
 
         LOG_TRACE(log, "Quorum node {} still exists, will wait for updates", quorum_path);
@@ -1485,6 +1492,9 @@ void ReplicatedMergeTreeSink::waitForQuorum(
                 ErrorCodes::UNKNOWN_STATUS_OF_INSERT,
                 "Unknown quorum status. The data was inserted in the local replica but we could not verify quorum. Reason: "
                 "Timeout while waiting for quorum");
+
+        if (*deleted)
+            break;
 
         LOG_TRACE(log, "Quorum {} for part {} updated, will check quorum node still exists", quorum_path, part_name);
     }
