@@ -35,6 +35,7 @@
 #include <IO/AWS/ServiceClient.h>
 #include <IO/Expect404ResponseScope.h>
 #include <IO/ReadBuffer.h>
+#include <IO/SeekableReadBuffer.h>
 #include <IO/S3/Credentials.h>
 #include <IO/S3/Requests.h>
 #include <IO/S3Common.h>
