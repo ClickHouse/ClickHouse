@@ -993,6 +993,7 @@ const ManifestFilesPruner * ManifestFileIterator::getOrCreatePruner(Int32 schema
     if (it != pruners_by_schema_id.end())
         return it->second;
 
+    /// Pruners are built on manifest decode threads; the iterator prepares the sets beforehand.
     auto make_pruner = [&](const DB::KeyDescription * partition_key)
     {
         return std::make_unique<ManifestFilesPruner>(
@@ -1003,7 +1004,8 @@ const ManifestFilesPruner * ManifestFileIterator::getOrCreatePruner(Int32 schema
             partition_key,
             *common_partition_specification,
             name_mapping.get(),
-            context);
+            context,
+            /* require_ready_sets */ true);
     };
 
     const ManifestFilesPruner * pruner = nullptr;
