@@ -55,7 +55,7 @@ private:
 
     /// Try to insert random data into the table referenced by the SELECT query.
 
-    /// Check if the SELECT list contains aggregate functions.
+    /// Check if the SELECT list or the `WITH` clause contains aggregate functions.
     static bool hasAggregates(const ASTSelectQuery & select);
 
     /// Execute a query and return sorted deduplicated rows (set semantics).
@@ -115,7 +115,7 @@ private:
     void recordReadParts(const String & query, const ContextPtr & context);
 
     /// Whether the parts recorded for a query of the current oracle have changed since.
-    bool readPartsChanged(const ContextPtr & context) const;
+    [[nodiscard]] bool readPartsChanged(const ContextPtr & context) const;
 
     /// Each query the current oracle executed, with the parts recorded before it.
     std::vector<std::pair<ASTPtr, Strings>> read_parts;

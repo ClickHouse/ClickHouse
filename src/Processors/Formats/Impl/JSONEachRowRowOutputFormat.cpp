@@ -20,7 +20,7 @@ JSONEachRowRowOutputFormat::JSONEachRowRowOutputFormat(
     , pretty_json(pretty_json_)
     , settings(settings_)
 {
-    ostr = RowOutputFormatWithExceptionHandlerAdaptor::getWriteBufferPtr();
+    ostr = format_buffers.top();
     fields = JSONUtils::makeNamesValidJSONStrings(getPort(PortKind::Main).getHeader().getNames(), settings, settings.json.validate_utf8);
 }
 
@@ -32,32 +32,45 @@ void JSONEachRowRowOutputFormat::writeField(const IColumn & column, const ISeria
 }
 
 
+/// The delimiters are written with one `write` each: then the slow path of the buffer is a tail call, and the
+/// function needs no stack frame (with pointer authentication, no signed return address for every row).
+
 void JSONEachRowRowOutputFormat::writeFieldDelimiter()
 {
-    writeChar(',', *ostr);
     if (pretty_json)
-        writeChar('\n', *ostr);
+        writeCString(",\n", *ostr);
+    else
+        writeChar(',', *ostr);
 }
 
 
 void JSONEachRowRowOutputFormat::writeRowStartDelimiter()
 {
-    writeChar('{', *ostr);
     if (pretty_json)
-        writeChar('\n', *ostr);
+        writeCString("{\n", *ostr);
+    else
+        writeChar('{', *ostr);
 }
 
 
 void JSONEachRowRowOutputFormat::writeRowEndDelimiter()
 {
-    if (pretty_json)
-        writeChar('\n', *ostr);
-
-    if (settings.json.array_of_rows)
-        writeChar('}', *ostr);
-    else
-        writeCString("}\n", *ostr);
     field_number = 0;
+
+    if (pretty_json)
+    {
+        if (settings.json.array_of_rows)
+            writeCString("\n}", *ostr);
+        else
+            writeCString("\n}\n", *ostr);
+    }
+    else
+    {
+        if (settings.json.array_of_rows)
+            writeChar('}', *ostr);
+        else
+            writeCString("}\n", *ostr);
+    }
 }
 
 
@@ -94,8 +107,8 @@ void JSONEachRowRowOutputFormat::writeSuffix()
 
 void JSONEachRowRowOutputFormat::resetFormatterImpl()
 {
-    RowOutputFormatWithExceptionHandlerAdaptor::resetFormatterImpl();
-    ostr = RowOutputFormatWithExceptionHandlerAdaptor::getWriteBufferPtr();
+    format_buffers.reset();
+    ostr = format_buffers.top();
 }
 
 void registerOutputFormatJSONEachRow(FormatFactory & factory);
