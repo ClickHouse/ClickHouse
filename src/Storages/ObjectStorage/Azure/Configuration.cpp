@@ -1,18 +1,22 @@
 #include "config.h"
 #include <Poco/URI.h>
+#include <Disks/IDisk.h>
 
 
 #if USE_AZURE_BLOB_STORAGE
 
 #include <Common/assert_cast.h>
+#include <Common/StringUtils.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <azure/storage/common/storage_credential.hpp>
 #include <Storages/NamedCollectionsHelpers.h>
+#include <Storages/ObjectStorage/Azure/AzureSecretArguments.h>
 #include <Disks/IO/ReadBufferFromAzureBlobStorage.h>
 #include <Disks/IO/WriteBufferFromAzureBlobStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Formats/FormatFactory.h>
+#include <IO/parseURI.h>
 #include <azure/storage/blobs.hpp>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Context.h>
@@ -27,6 +31,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <Storages/ObjectStorage/Utils.h>
+#include <TableFunctions/ITableFunction.h>
 #include <base/scope_guard.h>
 
 namespace DB
@@ -37,6 +42,7 @@ namespace Setting
     extern const SettingsBool azure_ignore_file_doesnt_exist;
     extern const SettingsUInt64 azure_list_object_keys_size;
     extern const SettingsBool azure_skip_empty_files;
+    extern const SettingsBool azure_skip_hidden_files;
     extern const SettingsBool azure_throw_on_zero_files_match;
     extern const SettingsBool azure_truncate_on_insert;
     extern const SettingsSchemaInferenceMode schema_inference_mode;
@@ -54,12 +60,12 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
-const std::unordered_set<std::string_view> required_configuration_keys = {
+[[clang::no_destroy]] const std::unordered_set<std::string_view> required_configuration_keys = {
     "blob_path",
     "container",
 };
 
-const std::unordered_set<std::string_view> optional_configuration_keys = {
+[[clang::no_destroy]] const std::unordered_set<std::string_view> optional_configuration_keys = {
     "format",
     "compression",
     "structure",
@@ -72,12 +78,68 @@ const std::unordered_set<std::string_view> optional_configuration_keys = {
     "partition_columns_in_data_file",
     "client_id",
     "tenant_id",
+    "version_id",
 };
+
+static constexpr std::string_view metadata_key_prefix = "metadata.";
+
+/// Azure requires metadata names to be valid C# identifiers.
+static void validateBlobMetadataName(const String & name)
+{
+    auto is_start = [](char c) { return isAlphaASCII(c) || c == '_'; };
+    if (name.empty() || !is_start(name[0])
+        || !std::all_of(name.begin() + 1, name.end(), [&](char c) { return is_start(c) || isNumericASCII(c); }))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Invalid Azure blob metadata name `{}`: it must start with a letter or underscore "
+            "and contain only letters, digits and underscores",
+            name);
+}
+
+/// The value is sent verbatim in an `x-ms-meta-*` header of an authenticated request.
+static void validateBlobMetadataValue(const String & name, const String & value)
+{
+    if (value.empty() || !std::all_of(value.begin(), value.end(), isPrintableASCII))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Invalid value of Azure blob metadata `{}`: it must be non-empty and contain only printable ASCII characters",
+            name);
+}
+
+String StorageAzureConfiguration::getRawURI() const
+{
+    /// A disk adds a key prefix that the URL does not name.
+    if (disk)
+        return {};
+    return ITableFunction::getAzureURIForAccessCheck(connection_params.getContainerURLWithoutSAS(), blob_path.path);
+}
+
+String StorageAzureConfiguration::getURIForAccessCheck(const String & write_path) const
+{
+    if (disk)
+        return {};
+    return ITableFunction::getAzureURIForAccessCheck(connection_params.getContainerURLWithoutSAS(), write_path);
+}
+
+SecretArgumentsSpec StorageAzureConfiguration::getSecretArgumentsSpec() const
+{
+    return azureTableEngineSecretArguments();
+}
 
 void StorageAzureConfiguration::check(ContextPtr context)
 {
-    auto url = Poco::URI(connection_params.getConnectionURLWithoutQuery());
+    auto url = parseURI(connection_params.getConnectionURLWithoutQuery());
     context->getGlobalContext()->getRemoteHostFilter().checkURL(url);
+
+    /// A listing returns only blobs with a current version, so a deleted blob would be skipped silently.
+    /// The read path also has the globs that hive partitioning and a queue add to the path.
+    if (!blob_version_id.empty() && (blob_path.hasGlobs() || getPathForRead().hasGlobs()))
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The `version_id` argument reads a version of a single blob, so it cannot be used with a path that "
+            "lists blobs (globs, hive partitioning or a queue): {}",
+            getPathForRead().path);
+
     StorageObjectStorageConfiguration::check(context);
 }
 
@@ -93,6 +155,7 @@ StorageObjectStorageQuerySettings StorageAzureConfiguration::getQuerySettings(co
         .list_object_keys_size = settings[Setting::azure_list_object_keys_size],
         .throw_on_zero_files_match = settings[Setting::azure_throw_on_zero_files_match],
         .ignore_non_existent_file = settings[Setting::azure_ignore_file_doesnt_exist],
+        .skip_hidden_files = settings[Setting::azure_skip_hidden_files],
     };
 }
 
@@ -125,7 +188,8 @@ ObjectStoragePtr StorageAzureConfiguration::createObjectStorage(ContextPtr conte
         connection_params,
         connection_params.getContainer(),
         connection_params.getConnectionURL(),
-        /*common_key_prefix*/ "");
+        /*common_key_prefix*/ "",
+        blob_version_id);
 }
 
 AzureBlobStorage::ConnectionParams getAzureConnectionParams(
@@ -145,12 +209,20 @@ AzureBlobStorage::ConnectionParams getAzureConnectionParams(
         if (!client_id || !tenant_id)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Both 'client_id' and 'tenant_id' need to be provided, but '{}' is missing", client_id ? "tenant_id" : "client_id");
 
+        /// Same heuristic as AzureBlobStorage::isConnectionString: a URL starts with http.
+        if (!connection_url.empty() && !connection_url.starts_with("http") && !connection_url.starts_with("abfss"))
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Azure workload identity cannot be used with a connection_string; pass storage_account_url instead");
+
         connection_params.endpoint.storage_account_url = connection_url;
         connection_params.endpoint.container_name = container_name;
         Azure::Identity::WorkloadIdentityCredentialOptions options;
         options.ClientId = *client_id;
         options.TenantId = *tenant_id;
         connection_params.auth_method = std::make_shared<Azure::Identity::WorkloadIdentityCredential>(options);
+        connection_params.workload_identity_client_id = *client_id;
+        connection_params.workload_identity_tenant_id = *tenant_id;
     }
 
     if (account_name || account_key)
@@ -205,7 +277,8 @@ void AzureStorageParsedArguments::fillBlobsFromURLCommon(String & connection_url
 
     /// Added for Unity Catalog on top of AzureBlobStorage
     // Sample abfss url : abfss://mycontainer@mydatalakestorage.dfs.core.windows.net/subdirectory/file.txt
-    if (connection_url.starts_with("abfss"))
+    /// `abfs` and `abfss` name the same ADLS Gen2 storage; both carry `://` so a near-prefix scheme like `abfsx://` is not matched.
+    if (connection_url.starts_with("abfss://") || connection_url.starts_with("abfs://"))
     {
         auto pos_slash = connection_url.find("://");
         auto pos_at = connection_url.find('@');
@@ -215,7 +288,7 @@ void AzureStorageParsedArguments::fillBlobsFromURLCommon(String & connection_url
         if (pos_slash == std::string::npos || pos_at == std::string::npos|| pos_dot == std::string::npos || pos_net == std::string::npos
             || pos_at <= pos_slash + 3 || pos_dot <= pos_at + 1)
         {
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect url format for a abfss url {}", connection_url);
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect url format for an abfs/abfss url {}", connection_url);
         }
         auto container_name_abfss = connection_url.substr(pos_slash+3, pos_at-pos_slash-3);
         auto name = connection_url.substr(pos_at+1, pos_dot-pos_at-1);
@@ -233,7 +306,7 @@ void AzureStorageParsedArguments::fillBlobsFromURLCommon(String & connection_url
 
 void AzureStorageParsedArguments::fromNamedCollection(const NamedCollection & collection, ContextPtr context)
 {
-    validateNamedCollection(collection, required_configuration_keys, optional_configuration_keys);
+    validateNamedCollection(collection, required_configuration_keys, optional_configuration_keys, isAzureBlobMetadataKey);
 
     String connection_url;
     String container_name;
@@ -265,6 +338,7 @@ void AzureStorageParsedArguments::fromNamedCollection(const NamedCollection & co
     structure = collection.getOrDefault<String>("structure", "auto");
     format = collection.getOrDefault<String>("format", format);
     compression_method = collection.getOrDefault<String>("compression_method", collection.getOrDefault<String>("compression", "auto"));
+    blob_version_id = collection.getOrDefault<String>("version_id", "");
 
     if (collection.has("partition_strategy"))
     {
@@ -289,6 +363,24 @@ void AzureStorageParsedArguments::fromNamedCollection(const NamedCollection & co
         partition_columns_in_data_file = partition_strategy_type != PartitionStrategyFactory::StrategyType::HIVE;
 
     connection_params = getAzureConnectionParams(connection_url, container_name, account_name, account_key, client_id, tenant_id, context);
+
+    for (const auto & key : collection.getKeys())
+    {
+        if (!isAzureBlobMetadataKey(key))
+            continue;
+        String name = key.substr(metadata_key_prefix.size());
+        validateBlobMetadataName(name);
+        String value = collection.get<String>(key);
+        validateBlobMetadataValue(name, value);
+
+        /// Azure metadata names are case-insensitive, and the SDK sends them in lowercase.
+        toLowerASCII(name);
+        if (!connection_params.blob_metadata.emplace(name, std::move(value)).second)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Duplicate Azure blob metadata name `{}`: metadata names are case-insensitive",
+                name);
+    }
 }
 
 static ASTPtr extractExtraCredentials(ASTs & args)
@@ -429,11 +521,11 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
     const auto key_value_args = parseKeyValueArguments(ASTs(engine_args.begin() + count, engine_args.end()), context);
     for (const auto & [key, _] : key_value_args)
     {
-        if (key != "partition_strategy" && key != "partition_columns_in_data_file")
+        if (key != "partition_strategy" && key != "partition_columns_in_data_file" && key != "version_id")
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
-                "Unexpected key-value argument `{}`: only `partition_strategy` and `partition_columns_in_data_file` "
-                "can be passed as key-value arguments",
+                "Unexpected key-value argument `{}`: only `partition_strategy`, `partition_columns_in_data_file` "
+                "and `version_id` can be passed as key-value arguments",
                 key);
     }
 
@@ -766,6 +858,9 @@ void AzureStorageParsedArguments::fromAST(ASTs & engine_args, ContextPtr context
         partition_columns_in_data_file_was_set = true;
     }
 
+    if (auto it = key_value_args.find("version_id"); it != key_value_args.end())
+        blob_version_id = it->second.safeGet<String>();
+
     /// A key-value strategy gets the same default as the named-collection form.
     if (key_value_args.contains("partition_strategy") && !partition_columns_in_data_file_was_set)
         partition_columns_in_data_file = partition_strategy_type != PartitionStrategyFactory::StrategyType::HIVE;
@@ -781,7 +876,7 @@ static void addStructureAndFormatToArgsIfNeededAzure(
     bool with_structure,
     bool is_replayed_definition)
 {
-    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, true, nullptr, nullptr, nullptr, is_replayed_definition))
+    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, azureTableEngineSecretArguments(), true, nullptr, nullptr, nullptr, is_replayed_definition))
     {
         /// In case of named collection, just add key-value pairs "format='...', structure='...'"
         /// at the end of arguments to override existed format and structure with "auto" values.
@@ -934,14 +1029,34 @@ static void addStructureAndFormatToArgsIfNeededAzure(
                     args.push_back(structure_arg);
             }
         }
+        /// (connection_string, container_name, blobpath, format, compression, partition_strategy, structure) or
+        /// (connection_string, container_name, blobpath, format, compression, partition_strategy, partition_columns_in_data_file) or
         /// (storage_account_url, container_name, blobpath, account_name, account_key, format, compression)
         else if (args.size() == 7)
         {
-            /// (..., format, compression) -> (..., format, compression, structure)
-            if (checkAndGetLiteralArgument<String>(args[5], "format") == "auto")
-                args[5] = format_literal;
-            if (with_structure)
-                args.push_back(structure_literal);
+            auto fourth_arg = checkAndGetLiteralArgument<String>(args[3], "format/account_name");
+            if (is_format_arg(fourth_arg))
+            {
+                if (fourth_arg == "auto")
+                    args[3] = format_literal;
+                /// (..., partition_strategy, structure)
+                if (const auto seventh_arg = tryGetLiteralArgument<String>(args[6], "structure/partition_columns_in_data_file"))
+                {
+                    if (with_structure && *seventh_arg == "auto")
+                        args[6] = structure_literal;
+                }
+                /// (..., partition_strategy, partition_columns_in_data_file) -> (..., partition_strategy, partition_columns_in_data_file, structure)
+                else if (with_structure)
+                    args.push_back(structure_literal);
+            }
+            /// (..., account_name, account_key, format, compression) -> (..., account_name, account_key, format, compression, structure)
+            else
+            {
+                if (checkAndGetLiteralArgument<String>(args[5], "format") == "auto")
+                    args[5] = format_literal;
+                if (with_structure)
+                    args.push_back(structure_literal);
+            }
         }
         /// (storage_account_url, container_name, blobpath, account_name, account_key, format, compression, structure)
         else if (args.size() == 8)
@@ -963,6 +1078,11 @@ void StorageAzureConfiguration::initializeFromParsedArguments(const AzureStorage
     StorageObjectStorageConfiguration::initializeFromParsedArguments(parsed_arguments);
     blob_path = parsed_arguments.blob_path;
     connection_params = parsed_arguments.connection_params;
+    blob_version_id = parsed_arguments.blob_version_id;
+
+    /// A data lake table has many files, and a version ID belongs to one blob.
+    if (!blob_version_id.empty() && isDataLakeConfiguration())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The `version_id` argument cannot be used with a data lake table");
 }
 
 std::string StorageAzureConfiguration::getMetadataLocationURI() const
@@ -1045,7 +1165,7 @@ void StorageAzureConfiguration::fromAST(ASTs & engine_args, ContextPtr context, 
             parsed_arguments.connection_params.auth_method = std::make_shared<Azure::Identity::ClientSecretCredential>(
                 onelake_tenant_id,
                 onelake_client_id,
-                onelake_client_secret
+                std::string(onelake_client_secret)
             );
         }
     }

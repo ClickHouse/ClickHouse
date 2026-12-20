@@ -2,8 +2,10 @@
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
+#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeInterval.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -15,8 +17,13 @@
 #include <Functions/Kusto/KQLPlan.h>
 #include <Interpreters/Context.h>
 #include <Common/assert_cast.h>
+#include <base/arithmeticOverflow.h>
+
+#include <libdivide-config.h>
+#include <libdivide.h>
 
 #include <algorithm>
+#include <optional>
 
 
 namespace DB
@@ -47,32 +54,41 @@ public:
 
     static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionKQLDateTimeBinAt>(std::move(context_)); }
 
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 3; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool useDefaultImplementationForNulls() const override { return false; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 3; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        if (!isDateTime64(removeNullable(arguments[0])) || !isInterval(removeNullable(arguments[1]))
+        const DataTypePtr value_type = removeNullable(arguments[0]);
+        if ((!isDateTime64(value_type) && !isDateTime(value_type)) || !isInterval(removeNullable(arguments[1]))
             || !isDateTime64(removeNullable(arguments[2])))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Function {} expects a datetime, a timespan and a datetime", getName());
 
+        /// A `DateTime` is read as it is, as a datetime that counts whole seconds: the conversion of a
+        /// column to `DateTime64` before the call would cost more than the rounding itself.
+        if (const auto * datetime_type = typeid_cast<const DataTypeDateTime *>(value_type.get()))
+            return makeNullable(make_intrusive<DataTypeDateTime64>(7, *datetime_type));
+
         /// KQL datetimes have 100 ns precision. Preserve a more precise physical input, but
         /// never truncate a valid bin merely because the source column uses a coarser carrier.
-        const auto & value_type = assert_cast<const DataTypeDateTime64 &>(*removeNullable(arguments[0]));
-        const UInt32 result_scale = std::max<UInt32>(value_type.getScale(), 7);
-        return makeNullable(std::make_shared<DataTypeDateTime64>(result_scale, value_type));
+        const auto & datetime64_type = assert_cast<const DataTypeDateTime64 &>(*value_type);
+        const UInt32 result_scale = std::max<UInt32>(datetime64_type.getScale(), 7);
+        return makeNullable(make_intrusive<DataTypeDateTime64>(result_scale, datetime64_type));
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t rows) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t rows) const override
     {
+        if (auto result = tryExecuteInTicks(arguments, result_type, rows))
+            return result;
+
         struct Operand
         {
             ColumnPtr full;
             const IColumn * values = nullptr;
-            const NullMap * nulls = nullptr;
+            std::optional<NullMapView> nulls;
         };
         std::array<Operand, 3> operands;
         for (size_t i = 0; i < operands.size(); ++i)
@@ -81,7 +97,7 @@ public:
             operands[i].values = operands[i].full.get();
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(operands[i].values))
             {
-                operands[i].nulls = &nullable->getNullMapData();
+                operands[i].nulls = nullable->tryGetNullMapData();
                 operands[i].values = &nullable->getNestedColumn();
             }
         }
@@ -113,18 +129,215 @@ public:
             }
 
             const Int128 fixed = nanosecondsAt(*operands[2].values, fixed_type, row);
-            const Int128 span = nanosecondsAt(*operands[0].values, value_type, row) - fixed;
-            Int128 quotient = span / bin;
-            if (span % bin != 0 && span < 0)
-                --quotient;
-            insertNanoseconds(*nested, result_datetime_type, fixed + quotient * bin);
+            insertNanoseconds(*nested, result_datetime_type, binAt(nanosecondsAt(*operands[0].values, value_type, row), bin, fixed));
             null_map.push_back(UInt8(0));
         }
         return ColumnNullable::create(std::move(nested), std::move(nulls));
     }
 
 private:
-    const FormatSettings::DateTimeOverflowBehavior overflow_behavior;
+    const FormatSettingsEnums::DateTimeOverflowBehavior overflow_behavior;
+
+    /// The start of the bin of a value, all in nanoseconds: `fixed + floor((value - fixed) / bin) * bin`.
+    static Int128 binAt(Int128 value, Int128 bin, Int128 fixed)
+    {
+        const Int128 span = value - fixed;
+        Int128 quotient = span / bin;
+        if (span % bin != 0 && span < 0)
+            --quotient;
+        return fixed + quotient * bin;
+    }
+
+    /// The least and the greatest number of ticks of a `DateTime64` with the scale.
+    static std::pair<Int64, Int64> rangeOfTicks(UInt32 scale)
+    {
+        const Int64 scale_multiplier = DecimalUtils::scaleMultiplier<Int64>(scale);
+        const Int64 min = (MIN_DATETIME64_TIMESTAMP >= std::numeric_limits<Int64>::min() / scale_multiplier)
+            ? MIN_DATETIME64_TIMESTAMP * scale_multiplier
+            : std::numeric_limits<Int64>::min();
+        const Int64 max = (MAX_DATETIME64_TIMESTAMP <= (std::numeric_limits<Int64>::max() - (scale_multiplier - 1)) / scale_multiplier)
+            ? MAX_DATETIME64_TIMESTAMP * scale_multiplier + scale_multiplier - 1
+            : std::numeric_limits<Int64>::max();
+        return {min, max};
+    }
+
+    /** The usual case, `bin(Timestamp, 1m)`: the bin size and the fixed point are constants.
+      * When both are whole numbers of ticks of the result, the bin of a value is calculated in 64-bit ticks
+      * with one division by a loop invariant, instead of the division of 128-bit nanoseconds.
+      * A row whose calculation does not fit into 64 bits or into the range of the result is calculated
+      * in nanoseconds, like in the general case, so the result is the same.
+      * Returns nullptr if the arguments are not of this form.
+      */
+    [[nodiscard]] ColumnPtr tryExecuteInTicks(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t rows) const
+    {
+        const auto * bin_const = checkAndGetColumnConst<ColumnInt64>(arguments[1].column.get());
+        const auto * fixed_const = checkAndGetColumnConst<ColumnDecimal<DateTime64>>(arguments[2].column.get());
+        if (!bin_const || !fixed_const)
+            return nullptr;
+
+        const IColumn * values = arguments[0].column.get();
+        std::optional<NullMapView> value_nulls;
+        if (const auto * nullable = checkAndGetColumn<ColumnNullable>(values))
+        {
+            value_nulls = nullable->tryGetNullMapData();
+            values = &nullable->getNestedColumn();
+        }
+        /// The values are the ticks of a `DateTime64` or the seconds of a `DateTime`.
+        const auto * datetime64_column = checkAndGetColumn<ColumnDecimal<DateTime64>>(values);
+        const auto * datetime_column = checkAndGetColumn<ColumnUInt32>(values);
+        if (!datetime64_column && !datetime_column)
+            return nullptr;
+
+        const auto & value_type = *removeNullable(arguments[0].type);
+        const auto * value_datetime64_type = typeid_cast<const DataTypeDateTime64 *>(&value_type);
+        const UInt32 value_scale = value_datetime64_type ? value_datetime64_type->getScale() : 0;
+        const auto & fixed_type = *removeNullable(arguments[2].type);
+        const auto & result_datetime_type = assert_cast<const DataTypeDateTime64 &>(*removeNullable(result_type));
+        const auto kind = assert_cast<const DataTypeInterval &>(*removeNullable(arguments[1].type)).getKind();
+
+        const UInt32 result_scale = result_datetime_type.getScale();
+        if (result_scale > 9 || value_scale > result_scale)
+            return nullptr;
+
+        const Int128 nanoseconds_in_tick = DecimalUtils::scaleMultiplier<Int64>(9 - result_scale);
+        const Int128 bin_nanoseconds = Int128(bin_const->getValue<Int64>()) * kind.toAvgNanoseconds();
+        const Int128 fixed_nanoseconds = nanosecondsAt(fixed_const->getDataColumn(), fixed_type, 0);
+        if (bin_nanoseconds <= 0 || bin_nanoseconds % nanoseconds_in_tick != 0 || fixed_nanoseconds % nanoseconds_in_tick != 0)
+            return nullptr;
+
+        const Int128 bin_ticks = bin_nanoseconds / nanoseconds_in_tick;
+        const Int128 fixed_ticks = fixed_nanoseconds / nanoseconds_in_tick;
+        if (bin_ticks > std::numeric_limits<Int64>::max() || fixed_ticks < std::numeric_limits<Int64>::min()
+            || fixed_ticks > std::numeric_limits<Int64>::max())
+            return nullptr;
+
+        const TicksParams params{
+            .bin = static_cast<Int64>(bin_ticks),
+            .fixed = static_cast<Int64>(fixed_ticks),
+            .value_multiplier = DecimalUtils::scaleMultiplier<Int64>(result_scale - value_scale),
+            .range = rangeOfTicks(result_scale)};
+
+        auto nested = result_datetime_type.createColumn();
+        auto nulls = ColumnUInt8::create();
+
+        const auto execute = [&](const auto & value_data)
+        {
+            auto & data = assert_cast<ColumnDecimal<DateTime64> &>(*nested).getData();
+            auto & null_map = nulls->getData();
+
+            if (binAllInTicks(value_data, params, data))
+            {
+                if (value_nulls)
+                {
+                    null_map.assign(value_nulls->begin(), value_nulls->end());
+                    for (size_t row = 0; row < rows; ++row)
+                        data[row] = null_map[row] ? DateTime64(0) : data[row];
+                }
+                else
+                    null_map.resize_fill(rows, UInt8(0));
+                return;
+            }
+
+            data.reserve(rows);
+            null_map.reserve(rows);
+            for (size_t row = 0; row < rows; ++row)
+            {
+                if (value_nulls && (*value_nulls)[row])
+                {
+                    data.push_back(DateTime64(0));
+                    null_map.push_back(UInt8(1));
+                    continue;
+                }
+
+                Int64 result = 0;
+                if (tryBinInTicks(ticksOf(value_data[row]), params, result))
+                    data.push_back(DateTime64(result));
+                else
+                    insertNanoseconds(*nested, result_datetime_type, binAt(nanosecondsAt(*values, value_type, row), bin_nanoseconds, fixed_nanoseconds));
+                null_map.push_back(UInt8(0));
+            }
+        };
+
+        if (datetime64_column)
+            execute(datetime64_column->getData());
+        else
+            execute(datetime_column->getData());
+
+        return ColumnNullable::create(std::move(nested), std::move(nulls));
+    }
+
+    /// The constants of the calculation in the ticks of the result.
+    struct TicksParams
+    {
+        Int64 bin = 1;
+        Int64 fixed = 0;
+        /// The number of ticks of the result in a tick of the value.
+        Int64 value_multiplier = 1;
+        /// The least and the greatest number of ticks of the result.
+        std::pair<Int64, Int64> range;
+    };
+
+    static Int64 ticksOf(DateTime64 value) { return value.value; }
+    static Int64 ticksOf(UInt32 value) { return value; }
+
+    /// The start of the bin of a value. Returns false if the calculation does not fit into 64 bits
+    /// or into the range of the result.
+    static bool tryBinInTicks(Int64 source, const TicksParams & params, Int64 & result)
+    {
+        Int64 value = 0;
+        Int64 span = 0;
+        if (common::mulOverflow(source, params.value_multiplier, value) || common::subOverflow(value, params.fixed, span))
+            return false;
+
+        /// The remainder has the sign of the span: the division is rounded down, not towards zero.
+        const Int64 remainder = span % params.bin;
+        Int64 floored = span - remainder;
+        return (remainder >= 0 || !common::subOverflow(floored, params.bin, floored))
+            && !common::addOverflow(params.fixed, floored, result)
+            && result >= params.range.first && result <= params.range.second;
+    }
+
+    /** The bins of all the values of a block, when the calculation fits for every one of them.
+      * Every step of the calculation is non-decreasing in the value, so it is enough that the least and the
+      * greatest value of the block fit: then the loop has no checks, and the division is by an invariant.
+      * Returns false, and leaves `data` as it is, if one of the two does not fit.
+      */
+    template <typename Values>
+    static bool binAllInTicks(const Values & value_data, const TicksParams & params, PaddedPODArray<DateTime64> & data)
+    {
+        const size_t rows = value_data.size();
+        if (rows == 0)
+            return true;
+
+        Int64 least = ticksOf(value_data[0]);
+        Int64 greatest = least;
+        for (size_t row = 1; row < rows; ++row)
+        {
+            const Int64 value = ticksOf(value_data[row]);
+            least = std::min(least, value);
+            greatest = std::max(greatest, value);
+        }
+
+        Int64 unused = 0;
+        if (!tryBinInTicks(least, params, unused) || !tryBinInTicks(greatest, params, unused))
+            return false;
+
+        const Int64 bin = params.bin;
+        const Int64 fixed = params.fixed;
+        const Int64 value_multiplier = params.value_multiplier;
+        const libdivide::divider<Int64> divider(bin);
+
+        data.resize(rows);
+        for (size_t row = 0; row < rows; ++row)
+        {
+            const Int64 span = ticksOf(value_data[row]) * value_multiplier - fixed;
+            /// The division is rounded towards zero: a negative span with a remainder goes one bin down.
+            Int64 floored = (span / divider) * bin;
+            floored -= floored > span ? bin : 0;
+            data[row] = DateTime64(fixed + floored);
+        }
+        return true;
+    }
 
     static Int128 nanosecondsAt(const IColumn & column, const IDataType & type, size_t row)
     {
@@ -148,23 +361,17 @@ private:
                 value /= 10;
             for (UInt32 scale = 9; scale < datetime64->getScale(); ++scale)
                 value *= 10;
-            const Int64 scale_multiplier = DecimalUtils::scaleMultiplier<Int64>(datetime64->getScale());
-            const Int64 min = (MIN_DATETIME64_TIMESTAMP >= std::numeric_limits<Int64>::min() / scale_multiplier)
-                ? MIN_DATETIME64_TIMESTAMP * scale_multiplier
-                : std::numeric_limits<Int64>::min();
-            const Int64 max = (MAX_DATETIME64_TIMESTAMP <= (std::numeric_limits<Int64>::max() - (scale_multiplier - 1)) / scale_multiplier)
-                ? MAX_DATETIME64_TIMESTAMP * scale_multiplier + scale_multiplier - 1
-                : std::numeric_limits<Int64>::max();
+            const auto [min, max] = rangeOfTicks(datetime64->getScale());
 
             if (value < min || value > max)
             {
-                if (overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw)
+                if (overflow_behavior == FormatSettingsEnums::DateTimeOverflowBehavior::Throw)
                     throw Exception(
                         ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
                         "The result of {} is out of bounds of type DateTime64({})",
                         getName(),
                         datetime64->getScale());
-                if (overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate)
+                if (overflow_behavior == FormatSettingsEnums::DateTimeOverflowBehavior::Saturate)
                     value = std::clamp<Int128>(value, min, max);
             }
 
@@ -200,6 +407,7 @@ public:
     String getName() const override { return name; }
     size_t getNumberOfArguments() const override { return 3; }
     bool useDefaultImplementationForNulls() const override { return false; }
+    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &) const override
     {
@@ -219,15 +427,16 @@ private:
         KQLPlanBuilder plan(getContext());
         for (const auto & argument : arguments)
             plan.argument(argument.type);
-        const size_t null_literal = plan.constant(makeNullable(std::make_shared<DataTypeNothing>()), Field());
+        const size_t null_literal = plan.constant(makeNullable(make_intrusive<DataTypeNothing>()), Field());
         plan.step("identity", {null_literal});
         return std::move(plan).finish(name, arguments);
     }
 
+    /// `LowCardinality(Nullable(T))` reports itself as not nullable, so strip the wrapper first.
     static DataTypePtr retypedAsTicks(const DataTypePtr & original)
     {
-        const DataTypePtr ticks = std::make_shared<DataTypeInt64>();
-        return original->isNullable() ? makeNullable(ticks) : ticks;
+        const DataTypePtr ticks = make_intrusive<DataTypeInt64>();
+        return removeLowCardinality(original)->isNullable() ? makeNullable(ticks) : ticks;
     }
 
     FunctionBasePtr delegate(const ColumnsWithTypeAndName & arguments) const
@@ -235,9 +444,9 @@ private:
         if (arguments.size() != 3)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Function {} requires exactly 3 arguments", getName());
 
-        const DataTypePtr value_type = removeNullable(arguments[0].type);
-        const DataTypePtr bin_type = removeNullable(arguments[1].type);
-        const DataTypePtr fixed_type = removeNullable(arguments[2].type);
+        const DataTypePtr value_type = removeLowCardinalityAndNullable(arguments[0].type);
+        const DataTypePtr bin_type = removeLowCardinalityAndNullable(arguments[1].type);
+        const DataTypePtr fixed_type = removeLowCardinalityAndNullable(arguments[2].type);
 
         /// A NULL literal argument makes the whole result a NULL literal; the numeric chain
         /// below short-circuits it, so it must get the query regardless of the other types.
@@ -334,7 +543,7 @@ private:
                 {
                     if (kind.toAvgNanoseconds() == 1)
                         return slot;
-                    const size_t ticks = plan.constant(std::make_shared<DataTypeInt64>(), Field(kind.toAvgNanoseconds()));
+                    const size_t ticks = plan.constant(make_intrusive<DataTypeInt64>(), Field(kind.toAvgNanoseconds()));
                     return plan.step("multiply", {slot, ticks});
                 };
                 value_slot = in_nanoseconds(value_slot, value_kind);
@@ -410,7 +619,7 @@ from SQL.
     factory.registerFunction<FunctionKQLDateTimeBinAt>(FunctionDocumentation{
         .description = "Rounds a datetime down to a timespan multiple counted from a datetime fixed point.",
         .syntax = "kqlDateTimeBinAt(value, binSize, fixedPoint)",
-        .arguments = {{"value", "The datetime to round."}, {"binSize", "The timespan bin size."}, {"fixedPoint", "The datetime fixed point."}},
+        .arguments = {{"value", "The datetime to round: a `DateTime64` or a `DateTime`."}, {"binSize", "The timespan bin size."}, {"fixedPoint", "The datetime fixed point."}},
         .returned_value = {"The rounded datetime."},
         .introduced_in = {26, 8},
         .category = FunctionDocumentation::Category::Arithmetic,
