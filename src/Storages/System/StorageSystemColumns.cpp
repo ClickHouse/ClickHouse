@@ -73,7 +73,9 @@ StorageSystemColumns::StorageSystemColumns(const StorageID & table_id_)
         { "datetime_precision",         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "Decimal precision of DateTime64 data type. For other data types, the NULL value is returned."},
         { "serialization_hint",         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "A hint for column to choose serialization on inserts according to statistics."},
-        { "statistics",                 make_intrusive<DataTypeString>(), "The types of statistics created in this columns."}
+        { "statistics",                 make_intrusive<DataTypeString>(), "The types of statistics created in this columns."},
+        { "is_nullable",                make_intrusive<DataTypeUInt8>(),
+            "Flag that indicates whether the column can contain NULL, i.e. whether its type is Nullable(...) or LowCardinality(Nullable(...))."}
     });
 
     description.setAliases({
@@ -530,6 +532,10 @@ protected:
                     ++res_index;
                 }
                 ++src_index;
+
+                /// is_nullable
+                if (columns_mask[src_index++])
+                    res_columns[res_index++]->insert(isNullableOrLowCardinalityNullable(column.type));
 
                 ++rows_count;
             }
