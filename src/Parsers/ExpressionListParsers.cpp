@@ -4585,38 +4585,36 @@ A subquery in the `IN` clause is always run just one time on a single server. Th
 
 ## NULL Processing {#null-processing}
 
-During request processing, the `IN` operator assumes that the result of an operation with [NULL](/reference/settings/formats/input-format#input_format_null_as_default) always equals `0`, regardless of whether `NULL` is on the right or left side of the operator. `NULL` values are not included in any dataset, do not correspond to each other and cannot be compared if [transform_null_in = 0](/reference/settings/session-settings/other#transform_null_in).
+With [transform_null_in](/reference/settings/session-settings/other#transform_null_in) set to `0` (the default):
 
-Here is an example with the `t_null` table:
-
-```text
-┌─x─┬────y─┐
-│ 1 │ ᴺᵁᴸᴸ │
-│ 2 │    3 │
-└───┴──────┘
-```
-
-Running the query `SELECT x FROM t_null WHERE y IN (NULL,3)` gives you the following result:
-
-```text
-┌─x─┐
-│ 2 │
-└───┘
-```
-
-You can see that the row in which `y = NULL` is thrown out of the query results. This is because ClickHouse can't decide whether `NULL` is included in the `(NULL,3)` set, returns `0` as the result of the operation, and `SELECT` excludes this row from the final output.
+- If the left operand is `NULL`, both `IN` and `NOT IN` return `NULL`.
+- For a non-NULL left operand, ClickHouse ignores `NULL` values in the right-hand set.
 
 ```sql
-SELECT y IN (NULL, 3)
-FROM t_null
+WITH rhs AS (SELECT y FROM values('y Nullable(Int32)', (1), (NULL)))
+SELECT
+    x,
+    x IN (SELECT y FROM rhs) AS hit,
+    x NOT IN (SELECT y FROM rhs) AS miss
+FROM values('x Nullable(Int32)', (NULL), (1), (2))
+ORDER BY x NULLS FIRST
+SETTINGS transform_null_in = 0;
 ```
 
 ```text
-┌─in(y, tuple(NULL, 3))─┐
-│                     0 │
-│                     1 │
-└───────────────────────┘
+┌────x─┬──hit─┬─miss─┐
+│ ᴺᵁᴸᴸ │ ᴺᵁᴸᴸ │ ᴺᵁᴸᴸ │
+│    1 │    1 │    0 │
+│    2 │    0 │    1 │
+└──────┴──────┴──────┘
 ```
+
+A `WHERE` clause excludes rows when the predicate is either `0` or `NULL`.
+In this example, `WHERE x IN (SELECT y FROM rhs)` keeps only `x = 1`, and
+`WHERE x NOT IN (SELECT y FROM rhs)` keeps only `x = 2`.
+
+With `transform_null_in = 1`, `NULL` matches `NULL`. Since the set contains `NULL`,
+the first row has `hit = 1` and `miss = 0`.
 
 ## IN in External Memory {#in-in-external-memory}
 
