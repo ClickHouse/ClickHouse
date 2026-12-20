@@ -1,6 +1,7 @@
 -- Core KQL tabular operators.
 
 SET enable_kusto_dialect = 1;
+SET prefer_column_name_to_alias = 0;
 SET dialect = 'kusto';
 
 print '-- print --';
@@ -86,6 +87,26 @@ let PickMinB = () { arg_min(B, V) };
 datatable (A:long, B:long, V:long) [1, 2, 10, 2, 1, 20]
 | summarize PickMinA(), PickMinB()
 | project arg_min_A, arg_min_B;
+
+-- Local bindings must keep the original selector-based aggregate names.
+print '-- UDF local bindings --';
+let BoundMaxA = () { let selected = arg_max(A, V); selected };
+let BoundMaxB = () { let selected = arg_max(B, V); selected };
+datatable (A:long, B:long, V:long) [1, 2, 10, 2, 1, 20]
+| summarize BoundMaxA(), BoundMaxB()
+| project arg_max_A, arg_max_B;
+let BoundMinA = () { let selected = arg_min(A, V); selected };
+let BoundMinB = () { let selected = arg_min(B, V); selected };
+datatable (A:long, B:long, V:long) [1, 2, 10, 2, 1, 20]
+| summarize BoundMinA(), BoundMinB()
+| project arg_min_A, arg_min_B;
+
+-- A UDF used within a larger expression must not expose an internal SQL alias.
+print '-- UDF in expression --';
+let CountV = () { count_distinct(V) };
+datatable (V:long) [1, 2]
+| summarize count_distinct(V) by V
+| summarize Total = CountV() + sum(count_distinct_V);
 
 print '-- distinct / count --';
 datatable (N:long) [1, 1, 2] | distinct N | sort by N asc;
