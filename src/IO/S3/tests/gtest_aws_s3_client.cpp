@@ -1335,7 +1335,7 @@ TEST(IOTestAwsS3Client, AssumeRoleUsesStsEndpointFromEnvironment)
         ASSERT_EQ(client->getEndpoint().GetURI().GetPort(), sts_uri.getPort());
 
         const std::string role_arn = "arn::role/my_role";
-        auto outcome = client->assumeRole(DB::S3::AssumeRoleRequest(Aws::String(role_arn), Aws::String(role_session_name), "", ""));
+        auto outcome = client->assumeRole(DB::S3::AssumeRoleRequest(Aws::String(role_arn), Aws::String(role_session_name), /*external_id*/ "", /*policy*/ "", /*web_identity_token*/ std::nullopt));
         ASSERT_TRUE(outcome.IsSuccess()) << outcome.GetError().GetMessage();
         ASSERT_EQ(outcome.GetResult().getAccessKeyID(), role_access_key);
         ASSERT_EQ(outcome.GetResult().getSecretAccessKey(), role_secret_key);
@@ -1381,7 +1381,7 @@ TEST(IOTestAwsS3Client, AssumeRoleUsesStsEndpointFromEnvironment)
         ASSERT_EQ(std::string(client->getEndpoint().GetURI().GetAuthority()), sts_uri.getHost());
         ASSERT_EQ(client->getEndpoint().GetURI().GetPort(), sts_uri.getPort());
 
-        auto outcome = client->assumeRole(DB::S3::AssumeRoleRequest("arn::role/my_role", Aws::String(role_session_name), "", ""));
+        auto outcome = client->assumeRole(DB::S3::AssumeRoleRequest("arn::role/my_role", Aws::String(role_session_name), /*external_id*/ "", /*policy*/ "", /*web_identity_token*/ std::nullopt));
         ASSERT_TRUE(outcome.IsSuccess()) << outcome.GetError().GetMessage();
         ASSERT_TRUE(sts_http.hasLastRequest());
     }
