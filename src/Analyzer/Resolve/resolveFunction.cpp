@@ -1916,7 +1916,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             {
                 auto table_node = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
                     identifier, scope.context, scope.allow_compound_table_identifier_qualification,
-                    isCaseInsensitiveResolutionEnabled(scope), replaced_storage).resolved_identifier;
+                    scope.isCaseInsensitiveIdentifiersEnabled(), replaced_storage).resolved_identifier;
                 if (!table_node)
                     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                         "Function {} first argument expected table identifier '{}'. In scope {}",
@@ -1933,7 +1933,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         scope.scope_node->formatASTForErrorMessage());
 
                 /// `joinGet` finds the table by this name again: pass the real one, for a temporary table the session name.
-                if (isCaseInsensitiveResolutionEnabled(scope))
+                if (scope.isCaseInsensitiveIdentifiersEnabled())
                     first_argument_name = table_node_typed.isTemporaryTable()
                         ? table_node_typed.getTemporaryTableName()
                         : table_node_typed.getStorageID().getFullTableName();

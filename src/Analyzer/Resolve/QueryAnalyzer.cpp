@@ -1661,7 +1661,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
             scope,
             hidden_lambda_arguments,
             identifier_resolve_context.allow_to_resolve_niladic_functions,
-            isCaseInsensitiveResolutionEnabled(*scope_to_resolve_alias_expression) ? it->get() : nullptr);
+            scope_to_resolve_alias_expression->isCaseInsensitiveIdentifiersEnabled() ? it->get() : nullptr);
     }
 
     QueryTreeNodePtr alias_node = *it;
@@ -1869,16 +1869,10 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
     return { .resolved_identifier = cte_node, .resolve_place = IdentifierResolvePlace::CTE };
 }
 
-bool QueryAnalyzer::isCaseInsensitiveResolutionEnabled(const IdentifierResolveScope & scope) const
-{
-    /// Not directly resolving a table function argument name, which is read as written, see `resolveTableFunction`.
-    return scope.isCaseInsensitiveIdentifiersEnabled();
-}
-
 String QueryAnalyzer::getFunctionNameOfIdentifier(const IdentifierLookup & identifier_lookup, const IdentifierResolveScope & scope) const
 {
     /// Function names are case-sensitive, and the identifier is lower-cased.
-    if (isCaseInsensitiveResolutionEnabled(scope))
+    if (scope.isCaseInsensitiveIdentifiersEnabled())
         return CaseInsensitiveResolution::getWrittenName(identifier_lookup);
     return identifier_lookup.identifier.getFullName();
 }
@@ -1894,7 +1888,7 @@ String QueryAnalyzer::getFunctionNameOfIdentifier(const IdentifierNode & identif
 Identifier QueryAnalyzer::getIdentifierOfFunctionName(const String & function_name, const IdentifierResolveScope & scope) const
 {
     /// A lambda is found by its alias, which is lower-cased.
-    if (isCaseInsensitiveResolutionEnabled(scope))
+    if (scope.isCaseInsensitiveIdentifiersEnabled())
         return Identifier{toLowerCopyASCII(function_name)};
     return Identifier{function_name};
 }
@@ -2197,7 +2191,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
     {
         resolve_result = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
             identifier_lookup.identifier, scope.context, scope.allow_compound_table_identifier_qualification,
-            isCaseInsensitiveResolutionEnabled(scope), replaced_storage);
+            scope.isCaseInsensitiveIdentifiersEnabled(), replaced_storage);
     }
 
     /// Try to resolve identifier as a niladic function (SQL standard functions that allow omitting parentheses)
@@ -2414,7 +2408,7 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::getMatchedColumnNodesWithN
 
     /// Columns that a name of the `COLUMNS` list matches only ignoring case, see `enable_case_insensitive_identifiers`.
     NameSet columns_matched_ignoring_case;
-    if (matcher_node_typed.getMatcherType() == MatcherNodeType::COLUMNS_LIST && isCaseInsensitiveResolutionEnabled(scope))
+    if (matcher_node_typed.getMatcherType() == MatcherNodeType::COLUMNS_LIST && scope.isCaseInsensitiveIdentifiersEnabled())
     {
         for (const auto & identifier : matcher_node_typed.getColumnsIdentifiers())
         {
@@ -3648,7 +3642,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
     /// For a transformer: the matched column equal to a name listed in `EXCEPT` or `REPLACE` only ignoring case, and that name.
     UnorderedMapWithMemoryTracking<const IQueryTreeNode *, UnorderedMapWithMemoryTracking<std::string, std::string>> transformer_to_listed_column_names;
-    if (isCaseInsensitiveResolutionEnabled(scope))
+    if (scope.isCaseInsensitiveIdentifiersEnabled())
     {
         auto get_name = [](const auto & node_with_name) -> const String & { return node_with_name.second; };
 
@@ -6104,7 +6098,7 @@ void QueryAnalyzer::resolveInterpolateColumnsNodeList(
         auto argument_name = interpolate_node_typed.getExpressionName();
 
         /// The target is a projection column, which from `*` has its real name, and the identifier is lower-cased.
-        if (isCaseInsensitiveResolutionEnabled(scope))
+        if (scope.isCaseInsensitiveIdentifiersEnabled())
         {
             if (auto projection_name = CaseInsensitiveResolution::findUniqueNameIgnoringCase(argument_name, projection_columns, scope, &NameAndTypePair::name))
                 interpolate_node_typed.setExpressionName(*projection_name);
@@ -6814,7 +6808,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
             view_params);
 
         /// Gate first (no catalog work when off), then fall back to a view found only ignoring case, but only in a known database so an unknown name stays `UNKNOWN_FUNCTION`.
-        if (!parameterized_view_storage && isCaseInsensitiveResolutionEnabled(scope)
+        if (!parameterized_view_storage && scope.isCaseInsensitiveIdentifiersEnabled()
             && (!table_function_node_typed.isCompoundName()
                 || DatabaseCatalog::instance().isDatabaseExist(database_name)
                 || !DatabaseCatalog::instance().getDatabaseNamesCaseInsensitive(database_name).empty()))
@@ -9428,7 +9422,7 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
                 key_column_name);
         };
 
-        if (!isCaseInsensitiveResolutionEnabled(scope))
+        if (!scope.isCaseInsensitiveIdentifiersEnabled())
         {
             for (const auto & key_column_name : union_node_typed.getRecursiveCTEKeyColumns())
                 if (!std::ranges::contains(temporary_table_columns, key_column_name, &NameAndTypePair::name))

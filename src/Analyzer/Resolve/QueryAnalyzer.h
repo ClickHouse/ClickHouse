@@ -252,10 +252,6 @@ private:
         const IdentifierLookup & identifier_lookup,
         IdentifierResolveScope & scope);
 
-    /// This lookup matches names ignoring case (`enable_case_insensitive_identifiers`). Off in table function arguments, whose
-    /// unknown identifiers are not errors and whose names (function and table names) are read as written.
-    bool isCaseInsensitiveResolutionEnabled(const IdentifierResolveScope & scope) const;
-
     /// The name to look up a function by: the identifier as the query spells it.
     String getFunctionNameOfIdentifier(const IdentifierLookup & identifier_lookup, const IdentifierResolveScope & scope) const;
     String getFunctionNameOfIdentifier(const IdentifierNode & identifier_node, const IdentifierResolveScope & scope) const;
