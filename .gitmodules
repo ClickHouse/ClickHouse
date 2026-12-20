@@ -34,9 +34,6 @@
 [submodule "contrib/thrift"]
 	path = contrib/thrift
 	url = https://github.com/ClickHouse/thrift
-[submodule "contrib/libxml2"]
-	path = contrib/libxml2
-	url = https://github.com/GNOME/libxml2
 [submodule "contrib/snappy"]
 	path = contrib/snappy
 	url = https://github.com/ClickHouse/snappy

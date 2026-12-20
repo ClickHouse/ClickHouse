@@ -928,7 +928,7 @@ if (TARGET ch_contrib::aws_s3)
 endif()
 
 if (TARGET ch_contrib::azure_sdk)
-    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::azure_sdk)
+    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::azure_sdk PRIVATE clickhouse_xml Poco::XML)
     target_link_libraries(dbms PRIVATE ch_contrib::azure_sdk)
 endif()
 
