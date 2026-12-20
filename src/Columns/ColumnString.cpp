@@ -1013,9 +1013,9 @@ ColumnPtr ColumnString::compress(bool force_compression) const
         {
             auto res = ColumnString::create();
 
-            res->getChars().reserve_exact(source_chars_size + ColumnCompressed::decompress_padding_bytes);
+            res->getChars().reserve(source_chars_size + ColumnCompressed::decompress_padding_bytes);
             res->getChars().resize(source_chars_size);
-            res->getOffsets().reserve_exact(source_offsets_elements + ColumnCompressed::decompress_padding_bytes / sizeof(Offset));
+            res->getOffsets().reserve(source_offsets_elements + ColumnCompressed::decompress_padding_bytes / sizeof(Offset));
             res->getOffsets().resize(source_offsets_elements);
 
             ColumnCompressed::decompressBuffer(
