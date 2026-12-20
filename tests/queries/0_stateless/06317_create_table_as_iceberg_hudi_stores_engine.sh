@@ -94,6 +94,16 @@ $CLICKHOUSE_CLIENT -q "
     SELECT id FROM t_hudi ORDER BY id;
 "
 
+# A relative URL (`s3_base`) keeps the table function.
+$CLICKHOUSE_CLIENT --s3_base 'http://localhost:11111/test/' -q "
+    CREATE TABLE t_hudi_relative AS hudi('${HUDI}/', 'test', 'testtest');
+
+    SELECT '--- hudi with a relative URL';
+    SELECT name, position(create_table_query, 'AS hudi(') > 0, position(create_table_query, 'ENGINE = Hudi') = 0
+    FROM system.tables WHERE database = currentDatabase() AND name = 't_hudi_relative';
+    SELECT id FROM t_hudi_relative ORDER BY id;
+"
+
 # Every `paimon*` call keeps the table function, also with the setting that the `Paimon` engines need.
 mkdir -p "$PAIMON"
 cp -r "${CURDIR}/data_minio/paimon_no_partition/" "${PAIMON}/"
@@ -128,6 +138,7 @@ $CLICKHOUSE_CLIENT -q "
     DROP TABLE t_ice_settings;
     DROP TABLE t_ice_cdf;
     DROP TABLE t_hudi;
+    DROP TABLE t_hudi_relative;
     DROP TABLE t_paimon;
     DROP TABLE t_paimon_enabled;
     DROP TABLE src;

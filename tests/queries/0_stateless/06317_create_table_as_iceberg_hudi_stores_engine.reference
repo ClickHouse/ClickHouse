@@ -24,6 +24,11 @@ t_hudi	HudiS3	CREATE TABLE db.t_hudi (`id` UInt64) ENGINE = Hudi(s3_conn, filena
 0
 1
 2
+--- hudi with a relative URL
+t_hudi_relative	1	1
+0
+1
+2
 --- paimon
 t_paimon	Proxy	1
 t_paimon_enabled	Proxy	1
