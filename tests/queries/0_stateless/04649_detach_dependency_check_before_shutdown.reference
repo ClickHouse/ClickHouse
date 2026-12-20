@@ -17,3 +17,11 @@ HAVE_DEPENDENT_OBJECTS
 -- with both dependency checks disabled nothing is checked, as before
 0
 0
+-- DROP DATABASE and TRUNCATE DATABASE with dependencies inside the database: nothing is reported
+0
+0
+0
+0
+-- DROP DATABASE with a detached dependent inside the database: nothing is reported
+0
+0

@@ -74,6 +74,50 @@ WHERE event_date >= yesterday() AND event_time >= now() - 600
   AND message LIKE 'Removing ${DB}.dict %still depend on it%'
 "
 
+# A query on a whole database does not check the dependents from the same database, and reports those
+# that it leaves behind (see 04648_detach_post_shutdown_dependency_recheck). Without a concurrent query
+# there must be none, whatever the names are (`zdep` and `v` sort after the objects they depend on) and
+# whichever dependency graph is checked.
+DB_INTERNAL=${DB}_internal
+create_database_with_dependencies() {
+    $CLICKHOUSE_CLIENT --query "
+    CREATE DATABASE IF NOT EXISTS ${DB_INTERNAL};
+    CREATE TABLE ${DB_INTERNAL}.src (id UInt64, val String) ENGINE = MergeTree ORDER BY id;
+    CREATE DICTIONARY ${DB_INTERNAL}.dict (id UInt64, val String) PRIMARY KEY id
+    SOURCE(CLICKHOUSE(TABLE 'src' DB '${DB_INTERNAL}')) LAYOUT(FLAT()) LIFETIME(MIN 0 MAX 0);
+    CREATE TABLE ${DB_INTERNAL}.zdep (id UInt64, v String DEFAULT dictGetString('${DB_INTERNAL}.dict', 'val', id)) ENGINE = MergeTree ORDER BY id;
+    CREATE MATERIALIZED VIEW ${DB_INTERNAL}.mv ENGINE = MergeTree ORDER BY id AS SELECT id, val FROM ${DB_INTERNAL}.src;
+    CREATE VIEW ${DB_INTERNAL}.v AS SELECT id, val FROM ${DB_INTERNAL}.mv;
+    "
+}
+
+echo "-- DROP DATABASE and TRUNCATE DATABASE with dependencies inside the database: nothing is reported"
+for removal in "DROP DATABASE" "TRUNCATE DATABASE"
+do
+    for check_referential in 0 1
+    do
+        create_database_with_dependencies
+        $CLICKHOUSE_CLIENT --check_referential_table_dependencies "$check_referential" --query "${removal} ${DB_INTERNAL}"
+        $CLICKHOUSE_CLIENT --query "SELECT count() FROM system.tables WHERE database = '${DB_INTERNAL}'"
+    done
+done
+
+# A detached table keeps its dependencies registered, but DROP DATABASE removes it with the database.
+echo "-- DROP DATABASE with a detached dependent inside the database: nothing is reported"
+create_database_with_dependencies
+$CLICKHOUSE_CLIENT --query "DETACH TABLE ${DB_INTERNAL}.zdep"
+$CLICKHOUSE_CLIENT --query "DROP DATABASE ${DB_INTERNAL}"
+$CLICKHOUSE_CLIENT --query "SELECT count() FROM system.databases WHERE name = '${DB_INTERNAL}'"
+
+$CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS text_log"
+$CLICKHOUSE_CLIENT --query "
+SELECT count()
+FROM system.text_log
+WHERE event_date >= yesterday() AND event_time >= now() - 600
+  AND level = 'Warning'
+  AND message LIKE 'Remov% ${DB_INTERNAL}.%still depend on it%'
+"
+
 $CLICKHOUSE_CLIENT --query "
 DROP DICTIONARY dep_mv;
 DROP DICTIONARY dep_mt;

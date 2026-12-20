@@ -25,9 +25,14 @@ warned=1
 mt_ref removal=ok
 0
 warned=1
--- DROP DATABASE, dependent registered in the window in the SAME database: filtered, no warning
+-- DROP DATABASE, dependent registered in the window in the SAME database: warned, the database is not empty
 same_db removal=FAILED Code: 219
-warned=0
+warned=1
+dep_same
+-- TRUNCATE DATABASE, dependent registered in the window in the SAME database: warned
+truncate_db removal=ok
+warned=1
+dep_truncate
 -- DROP DATABASE, dependent registered in the window in ANOTHER database: warned
 cross_db removal=ok
 warned=1

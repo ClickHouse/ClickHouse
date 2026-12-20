@@ -445,6 +445,8 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
 
             /// Same reasoning as in the DETACH PERMANENTLY branch above: the table is already shut down,
             /// so a concurrently registered dependent must not turn into a throw here.
+            /// The dependents from the same database that a query on the whole database leaves behind
+            /// are reported by `reportDependentsNotDroppedWithDatabase`.
             DatabaseCatalog::instance().removeDependencies(
                 table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database, /*is_mv=*/ false,
                 DatabaseCatalog::DependentsPolicy::Warn);
@@ -546,6 +548,39 @@ static bool matchesLikePattern(const String & haystack,
 
     /// Returns true if the entire string matches
     return RE2::PartialMatch(haystack, re);
+}
+
+/// A query that drops the tables of a database does not check the dependents of a table that are in the same
+/// database, because it drops them as well, and before the table. This does not cover a table that was created
+/// in the database after the list of its tables was taken: the query does not drop it, so it is left referencing
+/// a removed table, like a dependent registered concurrently with `DROP TABLE` (see `executeToTableImpl`).
+/// The table is removed by now, so all that is left is to report such dependents.
+static void reportDependentsNotDroppedWithDatabase(
+    const StorageID & dropped_table, const IDatabase & database, const std::unordered_set<String> & tables_left_to_drop, const ContextPtr & context)
+{
+    const auto & settings = context->getSettingsRef();
+    std::vector<StorageID> dependents;
+    if (settings[Setting::check_referential_table_dependencies])
+        dependents = DatabaseCatalog::instance().getReferentialDependents(dropped_table);
+    else if (settings[Setting::check_table_dependencies])
+        dependents = DatabaseCatalog::instance().getLoadingDependents(dropped_table);
+
+    /// Dependents from other databases are checked for every table by `executeToTableImpl`.
+    /// A detached table keeps its dependencies registered, but it is not a table of the database:
+    /// `DROP DATABASE` removes its metadata together with the database.
+    std::erase_if(dependents, [&](const StorageID & dependent)
+    {
+        return dependent.database_name != dropped_table.database_name
+            || tables_left_to_drop.contains(dependent.getFullTableName())
+            || !database.isTableExist(dependent.table_name, context);
+    });
+
+    if (!dependents.empty())
+        LOG_WARNING(getLogger("InterpreterDropQuery"),
+            "Removed {} with the tables of its database while some tables of that database still depend on it: {}. "
+            "These dependents were registered concurrently, after the list of tables to remove was taken, "
+            "so they are not removed and are left referencing a removed object.",
+            dropped_table, fmt::join(dependents, ", "));
 }
 
 BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, DatabasePtr & database, std::vector<UUID> & uuids_to_wait)
@@ -808,6 +843,10 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
             const auto original_kind = query_for_table.kind;
             const auto original_sync = query_for_table.sync;
 
+            std::unordered_set<String> tables_left_to_drop;
+            for (const auto & [id, _] : tables_to_drop)
+                tables_left_to_drop.insert(id.getFullTableName());
+
             for (const auto & table : tables_to_drop)
             {
                 if (auto query_status = getContext()->getProcessListElementSafe())
@@ -823,6 +862,10 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
                 /// limbo state where flushAndPrepareForShutdown() was called but no shutdown() followed. Not ideal.
                 executeToTableImpl(table_context, query_for_table, db, table_to_wait);
                 uuids_to_wait.push_back(table_to_wait);
+
+                tables_left_to_drop.erase(table.first.getFullTableName());
+                if (original_kind == ASTDropQuery::Kind::Drop)
+                    reportDependentsNotDroppedWithDatabase(table.first, *database, tables_left_to_drop, table_context);
             }
         }
     }

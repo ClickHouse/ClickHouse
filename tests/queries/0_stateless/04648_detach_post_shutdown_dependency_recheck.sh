@@ -68,7 +68,7 @@ warned_for() {
         WHERE event_date >= yesterday() AND event_time >= now() - 600
           AND query_id = '${QUERY_ID}'
           AND level = 'Warning'
-          AND message LIKE 'Removing $1 %still depend on it%were registered concurrently%'
+          AND message LIKE 'Remov% $1 %still depend on it%were registered concurrently%'
     "
 }
 
@@ -151,13 +151,13 @@ race_removal mt_ref \
 $CLICKHOUSE_CLIENT --query "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'mt_ref'"
 echo "warned=$(warned_for ${DB}.mt_ref)"
 
-# DROP DATABASE keeps rejecting only *cross-database* dependents: same-database ones are filtered out of
-# the blocking set (DatabaseCatalog::getBlockingDependentsUnlocked with is_drop_database), so they must not
-# produce the warning either. A non-failpoint version of this cannot test the filter: DROP DATABASE drops
-# dependents before their dependencies, so by the time the victim reaches the policy decision both the
-# filtered and the unfiltered set are already empty.
+# DROP DATABASE and TRUNCATE DATABASE do not check the dependents from the same database: they take the
+# list of tables once and drop the dependents as well. A dependent created in the same database after
+# that list was taken is not dropped by the query, so it is left referencing a removed table exactly
+# like a dependent from another database, and must be reported as well. (The no-race side, where
+# nothing is reported, is in 04649_detach_dependency_check_before_shutdown.)
 
-echo "-- DROP DATABASE, dependent registered in the window in the SAME database: filtered, no warning"
+echo "-- DROP DATABASE, dependent registered in the window in the SAME database: warned, the database is not empty"
 DB_N1=${DB}_n1
 $CLICKHOUSE_CLIENT --query "
 DROP DATABASE IF EXISTS ${DB_N1};
@@ -168,6 +168,21 @@ race_removal same_db \
     "DROP DATABASE ${DB_N1}" \
     "CREATE DICTIONARY ${DB_N1}.dep_same (id UInt64, val String) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'vic' DB '${DB_N1}')) LAYOUT(FLAT()) LIFETIME(MIN 0 MAX 0)"
 echo "warned=$(warned_for ${DB_N1}.vic)"
+# The table is gone, the late dependent is what keeps the database from being dropped.
+$CLICKHOUSE_CLIENT --query "SELECT name FROM system.tables WHERE database = '${DB_N1}' ORDER BY name"
+
+echo "-- TRUNCATE DATABASE, dependent registered in the window in the SAME database: warned"
+DB_N3=${DB}_n3
+$CLICKHOUSE_CLIENT --query "
+DROP DATABASE IF EXISTS ${DB_N3};
+CREATE DATABASE ${DB_N3};
+CREATE TABLE ${DB_N3}.vic (id UInt64, val String) ENGINE = MergeTree ORDER BY id;
+"
+race_removal truncate_db \
+    "TRUNCATE DATABASE ${DB_N3}" \
+    "CREATE DICTIONARY ${DB_N3}.dep_truncate (id UInt64, val String) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'vic' DB '${DB_N3}')) LAYOUT(FLAT()) LIFETIME(MIN 0 MAX 0)"
+echo "warned=$(warned_for ${DB_N3}.vic)"
+$CLICKHOUSE_CLIENT --query "SELECT name FROM system.tables WHERE database = '${DB_N3}' ORDER BY name"
 
 echo "-- DROP DATABASE, dependent registered in the window in ANOTHER database: warned"
 DB_N2=${DB}_n2
@@ -192,3 +207,4 @@ DROP DICTIONARY IF EXISTS dep_cross;
 "
 $CLICKHOUSE_CLIENT --query "DROP DATABASE IF EXISTS ${DB_N1}"
 $CLICKHOUSE_CLIENT --query "DROP DATABASE IF EXISTS ${DB_N2}"
+$CLICKHOUSE_CLIENT --query "DROP DATABASE IF EXISTS ${DB_N3}"
