@@ -403,8 +403,15 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
                 ddl_guard.reset();
 
             context_->onQueryExecutionStarted();
+
+            /// A `TimeSeries` table remembers the rows it has written to its target tables, and skips them in the next inserts.
+            /// The rows of this table are going away, so the `TimeSeries` tables writing to it must forget them. The caches are
+            /// cleared before the truncation, so that a truncation failed in the middle leaves no removed rows in them, and
+            /// again after it, because an insert running at the same time could cache a row which was removed after that.
+            StorageTimeSeries::clearCachesOfTablesWritingTo(table_id, context_);
             /// Drop table data, don't touch metadata
             table->truncate(current_query_ptr, metadata_snapshot, context_, table_excl_lock);
+            StorageTimeSeries::clearCachesOfTablesWritingTo(table_id, context_);
         }
         else if (query.kind == ASTDropQuery::Kind::Drop)
         {
@@ -820,16 +827,12 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
         table_context->setInternalQuery(true);
 
         std::vector<StorageID> tables_to_truncate;
-        std::vector<StoragePtr> time_series_tables;
         for (auto it = database->getTablesIterator(table_context); it->isValid(); it->next())
         {
             const auto & table_ptr = it->table();
             /// Storage object could not be resolved (e.g. unresolvable DataLakeCatalog metadata).
             if (!table_ptr)
                 continue;
-
-            if (castStorage<StorageTimeSeries>(table_ptr, DeferredTable::Skip))
-                time_series_tables.push_back(table_ptr);
 
             /// Skip tables that don't support truncation (e.g. views).
             if (!table_ptr->supportsTruncate())
@@ -847,30 +850,6 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
                     continue;
             }
             tables_to_truncate.push_back(storage_id);
-        }
-
-        /// Reject unsupported TimeSeries layouts before starting any truncate workers.
-        /// Otherwise external targets can be emptied even though the wrapper rejects TRUNCATE,
-        /// leaving its deduplication caches pointing at deleted rows.
-        std::unordered_set<String> selected_tables;
-        for (const auto & table_id : tables_to_truncate)
-            selected_tables.insert(table_id.getFullTableName());
-
-        for (const auto & table_ptr : time_series_tables)
-        {
-            auto time_series = castStorage<StorageTimeSeries>(table_ptr, DeferredTable::Skip);
-            const bool wrapper_selected = selected_tables.contains(table_ptr->getStorageID().getFullTableName());
-            for (const auto kind : StorageTimeSeries::getTargetKinds())
-            {
-                if (!time_series->hasTarget(kind) || time_series->isInnerTable(kind))
-                    continue;
-
-                const auto target_id = time_series->tryGetTargetTableID(kind, table_context);
-                if (wrapper_selected || (!target_id.empty() && selected_tables.contains(target_id.getFullTableName())))
-                    throw Exception(ErrorCodes::INCORRECT_QUERY,
-                        "Cannot bulk-truncate TimeSeries table {} or its external targets",
-                        table_ptr->getStorageID().getNameForLogs());
-            }
         }
 
         /// Pre-cancel merges for all matching tables simultaneously.

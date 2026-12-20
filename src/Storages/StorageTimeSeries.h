@@ -79,6 +79,13 @@ public:
     /// It's called by `TRUNCATE TABLE` and by `SYSTEM DROP TIME SERIES CACHES`.
     void clearCaches();
 
+    /// Clears the caches (see `clearCaches`) of the `TimeSeries` tables of this server which write to the table `table_id`:
+    /// of the table owning it as an inner target, and of the tables having it as an external target, also through
+    /// other tables (for example, through an `Alias` of it).
+    /// It's called when `TRUNCATE TABLE` removes the rows of `table_id`, whichever table the statement names:
+    /// a `TimeSeries` table, its target, or a table behind that target.
+    static void clearCachesOfTablesWritingTo(const StorageID & table_id, const ContextPtr & local_context);
+
     void readImpl(
         QueryPlan & query_plan,
         const Names & column_names,
@@ -115,6 +122,11 @@ public:
     void checkTableSizeBelowDropLimit(ContextPtr query_context) const override;
 
     void truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr, TableExclusiveLockHolder &) override;
+
+    /// A table whose samples, tags and metric families targets are all external refuses `TRUNCATE` (see `truncate`),
+    /// so `TRUNCATE ALL TABLES` skips it instead of failing. Its targets, external and inner, are tables on their own,
+    /// and that statement truncates the ones it selects.
+    bool supportsTruncate() const override;
 
     void renameInMemory(const StorageID & new_table_id) override;
 

@@ -1,0 +1,24 @@
+-- the inner tables are truncated, and the table owning them is not
+owned	[1]	gauge
+0
+owned	[2]	gauge
+-- all the tables of a database with the external targets of a table in it and of a table in another database
+2	2	2
+0	0	0	0
+2	2	2
+owned	[3]	gauge
+external	[3]	gauge
+other	[3]	gauge
+-- one target is truncated by its name
+2
+-- one target is selected by the filter
+2
+-- a target is an Alias, and the table behind it is selected by the filter
+1
+0
+1
+-- the Alias is truncated, and another table writes to the table behind it
+2
+0
+2
+-- a table with external targets only is still not truncated by its name

@@ -38,8 +38,10 @@
 #include <Storages/TimeSeries/createTimeSeriesInnerTable.h>
 #include <Storages/TimeSeries/makeASTSelectFromTimeSeries.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
+#include <Storages/tryGetOwnerTable.h>
 #include <base/insertAtEnd.h>
 #include <mutex>
+#include <unordered_set>
 #include <boost/algorithm/string.hpp>
 #include <base/EnumReflection.h>
 #include <fmt/ranges.h>
@@ -512,6 +514,52 @@ void StorageTimeSeries::clearCaches()
     createOrDropMetricFamiliesDeduplicationCache();
 }
 
+void StorageTimeSeries::clearCachesOfTablesWritingTo(const StorageID & table_id, const ContextPtr & local_context)
+{
+    std::vector<StorageID> tables_to_visit{table_id};
+    std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
+
+    while (!tables_to_visit.empty())
+    {
+        auto id = std::move(tables_to_visit.back());
+        tables_to_visit.pop_back();
+
+        if (!visited.insert(id).second)
+            continue;
+
+        auto [database, table] = DatabaseCatalog::instance().tryGetDatabaseAndTable(id, local_context);
+        if (!table)
+            continue;
+
+        /// The casts don't load a table which is not loaded yet (see the `lazy_load_tables` database setting):
+        /// `TimeSeries` and `Alias` tables are never loaded lazily.
+        if (auto time_series = castStorage<StorageTimeSeries>(table, DeferredTable::Skip))
+        {
+            /// No grants are checked: clearing the caches removes nothing, the next inserts just write their rows again.
+            /// A table of an unsupported version has no caches, and `clearCaches` refuses it.
+            if (isTimeSeriesVersionSupported(time_series->getVersion()))
+                time_series->clearCaches();
+            continue;
+        }
+
+        /// An inner target is written to by the table owning it.
+        if (auto owner = tryGetOwnerStorage(database, id.table_name, local_context))
+            tables_to_visit.push_back(owner->getStorageID());
+
+        /// An `Alias` passes `TRUNCATE` on to its target, which can be a target of other `TimeSeries` tables.
+        if (auto alias = castStorage<StorageAlias>(table, DeferredTable::Skip))
+        {
+            for (const auto & [target_database, target_table] : alias->getTargetChain())
+                tables_to_visit.emplace_back(target_database, target_table);
+        }
+
+        /// A `TimeSeries` table refers to its external targets. Such a target can keep its rows in the table it refers to
+        /// (an `Alias` does), so the tables referring to this one are followed too, whatever they are: clearing the caches
+        /// of a table which doesn't write here costs only a repeated write of its rows.
+        insertAtEnd(tables_to_visit, DatabaseCatalog::instance().getReferentialDependents(id));
+    }
+}
+
 
 void StorageTimeSeries::drop()
 {
@@ -555,6 +603,11 @@ void StorageTimeSeries::checkTableSizeBelowDropLimit(ContextPtr query_context) c
         if (auto inner_table = tryGetTargetTable(target_kind, query_context))
             inner_table->checkTableSizeBelowDropLimit(query_context);
     }
+}
+
+bool StorageTimeSeries::supportsTruncate() const
+{
+    return hasInnerRequiredTables();
 }
 
 void StorageTimeSeries::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr local_context, TableExclusiveLockHolder &)
