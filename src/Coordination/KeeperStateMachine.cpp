@@ -905,13 +905,10 @@ nuraft::ptr<nuraft::buffer> KeeperStateMachine::preCommitImpl(uint64_t log_idx, 
     {
         for (const auto & request_for_session : batch->requests)
         {
-            request_for_session.request->spans.maybeInitialize(
+            ZooKeeperOpentelemetrySpans::record(
                 KeeperSpan::PreCommit,
                 request_for_session.request->tracing_context.get(),
-                start_time_us);
-
-            request_for_session.request->spans.maybeFinalize(
-                KeeperSpan::PreCommit,
+                start_time_us,
                 [&]
                 {
                     return std::vector<OpenTelemetry::SpanAttribute>{
@@ -1478,13 +1475,10 @@ nuraft::ptr<nuraft::buffer> KeeperStateMachine::commitImpl(uint64_t log_idx, nur
 
         const auto maybe_log_opentelemetry_span = [&](OpenTelemetry::SpanStatus status, const std::string & error_message)
         {
-            request_for_session.request->spans.maybeInitialize(
+            ZooKeeperOpentelemetrySpans::record(
                 KeeperSpan::Commit,
                 request_for_session.request->tracing_context.get(),
-                start_time_us);
-
-            request_for_session.request->spans.maybeFinalize(
-                KeeperSpan::Commit,
+                start_time_us,
                 [&]
                 {
                     return std::vector<OpenTelemetry::SpanAttribute>{

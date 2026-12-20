@@ -2450,9 +2450,10 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
         for (const auto & request_for_session : requests)
         {
             const Coordination::ZooKeeperRequestPtr & zk_request = request_for_session.request;
-            zk_request->spans.maybeInitialize(KeeperSpan::ReadProcess, zk_request->tracing_context.get(), start_time_us);
-            zk_request->spans.maybeFinalize(
+            ZooKeeperOpentelemetrySpans::record(
                 KeeperSpan::ReadProcess,
+                zk_request->tracing_context.get(),
+                start_time_us,
                 [&]
                 {
                     return std::vector<OpenTelemetry::SpanAttribute>{

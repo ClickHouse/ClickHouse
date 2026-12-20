@@ -634,17 +634,10 @@ void KeeperRequestDispatcherOld::responseThread()
 
             const UInt64 dequeue_time_us = ZooKeeperOpentelemetrySpans::now();
 
-            bool response_was_sent = false;
-            try
-            {
-                response_was_sent = setResponse(response_for_session.session_id, response_for_session.response, response_for_session.request);
-            }
-            catch (...)
-            {
-                tryLogCurrentException(__PRETTY_FUNCTION__);
-            }
-
-            if (response_was_sent && response_for_session.request)
+            /// Finish the queue wait before `setResponse`: the session's callback starts the `SendResponse` operation of
+            /// the request, and from then on the session's handler thread owns its spans (a request has one open operation
+            /// at a time).
+            if (response_for_session.request)
             {
                 response_for_session.request->spans.maybeFinalize(
                     KeeperSpan::DispatcherResponsesQueue,
@@ -660,6 +653,15 @@ void KeeperRequestDispatcherOld::responseThread()
                     OpenTelemetry::SpanStatus::OK,
                     "",
                     dequeue_time_us);
+            }
+
+            try
+            {
+                setResponse(response_for_session.session_id, response_for_session.response, response_for_session.request);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(__PRETTY_FUNCTION__);
             }
         }
     }
