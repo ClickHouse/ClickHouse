@@ -12,7 +12,7 @@ using namespace DB;
 
 /// Row-less chunks (0 rows, header columns) reach `AddDeduplicationInfoTransform`
 /// (`ISimpleTransform` only skips chunks with neither rows nor columns). They contribute
-/// no token and are dropped by squashing, so numbering one only leaves a gap in the
+/// no token and write no part, so numbering one only leaves a gap in the
 /// otherwise-contiguous source block numbers of the data chunks. A unit test rather than
 /// SQL: the interleaved row-less chunk only forms under real multi-host parallel-replicas
 /// timing, which no local single-node query shape reproduces.
