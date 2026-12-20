@@ -56,7 +56,6 @@ extern const SettingsMilliseconds rabbitmq_max_wait_ms;
 extern const SettingsMilliseconds stream_flush_interval_ms;
 extern const SettingsBool stream_like_engine_allow_direct_select;
 extern const SettingsString stream_like_engine_insert_queue;
-extern const SettingsUInt64 output_format_avro_rows_in_file;
 }
 
 namespace NATSSetting
@@ -226,14 +225,14 @@ StorageNATS::StorageNATS(
     const bool has_table_authentication = authentication_determined_by_table_ || !nats_username.empty() || !nats_password.empty()
         || !nats_token.empty() || !nats_credential_file.empty() || !nats_credentials.empty();
 
-    const String global_username = has_table_authentication ? "" : getContext()->getConfigRef().getString("nats.user", "");
-    const String global_password = has_table_authentication ? "" : getContext()->getConfigRef().getString("nats.password", "");
-    const String global_token = has_table_authentication ? "" : getContext()->getConfigRef().getString("nats.token", "");
+    const String global_username = has_table_authentication ? "" : getContext()->getConfigRefSlow().getString("nats.user", "");
+    const String global_password = has_table_authentication ? "" : getContext()->getConfigRefSlow().getString("nats.password", "");
+    const String global_token = has_table_authentication ? "" : getContext()->getConfigRefSlow().getString("nats.token", "");
     /// A path in the server configuration file is an operator-selected source, like the other
     /// global fallbacks, so it keeps the established behavior of authenticating tables which
     /// define no authentication of their own.
     const String global_credential_file
-        = has_table_authentication ? "" : getContext()->getConfigRef().getString("nats.credential_file", "");
+        = has_table_authentication ? "" : getContext()->getConfigRefSlow().getString("nats.credential_file", "");
 
     configuration
         = {.url = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_url]),
@@ -740,15 +739,11 @@ StorageNATS::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot,
     if (!isSubjectInSubscriptions(subject))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Selected subject is not among engine subjects");
 
-    size_t max_rows = max_rows_per_message;
-    /// Need for backward compatibility.
-    if (format_name == "Avro" && local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].changed)
-        max_rows = local_context->getSettingsRef()[Setting::output_format_avro_rows_in_file].value;
     return std::make_shared<MessageQueueSink>(
         std::make_shared<const Block>(metadata_snapshot->getSampleBlock()),
         std::make_shared<const Block>(metadata_snapshot->getSampleBlockNonMaterialized()),
         getFormatName(),
-        max_rows,
+        max_rows_per_message,
         createProducer(std::move(subject)),
         getName(),
         modified_context);
