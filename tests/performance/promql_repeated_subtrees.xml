@@ -1,0 +1,37 @@
+<test>
+    <settings>
+        <enable_time_series_table>1</enable_time_series_table>
+    </settings>
+
+    <!-- Benchmarks PromQL queries that repeat a subexpression with the same evaluation range.
+         `numbers` rather than `numbers_mt`, so that every server gets the same parts. -->
+
+    <create_query>CREATE TABLE promql_repeated_subtrees_ts ENGINE = TimeSeries</create_query>
+
+    <!-- 4000 counters with a sample every 15s in [0, 86400]. -->
+    <fill_query>
+        INSERT INTO promql_repeated_subtrees_ts (metric_name, tags, samples)
+        SELECT
+            'c',
+            map('job', 'cadvisor', 'instance', toString(number), 'dc', toString(number % 10)),
+            arrayMap(step -> (toDateTime64(step * 15, 3), toFloat64(step * (1 + number % 7))), range(5761))
+        FROM numbers(4000)
+    </fill_query>
+
+    <!-- 16000 info series with the value 1 every 30s in [0, 86400]. -->
+    <fill_query>
+        INSERT INTO promql_repeated_subtrees_ts (metric_name, tags, samples)
+        SELECT
+            'o',
+            map('job', 'kube-state-metrics', 'namespace', concat('ns-', toString(number % 20)), 'pod', concat('p', toString(number)),
+                'owner_kind', ['ReplicaSet', 'Job', 'DaemonSet', 'StatefulSet'][number % 4 + 1], 'owner_name', concat('w', toString(number % 400))),
+            arrayMap(step -> (toDateTime64(step * 30, 3), 1.0), range(2881))
+        FROM numbers(16000)
+    </fill_query>
+
+    <query>SELECT * FROM prometheusQueryRange('promql_repeated_subtrees_ts', 'rate(c[5m]) + rate(c[5m])', 0, 86400, 60) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_repeated_subtrees_ts', 'max by (namespace, workload, pod) (label_replace(o{owner_kind="ReplicaSet"}, "workload", "$1", "owner_name", "(.*)")) or label_join(o{owner_kind="ReplicaSet"}, "workload", "/", "owner_name")', 0, 86400, 300) FORMAT Null</query>
+    <query>SELECT * FROM prometheusQueryRange('promql_repeated_subtrees_ts', 'sum by (dc) (rate(c[5m])) / on (dc) count by (dc) (rate(c[5m]))', 0, 86400, 60) FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS promql_repeated_subtrees_ts</drop_query>
+</test>
