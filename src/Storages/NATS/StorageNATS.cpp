@@ -1790,6 +1790,14 @@ ATTACH TABLE consumer;
 
 If you want to change the target table by using `ALTER`, we recommend disabling the material view to avoid discrepancies between the target table and the data from the view.
 
+## MATERIALIZED columns {#materialized-columns}
+
+The messages do not contain the `MATERIALIZED` columns of the table. Since version 27.1, the table computes them from their expressions:
+
+- A direct `SELECT` computes them with the rights of the user who runs it.
+- The consumption into materialized views computes them with the rights of the definer, so the table needs `SQL SECURITY DEFINER` (see [SQL security](#sql-security)). Without it, the consumption fails with `ACCESS_DENIED`.
+- With `nats_handle_error_mode = 'stream'`, they are also computed for the row of a message that failed to parse, from the default values of its other columns, so their expressions must not fail on those values.
+
 ## Virtual columns {#virtual-columns}
 
 - `_subject` - NATS message subject. Data type: `String`.
