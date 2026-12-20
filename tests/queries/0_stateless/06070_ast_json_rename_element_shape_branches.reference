@@ -1,3 +1,0 @@
-RENAME TABLE src_db.src_tbl TO dst_db.dst_tbl
-RENAME DATABASE src_db TO dst_db
-EXCHANGE TABLES d1.t1 AND d2.t2
