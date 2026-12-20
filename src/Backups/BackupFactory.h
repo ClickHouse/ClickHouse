@@ -96,6 +96,19 @@ public:
     /// database is created.
     void checkSourceAccess(const BackupInfo & backup_info, ContextPtr context, OpenMode open_mode) const;
 
+    /// A location named by a backup's metadata and read with the backup's credentials is authorized on the whole `source`,
+    /// and as an override of `location_keys` against the engine's `destination_keys` when the backup is opened through a
+    /// named collection.
+    /// A context with no user (a host of `ON CLUSTER`) checks only the override lock: the initiator checked the grants as the user.
+    static void checkSourceAccessForMetadataLocation(
+        const ContextPtr & context,
+        AccessTypeObjects::Source source,
+        const NamedCollectionPtr & collection,
+        const Strings & location_keys,
+        /// The `NamedCollectionDestinationKeys` of the engine, spelled as `Strings` so that this header does
+        /// not have to include the named collection helpers.
+        const Strings & destination_keys);
+
     using CreatorFn = std::function<BackupMutablePtr(const CreateParams & params)>;
     using DestinationIdentityFn = std::function<Strings(const BackupInfo & backup_info, ContextPtr context)>;
     void registerBackupEngine(
