@@ -51,6 +51,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
+#include <DataTypes/Serializations/SerializationBool.h>
 #include <DataTypes/Serializations/SerializationDecimal.h>
 #include <DataTypes/Serializations/SerializationQBit.h>
 #include <DataTypes/getLeastSupertype.h>
@@ -152,7 +153,7 @@ struct FunctionConvertSettings
 
     /// Note: context may be nullptr (i.e. via castColumn())
     explicit FunctionConvertSettings(const ContextPtr & context, FormatSettings::DateTimeOverflowBehavior datetime_overflow_behavior_,
-        TupleElementsMatching tuple_elements_matching_ = TupleElementsMatching::Default)
+        const InternalCastSettings & internal_settings = {})
         /// Only use context settings if the overflow behavior was not explicitly via createFromSettings
         : date_time_overflow_behavior(context && datetime_overflow_behavior_ == default_date_time_overflow_behavior ? context->getSettingsRef()[Setting::date_time_overflow_behavior].value : datetime_overflow_behavior_)
         , precise_float_parsing(context && context->getSettingsRef()[Setting::precise_float_parsing])
@@ -161,14 +162,14 @@ struct FunctionConvertSettings
         , cast_string_to_dynamic_use_inference(context && context->getSettingsRef()[Setting::cast_string_to_dynamic_use_inference])
         , input_format_ipv4_default_on_conversion_error(context && context->getSettingsRef()[Setting::input_format_ipv4_default_on_conversion_error])
         , input_format_ipv6_default_on_conversion_error(context && context->getSettingsRef()[Setting::input_format_ipv6_default_on_conversion_error])
-        , check_conversion_from_numbers_to_enum(context && context->getSettingsRef()[Setting::check_conversion_from_numbers_to_enum])
+        , check_conversion_from_numbers_to_enum(context ? context->getSettingsRef()[Setting::check_conversion_from_numbers_to_enum] : internal_settings.check_conversion_from_numbers_to_enum)
         , date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands(context && context->getSettingsRef()[Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands])
         , cast_keep_nullable(context && context->getSettingsRef()[Setting::cast_keep_nullable])
         , json_use_optimized_type_conversion(!context || context->getSettingsRef()[Setting::json_use_optimized_type_conversion])
         , cast_string_to_date_time_mode(context ? context->getSettingsRef()[Setting::cast_string_to_date_time_mode] : FormatSettings::DateTimeInputFormat::Basic)
         , format_settings(context ? getFormatSettings(context) : FormatSettings{})
-        , format_settings_hash(context ? getFormatSettingsHash(context->getSettingsRef()) : 0)
-        , tuple_elements_matching(tuple_elements_matching_)
+        , format_settings_hash(format_settings.source_settings_hash.value_or(0))
+        , tuple_elements_matching(internal_settings.tuple_elements_matching)
     {
     }
 
@@ -1525,26 +1526,21 @@ struct ConvertThroughParsingImpl
     static constexpr bool to_time64 = std::is_same_v<ToDataType, DataTypeTime64>;
     static constexpr bool to_decimal = IsDataTypeDecimal<ToDataType> && !(to_datetime64 || to_time64);
 
-    static bool isAllRead(ReadBuffer & in)
+    static bool isAllRead(ReadBufferFromMemory & in)
     {
         const auto * parsed_end = in.position();
 
         /// In case of FixedString, skip zero padding at the end.
         if constexpr (std::is_same_v<FromDataType, DataTypeFixedString>)
         {
-            while (!in.eof())
-            {
-                char * pos = in.position();
-                char * end = in.buffer().end();
-                while (pos < end && *pos == 0)
-                    ++pos;
-                in.position() = pos;
-                if (pos != end)
-                    break;
-            }
+            char * pos = in.position();
+            char * end = in.buffer().end();
+            while (pos < end && *pos == 0)
+                ++pos;
+            in.position() = pos;
         }
 
-        if (in.eof())
+        if (!in.hasPendingData())
             return true;
 
         /// Special case, that allows to parse string with DateTime or DateTime64 as Date or Date32.
@@ -2027,8 +2023,16 @@ static void NO_SANITIZE_UNDEFINED convertFromUInt128toIPv6(ColVecToData & vec_to
 
     for (size_t i = 0; i < input_rows_count; i++)
     {
-        vec_to[i].toUnderType().items[1] = std::byteswap(vec_from[i].items[0]);
-        vec_to[i].toUnderType().items[0] = std::byteswap(vec_from[i].items[1]);
+        if constexpr (std::endian::native == std::endian::little)
+        {
+            vec_to[i].toUnderType().items[1] = std::byteswap(vec_from[i].items[0]);
+            vec_to[i].toUnderType().items[0] = std::byteswap(vec_from[i].items[1]);
+        }
+        else
+        {
+            vec_to[i].toUnderType().items[0] = vec_from[i].items[0];
+            vec_to[i].toUnderType().items[1] = vec_from[i].items[1];
+        }
     }
 }
 
@@ -2041,8 +2045,16 @@ static void NO_SANITIZE_UNDEFINED convertFromIPv6ToUInt128(ColVecToData & vec_to
 
     for (size_t i = 0; i < input_rows_count; i++)
     {
-        vec_to[i].items[1] = std::byteswap(vec_from[i].toUnderType().items[0]);
-        vec_to[i].items[0] = std::byteswap(vec_from[i].toUnderType().items[1]);
+        if constexpr (std::endian::native == std::endian::little)
+        {
+            vec_to[i].items[1] = std::byteswap(vec_from[i].toUnderType().items[0]);
+            vec_to[i].items[0] = std::byteswap(vec_from[i].toUnderType().items[1]);
+        }
+        else
+        {
+            vec_to[i].items[0] = vec_from[i].toUnderType().items[0];
+            vec_to[i].items[1] = vec_from[i].toUnderType().items[1];
+        }
     }
 }
 
@@ -2174,7 +2186,8 @@ static void NO_SANITIZE_UNDEFINED convertToUnixTimestampFromDate(ColVecToData & 
         vec_to[i] = static_cast<ToFieldType>(vec_from[i] * DATE_SECONDS_PER_DAY);
 }
 
-template <typename Additions, typename FromDataType, typename ToDataType, typename ColTo, typename ColFrom>
+/// `may_have_wide_scale`: see `ConvertImpl`.
+template <typename Additions, typename FromDataType, typename ToDataType, bool may_have_wide_scale = false, typename ColTo, typename ColFrom>
 static ColumnPtr NO_SANITIZE_UNDEFINED convertDecimal(ColTo && col_to, ColFrom & col_from, size_t input_rows_count)
 {
     const auto & vec_from = col_from->getData();
@@ -2287,7 +2300,10 @@ static ColumnPtr NO_SANITIZE_UNDEFINED convertDecimal(ColTo && col_to, ColFrom &
     /// Batch path for decimal-to-number, also from DateTime64 and Time64, with the default overflow behavior (an exception)
     else if constexpr (IsDataTypeDecimal<FromDataType> && IsDataTypeNumber<ToDataType>)
     {
-        convertFromDecimalBatch<FromDataType, ToDataType>(vec_from.data(), vec_to.data(), input_rows_count, col_from->getScale());
+        if constexpr (may_have_wide_scale)
+            convertFromDecimal128OfWideScaleBatch<ToDataType>(vec_from.data(), vec_to.data(), input_rows_count, col_from->getScale());
+        else
+            convertFromDecimalBatch<FromDataType, ToDataType>(vec_from.data(), vec_to.data(), input_rows_count, col_from->getScale());
         return std::forward<ColTo>(col_to);
     }
     else
@@ -2536,7 +2552,8 @@ struct ConvertTypesImpl
             return additions;
     }
 
-    template <typename Additions = void *>
+    /// `may_have_wide_scale`: see `ConvertImpl`.
+    template <typename Additions = void *, bool may_have_wide_scale = false>
     static ColumnPtr NO_SANITIZE_UNDEFINED execute(
         const char * function_name [[maybe_unused]],
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type [[maybe_unused]], size_t input_rows_count,
@@ -3741,7 +3758,7 @@ struct ConvertTypesImpl
             /// All decimal conversions (decimal-to-decimal, number-to-decimal, decimal-to-number)
             /// Batch path for eligible types is handled inside convertDecimal.
             else if constexpr (IsDataTypeDecimal<FromDataType> || IsDataTypeDecimal<ToDataType>)
-                return convertDecimal<Additions, FromDataType, ToDataType>(std::move(col_to), col_from, input_rows_count);
+                return convertDecimal<Additions, FromDataType, ToDataType, may_have_wide_scale>(std::move(col_to), col_from, input_rows_count);
 
             /// General numeric conversion
             else
@@ -3771,6 +3788,17 @@ struct ConvertImpl
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count,
         BehaviourOnErrorFromString from_string_tag, const FunctionConvertSettings & settings, Additions additions = Additions())
     {
+        /// A `Decimal128` scale with a multiplier wider than 64 bits (see `DecimalUtils::getWholePart`) has a conversion to
+        /// integers of its own, chosen once for the column, so that the conversion of the other scales keeps its code.
+        if constexpr (std::is_same_v<FromDataType, DataTypeDecimal<Decimal128>> && std::is_same_v<Additions, void *>
+            && IsDataTypeNumber<ToDataType> && !is_floating_point<typename ToDataType::FieldType>)
+        {
+            const auto * column = checkAndGetColumn<ColumnDecimal<Decimal128>>(arguments[0].column.get());
+            if (column && DecimalUtils::hasWideMultiplier128(column->getScale()))
+                return Impl::template execute<Additions, true>(
+                    Name::name, arguments, result_type, input_rows_count, from_string_tag, settings, additions);
+        }
+
         return Impl::template execute<Additions>(
             Name::name, arguments, result_type, input_rows_count, from_string_tag, settings, additions);
     }
@@ -4081,10 +4109,11 @@ llvm::Value * convertCompileImpl(llvm::IRBuilderBase & builder, const ValuesWith
 /// - a `DateTime64`, saturated to `0000-01-01`..`9999-12-31` when formatted;
 /// - a type-erased type such as `Variant`, `Dynamic` or `Object`, whose alternatives render into a
 ///   common text space: `toString(1::Variant(Int64, String))` equals `toString('1'::Variant(Int64, String))`;
-/// - a `Bool` when `bool_true_representation` and `bool_false_representation` coincide in `format_settings`.
+/// - a `Bool`, also as the storage type of `SimpleAggregateFunction(f, Bool)`: it can hold bytes other than
+///   0 and 1, and every non-zero byte is rendered as `true`.
 ///
 /// An unknown type is assumed to collapse, so that an undecidable case is never claimed to be injective.
-inline bool renderingCollapsesDistinctValues(const DataTypePtr & type, const FormatSettings & format_settings)
+inline bool renderingCollapsesDistinctValues(const DataTypePtr & type)
 {
     if (!type)
         return true;
@@ -4099,8 +4128,8 @@ inline bool renderingCollapsesDistinctValues(const DataTypePtr & type, const For
             collapses = true;
         else if (const auto * qbit = typeid_cast<const DataTypeQBit *>(&nested))
             collapses = collapses || isFloat(qbit->getElementType());
-        else if (isUInt8(nested) && nested.getName() == "Bool")
-            collapses = collapses || format_settings.bool_true_representation == format_settings.bool_false_representation;
+        else if (typeid_cast<const SerializationBool *>(nested.getCustomSerialization()))
+            collapses = true;
     };
 
     forEachInTypeTree(*type, check);
@@ -4160,7 +4189,7 @@ public:
             if (sample_columns.size() != 1)
                 return false;
 
-            return !renderingCollapsesDistinctValues(sample_columns.front().type, settings.format_settings);
+            return !renderingCollapsesDistinctValues(sample_columns.front().type);
         }
         else
             return false;
@@ -5424,11 +5453,8 @@ struct ToNumberMonotonicity
   * and only costs pruning for a range that touches the very edges of the result type. The comparisons
   * are strict on top of that, which covers the truncation of a decimal bound below.
   *
-  * A range that may wrap is reported as monotonic only where the conversion is defined, which is
-  * weaker than `is_monotonic`: it still lets `KeyCondition` push a comparison constant through a
-  * sorting or partition key expression such as `PARTITION BY toDate(ts)`, where an unrepresentable
-  * constant is rejected by the dedicated guards in `applyFunctionChainToColumn`, while it stops
-  * `applyMonotonicFunctionsChainToRange` from mapping a key range through a wrapping conversion.
+  * A range that may wrap is reported as not monotonic: the stored values of a key expression such as
+  * `toDate(ts)` went through the same wrapping conversion, so they are not ordered like the argument.
   * Other argument types cannot wrap here and are always accepted: `DateTime` is narrower than every
   * result type by design, and a numeric argument goes through a saturating conversion instead.
   */
@@ -5572,7 +5598,7 @@ struct ToDateMonotonicity
             {
                 if (!dateTimeConversionRangeCannotWrap(
                         type, left, right, 0, (Int128(DATE_LUT_MAX_DAY_NUM) + 1) * DATE_SECONDS_PER_DAY - 1))
-                    return {.is_always_monotonic_where_defined = true};
+                    return {};
             }
 
             return {.is_monotonic = true, .is_always_monotonic = true};
@@ -5654,7 +5680,7 @@ struct ToDateTimeMonotonicity
             {
                 if (!dateTimeConversionRangeCannotWrap(
                         type, left, right, 0, Int128(std::numeric_limits<UInt32>::max())))
-                    return {.is_always_monotonic_where_defined = true};
+                    return {};
             }
 
             if (std::is_same_v<T, DataTypeDateTime> && (which.isDateTime() || which.isUInt8() || which.isUInt16()
@@ -6593,7 +6619,7 @@ private:
 FunctionConvertSettingsPtr createFunctionConvertSettings(
     const ContextPtr & context,
     FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior,
-    TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default);
+    const InternalCastSettings & internal_settings = {});
 
 FunctionBasePtr createFunctionBaseCast(
     const FunctionConvertSettingsPtr & settings,

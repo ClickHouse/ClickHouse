@@ -18,13 +18,13 @@ y
 <rect class="bg" width="100%" height="100%"/>
 <path class="grid" d="M109 100H388M109 40H388"/>
 <path class="axis" d="M109 100H388M109 100v4M295 100v4"/>
-<circle class="dot s0" cx="109" cy="100" r="5"><title>1700000000000: 1700000000000</title></circle>
-<circle class="dot s0" cx="155.5" cy="94" r="5"><title>1700000000010: 1700000000001</title></circle>
-<circle class="dot s0" cx="202" cy="88" r="5"><title>1700000000020: 1700000000002</title></circle>
-<circle class="dot s0" cx="248.5" cy="82" r="5"><title>1700000000030: 1700000000003</title></circle>
-<circle class="dot s0" cx="295" cy="76" r="5"><title>1700000000040: 1700000000004</title></circle>
-<circle class="dot s0" cx="341.5" cy="70" r="5"><title>1700000000050: 1700000000005</title></circle>
-<circle class="dot s0" cx="388" cy="64" r="5"><title>1700000000060: 1700000000006</title></circle>
+<circle class="dot s0 m0" cx="109" cy="100" r="5"><title>1700000000000: 1700000000000</title></circle>
+<circle class="dot s0 m0" cx="155.5" cy="94" r="5"><title>1700000000010: 1700000000001</title></circle>
+<circle class="dot s0 m0" cx="202" cy="88" r="5"><title>1700000000020: 1700000000002</title></circle>
+<circle class="dot s0 m0" cx="248.5" cy="82" r="5"><title>1700000000030: 1700000000003</title></circle>
+<circle class="dot s0 m0" cx="295" cy="76" r="5"><title>1700000000040: 1700000000004</title></circle>
+<circle class="dot s0 m0" cx="341.5" cy="70" r="5"><title>1700000000050: 1700000000005</title></circle>
+<circle class="dot s0 m0" cx="388" cy="64" r="5"><title>1700000000060: 1700000000006</title></circle>
 <text x="12" y="23.6">y</text>
 <text x="103" y="103.6" text-anchor="end">1700000000000</text>
 <text x="103" y="43.6" text-anchor="end">1700000000010</text>

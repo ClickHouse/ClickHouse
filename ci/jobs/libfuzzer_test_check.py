@@ -39,7 +39,7 @@ TIMEOUT_MINIMIZATION = 60 * 60
 NO_CHANGES_MSG = "Nothing to run"
 # `format_fuzzer` instances fixed to one format by `FORMAT_NAME`, each with its own corpus,
 # so the inputs one reader accepts do not crowd out the others in a shared corpus.
-FORMAT_FUZZER_FORMATS = ("Parquet", "ORC", "Avro", "Arrow")
+FORMAT_FUZZER_FORMATS = ("Parquet", "ORC", "Avro", "Arrow", "Vortex")
 # `codec_by_method_fuzzer` instances fixed to one codec by `CODEC_METHOD`, its method byte in
 # `CompressionInfo.h`, for the codecs that have no fuzzer of their own.
 CODEC_FUZZER_METHODS = {"zxc": 0x9F, "pco": 0xA0, "gdeflate": 0xA1, "quantized": 0x9E}
