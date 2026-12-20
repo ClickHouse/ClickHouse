@@ -4007,8 +4007,7 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                     /// `argument` to find a lambda variable name that does not
                     /// collide with any identifier it references or alias it defines
                     /// (otherwise the lambda parameter would shadow the identifier
-                    /// or conflict with the alias). The walk takes the `_a<N>` names of
-                    /// the lambdas built here from their summaries, instead of walking them.
+                    /// or conflict with the alias). A lambda built here is read from its summary.
                     size_t names_end = 0;
                     SetWithMemoryTracking<size_t> names;
                     auto add_name = [&](std::string_view name)
