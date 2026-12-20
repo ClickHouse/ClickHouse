@@ -27,7 +27,7 @@ struct StudentTTestOneSampleData : public OneSampleTTestMoments<Float64>
 {
     static constexpr auto name = "studentTTestOneSample";
 
-    std::tuple<Float64, Float64> getResult() const
+    [[nodiscard]] std::tuple<Float64, Float64> getResult() const
     {
         if (!hasEnoughObservations())
             return {std::numeric_limits<Float64>::quiet_NaN(), std::numeric_limits<Float64>::quiet_NaN()};
@@ -53,10 +53,11 @@ struct StudentTTestOneSampleData : public OneSampleTTestMoments<Float64>
 AggregateFunctionPtr createAggregateFunctionStudentTTestOneSample(
     const std::string & name, const DataTypes & argument_types, const Array & parameters, const Settings *)
 {
-    if (argument_types.size() != 1 && argument_types.size() != 2)
-        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Aggregate function {} requires one or two arguments.", name);
+    if (argument_types.size() != 2)
+        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
+            "Aggregate function {} requires two arguments: sample_data and population_mean.", name);
 
-    if (!isNumber(argument_types[0]) || (argument_types.size() == 2 && !isNumber(argument_types[1])))
+    if (!isNumber(argument_types[0]) || !isNumber(argument_types[1]))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Aggregate function {} only supports numerical types", name);
 
     if (parameters.size() > 1)
@@ -108,8 +109,9 @@ SELECT studentTTestOneSample()(value, 20.0) FROM t;
         )",
         R"(
 ┌─studentTTestOneSample(value, 20.)─────────┐
-│ (3.2378108288009266,0.023005151817711324) │
-└───────────────────────────────────────────┘
+├────────t_statistic─┬──────────────p_value─┤
+│ 3.2378108288009266 │ 0.023005151817711317 │
+└────────────────────┴──────────────────────┘
         )"
     },
     {
@@ -118,9 +120,10 @@ SELECT studentTTestOneSample()(value, 20.0) FROM t;
         SELECT studentTTestOneSample(0.95)(value, 20.0) FROM t;
         )",
         R"(
-┌─studentTTestOneSample(0.95)(value, 20.)────────────────────────────────────────┐
-│ (3.2378108288009266,0.023005151817711324,20.230116092352564,22.00321724098077) │
-└────────────────────────────────────────────────────────────────────────────────┘
+┌─studentTTestOneSample(0.95)(value, 20.)────────────────────────────────────────────────────────┐
+├────────t_statistic─┬──────────────p_value─┬─confidence_interval_low─┬─confidence_interval_high─┤
+│ 3.2378108288009266 │ 0.023005151817711317 │      20.230116092352564 │        22.00321724098077 │
+└────────────────────┴──────────────────────┴─────────────────────────┴──────────────────────────┘
         )"
     }
     };

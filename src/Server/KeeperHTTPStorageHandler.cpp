@@ -4,7 +4,6 @@
 
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
-#include <Poco/Net/HTTPServerResponse.h>
 
 #include <IO/HTTPCommon.h>
 #include <IO/LimitReadBuffer.h>
@@ -65,23 +64,28 @@ std::optional<int32_t> getVersionFromRequest(const HTTPServerRequest & request)
     }
 }
 
-std::string getRawBytesFromRequest(HTTPServerRequest & request, const KeeperContextPtr & keeper_context)
+/// Returns `std::nullopt` after answering 413 if the body is larger than `max_request_size`.
+std::optional<std::string> getRawBytesFromRequest(
+    HTTPServerRequest & request, HTTPServerResponse & response, const KeeperContextPtr & keeper_context)
 {
     std::string request_data;
-    auto stream = request.getStream();
 
     size_t max_request_size = keeper_context->getCoordinationSettings()[CoordinationSetting::max_request_size];
     if (max_request_size > 0)
     {
-        LimitReadBuffer limited_stream(*stream, LimitReadBuffer::Settings{
-            .read_no_more = max_request_size,
-            .expect_eof = false,
-            .excetion_hint = "request body is too large"});
+        LimitReadBuffer limited_stream(*request.getStream(), LimitReadBuffer::Settings{.read_no_more = max_request_size});
         readStringUntilEOF(request_data, limited_stream);
+
+        if (!request.getStream()->eof())
+        {
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_REQUEST_ENTITY_TOO_LARGE, "Request body is too large.");
+            *response.send() << "Request body is larger than max_request_size (" << max_request_size << " bytes).\n";
+            return std::nullopt;
+        }
     }
     else
     {
-        readStringUntilEOF(request_data, *stream);
+        readStringUntilEOF(request_data, *request.getStream());
     }
 
     return request_data;
@@ -105,8 +109,12 @@ bool setErrorResponseForZKCode(const Coordination::Error error, HTTPServerRespon
             response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_CONFLICT, "Version conflict.");
             *response.send() << "Version conflict. Check the current version and try again.\n";
             return true;
+        case Coordination::Error::ZNOTEMPTY:
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_CONFLICT, "Node has children.");
+            *response.send() << "Node has children. Remove them first.\n";
+            return true;
         default:
-            response.setStatus(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
             *response.send() << "Keeper request finished with error: " << errorMessage(error) << ".\n";
             return true;
     }
@@ -225,7 +233,11 @@ void KeeperHTTPStorageHandler::performZooKeeperSetRequest(
         return;
     }
 
-    const auto error = keeper_client->get()->trySet(storage_path, getRawBytesFromRequest(request, keeper_context), maybe_request_version.value());
+    const auto data = getRawBytesFromRequest(request, response, keeper_context);
+    if (!data)
+        return;
+
+    const auto error = keeper_client->get()->trySet(storage_path, *data, maybe_request_version.value());
 
     if (setErrorResponseForZKCode(error, response))
         return;
@@ -238,7 +250,11 @@ void KeeperHTTPStorageHandler::performZooKeeperSetRequest(
 void KeeperHTTPStorageHandler::performZooKeeperCreateRequest(
     const std::string & storage_path, HTTPServerRequest & request, HTTPServerResponse & response) const
 {
-    const auto error = keeper_client->get()->tryCreate(storage_path, getRawBytesFromRequest(request, keeper_context), zkutil::CreateMode::Persistent);
+    const auto data = getRawBytesFromRequest(request, response, keeper_context);
+    if (!data)
+        return;
+
+    const auto error = keeper_client->get()->tryCreate(storage_path, *data, zkutil::CreateMode::Persistent);
 
     if (setErrorResponseForZKCode(error, response))
         return;
@@ -342,7 +358,7 @@ try
     catch (...)
     {
         tryLogCurrentException(log, "Error when executing Keeper storage operation");
-        response.setStatus(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
+        response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
         *response.send() << getCurrentExceptionMessage(false) << '\n';
     }
 }
@@ -352,7 +368,7 @@ catch (...)
 
     try
     {
-        response.setStatus(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
+        response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
 
         if (!response.sent())
         {

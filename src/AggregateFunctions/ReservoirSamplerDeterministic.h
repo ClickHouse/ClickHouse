@@ -50,7 +50,7 @@ template <typename T,
 class ReservoirSamplerDeterministic
 {
 private:
-    bool good(UInt32 hash) const
+    [[nodiscard]] bool good(UInt32 hash) const
     {
         return (hash & skip_mask) == 0;
     }
@@ -79,12 +79,12 @@ public:
         ++total_values;
     }
 
-    size_t size() const
+    [[nodiscard]] size_t size() const
     {
         return total_values;
     }
 
-    bool empty() const
+    [[nodiscard]] bool empty() const
     {
         return samples.empty();
     }
@@ -98,7 +98,7 @@ public:
 
         double index = level * (samples.size() - 1);
         size_t int_index = static_cast<size_t>(index + 0.5); /// NOLINT
-        int_index = std::max(0LU, std::min(samples.size() - 1, int_index));
+        int_index = std::max(0uz, std::min(samples.size() - 1, int_index));
         return samples[int_index].first;
     }
 
@@ -139,7 +139,9 @@ public:
         for (const auto & sample : b.samples)
             insertImpl(sample.first, sample.second);
 
-        total_values += b.total_values;
+        /// `read` keeps at most `total_values` samples, so the counter must never wrap below `samples.size()`.
+        if (__builtin_add_overflow(total_values, b.total_values, &total_values))
+            total_values = std::numeric_limits<size_t>::max();
     }
 
     void read(DB::ReadBuffer & buf, size_t version = 0)
@@ -288,7 +290,7 @@ private:
     }
 
     template <typename ResultType>
-    ResultType onEmpty() const
+    [[nodiscard]] ResultType onEmpty() const
     {
         if (OnEmpty == ReservoirSamplerDeterministicOnEmpty::THROW)
             throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Quantile of empty ReservoirSamplerDeterministic");
