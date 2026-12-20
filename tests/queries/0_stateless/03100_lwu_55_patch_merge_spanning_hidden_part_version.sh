@@ -50,6 +50,7 @@ function wait_for_unfinished_mutation()
     done
 
     echo "Timed out while waiting for a mutation of $table to appear" >&2
+    exit 1
 }
 
 function wait_for_mutations_gone()
@@ -69,6 +70,7 @@ function wait_for_mutations_gone()
     $CLICKHOUSE_CLIENT --query "
         SELECT * FROM system.mutations
         WHERE database = currentDatabase() AND table = '$table' FORMAT Vertical"
+    exit 1
 }
 
 function wait_for_queue_type_drained()
@@ -89,6 +91,7 @@ function wait_for_queue_type_drained()
     $CLICKHOUSE_CLIENT --query "
         SELECT * FROM system.replication_queue
         WHERE database = currentDatabase() AND table = '$table' FORMAT Vertical"
+    exit 1
 }
 
 # OPTIMIZE retries the selection ten times and waits for the replication queue between attempts, so bound
