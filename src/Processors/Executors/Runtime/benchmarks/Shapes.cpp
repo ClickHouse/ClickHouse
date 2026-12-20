@@ -165,7 +165,7 @@ void addAggregatingStep(
 {
     Aggregator::Params params(
         Names{key_name}, AggregateDescriptions{}, /*overflow_row=*/ false, max_threads, max_block_size, 0.5f,
-        /*serialize_string_with_zero_byte=*/ false, /*enable_packed_string_keys=*/ true, /*enable_fixed_and_packed_string_keys=*/ true);
+        /*enable_packed_string_keys=*/ true, /*enable_fixed_and_packed_string_keys=*/ true);
 
     plan.addStep(std::make_unique<AggregatingStep>(
         plan.getCurrentHeader(), std::move(params), GroupingSetsParamsList{}, /*final=*/ true, max_block_size, in_order_max_block_bytes,
