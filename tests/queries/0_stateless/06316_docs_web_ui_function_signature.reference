@@ -1,0 +1,11 @@
+ClickHouse <span class="accent">Reference</span>
+if (row.type === 'Function') {
+showSignature(body, row.name);
+function appendSignature
+textContent = 'Signature'
+function splitSignature
+code.className = 'language-signature'
+SELECT name, signature FROM system.functions WHERE signature != '' AND NOT is_aggregate
+ceiling	1
+round	1
+1

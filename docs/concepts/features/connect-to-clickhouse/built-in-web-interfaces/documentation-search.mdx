@@ -17,6 +17,7 @@ The page queries the [`system.documentation`](/reference/system-tables/documenta
 Type in the search box and the matches appear in a type-color-coded list; selecting a match renders its documentation. Rendering includes:
 
 - a pencil link next to the entity's title that opens its source file on GitHub, taken from the `source` column of `system.documentation`;
+- for a regular function, its declarative signature at the bottom of the page — the types of the arguments it accepts and the type of its result, one alternative per line, for example `round(T : Number, [NativeInteger]) -> T` — taken from the `signature` column of [`system.functions`](/reference/system-tables/functions);
 - ClickHouse SQL syntax highlighting of code blocks, using the same embedded lexer (`Lexer.wasm`) as the [`/play`](/concepts/features/connect-to-clickhouse/protocols/http) UI;
 - TeX math via [KaTeX](https://katex.org/) (for example, the formula on the `corr` page);
 - `:::note`/`:::tip`/… admonitions, heading anchors with shareable links, and a hover "Copy" button on code blocks;
@@ -26,7 +27,7 @@ The current search term, open entity, and section are mirrored into the URL frag
 
 ## Connecting {#connecting}
 
-The header has `URL`, `user`, and `password` inputs, exactly like `/play`. When the page is served by ClickHouse, the `URL` defaults to the current origin; when the page is opened as a local file, it defaults to `http://localhost:8123/`, so the page can also be opened locally against a remote server. The cross-link name cache is rebuilt automatically when the connection changes.
+The header has `URL`, `user`, and `password` inputs, exactly like `/play`. When the page is served by ClickHouse, the `URL` defaults to the current origin; when the page is opened as a local file, it defaults to `http://localhost:8123/`, so the page can also be opened locally against a remote server. The cross-link name cache and the function signatures are loaded again automatically when the connection changes.
 
 ## Assets {#assets}
 
@@ -39,4 +40,4 @@ The page issues queries to the ClickHouse HTTP endpoint with the credentials ent
 - Always serve `/docs` over HTTPS in untrusted environments to protect credentials.
 - Restrict access at the network level (firewall, reverse proxy, or the `listen_host` configuration) the same way you restrict access to the HTTP protocol.
 
-`system.documentation` contains only the static reference documentation embedded in the server, so the page does not expose any data from your tables.
+`system.documentation` contains only the static reference documentation embedded in the server, and the only other thing the page reads is the signatures of the built-in functions from `system.functions`, so the page does not expose any data from your tables.

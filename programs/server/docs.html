@@ -258,6 +258,18 @@
         #doc pre .q-com { color: #9E9E9E; font-style: italic; }
         #doc pre .q-op  { color: #EEE; }
         #doc pre .q-err { color: #FF6E40; }
+        /* The declarative signature at the bottom of a function's page. A signature can be long
+           (a result type that spells out an `Enum`, or many alternatives), so it wraps instead of
+           scrolling sideways, and the wrapped lines get more room than the tight lines of a code block. */
+        #doc pre.signature {
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+            line-height: 1.4;
+        }
+        /* A line can otherwise wrap after the hyphen of `->`. */
+        #doc pre.signature .q-op {
+            white-space: nowrap;
+        }
         #doc table {
             border-collapse: collapse;
         }
@@ -502,6 +514,11 @@
     /// another documented entity. The value is a list because names are not unique across types
     /// (e.g. `JSON` is both a data type and a format); a link is disambiguated by its target route.
     let all_names = null;
+
+    /// The lazily-started request for the declarative signatures of the regular functions (see
+    /// `loadSignatures`), shown at the bottom of a function's page. The promise is kept rather than
+    /// its result, so that the pages opened while the request is in flight share it.
+    let signatures = null;
 
     /// Used to discard responses of queries that were superseded by a newer keystroke.
     let request_seq = 0;
@@ -1162,6 +1179,12 @@
         /// Keep the selected item visible in the list.
         const sel = $results.children[selected];
         if (sel) sel.scrollIntoView({ block: 'nearest' });
+
+        /// The page of a regular function also gets its declarative signature, at the bottom. It is
+        /// read from another table, so it is added when it arrives instead of holding the page back.
+        if (row.type === 'Function') {
+            showSignature(body, row.name);
+        }
     }
 
     /// Build the pencil link to an entity's source file on GitHub, from its repository-relative
@@ -1184,6 +1207,64 @@
             + 'm.176 4.823L9.75 4.81l-6.286 6.287a.253.253 0 0 0-.064.108l-.558 1.953 1.953-.558a.253.253 0 0 0 .108-.064Z'
             + 'm1.238-3.763a.25.25 0 0 0-.354 0L10.811 3.75l1.439 1.44 1.263-1.263a.25.25 0 0 0 0-.354Z"></path></svg>';
         return a;
+    }
+
+    /// The alternatives of a declarative signature are separated by the `OR` keyword, e.g.
+    /// `(DateTime | DateTime64, [String]) -> String OR (Any) -> String` for `toString`. Split a
+    /// signature into its alternatives. Only an `OR` at the top level separates them: brackets are
+    /// tracked and quoted literals are skipped as a whole (the signature of `tokenizeQuery` spells
+    /// out an `Enum8` with all its values inside double quotes).
+    function splitSignature(signature) {
+        const alternatives = [];
+        let depth = 0;
+        let begin = 0;
+        for (const match of signature.matchAll(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|[()\[\]{}]|\s*\bOR\b\s*/gi)) {
+            switch (match[0][0]) {
+                case '(': case '[': case '{': ++depth; break;
+                case ')': case ']': case '}': --depth; break;
+                case "'": case '"': break;
+                default:
+                    if (depth === 0) {
+                        alternatives.push(signature.slice(begin, match.index));
+                        begin = match.index + match[0].length;
+                    }
+            }
+        }
+        alternatives.push(signature.slice(begin));
+        return alternatives;
+    }
+
+    /// Append the declarative signature of a regular function to its page: the types of the arguments
+    /// it accepts and the type of its result, one alternative per line, under a label like the ones
+    /// of the other parts of the page ("Syntax", "Arguments", ...).
+    function appendSignature(body, name, signature) {
+        const label = document.createElement('p');
+        label.appendChild(document.createElement('strong')).textContent = 'Signature';
+
+        const pre = document.createElement('pre');
+        pre.className = 'signature';
+        const code = pre.appendChild(document.createElement('code'));
+        /// It is not SQL: `highlightCodeBlocks` highlights it with the keywords of a signature.
+        code.className = 'language-signature';
+        /// A signature is stored without the name of the function: `(T : Number, [NativeInteger]) -> T`.
+        code.textContent = splitSignature(signature)
+            .map(alternative => (alternative.startsWith('(') ? name : '') + alternative)
+            .join('\n');
+
+        body.append(label, pre);
+        return pre;
+    }
+
+    /// Show the signature of the function `name` at the bottom of its page `body`, if it has one.
+    async function showSignature(body, name) {
+        const signatures_by_name = await loadSignatures();
+        const signature = signatures_by_name ? signatures_by_name.get(name) : null;
+        /// Another page could have been opened while the signatures were loading: this one is gone then.
+        if (!signature || !body.isConnected) return;
+        const pre = appendSignature(body, name, signature);
+        /// The same finish as for the code blocks of the documentation: a "Copy" button and highlighting.
+        addCopyButtons(body);
+        highlightCodeBlocks(pre);
     }
 
     /// Turn a heading into a section: assign it an id (from an explicit `{#anchor}` if present,
@@ -1601,6 +1682,44 @@
         return map;
     }
 
+    /// The declarative signatures of the regular functions, e.g. `(T : Number, [NativeInteger]) -> T`
+    /// for `round`. They are not a part of `system.documentation`, so they are read from
+    /// `system.functions`, where an alias is listed with the signature of its canonical function.
+    const SIGNATURES_QUERY = `SELECT name, signature FROM system.functions WHERE signature != '' AND NOT is_aggregate`;
+
+    /// Resolves to the map from the name of a function to its signature, or to `null` when the
+    /// signatures cannot be read: the credentials are not entered yet, the user has no access to
+    /// `system.functions`, the server is too old to have the column, or the network failed. The
+    /// pages are then shown without a signature.
+    async function fetchSignatures() {
+        try {
+            const response = await fetch(buildURL(), { method: 'POST', body: SIGNATURES_QUERY, headers: { 'Authorization': 'never' } });
+            if (!response.ok) {
+                return null;
+            }
+            const map = new Map();
+            for (const line of (await response.text()).split('\n')) {
+                if (!line) continue;
+                const row = JSON.parse(line);
+                map.set(row.name, row.signature);
+            }
+            return map;
+        } catch (e) {
+            console.log(e);
+            return null;
+        }
+    }
+
+    function loadSignatures() {
+        if (!signatures) {
+            const request = fetchSignatures();
+            signatures = request;
+            /// Do not cache a failure, so that the next page retries, as in `loadAllNames`.
+            request.then(map => { if (!map && signatures === request) signatures = null; });
+        }
+        return signatures;
+    }
+
     /* ----------------------------------------------------------------------------------------
        Event wiring.
        ---------------------------------------------------------------------------------------- */
@@ -1619,9 +1738,9 @@
 
     /// Changing the connection (server URL, user, or password) invalidates the cross-link name
     /// cache, so it is rebuilt against the new connection on the next search instead of keeping a
-    /// map (possibly empty) fetched with the previous credentials.
+    /// map (possibly empty) fetched with the previous credentials. The same goes for the signatures.
     for (const $input of [$url, $user, $password]) {
-        $input.addEventListener('change', () => { all_names = null; ++connection_seq; });
+        $input.addEventListener('change', () => { all_names = null; signatures = null; ++connection_seq; });
     }
 
     /// Up/Down arrows navigate the list of matches, regardless of where focus is (except when the
@@ -1776,9 +1895,14 @@
         'XOR', 'YEAR', 'ZKPATH',
     ]);
 
+    /// A declarative function signature is made of the same tokens as SQL (its parser runs on the
+    /// same lexer), but it has keywords of its own: `Any` or `Array` are type matchers there. The
+    /// third keyword, `OR`, separates the alternatives, which are shown on separate lines instead.
+    const SIGNATURE_KEYWORDS = new Set(['CONST', 'WHERE']);
+
     /// Map a single token to a CSS class. For BareWords we peek at the next non-whitespace
     /// token to distinguish a function call (`foo(`) from a plain identifier.
-    function tokenClass(tokens, i) {
+    function tokenClass(tokens, i, keywords) {
         const elem = tokens[i];
         switch (elem.type) {
             case TT.Comment: return 'q-com';
@@ -1787,7 +1911,7 @@
             case TT.HereDoc: return 'q-str';
             case TT.QuotedIdentifier: return 'q-qid';
             case TT.BareWord: {
-                if (SQL_KEYWORDS.has(elem.token.toUpperCase())) return 'q-kw';
+                if (keywords.has(elem.token.toUpperCase())) return 'q-kw';
                 for (let j = i + 1; j < tokens.length; ++j) {
                     if (tokens[j].type === TT.Whitespace) continue;
                     return tokens[j].type === TT.OpeningRoundBracket ? 'q-fn' : 'q-id';
@@ -1807,14 +1931,14 @@
     }
 
     /// Tokenize SQL text and return it as HTML with per-token highlighting spans.
-    async function highlightSQL(text) {
+    async function highlightSQL(text, keywords = SQL_KEYWORDS) {
         const tokens = await tokenize(text);
         let html = '';
         let consumed = 0;
         for (let i = 0; i < tokens.length; ++i) {
             const elem = tokens[i];
             consumed += elem.token.length;
-            const cls = tokenClass(tokens, i);
+            const cls = tokenClass(tokens, i, keywords);
             const escaped = escapeHTML(elem.token);
             html += cls ? `<span class="${cls}">${escaped}</span>` : escaped;
         }
@@ -1832,12 +1956,14 @@
         }
         for (const block of container.querySelectorAll('pre code')) {
             const cls = block.className || '';
+            /// The signature of a function (see `appendSignature`) has the tokens of SQL and keywords of its own.
+            const is_signature = block.classList.contains('language-signature');
             /// Highlight blocks explicitly marked as SQL, or fenced blocks with no language.
-            if (cls && !/(^|\s)language-sql(\s|$)/.test(cls)) {
+            if (cls && !is_signature && !/(^|\s)language-sql(\s|$)/.test(cls)) {
                 continue;
             }
             try {
-                block.innerHTML = await highlightSQL(block.textContent);
+                block.innerHTML = await highlightSQL(block.textContent, is_signature ? SIGNATURE_KEYWORDS : SQL_KEYWORDS);
             } catch (e) {
                 console.log(e); /// Keep the plain text on failure.
             }
