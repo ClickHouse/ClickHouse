@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-flaky-check, no-replicated-database
+# Tags: no-parallel, no-flaky-check, no-replicated-database
+# Tag no-parallel: `SYSTEM RELOAD USERS` re-reads every user from the disk, including the users of the tests
+# that run at the same time, and the stored form of a user can differ from the one in memory. For example,
+# with `access_control_improvements.enable_read_write_grants` disabled (the default), `WRITE ON MSSQL` is stored
+# as the grant of the whole source, so after the reload such a user can read as well.
 
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
