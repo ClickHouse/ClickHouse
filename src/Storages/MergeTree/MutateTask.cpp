@@ -3421,6 +3421,11 @@ bool PartMergerWriter::mutateOriginalPartAndPrepareProjections()
 
         if (!ctx->checkOperationIsNotCanceled() || !ctx->mutating_executor->pull(cur_block))
         {
+            /// Before the merge subtasks: `MergeTextIndexesTask` writes the marks of the text index
+            /// from the granularity of the part, whose last granule must have its actual number of rows.
+            if (ctx->out)
+                ctx->out->finalizeIndexGranularity();
+
             finalizeTempProjectionsAndIndexes();
             return false;
         }
@@ -4264,7 +4269,6 @@ private:
         ctx->mutating_pipeline.reset();
 
         auto out_mut = static_pointer_cast<MergedBlockOutputStream>(ctx->out);
-        out_mut->finalizeIndexGranularity();
         out_mut->finalizePart(ctx->new_data_part, ctx->all_gathered_data, ctx->need_sync, nullptr);
         ctx->out.reset();
     }
@@ -4702,7 +4706,6 @@ private:
         if (ctx->out)
         {
             auto out_mut = static_pointer_cast<MergedColumnOnlyOutputStream>(ctx->out);
-            out_mut->finalizeIndexGranularity();
             auto changed_checksums = out_mut->fillChecksums(ctx->new_data_part, ctx->new_data_part->checksums);
 
             /// Record every stream the writer just produced for the mutated columns.
