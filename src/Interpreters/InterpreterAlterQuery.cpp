@@ -348,7 +348,6 @@ void applyDataTypeDefaultNullableToColumnDeclarations(ASTAlterQuery & alter)
             continue;
 
         DataTypePtr declared_type = DataTypeFactory::instance().get(col_decl.getType());
-        /// A column that the setting does not make `Nullable` keeps its declaration as written.
         if (!InterpreterCreateQuery::isNullableByDefault(declared_type))
             continue;
 
