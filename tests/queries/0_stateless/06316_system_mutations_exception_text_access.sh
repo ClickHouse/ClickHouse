@@ -14,7 +14,8 @@ u_col="u_col_${CLICKHOUSE_DATABASE}"
 u_pol="u_pol_${CLICKHOUSE_DATABASE}"
 u_true="u_true_${CLICKHOUSE_DATABASE}"
 u_sel="u_sel_${CLICKHOUSE_DATABASE}"
-users=("$u_show" "$u_col" "$u_pol" "$u_true" "$u_sel")
+u_unm="u_unm_${CLICKHOUSE_DATABASE}"
+users=("$u_show" "$u_col" "$u_pol" "$u_true" "$u_sel" "$u_unm")
 
 cleanup()
 {
@@ -22,6 +23,7 @@ cleanup()
     for table in t t_r; do
         $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS p_pol ON ${CLICKHOUSE_DATABASE}.${table}"
         $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS p_true ON ${CLICKHOUSE_DATABASE}.${table}"
+        $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS p_rest ON ${CLICKHOUSE_DATABASE}.${table}"
     done
     for user in "${users[@]}"; do
         $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${user}"
@@ -54,8 +56,10 @@ for table in t t_r; do
         GRANT SHOW TABLES ON ${CLICKHOUSE_DATABASE}.${table} TO ${u_show};
         GRANT SELECT(id, n) ON ${CLICKHOUSE_DATABASE}.${table} TO ${u_col};
         GRANT SELECT ON ${CLICKHOUSE_DATABASE}.${table} TO ${u_pol}, ${u_true}, ${u_sel};
+        GRANT SELECT ON ${CLICKHOUSE_DATABASE}.${table} TO ${u_unm};
         CREATE ROW POLICY p_pol ON ${CLICKHOUSE_DATABASE}.${table} USING id != 1 TO ${u_pol};
         CREATE ROW POLICY p_true ON ${CLICKHOUSE_DATABASE}.${table} USING 1 TO ${u_true};
+        CREATE ROW POLICY p_rest ON ${CLICKHOUSE_DATABASE}.${table} USING 1 TO ALL EXCEPT ${u_pol}, ${u_true}, ${u_unm};
     "
 done
 
@@ -95,3 +99,11 @@ probe 'SELECT(id, n)' --user "${u_col}"
 probe 'row policy' --user "${u_pol}"
 probe 'always true row policy' --user "${u_true}"
 probe 'SELECT' --user "${u_sel}"
+
+# A user none of the table's row policies is for: with `throw_on_unmatched_row_policies` the status rows stay.
+$CLICKHOUSE_CLIENT --user "${u_unm}" -q "
+    SELECT 'unmatched', table, latest_fail_error_code_name FROM system.mutations
+    WHERE database = '${CLICKHOUSE_DATABASE}' ORDER BY table"
+$CLICKHOUSE_CLIENT --user "${u_unm}" -q "
+    SELECT 'unmatched', table, countIf(type = 'MUTATE_PART') FROM system.replication_queue
+    WHERE database = '${CLICKHOUSE_DATABASE}' GROUP BY table"

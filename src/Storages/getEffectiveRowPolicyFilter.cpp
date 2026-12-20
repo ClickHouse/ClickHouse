@@ -1,6 +1,7 @@
 #include <Storages/getEffectiveRowPolicyFilter.h>
 
 #include <Access/Common/RowPolicyDefs.h>
+#include <Common/Exception.h>
 #include <Core/Names.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/StorageID.h>
@@ -8,6 +9,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int ACCESS_DENIED;
+}
 
 namespace
 {
@@ -49,6 +55,20 @@ RowPolicyFilterPtr getEffectiveRowPolicyFilter(const IStorage & storage, const C
     if (!filter || filter->isAlwaysTrue())
         return nullptr;
     return filter;
+}
+
+bool isReadRestrictedByRowPolicies(const IStorage & storage, const ContextPtr & context)
+{
+    try
+    {
+        return getEffectiveRowPolicyFilter(storage, context) != nullptr;
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() == ErrorCodes::ACCESS_DENIED)
+            return true;
+        throw;
+    }
 }
 
 }

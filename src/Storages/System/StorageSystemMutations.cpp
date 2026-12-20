@@ -222,7 +222,7 @@ void StorageSystemMutations::fillData(MutableColumns & res_columns, ContextPtr c
                 statuses = merge_tree->getMutationsStatus();
                 /// The message of an exception can quote values of the table's rows.
                 can_read_exception = !statuses.empty() && access->isGranted(AccessType::SELECT, database, table)
-                    && !getEffectiveRowPolicyFilter(*merge_tree, context)
+                    && !isReadRestrictedByRowPolicies(*merge_tree, context)
                     && !merge_tree->hasEnabledMaskingPolicies(context);
             }
         }

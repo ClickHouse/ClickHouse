@@ -161,7 +161,7 @@ void StorageSystemReplicationQueue::fillData(MutableColumns & res_columns, Conte
 
         /// The message of an exception can quote values of the table's rows.
         const bool can_read_exception = !queue.empty() && access->isGranted(AccessType::SELECT, database, table)
-            && !getEffectiveRowPolicyFilter(replicated_table, context)
+            && !isReadRestrictedByRowPolicies(replicated_table, context)
             && !replicated_table.hasEnabledMaskingPolicies(context);
 
         for (size_t j = 0, queue_size = queue.size(); j < queue_size; ++j)
