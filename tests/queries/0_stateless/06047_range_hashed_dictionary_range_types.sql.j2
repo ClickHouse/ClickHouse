@@ -7,8 +7,8 @@
 {#
     `values` are eight values of the type in ascending order. The first one is the least value of the type
     and the last one is the greatest, if the type is not a floating point or a decimal one.
-    `points` are the values to look up, of `point_type`, if they are not `values`: the functions take a range value
-    of 64 bits at most.
+    `points` are the values to look up, of `point_type`, if they are not `values`: a range value of another type is cast
+    to the type of the range.
     Every type that the bounds are stored as is here with both layouts and both strategies, so the floating point
     types are here twice. They are without the bounds that are NULL: what a NULL is for floating point numbers
     is the matter of another test.
