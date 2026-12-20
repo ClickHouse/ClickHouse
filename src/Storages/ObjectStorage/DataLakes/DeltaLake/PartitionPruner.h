@@ -27,7 +27,11 @@ public:
         const DB::NameToNameMap & physical_names_map_,
         DB::ContextPtr context);
 
-    bool canBePruned(const DB::ObjectInfo & object_info) const;
+    [[nodiscard]] bool canBePruned(const DB::ObjectInfo & object_info) const;
+
+    /// Whether the table is partitioned, so `canBePruned` can rule a file out by its partition values.
+    /// Otherwise `canBePruned` is false for every file, and does not need the file's transform.
+    [[nodiscard]] bool hasPartitionKeyCondition() const { return key_condition.has_value(); }
 
 private:
     std::optional<DB::KeyCondition> key_condition;

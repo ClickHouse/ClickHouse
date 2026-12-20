@@ -1,5 +1,6 @@
 #include <optional>
 #include "config.h"
+#include <IO/WriteHelpers.h>
 
 #if USE_AVRO
 
@@ -130,6 +131,8 @@ ManifestFilesPruner::ManifestFilesPruner(
     Int32 initial_schema_id_,
     const DB::ActionsDAG * filter_dag,
     const DB::KeyDescription * partition_key_,
+    const PartitionSpecification & partition_specification,
+    const DB::IcebergNameMapping * name_mapping,
     DB::ContextPtr context,
     bool require_ready_sets)
     : schema_processor(schema_processor_)
@@ -173,7 +176,13 @@ ManifestFilesPruner::ManifestFilesPruner(
             /* single_point_ */ true,
             /* skip_analysis_ */ false,
             require_ready_sets);
+
+        int32_truncate_wraparounds = getInt32TruncateWraparounds(partition_specification, schema_processor, initial_schema_id);
     }
+
+    UnorderedSetWithMemoryTracking<Int64> unbound_field_ids;
+    if (name_mapping)
+        unbound_field_ids = schema_processor.getFieldIdsUnboundByNameMapping(*name_mapping, initial_schema_id);
 
     for (Int32 used_column_id : used_columns_in_filter)
     {
@@ -190,22 +199,31 @@ ManifestFilesPruner::ManifestFilesPruner(
 
             min_max_column_types.emplace(used_column_id, name_and_type->type);
             name_and_type->name = DB::backQuote(DB::toString(used_column_id));
+
+            /// The manifest metadata of a data file without field ids may describe a column the mapping does not bind to this id.
+            if (unbound_field_ids.contains(used_column_id))
+                columns_with_unreliable_statistics.insert(used_column_id);
         }
 
         ExpressionActionsPtr expression
             = std::make_shared<ExpressionActions>(ActionsDAG({name_and_type.value()}), ExpressionActionsSettings(context));
 
         ActionsDAGWithInversionPushDown inverted_dag(transformed_dag->getOutputs().front(), context, /* boolean_context */ true);
-        min_max_key_conditions.emplace(
-            used_column_id,
-            KeyCondition(
-                inverted_dag,
-                context,
-                {name_and_type->name},
-                expression,
-                /* single_point_ */ false,
-                /* skip_analysis_ */ false,
-                require_ready_sets));
+        KeyCondition condition(
+            inverted_dag,
+            context,
+            {name_and_type->name},
+            expression,
+            /* single_point_ */ false,
+            /* skip_analysis_ */ false,
+            require_ready_sets);
+        if (KeyCondition::typeMayHideNaN(name_and_type->type))
+        {
+            KeyCondition relaxed = condition;
+            relaxed.relaxAtomsOverNaNHidingColumns({name_and_type->type});
+            nan_relaxed_min_max_key_conditions.emplace(used_column_id, std::move(relaxed));
+        }
+        min_max_key_conditions.emplace(used_column_id, std::move(condition));
     }
 }
 
@@ -257,6 +275,34 @@ PartitionKeyFromSpec buildPartitionKeyFromSpec(
         result.key_description.emplace(DB::KeyDescription::getKeyFromAST(
             std::move(partition_key_ast), ColumnsDescription(partition_columns_description), {}, context));
 
+    return result;
+}
+
+std::vector<Int32TruncateWraparound> getInt32TruncateWraparounds(
+    const PartitionSpecification & partition_specification, const IcebergSchemaProcessor & schema_processor, Int32 schema_id)
+{
+    std::vector<Int32TruncateWraparound> result;
+    for (const auto & field : partition_specification)
+    {
+        const auto transform = parseTransformAndArgument(field.transform_name);
+        if (!transform || transform->transform_name != "icebergTruncate" || !transform->argument || field.tuple_index < 0)
+            continue;
+        const size_t width = *transform->argument;
+        if (width == 0 || width > static_cast<size_t>(std::numeric_limits<Int32>::max()))
+            continue;
+        const auto source = schema_processor.tryGetFieldCharacteristics(schema_id, field.source_id);
+        if (!source)
+            continue;
+        const WhichDataType source_type(removeNullable(source->type));
+        if (!source_type.isInt32() && !source_type.isInt64())
+            continue;
+
+        const Int64 min_value = std::numeric_limits<Int32>::min();
+        const Int64 signed_width = static_cast<Int64>(width);
+        const Int64 value = min_value - ((min_value % signed_width) + signed_width) % signed_width;
+        if (value < min_value)
+            result.push_back({static_cast<size_t>(field.tuple_index), value + (Int64{1} << 32), value, width <= (size_t{1} << 30)});
+    }
     return result;
 }
 
@@ -435,9 +481,22 @@ std::optional<Range> rangeOfPartitionValue(const String & transform_name, const 
 PruningReturnStatus ManifestFilesPruner::canBePruned(
     const ProcessedManifestFileEntryPtr & entry, const std::unordered_map<Int32, DB::Range> & entry_hyperrectangles) const
 {
+    /// The partition values and the statistics of the entry are kept by field ids, and the file may be matched by names
+    /// that are not known to be the names of those fields in it.
+    if (entry->matched_by_unconfirmed_names)
+        return PruningReturnStatus::NOT_PRUNED;
+
     const auto & partition_value = entry->normalized_partition_key_value;
 
-    if (partition_key_condition.has_value())
+    bool partition_values_reliable = true;
+    if (!columns_with_unreliable_statistics.empty() && entry->common_partition_specification)
+    {
+        for (const auto & partition_field : *entry->common_partition_specification)
+            if (columns_with_unreliable_statistics.contains(partition_field.source_id))
+                partition_values_reliable = false;
+    }
+
+    if (partition_key_condition.has_value() && partition_values_reliable)
     {
         /// The stripped key drops a set's NULL elements, so a tuple holding NULL (+inf) needs the Nullable key.
         bool holds_null = false;
@@ -463,8 +522,22 @@ PruningReturnStatus ManifestFilesPruner::canBePruned(
                     field = convertPartitionValueToType(field, type);
             }
 
-            bool can_be_true = key_condition.mayBeTrueInRange(
-                partition_value.size(), index_value.data(), index_value.data(), key.data_types);
+            bool ambiguous_key = false;
+            for (const auto & wraparound : int32_truncate_wraparounds)
+            {
+                if (wraparound.tuple_index >= index_value.size())
+                    continue;
+                auto & field = index_value[wraparound.tuple_index];
+                if (field.getType() == Field::Types::Int64 && field.safeGet<Int64>() == wraparound.stored)
+                {
+                    ambiguous_key |= !wraparound.exact;
+                    field = wraparound.value;
+                }
+            }
+
+            bool can_be_true = ambiguous_key
+                || key_condition.mayBeTrueInRange(
+                    partition_value.size(), index_value.data(), index_value.data(), key.data_types);
 
             if (!can_be_true)
             {
@@ -475,8 +548,12 @@ PruningReturnStatus ManifestFilesPruner::canBePruned(
 
     for (const auto & [column_id, key_condition] : min_max_key_conditions)
     {
+        if (columns_with_unreliable_statistics.contains(column_id))
+            continue;
+
         DataTypePtr column_type;
         bool has_no_nulls = true;
+        bool has_no_nans = true;
 
         if (auto lineage_column = row_lineage_columns.find(column_id); lineage_column != row_lineage_columns.end())
         {
@@ -492,6 +569,8 @@ PruningReturnStatus ManifestFilesPruner::canBePruned(
             auto info_it = entry->parsed_entry->columns_infos.find(column_id);
             has_no_nulls = info_it != entry->parsed_entry->columns_infos.end() && info_it->second.nulls_count.has_value()
                 && *info_it->second.nulls_count == 0;
+            has_no_nans = info_it != entry->parsed_entry->columns_infos.end() && info_it->second.nans_count.has_value()
+                && *info_it->second.nans_count == 0;
         }
 
         const DataTypes data_types{column_type};
@@ -514,15 +593,46 @@ PruningReturnStatus ManifestFilesPruner::canBePruned(
             }
         }
 
+        const KeyCondition * min_max_condition = &key_condition;
+        if (!has_no_nans)
+        {
+            if (auto relaxed_it = nan_relaxed_min_max_key_conditions.find(column_id); relaxed_it != nan_relaxed_min_max_key_conditions.end())
+                min_max_condition = &relaxed_it->second;
+        }
+
         auto rect_it = entry_hyperrectangles.find(column_id);
         if (has_no_nulls && rect_it != entry_hyperrectangles.end()
-            && !key_condition.mayBeTrueInRange(1, &rect_it->second.left, &rect_it->second.right, data_types))
+            && !min_max_condition->mayBeTrueInRange(1, &rect_it->second.left, &rect_it->second.right, data_types))
         {
             return PruningReturnStatus::MIN_MAX_INDEX_PRUNED;
         }
     }
 
     return PruningReturnStatus::NOT_PRUNED;
+}
+
+const ManifestFilesPruner * SharedManifestFilesPruners::getOrCreate(
+    const ManifestPrunerCacheKey & key,
+    Int32 resolved_schema_id,
+    const std::shared_ptr<const DB::KeyDescription> & partition_key,
+    const Factory & factory)
+{
+    std::lock_guard lock(mutex);
+    auto [it, inserted] = pruners.try_emplace(std::pair{key, resolved_schema_id});
+    if (inserted)
+    {
+        try
+        {
+            it->second.partition_key = partition_key;
+            it->second.pruner = factory(partition_key.get());
+        }
+        catch (...)
+        {
+            pruners.erase(it);
+            throw;
+        }
+    }
+    return it->second.pruner.get();
 }
 }
 
