@@ -1,7 +1,8 @@
 # A marks file that a part's `checksums.txt` lists but that is absent on disk must surface a
-# typed `NO_FILE_IN_DATA_PART` naming the part, the file, whether the file is listed in the
-# checksums, and the on-disk listing, instead of an opaque
-# `std::filesystem::filesystem_error: file_size: No such file or directory`.
+# typed `NO_FILE_IN_DATA_PART` naming the part, the file and whether the file is listed in the
+# checksums, instead of an opaque
+# `std::filesystem::filesystem_error: file_size: No such file or directory`. The part's columns
+# and its checksums and on-disk listings go to the server log only.
 #
 # Converted from the stateless test 03810_missing_marks_file_error.sh.
 #
@@ -70,14 +71,16 @@ def active_part(table):
 
 def remove_all_marks_files(part_path):
     # Remove every marks file in the part, so the marks of whichever column the case below reads or
-    # loads are gone. Returns their basenames: each case then asserts on the one its own code path
-    # is supposed to name, which is what pins the case to that path rather than to any failure.
+    # loads are gone. Returns the part's files before the removal and the removed basenames: each
+    # case then asserts on the one its own code path is supposed to name, which is what pins the
+    # case to that path rather than to any failure.
+    before = exec_root(f"ls -1 {part_path}").split()
     globs = " ".join(f"{part_path}/*.{ext}" for ext in MARKS_EXTENSIONS)
     removed = exec_root(
         f'shopt -s nullglob; for f in {globs}; do echo "${{f##*/}}"; rm -f "$f"; done'
     ).split()
-    assert removed, f"no marks file in {part_path}: {exec_root(f'ls -1 {part_path}')}"
-    return removed
+    assert removed, f"no marks file in {part_path}: {before}"
+    return before, removed
 
 
 def marks_file_of(removed, stream):
@@ -93,34 +96,37 @@ def listed_in(text, label):
     return [entry.strip() for entry in text[start : text.index("]", start)].split(",")]
 
 
-def assert_names_the_part_state(text, part_name, removed, stream):
-    # The point of the diagnostic is the payload, so assert the payload and not just the exception
-    # name: the error code, the part, the specific missing marks file, its checksums status, and
-    # the contents of all three listings. Generic phrases alone would still pass if any of these
-    # were dropped, and a listing's label alone would still pass if its contents were wrong.
+def assert_reports_missing_marks(error, part_name, removed, stream):
+    # The exception names the error code, the part, the specific missing marks file and its
+    # checksums status. It can reach a user who may see only some of the part's columns, so it must
+    # not carry the listings, which name all of them.
     #
     # A message read back out of `system.text_log` arrives escaped, so undo the quote escaping to
     # let one set of assertions serve both that and a client-side error string.
-    text = text.replace("\\'", "'")
+    error = error.replace("\\'", "'")
     marks_file = marks_file_of(removed, stream)
 
-    assert "NO_FILE_IN_DATA_PART" in text, text
-    # The marks file is asserted with its `Marks file '...'` prefix: the bare name also appears in
-    # the checksums listing below, where its presence says nothing about which file was reported.
-    assert f"Marks file '{marks_file}'" in text, text
-    assert f"in part '{part_name}'" in text, text
-    assert "The file is listed in the part's checksums" in text, text
-    part_columns = text[text.index("Part columns: [") : text.index("]. Checksums files: [")]
-    assert "`a` UInt64" in part_columns and "`b` UInt64" in part_columns, text
+    assert "NO_FILE_IN_DATA_PART" in error, error
+    assert f"Marks file '{marks_file}' does not exist on disk in part '{part_name}'" in error, error
+    assert "The file is listed in the part's checksums" in error, error
+    for label in ("Part columns", "Checksums files", "Files on disk"):
+        assert label not in error, error
 
-    # The two listings are the diagnostic's answer to "what does the part think it has, and what
-    # does it actually have", so the missing marks file has to appear in exactly one of them. The
-    # surviving data file pins the disk listing to the part's real contents rather than to an
-    # empty or unrelated list.
-    assert marks_file in listed_in(text, "Checksums files"), text
-    on_disk = listed_in(text, "Files on disk")
-    assert marks_file not in on_disk, text
-    assert f"{stream}.bin" in on_disk, text
+
+def assert_logged_part_state(listing, removed, stream, before):
+    # The logged listings are the diagnostic's answer to "what does the part think it has, and what
+    # does it actually have", so assert their contents and not just their labels: both columns, the
+    # removed marks files and the data files in the checksums, and exactly the surviving files on
+    # disk.
+    listing = listing.replace("\\'", "'")
+    marks_file = marks_file_of(removed, stream)
+
+    assert f"Marks file '{marks_file}' is missing in part" in listing, listing
+    part_columns = listing[listing.index("Part columns: [") : listing.index("]. Checksums files: [")]
+    assert "`a` UInt64" in part_columns and "`b` UInt64" in part_columns, listing
+    data_files = {name for name in before if name.endswith(".bin")}
+    assert set(removed) | data_files <= set(listed_in(listing, "Checksums files")), listing
+    assert set(listed_in(listing, "Files on disk")) == set(before) - set(removed), listing
 
 
 def create_and_fill(table, settings):
@@ -156,6 +162,19 @@ def logged_diagnostic(table):
               AND message LIKE '%does not exist on disk in part%'""")
 
 
+def logged_listings(part_path):
+    # The listings are logged once per failed load, by the marks loader rather than by the table,
+    # and the part's path tells this table's line apart from the other cases'.
+    node.query("SYSTEM FLUSH LOGS text_log")
+    return node.query(f"""SELECT message
+            FROM system.text_log
+            WHERE event_time > now() - INTERVAL 5 MINUTE
+              AND logger_name = 'MergeTreeMarksLoader'
+              AND message LIKE '%{part_path}/%'
+            ORDER BY event_time_microseconds DESC
+            LIMIT 1""")
+
+
 def test_query_read_path(started_cluster):
     # `MergeTreeMarksLoader::loadMarksImpl`: the marks are loaded lazily while a query reads the
     # column, so the error reaches the client.
@@ -163,7 +182,7 @@ def test_query_read_path(started_cluster):
     try:
         create_and_fill(table, WIDE_SETTINGS)
         part_name, part_path = active_part(table)
-        removed = remove_all_marks_files(part_path)
+        before, removed = remove_all_marks_files(part_path)
         node.query("SYSTEM DROP MARK CACHE")
 
         # The query reads only b, so the loader is asked for b's marks. The part's column statistics
@@ -172,7 +191,8 @@ def test_query_read_path(started_cluster):
             f"SELECT sum(b) FROM {table}",
             settings={"use_statistics_for_sum_avg_aggregation": 0},
         )
-        assert_names_the_part_state(error, part_name, removed, "b")
+        assert_reports_missing_marks(error, part_name, removed, "b")
+        assert_logged_part_state(logged_listings(part_path), removed, "b", before)
     finally:
         drop_table(table)
 
@@ -187,7 +207,7 @@ def test_wide_index_granularity_load_path(started_cluster):
 
         # Detaching unloads the part, so ATTACH below re-reads index granularity from disk.
         node.query(f"DETACH TABLE {table}")
-        removed = remove_all_marks_files(part_path)
+        before, removed = remove_all_marks_files(part_path)
         node.query(f"ATTACH TABLE {table}", settings={"send_logs_level": "none"})
 
         assert (
@@ -197,7 +217,8 @@ def test_wide_index_granularity_load_path(started_cluster):
             == "broken-on-start\n"
         )
         # a is the first column, so it is the one this path resolves its marks file from.
-        assert_names_the_part_state(logged_diagnostic(table), part_name, removed, "a")
+        assert_reports_missing_marks(logged_diagnostic(table), part_name, removed, "a")
+        assert_logged_part_state(logged_listings(part_path), removed, "a", before)
     finally:
         drop_table(table)
 
@@ -218,7 +239,7 @@ def test_compact_index_granularity_load_path(started_cluster):
         part_name, part_path = active_part(table)
 
         node.query(f"DETACH TABLE {table}")
-        removed = remove_all_marks_files(part_path)
+        before, removed = remove_all_marks_files(part_path)
         node.query(f"ATTACH TABLE {table}", settings={"send_logs_level": "none"})
 
         assert (
@@ -229,8 +250,7 @@ def test_compact_index_granularity_load_path(started_cluster):
         )
         # Asserting on the "data" marks file is what proves the compact path produced this
         # diagnostic: the wide path would have named a per-column marks file instead.
-        assert_names_the_part_state(
-            logged_diagnostic(table), part_name, removed, "data"
-        )
+        assert_reports_missing_marks(logged_diagnostic(table), part_name, removed, "data")
+        assert_logged_part_state(logged_listings(part_path), removed, "data", before)
     finally:
         drop_table(table)

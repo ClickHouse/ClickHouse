@@ -550,17 +550,25 @@ void throwIfMarksFileMissing(
         on_disk_files << "<failed to list directory: " << getCurrentExceptionMessage(false) << ">";
     }
 
-    throw Exception(
-        ErrorCodes::NO_FILE_IN_DATA_PART,
-        "Marks file '{}' does not exist on disk in part '{}' at '{}'. The file is {} in the part's checksums. "
-        "Part columns: [{}]. Checksums files: [{}]. Files on disk: [{}].",
+    /// The listings name every column of the part, and the exception can reach a user who may see only some of them.
+    LOG_ERROR(
+        getLogger("MergeTreeMarksLoader"),
+        "Marks file '{}' is missing in part '{}' at '{}'. Part columns: [{}]. Checksums files: [{}]. Files on disk: [{}].",
         mrk_path,
         part_name,
         data_part_storage.getFullPath(),
-        listed_in_checksums ? "listed" : "NOT listed",
         columns.toString(),
         checksums_files.str(),
         on_disk_files.str());
+
+    throw Exception(
+        ErrorCodes::NO_FILE_IN_DATA_PART,
+        "Marks file '{}' does not exist on disk in part '{}' at '{}'. The file is {} in the part's checksums. "
+        "The files of the part are listed in the server log.",
+        mrk_path,
+        part_name,
+        data_part_storage.getFullPath(),
+        listed_in_checksums ? "listed" : "NOT listed");
 }
 
 void addMarksToCache(const IMergeTreeDataPart & part, const PlainMarksByName & cached_marks, MarkCache * mark_cache)
