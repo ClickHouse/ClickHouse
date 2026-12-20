@@ -66,8 +66,8 @@ In this table, **Write** shows whether ClickHouse can create columns of the type
 
 | Feature | Spec | Read | Write | Notes |
 |---|:-:|:-:|:-:|---|
-| Column projection by field ID | v1 | ✅ | ✅ | Parquet, ORC and Avro data files are matched to the schema by field ID; data files written by ClickHouse carry field IDs. Files without field IDs are matched by column name. |
-| Name mapping (`schema.name-mapping.default`) | v1 | ❌ | ❌ | |
+| Column projection by field ID | v1 | ✅ | ✅ | Parquet, ORC and Avro data files are matched to the schema by field ID; data files written by ClickHouse carry field IDs. Files without field IDs are matched by column name, or through the name mapping. |
+| Name mapping (`schema.name-mapping.default`) | v1 | ⚠️ | ❌ | Parquet data files without field IDs, such as files imported with `add_files`, are read through the mapping (since 26.12): a field is found by any of the names that the mapping lists for it, also inside structs, lists and maps, and a field that the mapping doesn't list is missing from such a file. ORC and Avro data files without field IDs are matched by column name. |
 | Add, drop, rename and reorder columns | v1 | ✅ | ⚠️ | Read: any change, including nested fields of structs, lists and maps. Write: `ALTER TABLE ... ADD COLUMN` (the new column must be `Nullable`, `Nullable(Tuple)`, `Variant` or `Dynamic`), `DROP COLUMN` and `RENAME COLUMN` on top-level columns. Changing nested fields isn't supported for writes. |
 | Type promotion: `int` → `long`, `float` → `double`, wider `decimal` precision | v1 | ✅ | ✅ | Written with `ALTER TABLE ... MODIFY COLUMN` on top-level columns. |
 | Type promotion: required → optional | v1 | ✅ | ✅ | Optional → required is refused, as the specification requires. |
