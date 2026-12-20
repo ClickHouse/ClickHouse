@@ -12,7 +12,7 @@ H="h_alias_${CLICKHOUSE_DATABASE}"
 P="/h_alias_${CLICKHOUSE_DATABASE}"
 F="f_alias_${CLICKHOUSE_DATABASE}"
 
-trap '$CLICKHOUSE_CLIENT -q "DROP HANDLER IF EXISTS \`$H\`; DROP VIEW IF EXISTS v_alias_udf; DROP FUNCTION IF EXISTS \`$F\`"' EXIT
+trap '$CLICKHOUSE_CLIENT -q "DROP HANDLER IF EXISTS \`$H\`; DROP VIEW IF EXISTS v_alias_udf; DROP FUNCTION IF EXISTS \`$F\`; DROP VIEW IF EXISTS v_alias_query_setting; DROP VIEW IF EXISTS v_alias_query_compatibility; DROP VIEW IF EXISTS v_alias_query_bound_setting; DROP VIEW IF EXISTS v_alias_query_bound_flag"' EXIT
 $CLICKHOUSE_CLIENT -q "DROP HANDLER IF EXISTS \`$H\`; CREATE HANDLER \`$H\` URL '$P' AS SELECT number AS {a:Identifier} FROM numbers(2) FORMAT TSVWithNames"
 $CLICKHOUSE_CLIENT -q "SELECT position(query, '{a:Identifier}') > 0 FROM system.handlers WHERE name = '$H'"
 ${CLICKHOUSE_CURL} -sS "${BASE}${P}?a=x"
