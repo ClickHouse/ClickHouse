@@ -1402,6 +1402,11 @@ public:
             || isNothingOrNullableNothing(key_const->getResultType()))
             return;
 
+        /// A lambda can distinguish equal keys, e.g. `1 / k` distinguishes the two signs of zero.
+        /// Check the probe once, including components of composite keys.
+        if (anyFieldSatisfies(key_const->getValue(), isFloatZeroField))
+            return;
+
         if (precheck.forbidden_cols.contains(TableColKey{table_node, alias_col->getColumnName()}))
             return;
 
