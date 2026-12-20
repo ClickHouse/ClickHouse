@@ -609,7 +609,7 @@ CREATE TABLE sum_map
     `timeslot` DateTime,
     `statusMap` Nested(status UInt16, requests UInt64)
 )
-ENGINE = Log
+ENGINE = Log;
 
 INSERT INTO sum_map VALUES
     ('2000-01-01', '2000-01-01 00:00:00', [1, 2, 3], [10, 10, 10]),
@@ -657,7 +657,7 @@ CREATE TABLE sum_map
     `timeslot` DateTime,
     `statusMap` Nested(status UInt8, requests UInt8)
 )
-ENGINE = Log
+ENGINE = Log;
 
 INSERT INTO sum_map VALUES
     ('2000-01-01', '2000-01-01 00:00:00', [1, 2, 3], [10, 10, 10]),
@@ -690,7 +690,11 @@ SELECT sumMapFiltered([1, 4, 8])(statusMap.status, statusMap.requests) as summap
 
 이벤트 체인과 일치하는 다음 이벤트의 값을 반환합니다.
 
-*실험적 함수입니다. 사용하려면 `SET allow_experimental_funnel_functions = 1`로 설정하십시오.*
+*실험적 함수입니다. 사용하려면 `SET enable_funnel_functions = 1`로 설정하십시오.*
+
+<Note>
+  21.7부터 26.8까지의 버전에서는 `SET allow_experimental_funnel_functions = 1;`을 사용하여 `sequenceNextNode`를 활성화하십시오.
+</Note>
 
 **구문**
 

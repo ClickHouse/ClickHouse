@@ -32,7 +32,15 @@ public:
     using Base = COWHelper<IColumnHelper<ColumnSparse>, ColumnSparse>;
     static Ptr create(const ColumnPtr & values_, const ColumnPtr & offsets_, size_t size_)
     {
-        return Base::create(values_->assumeMutable(), offsets_->assumeMutable(), size_);
+        /// The underlying columns may be shared with other owners (e.g. the original
+        /// sparse column that supplied `offsets_` via `getOffsetsPtr`). `assumeMutable`
+        /// here would `chassert(use_count() == 1)` and abort. Bypass via `const_cast`
+        /// + `getPtr` — the result is returned as `Ptr` (immutable) and any mutation
+        /// must go through `IColumn::mutate`, which deep-clones shared sub-columns.
+        return Base::create(
+            const_cast<IColumn *>(values_.get())->getPtr(),
+            const_cast<IColumn *>(offsets_.get())->getPtr(),
+            size_);
     }
 
     template <typename TColumnPtr>
@@ -44,7 +52,9 @@ public:
 
     static Ptr create(const ColumnPtr & values_)
     {
-        return Base::create(values_->assumeMutable());
+        /// The one-argument constructor appends a default value, so unlike the other immutable
+        /// overloads it must not borrow a potentially shared input column.
+        return Base::create(IColumn::mutate(values_));
     }
 
     template <typename TColumnPtr>
@@ -101,15 +111,15 @@ public:
     void insertManyDefaults(size_t length) override;
 
     void popBack(size_t n) override;
-    ColumnPtr filter(const Filter & filt, ssize_t) const override;
-    void filter(const Filter & filt) override;
-    void expand(const Filter & mask, bool inverted) override;
-    ColumnPtr permute(const Permutation & perm, size_t limit) const override;
+    ColumnPtr filter(FilterView filt, ssize_t) const override;
+    void filter(FilterView filt) override;
+    void expand(FilterView mask, bool inverted) override;
+    ColumnPtr permute(PermutationView perm, size_t limit) const override;
 
     ColumnPtr index(const IColumn & indexes, size_t limit) const override;
 
     template <typename Type>
-    ColumnPtr indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const;
+    ColumnPtr indexImpl(PaddedSpan<const Type> indexes, size_t limit) const;
 
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
     int compareAt(size_t n, size_t m, const IColumn & rhs_, int null_direction_hint) const override;
@@ -142,7 +152,7 @@ public:
     size_t byteSizeAt(size_t n) const override;
     size_t allocatedBytes() const override;
     void protect() override;
-    ColumnPtr replicate(const Offsets & replicate_offsets) const override;
+    ColumnPtr replicate(OffsetsView replicate_offsets) const override;
     void updateHashWithValue(size_t n, SipHash & hash) const override;
     void computeHashInto(size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const override;
     void updateHashFast(SipHash & hash) const override;
@@ -194,7 +204,7 @@ public:
     const ColumnPtr & getValuesPtr() const { return values; }
     ColumnPtr & getValuesPtr() { return values; }
 
-    const IColumn::Offsets & getOffsetsData() const;
+    IColumn::OffsetsView getOffsetsData() const;
     IColumn::Offsets & getOffsetsData();
 
     const ColumnPtr & getOffsetsPtr() const { return offsets; }
@@ -207,7 +217,7 @@ public:
     class Iterator
     {
     public:
-        Iterator(const PaddedPODArray<UInt64> & offsets_, size_t size_, size_t current_offset_, size_t current_row_)
+        Iterator(PaddedSpan<const UInt64> offsets_, size_t size_, size_t current_offset_, size_t current_row_)
             : offsets(offsets_), offsets_size(offsets.size()), size(size_), current_offset(current_offset_), current_row(current_row_)
         {
         }
@@ -246,7 +256,7 @@ public:
         }
 
     private:
-        const PaddedPODArray<UInt64> & offsets;
+        PaddedSpan<const UInt64> offsets;
         const size_t offsets_size;
         const size_t size;
         size_t current_offset;

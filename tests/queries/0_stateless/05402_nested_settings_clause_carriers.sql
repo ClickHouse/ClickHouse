@@ -1,17 +1,21 @@
 -- A nested `SETTINGS` clause is applied one change at a time, clamped to the settings constraints.
 -- That must keep an explicit assignment that `compatibility` in the same clause would otherwise override,
 -- as a top-level clause does, and a reset must clear an explicit assignment under `compatibility`.
+-- `parallel_replicas_plan_based` is pinned where `compatibility` in a subquery would change it: a subquery with another
+-- implementation of parallel replicas than the query is rejected.
 SELECT * FROM
 (
     SELECT getSetting('use_variant_as_common_type')
     SETTINGS use_variant_as_common_type = 1, compatibility = '25.12'
-);
+)
+SETTINGS parallel_replicas_plan_based = 0;
 
 SELECT * FROM
 (
     SELECT getSetting('use_variant_as_common_type')
     SETTINGS compatibility = '25.12'
-);
+)
+SETTINGS parallel_replicas_plan_based = 0;
 
 SET compatibility = '25.12', use_variant_as_common_type = 1;
 SELECT * FROM
@@ -27,7 +31,8 @@ SELECT * FROM
 (
     SELECT getSetting('use_variant_as_common_type')
     SETTINGS use_variant_as_common_type = 0, compatibility = DEFAULT
-);
+)
+SETTINGS parallel_replicas_plan_based = 0;
 SET compatibility = '';
 
 -- A trailing query-level `SETTINGS` clause of a set operation applies to every operand, also when
