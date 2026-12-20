@@ -398,7 +398,7 @@ struct ColumnInternals
     ColumnPtr column;
     ColumnPtr null_map_holder;
     const IColumn * keys = nullptr;
-    ConstNullMapPtr null_map = nullptr;
+    std::optional<NullMapView> null_map;
 };
 
 ColumnInternals getColumnInternals(const ColumnPtr & column)
@@ -414,7 +414,7 @@ ColumnInternals getColumnInternals(const ColumnPtr & column)
 }
 
 template <typename Hash>
-size_t keepHashesOfNonNullRows(Hash * hashes, size_t count, size_t start_row, ConstNullMapPtr null_map)
+size_t keepHashesOfNonNullRows(Hash * hashes, size_t count, size_t start_row, const std::optional<NullMapView> & null_map)
 {
     if (!null_map || memoryIsZero(null_map->data(), start_row, start_row + count))
         return count;
@@ -955,7 +955,7 @@ DenseBitsetRuntimeFilter::DenseBitsetRuntimeFilter(const DataTypePtr & filter_co
 
 void DenseBitsetRuntimeFilter::insert(const ColumnPtr & values, size_t first_row)
 {
-    visitDenseBitsetKeys(filter_column_target_type, values, [&](const auto & keys, ConstNullMapPtr null_map)
+    visitDenseBitsetKeys(filter_column_target_type, values, [&](const auto & keys, const std::optional<NullMapView> & null_map)
     {
         for (size_t row = first_row; row < keys.size(); ++row)
         {
@@ -979,7 +979,7 @@ ColumnPtr DenseBitsetRuntimeFilter::find(const ColumnWithTypeAndName & values, s
     auto result = ColumnUInt8::create(values.column->size());
     auto & result_data = result->getData();
     size_t passed = 0;
-    visitDenseBitsetKeys(filter_column_target_type, values.column, [&](const auto & keys, ConstNullMapPtr null_map)
+    visitDenseBitsetKeys(filter_column_target_type, values.column, [&](const auto & keys, const std::optional<NullMapView> & null_map)
     {
         for (size_t row = 0; row < keys.size(); ++row)
         {
