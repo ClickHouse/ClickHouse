@@ -437,8 +437,6 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
         uint64_t digest = 0;
         size_t nodes_read = 0;
         size_t path_size = 0;
-        /// A failed stream stops the others from taking new chunks: the load fails anyway, and the caller
-        /// may load the snapshot again.
         const int exceptions_at_start = std::uncaught_exceptions();
         SCOPE_EXIT({
             if (std::uncaught_exceptions() > exceptions_at_start)

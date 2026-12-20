@@ -212,13 +212,8 @@ void KeeperStateMachine::init()
             };
             /// Loading the latest local snapshot during startup — the only place where
             /// `remove_orphaned_nodes_on_startup` recovery is allowed to remove orphaned nodes.
-            /// The file is read as the load goes, never into memory as a whole: a chunked snapshot chunk by
-            /// chunk, by the streams that decompress it. Such a load checks each chunk frame only when it reads
-            /// it, and an error in the middle of it leaves a half-loaded storage. So on any error the storage is
-            /// dropped and the snapshot is loaded once more from a buffer of the whole file, as before: that
-            /// load checks every frame of the file before it starts, and ignores an index that does not
-            /// describe them. A snapshot that it cannot load either fails as it did before. Running out of
-            /// memory is not retried: the load from a buffer needs the memory of the whole file on top.
+            /// A load from the file checks each frame only when it reads it, so on an error the half-loaded
+            /// storage is dropped and the snapshot is loaded again from a buffer, which checks all frames first.
             auto new_storage = create_storage();
             SnapshotDeserializationResult snapshot_deserialization_result;
             try
@@ -239,8 +234,7 @@ void KeeperStateMachine::init()
                 snapshot_deserialization_result
                     = snapshot_manager.deserializeSnapshotFromBuffer(snapshot_buf, *new_storage, /*allow_orphaned_nodes_removal=*/ true);
             }
-            /// Checked after the load, from the metadata that it read: reading the metadata before it would
-            /// cost one more read of the file, a request on a remote disk.
+            /// Checked after the load, so that the metadata is not read separately (a request on a remote disk).
             throw_if_no_next_log_index(snapshot_deserialization_result.snapshot_meta->get_last_log_idx());
             auto latest_snapshot_info = snapshot_manager.getLatestSnapshotInfo();
             chassert(latest_snapshot_info);

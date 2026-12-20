@@ -53,29 +53,23 @@ enum SnapshotVersion : uint8_t
 
 static constexpr auto MAX_SUPPORTED_SNAPSHOT_VERSION = SnapshotVersion::V9;
 
-/// The compressed bytes of a snapshot, for reads at any offset: a buffer in memory, or a file on a disk
-/// (local or remote), which is then read range by range and never as a whole.
+/// The compressed bytes of a snapshot, in memory or in a file on a disk, read by ranges.
 class SnapshotSource
 {
 public:
-    /// Reads ranges of the source, for one thread at a time. A stream of a parallel load keeps one for all
-    /// its chunks, so that a file is opened once per stream (on S3: one metadata request per stream).
+    /// Reads ranges of the source, for one thread at a time.
     class RangeReader
     {
     public:
         virtual ~RangeReader() = default;
-        /// The bytes [offset, offset + n). They point into the source if it is in memory, otherwise into
-        /// the reader's own memory, valid until its next `read`.
+        /// The bytes [offset, offset + n): into the source if it is in memory, else valid until the next `read`.
         [[nodiscard]] virtual std::string_view read(size_t offset, size_t n) = 0;
     };
 
     virtual ~SnapshotSource() = default;
     [[nodiscard]] virtual size_t size() const = 0;
     [[nodiscard]] virtual std::unique_ptr<RangeReader> makeRangeReader() const = 0;
-    /// Whether the bytes are in memory. Then the chunk frames were all checked when the index was read;
-    /// otherwise each frame is checked when it is read.
     [[nodiscard]] virtual bool inMemory() const = 0;
-    /// Whether the bytes are on a remote disk, where each read waits for the first byte of a request.
     [[nodiscard]] virtual bool isRemote() const = 0;
 };
 
@@ -94,7 +88,6 @@ struct KeeperSnapshotReader
         /// the order of the snapshot, so (chunk, order within the stream) gives the node order.
         [[nodiscard]] size_t currentChunk() const { return current_chunk; }
 
-        /// Waits for the reads ahead that are in flight.
         ~Stream();
 
     private:
@@ -109,7 +102,6 @@ struct KeeperSnapshotReader
         /// the chunk directly from the snapshot buffer.
         const bool chunked = false;
         std::unique_ptr<ReadBuffer> chunk_in;
-        /// Reads the compressed chunks from `parent.source`.
         std::unique_ptr<SnapshotSource::RangeReader> chunk_reader;
         size_t current_chunk = 0;
         size_t nodes_left_in_chunk = 0;
@@ -117,10 +109,7 @@ struct KeeperSnapshotReader
         /// `finishStreams`, so that the streams do not contend for the map.
         UnorderedMapWithMemoryTracking<ACLId, uint64_t> acl_usage;
 
-        /// For a source that is not in memory, the stream keeps up to `parent.read_ahead_chunks` chunks
-        /// taken ahead of the one that it decompresses, in the order taken (`ahead`). Each is read by a
-        /// thread of its own with a range reader of its own, so the latency of the reads (on S3, the
-        /// first byte of a ranged GET) overlaps the work on the current chunk and the other reads.
+        /// A chunk taken ahead of the one that the stream decompresses, read on a thread of its own.
         struct ReadAhead
         {
             size_t chunk = 0;
@@ -133,9 +122,7 @@ struct KeeperSnapshotReader
         };
         void startReadAhead();
         std::deque<std::unique_ptr<ReadAhead>> ahead;
-        /// Set when a thread for a read ahead could not be started: the stream then reads its chunks itself.
         bool read_ahead_off = false;
-        /// The range readers of finished chunks, for the next reads ahead.
         std::vector<std::unique_ptr<SnapshotSource::RangeReader>> spare_readers;
 
         Stream(KeeperSnapshotReader & parent_, bool chunked_) : parent(parent_), in(chunked_ ? nullptr : parent.in.get()), chunked(chunked_) {}
@@ -172,16 +159,12 @@ struct KeeperSnapshotReader
     std::vector<std::unique_ptr<Stream>> createStreams(size_t n);
     /// The number of chunks that the streams read, or 0 if the streams are not chunked.
     [[nodiscard]] size_t numStreamChunks() const { return chunked_streams ? chunks.size() : 0; }
-    /// How many of them a stream read ahead, while it decompressed its previous chunk.
     [[nodiscard]] size_t numPrefetchedChunks() const { return prefetched_chunks.load(std::memory_order_relaxed); }
     /// How many chunks a stream may read ahead, and the most chunks that one stream held ahead at a time.
     [[nodiscard]] size_t readAheadChunks() const { return read_ahead_chunks; }
     [[nodiscard]] size_t maxChunksAhead() const { return max_chunks_ahead.load(std::memory_order_relaxed); }
-    /// The read-ahead depth for `snapshot_load_read_ahead_chunks` = `configured`: 0 means 1 on a local disk
-    /// and 4 on a remote one.
     static size_t chooseReadAheadChunks(UInt64 configured, bool remote_source) { return configured != 0 ? configured : (remote_source ? 4 : 1); }
-    /// Called when a stream fails: the other streams take no new chunk, so the load ends after the chunks
-    /// that they have taken, instead of reading the rest of the snapshot.
+    /// Called when a stream fails: the other streams then take no new chunk.
     void stopTakingChunks() { next_chunk.store(chunks.size(), std::memory_order_relaxed); }
     /// Finalizes acl_map.
     void finishStreams(std::vector<std::unique_ptr<Stream>> streams);
@@ -223,9 +206,8 @@ private:
 
     /// Reads the chunk index of a chunked ZSTD snapshot in `source_`. Returns false, and keeps the
     /// snapshot sequential, if there is no index or if the index does not describe the frames of the
-    /// snapshot exactly. Never throws because of the content of an in-memory source. For a source on a
-    /// disk it checks the layout of the index and the header frame; each chunk frame and the tail frame
-    /// are checked when a stream reads them, and a bad one then fails the load. A read error throws.
+    /// snapshot exactly. Never throws because of the content of an in-memory source; on a disk, the chunk
+    /// and tail frames are checked only when they are read.
     bool detectChunks(std::shared_ptr<const SnapshotSource> source_);
 
     std::unique_ptr<ReadBuffer> in;
@@ -242,15 +224,13 @@ private:
     VectorWithMemoryTracking<ChunkInfo> chunks;
     size_t tail_offset = 0;
     size_t tail_compressed_size = 0;
-    /// Set by `detectChunks`: the reader that read the end and the header frame. It reads the
-    /// compressed tail frame, and is kept while `in` reads it.
+    /// Set by `detectChunks`. Reads the tail frame, and is kept while `in` reads it.
     std::unique_ptr<SnapshotSource::RangeReader> tail_reader;
 
     /// Set by `createStreams`.
     bool chunked_streams = false;
     size_t num_chunked_streams = 0;
-    /// How many chunks a stream reads ahead of the one that it decompresses, for a source not in memory
-    /// (`snapshot_load_read_ahead_chunks`).
+    /// `snapshot_load_read_ahead_chunks` for a source not in memory, else 0.
     size_t read_ahead_chunks = 0;
     std::atomic<size_t> next_chunk{0};
     std::atomic<size_t> prefetched_chunks{0};
@@ -473,10 +453,8 @@ public:
 
     [[nodiscard]] SnapshotMetadataPtr deserializeSnapshotMetadataFromBuffer(nuraft::ptr<nuraft::buffer> buffer) const;
 
-    /// The same three, for the snapshot file itself: the file is never read into memory as a whole. A
-    /// chunked snapshot is read chunk by chunk, each chunk with one ranged read by the stream that
-    /// decompresses it; any other snapshot is decompressed as one sequential stream from the file.
-    /// A read error throws, also in the middle of the load: the caller must discard `storage` then.
+    /// The same, reading the snapshot file by ranges instead of into memory as a whole. A read error can
+    /// throw in the middle of the load: the caller must then discard `storage`.
     [[nodiscard]] std::unique_ptr<KeeperSnapshotReader> makeSnapshotReader(const SnapshotFileInfo & snapshot_info) const;
     SnapshotDeserializationResult deserializeSnapshotFromDisk(
         const SnapshotFileInfo & snapshot_info, KeeperStorage & storage, bool allow_orphaned_nodes_removal = false) const;
