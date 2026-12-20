@@ -61,7 +61,7 @@ namespace
         }
 
         const IColumn & timestamps;
-        const ColumnArray::Offsets & offsets;
+        ColumnArray::OffsetsView offsets;
         const DataTypePtr timestamp_type;
     };
 
