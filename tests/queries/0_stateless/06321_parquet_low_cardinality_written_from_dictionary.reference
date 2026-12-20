@@ -40,5 +40,4 @@ UInt128: the same
 Int256: the same
 Int256 as bytes: the same
 Bool: the same
-100000	100	value_0	value_99	33334	10	200000	5	0	0	0
-1000
+100000	100	value_0	value_99	33334	10	200000	5	0	0	0	1000

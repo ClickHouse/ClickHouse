@@ -1,13 +1,4 @@
 --- create ---
-schema 0
-  1 i int required
-  2 s string required
-  3 n string optional
-  4 a list<8: string> required
-  5 m map<9: string, 10: string> required
-  6 t struct<11: x string, 12: y int> required
-  7 k int optional
-property {"0":[2,3,7,8,9,10,11]}
 i	Int32
 s	LowCardinality(String)
 n	LowCardinality(Nullable(String))
@@ -26,31 +17,11 @@ a	2	['x']
 b	1	[]
 --- add a column ---
 Iceberg spec doesn't allow to add non-nullable columns
-schema 1
-  1 i int required
-  2 s string required
-  3 n string optional
-  4 a list<8: string> required
-  5 m map<9: string, 10: string> required
-  6 t struct<11: x string, 12: y int> required
-  7 k int optional
-  13 x string optional
-property {"0":[2,3,7,8,9,10,11],"1":[2,3,7,8,9,10,11,13]}
 1	a	\N	LowCardinality(Nullable(String))
 2	b	\N	LowCardinality(Nullable(String))
 3	a	\N	LowCardinality(Nullable(String))
 4	c	new	LowCardinality(Nullable(String))
 --- a column stops being LowCardinality ---
-schema 2
-  1 i int required
-  2 s string required
-  3 n string optional
-  4 a list<8: string> required
-  5 m map<9: string, 10: string> required
-  6 t struct<11: x string, 12: y int> required
-  7 k int optional
-  13 x string optional
-property {"0":[2,3,7,8,9,10,11],"1":[2,3,7,8,9,10,11,13],"2":[3,7,8,9,10,11,13]}
 1	a	String
 2	b	String
 3	a	String
@@ -64,17 +35,7 @@ property {"0":[2,3,7,8,9,10,11],"1":[2,3,7,8,9,10,11,13],"2":[3,7,8,9,10,11,13]}
 1	a	LowCardinality(String)
 2	b	LowCardinality(String)
 3	a	LowCardinality(String)
---- a column becomes LowCardinality, another is widened ---
-schema 5
-  1 i int required
-  2 s string required
-  3 n string optional
-  4 a list<8: string> required
-  5 m map<9: string, 10: string> required
-  6 t struct<11: x string, 12: y int> required
-  7 k long optional
-  13 x string optional
-property {"0":[2,3,7,8,9,10,11],"1":[2,3,7,8,9,10,11,13],"2":[3,7,8,9,10,11,13],"3":[2,3,7,8,9,10,11,13],"5":[2,7,8,9,10,11,13]}
+--- a column becomes LowCardinality, another is widened, another stops being LowCardinality ---
 1	a	x	100	LowCardinality(String)	Nullable(String)	LowCardinality(Nullable(Int64))
 2	b	\N	\N	LowCardinality(String)	Nullable(String)	LowCardinality(Nullable(Int64))
 3	a	x	100	LowCardinality(String)	Nullable(String)	LowCardinality(Nullable(Int64))
@@ -84,15 +45,6 @@ property {"0":[2,3,7,8,9,10,11],"1":[2,3,7,8,9,10,11,13],"2":[3,7,8,9,10,11,13],
 3
 5
 --- rename and drop ---
-schema 7
-  1 i int required
-  2 s2 string required
-  3 n string optional
-  5 m map<9: string, 10: string> required
-  6 t struct<11: x string, 12: y int> required
-  7 k long optional
-  13 x string optional
-property {"0":[2,3,7,8,9,10,11],"1":[2,3,7,8,9,10,11,13],"2":[3,7,8,9,10,11,13],"3":[2,3,7,8,9,10,11,13],"5":[2,7,8,9,10,11,13]}
 1	a	LowCardinality(String)	{'k1':'v1','k2':NULL}	('tx',10)
 2	b	LowCardinality(String)	{}	('ty',20)
 3	a	LowCardinality(String)	{'k1':'v1'}	('tx',30)
@@ -114,6 +66,16 @@ x	LowCardinality(Nullable(String))
 1	a	LowCardinality(String)
 2	b	LowCardinality(String)
 3	a	LowCardinality(String)
+--- the schemas and the property ---
+schema 0: 1: i int, 2: s string, 3: n string?, 4: a list<8: string>, 5: m map<9: string, 10: string>, 6: t struct<11: x string, 12: y int>, 7: k int?
+schema 1: 1: i int, 2: s string, 3: n string?, 4: a list<8: string>, 5: m map<9: string, 10: string>, 6: t struct<11: x string, 12: y int>, 7: k int?, 13: x string?
+schema 2: 1: i int, 2: s string, 3: n string?, 4: a list<8: string>, 5: m map<9: string, 10: string>, 6: t struct<11: x string, 12: y int>, 7: k int?, 13: x string?
+schema 3: 1: i int, 2: s string, 3: n string?, 4: a list<8: string>, 5: m map<9: string, 10: string>, 6: t struct<11: x string, 12: y int>, 7: k int?, 13: x string?
+schema 4: 1: i int, 2: s string, 3: n string?, 4: a list<8: string>, 5: m map<9: string, 10: string>, 6: t struct<11: x string, 12: y int>, 7: k long?, 13: x string?
+schema 5: 1: i int, 2: s string, 3: n string?, 4: a list<8: string>, 5: m map<9: string, 10: string>, 6: t struct<11: x string, 12: y int>, 7: k long?, 13: x string?
+schema 6: 1: i int, 2: s2 string, 3: n string?, 4: a list<8: string>, 5: m map<9: string, 10: string>, 6: t struct<11: x string, 12: y int>, 7: k long?, 13: x string?
+schema 7 (current): 1: i int, 2: s2 string, 3: n string?, 5: m map<9: string, 10: string>, 6: t struct<11: x string, 12: y int>, 7: k long?, 13: x string?
+property {"0":[2,3,7,8,9,10,11],"1":[2,3,7,8,9,10,11,13],"2":[3,7,8,9,10,11,13],"3":[2,3,7,8,9,10,11,13],"5":[2,7,8,9,10,11,13]}
 --- a schema added by another engine keeps the LowCardinality fields ---
 1	a	LowCardinality(String)	LowCardinality(Nullable(String))
 2	b	LowCardinality(String)	LowCardinality(Nullable(String))
@@ -122,12 +84,6 @@ x	LowCardinality(Nullable(String))
 5	d	LowCardinality(String)	LowCardinality(Nullable(String))
 Table property `clickhouse.low-cardinality-field-ids` is not a JSON object from schema ids to arrays of field ids
 --- partitioned by LowCardinality columns ---
-schema 0
-  1 i int required
-  2 s string required
-  3 n string optional
-  4 v string required
-property {"0":[2,3,4]}
 a	x1	2	30
 a	y1	2	18
 a	\N	4	36
@@ -153,3 +109,5 @@ b	\N	w	4	52
 c	x1	v	2	22
 c	\N	v	4	44
 LowCardinality(String)	LowCardinality(Nullable(String))	LowCardinality(String)
+schema 0 (current): 1: i int, 2: s string, 3: n string?, 4: v string
+property {"0":[2,3,4]}

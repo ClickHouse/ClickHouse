@@ -17,16 +17,17 @@ PARTITIONED_PATH="${USER_FILES_PATH}/${PARTITIONED}/"
 # The table function reads the types from the Iceberg metadata only.
 TABLE_FUNCTION="icebergLocal('${TABLE_PATH}', 'Parquet')"
 
-function drop_table()
-{
-    ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS $1"
-    rm -rf "${USER_FILES_PATH:?}/$1/"
-}
-
+# The statements go to the server in a few batches: the start of a client is what takes the time of this test.
 function query()
 {
     ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --allow_suspicious_low_cardinality_types=1 \
         --allow_experimental_iceberg_compaction=1 --print_pretty_type_names=0 --query "$1"
+}
+
+function drop_tables()
+{
+    query "DROP TABLE IF EXISTS ${TABLE}; DROP TABLE IF EXISTS ${PARTITIONED}"
+    rm -rf "${USER_FILES_PATH:?}/${TABLE}/" "${USER_FILES_PATH:?}/${PARTITIONED}/"
 }
 
 function latest_metadata_file()
@@ -34,7 +35,7 @@ function latest_metadata_file()
     ls "$1metadata/" | grep -E '^v[0-9]+\.metadata\.json$' | sort -t v -k2 -n | tail -1
 }
 
-# Prints the fields of the current schema as Iceberg has them, and the property.
+# Prints the schemas as Iceberg has them, and the property.
 function show_metadata()
 {
     python3 - "$1metadata/$(latest_metadata_file "$1")" <<'PYEOF'
@@ -51,19 +52,19 @@ def type_name(t):
 
 with open(sys.argv[1]) as f:
     metadata = json.load(f)
-schema = next(s for s in metadata["schemas"] if s["schema-id"] == metadata["current-schema-id"])
-print("schema", schema["schema-id"])
-for field in schema["fields"]:
-    print(" ", field["id"], field["name"], type_name(field["type"]), "required" if field["required"] else "optional")
+for schema in sorted(metadata["schemas"], key=lambda s: s["schema-id"]):
+    fields = ", ".join(
+        f"{f['id']}: {f['name']} {type_name(f['type'])}{'' if f['required'] else '?'}" for f in schema["fields"])
+    current = " (current)" if schema["schema-id"] == metadata["current-schema-id"] else ""
+    print(f"schema {schema['schema-id']}{current}: {fields}")
 print("property", metadata.get("properties", {}).get("clickhouse.low-cardinality-field-ids"))
 PYEOF
 }
 
-drop_table "${TABLE}"
-drop_table "${PARTITIONED}"
+drop_tables
 
-echo "--- create ---"
 query "
+    SELECT '--- create ---';
     CREATE TABLE ${TABLE}
     (
         i Int32,
@@ -74,60 +75,60 @@ query "
         t Tuple(x LowCardinality(String), y Int32),
         k LowCardinality(Nullable(Int32))
     )
-    ENGINE = IcebergLocal('${TABLE_PATH}', 'Parquet')"
-show_metadata "${TABLE_PATH}"
-query "DESCRIBE ${TABLE_FUNCTION}" | cut -f1,2
+    ENGINE = IcebergLocal('${TABLE_PATH}', 'Parquet');
+    DESCRIBE ${TABLE_FUNCTION} SETTINGS describe_compact_output = 1;
 
-echo "--- insert and select ---"
-query "INSERT INTO ${TABLE} VALUES
-    (1, 'a', 'x', ['p', 'q'], {'k1': 'v1', 'k2': NULL}, ('tx', 10), 100),
-    (2, 'b', NULL, [], {}, ('ty', 20), NULL),
-    (3, 'a', 'x', ['p'], {'k1': 'v1'}, ('tx', 30), 100)"
-query "SELECT * FROM ${TABLE} ORDER BY i"
-query "SELECT toTypeName(s), toTypeName(n), toTypeName(a), toTypeName(m), toTypeName(t), toTypeName(k) FROM ${TABLE} LIMIT 1"
-query "SELECT i FROM ${TABLE} WHERE s = 'a' AND n = 'x' AND has(a, 'p') AND t.x = 'tx' AND k = 100 ORDER BY i"
-query "SELECT s, count(), groupUniqArray(n) FROM ${TABLE} GROUP BY s ORDER BY s"
+    SELECT '--- insert and select ---';
+    INSERT INTO ${TABLE} VALUES
+        (1, 'a', 'x', ['p', 'q'], {'k1': 'v1', 'k2': NULL}, ('tx', 10), 100),
+        (2, 'b', NULL, [], {}, ('ty', 20), NULL),
+        (3, 'a', 'x', ['p'], {'k1': 'v1'}, ('tx', 30), 100);
+    SELECT * FROM ${TABLE} ORDER BY i;
+    SELECT toTypeName(s), toTypeName(n), toTypeName(a), toTypeName(m), toTypeName(t), toTypeName(k) FROM ${TABLE} LIMIT 1;
+    SELECT i FROM ${TABLE} WHERE s = 'a' AND n = 'x' AND has(a, 'p') AND t.x = 'tx' AND k = 100 ORDER BY i;
+    SELECT s, count(), groupUniqArray(n) FROM ${TABLE} GROUP BY s ORDER BY s;
 
-echo "--- add a column ---"
+    SELECT '--- add a column ---';"
 query "ALTER TABLE ${TABLE} ADD COLUMN x LowCardinality(String)" 2>&1 | grep -o -F "Iceberg spec doesn't allow to add non-nullable columns" | head -1
-query "ALTER TABLE ${TABLE} ADD COLUMN x LowCardinality(Nullable(String))"
-query "INSERT INTO ${TABLE} VALUES (4, 'c', 'y', ['r'], {'k3': 'v3'}, ('tz', 40), 200, 'new')"
-show_metadata "${TABLE_PATH}"
-query "SELECT i, s, x, toTypeName(x) FROM ${TABLE} ORDER BY i"
+query "
+    ALTER TABLE ${TABLE} ADD COLUMN x LowCardinality(Nullable(String));
+    INSERT INTO ${TABLE} VALUES (4, 'c', 'y', ['r'], {'k3': 'v3'}, ('tz', 40), 200, 'new');
+    SELECT i, s, x, toTypeName(x) FROM ${TABLE} ORDER BY i"
 
 FIRST_SNAPSHOT=$(query "SELECT snapshot_id FROM system.iceberg_history WHERE database = currentDatabase() AND table = '${TABLE}' ORDER BY made_current_at LIMIT 1")
 
-echo "--- a column stops being LowCardinality ---"
-query "ALTER TABLE ${TABLE} MODIFY COLUMN s String"
-query "INSERT INTO ${TABLE} VALUES (5, 'd', NULL, [], {}, ('tz', 50), NULL, NULL)"
+query "
+    SELECT '--- a column stops being LowCardinality ---';
+    ALTER TABLE ${TABLE} MODIFY COLUMN s String;
+    INSERT INTO ${TABLE} VALUES (5, 'd', NULL, [], {}, ('tz', 50), NULL, NULL);
+    SELECT i, s, toTypeName(s) FROM ${TABLE} ORDER BY i;
+    SELECT count() FROM ${TABLE} WHERE s = 'a';
+
+    SELECT '--- the schema of an old snapshot has the types that it had ---';
+    SELECT i, s, toTypeName(s), toTypeName(n) FROM ${TABLE} ORDER BY i SETTINGS iceberg_snapshot_id = ${FIRST_SNAPSHOT};
+    SELECT i, s, toTypeName(s) FROM ${TABLE_FUNCTION} ORDER BY i SETTINGS iceberg_snapshot_id = ${FIRST_SNAPSHOT};
+
+    SELECT '--- a column becomes LowCardinality, another is widened, another stops being LowCardinality ---';
+    ALTER TABLE ${TABLE} MODIFY COLUMN s LowCardinality(String);
+    ALTER TABLE ${TABLE} MODIFY COLUMN k LowCardinality(Nullable(Int64));
+    ALTER TABLE ${TABLE} MODIFY COLUMN n Nullable(String);
+    SELECT i, s, n, k, toTypeName(s), toTypeName(n), toTypeName(k) FROM ${TABLE} ORDER BY i;
+    SELECT i FROM ${TABLE} WHERE s IN ('a', 'd') AND (k = 100 OR k IS NULL) ORDER BY i;
+
+    SELECT '--- rename and drop ---';
+    ALTER TABLE ${TABLE} RENAME COLUMN s TO s2;
+    ALTER TABLE ${TABLE} DROP COLUMN a;
+    SELECT i, s2, toTypeName(s2), m, t FROM ${TABLE} ORDER BY i;
+
+    SELECT '--- after the table is attached again ---';
+    DETACH TABLE ${TABLE};
+    ATTACH TABLE ${TABLE};
+    SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = '${TABLE}' ORDER BY position;
+    SELECT i, s2, n, k, x FROM ${TABLE} ORDER BY i;
+    SELECT i, s, toTypeName(s) FROM ${TABLE} ORDER BY i SETTINGS iceberg_snapshot_id = ${FIRST_SNAPSHOT}"
+
+echo "--- the schemas and the property ---"
 show_metadata "${TABLE_PATH}"
-query "SELECT i, s, toTypeName(s) FROM ${TABLE} ORDER BY i"
-query "SELECT count() FROM ${TABLE} WHERE s = 'a'"
-
-echo "--- the schema of an old snapshot has the types that it had ---"
-query "SELECT i, s, toTypeName(s), toTypeName(n) FROM ${TABLE} ORDER BY i SETTINGS iceberg_snapshot_id = ${FIRST_SNAPSHOT}"
-query "SELECT i, s, toTypeName(s) FROM ${TABLE_FUNCTION} ORDER BY i SETTINGS iceberg_snapshot_id = ${FIRST_SNAPSHOT}"
-
-echo "--- a column becomes LowCardinality, another is widened ---"
-query "ALTER TABLE ${TABLE} MODIFY COLUMN s LowCardinality(String)"
-query "ALTER TABLE ${TABLE} MODIFY COLUMN k LowCardinality(Nullable(Int64))"
-query "ALTER TABLE ${TABLE} MODIFY COLUMN n Nullable(String)"
-show_metadata "${TABLE_PATH}"
-query "SELECT i, s, n, k, toTypeName(s), toTypeName(n), toTypeName(k) FROM ${TABLE} ORDER BY i"
-query "SELECT i FROM ${TABLE} WHERE s IN ('a', 'd') AND (k = 100 OR k IS NULL) ORDER BY i"
-
-echo "--- rename and drop ---"
-query "ALTER TABLE ${TABLE} RENAME COLUMN s TO s2"
-query "ALTER TABLE ${TABLE} DROP COLUMN a"
-show_metadata "${TABLE_PATH}"
-query "SELECT i, s2, toTypeName(s2), m, t FROM ${TABLE} ORDER BY i"
-
-echo "--- after the table is attached again ---"
-query "DETACH TABLE ${TABLE}"
-query "ATTACH TABLE ${TABLE}"
-query "SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = '${TABLE}' ORDER BY position"
-query "SELECT i, s2, n, k, x FROM ${TABLE} ORDER BY i"
-query "SELECT i, s, toTypeName(s) FROM ${TABLE} ORDER BY i SETTINGS iceberg_snapshot_id = ${FIRST_SNAPSHOT}"
 
 echo "--- a schema added by another engine keeps the LowCardinality fields ---"
 NEXT_METADATA=$(python3 - "${TABLE_PATH}metadata" "$(latest_metadata_file "${TABLE_PATH}")" <<'PYEOF'
@@ -163,29 +164,27 @@ query "SELECT i, s3, toTypeName(s3), toTypeName(x) FROM icebergLocal('${TABLE_PA
 query "SELECT count() FROM icebergLocal('${TABLE_PATH}', 'Parquet', SETTINGS iceberg_metadata_file_path = 'metadata/broken.metadata.json')" 2>&1 \
     | grep -o -F "Table property \`clickhouse.low-cardinality-field-ids\` is not a JSON object from schema ids to arrays of field ids" | head -1
 
-echo "--- partitioned by LowCardinality columns ---"
 query "
+    SELECT '--- partitioned by LowCardinality columns ---';
     CREATE TABLE ${PARTITIONED} (i Int32, s LowCardinality(String), n LowCardinality(Nullable(String)), v LowCardinality(String))
-    ENGINE = IcebergLocal('${PARTITIONED_PATH}', 'Parquet') PARTITION BY (s, icebergTruncate(1, n))"
-for offset in 0 12
-do
-    query "
-        INSERT INTO ${PARTITIONED}
-        SELECT number + ${offset}, ['a', 'b', 'c'][number % 3 + 1], if(number % 2 = 0, NULL, ['x1', 'y1'][if(number % 4 = 1, 1, 2)]), 'v'
-        FROM numbers(12)"
-done
+    ENGINE = IcebergLocal('${PARTITIONED_PATH}', 'Parquet') PARTITION BY (s, icebergTruncate(1, n));
+    INSERT INTO ${PARTITIONED}
+        SELECT number, ['a', 'b', 'c'][number % 3 + 1], if(number % 2 = 0, NULL, ['x1', 'y1'][if(number % 4 = 1, 1, 2)]), 'v'
+        FROM numbers(12);
+    INSERT INTO ${PARTITIONED}
+        SELECT number + 12, ['a', 'b', 'c'][number % 3 + 1], if(number % 2 = 0, NULL, ['x1', 'y1'][if(number % 4 = 1, 1, 2)]), 'v'
+        FROM numbers(12);
+    SELECT s, n, count(), sum(i) FROM ${PARTITIONED} GROUP BY s, n ORDER BY s, n;
+    SELECT i FROM ${PARTITIONED} WHERE s = 'b' AND n = 'x1' ORDER BY i;
+
+    SELECT '--- delete, compaction, update ---';
+    ALTER TABLE ${PARTITIONED} DELETE WHERE s = 'a' OR n = 'y1';
+    SELECT s, n, count(), sum(i) FROM ${PARTITIONED} GROUP BY s, n ORDER BY s, n;
+    OPTIMIZE TABLE ${PARTITIONED};
+    SELECT s, n, count(), sum(i) FROM ${PARTITIONED} GROUP BY s, n ORDER BY s, n;
+    ALTER TABLE ${PARTITIONED} UPDATE v = 'w' WHERE s = 'b';
+    SELECT s, n, v, count(), sum(i) FROM ${PARTITIONED} GROUP BY s, n, v ORDER BY s, n, v;
+    SELECT toTypeName(s), toTypeName(n), toTypeName(v) FROM ${PARTITIONED} LIMIT 1"
 show_metadata "${PARTITIONED_PATH}"
-query "SELECT s, n, count(), sum(i) FROM ${PARTITIONED} GROUP BY s, n ORDER BY s, n"
-query "SELECT i FROM ${PARTITIONED} WHERE s = 'b' AND n = 'x1' ORDER BY i"
 
-echo "--- delete, compaction, update ---"
-query "ALTER TABLE ${PARTITIONED} DELETE WHERE s = 'a' OR n = 'y1'"
-query "SELECT s, n, count(), sum(i) FROM ${PARTITIONED} GROUP BY s, n ORDER BY s, n"
-query "OPTIMIZE TABLE ${PARTITIONED}"
-query "SELECT s, n, count(), sum(i) FROM ${PARTITIONED} GROUP BY s, n ORDER BY s, n"
-query "ALTER TABLE ${PARTITIONED} UPDATE v = 'w' WHERE s = 'b'"
-query "SELECT s, n, v, count(), sum(i) FROM ${PARTITIONED} GROUP BY s, n, v ORDER BY s, n, v"
-query "SELECT toTypeName(s), toTypeName(n), toTypeName(v) FROM ${PARTITIONED} LIMIT 1"
-
-drop_table "${TABLE}"
-drop_table "${PARTITIONED}"
+drop_tables
