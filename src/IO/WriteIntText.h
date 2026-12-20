@@ -25,24 +25,43 @@ template <> inline constexpr size_t max_int_width<Int512> = 155;  /// -670390396
 namespace DB
 {
 
+/// Integers of up to 128 bits are passed by value, in registers. The 256- and 512-bit ones are passed by reference: by
+/// value, they are copied to the stack at every call, and `itoa` takes them by reference anyway.
+template <typename T>
+using IntTextArgument = std::conditional_t<(sizeof(T) > 16), const T &, T>;
+
 namespace detail
 {
     template <typename T>
-    void NO_INLINE writeUIntTextFallback(T x, WriteBuffer & buf)
+    void NO_INLINE writeUIntTextFallback(IntTextArgument<T> x, WriteBuffer & buf)
     {
         char tmp[max_int_width<T>];
         char * end = itoa(x, tmp);
         buf.write(tmp, end - tmp);
     }
+
+    template <typename T>
+    void writeIntTextImpl(IntTextArgument<T> x, WriteBuffer & buf)
+    {
+        if (likely(reinterpret_cast<uintptr_t>(buf.position()) + max_int_width<T> < reinterpret_cast<uintptr_t>(buf.buffer().end())))
+            buf.position() = itoa(x, buf.position());
+        else
+            writeUIntTextFallback<T>(x, buf);
+    }
 }
 
 template <typename T>
+requires (sizeof(T) <= 16)
 void writeIntText(T x, WriteBuffer & buf)
 {
-    if (likely(reinterpret_cast<uintptr_t>(buf.position()) + max_int_width<T> < reinterpret_cast<uintptr_t>(buf.buffer().end())))
-        buf.position() = itoa(x, buf.position());
-    else
-        detail::writeUIntTextFallback(x, buf);
+    detail::writeIntTextImpl<T>(x, buf);
+}
+
+template <typename T>
+requires (sizeof(T) > 16)
+void writeIntText(const T & x, WriteBuffer & buf)
+{
+    detail::writeIntTextImpl<T>(x, buf);
 }
 
 }
