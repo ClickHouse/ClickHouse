@@ -29,11 +29,8 @@ namespace
 {
 
 #if CH_SIMD_X86 || CH_SIMD_ARM
-    /// Compares bytes with one byte, 16 or 64 at once.
     struct EqualBytes
     {
-        /// `mask` has `bits_per_byte` bits per equal byte, byte 0 lowest, so the n-th equal byte is found with bit operations
-        /// rather than a loop over the bytes.
 #    if CH_SIMD_X86
         static constexpr size_t bits_per_byte = 1;
 #    else
@@ -54,7 +51,7 @@ namespace
         {
         }
 
-        /// The equal bytes among the 16 from `p`.
+        /// The equal bytes among the 16 from `p`, one set bit each at bit `bits_per_byte` * index.
         UInt64 mask(const char * p) const
         {
             UInt8x16 bytes;
@@ -68,9 +65,8 @@ namespace
 #    endif
         }
 
-        /// Whether any of the 64 bytes from `p` is equal. On x86, one bit mask of four 16-byte compares: 64-byte vectors
-        /// would make every return of the caller, short strings included, run `vzeroupper`. On AArch64, one minimum across
-        /// the lanes.
+        /// Whether any of the 64 bytes from `p` is equal. On x86, 64-byte vectors would make every return of the caller,
+        /// short strings included, run `vzeroupper`.
         bool any64(const char * p) const
         {
 #    if CH_SIMD_X86
@@ -111,8 +107,7 @@ namespace
             const char * pos = begin;
             while (end - pos >= 16)
             {
-                /// After the first 64 bytes, skip the next 64 at once while they do not contain the byte: a long span without
-                /// it costs one test per 64 bytes.
+                /// After the first 64 bytes, skip the next 64 at once while they do not contain the byte.
                 if (pos != begin && (pos - begin) % 64 == 0)
                 {
                     while (end - pos >= 64 && !equal_bytes.any64(pos))
