@@ -460,7 +460,8 @@ void addDefaultRequiredExpressionsRecursively(
     const ColumnsDescription & columns,
     ASTPtr default_expr_list_accum,
     NameSet & added_columns,
-    bool null_as_default)
+    bool null_as_default,
+    bool normalize_map_keys = false)
 {
     checkStackSize();
 
@@ -536,7 +537,8 @@ void addDefaultRequiredExpressionsRecursively(
             required_columns_names.insert(column_name);
         }
 
-        auto required_type = make_intrusive<ASTLiteral>(columns.get(required_column_name).type->getName());
+        auto required_col_type = columns.get(required_column_name).type;
+        auto required_type = make_intrusive<ASTLiteral>(required_col_type->getName());
 
         auto expr = makeASTFunction("_CAST", column_default_expr, required_type);
 
@@ -547,6 +549,8 @@ void addDefaultRequiredExpressionsRecursively(
             /// It may be fixed later or re-implemented properly for identical types.
             expr = makeASTFunction("_CAST", std::move(expr), required_type);
         }
+        if (normalize_map_keys && columns.hasPhysical(required_column_name) && DataTypeMap::hasNormalizableMaps(*required_col_type))
+            expr = makeASTFunction("__normalizeMapKeys", std::move(expr));
         default_expr_list_accum->children.emplace_back(setAlias(expr, required_column_name));
 
         added_columns.emplace(required_column_name);
@@ -569,7 +573,7 @@ void addDefaultRequiredExpressionsRecursively(
             addDefaultRequiredExpressionsRecursively(block,
                 next_required_column_name, required_column_type,
                 columns, default_expr_list_accum, added_columns,
-                recursive_null_as_default);
+                recursive_null_as_default, normalize_map_keys);
         }
     }
     else if (columns.has(required_column_name))
@@ -593,13 +597,13 @@ void addDefaultRequiredExpressionsRecursively(
 }
 
 
-ASTPtr defaultRequiredExpressions(const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default)
+ASTPtr defaultRequiredExpressions(const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default, bool normalize_map_keys = false)
 {
     ASTPtr default_expr_list = make_intrusive<ASTExpressionList>();
 
     NameSet added_columns;
     for (const auto & column : required_columns)
-        addDefaultRequiredExpressionsRecursively(block, column.name, column.type, columns, default_expr_list, added_columns, null_as_default);
+        addDefaultRequiredExpressionsRecursively(block, column.name, column.type, columns, default_expr_list, added_columns, null_as_default, normalize_map_keys);
 
     if (default_expr_list->children.empty())
         return nullptr;
@@ -773,12 +777,13 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     const ColumnsDescription & columns,
     ContextPtr context,
     bool save_unneeded_columns,
-    bool null_as_default)
+    bool null_as_default,
+    bool normalize_map_keys)
 {
     if (!columns.hasDefaults() && (!null_as_default || !needConvertAnyNullToDefault(header, required_columns, columns)))
         return {};
 
-    ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default);
+    ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default, normalize_map_keys);
     return createExpressionsAnalyzer(header, expr_list, save_unneeded_columns, context);
 }
 

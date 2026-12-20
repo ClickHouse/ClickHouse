@@ -23,7 +23,10 @@
 #include <Storages/StorageValues.h>
 
 #include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <Functions/IFunction.h>
+#include <Functions/IFunctionAdaptors.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/addMissingDefaults.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
@@ -140,9 +143,43 @@ namespace Setting
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsBool add_implicit_sign_column_constraint_for_collapsing_engine;
+    extern const MergeTreeSettingsBool map_normalize_keys;
     extern const MergeTreeSettingsBool share_nested_offsets;
     extern const MergeTreeSettingsUInt64 non_replicated_deduplication_window;
     extern const MergeTreeSettingsUInt64 replicated_deduplication_window;
+}
+
+namespace
+{
+/// Normalizes eligible `Map` columns in the insert conversion DAG before `addMissingDefaults`
+/// evaluates `DEFAULT` / `MATERIALIZED` expressions, so derived columns observe the same
+/// deduplicated/sorted `Map` that `MergeTreeDataWriter` persists.
+class FunctionNormalizeMapKeysInsert final : public IFunction
+{
+public:
+    [[nodiscard]] String getName() const override { return "normalizeMapKeys"; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override { return arguments.front(); }
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t) const override
+    {
+        return normalizeMapColumnKeys(arguments.front().column, *result_type);
+    }
+};
+
+void normalizeMapColumnsInInsertDAG(ActionsDAG & dag, const ColumnsDescription & table_columns)
+{
+    auto function = std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionNormalizeMapKeysInsert>());
+    for (auto *& output : dag.getOutputs())
+    {
+        if (!table_columns.hasPhysical(output->result_name))
+            continue;
+        if (!DataTypeMap::hasNormalizableMaps(*output->result_type))
+            continue;
+        output = &dag.addFunction(function, {output}, output->result_name);
+    }
+}
 }
 
 namespace ErrorCodes
@@ -737,8 +774,15 @@ private:
                 local_context);
 
             bool inner_share_nested_offsets = true;
+            bool inner_normalize_map_keys = false;
             if (auto * merge_tree = castStorage<MergeTreeData>(inner_storage, DeferredTable::Load).get())
+            {
                 inner_share_nested_offsets = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+                inner_normalize_map_keys = (*merge_tree->getSettings())[MergeTreeSetting::map_normalize_keys];
+            }
+
+            if (inner_normalize_map_keys)
+                normalizeMapColumnsInInsertDAG(converting_types_dag, result_metadata->getColumns());
 
             auto adding_missing_defaults_dag = addMissingDefaults(
                 Block(to_convert),
@@ -746,7 +790,8 @@ private:
                 result_metadata->getColumns(),
                 local_context,
                 insert_null_as_default,
-                inner_share_nested_offsets);
+                inner_share_nested_offsets,
+                inner_normalize_map_keys);
 
             auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
                 Block(to_convert),
@@ -2047,8 +2092,12 @@ Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) cons
     auto insert_context = insert_contexts.at(view_id);
 
     bool inner_share_nested_offsets = true;
+    bool inner_normalize_map_keys = false;
     if (auto * merge_tree = castStorage<MergeTreeData>(storages.at(inner_table_id), DeferredTable::Load).get())
+    {
         inner_share_nested_offsets = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+        inner_normalize_map_keys = (*merge_tree->getSettings())[MergeTreeSetting::map_normalize_keys];
+    }
 
     /// Widen Enum columns to their target type before adding defaults, so the valid Enum-widening
     /// conversion is applied here rather than tripping the structure-equality check when this chain
@@ -2103,13 +2152,17 @@ Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) cons
             converting_types_dag.addOrReplaceInOutputs(converting_types_dag.addCast(node, column.type, column.name, insert_context));
     }
 
+    if (inner_normalize_map_keys)
+        normalizeMapColumnsInInsertDAG(converting_types_dag, inner_columns);
+
     auto adding_missing_defaults_dag = addMissingDefaults(
         Block(to_convert),
         output_header->getNamesAndTypesList(),
         inner_metadata->getColumns(),
         insert_context,
         insert_null_as_default,
-        inner_share_nested_offsets);
+        inner_share_nested_offsets,
+        inner_normalize_map_keys);
 
     auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
         Block(to_convert),

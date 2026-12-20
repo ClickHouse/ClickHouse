@@ -1,0 +1,42 @@
+--- 1. Special keys (empty, dots, spaces, quotes, unicode, escape chars, long key) ---
+1	empty_val	dotted	spaced						dotted	3	0	1
+2				quoted	中文值	percent	tab		中文值	4	0	1
+3								long_val		1	0	1
+4										0	1	0
+1
+1
+1
+--- 2. Diverse value types (Nullable, LowCardinality, DateTime64, Array, Tuple) ---
+1	\N	1	ok	lc1	2026-01-01 00:00:00.123	[1,2,3]	(10,'ten')
+2	\N	0	ok2	lc2	2026-06-15 12:30:45.678	[]	(20,'twenty')
+--- 3. Nested containers: Tuple(k, Map) and Array(Map) ---
+1	t1	{'x':10,'y':20}	10	[{'a':'1'},{'b':'2'}]
+2	t2	{}	0	[]
+3	t3	{'x':30}	30	[{'a':'3','c':'4'}]
+--- 4. Projections on key_index table ---
+1	22
+1	22
+--- 5. TTL DELETE on key_index table ---
+2	alive
+--- 6. ALTER ADD/RENAME/CLEAR/DROP COLUMN + lightweight DELETE ---
+1	10	100	0
+2	20	200	0
+3	0	300	0
+4	40	999	7
+1	10	100	0
+2	20	200	0
+3	0	300	0
+4	40	999	7
+1	10	100
+3	0	300
+4	40	999
+1	10	{'def':100}
+3	0	{'def':300}
+4	40	{'def':400}
+1	10
+3	0
+4	40
+--- 7. Empty table and all-empty-maps part ---
+0
+8	0	0	0
+0

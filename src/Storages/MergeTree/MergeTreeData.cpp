@@ -18,6 +18,7 @@
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadPool.h>
+#include <Common/checkStackSize.h>
 #include <Common/likePatternToRegexp.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
@@ -60,6 +61,7 @@
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -134,6 +136,7 @@
 #include <Parsers/ASTPartition.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTSubquery.h>
+#include <Parsers/ASTTTLElement.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Processors/Formats/IInputFormat.h>
@@ -442,6 +445,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsMergeTreeNullableSerializationVersion nullable_serialization_version;
     extern const MergeTreeSettingsMergeTreeMapSerializationVersion map_serialization_version;
     extern const MergeTreeSettingsMergeTreeMapSerializationVersion map_serialization_version_for_zero_level_parts;
+    extern const MergeTreeSettingsBool map_normalize_keys;
     extern const MergeTreeSettingsMergeTreeObjectSerializationVersion object_serialization_version;
     extern const MergeTreeSettingsMergeTreeObjectSharedDataSerializationVersion object_shared_data_serialization_version;
     extern const MergeTreeSettingsMergeTreeObjectSharedDataSerializationVersion object_shared_data_serialization_version_for_small_parts;
@@ -1601,6 +1605,48 @@ bool MergeTreeData::supportsFinal() const
         || merging_params.mode == MergingParams::VersionedCollapsing;
 }
 
+bool MergeTreeData::hasNormalizedMapKeys(const MergeTreeSettings & settings)
+{
+    return settings[MergeTreeSetting::map_normalize_keys];
+}
+
+bool MergeTreeData::hasNormalizedMapKeys() const
+{
+    return hasNormalizedMapKeys(*getSettings());
+}
+
+bool MergeTreeData::sourcePartNeedsMapNormalization(
+    const IMergeTreeDataPart & source_part,
+    const NamesAndTypesList & target_columns,
+    const AlterConversions * alter_conversions)
+{
+    if (!source_part.hasNormalizedMapKeys())
+        return true;
+
+    const auto & part_columns = source_part.getColumns();
+    for (const auto & target_col : target_columns)
+    {
+        if (!DataTypeMap::hasNormalizableMaps(*target_col.type))
+            continue;
+        String name_in_part = target_col.name;
+        if (alter_conversions && alter_conversions->isColumnRenamed(name_in_part))
+            name_in_part = alter_conversions->getColumnOldName(name_in_part);
+        const auto part_col = part_columns.tryGetByName(name_in_part);
+        if (!part_col)
+            return true;
+        if (!part_col->type->equals(*target_col.type))
+        {
+            const auto * part_map = typeid_cast<const DataTypeMap *>(part_col->type.get());
+            const auto * target_map = typeid_cast<const DataTypeMap *>(target_col.type.get());
+            if (!part_map || !target_map
+                || !DataTypeMap::isNormalizableMap(*part_map)
+                || !part_map->getKeyType()->equals(*target_map->getKeyType()))
+                return true;
+        }
+    }
+    return false;
+}
+
 bool MergeTreeData::supportsSubcolumnOptimizationWithFinal() const
 {
     /// Safe only for whole-row-selecting merges: the surviving row's subcolumn equals the subcolumn
@@ -1699,6 +1745,348 @@ static std::exception_ptr tryEvaluateIndexExpression(const IndexDescription & in
     }
 
     return {};
+}
+
+namespace
+{
+enum class NormalizedMapRefKind : UInt8
+{
+    Safe,         /// Not an eligible `Map`, or an invariant lookup/presence subcolumn (`key_*` / `exists_*`).
+    DirectMap,    /// Directly resolves to an eligible `Map` column/leaf (allowed only in `m[k]` / `mapContains`).
+    MapKeys,      /// Directly resolves to `.keys` of an eligible `Map` (allowed only inside `has(m.keys, k)`).
+    TupleWithMap, /// Resolves to a `Tuple` containing an eligible `Map` leaf (only safe if further peeled by `tupleElement`).
+    NonInvariant, /// Non-invariant subcolumn of an eligible `Map` (e.g. `m.values`, `m.size0`, or ambiguous tuple path).
+};
+
+NormalizedMapRefKind classifyMapPathType(const DataTypePtr & storage_type, std::string_view subcolumn_path)
+{
+    if (!DataTypeMap::hasNormalizableMaps(*storage_type))
+        return NormalizedMapRefKind::Safe;
+
+    Strings tuple_path;
+    String leaf_suffix;
+    const IDataType * cur = walkPlainTupleSubcolumnPath(storage_type, subcolumn_path, tuple_path, leaf_suffix);
+    if (!cur)
+        return NormalizedMapRefKind::NonInvariant;
+
+    if (!DataTypeMap::hasNormalizableMaps(*cur))
+        return NormalizedMapRefKind::Safe;
+
+    if (typeid_cast<const DataTypeMap *>(cur))
+    {
+        if (leaf_suffix.empty())
+            return NormalizedMapRefKind::DirectMap;
+        if (leaf_suffix == "keys")
+            return NormalizedMapRefKind::MapKeys;
+        if (leaf_suffix.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX) || leaf_suffix.starts_with(DataTypeMap::EXISTS_SUBCOLUMN_PREFIX))
+            return NormalizedMapRefKind::Safe;
+        return NormalizedMapRefKind::NonInvariant;
+    }
+
+    if (leaf_suffix.empty())
+        return NormalizedMapRefKind::TupleWithMap;
+
+    return NormalizedMapRefKind::NonInvariant;
+}
+
+std::optional<size_t> tryResolveTupleElementLiteralPosition(const DataTypeTuple & tuple, const Field & field)
+{
+    if (field.getType() == Field::Types::String)
+        return tuple.tryGetPositionByName(field.safeGet<String>());
+    const size_t size = tuple.getElements().size();
+    if (field.getType() == Field::Types::UInt64)
+    {
+        const UInt64 idx = field.safeGet<UInt64>();
+        if (idx >= 1 && idx <= size)
+            return static_cast<size_t>(idx - 1);
+    }
+    else if (field.getType() == Field::Types::Int64)
+    {
+        const Int64 idx = field.safeGet<Int64>();
+        if (idx >= 1 && static_cast<UInt64>(idx) <= size)
+            return static_cast<size_t>(idx - 1);
+        if (idx < 0 && idx >= -static_cast<Int64>(size))
+            return size - static_cast<size_t>(-idx);
+    }
+    return std::nullopt;
+}
+
+struct PureMapPath
+{
+    NormalizedMapRefKind kind = NormalizedMapRefKind::Safe;
+    DataTypePtr type;
+    String storage_column;
+};
+
+/// Resolves a pure column / `ALIAS` / 2-arg `tupleElement` path AST to its `NormalizedMapRefKind`,
+/// resulting type, and backing storage column (if any). Returns `std::nullopt` for arbitrary expressions.
+std::optional<PureMapPath> tryResolvePureMapPath(
+    const IAST & ast, const ColumnsDescription & columns, NameSet & visiting_aliases)
+{
+    if (const auto * ident = ast.as<ASTIdentifier>())
+    {
+        const auto col = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, ident->name());
+        if (!col)
+            return PureMapPath{NormalizedMapRefKind::Safe, {}, {}};
+        const auto & desc = columns.get(col->getNameInStorage());
+        if (desc.default_desc.kind == ColumnDefaultKind::Alias && desc.default_desc.expression)
+        {
+            if (col->isSubcolumn() || !visiting_aliases.insert(desc.name).second)
+                return std::nullopt;
+            SCOPE_EXIT(visiting_aliases.erase(desc.name));
+            return tryResolvePureMapPath(*desc.default_desc.expression, columns, visiting_aliases);
+        }
+        const auto kind = classifyMapPathType(
+            col->getTypeInStorage(),
+            col->isSubcolumn() ? std::string_view(col->getSubcolumnName()) : std::string_view{});
+        return PureMapPath{kind, col->type, col->getNameInStorage()};
+    }
+
+    if (const auto * func = ast.as<ASTFunction>(); func && func->name == "tupleElement" && func->arguments && func->arguments->children.size() == 2)
+    {
+        const auto base = tryResolvePureMapPath(*func->arguments->children[0], columns, visiting_aliases);
+        if (!base || base->kind != NormalizedMapRefKind::TupleWithMap || !base->type)
+            return std::nullopt;
+        const auto * tuple = typeid_cast<const DataTypeTuple *>(base->type.get());
+        const auto * field = func->arguments->children[1]->as<ASTLiteral>();
+        if (!tuple || tuple->getCustomSerialization() || !field)
+            return std::nullopt;
+
+        const auto pos = tryResolveTupleElementLiteralPosition(*tuple, field->value);
+        if (!pos)
+            return std::nullopt;
+
+        const auto & elem_type = tuple->getElements()[*pos];
+        return PureMapPath{classifyMapPathType(elem_type, {}), elem_type, base->storage_column};
+    }
+
+    return std::nullopt;
+}
+
+/// Validates that `ast` only references eligible `map_normalize_keys` `Map` columns through operations
+/// invariant under canonical key sorting and keep-first deduplication (`m[k]`, `mapContains`,
+/// `mapContainsKey`, `has(mapKeys(m), k)` / `has(m.keys, k)`, and `.key_*` / `.exists_*` subcolumns).
+void checkNormalizedMapKeysInvariantExpression(
+    const IAST * ast,
+    const ColumnsDescription & columns,
+    std::string_view clause_name,
+    NameSet & visiting_columns)
+{
+    if (!ast)
+        return;
+    checkStackSize();
+
+    auto check_column_default_expr = [&](const String & storage_column)
+    {
+        if (storage_column.empty() || !columns.has(storage_column))
+            return;
+        const auto & desc = columns.get(storage_column);
+        if (desc.default_desc.expression && visiting_columns.insert(desc.name).second)
+        {
+            SCOPE_EXIT(visiting_columns.erase(desc.name));
+            checkNormalizedMapKeysInvariantExpression(desc.default_desc.expression.get(), columns, clause_name, visiting_columns);
+        }
+    };
+
+    if (const auto * func = ast->as<ASTFunction>())
+    {
+        if (func->arguments && func->arguments->children.size() == 2)
+        {
+            const auto & first_arg = *func->arguments->children[0];
+            if (func->name == "arrayElement" || func->name == "mapContains" || func->name == "mapContainsKey")
+            {
+                NameSet alias_guard;
+                const auto path = tryResolvePureMapPath(first_arg, columns, alias_guard);
+                if (path && path->kind == NormalizedMapRefKind::DirectMap)
+                {
+                    check_column_default_expr(path->storage_column);
+                    checkNormalizedMapKeysInvariantExpression(func->arguments->children[1].get(), columns, clause_name, visiting_columns);
+                    return;
+                }
+            }
+            else if (func->name == "has")
+            {
+                std::optional<PureMapPath> resolved;
+                NameSet alias_guard;
+                if (const auto path = tryResolvePureMapPath(first_arg, columns, alias_guard);
+                    path && path->kind == NormalizedMapRefKind::MapKeys)
+                {
+                    resolved = path;
+                }
+                else if (const auto * keys_fn = first_arg.as<ASTFunction>();
+                    keys_fn && keys_fn->name == "mapKeys" && keys_fn->arguments && keys_fn->arguments->children.size() == 1)
+                {
+                    NameSet inner_guard;
+                    if (const auto inner = tryResolvePureMapPath(*keys_fn->arguments->children[0], columns, inner_guard);
+                        inner && inner->kind == NormalizedMapRefKind::DirectMap)
+                        resolved = inner;
+                }
+                if (resolved)
+                {
+                    check_column_default_expr(resolved->storage_column);
+                    checkNormalizedMapKeysInvariantExpression(func->arguments->children[1].get(), columns, clause_name, visiting_columns);
+                    return;
+                }
+            }
+            else if (func->name == "tupleElement")
+            {
+                NameSet alias_guard;
+                if (const auto path = tryResolvePureMapPath(*func, columns, alias_guard); path && path->kind == NormalizedMapRefKind::Safe)
+                {
+                    check_column_default_expr(path->storage_column);
+                    checkNormalizedMapKeysInvariantExpression(func->arguments->children[1].get(), columns, clause_name, visiting_columns);
+                    return;
+                }
+            }
+        }
+
+        for (const auto & child : func->children)
+            checkNormalizedMapKeysInvariantExpression(child.get(), columns, clause_name, visiting_columns);
+        return;
+    }
+
+    if (const auto * ident = ast->as<ASTIdentifier>())
+    {
+        const auto col = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, ident->name());
+        if (!col)
+            return;
+
+        const auto & desc = columns.get(col->getNameInStorage());
+        const auto kind = classifyMapPathType(
+            col->getTypeInStorage(),
+            col->isSubcolumn() ? std::string_view(col->getSubcolumnName()) : std::string_view{});
+        if (desc.default_desc.kind == ColumnDefaultKind::Alias && desc.default_desc.expression)
+        {
+            if (col->isSubcolumn() && kind == NormalizedMapRefKind::Safe)
+            {
+                NameSet alias_guard;
+                if (const auto base = tryResolvePureMapPath(*desc.default_desc.expression, columns, alias_guard);
+                    base && (base->kind == NormalizedMapRefKind::DirectMap || base->kind == NormalizedMapRefKind::TupleWithMap))
+                {
+                    check_column_default_expr(base->storage_column);
+                    return;
+                }
+            }
+            check_column_default_expr(desc.name);
+            return;
+        }
+        check_column_default_expr(desc.name);
+
+        if (kind != NormalizedMapRefKind::Safe)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "{} cannot reference `map_normalize_keys` `Map` column `{}` except through key lookup (`m[k]`) or key presence (`mapContains`/`mapContainsKey`)",
+                clause_name, ident->name());
+        return;
+    }
+
+    for (const auto & child : ast->children)
+        checkNormalizedMapKeysInvariantExpression(child.get(), columns, clause_name, visiting_columns);
+}
+}
+
+void MergeTreeData::checkNormalizedMapKeysProperties(
+    const StorageInMemoryMetadata & metadata, const MergeTreeSettings & effective_settings, const ContextPtr & local_context)
+{
+    for (const auto & projection : metadata.projections)
+    {
+        if (projection.settings_changes.empty())
+            continue;
+        MergeTreeSettings projection_settings(effective_settings);
+        projection_settings.applyChanges(projection.settings_changes, local_context, /*is_loading_from_existing_metadata=*/true);
+        if (hasNormalizedMapKeys(projection_settings) && !hasNormalizedMapKeys(effective_settings))
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "PROJECTION `{}` cannot enable `map_normalize_keys` independently",
+                projection.name);
+        if (hasNormalizedMapKeys(projection_settings)
+            && projection_settings[MergeTreeSetting::serialization_info_version] != MergeTreeSerializationInfoVersion::WITH_TYPES)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "PROJECTION `{}` with `map_normalize_keys` requires `serialization_info_version = 'with_types'`",
+                projection.name);
+    }
+
+    if (!hasNormalizedMapKeys(effective_settings))
+        return;
+
+    if (effective_settings[MergeTreeSetting::serialization_info_version] != MergeTreeSerializationInfoVersion::WITH_TYPES)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting 'map_normalize_keys' requires serialization_info_version = 'with_types'");
+
+    NameSet visiting_columns;
+    auto check_ast = [&](const ASTPtr & ast, std::string_view clause)
+    {
+        checkNormalizedMapKeysInvariantExpression(ast.get(), metadata.columns, clause, visiting_columns);
+    };
+
+    check_ast(metadata.partition_key.expression_list_ast, "PARTITION BY");
+    check_ast(metadata.sorting_key.expression_list_ast, "ORDER BY");
+    check_ast(metadata.primary_key.expression_list_ast, "PRIMARY KEY");
+    check_ast(metadata.unique_key.expression_list_ast, "UNIQUE KEY");
+    check_ast(metadata.sampling_key.expression_list_ast, "SAMPLE BY");
+
+    for (const auto & index : metadata.secondary_indices)
+        check_ast(index.expression_list_ast, "INDEX");
+
+    for (const auto & projection : metadata.projections)
+    {
+        check_ast(projection.query_ast ? projection.query_ast : projection.definition_ast, "PROJECTION");
+        if (projection.metadata)
+        {
+            for (const auto & col : projection.metadata->getColumns().getAllPhysical())
+            {
+                if (DataTypeMap::hasNormalizableMaps(*col.type))
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "PROJECTION `{}` cannot physically store `map_normalize_keys` `Map` column `{}` (omit the `Map` column or use an aggregate projection over scalar key lookups `m[k]`)",
+                        projection.name, col.name);
+            }
+        }
+    }
+
+    auto check_ttl = [&](const TTLDescription & ttl)
+    {
+        check_ast(ttl.expression_ast, "TTL");
+        check_ast(ttl.where_expression_ast, "TTL WHERE");
+        for (const auto & set_part : ttl.set_parts)
+        {
+            if (const auto col = metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, set_part.column_name);
+                col && classifyMapPathType(col->getTypeInStorage(), col->isSubcolumn() ? std::string_view(col->getSubcolumnName()) : std::string_view{}) != NormalizedMapRefKind::Safe)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "TTL GROUP BY SET cannot assign `map_normalize_keys` `Map` column `{}`", set_part.column_name);
+        }
+        for (const auto & key_name : ttl.group_by_keys)
+        {
+            if (const auto col = metadata.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, key_name);
+                col && classifyMapPathType(col->getTypeInStorage(), col->isSubcolumn() ? std::string_view(col->getSubcolumnName()) : std::string_view{}) != NormalizedMapRefKind::Safe)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "TTL GROUP BY cannot reference `map_normalize_keys` `Map` column `{}`", key_name);
+        }
+    };
+    if (metadata.table_ttl.definition_ast)
+    {
+        for (const auto & child : metadata.table_ttl.definition_ast->children)
+        {
+            if (const auto * ttl_elem = child->as<ASTTTLElement>())
+                for (const auto & assign : ttl_elem->group_by_assignments)
+                    check_ast(assign, "TTL GROUP BY SET");
+        }
+    }
+    check_ttl(metadata.table_ttl.rows_ttl);
+    for (const auto & ttl : metadata.table_ttl.rows_where_ttl)
+        check_ttl(ttl);
+    for (const auto & ttl : metadata.table_ttl.group_by_ttl)
+        check_ttl(ttl);
+    for (const auto & ttl : metadata.table_ttl.move_ttl)
+        check_ttl(ttl);
+    for (const auto & ttl : metadata.table_ttl.recompression_ttl)
+        check_ttl(ttl);
+    for (const auto & [_, ttl] : metadata.column_ttls_by_name)
+        check_ttl(ttl);
+
+    for (const auto & constraint_ast : metadata.constraints.getConstraints())
+    {
+        if (const auto * constraint = constraint_ast->as<ASTConstraintDeclaration>())
+            checkNormalizedMapKeysInvariantExpression(constraint->expr, metadata.columns, "CONSTRAINT", visiting_columns);
+    }
 }
 
 void MergeTreeData::checkProperties(
@@ -2174,6 +2562,7 @@ void MergeTreeData::checkMetadataProperties(
         /*allow_empty_sorting_key=*/false,
         allow_nullable_key,
         local_context);
+    checkNormalizedMapKeysProperties(new_metadata, *getSettings(), local_context ? local_context : getContext());
 }
 
 void MergeTreeData::setProperties(
@@ -2195,6 +2584,11 @@ void MergeTreeData::setProperties(
         false,
         allow_nullable_key,
         local_context);
+    /// Always enforce `map_normalize_keys` invariants, even on stored definitions:
+    /// an existing table without an explicit `map_normalize_keys` clause can inherit
+    /// `map_normalize_keys = true` from server `<merge_tree>` defaults on reload, which
+    /// would otherwise corrupt partition pruning or key/index/projection invariants.
+    checkNormalizedMapKeysProperties(new_metadata, *getSettings(), local_context ? local_context : getContext());
 
     {
         /// Publish the new metadata and clear the cache of effective sorting keys atomically.
@@ -7197,9 +7591,14 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     }
                     if (const auto * map = typeid_cast<const DataTypeMap *>(unwrapped))
                     {
-                        if (!rest.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX))
+                        std::string_view map_prefix;
+                        if (rest.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX))
+                            map_prefix = DataTypeMap::KEY_SUBCOLUMN_PREFIX;
+                        else if (rest.starts_with(DataTypeMap::EXISTS_SUBCOLUMN_PREFIX))
+                            map_prefix = DataTypeMap::EXISTS_SUBCOLUMN_PREFIX;
+                        else
                             return false;
-                        /// A key subcolumn `key_k` is resolved only as a whole: the name `key_k.x` is the key `k.x`, never
+                        /// A key/exists subcolumn `key_k` / `exists_k` is resolved only as a whole: the name `key_k.x` is the key `k.x`, never
                         /// a subcolumn `x` of the value of the key `k`. The text of a key of these types has no dots, so
                         /// neither the names under the name nor the name itself, if it has a dot, can be a key, and the
                         /// name is resolved only if it parses as a key (`key_label` and `key_5.label` are no keys of a
@@ -7209,7 +7608,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                         DataTypePtr key_type = removeLowCardinalityAndNullable(map->getKeyType());
                         auto may_be_key_name = [&](const String & key_name)
                         {
-                            String subcolumn_name = String(DataTypeMap::KEY_SUBCOLUMN_PREFIX) + key_name;
+                            String subcolumn_name = String(map_prefix) + key_name;
                             return (!only_deeper && subcolumn_name == rest) || subcolumn_name.starts_with(String(rest) + ".");
                         };
                         if (const auto * enum8 = typeid_cast<const DataTypeEnum8 *>(key_type.get()))
@@ -7344,7 +7743,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                             else
                                 return;
                         }
-                        if (!rest.empty() && !rest.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX))
+                        if (!rest.empty()
+                            && !rest.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX)
+                            && !rest.starts_with(DataTypeMap::EXISTS_SUBCOLUMN_PREFIX))
                             return;
                     }
                     const IDataType * unwrapped = subcolumn_type.get();
@@ -8423,6 +8824,21 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         }
     }
 
+    checkNormalizedMapKeysProperties(new_metadata, *alter_effective_settings, local_context);
+    /// Turning `map_normalize_keys` on for an existing table that already has a `MATERIALIZED` column
+    /// depending on a `Map` through a non-invariant expression (e.g. `length(m)` or `mapKeys(m)[1]`)
+    /// would cause subsequent merges/mutations to normalize `m` while leaving already-materialized rows
+    /// computed from pre-normalization `m`.
+    if (!hasNormalizedMapKeys(*getSettings()) && hasNormalizedMapKeys(*alter_effective_settings))
+    {
+        NameSet visiting_columns;
+        for (const auto & col : new_metadata.columns)
+        {
+            if (col.default_desc.kind == ColumnDefaultKind::Materialized && col.default_desc.expression)
+                checkNormalizedMapKeysInvariantExpression(
+                    col.default_desc.expression.get(), new_metadata.columns, "Enabling `map_normalize_keys` on table with MATERIALIZED column", visiting_columns);
+        }
+    }
     /// Not in `checkProperties`, which also runs when a replica applies an already committed ALTER.
     if (!is_secondary_replay)
         checkLossyCodecOnLowCardinality(new_metadata.columns);
@@ -17723,6 +18139,7 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::createE
         (*settings)[MergeTreeSetting::nullable_serialization_version],
         (*settings)[MergeTreeSetting::map_serialization_version],
         (*settings)[MergeTreeSetting::propagate_types_serialization_versions_to_nested_types],
+        (*settings)[MergeTreeSetting::map_normalize_keys],
     };
 
     new_data_part->setColumns(columns, SerializationInfoByName{info_settings}, metadata_snapshot->getMetadataVersion());

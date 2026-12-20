@@ -1,7 +1,8 @@
 #include <Analyzer/Passes/FunctionToSubcolumnsPass.h>
 #include <DataTypes/IDataType.h>
-#include <DataTypes/DataTypeString.h>
 
+#include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -9,6 +10,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeVariant.h>
+#include <DataTypes/hasNullable.h>
 #include <DataTypes/DataTypeQBit.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeFunction.h>
@@ -38,7 +40,6 @@
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
-#include <Analyzer/Identifier.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/LambdaNode.h>
 #include <Analyzer/JoinNode.h>
@@ -50,16 +51,23 @@
 
 #include <Planner/PlannerJoinTree.h>
 
+#include <Common/NaNUtils.h>
 #include <Common/SipHash.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
+#include <Formats/FormatSettings.h>
+#include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
 #include <boost/algorithm/string/predicate.hpp>
 
+#include <algorithm>
+#include <functional>
+#include <span>
 #include <stack>
+#include <string_view>
 
 
 namespace DB
@@ -72,6 +80,7 @@ namespace Setting
     extern const SettingsBool json_type_escape_dots_in_keys;
     extern const SettingsBool join_use_nulls;
     extern const SettingsBool optimize_functions_to_subcolumns;
+    extern const SettingsBool optimize_use_projections;
 }
 
 namespace
@@ -84,6 +93,7 @@ struct SubcolumnSupportAnswers
     std::optional<bool> tuple_element_only;
     std::optional<bool> map_keys_and_values;
     std::optional<bool> bucketed_map_serialization;
+    std::optional<bool> normalized_map_keys;
 };
 
 using SubcolumnSupportCache = std::unordered_map<const IStorage *, SubcolumnSupportAnswers>;
@@ -92,8 +102,48 @@ SubcolumnSupportAnswers & getSubcolumnSupportAnswers(const IStorage & storage, S
 {
     auto it = cache.find(&storage);
     if (it == cache.end())
-        it = cache.emplace(&storage, SubcolumnSupportAnswers{storage.supportsOptimizationToSubcolumns(), std::nullopt, std::nullopt, std::nullopt}).first;
+        it = cache.emplace(
+            &storage,
+            SubcolumnSupportAnswers{storage.supportsOptimizationToSubcolumns(), std::nullopt, std::nullopt, std::nullopt, std::nullopt}).first;
     return it->second;
+}
+
+bool getStorageBucketedMapSerialization(const IStorage & storage, SubcolumnSupportCache & cache)
+{
+    auto & answers = getSubcolumnSupportAnswers(storage, cache);
+    if (!answers.bucketed_map_serialization)
+        answers.bucketed_map_serialization = storage.hasBucketedMapSerialization();
+    return *answers.bucketed_map_serialization;
+}
+
+bool getStorageNormalizedMapKeys(const IStorage & storage, SubcolumnSupportCache & cache)
+{
+    auto & answers = getSubcolumnSupportAnswers(storage, cache);
+    if (!answers.normalized_map_keys)
+        answers.normalized_map_keys = storage.hasNormalizedMapKeys();
+    return *answers.normalized_map_keys;
+}
+
+bool typeContainsAnyMap(const IDataType & type)
+{
+    if (isMap(type))
+        return true;
+    for (size_t i = 0; i < type.getNumberOfChildren(); ++i)
+    {
+        if (typeContainsAnyMap(*type.getChild(i)))
+            return true;
+    }
+    return false;
+}
+
+bool columnsContainAnyMap(const ColumnsDescription & columns)
+{
+    for (const auto & column : columns)
+    {
+        if (typeContainsAnyMap(*column.type))
+            return true;
+    }
+    return false;
 }
 
 struct ColumnContext
@@ -188,6 +238,17 @@ struct IdentifiersToOptimize
     /// can be rewritten inside WHERE/PREWHERE.
     ColumnInSourceSet filter_only;
 
+    /// Map or enclosing Tuple paths materialized as whole values (via plain `ColumnNode`
+    /// or `tupleElement` producing a `Map`/enclosing `Tuple`), for which non-filter
+    /// `.key_*`/`.exists_*` rewrites must be suppressed to preserve `GROUP BY` matching
+    /// and avoid double-reading the full `Map` alongside its subcolumns.
+    ColumnInSourceSet blocked_normalized_map_paths;
+
+    /// `Map` `.key_*` / `.exists_*` subcolumns that appear directly in primary, partition,
+    /// sorting, sampling, or skip-index expressions. Rewriting `m['k']` -> `m.key_<k>` in
+    /// `WHERE`/`PREWHERE` lets those indexes prune granules even on `basic` parts.
+    ColumnInSourceSet indexed_map_subcolumns;
+
     [[nodiscard]] bool empty() const { return everywhere.empty() && filter_only.empty(); }
 };
 
@@ -240,7 +301,7 @@ using ChainedNodeToSubcolumnTransformer = std::function<void(
     std::vector<FunctionNode *> & intermediate_functions)>;
 
 /// Before columns to substream optimization, we need to make sure, that column with such name as substream does not exists, otherwise the optimize will use it instead of substream.
-bool sourceHasColumn(QueryTreeNodePtr column_source, const String & column_name)
+bool sourceHasColumn(const QueryTreeNodePtr & column_source, const String & column_name)
 {
     auto storage_snapshot = getStorageSnapshotForColumnSource(column_source);
     if (!storage_snapshot)
@@ -255,15 +316,13 @@ bool sourceHasColumn(QueryTreeNodePtr column_source, const String & column_name)
 /// so the rewrite must not fire.
 bool sourceHasColumnCaseInsensitive(const QueryTreeNodePtr & column_source, const String & column_name)
 {
-    auto storage_snapshot = getStorageSnapshotForColumnSource(column_source);
-    if (!storage_snapshot)
+    auto snapshot = getStorageSnapshotForColumnSource(column_source);
+    if (!snapshot)
         return false;
-
-    for (const auto & column : storage_snapshot->getColumns(GetColumnsOptions::All))
-        if (boost::iequals(column.name, column_name))
-            return true;
-
-    return false;
+    return std::ranges::any_of(snapshot->getColumns(GetColumnsOptions::All), [&](const auto & column)
+    {
+        return boost::iequals(column.name, column_name);
+    });
 }
 
 using SubcolumnPredicate = std::function<bool(const ISerialization::SubstreamPath &)>;
@@ -380,15 +439,24 @@ void optimizeFunctionEmpty(QueryTreeNodePtr &, FunctionNode & function_node, Col
 
 void optimizeFunctionArrayElementForMap(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
 {
-    /// Replace `m['key']` (which is internally `arrayElement(m, 'key')`) with the subcolumn `m.key_<serialized_key>`.
+    /// On `map_normalize_keys` tables, normalizable `Map` lookups go exclusively through
+    /// `tryResolveNormalizedMapRead` (which verifies physical leaves and regular-subcolumn shadowing).
+    /// Non-normalizable Maps (e.g. `Map(Dynamic, V)`) or non-Tuple nested Maps (e.g. `JSON` typed paths)
+    /// may still use the bucketed rewrite if `with_buckets` is enabled.
+    if (const auto storage = getStorageForColumnSource(ctx.column_source);
+        storage && getStorageNormalizedMapKeys(*storage, ctx.subcolumn_support_cache)
+        && (DataTypeMap::hasNormalizableMaps(*ctx.column.type)
+            || !getStorageBucketedMapSerialization(*storage, ctx.subcolumn_support_cache)))
+        return;
 
+    /// Replace `m['key']` (which is internally `arrayElement(m, 'key')`) with the subcolumn `m.key_<serialized_key>`.
     auto & function_arguments_nodes = function_node.getArguments().getNodes();
     if (function_arguments_nodes.size() != 2)
         return;
 
     /// The key must be a compile-time constant — dynamic key lookups cannot be rewritten to a fixed subcolumn.
     const auto * second_argument_constant_node = function_arguments_nodes[1]->as<ConstantNode>();
-    if (!second_argument_constant_node)
+    if (!second_argument_constant_node || second_argument_constant_node->isMasked())
         return;
 
     const auto & data_type_map = assert_cast<const DataTypeMap &>(*ctx.column.type);
@@ -542,6 +610,433 @@ bool tupleElementNameIsOrdinalOnly(const QueryTreeNodePtr & column_source, const
         return false;
 
     return !getSubcolumnSupportAnswers(*storage, cache).all_transformers;
+}
+
+std::string_view normalizedMapSubcolumnPrefix(const String & function_name)
+{
+    if (function_name == "arrayElement")
+        return DataTypeMap::KEY_SUBCOLUMN_PREFIX;
+    /// Lookup returns the value's default for a missing key; only `exists_<key>` distinguishes absence.
+    if (function_name == "mapContainsKey")
+        return DataTypeMap::EXISTS_SUBCOLUMN_PREFIX;
+    return {};
+}
+
+bool canFlattenNormalizedMapTupleElement(
+    const DataTypeTuple & tuple, const String & element, const StorageSnapshot & snapshot, const String & path)
+{
+    auto has_dotted_prefix = [](std::string_view value, std::string_view prefix)
+    {
+        return value.size() > prefix.size() && value[prefix.size()] == '.'
+            && boost::iequals(value.substr(0, prefix.size()), prefix);
+    };
+    /// A top-level column can shadow this path, and dotted siblings can change which Tuple
+    /// element owns a longer path (e.g. `a` vs. `a.key_foo`). Neither is safe to flatten.
+    return !snapshot.tryGetColumn(GetColumnsOptions::All, path) && std::ranges::none_of(tuple.getElementNames(), [&](const String & sibling)
+    {
+        return sibling != element && (has_dotted_prefix(sibling, element) || has_dotted_prefix(element, sibling));
+    });
+}
+
+/// Resolve explicit `tupleElement` calls in expression order, using the same name/ordinal rules
+/// as the ordinary Tuple rewrite. A directly referenced Map needs no peeling.
+template <typename FunctionNodePtr>
+std::optional<NameAndTypePair> peelNormalizedMapTupleElements(
+    NameAndTypePair column, std::span<FunctionNodePtr const> intermediates, const IStorage & storage)
+{
+    for (auto it = intermediates.rbegin(); it != intermediates.rend(); ++it)
+    {
+        const auto & function = **it;
+        const auto & args = function.getArguments().getNodes();
+        const auto * tuple = typeid_cast<const DataTypeTuple *>(column.type.get());
+        if (!tuple || tuple->getCustomSerialization() || function.getFunctionName() != "tupleElement" || args.size() != 2)
+            return {};
+
+        const auto * constant = args[1]->template as<ConstantNode>();
+        if (!constant || constant->isMasked() || (!tuple->hasExplicitNames() && !storage.supportsOptimizationToSubcolumns()))
+            return {};
+        auto element_name = getElementSubcolumnName(constant->getValue(), *tuple);
+        if (!element_name)
+            return {};
+        auto pos = tuple->tryGetPositionByName(*element_name);
+        if (!pos)
+            return {};
+
+        column.name.push_back('.');
+        column.name += *element_name;
+        column.type = tuple->getElement(*pos);
+    }
+    return column;
+}
+
+bool canOptimizeMapReadInFilterOnly(
+    const IStorage * storage, const String & function_name, bool subcolumn_is_indexed, SubcolumnSupportCache & cache)
+{
+    if (!storage)
+        return false;
+    /// `exists_<k>` skips `values` I/O even on `basic` parts, so filter-only PREWHERE is always a win.
+    if (function_name == "mapContainsKey")
+        return true;
+    /// On `basic` parts, `key_<k>` reads the entire `Map`; rewriting it in `filter_only` alongside a
+    /// full `Map` read in `SELECT` would read the full `Map` twice across `PREWHERE` and `main`,
+    /// unless an explicit index exists on `key_<k>` itself (where granule pruning dominates).
+    /// On `with_buckets` parts, `key_<k>` reads only a single bucket, so `filter_only` is beneficial.
+    if (function_name == "arrayElement")
+        return subcolumn_is_indexed || getStorageBucketedMapSerialization(*storage, cache);
+    return false;
+}
+
+/// True iff `column_name` resolves to a physical `Map` `key_<k>` or `exists_<k>` leaf subcolumn
+/// (at top level or inside plain `Tuple` columns). Indexes and projections defined directly on
+/// `m.key_<k>` / `m.exists_<k>` benefit from rewriting `m['k']` -> `m.key_<k>` and
+/// `mapContains(m, 'k')` -> `m.exists_<k>`, so they must not block optimization of ancestor `m`.
+bool isMapKeyOrExistsSubcolumn(const ColumnsDescription & columns, const String & column_name)
+{
+    const auto resolved = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
+    if (!resolved || !resolved->isSubcolumn())
+        return false;
+
+    const String subcolumn_name = resolved->getSubcolumnName();
+    std::string_view remaining = subcolumn_name;
+    const IDataType * type = resolved->getTypeInStorage().get();
+    while (!remaining.empty())
+    {
+        if (isMap(*type))
+            return remaining.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX)
+                || remaining.starts_with(DataTypeMap::EXISTS_SUBCOLUMN_PREFIX);
+
+        const auto * tuple = typeid_cast<const DataTypeTuple *>(type);
+        if (!tuple || tuple->getCustomSerialization())
+            return false;
+
+        const auto & names = tuple->getElementNames();
+        const auto element = std::ranges::find_if(names, [&](const String & name)
+        {
+            return remaining.starts_with(name) && (remaining.size() == name.size() || remaining[name.size()] == '.');
+        });
+        if (element == names.end())
+            return false;
+
+        type = tuple->getElement(element - names.begin()).get();
+        remaining.remove_prefix(std::min(remaining.size(), element->size() + 1));
+    }
+    return false;
+}
+
+bool fieldContainsNaN(const Field & field)
+{
+    switch (field.getType())
+    {
+        case Field::Types::Float64:
+            return isNaN(field.safeGet<Float64>());
+        case Field::Types::Tuple:
+            return std::ranges::any_of(field.safeGet<Tuple>(), fieldContainsNaN);
+        case Field::Types::Array:
+            return std::ranges::any_of(field.safeGet<Array>(), fieldContainsNaN);
+        case Field::Types::Map:
+            return std::ranges::any_of(field.safeGet<Map>(), fieldContainsNaN);
+        default:
+            return false;
+    }
+}
+
+std::optional<String> tryEncodeMapKeySubcolumnSuffix(
+    const DataTypePtr & map_key_type, const ConstantNode & key_node, const String & function_name)
+{
+    const Field & raw_value = key_node.getValue();
+    if (raw_value.isNull() || fieldContainsNaN(raw_value))
+        return {};
+
+    const DataTypePtr raw_type = removeNullable(removeLowCardinality(key_node.getResultType()));
+    const DataTypePtr base_key_type = removeLowCardinality(map_key_type);
+
+    /// Fast path for plain `String` keys: the raw bytes are the exact subcolumn suffix
+    /// (matching `DataTypeMap::getDynamicSubcolumnData`, including dots, NULs, and empty keys).
+    /// Do not rewrite `mapContainsKey` when a `FixedString` needle meets a `String` key: depending
+    /// on `Nullable`/`LowCardinality` wrappers, `has` may cast `FixedString` to `String` (stripping
+    /// trailing zero padding) rather than comparing raw padded bytes.
+    if (isString(map_key_type))
+    {
+        if (raw_value.getType() != Field::Types::String)
+            return {};
+        if (isString(raw_type) || (function_name == "arrayElement" && isFixedString(raw_type)))
+            return raw_value.safeGet<String>();
+        return {};
+    }
+
+    if (!DataTypeMap::isKeyComparable(*map_key_type))
+        return {};
+
+    /// `ConstantNode::getValue` strips runtime type discriminators (`Variant` / `Dynamic` / `Object`),
+    /// so reconstructing the `Field` via `tryInsert` could pick the wrong alternative (e.g. `Bool`
+    /// instead of `UInt8` in `Variant(Bool, UInt8)`). Never rewrite when the key type tree contains
+    /// any runtime-typed leaf.
+    if (hasRuntimeTypedType(map_key_type))
+        return {};
+
+    /// `arrayElement(Map(K, V), k)` only supports string/FixedString, integer, UUID, IPv4/IPv6,
+    /// Date/Date32/DateTime, and Enum keys (`executeMap` throws `ILLEGAL_TYPE_OF_ARGUMENT` on
+    /// Float/Decimal/Tuple/Array/etc.). Never rewrite a call that would throw at runtime.
+    if (function_name == "arrayElement")
+    {
+        const bool supported_by_array_element = isStringOrFixedString(base_key_type)
+            || isInteger(base_key_type) || isUUID(base_key_type) || isIPv4(base_key_type) || isIPv6(base_key_type)
+            || isDate(base_key_type) || isDate32(base_key_type) || isDateTime(base_key_type) || isEnum(base_key_type);
+        if (!supported_by_array_element)
+            return {};
+    }
+
+    /// Convert the constant to `map_key_type` only under the exact coercions accepted by
+    /// `arrayElement` / `mapContainsKey` (`has`): never parse an arbitrary `String` literal
+    /// into a numeric/date/UUID key (except `Enum` name lookup).
+    /// Only permit lossless element-wise conversion for composite (`Tuple` / `Array`) keys when
+    /// every leaf element conversion preserves exact ClickHouse common-type semantics (skipping
+    /// cross-type `Tuple`/`Array` conversions because `tryConvertFieldToType` drops `from_type_hint`
+    /// on recursive children, which could misinterpret `DateTime` timestamps as `Date32` day numbers
+    /// or `Enum` numbers as strings).
+    Field key_field;
+    if (raw_type->equals(*base_key_type))
+    {
+        key_field = raw_value;
+    }
+    else if (function_name == "arrayElement" && isString(base_key_type) && isFixedString(raw_type))
+    {
+        /// `arrayElement` compares `String` / `LowCardinality(String)` keys against `FixedString`
+        /// needles by raw padded bytes. `mapContainsKey` (`has`) casts `FixedString` to `String`
+        /// (stripping trailing zero padding) on `LowCardinality(String)` and `Nullable(FixedString)`
+        /// paths, so cross-type `FixedString` presence checks must not be rewritten.
+        key_field = raw_value;
+    }
+    else if (function_name == "arrayElement" && isFixedString(base_key_type) && isString(raw_type))
+    {
+        /// `arrayElement` compares `FixedString(N)` against `String` by exact byte length without
+        /// zero-padding. `mapContainsKey` (`has`) strips trailing zero padding on `FixedString` keys
+        /// or zero-pads on `LowCardinality(FixedString)`, so do not rewrite it here.
+        const auto & str = raw_value.safeGet<String>();
+        if (str.size() != assert_cast<const DataTypeFixedString &>(*base_key_type).getN())
+            return {};
+        key_field = raw_value;
+    }
+    else if ((isInteger(base_key_type) && isInteger(raw_type))
+        || (isEnum(base_key_type)
+            && (isString(raw_type) || (function_name == "arrayElement" && isFixedString(raw_type))))
+        || (function_name == "mapContainsKey"
+            && ((isNumber(base_key_type) && isNumber(raw_type))
+                || (isDecimal(base_key_type) && (isNumber(raw_type) || isDecimal(raw_type))))))
+    {
+        key_field = tryConvertFieldToType(raw_value, *base_key_type, raw_type.get(), {}, /*strict=*/true);
+        if (key_field.isNull())
+            return {};
+    }
+    else if (function_name == "mapContainsKey"
+        && ((isTuple(base_key_type) && isTuple(raw_type)) || (isArray(base_key_type) && isArray(raw_type))))
+    {
+        /// Convert composite keys element-by-element while forwarding each element's exact source type
+        /// (allowing only exact matches or safe numeric/integer/Decimal coercions without dropping type hints).
+        auto convert_element = [](const auto & self, const Field & src, const DataTypePtr & src_t, const DataTypePtr & dst_t) -> Field
+        {
+            const auto src_base = removeNullable(removeLowCardinality(src_t));
+            const auto dst_base = removeNullable(removeLowCardinality(dst_t));
+            if (src.isNull())
+                return canContainNull(*dst_t) ? Field(Null()) : Field{};
+            if (src_base->equals(*dst_base))
+                return src;
+            if ((isNumber(dst_base) && isNumber(src_base))
+                || (isDecimal(dst_base) && (isNumber(src_base) || isDecimal(src_base))))
+                return tryConvertFieldToType(src, *dst_base, src_base.get(), {}, /*strict=*/true);
+            if (isTuple(dst_base) && isTuple(src_base))
+            {
+                const auto & src_elems = assert_cast<const DataTypeTuple &>(*src_base).getElements();
+                const auto & dst_elems = assert_cast<const DataTypeTuple &>(*dst_base).getElements();
+                const auto & src_tup = src.safeGet<Tuple>();
+                if (src_elems.size() != dst_elems.size() || src_tup.size() != dst_elems.size())
+                    return {};
+                Tuple out(dst_elems.size());
+                for (size_t i = 0; i < dst_elems.size(); ++i)
+                {
+                    out[i] = self(self, src_tup[i], src_elems[i], dst_elems[i]);
+                    if (out[i].isNull() && !src_tup[i].isNull())
+                        return {};
+                }
+                return Field(std::move(out));
+            }
+            if (isArray(dst_base) && isArray(src_base))
+            {
+                const auto & src_elem = assert_cast<const DataTypeArray &>(*src_base).getNestedType();
+                const auto & dst_elem = assert_cast<const DataTypeArray &>(*dst_base).getNestedType();
+                const auto & src_arr = src.safeGet<Array>();
+                Array out(src_arr.size());
+                for (size_t i = 0; i < src_arr.size(); ++i)
+                {
+                    out[i] = self(self, src_arr[i], src_elem, dst_elem);
+                    if (out[i].isNull() && !src_arr[i].isNull())
+                        return {};
+                }
+                return Field(std::move(out));
+            }
+            return {};
+        };
+        key_field = convert_element(convert_element, raw_value, raw_type, base_key_type);
+        if (key_field.isNull())
+            return {};
+    }
+    else
+    {
+        return {};
+    }
+
+    auto expected_key_col = map_key_type->createColumn();
+    if (!expected_key_col->tryInsert(key_field))
+        return {};
+
+    WriteBufferFromOwnString write_buf;
+    const auto key_ser = map_key_type->getDefaultSerialization();
+    key_ser->serializeText(*expected_key_col, 0, write_buf, FormatSettings{});
+    String suffix = write_buf.str();
+
+    /// Verify lossless round-trip through `DataTypeMap::getDynamicSubcolumnData`'s text parser.
+    auto parsed_key_col = map_key_type->createColumn();
+    ReadBufferFromString read_buf(suffix);
+    if (!key_ser->tryDeserializeWholeText(*parsed_key_col, read_buf, FormatSettings{}) || !read_buf.eof())
+        return {};
+    if (expected_key_col->compareAt(0, 0, *parsed_key_col, 1) != 0)
+        return {};
+
+    return suffix;
+}
+
+/// Check the storage path even after peeling: the base `ColumnNode` can itself name a subcolumn.
+/// Only plain Tuple elements can lead to a nested `map_normalize_keys` / `with_buckets` leaf,
+/// not subcolumns of other types.
+std::optional<NameAndTypePair> resolveNormalizedMapTarget(
+    const StorageSnapshot & snapshot, const NameAndTypePair & column, const String * required_storage_root)
+{
+    if (!isMap(column.type) || !DataTypeMap::hasNormalizableMaps(*column.type))
+        return {};
+    /// Use the snapshot's storage name and type, not a split at the first dot: even a root can contain dots.
+    auto target = snapshot.tryGetColumn(GetColumnsOptions(GetColumnsOptions::AllPhysical).withRegularSubcolumns(), column.name);
+    if (!target || !target->type->equals(*column.type))
+        return {};
+    if (required_storage_root && (!target->isSubcolumn() || target->getNameInStorage() != *required_storage_root))
+        return {};
+    if (!target->isSubcolumn())
+        return target;
+
+    String path = target->getNameInStorage();
+    const auto subcolumn_name = target->getSubcolumnName();
+    std::string_view remaining = subcolumn_name;
+    const auto * type = target->getTypeInStorage().get();
+    while (!remaining.empty())
+    {
+        const auto * tuple = typeid_cast<const DataTypeTuple *>(type);
+        if (!tuple || tuple->getCustomSerialization())
+            return {};
+        const auto & names = tuple->getElementNames();
+        /// Match a whole element name: a literal dotted name is allowed when unambiguous.
+        const auto element = std::ranges::find_if(names, [&](const String & name)
+        {
+            return remaining.starts_with(name) && (remaining.size() == name.size() || remaining[name.size()] == '.');
+        });
+        if (element == names.end())
+            return {};
+        path.push_back('.');
+        path += *element;
+        if (!canFlattenNormalizedMapTupleElement(*tuple, *element, snapshot, path))
+            return {};
+        type = tuple->getElement(element - names.begin()).get();
+        remaining.remove_prefix(std::min(remaining.size(), element->size() + 1));
+    }
+    return type->equals(*column.type) ? target : std::nullopt;
+}
+
+struct NormalizedMapRead
+{
+    NameAndTypePair subcolumn;
+    String map_name;
+};
+
+/// Shared by Analyzer and shard Planner: replace a literal lookup or presence check on a physical
+/// comparable-key `Map` (possibly inside a plain `Tuple`) on `map_normalize_keys` or `with_buckets`
+/// tables only if the generated subcolumn name resolves to the same storage root and result type.
+std::optional<NormalizedMapRead> tryResolveNormalizedMapRead(
+    const FunctionNode & function, const ColumnNode & base_column, const TableExpressionNodePtr & source,
+    std::span<FunctionNode * const> intermediates = {},
+    SubcolumnSupportCache * subcolumn_support_cache = nullptr)
+{
+    const auto prefix = normalizedMapSubcolumnPrefix(function.getFunctionName());
+    const auto & args = function.getArguments().getNodes();
+    /// Keep expressions on `ALIAS` columns so the logical column's access check remains in place.
+    if (prefix.empty() || args.size() != 2 || base_column.hasExpression())
+        return {};
+    const auto & base_type = base_column.getColumnType();
+    if (intermediates.empty() ? !isMap(base_type) : !isTuple(base_type))
+        return {};
+    /// Dynamic keys have no fixed subcolumn. Masked constants must not become visible identifiers.
+    const auto * key = args[1]->as<ConstantNode>();
+    if (!key || key->isMasked())
+        return {};
+    const auto storage = getStorageForColumnSource(source);
+    if (!storage)
+        return {};
+    const bool has_normalized = subcolumn_support_cache
+        ? getStorageNormalizedMapKeys(*storage, *subcolumn_support_cache)
+        : storage->hasNormalizedMapKeys();
+    const bool has_bucketed = has_normalized || (subcolumn_support_cache
+        ? getStorageBucketedMapSerialization(*storage, *subcolumn_support_cache)
+        : storage->hasBucketedMapSerialization());
+    if (!has_normalized && !has_bucketed)
+        return {};
+    const auto snapshot = getStorageSnapshotForColumnSource(source);
+    if (!snapshot)
+        return {};
+
+    std::optional<String> required_storage_root;
+    if (!intermediates.empty())
+    {
+        auto base_target = snapshot->tryGetColumn(
+            GetColumnsOptions(GetColumnsOptions::AllPhysical).withRegularSubcolumns(), base_column.getColumnName());
+        if (!base_target)
+            return {};
+        required_storage_root = base_target->getNameInStorage();
+    }
+
+    auto leaf = peelNormalizedMapTupleElements(base_column.getColumn(), intermediates, *storage);
+    if (!leaf)
+        return {};
+    auto target = resolveNormalizedMapTarget(*snapshot, *leaf, required_storage_root ? &*required_storage_root : nullptr);
+    if (!target)
+        return {};
+
+    const auto & map_type = assert_cast<const DataTypeMap &>(*leaf->type);
+    const auto key_suffix = tryEncodeMapKeySubcolumnSuffix(map_type.getKeyType(), *key, function.getFunctionName());
+    if (!key_suffix)
+        return {};
+
+    String name;
+    name.reserve(leaf->name.size() + 1 + prefix.size() + key_suffix->size());
+    name += leaf->name;
+    name.push_back('.');
+    name += prefix;
+    name += *key_suffix;
+    /// Declared columns and regular subcolumns take precedence over generated key names.
+    if (snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withRegularSubcolumns(), name))
+        return {};
+    auto read = snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), name);
+    if (!read || !read->isSubcolumn() || read->getNameInStorage() != target->getNameInStorage())
+        return {};
+    const auto & result_type = function.getResultType();
+    if (!read->type->equals(*result_type))
+    {
+        if (prefix != DataTypeMap::KEY_SUBCOLUMN_PREFIX)
+            return {};
+        /// `arrayElement` strips `LowCardinality` and propagates nullability from its key.
+        auto expected_type = recursiveRemoveLowCardinality(read->type);
+        if (isNullableOrLowCardinalityNullable(args[1]->getResultType()) && expected_type->canBeInsideNullable())
+            expected_type = makeNullable(expected_type);
+        if (!expected_type->equals(*result_type))
+            return {};
+    }
+    return NormalizedMapRead{std::move(*read), std::move(leaf->name)};
 }
 
 template <typename DataType>
@@ -1345,12 +1840,10 @@ bool storageAllowsTransformer(
 {
     auto & answers = getSubcolumnSupportAnswers(storage, cache);
 
-    /// Without buckets the key subcolumn `m.key_<key>` reads the whole Map, so `m['key']` is not rewritten to it.
+    /// With neither buckets nor `map_normalize_keys`, `m.key_<key>` reads the whole Map, so `m['key']` is not rewritten to it.
     if (function_name == "arrayElement" && isMap(type))
     {
-        if (!answers.bucketed_map_serialization)
-            answers.bucketed_map_serialization = storage.hasBucketedMapSerialization();
-        if (!*answers.bucketed_map_serialization)
+        if (!getStorageBucketedMapSerialization(storage, cache) && !getStorageNormalizedMapKeys(storage, cache))
             return false;
     }
 
@@ -1375,25 +1868,53 @@ bool storageRejectsMapSubcolumnsInPrewhere(const QueryTreeNodePtr & column_sourc
         && !storage->supportedPrewhereColumnsIncludeSubcolumns() && storage->supportedPrewhereColumns().has_value();
 }
 
-std::tuple<FunctionNode *, ColumnNode *, TableExpressionNodePtr>
+/// Collect first-argument functions outermost to innermost and find their base column.
+ColumnNode * findBaseColumn(IQueryTreeNode * current, std::vector<FunctionNode *> & intermediates)
+{
+    while (current)
+    {
+        auto * inner = current->as<FunctionNode>();
+        if (!inner)
+            return current->as<ColumnNode>();
+        const auto & arguments = inner->getArguments().getNodes();
+        if (arguments.empty())
+            return nullptr;
+        intermediates.push_back(inner);
+        current = arguments.front().get();
+    }
+    return nullptr;
+}
+
+/// Direct and chained matches must pass the same storage and type checks.
+std::tuple<FunctionNode *, ColumnNode *, TableExpressionNodePtr, std::vector<FunctionNode *>>
 getTypedNodesForOptimization(const QueryTreeNodePtr & node, const ContextPtr & context, SubcolumnSupportCache & subcolumn_support_cache)
 {
     auto * function_node = node->as<FunctionNode>();
     if (!function_node)
         return {};
 
-    auto & function_arguments_nodes = function_node->getArguments().getNodes();
-    if (function_arguments_nodes.empty() || function_arguments_nodes.size() > 2)
+    const auto & arguments = function_node->getArguments().getNodes();
+    if (arguments.empty() || arguments.size() > 2)
         return {};
 
-    auto * first_argument_column_node = function_arguments_nodes.front()->as<ColumnNode>();
+    std::vector<FunctionNode *> intermediates;
+    auto * first_argument_column_node = findBaseColumn(arguments.front().get(), intermediates);
     if (!first_argument_column_node || first_argument_column_node->getColumnName() == "__grouping_set")
         return {};
 
-    /// For ALIAS columns whose body is just another ColumnNode (i.e. `c ALIAS some_storage_column`, maybe chained),
-    /// follow the chain to the underlying storage column and rewrite as if the query had referenced it directly.
     if (first_argument_column_node->hasExpression())
     {
+        /// Never follow a trivial `ALIAS` through a chain: the query must retain the alias grant.
+        if (!intermediates.empty())
+            return {};
+        /// Shard lookups retain the logical column for access checks. Keep aliases on potential
+        /// `map_normalize_keys` leaves intact here too, including a Tuple that wraps such a Map.
+        if (DataTypeMap::hasNormalizableMaps(*first_argument_column_node->getColumnType()))
+        {
+            const auto storage = getStorageForColumnSource(first_argument_column_node->getColumnSource());
+            if (storage && getStorageNormalizedMapKeys(*storage, subcolumn_support_cache))
+                return {};
+        }
         first_argument_column_node = resolveTrivialAliasChain(first_argument_column_node);
         if (!first_argument_column_node)
             return {};
@@ -1405,7 +1926,7 @@ getTypedNodesForOptimization(const QueryTreeNodePtr & node, const ContextPtr & c
     if (!storage || !storage_snapshot)
         return {};
 
-    auto column = first_argument_column_node->getColumn();
+    const auto & column = first_argument_column_node->getColumn();
 
     /// If view source is set we cannot optimize because it doesn't support moving functions to subcolumns.
     /// The storage is replaced to the view source but it happens only after building a query tree and applying passes.
@@ -1421,70 +1942,7 @@ getTypedNodesForOptimization(const QueryTreeNodePtr & node, const ContextPtr & c
     if (!column_in_table || !column_in_table->type->equals(*column.type))
         return {};
 
-    return std::make_tuple(function_node, first_argument_column_node, column_source);
-}
-
-/// Like getTypedNodesForOptimization, but walks through first-argument
-/// function chains to find the underlying ColumnNode.
-/// Returns the outermost function, the underlying column, the table,
-/// and the chain of intermediate function nodes.
-std::tuple<FunctionNode *, ColumnNode *, TableExpressionNodePtr, std::vector<FunctionNode *>>
-getTypedNodesForChainedOptimization(
-    const QueryTreeNodePtr & node, const ContextPtr & context, SubcolumnSupportCache & subcolumn_support_cache)
-{
-    auto * function_node = node->as<FunctionNode>();
-    if (!function_node)
-        return {};
-
-    auto & function_arguments_nodes = function_node->getArguments().getNodes();
-    if (function_arguments_nodes.empty())
-        return {};
-
-    /// Walk through first arguments, collecting intermediate FunctionNodes,
-    /// until we find a ColumnNode.
-    std::vector<FunctionNode *> intermediates;
-    QueryTreeNodePtr current = function_arguments_nodes[0];
-    while (auto * inner_func = current->as<FunctionNode>())
-    {
-        intermediates.push_back(inner_func);
-        auto & inner_args = inner_func->getArguments().getNodes();
-        if (inner_args.empty())
-            return {};
-        current = inner_args[0];
-    }
-
-    /// Must have at least one intermediate (otherwise getTypedNodesForOptimization handles it).
-    if (intermediates.empty())
-        return {};
-
-    auto * first_argument_column_node = current->as<ColumnNode>();
-    if (!first_argument_column_node
-        || first_argument_column_node->getColumnName() == "__grouping_set"
-        || first_argument_column_node->hasExpression())
-        return {};
-
-    auto column_source = first_argument_column_node->getColumnSource();
-    auto storage = getStorageForColumnSource(column_source);
-    auto storage_snapshot = getStorageSnapshotForColumnSource(column_source);
-    if (!storage || !storage_snapshot)
-        return {};
-
-    auto column = first_argument_column_node->getColumn();
-
-    /// Same checks as getTypedNodesForOptimization.
-    auto view_source = context->getViewSource();
-    if (view_source && view_source->getStorageID().getFullNameNotQuoted() == storage->getStorageID().getFullNameNotQuoted())
-        return {};
-
-    if (!storageAllowsTransformer(*storage, *column.type, function_node->getFunctionName(), subcolumn_support_cache)
-        || storage_snapshot->metadata->isVirtualColumn(column.name))
-        return {};
-
-    auto column_in_table = storage_snapshot->tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), column.name);
-    if (!column_in_table || !column_in_table->type->equals(*column.type))
-        return {};
-
-    return {function_node, first_argument_column_node, column_source, std::move(intermediates)};
+    return {function_node, first_argument_column_node, std::move(column_source), std::move(intermediates)};
 }
 
 /// First pass collects info about identifiers to determine which identifiers are allowed to optimize.
@@ -1523,31 +1981,22 @@ public:
         }
 
         /// Skip nodes that are inner parts of an already-matched chained pattern.
-        /// Without this, inner functions in multi-level chains like
-        /// tupleElement(tupleElement(arrayElement(col, N), 'b'), 'c')
-        /// or arrayElement(arrayElement(json, 'a'), 'b')
-        /// would also match node_transformers / chained_node_transformers and
-        /// double-count optimized_identifiers_count for the underlying column.
-        /// This check must be before the single-level match, because the inner
-        /// node may also match a single-level transformer (e.g. arrayElement on
-        /// Object), which would return early and skip this check otherwise.
-        if (chained_pattern_inner_nodes.contains(node.get()))
-            return;
-
-        auto [function_node, first_argument_node, column_source]
-            = getTypedNodesForOptimization(node, getContext(), subcolumn_support_cache);
-        if (function_node && first_argument_node && column_source)
+        /// An enclosing chained match counts this use already, but its ColumnNode still needs visiting.
+        if (auto it = chained_pattern_inner_skip_count.find(node.get()); it != chained_pattern_inner_skip_count.end())
         {
-            enterImpl(*function_node, *first_argument_node, column_source);
+            if (--it->second == 0)
+                chained_pattern_inner_skip_count.erase(it);
             return;
         }
 
-        /// Chained match (e.g. tupleElement over Dynamic through arrayElement).
-        auto [chain_func, chain_col, chain_source, intermediates]
-            = getTypedNodesForChainedOptimization(node, getContext(), subcolumn_support_cache);
-        if (chain_func && chain_col && chain_source)
+        if (const auto * fn = node->as<FunctionNode>(); fn && fn->isAggregationCall())
+            has_aggregation = true;
+
+        auto [function, column, source, intermediates]
+            = getTypedNodesForOptimization(node, getContext(), subcolumn_support_cache);
+        if (function)
         {
-            enterImpl(*chain_func, *chain_col, chain_source, intermediates);
+            enterImpl(*function, *column, source, intermediates);
             return;
         }
 
@@ -1567,6 +2016,7 @@ public:
         {
             if (query_node->isGroupByWithCube() || query_node->isGroupByWithRollup() || query_node->isGroupByWithGroupingSets())
                 can_wrap_result_columns_with_nullable |= getContext()->getSettingsRef()[Setting::group_by_use_nulls];
+            has_aggregation |= query_node->hasGroupBy();
             correlated_columns.enter(query_node->getCorrelatedColumns());
             return;
         }
@@ -1653,10 +2103,68 @@ public:
         /// even for indexed columns, provided ALL optimizable uses of the column are safe.
         /// TODO: handle all subcolumns in index analysis.
 
-        IdentifiersToOptimize result;
-        for (const auto & [identifier, count] : optimized_identifiers_count)
+        auto has_unoptimized_ancestor = [&](const ColumnInSource & identifier)
+        {
+            const auto & name = identifier.column_name;
+            for (const auto & [root, _] : Nested::getAllColumnAndSubcolumnPairs(name))
+            {
+                ColumnInSource parent{identifier.source, String(root)};
+                auto parent_it = identifiers_count.find(parent);
+                if (parent_it == identifiers_count.end())
+                    continue;
+                auto parent_opt = optimized_identifiers_count.find(parent);
+                if (parent_opt == optimized_identifiers_count.end() || parent_opt->second != parent_it->second)
+                    return true;
+            }
+            return false;
+        };
+
+        auto is_key_column = [&](const ColumnInSource & identifier)
         {
             if (all_key_columns.contains(identifier))
+                return true;
+            if (!normalized_map_sources.contains(identifier.source))
+                return false;
+            for (const auto & [root, _] : Nested::getAllColumnAndSubcolumnPairs(identifier.column_name))
+                if (all_key_columns.contains(ColumnInSource{identifier.source, String(root)}))
+                    return true;
+            return false;
+        };
+
+        auto is_projection_column = [&](const ColumnInSource & identifier)
+        {
+            auto check_set = [&](const ColumnInSourceSet & set)
+            {
+                if (set.contains(identifier))
+                    return true;
+                for (const auto & [root, _] : Nested::getAllColumnAndSubcolumnPairs(identifier.column_name))
+                    if (set.contains(ColumnInSource{identifier.source, String(root)}))
+                        return true;
+                return false;
+            };
+            if (check_set(all_normal_projection_columns))
+                return true;
+            if (has_aggregation && check_set(all_aggregate_projection_columns))
+                return true;
+            return false;
+        };
+
+        IdentifiersToOptimize result;
+        result.blocked_normalized_map_paths = materialized_tuple_map_paths;
+        result.indexed_map_subcolumns = indexed_map_subcolumns;
+        for (const auto & [identifier, total_count] : identifiers_count)
+        {
+            auto opt_it = optimized_identifiers_count.find(identifier);
+            if (opt_it == optimized_identifiers_count.end() || opt_it->second != total_count)
+                result.blocked_normalized_map_paths.insert(identifier);
+        }
+
+        for (const auto & [identifier, count] : optimized_identifiers_count)
+        {
+            if (is_projection_column(identifier))
+                continue;
+
+            if (is_key_column(identifier))
             {
                 auto safe_it = optimized_identifiers_index_safe_count.find(identifier);
                 if (safe_it == optimized_identifiers_index_safe_count.end() || safe_it->second != count)
@@ -1670,7 +2178,7 @@ public:
             if (maps_on_storages_rejecting_subcolumns_in_prewhere.contains(identifier) && mustReadWholeMap(identifier))
                 continue;
 
-            if (it->second == count)
+            if (it->second == count && !has_unoptimized_ancestor(identifier))
                 result.everywhere.insert(identifier);
             else if (identifiers_with_filter_optimization.contains(identifier))
                 result.filter_only.insert(identifier);
@@ -1705,6 +2213,9 @@ private:
 
     ColumnInSourceSet all_key_columns;
     ColumnInSourceMap<std::unordered_set<String>> key_subscript_keys;
+    ColumnInSourceSet all_normal_projection_columns;
+    ColumnInSourceSet all_aggregate_projection_columns;
+    ColumnInSourceSet indexed_map_subcolumns;
     ColumnInSourceMap<UInt64> identifiers_count;
     ColumnInSourceMap<UInt64> optimized_identifiers_count;
     /// Counts only uses of transformers from `transformers_safe_with_indexes`.
@@ -1713,6 +2224,8 @@ private:
     /// `transformers_optimize_in_filter_with_full_column` inside WHERE or PREWHERE.
     /// These are optimized even when the column is also read as a full column elsewhere.
     ColumnInSourceSet identifiers_with_filter_optimization;
+    /// Target paths materialized by standalone `tupleElement` calls whose type contains an eligible `Map`.
+    ColumnInSourceSet materialized_tuple_map_paths;
 
     /// Stack tracking whether the current node is inside a WHERE or PREWHERE clause.
     /// One entry per QueryNode depth; true means we are inside WHERE/PREWHERE.
@@ -1723,12 +2236,13 @@ private:
 
     std::unordered_set<const IQueryTreeNode *> processed_sources;
     SubcolumnSupportCache subcolumn_support_cache;
+    std::unordered_set<const IQueryTreeNode *> normalized_map_sources;
     bool can_wrap_result_columns_with_nullable = false;
+    bool has_aggregation = false;
 
-    /// Intermediate function nodes of already-matched chained patterns.
-    /// Prevents double-counting in multi-level chains like
-    /// tupleElement(tupleElement(arrayElement(col, N), 'b'), 'c').
-    std::unordered_set<const IQueryTreeNode *> chained_pattern_inner_nodes;
+    /// Skip one visit per consumed occurrence, not per pointer: a shared intermediate can also
+    /// occur outside the matched chain and must still count in that context.
+    std::unordered_map<const IQueryTreeNode *, size_t> chained_pattern_inner_skip_count;
 
     static void collectKeySubscriptKeys(
         const IAST * ast,
@@ -1769,15 +2283,43 @@ private:
         if (!processed_sources.emplace(column_source.get()).second)
             return;
 
+        const auto & metadata_snapshot = storage_snapshot->metadata;
+        const auto & table_columns = metadata_snapshot->getColumns();
+        const auto storage = getStorageForColumnSource(column_source);
+        const bool has_any_map_column = storage && columnsContainAnyMap(table_columns);
+        const bool normalized_map_storage = has_any_map_column && getStorageNormalizedMapKeys(*storage, subcolumn_support_cache);
+        const bool bucketed_map_storage = has_any_map_column && getStorageBucketedMapSerialization(*storage, subcolumn_support_cache);
+        if (normalized_map_storage)
+            normalized_map_sources.insert(column_source.get());
         auto add_key_columns = [&](const auto & key_columns)
         {
             for (const auto & column_name : key_columns)
-                all_key_columns.insert(makeColumnInSource(column_source, column_name));
+            {
+                const auto col_in_src = makeColumnInSource(column_source, column_name);
+                all_key_columns.insert(col_in_src);
+                if ((normalized_map_storage || bucketed_map_storage) && isMapKeyOrExistsSubcolumn(table_columns, column_name))
+                {
+                    /// Do not add ancestor `Map`/`Tuple` roots for `.key_*`/`.exists_*` index columns:
+                    /// rewriting `m['k']` -> `m.key_<k>` / `mapContains(m, 'k')` -> `m.exists_<k>` is
+                    /// what allows logical queries to match the subcolumn index.
+                    indexed_map_subcolumns.insert(col_in_src);
+                    continue;
+                }
+                if (normalized_map_storage)
+                {
+                    for (const auto & [root, _] : Nested::getAllColumnAndSubcolumnPairs(column_name))
+                        all_key_columns.insert(makeColumnInSource(column_source, String(root)));
+                }
+            }
         };
 
-        const auto & metadata_snapshot = storage_snapshot->metadata;
         add_key_columns(metadata_snapshot->getColumnsRequiredForPrimaryKey());
         add_key_columns(metadata_snapshot->getColumnsRequiredForPartitionKey());
+        if (normalized_map_storage)
+        {
+            add_key_columns(metadata_snapshot->getColumnsRequiredForSortingKey());
+            add_key_columns(metadata_snapshot->getColumnsRequiredForSampling());
+        }
 
         for (const auto & index : metadata_snapshot->getSecondaryIndices())
             add_key_columns(index.expression->getRequiredColumns());
@@ -1793,6 +2335,28 @@ private:
         {
             collectKeySubscriptKeys(index.definition_ast.get(), key_subscript_keys, column_source);
             collectKeySubscriptKeys(index.expression_list_ast.get(), key_subscript_keys, column_source);
+        }
+
+        /// Projections that compute expressions over `m` (e.g. `SELECT id, m['k']` or
+        /// `GROUP BY m['k']`) without storing `m` itself do not match rewritten `m.key_<k>` /
+        /// `m.exists_<k>`. Keep `m` logical when projection optimization can apply (aggregate
+        /// projections only apply to aggregate queries, so non-aggregate queries still optimize `m`).
+        if ((normalized_map_storage || bucketed_map_storage) && getSettings()[Setting::optimize_use_projections])
+        {
+            for (const auto & projection : metadata_snapshot->getProjections())
+            {
+                auto & target_set = projection.type == ProjectionDescription::Type::Aggregate
+                    ? all_aggregate_projection_columns
+                    : all_normal_projection_columns;
+                for (const auto & column_name : projection.getRequiredColumns())
+                {
+                    if (projection.sample_block.has(column_name) || isMapKeyOrExistsSubcolumn(table_columns, column_name))
+                        continue;
+                    target_set.insert(makeColumnInSource(column_source, column_name));
+                    for (const auto & [root, _] : Nested::getAllColumnAndSubcolumnPairs(column_name))
+                        target_set.insert(makeColumnInSource(column_source, String(root)));
+                }
+            }
         }
     }
 
@@ -1812,7 +2376,9 @@ private:
             columns_in_prewhere.insert(qualified_name);
     }
 
-    void enterImpl(const FunctionNode & function_node, const ColumnNode & first_argument_column_node, const QueryTreeNodePtr & column_source)
+    void enterImpl(
+        const FunctionNode & function_node, const ColumnNode & first_argument_column_node,
+        const TableExpressionNodePtr & column_source, std::span<FunctionNode * const> intermediates)
     {
         /// For queries with FINAL converting function to subcolumn may alter
         /// special merging algorithms and produce wrong result of query.
@@ -1820,9 +2386,9 @@ private:
             return;
 
         const auto & column = first_argument_column_node.getColumn();
-        auto qualified_name = makeColumnInSource(column_source, column.name);
+        const auto qualified_name = makeColumnInSource(column_source, column.name);
 
-        if (function_node.getFunctionName() == "distinctJSONPaths"
+        if (intermediates.empty() && function_node.getFunctionName() == "distinctJSONPaths"
             && (query_nodes.empty() || !canOptimizeDistinctJSONPaths(query_nodes.back(), function_node, column_source, getContext())))
             return;
 
@@ -1834,15 +2400,52 @@ private:
         if (correlated_columns.contains(qualified_name))
             return;
 
-        auto transformer_key = std::make_pair(column.type->getTypeId(), function_node.getFunctionName());
-        if (node_transformers.contains(transformer_key))
+        const auto transformer_key = std::make_pair(column.type->getTypeId(), function_node.getFunctionName());
+        const bool in_where_prewhere = !in_where_prewhere_stack.empty() && in_where_prewhere_stack.back();
+        const auto storage = getStorageForColumnSource(column_source);
+
+        if (intermediates.empty())
         {
+            if (!node_transformers.contains(transformer_key))
+                return;
+
+            const bool has_map_in_type = (transformer_key.first == TypeIndex::Map || transformer_key.first == TypeIndex::Tuple)
+                && typeContainsAnyMap(*column.type);
+            const bool normalized_map_storage = has_map_in_type && storage && getStorageNormalizedMapKeys(*storage, subcolumn_support_cache);
+            const bool bucketed_map_storage = has_map_in_type && storage && getStorageBucketedMapSerialization(*storage, subcolumn_support_cache);
+
+            /// On `map_normalize_keys` tables, `arrayElement(m, k)` is only rewritable when `k` is a
+            /// round-trip-safe literal on an eligible physical `Map` leaf. Dynamic keys or ineligible
+            /// `Map` columns must not inflate `optimized_identifiers_count` or `filter_only`.
+            const bool is_map_array_element = transformer_key.first == TypeIndex::Map && transformer_key.second == "arrayElement";
+            const bool is_map_contains_key = transformer_key.first == TypeIndex::Map && transformer_key.second == "mapContainsKey";
+            std::optional<NormalizedMapRead> normalized_read;
+            if ((is_map_array_element || is_map_contains_key) && (normalized_map_storage || bucketed_map_storage))
+                normalized_read = tryResolveNormalizedMapRead(function_node, first_argument_column_node, column_source, {}, &subcolumn_support_cache);
+            if (is_map_array_element && normalized_map_storage
+                && (DataTypeMap::hasNormalizableMaps(*column.type) || !bucketed_map_storage)
+                && !normalized_read)
+                return;
+
+            /// Record standalone `tupleElement` calls that materialize an eligible `Map` (or enclosing `Tuple`)
+            /// so sibling `.key_*`/`.exists_*` lookups do not diverge from `GROUP BY` or double-read the Map.
+            if ((normalized_map_storage || bucketed_map_storage)
+                && transformer_key.first == TypeIndex::Tuple && transformer_key.second == "tupleElement")
+            {
+                const FunctionNode * fn_ptr = &function_node;
+                if (auto elem = peelNormalizedMapTupleElements(column, std::span<const FunctionNode * const>{&fn_ptr, 1}, *storage);
+                    elem && DataTypeMap::hasNormalizableMaps(*elem->type))
+                    materialized_tuple_map_paths.insert(makeColumnInSource(column_source, elem->name));
+            }
+
             if (isMap(column.type) && !maps_on_storages_rejecting_subcolumns_in_prewhere.contains(qualified_name)
                 && storageRejectsMapSubcolumnsInPrewhere(column_source, subcolumn_support_cache))
                 maps_on_storages_rejecting_subcolumns_in_prewhere.insert(qualified_name);
 
             ++optimized_identifiers_count[qualified_name];
-            if (transformers_safe_with_indexes.contains(transformer_key))
+            /// On `map_normalize_keys` tables, `m[k]` may appear in primary/partition/sorting/sampling keys
+            /// and minmax/set skip indexes, which do not recognize `m.key_<k>`. Do not bypass `all_key_columns`.
+            if (transformers_safe_with_indexes.contains(transformer_key) && !(normalized_map_storage && is_map_array_element))
             {
                 bool is_index_safe = true;
                 if (column.type->getTypeId() == TypeIndex::Object && function_node.getFunctionName() == "arrayElement")
@@ -1865,40 +2468,34 @@ private:
                 if (is_index_safe)
                     ++optimized_identifiers_index_safe_count[qualified_name];
             }
-            if (transformers_optimize_in_filter_with_full_column.contains(transformer_key)
-                && !in_where_prewhere_stack.empty() && in_where_prewhere_stack.back()
-                && (!transformers_optimize_only_in_prewhere_with_full_column.contains(transformer_key)
-                    || (!in_prewhere_stack.empty() && in_prewhere_stack.back())))
+            /// Unlike `has(m.keys, key)`, `m.exists_<key>` skips `values` I/O (and reads one bucket on `with_buckets`).
+            /// Conversely, `m.key_<key>` reads the whole `Map` on `basic` parts, so disallow `filter_only` for
+            /// `arrayElement` unless the storage is bucketed or an explicit index exists on `m.key_<key>`.
+            const bool subcolumn_is_indexed = normalized_read
+                && indexed_map_subcolumns.contains(makeColumnInSource(column_source, normalized_read->subcolumn.name));
+            const bool allow_filter_only =
+                (transformers_optimize_in_filter_with_full_column.contains(transformer_key)
+                    && !(is_map_array_element && !bucketed_map_storage && !subcolumn_is_indexed)
+                    && (!transformers_optimize_only_in_prewhere_with_full_column.contains(transformer_key)
+                        || (!in_prewhere_stack.empty() && in_prewhere_stack.back())))
+                || (is_map_contains_key && normalized_read.has_value());
+            if (in_where_prewhere && allow_filter_only)
                 identifiers_with_filter_optimization.insert(qualified_name);
+            return;
         }
-    }
 
-    void enterImpl(
-        const FunctionNode & function_node, const ColumnNode & first_argument_column_node,
-        const QueryTreeNodePtr & column_source, std::vector<FunctionNode *> & intermediates)
-    {
-        if (columnSourceFinalBlocksOptimization(column_source))
+        const auto normalized_map = tryResolveNormalizedMapRead(function_node, first_argument_column_node, column_source, intermediates, &subcolumn_support_cache);
+        if (!normalized_map && !chained_node_transformers.contains(transformer_key))
             return;
 
-        const auto & column = first_argument_column_node.getColumn();
-        auto qualified_name = makeColumnInSource(column_source, column.name);
-
-        /// The same reasoning as for a direct match: a chained rewrite of a correlated column, such as
-        /// `json.a[1].b` into a subcolumn of `json.a`, would leave the subquery's list of correlated
-        /// columns naming a column the subquery no longer reads. Such a rewrite is currently also kept
-        /// away by the use counting - the list of correlated columns is itself a use of the whole
-        /// column - but that is an accident of the counting, so state the invariant here as well.
-        if (correlated_columns.contains(qualified_name))
-            return;
-
-        if (chained_node_transformers.contains({column.type->getTypeId(), function_node.getFunctionName()}))
-        {
-            ++optimized_identifiers_count[qualified_name];
-
-            /// Mark intermediate nodes to prevent double-counting.
-            for (auto * func : intermediates)
-                chained_pattern_inner_nodes.insert(func);
-        }
+        ++optimized_identifiers_count[qualified_name];
+        const bool subcolumn_is_indexed = normalized_map
+            && indexed_map_subcolumns.contains(makeColumnInSource(column_source, normalized_map->subcolumn.name));
+        if (normalized_map && in_where_prewhere
+            && canOptimizeMapReadInFilterOnly(storage.get(), function_node.getFunctionName(), subcolumn_is_indexed, subcolumn_support_cache))
+            identifiers_with_filter_optimization.insert(qualified_name);
+        for (const auto * func : intermediates)
+            ++chained_pattern_inner_skip_count[func];
     }
 };
 
@@ -2042,76 +2639,10 @@ public:
             return;
         }
 
-        /// Direct match: first argument is a ColumnNode.
-        /// Restructured from "if (!match) return" to "if (match) { ... } return"
-        /// so that failed direct matches fall through to the chained match below.
-        auto [function_node, first_argument_column_node, column_source]
+        auto [function, column, source, intermediates]
             = getTypedNodesForOptimization(node, getContext(), subcolumn_support_cache);
-        if (function_node && first_argument_column_node && column_source)
-        {
-            auto column = first_argument_column_node->getColumn();
-            auto qualified_name = makeColumnInSource(column_source, column.name);
-
-            /// The first pass never counts a correlated use, but the identifier can still be in
-            /// `filter_only` because of a use of the same column in the outer query's WHERE.
-            if (correlated_columns.contains(qualified_name))
-                return;
-
-            /// For "filter_only" identifiers, only optimize when inside WHERE/PREWHERE.
-            /// The permission is intentionally scoped to the whole identifier, except
-            /// for transformers that require PREWHERE to avoid introducing an extra read.
-            auto transformer_key = std::make_pair(column.type->getTypeId(), function_node->getFunctionName());
-            bool should_optimize = identifiers_to_optimize.everywhere.contains(qualified_name);
-            if (!should_optimize
-                && identifiers_to_optimize.filter_only.contains(qualified_name)
-                && !in_where_prewhere_stack.empty()
-                && in_where_prewhere_stack.back()
-                && !filter_nodes_not_to_rewrite.back().contains(node.get())
-                && (!transformers_optimize_only_in_prewhere_with_full_column.contains(transformer_key)
-                    || (!in_prewhere_stack.empty() && in_prewhere_stack.back())))
-                should_optimize = true;
-
-            if (!should_optimize)
-                return;
-
-            auto result_type = function_node->getResultType();
-            auto transformer_it = node_transformers.find(transformer_key);
-
-            if (transformer_it != node_transformers.end()
-                && (transformer_it->first.first != TypeIndex::Nullable || !outer_joined_tables.contains(column_source.get())))
-            {
-                ColumnContext ctx{std::move(column), column_source, getContext(), subcolumn_support_cache, correlated_columns.innermostIsCorrelated()};
-                transformer_it->second(node, *function_node, ctx);
-
-                if (!result_type->equals(*node->getResultType()))
-                    node = buildCastFunction(node, result_type, getContext());
-            }
-            return;
-        }
-
-        /// Chained match: first argument is a chain of functions with a ColumnNode at the bottom.
-        auto [chain_func, chain_col, chain_source, intermediates]
-            = getTypedNodesForChainedOptimization(node, getContext(), subcolumn_support_cache);
-        if (chain_func && chain_col && chain_source)
-        {
-            auto column = chain_col->getColumn();
-            auto qualified_name = makeColumnInSource(chain_source, column.name);
-
-            if (correlated_columns.contains(qualified_name) || !identifiers_to_optimize.everywhere.contains(qualified_name))
-                return;
-
-            auto it = chained_node_transformers.find({column.type->getTypeId(), chain_func->getFunctionName()});
-            if (it != chained_node_transformers.end()
-                && (it->first.first != TypeIndex::Nullable || !outer_joined_tables.contains(chain_source.get())))
-            {
-                auto result_type = chain_func->getResultType();
-                ColumnContext ctx{std::move(column), chain_source, getContext(), subcolumn_support_cache};
-                it->second(node, *chain_func, ctx, intermediates);
-
-                if (!result_type->equals(*node->getResultType()))
-                    node = buildCastFunction(node, result_type, getContext());
-            }
-        }
+        if (function)
+            rewrite(node, *function, *column, source, intermediates);
     }
 
     void leaveImpl(const QueryTreeNodePtr & node)
@@ -2130,6 +2661,96 @@ public:
         {
             correlated_columns.leave();
         }
+    }
+
+private:
+    void rewrite(
+        QueryTreeNodePtr & node, FunctionNode & function, const ColumnNode & base_column, const TableExpressionNodePtr & source,
+        std::vector<FunctionNode *> & intermediates)
+    {
+        const auto qualified_name = makeColumnInSource(source, base_column.getColumnName());
+
+        /// The first pass never counts a correlated use, but the identifier can still be in
+        /// `filter_only` because of a use of the same column in the outer query's WHERE.
+        if (correlated_columns.contains(qualified_name))
+            return;
+
+        const bool everywhere = identifiers_to_optimize.everywhere.contains(qualified_name);
+        const bool in_where_prewhere = !in_where_prewhere_stack.empty() && in_where_prewhere_stack.back();
+        if (!everywhere
+            && (!in_where_prewhere
+                || !identifiers_to_optimize.filter_only.contains(qualified_name)
+                || filter_nodes_not_to_rewrite.back().contains(node.get())))
+            return;
+
+        if (auto read = tryResolveNormalizedMapRead(function, base_column, source, intermediates, &subcolumn_support_cache))
+        {
+            const bool subcolumn_is_indexed = identifiers_to_optimize.indexed_map_subcolumns.contains(
+                makeColumnInSource(source, read->subcolumn.name));
+            if (!everywhere
+                && !canOptimizeMapReadInFilterOnly(
+                    getStorageForColumnSource(source).get(), function.getFunctionName(), subcolumn_is_indexed, subcolumn_support_cache))
+                return;
+            if (!in_where_prewhere)
+            {
+                bool blocked = identifiers_to_optimize.blocked_normalized_map_paths.contains(makeColumnInSource(source, read->map_name));
+                if (!blocked)
+                {
+                    for (const auto & [root, _] : Nested::getAllColumnAndSubcolumnPairs(read->map_name))
+                        if (identifiers_to_optimize.blocked_normalized_map_paths.contains(makeColumnInSource(source, String(root))))
+                        {
+                            blocked = true;
+                            break;
+                        }
+                }
+                if (blocked)
+                    return;
+            }
+            auto result_type = function.getResultType();
+            node = std::make_shared<ColumnNode>(std::move(read->subcolumn), source);
+            if (!result_type->equals(*node->getResultType()))
+                node = buildCastFunction(node, result_type, getContext());
+            return;
+        }
+
+        auto column = base_column.getColumn();
+        const auto type = column.type->getTypeId();
+        const auto transformer_key = std::make_pair(type, function.getFunctionName());
+
+        /// For `filter_only` identifiers:
+        ///  * other chained optimizations have no filter-only form;
+        ///  * transformers requiring PREWHERE must only rewrite in PREWHERE;
+        ///  * `basic` Map `arrayElement` must not run in `filter_only` (would double-read the full Map).
+        if (!everywhere
+            && (!intermediates.empty()
+                || (transformers_optimize_only_in_prewhere_with_full_column.contains(transformer_key)
+                    && (in_prewhere_stack.empty() || !in_prewhere_stack.back()))
+                || (type == TypeIndex::Map && function.getFunctionName() == "arrayElement"
+                    && !canOptimizeMapReadInFilterOnly(
+                        getStorageForColumnSource(source).get(), function.getFunctionName(), /*subcolumn_is_indexed=*/false, subcolumn_support_cache))))
+            return;
+
+        if (type == TypeIndex::Nullable && outer_joined_tables.contains(source.get()))
+            return;
+
+        auto result_type = function.getResultType();
+        ColumnContext ctx{std::move(column), source, getContext(), subcolumn_support_cache, correlated_columns.innermostIsCorrelated()};
+        if (intermediates.empty())
+        {
+            auto it = node_transformers.find(transformer_key);
+            if (it == node_transformers.end())
+                return;
+            it->second(node, function, ctx);
+        }
+        else
+        {
+            auto it = chained_node_transformers.find(transformer_key);
+            if (it == chained_node_transformers.end())
+                return;
+            it->second(node, function, ctx, intermediates);
+        }
+        if (!result_type->equals(*node->getResultType()))
+            node = buildCastFunction(node, result_type, getContext());
     }
 };
 
@@ -2191,6 +2812,84 @@ public:
     std::unordered_set<const IQueryTreeNode *> outer_joined_tables;
 };
 
+}
+
+bool isShardNormalizedMapReadEligible(const TableNode & table)
+{
+    const auto & storage = table.getStorage();
+    return storage && storage->supportsPlannerSubcolumnRewrite()
+        && (storage->hasNormalizedMapKeys() || storage->hasBucketedMapSerialization());
+}
+
+NameSet getShardNormalizedMapEligibleColumns(
+    const StorageInMemoryMetadata & metadata, bool optimize_use_projections, bool has_aggregation)
+{
+    NameSet result;
+    for (const auto & column : metadata.getColumns().getAllPhysical())
+        if (DataTypeMap::hasNormalizableMaps(*column.type))
+            result.insert(column.name);
+
+    if (result.empty())
+        return result;
+
+    /// Keep expressions used by keys, indexes, and applicable projections logical on shards.
+    /// A dependency on a Tuple subcolumn also rules out replacing lookups under its storage root,
+    /// whereas direct `.key_*` / `.exists_*` subcolumn dependencies benefit from the rewrite.
+    const auto & table_columns = metadata.getColumns();
+    const auto exclude = [&](const auto & names)
+    {
+        for (const auto & name : names)
+        {
+            if (isMapKeyOrExistsSubcolumn(table_columns, name))
+                continue;
+            for (const auto & [root, _] : Nested::getAllColumnAndSubcolumnPairs(name))
+                result.erase(String(root));
+            result.erase(name);
+        }
+    };
+    exclude(metadata.getColumnsRequiredForPrimaryKey());
+    exclude(metadata.getColumnsRequiredForSortingKey());
+    exclude(metadata.getColumnsRequiredForPartitionKey());
+    exclude(metadata.getColumnsRequiredForSampling());
+    for (const auto & index : metadata.getSecondaryIndices())
+        exclude(index.expression->getRequiredColumns());
+    if (optimize_use_projections)
+    {
+        for (const auto & projection : metadata.getProjections())
+        {
+            if (projection.type == ProjectionDescription::Type::Aggregate && !has_aggregation)
+                continue;
+            for (const auto & name : projection.getRequiredColumns())
+            {
+                if (projection.sample_block.has(name) || isMapKeyOrExistsSubcolumn(table_columns, name))
+                    continue;
+                for (const auto & [root, _] : Nested::getAllColumnAndSubcolumnPairs(name))
+                    result.erase(String(root));
+                result.erase(name);
+            }
+        }
+    }
+    return result;
+}
+
+std::optional<ShardMapKeyRewrite> tryBuildShardMapKeyExpression(
+    const FunctionNode & function, const TableExpressionNodePtr & table, const NameSet & eligible_columns)
+{
+    const auto & arguments = function.getArguments().getNodes();
+    /// Avoid walking argument chains for unrelated functions in the Planner's DAG traversal.
+    if (arguments.size() != 2 || normalizedMapSubcolumnPrefix(function.getFunctionName()).empty())
+        return {};
+    std::vector<FunctionNode *> intermediates;
+    const auto * column = findBaseColumn(arguments.front().get(), intermediates);
+    if (!column || column->getColumnSourceOrNull().get() != table.get())
+        return {};
+    auto read = tryResolveNormalizedMapRead(function, *column, table, intermediates);
+    if (!read)
+        return {};
+    auto root = read->subcolumn.getNameInStorage();
+    if (!eligible_columns.contains(root))
+        return {};
+    return ShardMapKeyRewrite{std::make_shared<ColumnNode>(std::move(read->subcolumn), table), column, std::move(root), std::move(read->map_name)};
 }
 
 void FunctionToSubcolumnsPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)

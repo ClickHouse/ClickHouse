@@ -1130,8 +1130,17 @@ bool MergeTreeReaderWide::isReadWithTypeInPart(const NameAndTypePair & name_and_
 {
     const auto & name_in_part = name_and_type.getNameInStorage();
     auto column_in_part = part_columns.tryGetColumn(GetColumnsOptions::AllPhysical, name_in_part);
-    return column_in_part
-        && (!name_and_type.isSubcolumn() || hasSubcolumnInPart(name_in_part, *column_in_part->type, name_and_type.getSubcolumnName()));
+    if (!column_in_part)
+        return false;
+    if (!name_and_type.isSubcolumn())
+        return true;
+    if (hasSubcolumnInPart(name_in_part, *column_in_part->type, name_and_type.getSubcolumnName()))
+        return true;
+    /// A cross-type Map cast subcolumn reads the physical owner using the part's serialization.
+    for (size_t pos = 0; pos < columns_to_read.size(); ++pos)
+        if (columns_to_read[pos].name == name_and_type.name && isCrossTypeMapCastSubcolumn(pos))
+            return true;
+    return false;
 }
 
 MergeTreeReaderStream & MergeTreeReaderWide::FileStreams::getOrCreate(const String & stream_name, const StreamFactory & factory)

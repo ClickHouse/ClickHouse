@@ -258,6 +258,17 @@ public:
     /// Returns true if the storage writes `Map` columns with the bucketed serialization, where a single key
     /// can be read without reading the whole column. Gates the `m['key']` -> `m.key_<key>` rewrite.
     virtual bool hasBucketedMapSerialization() const { return false; }
+    /// Whether this storage enforces `map_normalize_keys` semantics and supports normalized Map subcolumn rewrites.
+    virtual bool hasNormalizedMapKeys() const { return false; }
+    /// Helper for wrapper storages (`Buffer`, `MaterializedView`, `Merge`): true iff every relevant
+    /// physical `Map` column declared on this storage exists on `target` with an identical type, and
+    /// `target` declares no `<col>.` shadowing columns absent here.
+    bool hasCompatibleMapSubcolumnTarget(const IStorage & target, ContextPtr context, bool only_normalizable) const;
+    /// Whether Planner may substitute logical expressions (e.g. `m['k']`) with physical subcolumn
+    /// reads without mutating the `QueryTree` (preserving wire/aggregation header names on shards).
+    /// Must only be true for leaf storages whose `read` always serves columns directly rather than
+    /// forwarding or re-planning `query_info.query_tree`.
+    virtual bool supportsPlannerSubcolumnRewrite() const { return false; }
 
     /// Returns true if the storage supports transactions for SELECT, INSERT and ALTER queries.
     /// Storage may throw an exception later if some query kind is not fully supported.

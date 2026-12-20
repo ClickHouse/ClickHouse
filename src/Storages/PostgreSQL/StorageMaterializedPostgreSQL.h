@@ -116,6 +116,7 @@ public:
     bool supportsOptimizationToSubcolumns() const override;
     bool supportsSubcolumnOptimizationWithFinal() const override;
     bool hasBucketedMapSerialization() const override;
+    bool hasNormalizedMapKeys() const override;
 
     ColumnSizeByName getColumnSizes() const override;
     ColumnSizeByName getColumnSizes(const Names & columns, bool calculate_subcolumn_sizes) const override;

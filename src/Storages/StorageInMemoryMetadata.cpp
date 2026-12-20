@@ -563,20 +563,34 @@ ColumnDependencies StorageInMemoryMetadata::getColumnDependencies(
     NameSet required_ttl_columns;
     NameSet updated_ttl_columns;
 
-    auto add_dependent_columns = [&updated_columns](const Names & required_columns, auto & to_set, bool is_projection = false)
+    const auto & table_columns = getColumns();
+    auto resolve_storage_column = [&table_columns](const String & column_name) -> String
     {
+        if (auto col = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name))
+            return col->getNameInStorage();
+        return column_name;
+    };
+
+    auto add_dependent_columns = [&updated_columns, &resolve_storage_column](const Names & required_columns, auto & to_set, bool is_projection = false)
+    {
+        auto insert_resolved = [&]()
+        {
+            for (const auto & dep : required_columns)
+                to_set.insert(resolve_storage_column(dep));
+        };
+
         for (const auto & dependency : required_columns)
         {
             /// useful in the case of lightweight delete with wide part and option of rebuild projection
             if (is_projection && updated_columns.contains(RowExistsColumn::name))
             {
-                to_set.insert(required_columns.begin(), required_columns.end());
+                insert_resolved();
                 return true;
             }
 
-            if (updated_columns.contains(dependency))
+            if (updated_columns.contains(dependency) || updated_columns.contains(resolve_storage_column(dependency)))
             {
-                to_set.insert(required_columns.begin(), required_columns.end());
+                insert_resolved();
                 return true;
             }
         }

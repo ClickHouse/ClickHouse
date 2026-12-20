@@ -16,8 +16,16 @@
 #include <Parsers/queryNormalization.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Analyzer/ColumnNode.h>
+#include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
+#include <Analyzer/Utils.h>
+#include <Columns/ColumnConst.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/IDatabase.h>
+#include <DataTypes/DataTypeMapHelpers.h>
+#include <DataTypes/DataTypeString.h>
+#include <Functions/FunctionFactory.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -32,6 +40,7 @@
 #include <Interpreters/getHeaderForProcessingStage.h>
 #include <Interpreters/getTableExpressions.h>
 #include <Interpreters/executeQuery.h>
+#include <Planner/Utils.h>
 
 #include <Storages/AlterCommands.h>
 #include <Storages/StorageBuffer.h>
@@ -50,6 +59,7 @@
 #include <Core/Settings.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/Sinks/SinkToStorage.h>
@@ -618,26 +628,123 @@ void StorageMaterializedView::readImpl(
     auto target_metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
     auto target_storage_snapshot = storage->getStorageSnapshot(target_metadata_snapshot, context);
 
+    /// Cross-type `Map` key/presence subcolumns (`key_<k>` / `exists_<k>`) cannot be read directly
+    /// from the target table when the owning column's type or timezone differs between the view
+    /// and the target: read the owning column and extract the subcolumn under the view type.
+    /// Resolve them BEFORE access checks so `SELECT` on the target table is authorized against the
+    /// owning column actually read (not the narrower view-typed subcolumn name).
+    struct CrossTypeMapSubcolumnRead
+    {
+        String subcolumn_full_name;
+        String owner_name;
+        String subcolumn_suffix;
+        DataTypePtr view_owner_type;
+        DataTypePtr target_owner_type;
+    };
+    std::vector<CrossTypeMapSubcolumnRead> cross_type_map_subcolumns;
+    bool has_column_type_mismatch_with_target = false;
+    Names target_column_names;
+    NameSet target_column_names_set;
+    {
+        const auto get_columns_options = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns();
+        for (const auto & name : column_names)
+        {
+            auto view_col = storage_snapshot->tryGetColumn(get_columns_options, name);
+            auto target_exact = target_storage_snapshot->tryGetColumn(get_columns_options, name);
+            if (view_col && target_exact
+                && (!view_col->type->equals(*target_exact->type) || view_col->type->getName() != target_exact->type->getName()))
+                has_column_type_mismatch_with_target = true;
+            if (view_col && view_col->isSubcolumn())
+            {
+                if (!target_exact || target_exact->isSubcolumn())
+                {
+                    const String owner_name = view_col->getNameInStorage();
+                    auto target_owner = target_storage_snapshot->tryGetColumn(get_columns_options, owner_name);
+                    if (target_owner && isCrossTypeMapKeySubcolumn(target_owner->type, view_col->getTypeInStorage(), view_col->getSubcolumnName()))
+                    {
+                        cross_type_map_subcolumns.push_back(CrossTypeMapSubcolumnRead{
+                            .subcolumn_full_name = name,
+                            .owner_name = owner_name,
+                            .subcolumn_suffix = view_col->getSubcolumnName(),
+                            .view_owner_type = view_col->getTypeInStorage(),
+                            .target_owner_type = target_owner->type,
+                        });
+                        if (target_column_names_set.insert(owner_name).second)
+                            target_column_names.push_back(owner_name);
+                        continue;
+                    }
+                }
+            }
+            if (target_column_names_set.insert(name).second)
+                target_column_names.push_back(name);
+        }
+    }
+    const Names & effective_column_names = cross_type_map_subcolumns.empty() ? column_names : target_column_names;
+
     /// Reading a view column requires `SELECT` on the source-table column with the same name. A subcolumn
     /// read (e.g. `t.a`) must require exactly what reading its parent `t` requires, so normalize against the
     /// view's own schema (the one the names were resolved against), not the target table's, which can diverge.
     const auto & select_table_id = view_metadata->select.select_table_id;
     if (!select_table_id.empty())
         context->checkAccess(
-            AccessType::SELECT, select_table_id, storage_snapshot->getColumnNamesForSelectAccessCheck(column_names, context, select_table_id));
+            AccessType::SELECT, select_table_id, storage_snapshot->getColumnNamesForSelectAccessCheck(effective_column_names, context, select_table_id));
 
     auto storage_id = storage->getStorageID();
 
     /// TODO: remove sql_security_type check after we turn `ignore_empty_sql_security_in_create_view_query=false`
     /// We don't need to check access if the inner table was created automatically.
     /// Subcolumns (e.g. `t.a`) are covered by the grant on their parent column, so map them back to top-level storage
-    /// columns of the target table.
+    /// columns of the target table. Cross-type `Map` key/presence subcolumns read the owning column from the target,
+    /// so check access against `effective_column_names`.
     if (!has_inner_table && !storage_id.empty() && view_metadata->sql_security_type)
         context->checkAccess(
-            AccessType::SELECT, storage_id, target_storage_snapshot->getColumnNamesForSelectAccessCheck(column_names, context, storage_id));
+            AccessType::SELECT, storage_id, target_storage_snapshot->getColumnNamesForSelectAccessCheck(effective_column_names, context, storage_id));
 
     auto src_table_query_info = query_info;
     src_table_query_info.initial_storage_snapshot = storage_snapshot;
+
+    /// When delegating query execution above `FetchColumns` (e.g. `remote(...)` / `Distributed`),
+    /// the target evaluates `query_tree` directly on shards, so rewrite both direct cross-type
+    /// `Map` subcolumn references and `getSubcolumn(expr, 'key_<k>' | 'exists_<k>')` calls (e.g.
+    /// after `ARRAY JOIN`) to `__getSubcolumnAsType(..., view_type)` in a cloned tree.
+    bool rewrote_delegated_query_tree = false;
+    if (processed_stage > QueryProcessingStage::FetchColumns
+        && src_table_query_info.query_tree
+        && src_table_query_info.table_expression
+        && (!cross_type_map_subcolumns.empty()
+            || (has_column_type_mismatch_with_target && hasMapKeyGetSubcolumnNode(src_table_query_info.query_tree))))
+    {
+        auto cloned_table_expression = std::static_pointer_cast<ITableExpressionNode>(src_table_query_info.table_expression->clone());
+        src_table_query_info.query_tree = src_table_query_info.query_tree->cloneAndReplace(
+            src_table_query_info.table_expression, cloned_table_expression);
+        src_table_query_info.table_expression = cloned_table_expression;
+        if (!cross_type_map_subcolumns.empty())
+        {
+            std::unordered_map<std::string, QueryTreeNodePtr> column_name_to_node;
+            for (const auto & item : cross_type_map_subcolumns)
+            {
+                if (column_name_to_node.contains(item.subcolumn_full_name))
+                    continue;
+                auto owner_node = std::make_shared<ColumnNode>(
+                    NameAndTypePair{item.owner_name, item.view_owner_type},
+                    cloned_table_expression);
+                auto fn_node = std::make_shared<FunctionNode>("__getSubcolumnAsType");
+                auto & arguments = fn_node->getArguments().getNodes();
+                arguments.push_back(std::move(owner_node));
+                arguments.push_back(std::make_shared<ConstantNode>(item.subcolumn_suffix));
+                arguments.push_back(std::make_shared<ConstantNode>(item.view_owner_type->getName()));
+                fn_node->resolveAsFunction(
+                    FunctionFactory::instance().get("__getSubcolumnAsType", context)->build(fn_node->getArgumentColumns()));
+                column_name_to_node.emplace(item.subcolumn_full_name, std::move(fn_node));
+            }
+            replaceColumns(src_table_query_info.query_tree, cloned_table_expression, column_name_to_node);
+            rewrote_delegated_query_tree = true;
+        }
+        if (has_column_type_mismatch_with_target)
+            rewrote_delegated_query_tree |= rewriteMapKeyGetSubcolumnNodesAsTyped(src_table_query_info.query_tree, context);
+        if (rewrote_delegated_query_tree)
+            src_table_query_info.query = queryNodeToSelectQuery(src_table_query_info.query_tree);
+    }
 
     /// `context` has a query context of its own only for a `DEFINER` / `NONE` view.
     if (local_context->hasQueryContext() && context->hasQueryContext()
@@ -645,21 +752,104 @@ void StorageMaterializedView::readImpl(
     {
         auto read_query = make_intrusive<ASTSelectQuery>();
         auto select_list = make_intrusive<ASTExpressionList>();
-        for (const auto & name : column_names)
+        for (const auto & name : effective_column_names)
             select_list->children.push_back(make_intrusive<ASTIdentifier>(name));
         read_query->setExpression(ASTSelectQuery::Expression::SELECT, std::move(select_list));
         read_query->replaceDatabaseAndTable(storage_id);
         local_context->getQueryContext()->addSQLSecurityOverriddenBody(getStorageID(), context, read_query);
         /// `storage->read` below bypasses the planner, which records what a read accesses.
-        context->getQueryContext()->addQueryAccessInfo(storage_id, column_names);
+        context->getQueryContext()->addQueryAccessInfo(storage_id, effective_column_names);
     }
 
-    storage->read(query_plan, column_names, target_storage_snapshot, src_table_query_info, context, processed_stage, max_block_size, num_streams);
+    /// Do not push view-typed PREWHERE/row-level filters referencing replaced subcolumns down
+    /// into the target read, where those subcolumns do not exist in `target_column_names`;
+    /// apply them after converting the target columns and extracting the view subcolumns instead.
+    std::shared_ptr<FilterDAGInfo> deferred_row_level_filter;
+    PrewhereInfoPtr deferred_prewhere_info;
+    if (!cross_type_map_subcolumns.empty() && processed_stage <= QueryProcessingStage::FetchColumns)
+    {
+        if (src_table_query_info.row_level_filter)
+        {
+            deferred_row_level_filter = std::make_shared<FilterDAGInfo>();
+            deferred_row_level_filter->column_name = src_table_query_info.row_level_filter->column_name;
+            deferred_row_level_filter->do_remove_column = src_table_query_info.row_level_filter->do_remove_column;
+            deferred_row_level_filter->actions = src_table_query_info.row_level_filter->actions.clone();
+            src_table_query_info.row_level_filter.reset();
+        }
+        if (src_table_query_info.prewhere_info)
+        {
+            deferred_prewhere_info = std::make_shared<PrewhereInfo>(src_table_query_info.prewhere_info->clone());
+            src_table_query_info.prewhere_info.reset();
+        }
+    }
+
+    storage->read(query_plan, effective_column_names, target_storage_snapshot, src_table_query_info, context, processed_stage, max_block_size, num_streams);
 
     if (query_plan.isInitialized())
     {
+        if (!cross_type_map_subcolumns.empty() && processed_stage <= QueryProcessingStage::FetchColumns)
+        {
+            const auto & current_header = *query_plan.getCurrentHeader();
+            ActionsDAG extract_dag(current_header.getColumnsWithTypeAndName());
+            ActionsDAG::NodeRawConstPtrs extracted_nodes;
+            NameSet owners_to_drop;
+            NameSet requested_names(column_names.begin(), column_names.end());
+            auto str_type = make_intrusive<DataTypeString>();
+
+            for (const auto & item : cross_type_map_subcolumns)
+            {
+                if (!current_header.has(item.owner_name))
+                    continue;
+                const auto & owner_node = extract_dag.findInOutputs(item.owner_name);
+                const auto & subcolumn_name_node = extract_dag.addColumn(
+                    str_type->createColumnConst(0, item.subcolumn_suffix), str_type, "'" + item.subcolumn_suffix + "'");
+                const String target_type_name = item.view_owner_type->getName();
+                const auto & target_type_node = extract_dag.addColumn(
+                    str_type->createColumnConst(0, target_type_name), str_type, "'" + target_type_name + "'");
+                const auto & get_subcolumn_node = extract_dag.addFunction(
+                    FunctionFactory::instance().get("__getSubcolumnAsType", context),
+                    {&owner_node, &subcolumn_name_node, &target_type_node}, {});
+                extracted_nodes.push_back(&extract_dag.addAlias(get_subcolumn_node, item.subcolumn_full_name));
+                if (!requested_names.contains(item.owner_name))
+                    owners_to_drop.insert(item.owner_name);
+            }
+
+            if (!extracted_nodes.empty())
+            {
+                auto & outputs = extract_dag.getOutputs();
+                std::erase_if(outputs, [&](const auto * output) { return owners_to_drop.contains(output->result_name); });
+                outputs.insert(outputs.end(), extracted_nodes.begin(), extracted_nodes.end());
+
+                auto extract_step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(extract_dag));
+                extract_step->setStepDescription("Extract cross-type Map subcolumns for MaterializedView");
+                query_plan.addStep(std::move(extract_step));
+            }
+        }
         auto mv_header = *getHeaderForProcessingStage(column_names, storage_snapshot, query_info, context, processed_stage);
         auto target_header = *query_plan.getCurrentHeader();
+
+        /// When cross-type `Map` subcolumns were rewritten to `__getSubcolumnAsType(...)` in a
+        /// delegated query tree (`processed_stage > FetchColumns`), the target output columns
+        /// carry the rewritten expression names while the outer planner expects `mv_header`'s
+        /// original column names positionally. Rename positionally before converting by name.
+        if (rewrote_delegated_query_tree
+            && processed_stage > QueryProcessingStage::FetchColumns
+            && target_header.columns() == mv_header.columns()
+            && !blocksHaveEqualStructure(mv_header, target_header))
+        {
+            for (auto & col : mv_header)
+                if (col.column && isColumnConst(*col.column))
+                    col.column = col.column->convertToFullColumnIfConst();
+            auto rename_actions = ActionsDAG::makeConvertingActions(
+                target_header.getColumnsWithTypeAndName(),
+                mv_header.getColumnsWithTypeAndName(),
+                ActionsDAG::MatchColumnsMode::Position,
+                context);
+            auto rename_step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(rename_actions));
+            rename_step->setStepDescription("Restore MaterializedView header after cross-type Map subcolumn rewrite");
+            query_plan.addStep(std::move(rename_step));
+            target_header = *query_plan.getCurrentHeader();
+        }
 
         /// No need to convert columns that does not exist in MV
         removeNonCommonColumns(mv_header, target_header);
@@ -685,6 +875,28 @@ void StorageMaterializedView::readImpl(
             auto converting_step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(converting_actions));
             converting_step->setStepDescription("Convert target table structure to MaterializedView structure");
             query_plan.addStep(std::move(converting_step));
+        }
+
+        if (deferred_row_level_filter)
+        {
+            auto row_filter_step = std::make_unique<FilterStep>(
+                query_plan.getCurrentHeader(),
+                std::move(deferred_row_level_filter->actions),
+                deferred_row_level_filter->column_name,
+                deferred_row_level_filter->do_remove_column);
+            row_filter_step->setStepDescription("Apply row-level filter for MaterializedView");
+            query_plan.addStep(std::move(row_filter_step));
+        }
+
+        if (deferred_prewhere_info)
+        {
+            auto prewhere_step = std::make_unique<FilterStep>(
+                query_plan.getCurrentHeader(),
+                std::move(deferred_prewhere_info->prewhere_actions),
+                deferred_prewhere_info->prewhere_column_name,
+                deferred_prewhere_info->remove_prewhere_column);
+            prewhere_step->setStepDescription("Apply PREWHERE filter for MaterializedView");
+            query_plan.addStep(std::move(prewhere_step));
         }
 
         query_plan.addStorageHolder(storage);
@@ -1618,6 +1830,20 @@ void StorageMaterializedView::updateTargetTableId(std::optional<String> database
         target_table_id.database_name = *std::move(database_name);
     if (table_name)
         target_table_id.table_name = *std::move(table_name);
+}
+
+bool StorageMaterializedView::hasBucketedMapSerialization() const
+{
+    auto target = tryGetTargetTable();
+    return target && target->hasBucketedMapSerialization()
+        && hasCompatibleMapSubcolumnTarget(*target, getContext(), /*only_normalizable=*/false);
+}
+
+bool StorageMaterializedView::hasNormalizedMapKeys() const
+{
+    auto target = tryGetTargetTable();
+    return target && target->hasNormalizedMapKeys()
+        && hasCompatibleMapSubcolumnTarget(*target, getContext(), /*only_normalizable=*/true);
 }
 
 std::optional<NameSet> StorageMaterializedView::supportedPrewhereColumns() const

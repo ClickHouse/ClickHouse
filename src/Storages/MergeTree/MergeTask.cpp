@@ -15,6 +15,8 @@
 #include <Core/ServerSettings.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <Disks/SingleDiskVolume.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -184,6 +186,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool propagate_types_serialization_versions_to_nested_types;
     extern const MergeTreeSettingsMergeTreeMapSerializationVersion map_serialization_version;
     extern const MergeTreeSettingsBool merge_text_indexes_and_projections_on_delete_only_merges;
+    extern const MergeTreeSettingsBool map_normalize_keys;
 }
 
 namespace ErrorCodes
@@ -421,6 +424,69 @@ static String getColumnNameInStorage(
     return String(Nested::getColumnFromSubcolumn(column_name, storage_columns));
 }
 
+static bool patchPartsNeedMapNormalization(
+    const AlterConversions * part_alter_conversions, const NamesAndTypesList & target_columns)
+{
+    if (!part_alter_conversions || !part_alter_conversions->hasPatches())
+        return false;
+
+    for (const auto & patch_info : part_alter_conversions->getAllPatches())
+    {
+        const auto & patch_part_info = patch_info.part;
+        const auto & patch_data_part = patch_part_info->getDataPart();
+        const bool patch_normalized = patch_data_part && patch_data_part->hasNormalizedMapKeys();
+        const auto & patch_columns = patch_part_info->getColumns();
+        const auto & patch_conversions = patch_part_info->getAlterConversions();
+
+        for (const auto & target_col : target_columns)
+        {
+            if (!DataTypeMap::hasNormalizableMaps(*target_col.type))
+                continue;
+
+            /// Translate `target_col.name` through the patch's own `AlterConversions` (matching
+            /// `MergeTreeReadersChain::getColumnsForPatches` / `AlterConversions::getPatchesForColumns`)
+            /// so renamed patch columns (e.g. `m` -> `new_m`) are never skipped.
+            String col_in_patch = target_col.name;
+            if (patch_conversions && patch_conversions->isColumnRenamed(col_in_patch))
+                col_in_patch = patch_conversions->getColumnOldName(col_in_patch);
+
+            if (patch_info.stored_sorting_key_columns.contains(col_in_patch))
+                continue;
+
+            /// Exact physical column in patch: normalize if patch lacks stamp or column type changed.
+            if (const auto patch_col = patch_columns.tryGetByName(col_in_patch))
+            {
+                if (!patch_normalized || !patch_col->type->equals(*target_col.type))
+                    return true;
+                continue;
+            }
+
+            /// Subcolumn patch (e.g. `t.m` or renamed `old_t.m`): normalize the assembled target column.
+            for (const auto & patch_col : patch_columns)
+            {
+                if (patch_col.name.size() > col_in_patch.size()
+                    && patch_col.name[col_in_patch.size()] == '.'
+                    && patch_col.name.starts_with(col_in_patch))
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool needsMapKeyNormalization(
+    const MergeTreeSettings & settings,
+    const IMergeTreeDataPart & source_part,
+    const AlterConversions * part_alter_conversions,
+    const NamesAndTypesList & target_columns)
+{
+    if (!settings[MergeTreeSetting::map_normalize_keys])
+        return false;
+
+    return MergeTreeData::sourcePartNeedsMapNormalization(source_part, target_columns, part_alter_conversions)
+        || patchPartsNeedMapNormalization(part_alter_conversions, target_columns);
+}
+
 /// PK columns are sorted and merged, ordinary columns are gathered using info from merge step
 void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColumns(const std::unordered_set<String> & exclude_index_names) const
 {
@@ -462,9 +528,10 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColu
     if (key_columns.empty())
         key_columns.emplace(global_ctx->storage_columns.front().name);
 
-    /// Recalculate the min-max index for partition columns if the merge might reduce rows.
+    /// Recalculate the min-max index for partition columns if the merge might reduce rows
+    /// or normalize a partition-key `Map` column (changing its min/max values).
     /// The partition key may be calculated from a subcolumn (`PARTITION BY t.y`), which is taken from its column.
-    if (global_ctx->rows_reduction != RowsReduction::None)
+    if (global_ctx->recalculate_minmax_index)
         for (const auto & name : global_ctx->minmax_idx_columns.getNames())
             key_columns.insert(getColumnNameInStorage(name, storage_columns, virtual_columns, global_ctx->metadata_snapshot->getColumns()));
 
@@ -1019,6 +1086,52 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
 
     global_ctx->rows_reduction = getRowsReduction(*global_ctx, *ctx);
 
+    /// When `map_normalize_keys` normalizes a `Map` column from an un-normalized or type-converted
+    /// source part during a merge, any dependent `MATERIALIZED` columns (e.g. `n MATERIALIZED length(m)`)
+    /// must be recomputed from the normalized values so the merged part never persists stale values.
+    if ((*merge_tree_settings)[MergeTreeSetting::map_normalize_keys]
+        && !global_ctx->new_data_part->info.isPatch()
+        && !global_ctx->parent_part)
+    {
+        const size_t num_parts = global_ctx->future_part->parts.size();
+        global_ctx->map_norm_recompute_levels_by_part.resize(num_parts);
+        for (size_t part_num = 0; part_num < num_parts; ++part_num)
+        {
+            const auto & part = global_ctx->future_part->parts[part_num];
+            const auto * part_alter = global_ctx->alter_conversions[part_num].get();
+            NameSet normalized_map_cols;
+            for (const auto & col : global_ctx->storage_columns)
+            {
+                if (!DataTypeMap::hasNormalizableMaps(*col.type))
+                    continue;
+                if (needsMapKeyNormalization(*merge_tree_settings, *part, part_alter, NamesAndTypesList{col}))
+                    normalized_map_cols.insert(col.name);
+            }
+            if (normalized_map_cols.empty())
+                continue;
+
+            global_ctx->map_normalized_or_recomputed_columns.insert(normalized_map_cols.begin(), normalized_map_cols.end());
+            auto levels = TTLTransform::analyzeDependentMaterializedColumns(
+                *global_ctx->data,
+                global_ctx->metadata_snapshot,
+                normalized_map_cols,
+                global_ctx->new_data_part->expired_columns);
+            for (const auto & level : levels)
+            {
+                for (const auto & dep : level)
+                {
+                    global_ctx->map_normalized_or_recomputed_columns.insert(dep.name);
+                    global_ctx->map_recomputed_columns_by_part[part->name].insert(dep.name);
+                }
+            }
+            if (!levels.empty())
+            {
+                global_ctx->has_map_norm_materialized_recompute = true;
+                global_ctx->map_norm_recompute_levels_by_part[part_num] = std::move(levels);
+            }
+        }
+    }
+
     /// If every source part of a TTLDrop merge has a calculated rows TTL that has expired, all rows are dropped.
     /// Skip creating the read pipeline to avoid opening source parts
     /// and allocating read/prefetch buffers.
@@ -1059,6 +1172,43 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
 
     const bool has_block_columns = enabledBlockNumberColumn(global_ctx) && enabledBlockOffsetColumn(global_ctx);
     global_ctx->minmax_idx_columns = MergeTreeData::getMinMaxColumns(*global_ctx->metadata_snapshot, global_ctx->data_settings, has_block_columns ? MergeTreePartMinMaxIndexColumns::WITH_BLOCK_NUMBER_OFFSET : MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY);
+    global_ctx->recalculate_minmax_index = global_ctx->rows_reduction != RowsReduction::None;
+    if (!global_ctx->recalculate_minmax_index && (*merge_tree_settings)[MergeTreeSetting::map_normalize_keys])
+    {
+        NamesAndTypesList minmax_map_storage_columns;
+        NameSet seen_minmax_columns;
+        const auto storage_columns_set = global_ctx->storage_columns.getNameSet();
+        const auto virtual_columns_set = global_ctx->virtual_columns.getNameSet();
+        for (const auto & col : global_ctx->minmax_idx_columns)
+        {
+            if (!DataTypeMap::hasNormalizableMaps(*col.type))
+                continue;
+            const String storage_name = getColumnNameInStorage(
+                col.name, storage_columns_set, virtual_columns_set, global_ctx->metadata_snapshot->getColumns());
+            if (!seen_minmax_columns.insert(storage_name).second)
+                continue;
+            if (auto storage_col = global_ctx->storage_columns.tryGetByName(storage_name))
+                minmax_map_storage_columns.push_back(*storage_col);
+            else
+                minmax_map_storage_columns.push_back(col);
+        }
+
+        if (!minmax_map_storage_columns.empty())
+        {
+            for (size_t part_num = 0; part_num < global_ctx->future_part->parts.size(); ++part_num)
+            {
+                if (needsMapKeyNormalization(
+                        *merge_tree_settings,
+                        *global_ctx->future_part->parts[part_num],
+                        global_ctx->alter_conversions[part_num].get(),
+                        minmax_map_storage_columns))
+                {
+                    global_ctx->recalculate_minmax_index = true;
+                    break;
+                }
+            }
+        }
+    }
     extractMergingAndGatheringColumns(exclude_index_names);
 
     const auto & expired_columns = global_ctx->new_data_part->expired_columns;
@@ -1138,7 +1288,6 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         for (size_t part_num = 0; part_num < global_ctx->future_part->parts.size(); ++part_num)
         {
             const auto & part = global_ctx->future_part->parts[part_num];
-
             /// Skip empty parts,
             /// (that can be created in StorageReplicatedMergeTree::createEmptyPartInsteadOfLost())
             /// since they can incorrectly set min,
@@ -1146,6 +1295,7 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             if (part->isEmpty())
                 continue;
 
+            if (!global_ctx->recalculate_minmax_index)
             {
                 /// Populate the merged part's minmax index in the parts arena (the object and the
                 /// hyperrectangle/Field allocations of `merge` both land there).
@@ -1172,15 +1322,22 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             const auto & part_alter_conversions = global_ctx->alter_conversions[part_num];
             const auto columns_with_replaced_data = part_alter_conversions->getColumnsInvalidatingIndexes();
             const bool share_nested = (*merge_tree_settings)[MergeTreeSetting::share_nested_offsets];
+            const bool part_needs_map_norm = needsMapKeyNormalization(
+                *merge_tree_settings, *part, part_alter_conversions.get(), global_ctx->storage_columns);
+            const auto part_recomputed_it = global_ctx->map_recomputed_columns_by_part.find(part->name);
 
             for (const auto & [column_name, column_stats] : result_statistics)
             {
                 auto it = part_statistics.find(column_name);
+                const bool col_recomputed_by_map_norm = part_recomputed_it != global_ctx->map_recomputed_columns_by_part.end()
+                    && part_recomputed_it->second.contains(column_name);
 
                 if (it == part_statistics.end() || !column_stats->structureEquals(*it->second)
                     || (column_stats->hasSum() && !it->second->hasSum())
                     || columns_with_replaced_data.contains(column_name)
-                    || part_alter_conversions->isColumnDropped(column_name, share_nested))
+                    || part_alter_conversions->isColumnDropped(column_name, share_nested)
+                    || (part_needs_map_norm && DataTypeMap::hasNormalizableMaps(*column_stats->getDataType()))
+                    || col_recomputed_by_map_norm)
                     global_ctx->statistics_to_build_by_part[part->name].emplace(column_name, column_stats->cloneEmpty());
                 else
                     column_stats->merge(it->second);
@@ -1198,6 +1355,7 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             MergeTreeSerializationInfoVersion::WITH_MISSING_COLUMNS);
     }
 
+    const bool is_patch_part_merge = global_ctx->new_data_part->info.isPatch();
     SerializationInfo::Settings info_settings
     {
         static_cast<double>((*merge_tree_settings)[MergeTreeSetting::ratio_of_defaults_for_sparse_serialization]),
@@ -1208,6 +1366,7 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         (*merge_tree_settings)[MergeTreeSetting::nullable_serialization_version],
         (*merge_tree_settings)[MergeTreeSetting::map_serialization_version],
         (*merge_tree_settings)[MergeTreeSetting::propagate_types_serialization_versions_to_nested_types],
+        (*merge_tree_settings)[MergeTreeSetting::map_normalize_keys] && !is_patch_part_merge,
     };
 
     SerializationInfoByName infos(global_ctx->storage_columns, info_settings);
@@ -1793,6 +1952,23 @@ bool MergeTask::needRebuildTextIndexes(const GlobalRuntimeContext & global_ctx)
     if (columns.has("_part_index"))
         return true;
 
+    /// A text index over a `Map` column normalized during this merge (or over a `MATERIALIZED`
+    /// column recomputed from it) cannot merge stale index segments from the un-normalized source part.
+    if (!global_ctx.map_normalized_or_recomputed_columns.empty())
+    {
+        const auto storage_columns = global_ctx.storage_columns.getNameSet();
+        const auto virtual_columns = global_ctx.virtual_columns.getNameSet();
+        for (const auto & index : global_ctx.text_indexes_to_merge)
+        {
+            for (const auto & col : index.expression->getRequiredColumns())
+            {
+                const String storage_name = getColumnNameInStorage(col, storage_columns, virtual_columns, columns);
+                if (global_ctx.map_normalized_or_recomputed_columns.contains(storage_name))
+                    return true;
+            }
+        }
+    }
+
     if (global_ctx.rows_reduction == RowsReduction::None)
         return false;
 
@@ -1926,6 +2102,10 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
 
     const auto & projections = global_ctx->metadata_snapshot->getProjections();
 
+    const auto & storage_cols = global_ctx->metadata_snapshot->getColumns();
+    const auto storage_col_names = global_ctx->storage_columns.getNameSet();
+    const auto virtual_col_names = global_ctx->virtual_columns.getNameSet();
+
     for (const auto & projection : projections)
     {
         const auto & required_columns = projection.getRequiredColumns();
@@ -1933,6 +2113,15 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             required_columns.begin(),
             required_columns.end(),
             [&](const String & name) { return global_ctx->new_data_part->expired_columns.contains(name); });
+        bool some_source_column_normalized_or_recomputed = !global_ctx->map_normalized_or_recomputed_columns.empty()
+            && std::any_of(
+                required_columns.begin(),
+                required_columns.end(),
+                [&](const String & name)
+                {
+                    const String storage_name = getColumnNameInStorage(name, storage_col_names, virtual_col_names, storage_cols);
+                    return global_ctx->map_normalized_or_recomputed_columns.contains(storage_name);
+                });
 
         /// Projections with `_parent_part_offset` can be merged even if the merge drops rows:
         /// rows of projection parts whose parent rows were dropped are filtered out at read time
@@ -1945,6 +2134,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             /// A projection `WHERE` may depend on `_part_offset`, which the merge changes.
             && !projection.where_clause_ast
             && !some_source_column_expired
+            && !some_source_column_normalized_or_recomputed
             && global_ctx->metadata_snapshot->hasSortingKey();
 
         /// The IGNORE mode is checked here purely for backward compatibility.
@@ -1957,6 +2147,11 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             continue;
         }
         else if (some_source_column_expired && mode != DeduplicateMergeProjectionMode::IGNORE)
+        {
+            global_ctx->projections_to_rebuild.push_back(&projection);
+            continue;
+        }
+        else if (some_source_column_normalized_or_recomputed)
         {
             global_ctx->projections_to_rebuild.push_back(&projection);
             continue;
@@ -2380,10 +2575,10 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::executeImpl() const
         ProfileEvents::increment(ProfileEvents::MergeWrittenRows, block.rows());
         const_cast<MergedBlockOutputStream &>(*global_ctx->to).write(block);
 
-        if (global_ctx->rows_reduction != RowsReduction::None)
+        if (global_ctx->recalculate_minmax_index)
         {
-            /// Same rationale as the horizontal-stage `merge` above: keep the row-reducing merge's
-            /// incrementally-built minmax index in the parts arena.
+            /// Same rationale as the horizontal-stage `merge` above: keep the incrementally-built
+            /// minmax index in the parts arena.
             ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
             global_ctx->new_data_part->getMinMaxIndex()->update(block, global_ctx->minmax_idx_columns, global_ctx->metadata_snapshot->getColumns());
         }
@@ -2637,6 +2832,181 @@ private:
     const bool is_result_sparse;
 };
 
+namespace
+{
+class NormalizeMapKeysMergeTransform final : public ISimpleTransform
+{
+public:
+    explicit NormalizeMapKeysMergeTransform(const SharedHeader & header, NameSet columns_to_normalize_ = {})
+        : ISimpleTransform(header, header, false)
+        , columns_to_normalize(std::move(columns_to_normalize_))
+    {
+    }
+
+    String getName() const override
+    {
+        return "NormalizeMapKeysMergeTransform";
+    }
+
+    void transform(Chunk & chunk) override
+    {
+        const auto rows = chunk.getNumRows();
+        auto columns = chunk.detachColumns();
+        const auto & header = getInputPort().getHeader();
+        for (size_t i = 0; i < columns.size(); ++i)
+        {
+            const auto & col = header.getByPosition(i);
+            if (!columns_to_normalize.empty() && !columns_to_normalize.contains(col.name))
+                continue;
+            columns[i] = normalizeMapColumnKeys(columns[i], *col.type);
+        }
+        chunk.setColumns(std::move(columns), rows);
+    }
+
+private:
+    NameSet columns_to_normalize;
+};
+
+class NormalizeMapKeysMergeStep final : public ITransformingStep
+{
+public:
+    explicit NormalizeMapKeysMergeStep(const SharedHeader & header, NameSet columns_to_normalize_ = {})
+        : ITransformingStep(header, header, Traits
+            {
+                {.returns_single_stream = true, .preserves_number_of_streams = true, .preserves_sorting = true},
+                {.preserves_number_of_rows = true}
+            })
+        , columns_to_normalize(std::move(columns_to_normalize_))
+    {
+    }
+
+    [[nodiscard]] String getName() const override
+    {
+        return "NormalizeMapKeysMerge";
+    }
+
+    void updateOutputHeader() override
+    {
+        output_header = input_headers.front();
+    }
+
+    void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
+    {
+        pipeline.addTransform(std::make_shared<NormalizeMapKeysMergeTransform>(pipeline.getSharedHeader(), columns_to_normalize));
+    }
+
+private:
+    NameSet columns_to_normalize;
+};
+
+bool hasCustomNormalizableMap(const IDataType & type)
+{
+    if (const auto * map = typeid_cast<const DataTypeMap *>(&type))
+        return map->getCustomName() != nullptr && DataTypeMap::isNormalizableMap(*map);
+    const auto * tuple = typeid_cast<const DataTypeTuple *>(&type);
+    if (!tuple || tuple->getCustomSerialization())
+        return false;
+    return std::ranges::any_of(tuple->getElements(), [](const auto & elem) { return hasCustomNormalizableMap(*elem); });
+}
+
+void addNormalizeMapKeysMergeStep(
+    QueryPlan & plan,
+    const IMergeTreeDataPart & source_part,
+    const AlterConversions * part_alter_conversions,
+    const MergeTreeSettings & data_settings,
+    const ColumnsDescription * base_table_columns = nullptr)
+{
+    const auto & header = plan.getCurrentHeader();
+    if (!std::ranges::any_of(*header, [](const auto & column) { return DataTypeMap::hasNormalizableMaps(*column.type); }))
+        return;
+
+    if (source_part.info.isPatch() && base_table_columns)
+    {
+        NameSet columns_to_normalize;
+        NamesAndTypesList candidate_cols;
+        for (const auto & column : *header)
+        {
+            if (base_table_columns->hasPhysical(column.name) && DataTypeMap::hasNormalizableMaps(*column.type))
+            {
+                columns_to_normalize.insert(column.name);
+                candidate_cols.emplace_back(column.name, column.type);
+            }
+        }
+        if (columns_to_normalize.empty())
+            return;
+        if (!needsMapKeyNormalization(data_settings, source_part, part_alter_conversions, candidate_cols))
+            return;
+        plan.addStep(std::make_unique<NormalizeMapKeysMergeStep>(header, std::move(columns_to_normalize)));
+        return;
+    }
+
+    if (!needsMapKeyNormalization(data_settings, source_part, part_alter_conversions, header->getNamesAndTypesList()))
+        return;
+
+    plan.addStep(std::make_unique<NormalizeMapKeysMergeStep>(header));
+}
+
+class RecomputeMaterializedColumnsMergeTransform final : public ISimpleTransform
+{
+public:
+    using DependentMaterializedLevels = VectorWithMemoryTracking<VectorWithMemoryTracking<TTLTransform::DependentMaterializedColumn>>;
+
+    RecomputeMaterializedColumnsMergeTransform(const SharedHeader & header_, const DependentMaterializedLevels & recompute_levels_)
+        : ISimpleTransform(header_, header_, false)
+        , recompute_levels(recompute_levels_)
+    {
+    }
+
+    [[nodiscard]] String getName() const override { return "RecomputeMaterializedColumnsMergeTransform"; }
+
+    void transform(Chunk & chunk) override
+    {
+        const size_t num_rows = chunk.getNumRows();
+        if (num_rows == 0)
+            return;
+        removeSpecialColumnRepresentations(chunk);
+        auto block = getInputPort().getHeader().cloneWithColumns(chunk.detachColumns());
+        for (const auto & level : recompute_levels)
+            TTLTransform::recomputeDependentColumns(block, level);
+        chunk.setColumns(block.getColumns(), num_rows);
+    }
+
+private:
+    DependentMaterializedLevels recompute_levels;
+};
+
+class RecomputeMaterializedColumnsMergeStep final : public ITransformingStep
+{
+public:
+    using DependentMaterializedLevels = RecomputeMaterializedColumnsMergeTransform::DependentMaterializedLevels;
+
+    RecomputeMaterializedColumnsMergeStep(const SharedHeader & header, const DependentMaterializedLevels & recompute_levels_)
+        : ITransformingStep(header, header, Traits
+            {
+                {.returns_single_stream = true, .preserves_number_of_streams = true, .preserves_sorting = true},
+                {.preserves_number_of_rows = true}
+            })
+        , recompute_levels(recompute_levels_)
+    {
+    }
+
+    [[nodiscard]] String getName() const override { return "RecomputeMaterializedColumnsMerge"; }
+
+    void updateOutputHeader() override
+    {
+        output_header = input_headers.front();
+    }
+
+    void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
+    {
+        pipeline.addTransform(std::make_shared<RecomputeMaterializedColumnsMergeTransform>(pipeline.getSharedHeader(), recompute_levels));
+    }
+
+private:
+    DependentMaterializedLevels recompute_levels;
+};
+}
+
 MergeTask::VerticalMergeRuntimeContext::PreparedColumnPipeline
 MergeTask::VerticalMergeStage::createPipelineForReadingOneColumn(const String & column_name) const
 {
@@ -2678,6 +3048,9 @@ MergeTask::VerticalMergeStage::createPipelineForReadingOneColumn(const String & 
             global_ctx->context,
             getLogger("VerticalMergeStage"));
 
+        const auto & base_table_columns = global_ctx->storage_snapshot->metadata->getColumns();
+        addNormalizeMapKeysMergeStep(
+            *plan_for_part, *global_ctx->future_part->parts[part_num], global_ctx->alter_conversions[part_num].get(), *global_ctx->data_settings, &base_table_columns);
 
         /// Add steps for building missed text indexes and statistics for single parts.
         /// Otherwise they are rebuilt for the resulting part in the end of the pipeline.
@@ -2959,7 +3332,7 @@ void MergeTask::VerticalMergeStage::saveCheckpoint() const
     for (auto it = global_ctx->gathering_columns.cbegin(); it != ctx->it_name_and_type; ++it)
         save_statistics(it->name);
     /// Otherwise the resumed merge computes the index again from the source parts.
-    if (const auto & minmax_index = *global_ctx->new_data_part->getMinMaxIndex(); global_ctx->rows_reduction != RowsReduction::None && minmax_index.initialized)
+    if (const auto & minmax_index = *global_ctx->new_data_part->getMinMaxIndex(); global_ctx->recalculate_minmax_index && minmax_index.initialized)
         state.minmax_index = minmax_index.hyperrectangle;
     global_ctx->checkpoint->save(global_ctx->new_data_part->getDataPartStorage(), state);
     ctx->since_checkpoint.restart();
@@ -4181,6 +4554,16 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
             && storesNestedMemberAsNonArray(part, *global_ctx->alter_conversions[i], global_ctx->storage_columns))
             plan_for_part->addStep(std::make_unique<ValidateNestedArraySizesStep>(plan_for_part->getCurrentHeader()));
 
+        const auto & base_table_columns = global_ctx->storage_snapshot->metadata->getColumns();
+        addNormalizeMapKeysMergeStep(*plan_for_part, *part, global_ctx->alter_conversions[i].get(), *global_ctx->data_settings, &base_table_columns);
+        if (i < global_ctx->map_norm_recompute_levels_by_part.size()
+            && !global_ctx->map_norm_recompute_levels_by_part[i].empty())
+        {
+            plan_for_part->addStep(std::make_unique<RecomputeMaterializedColumnsMergeStep>(
+                plan_for_part->getCurrentHeader(),
+                global_ctx->map_norm_recompute_levels_by_part[i]));
+        }
+
         /// Add steps for building missed text indexes and statistics for single parts.
         /// Otherwise they are rebuilt for the resulting part in the end of the pipeline.
         if (!global_ctx->rebuild_text_indexes)
@@ -4325,6 +4708,34 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
 
         ttl_step->setStepDescription("TTL step");
         merge_parts_query_plan.addStep(std::move(ttl_step));
+    }
+
+    /// Re-normalize post-merge physical columns (never synthetic sorting/primary-key expressions such as
+    /// `arrayElement(m, 'k')` on a nested `Map` whose physical storage is intentionally un-normalized)
+    /// when either:
+    /// 1. Column TTL reset expired `Map` values via raw DDL `DEFAULT` expressions after per-part normalization, or
+    /// 2. `Aggregating`/`Summing`/`Coalescing` merged a custom-named (`SimpleAggregateFunction`) `Map`,
+    ///    defensively ensuring the merged output obeys canonical `IColumn::compareAt(..., 1)` key order.
+    if ((*global_ctx->data_settings)[MergeTreeSetting::map_normalize_keys])
+    {
+        const auto & merged_header = merge_parts_query_plan.getCurrentHeader();
+        const auto & table_columns = global_ctx->metadata_snapshot->getColumns();
+        const bool is_aggregating_mode = global_ctx->merging_params.mode == MergeTreeData::MergingParams::Aggregating
+            || global_ctx->merging_params.mode == MergeTreeData::MergingParams::Summing
+            || global_ctx->merging_params.mode == MergeTreeData::MergingParams::Coalescing;
+        NameSet columns_to_renormalize;
+        for (const auto & column : *merged_header)
+        {
+            if (!table_columns.hasPhysical(column.name))
+                continue;
+            if ((ctx->need_remove_expired_values && DataTypeMap::hasNormalizableMaps(*column.type))
+                || (is_aggregating_mode && hasCustomNormalizableMap(*column.type)))
+            {
+                columns_to_renormalize.insert(column.name);
+            }
+        }
+        if (!columns_to_renormalize.empty())
+            merge_parts_query_plan.addStep(std::make_unique<NormalizeMapKeysMergeStep>(merged_header, std::move(columns_to_renormalize)));
     }
 
     /// Secondary indices expressions
@@ -4474,6 +4885,9 @@ MergeAlgorithm MergeTask::ExecuteAndFinalizeHorizontalPart::chooseMergeAlgorithm
     /// cannot guarantee because its gather stage re-reads every column independently.
     if (global_ctx->parent_part != nullptr
         && isMergedPartOffsetsWithDrops(global_ctx->merged_part_offsets))
+        return MergeAlgorithm::Horizontal;
+
+    if (global_ctx->has_map_norm_materialized_recompute)
         return MergeAlgorithm::Horizontal;
 
     if ((*merge_tree_settings)[MergeTreeSetting::enable_vertical_merge_algorithm] == 0)

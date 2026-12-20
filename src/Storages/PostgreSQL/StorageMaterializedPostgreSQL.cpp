@@ -377,6 +377,14 @@ bool StorageMaterializedPostgreSQL::hasBucketedMapSerialization() const
 }
 
 
+bool StorageMaterializedPostgreSQL::hasNormalizedMapKeys() const
+{
+    if (auto nested = tryGetNested())
+        return nested->hasNormalizedMapKeys();
+    return false;
+}
+
+
 IStorage::ColumnSizeByName StorageMaterializedPostgreSQL::getColumnSizes() const
 {
     if (auto nested = tryGetNested())

@@ -1,0 +1,52 @@
+=== 1. Skip indexes on m.key_<k>, m.exists_<k>, and t.m.key_<k> (Wide + Compact + Vertical Merge + UPDATE + CLEAR) ===
+2	gamma_token
+2	gamma_token
+2	gamma_token
+2	gamma_token
+2	gamma_token
+2	gamma_token
+0	1
+1	t_beta
+1
+0
+1
+2	{'foo':'gamma_token','other':'o2'}
+2	omega_token	1
+2	omega_token
+0
+2
+0
+4
+1
+1	c1
+=== 2. Skip index on expression form m[k] and mapContains(m, k) still works with opt=1 ===
+1	e1
+0
+=== 3. Projections on m[k] and mapContainsKey(m, k) with default optimize_functions_to_subcolumns = 1 ===
+	1
+a	2
+b	1
+0	1
+1	3
+1
+1
+=== 4. Projections referencing m.key_<k> / m.exists_<k> ===
+2	2
+4	2
+1	1
+3	1
+2	2
+4	1
+6	1
+1	1
+2	1
+3	1
+0	4
+1
+=== 5. Setting tier and shadowed dotted columns next to normalized Map ===
+map_normalize_keys	Experimental
+1	1
+2	0
+99
+99
+OK

@@ -18,7 +18,7 @@ class IMergedBlockOutputStream
 public:
     IMergedBlockOutputStream(
         MergeTreeSettingsPtr storage_settings_,
-        MutableDataPartStoragePtr data_part_storage_,
+        const MergeTreeMutableDataPartPtr & data_part,
         const StorageMetadataPtr & metadata_snapshot_,
         const NamesAndTypesList & columns_list,
         bool reset_columns_);
@@ -95,7 +95,6 @@ protected:
     MergeTreeDataPartWriterPtr writer;
 
     bool reset_columns = false;
-    SerializationInfo::Settings info_settings;
     SerializationInfoByName new_serialization_infos{{}};
 };
 

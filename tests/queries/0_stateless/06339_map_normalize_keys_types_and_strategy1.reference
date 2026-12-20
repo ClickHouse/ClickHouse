@@ -1,0 +1,84 @@
+=== 1. Non-String comparable keys: normalization, key_<k>, exists_<k>, coercions ===
+[-5,0,20]	[5,30]	[-2,10]	['-2.5','-0','1.5','nan']	['00000000-0000-0000-0000-000000000001','ffffffff-ffff-ffff-ffff-ffffffffffff']	['61000000','61626364','62000000']	['a','z']	['a','c']	[(1,'a'),(1,'b'),(2,'a')]
+1	1	1	1	1	1	1	1	1	1
+neg5	zero	twenty		1	0	50	300	lo	2	3	0	1	9	0	10	0	30	1	1	1	0	1	1	0	0
+neg5	zero	twenty		1	0	50	300	lo	2	3	0	1	9	0	10	0	30	1	1	1	0	1	1	0	0
+0
+0	0	0
+0	0	0
+=== 2. Key-type evolution String -> Int64 re-normalizes on merge ===
+1	20	90	100	1	0
+1	20	90	100	1	0
+1	[2,9,10]	20	100	0	0
+2	[3,100]	0	0	2	1
+=== 3. Dynamic/Variant/JSON value types & non-comparable/dynamic key exclusion & auto-truncation ===
+['a','z']	{"x":1}	{"x":2}	1	['a','z']	7	hi	['a','z']	11	dyn_z	[3,20]	{"k":3}	{"k":20}	['z','a','m']	['z','a','m']	20	10	2	2	2	1
+['a','z']	{"x":1}	{"x":2}	1	['a','z']	7	hi	['a','z']	11	dyn_z	[3,20]	{"k":3}	{"k":20}	['z','a','m']	['z','a','m']	20	10	2	2	2	1
+=== 4. AggregatingMergeTree SimpleAggregateFunction(sumMap, Map(Int64/UUID, Int64)) post-merge normalization ===
+[-5,0,20]	17	3	25	1	0	['00000000-0000-0000-0000-000000000001','ffffffff-ffff-ffff-ffff-ffffffffffff']	2	5
+=== 5. Strategy 1: with_buckets (map_normalize_keys=0) exists_<k> + filter_only ===
+1
+1
+1
+1	{'z':'vz','a':'va','z':'dup'}	1	vz
+3	{'a':'va3','c':'vc3'}	1	
+=== 6. basic + map_normalize_keys=1 filter_only anti-double-read ===
+0
+1
+1	0
+0
+1	1
+1	{'a':10,'z':1}	(1,{'k':5})
+=== 7. Composite Tuple/Array keys with temporal or Enum elements preserve mapContains semantics ===
+1	1	1
+1	1	1
+=== 8. Nested exists_<k> / key_<k> across ALTER MODIFY COLUMN key-type changes ===
+1	[0]	[0]	[1]	[1]	[0]	[0]	0	0	1	1	[0]	[0]	[1]	[1]	[1]	[1]	[100]	[100]
+2	[]	[]	[]	[]	[]	[]	\N	\N	\N	\N	[]	[]	[]	[]	[0]	[0]	[0]	[0]
+1	[0]	[0]	[1]	[0]	0	1	[0]	[1]	[1]	[1]
+2	[]	[]	[]	[]	\N	\N	[]	[]	[0]	[0]
+1	[0]	[0]	[1]	[0]	0	1	[0]	[1]	[1]	[1]
+2	[]	[]	[]	[]	\N	\N	[]	[]	[0]	[0]
+1	[0]	[0]	[1]	[0]	0	1	[0]	[1]	[1]	[1]
+2	[]	[]	[]	[]	\N	\N	[]	[]	[0]	[0]
+=== 9. Wrapped string / FixedString / Enum mapContains needle parity (basic + with_buckets) ===
+1	0	1	1	1	1	1	0	1	1	1
+2	1	0	0	0	0	0	0	0	0	0
+1	0	1	1	1	1	1	0	1	1	1
+2	1	0	0	0	0	0	0	0	0	0
+1	0	1	1	1	1	1	0	1	1	1
+2	1	0	0	0	0	0	0	0	0	0
+1	0	1	1	1	1	1	0	1	1	1
+2	1	0	0	0	0	0	0	0	0	0
+1
+1
+1
+1
+1	1	1	1
+0
+=== 10. Temporal Map key timezone changes across ALTER MODIFY COLUMN and wrapper tables ===
+buf	1	1	1
+buf	2	0	0
+buf	1	1	1
+buf	2	0	0
+merge	1	1	1
+merge	2	0	0
+merge	1	1	1
+merge	2	0	0
+mv	1	1	1
+mv	2	0	0
+mv	1	1	1
+mv	2	0	0
+wide_alter	1	1	7	1
+wide_alter	2	0	0	0
+wide_alter	1	1	7	1
+wide_alter	2	0	0	0
+wide_filter	1
+compact_marks	1	1	7	1
+compact_marks	2	0	0	0
+compact_marks	1	1	7	1
+compact_marks	2	0	0	0
+compact_nomarks	1	1	7	1
+compact_nomarks	2	0	0	0
+compact_nomarks	1	1	7	1
+compact_nomarks	2	0	0	0

@@ -209,6 +209,11 @@ public:
         auto target = tryGetTargetTable();
         return target && target->hasBucketedMapSerialization();
     }
+    bool hasNormalizedMapKeys() const override
+    {
+        auto target = tryGetTargetTable();
+        return target && target->hasNormalizedMapKeys();
+    }
     bool supportsParallelInsert() const override
     {
         auto target = tryGetTargetTable();

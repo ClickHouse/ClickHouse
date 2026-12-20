@@ -814,10 +814,17 @@ Block ProjectionDescription::calculateByQuery(
     if (block.rows() == 0)
         return sample_block.cloneEmpty();
 
-    /// Only keep required columns
+    /// Only keep required columns (extract subcolumns such as `m.key_<k>` / `m.exists_<k>` on demand,
+    /// resolving shadowed names through `table_metadata`).
     Block source_block;
+    const auto & table_columns = table_metadata.getColumns();
     for (const auto & column : required_columns)
-        source_block.insert(block.getByName(column));
+    {
+        if (auto source_column = table_columns.tryGetColumnOrSubcolumnFromBlock(block, column))
+            source_block.insert(std::move(*source_column));
+        else
+            source_block.insert(block.getByName(column));
+    }
 
     /// Create "_part_offset" column when needed for projection with parent part offsets
     if (with_parent_part_offset)

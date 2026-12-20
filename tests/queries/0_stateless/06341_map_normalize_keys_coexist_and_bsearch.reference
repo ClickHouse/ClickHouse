@@ -1,0 +1,25 @@
+=== 1. Coexistence: with_buckets + map_normalize_keys=1 (String Map + UInt64 Map) ===
+1	1	1
+0	0	50	99	0	1	0	u_0	u_50	u_99	
+1	1000	1050	1099	0	1	0	u_1000	u_1050	u_1099	
+2	2000	2050	2099	0	1	0	u_2000	u_2050	u_2099	
+3	3000	3050	3099	0	1	0	u_3000	u_3050	u_3099	
+4	4000	4050	4099	0	1	0	u_4000	u_4050	u_4099	
+0	0	50	99	0	1	0	u_0	u_50	u_99	
+1	1000	1050	1099	0	1	0	u_1000	u_1050	u_1099	
+2	2000	2050	2099	0	1	0	u_2000	u_2050	u_2099	
+3	3000	3050	3099	0	1	0	u_3000	u_3050	u_3099	
+4	4000	4050	4099	0	1	0	u_4000	u_4050	u_4099	
+0
+=== 2. Wide-row sorted binary search boundaries & schema drift (basic + with_buckets) ===
+basic_diffs	0
+buckets_diffs	0
+=== 3. Heterogeneous Merge / Buffer / Distributed over mixed tables ===
+1
+0
+1	1	10	1
+2	2	20	1
+3	3	30	1
+1	1	10	1
+=== 4. DDL guardrails for map_normalize_keys & serialization_info_version ===
+OK

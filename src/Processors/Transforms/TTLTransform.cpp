@@ -32,6 +32,7 @@ namespace ErrorCodes
 
 namespace MergeTreeSetting
 {
+    extern const MergeTreeSettingsBool map_normalize_keys;
     extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
@@ -56,7 +57,10 @@ static TTLExpressions getExpressions(const TTLDescription & ttl_descr, PreparedS
 
 /// What a read of a part without `column_name` computes for it, named so that no column of the block it runs on shadows it.
 static std::pair<ExpressionActionsPtr, String> buildDefaultExpression(
-    const String & column_name, const ColumnsDescription & columns, const ContextPtr & storage_context)
+    const String & column_name,
+    const ColumnsDescription & columns,
+    const ContextPtr & storage_context,
+    bool normalize_map_keys)
 {
     auto name_outside_columns = [&](String name)
     {
@@ -77,7 +81,14 @@ static std::pair<ExpressionActionsPtr, String> buildDefaultExpression(
     auto context = Context::createCopy(storage_context);
     enableAllExperimentalSettings(context);
 
-    auto dag = evaluateMissingDefaults(header, {{column_name, columns.get(column_name).type}}, columns, context);
+    auto dag = evaluateMissingDefaults(
+        header,
+        {{column_name, columns.get(column_name).type}},
+        columns,
+        context,
+        /*save_unneeded_columns=*/ true,
+        /*null_as_default=*/ false,
+        normalize_map_keys);
     if (!dag)
         return {};
 
@@ -161,13 +172,14 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<TTLTransform::DependentMateria
             if (isArray(column.type) && !Nested::splitName(column.name).second.empty())
                 unrecomputable_columns.insert(column.name);
 
+    const bool normalize_map_keys = (*storage.getSettings())[MergeTreeSetting::map_normalize_keys];
     VectorWithMemoryTracking<VectorWithMemoryTracking<DependentMaterializedColumn>> levels(number_of_levels);
     for (const auto & column : storage_columns)
     {
         if (!dependents.contains(column.name) || unrecomputable_columns.contains(column.name))
             continue;
 
-        auto [expression, result_column_name] = buildDefaultExpression(column.name, storage_columns, context);
+        auto [expression, result_column_name] = buildDefaultExpression(column.name, storage_columns, context, normalize_map_keys);
 
         /// A non-deterministic expression would also change the rows the TTL did not touch.
         if (!expression || expression->getActionsDAG().hasNonDeterministic())
@@ -226,11 +238,12 @@ TTLTransform::TTLTransform(
             ttl_row_position_column_name = "_" + ttl_row_position_column_name;
     }
 
+    const bool normalize_map_keys = (*storage_.getSettings())[MergeTreeSetting::map_normalize_keys];
     auto build_default_expr = [&](const String & name)
     {
         if (!column_defaults.contains(name))
             return std::pair<ExpressionActionsPtr, String>{};
-        return buildDefaultExpression(name, storage_columns, storage_.getContext());
+        return buildDefaultExpression(name, storage_columns, storage_.getContext(), normalize_map_keys);
     };
 
     bool share_nested = (*storage_.getSettings())[MergeTreeSetting::share_nested_offsets];

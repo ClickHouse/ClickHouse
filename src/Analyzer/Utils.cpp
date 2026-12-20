@@ -1118,6 +1118,139 @@ void replaceColumns(QueryTreeNodePtr & node,
     visitor.visit(node);
 }
 
+namespace
+{
+
+bool isMapKeyGetSubcolumnFunctionNode(const FunctionNode & function_node, String & suffix, DataTypePtr & arg_type)
+{
+    if (!function_node.isOrdinaryCall() || function_node.getFunctionName() != "getSubcolumn")
+        return false;
+
+    const auto & arguments = function_node.getArguments().getNodes();
+    if (arguments.size() != 2)
+        return false;
+
+    const auto * suffix_const = arguments[1]->as<const ConstantNode>();
+    if (!suffix_const || suffix_const->getValue().getType() != Field::Types::String)
+        return false;
+
+    DataTypePtr first_arg_type = arguments[0]->getResultType();
+    if (!first_arg_type)
+        return false;
+
+    const String & candidate_suffix = suffix_const->getValue().safeGet<String>();
+    auto info = first_arg_type->tryGetSubcolumnInfo(candidate_suffix);
+    if (!info || info->substreams_path.empty() || info->substreams_path.back().type != ISerialization::Substream::MapKeyValue)
+        return false;
+
+    suffix = candidate_suffix;
+    arg_type = std::move(first_arg_type);
+    return true;
+}
+
+bool hasMapKeyGetSubcolumnNodeImpl(
+    const QueryTreeNodePtr & node,
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & visited)
+{
+    if (!node || !visited.insert(node.get()).second)
+        return false;
+
+    checkStackSize();
+
+    if (const auto * function_node = node->as<const FunctionNode>())
+    {
+        String suffix;
+        DataTypePtr arg_type;
+        if (isMapKeyGetSubcolumnFunctionNode(*function_node, suffix, arg_type))
+            return true;
+    }
+
+    for (const auto & child : node->getChildren())
+    {
+        if (!child)
+            continue;
+        auto child_type = child->getNodeType();
+        if (child_type == QueryTreeNodeType::QUERY || child_type == QueryTreeNodeType::UNION)
+            continue;
+        if (hasMapKeyGetSubcolumnNodeImpl(child, visited))
+            return true;
+    }
+
+    return false;
+}
+
+bool rewriteMapKeyGetSubcolumnNodesAsTypedImpl(
+    QueryTreeNodePtr & node,
+    const ContextPtr & context,
+    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, QueryTreeNodePtr> & visited)
+{
+    if (!node)
+        return false;
+
+    if (auto it = visited.find(node.get()); it != visited.end())
+    {
+        if (it->second)
+        {
+            node = it->second;
+            return true;
+        }
+        return false;
+    }
+
+    checkStackSize();
+
+    const IQueryTreeNode * raw_ptr = node.get();
+    visited.emplace(raw_ptr, nullptr);
+
+    bool rewritten = false;
+    for (auto & child : node->getChildren())
+    {
+        if (!child)
+            continue;
+        auto child_type = child->getNodeType();
+        if (child_type == QueryTreeNodeType::QUERY || child_type == QueryTreeNodeType::UNION)
+            continue;
+        rewritten |= rewriteMapKeyGetSubcolumnNodesAsTypedImpl(child, context, visited);
+    }
+
+    if (const auto * function_node = node->as<const FunctionNode>())
+    {
+        String suffix;
+        DataTypePtr arg_type;
+        if (isMapKeyGetSubcolumnFunctionNode(*function_node, suffix, arg_type))
+        {
+            auto typed_fn = std::make_shared<FunctionNode>("__getSubcolumnAsType");
+            auto & args = typed_fn->getArguments().getNodes();
+            args.push_back(function_node->getArguments().getNodes()[0]);
+            args.push_back(std::make_shared<ConstantNode>(suffix));
+            args.push_back(std::make_shared<ConstantNode>(arg_type->getName()));
+            typed_fn->resolveAsFunction(
+                FunctionFactory::instance().get("__getSubcolumnAsType", context)->build(typed_fn->getArgumentColumns()));
+            if (node->hasAlias())
+                typed_fn->setAlias(node->getAlias());
+            visited[raw_ptr] = typed_fn;
+            node = std::move(typed_fn);
+            rewritten = true;
+        }
+    }
+
+    return rewritten;
+}
+
+}
+
+bool hasMapKeyGetSubcolumnNode(const QueryTreeNodePtr & node)
+{
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited;
+    return hasMapKeyGetSubcolumnNodeImpl(node, visited);
+}
+
+bool rewriteMapKeyGetSubcolumnNodesAsTyped(QueryTreeNodePtr & node, const ContextPtr & context)
+{
+    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, QueryTreeNodePtr> visited;
+    return rewriteMapKeyGetSubcolumnNodesAsTypedImpl(node, context, visited);
+}
+
 void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context)
 {
     if (!function_node->isResolved())

@@ -1,28 +1,43 @@
 #include <Common/StringUtils.h>
 #include <Formats/FormatSettings.h>
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnMap.h>
+#include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnVector.h>
+#include <Columns/ColumnsNumber.h>
+#include <Core/Block.h>
+#include <Core/CompareHelper.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Common/SipHash.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/Serializations/SerializationArray.h>
 #include <DataTypes/Serializations/SerializationMap.h>
 #include <DataTypes/Serializations/SerializationMapKeyValue.h>
 #include <DataTypes/Serializations/SerializationNamed.h>
+#include <DataTypes/Serializations/SerializationNumber.h>
+#include <DataTypes/Serializations/SerializationSparse.h>
 #include <DataTypes/Serializations/SerializationTuple.h>
 #include <DataTypes/Serializations/SerializationInfoSettings.h>
 #include <Parsers/IAST.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/Operators.h>
-#include <DataTypes/Serializations/SerializationArray.h>
+
+#include <algorithm>
+#include <numeric>
+#include <vector>
 
 
 namespace DB
@@ -33,6 +48,7 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_COLUMN;
+    extern const int LOGICAL_ERROR;
 }
 
 DataTypeMap::DataTypeMap(const DataTypePtr & nested_)
@@ -120,14 +136,33 @@ Field DataTypeMap::getDefault() const
     return Map();
 }
 
+bool DataTypeMap::isKeyComparable(const IDataType & key_type)
+{
+    if (key_type.hasDynamicStructure() || !key_type.isComparable())
+        return false;
+    for (size_t i = 0; i < key_type.getNumberOfChildren(); ++i)
+    {
+        if (!isKeyComparable(*key_type.getChild(i)))
+            return false;
+    }
+    return true;
+}
+
+bool DataTypeMap::isNormalizableMap(const DataTypeMap & map_type)
+{
+    return isKeyComparable(*map_type.getKeyType());
+}
+
 SerializationPtr DataTypeMap::doGetSerialization(const SerializationInfoSettings & settings) const
 {
     SerializationPtr key_serialization;
     SerializationPtr value_serialization;
     if (settings.propagate_types_serialization_versions_to_nested_types)
     {
-        key_serialization = key_type->getSerialization(settings);
-        value_serialization = value_type->getSerialization(settings);
+        auto nested_settings = settings;
+        nested_settings.map_normalize_keys = false;
+        key_serialization = key_type->getSerialization(nested_settings);
+        value_serialization = value_type->getSerialization(nested_settings);
     }
     else
     {
@@ -139,8 +174,13 @@ SerializationPtr DataTypeMap::doGetSerialization(const SerializationInfoSettings
     /// Instead, reuse already created serializations for keys and values.
     auto key_serialization_named = std::static_pointer_cast<const SerializationNamed>(SerializationNamed::create(key_serialization, "keys", SubstreamType::TupleElement));
     auto value_serialization_named = std::static_pointer_cast<const SerializationNamed>(SerializationNamed::create(value_serialization, "values", SubstreamType::TupleElement));
-    auto nested_serialization = SerializationArray::create(SerializationTuple::create(SerializationTuple::ElementSerializations{key_serialization_named, value_serialization_named}, DataTypes{key_type, value_type}, true), getNestedDataType());
-    return SerializationMap::create(key_serialization, value_serialization, key_type, value_type, nested_serialization, settings.map_serialization_version);
+    auto nested_serialization = SerializationArray::create(
+        SerializationTuple::create(SerializationTuple::ElementSerializations{key_serialization_named, value_serialization_named}, DataTypes{key_type, value_type}, true),
+        getNestedDataType());
+    /// Only enable sorted key lookup when both the part carries the `map_normalize_keys` stamp AND
+    /// this physical `Map` type itself has a statically comparable key type.
+    const bool sorted_keys = settings.map_normalize_keys && isNormalizableMap(*this);
+    return SerializationMap::create(key_serialization, value_serialization, key_type, value_type, nested_serialization, settings.map_serialization_version, sorted_keys);
 }
 
 bool DataTypeMap::equals(const IDataType & rhs) const
@@ -155,6 +195,278 @@ bool DataTypeMap::equals(const IDataType & rhs) const
 bool DataTypeMap::isValidKeyType(DataTypePtr key_type)
 {
     return !isNullableOrLowCardinalityNullable(key_type);
+}
+
+bool DataTypeMap::hasNormalizableMaps(const IDataType & type)
+{
+    if (const auto * map = typeid_cast<const DataTypeMap *>(&type))
+        return isNormalizableMap(*map);
+    const auto * tuple = typeid_cast<const DataTypeTuple *>(&type);
+    if (!tuple || tuple->getCustomSerialization())
+        return false;
+    for (const auto & element : tuple->getElements())
+    {
+        if (hasNormalizableMaps(*element))
+            return true;
+    }
+    return false;
+}
+
+template <typename ExtractEntry, typename CompareEntries>
+static ColumnPtr normalizeMapRowsCached(
+    const ColumnPtr & column,
+    const ColumnMap & map,
+    const IColumn & output_keys,
+    ColumnArray::OffsetsView offsets,
+    ExtractEntry && extract_entry,
+    CompareEntries && compare_entries)
+{
+    using Entry = std::decay_t<decltype(extract_entry(size_t{0}))>;
+    auto is_canonical = [&](size_t begin, size_t end)
+    {
+        for (size_t i = begin + 1; i < end; ++i)
+            if (compare_entries(extract_entry(i - 1), extract_entry(i)) >= 0)
+                return false;
+        return true;
+    };
+
+    size_t first_unordered = 0;
+    while (first_unordered < offsets.size() && is_canonical(offsets[ssize_t(first_unordered) - 1], offsets[first_unordered]))
+        ++first_unordered;
+    if (first_unordered == offsets.size())
+        return column;
+
+    auto perm = ColumnUInt64::create();
+    auto & positions = perm->getData();
+    positions.reserve(output_keys.size());
+    auto new_offsets = ColumnArray::ColumnOffsets::create(offsets.size());
+    std::vector<std::pair<Entry, size_t>> row_entries;
+    for (size_t row = 0; row < offsets.size(); ++row)
+    {
+        const size_t begin = offsets[ssize_t(row) - 1];
+        const size_t end = offsets[row];
+        if (row < first_unordered || (row > first_unordered && is_canonical(begin, end)))
+        {
+            for (size_t i = begin; i < end; ++i)
+                positions.push_back(i);
+        }
+        else
+        {
+            row_entries.clear();
+            row_entries.reserve(end - begin);
+            for (size_t i = begin; i < end; ++i)
+                row_entries.emplace_back(extract_entry(i), i);
+            /// Break ties by original position: the first occurrence supplies the value.
+            std::ranges::sort(row_entries, [&](const auto & lhs, const auto & rhs)
+            {
+                const int cmp = compare_entries(lhs.first, rhs.first);
+                return cmp != 0 ? cmp < 0 : lhs.second < rhs.second;
+            });
+            for (size_t k = 0; k < row_entries.size(); ++k)
+                if (k == 0 || compare_entries(row_entries[k].first, row_entries[k - 1].first) != 0)
+                    positions.push_back(row_entries[k].second);
+        }
+        new_offsets->getData()[row] = positions.size();
+    }
+    const auto & values = map.getNestedData().getColumn(1);
+    return ColumnMap::create(output_keys.index(*perm, 0), values.index(*perm, 0), std::move(new_offsets));
+}
+
+template <typename ColumnType>
+static ColumnPtr normalizeMapRowsVector(
+    const ColumnPtr & column,
+    const ColumnMap & map,
+    const IColumn & output_keys,
+    const ColumnType & typed_keys,
+    ColumnArray::OffsetsView offsets)
+{
+    using T = typename ColumnType::ValueType;
+    auto data = typed_keys.getData();
+    return normalizeMapRowsCached(
+        column,
+        map,
+        output_keys,
+        offsets,
+        [&](size_t idx) -> T { return data[idx]; },
+        [](const T & lhs, const T & rhs) { return CompareHelper<T>::compare(lhs, rhs, 1); });
+}
+
+static ColumnPtr normalizeMapRows(const ColumnPtr & column)
+{
+    const auto & map = checkAndGetColumn<ColumnMap>(*column);
+    const auto & raw_keys_ptr = map.getNestedData().getColumnPtr(0);
+    auto offsets = map.getNestedColumn().getOffsets();
+    /// Unwrap `Const`/`Sparse`/`Replicated` wrappers for comparison, while keeping `ColumnLowCardinality`
+    /// intact (and indexing `raw_keys_ptr` on output so wrapper types are preserved).
+    ColumnPtr full_keys_ptr = raw_keys_ptr->convertToFullIfWrapped();
+    const IColumn & keys = *full_keys_ptr;
+
+    switch (keys.getDataType())
+    {
+        case TypeIndex::String:
+        {
+            const auto & str_keys = assert_cast<const ColumnString &>(keys);
+            return normalizeMapRowsCached(
+                column,
+                map,
+                *raw_keys_ptr,
+                offsets,
+                [&](size_t idx) { return str_keys.getDataAt(idx); },
+                [](std::string_view lhs, std::string_view rhs) { return lhs.compare(rhs); });
+        }
+        case TypeIndex::FixedString:
+        {
+            const auto & fixed_keys = assert_cast<const ColumnFixedString &>(keys);
+            return normalizeMapRowsCached(
+                column,
+                map,
+                *raw_keys_ptr,
+                offsets,
+                [&](size_t idx) { return fixed_keys.getDataAt(idx); },
+                [](std::string_view lhs, std::string_view rhs) { return lhs.compare(rhs); });
+        }
+#define DISPATCH_NORM_COLUMN(T, ColType) \
+        case TypeIndex::T: \
+            return normalizeMapRowsVector(column, map, *raw_keys_ptr, assert_cast<const ColType &>(keys), offsets);
+#define DISPATCH_NORM_VECTOR(T) DISPATCH_NORM_COLUMN(T, ColumnVector<T>)
+#define DISPATCH_NORM_DECIMAL(T) DISPATCH_NORM_COLUMN(T, ColumnDecimal<T>)
+        DISPATCH_NORM_VECTOR(UInt8)
+        DISPATCH_NORM_VECTOR(UInt16)
+        DISPATCH_NORM_VECTOR(UInt32)
+        DISPATCH_NORM_VECTOR(UInt64)
+        DISPATCH_NORM_VECTOR(UInt128)
+        DISPATCH_NORM_VECTOR(UInt256)
+        DISPATCH_NORM_VECTOR(Int8)
+        DISPATCH_NORM_VECTOR(Int16)
+        DISPATCH_NORM_VECTOR(Int32)
+        DISPATCH_NORM_VECTOR(Int64)
+        DISPATCH_NORM_VECTOR(Int128)
+        DISPATCH_NORM_VECTOR(Int256)
+        DISPATCH_NORM_VECTOR(BFloat16)
+        DISPATCH_NORM_VECTOR(Float32)
+        DISPATCH_NORM_VECTOR(Float64)
+        DISPATCH_NORM_VECTOR(UUID)
+        DISPATCH_NORM_VECTOR(IPv4)
+        DISPATCH_NORM_VECTOR(IPv6)
+        DISPATCH_NORM_DECIMAL(Decimal32)
+        DISPATCH_NORM_DECIMAL(Decimal64)
+        DISPATCH_NORM_DECIMAL(Decimal128)
+        DISPATCH_NORM_DECIMAL(Decimal256)
+        DISPATCH_NORM_DECIMAL(DateTime64)
+        DISPATCH_NORM_DECIMAL(Time64)
+#undef DISPATCH_NORM_DECIMAL
+#undef DISPATCH_NORM_VECTOR
+#undef DISPATCH_NORM_COLUMN
+        default:
+            break;
+    }
+
+    /// Generic path (`LowCardinality`, `Tuple`, `Array`, `Map`, `Variant`, etc.): canonical `compareAt(..., 1)`.
+    auto is_canonical = [&](size_t begin, size_t end)
+    {
+        for (size_t i = begin + 1; i < end; ++i)
+            if (keys.compareAt(i - 1, i, keys, 1) >= 0)
+                return false;
+        return true;
+    };
+
+    size_t first_unordered = 0;
+    while (first_unordered < offsets.size() && is_canonical(offsets[ssize_t(first_unordered) - 1], offsets[first_unordered]))
+        ++first_unordered;
+    if (first_unordered == offsets.size())
+        return column;
+
+    auto perm = ColumnUInt64::create();
+    auto & positions = perm->getData();
+    positions.reserve(keys.size());
+    auto new_offsets = ColumnArray::ColumnOffsets::create(offsets.size());
+    std::vector<size_t> row_entries;
+    for (size_t row = 0; row < offsets.size(); ++row)
+    {
+        const size_t begin = offsets[ssize_t(row) - 1];
+        const size_t end = offsets[row];
+        if (row < first_unordered || (row > first_unordered && is_canonical(begin, end)))
+        {
+            for (size_t i = begin; i < end; ++i)
+                positions.push_back(i);
+        }
+        else
+        {
+            row_entries.clear();
+            row_entries.reserve(end - begin);
+            for (size_t i = begin; i < end; ++i)
+                row_entries.push_back(i);
+            std::ranges::sort(row_entries, [&](size_t lhs, size_t rhs)
+            {
+                const int cmp = keys.compareAt(lhs, rhs, keys, 1);
+                return cmp != 0 ? cmp < 0 : lhs < rhs;
+            });
+            for (size_t k = 0; k < row_entries.size(); ++k)
+                if (k == 0 || keys.compareAt(row_entries[k], row_entries[k - 1], keys, 1) != 0)
+                    positions.push_back(row_entries[k]);
+        }
+        new_offsets->getData()[row] = positions.size();
+    }
+    const auto & values = map.getNestedData().getColumn(1);
+    return ColumnMap::create(raw_keys_ptr->index(*perm, 0), values.index(*perm, 0), std::move(new_offsets));
+}
+
+ColumnPtr normalizeMapColumnKeys(const ColumnPtr & column, const IDataType & type)
+{
+    if (!column || !DataTypeMap::hasNormalizableMaps(type))
+        return column;
+    if (const auto * constant = checkAndGetColumn<ColumnConst>(column.get()))
+    {
+        auto nested = normalizeMapColumnKeys(constant->getDataColumnPtr(), type);
+        if (nested != constant->getDataColumnPtr())
+            return ColumnConst::create(std::move(nested), constant->size());
+        return column;
+    }
+    if (const auto * sparse = checkAndGetColumn<ColumnSparse>(column.get()))
+    {
+        auto values = normalizeMapColumnKeys(sparse->getValuesPtr(), type);
+        if (values != sparse->getValuesPtr())
+            return ColumnSparse::create(values, sparse->getOffsetsPtr(), sparse->size());
+        return column;
+    }
+    if (const auto * replicated = checkAndGetColumn<ColumnReplicated>(column.get()))
+    {
+        auto nested = normalizeMapColumnKeys(replicated->getNestedColumn(), type);
+        if (nested != replicated->getNestedColumn())
+            return ColumnReplicated::create(nested, replicated->getIndexesColumn());
+        return column;
+    }
+    if (auto full = column->convertToFullColumnIfDetached(); full != column)
+        return normalizeMapColumnKeys(full, type);
+    if (isMap(type))
+        return normalizeMapRows(column);
+
+    const auto * tuple = checkAndGetColumn<ColumnTuple>(column.get());
+    if (!tuple)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a Tuple column for Map key normalization of {}, got {}",
+            type.getName(), column->getName());
+    const auto & elements = assert_cast<const DataTypeTuple &>(type).getElements();
+    Columns new_cols;
+    for (size_t i = 0; i < elements.size(); ++i)
+    {
+        const auto & child = tuple->getColumnPtr(i);
+        auto normalized = normalizeMapColumnKeys(child, *elements[i]);
+        if (normalized != child)
+        {
+            if (new_cols.empty())
+                new_cols = tuple->getColumnsCopy();
+            new_cols[i] = std::move(normalized);
+        }
+    }
+    if (new_cols.empty())
+        return column;
+    return ColumnTuple::create(new_cols);
+}
+
+void normalizeBlockMapKeys(Block & block)
+{
+    for (auto & elem : block)
+        elem.column = normalizeMapColumnKeys(elem.column, *elem.type);
 }
 
 DataTypePtr DataTypeMap::getNestedTypeWithUnnamedTuple() const
@@ -182,18 +494,30 @@ DataTypePtr DataTypeMap::doCloneWithChildren(const DataTypes & new_children) con
 
 MutableColumnPtr DataTypeMap::tryParseSubcolumnKey(std::string_view subcolumn_name) const
 {
-    if (!subcolumn_name.starts_with(KEY_SUBCOLUMN_PREFIX))
+    const bool key_subcolumn = subcolumn_name.starts_with(KEY_SUBCOLUMN_PREFIX);
+    const bool exists_subcolumn = subcolumn_name.starts_with(EXISTS_SUBCOLUMN_PREFIX);
+    if (!key_subcolumn && !exists_subcolumn)
         return nullptr;
 
-    auto key_column = key_type->createColumn();
-    ReadBufferFromString buf(subcolumn_name.substr(KEY_SUBCOLUMN_PREFIX.size()));
-    try
+    const auto suffix = subcolumn_name.substr(key_subcolumn ? KEY_SUBCOLUMN_PREFIX.size() : EXISTS_SUBCOLUMN_PREFIX.size());
+    MutableColumnPtr key_column = key_type->createColumn();
+    if (isString(key_type))
     {
-        key_type->getDefaultSerialization()->deserializeWholeText(*key_column, buf, getDefaultFormatSettings());
+        /// The entire suffix is the raw `String` key, including dots and empty keys.
+        assert_cast<ColumnString &>(*key_column).insertData(suffix.data(), suffix.size());
     }
-    catch (...) // Ok: the name simply does not denote a key of this map
+    else
     {
-        return nullptr;
+        ReadBufferFromString buffer(suffix);
+        try
+        {
+            if (!key_type->getDefaultSerialization()->tryDeserializeWholeText(*key_column, buffer, getDefaultFormatSettings()) || !buffer.eof())
+                return nullptr;
+        }
+        catch (...) // Ok: the name simply does not denote a key of this map
+        {
+            return nullptr;
+        }
     }
 
     return key_column;
@@ -204,13 +528,13 @@ bool DataTypeMap::canResolveDynamicSubcolumn(std::string_view subcolumn_name) co
     return tryParseSubcolumnKey(subcolumn_name) != nullptr;
 }
 
-/// Resolves a dynamic subcolumn like `map['key']` by parsing the key from the subcolumn name,
-/// creating a `SerializationMapKeyValue` that reads the bucket of the key (the whole Map when the key
-/// has a float zero or a `JSON` or `Dynamic` value), and optionally pre-extracting the values from an existing column.
-/// The subcolumn name must start with "key_" followed by the text-serialized key value.
+/// Resolves dynamic subcolumns `key_<serialized_key>` (per-key value) and `exists_<serialized_key>`
+/// (per-key `UInt8` presence) by parsing the key from the subcolumn name, creating a
+/// `SerializationMapKeyValue` that reads the bucket of the key (the whole Map when the key
+/// has a float zero or a `JSON` or `Dynamic` value) — or a fallback wrapper when the parent
+/// serialization is not `SerializationMap` — and optionally pre-extracting from an existing column.
 std::unique_ptr<IDataType::SubcolumnInfo> DataTypeMap::getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t /*initial_array_level*/, bool throw_if_null) const
 {
-    /// Only subcolumns of the form "key_<serialized_key>" are supported.
     auto key_column = tryParseSubcolumnKey(subcolumn_name);
     if (!key_column)
     {
@@ -219,37 +543,91 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeMap::getDynamicSubcolumnInfo(s
         return nullptr;
     }
 
-    /// Create a serialization that reads the bucket containing the requested key.
-    auto map_serialization_ptr = removeNamedSerialization(data.serialization);
-    const auto & map_serialization = removeNamedSerializationAndCast<SerializationMap>(map_serialization_ptr);
+    const bool exists_subcolumn = subcolumn_name.starts_with(EXISTS_SUBCOLUMN_PREFIX);
+    auto base = removeNamedSerialization(data.serialization);
+    const auto * map_ser = typeid_cast<const SerializationMap *>(base.get());
 
-    /// The bucket of a key is the hash of its bits. The two zeros are equal, but their bits differ,
-    /// so the other zero may be in another bucket. A key with a float zero at any depth, e.g. in a `Tuple`
-    /// or in a path of a `JSON`, reads the whole Map. So does a key with a `JSON` or `Dynamic` value:
-    /// older versions put such keys into buckets by another hash of them.
-    bool read_whole_map = map_serialization.getMapSerializationVersion() == MergeTreeMapSerializationVersion::WITH_BUCKETS
-        && (key_type->hasDynamicStructure() || anyFieldSatisfies((*key_column)[0], isFloatZeroField));
+    SerializationPtr serialization;
+    const bool sorted_keys = map_ser && map_ser->hasNormalizedKeys();
+    if (map_ser)
+    {
+        /// The bucket of a key is the hash of its bits. The two zeros are equal, but their bits differ,
+        /// so the other zero may be in another bucket. NaNs also compare equal in Map lookups regardless
+        /// of sign or payload bits, so a stored NaN with non-canonical bits may live in another bucket.
+        /// A key with a float zero or NaN at any depth, e.g. in a `Tuple` or in a path of a `JSON`,
+        /// reads the whole Map. So does a key with a `JSON` or `Dynamic` value: older versions put such
+        /// keys into buckets by another hash of them.
+        const bool read_whole_map = map_ser->getMapSerializationVersion() == MergeTreeMapSerializationVersion::WITH_BUCKETS
+            && (key_type->hasDynamicStructure()
+                || anyFieldSatisfies((*key_column)[0], isFloatZeroField)
+                || anyFieldSatisfies((*key_column)[0], isNaNField));
 
-    auto key_value_serialization = SerializationMapKeyValue::create(
-        map_serialization.getValueSerialization(),
-        read_whole_map ? map_serialization_ptr : map_serialization.getNestedSerialization(),
-        map_serialization.getMapSerializationVersion(),
-        key_column->getPtr(),
-        read_whole_map ? getPtr() : nested,
-        read_whole_map);
+        if (exists_subcolumn)
+        {
+            auto map_nested_ser = read_whole_map
+                ? base
+                : SerializationArray::create(
+                    SerializationNamed::create(map_ser->getKeySerialization(), "keys", ISerialization::Substream::TupleElement),
+                    key_type);
+            serialization = SerializationMapKeyValue::create(
+                SerializationNumber<UInt8>::create(),
+                map_nested_ser,
+                map_ser->getMapSerializationVersion(),
+                key_column->getPtr(),
+                read_whole_map ? getPtr() : DataTypePtr(make_intrusive<DataTypeArray>(key_type)),
+                read_whole_map,
+                /*exists_only_=*/true,
+                sorted_keys && !read_whole_map);
+        }
+        else
+        {
+            serialization = SerializationMapKeyValue::create(
+                map_ser->getValueSerialization(),
+                read_whole_map ? base : map_ser->getNestedSerialization(),
+                map_ser->getMapSerializationVersion(),
+                key_column->getPtr(),
+                read_whole_map ? getPtr() : nested,
+                read_whole_map,
+                /*exists_only_=*/false,
+                sorted_keys && !read_whole_map);
+        }
+    }
+    else if (typeid_cast<const SerializationSparse *>(base.get()))
+    {
+        /// Legacy parts can persist `Sparse` on a `Map` column; deserialize the sparse `Map`
+        /// and extract the requested key/presence instead of failing with a bad cast.
+        auto result_ser = exists_subcolumn ? SerializationNumber<UInt8>::create() : value_type->getDefaultSerialization();
+        serialization = createSerializationMapLookupFallback(
+            result_ser,
+            base,
+            data.type ? data.type : getPtr(),
+            key_column->getPtr(),
+            exists_subcolumn);
+    }
+    else
+    {
+        /// Non-persistent wrappers such as `SerializationDetached` / `SerializationReplicated` are not supported here.
+        removeNamedSerializationAndCast<SerializationMap>(base);
+    }
+
     auto res = std::make_unique<SubcolumnInfo>();
-    res->data = SubstreamData(key_value_serialization).withType(value_type);
+    DataTypePtr result_type = exists_subcolumn ? DataTypePtr(make_intrusive<DataTypeUInt8>()) : value_type;
+    res->data = SubstreamData(std::move(serialization)).withType(result_type);
 
     res->substreams_path.emplace_back(ISerialization::Substream::MapKeyValue);
     res->substreams_path.back().name_of_substream = subcolumn_name;
 
-    /// If a column is available, pre-extract the values for the requested key.
+    /// If a column is available, pre-extract the values or presence flags for the requested key.
     if (data.column)
     {
-        const auto & column_map = assert_cast<const ColumnMap &>(*data.column);
-        auto value_column = value_type->createColumn();
-        extractKeyValueFromMap(*column_map.getNestedColumnPtr(), *key_column->getPtr(), *value_column, 0, data.column->size());
-        res->data.column = std::move(value_column);
+        const auto full = data.column->convertToFullIfWrapped();
+        const auto & map = assert_cast<const ColumnMap &>(*full);
+        auto extracted = result_type->createColumn();
+        if (exists_subcolumn)
+            extractMapKeyExists(map.getNestedColumn(), *key_column, *extracted, sorted_keys);
+        else
+            extractKeyValueFromMap(map.getNestedColumn(), *key_column, *extracted, 0, map.size(), sorted_keys);
+        res->data.column = std::move(extracted);
     }
 
     return res;

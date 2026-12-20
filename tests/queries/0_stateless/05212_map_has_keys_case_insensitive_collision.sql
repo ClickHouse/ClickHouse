@@ -21,7 +21,7 @@ WHERE explain LIKE '%notHas(m.keys%';
 
 SELECT 'mergetree mapContainsKey rewritten', count() > 0
 FROM (EXPLAIN actions = 1 SELECT id FROM t_05212_map_keys_ci WHERE mapContainsKey(m, 'other'))
-WHERE explain LIKE '%has(m.keys%';
+WHERE explain LIKE '%has(m.keys%' OR explain LIKE '%m.exists_other%';
 
 SELECT 'mergetree mapContainsValue rewritten', count() > 0
 FROM (EXPLAIN actions = 1 SELECT id FROM t_05212_map_keys_ci WHERE mapContainsValue(m, toUInt64(4)))

@@ -283,6 +283,11 @@ public:
     /// see `PartSerializations::tryGetSubcolumnSerialization` for when it returns nothing.
     SerializationPtr tryGetSubcolumnSerialization(const String & column_name, const String & subcolumn_name) const;
 
+    bool hasNormalizedMapKeys() const
+    {
+        return serialization_infos.getSettings().map_normalize_keys;
+    }
+
     void remove();
 
     /// The statistics of the part's columns; an empty `required_columns` means all columns.

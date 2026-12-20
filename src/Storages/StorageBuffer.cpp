@@ -5,6 +5,9 @@
 #include <Access/ContextAccess.h>
 #include <Columns/ColumnConst.h>
 #include <Common/CurrentThread.h>
+#include <Analyzer/ColumnNode.h>
+#include <Analyzer/ConstantNode.h>
+#include <Analyzer/FunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
 #include <Interpreters/Context.h>
@@ -16,6 +19,7 @@
 #include <Interpreters/castColumn.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getColumnFromBlock.h>
+#include <Interpreters/getHeaderForProcessingStage.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTExpressionList.h>
@@ -28,6 +32,7 @@
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
@@ -38,7 +43,9 @@
 #include <Processors/Transforms/PartialSortingTransform.h>
 #include <Processors/Transforms/ReverseTransform.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeString.h>
+#include <Functions/FunctionFactory.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/ColumnDefault.h>
 #include <Storages/StorageAlias.h>
@@ -476,11 +483,6 @@ void StorageBuffer::read(
         /// Resolve subcolumns against the destination's metadata snapshot, which the read below uses too.
         /// It may differ from the Buffer table's layout, so the same dotted identifier can resolve differently there.
         auto destination_metadata_snapshot = destination->getInMemoryMetadataPtr(local_context, false);
-        local_context->checkAccess(
-            AccessType::SELECT,
-            destination->getStorageID(),
-            destination_metadata_snapshot->getColumns().getColumnNamesForSelectAccessCheck(
-                column_names, local_context, destination->getStorageID()));
         auto destination_lock
             = destination->lockForShare(local_context->getCurrentQueryId(), local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
@@ -510,13 +512,74 @@ void StorageBuffer::read(
             return get_column(destination_snapshot, destination_columns, column_name);
         };
 
-        const bool dst_has_same_structure = std::all_of(column_names.begin(), column_names.end(), [&](const String & column_name)
+        /// Cross-type `Map` key/presence subcolumns (`key_<k>` / `exists_<k>`) cannot be read
+        /// directly from `destination` when the owning column's type or timezone differs:
+        /// read the owning column instead and extract the subcolumn under the Buffer type.
+        /// Resolve them BEFORE the destination access check so `SELECT` is authorized against
+        /// the owning column actually read rather than the narrower Buffer-typed subcolumn.
+        struct CrossTypeMapSubcolumnRead
+        {
+            String subcolumn_full_name;
+            String owner_name;
+            String subcolumn_suffix;
+            DataTypePtr our_owner_type;
+            DataTypePtr dest_owner_type;
+        };
+        std::vector<CrossTypeMapSubcolumnRead> cross_type_map_subcolumns;
+        NameSet cross_type_map_subcolumn_names;
+        Names columns_for_access_check;
+        NameSet columns_for_access_check_set;
+        columns_for_access_check.reserve(column_names.size());
+        for (const String & column_name : column_names)
+        {
+            bool is_cross_type = false;
+            auto our_column = get_our_column(column_name);
+            if (our_column && our_column->isSubcolumn())
+            {
+                const String owner_name = our_column->getNameInStorage();
+                /// If destination declares a top-level column with the exact dotted name, don't shadow it.
+                auto dest_exact = get_destination_column(column_name);
+                if (!dest_exact || dest_exact->isSubcolumn())
+                {
+                    auto dest_owner = get_destination_column(owner_name);
+                    if (dest_owner && isCrossTypeMapKeySubcolumn(dest_owner->type, our_column->getTypeInStorage(), our_column->getSubcolumnName()))
+                    {
+                        is_cross_type = true;
+                        cross_type_map_subcolumn_names.insert(column_name);
+                        cross_type_map_subcolumns.push_back(CrossTypeMapSubcolumnRead{
+                            .subcolumn_full_name = column_name,
+                            .owner_name = owner_name,
+                            .subcolumn_suffix = our_column->getSubcolumnName(),
+                            .our_owner_type = our_column->getTypeInStorage(),
+                            .dest_owner_type = dest_owner->type,
+                        });
+                        if (columns_for_access_check_set.insert(owner_name).second)
+                            columns_for_access_check.push_back(owner_name);
+                    }
+                }
+            }
+            if (!is_cross_type && columns_for_access_check_set.insert(column_name).second)
+                columns_for_access_check.push_back(column_name);
+        }
+
+        local_context->checkAccess(
+            AccessType::SELECT,
+            destination->getStorageID(),
+            destination_metadata_snapshot->getColumns().getColumnNamesForSelectAccessCheck(
+                cross_type_map_subcolumns.empty() ? column_names : columns_for_access_check,
+                local_context,
+                destination->getStorageID()));
+
+        const bool dst_has_same_structure = cross_type_map_subcolumns.empty()
+            && std::all_of(column_names.begin(), column_names.end(), [&](const String & column_name)
         {
             auto dest_column = get_destination_column(column_name);
             if (!dest_column)
                 return false;
             auto our_column = get_our_column(column_name);
-            return our_column && dest_column->type->equals(*our_column->type);
+            return our_column
+                && dest_column->type->equals(*our_column->type)
+                && dest_column->type->getName() == our_column->type->getName();
         });
 
         if (dst_has_same_structure)
@@ -540,23 +603,37 @@ void StorageBuffer::read(
                     header.insert(ColumnWithTypeAndName(our_column->type, column_name));
             }
 
-            Names columns_intersection = column_names;
+            Names columns_intersection;
+            NameSet columns_intersection_set;
+            columns_intersection.reserve(column_names.size());
             Block header_after_adding_defaults = header;
             for (const String & column_name : column_names)
             {
+                if (cross_type_map_subcolumn_names.contains(column_name))
+                    continue;
                 auto dest_column = get_destination_column(column_name);
                 if (!dest_column)
                 {
                     LOG_WARNING(log, "Destination table {} doesn't have column {}. The default values are used.", destination_id.getNameForLogs(), backQuoteIfNeed(column_name));
-                    std::erase(columns_intersection, column_name);
                     continue;
                 }
+                if (columns_intersection_set.insert(column_name).second)
+                    columns_intersection.push_back(column_name);
                 auto our_column = get_our_column(column_name);
                 if (our_column && !dest_column->type->equals(*our_column->type))
                 {
                     LOG_WARNING(log, "Destination table {} has different type of column {} ({} != {}). Data from destination table are converted.", destination_id.getNameForLogs(), backQuoteIfNeed(column_name), dest_column->type->getName(), our_column->type->getName());
                     header_after_adding_defaults.getByName(column_name) = ColumnWithTypeAndName(dest_column->type, column_name);
                 }
+            }
+            for (const auto & item : cross_type_map_subcolumns)
+            {
+                if (columns_intersection_set.insert(item.owner_name).second)
+                    columns_intersection.push_back(item.owner_name);
+                if (header_after_adding_defaults.has(item.owner_name))
+                    header_after_adding_defaults.getByName(item.owner_name) = ColumnWithTypeAndName(item.dest_owner_type, item.owner_name);
+                else
+                    header_after_adding_defaults.insert(ColumnWithTypeAndName(item.dest_owner_type, item.owner_name));
             }
 
             if (columns_intersection.empty())
@@ -566,6 +643,67 @@ void StorageBuffer::read(
             else
             {
                 auto src_table_query_info = query_info;
+                auto build_cross_type_map_extract_dag = [&](const Block & input_block, bool keep_unrequested_owners)
+                {
+                    ActionsDAG extract_dag(input_block.getColumnsWithTypeAndName());
+                    ActionsDAG::NodeRawConstPtrs extracted_nodes;
+                    NameSet extracted_names;
+                    NameSet owners_to_drop;
+                    NameSet requested_names(column_names.begin(), column_names.end());
+                    auto str_type = make_intrusive<DataTypeString>();
+
+                    for (const auto & item : cross_type_map_subcolumns)
+                    {
+                        if (!input_block.has(item.owner_name))
+                            continue;
+                        const auto & owner_node = extract_dag.findInOutputs(item.owner_name);
+                        const auto & subcolumn_name_node = extract_dag.addColumn(
+                            str_type->createColumnConst(0, item.subcolumn_suffix), str_type, "'" + item.subcolumn_suffix + "'");
+                        const String target_type_name = item.our_owner_type->getName();
+                        const auto & target_type_node = extract_dag.addColumn(
+                            str_type->createColumnConst(0, target_type_name), str_type, "'" + target_type_name + "'");
+                        const auto & get_subcolumn_node = extract_dag.addFunction(
+                            FunctionFactory::instance().get("__getSubcolumnAsType", local_context),
+                            {&owner_node, &subcolumn_name_node, &target_type_node}, {});
+                        extracted_nodes.push_back(&extract_dag.addAlias(get_subcolumn_node, item.subcolumn_full_name));
+                        extracted_names.insert(item.subcolumn_full_name);
+                        if (!keep_unrequested_owners && !requested_names.contains(item.owner_name))
+                            owners_to_drop.insert(item.owner_name);
+                    }
+
+                    auto & outputs = extract_dag.getOutputs();
+                    std::erase_if(outputs, [&](const auto * output)
+                    {
+                        return owners_to_drop.contains(output->result_name)
+                            || extracted_names.contains(output->result_name);
+                    });
+                    outputs.insert(outputs.end(), extracted_nodes.begin(), extracted_nodes.end());
+                    return extract_dag;
+                };
+
+                /// Do not push `PREWHERE` or row-level filters into `destination->read` when cross-type
+                /// `Map` subcolumns are requested: pushing them down can consume the owning column inside
+                /// the destination filter step, starving sibling subcolumns extracted post-read.
+                /// Apply deferred filters after extracting subcolumns and converting to the Buffer header.
+                std::shared_ptr<FilterDAGInfo> deferred_row_level_filter;
+                PrewhereInfoPtr deferred_prewhere_info;
+                if (!cross_type_map_subcolumns.empty())
+                {
+                    if (src_table_query_info.row_level_filter)
+                    {
+                        deferred_row_level_filter = std::make_shared<FilterDAGInfo>();
+                        deferred_row_level_filter->column_name = src_table_query_info.row_level_filter->column_name;
+                        deferred_row_level_filter->do_remove_column = src_table_query_info.row_level_filter->do_remove_column;
+                        deferred_row_level_filter->actions = src_table_query_info.row_level_filter->actions.clone();
+                        src_table_query_info.row_level_filter.reset();
+                    }
+                    if (src_table_query_info.prewhere_info)
+                    {
+                        deferred_prewhere_info = std::make_shared<PrewhereInfo>(src_table_query_info.prewhere_info->clone());
+                        src_table_query_info.prewhere_info.reset();
+                    }
+                }
+
                 ActionsDAG converting_dag;
                 if (src_table_query_info.prewhere_info || src_table_query_info.row_level_filter)
                 {
@@ -676,13 +814,89 @@ void StorageBuffer::read(
                     src_table_query_info.prewhere_info = std::move(prewhere_info);
                 }
 
+                /// When delegating execution above `FetchColumns` (e.g. `Distributed` / `Remote`),
+                /// rewrite direct cross-type `Map` subcolumn references and `getSubcolumn(expr, ...)`
+                /// calls (e.g. after `ARRAY JOIN`) in `query_tree` so shards extract them under the
+                /// `Buffer` type.
                 src_table_query_info.initial_storage_snapshot = storage_snapshot;
+                bool rewrote_delegated_query_tree = false;
+                if (processed_stage > QueryProcessingStage::FetchColumns
+                    && src_table_query_info.query_tree
+                    && src_table_query_info.table_expression
+                    && (!cross_type_map_subcolumns.empty() || hasMapKeyGetSubcolumnNode(src_table_query_info.query_tree)))
+                {
+                    auto cloned_table_expression = std::static_pointer_cast<ITableExpressionNode>(src_table_query_info.table_expression->clone());
+                    src_table_query_info.query_tree = src_table_query_info.query_tree->cloneAndReplace(
+                        src_table_query_info.table_expression, cloned_table_expression);
+                    src_table_query_info.table_expression = cloned_table_expression;
+                    if (!cross_type_map_subcolumns.empty())
+                    {
+                        std::unordered_map<std::string, QueryTreeNodePtr> column_name_to_node;
+                        for (const auto & item : cross_type_map_subcolumns)
+                        {
+                            if (column_name_to_node.contains(item.subcolumn_full_name))
+                                continue;
+                            auto owner_node = std::make_shared<ColumnNode>(
+                                NameAndTypePair{item.owner_name, item.our_owner_type},
+                                cloned_table_expression);
+                            auto fn_node = std::make_shared<FunctionNode>("__getSubcolumnAsType");
+                            auto & arguments = fn_node->getArguments().getNodes();
+                            arguments.push_back(std::move(owner_node));
+                            arguments.push_back(std::make_shared<ConstantNode>(item.subcolumn_suffix));
+                            arguments.push_back(std::make_shared<ConstantNode>(item.our_owner_type->getName()));
+                            fn_node->resolveAsFunction(
+                                FunctionFactory::instance().get("__getSubcolumnAsType", local_context)->build(fn_node->getArgumentColumns()));
+                            column_name_to_node.emplace(item.subcolumn_full_name, std::move(fn_node));
+                        }
+                        replaceColumns(src_table_query_info.query_tree, cloned_table_expression, column_name_to_node);
+                        rewrote_delegated_query_tree = true;
+                    }
+                    rewrote_delegated_query_tree |= rewriteMapKeyGetSubcolumnNodesAsTyped(src_table_query_info.query_tree, local_context);
+                    if (rewrote_delegated_query_tree)
+                        src_table_query_info.query = queryNodeToSelectQuery(src_table_query_info.query_tree);
+                }
+
                 destination->read(
                         query_plan, columns_intersection, destination_snapshot, src_table_query_info,
                         local_context, processed_stage, max_block_size, num_streams);
 
+                /// When cross-type `Map` subcolumns were rewritten to `__getSubcolumnAsType(...)`
+                /// for a delegated remote read (`processed_stage > FetchColumns`), restore the
+                /// original Buffer-plan column names positionally so both the outer planner and
+                /// `buffers_plan` union match columns by name.
+                if (query_plan.isInitialized()
+                    && rewrote_delegated_query_tree
+                    && processed_stage > QueryProcessingStage::FetchColumns)
+                {
+                    auto expected_header = *getHeaderForProcessingStage(column_names, storage_snapshot, query_info, local_context, processed_stage);
+                    const auto & actual_header = *query_plan.getCurrentHeader();
+                    if (actual_header.columns() == expected_header.columns()
+                        && !blocksHaveEqualStructure(expected_header, actual_header))
+                    {
+                        for (auto & col : expected_header)
+                            if (col.column && isColumnConst(*col.column))
+                                col.column = col.column->convertToFullColumnIfConst();
+                        auto rename_actions = ActionsDAG::makeConvertingActions(
+                            actual_header.getColumnsWithTypeAndName(),
+                            expected_header.getColumnsWithTypeAndName(),
+                            ActionsDAG::MatchColumnsMode::Position,
+                            local_context);
+                        auto rename_step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(rename_actions));
+                        rename_step->setStepDescription("Restore Buffer header after cross-type Map subcolumn rewrite");
+                        query_plan.addStep(std::move(rename_step));
+                    }
+                }
+
                 if (query_plan.isInitialized() && processed_stage <= QueryProcessingStage::FetchColumns)
                 {
+                    if (!cross_type_map_subcolumns.empty())
+                    {
+                        auto extract_dag = build_cross_type_map_extract_dag(*query_plan.getCurrentHeader(), /*keep_unrequested_owners=*/false);
+                        auto extract_step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(extract_dag));
+                        extract_step->setStepDescription("Extract cross-type Map subcolumns after converting destination columns");
+                        query_plan.addStep(std::move(extract_step));
+                    }
+
                     /** The code below converts columns from metadata_snapshot to columns from destination_metadata_snapshot.
                       * This conversion is not applicable for processed_stage > FetchColumns.
                       * Instead, we rely on the converting actions at the end of this function.
@@ -710,6 +924,28 @@ void StorageBuffer::read(
 
                     converting->setStepDescription("Convert destination table columns to Buffer table structure");
                     query_plan.addStep(std::move(converting));
+
+                    if (deferred_row_level_filter)
+                    {
+                        auto row_filter_step = std::make_unique<FilterStep>(
+                            query_plan.getCurrentHeader(),
+                            std::move(deferred_row_level_filter->actions),
+                            deferred_row_level_filter->column_name,
+                            deferred_row_level_filter->do_remove_column);
+                        row_filter_step->setStepDescription("Apply row-level filter for Buffer destination");
+                        query_plan.addStep(std::move(row_filter_step));
+                    }
+
+                    if (deferred_prewhere_info)
+                    {
+                        auto prewhere_step = std::make_unique<FilterStep>(
+                            query_plan.getCurrentHeader(),
+                            std::move(deferred_prewhere_info->prewhere_actions),
+                            deferred_prewhere_info->prewhere_column_name,
+                            deferred_prewhere_info->remove_prewhere_column);
+                        prewhere_step->setStepDescription("Apply PREWHERE filter for Buffer destination");
+                        query_plan.addStep(std::move(prewhere_step));
+                    }
                 }
             }
         }
@@ -1318,9 +1554,16 @@ bool StorageBuffer::supportsOptimizationToTupleElementSubcolumns() const
 
 bool StorageBuffer::hasBucketedMapSerialization() const
 {
-    if (auto destination = getDestinationTable())
-        return destination->hasBucketedMapSerialization();
-    return false;
+    auto destination = getDestinationTable();
+    return destination && destination->hasBucketedMapSerialization()
+        && hasCompatibleMapSubcolumnTarget(*destination, getContext(), /*only_normalizable=*/false);
+}
+
+bool StorageBuffer::hasNormalizedMapKeys() const
+{
+    auto destination = getDestinationTable();
+    return destination && destination->hasNormalizedMapKeys()
+        && hasCompatibleMapSubcolumnTarget(*destination, getContext(), /*only_normalizable=*/true);
 }
 
 bool StorageBuffer::checkThresholds(const Buffer & buffer, bool direct, time_t current_time, size_t additional_rows, size_t additional_bytes) const

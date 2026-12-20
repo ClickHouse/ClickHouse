@@ -62,6 +62,8 @@ public:
 
     bool hasBucketedMapSerialization() const override { return storage.hasBucketedMapSerialization(); }
 
+    bool hasNormalizedMapKeys() const override { return storage.hasNormalizedMapKeys(); }
+
     String getPartitionId() const
     {
         return partition_id;

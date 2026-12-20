@@ -6,6 +6,8 @@
 namespace DB
 {
 
+class Block;
+
 /** Map data type.
   * Map is implemented as two arrays of keys and values.
   * Serialization of type 'Map(K, V)' is similar to serialization.
@@ -25,6 +27,9 @@ public:
 
     /// Prefix used for dynamic subcolumn names that represent a single map key, e.g. `m.key_foo`.
     static constexpr std::string_view KEY_SUBCOLUMN_PREFIX = "key_";
+
+    /// Prefix used for dynamic subcolumn names that represent single-key presence (`UInt8`), e.g. `m.exists_foo`.
+    static constexpr std::string_view EXISTS_SUBCOLUMN_PREFIX = "exists_";
 
     explicit DataTypeMap(const DataTypePtr & nested_);
     explicit DataTypeMap(const DataTypes & elems);
@@ -69,17 +74,28 @@ public:
         return index == 0 ? key_type : value_type;
     }
 
+    /// Whether `key_type` is statically comparable (no dynamic types or non-comparable children).
+    static bool isKeyComparable(const IDataType & key_type);
+    /// Whether `map_type` is eligible for `map_normalize_keys` (comparable key type, arbitrary value type).
+    static bool isNormalizableMap(const DataTypeMap & map_type);
+    /// Only top-level `Map` and leaves of plain `Tuple` participate in `map_normalize_keys`.
+    static bool hasNormalizableMaps(const IDataType & type);
+
     bool hasDynamicSubcolumnsData() const override { return true; }
     bool hasDynamicStructure() const override { return key_type->hasDynamicStructure() || value_type->hasDynamicStructure(); }
     std::unique_ptr<SubcolumnInfo> getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const override;
     bool canResolveDynamicSubcolumn(std::string_view subcolumn_name) const override;
+    /// Parses the key of a `key_<serialized_key>` or `exists_<serialized_key>` subcolumn name,
+    /// returning null if the name is not of that form or the key does not parse as the key type.
+    MutableColumnPtr tryParseSubcolumnKey(std::string_view subcolumn_name) const;
 private:
     DataTypePtr doCloneWithChildren(const DataTypes & new_children) const override;
     void assertKeyType() const;
-    /// Parses the key of a `key_<serialized_key>` subcolumn name, null if the name is not of that form
-    /// or the key does not parse as the key type.
-    MutableColumnPtr tryParseSubcolumnKey(std::string_view subcolumn_name) const;
 };
+
+/// Canonicalize eligible `Map` leaves, preserving the original column if its keys are already sorted and unique.
+ColumnPtr normalizeMapColumnKeys(const ColumnPtr & column, const IDataType & type);
+void normalizeBlockMapKeys(Block & block);
 
 }
 

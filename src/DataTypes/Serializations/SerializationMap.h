@@ -25,6 +25,9 @@ private:
     /// 'nested' is an Array(Tuple(key_type, value_type))
     SerializationPtr nested_serialization;
     MergeTreeMapSerializationVersion serialization_version;
+    /// True when the backing part carries `map_normalize_keys` AND this physical `Map` type is
+    /// eligible for key normalization (strictly ascending unique keys in `IColumn::compareAt(..., 1)` order).
+    bool normalized_keys;
 
     /// Version of the on-disk format for the Map buckets info stream.
     /// This stream stores the number of buckets and optional per-column
@@ -40,17 +43,22 @@ private:
         const DataTypePtr & key_type_,
         const DataTypePtr & value_type_,
         const SerializationPtr & nested_serialization_,
-        MergeTreeMapSerializationVersion serialization_version_);
+        MergeTreeMapSerializationVersion serialization_version_,
+        bool normalized_keys_);
 
 public:
-    static UInt128 getHash(const SerializationPtr & nested_, MergeTreeMapSerializationVersion serialization_version_);
+    static UInt128 getHash(
+        const SerializationPtr & nested_,
+        MergeTreeMapSerializationVersion serialization_version_,
+        bool normalized_keys_ = false);
     static SerializationPtr create(
         const SerializationPtr & key_serialization_,
         const SerializationPtr & value_serialization_,
         const DataTypePtr & key_type_,
         const DataTypePtr & value_type_,
         const SerializationPtr & nested_serialization_,
-        MergeTreeMapSerializationVersion serialization_version_);
+        MergeTreeMapSerializationVersion serialization_version_,
+        bool normalized_keys_ = false);
 
     bool supportsPooling() const override { return nested_serialization->supportsPooling(); }
 
@@ -118,8 +126,10 @@ public:
     static void readMapSafe(DB::IColumn & column, absl::FunctionRef<void()> read_func);
 
     SerializationPtr getNestedSerialization() const { return nested_serialization; }
+    SerializationPtr getKeySerialization() const { return key_serialization; }
     SerializationPtr getValueSerialization() const { return value_serialization; }
     MergeTreeMapSerializationVersion getMapSerializationVersion() const { return serialization_version; }
+    bool hasNormalizedKeys() const { return normalized_keys; }
     static size_t getBucketForKey(const ColumnPtr & key_column, size_t row, size_t buckets);
     static size_t calculateNumberOfBuckets(const ColumnMap::StatisticsPtr & statistics, size_t max_buckets, MergeTreeMapBucketsStrategy strategy, double coefficient, size_t min_avg_size = 0);
 

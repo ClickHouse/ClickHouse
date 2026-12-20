@@ -1,0 +1,87 @@
+--- 1. Distributed agg + filter (prefer_localhost_replica = 0 and 1) ---
+4	1604
+4	1604
+--- 2. Distributed absent key + mapContains + ORDER BY LIMIT + window ---
+0
+4
+80	val_400
+80	val_400
+90	val_400
+90	val_400
+80	val_400	1
+80	val_400	2
+90	val_400	3
+90	val_400	4
+--- 3. cluster() table function ---
+4	1604
+4
+--- 4. JOINs (Distributed left, Distributed right, GLOBAL JOIN, cluster right) ---
+80	val_400	hit_80
+80	val_400	hit_80
+82	\N	hit_82
+82	\N	hit_82
+80	val_400	hit_80
+80	val_400	hit_80
+82	\N	hit_82
+82	\N	hit_82
+80	val_400	401
+80	val_400	401
+80	val_400	401
+80	val_400	401
+80	val_400	hit_80
+80	val_400	hit_80
+82	\N	hit_82
+82	\N	hit_82
+--- 5. Regression guard #108874: user skip index on mapKeys works via local, cluster(), Distributed ---
+2
+4
+4
+--- 5b. Distributed uncorrelated subqueries (IN / UNION ALL) and lambdas ---
+2	802
+4	1604
+4	1604
+80	val_400	[402,403]
+80	val_400	[402,403]
+90	val_400	[402,403]
+90	val_400	[402,403]
+80	401	[402]
+80	401	[402]
+90	401	[402]
+90	401	[402]
+--- 6. Verify shard-side subcolumn rewrite via query_log ---
+key_index_dist_in_subquery	1	1	0
+key_index_dist_lambda	1	1	0
+key_index_dist_lambda_capture	1	1	0
+key_index_dist_union_subquery	1	1	0
+--- 7. Cross-type Map subcolumns over Remote / Distributed MaterializedView and Buffer ---
+mv_remote_subcol	1	0	1	0	7
+mv_remote_subcol	2	0	0	0	0
+mv_remote_where	1	7
+mv_remote_agg	2	0	1	7
+buf_dist_subcol	1	0	1	0	7
+buf_dist_subcol	1	0	1	0	7
+buf_dist_subcol	2	0	0	0	0
+buf_dist_subcol	2	0	0	0	0
+buf_dist_subcol	3	1	0	55	0
+buf_dist_where	1	7
+buf_dist_where	1	7
+buf_dist_agg	5	1	2	14
+--- 8. Cross-type Map subcolumns after ARRAY JOIN / getSubcolumn over Remote / Distributed MV, Buffer, Merge ---
+mv_arr_join_r0	1	{'1':7}	0	1	0	7
+mv_arr_join_r0	2	{'2':9}	0	0	0	0
+mv_arr_join_r1	1	{'1':7}	0	1	0	7
+mv_arr_join_r1	2	{'2':9}	0	0	0	0
+mv_arr_join_where	1	7
+mv_arr_join_agg	2	0	1	7
+mv_arr_join_groupby	0	2
+mv_arr_elem_getsubcol	1	0	1
+mv_arr_elem_getsubcol	2	0	0
+mv_mixed_col_and_arr_join	1	0	1	{'1':7}	0	1
+mv_mixed_col_and_arr_join	2	0	0	{'2':9}	0	0
+buf_arr_join_r0	1	{'1':7}	0	1	0	7
+buf_arr_join_r0	1	{'1':7}	0	1	0	7
+buf_arr_join_r0	2	{'2':9}	0	0	0	0
+buf_arr_join_r0	2	{'2':9}	0	0	0	0
+buf_arr_join_r0	3	{'01':55}	1	0	55	0
+buf_arr_join_agg	5	1	2	14
+merge_tz_getsubcol	1	0

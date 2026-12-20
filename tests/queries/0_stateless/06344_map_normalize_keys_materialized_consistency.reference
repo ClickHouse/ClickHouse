@@ -1,0 +1,43 @@
+=== 1. Full mutation on table ordered by nested Map / Array(Map) preserves primary key consistency ===
+nested_map_pk_scan	1
+nested_map_pk_where	1
+arr_map_pk_scan	1
+arr_map_pk_where	1
+agg_nested_map_pk_scan	1	{'a':12,'b':1,'c':5}
+agg_nested_map_pk_where	1	{'a':12,'b':1,'c':5}
+=== 2. INSERT into map_normalize_keys table normalizes Map before MATERIALIZED/DEFAULT expressions ===
+before_mat	1	{'a':1}	1	1	1	{'a':2,'z':1}	2	2
+before_mat	2	{'a':4,'b':3}	2	2	2	{'a':2,'z':1}	2	2
+after_mat	1	{'a':1}	1	1	1	{'a':2,'z':1}	2	2
+after_mat	2	{'a':4,'b':3}	2	2	2	{'a':2,'z':1}	2	2
+=== 3. V2 lightweight UPDATE patch part when ORDER BY reads Map subcolumns (m.keys / m.values / m.key_k) ===
+patch_keys_before_merge	9
+patch_keys_after_merge	9
+patch_keyk_before_merge	11
+patch_keyk_after_merge	11
+patch_nested_before_merge	9
+patch_nested_after_merge	9
+=== 4. Unmaterialized ADD COLUMN DEFAULT Map + dependent MATERIALIZED normalizes before merge ===
+before_merge	{'a':2,'z':1}	2	2
+after_merge	{'a':2,'z':1}	2	2
+after_remat	{'a':2,'z':1}	2	2
+=== 5. Legacy un-normalized part + enable map_normalize_keys + ADD COLUMN MATERIALIZED (map and subcolumns) ===
+legacy_only_mat	2	2	2	2	[1,10]
+legacy_subcol_and_mat	['b','a','a']	2	2	2	[1,10]
+legacy_prewhere_subcol	2	[1,10]
+legacy_before_merge	1	{'b':10,'a':1,'a':2}	2	2	2	2	[1,10]
+legacy_after_merge	1	{'a':1,'b':10}	2	2	2	2	[1,10]	2
+legacy_after_remat	1	{'a':1,'b':10}	2	2	2
+legacy_mat_compact_before_merge	{'a':1,'b':10}	2	2
+legacy_mat_compact_after_merge	{'a':1,'b':10}	2	2
+legacy_mat_wide_before_merge	{'b':10,'a':1,'a':2}	2
+legacy_mat_wide_after_merge	{'a':1,'b':10}	2	2
+=== 6. Key-type conversion & column TTL reset keep dependent MATERIALIZED columns consistent ===
+keyconv_mut_before	1	{'01':10,'1':20,'2':30}	3	3	20
+keyconv_mut_after	1	{1:10,2:30}	2	2	10
+keyconv_merge_after	1	{1:10,2:30}	2	2
+ttl_merge_mat	1	{'a':1,'b':10}	2	2
+ttl_mut_mat	1	{'a':1,'b':10}	2	2
+legacy_existing_mat_merge	1	{'a':1,'b':10}	2	2
+clear_map_mat	1	{'a':1,'b':10}	2	2
+OK

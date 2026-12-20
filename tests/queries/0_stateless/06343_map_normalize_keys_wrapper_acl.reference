@@ -1,0 +1,6 @@
+--- narrow grant on m.key_1 must NOT allow cross-type Buffer / MV read of m.key_01 ---
+ACCESS_DENIED
+ACCESS_DENIED
+--- granting SELECT(m) on target authorizes the owning column read ---
+OK: 1	77
+OK: 1	77

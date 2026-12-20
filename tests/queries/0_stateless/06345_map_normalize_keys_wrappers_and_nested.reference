@@ -1,0 +1,50 @@
+=== 1. Variant Map key rewrite safety & explicit cross-type wrapper exists_<k> reads ===
+var_buckets_1	1	0	1	1
+var_buckets_0	1	0	1	1
+var_norm_1	1	0	1	1
+var_norm_0	1	0	1	1
+wrap_buf	1	0	1	0	7	1	7
+wrap_buf	2	0	0	0	0	0	0
+wrap_buf_where	1
+wrap_buf_prewhere	1	1	0	7	1
+wrap_buf_prewhere_only	1	1
+wrap_merge	1	0	1	0	7	1	7
+wrap_merge	2	0	0	0	0	0	0
+wrap_merge_where	1
+wrap_mv	1	0	1	0	7	1	7
+wrap_mv	2	0	0	0	0	0	0
+wrap_mv_where	1
+wrap_alias_select	1	0	0	1	1	1	1
+wrap_alias_select	2	0	0	0	0	0	0
+wrap_alias_where	1	1	1
+wrap_rp_select	1	0	1	7
+wrap_rp_where	1	1
+=== 2. Renamed Nested leaf with temporal Map key timezone change (Wide basic/buckets + Compact marks/nomarks) ===
+wb	[1]	[7]	[1]	[42]
+wbk	[1]	[7]	[1]	[42]
+cm	[1]	[7]	[1]	[42]
+cnm	[1]	[7]	[1]	[42]
+=== 3. Merge child with real dotted column shadowing cross-type Map subcolumn + ALIAS ===
+shadow_select	1	41	1
+shadow_select	2	42	2
+shadow_both	1	{'1':99}	41
+shadow_both	2	{'2':88}	42
+shadow_where	1	41
+=== 4. Merge PREWHERE on nested Map key timezone change + zero-disclosure sibling values ===
+merge_nested_tz_prewhere	1	1	7
+merge_nested_tz_where	1	1	7
+merge_nested_tz_valcast	1	1	7
+mt_nodisc	1	1	7
+block_indep_together	0	7	1
+block_indep_together	1	0	0
+block_indep_separate	0	7	1
+block_indep_separate	1	0	0
+tuple_grow_full	({'1':7},{})
+tuple_grow_subcol	0	0	7	1
+=== 5. Flattened Nested missing-leaf DEFAULT + non-Nested sibling + bucketed NaN exists ===
+nested_def_wide	[1,1]	[10,20]	[{'a':10},{'a':20}]
+nested_def_compact	[1,1]	[10,20]	[{'a':10},{'a':20}]
+nested_clear_def	1	[1,1]	[10,20]	[{'a':10},{'a':20}]
+bucket_nan_subcol	1	1	42	1	42
+bucket_nan_subcol	2	1	55	1	55
+bucket_nan_subcol	3	0	0	0	0

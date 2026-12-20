@@ -1,0 +1,14 @@
+--- 1. JSON & Variant Map subcolumn optimization with feature disabled ---
+1	2	0	['a','b']	[10,20]	1	2	['x','y']
+2	0	1	[]	[]	0	0	[]
+1
+1
+1	['real_k']	['WRONG']
+1
+--- 2. EPHEMERAL incompatible Map column on map_normalize_keys table ---
+1	ten	{'10':'ten','20':'twenty'}
+2		{'30':'thirty'}
+--- 3. key_index backward multi-key seek & mixed full+subcolumn reads ---
+32	32	32
+32	32	160
+32	32	32	32

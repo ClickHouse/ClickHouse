@@ -280,6 +280,10 @@ public:
     /// `a.x`, not the path `x.y` of `a`. A name that the table does not resolve is looked up in the block.
     ColumnWithTypeAndName getSubcolumnFromBlock(const Block & block, const String & subcolumn_name) const;
 
+    /// Like `getSubcolumnFromBlock`, but first checks for an exact column in `block` and returns `std::nullopt`
+    /// instead of throwing if the column or its resolved parent is missing from `block`.
+    [[nodiscard]] std::optional<ColumnWithTypeAndName> tryGetColumnOrSubcolumnFromBlock(const Block & block, const String & column_name) const;
+
     /// A subcolumn of any column by its full name (`payload.ts`). Nothing for the name of a column or for an unknown name.
     std::optional<NameAndTypePair> tryGetSubcolumn(const String & subcolumn_name) const;
 

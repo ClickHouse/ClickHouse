@@ -69,6 +69,7 @@ public:
     bool supportsOptimizationToSubcolumns() const override;
     bool supportsOptimizationToTupleElementSubcolumns() const override;
     bool hasBucketedMapSerialization() const override;
+    bool hasNormalizedMapKeys() const override;
     bool supportsColumnsWithDynamicStructure() const override { return true; }
     bool supportsQuantizedCodec() const override { return true; }
     bool supportsPrewhere() const override;

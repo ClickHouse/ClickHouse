@@ -201,7 +201,7 @@ SELECT count() FROM (EXPLAIN QUERY TREE SELECT notEmpty(arr) FROM t_plain) WHERE
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT length(m) FROM t_plain) WHERE explain LIKE '%m.size0%';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT mapKeys(m) FROM t_plain) WHERE explain LIKE '%m.keys%';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT mapValues(m) FROM t_plain) WHERE explain LIKE '%m.values%';
-SELECT count() FROM (EXPLAIN QUERY TREE SELECT mapContains(m, 'k') FROM t_plain) WHERE explain LIKE '%m.keys%';
+SELECT count() FROM (EXPLAIN QUERY TREE SELECT mapContains(m, 'k') FROM t_plain) WHERE explain LIKE '%m.exists_k%';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT m['k'] FROM t_plain) WHERE explain LIKE '%m.key_k%';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT isNull(n) FROM t_plain) WHERE explain LIKE '%n.null%';
 SELECT count() FROM (EXPLAIN QUERY TREE SELECT isNotNull(n) FROM t_plain) WHERE explain LIKE '%n.null%';

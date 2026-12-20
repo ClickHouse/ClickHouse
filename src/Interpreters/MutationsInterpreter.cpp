@@ -2,10 +2,11 @@
 
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
-#include <Functions/IFunction.h>
+#include <Functions/IFunctionAdaptors.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/DDLTask.h>
@@ -225,6 +226,22 @@ ASTPtr prepareQueryAffectedAST(const std::vector<MutationCommand> & commands, co
 
 namespace
 {
+
+/// A local expression action, not a SQL function. Keeping it in the assignment DAG also covers on-the-fly mutations.
+class FunctionNormalizeMapKeys final : public IFunction
+{
+public:
+    [[nodiscard]] String getName() const override { return "normalizeMapKeys"; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override { return arguments.front(); }
+    /// Keep nested `LowCardinality` values and custom type names intact.
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t) const override
+    {
+        return normalizeMapColumnKeys(arguments.front().column, *result_type);
+    }
+};
 
 /// Builds the expression that counts the rows deleted by each command: a map from the 1-based index of a command to the
 /// number of rows it deletes. A row is counted for the first command that deletes it, and a row already deleted by a
@@ -1073,6 +1090,12 @@ void MutationsInterpreter::prepare(bool dry_run)
     const ColumnsDescription & columns_desc = metadata_snapshot->getColumns();
     const IndicesDescription & indices_desc = metadata_snapshot->getSecondaryIndices();
     const ProjectionsDescription & projections_desc = metadata_snapshot->getProjections();
+    auto resolve_storage_column = [&columns_desc](const String & col) -> String
+    {
+        if (auto resolved = columns_desc.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, col))
+            return resolved->getNameInStorage();
+        return col;
+    };
 
     auto storage_snapshot = std::make_shared<StorageSnapshot>(*source.getStorage(), metadata_snapshot);
     auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical).withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
@@ -1137,6 +1160,45 @@ void MutationsInterpreter::prepare(bool dry_run)
         }
     }
 
+    const bool normalize_maps = !settings.apply_on_fly_for_read
+        && source.getMergeTreeData()
+        && source.getMergeTreeData()->hasNormalizedMapKeys();
+    /// Physical `Map` columns whose keys are normalized on write by this mutation (e.g. key-type
+    /// conversion via `READ_COLUMN` or rewriting an un-normalized legacy part). Dependent
+    /// `MATERIALIZED` columns must be recomputed from the normalized values so they stay consistent
+    /// with the stored map.
+    NameSet map_normalized_columns;
+    if (normalize_maps)
+    {
+        if (const auto & source_part = source.getMergeTreeDataPart(); source_part && !source_part->info.isPatch())
+        {
+            const auto & alter_conversions = source.getAlterConversions();
+            auto check_map_col = [&](const String & col_name)
+            {
+                auto col_in_storage = columns_desc.tryGetPhysical(col_name);
+                if (!col_in_storage || !DataTypeMap::hasNormalizableMaps(*col_in_storage->type))
+                    return;
+                if (MergeTreeData::sourcePartNeedsMapNormalization(*source_part, NamesAndTypesList{*col_in_storage}, alter_conversions.get()))
+                    map_normalized_columns.insert(col_name);
+            };
+
+            bool has_delete = false;
+            for (const auto & command : commands)
+            {
+                if (command.type == MutationCommand::DELETE)
+                    has_delete = true;
+                else if (command.type == MutationCommand::READ_COLUMN && !command.read_for_patch)
+                    check_map_col(command.column_name);
+            }
+
+            if (settings.return_all_columns || has_rewrite_parts || has_lightweight_delete_materialization || has_delete)
+            {
+                for (const auto & col : all_columns)
+                    check_map_col(col.name);
+            }
+        }
+    }
+
     MaterializedColumnDependencies materialized_dependencies(columns_desc, context);
 
     /// Readable MATERIALIZED dependency graph; EPHEMERAL inputs are excluded.
@@ -1147,7 +1209,7 @@ void MutationsInterpreter::prepare(bool dry_run)
     std::vector<std::pair<String, const Names *>> ephemeral_reading_materialized;
 
     const bool need_materialized_analysis =
-        !updated_columns.empty() || !patch_updated_columns.empty() || has_clear_column;
+        !updated_columns.empty() || !patch_updated_columns.empty() || has_clear_column || !map_normalized_columns.empty();
     if (need_materialized_analysis)
     {
         for (const auto & column : columns_desc)
@@ -1243,6 +1305,7 @@ void MutationsInterpreter::prepare(bool dry_run)
         NameSet changed_base_columns = updated_columns;
         changed_base_columns.insert(clear_column_names.begin(), clear_column_names.end());
         changed_base_columns.insert(patch_updated_columns.begin(), patch_updated_columns.end());
+        changed_base_columns.insert(map_normalized_columns.begin(), map_normalized_columns.end());
 
         NameSet stale_columns = affected_materialized_closure(changed_base_columns);
         stale_columns.insert(changed_base_columns.begin(), changed_base_columns.end());
@@ -1310,6 +1373,7 @@ void MutationsInterpreter::prepare(bool dry_run)
                     type_literal);
 
                 stages.back().column_to_updated.emplace(column.name, materialized_column);
+                stages.back().materialized_columns.insert(column.name);
             }
         }
     };
@@ -1341,12 +1405,36 @@ void MutationsInterpreter::prepare(bool dry_run)
     if (!clear_column_names.empty())
         clear_affected_materialized = affected_materialized_closure(clear_column_names);
 
+    /// MATERIALIZED columns transitively derived from Map columns normalized during this mutation
+    /// (excluding key columns and shared-nested-offset Array columns whose in-place recomputation
+    /// would invalidate sort/partition order or nested sizes).
+    NameSet map_norm_affected_materialized;
+    if (!map_normalized_columns.empty())
+    {
+        map_norm_affected_materialized = affected_materialized_closure(map_normalized_columns);
+        if (!map_norm_affected_materialized.empty())
+        {
+            NameSet unrecomputable = getKeyColumns(source, metadata_snapshot);
+            if (source.getMergeTreeData())
+                unrecomputable.merge(metadata_snapshot->getStorageColumnsRequiredForKeys());
+            for (const auto & key_col : NameSet(unrecomputable))
+                if (auto col = columns_desc.tryGetColumnOrSubcolumn(GetColumnsOptions::All, key_col))
+                    unrecomputable.insert(col->getNameInStorage());
+            if (source.getMergeTreeData() && (*source.getMergeTreeData()->getSettings())[MergeTreeSetting::share_nested_offsets])
+                for (const auto & col : columns_desc)
+                    if (isArray(col.type) && !Nested::splitName(col.name).second.empty())
+                        unrecomputable.insert(col.name);
+            std::erase_if(map_norm_affected_materialized, [&](const String & name) { return unrecomputable.contains(name); });
+        }
+    }
+
     /// Recomputed MATERIALIZED columns also invalidate their stored artifacts.
     NameSet all_affected_materialized;
     for (const auto & [source_column, affected_materialized] : column_to_affected_materialized)
         all_affected_materialized.insert(affected_materialized.begin(), affected_materialized.end());
     all_affected_materialized.insert(patch_affected_materialized.begin(), patch_affected_materialized.end());
     all_affected_materialized.insert(clear_affected_materialized.begin(), clear_affected_materialized.end());
+    all_affected_materialized.insert(map_norm_affected_materialized.begin(), map_norm_affected_materialized.end());
 
     if (settings.recalculate_dependencies_of_updated_columns)
     {
@@ -1600,6 +1688,7 @@ void MutationsInterpreter::prepare(bool dry_run)
                 "_CAST", column.default_desc.expression->clone(), make_intrusive<ASTLiteral>(column.type->getName()));
 
             stages.back().column_to_updated.emplace(column.name, materialized_column);
+            stages.back().materialized_columns.insert(column.name);
         }
         else if (command.type == MutationCommand::MATERIALIZE_INDEX)
         {
@@ -1708,7 +1797,7 @@ void MutationsInterpreter::prepare(bool dry_run)
             if (!source.hasProjection(projection.name) || source.hasBrokenProjection(projection.name))
             {
                 for (const auto & column : projection.required_columns)
-                    dependencies.emplace(column, ColumnDependency::PROJECTION);
+                    dependencies.emplace(resolve_storage_column(column), ColumnDependency::PROJECTION);
                 materialized_projections.emplace(command.projection_name);
             }
         }
@@ -1879,10 +1968,14 @@ void MutationsInterpreter::prepare(bool dry_run)
                     for (const auto & projection : metadata_snapshot->getProjections())
                     {
                         const auto & pk_columns = projection.metadata->getPrimaryKeyColumns();
-                        if (std::ranges::find(pk_columns, command.column_name) != pk_columns.end())
+                        const bool pk_matches = std::ranges::any_of(pk_columns, [&](const auto & pk_col)
+                        {
+                            return pk_col == command.column_name || resolve_storage_column(pk_col) == command.column_name;
+                        });
+                        if (pk_matches)
                         {
                             for (const auto & col : projection.required_columns)
-                                dependencies.emplace(col, ColumnDependency::PROJECTION);
+                                dependencies.emplace(resolve_storage_column(col), ColumnDependency::PROJECTION);
                             materialized_projections.insert(projection.name);
                         }
                     }
@@ -1890,7 +1983,11 @@ void MutationsInterpreter::prepare(bool dry_run)
                     for (const auto & index : metadata_snapshot->getSecondaryIndices())
                     {
                         const auto & index_cols = index.expression->getRequiredColumns();
-                        if (std::find(index_cols.begin(), index_cols.end(), command.column_name) != index_cols.end())
+                        const bool index_matches = std::ranges::any_of(index_cols, [&](const auto & col)
+                        {
+                            return col == command.column_name || resolve_storage_column(col) == command.column_name;
+                        });
+                        if (index_matches)
                         {
                             switch (index_mode)
                             {
@@ -1908,7 +2005,7 @@ void MutationsInterpreter::prepare(bool dry_run)
                                 case AlterColumnSecondaryIndexMode::REBUILD:
                                 {
                                     for (const auto & col : index_cols)
-                                        dependencies.emplace(col, ColumnDependency::SKIP_INDEX);
+                                        dependencies.emplace(resolve_storage_column(col), ColumnDependency::SKIP_INDEX);
                                     materialized_indices.insert(index.name);
                                     break;
                                 }
@@ -1935,7 +2032,10 @@ void MutationsInterpreter::prepare(bool dry_run)
             for (const auto & index : metadata_snapshot->getSecondaryIndices())
             {
                 const auto & index_cols = index.expression->getRequiredColumns();
-                if (std::find(index_cols.begin(), index_cols.end(), command.column_name) == index_cols.end())
+                if (!std::ranges::any_of(index_cols, [&](const auto & col)
+                    {
+                        return col == command.column_name || resolve_storage_column(col) == command.column_name;
+                    }))
                     continue;
 
                 switch (index_mode)
@@ -1944,7 +2044,7 @@ void MutationsInterpreter::prepare(bool dry_run)
                     case AlterColumnSecondaryIndexMode::COMPATIBILITY:
                     case AlterColumnSecondaryIndexMode::REBUILD:
                         for (const auto & col : index_cols)
-                            dependencies.emplace(col, ColumnDependency::SKIP_INDEX);
+                            dependencies.emplace(resolve_storage_column(col), ColumnDependency::SKIP_INDEX);
                         materialized_indices.insert(index.name);
                         break;
                     case AlterColumnSecondaryIndexMode::DROP:
@@ -2018,11 +2118,14 @@ void MutationsInterpreter::prepare(bool dry_run)
             stages.back().column_to_updated.emplace(column_name, make_intrusive<ASTIdentifier>(column_name));
     }
 
-    /// Recompute MATERIALIZED columns derived from patch-updated columns that the patch part
-    /// does not itself carry (old-shape patches). The patched values were just materialized by
-    /// the read_columns stage above, so emitting these stages afterwards lets each level read
-    /// the freshly written value of the column it depends on.
-    emit_materialized_recompute_stages(patch_affected_materialized, std::nullopt);
+    /// Recompute MATERIALIZED columns derived from patch-updated columns (old-shape patches) or
+    /// from Map columns normalized on write (e.g. key-type conversion via READ_COLUMN or whole-part
+    /// rewrite of an un-normalized legacy part). The updated/normalized values were just materialized
+    /// by the read_columns stage above (or will be wrapped by `__normalizeMapKeys` for whole-part
+    /// rewrites), so emitting these stages afterwards lets each level read the canonical value.
+    NameSet post_read_affected_materialized = patch_affected_materialized;
+    post_read_affected_materialized.insert(map_norm_affected_materialized.begin(), map_norm_affected_materialized.end());
+    emit_materialized_recompute_stages(post_read_affected_materialized, std::nullopt);
 
     /// Without a TTL target the mutation only recalculates TTL infos (see `MutationHelpers::shouldExecuteTTL`),
     /// and `TTLCalcTransform` evaluates every TTL rule, so it needs the inputs of all of them.
@@ -2091,11 +2194,12 @@ void MutationsInterpreter::prepare(bool dry_run)
                     ASTPtr cleared_value = column_default && column_default->expression
                         ? column_default->expression->clone()
                         : make_intrusive<ASTLiteral>(col_decl.type->getDefault());
-                    stages.back().column_to_updated.emplace(
-                        column,
-                        makeASTFunction("_CAST",
-                            std::move(cleared_value),
-                            make_intrusive<ASTLiteral>(col_decl.type->getName())));
+                    ASTPtr cast_cleared = makeASTFunction("_CAST",
+                        std::move(cleared_value),
+                        make_intrusive<ASTLiteral>(col_decl.type->getName()));
+                    if (normalize_maps && DataTypeMap::hasNormalizableMaps(*col_decl.type))
+                        cast_cleared = makeASTFunction("__normalizeMapKeys", std::move(cast_cleared));
+                    stages.back().column_to_updated.emplace(column, std::move(cast_cleared));
                 }
                 else
                 {
@@ -2131,8 +2235,11 @@ void MutationsInterpreter::prepare(bool dry_run)
             index_cols.end(),
             [&](const auto & col)
             {
+                const auto root = resolve_storage_column(col);
                 return updated_columns.contains(col) || changed_columns.contains(col)
-                    || patch_updated_columns.contains(col) || all_affected_materialized.contains(col);
+                    || patch_updated_columns.contains(col) || all_affected_materialized.contains(col)
+                    || updated_columns.contains(root) || changed_columns.contains(root)
+                    || patch_updated_columns.contains(root) || all_affected_materialized.contains(root);
             });
 
         if (changed)
@@ -2290,6 +2397,24 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
 
     auto all_columns = storage_snapshot->getColumnsByNames(options, available_columns);
 
+    /// Normalize each physical-column assignment before the next stage evaluates dependent `MATERIALIZED` columns.
+    /// Never normalize subcolumns (e.g. `m.key_k` carried via `READ_COLUMN` into a V2 patch part for
+    /// `ORDER BY m.key_k` on `Map(String, Map(...))`, where the nested map is deliberately un-normalized).
+    const auto * merge_tree = source.getMergeTreeData();
+    const bool normalize_maps = merge_tree && merge_tree->hasNormalizedMapKeys();
+    const auto & physical_table_columns = metadata_snapshot->getColumns();
+    auto assign = [&](ActionsDAG & dag, const ActionsDAG::Node & node, const String & name, bool is_readonly)
+    {
+        if (!is_readonly && normalize_maps && physical_table_columns.hasPhysical(name)
+            && DataTypeMap::hasNormalizableMaps(*node.result_type))
+        {
+            auto function = std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionNormalizeMapKeys>());
+            dag.addOrReplaceInOutputs(dag.addFunction(function, {&node}, name));
+        }
+        else
+            dag.addOrReplaceInOutputs(dag.addAlias(node, name));
+    };
+
     bool has_filters = false;
     /// Next, for each stage calculate columns changed by this and previous stages.
     for (size_t i = 0; i < prepared_stages.size(); ++i)
@@ -2405,6 +2530,106 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
         QueryAnalyzer query_analyzer(/*only_analyze=*/!execute_scalar_subqueries);
         query_analyzer.resolve(expression, table_node, execution_context);
         createUniqueAliasesIfNecessary(expression, execution_context);
+
+        /// When `map_normalize_keys` is enabled on a table that may still hold un-normalized
+        /// legacy parts (or lazily type-converted `Map` columns), wrap physical `Map` inputs
+        /// (both direct columns and subcolumns such as `m.keys` / `m.values`) read by
+        /// `MATERIALIZE COLUMN` / recomputed `MATERIALIZED` expressions in `__normalizeMapKeys`
+        /// so materialized values match `INSERT`, `IMergeTreeReader::evaluateMissingDefaults`,
+        /// and post-merge parts.
+        const auto & source_part = source.getMergeTreeDataPart();
+        if (normalize_maps && !stage.materialized_columns.empty())
+        {
+            const auto & alter_conversions = source.getAlterConversions();
+            auto needs_parent_normalization = [&](const String & parent_name, const DataTypePtr & storage_type)
+            {
+                if (!DataTypeMap::hasNormalizableMaps(*storage_type))
+                    return false;
+                if (!source_part || !source_part->hasNormalizedMapKeys())
+                    return true;
+                String name_in_part = parent_name;
+                if (alter_conversions && alter_conversions->isColumnRenamed(name_in_part))
+                    name_in_part = alter_conversions->getColumnOldName(name_in_part);
+                auto part_col = source_part->getColumnsDescription().tryGetPhysical(name_in_part);
+                return !part_col || !part_col->type->equals(*storage_type) || part_col->type->getName() != storage_type->getName();
+            };
+
+            UnorderedMapWithMemoryTracking<const IQueryTreeNode *, QueryTreeNodePtr> visited;
+            auto rewrite_materialized_map_inputs = [&](auto && self, QueryTreeNodePtr & node) -> void
+            {
+                if (!node)
+                    return;
+                if (auto it = visited.find(node.get()); it != visited.end())
+                {
+                    if (it->second)
+                        node = it->second;
+                    return;
+                }
+                checkStackSize();
+                const IQueryTreeNode * raw_ptr = node.get();
+                visited.emplace(raw_ptr, nullptr);
+
+                if (auto * col_node = node->as<ColumnNode>())
+                {
+                    if (col_node->hasExpression())
+                    {
+                        self(self, col_node->getExpression());
+                        return;
+                    }
+                    if (col_node->getColumnSourceOrNull() == table_node)
+                    {
+                        auto col_in_storage = physical_table_columns.tryGetColumnOrSubcolumn(
+                            GetColumnsOptions::AllPhysical, col_node->getColumnName());
+                        if (col_in_storage && needs_parent_normalization(col_in_storage->getNameInStorage(), col_in_storage->getTypeInStorage()))
+                        {
+                            auto owner_col = std::make_shared<ColumnNode>(
+                                NameAndTypePair{col_in_storage->getNameInStorage(), col_in_storage->getTypeInStorage()},
+                                table_node);
+                            auto norm_fn = std::make_shared<FunctionNode>("__normalizeMapKeys");
+                            norm_fn->getArguments().getNodes().push_back(std::move(owner_col));
+                            norm_fn->resolveAsFunction(
+                                FunctionFactory::instance().get("__normalizeMapKeys", execution_context)->build(norm_fn->getArgumentColumns()));
+                            QueryTreeNodePtr replacement = std::move(norm_fn);
+                            if (col_in_storage->isSubcolumn())
+                            {
+                                auto subcol_fn = std::make_shared<FunctionNode>("getSubcolumn");
+                                auto & sub_args = subcol_fn->getArguments().getNodes();
+                                sub_args.push_back(std::move(replacement));
+                                sub_args.push_back(std::make_shared<ConstantNode>(col_in_storage->getSubcolumnName()));
+                                subcol_fn->resolveAsFunction(
+                                    FunctionFactory::instance().get("getSubcolumn", execution_context)->build(subcol_fn->getArgumentColumns()));
+                                replacement = std::move(subcol_fn);
+                            }
+                            if (node->hasAlias())
+                                replacement->setAlias(node->getAlias());
+                            visited[raw_ptr] = replacement;
+                            node = std::move(replacement);
+                            return;
+                        }
+                    }
+                    return;
+                }
+
+                for (auto & child : node->getChildren())
+                {
+                    if (!child)
+                        continue;
+                    auto child_type = child->getNodeType();
+                    if (child_type == QueryTreeNodeType::QUERY || child_type == QueryTreeNodeType::UNION)
+                        continue;
+                    self(self, child);
+                }
+            };
+
+            size_t expr_idx = stage.filters.size();
+            auto & expr_children = expression->getChildren();
+            for (const auto & kv : stage.column_to_updated)
+            {
+                if (stage.materialized_columns.contains(kv.first) && expr_idx < expr_children.size())
+                    rewrite_materialized_map_inputs(rewrite_materialized_map_inputs, expr_children[expr_idx]);
+                ++expr_idx;
+            }
+        }
 
         /// 2. Set up PlannerContext, collect source columns and sets.
         auto global_planner_context = std::make_shared<GlobalPlannerContext>(
@@ -2636,8 +2861,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             for (const auto & kv : stage.column_to_updated)
             {
                 const auto & dag_node = *update_expression_nodes[idx];
-                const auto & alias = update_actions->dag.addAlias(dag_node, kv.first);
-                update_actions->dag.addOrReplaceInOutputs(alias);
+                assign(update_actions->dag, dag_node, kv.first, stage.is_readonly);
                 ++idx;
             }
 
