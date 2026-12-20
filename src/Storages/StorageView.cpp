@@ -1070,8 +1070,7 @@ void StorageView::readImpl(
     auto view_context = getViewContext(context, storage_snapshot, this, current_inner_query, query_info.isFinal());
     const bool sealed = (isSealed(metadata, context, view_context) && !isReadByDefiner(metadata, context))
         || isSealedOnlyForExplain(metadata, context);
-    /// An inlined view is planned into the plan of the outer query, so the objects that only the initiator has and that
-    /// the view uses decide for the outer query whether `make_distributed_plan` runs it locally.
+    /// An inlined body is a part of the outer plan, whose fallback decision reads the outer query's record.
     if (!sealed)
         view_context->shareDistributedPlanLocalObject(*context);
 

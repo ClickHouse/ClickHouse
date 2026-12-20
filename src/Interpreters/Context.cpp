@@ -2870,6 +2870,11 @@ RowPolicyFilterPtr Context::getRowPolicyFilter(const String & database, const St
     return getAccess()->getRowPolicyFilter(database, table_name, filter_type);
 }
 
+bool Context::hasRestrictingRowPolicyFilter(RowPolicyFilterType filter_type) const
+{
+    return getAccess()->hasRestrictingRowPolicyFilter(filter_type);
+}
+
 
 std::shared_ptr<const EnabledQuota> Context::getQuota() const
 {
@@ -3613,6 +3618,16 @@ void Context::shareDistributedPlanLocalObject(const Context & from)
 {
     if (from.distributed_plan_local_object)
         distributed_plan_local_object = from.distributed_plan_local_object;
+}
+
+void Context::forkDistributedPlanLocalObject()
+{
+    if (!distributed_plan_local_object)
+        return;
+    auto own = std::make_shared<DistributedPlanLocalObject>();
+    if (const auto entry = distributed_plan_local_object->get())
+        own->add(entry->kind, entry->name);
+    distributed_plan_local_object = std::move(own);
 }
 
 void Context::addQueryFactoriesInfo(QueryLogFactories factory_type, const String & created_object) const

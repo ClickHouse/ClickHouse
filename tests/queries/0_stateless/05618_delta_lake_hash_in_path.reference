@@ -12,3 +12,21 @@
 ['inserted','intended','intended']
 1
 ['sibling']
+-- s3 percent
+2
+['intended','intended']
+-- s3 deletion vectors
+[1,2,3,4,5,6,7,8]
+[1,2,3,4,5,6,7,8]
+-- local percent, backslash
+2
+['intended','intended']
+2
+['intended','intended']
+-- insert percent
+3
+['inserted','intended','intended']
+1
+['sibling']
+-- local tab
+DELTA_KERNEL_ERROR
