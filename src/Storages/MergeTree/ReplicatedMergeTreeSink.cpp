@@ -470,6 +470,8 @@ void ReplicatedMergeTreeSink::consume(Chunk & chunk)
     if (synchronously_commit_part_for_dependent_views)
         finishDelayed(zookeeper);
 
+    waitForQuorumOfPendingParts(zookeeper);
+
     ++num_blocks_processed;
 }
 
@@ -626,7 +628,7 @@ void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr
                     break;
             }
 
-            // Do it before logging part to have correct elapsed time and profile events in PartLog
+            /// Serial quorum waits here because the next commit fails while `quorum/status` exists.
             if (isQuorumEnabled())
             {
                 if (has_unresolved_quorum_conflict)
@@ -635,8 +637,11 @@ void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr
                         "Unknown quorum status. A block was deduplicated against a part whose deduplication hash was removed in "
                         "the meantime, so its quorum cannot be verified. Retry the insert");
 
-                for (const auto & part : parts_to_wait_for_quorum)
-                    resolveQuorum(zookeeper, part);
+                if (quorum_parallel)
+                    parts_pending_quorum.insert(parts_to_wait_for_quorum.begin(), parts_to_wait_for_quorum.end());
+                else
+                    for (const auto & part : parts_to_wait_for_quorum)
+                        resolveQuorum(zookeeper, part);
             }
         }
 
@@ -1412,6 +1417,7 @@ void ReplicatedMergeTreeSink::onFinish()
     ZooKeeperWithFaultInjectionPtr zookeeper = createKeeper("ReplicatedMergeTreeSink::onFinish");
     auto component_guard = Coordination::setCurrentComponent("ReplicatedMergeTreeSink::onFinish");
     finishDelayed(zookeeper);
+    waitForQuorumOfPendingParts(zookeeper);
     parts_to_sync.syncAll();
 }
 
@@ -1537,6 +1543,13 @@ size_t ReplicatedMergeTreeSink::getQuorumSize(size_t total_replicas) const
 bool ReplicatedMergeTreeSink::isQuorumEnabled() const
 {
     return !required_quorum_size.has_value() || required_quorum_size.value() > 1;
+}
+
+void ReplicatedMergeTreeSink::waitForQuorumOfPendingParts(const ZooKeeperWithFaultInjectionPtr & zookeeper)
+{
+    for (const auto & part : parts_pending_quorum)
+        resolveQuorum(zookeeper, part);
+    parts_pending_quorum.clear();
 }
 
 void ReplicatedMergeTreeSink::resolveQuorum(const ZooKeeperWithFaultInjectionPtr & zookeeper, std::string actual_part_name)

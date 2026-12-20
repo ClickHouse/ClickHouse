@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <base/types.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
 #include <Common/ZooKeeper/ZooKeeperWithFaultInjection.h>
 #include <Processors/Sinks/SinkToStorage.h>
@@ -128,6 +129,7 @@ protected:
     bool isQuorumEnabled() const;
     String quorumLogMessage() const; /// Used in logs for debug purposes
     void resolveQuorum(const ZooKeeperWithFaultInjectionPtr & zookeeper, std::string actual_part_name);
+    void waitForQuorumOfPendingParts(const ZooKeeperWithFaultInjectionPtr & zookeeper);
     /// Wait for quorum to be satisfied on path (quorum_path) form part (part_name)
     /// Also checks that replica still alive.
     void waitForQuorum(
@@ -145,6 +147,7 @@ protected:
     };
 
     QuorumInfo quorum_info;
+    SetWithMemoryTracking<std::string> parts_pending_quorum;
     /// The configured quorum requirement (from the `insert_quorum` setting):
     /// std::nullopt means majority quorum, 0 or 1 means no quorum, larger than 1 means a fixed quorum size.
     std::optional<size_t> required_quorum_size;
