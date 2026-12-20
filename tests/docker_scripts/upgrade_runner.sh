@@ -221,7 +221,15 @@ mkdir tmp_stress_output
 # 05082 is skipped: on the previous release its `KILL PART_MOVE_TO_SHARD ... ON CLUSTER` can fail with a
 # Keeper error on every retry, and the DDL worker never moves past it, so the `ON CLUSTER` queries queued
 # behind it would run only on the upgraded server, after their initiators are gone.
-stress --test-cmd="/usr/bin/clickhouse-test --queries=\"previous_release_repository/tests/queries\" --s3-storage" --skip-func-tests="--skip 05082_kill_and_system_on_cluster_access_types" --encrypted-storage "$use_encrypted_storage" --upgrade-check --output-folder tmp_stress_output --global-time-limit=1200 \
+# 06074 is skipped: the previous release's copy goes on after a failed setup step (a stress worker's memory fault
+# injection fails one), so a later query reads an S3 key the step never wrote and the `No such key` scan reports it.
+# The copies of 27.1 stop at the first failed step.
+skip_func_tests="--skip 05082_kill_and_system_on_cluster_access_types"
+if previous_release_at_most 26.12 "the skip of 06074 in the stress phase"
+then
+    skip_func_tests+=" 06074_iceberg_filtered_grant_outside_table_directory"
+fi
+stress --test-cmd="/usr/bin/clickhouse-test --queries=\"previous_release_repository/tests/queries\" --s3-storage" --skip-func-tests="$skip_func_tests" --encrypted-storage "$use_encrypted_storage" --upgrade-check --output-folder tmp_stress_output --global-time-limit=1200 \
     && echo -e "Test script exit code$OK" >> /test_output/test_results.tsv \
     || echo -e "Test script failed$FAIL script exit code: $?" >> /test_output/test_results.tsv
 
