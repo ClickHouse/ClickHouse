@@ -95,21 +95,23 @@ def listed_in(text, label):
 
 def assert_names_the_part_state(text, part_name, removed, stream):
     # The point of the diagnostic is the payload, so assert the payload and not just the exception
-    # name: the part, the specific missing marks file, its checksums status, and the contents of
-    # both listings. Generic phrases alone would still pass if any of these were dropped, and a
-    # listing's label alone would still pass if its contents were wrong.
+    # name: the error code, the part, the specific missing marks file, its checksums status, and
+    # the contents of all three listings. Generic phrases alone would still pass if any of these
+    # were dropped, and a listing's label alone would still pass if its contents were wrong.
     #
     # A message read back out of `system.text_log` arrives escaped, so undo the quote escaping to
     # let one set of assertions serve both that and a client-side error string.
     text = text.replace("\\'", "'")
     marks_file = marks_file_of(removed, stream)
 
+    assert "NO_FILE_IN_DATA_PART" in text, text
     # The marks file is asserted with its `Marks file '...'` prefix: the bare name also appears in
     # the checksums listing below, where its presence says nothing about which file was reported.
     assert f"Marks file '{marks_file}'" in text, text
     assert f"in part '{part_name}'" in text, text
     assert "The file is listed in the part's checksums" in text, text
-    assert "Part columns: [" in text, text
+    part_columns = text[text.index("Part columns: [") : text.index("]. Checksums files: [")]
+    assert "`a` UInt64" in part_columns and "`b` UInt64" in part_columns, text
 
     # The two listings are the diagnostic's answer to "what does the part think it has, and what
     # does it actually have", so the missing marks file has to appear in exactly one of them. The
@@ -170,7 +172,6 @@ def test_query_read_path(started_cluster):
             f"SELECT sum(b) FROM {table}",
             settings={"use_statistics_for_sum_avg_aggregation": 0},
         )
-        assert "NO_FILE_IN_DATA_PART" in error, error
         assert_names_the_part_state(error, part_name, removed, "b")
     finally:
         drop_table(table)
