@@ -14,9 +14,7 @@ doc_type: 'reference'
   Pour les intégrations officielles, veuillez consulter la [page des intégrations](/fr/integrations/home).
 </Warning>
 
-<div id="infrastructure-products">
-  ## Produits d’infrastructure
-</div>
+## Produits d’infrastructure {#infrastructure-products}
 
 <Accordion title="Systèmes de gestion de bases de données relationnelles">
   * [MySQL](https://www.mysql.com)
@@ -60,7 +58,9 @@ doc_type: 'reference'
 
 <Accordion title="Orchestration de conteneurs">
   * [Kubernetes](https://kubernetes.io)
-    * [clickhouse-operator](https://github.com/Altinity/clickhouse-operator)
+    * [Altinity Kubernetes Operator for ClickHouse](https://github.com/Altinity/clickhouse-operator)
+
+  L’opérateur officiel est le [ClickHouse Operator](/fr/products/kubernetes-operator/overview).
 </Accordion>
 
 <Accordion title="Gestion de la configuration">
@@ -104,6 +104,8 @@ doc_type: 'reference'
 <Accordion title="Geo">
   * [MaxMind](https://dev.maxmind.com/geoip/)
     * [clickhouse-maxmind-geoip](https://github.com/AlexeyKupershtokh/clickhouse-maxmind-geoip)
+  * [GridPin](https://gridpin.dev)
+    * [gridpin/integrations/clickhouse](https://github.com/gridpin/gridpin/tree/main/integrations/clickhouse) - Fonction exécutable définie par l&#39;utilisateur, `geocode(address)`, qui géocode des adresses en SQL avec GridPin, un géocodeur gratuit et open-source que vous hébergez vous-même. Destinée aux serveurs autogérés.
 </Accordion>
 
 <Accordion title="AutoML">
@@ -111,9 +113,7 @@ doc_type: 'reference'
     * [MindsDB](https://github.com/mindsdb/mindsdb) - S’intègre à ClickHouse, ce qui rend les données de ClickHouse accessibles à un large éventail de modèles d’IA/ML.
 </Accordion>
 
-<div id="programming-language-ecosystems">
-  ## Écosystèmes de langages de programmation
-</div>
+## Écosystèmes de langages de programmation {#programming-language-ecosystems}
 
 <Accordion title="Python">
   * [SQLAlchemy](https://www.sqlalchemy.org)

@@ -1,4 +1,5 @@
 #include <Storages/NATS/NATSConnection.h>
+#include <base/clickhouseGetEnv.h>
 
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
@@ -28,7 +29,7 @@ NATSClient::TLSSettings getTLSSettings(const NATSConfiguration & configuration)
     tls.client_key_file = configuration.client_key_file;
 
     /// Use `CLICKHOUSE_NATS_TLS_SECURE=0` to skip the verification of the server certificate.
-    const char * value = std::getenv("CLICKHOUSE_NATS_TLS_SECURE"); // NOLINT(concurrency-mt-unsafe) // this is safe on Linux glibc/Musl, but potentially not safe on other platforms
+    const char * value = clickhouseGetEnv("CLICKHOUSE_NATS_TLS_SECURE");
     tls.verify_server = !(value && std::string_view(value) == "0");
     return tls;
 }

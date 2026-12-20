@@ -3,10 +3,13 @@
 ///
 /// `__attribute__((ifunc))` is not an option: a static musl binary has nothing that
 /// processes the `R_AARCH64_IRELATIVE` relocations lld would emit, so the first call
-/// would jump to garbage. Instead each public symbol tail-calls through a function
-/// pointer, which costs what an IPLT entry costs: one load and one indirect branch.
+/// would jump to garbage. Instead each public symbol loads the selected variant and
+/// tail-calls it directly. A function pointer would be an indirect call on every copy,
+/// checked and sent through a jump table by Clang CFI, and a writable code pointer used
+/// by almost every function in the process. The expected variant (SVE: Graviton 3 and
+/// later, Axion) is tested first, so its path is a load, a compare and a branch.
 ///
-/// The pointers start out at the AdvSIMD variants, which run on every AArch64 core, so
+/// The selection starts out at the AdvSIMD variants, which run on every AArch64 core, so
 /// `memcpy` works from the first instruction of the process, including inside the
 /// libc's own startup. A constructor then switches to the best variant according to
 /// the capabilities the kernel advertises in the auxiliary vector: `HWCAP_SVE` and
@@ -34,41 +37,47 @@ void * __memmove_aarch64_sve(void *, const void *, size_t);
 void * __memcpy_aarch64_mops(void *, const void *, size_t);
 void * __memmove_aarch64_mops(void *, const void *, size_t);
 
-typedef void * (*mem_fn)(void *, const void *, size_t);
+enum mem_variant
+{
+    MEM_VARIANT_SIMD = 0,
+    MEM_VARIANT_SVE = 1,
+    MEM_VARIANT_MOPS = 2,
+};
 
-static mem_fn memcpy_impl = __memcpy_aarch64_simd;
-static mem_fn memmove_impl = __memmove_aarch64_simd;
+static int mem_variant = MEM_VARIANT_SIMD;
 
 /// Runs before `main`, but a static initializer may already have started a thread,
-/// hence the atomic accesses: a torn function pointer must never be observed.
+/// hence the atomic accesses.
 __attribute__((constructor(101))) static void select_implementations(void)
 {
     unsigned long hwcap = getauxval(AT_HWCAP);
     unsigned long hwcap2 = getauxval(AT_HWCAP2);
 
-    mem_fn cpy = __memcpy_aarch64_simd;
-    mem_fn mov = __memmove_aarch64_simd;
+    int variant = MEM_VARIANT_SIMD;
     if (hwcap2 & AOR_HWCAP2_MOPS)
-    {
-        cpy = __memcpy_aarch64_mops;
-        mov = __memmove_aarch64_mops;
-    }
+        variant = MEM_VARIANT_MOPS;
     else if (hwcap & AOR_HWCAP_SVE)
-    {
-        cpy = __memcpy_aarch64_sve;
-        mov = __memmove_aarch64_sve;
-    }
+        variant = MEM_VARIANT_SVE;
 
-    __atomic_store_n(&memcpy_impl, cpy, __ATOMIC_RELAXED);
-    __atomic_store_n(&memmove_impl, mov, __ATOMIC_RELAXED);
+    __atomic_store_n(&mem_variant, variant, __ATOMIC_RELAXED);
 }
 
 void * memcpy(void * dst, const void * src, size_t n)
 {
-    return __atomic_load_n(&memcpy_impl, __ATOMIC_RELAXED)(dst, src, n);
+    int variant = __atomic_load_n(&mem_variant, __ATOMIC_RELAXED);
+    if (__builtin_expect(variant == MEM_VARIANT_SVE, 1))
+        return __memcpy_aarch64_sve(dst, src, n);
+    if (variant == MEM_VARIANT_MOPS)
+        return __memcpy_aarch64_mops(dst, src, n);
+    return __memcpy_aarch64_simd(dst, src, n);
 }
 
 void * memmove(void * dst, const void * src, size_t n)
 {
-    return __atomic_load_n(&memmove_impl, __ATOMIC_RELAXED)(dst, src, n);
+    int variant = __atomic_load_n(&mem_variant, __ATOMIC_RELAXED);
+    if (__builtin_expect(variant == MEM_VARIANT_SVE, 1))
+        return __memmove_aarch64_sve(dst, src, n);
+    if (variant == MEM_VARIANT_MOPS)
+        return __memmove_aarch64_mops(dst, src, n);
+    return __memmove_aarch64_simd(dst, src, n);
 }

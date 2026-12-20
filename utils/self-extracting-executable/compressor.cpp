@@ -307,8 +307,14 @@ static int compressFiles(const char* out_name, const char* exec, char* filenames
         std::cout << "Size: " << info_in.st_size << std::endl;
         total_size += info_in.st_size;
 
-        /// Save umask
-        files_data[i].umask = htole64(info_in.st_mode);
+        /// Save the mode of the file: the decompressor sets it on the decompressed file.
+        /// The permissions of the input file depend on the umask of the build, and the result should not, so that the
+        /// build is reproducible. The saved permissions are those of a file created with the usual umask 022: the owner
+        /// can read and write, others can read, and all can execute if the owner can.
+        uint64_t mode = (static_cast<uint64_t>(info_in.st_mode) & S_IFMT) | S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH;
+        if (info_in.st_mode & S_IXUSR)
+            mode |= S_IXUSR | S_IXGRP | S_IXOTH;
+        files_data[i].umask = htole64(mode);
 
         /// Remember information about uncompressed size of file and
         /// start of it's compression version
