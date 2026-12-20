@@ -1800,7 +1800,6 @@ FutureSetPtr ActionsMatcher::makeSet(const ASTFunction & node, Data & data, bool
                 if (auto set = data.prepared_sets->findStorage(set_key))
                     return set;
 
-                /// Also through a `StorageAlias`, so this path does not fall through to a read the set storage does not support.
                 if (std::shared_ptr<StorageSet> storage_set = getSetStorageFromTable(table, data.getContext()))
                 {
                     storage_set->checkNoRowPolicy(data.getContext());

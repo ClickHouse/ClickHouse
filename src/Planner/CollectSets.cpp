@@ -84,7 +84,6 @@ public:
 
         /// Tables and table functions are replaced with subquery at Analysis stage, except special Set table.
         auto * second_argument_table = in_second_argument->as<TableNode>();
-        /// Also through a `StorageAlias`: a set-backed table cannot be read, so it must be consumed as a prepared set.
         std::shared_ptr<StorageSet> storage_set = second_argument_table != nullptr ? getSetStorageFromTable(second_argument_table->getStorage(), planner_context.getQueryContext()) : nullptr;
 
         if (storage_set)

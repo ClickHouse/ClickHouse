@@ -260,10 +260,8 @@ std::shared_ptr<StorageSet> getSetStorageFromTable(const StoragePtr & storage, c
 
     while (current)
     {
-        /// Share ownership with the caller: through an alias the caller holds only the wrapper.
         if (auto storage_set = castStorage<StorageSet>(current, DeferredTable::Load))
         {
-            /// Each alias on the way is held to what `checkNoRowPolicy` requires of the target.
             if (context && !alias_ids.empty())
             {
                 const auto metadata = storage_set->getInMemoryMetadataPtr(context, false);
