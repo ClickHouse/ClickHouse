@@ -41,6 +41,7 @@
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/ThreadPool.h>
 #include <Common/ThreadStatus.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/config_version.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/logger_useful.h>
@@ -1119,6 +1120,8 @@ Names parseTopics(String topic_list)
     splitByPredicate(result, topic_list, [](char c) { return c == ','; });
     for (String & topic : result)
         topic = std::string(trimWhitespace(topic));
+    UnorderedSetWithMemoryTracking<String> seen;
+    std::erase_if(result, [&](const String & topic) { return !seen.insert(topic).second; });
     return result;
 }
 
