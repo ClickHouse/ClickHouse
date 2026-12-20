@@ -1,0 +1,31 @@
+\N
+\N
+1	100	Nullable(UInt64)
+999	\N	Nullable(UInt64)
+\N	\N	Nullable(UInt64)
+1	100
+999	\N
+\N	\N
+1	100
+999	\N
+\N	\N
+1	100
+999	\N
+\N	\N
+0	\N
+1	\N
+1	100
+999	5
+\N	\N
+1	a
+999	\N
+\N	\N
+1	10	10
+999	\N	5
+\N	\N	\N
+1	{"a":1}
+999	\N
+\N	\N
+1	100	\N
+999	\N	\N
+\N	\N	\N

@@ -5,8 +5,10 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SQLQueryPiece.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyAggregationOperator.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperator.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyBinaryOperatorOr.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFusedAggregationBinaryOperator.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/applyLabelManipulationFunction.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyOffset.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applySubquery.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyUnaryOperator.h>
@@ -15,6 +17,7 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fromSelector.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getResultColumns.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/getResultType.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/repeatExpressionResult.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/pushDownLabelMatchers.h>
 
 
@@ -23,7 +26,9 @@ namespace DB::PrometheusQueryToSQL
 
 namespace
 {
-    SQLQueryPiece visitNode(const Node * node, ConverterContext & context)
+    SQLQueryPiece visitNode(const Node * node, ConverterContext & context);
+
+    SQLQueryPiece visitNodeImpl(const Node * node, ConverterContext & context)
     {
         /// The checks in the parser don't make a tree safe to convert:
         /// a chain of unary operators takes more stack per operator here than in the parser.
@@ -72,6 +77,17 @@ namespace
             case NodeType::Function:
             {
                 const auto * function = static_cast<const PrometheusQueryTree::Function *>(node);
+
+                if (isLabelManipulationFunction(function->function_name))
+                {
+                    /// Nested label manipulation functions are applied together.
+                    auto chain = getLabelManipulationFunctionChain(function);
+                    std::vector<SQLQueryPiece> arguments;
+                    for (const auto * argument_node : chain.argument_nodes)
+                        arguments.push_back(visitNode(argument_node, context));
+                    return applyLabelManipulationFunction(chain.function_nodes, std::move(arguments), context);
+                }
+
                 std::vector<SQLQueryPiece> arguments;
                 for (const auto * arg_node : function->getArguments())
                 {
@@ -99,6 +115,16 @@ namespace
                     return applyFusedAggregationBinaryOperator(binary_operator, std::move(argument), context);
                 }
 
+                if (isBinaryOperatorOr(binary_operator->operator_name))
+                {
+                    /// Chained operators `or` are applied together.
+                    auto chain = getBinaryOperatorOrChain(binary_operator, context);
+                    std::vector<SQLQueryPiece> arguments;
+                    for (const auto * argument_node : chain.argument_nodes)
+                        arguments.push_back(visitNode(argument_node, context));
+                    return applyBinaryOperatorOr(chain.operator_nodes, std::move(arguments), context);
+                }
+
                 SQLQueryPiece left_argument = visitNode(binary_operator->getLeftArgument(), context);
                 SQLQueryPiece right_argument = visitNode(binary_operator->getRightArgument(), context);
                 return applyBinaryOperator(binary_operator, std::move(left_argument), std::move(right_argument), context);
@@ -117,6 +143,18 @@ namespace
         }
 
         UNREACHABLE();
+    }
+
+    SQLQueryPiece visitNode(const Node * node, ConverterContext & context)
+    {
+        auto piece = visitNodeImpl(node, context);
+        chassert(piece.node == node);
+
+        const auto * repeat_range = context.node_range_getter.tryGetRepeatRange(node);
+        if (!repeat_range)
+            return piece;
+
+        return repeatExpressionResult(std::move(piece), *repeat_range, context);
     }
 }
 
@@ -138,7 +176,7 @@ ColumnsDescription Converter::getResultColumns() const
 ASTPtr Converter::getSQL() const
 {
     auto promql_tree_to_convert = settings.push_down_label_matchers ? pushDownLabelMatchers(promql_tree) : promql_tree;
-    ConverterContext context{promql_tree_to_convert, settings};
+    ConverterContext context{promql_tree_to_convert, settings, getResultColumns()};
     auto query_piece = visitNode(promql_tree_to_convert->getRoot(), context);
     query_piece.type = result_type;
     return finalizeSQL(std::move(query_piece), context);
