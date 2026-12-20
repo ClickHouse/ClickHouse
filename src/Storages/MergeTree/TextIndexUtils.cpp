@@ -1750,7 +1750,8 @@ static MergeTreeReaderSettings makeTextIndexReaderSettings(
     if (!use_page_cache_lookahead && !reader_settings.use_page_cache_lookahead_for_text_index)
         settings.read_settings.page_cache_settings.lookahead_blocks = 1;
 
-    if (expected_buffer_size && (substream_type == TextIndexDictionary || substream_type == TextIndexPostings))
+    if (expected_buffer_size
+        && (substream_type == TextIndexDictionary || substream_type == TextIndexPostings || substream_type == TextIndexPositions))
     {
         constexpr size_t min_buffer_size = 16 * 1024;
 
@@ -1761,6 +1762,11 @@ static MergeTreeReaderSettings makeTextIndexReaderSettings(
 
         adjust(settings.read_settings.local_fs_settings.buffer_size);
         adjust(settings.read_settings.remote_fs_settings.buffer_size);
+
+        /// A positions stream reads no more than `expected_buffer_size` bytes, so the bigger buffer of the filesystem cache is bounded by it too.
+        if (substream_type == TextIndexPositions)
+            settings.read_settings.remote_fs_settings.large_buffer_size
+                = std::min(std::max<size_t>(1, *expected_buffer_size), settings.read_settings.remote_fs_settings.large_buffer_size);
     }
 
     return settings;
