@@ -7,6 +7,7 @@
 #include <Access/Common/SQLSecurityDefs.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/Block_fwd.h>
+#include <Core/InsertProfileEventsSource.h>
 #include <Core/Joins.h>
 #include <Common/Exception.h>
 #include <Common/MultiVersion.h>
@@ -465,6 +466,7 @@ protected:
     };
 
     InsertionTableInfo insertion_table_info;  /// Saved information about insertion table in query context
+    std::optional<InsertSource> insert_source; /// Logical source preserved across nested insert pipelines.
     bool is_distributed = false;  /// Whether the current context it used for distributed query
 
     String default_format;  /// Format, used when server formats data by itself and if query does not have FORMAT specification.
@@ -731,6 +733,8 @@ protected:
     /// single-node plan. It is a context field rather than a setting, because it must reach every planning of that
     /// plan, including views analyzed later by their own interpreters, and no `SETTINGS` clause there may undo it.
     bool is_automatic_parallel_replicas_probe = false;
+    /// Set below a nested `SETTINGS` clause that changes a value; unlike a setting, no deeper `SETTINGS` clause can undo it.
+    bool settings_differ_from_enclosing_scope = false;
     /// Set for the query that `EXPLAIN` describes: its plan is shown to the user, see `StorageView::readImpl`.
     bool is_explain = false;
     /// Set for the context `system.tables` reads table totals with: a storage that would have to read remote
@@ -1141,6 +1145,8 @@ public:
     std::shared_ptr<const ContextAccessWrapper> getAccess() const;
 
     RowPolicyFilterPtr getRowPolicyFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type) const;
+    /// Whether a row policy filter of the specified type restricts the rows of some table for the current user.
+    bool hasRestrictingRowPolicyFilter(RowPolicyFilterType filter_type) const;
 
     std::shared_ptr<const EnabledQuota> getQuota() const;
     std::vector<QuotaUsage> getQuotaUsages() const;
@@ -1446,6 +1452,9 @@ public:
     const StorageID & getInsertionTable() const { return insertion_table_info.table; }
     const std::optional<Names> & getInsertionTableColumnNames() const{ return insertion_table_info.column_names; }
     const std::shared_ptr<ColumnsDescription> & getInsertionTableColumnsDescription() const { return insertion_table_info.columns_description; }
+
+    void setInsertSource(std::optional<InsertSource> source) { insert_source = source; }
+    const std::optional<InsertSource> & getInsertSource() const { return insert_source; }
 
     void setDistributed(bool is_distributed_) { is_distributed = is_distributed_; }
     bool isDistributed() const { return is_distributed; }
@@ -2293,6 +2302,9 @@ public:
 
     bool isAutomaticParallelReplicasProbe() const { return is_automatic_parallel_replicas_probe; }
     void setIsAutomaticParallelReplicasProbe(bool value) { is_automatic_parallel_replicas_probe = value; }
+
+    bool settingsDifferFromEnclosingScope() const { return settings_differ_from_enclosing_scope; }
+    void setSettingsDifferFromEnclosingScope(bool value) { settings_differ_from_enclosing_scope = value; }
 
     [[nodiscard]] bool isExplain() const { return is_explain; }
     void setIsExplain(bool value) { is_explain = value; }
