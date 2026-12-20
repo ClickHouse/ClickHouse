@@ -201,9 +201,19 @@ DROP TABLE IF EXISTS dep_dict;
 DROP DICTIONARY IF EXISTS dep_mv;
 DROP DICTIONARY IF EXISTS dep_rmt;
 DROP DICTIONARY IF EXISTS dep_mt_ref;
+DROP DICTIONARY IF EXISTS dep_cross;
+"
+# The objects that were detached permanently are attached back and dropped: a test must not leave
+# tables behind, and the detached view leaves its inner table attached.
+$CLICKHOUSE_CLIENT --query "
+ATTACH DICTIONARY dict;
+DROP DICTIONARY dict;
+ATTACH TABLE mv;
+DROP TABLE mv;
+ATTACH TABLE rmt;
+DROP TABLE rmt;
 DROP TABLE IF EXISTS mv_src;
 DROP TABLE IF EXISTS src;
-DROP DICTIONARY IF EXISTS dep_cross;
 "
 $CLICKHOUSE_CLIENT --query "DROP DATABASE IF EXISTS ${DB_N1}"
 $CLICKHOUSE_CLIENT --query "DROP DATABASE IF EXISTS ${DB_N2}"
