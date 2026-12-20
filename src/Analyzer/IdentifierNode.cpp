@@ -18,7 +18,7 @@ IdentifierNode::IdentifierNode(Identifier identifier_)
 {}
 
 IdentifierNode::IdentifierNode(IdentifierName identifier_name_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::IDENTIFIER, children_size)
     , identifier(identifier_name_.spellings())
     , identifier_name(std::move(identifier_name_))
 {}
@@ -31,7 +31,7 @@ IdentifierNode::IdentifierNode(Identifier identifier_, TableExpressionModifiers 
 {}
 
 IdentifierNode::IdentifierNode(IdentifierName identifier_name_, TableExpressionModifiers table_expression_modifiers_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::IDENTIFIER, children_size)
     , identifier(identifier_name_.spellings())
     , identifier_name(std::move(identifier_name_))
     , table_expression_modifiers(std::move(table_expression_modifiers_))

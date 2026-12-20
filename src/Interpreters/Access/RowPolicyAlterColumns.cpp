@@ -51,7 +51,7 @@ void collectNames(const ASTPtr & ast, NameSet & names, NameSet parameters = {})
     /// an alias named like a column counts: prefer_column_name_to_alias binds the column
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
-        if (!parameters.contains(identifier->name_parts.front()))
+        if (!parameters.contains(identifier->name_parts.front().spelling))
             names.insert(identifier->name());
         return;
     }
