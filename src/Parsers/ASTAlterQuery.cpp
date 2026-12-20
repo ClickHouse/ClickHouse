@@ -53,6 +53,7 @@ void ASTAlterCommand::updateTreeHashImpl(SipHash & hash_state, bool ignore_alias
 
     hash_state.update(detach);
     hash_state.update(part);
+    hash_state.update(part_like);
     hash_state.update(clear_column);
     hash_state.update(clear_index);
     hash_state.update(clear_statistics);
@@ -60,6 +61,7 @@ void ASTAlterCommand::updateTreeHashImpl(SipHash & hash_state, bool ignore_alias
     hash_state.update(if_not_exists);
     hash_state.update(if_exists);
     hash_state.update(first);
+    hash_state.update(on_local_group);
     hash_state.update(static_cast<UInt8>(move_destination_type));
     update_string(move_destination_name);
     update_string(from);
@@ -142,6 +144,7 @@ void ASTAlterCommand::writeJSON(WriteBuffer & out) const
 
     w.writeBool("detach", detach);
     w.writeBool("part", part);
+    w.writeBool("part_like", part_like);
     w.writeBool("clear_column", clear_column);
     w.writeBool("clear_index", clear_index);
     w.writeBool("clear_statistics", clear_statistics);
@@ -149,6 +152,7 @@ void ASTAlterCommand::writeJSON(WriteBuffer & out) const
     w.writeBool("if_not_exists", if_not_exists);
     w.writeBool("if_exists", if_exists);
     w.writeBool("first", first);
+    w.writeBool("on_local_group", on_local_group);
     w.writeBool("replace", replace);
 
     if (type == ASTAlterCommand::MOVE_PARTITION)
@@ -224,6 +228,10 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
 
     detach = r.getBool("detach");
     part = r.getBool("part");
+    part_like = r.getBool("part_like");
+    if (part_like && (type != ASTAlterCommand::DROP_DETACHED_PARTITION || !part))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "'part_like' is only valid for DROP DETACHED PART during AST JSON deserialization");
     clear_column = r.getBool("clear_column");
     clear_index = r.getBool("clear_index");
     clear_statistics = r.getBool("clear_statistics");
@@ -231,6 +239,7 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
     if_not_exists = r.getBool("if_not_exists");
     if_exists = r.getBool("if_exists");
     first = r.getBool("first");
+    on_local_group = r.getBool("on_local_group") && (type == MODIFY_SETTING || type == RESET_SETTING);
     replace = r.getBool("replace");
 
     if (r.has("move_destination_type"))
@@ -296,6 +305,12 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
     readExprChild("order_by", order_by);
     readExprChild("sample_by", sample_by);
     readTypedChild.operator()<ASTIndexDeclaration>("index_decl", index_decl);
+    /// Only `ParserCreateIndexQuery` sets `part_of_create_index_query`, and `ASTCreateIndexQuery::convertToASTAlterCommand`
+    /// clears it in the command it builds. The index of an `ADD INDEX` with the flag is stored without its name, so the
+    /// definition can parse back as another index: `ADD INDEX x x + y` is stored as `INDEX x + y`, an index `x` on `+y`.
+    if (index_decl && index_decl->as<ASTIndexDeclaration &>().part_of_create_index_query)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "'part_of_create_index_query' is not allowed for the index of an ALTER command during AST JSON deserialization");
     readTypedChild.operator()<ASTIdentifier>("index", index);
     readTypedChild.operator()<ASTConstraintDeclaration>("constraint_decl", constraint_decl);
     readTypedChild.operator()<ASTIdentifier>("constraint", constraint);
@@ -959,8 +974,9 @@ void ASTAlterCommand::formatImpl(WriteBuffer & ostr, const FormatSettings & sett
     }
     else if (type == ASTAlterCommand::DROP_DETACHED_PARTITION)
     {
-        ostr << "DROP DETACHED" << (part ? " PART " : " PARTITION ")
-                     ;
+        ostr << "DROP DETACHED" << (part ? " PART " : " PARTITION ");
+        if (part_like)
+            ostr << "LIKE ";
         partition->format(ostr, settings, state, frame);
     }
     else if (type == ASTAlterCommand::FORGET_PARTITION)
@@ -1154,11 +1170,15 @@ void ASTAlterCommand::formatImpl(WriteBuffer & ostr, const FormatSettings & sett
     {
         ostr << "MODIFY SETTING ";
         settings_changes->format(ostr, settings, state, frame);
+        if (on_local_group)
+            ostr << " ON LOCAL GROUP";
     }
     else if (type == ASTAlterCommand::RESET_SETTING)
     {
         ostr << "RESET SETTING ";
         settings_resets->format(ostr, settings, state, frame);
+        if (on_local_group)
+            ostr << " ON LOCAL GROUP";
     }
     else if (type == ASTAlterCommand::MODIFY_DATABASE_SETTING)
     {

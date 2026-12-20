@@ -88,7 +88,9 @@ void TableFunctionYTsaurus::parseArguments(const ASTPtr & ast_function, ContextP
     if (!func_args.arguments)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function 'ytsaurus' must have arguments.");
 
-    ASTs & args = func_args.arguments->children;
+    /// A copy, since `CREATE TABLE ... AS ytsaurus(...)` stores this call as the definition of the table, which must keep the
+    /// SETTINGS argument removed below.
+    ASTs args = func_args.arguments->children;
 
     YTsaurusSettings yt_settings;
 
@@ -164,8 +166,7 @@ A table with the specified structure for reading data in the specified ytsaurus 
 
 - [ytsaurus engine](/reference/engines/table-engines/integrations/ytsaurus)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
-        /// ytsaurus('http_proxy_url', 'cypress_path', 'oauth_token', 'structure')
-        SecretArgumentsSpec{.positional_secret_slots = {2}, .secret_keys = {"oauth_token"}});
+        ytsaurusSecretArguments(), {.named_collection_argument = 0});
 }
 
 }
