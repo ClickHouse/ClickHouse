@@ -673,6 +673,16 @@ Concatenates the given arguments.
 Arguments which are not of types [`String`](/reference/data-types/string) or [`FixedString`](/reference/data-types/fixedstring) are converted to strings using their default serialization.
 As this decreases performance, it is not recommended to use non-String/FixedString arguments.
 
+When there are two or more arguments and all of them are arrays, maps or tuples, they are concatenated as [`arrayConcat`](/reference/functions/regular-functions/array-functions#arrayConcat), [`mapConcat`](/reference/functions/regular-functions/tuple-map-functions#mapConcat) and [`tupleConcat`](/reference/functions/regular-functions/tuple-functions#tupleConcat) do.
+
+Since version 27.1, when the first argument is an array or a tuple, the other arguments are added to it:
+
+- If the first argument is an array, every other array is concatenated to it, and every other value becomes one element.
+- If the first argument is a tuple, every other tuple is concatenated to it, and every other value becomes one element.
+
+The elements added to an array must have a common supertype with the elements of the arrays.
+With the setting [`function_concat_appends_elements_to_arrays_and_tuples`](/reference/settings/session-settings#function_concat_appends_elements_to_arrays_and_tuples) set to `0`, such arguments are converted to strings, as in earlier versions.
+
 **Syntax**
 
 ```sql
@@ -685,7 +695,7 @@ concat([s1, s2, ...])
 
 **Returned value**
 
-Returns the String created by concatenating the arguments. If any of arguments is `NULL`, the function returns `NULL`. If there are no arguments, it returns an empty string. [`Nullable(String)`](/reference/data-types/nullable)
+Returns the String created by concatenating the arguments. If any of arguments is `NULL`, the function returns `NULL`. If there are no arguments, it returns an empty string. Returns an array, a map or a tuple in the cases described above, where a `NULL` that is added as an element does not make the result `NULL`. [`Nullable(String)`](/reference/data-types/nullable) or [`Array(T)`](/reference/data-types/array) or [`Map(K, V)`](/reference/data-types/map) or [`Tuple(T1, T2, ...)`](/reference/data-types/tuple)
 
 **Examples**
 
@@ -711,6 +721,30 @@ SELECT concat(42, 144)
 ┌─concat(42, 144)─┐
 │ 42144           │
 └─────────────────┘
+```
+
+**Adding an element to an array**
+
+```sql title=Query
+SELECT [1, 2] || 3
+```
+
+```response title=Response
+┌─concat([1, 2], 3)─┐
+│ [1,2,3]           │
+└───────────────────┘
+```
+
+**Adding an element to a tuple**
+
+```sql title=Query
+SELECT (1, 2) || 3
+```
+
+```response title=Response
+┌─concat((1, 2), 3)─┐
+│ (1,2,3)           │
+└───────────────────┘
 ```
 
 ## concatAssumeInjective {#concatAssumeInjective}
