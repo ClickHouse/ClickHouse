@@ -1028,6 +1028,25 @@ void ClientBase::sendExternalTables(ASTPtr parsed_query)
 }
 
 
+/// The output format reads each column with the type of the same column of its header.
+static void checkResultBlockStructure(const Block & block, const Block & header, std::string_view kind)
+{
+    bool matches = block.columns() == header.columns();
+    for (size_t i = 0; matches && i < header.columns(); ++i)
+    {
+        const auto & column = block.getByPosition(i);
+        const auto & expected = header.getByPosition(i);
+        matches = column.name == expected.name && column.type->equals(*expected.type);
+    }
+
+    if (!matches)
+        throw Exception(
+            ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+            "Unexpected structure of a block of {} from the server: {}, expected: {}",
+            kind, block.dumpStructure(), header.cloneEmpty().dumpStructure());
+}
+
+
 void ClientBase::onData(Block & block, ASTPtr parsed_query)
 {
     if (block.empty() || local_format_error_happened)
@@ -1036,6 +1055,7 @@ void ClientBase::onData(Block & block, ASTPtr parsed_query)
     processed_rows_from_blocks += block.rows();
     /// Even if all blocks are empty, we still need to initialize the output stream to write empty resultset.
     initOutputFormat(block, parsed_query);
+    checkResultBlockStructure(block, output_format->getPort(IOutputFormat::PortKind::Main).getHeader(), "data");
 
 #if USE_CLIENT_AI
     /// Sample the result for the context buffer of the AI agent (blocks without rows contribute the header).
@@ -1288,6 +1308,10 @@ void ClientBase::onTotals(Block & block, ASTPtr parsed_query)
     if (local_format_error_happened)
         return;
     initOutputFormat(block, parsed_query);
+    checkResultBlockStructure(block, output_format->getPort(IOutputFormat::PortKind::Main).getHeader(), "totals");
+    if (block.rows() != 1)
+        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+            "Received totals with {} rows instead of 1 from the server", block.rows());
     output_format->setTotals(materializeBlock(block, !output_format->supportsSpecialSerializationKinds()));
 }
 
@@ -1297,6 +1321,10 @@ void ClientBase::onExtremes(Block & block, ASTPtr parsed_query)
     if (local_format_error_happened)
         return;
     initOutputFormat(block, parsed_query);
+    checkResultBlockStructure(block, output_format->getPort(IOutputFormat::PortKind::Main).getHeader(), "extremes");
+    if (block.rows() != 2)
+        throw Exception(ErrorCodes::UNEXPECTED_PACKET_FROM_SERVER,
+            "Received extremes with {} rows instead of 2 from the server", block.rows());
     output_format->setExtremes(materializeBlock(block, !output_format->supportsSpecialSerializationKinds()));
 }
 
@@ -3950,6 +3978,7 @@ void ClientBase::processParsedSingleQuery(
         for (const auto name : parse_dialect_setting_names)
             parse_dialect_settings.emplace_back(name, client_context->getSettingsRef().get(name));
         current_query_parsed_as_json_dialect = client_context->getSettingsRef()[Setting::dialect] == Dialect::clickhouse_json;
+        const bool query_parsed_as_trino = client_context->getSettingsRef()[Setting::dialect] == Dialect::trino;
         current_query_is_set_escape = !current_query_parsed_as_json_dialect
             && client_context->getSettingsRef()[Setting::dialect] != Dialect::clickhouse
             && client_context->getSettingsRef()[Setting::dialect] != Dialect::trino
@@ -4043,7 +4072,9 @@ void ClientBase::processParsedSingleQuery(
             /// `send_table_structure_on_insert_with_inline_data = 0`), it takes precedence over `async_insert`
             /// on the client side: both paths send the data inline with the query, and the explicit user choice
             /// determines which client-side flow (and rejection message) applies.
-            bool is_inline_insert_data = (inline_insert_data || !client_context->getSettingsRef()[Setting::send_table_structure_on_insert_with_inline_data])
+            /// The server applies the `trino` dialect semantics, so it must parse the inline data of such a query itself.
+            bool is_inline_insert_data = (inline_insert_data || !client_context->getSettingsRef()[Setting::send_table_structure_on_insert_with_inline_data]
+                    || query_parsed_as_trino)
                 && insert && insert->hasInlinedData() && !insert->select;
 
             /// Update async_insert after applying settings from server
@@ -4333,33 +4364,6 @@ void ClientBase::processParsedSingleQuery(
     }
 }
 
-
-static const char * findEndOfInlineInsertData(const ASTInsertQuery & insert_ast, const char * all_queries_end)
-{
-    if (insert_ast.format == "Values")
-    {
-        // Invoke the VALUES format parser to skip the inserted data.
-        // Skip SQL comments too (as ValuesBlockInputFormat::read does), not just
-        // whitespace: a trailing comment after the last row would otherwise be scanned
-        // as row data past the terminating ';', swallowing the following queries.
-        ReadBufferFromMemory data_in(insert_ast.data, all_queries_end - insert_ast.data);
-        skipBOMIfExists(data_in);
-        do
-        {
-            skipWhitespaceAndSQLComments(data_in);
-            if (data_in.eof() || *data_in.position() == ';')
-                break;
-        }
-        while (ValuesBlockInputFormat::skipToNextRow(&data_in, 1, 0));
-        return insert_ast.data + data_in.count();
-    }
-
-    // Handling of generic formats
-    auto pos_newline = std::string_view(insert_ast.data, all_queries_end - insert_ast.data).find("\n\n");
-    if (pos_newline != std::string_view::npos)
-        return insert_ast.data + pos_newline;
-    return all_queries_end;
-}
 
 MultiQueryProcessingStage ClientBase::analyzeMultiQueryText(
     const char *& this_query_begin, const char *& this_query_end, const char * all_queries_end,
@@ -6959,7 +6963,9 @@ void ClientBase::checkNamedTablesForAIReadOnlyTool(
 String ClientBase::queryTextForAIContext(std::string_view query, const ASTPtr & parsed_query)
 {
     /// `formatForLogging` hides the secret parts and then applies `wipeSensitiveDataAndCutToLength`.
-    if (parsed_query && parsed_query->hasSecretParts())
+    /// The inline data of an INSERT is outside the AST, so its secrets can't be hidden: it is left out,
+    /// as in `queryTextForErrorMessage`.
+    if (parsed_query && (parsed_query->hasSecretParts() || getInsertData(parsed_query)))
         return parsed_query->formatForLogging();
     return wipeSensitiveDataAndCutToLength(String(query), /*max_length=*/ 0, /*wipe_sensitive=*/ true);
 }
@@ -7584,12 +7590,19 @@ Block ClientBase::fetchInternalQueryResult(
     }, settings_always_sent);
 
     Blocks blocks;
+    Block header;
     while (true)
     {
         Packet packet = connection->receivePacket();
         switch (packet.type)
         {
             case Protocol::Server::Data:
+                if (packet.block.empty())
+                    continue;
+                if (header.empty())
+                    header = packet.block.cloneEmpty();
+                else
+                    checkResultBlockStructure(packet.block, header, "data");
                 /// The first data block is the empty header; only blocks with rows carry results.
                 /// The blocks are concatenated below, and the server may send the same column in a
                 /// different representation in each block (constant, sparse, replicated), while
@@ -8151,7 +8164,7 @@ void ClientBase::addCommonOptions(OptionsDescription & options_description)
 
         ("highlight,hilite", po::value<bool>()->default_value(true), "Toggle syntax highlighting of the command prompt and the echoed queries (can also use --hilite)")
         ("hints", po::value<bool>()->default_value(true), "Show as-you-type autocompletion hints (ghost text) in interactive mode; navigate with Up/Down or Ctrl-Up/Ctrl-Down. Accept the inline hint with Tab or Right; Enter accepts a hint only after one is explicitly selected, otherwise it runs the query. Requires --highlight (hints need color). The suggestion hints also need the suggestions, so --disable_suggestion turns those off, while the client's /-commands are a static list and stay hinted. Disable with --hints 0.")
-        ("autocomplete_model", po::value<bool>()->default_value(true), "Predict the next tokens (words, punctuation, literals with their values) from a Markov model seeded from your recent query history (from system.user_query_log, which requires no grants) and updated with the queries you enter this session. The queries with secrets are not learned. The predictions are offered as higher-priority completions, and as inline hints when --hints and --highlight are enabled. It is a part of the suggestions, so --disable_suggestion turns it off as well. Disable with --autocomplete_model 0.")
+        ("autocomplete_model", po::value<bool>()->default_value(true), "Predict the next tokens (words, punctuation, literals with their values) from a Markov model seeded from your recent query history (from system.user_query_log, which requires no grants) and updated with the queries you enter this session. The queries with secrets are not learned. Only the tokens that the parser accepts where the cursor is are predicted. The predictions are offered as higher-priority completions, and as inline hints when --hints and --highlight are enabled. It is a part of the suggestions, so --disable_suggestion turns it off as well. Disable with --autocomplete_model 0.")
 
         ("ignore-error", "Do not stop processing after an error occurred")
         ("stacktrace", "Print stack traces of exceptions")
@@ -8604,7 +8617,8 @@ void ClientBase::runInteractive()
     if (getClientConfiguration().getBool("autocomplete_model", true)
         && !getClientConfiguration().getBool("disable_suggestion", false))
     {
-        autocomplete = std::make_unique<Autocomplete>();
+        /// The parser checks what the model predicts, with the settings that the session has by then.
+        autocomplete = std::make_unique<Autocomplete>([this]() -> const Settings & { return client_context->getSettingsRef(); });
         /// Seed the model from the user's own records of the query log (`system.user_query_log`).
         if (isEmbeeddedClient())
         {
