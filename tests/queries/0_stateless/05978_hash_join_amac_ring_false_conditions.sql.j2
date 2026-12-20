@@ -1,0 +1,6 @@
+-- Tags: long
+-- Hash joins must agree across key types, layouts and AMAC modes, and match counts computed without a join.
+-- Check runs of rows skipped by false `ON` conditions.
+{% set test_section = 'skipped' -%}
+{% set test_variant = 'false conditions' -%}
+{% include '05978_hash_join_amac_ring.lib.j2' %}

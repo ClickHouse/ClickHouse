@@ -220,6 +220,22 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectOrUnionExpression(
     return query_node;
 }
 
+bool settingValuesDiffer(const Settings & before, const Settings & after)
+{
+    for (const auto * settings : {&before, &after})
+        for (const auto & change : settings->changes())
+        {
+            /// This setting decides whether a filter is pushed, not what a pushed filter computes.
+            if (change.name == "allow_push_predicate_ast_for_distributed_subqueries")
+                continue;
+            Field before_value;
+            Field after_value;
+            if (!before.tryGet(change.name, before_value) || !after.tryGet(change.name, after_value) || before_value != after_value)
+                return true;
+        }
+    return false;
+}
+
 /// Apply a (sub)query's own query-level `SETTINGS` clause to `updated_context` and append what was
 /// applied to `settings_changes` / `default_settings` / `query_parameters`, so that it can be
 /// persisted on the query tree node it belongs to (and therefore survive cloning and the conversion
@@ -232,6 +248,8 @@ void applyQueryLevelSettings(
     std::vector<String> & default_settings,
     NameToNameVector & query_parameters)
 {
+    const Settings settings_before = updated_context->getSettingsCopy();
+
     /// The parser accepts `SETTINGS name` without a value for any setting - it does not know the
     /// settings schema - so the shorthand has to be rejected here, against the schema, before
     /// `limit` and `offset` are dropped below. For a nested subquery this is the first place the
@@ -270,13 +288,17 @@ void applyQueryLevelSettings(
     /// `readonly`, `CONST` or `MIN` / `MAX` constraint that the same clause could not escape by writing
     /// the value out. The top-level path throws (`checkSettingsConstraintsForSettingsReset` in
     /// `InterpreterSetQuery`); here a forbidden reset is dropped, and a reset past a bound becomes an
-    /// assignment of the clamped value. The node keeps the resets as written.
+    /// assignment of the clamped value. The node records the resets that are not refused, and a clamped one as the
+    /// assignment it became.
     ///
     /// The sequence is shared with `ApplyWithSubqueryVisitor` and the query result cache check
     /// (`Context::applyNestedQuerySettingsClamped`).
-    auto effective_changes = updated_context->applyNestedQuerySettingsClamped(set_query.changes, set_query.default_settings);
-    settings_changes.insert(settings_changes.end(), effective_changes.begin(), effective_changes.end());
-    default_settings.insert(default_settings.end(), set_query.default_settings.begin(), set_query.default_settings.end());
+    auto effective = updated_context->applyNestedQuerySettingsClamped(set_query.changes, set_query.default_settings);
+    settings_changes.insert(settings_changes.end(), effective.changes.begin(), effective.changes.end());
+    default_settings.insert(default_settings.end(), effective.default_settings.begin(), effective.default_settings.end());
+
+    if (settingValuesDiffer(settings_before, updated_context->getSettingsRef()))
+        updated_context->setSettingsDifferFromEnclosingScope(true);
 
     if (!set_query.query_parameters.empty())
     {
@@ -687,7 +709,8 @@ QueryTreeNodePtr QueryTreeBuilder::buildInterpolateList(const ASTPtr & interpola
     for (auto & expression : expression_list_typed.children)
     {
         const auto & interpolate_element = expression->as<const ASTInterpolateElement &>();
-        auto expression_to_interpolate = std::make_shared<IdentifierNode>(Identifier(interpolate_element.column));
+        /// The target is a single identifier, which may contain dots when quoted (`a.b`), so it is not split into parts.
+        auto expression_to_interpolate = std::make_shared<IdentifierNode>(Identifier(std::vector<std::string>{interpolate_element.column}));
         auto interpolate_expression = buildExpression(interpolate_element.expr, context);
         auto interpolate_node = std::make_shared<InterpolateNode>(std::move(expression_to_interpolate), std::move(interpolate_expression));
 
@@ -993,6 +1016,7 @@ std::shared_ptr<TableFunctionNode> QueryTreeBuilder::buildTableFunction(const AS
     auto & table_function_expression = table_function->as<ASTFunction &>();
 
     auto node = std::make_shared<TableFunctionNode>(table_function_expression.name);
+    node->setIsCompoundName(table_function_expression.isCompoundName());
 
     if (table_function_expression.arguments)
     {
@@ -1085,8 +1109,10 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
                     stream_settings = StreamSettings{};
                     stream_settings->subscribe_for_updates = ast_stream_settings.subscribe_for_updates;
                     stream_settings->unordered = ast_stream_settings.unordered;
+                    stream_settings->tail = ast_stream_settings.tail;
                     stream_settings->cursor = ast_stream_settings.cursor;
                     stream_settings->watermark = ast_stream_settings.watermark;
+                    stream_settings->window = ast_stream_settings.window;
                 }
 
                 table_expression_modifiers = TableExpressionModifiers(has_final, sample_size_ratio, sample_offset_ratio, std::move(stream_settings));
