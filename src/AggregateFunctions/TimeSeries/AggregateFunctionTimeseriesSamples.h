@@ -228,6 +228,13 @@ public:
         addSamples(SamplesInTwoArrays{timestamps, values}, count);
     }
 
+    /// Like `addMany`, but in pieces of at most `MAX_GROWING_CHUNK_SIZE` samples: samples in timestamp order then make the same chunks as with `add`.
+    ALWAYS_INLINE void addManyInGrowingChunks(const TimestampType * __restrict timestamps, const ValueType * __restrict values, size_t count)
+    {
+        for (size_t i = 0; i < count; i += MAX_GROWING_CHUNK_SIZE)
+            addMany(timestamps + i, values + i, std::min(count - i, MAX_GROWING_CHUNK_SIZE));
+    }
+
     void merge(const AggregateFunctionTimeseriesSamples & other)
     {
         if (other.empty())

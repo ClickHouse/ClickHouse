@@ -127,8 +127,7 @@ public:
 
     /// Batch add with a per-row aggregation state. Tables with time series data are typically sorted by (series, timestamp),
     /// so rows come in long runs of the same state. The batch is split into runs of equal `places[i]`, and each run is added
-    /// at once: a long run of samples then becomes a sorted chunk in one allocation, instead of going sample by sample
-    /// through the growing chunk, which is reallocated as it grows.
+    /// at once instead of sample by sample.
     void addBatch( /// NOLINT
         size_t row_begin,
         size_t row_end,
@@ -178,7 +177,7 @@ public:
                 }
                 else
                 {
-                    samples.addMany(timestamp_data + i, value_data + i, run_end - i);
+                    samples.addManyInGrowingChunks(timestamp_data + i, value_data + i, run_end - i);
                 }
             }
 
