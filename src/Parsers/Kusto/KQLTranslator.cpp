@@ -659,7 +659,12 @@ private:
 
                 if (!precomputed.empty())
                 {
-                    ASTs with_keys{make_intrusive<ASTAsterisk>()};
+                    /// An unreferenced input column may already carry one of our internal names;
+                    /// drop it from `*` so it does not collide with the computed key.
+                    VectorWithMemoryTracking<String> internal_keys;
+                    for (const auto & key : precomputed)
+                        internal_keys.push_back(key->tryGetAlias());
+                    ASTs with_keys{asteriskExcept(internal_keys)};
                     for (auto & key : precomputed)
                         with_keys.push_back(std::move(key));
                     builder.setProjection(std::move(with_keys));

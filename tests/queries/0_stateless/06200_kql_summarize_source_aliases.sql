@@ -60,4 +60,10 @@ datatable(x: long) [1, 3, 12, 15]
 | summarize x = max(x), low = min(x)
 | project x, low;
 
+-- An unreferenced input column with an internal name must not collide with a computed key.
+datatable(x: long, __kql_groupkey_1: long) [1,101, 3,103, 12,112, 15,115]
+| summarize max(x) by b = bin(x, 10)
+| sort by b asc
+| project b, max_x;
+
 SET dialect = 'clickhouse';
