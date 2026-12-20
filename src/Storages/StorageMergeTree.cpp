@@ -104,6 +104,7 @@ namespace FailPoints
 {
     extern const char storage_merge_tree_background_clear_old_parts_pause[];
     extern const char storage_merge_tree_load_mutations_pause_before_read[];
+    extern const char storage_merge_tree_load_mutations_pause_after_failed_read[];
     extern const char mt_merge_selecting_task_pause_when_scheduled[];
     extern const char mt_select_parts_to_mutate_no_free_threads[];
     extern const char mt_select_parts_to_mutate_max_part_size[];
@@ -2046,6 +2047,8 @@ MergeTreeMutationEntry StorageMergeTree::loadMutationEntry(const DiskPtr & disk,
         if (!disk->isReadOnly())
             throw;
 
+        FailPointInjection::pauseFailPoint(FailPoints::storage_merge_tree_load_mutations_pause_after_failed_read);
+
         const String path = pathToGenericString(fs::path(relative_data_path) / file_name);
         bool object_exists = true;
         try
@@ -2054,7 +2057,10 @@ MergeTreeMutationEntry StorageMergeTree::loadMutationEntry(const DiskPtr & disk,
         }
         catch (...)
         {
-            tryLogCurrentException(log, fmt::format("While checking whether the mutation entry {} still exists", file_name));
+            /// Another table on the same disk may have reloaded its metadata since the read, which then no longer lists the entry.
+            object_exists = getCurrentExceptionCode() != ErrorCodes::FILE_DOESNT_EXIST;
+            if (object_exists)
+                tryLogCurrentException(log, fmt::format("While checking whether the mutation entry {} still exists", file_name));
         }
 
         if (object_exists)

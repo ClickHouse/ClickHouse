@@ -8,3 +8,7 @@ the readonly table attached
 the readonly table attached
 90	90
 1	1
+-- another table on the same disk reloads its metadata after the readonly table failed to read the removed entry
+the readonly table attached
+90	0
+1	1

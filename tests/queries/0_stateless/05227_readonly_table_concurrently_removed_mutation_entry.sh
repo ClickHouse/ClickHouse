@@ -22,23 +22,31 @@ disk_args="type = s3_plain_rewritable, endpoint = '${endpoint}', access_key_id =
 # A readonly disk keeps the listing it loaded, so a rerun in the same database must not reuse the disk of an earlier run.
 disk_suffix="$(date +%s%N)"
 failpoint="storage_merge_tree_load_mutations_pause_before_read"
+failpoint_after_read="storage_merge_tree_load_mutations_pause_after_failed_read"
 
 function cleanup()
 {
     ${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT ${failpoint}" 2>/dev/null
+    ${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT ${failpoint_after_read}" 2>/dev/null
 }
 trap cleanup EXIT
+
+# Creates the readonly table $1 on the disk of the readonly table $2 (default: its own disk).
+function create_reader()
+{
+    ${CLICKHOUSE_CLIENT} --query "
+    SET ast_fuzzer_any_query = 0;
+    CREATE TABLE $1 (key Int32, value String) ENGINE = MergeTree ORDER BY key
+    SETTINGS table_disk = 1, disk = disk(readonly = true, name = '${CLICKHOUSE_TEST_UNIQUE_NAME}_${2:-$1}_${disk_suffix}', ${disk_args})
+    "
+}
 
 # Creates the readonly table $1 in the background and waits until it has listed the entries and is about to read one.
 function start_reader()
 {
     ${CLICKHOUSE_CLIENT} --query "SYSTEM ENABLE FAILPOINT ${failpoint}"
     reader_log="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_$1.log"
-    ${CLICKHOUSE_CLIENT} --query "
-    SET ast_fuzzer_any_query = 0;
-    CREATE TABLE $1 (key Int32, value String) ENGINE = MergeTree ORDER BY key
-    SETTINGS table_disk = 1, disk = disk(readonly = true, name = '${CLICKHOUSE_TEST_UNIQUE_NAME}_$1_${disk_suffix}', ${disk_args})
-    " > "${reader_log}" 2>&1 &
+    create_reader "$1" > "${reader_log}" 2>&1 &
     reader_pid=$!
     ${CLICKHOUSE_CLIENT} --query "SYSTEM WAIT FAILPOINT ${failpoint} PAUSE"
 }
@@ -54,6 +62,8 @@ SET ast_fuzzer_any_query = 0, ignore_drop_queries_probability = 0;
 DROP TABLE IF EXISTS writer SYNC;
 DROP TABLE IF EXISTS reader SYNC;
 DROP TABLE IF EXISTS reader2 SYNC;
+DROP TABLE IF EXISTS reader3 SYNC;
+DROP TABLE IF EXISTS reader4 SYNC;
 
 CREATE TABLE writer (key Int32, value String) ENGINE = MergeTree ORDER BY key
 SETTINGS table_disk = 1, disk = disk(name = '${CLICKHOUSE_TEST_UNIQUE_NAME}_writer', ${disk_args});
@@ -91,9 +101,30 @@ finish_reader
 ${CLICKHOUSE_CLIENT} -m --query "
 SELECT count(), countIf(endsWith(value, '!')) FROM reader2;
 SELECT count(), countIf(is_done) FROM system.mutations WHERE database = currentDatabase() AND table = 'reader2';
+"
+
+echo '-- another table on the same disk reloads its metadata after the readonly table failed to read the removed entry'
+${CLICKHOUSE_CLIENT} -m --query "
+SYSTEM STOP MERGES writer;
+ALTER TABLE writer UPDATE value = concat(value, '?') WHERE 1 SETTINGS mutations_sync = 0;
+"
+start_reader reader3
+${CLICKHOUSE_CLIENT} --query "SYSTEM ENABLE FAILPOINT ${failpoint_after_read}"
+${CLICKHOUSE_CLIENT} --query "KILL MUTATION WHERE database = currentDatabase() AND table = 'writer' AND NOT is_done SYNC FORMAT Null"
+${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT ${failpoint}"
+${CLICKHOUSE_CLIENT} --query "SYSTEM WAIT FAILPOINT ${failpoint_after_read} PAUSE"
+create_reader reader4 reader3
+${CLICKHOUSE_CLIENT} --query "SYSTEM DISABLE FAILPOINT ${failpoint_after_read}"
+wait ${reader_pid} && echo 'the readonly table attached' || cat "${reader_log}"
+
+${CLICKHOUSE_CLIENT} -m --query "
+SELECT count(), countIf(endsWith(value, '?')) FROM reader3;
+SELECT count(), countIf(is_done) FROM system.mutations WHERE database = currentDatabase() AND table = 'reader3';
 
 SET ignore_drop_queries_probability = 0;
 DROP TABLE reader SYNC;
 DROP TABLE reader2 SYNC;
+DROP TABLE reader3 SYNC;
+DROP TABLE reader4 SYNC;
 DROP TABLE writer SYNC;
 "
