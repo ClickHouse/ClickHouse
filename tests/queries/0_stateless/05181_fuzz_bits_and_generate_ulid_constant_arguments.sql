@@ -1,6 +1,3 @@
--- Tags: no-fasttest
--- no-fasttest: `generateULID` needs the ulid library, which the fast test build does not include.
-
 -- `fuzzBits` and `generateULID` used to opt into the default implementation for constants, which
 -- executes a function once and stamps the single result onto every row. That per-row behaviour is
 -- covered by `05141_nondeterministic_functions_with_constant_arguments` and
@@ -28,6 +25,6 @@ SELECT uniqExact(generateSnowflakeID('x')) > 1 FROM numbers(100);
 SELECT 'errors are still reported';
 SELECT fuzzBits('abc', 2.0); -- { serverError ARGUMENT_OUT_OF_BOUND }
 SELECT fuzzBits('abc', -1.0); -- { serverError ARGUMENT_OUT_OF_BOUND }
-SELECT fuzzBits('abc', materialize(0.5)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT fuzzBits('abc', materialize(0.5)); -- { serverError ILLEGAL_COLUMN } -- the declarative signature requires a constant ratio
 SELECT fuzzBits(1, 0.5); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT generateULID(1, 2); -- { serverError TOO_MANY_ARGUMENTS_FOR_FUNCTION }
