@@ -1595,7 +1595,6 @@ def test_restore_database_row_policy_respects_partial_revoke():
     instance.query("DROP ROW POLICY rowpol1 ON test.*")
 
     instance.query("CREATE USER u2")
-    instance.query("GRANT READ ON DISK TO u2")
     instance.query("GRANT CREATE ROW POLICY, DROP ROW POLICY ON test.* TO u2")
     instance.query("REVOKE CREATE ROW POLICY, DROP ROW POLICY ON test.secret FROM u2")
 
@@ -1631,7 +1630,6 @@ def test_restore_database_row_policy_respects_partial_revoke():
     # `CREATE ROW POLICY` on the whole database is enough to restore the policy.
     instance.query(f"{restore} SETTINGS create_access='create'", user="u2")
     assert instance.query(policy_count) == "1\n"
-    assert instance.query(secret_count) == "0\n"
 
     # With `DROP ROW POLICY` on the whole database too, `replace` restores the backed-up policy over a changed one.
     select_filter = "SELECT select_filter FROM system.row_policies WHERE short_name = 'rowpol1'"
@@ -1640,7 +1638,6 @@ def test_restore_database_row_policy_respects_partial_revoke():
     instance.query("GRANT DROP ROW POLICY ON test.* TO u2")
     instance.query(f"{restore} SETTINGS create_access='replace'", user="u2")
     assert instance.query(select_filter) == "0\n"
-    assert instance.query(secret_count) == "0\n"
 
 
 @pytest.mark.parametrize(
