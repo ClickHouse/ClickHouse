@@ -70,6 +70,7 @@ extern const int LOGICAL_ERROR;
 extern const int LIMIT_EXCEEDED;
 extern const int NOT_IMPLEMENTED;
 extern const int ICEBERG_COMMIT_STATE_UNKNOWN;
+extern const int ICEBERG_SPECIFICATION_VIOLATION;
 }
 
 namespace DB::Setting
@@ -977,12 +978,22 @@ static void writeDeletionVectorManifests(
 
         for (const auto & path : paths)
         {
+            const auto & partition_value = plan.matched_files.at(path).entry->normalized_partition_key_value;
+            if (partition_value.size() != resolved_spec.partition_columns.size())
+                throw Exception(
+                    ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                    "Iceberg data file '{}' has {} partition values, but partition spec {} has {} fields",
+                    path,
+                    partition_value.size(),
+                    spec_id,
+                    resolved_spec.partition_columns.size());
+
             const auto & vector = deletion_vectors.file.vectors.at(path);
             manifest.addEntry(Iceberg::ManifestEntry{
                 .path = deletion_vectors.file.path,
                 .record_count = vector.cardinality,
                 .file_size_in_bytes = static_cast<UInt64>(deletion_vectors.file.size_in_bytes),
-                .partition_value = plan.matched_files.at(path).entry->normalized_partition_key_value,
+                .partition_value = partition_value,
                 .deletion_vector = vector.location});
         }
 
