@@ -2476,7 +2476,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             ActionsDAG dag(input_columns);
             for (const auto & subcolumn : subcolumns_of_written_columns)
             {
-                auto name_type = std::make_shared<DataTypeString>();
+                auto name_type = make_intrusive<DataTypeString>();
                 String name = subcolumn.getSubcolumnName();
                 /// The actions visitor resolves a name to the last node that has it,
                 /// so the literal must not take the name of a column the stage reads.
