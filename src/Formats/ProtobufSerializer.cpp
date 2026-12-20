@@ -474,7 +474,11 @@ namespace
             {
                 DestType result{};
                 ReadBufferFromMemory buf(str.data(), str.length());
-                readText(result, buf);
+                if constexpr (is_integer<DestType>)
+                    readIntText<ReadIntTextCheckOverflow::CHECK_OVERFLOW>(result, buf);
+                else
+                    readText(result, buf);
+                assertEOF(buf);
                 return result;
             }
             catch (const Exception &)
@@ -493,6 +497,12 @@ namespace
                 /// `boost::numeric_cast` does not reject NaN.
                 if (isNaN(value))
                     cannotConvertValue(toString(value), TypeName<SrcType>, TypeName<DestType>);
+            }
+            if constexpr (is_floating_point<SrcType> && is_floating_point<DestType>)
+            {
+                /// `boost::numeric_cast` rejects an infinity as an overflow, but every floating-point type has it.
+                if (!isFinite(value))
+                    return static_cast<DestType>(value);
             }
             DestType result{};
             try
@@ -923,13 +933,27 @@ namespace
         }
 
     private:
+        /// ColumnFixedString::getDataAt returns all N bytes, including the trailing zero padding.
+        /// Drop the padding before parsing a number, like CAST does (FunctionsConversion.h), so that
+        /// a short FixedString value is not rejected as trailing garbage.
+        template <typename DestType>
+        DestType parseNumberFromStr(std::string_view str) const
+        {
+            if constexpr (is_fixed_string)
+            {
+                while (!str.empty() && str.back() == 0)
+                    str.remove_suffix(1);
+            }
+            return parseFromStr<DestType>(str);
+        }
+
         void setFunctions()
         {
             switch (field_typeid)
             {
                 case FieldTypeId::TYPE_INT32:
                 {
-                    write_function = [this](std::string_view str) { writeInt(parseFromStr<Int32>(str)); };
+                    write_function = [this](std::string_view str) { writeInt(parseNumberFromStr<Int32>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readInt(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int32()); };
                     break;
@@ -937,7 +961,7 @@ namespace
 
                 case FieldTypeId::TYPE_SINT32:
                 {
-                    write_function = [this](std::string_view str) { writeSInt(parseFromStr<Int32>(str)); };
+                    write_function = [this](std::string_view str) { writeSInt(parseNumberFromStr<Int32>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readSInt(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int32()); };
                     break;
@@ -945,7 +969,7 @@ namespace
 
                 case FieldTypeId::TYPE_UINT32:
                 {
-                    write_function = [this](std::string_view str) { writeUInt(parseFromStr<UInt32>(str)); };
+                    write_function = [this](std::string_view str) { writeUInt(parseNumberFromStr<UInt32>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readUInt(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_uint32()); };
                     break;
@@ -953,7 +977,7 @@ namespace
 
                 case FieldTypeId::TYPE_INT64:
                 {
-                    write_function = [this](std::string_view str) { writeInt(parseFromStr<Int64>(str)); };
+                    write_function = [this](std::string_view str) { writeInt(parseNumberFromStr<Int64>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readInt(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int64()); };
                     break;
@@ -961,7 +985,7 @@ namespace
 
                 case FieldTypeId::TYPE_SINT64:
                 {
-                    write_function = [this](std::string_view str) { writeSInt(parseFromStr<Int64>(str)); };
+                    write_function = [this](std::string_view str) { writeSInt(parseNumberFromStr<Int64>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readSInt(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int64()); };
                     break;
@@ -969,7 +993,7 @@ namespace
 
                 case FieldTypeId::TYPE_UINT64:
                 {
-                    write_function = [this](std::string_view str) { writeUInt(parseFromStr<UInt64>(str)); };
+                    write_function = [this](std::string_view str) { writeUInt(parseNumberFromStr<UInt64>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readUInt(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_uint64()); };
                     break;
@@ -977,7 +1001,7 @@ namespace
 
                 case FieldTypeId::TYPE_FIXED32:
                 {
-                    write_function = [this](std::string_view str) { writeFixed<UInt32>(parseFromStr<UInt32>(str)); };
+                    write_function = [this](std::string_view str) { writeFixed<UInt32>(parseNumberFromStr<UInt32>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readFixed<UInt32>(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_uint32()); };
                     break;
@@ -985,7 +1009,7 @@ namespace
 
                 case FieldTypeId::TYPE_SFIXED32:
                 {
-                    write_function = [this](std::string_view str) { writeFixed<Int32>(parseFromStr<Int32>(str)); };
+                    write_function = [this](std::string_view str) { writeFixed<Int32>(parseNumberFromStr<Int32>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readFixed<Int32>(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int32()); };
                     break;
@@ -993,7 +1017,7 @@ namespace
 
                 case FieldTypeId::TYPE_FIXED64:
                 {
-                    write_function = [this](std::string_view str) { writeFixed<UInt64>(parseFromStr<UInt64>(str)); };
+                    write_function = [this](std::string_view str) { writeFixed<UInt64>(parseNumberFromStr<UInt64>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readFixed<UInt64>(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_uint64()); };
                     break;
@@ -1001,7 +1025,7 @@ namespace
 
                 case FieldTypeId::TYPE_SFIXED64:
                 {
-                    write_function = [this](std::string_view str) { writeFixed<Int64>(parseFromStr<Int64>(str)); };
+                    write_function = [this](std::string_view str) { writeFixed<Int64>(parseNumberFromStr<Int64>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readFixed<Int64>(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int64()); };
                     break;
@@ -1009,7 +1033,7 @@ namespace
 
                 case FieldTypeId::TYPE_FLOAT:
                 {
-                    write_function = [this](std::string_view str) { writeFixed<Float32>(parseFromStr<Float32>(str)); };
+                    write_function = [this](std::string_view str) { writeFixed<Float32>(parseNumberFromStr<Float32>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readFixed<Float32>(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_float()); };
                     break;
@@ -1017,7 +1041,7 @@ namespace
 
                 case FieldTypeId::TYPE_DOUBLE:
                 {
-                    write_function = [this](std::string_view str) { writeFixed<Float64>(parseFromStr<Float64>(str)); };
+                    write_function = [this](std::string_view str) { writeFixed<Float64>(parseNumberFromStr<Float64>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readFixed<Float64>(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_double()); };
                     break;
@@ -3721,6 +3745,34 @@ namespace
         }
 
 
+        /// Checks if the column's name starts with the field's name in the same case, with '.' taken for '_'.
+        static bool startsWithSameCase(std::string_view column_name, std::string_view field_name)
+        {
+            return column_name.size() >= field_name.size()
+                && std::equal(field_name.begin(), field_name.end(), column_name.begin(),
+                    [](char f, char c) { return f == c || ((f == '.' || f == '_') && (c == '.' || c == '_')); });
+        }
+
+        /// Checks if the column's name starts with the name of `field_descriptor` only case-insensitively,
+        /// while another field of the message with the same name in another case starts it in the same case.
+        static bool otherFieldMatchesWithSameCase(
+            std::string_view column_name, const FieldDescriptor & field_descriptor, const MessageDescriptor & message_descriptor)
+        {
+            if (startsWithSameCase(column_name, std::string_view{field_descriptor.name()}))
+                return false;
+
+            for (int i : collections::range(message_descriptor.field_count()))
+            {
+                const auto & other_field_descriptor = *message_descriptor.field(i);
+                std::string_view suffix;
+                if (&other_field_descriptor != &field_descriptor && other_field_descriptor.name().length() == field_descriptor.name().length()
+                    && startsWithSameCase(column_name, std::string_view{other_field_descriptor.name()})
+                    && columnNameStartsWithFieldName(column_name, other_field_descriptor, suffix))
+                    return true;
+            }
+            return false;
+        }
+
         /// Finds fields in the protobuf message which can be considered as matching
         /// for a specified column's name. The found fields can be nested messages,
         /// for that case suffixes are also returned.
@@ -3733,19 +3785,25 @@ namespace
         {
             out_field_descriptors_with_suffixes.clear();
 
-            /// Find all fields which have the same name as column's name (case-insensitively); i.e. we're checking
-            /// field_name == column_name.
+            /// Find a field which has the same name as column's name (case-insensitively, a field with the same case wins);
+            /// i.e. we're checking field_name == column_name.
             for (int i : collections::range(message_descriptor.field_count()))
             {
                 const auto & field_descriptor = *message_descriptor.field(i);
                 if (columnNameEqualsToFieldName(column_name, field_descriptor))
                 {
+                    bool same_case = column_name.size() == field_descriptor.name().size()
+                        && startsWithSameCase(column_name, std::string_view{field_descriptor.name()});
+                    if (!same_case && !out_field_descriptors_with_suffixes.empty())
+                        continue;
                     std::string_view suffix =
                         google_wrappers_special_treatment && isGoogleWrapperField(field_descriptor)
                         ? googleWrapperColumnName(field_descriptor)
                         : "";
+                    out_field_descriptors_with_suffixes.clear();
                     out_field_descriptors_with_suffixes.emplace_back(&field_descriptor, suffix);
-                    break;
+                    if (same_case)
+                        break;
                 }
             }
 
@@ -3758,7 +3816,8 @@ namespace
             {
                 const auto & field_descriptor = *message_descriptor.field(i);
                 std::string_view suffix;
-                if (columnNameStartsWithFieldName(column_name, field_descriptor, suffix))
+                if (columnNameStartsWithFieldName(column_name, field_descriptor, suffix)
+                    && !otherFieldMatchesWithSameCase(column_name, field_descriptor, message_descriptor))
                 {
                     out_field_descriptors_with_suffixes.emplace_back(&field_descriptor, suffix);
                 }
@@ -4035,6 +4094,7 @@ namespace
             };
 
             VectorWithMemoryTracking<std::pair<const FieldDescriptor *, std::string_view>> field_descriptors_with_suffixes;
+            VectorWithMemoryTracking<std::pair<const FieldDescriptor *, std::string_view>> other_field_descriptors_with_suffixes;
 
             /// We're going through all the passed columns.
             for (size_t column_idx : collections::range(num_columns))
@@ -4092,7 +4152,13 @@ namespace
                         if (used_column_indices_sorted.contains(j))
                             continue;
                         std::string_view other_suffix;
-                        if (!columnNameStartsWithFieldName(column_names[j], *field_descriptor, other_suffix))
+                        if (!columnNameStartsWithFieldName(column_names[j], *field_descriptor, other_suffix)
+                            || otherFieldMatchesWithSameCase(column_names[j], *field_descriptor, message_descriptor))
+                            continue;
+                        /// Skip a column which exactly matches another field, it's read from that field.
+                        findFieldsByColumnName(column_names[j], message_descriptor, other_field_descriptors_with_suffixes, google_wrappers_special_treatment);
+                        if (std::none_of(other_field_descriptors_with_suffixes.begin(), other_field_descriptors_with_suffixes.end(),
+                                [&](const auto & other) { return other.first == field_descriptor; }))
                             continue;
                         nested_column_indices.push_back(j);
                         nested_column_names.push_back(other_suffix);
