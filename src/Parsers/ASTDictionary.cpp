@@ -7,7 +7,7 @@
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
 #include <Parsers/formatSettingName.h>
-#include <Common/FieldVisitorToString.h>
+#include <Parsers/formatSettingValue.h>
 #include <Common/quoteString.h>
 
 #include <Poco/JSON/Object.h>
@@ -227,6 +227,11 @@ void ASTDictionarySettings::readJSON(const Poco::JSON::Object & json)
             auto value_obj = obj->getObject("value");
             if (!value_obj)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Missing 'value' object at index {} in 'changes' array during AST JSON deserialization", i);
+            /// The value can be of a kind that `ParserDictionarySettings` never produces, such as an array.
+            /// It is not rejected here: an exception from the deserialization is logged with the text of
+            /// the query as it was sent, which has no AST to mask it with, and the password of the source
+            /// of the dictionary would be in the log. `InterpreterCreateQuery` rejects it with
+            /// `isSettingValueParseable`, when the query is already logged in its masked form.
             changes.emplace_back(setting_name, JSONObjectReader::readFieldFromObject(*value_obj));
         }
     }
@@ -250,7 +255,7 @@ void ASTDictionarySettings::formatImpl(WriteBuffer & ostr,
             ostr << ", ";
 
         formatSettingName(it->name, ostr);
-        ostr << " = " << applyVisitor(FieldVisitorToString(), it->value);
+        ostr << " = " << formatSettingValue(it->value);
     }
     ostr << ")";
 }
