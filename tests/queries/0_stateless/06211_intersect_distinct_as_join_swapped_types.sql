@@ -6,7 +6,8 @@
 -- When the join swaps its inputs, it returns the columns of the second query, so the result gets the wrong type,
 -- for example the time zone of the second query.
 -- So in these cases, the join keeps the first query on the left side, even with `query_plan_join_swap_table = 'true'`.
--- The `EXPLAIN` checks return 1 when the first query is the left side of the join.
+-- The `EXPLAIN` checks of `__set_operation_0_` return 1 when the first query is the left side of the join,
+-- and those of `__set_operation_1_` when the second query is.
 
 SET rewrite_intersect_except_distinct_to_join = 1, query_plan_optimize_join_order_limit = 10, query_plan_join_swap_table = 'true';
 SET query_plan_optimize_join_order_randomize = 0;
@@ -19,11 +20,12 @@ CREATE TABLE t_second (k UInt64, d DateTime('Asia/Tokyo'), d64 DateTime64(3, 'As
 INSERT INTO t_first SELECT 1, '2020-01-01 22:00:00', '2020-01-01 22:00:00.123', true, quantileExactState(0.25)(number) FROM numbers(20);
 INSERT INTO t_second SELECT 1, '2020-01-02 07:00:00', '2020-01-02 07:00:00.123', 1, quantileExactState(0.75)(number) FROM numbers(20);
 
+-- The planner casts a time zone, so the join swaps its inputs.
 SELECT d, toHour(d), toTypeName(d) FROM (SELECT d FROM t_first INTERSECT DISTINCT SELECT d FROM t_second);
-SELECT max(explain LIKE '%Input (left): __set_operation_0_%') FROM (EXPLAIN actions = 1 SELECT d FROM t_first INTERSECT DISTINCT SELECT d FROM t_second);
+SELECT max(explain LIKE '%Input (left): __set_operation_1_%') FROM (EXPLAIN actions = 1 SELECT d FROM t_first INTERSECT DISTINCT SELECT d FROM t_second);
 
 SELECT d64, toTypeName(d64) FROM (SELECT d64 FROM t_first INTERSECT DISTINCT SELECT d64 FROM t_second);
-SELECT max(explain LIKE '%Input (left): __set_operation_0_%') FROM (EXPLAIN actions = 1 SELECT d64 FROM t_first INTERSECT DISTINCT SELECT d64 FROM t_second);
+SELECT max(explain LIKE '%Input (left): __set_operation_1_%') FROM (EXPLAIN actions = 1 SELECT d64 FROM t_first INTERSECT DISTINCT SELECT d64 FROM t_second);
 
 SELECT b, toTypeName(b) FROM (SELECT b FROM t_first INTERSECT DISTINCT SELECT b FROM t_second);
 SELECT max(explain LIKE '%Input (left): __set_operation_0_%') FROM (EXPLAIN actions = 1 SELECT b FROM t_first INTERSECT DISTINCT SELECT b FROM t_second);
@@ -39,7 +41,7 @@ SELECT max(explain LIKE '%Input (left): __set_operation_0_%') FROM (EXPLAIN acti
 
 -- Only the second column differs, in a time zone, which the planner casts: the join swaps its inputs.
 SELECT k, d, toTypeName(d) FROM (SELECT k, d FROM t_first INTERSECT DISTINCT SELECT k, d FROM t_second);
-SELECT max(explain LIKE '%Input (left): __set_operation_0_%') FROM (EXPLAIN actions = 1 SELECT k, d FROM t_first INTERSECT DISTINCT SELECT k, d FROM t_second);
+SELECT max(explain LIKE '%Input (left): __set_operation_1_%') FROM (EXPLAIN actions = 1 SELECT k, d FROM t_first INTERSECT DISTINCT SELECT k, d FROM t_second);
 
 -- All types are the same: the join still swaps its inputs.
 SELECT max(explain LIKE '%Input (left): __set_operation_0_%') FROM (EXPLAIN actions = 1 SELECT k FROM t_first INTERSECT DISTINCT SELECT k FROM t_second);

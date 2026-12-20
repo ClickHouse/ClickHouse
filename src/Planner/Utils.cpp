@@ -51,6 +51,7 @@
 #include <Analyzer/Passes/LogicalExpressionOptimizerPass.h>
 
 #include <Common/DateLUTImpl.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 
 #include <Planner/CollectSets.h>
@@ -212,7 +213,7 @@ void addConvertingToCommonHeaderActionsIfNeeded(
         const auto & plan_header = *query_node_plan->getCurrentHeader();
 
         Block target_header = union_common_header;
-        std::vector<size_t> positions_to_cast;
+        VectorWithMemoryTracking<size_t> positions_to_cast;
         if (plan_header.columns() == target_header.columns())
         {
             for (size_t position = 0; position < target_header.columns(); ++position)
