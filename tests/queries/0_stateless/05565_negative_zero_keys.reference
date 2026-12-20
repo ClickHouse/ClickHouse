@@ -1,0 +1,73 @@
+IN
+1	1	1	0
+1	1
+1	1
+1	1
+1	1	1
+1	1
+1
+1
+0
+0
+GROUP BY
+1
+1
+1
+1
+1
+1
+1
+1
+1
+DISTINCT
+1
+1
+1
+LIMIT BY
+1
+JOIN
+1
+1
+1
+1
+1
+INTERSECT / EXCEPT
+1
+0
+1
+0
+2
+1
+1
+1
+1
+1
+1
+1
+1
+1
+1
+[-inf]
+[1]
+0
+1
+1
+0
+SQLancer
+1
+1
+Aggregate functions of the keys
+0	-inf	9223372036854775808
+0	-0	-0	-0	-0	-inf
+-inf	-inf	9223372036854775808
+0
+-inf
+-inf
+-inf
+-inf
+-inf
+9223372036854775808
+1	0	-inf
+0	-inf	9223372036854775808
+1
+0

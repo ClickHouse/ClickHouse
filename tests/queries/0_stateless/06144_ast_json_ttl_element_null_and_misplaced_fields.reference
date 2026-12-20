@@ -1,0 +1,1 @@
+ALTER TABLE t (MODIFY TTL d TO VOLUME \'v\')
