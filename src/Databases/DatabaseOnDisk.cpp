@@ -333,12 +333,19 @@ void DatabaseOnDisk::createTable(
 
 /// If the table was detached permanently we will have a flag file with
 /// .sql.detached extension, is not needed anymore since we attached the table back
-void DatabaseOnDisk::removeDetachedPermanentlyFlag(ContextPtr, const String & table_name, const String & table_metadata_path, bool)
+void DatabaseOnDisk::removeDetachedPermanentlyFlag(ContextPtr local_context, const String & table_name, const String & table_metadata_path, bool)
 {
     auto db_disk = getDisk();
     try
     {
         fs::path detached_permanently_flag(table_metadata_path + detached_suffix);
+
+        /// The guard fsyncs the parent directory on destruction, so the unlink survives a power loss.
+        /// Only when a marker exists: createTable calls this on every CREATE TABLE.
+        SyncGuardPtr dir_sync_guard;
+        if (local_context->getSettingsRef()[Setting::fsync_metadata] && db_disk->existsFile(pathToGenericString(detached_permanently_flag)))
+            dir_sync_guard = db_disk->getDirectorySyncGuard(getMetadataPath());
+
         db_disk->removeFileIfExists(pathToGenericString(detached_permanently_flag));
     }
     catch (Exception & e)
@@ -394,6 +401,13 @@ void DatabaseOnDisk::detachTablePermanently(ContextPtr query_context, const Stri
     try
     {
         auto db_disk = getDisk();
+
+        /// The guard fsyncs the parent directory on destruction, so the marker survives a power loss.
+        /// The marker is an empty file, so only its directory entry matters.
+        SyncGuardPtr dir_sync_guard;
+        if (query_context->getSettingsRef()[Setting::fsync_metadata])
+            dir_sync_guard = db_disk->getDirectorySyncGuard(getMetadataPath());
+
         db_disk->createFile(pathToGenericString(detached_permanently_flag));
 
         std::lock_guard lock(mutex);
