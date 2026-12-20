@@ -46,12 +46,10 @@ namespace Net
     /// absent or empty clears it. Throws `SSLException` on anything else, also on `from_zk` or `encrypted_by`, and keeps the current list.
 
     NetSSL_API void validateDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config);
-    /// Throws what `loadDistrustedPublicKeys` would throw for `config`, and changes nothing.
 
     NetSSL_API void checkDistrustedPublicKeysNotFromZooKeeper(
         const Poco::Util::AbstractConfiguration & without_zookeeper, const Poco::Util::AbstractConfiguration & with_zookeeper);
-    /// Throws `SSLException` if `openSSL.distrustedPublicKeys` of `with_zookeeper`, a configuration after its `from_zk`
-    /// substitutions, differs from that of `without_zookeeper`, the same files before them.
+    /// Throws `SSLException` if `openSSL.distrustedPublicKeys` differs between the two configurations.
 
     NetSSL_API void installDistrustedCertificateCheck();
     /// Makes OpenSSL apply `checkDistrustedCertificate` to every certificate it verifies. Call it before other threads exist.
