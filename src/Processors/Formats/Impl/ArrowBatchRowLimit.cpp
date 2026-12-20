@@ -21,6 +21,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <Processors/Formats/Impl/ArrowOpaqueColumn.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 
 #include <algorithm>
 
@@ -191,6 +192,8 @@ size_t maxRowsFittingOneArrowBatch(
     UInt64 max_batch_bytes,
     const FormatSettings * variant_json_settings)
 {
+    checkStackSize();
+
     const size_t num_rows = end - begin;
     if (num_rows == 0)
         return 0;

@@ -1,5 +1,8 @@
 #pragma once
 
+#include <Common/Exception.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <Parsers/ASTWithElement.h>
 #include <Parsers/ASTLiteral.h>
@@ -25,6 +28,7 @@
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/misc.h>
 #include <Poco/String.h>
+#include <algorithm>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -32,6 +36,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
 
 /// Visitors consist of functions with unified interface 'void visit(Cast & x, ASTPtr & y)', there x is y, successfully cast to Cast.
 /// Both types and function could have const specifiers. The second argument is used by visitor to replaces AST node (y) if needed.
@@ -135,17 +144,24 @@ public:
             substituteDatabaseInTableFunctions(*child);
     }
 
+    /// A definition replayed from metadata may keep a bare dependency that was stored before such a dependency was rejected.
+    void allowTemporaryTableRefreshDependencies() { reject_temporary_table_refresh_dependencies = false; }
+
 private:
 
     ContextPtr context;
 
     const String database_name;
     std::set<String> external_tables;
+    bool reject_temporary_table_refresh_dependencies = true;
     struct WithDeclaration
     {
         /// Whether a bare name that refers to the declaration is left unqualified.
         bool hides_table = false;
         bool is_recursive = false;
+        /// A recursive common table expression with `USING KEY`: its recursive members may also read
+        /// the accumulated state as the table `<name>_settled`, which must not be qualified either.
+        bool is_keyed = false;
     };
 
     /// The declarations of the common table expressions of the enclosing select queries by name,
@@ -153,6 +169,13 @@ private:
     mutable std::unordered_map<String, std::vector<WithDeclaration>> with_aliases;
     /// The aliases of the expressions of the current select query.
     mutable std::unordered_set<String> expression_aliases;
+    /// The tables that the analyzer puts into the scopes of the recursive members being visited: the
+    /// working table `<name>` and the accumulated state `<name>_settled` of each enclosing recursive
+    /// common table expression with `USING KEY`. In the scope of a recursive member they have
+    /// priority over the common table expressions that the member declares itself, and a subquery
+    /// that declares such a name gets its references expanded by `ApplyWithSubqueryVisitor`. So
+    /// a bare name which is left inside a recursive member is this table, whatever is declared there.
+    mutable VectorWithMemoryTracking<String> keyed_recursive_member_tables;
 
     bool only_replace_current_database_function = false;
     bool only_replace_in_join = false;
@@ -218,10 +241,12 @@ private:
         {
             if (const auto * with_element = typeid_cast<const ASTWithElement *>(child.get()))
             {
+                const bool is_recursive = select.recursive_with && getRecursiveBodyBranches(with_element->subquery);
                 with_aliases[with_element->name].push_back(
                 {
                     .hides_table = select.recursive_with,
-                    .is_recursive = select.recursive_with && getRecursiveBodyBranches(with_element->subquery),
+                    .is_recursive = is_recursive,
+                    .is_keyed = is_recursive && with_element->key_columns,
                 });
             }
         }
@@ -229,6 +254,9 @@ private:
 
     bool isWithAlias(const String & name) const
     {
+        if (std::ranges::find(keyed_recursive_member_tables, name) != keyed_recursive_member_tables.end())
+            return true;
+
         auto it = with_aliases.find(name);
         return it != with_aliases.end() && !it->second.empty() && it->second.back().hides_table;
     }
@@ -285,8 +313,25 @@ private:
 
         if (branches)
         {
+            /// The recursive members of a common table expression with `USING KEY` read its working
+            /// table as `name` and the accumulated state as `<name>_settled`. Unlike `name`, which the
+            /// whole select query can read, `<name>_settled` exists only inside the recursive members:
+            /// everywhere else in the select query, including its other common table expressions, the
+            /// same name is an ordinary table and has to be qualified.
+            if (declaration.is_keyed)
+            {
+                keyed_recursive_member_tables.push_back(name);
+                keyed_recursive_member_tables.push_back(name + "_settled");
+            }
+
             for (size_t i = 1; i < branches->size(); ++i)
                 visit_child((*branches)[i]);
+
+            if (declaration.is_keyed)
+            {
+                keyed_recursive_member_tables.pop_back();
+                keyed_recursive_member_tables.pop_back();
+            }
         }
     }
 
@@ -530,9 +575,21 @@ private:
 
     void visit(ASTRefreshStrategy & refresh, ASTPtr &) const
     {
-        if (refresh.dependencies)
-            for (auto & table : refresh.dependencies->children)
-                tryVisit<ASTTableIdentifier>(table);
+        if (!refresh.dependencies)
+            return;
+
+        for (auto & table : refresh.dependencies->children)
+        {
+            /// The refresh task resolves the dependencies against the database of the view, and a temporary table
+            /// goes away with the session.
+            const auto * identifier = table->as<ASTTableIdentifier>();
+            if (reject_temporary_table_refresh_dependencies && identifier && !identifier->compound()
+                && external_tables.contains(identifier->shortName()))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "A refreshable materialized view cannot depend on the temporary table {}", backQuoteIfNeed(identifier->shortName()));
+
+            tryVisit<ASTTableIdentifier>(table);
+        }
     }
 
     void visitChildren(IAST & ast) const
