@@ -16,7 +16,12 @@
 
 #define FORMAT_FACTORY_SETTINGS(DECLARE, ALIAS) \
     DECLARE(Char, format_csv_delimiter, ',', R"(
-The character to be considered as a delimiter in CSV data. If setting with a string, a string has to have a length of 1.
+The single character that separates fields in CSV data.
+
+Use `SET format_csv_delimiter = ';'` to change the delimiter for the session,
+or append `SETTINGS format_csv_delimiter = ';'` to a single query.
+See [CSV files with custom delimiters](/integrations/data-formats/csv-tsv#csv-files-with-custom-delimiters)
+for an example that reads a file from S3.
 )", 0) \
     DECLARE(Bool, format_csv_allow_single_quotes, false, R"(
 If it is set to true, allow strings in single quotes.

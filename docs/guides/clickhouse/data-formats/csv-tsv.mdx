@@ -72,13 +72,31 @@ Starting from [version](https://github.com/ClickHouse/ClickHouse/releases) 23.1,
 
 ### CSV files with custom delimiters {#csv-files-with-custom-delimiters}
 
-In case the CSV file uses other than comma delimiter, we can use the [format_csv_delimiter](/reference/settings/formats/format-csv#format_csv_delimiter) option to set the relevant symbol:
+Use [`format_csv_delimiter`](/reference/settings/formats/format-csv#format_csv_delimiter) when a CSV file uses a separator other than a comma.
+To change the delimiter for one query, add a `SETTINGS` clause.
+For example, suppose a public S3 object contains these rows without a header:
 
-```sql
-SET format_csv_delimiter = ';'
+```text
+1;London
+2;Berlin
 ```
 
-Now, when we import from a CSV file, `;` symbol is going to be used as a delimiter instead of a comma.
+Replace the URL with the URL of your public object.
+The [`s3`](/reference/functions/table-functions/s3) table function reads the two columns using the supplied schema:
+
+```sql
+SELECT id, city
+FROM s3('https://example-bucket.s3.amazonaws.com/cities.csv', NOSIGN, 'CSV', 'id UInt32, city String')
+SETTINGS format_csv_delimiter = ';';
+```
+
+To use the same delimiter for subsequent queries in the current session, use `SET` instead:
+
+```sql
+SET format_csv_delimiter = ';';
+```
+
+You can now omit the `SETTINGS` clause from the query above.
 
 ### Skipping lines in a CSV file {#skipping-lines-in-a-csv-file}
 
