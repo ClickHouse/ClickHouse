@@ -18,6 +18,7 @@
 #include <Core/AccurateComparison.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -29,6 +30,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/indexHint.h>
 #include <Formats/FormatFactory.h>
+#include <Interpreters/JoinUtils.h>
 #include <Interpreters/convertFieldToType.h>
 
 #include <algorithm>
@@ -45,6 +47,7 @@ namespace Setting
     extern const SettingsBool optimize_and_compare_chain;
     extern const SettingsUInt64 optimize_and_compare_chain_max_hash_work;
     extern const SettingsBool optimize_redundant_comparisons;
+    extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
 }
 
 namespace ErrorCodes
@@ -67,6 +70,41 @@ static std::optional<UInt64> tryGetBooleanConstant(const QueryTreeNodePtr & node
     if (!constant->getValue().tryGet<UInt64>(value) || value > 1)
         return {};
     return value;
+}
+
+/// Only a column is a key: a JOIN computes a key expression for every row, without the short-circuit `f` may apply to it.
+static const IQueryTreeNode * getTableOfKeyColumn(const IQueryTreeNode & node)
+{
+    const auto * column = node.as<ColumnNode>();
+    if (!column)
+        return nullptr;
+    const auto source = column->getColumnSourceOrNull();
+    if (!source || !isTableExpressionNodeType(source->getNodeType()))
+        return nullptr;
+    return source.get();
+}
+
+/// `x = y`, or an `and`/`or` of such, over columns of two tables, on one type where a JOIN key matches exactly the pairs `equals` matches.
+static bool isJoinKeyCondition(const FunctionNode & function)
+{
+    const auto & arguments = function.getArguments().getNodes();
+    const auto & function_name = function.getFunctionName();
+    if (function_name == "and" || function_name == "or")
+        return std::ranges::all_of(arguments, [](const QueryTreeNodePtr & argument)
+        {
+            const auto * argument_function = argument->as<FunctionNode>();
+            return argument_function && isJoinKeyCondition(*argument_function);
+        });
+    if (function_name != "equals" || arguments.size() != 2)
+        return false;
+    const auto * lhs_table = getTableOfKeyColumn(*arguments[0]);
+    const auto * rhs_table = getTableOfKeyColumn(*arguments[1]);
+    const auto & lhs_type = arguments[0]->getResultType();
+    const auto & rhs_type = arguments[1]->getResultType();
+    return lhs_table && rhs_table && lhs_table != rhs_table
+        && removeLowCardinalityAndNullable(lhs_type)->equals(*removeLowCardinalityAndNullable(rhs_type))
+        && !hasDynamicType(lhs_type) && !hasDynamicType(rhs_type)
+        && !JoinCommon::keyMatchesValuesEqualsRejects(lhs_type) && !JoinCommon::keyMatchesValuesEqualsRejects(rhs_type);
 }
 
 /// Matches a comparison of `f` with 0 or 1 that returns the same value as `f` or `NOT f`: returns `f` and whether it is negated.
@@ -92,8 +130,11 @@ static std::optional<std::pair<QueryTreeNodePtr, bool>> matchRedundantBooleanCom
     if (!child)
         return {};
     const auto child_function = child->getFunction();
+    if (!child_function || !child_function->isBooleanValued())
+        return {};
     /// A Nullable `f` keeps its wrapper: `IS TRUE` and `nullIn` turn NULL into 0, and text index direct read drops the NULLs of a bare `f`.
-    if (!child_function || !child_function->isBooleanValued() || isNullableOrLowCardinalityNullable(child->getResultType()))
+    /// `f = 0/1` loses it when `f` is JOIN keys of two tables, which no index answers.
+    if (isNullableOrLowCardinalityNullable(child->getResultType()) && (name != "equals" || !isJoinKeyCondition(*child)))
         return {};
     /// `RPNBuilder` splits `and`/`or`/`not`, which hides an index on the whole expression, and a `Bool` `f` would turn
     /// the UInt8 result into `Bool`: only `f = 0/1` is removed around them.
@@ -523,9 +564,25 @@ static ValueComparisonResult invertComparisonResult(ValueComparisonResult result
     }
 }
 
+/// A comparison parses a string as `DateTime` or `DateTime64` according to `cast_string_to_date_time_mode`, also inside a
+/// tuple, but a set and the conversion below use the basic parser: e.g. `'20260102'` is a date for the former and a Unix
+/// timestamp for the latter.
+static bool isParsedDifferentlyByComparison(
+    const ConstantNode * constant_node, const DataTypePtr & expr_type, const Field & converted_value, const ContextPtr & context)
+{
+    const auto & constant_type = constant_node->getResultType();
+    if (!anyInTypeTree(*constant_type, [](const IDataType & type) { return isStringOrFixedString(type); })
+        || !anyInTypeTree(*expr_type, [](const IDataType & type) { return isDateTimeOrDateTime64(type); }))
+        return false;
+
+    auto format_settings = getFormatSettings(context);
+    format_settings.date_time_input_format = context->getSettingsRef()[Setting::cast_string_to_date_time_mode];
+    return tryConvertFieldToType(constant_node->getValue(), *expr_type, constant_type.get(), format_settings) != converted_value;
+}
+
 /// Try to convert a constant to the expression's (column) type using strict (lossless) conversion.
 /// Returns the converted Field if successful, or std::nullopt if the conversion is lossy or fails.
-static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant_node, const DataTypePtr & expr_type)
+static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant_node, const DataTypePtr & expr_type, const ContextPtr & context)
 {
     const auto & from_type = constant_node->getResultType();
 
@@ -534,7 +591,7 @@ static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant
 
     /// The constant becomes a bound the fold compares exactly, so a lossy conversion forgoes the fold.
     auto converted = tryConvertFieldToTypeExact(constant_node->getValue(), *expr_type, from_type.get());
-    if (converted.isNull())
+    if (converted.isNull() || isParsedDifferentlyByComparison(constant_node, expr_type, converted, context))
         return std::nullopt;
 
     return converted;
@@ -986,7 +1043,7 @@ static AddComparisonFilterResult addComparisonFilter(
         return AddComparisonFilterResult::ADDED;
     }
 
-    new_filter.converted_value = tryConvertToColumnType(new_filter.constant_node, expr_type);
+    new_filter.converted_value = tryConvertToColumnType(new_filter.constant_node, expr_type, context);
 
     /// Step 2: for integer columns, try boundary folding / float-literal rewriting.
     if (enable_pruning)
@@ -1214,7 +1271,7 @@ static void convertNotEqualsChainToNotIn(
 
             /// The set converts each element to the expression's type, while the comparison it
             /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
-            if (!tryConvertToColumnType(literal, expr_type))
+            if (!tryConvertToColumnType(literal, expr_type, context))
                 all_constants_convert_losslessly = false;
         }
 
@@ -3040,7 +3097,7 @@ private:
                 /// The set converts each element to the expression's type, while the comparison it
                 /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
                 /// A NULL constant is excluded above, so it never reaches this check.
-                if (!tryConvertToColumnType(literal, expr_type))
+                if (!tryConvertToColumnType(literal, expr_type, getContext()))
                     all_constants_convert_losslessly = false;
 
                 if (anyInTypeTree(*literal->getResultType(), loses_type_in_field))

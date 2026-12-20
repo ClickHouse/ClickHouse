@@ -182,8 +182,9 @@ void closeOtherDescriptors(std::initializer_list<int> keep)
                 to_close.push_back(fd);
         }
     }
+    /// Not owned here: a thread of a sanitizer runtime can close its own descriptor in the meantime.
     for (const int fd : to_close)
-        closeDescriptor(fd);
+        [[maybe_unused]] const int err = ::close(fd);
 }
 
 /// The messages of the server to the supervisor: the notifications for systemd, of which only `READY=1` is relayed (a

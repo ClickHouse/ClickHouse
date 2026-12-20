@@ -335,7 +335,7 @@ Through `FORMAT Native` (revision `0`), the same result block has no `BlockInfo`
 01                      Column[0].data: one UInt8 byte = 1
 ```
 
-(A zero-row result, such as a header-only block, produces no bytes at all over `FORMAT Native`: the output format does not emit empty blocks.)
+(A result without rows produces one block with the names and types of the columns and `num_rows = 0` over `FORMAT Native`, so a reader still learns the structure of the result: `SELECT 1 AS x WHERE 0 FORMAT Native` is 10 bytes, `01 00 01 78 05 55 49 6e 74 38`. With `output_format_native_write_header_for_empty_result = 0`, or with `compatibility` set to `26.12` or older, it produces no bytes at all.)
 
 ### `NativeWithDefaults` column layout {#native-with-defaults}
 
@@ -1551,7 +1551,7 @@ The bytes `0x99` (`DeflateQpl`) and `0x9b` (`ZSTD_QPL`) were assigned to codecs 
 
 `0x9f` (`ZXC`) is a **beta** asymmetric LZ codec: slow to compress, but very fast to decompress at a ratio between `LZ4` and `ZSTD`. A table can be created with `CODEC(ZXC)` only when the `enable_zxc_codec` setting is set, but the method byte is always accepted on decompression so that previously written data stays readable.
 
-`0xa0` (`PCO`) is a **beta** lossless codec for fixed-width numeric columns, implemented by the pcodec Rust library. A table can be created with `CODEC(PCO)` only when the `enable_pco_codec` setting is set. In builds that include the library, the method byte is always accepted on decompression so that previously written data stays readable. A server built without it (without Rust, or with `ENABLE_PCO=OFF`) does not register the codec and rejects `0xa0` frames with `UNKNOWN_CODEC`.
+`0xa0` (`PCO`) is a **beta** lossless codec for fixed-width numeric columns. Its encoder is the pcodec Rust library, and its decoder is a part of ClickHouse. A table can be created with `CODEC(PCO)` only when the `enable_pco_codec` setting is set. In builds that include the library, the method byte is always accepted on decompression so that previously written data stays readable. A server built without it (without Rust, or with `ENABLE_PCO=OFF`) does not register the codec and rejects `0xa0` frames with `UNKNOWN_CODEC`.
 
 `0xa1` (`GDeflate`) is an **experimental** Deflate variant whose chunks a GPU can expand in parallel. A table can be created with `CODEC(GDeflate)` only when the `enable_gdeflate_codec` setting is set, but the method byte is always accepted on decompression so that previously written data stays readable.
 

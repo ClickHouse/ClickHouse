@@ -15,7 +15,7 @@
 namespace DB::QueryPlanOptimizations
 {
 
-void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
+void optimizePrimaryKeyConditionAndLimit(const Stack & stack, const QueryPlanOptimizationSettings & optimization_settings)
 {
     const auto & frame = stack.back();
 
@@ -75,7 +75,8 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
                 if (auto rows_to_read = limit_step->getLimitWithOffset())
                     source_step_with_filter->setLimit(*rows_to_read);
 
-                if (limit_step->takesNoRows())
+                /// A plan built for distributed execution keeps the ranges: its reads are chosen and split into tasks by them.
+                if (limit_step->takesNoRows() && !optimization_settings.make_distributed_plan)
                     if (auto * read_from_merge_tree = typeid_cast<ReadFromMergeTree *>(source_step_with_filter))
                         read_from_merge_tree->setNoRowsNeeded();
             }
