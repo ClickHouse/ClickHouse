@@ -582,6 +582,9 @@ std::shared_ptr<const ActionsDAG> ReadFromFormatInfo::getFormatFilter(const std:
     if (formatReadsHivePartitionColumns())
         return nullptr;
 
+    /// The format compares its own placeholders for missing values (the type default for a `NULL`) against the filter, but
+    /// `AddingDefaultsTransform` replaces them with the `DEFAULT` expression afterwards, so the format could prune rows
+    /// that match. Same reasoning as for the top-K threshold in `ReadFromFile`.
     auto is_added_after_format = [&](const String & name)
     {
         return hive_partition_columns_to_read_from_file_path.contains(name) || requested_virtual_columns.contains(name)

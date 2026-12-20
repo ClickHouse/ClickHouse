@@ -310,6 +310,7 @@ std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
 
     /// Extract all conjuncts from filter expression
     auto conjuncts_list = getConjunctsList(predicate);
+    const auto written_conjuncts = getConjunctsInWrittenOrder(predicate);
 
     JoinConditionParts result;
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> conjuncts_to_replace;
@@ -352,6 +353,13 @@ std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
             if ((lhs_side == ExpressionSide::LEFT && rhs_side == ExpressionSide::RIGHT)
              || (lhs_side == ExpressionSide::RIGHT && rhs_side == ExpressionSide::LEFT))
             {
+                /// A JOIN key is computed on every input row, ahead of the conjuncts written before it.
+                if (conjunct != written_conjuncts.front() && !canBeMovedToTheFrontOfAndChain(conjunct))
+                {
+                    rejected_conjuncts.push_back(conjunct);
+                    continue;
+                }
+
                 auto condition = ActionsDAG::cloneSubDAG({ conjunct }, true);
 
                 /// the filter keeps its array join, so a copy in the join keys expands the rows twice
@@ -407,7 +415,7 @@ std::pair<JoinConditionParts, bool> extractActionsForJoinCondition(
 
             ActionsDAG::NodeRawConstPtrs ordered_conjuncts;
             ordered_conjuncts.reserve(rejected_conjuncts.size());
-            for (const auto * conjunct : getConjunctsInWrittenOrder(predicate))
+            for (const auto * conjunct : written_conjuncts)
             {
                 auto it = remaining_occurrences.find(conjunct);
                 if (it != remaining_occurrences.end() && it->second != 0)
