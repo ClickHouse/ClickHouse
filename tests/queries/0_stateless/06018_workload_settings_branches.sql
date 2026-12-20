@@ -38,7 +38,7 @@ CREATE WORKLOAD 06018_w05r IN 06018_all SETTINGS max_cpu_share = 0.25;
 CREATE WORKLOAD 06018_w06 IN 06018_all SETTINGS max_cpus = 0.5, max_cpu_share = 1;
 CREATE WORKLOAD 06018_w07 IN 06018_all SETTINGS max_cpus = 1000000000, max_cpu_share = 1;
 
--- Query rate limit.
+-- Query rate limit, an `allocation_rate_limit` node of the QUERY resource.
 CREATE WORKLOAD 06018_w08 IN 06018_all SETTINGS max_queries_per_second = 100;
 
 -- A `max_concurrent_threads` that saturates to the unlimited value limits nothing, so no semaphore
@@ -66,7 +66,7 @@ CREATE WORKLOAD 06018_w14 IN 06018_all SETTINGS max_memory = 1000, max_memory_be
 SELECT splitByChar('/', path)[-2] AS workload, resource, type, max_requests, max_cost, max_speed, max_burst, soft_limit
 FROM system.scheduler
 WHERE resource IN ('06018_io', '06018_cpu', '06018_q', '06018_mem')
-  AND (type IN ('inflight_limit', 'allocation_limit') OR (type = 'bandwidth_limit' AND resource != '06018_cpu'))
+  AND (type IN ('inflight_limit', 'allocation_limit', 'allocation_rate_limit') OR (type = 'bandwidth_limit' AND resource != '06018_cpu'))
 ORDER BY workload, resource;
 
 -- The core count is not visible from SQL, so the share-derived CPU limits are reported as a share of
