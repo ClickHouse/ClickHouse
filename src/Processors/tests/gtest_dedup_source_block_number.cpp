@@ -22,7 +22,7 @@ namespace
 
 SharedHeader makeHeader()
 {
-    Block header{ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "a")};
+    Block header{ColumnWithTypeAndName(make_intrusive<DataTypeUInt64>(), "a")};
     return std::make_shared<const Block>(std::move(header));
 }
 
