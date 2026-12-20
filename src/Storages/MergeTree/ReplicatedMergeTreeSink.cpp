@@ -78,6 +78,7 @@ namespace FailPoints
     extern const char replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault[];
     extern const char replicated_merge_tree_insert_retry_pause[];
     extern const char replicated_merge_tree_restore_attach_retry[];
+    extern const char rmt_commit_part_pause_before_multi[];
     extern const char rmt_delay_commit_part[];
     extern const char rmt_dedup_conflict_part_name_missing[];
     extern const char merge_tree_sink_on_start_random_sleep[];
@@ -223,6 +224,11 @@ void ReplicatedMergeTreeSink::setHasDependentMaterializedViews(bool has_dependen
         = has_dependent_views && context->getSettingsRef()[Setting::wait_for_part_commit_in_dependent_materialized_views];
 }
 
+void ReplicatedMergeTreeSink::setCheckPreconditionsOnStart(bool value)
+{
+    check_preconditions_on_start = value;
+}
+
 size_t ReplicatedMergeTreeSink::checkQuorumPrecondition(const ZooKeeperWithFaultInjectionPtr & zookeeper)
 {
     if (!isQuorumEnabled())
@@ -334,6 +340,18 @@ void ReplicatedMergeTreeSink::consume(Chunk & chunk)
     const auto & settings = context->getSettingsRef();
 
     ZooKeeperWithFaultInjectionPtr zookeeper = createKeeper("ReplicatedMergeTreeSink::consume");
+
+    /** If write is with quorum, then we check that the required number of replicas is now alive,
+    *  and also that for all previous parts for which quorum is required, this quorum is reached.
+    * And also check that during the insertion, the replica was not reinitialized or disabled (by the value of `is_active` node).
+    * TODO Too complex logic, you can do better.
+    */
+    /// Only the sinks that receive rows check it, so the idle sinks of a parallel INSERT do not access Keeper.
+    if (!quorum_precondition_checked && chunk.getNumRows() != 0)
+    {
+        total_replicas_count = checkQuorumPrecondition(zookeeper);
+        quorum_precondition_checked = true;
+    }
 
     auto deduplication_info = chunk.getChunkInfos().getSafe<DeduplicationInfo>();
 
@@ -683,8 +701,6 @@ bool ReplicatedMergeTreeSink::writeExistingPart(MergeTreeData::MutableDataPartPt
         }
     };
 
-    bool keep_non_zero_level = storage.merging_params.mode != MergeTreeData::MergingParams::Ordinary;
-    part->info.level = (keep_non_zero_level && part->info.level > 0) ? 1 : 0;
     part->info.mutation = 0;
     part->version->setAndStoreCreationTID(Tx::NonTransactionalTID, nullptr);
     std::vector<DeduplicationHash> deduplication_hashes;
@@ -1067,6 +1083,8 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
 
         fiu_do_on(FailPoints::rmt_delay_commit_part, { sleepForSeconds(5); });
 
+        FailPointInjection::pauseFailPoint(FailPoints::rmt_commit_part_pause_before_multi);
+
         Coordination::Responses responses;
         Coordination::Error multi_code = zookeeper->tryMultiNoThrow(ops, responses, /* check_session_valid */ true); /// 1 RTT
         if (multi_code == Coordination::Error::ZOK)
@@ -1349,14 +1367,14 @@ void ReplicatedMergeTreeSink::onStart()
     /// here would include the parts committed by the sibling sinks of this very insert.
     storage.delayInsertOrThrowIfNeeded(&storage.partial_shutdown_event, context, /*allow_throw=*/ false);
 
-    auto component_guard = Coordination::setCurrentComponent("ReplicatedMergeTreeSink::onStart");
-    ZooKeeperWithFaultInjectionPtr zookeeper = createKeeper("ReplicatedMergeTreeSink::onStart");
-    /** If write is with quorum, then we check that the required number of replicas is now alive,
-    *  and also that for all previous parts for which quorum is required, this quorum is reached.
-    * And also check that during the insertion, the replica was not reinitialized or disabled (by the value of `is_active` node).
-    * TODO Too complex logic, you can do better.
-    */
-    total_replicas_count = checkQuorumPrecondition(zookeeper);
+    /// When another table of the same INSERT can be written first (a materialized view or TimeSeries target), check before any data flows.
+    if (check_preconditions_on_start && isQuorumEnabled())
+    {
+        auto component_guard = Coordination::setCurrentComponent("ReplicatedMergeTreeSink::onStart");
+        ZooKeeperWithFaultInjectionPtr zookeeper = createKeeper("ReplicatedMergeTreeSink::onStart");
+        total_replicas_count = checkQuorumPrecondition(zookeeper);
+        quorum_precondition_checked = true;
+    }
 }
 
 void ReplicatedMergeTreeSink::onFinish()

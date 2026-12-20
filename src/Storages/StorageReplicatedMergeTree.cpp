@@ -8149,6 +8149,11 @@ PartitionCommandsResultInfo StorageReplicatedMergeTree::attachPartitionImpl(
     {
         const String old_name = loaded_parts[i]->name;
 
+        /// A part adopted from detached/ may have been merged under other semantics, so a non-zero
+        /// level would wrongly mark its ORDER BY keys as collapsed and let FINAL skip collapsing them.
+        loaded_parts[i]->info.level = 0;
+        loaded_parts[i]->info.use_legacy_max_level = false;
+
         output.writeExistingPart(loaded_parts[i], deduplicate_part);
 
         renamed_parts.old_and_new_names[i].old_dir.clear();
@@ -9669,8 +9674,23 @@ bool StorageReplicatedMergeTree::haveCommittingOps(const CommittingBlocks & comm
 
 void StorageReplicatedMergeTree::waitForCommittingOpsToFinish(zkutil::ZooKeeperPtr zookeeper, PartitionIdToMaxBlockPtr partitions, std::set<CommittingBlock::Op> ops, size_t backoff_ms, size_t sync_timeout_ms)
 {
+    /// Nothing sets an event on cancellation and the wait is not driven by the pipeline, so `KILL QUERY`
+    /// and `max_execution_time` are noticed only if the query status is asked explicitly, once per poll.
+    QueryStatusPtr process_list_element;
+    if (CurrentThread::isInitialized())
+    {
+        if (auto query_context = CurrentThread::get().tryGetQueryContext())
+            process_list_element = query_context->getProcessListElementSafe();
+    }
+
     while (true)
     {
+        /// Throws with `timeout_overflow_mode = 'break'` too: an update has no partial result to return,
+        /// and the rows that arrived during the wait would stay unpatched. The trailing
+        /// `waitForProcessingQueue` throws in the same query as well.
+        if (process_list_element)
+            process_list_element->checkTimeLimit(OverflowMode::THROW);
+
         std::optional<PartitionIdsHint> partition_ids_hint;
         auto committing_blocks = getCommittingBlocks(zookeeper, zookeeper_path, partition_ids_hint, /*with_data=*/ true);
 
@@ -13177,6 +13197,12 @@ void StorageReplicatedMergeTree::backupData(
         data_parts = getVisibleDataPartsVector(local_context);
 
     auto parts_backup_entries = backupParts(data_parts, /* data_path_in_backup */ "", backup_settings, local_context);
+
+    /// The post task below keeps these entries until all tables are collected.
+    size_t num_backup_entries = 0;
+    for (const auto & part_backup_entries : parts_backup_entries)
+        num_backup_entries += part_backup_entries.backup_entries.size();
+    backup_entries_collector.countBackupEntriesHeldByPostTask(num_backup_entries);
 
     auto coordination = backup_entries_collector.getBackupCoordination();
 
