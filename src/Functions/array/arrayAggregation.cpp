@@ -609,12 +609,14 @@ struct ArrayAggregateImpl
                 executeProduct<UInt64>(mapped, offsets, res) ||
                 executeProduct<UInt128>(mapped, offsets, res) ||
                 executeProduct<UInt256>(mapped, offsets, res) ||
+                executeProduct<UInt512>(mapped, offsets, res) ||
                 executeProduct<Int8>(mapped, offsets, res) ||
                 executeProduct<Int16>(mapped, offsets, res) ||
                 executeProduct<Int32>(mapped, offsets, res) ||
                 executeProduct<Int64>(mapped, offsets, res) ||
                 executeProduct<Int128>(mapped, offsets, res) ||
                 executeProduct<Int256>(mapped, offsets, res) ||
+                executeProduct<Int512>(mapped, offsets, res) ||
                 executeProduct<BFloat16>(mapped, offsets, res) ||
                 executeProduct<Float32>(mapped, offsets, res) ||
                 executeProduct<Float64>(mapped, offsets, res) ||
@@ -622,6 +624,7 @@ struct ArrayAggregateImpl
                 executeProduct<Decimal64>(mapped, offsets, res) ||
                 executeProduct<Decimal128>(mapped, offsets, res) ||
                 executeProduct<Decimal256>(mapped, offsets, res) ||
+                executeProduct<Decimal512>(mapped, offsets, res) ||
                 executeProduct<DateTime64>(mapped, offsets, res))
             {
                 return res;

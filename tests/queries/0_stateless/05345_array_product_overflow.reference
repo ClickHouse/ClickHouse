@@ -18,6 +18,7 @@ Decimal product is exact
 1.21
 1.21
 0.006
+1.21
 Decimal product of large factors within the range of the decimal type
 300000000000000000000
 -300000000000000000000
