@@ -163,7 +163,7 @@ public:
                 subquery_to_execute = buildSubqueryToReadColumnsFromTableExpression(static_pointer_cast<TableNode>(subquery_to_execute), planner_context.getQueryContext());
 
             auto ast = in_second_argument->toAST({ .set_subquery_cte_name = false });
-            auto subquery_set = sets.addFromSubquery(set_key, std::move(ast), std::move(subquery_to_execute), settings);
+            auto subquery_set = sets.addFromSubquery(set_key, std::move(ast), std::move(subquery_to_execute), planner_context.getQueryContext());
             if (external_table_expected)
                 subquery_set->markExternalTableExpected();
         }

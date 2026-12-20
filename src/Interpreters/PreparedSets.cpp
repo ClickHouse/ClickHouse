@@ -838,10 +838,16 @@ FutureSetFromSubqueryPtr PreparedSets::addFromSubquery(
     const Hash & key,
     ASTPtr ast,
     QueryTreeNodePtr query_tree,
-    const Settings & settings)
+    const ContextPtr & context)
 {
+    FutureSetSettings set_settings(context->getSettingsRef());
+    /// A view or subquery can disable `make_distributed_plan` locally while the outer plan still
+    /// ships this set. Keep its values even if index analysis builds it before `prepareForDistributedPlan`.
+    if (context->hasQueryContext() && context->getQueryContext()->getSettingsRef()[Setting::make_distributed_plan])
+        set_settings.max_size_for_index = 0;
+
     auto from_subquery = std::make_shared<FutureSetFromSubquery>(
-        key, std::move(ast), std::move(query_tree), FutureSetSettings(settings));
+        key, std::move(ast), std::move(query_tree), std::move(set_settings));
 
     auto [it, inserted] = sets_from_subqueries.emplace(key, from_subquery);
 

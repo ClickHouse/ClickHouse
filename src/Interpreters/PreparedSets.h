@@ -327,7 +327,7 @@ public:
         const Hash & key,
         ASTPtr ast,
         QueryTreeNodePtr query_tree,
-        const Settings & settings);
+        const ContextPtr & context);
 
     [[nodiscard]] FutureSetFromTuplePtr findTuple(const Hash & key, const DataTypes & types) const;
     [[nodiscard]] FutureSetFromStoragePtr findStorage(const Hash & key) const;
