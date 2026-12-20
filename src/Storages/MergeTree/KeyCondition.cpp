@@ -2217,6 +2217,53 @@ static std::optional<FieldRef> applyFunction(const FunctionBasePtr & func, size_
     return FieldRef(field.columns, field.row_idx, result_idx);
 }
 
+/// Whether `CAST` from `from_type` to `to_type` may pair the elements of two named tuples, at any depth, by name in
+/// another order than by position, as a comparison pairs them: the converted constant of `Tuple(b String, a String)`
+/// is no longer the value compared with a key `Tuple(a String, b String)`. A `Dynamic` or `Variant` may hold any
+/// named tuple.
+static bool castMayReorderTupleElements(const DataTypePtr & from_type, const DataTypePtr & to_type)
+{
+    const auto from = removeLowCardinalityAndNullable(from_type);
+    const auto to = removeLowCardinalityAndNullable(to_type);
+    if (from->equals(*to))
+        return false;
+
+    if (isDynamic(from) || isVariant(from))
+        return anyInTypeTree(*to, [](const IDataType & type)
+        {
+            const auto * tuple = typeid_cast<const DataTypeTuple *>(&type);
+            return tuple && tuple->hasExplicitNames();
+        });
+
+    const auto * from_array = typeid_cast<const DataTypeArray *>(from.get());
+    const auto * to_array = typeid_cast<const DataTypeArray *>(to.get());
+    if (from_array && to_array)
+        return castMayReorderTupleElements(from_array->getNestedType(), to_array->getNestedType());
+
+    const auto * from_map = typeid_cast<const DataTypeMap *>(from.get());
+    const auto * to_map = typeid_cast<const DataTypeMap *>(to.get());
+    if (from_map && to_map)
+        return castMayReorderTupleElements(from_map->getNestedType(), to_map->getNestedType());
+
+    const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from.get());
+    const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to.get());
+    if (!from_tuple || !to_tuple)
+        return false;
+
+    if (from_tuple->hasExplicitNames() && to_tuple->hasExplicitNames() && from_tuple->getElementNames() != to_tuple->getElementNames())
+        return true;
+
+    const auto & from_elements = from_tuple->getElements();
+    const auto & to_elements = to_tuple->getElements();
+    if (from_elements.size() != to_elements.size())
+        return true;
+
+    for (size_t i = 0; i < from_elements.size(); ++i)
+        if (castMayReorderTupleElements(from_elements[i], to_elements[i]))
+            return true;
+    return false;
+}
+
 /// Sequentially applies functions to the column, returns `true`
 /// if all function arguments are compatible with functions
 /// signatures, and none of the functions produce `NULL` output.
@@ -2248,6 +2295,9 @@ static bool applyFunctionChainToColumn(
 
     /// And cast it to the argument type of the first function in the chain
     auto in_argument_type = removeLowCardinality(getArgumentTypeOfMonotonicFunction(*functions[0]));
+    if (castMayReorderTupleElements(result_type, in_argument_type))
+        return false;
+
     if (canBeSafelyCast(result_type, in_argument_type))
     {
         result_column = castColumnAccurate({result_column, result_type, ""}, in_argument_type);
@@ -2457,6 +2507,16 @@ bool KeyCondition::isFunctionReallyMonotonic(const IFunctionBase & func, const I
     return true;
 }
 
+/// Tuple comparisons and `has` match elements by position. A cast between two named tuples
+/// matches by name, fills missing elements with defaults and ignores extra ones (see
+/// `04056_tuple_inside_nullable_casting`). It preserves positions only if the names agree
+/// in order. With an unnamed tuple on either side, the cast always matches by position.
+static bool tupleCastIsPositional(const DataTypeTuple & source, const DataTypeTuple & target)
+{
+    return source.getElements().size() == target.getElements().size()
+        && (!source.hasExplicitNames() || !target.hasExplicitNames() || source.getElementNames() == target.getElementNames());
+}
+
 /// Converts a text constant into a `DateTime` or `DateTime64` transform input with no explicit time zone.
 /// Such a type stores its construction-time zone, while comparison parses text through its serialization
 /// using the session's zone. Tuple elements are converted by position, as the comparison pairs them.
@@ -2512,9 +2572,7 @@ static bool tryNormalizeTextConstantForZonelessDateTimeInput(
     if (!changed)
         return true;
 
-    /// A cast between named tuples pairs elements by name, while the comparison pairs them by position.
-    if (constant_tuple->hasExplicitNames() && input_tuple->hasExplicitNames()
-        && constant_tuple->getElementNames() != input_tuple->getElementNames())
+    if (!tupleCastIsPositional(*constant_tuple, *input_tuple))
         return false;
 
     constant.column = ColumnTuple::create(element_columns);
@@ -2556,6 +2614,45 @@ static bool isFixedStringConstant(
         return true;
     }
 
+    return false;
+}
+
+/// Whether casting a key of `from_type` to `to_type` changes how it compares with a constant of `to_type`.
+/// A `Dynamic` value keeps its type, and values of different types inside a `Tuple`, `Array` or `Map` compare by
+/// the type rather than by the value, unlike the original key: `([1], 1) = CAST(([1::Int64], 1) AS Dynamic)` is true.
+/// A tuple comparison compares a `FixedString` element zero-padded with a `String` one, but the cast to `String`
+/// drops the trailing zero bytes: `(toFixedString('ab', 4), 1) = ('ab\0', 1)` is true. It compares an `Enum` element
+/// with a `String` one by the value of the element, but the cast to `String` orders the names. An `Array` or a `Map`
+/// is compared after a cast to the common type, as the key.
+static bool castChangesKeyComparison(const DataTypePtr & from_type, const DataTypePtr & to_type)
+{
+    const auto from = removeLowCardinalityAndNullable(from_type);
+    const auto to = removeLowCardinalityAndNullable(to_type);
+    if (from->equals(*to))
+        return false;
+
+    if ((isTuple(from) || isArray(from) || isMap(from)) && anyInTypeTree(*to, [](const IDataType & type) { return isDynamic(type); }))
+        return true;
+
+    const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from.get());
+    const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to.get());
+    if (!from_tuple || !to_tuple)
+        return false;
+
+    /// The least supertype of tuples is built position by position, as a comparison pairs them.
+    const auto & from_elements = from_tuple->getElements();
+    const auto & to_elements = to_tuple->getElements();
+    if (from_elements.size() != to_elements.size())
+        return true;
+
+    for (size_t i = 0; i < from_elements.size(); ++i)
+    {
+        const auto from_element = removeLowCardinalityAndNullable(from_elements[i]);
+        const auto to_element = removeLowCardinalityAndNullable(to_elements[i]);
+        if ((isFixedString(from_element) && !isFixedString(to_element)) || (isEnum(from_element) && !isEnum(to_element))
+            || castChangesKeyComparison(from_element, to_element))
+            return true;
+    }
     return false;
 }
 
@@ -3617,7 +3714,8 @@ std::vector<KeyCondition::TransformedConstant> KeyCondition::transformConstantBy
             continue;
 
         auto normalized_constant = constant;
-        if (!tryNormalizeTextConstantForZonelessDateTimeInput(candidate.dag.input_type, normalized_constant))
+        if (!tryNormalizeTextConstantForZonelessDateTimeInput(candidate.dag.input_type, normalized_constant)
+            || castMayReorderTupleElements(normalized_constant.type, candidate.dag.input_type))
             continue;
 
         /// Conversion to the transform's input type can turn a `String` constant into a NaN.
@@ -4192,12 +4290,9 @@ bool KeyCondition::setElementsContainNaN(const Columns & set_columns, const SetA
 ///     `DateTime64` scales and `Time`/`Time64` are declined: their columns can hold values the cast rejects;
 ///   - `Nothing` on the element side: an all-NULL element never equals a non-NULL key value under
 ///     `has`, and the accurate-or-null cast likewise keeps it NULL, dropping it from the set;
-///   - `Tuple` / `Array` / `Map` pairs are compared element-wise (`Tuple`s additionally have to
-///     agree on arity and, when both are named, on the names and their order, because the cast
-///     between two named tuples matches elements by name while `has` compares them positionally)
-///     by a stricter rule: inside a
-///     container the runtime comparison is no longer accurate. `accurateEquals` takes the same-type
-///     fast path for two container `Field`s and compares their children with the plain
+///   - `Tuple` / `Array` / `Map` pairs require a stricter element-wise check (see `tupleCastIsPositional`
+///     for tuples). Inside a container the runtime comparison is no longer accurate. `accurateEquals`
+///     takes the same-type fast path for two container `Field`s and compares their children with the plain
 ///     `Field::operator==`, which requires the same carrier type (an `UInt64` child never equals an
 ///     `Int64` child even for the same value). So a nested pair is admissible only when both raw
 ///     `Field`s use the same integer carrier: two native integers of the same signedness, or an
@@ -4281,20 +4376,7 @@ static bool areTypesCompatibleForHasSetIndex(
         const auto & set_elements = set_tuple_type->getElements();
         const auto & key_elements = key_tuple_type->getElements();
 
-        /// `has` compares two `Tuple` `Field`s positionally and by arity, while the cast follows
-        /// named-tuple semantics: for two *named* tuples it matches elements by name, fills the
-        /// elements missing on the source side with defaults and ignores the extra ones (see
-        /// `04056_tuple_inside_nullable_casting`). Any layout drift therefore makes the set element
-        /// stand for a different value than the one the runtime predicate compares, so a set atom
-        /// built from it could prune rows that satisfy `notHas`. Require the same arity, and, when
-        /// both sides are named, the same names in the same order - only then is the cast
-        /// positional and equivalent to the runtime comparison. A tuple without explicit names is
-        /// always cast positionally, so pairing it with a named one is fine.
-        if (set_elements.size() != key_elements.size())
-            return false;
-
-        if (set_tuple_type->hasExplicitNames() && key_tuple_type->hasExplicitNames()
-            && set_tuple_type->getElementNames() != key_tuple_type->getElementNames())
+        if (!tupleCastIsPositional(*set_tuple_type, *key_tuple_type))
             return false;
 
         for (size_t i = 0; i < set_elements.size(); ++i)
@@ -5618,12 +5700,107 @@ bool hasNaNInside(const Field & field)
     return anyFieldBelowTuplesSatisfies(field, isNaNField);
 }
 
+/// `ifNull(x, ...)` or `coalesce(x, ...)` that returns `x` as is: `x` cannot be NULL and has the result type.
+bool isRedundantIfNullOrCoalesce(const ActionsDAG::Node & node)
+{
+    if (node.type != ActionsDAG::ActionType::FUNCTION || node.children.empty())
+        return false;
+
+    const auto & name = node.function_base->getName();
+    if (name != "ifNull" && name != "coalesce")
+        return false;
+
+    const auto & first_argument = *node.children.front();
+    return !canContainNull(*first_argument.result_type) && node.result_type->equals(*first_argument.result_type);
+}
+
+bool hasRedundantIfNullOrCoalesceBelow(const ActionsDAG::Node & node)
+{
+    std::unordered_set<const ActionsDAG::Node *> visited;
+    std::vector<const ActionsDAG::Node *> stack(node.children.begin(), node.children.end());
+    while (!stack.empty())
+    {
+        const auto * current = stack.back();
+        stack.pop_back();
+        if (!visited.insert(current).second)
+            continue;
+
+        if (isRedundantIfNullOrCoalesce(*current))
+            return true;
+
+        stack.insert(stack.end(), current->children.begin(), current->children.end());
+    }
+    return false;
+}
+
+using CopiedNodes = std::unordered_map<const ActionsDAG::Node *, const ActionsDAG::Node *>;
+
+/// Copies `node` to `dag`, replacing every function below it that `isRedundantIfNullOrCoalesce` accepts with its first argument.
+const ActionsDAG::Node & copyWithoutRedundantIfNullOrCoalesce(
+    const ActionsDAG::Node & node, ActionsDAG & dag, CopiedNodes & copies, bool keep_node = false)
+{
+    if (!keep_node)
+    {
+        if (auto it = copies.find(&node); it != copies.end())
+            return *it->second;
+
+        if (isRedundantIfNullOrCoalesce(node))
+        {
+            const auto & copy = copyWithoutRedundantIfNullOrCoalesce(*node.children.front(), dag, copies);
+            copies.emplace(&node, &copy);
+            return copy;
+        }
+    }
+
+    ActionsDAG::NodeRawConstPtrs children;
+    children.reserve(node.children.size());
+    for (const auto * child : node.children)
+        children.push_back(&copyWithoutRedundantIfNullOrCoalesce(*child, dag, copies));
+
+    const ActionsDAG::Node * copy = nullptr;
+    switch (node.type)
+    {
+        case ActionsDAG::ActionType::INPUT:
+            copy = &dag.addInput({node.column, node.result_type, node.result_name});
+            break;
+        case ActionsDAG::ActionType::COLUMN:
+            copy = &dag.addColumn(node.column, node.result_type, node.result_name);
+            break;
+        case ActionsDAG::ActionType::ALIAS:
+            copy = &dag.addAlias(*children.front(), node.result_name);
+            break;
+        case ActionsDAG::ActionType::ARRAY_JOIN:
+            copy = &dag.addArrayJoin(*children.front(), {});
+            break;
+        case ActionsDAG::ActionType::FUNCTION:
+            copy = &dag.addFunction(node.function_base, std::move(children), {});
+            break;
+        case ActionsDAG::ActionType::PLACEHOLDER:
+            copy = &dag.addPlaceholder(node.result_name, node.result_type);
+            break;
+    }
+
+    copies.emplace(&node, copy);
+    return *copy;
+}
+
 }
 
 bool KeyCondition::extractAtomFromTree(const RPNBuilderTreeNode & node, const BuildInfo & info, RPNElement & out)
 {
     AtomGroup group;
     extractAtomsFromTree(node, info, group);
+
+    /// A leaf that does not match the key as it is can match it without `ifNull` and `coalesce` that return their first
+    /// argument as is, e.g. `sipHash64(ifNull(p, 0)) = c` and the key `sipHash64(p)`.
+    if (group.atoms.empty() && node.getContext()->getSettingsRef()[Setting::allow_key_condition_coalesce_rewrite]
+        && hasRedundantIfNullOrCoalesceBelow(*node.getDAGNode()))
+    {
+        ActionsDAG dag;
+        CopiedNodes copies;
+        const auto & leaf = copyWithoutRedundantIfNullOrCoalesce(*node.getDAGNode(), dag, copies, /* keep_node */ true);
+        extractAtomsFromTree(RPNBuilderTreeNode(&leaf, node.getContext()), info, group);
+    }
 
     if (group.atoms.empty())
         return false;
@@ -6007,6 +6184,130 @@ void KeyCondition::extractPointInPolygonAtom(const RPNBuilderFunctionTreeNode & 
     group.atoms.emplace_back(std::move(element));
 }
 
+/// Return the prefix if the equality means exactly `startsWith(s, prefix)`.
+static std::optional<ColumnWithTypeAndName> getBytePrefixForEquality(
+    const RPNBuilderFunctionTreeNode & func, const RPNBuilderTreeNode & rhs)
+{
+    const auto name = func.getFunctionName();
+    const auto num_args = func.getArgumentsSize();
+    auto prefix = rhs;
+    std::optional<RPNBuilderTreeNode> start;
+    std::optional<RPNBuilderTreeNode> slice_length;
+
+    if (name == "left" && num_args == 2)
+    {
+        /// `left(s, n) = 'ab'`
+        slice_length = func.getArgumentAt(1);
+    }
+    else if (name == "substring" && num_args == 3)
+    {
+        /// `substring(s, start, n) = 'ab'`
+        start = func.getArgumentAt(1);
+        slice_length = func.getArgumentAt(2);
+    }
+    else if (name == "position" && num_args == 2)
+    {
+        /// `position(s, 'ab') = start`
+        prefix = func.getArgumentAt(1);
+        start = rhs;
+    }
+    else
+        return {};
+
+    const auto * input = func.getArgumentAt(0).getDAGNode()->getWithoutAlias();
+    if (input->type != ActionsDAG::ActionType::INPUT || !isString(removeLowCardinalityAndNullable(input->result_type)))
+        return {};
+
+    Field value;
+    DataTypePtr type;
+
+    /// Both `substring` and `position` count bytes from one.
+    if (start && (!start->tryGetConstant(value, type) || !isNativeInteger(type) || !accurateEquals(value, 1)))
+        return {};
+
+    /// `FixedString` equality can match a shorter string through zero padding.
+    if (!prefix.tryGetConstant(value, type) || !isString(type))
+        return {};
+
+    const auto prefix_bytes = value.safeGet<String>().size();
+    if (prefix_bytes == 0)
+        return {};
+
+    /// The slice must be exactly as long as the prefix. For example, `left('abc', 3) = 'ab'` is false.
+    if (slice_length && (!slice_length->tryGetConstant(value, type) || !isNativeInteger(type) || !accurateEquals(value, prefix_bytes)))
+        return {};
+
+    return prefix.getConstantColumn();
+}
+
+/// A float and a `Decimal`, `DateTime64` or `Time64` value are compared as `Float64` (see `FunctionsComparison.h`), also as
+/// elements of tuples, which the comparison pairs by position. Returns the type that `constant_type` takes when each such value
+/// compared with a float key value is converted to `Float64`, which a key transform cannot round to the key type, and the
+/// existing analysis of a `Float64` constant applies. Returns `nullptr` if a float element compared with a `Decimal` key element
+/// does not name a single key value (the scalar case is checked by the key transforms). `constant_column` holds the single row.
+/// Records the pairs and the non-positional tuple casts: they can occur in different elements.
+static DataTypePtr getFloatComparisonTypeOfConstant(
+    const DataTypePtr & key_type,
+    const DataTypePtr & constant_type,
+    const ColumnPtr & constant_column,
+    bool is_tuple_element,
+    bool & has_float_decimal_pair,
+    bool & has_non_positional_cast)
+{
+    const auto key = removeLowCardinalityAndNullable(key_type);
+    const auto value_type = removeLowCardinalityAndNullable(constant_type);
+    if (isFloat(key) && isColumnedAsDecimal(value_type))
+    {
+        has_float_decimal_pair = true;
+        const DataTypePtr comparison_type = make_intrusive<DataTypeFloat64>();
+        return constant_type->isNullable() ? makeNullable(comparison_type) : comparison_type;
+    }
+
+    if (isColumnedAsDecimal(key) && isFloat(value_type))
+    {
+        if (!is_tuple_element)
+            return constant_type;
+        has_float_decimal_pair = true;
+        if (floatValuesMissKeyValues(constant_column, constant_type, key, make_intrusive<DataTypeFloat64>()))
+            return nullptr;
+        return constant_type;
+    }
+
+    const auto * key_tuple = typeid_cast<const DataTypeTuple *>(key.get());
+    const auto * value_tuple = typeid_cast<const DataTypeTuple *>(value_type.get());
+    if (!key_tuple || !value_tuple)
+        return constant_type;
+
+    const auto * column_tuple = typeid_cast<const ColumnTuple *>(removeNullable(constant_column).get());
+    if (!column_tuple)
+        return nullptr;
+
+    if (!tupleCastIsPositional(*value_tuple, *key_tuple))
+        has_non_positional_cast = true;
+
+    DataTypes element_types = value_tuple->getElements();
+    bool changed = false;
+    const size_t size = std::min(key_tuple->getElements().size(), element_types.size());
+    for (size_t i = 0; i < size; ++i)
+    {
+        auto element_type = getFloatComparisonTypeOfConstant(
+            key_tuple->getElement(i), element_types[i], column_tuple->getColumnPtr(i),
+            /*is_tuple_element*/ true, has_float_decimal_pair, has_non_positional_cast);
+        if (!element_type)
+            return nullptr;
+        changed |= element_type != element_types[i];
+        element_types[i] = std::move(element_type);
+    }
+
+    if (!changed)
+        return constant_type;
+
+    const DataTypePtr comparison_type = value_tuple->hasExplicitNames()
+        ? make_intrusive<DataTypeTuple>(element_types, value_tuple->getElementNames())
+        : make_intrusive<DataTypeTuple>(element_types);
+    return constant_type->isNullable() ? makeNullable(comparison_type) : comparison_type;
+}
+
 void KeyCondition::extractBinaryComparisonAtoms(
     const RPNBuilderFunctionTreeNode & func,
     const BuildInfo & info,
@@ -6113,7 +6414,32 @@ void KeyCondition::extractBinaryComparisonAtoms(
         normalized_func_name = reversed;
     }
 
+    /// Normalize the constant to the values the comparison uses before key transforms can round it to the key type.
+    /// A `ColumnConst` wrapper can have zero rows in the filter DAG.
+    const ColumnPtr constant_row = constant.column->cloneResized(1);
+    bool has_float_decimal_pair = false;
+    bool has_non_positional_cast = false;
+    const auto comparison_type = getFloatComparisonTypeOfConstant(
+        key_arg.getDAGNode()->result_type, constant.type, constant_row->convertToFullColumnIfConst(),
+        /*is_tuple_element*/ false, has_float_decimal_pair, has_non_positional_cast);
+    if (!comparison_type || (has_float_decimal_pair && has_non_positional_cast))
+        return;
+
+    if (comparison_type != constant.type)
+    {
+        constant.column = castColumn({constant_row, constant.type, constant.name}, comparison_type);
+        constant.type = comparison_type;
+    }
+
     extractComparisonAtomsForKeyArgument(key_arg, info, normalized_func_name, constant, allow_relaxed_pruning, group);
+
+    /// Prefer a key on the full expression. Otherwise use the `startsWith` range for pruning only.
+    if (group.atoms.empty() && normalized_func_name == "equals" && key_arg.isFunction())
+    {
+        const auto inner = key_arg.toFunctionNode();
+        if (auto prefix = getBytePrefixForEquality(inner, func.getArgumentAt(const_arg_pos)))
+            extractComparisonAtomsForKeyArgument(inner.getArgumentAt(0), info, "startsWith", *prefix, /*allow_relaxed_pruning*/ false, group);
+    }
 }
 
 /// `key <=> NULL` is "key IS NULL", so it is analyzed with the `isNull` atom. That atom
@@ -6619,6 +6945,12 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                 }
                 if (!key_expr_type_not_null->equals(*common_type))
                 {
+                    /// The single point case below accepts any cast, assuming that it keeps the comparison, which
+                    /// does not hold for some casts of a `Tuple`, `Array` or `Map` key. Decline: another candidate may
+                    /// convert the constant to the key type instead.
+                    if (castChangesKeyComparison(key_expr_type_not_null, common_type))
+                        return std::nullopt;
+
                     auto common_type_maybe_nullable = (key_expr_type_is_nullable && !common_type->isNullable())
                         ? DataTypePtr(make_intrusive<DataTypeNullable>(common_type))
                         : common_type;

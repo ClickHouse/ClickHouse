@@ -197,18 +197,6 @@ MetadataSelectors parseMetadataSelectors(
     return res;
 }
 
-/// Makes a UNION ALL of the select queries.
-ASTPtr makeUnionAll(ASTs select_queries)
-{
-    auto union_query = make_intrusive<ASTSelectWithUnionQuery>();
-    union_query->union_mode = SelectUnionMode::UNION_ALL;
-    auto list_of_selects = make_intrusive<ASTExpressionList>();
-    list_of_selects->children = std::move(select_queries);
-    union_query->children.push_back(std::move(list_of_selects));
-    union_query->list_of_selects = union_query->children.back();
-    return union_query;
-}
-
 /// Makes the expression reading the value of a tag from a row of the tags table: `metric_name` for `__name__`,
 /// the dedicated column for a tag of `tags_to_columns`, otherwise `tags[<tag_name>]`.
 ASTPtr makeTagValueExpression(const String & tag_name, const std::unordered_map<String, String> & column_name_by_tag_name)
@@ -652,17 +640,15 @@ ASTPtr PrometheusHTTPProtocolAPI::makeSeriesIDsQuery(
     const auto params = parseMetadataSelectors(*time_series_storage, getContext(), match_params, start_param, end_param);
 
     /// The result is the union of the series matched by each selector.
-    ASTs select_queries;
+    ASTs selects;
     for (const auto & matchers : params.selectors)
     {
-        auto select_ids_query = StorageTimeSeriesSelector::makeSelectIDsQuery(
+        selects.push_back(StorageTimeSeriesSelector::makeSelectIDsQuery(
             *time_series_storage, params.tags_table_id, *params.time_series_settings, params.table_timestamp_type, params.table_id_type,
-            matchers, params.min_time, params.max_time, params.time_scale, getContext());
-        const auto & select_ids = typeid_cast<const ASTSelectWithUnionQuery &>(*select_ids_query);
-        select_queries.push_back(select_ids.list_of_selects->children.at(0));
+            matchers, params.min_time, params.max_time, params.time_scale, getContext()));
     }
 
-    return makeUnionAll(std::move(select_queries));
+    return makeASTUnionAll(std::move(selects));
 }
 
 
@@ -684,17 +670,17 @@ ASTPtr PrometheusHTTPProtocolAPI::makeLabelsSourceQuery(
     /// SELECT <aggregate_function_name>(<per_row_expression>) AS labels FROM <tags_table> WHERE <matchers and time bounds>
     /// for each selector: each query aggregates the matched rows into one array of unique strings,
     /// so the memory used depends on the number of distinct strings, not on the number of matched series.
-    ASTs select_queries;
+    ASTs selects;
     for (const auto & matchers : params.selectors)
     {
         auto aggregate = makeASTFunction(aggregate_function_name, per_row_expression->clone());
         aggregate->setAlias("labels");
-        select_queries.push_back(StorageTimeSeriesSelector::makeSelectFromTagsTable(
+        selects.push_back(StorageTimeSeriesSelector::makeSelectFromTagsTable(
             {std::move(aggregate)}, *time_series_storage, params.tags_table_id, *params.time_series_settings, params.table_timestamp_type,
             params.table_id_type, matchers, params.min_time, params.max_time, params.time_scale, getContext()));
     }
 
-    return makeUnionAll(std::move(select_queries));
+    return makeASTUnionAll(std::move(selects));
 }
 
 
