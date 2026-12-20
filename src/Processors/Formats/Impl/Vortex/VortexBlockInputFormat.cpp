@@ -26,6 +26,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/VarInt.h>
 #include <IO/WriteHelpers.h>
+#include <Functions/IFunction.h>
 #include <Interpreters/ExpressionActions.h>
 #include <base/scope_guard.h>
 #include <base/unit.h>
@@ -529,6 +530,15 @@ void VortexBlockInputFormat::onCancel() noexcept
 {
     is_stopped = 1;
     cancelScan();
+    {
+        /// The functions of a step run in the callbacks of the scan, which exists only after `filter_steps` is set.
+        std::lock_guard lock(scan_mutex);
+        if (scan)
+            for (const auto & step : filter_steps)
+                for (const auto & node : step.actions->getNodes())
+                    if (node.type == ActionsDAG::ActionType::FUNCTION && node.function)
+                        node.function->cancelExecution();
+    }
     /// As above: the mutex keeps the wake-up out of the gap between the check and the wait.
     {
         std::lock_guard lock(delivery_mutex);
