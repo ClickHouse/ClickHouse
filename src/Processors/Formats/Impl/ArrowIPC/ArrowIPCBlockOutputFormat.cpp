@@ -22,6 +22,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <IO/WriteBuffer.h>
 #include <IO/NetUtils.h>
 
@@ -273,6 +274,8 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::encodeDictionaryCol
 std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::substituteDictionaries(
     const ColumnPtr & column, const DataTypePtr & type, const ArrowIPC::DictPlan & plan)
 {
+    checkStackSize();
+
     if (!plan.hasAnyDictionary())
         return {column, type};
 
@@ -299,7 +302,7 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::substituteDictionar
     {
         const auto & nullable = assert_cast<const ColumnNullable &>(*column);
         auto [nested, nested_type] = substituteDictionaries(nullable.getNestedColumnPtr(), removeNullable(type), plan);
-        return {ColumnNullable::create(nested, nullable.getNullMapColumnPtr()), make_intrusive<DataTypeNullable>(nested_type)};
+        return {ColumnNullable::create(nested, nullable.tryGetNullMapColumnPtr()), make_intrusive<DataTypeNullable>(nested_type)};
     }
 
     /// No dictionary at this node, but a descendant has one: rebuild the container with its children
