@@ -20,9 +20,12 @@ namespace
 
 size_t countLiveTasks(DB::BackgroundSchedulePool & pool, const DB::StorageID & storage_id)
 {
+    /// The pool is shared by all tests in the binary and may hold tasks without a storage, for which
+    /// `getFullTableName` throws, so compare the names directly.
     size_t live = 0;
     for (const auto & info : pool.getTasks())
-        if (info.storage.getFullTableName() == storage_id.getFullTableName() && !info.deactivated)
+        if (info.storage.database_name == storage_id.database_name && info.storage.table_name == storage_id.table_name
+            && !info.deactivated)
             ++live;
     return live;
 }
