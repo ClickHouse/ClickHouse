@@ -1,3 +1,4 @@
+-- Random settings limits: force_primary_key_reverse_order=(0, 0)
 -- A sorting key column that the part does not store, whose DEFAULT reads a non-key column.
 -- The patch part is sorted by the real key, so unless the DEFAULT's input is read alongside it the
 -- key is computed from that input's type default and the patch matches nothing.
