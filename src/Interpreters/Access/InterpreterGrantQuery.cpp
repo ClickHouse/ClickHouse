@@ -428,7 +428,18 @@ namespace
                     != access->isGrantedInherited(AccessType::SELECT, element.database, element.table, column))
                     continue;
 
-                if (column.find('.', 1) == String::npos)
+                const size_t first_dot = column.find('.', 1);
+                if (first_dot == String::npos)
+                    continue;
+
+                /// Only a granted prefix of the name or a granted name under its first part can read the subcolumn.
+                bool may_be_read = false;
+                for (size_t pos = first_dot; pos != String::npos && !may_be_read; pos = column.find('.', pos + 1))
+                    may_be_read = access->isGranted(AccessType::SELECT, element.database, element.table, std::string_view(column.data(), pos));
+                if (!may_be_read)
+                    may_be_read = !access->getColumnsWithExplicitGrantAndPrefix(
+                        AccessType::SELECT, element.database, element.table, std::string_view(column.data(), first_dot + 1)).empty();
+                if (!may_be_read)
                     continue;
 
                 if (!looked_up)
