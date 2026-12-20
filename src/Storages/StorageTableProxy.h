@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <functional>
+#include <mutex>
 
 #include <Storages/StorageProxy.h>
 #include <Common/Exception.h>
@@ -81,10 +82,15 @@ public:
 
         auto nested_storage = get_nested();
         nested_storage->startup();
-        nested_storage->renameInMemory(getStorageID());
-        nested = nested_storage;
+        {
+            /// A concurrent `renameInMemory` either runs before this block, and `getStorageID` returns the new
+            /// name, or after it, and finds the loaded table.
+            std::lock_guard rename_lock{rename_mutex};
+            nested_storage->renameInMemory(getStorageID());
+            nested = nested_storage;
+            is_loaded.store(true, std::memory_order_release);
+        }
         get_nested = {};
-        is_loaded.store(true, std::memory_order_release);
         return nested;
     }
 
@@ -205,12 +211,14 @@ public:
         return storage->beginWrite(query, nested_metadata, context, async_insert);
     }
 
+    /// Not under `nested_mutex`: `DatabaseAtomic::renameTable` calls this while holding the database mutex,
+    /// and `getNested` holds `nested_mutex` while loading the table, which may lock the database mutex.
     void renameInMemory(const StorageID & new_table_id) override
     {
-        std::lock_guard lock{nested_mutex};
+        std::lock_guard lock{rename_mutex};
         IStorage::renameInMemory(new_table_id); // NOLINT(bugprone-parent-virtual-call)
-        if (nested)
-            nested->renameInMemory(new_table_id);
+        if (auto loaded = getLoadedTable())
+            loaded->renameInMemory(new_table_id);
     }
 
     /// A table that is still a stand-in has nothing to answer with, and is deliberately not loaded to ask.
@@ -277,6 +285,9 @@ private:
     mutable std::function<StoragePtr()> get_nested; /// Factory that creates the real storage. Cleared after first use.
     mutable StoragePtr nested; /// The materialized real storage, set on first access.
     mutable std::atomic<bool> is_loaded{false}; /// Set once `nested` has been assigned, see `getLoadedTable`.
+    /// Serializes `renameInMemory` with the rename of a freshly loaded table to the current name in `getNested`,
+    /// so that the loaded table cannot miss a concurrent rename. Taken after `nested_mutex` or a database mutex.
+    mutable std::mutex rename_mutex;
     LoggerPtr log;
 };
 
