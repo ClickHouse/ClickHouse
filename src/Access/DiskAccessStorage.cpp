@@ -757,10 +757,10 @@ bool DiskAccessStorage::removeNoLock(const UUID & id, bool throw_if_not_exists, 
     }
 
     /// Step 3: We modify memory_storage only if disk operation succeeded.
-    if (!memory_storage.remove(id, /* throw_if_not_exists= */ false))
+    if (!memory_storage.removeImpl(id, /* throw_if_not_exists= */ false))
     {
         /// We have already validated the operation against memory_storage at step 1,
-        /// so this call of memory_storage.remove() must be successful.
+        /// so this call of memory_storage.removeImpl() must be successful.
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Entity {} disappeared from memory_storage during remove", toString(id));
     }
