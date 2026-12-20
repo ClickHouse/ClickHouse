@@ -22,6 +22,11 @@ headers "send_progress_in_http_headers=0" "$QUERY FORMAT Null" | grep -q '^X-Cli
 # A buffered response
 headers "http_wait_end_of_query=1&send_progress_in_http_headers=0" "$QUERY FORMAT Null" | grep -q '^X-ClickHouse-Skipped-Shards: 1/2' && echo 'Ok' || echo 'Fail'
 
+# A shard skipped inside the read of a remote shard: it is known here only through the profile events of that shard
+headers "http_wait_end_of_query=1&send_progress_in_http_headers=0" \
+    "SELECT count() FROM remote('127.0.0.1', remote('127.0.0.1:1,127.0.0.1', system.one)) SETTINGS skip_unavailable_shards = 1, prefer_localhost_replica = 0 FORMAT Null" \
+    | grep -q '^X-ClickHouse-Skipped-Shards: 1/3' && echo 'Ok' || echo 'Fail'
+
 # No shard was skipped, no header
 headers "send_progress_in_http_headers=0" "SELECT count() FROM system.one FORMAT Null" | grep -qi '^X-ClickHouse-Skipped-Shards:' && echo 'Fail' || echo 'Ok'
 

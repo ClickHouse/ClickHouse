@@ -49,6 +49,8 @@ namespace ProfileEvents
     extern const Event AllUsersThrottlerSleepMicroseconds;
     extern const Event SelectedRows;
     extern const Event SelectedBytes;
+    extern const Event Shards;
+    extern const Event DistributedShardsSkipped;
 }
 
 namespace DB
@@ -1103,6 +1105,15 @@ void QueryStatus::addRemoteProfileEvents(const Block & block, bool from_insert)
         /// against what this server has sent by `RemoteInserter`.
         if (!from_insert && (*event == ProfileEvents::SelectedRows || *event == ProfileEvents::SelectedBytes))
             continue;
+
+        /// A remote shard runs its own read and reports these two only here.
+        if (!from_insert)
+        {
+            if (*event == ProfileEvents::Shards)
+                shards += static_cast<UInt64>(values[row]);
+            else if (*event == ProfileEvents::DistributedShardsSkipped)
+                skipped_shards += static_cast<UInt64>(values[row]);
+        }
 
         if (!remote_profile_events)
             remote_profile_events = std::make_unique<ProfileEvents::Counters>(VariableContext::Process, /* parent = */ nullptr);
