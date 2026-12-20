@@ -173,8 +173,7 @@ private:
         const ASTPtr & ast,
         LoadingStrictnessLevel mode);
 
-    /// With `migrate_tables_as_table_function_to_engine`, for a table stored as `AS f(...)`: creates it from the definition with
-    /// the table engine of `f`, stores that definition and attaches the table. Returns false if the table is to be loaded as written.
+    /// Loads a table stored `AS f(...)` with the table engine of `f` and stores that definition; false if it is to be loaded as written.
     bool tryLoadTableWithMigratedDefinition(
         ContextMutablePtr local_context,
         const String & file_path,

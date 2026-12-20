@@ -2687,7 +2687,7 @@ ASTPtr InterpreterCreateQuery::tryRewriteStoredTableFunctionDefinition(const AST
     if (!stored.columns_list || !stored.columns_list->columns)
         return nullptr;
 
-    /// The function is built as the load of the stored definition builds it; parsing may change the arguments of the copy.
+    /// Parsing may change the arguments of the call it is given.
     ASTPtr parsed_call = stored.as_table_function->clone();
     auto table_function = TableFunctionFactory::instance().get(
         parsed_call, local_context, /*is_replayed_definition=*/ true, /*creates_table=*/ true);

@@ -657,7 +657,6 @@ bool DatabaseOrdinary::tryLoadTableWithMigratedDefinition(
             return false;
         }
 
-        /// The table is created from the text that is stored, as the next load creates it.
         const String statement = getObjectDefinitionFromCreateQuery(migrated);
         ParserCreateQuery parser;
         ASTPtr parsed_ast = parseQuery(
