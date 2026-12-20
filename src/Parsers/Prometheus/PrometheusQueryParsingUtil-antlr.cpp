@@ -26,8 +26,6 @@
 #include <antlr4_grammars/PromQLLexer.h>
 #include <antlr4_grammars/PromQLParser.h>
 #include <antlr4_grammars/PromQLParserBaseVisitor.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 #pragma clang diagnostic pop
 #endif
 
@@ -260,13 +258,13 @@ namespace
             return nullptr;
         }
 
-        VectorWithMemoryTracking<std::unique_ptr<Node>> extractNodes() { return std::exchange(nodes, {}); }
+        std::vector<std::unique_ptr<Node>> extractNodes() { return std::exchange(nodes, {}); }
 
     private:
         std::string_view promql_query;
         UInt32 time_scale;
         ErrorListener & error_listener;
-        VectorWithMemoryTracking<std::unique_ptr<Node>> nodes;
+        std::vector<std::unique_ptr<Node>> nodes;
 
         Node * addNode(std::unique_ptr<Node> new_node)
         {
@@ -339,11 +337,11 @@ namespace
             return true;
         }
 
-        bool parseOffset(const antlr4::tree::TerminalNode * ctx, DurationType & result)
+        bool parseDuration(const antlr4::tree::TerminalNode * ctx, DurationType & result)
         {
             String error_message;
             size_t error_pos = 0;
-            if (!PrometheusQueryParsingUtil::tryParseOffset(
+            if (!PrometheusQueryParsingUtil::tryParseDuration(
                     getText(ctx), time_scale, result, &error_message, &error_pos, /* allow_octal_literals */ true))
             {
                 error_listener.setError(error_message, error_pos + getStartPos(ctx));
@@ -686,8 +684,6 @@ namespace
                     new_node->at_modifier = Offset::AtModifier::Timestamp;
                     auto & timestamp = new_node->at_timestamp.emplace();
                     ok &= parseTimestamp(number_ctx, timestamp);
-                    if (ok && timestamp_ctx->SUB())
-                        timestamp = -timestamp;
                 }
                 else if (timestamp_ctx->START())
                 {
@@ -707,7 +703,7 @@ namespace
                 if (!number_ctx)
                     throwInconsistentSchema("OffsetOp", ctx->getText());
                 auto & offset_value = new_node->offset_value.emplace();
-                ok &= parseOffset(number_ctx, offset_value);
+                ok &= parseDuration(number_ctx, offset_value);
                 if (ok && offset_value_ctx->SUB())
                     offset_value = -offset_value;
             }
@@ -790,7 +786,7 @@ namespace
 
                 if (!error_listener.hasError() && new_node->on && !new_node->extra_labels.empty())
                 {
-                    UnorderedSetWithMemoryTracking<std::string_view> extra_labels;
+                    std::unordered_set<std::string_view> extra_labels;
                     extra_labels.reserve(new_node->extra_labels.size());
                     for (const auto & extra_label : new_node->extra_labels)
                         extra_labels.emplace(extra_label);
@@ -899,7 +895,7 @@ namespace
         }
 
         /// Makes a node to call a function.
-        Node * makeFunction(std::string_view function_name, const VectorWithMemoryTracking<Node *> & arguments)
+        Node * makeFunction(std::string_view function_name, const std::vector<Node *> & arguments)
         {
             auto new_node = std::make_unique<Function>();
             new_node->function_name = function_name;
@@ -912,7 +908,7 @@ namespace
             return addNode(std::move(new_node));
         }
 
-        Node * makeFunction(antlr4_grammars::PromQLParser::Function_Context * ctx, const VectorWithMemoryTracking<Node *> & arguments)
+        Node * makeFunction(antlr4_grammars::PromQLParser::Function_Context * ctx, const std::vector<Node *> & arguments)
         {
             if (auto * function_name_ctx = ctx->FUNCTION())
             {
@@ -946,7 +942,7 @@ namespace
         }
 
         /// Makes a node for an aggregation operator.
-        Node * makeAggregationOperator(std::string_view operator_name, const VectorWithMemoryTracking<Node *> & arguments,
+        Node * makeAggregationOperator(std::string_view operator_name, const std::vector<Node *> & arguments,
                                        antlr4_grammars::PromQLParser::ByContext * by,
                                        antlr4_grammars::PromQLParser::WithoutContext * without)
         {
@@ -977,7 +973,7 @@ namespace
             return addNode(std::move(new_node));
         }
 
-        Node * makeAggregationOperator(antlr4_grammars::PromQLParser::AggregationContext * ctx, const VectorWithMemoryTracking<Node *> & arguments)
+        Node * makeAggregationOperator(antlr4_grammars::PromQLParser::AggregationContext * ctx, const std::vector<Node *> & arguments)
         {
             auto * operator_name_ctx = ctx->AGGREGATION_OPERATOR();
             if (!operator_name_ctx)
@@ -1145,7 +1141,7 @@ namespace
 
         std::any visitFunction_(antlr4_grammars::PromQLParser::Function_Context * ctx) override
         {
-            VectorWithMemoryTracking<Node *> arguments;
+            std::vector<Node *> arguments;
             antlr4_grammars::PromQLParser::ParameterContext * parameter_ctx = nullptr;
             for (size_t i = 0; (parameter_ctx = ctx->parameter(i)) != nullptr; ++i)
             {
@@ -1166,7 +1162,7 @@ namespace
             if (!parameter_list_ctx)
                 throwInconsistentSchema("Aggregation", ctx->getText());
 
-            VectorWithMemoryTracking<Node *> arguments;
+            std::vector<Node *> arguments;
             antlr4_grammars::PromQLParser::ParameterContext * parameter_ctx = nullptr;
             for (size_t i = 0; (parameter_ctx = parameter_list_ctx->parameter(i)) != nullptr; ++i)
             {
@@ -1250,7 +1246,7 @@ bool PrometheusQueryParsingUtil::tryParseQuery([[maybe_unused]] std::string_view
         error_listener.setError("Couldn't get an expression after parsing promql query", 0);
 
     PrometheusQueryTreeBuilder builder{input, time_scale, error_listener};
-    VectorWithMemoryTracking<std::unique_ptr<Node>> parsed_nodes;
+    std::vector<std::unique_ptr<Node>> parsed_nodes;
     Node * parsed_root = nullptr;
     if (expression && !error_listener.hasError())
     {

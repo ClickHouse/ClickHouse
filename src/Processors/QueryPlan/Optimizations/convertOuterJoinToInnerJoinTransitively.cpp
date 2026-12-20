@@ -415,9 +415,8 @@ void convertJoinKind(
         join_operator.kind = JoinKind::Inner;
 }
 
-bool visit(QueryPlan::Node & root)
+void visit(QueryPlan::Node & root)
 {
-    bool converted = false;
     std::optional<ConstantColumns> constant_columns;
     auto reads_constant = [&](const QueryPlan::Node * child, const NameSet & reads)
     {
@@ -485,14 +484,12 @@ bool visit(QueryPlan::Node & root)
             if (join->getJoinOperator().strictness == JoinStrictness::Asof)
                 right.clear();
 
-            const auto kind_before = join->getJoinOperator().kind;
             convertJoinKind(
                 *join, node, left, right, reads_constant(node.children[0], left_reads), reads_constant(node.children[1], right_reads));
 
             /// NULLs on a side this join can still null-extend may be introduced here, so a constraint
             /// observed above it is not guaranteed below it. Its padded columns are full above it.
             const auto kind = join->getJoinOperator().kind;
-            converted |= kind != kind_before;
             if (kind == JoinKind::Left || kind == JoinKind::Full)
             {
                 right.clear();
@@ -660,18 +657,16 @@ bool visit(QueryPlan::Node & root)
         for (auto * child : node.children)
             stack.push_back({child, {}, representation_read_columns});
     }
-
-    return converted;
 }
 
 }
 
-bool convertOuterJoinToInnerJoinTransitively(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root)
+void convertOuterJoinToInnerJoinTransitively(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root)
 {
     if (!optimization_settings.optimize_plan || !optimization_settings.convert_outer_join_to_inner_join_transitively)
-        return false;
+        return;
 
-    return visit(root);
+    visit(root);
 }
 
 }

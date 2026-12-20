@@ -80,9 +80,6 @@ public:
         /// `READ`/`WRITE ON <SOURCE>` grants to implicit `TABLE_ENGINE` grants.
         /// Defaults to `std::nullopt` for non-source engines.
         std::optional<AccessTypeObjects::Source> source_access_type = std::nullopt;
-        /// The first argument of the engine, if it is an identifier, names a named collection.
-        /// The hosts of a replay may use it, see `getNamedCollectionsOfQuery`.
-        bool named_collection_argument = false;
 
         /// Must be provided whenever `supports_settings` is set; `registerDatabase` enforces it.
         HasBuiltinSettingFn * has_builtin_setting_fn = nullptr;
@@ -108,7 +105,6 @@ public:
         .supports_table_overrides = false,
         .is_external = false,
         .source_access_type = std::nullopt,
-        .named_collection_argument = false,
         .has_builtin_setting_fn = nullptr,
     }, Documentation documentation = {});
 

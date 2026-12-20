@@ -23,8 +23,6 @@ SET distributed_aggregation_memory_efficient = 1;
 SET distributed_plan_default_reader_bucket_count = 2;
 SET distributed_plan_default_shuffle_join_bucket_count = 2;
 SET param__internal_cascades_cluster_node_count = 2;
--- The expected plans depend on the cost model, so the test sets its values.
-SET param__internal_cascades_cost_config = '{"row_cost":1,"network_weight":1,"hash_table_build_factor":2,"filter_column_read_weight":0,"exchange_fixed_overhead":3000,"task_start_overhead":0}';
 SET param__internal_join_table_stat_hints = '{"t_shuffle_merge_unordered": {"cardinality": 100000000, "avg_row_bytes": 16, "distinct_keys": {"k": 10000000}}}';
 -- Several read streams in every reading task, so that the number of streams after the partial
 -- aggregation shows whether it sends its result from one stream.

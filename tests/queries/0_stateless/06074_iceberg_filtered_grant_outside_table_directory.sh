@@ -154,7 +154,7 @@ run -q "SELECT s FROM icebergS3(s3_conn, filename = '$DIR/secret/')"
 echo '-- a filtered grant reads its own table, also with a JOIN and through viewIfPermitted'
 as_user -q "SELECT s FROM $(f own)"
 # A JOIN keeps the function from its cluster variant, so the analyzer passes it a copy of the query context.
-as_user -q "SET parallel_replicas_for_cluster_engines = 1; SELECT s FROM $(f own) JOIN (SELECT 'own' AS s) USING s"
+as_user -q "SET parallel_replicas_for_cluster_engines = 1; SELECT s FROM $(f own) AS t JOIN (SELECT 'own' AS s) AS j USING s"
 as_user -q "SELECT s FROM viewIfPermitted(SELECT * FROM system.users ELSE $(f own))"
 echo '-- the manifest list is in another directory'
 as_user -q "SELECT s FROM $(f escape)"
@@ -167,7 +167,7 @@ echo '-- the grant covers only the files directly in the table directory'
 run --user "${user}_top" -q "SELECT s FROM $(f own)"
 run --user "${user}_top" --query_id "06074_top_${CLICKHOUSE_DATABASE}" -q "DESCRIBE $(f own)"
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log; SELECT ProfileEvents['S3ListObjects'] FROM system.query_log
-    WHERE query_id = '06074_top_${CLICKHOUSE_DATABASE}' AND type != 'QueryStart'"
+    WHERE query_id = '06074_top_${CLICKHOUSE_DATABASE}' AND current_database = currentDatabase() AND type != 'QueryStart'"
 # A table without a snapshot has only the metadata file.
 run --user "${user}_top" -q "DESCRIBE $(f empty)"
 echo '-- the grant covers the latest metadata file, but not the version hint or the older metadata file'
@@ -191,10 +191,10 @@ as_user -q "DESCRIBE $(f escape)"
 as_user -q "DESCRIBE viewIfPermitted(SELECT * FROM system.users ELSE $(f escape))"
 echo '-- the manifests, in the cache'
 as_user -q "SELECT count() FROM $(f m)"
-as_user -q "SELECT min(n), max(n) FROM $(f m) SETTINGS optimize_trivial_min_max_query = 1"
+as_user -q "SELECT min(n), max(n) FROM $(f m)"
 echo '-- a copy with the location and UUID of the table, whose manifests are in the cache'
 as_user -q "SELECT count() FROM $(f reloc)"
-as_user -q "SELECT min(n), max(n) FROM $(f reloc) SETTINGS optimize_trivial_min_max_query = 1"
+as_user -q "SELECT min(n), max(n) FROM $(f reloc)"
 echo '-- the UUID of the table, whose latest metadata file is in the cache'
 run --iceberg_metadata_staleness_ms 3600000 -q "SELECT count() FROM icebergS3(s3_conn, filename = '$DIR/secret/', SETTINGS iceberg_metadata_table_uuid = '$uuid')"
 as_user --iceberg_metadata_staleness_ms 3600000 -q "DESCRIBE icebergS3('$URL/mine/uuid/', 'test', 'testtest', SETTINGS iceberg_metadata_table_uuid = '$uuid')"
@@ -275,7 +275,7 @@ $CLICKHOUSE_CLIENT --allow_insert_into_iceberg 1 -q "
 run --user "${user}_rel" -q "SELECT s FROM icebergLocal('$DIR/mine/rel/')"
 run --user "${user}_rel" -q "SELECT s FROM icebergLocal('$DIR/mine/escape/')"
 
-echo '-- a table created from the function does not check the grant for its files'
+echo '-- a table created from the function checks the grant to resolve its structure, not for its files'
 $CLICKHOUSE_CLIENT -q "GRANT CREATE TABLE ON ${CLICKHOUSE_DATABASE}.*, TABLE ENGINE ON IcebergS3, SELECT ON ${CLICKHOUSE_DATABASE}.* TO $user"
 as_user -q "CREATE TABLE ${CLICKHOUSE_DATABASE}.t_def_copy AS $(f def)"
 as_user -q "CREATE TABLE ${CLICKHOUSE_DATABASE}.t_escape_copy AS $(f escape); SELECT 'created'"
@@ -285,5 +285,5 @@ for s in m['snapshots']:
 run -q "SELECT s FROM ${CLICKHOUSE_DATABASE}.t_def_copy"
 
 $CLICKHOUSE_CLIENT -q "DROP USER $user, ${user}_w, ${user}_s, ${user}_top, ${user}_r, ${user}_vh, ${user}_hint, ${user}_slash, ${user}_pct, ${user}_wh, ${user}_rel"
-$CLICKHOUSE_CLIENT -q "DROP TABLE t_secret, t_own, t_wpath, t_def, t_vip, t_whint, t_empty, t_local, t_local_own, t_local_def, t_local_rel, t_def_copy, t_escape_copy"
+$CLICKHOUSE_CLIENT -q "DROP TABLE t_secret, t_own, t_wpath, t_def, t_vip, t_whint, t_empty, t_local, t_local_own, t_local_def, t_local_rel, t_def_copy"
 rm -rf "$USER_DIR"
