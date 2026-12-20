@@ -3588,7 +3588,10 @@ def test_table_engine_publication_retry_keeps_remote_table_name(started_cluster)
     # in size with every attempt until the server ran out of memory.
     # https://github.com/ClickHouse/ClickHouse/issues/120893
     cursor = pg_manager.get_db_cursor()
-    table = "publication_retry_requote"
+    # Keep the name short: with a longer one the replication slot name gets close to PostgreSQL's 63-byte
+    # identifier limit, and the temporary slot name (with the `_tmp` suffix) would be truncated to the name
+    # of the main slot.
+    table = "pub_retry_requote"
 
     cursor.execute(f"DROP TABLE IF EXISTS {table}")
     cursor.execute(f"DROP TABLE IF EXISTS {table}_hidden")
