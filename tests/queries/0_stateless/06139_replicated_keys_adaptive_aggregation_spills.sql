@@ -11,11 +11,13 @@ SET collect_hash_table_stats_during_aggregation = 0;
 -- The profile events of the query are checked below.
 SET enable_parallel_replicas = 0;
 
+-- 10000 keys make the table about 1.5 MiB, much more than what its tracker also counts for other objects that the
+-- thread allocates and releases while the table is aggregated and written (a few KiB per write).
 SELECT count(), sum(c)
 FROM
 (
     SELECT k, count() AS c
-    FROM (SELECT toString(number % 100) AS k FROM numbers(1048576))
+    FROM (SELECT toString(number % 10000) AS k FROM numbers(1048576))
     ARRAY JOIN range(4) AS a
     GROUP BY k
 )
@@ -24,7 +26,7 @@ SETTINGS log_comment = '06139_spills';
 SYSTEM FLUSH LOGS query_log;
 
 -- Every block is over the threshold, so the table is written to disk after every one of the 64 blocks.
--- Without the right accounting it was written twice.
+-- Without the right accounting it was written only in the first few blocks.
 SELECT
     ProfileEvents['ReplicatedColumnsRepeatedRowsSkipped'] > 0 AS skipped,
     ProfileEvents['ExternalAggregationWritePart'] >= 32 AS written_all_along
