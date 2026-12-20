@@ -1440,7 +1440,7 @@ SchemaCache & StorageObjectStorage::getSchemaCache(const ContextPtr & context, c
     if (storage_engine_name == "sftp")
     {
         static SchemaCache schema_cache(
-            context->getConfigRef().getUInt("schema_inference_cache_max_elements_for_sftp", DEFAULT_SCHEMA_CACHE_ELEMENTS));
+            context->getConfigRefSlow().getUInt("schema_inference_cache_max_elements_for_sftp", DEFAULT_SCHEMA_CACHE_ELEMENTS));
         return schema_cache;
     }
     if (storage_engine_name == "azure")
