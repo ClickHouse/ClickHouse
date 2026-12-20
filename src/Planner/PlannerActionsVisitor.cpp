@@ -588,6 +588,20 @@ public:
         return node;
     }
 
+    const ActionsDAG::Node * addCastOrAliasIfNecessary(
+        const std::string & result_name, const ActionsDAG::Node * child, const DataTypePtr & target_type, ContextPtr context)
+    {
+        auto it = node_name_to_node.find(result_name);
+        if (it != node_name_to_node.end())
+            return it->second;
+
+        const auto * node = child->result_type->equals(*target_type)
+            ? &actions_dag.addAlias(*child, result_name)
+            : &actions_dag.addCast(*child, target_type, result_name, std::move(context));
+        node_name_to_node[node->result_name] = node;
+        return node;
+    }
+
     [[maybe_unused]] bool containsInputNode(const std::string & node_name)
     {
         const auto * node = tryGetNode(node_name);
@@ -1329,6 +1343,19 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
         }
 
         return {function_node_name, Levels(0)};
+    }
+
+    if (auto physical = planner_context->getShardMapKeyExpression(node))
+    {
+        /// The distributed header names the original function and expects its exact result type (e.g. without LowCardinality).
+        auto [physical_name, levels] = visitImpl(physical);
+        size_t level = levels.max();
+        auto & scope = actions_stack[level];
+        scope.addCastOrAliasIfNecessary(
+            function_node_name, scope.getNodeOrThrow(physical_name), function_node.getResultType(), planner_context->getQueryContext());
+        for (size_t i = level + 1; i < actions_stack.size(); ++i)
+            actions_stack[i].addInputColumnIfNecessary(function_node_name, function_node.getResultType());
+        return {function_node_name, levels};
     }
 
     const auto & function_arguments = function_node.getArguments().getNodes();

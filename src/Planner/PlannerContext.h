@@ -65,6 +65,9 @@ public:
       */
     const ColumnIdentifier & createColumnIdentifierOrGet(const NameAndTypePair & column, const QueryTreeNodePtr & column_source_node);
 
+    /// Build the canonical column identifier string without registering it as a physical read column.
+    static ColumnIdentifier buildColumnIdentifier(const NameAndTypePair & column, const QueryTreeNodePtr & column_source_node);
+
     /// Check if context has column identifier
     bool hasColumnIdentifier(const ColumnIdentifier & column_identifier);
 
@@ -216,6 +219,23 @@ public:
     /// See `SelectQueryOptions::view_source_in_subqueries`.
     [[nodiscard]] bool isViewSourceInSubqueries() const { return view_source_in_subqueries; }
 
+    /// Shard-local physical `m.key_<k>` subcolumn substitutions for logical `arrayElement(m, const_key)` nodes.
+    void addShardMapKeyExpression(const QueryTreeNodePtr & logical, QueryTreeNodePtr physical)
+    {
+        shard_map_key_expressions.emplace(logical.get(), std::move(physical));
+    }
+
+    [[nodiscard]] QueryTreeNodePtr getShardMapKeyExpression(const QueryTreeNodePtr & logical) const
+    {
+        auto it = shard_map_key_expressions.find(logical.get());
+        return it != shard_map_key_expressions.end() ? it->second : nullptr;
+    }
+
+    [[nodiscard]] bool hasShardMapKeyExpression(const QueryTreeNodePtr & logical) const
+    {
+        return shard_map_key_expressions.contains(logical.get());
+    }
+
 private:
 
     RawTableExpressionDataMap & getSharedTableExpressionDataMap() noexcept { return global_planner_context->getTableExpressionDataMap(); }
@@ -242,6 +262,9 @@ private:
 
     /// Set key to set
     PreparedSets prepared_sets;
+
+    /// Logical `arrayElement(m, const_key)` node -> shard-local `ColumnNode(m.key_<k>)` substitution.
+    std::unordered_map<const IQueryTreeNode *, QueryTreeNodePtr> shard_map_key_expressions;
 };
 
 }

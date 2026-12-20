@@ -1,0 +1,70 @@
+--- 1. Distributed agg + filter (prefer_localhost_replica = 0 and 1) ---
+4	1604
+4	1604
+1	1
+--- 2. cluster(), PREWHERE, GROUP BY/HAVING, ORDER BY/LIMIT, window, alias, unrelated ALIAS ---
+4	1604
+4	1604
+val_400	4	344
+80	val_400	1
+80	val_400	2
+90	val_400	3
+90	val_400	4
+80	val_400	hit_80
+80	val_400	hit_80
+82	\N	hit_82
+82	\N	hit_82
+80	val_400	401
+80	val_400	401
+80	val_400	401
+80	val_400	401
+--- 3. Non-String keys, FixedString length check, Enum, LowCardinality, Tuple-nested Map ---
+80	neg_80	pos_80	90	100	0	80	160	0	87	180
+80	neg_80	pos_80	90	100	0	80	160	0	87	180
+80	neg_80	pos_80	90	100	0	80	160	0	87	180
+80	neg_80	pos_80	90	100	0	80	160	0	87	180
+80	80	160
+80	80	160
+--- 4. Uncorrelated subqueries, lambdas, anti-double-read, ALIAS over Map, FINAL, opt=0 ---
+2	802
+80	val_400	[402,403]
+80	val_400	[402,403]
+90	val_400	[402,403]
+90	val_400	[402,403]
+80	401	10
+80	401	10
+80	180	t_80	('t_80',{'nk':180,'other':1})
+80	180	t_80	('t_80',{'nk':180,'other':1})
+80	401	401
+80	401	401
+4	1604
+--- 5. Masked secret constant must NOT leak into shard columns ---
+2
+--- 6. Shadowed physical column `m.key_x` must NOT be substituted for `m[x]` ---
+1	10	20	999
+1	10	20	999
+--- 7. Skip index on parent Map vs subcolumn `m.key_k` ---
+2
+2
+0	20
+1	20
+2	20
+3	20
+5	1
+5	1
+--- 8. Verify shard-side query_log column reads ---
+shard_map_agg_r0	1	1	0	1	0
+shard_map_cluster	1	1	0	1	0
+shard_map_in_subquery	1	1	0	1	0
+shard_map_opt_off	1	0	1	0	1
+shard_map_prewhere	1	1	0	1	0
+shard_map_alias_on_map	1	0	0	1	0
+shard_map_full_read	1	0	0	0	0
+shard_map_full_tuple	1	0	0	0	0
+shard_map_groupby_alias	1	1	0	0	0
+shard_map_lambda_capture	1	1	0	0	0
+1	1	0	1	0	1	0
+1	1	1	0
+0
+1	1	0
+1	1	0
