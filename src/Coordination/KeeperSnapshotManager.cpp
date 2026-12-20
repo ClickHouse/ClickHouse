@@ -18,6 +18,8 @@
 #include <IO/BufferWithOwnMemory.h>
 #include <IO/CompressionMethod.h>
 #include <IO/ReadBufferFromFile.h>
+#include <IO/ReadBufferFromFileBase.h>
+#include <IO/ReadSettings.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromFile.h>
@@ -31,6 +33,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/Stopwatch.h>
+#include <Common/ThreadPool.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperIO.h>
@@ -62,6 +65,7 @@ namespace ErrorCodes
 
 namespace CoordinationSetting
 {
+    extern const CoordinationSettingsUInt64 snapshot_load_read_ahead_chunks;
     extern const CoordinationSettingsUInt64 snapshot_nodes_per_chunk;
 }
 
@@ -921,6 +925,144 @@ SnapshotFileInfoPtr KeeperSnapshotManager::finalizeSnapshotReceiveToDisk(Snapsho
     return publishAndRunMaintenance(ctx.log_idx, snapshot_file_info);
 }
 
+namespace
+{
+    constexpr unsigned char ZSTD_COMPRESSED_MAGIC[4] = {0x28, 0xB5, 0x2F, 0xFD};
+
+    /// The end of a snapshot is read with one read of this size: the trailer, and for any snapshot of
+    /// up to ~2700 chunks also the whole index frame.
+    constexpr size_t CHUNKED_SNAPSHOT_END_READ_BYTES = 64_KiB;
+
+    class MemorySnapshotSource final : public SnapshotSource
+    {
+    public:
+        explicit MemorySnapshotSource(nuraft::ptr<nuraft::buffer> buffer_) : buffer(std::move(buffer_)) {}
+
+        size_t size() const override { return buffer->size(); }
+
+        std::unique_ptr<RangeReader> makeRangeReader() const override { return std::make_unique<MemoryRangeReader>(*buffer); }
+
+        bool inMemory() const override { return true; }
+
+        bool isRemote() const override { return false; }
+
+    private:
+        class MemoryRangeReader final : public RangeReader
+        {
+        public:
+            explicit MemoryRangeReader(const nuraft::buffer & buffer_) : buffer(buffer_) {}
+
+            std::string_view read(size_t offset, size_t n) override
+            {
+                chassert(offset <= buffer.size() && n <= buffer.size() - offset);
+                return {reinterpret_cast<const char *>(buffer.data_begin()) + offset, n};
+            }
+
+        private:
+            const nuraft::buffer & buffer;
+        };
+
+        nuraft::ptr<nuraft::buffer> buffer;
+    };
+
+    /// Each range reader keeps one reader of the file, and reads each range with a seek and a read
+    /// bounded to the range: a `pread` on a local disk, one ranged GET on S3. The streams of a
+    /// parallel load have a range reader each, so they read their chunks at the same time.
+    class DiskSnapshotSource final : public SnapshotSource
+    {
+    public:
+        DiskSnapshotSource(DiskPtr disk_, std::string path_, size_t file_size_)
+            : disk(std::move(disk_)), path(std::move(path_)), file_size(file_size_)
+        {}
+
+        size_t size() const override { return file_size; }
+
+        std::unique_ptr<RangeReader> makeRangeReader() const override { return std::make_unique<DiskRangeReader>(*this); }
+
+        bool inMemory() const override { return false; }
+
+        bool isRemote() const override { return disk->isRemote(); }
+
+    private:
+        class DiskRangeReader final : public RangeReader
+        {
+        public:
+            explicit DiskRangeReader(const DiskSnapshotSource & source_) : source(source_) {}
+
+            std::string_view read(size_t offset, size_t n) override
+            {
+                if (offset > source.file_size || n > source.file_size - offset)
+                    throw Exception(
+                        ErrorCodes::CORRUPTED_DATA,
+                        "Range [{}, {}) is outside the snapshot file {} of {} bytes",
+                        offset,
+                        offset + n,
+                        source.path,
+                        source.file_size);
+                if (bytes.size() < n)
+                    bytes.resize(n);
+                if (n == 0)
+                    return {bytes.data(), 0};
+
+                if (!in)
+                    in = source.disk->readFile(source.path, getReadSettings(), n);
+                /// A remote read buffer refuses a read-until position before the data that it has read
+                /// (`AsynchronousBoundedReadBuffer`, `ReadBufferFromRemoteFSGather`), and does not seek past
+                /// its read-until position. So a range before the previous one moves first, and a range
+                /// after it moves the bound first. A local file ignores the bound.
+                if (offset < static_cast<size_t>(in->getPosition()))
+                {
+                    in->seek(static_cast<off_t>(offset), SEEK_SET);
+                    in->setReadUntilPosition(offset + n);
+                }
+                else
+                {
+                    in->setReadUntilPosition(offset + n);
+                    in->seek(static_cast<off_t>(offset), SEEK_SET);
+                }
+                in->readBigStrict(bytes.data(), n);
+                return {bytes.data(), n};
+            }
+
+        private:
+            const DiskSnapshotSource & source;
+            std::unique_ptr<ReadBufferFromFileBase> in;
+            std::string bytes;
+        };
+
+        DiskPtr disk;
+        std::string path;
+        size_t file_size;
+    };
+
+    /// Whether the file starts with the ZSTD magic. Looks at the reader's first buffer without consuming
+    /// it, so that no other read of the file is needed. A file shorter than the magic throws, as for a
+    /// buffer (`isZstdCompressed`).
+    bool peekZstdMagic(ReadBufferFromFileBase & in)
+    {
+        if (!in.eof() && in.available() >= sizeof(ZSTD_COMPRESSED_MAGIC))
+            return memcmp(in.position(), ZSTD_COMPRESSED_MAGIC, sizeof(ZSTD_COMPRESSED_MAGIC)) == 0;
+        unsigned char magic[sizeof(ZSTD_COMPRESSED_MAGIC)]{};
+        in.readStrict(reinterpret_cast<char *>(magic), sizeof(magic));
+        in.seek(0, SEEK_SET);
+        return memcmp(magic, ZSTD_COMPRESSED_MAGIC, sizeof(magic)) == 0;
+    }
+
+    /// A chunk or the tail of a snapshot that is not in memory is checked only when it is read: it must
+    /// be exactly one ZSTD frame, as `detectChunks` checks for an in-memory snapshot up front.
+    void checkReadFrame(std::string_view bytes, std::string_view what)
+    {
+        const size_t found_size = ZSTD_findFrameCompressedSize(bytes.data(), bytes.size());
+        if (ZSTD_isError(found_size) || found_size != bytes.size())
+            throw Exception(
+                ErrorCodes::CORRUPTED_DATA,
+                "The {} of the chunked snapshot is not one ZSTD frame of {} bytes ({})",
+                what,
+                bytes.size(),
+                ZSTD_isError(found_size) ? std::string(ZSTD_getErrorName(found_size)) : std::to_string(found_size));
+    }
+}
+
 nuraft::ptr<nuraft::buffer> KeeperSnapshotManager::deserializeLatestSnapshotBufferFromDisk()
 {
     while (!existing_snapshots.empty())
@@ -997,8 +1139,6 @@ nuraft::ptr<nuraft::buffer> KeeperSnapshotManager::serializeSnapshotToBuffer(con
 
 bool KeeperSnapshotManager::isZstdCompressed(nuraft::ptr<nuraft::buffer> buffer)
 {
-    static constexpr unsigned char ZSTD_COMPRESSED_MAGIC[4] = {0x28, 0xB5, 0x2F, 0xFD};
-
     ReadBufferFromNuraftBuffer reader(buffer);
     unsigned char magic_from_buffer[4]{};
     reader.readStrict(reinterpret_cast<char *>(&magic_from_buffer), sizeof(magic_from_buffer));
@@ -1019,8 +1159,49 @@ std::unique_ptr<KeeperSnapshotReader> KeeperSnapshotManager::makeSnapshotReader(
 
     auto reader = std::make_unique<KeeperSnapshotReader>(std::move(in), keeper_context);
     if (is_zstd_compressed)
-        reader->detectChunks(buffer);
+        reader->detectChunks(std::make_shared<MemorySnapshotSource>(buffer));
     return reader;
+}
+
+std::unique_ptr<KeeperSnapshotReader> KeeperSnapshotManager::makeSnapshotReader(const SnapshotFileInfo & snapshot_info) const
+{
+    const size_t file_size = snapshot_info.disk->getFileSize(snapshot_info.path);
+    auto file_in = snapshot_info.disk->readFile(snapshot_info.path, getReadSettings(), file_size);
+
+    const bool is_zstd_compressed = peekZstdMagic(*file_in);
+
+    std::unique_ptr<ReadBuffer> in = std::move(file_in);
+    if (is_zstd_compressed)
+        in = wrapReadBufferWithCompressionMethod(std::move(in), CompressionMethod::Zstd);
+    else
+        in = std::make_unique<CompressedReadBuffer>(std::move(in));
+
+    auto reader = std::make_unique<KeeperSnapshotReader>(std::move(in), keeper_context);
+    if (is_zstd_compressed)
+        reader->detectChunks(std::make_shared<DiskSnapshotSource>(snapshot_info.disk, snapshot_info.path, file_size));
+    return reader;
+}
+
+SnapshotDeserializationResult KeeperSnapshotManager::deserializeSnapshotFromDisk(
+    const SnapshotFileInfo & snapshot_info, KeeperStorage & storage, bool allow_orphaned_nodes_removal) const
+{
+    auto reader = makeSnapshotReader(snapshot_info);
+    reader->allow_orphaned_nodes_removal = allow_orphaned_nodes_removal;
+    storage.loadFromSnapshot(*reader);
+    LOG_DEBUG(
+        log,
+        "Loaded snapshot {} from disk {} without reading it into memory: {} chunks read by their streams, {} of them ahead",
+        snapshot_info.path,
+        snapshot_info.disk->getName(),
+        reader->numStreamChunks(),
+        reader->numPrefetchedChunks());
+
+    SnapshotDeserializationResult result;
+    result.snapshot_meta = reader->snapshot_meta;
+    result.cluster_config = reader->cluster_config;
+    result.removed_orphan_subtree_roots = std::move(reader->removed_orphan_subtree_roots);
+    result.removed_orphan_ephemeral_sessions = std::move(reader->removed_orphan_ephemeral_sessions);
+    return result;
 }
 
 SnapshotDeserializationResult KeeperSnapshotManager::deserializeSnapshotFromBuffer(
@@ -1604,13 +1785,20 @@ void KeeperSnapshotReader::readACLMapAndNodeCount()
     readBinary(node_count, *in);
 }
 
-bool KeeperSnapshotReader::detectChunks(nuraft::ptr<nuraft::buffer> buffer)
+bool KeeperSnapshotReader::detectChunks(std::shared_ptr<const SnapshotSource> source_)
 {
-    const char * data = reinterpret_cast<const char *>(buffer->data_begin());
-    const size_t size = buffer->size();
+    const size_t size = source_->size();
+    if (size < CHUNKED_SNAPSHOT_TRAILER_SIZE)
+        return false;
 
-    if (size < CHUNKED_SNAPSHOT_TRAILER_SIZE
-        || unalignedLoadLittleEndian<UInt32>(data + size - sizeof(UInt32)) != CHUNKED_SNAPSHOT_TAG)
+    /// One read of the end of the snapshot: the trailer, and usually the whole index frame. The same
+    /// reader then reads the header frame and, after the streams, the tail (`tail_reader`): a reader of
+    /// a remote disk may cost a request to open (a HEAD on `s3_plain`), so the load opens one, not three.
+    auto end_reader = source_->makeRangeReader();
+    const size_t end_size = std::min(size, CHUNKED_SNAPSHOT_END_READ_BYTES);
+    const std::string_view end_bytes = end_reader->read(size - end_size, end_size);
+    const char * const trailer = end_bytes.data() + end_size - CHUNKED_SNAPSHOT_TRAILER_SIZE;
+    if (unalignedLoadLittleEndian<UInt32>(trailer + sizeof(UInt64)) != CHUNKED_SNAPSHOT_TAG)
         return false;
 
     const auto reject = [&](std::string_view reason)
@@ -1632,7 +1820,7 @@ bool KeeperSnapshotReader::detectChunks(nuraft::ptr<nuraft::buffer> buffer)
     constexpr size_t chunk_fields_size = 3 * sizeof(UInt64);
     /// `CityHash64` of the fields, then the trailer.
     constexpr size_t checksum_and_trailer_size = sizeof(UInt64) + CHUNKED_SNAPSHOT_TRAILER_SIZE;
-    const UInt64 index_offset = unalignedLoadLittleEndian<UInt64>(data + size - CHUNKED_SNAPSHOT_TRAILER_SIZE);
+    const UInt64 index_offset = unalignedLoadLittleEndian<UInt64>(trailer);
     /// The frame must fit before the end, and hold at least an index with no chunks. Checked in this
     /// order, `size - index_offset` cannot wrap around.
     if (index_offset > size || size - index_offset < frame_header_size + fixed_fields_size + checksum_and_trailer_size)
@@ -1646,7 +1834,12 @@ bool KeeperSnapshotReader::detectChunks(nuraft::ptr<nuraft::buffer> buffer)
         return reject("index size does not match a whole number of chunks");
 
     /// Parsed in the order in which `writeChunkedSnapshotIndex` writes it.
-    ReadBufferFromMemory frame(data + index_offset, frame_size);
+    std::unique_ptr<SnapshotSource::RangeReader> frame_reader;
+    if (frame_size > end_size)
+        frame_reader = source_->makeRangeReader();
+    const std::string_view frame_bytes
+        = frame_size <= end_size ? end_bytes.substr(end_size - frame_size) : frame_reader->read(index_offset, frame_size);
+    ReadBufferFromMemory frame(frame_bytes.data(), frame_size);
     const auto read_uint64 = [&]
     {
         UInt64 value = 0;
@@ -1687,10 +1880,18 @@ bool KeeperSnapshotReader::detectChunks(nuraft::ptr<nuraft::buffer> buffer)
 
     /// Each indexed range must be exactly one ZSTD frame, and the frames must follow each other with
     /// no gap: header, chunks, tail, index. Then every byte of the snapshot is in a known frame.
+    /// An in-memory snapshot has all its frames checked here. A snapshot on a disk is not read here as a
+    /// whole: the header frame is checked here, and every other frame when a stream reads it (`checkReadFrame`).
+    std::unique_ptr<SnapshotSource::RangeReader> whole_reader;
+    if (source_->inMemory())
+        whole_reader = source_->makeRangeReader();
+    const char * const data = whole_reader ? whole_reader->read(0, size).data() : nullptr;
     const auto is_frame_at = [&](size_t offset, size_t compressed_size)
     {
         if (offset >= index_offset || compressed_size == 0 || compressed_size > index_offset - offset)
             return false;
+        if (!data)
+            return true;
         const size_t found_size = ZSTD_findFrameCompressedSize(data + offset, index_offset - offset);
         return !ZSTD_isError(found_size) && found_size == compressed_size;
     };
@@ -1698,6 +1899,14 @@ bool KeeperSnapshotReader::detectChunks(nuraft::ptr<nuraft::buffer> buffer)
     size_t expected_offset = chunks.empty() ? tail_offset : chunks.front().offset;
     if (!is_frame_at(0, expected_offset))
         return reject("no header frame before the first chunk");
+    if (!data)
+    {
+        /// The index is parsed, so the end of the snapshot in `end_reader` is not needed any more.
+        const std::string_view header = end_reader->read(0, expected_offset);
+        const size_t found_size = ZSTD_findFrameCompressedSize(header.data(), header.size());
+        if (ZSTD_isError(found_size) || found_size != expected_offset)
+            return reject("no header frame before the first chunk");
+    }
     for (size_t i = 0; i < chunks.size(); ++i)
     {
         if (chunks[i].offset != expected_offset || chunks[i].nodes == 0 || !is_frame_at(chunks[i].offset, chunks[i].compressed_size))
@@ -1707,7 +1916,8 @@ bool KeeperSnapshotReader::detectChunks(nuraft::ptr<nuraft::buffer> buffer)
     if (tail_offset != expected_offset || !is_frame_at(tail_offset, tail_compressed_size) || tail_offset + tail_compressed_size != index_offset)
         return reject("the tail frame does not follow the last chunk or does not end at the index");
 
-    source = std::move(buffer);
+    source = std::move(source_);
+    tail_reader = std::move(end_reader);
     return true;
 }
 
@@ -1727,6 +1937,15 @@ std::vector<std::unique_ptr<KeeperSnapshotReader::Stream>> KeeperSnapshotReader:
         {
             chunked_streams = true;
             const size_t num_streams = std::min(n, chunks.size());
+            num_chunked_streams = num_streams;
+            if (!source->inMemory())
+            {
+                /// On a remote disk a read waits for the first byte of a request (100-200 ms on S3) and then
+                /// transfers a chunk in tens of milliseconds, so one read ahead per stream leaves the stream
+                /// waiting for its reads; on a local disk one hides the read of a chunk behind its parse.
+                const UInt64 configured = keeper_context->getCoordinationSettings()[CoordinationSetting::snapshot_load_read_ahead_chunks];
+                read_ahead_chunks = chooseReadAheadChunks(configured, source->isRemote());
+            }
             for (size_t i = 0; i < num_streams; ++i)
                 streams.push_back(std::unique_ptr<Stream>(new Stream(*this, /*chunked_=*/ true)));
             return streams;
@@ -1742,6 +1961,70 @@ std::vector<std::unique_ptr<KeeperSnapshotReader::Stream>> KeeperSnapshotReader:
     return streams;
 }
 
+KeeperSnapshotReader::Stream::~Stream()
+{
+    for (auto & slot : ahead)
+        if (slot->thread)
+            slot->thread->join();
+}
+
+void KeeperSnapshotReader::Stream::startReadAhead()
+{
+    while (!read_ahead_off && ahead.size() < parent.read_ahead_chunks)
+    {
+        /// Near the end of the snapshot a chunk taken ahead would wait for its stream while another stream
+        /// may have nothing left to read. So a stream holds k chunks ahead only while at least k chunks per
+        /// stream are not taken yet: the reads ahead get fewer towards the end, and stop when fewer chunks
+        /// than streams are left.
+        const size_t taken = parent.next_chunk.load(std::memory_order_relaxed);
+        const size_t untaken = taken < parent.chunks.size() ? parent.chunks.size() - taken : 0;
+        if ((ahead.size() + 1) * parent.num_chunked_streams > untaken)
+            return;
+        const size_t chunk_idx = parent.next_chunk.fetch_add(1, std::memory_order_relaxed);
+        if (chunk_idx >= parent.chunks.size())
+            return;
+
+        auto & slot = *ahead.emplace_back(std::make_unique<ReadAhead>());
+        slot.chunk = chunk_idx;
+        if (spare_readers.empty())
+            slot.reader = parent.source->makeRangeReader();
+        else
+        {
+            slot.reader = std::move(spare_readers.back());
+            spare_readers.pop_back();
+        }
+        const auto read = [&slot, offset = parent.chunks[chunk_idx].offset, size = parent.chunks[chunk_idx].compressed_size]
+        {
+            try
+            {
+                slot.bytes = slot.reader->read(offset, size);
+            }
+            catch (...)
+            {
+                slot.exception = std::current_exception();
+            }
+        };
+        try
+        {
+            slot.thread = std::make_unique<ThreadFromGlobalPool>(read);
+        }
+        catch (...)
+        {
+            /// No thread (e.g. the global thread pool is full): chunk `chunk_idx` is taken, so the stream
+            /// reads it itself, and reads its next chunks without reading ahead.
+            tryLogCurrentException(getLogger("KeeperSnapshotReader"), "Cannot start a thread to read a snapshot chunk ahead, reading it in the stream");
+            read_ahead_off = true;
+            read();
+            return;
+        }
+        parent.prefetched_chunks.fetch_add(1, std::memory_order_relaxed);
+        size_t max_ahead = parent.max_chunks_ahead.load(std::memory_order_relaxed);
+        while (ahead.size() > max_ahead && !parent.max_chunks_ahead.compare_exchange_weak(max_ahead, ahead.size(), std::memory_order_relaxed))
+        {
+        }
+    }
+}
+
 bool KeeperSnapshotReader::Stream::readNodePathSize(size_t & out_path_size)
 {
     if (chunked)
@@ -1752,18 +2035,55 @@ bool KeeperSnapshotReader::Stream::readNodePathSize(size_t & out_path_size)
             if (chunk_in && !chunk_in->eof())
                 throw Exception(ErrorCodes::CORRUPTED_DATA, "Chunk {} of the snapshot has data after its last node", current_chunk);
 
-            const size_t chunk_idx = parent.next_chunk.fetch_add(1, std::memory_order_relaxed);
-            if (chunk_idx >= parent.chunks.size())
+            /// The previous chunk's reader may point into the memory of `chunk_reader`.
+            chunk_in.reset();
+
+            size_t chunk_idx = 0;
+            std::string_view bytes;
+            /// `chunk_reader` holds the previous chunk, which is not needed any more: a later read ahead
+            /// reuses its memory.
+            if (chunk_reader && !ahead.empty())
+                spare_readers.push_back(std::move(chunk_reader));
+            if (!ahead.empty())
             {
-                chunk_in.reset();
-                in = nullptr;
-                return false;
+                const std::unique_ptr<ReadAhead> slot = std::move(ahead.front());
+                ahead.pop_front();
+                if (slot->thread)
+                    slot->thread->join();
+                if (slot->exception)
+                    std::rethrow_exception(slot->exception);
+                chunk_idx = slot->chunk;
+                bytes = slot->bytes;
+                chunk_reader = std::move(slot->reader);
+            }
+            else
+            {
+                chunk_idx = parent.next_chunk.fetch_add(1, std::memory_order_relaxed);
+                if (chunk_idx >= parent.chunks.size())
+                {
+                    chunk_reader.reset();
+                    spare_readers.clear();
+                    in = nullptr;
+                    return false;
+                }
+                if (!chunk_reader && !spare_readers.empty())
+                {
+                    chunk_reader = std::move(spare_readers.back());
+                    spare_readers.pop_back();
+                }
+                if (!chunk_reader)
+                    chunk_reader = parent.source->makeRangeReader();
+                const auto & chunk = parent.chunks[chunk_idx];
+                bytes = chunk_reader->read(chunk.offset, chunk.compressed_size);
             }
 
             const auto & chunk = parent.chunks[chunk_idx];
-            chunk_in = wrapReadBufferWithCompressionMethod(
-                std::make_unique<ReadBufferFromMemory>(parent.source->data_begin() + chunk.offset, chunk.compressed_size),
-                CompressionMethod::Zstd);
+            if (!parent.source->inMemory())
+            {
+                checkReadFrame(bytes, fmt::format("chunk {}", chunk_idx));
+                startReadAhead();
+            }
+            chunk_in = wrapReadBufferWithCompressionMethod(std::make_unique<ReadBufferFromMemory>(bytes), CompressionMethod::Zstd);
             in = chunk_in.get();
             current_chunk = chunk_idx;
             nodes_left_in_chunk = chunk.nodes;
@@ -1946,8 +2266,12 @@ void KeeperSnapshotReader::finishStreams(std::vector<std::unique_ptr<Stream>> st
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Chunked snapshot streams read {} nodes, the snapshot has {}", nodes_read, node_count);
 
         /// The tail follows the last chunk.
-        in = wrapReadBufferWithCompressionMethod(
-            std::make_unique<ReadBufferFromMemory>(source->data_begin() + tail_offset, tail_compressed_size), CompressionMethod::Zstd);
+        if (!tail_reader)
+            tail_reader = source->makeRangeReader();
+        const std::string_view bytes = tail_reader->read(tail_offset, tail_compressed_size);
+        if (!source->inMemory())
+            checkReadFrame(bytes, "tail");
+        in = wrapReadBufferWithCompressionMethod(std::make_unique<ReadBufferFromMemory>(bytes), CompressionMethod::Zstd);
     }
 
     /// The snapshot's ACL map may contain ACLs that are not referenced by any node, e.g. ACLs
