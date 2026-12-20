@@ -6,13 +6,13 @@
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/PODArray.h>
 #include <Common/SetWithMemoryTracking.h>
+#include <Common/Logger.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/maskURIPassword.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <IO/ReadSettings.h>
 #include <IO/SharedThreadPools.h>
@@ -25,6 +25,7 @@
 #include <Poco/String.h>
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 
 #include "config.h"
@@ -32,6 +33,7 @@
 #if USE_AWS_S3
 #    include <Storages/ObjectStorage/S3/Configuration.h>
 #    include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
+#    include <Storages/ObjectStorage/Utils.h>
 #endif
 
 
@@ -82,27 +84,15 @@ constexpr UInt64 max_bytes_of_shared_pieces = 256ULL << 20;
 using Bytes = PODArray<char>;
 using BytesPtr = std::shared_ptr<const Bytes>;
 
-/// Reads a range of bytes of an object. `buffer` is kept between the calls of one reader.
-void readRange(
-    const IObjectStorage & object_storage,
-    const String & key,
-    UInt64 file_size,
-    const String & path,
-    const ReadSettings & read_settings,
-    std::unique_ptr<ReadBufferFromFileBase> & buffer,
-    UInt64 offset,
-    char * to,
-    size_t size)
+/// Reads a range of bytes of the file `path` with a buffer of it.
+void readRange(ReadBufferFromFileBase & buffer, const String & path, UInt64 offset, char * to, size_t size)
 {
-    if (!buffer)
-        buffer = object_storage.readObject(StoredObject(key, "", file_size), read_settings);
-
-    if (buffer->supportsReadAt())
+    if (buffer.supportsReadAt())
     {
         size_t done = 0;
         while (done < size)
         {
-            size_t bytes = buffer->readBigAt(to + done, size - done, offset + done, nullptr);
+            size_t bytes = buffer.readBigAt(to + done, size - done, offset + done, nullptr);
             if (!bytes)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} is shorter than expected: it was cut while it was read", path);
             done += bytes;
@@ -110,8 +100,8 @@ void readRange(
         return;
     }
 
-    buffer->seek(static_cast<off_t>(offset), SEEK_SET);
-    size_t bytes = buffer->read(to, size);
+    buffer.seek(static_cast<off_t>(offset), SEEK_SET);
+    size_t bytes = buffer.read(to, size);
     if (bytes != size)
         throw Exception(ErrorCodes::INCORRECT_DATA, "The file {} is shorter than expected: it was cut while it was read", path);
 }
@@ -123,8 +113,16 @@ void readRange(
 class SharedFile
 {
 public:
-    SharedFile(ObjectStoragePtr object_storage_, const String & key_, UInt64 file_size_, const String & path_, const ReadSettings & read_settings_)
-        : object_storage(std::move(object_storage_)), key(key_), file_size(file_size_), path(path_), read_settings(read_settings_)
+    SharedFile(
+        ObjectStoragePtr object_storage_,
+        const String & key_,
+        const ObjectMetadata & metadata_,
+        const String & path_,
+        ContextPtr context_,
+        const ReadSettings & read_settings_,
+        LoggerPtr log_)
+        : object_storage(std::move(object_storage_)), key(key_), file_size(metadata_.size_bytes), path(path_)
+        , object(key_, metadata_), context(std::move(context_)), read_settings(read_settings_), log(std::move(log_))
         , head_end(std::min(file_size, head_size))
         , tail_begin(std::max(head_end, file_size - std::min(file_size, tail_size)))
         , keeps_whole_file(file_size <= max_size_of_file_to_keep)
@@ -210,12 +208,29 @@ public:
     /// How many bytes the pieces take when all of them are brought.
     [[nodiscard]] UInt64 getMaxBytesOfPieces() const { return keeps_whole_file ? file_size : head_end + (file_size - tail_begin); }
 
+    /// A buffer that reads the file as the table engines of object storages read their files (see `createReadBuffer`):
+    /// through the filesystem cache, the userspace page cache or the distributed cache if the settings of the query
+    /// tell so, and pinned to the version of the file that the list of its directory told about (`s3_validate_etag_on_read`),
+    /// so that the pieces of a file that is replaced meanwhile are not put together.
+    [[nodiscard]] std::unique_ptr<ReadBufferFromFileBase> createBuffer()
+    {
+        /// `createReadBuffer` can change the metadata that it is given, and the readers of the file call this at the same time.
+        RelativePathWithMetadata object_of_buffer = object;
+        /// Where a cache can give the bytes of the file without a request, the storage is asked first if the file can be read
+        /// with the credentials of the query. It is asked for the first buffer of the file in the query, not for every one.
+        auto buffer = createReadBuffer(
+            object_of_buffer, object_storage, context, log, read_settings, /* allow_page_cache */ true, read_is_authorized.load());
+        if (!buffer)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "There is no buffer to read the file {}", path);
+        read_is_authorized = true;
+        return buffer;
+    }
+
     const ObjectStoragePtr object_storage;
     const String key;
     const UInt64 file_size;
     /// As a query tells the file: a URL.
     const String path;
-    const ReadSettings read_settings;
 
 private:
     void bringHeadLocked()
@@ -243,11 +258,19 @@ private:
     BytesPtr bring(UInt64 offset, UInt64 size)
     {
         auto bytes = std::make_shared<Bytes>(size);
-        std::unique_ptr<ReadBufferFromFileBase> buffer;
+        /// The buffer is not kept: a buffer can have memory of its own, and a query has many files.
         if (size)
-            readRange(*object_storage, key, file_size, path, read_settings, buffer, offset, bytes->data(), size);
+            readRange(*createBuffer(), path, offset, bytes->data(), size);
         return bytes;
     }
+
+    /// The name of the object with what the list of its directory told about it: the size, and the tag
+    /// and the modification time that the caches tell the versions of the file apart with.
+    const RelativePathWithMetadata object;
+    const ContextPtr context;
+    const ReadSettings read_settings;
+    const LoggerPtr log;
+    std::atomic<bool> read_is_authorized = false;
 
     const UInt64 head_end;
     const UInt64 tail_begin;
@@ -317,7 +340,7 @@ private:
             /// What is not smaller than a piece goes to its place at once.
             if (size >= max_sequential_read_size)
             {
-                readRange(*shared->object_storage, shared->key, shared->file_size, shared->path, shared->read_settings, buffer, offset, to, size);
+                readRange(getBuffer(), shared->path, offset, to, size);
                 rememberRead(offset, size);
                 return;
             }
@@ -328,11 +351,18 @@ private:
             length = std::min(std::max<UInt64>(length, size), shared->getTailBegin() - offset);
 
             piece.resize(length);
-            readRange(
-                *shared->object_storage, shared->key, shared->file_size, shared->path, shared->read_settings, buffer, offset, piece.data(), length);
+            readRange(getBuffer(), shared->path, offset, piece.data(), length);
             piece_offset = offset;
             rememberRead(offset, length);
         }
+    }
+
+    /// The buffer of this reader, for the pieces that it brings for itself.
+    ReadBufferFromFileBase & getBuffer()
+    {
+        if (!buffer)
+            buffer = shared->createBuffer();
+        return *buffer;
     }
 
     void rememberRead(UInt64 offset, UInt64 size)
@@ -365,9 +395,15 @@ private:
 class ObjectStorageFiles final : public IFiles
 {
 public:
-    ObjectStorageFiles(ObjectStoragePtr object_storage_, const String & url_, const String & key_prefix_, const ReadSettings & read_settings_)
-        : object_storage(std::move(object_storage_)), url(url_), key_prefix(key_prefix_), read_settings(read_settings_)
+    ObjectStorageFiles(ObjectStoragePtr object_storage_, const String & url_, const String & key_prefix_, ContextPtr context_)
+        : object_storage(std::move(object_storage_)), url(url_), key_prefix(key_prefix_), context(std::move(context_))
+        , read_settings(context->getReadSettings()), log(getLogger("KDBObjectStorageFiles"))
     {
+        /// A file is read at the places that are asked for, and how much is asked for at once is decided here
+        /// (see the sizes above), so a buffer does not read ahead on its own.
+        read_settings.remote_fs_settings.prefetch = false;
+        read_settings.remote_fs_settings.random_access = true;
+
         if (!object_storage->supportsDelimitedListing())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "The object storage of {} does not list the files of one directory, so the partitions of a kdb+ database "
@@ -454,7 +490,7 @@ public:
             /// Without a tag nothing tells the content of a file, and without a time nothing tells a copy of a file from the file.
             if (file.etag.empty() || !file.is_last_modified_known)
                 return {};
-            res += fmt::format("{}/{}/{}/{}\n", name, file.size, file.etag, file.last_modified);
+            res += fmt::format("{}/{}/{}/{}\n", name, file.size_bytes, file.etag, file.last_modified.epochMicroseconds());
         }
         return res;
     }
@@ -462,19 +498,11 @@ public:
     [[nodiscard]] bool isLocal() const override { return false; }
 
 private:
-    struct FileOfListing
-    {
-        UInt64 size = 0;
-        /// What the storage tells about the content of the file and about the time when it was written, if it does.
-        String etag;
-        Int64 last_modified = 0;
-        bool is_last_modified_known = false;
-    };
-
     struct Listing
     {
-        /// The files by their names.
-        MapWithMemoryTracking<String, FileOfListing> files;
+        /// The files by their names, with what the storage tells about them: the size, and the tag and the modification time
+        /// if it tells them. A file is read with this: see `SharedFile::createBuffer`.
+        MapWithMemoryTracking<String, ObjectMetadata> files;
         SetWithMemoryTracking<String> directories;
     };
     using ListingPtr = std::shared_ptr<const Listing>;
@@ -533,11 +561,7 @@ private:
                 ObjectMetadata metadata = object->metadata && object->metadata->is_size_known
                     ? *object->metadata
                     : object_storage->getObjectMetadata(key, /* with_tags */ false);
-                listing->files.emplace(key.substr(prefix.size()), FileOfListing{
-                    .size = metadata.size_bytes,
-                    .etag = metadata.etag,
-                    .last_modified = metadata.last_modified.epochMicroseconds(),
-                    .is_last_modified_known = metadata.is_last_modified_known});
+                listing->files.emplace(key.substr(prefix.size()), std::move(metadata));
             }
 
             for (const auto & common_prefix : page.common_prefixes)
@@ -575,7 +599,7 @@ private:
         if (auto it = shared_files.find(key); it != shared_files.end())
             return it->second;
 
-        auto shared = std::make_shared<SharedFile>(object_storage, key, file->second.size, path, read_settings);
+        auto shared = std::make_shared<SharedFile>(object_storage, key, file->second, path, context, read_settings, log);
 
         /// The pieces that the readers of the files share take memory until the query ends, and a query can read many files.
         /// So the files that were opened first are forgotten when the pieces can take too much: the readers that have them
@@ -617,7 +641,10 @@ private:
     String url;
     /// The key of that URL, without a slash at its end: the names of the objects of the segment begin with it.
     String key_prefix;
+    /// The context of the query: the caches that the files are read through are the ones of its settings.
+    ContextPtr context;
     ReadSettings read_settings;
+    LoggerPtr log;
 
     mutable std::mutex mutex;
     mutable UnorderedMapWithMemoryTracking<String, ListingPtr> listings;
@@ -675,7 +702,7 @@ FilesPtr makeFilesOfS3([[maybe_unused]] const String & url, [[maybe_unused]] con
 
     while (key_prefix.ends_with('/'))
         key_prefix.pop_back();
-    return std::make_shared<const ObjectStorageFiles>(std::move(object_storage), url, key_prefix, context->getReadSettings());
+    return std::make_shared<const ObjectStorageFiles>(std::move(object_storage), url, key_prefix, context);
 #else
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
         "The segment {} of a kdb+ database is in an object storage, and ClickHouse was built without the support of S3", url);
