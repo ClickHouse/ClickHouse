@@ -9,7 +9,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 TABLE_PATH="${CLICKHOUSE_USER_FILES_UNIQUE}_delta"
 
-CLIENT="$CLICKHOUSE_CLIENT --allow_experimental_delta_kernel_rs=1 --allow_delta_lake_writes=1 --allow_delta_lake_create_table=1 --delta_lake_reload_schema_for_consistency=1"
+CLIENT="$CLICKHOUSE_CLIENT --allow_delta_lake_writes=1 --allow_delta_lake_create_table=1 --delta_lake_reload_schema_for_consistency=1"
 
 cleanup()
 {
