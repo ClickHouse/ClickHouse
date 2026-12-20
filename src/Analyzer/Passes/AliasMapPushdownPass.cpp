@@ -24,7 +24,6 @@
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionFactory.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/convertFieldToType.h>
 #include <Storages/IStorage.h>
 
 #include <fmt/format.h>
@@ -360,42 +359,6 @@ QueryTreeNodePtr castResultIfNeeded(
     if (!expr || !target_type || expr->getResultType()->equals(*target_type))
         return expr;
     return tryFoldResolvedFunction(buildCastFunction(expr, target_type, context, true), fold_cfg);
-}
-
-QueryTreeNodePtr convertConstKeyToTargetType(
-    const QueryTreeNodePtr & key_expr,
-    const DataTypePtr & target_key_type,
-    const ContextPtr & context)
-{
-    if (!key_expr || !target_key_type)
-        return nullptr;
-    if (key_expr->getResultType()->equals(*target_key_type))
-        return key_expr->clone();
-
-    const auto * key_const = key_expr->as<ConstantNode>();
-    if (!key_const || key_const->isNull())
-        return nullptr;
-
-    DataTypePtr target_unwrapped = removeLowCardinality(target_key_type);
-    Field converted = tryConvertFieldToTypeExact(
-        key_const->getValue(), *target_unwrapped, removeLowCardinality(key_const->getResultType()).get());
-    if (converted.isNull())
-        return nullptr;
-
-    auto col = target_key_type->createColumnConst(1, converted);
-    const auto * col_const = col ? typeid_cast<const ColumnConst *>(col.get()) : nullptr;
-    if (!col_const || !columnMatchesType(*col, *target_key_type))
-    {
-        QueryTreeNodePtr scalar = std::make_shared<ConstantNode>(std::move(converted), target_unwrapped);
-        if (!target_key_type->equals(*target_unwrapped))
-            scalar = buildCastFunction(scalar, target_key_type, context, true);
-        return preserveNonDeterminismIfConstant(std::move(scalar), key_const->isDeterministic(), key_expr);
-    }
-
-    return std::make_shared<ConstantNode>(
-        ConstantValue{col_const->getPtr(), target_key_type},
-        key_const->isDeterministic() ? nullptr : key_expr,
-        key_const->isDeterministic());
 }
 
 QueryTreeNodePtr convertConditionToNonNullableUInt8(
@@ -810,17 +773,8 @@ QueryTreeNodePtr buildBaseMapAccess(
     MapAccessKind kind,
     const PushdownContext & ctx)
 {
-    auto map_key_type = getMapKeyTypeOrNull(map_expr);
-    auto map_val_type = getMapValueTypeOrNull(map_expr);
-    if (!map_key_type || !map_val_type || isNothingOrNullableNothing(map_key_type) || isNothingOrNullableNothing(map_val_type))
-        return nullptr;
-
-    QueryTreeNodePtr key_arg = convertConstKeyToTargetType(key_expr, map_key_type, ctx.query_context);
-    if (!key_arg)
-        return nullptr;
-
     const String fn_name = (kind == MapAccessKind::ArrayElement) ? "arrayElement" : "mapContainsKey";
-    QueryTreeNodePtr res = createResolvedFunction(ctx.query_context, fn_name, {map_expr->clone(), std::move(key_arg)});
+    QueryTreeNodePtr res = createResolvedFunction(ctx.query_context, fn_name, {map_expr->clone(), key_expr->clone()});
     if (map_expr->getNodeType() == QueryTreeNodeType::CONSTANT)
         res = tryFoldResolvedFunction(res, ctx.fold_cfg);
     return res;
@@ -838,7 +792,9 @@ QueryTreeNodePtr tryPushMapAccess(
 
     auto map_key_type = getMapKeyTypeOrNull(map_expr);
     auto value_type = getMapValueTypeOrNull(map_expr);
-    if (!map_key_type || !value_type)
+    /// A cast can change lookup and membership semantics even when the value fits.
+    /// For example, converting `String` to `FixedString` pads a short lookup key with zeros.
+    if (!map_key_type || !value_type || !key_expr->getResultType()->equals(*map_key_type))
         return nullptr;
 
     /// A map with `Nullable(Nothing)` values can still contain keys.
@@ -904,10 +860,6 @@ QueryTreeNodePtr tryPushMapAccess(
         if (args.empty())
             return (kind == MapAccessKind::ContainsKey) ? makeConstUInt8(false) : makeMapDefaultConstant(value_type);
 
-        QueryTreeNodePtr key_arg = convertConstKeyToTargetType(key_expr, map_key_type, ctx.query_context);
-        if (!key_arg)
-            return nullptr;
-
         if (kind == MapAccessKind::ContainsKey)
         {
             QueryTreeNodes eq_nodes;
@@ -916,7 +868,7 @@ QueryTreeNodePtr tryPushMapAccess(
             {
                 if (!args[i]->getResultType()->equals(*map_key_type))
                     return nullptr;
-                eq_nodes.push_back(createResolvedFunction(ctx.query_context, "equals", {key_arg->clone(), args[i]->clone()}));
+                eq_nodes.push_back(createResolvedFunction(ctx.query_context, "equals", {key_expr->clone(), args[i]->clone()}));
             }
 
             QueryTreeNodePtr result = (eq_nodes.size() == 1)
@@ -935,7 +887,7 @@ QueryTreeNodePtr tryPushMapAccess(
             if (!args[i]->getResultType()->equals(*map_key_type))
                 return nullptr;
             QueryTreeNodePtr v_i = castResultIfNeeded(args[i + 1]->clone(), value_type, ctx.query_context, ctx.fold_cfg);
-            multi_if_args.push_back(createResolvedFunction(ctx.query_context, "equals", {key_arg->clone(), args[i]->clone()}));
+            multi_if_args.push_back(createResolvedFunction(ctx.query_context, "equals", {key_expr->clone(), args[i]->clone()}));
             multi_if_args.push_back(std::move(v_i));
         }
         multi_if_args.push_back(makeMapDefaultConstant(value_type));
@@ -957,17 +909,13 @@ QueryTreeNodePtr tryPushMapAccess(
             const auto & pred = lambda->getExpression();
             const auto & inner_map = args[1];
 
-            QueryTreeNodePtr key_arg = convertConstKeyToTargetType(key_expr, map_key_type, ctx.query_context);
-            if (!key_arg)
-                return nullptr;
-
             /// With duplicate keys a value predicate can discard the first match and keep a later one.
             if (referencesLambdaParam(pred, lambda_args_ptr, v_name))
                 return nullptr;
 
             ctx.applied_rule = true;
             QueryTreeNodePtr pred_k = substituteAndFoldExpr(
-                pred, lambda_args_ptr, k_name, key_arg, nullptr, {}, nullptr, ctx.query_context, ctx.fold_cfg);
+                pred, lambda_args_ptr, k_name, key_expr, nullptr, {}, nullptr, ctx.query_context, ctx.fold_cfg);
             pred_k = convertConditionToNonNullableUInt8(std::move(pred_k), ctx.query_context, ctx.fold_cfg);
             const bool pred_det = isExprDeterministic(pred_k);
 
@@ -980,10 +928,10 @@ QueryTreeNodePtr tryPushMapAccess(
                     return makeMapDefaultConstant(value_type, pred_det, pred_k);
                 }
                 return preserveNonDeterminismIfConstant(
-                    tryPushMapAccess(inner_map, key_arg, kind, ctx, depth + 1), pred_det, pred_k);
+                    tryPushMapAccess(inner_map, key_expr, kind, ctx, depth + 1), pred_det, pred_k);
             }
 
-            QueryTreeNodePtr inner_res = tryPushMapAccess(inner_map, key_arg, kind, ctx, depth + 1);
+            QueryTreeNodePtr inner_res = tryPushMapAccess(inner_map, key_expr, kind, ctx, depth + 1);
             if (!inner_res)
                 return nullptr;
 
@@ -1019,10 +967,6 @@ QueryTreeNodePtr tryPushMapAccess(
             const auto & out_v = tuple_fn->getArguments().getNodes()[1];
             const auto & inner_map = args[1];
 
-            QueryTreeNodePtr key_arg = convertConstKeyToTargetType(key_expr, map_key_type, ctx.query_context);
-            if (!key_arg)
-                return nullptr;
-
             auto inner_key_type = getMapKeyTypeOrNull(inner_map);
             if (isLambdaParamNode(out_k, lambda_args_ptr, k_name) && inner_key_type && inner_key_type->equals(*map_key_type))
             {
@@ -1032,23 +976,23 @@ QueryTreeNodePtr tryPushMapAccess(
 
                 ctx.applied_rule = true;
                 if (kind == MapAccessKind::ContainsKey)
-                    return tryPushMapAccess(inner_map, key_arg, MapAccessKind::ContainsKey, ctx, depth + 1);
+                    return tryPushMapAccess(inner_map, key_expr, MapAccessKind::ContainsKey, ctx, depth + 1);
 
                 QueryTreeNodePtr out_v_k = substituteAndFoldExpr(
-                    out_v, lambda_args_ptr, k_name, key_arg, nullptr, {}, nullptr, ctx.query_context, ctx.fold_cfg);
+                    out_v, lambda_args_ptr, k_name, key_expr, nullptr, {}, nullptr, ctx.query_context, ctx.fold_cfg);
 
                 if (isLambdaParamNode(out_v_k, lambda_args_ptr, v_name))
                 {
                     auto eff_val_type = getMapValueTypeOrNull(inner_map);
                     if (!eff_val_type || !eff_val_type->equals(*value_type))
                         return buildBaseMapAccess(map_expr, key_expr, kind, ctx);
-                    return tryPushMapAccess(inner_map, key_arg, MapAccessKind::ArrayElement, ctx, depth + 1);
+                    return tryPushMapAccess(inner_map, key_expr, MapAccessKind::ArrayElement, ctx, depth + 1);
                 }
 
                 if (isDefaultConstantForType(out_v_k, value_type))
                     return out_v_k;
 
-                QueryTreeNodePtr inner_has = tryPushMapAccess(inner_map, key_arg, MapAccessKind::ContainsKey, ctx, depth + 1);
+                QueryTreeNodePtr inner_has = tryPushMapAccess(inner_map, key_expr, MapAccessKind::ContainsKey, ctx, depth + 1);
                 if (!inner_has)
                     return nullptr;
                 if (auto has_const = tryCollapseCondition(inner_has, ctx.fold_cfg); has_const && !*has_const)
@@ -1058,7 +1002,7 @@ QueryTreeNodePtr tryPushMapAccess(
                 if (referencesLambdaParam(out_v_k, lambda_args_ptr, v_name))
                 {
                     QueryTreeNodePtr inner_val = tryPushMapAccess(
-                        inner_map, key_arg, MapAccessKind::ArrayElement, ctx, depth + 1);
+                        inner_map, key_expr, MapAccessKind::ArrayElement, ctx, depth + 1);
                     if (!inner_val)
                         return nullptr;
                     out_v_final = substituteAndFoldExpr(
