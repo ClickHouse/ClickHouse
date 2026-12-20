@@ -476,7 +476,7 @@ public:
     SQLClusterMetadataStorageEncrypted(ContextPtr context_, const std::string & path_)
         : BaseMetadataStorage(context_, path_)
     {
-        const auto & config = BaseMetadataStorage::getContext()->getConfigRef();
+        const auto & config = BaseMetadataStorage::getContext()->getConfigRefSlow();
         auto key_hex = config.getString("cluster_metadata.key_hex", "");
         try
         {
@@ -674,7 +674,7 @@ bool SQLClusterMetadataStorage::waitUpdate()
     if (!storage->isReplicated())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Periodic updates are not supported");
 
-    const auto & config = Context::getGlobalContextInstance()->getConfigRef();
+    const auto & config = Context::getGlobalContextInstance()->getConfigRefSlow();
     const size_t timeout = config.getUInt(cluster_metadata_config_path + ".update_timeout_ms", 5000);
 
     return storage->waitUpdate(timeout);
@@ -687,7 +687,7 @@ void SQLClusterMetadataStorage::commitReload() const
 
 std::unique_ptr<SQLClusterMetadataStorage> SQLClusterMetadataStorage::create(const ContextPtr & context_)
 {
-    const auto & config = context_->getConfigRef();
+    const auto & config = context_->getConfigRefSlow();
     const auto storage_type = config.getString(cluster_metadata_config_path + ".type", "local");
 
     if (storage_type == "local" || storage_type == "local_encrypted")

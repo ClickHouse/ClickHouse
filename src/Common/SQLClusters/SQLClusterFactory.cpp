@@ -508,7 +508,7 @@ ClusterPtr SQLClusterFactory::materializeCluster(
     const String cluster_prefix = "cluster." + query.cluster_name;
 
     /// `Cluster::Address` takes the default replica port and detects local replicas by the listener ports of this server.
-    const auto & server_config = context->getConfigRef();
+    const auto & server_config = context->getConfigRefSlow();
     for (const char * port_key : {"tcp_port", "tcp_port_secure"})
     {
         if (server_config.has(port_key))
@@ -857,7 +857,7 @@ void SQLClusterFactory::createFromSQL(const ASTCreateSQLClusterQuery & query)
     auto & resolved_query = resolved_ast->as<ASTCreateSQLClusterQuery &>();
     auto & resolved_definition = resolved_query.definition->as<ASTSQLClusterDefinition &>();
     normalizeSQLClusterBooleanProperties(resolved_definition);
-    resolveOmittedPorts(resolved_definition, context->getConfigRef(), query.cluster_name);
+    resolveOmittedPorts(resolved_definition, context->getConfigRefSlow(), query.cluster_name);
 
     /// Build the in-memory cluster first, then persist, as named collections and handlers do.
     /// A definition that `materializeCluster` rejects (missing `host`, invalid `weight`, ...)
@@ -935,7 +935,7 @@ void SQLClusterFactory::alterFromSQL(const ASTAlterSQLClusterQuery & query)
     validateSQLClusterDefinition(create_query.definition->as<const ASTSQLClusterDefinition &>());
     auto & alter_definition = create_query.definition->as<ASTSQLClusterDefinition &>();
     normalizeSQLClusterBooleanProperties(alter_definition);
-    resolveOmittedPorts(alter_definition, context->getConfigRef(), query.cluster_name);
+    resolveOmittedPorts(alter_definition, context->getConfigRefSlow(), query.cluster_name);
 
     auto create_statement = create_query.formatWithSecretsOneLine();
     auto cluster = materializeCluster(create_query, context, create_statement);
