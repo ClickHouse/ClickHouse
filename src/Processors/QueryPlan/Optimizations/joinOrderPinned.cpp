@@ -189,6 +189,30 @@ VectorWithMemoryTracking<String> leafNames(const OrderNode & node)
     return names;
 }
 
+/// The column name without the table prefix of the query: `__table6.c_customer_sk` -> `c_customer_sk`.
+String unqualifiedColumnName(const String & name)
+{
+    const size_t dot = name.find('.');
+    return name.starts_with("__table") && dot != String::npos ? name.substr(dot + 1) : name;
+}
+
+/// The imported statistics under the column names of the local relation. Copies of one table in a query (the arms of
+/// `INTERSECT`, a CTE used twice) have the same content but other prefixes, so a copy can take another copy's estimate.
+UnorderedMapWithMemoryTracking<String, ColumnStats> toLocalColumnNames(
+    const UnorderedMapWithMemoryTracking<String, ColumnStats> & imported, const UnorderedMapWithMemoryTracking<String, ColumnStats> & local)
+{
+    UnorderedMapWithMemoryTracking<String, String> local_names;
+    for (const auto & [name, _] : local)
+        local_names.emplace(unqualifiedColumnName(name), name);
+    UnorderedMapWithMemoryTracking<String, ColumnStats> result;
+    for (const auto & [name, column] : imported)
+    {
+        const auto it = local_names.find(unqualifiedColumnName(name));
+        result.emplace(it == local_names.end() ? name : it->second, column);
+    }
+    return result;
+}
+
 String leafKey(const VectorWithMemoryTracking<String> & names)
 {
     return fmt::format("{}", fmt::join(names, "\n"));
@@ -340,7 +364,7 @@ void applyImportedRelationStatistics(QueryGraph & query_graph, const VectorWithM
             if (relation.hash && (index >= relation_hashes.size() || relation_hashes[index] != relation.hash))
                 continue;
             stats.estimated_rows = relation.stats.estimated_rows;
-            stats.column_stats = relation.stats.column_stats;
+            stats.column_stats = toLocalColumnNames(relation.stats.column_stats, stats.column_stats);
             stats.source = relation.stats.source;
             stats.imprecise_estimate = relation.stats.imprecise_estimate;
             stats.rows_exact = relation.stats.rows_exact;
