@@ -230,11 +230,29 @@ void HTTPRequest::setEndpoint(const String & endpoint)
     UInt16 default_port = scheme == "https" ? 443 : 80;
     port = uri.getPort() == default_port ? 0 : uri.getPort();
 
+    /// The path and the query string of the endpoint are kept as they are: a service behind a proxy
+    /// can be routed by them, such as `https://proxy/glue/?tenant=demo`. The AWS SDK kept them too.
     path = encodePath(uri.getPath());
-    while (path.ends_with('/'))
-        path.pop_back();
     if (path.empty())
         path = "/";
+
+    query.clear();
+    for (std::string_view rest = uri.getRawQuery(); !rest.empty();)
+    {
+        size_t ampersand = rest.find('&');
+        std::string_view parameter = rest.substr(0, ampersand);
+        if (!parameter.empty())
+        {
+            size_t equals = parameter.find('=');
+            if (equals == std::string_view::npos)
+                query[decodeURIComponent(parameter)] = std::nullopt;
+            else
+                query[decodeURIComponent(parameter.substr(0, equals))] = decodeURIComponent(parameter.substr(equals + 1));
+        }
+        if (ampersand == std::string_view::npos)
+            break;
+        rest.remove_prefix(ampersand + 1);
+    }
 }
 
 void HTTPRequest::setHeader(std::string_view name, String value)

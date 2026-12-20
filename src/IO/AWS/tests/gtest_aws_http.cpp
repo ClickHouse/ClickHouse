@@ -167,11 +167,22 @@ TEST(AWSHTTP, SetEndpoint)
         EXPECT_EQ(request.getURL(), "http://localhost:9000/");
     }
     {
-        /// The slashes at the end are dropped: the path of the request is appended to the path of the endpoint.
+        /// The path is kept as it is, with the slashes at the end: a service behind a proxy can be routed by it.
         AWS::HTTPRequest request;
         request.setEndpoint("http://127.0.0.1:9000/root/data//");
         EXPECT_EQ(request.host, "127.0.0.1");
-        EXPECT_EQ(request.path, "/root/data");
+        EXPECT_EQ(request.path, "/root/data//");
+    }
+    {
+        /// The query string is kept too.
+        AWS::HTTPRequest request;
+        request.setEndpoint("http://127.0.0.1:9000/glue/?tenant=demo&a%20b=c%2Fd&flag");
+        EXPECT_EQ(request.path, "/glue/");
+        ASSERT_EQ(request.query.size(), 3u);
+        EXPECT_EQ(request.query.at("tenant"), "demo");
+        EXPECT_EQ(request.query.at("a b"), "c/d");
+        EXPECT_EQ(request.query.at("flag"), std::nullopt);
+        EXPECT_EQ(request.getTarget(), "/glue/?a%20b=c%2Fd&flag&tenant=demo");
     }
     {
         AWS::HTTPRequest request;

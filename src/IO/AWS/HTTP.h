@@ -114,7 +114,7 @@ struct HTTPRequest
     std::shared_ptr<SeekableReadBuffer> body;
     size_t body_size = 0;
 
-    /// Sets the scheme, the host, the port and the path from a URL such as `https://host:8443/prefix`.
+    /// Sets the scheme, the host, the port, the path and the query from a URL such as `https://host:8443/prefix?a=b`.
     void setEndpoint(const String & endpoint);
 
     void setHeader(std::string_view name, String value);
