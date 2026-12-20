@@ -4050,6 +4050,9 @@ static BlockIO executeQueryImpl(
 
         /// Hold element of process list till end of query execution.
         res.process_list_entries.push_back(process_list_entry);
+        /// The first entry belongs to the query whose pipeline is returned: the wrapped query under `EXECUTE AS`.
+        if (const auto & entry = res.process_list_entries.front())
+            result_details.query_status = entry->getQueryStatus();
 
         if (query_plan)
         {

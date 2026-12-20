@@ -77,6 +77,8 @@ void WriteBufferFromHTTPServerResponse::writeHeaderProgress()
 
 QueryStatusPtr WriteBufferFromHTTPServerResponse::getQueryStatus() const
 {
+    if (auto status = query_status.lock())
+        return status;
     if (auto context = progress_context.lock())
         return context->getProcessListElementSafe();
     return {};
@@ -118,10 +120,10 @@ void WriteBufferFromHTTPServerResponse::finishSendHeaders()
     response.set("X-ClickHouse-Exception-Tag", exception_tag);
 
     /// A shard can be skipped after the last progress update, so the numbers are taken when the headers are sent.
-    if (auto query_status = getQueryStatus())
+    if (auto status = getQueryStatus())
     {
-        if (auto skipped_shards = query_status->getSkippedShards())
-            response.set("X-ClickHouse-Skipped-Shards", fmt::format("{}/{}", skipped_shards, query_status->getShards()));
+        if (auto skipped_shards = status->getSkippedShards())
+            response.set("X-ClickHouse-Skipped-Shards", fmt::format("{}/{}", skipped_shards, status->getShards()));
     }
 
     writeHeaderSummary();

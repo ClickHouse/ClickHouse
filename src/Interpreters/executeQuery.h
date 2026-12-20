@@ -27,10 +27,13 @@ struct QueryStatusInfo;
 struct QueryPlanAndSets;
 struct Settings;
 struct Map;
+class QueryStatus;
 
 struct QueryResultDetails
 {
     String query_id;
+    /// May be null. The HTTP handler reads X-ClickHouse-Skipped-Shards from it.
+    std::weak_ptr<QueryStatus> query_status = {};
     std::optional<String> content_type = {};
     std::optional<String> format = {};
     std::optional<String> timezone = {};

@@ -40,6 +40,13 @@ public:
     /// Writes progress in repeating HTTP headers.
     void onProgress(const Progress & progress, ContextPtr context);
 
+    /// The status to read X-ClickHouse-Skipped-Shards from; takes precedence over the one of the context onProgress() sees.
+    void setQueryStatus(std::shared_ptr<QueryStatus> status)
+    {
+        std::lock_guard lock(mutex);
+        query_status = std::move(status);
+    }
+
     /// Turn CORS on or off.
     /// The setting has any effect only if HTTP headers haven't been sent yet.
     void addHeaderCORS(bool enable_cors)
@@ -109,8 +116,10 @@ private:
     bool headers_finished_sending = false;    /// If true, you could not add any headers.
 
     Progress accumulated_progress;
-    /// The query context seen by the progress callback; X-ClickHouse-Skipped-Shards is read from it.
+    /// The query context seen by the progress callback: the default to read X-ClickHouse-Skipped-Shards from.
     std::weak_ptr<const Context> progress_context;
+    /// Set by the handler when that context is not enough: `EXECUTE AS` runs the wrapped query under a status of its own.
+    std::weak_ptr<QueryStatus> query_status;
     bool send_progress = false;
     size_t send_progress_interval_ms = 100;
     Stopwatch progress_watch;

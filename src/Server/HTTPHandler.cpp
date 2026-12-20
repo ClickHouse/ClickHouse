@@ -1374,6 +1374,10 @@ void HTTPHandler::processQuery(
     {
         response.add("X-ClickHouse-Query-Id", details.query_id);
 
+        /// The wrapped query of `EXECUTE AS` counts the shards it skipped on a status of its own
+        if (auto status = details.query_status.lock())
+            used_output.out_holder->setQueryStatus(status);
+
         if (details.framed)
             used_output.framed = true;
 
