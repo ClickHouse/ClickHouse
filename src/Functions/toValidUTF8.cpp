@@ -4,6 +4,7 @@
 #include <IO/WriteBufferFromVector.h>
 #include <IO/WriteHelpers.h>
 #include <IO/writeValidUTF8.h>
+#include <Common/HashTable/Hash.h>
 #include <Common/isValidUTF8.h>
 
 #include <cstring>
@@ -96,7 +97,8 @@ struct ToValidUTF8Impl
                 by_row = true;
                 for (size_t k = 0; by_row && k < 64; ++k)
                 {
-                    const size_t i = row + k * step;
+                    /// A pseudo-random row of each 1/64 of the span: a fixed stride would oversample periodic invalid rows.
+                    const size_t i = row + k * step + intHash64(k) % step;
                     size_t non_ascii = 0;
                     for (size_t j = row_begin(i); j < offsets[i]; ++j)
                         non_ascii += static_cast<UInt8>(chars[j]) >> 7;
