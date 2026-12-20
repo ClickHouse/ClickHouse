@@ -11,6 +11,7 @@
 
 #    pragma clang diagnostic pop
 
+#    include <algorithm>
 #    include <cmath>
 #    include <limits>
 #    include <Columns/ColumnArray.h>
@@ -120,6 +121,14 @@ public:
             return true;
         }
 
+        // FFT round-off can produce nonzero magnitudes even for a constant series.
+        const T first = src_vec[start];
+        if (std::isfinite(first) && std::all_of(src_vec.begin() + start + 1, src_vec.begin() + end, [first](T value) { return value == first; }))
+        {
+            period = 0;
+            return true;
+        }
+
         VectorWithMemoryTracking<Float64> src;
         src.reserve(len);
         for (size_t i = start; i < end; ++i)
@@ -152,8 +161,6 @@ public:
             }
         }
 
-        // In case all FFT values are zero, it means the input signal is flat.
-        // It implies the period of the series should be 0.
         if (max_mag == 0)
         {
             period = 0;
