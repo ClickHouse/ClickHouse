@@ -679,10 +679,10 @@ void PostgreSQLReplicationHandler::finishInterruptedDetaches(pqxx::nontransactio
         const StorageID nested_table_id(current_database_name, table_name);
         if (DatabaseCatalog::instance().tryGetTable(nested_table_id, nested_context))
         {
-            /// The drop query is executed in a copy of the first context, which must be internal too: otherwise the
+            /// The drop query is executed in a copy of this context, which must be internal: otherwise the
             /// database does not find the nested table of a table that it does not replicate.
             InterpreterDropQuery::executeDropQuery(
-                ASTDropQuery::Kind::Drop, nested_context, nested_context, nested_table_id,
+                ASTDropQuery::Kind::Drop, nested_context, nested_table_id,
                 /* sync */ true, /* ignore_sync_setting */ true);
         }
 
@@ -717,7 +717,7 @@ void PostgreSQLReplicationHandler::dropNestedTable(StorageMaterializedPostgreSQL
         drop_context->setSetting("check_table_dependencies", false);
         drop_context->setSetting("check_referential_table_dependencies", false);
         InterpreterDropQuery::executeDropQuery(
-            ASTDropQuery::Kind::Drop, getContext(), drop_context,
+            ASTDropQuery::Kind::Drop, drop_context,
             materialized_storage->getNestedStorageID(), /* sync */ true, /* ignore_sync_setting */ true);
     }
 
@@ -1460,10 +1460,10 @@ void PostgreSQLReplicationHandler::startSynchronization(bool throw_on_error)
             {
                 LOG_INFO(log, "Table {}.{} is not replicated, but has a nested table left by an interrupted `ATTACH TABLE`, "
                          "it will be dropped", postgres_database, table_name);
-                /// The drop query is executed in a copy of the first context, which must be internal too: otherwise the
+                /// The drop query is executed in a copy of this context, which must be internal: otherwise the
                 /// database does not find the nested table of a table that it does not replicate.
                 InterpreterDropQuery::executeDropQuery(
-                    ASTDropQuery::Kind::Drop, nested_context, nested_context, nested_table_id,
+                    ASTDropQuery::Kind::Drop, nested_context, nested_table_id,
                     /* sync */ true, /* ignore_sync_setting */ true);
             }
 
