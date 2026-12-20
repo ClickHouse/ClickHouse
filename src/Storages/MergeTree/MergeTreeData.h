@@ -1526,14 +1526,6 @@ public:
         return std::max(max_source_level, max_active_part_level_of_previous_engines) + 1;
     }
 
-    /// The level for a part that is attached from the `detached` directory, by its level there.
-    /// The fact that the part is merged is kept only if its level proves it, see `max_part_level_of_previous_engines`.
-    [[nodiscard]] UInt32 getLevelForAttachedPart(UInt32 detached_part_level) const
-    {
-        const bool keep_non_zero_level = merging_params.mode != MergingParams::Ordinary;
-        return (keep_non_zero_level && detached_part_level > max_part_level_of_previous_engines) ? getLevelForMergedPart(0) : 0;
-    }
-
     /// Level for a part adopted from `source_data` (ATTACH/REPLACE PARTITION FROM, CLONE AS,
     /// MOVE PARTITION TO TABLE). Preserve the fact that the part is merged only when the source table
     /// merged it by its current engine and this table merges parts identically; otherwise reset to 0
@@ -2113,7 +2105,7 @@ protected:
     /// compared with. It is equal to `max_part_level_of_previous_engines`, or it is zero if no active part can
     /// have a level of a previous engine. The latter is so after `SYSTEM RESTORE REPLICA` of a table that was
     /// converted to a replicated one: every part was moved to the `detached` directory, and the parts that are
-    /// attached from there get their levels from `getLevelForAttachedPart`. The names of the parts of a
+    /// attached from there get level zero. The names of the parts of a
     /// replicated table are the same on all replicas, and the other replicas know nothing about the previous
     /// engines of this one, so such a table must not keep levels that only this replica can interpret.
     /// It is set while the parts are loaded and does not change afterwards: what `SYSTEM RESTORE REPLICA`

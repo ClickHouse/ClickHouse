@@ -2,7 +2,6 @@
 final	2	700
 final, no merge across partitions	2	700
 merged	2	700
-skipped	1
 -- A backup of a table whose engine was changed
 restored, pending	ReplacingMergeTree
 restored, pending, plain	2	300

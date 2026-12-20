@@ -33,14 +33,6 @@ SELECT 'final, no merge across partitions', count(), sum(v) FROM t_levels_detach
 OPTIMIZE TABLE t_levels_detached PARTITION 1 FINAL SETTINGS optimize_skip_merged_partitions = 1;
 SELECT 'merged', count(), sum(v) FROM t_levels_detached;
 
--- A part that the new engine has merged keeps being merged after DETACH and ATTACH.
-ALTER TABLE t_levels_detached DETACH PARTITION 1;
-ALTER TABLE t_levels_detached ATTACH PARTITION 1;
-CREATE TEMPORARY TABLE parts_before AS SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 't_levels_detached' AND active;
-OPTIMIZE TABLE t_levels_detached PARTITION 1 FINAL SETTINGS optimize_skip_merged_partitions = 1;
-SELECT 'skipped', (SELECT arraySort(groupArray(name)) FROM parts_before) = (SELECT arraySort(groupArray(name)) FROM system.parts WHERE database = currentDatabase() AND table = 't_levels_detached' AND active);
-DROP TABLE parts_before;
-
 DROP TABLE t_levels_detached;
 
 SELECT '-- A backup of a table whose engine was changed';

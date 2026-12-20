@@ -60,7 +60,7 @@ $CLICKHOUSE_CLIENT --query "SELECT 'FINAL', count() FROM t_converted FINAL"
 
 $CLICKHOUSE_CLIENT --query "SYSTEM RESTORE REPLICA t_converted"
 
-# The part of the previous engine comes back with level 0, the part that is merged by the new engine with level 1.
+# Every part comes back with level 0, also the one that the new engine has merged.
 parts "restored" t_converted
 $CLICKHOUSE_CLIENT --query "SELECT 'FINAL', count() FROM t_converted FINAL"
 
