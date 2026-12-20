@@ -17,6 +17,10 @@ ${CLICKHOUSE_CLIENT} -m --query "
     DROP TABLE IF EXISTS t_set;
     DROP TABLE IF EXISTS t_set_alias;
     DROP TABLE IF EXISTS t_src;
+    DROP TABLE IF EXISTS t_arr_mt_alias;
+    DROP TABLE IF EXISTS t_arr_mt;
+    DROP TABLE IF EXISTS t_arr_set_alias;
+    DROP TABLE IF EXISTS t_arr_set;
 
     CREATE TABLE t_set (a UInt8, b UInt8) ENGINE = Set;
     INSERT INTO t_set VALUES (1, 2);
@@ -137,7 +141,28 @@ ${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY ${policy} ON ${CLICKHOUSE_DATABASE
 echo "No row policy"
 run_mutation
 
+# Whether the target of an alias is a `Set` table changes the query tree, so an alias whose target the
+# user may not see is refused before the target is looked up, whatever its engine, as a read through it is.
 ${CLICKHOUSE_CLIENT} -m --query "
+    CREATE TABLE t_arr_set (arr Array(UInt8)) ENGINE = Set;
+    CREATE TABLE t_arr_set_alias ENGINE = Alias('t_arr_set');
+    CREATE TABLE t_arr_mt (arr Array(UInt8)) ENGINE = MergeTree ORDER BY tuple();
+    CREATE TABLE t_arr_mt_alias ENGINE = Alias('t_arr_mt');
+    GRANT SELECT ON ${CLICKHOUSE_DATABASE}.t_arr_set_alias TO ${user};
+    GRANT SELECT ON ${CLICKHOUSE_DATABASE}.t_arr_mt_alias TO ${user};
+"
+echo "Alias to an array table granted, target not granted"
+for alias in t_arr_set_alias t_arr_mt_alias; do
+    echo "  EXPLAIN QUERY TREE through ${alias}"
+    ${CLICKHOUSE_CLIENT} --user="${user}" --query "EXPLAIN QUERY TREE SELECT 2 IN ${alias}" 2>&1 \
+        | grep -oE "ACCESS_DENIED" | uniq
+done
+
+${CLICKHOUSE_CLIENT} -m --query "
+    DROP TABLE t_arr_mt_alias;
+    DROP TABLE t_arr_mt;
+    DROP TABLE t_arr_set_alias;
+    DROP TABLE t_arr_set;
     DROP TABLE t_src;
     DROP TABLE t_set_alias;
     DROP TABLE t_set;

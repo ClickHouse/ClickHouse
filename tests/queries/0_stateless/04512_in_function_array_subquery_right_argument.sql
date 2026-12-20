@@ -161,5 +161,15 @@ CREATE TABLE t_04512_set_alias ENGINE = Alias('t_04512_set');
 SELECT [1, 2, 3] IN t_04512_set_alias AS alias_row_present, [9, 9] IN t_04512_set_alias AS alias_row_absent;
 SELECT 2 IN t_04512_set_alias; -- { serverError TYPE_MISMATCH }
 
+-- `CREATE` refuses an alias of an existing alias, but creating the outer one first gives a chain,
+-- which is resolved to the set as well.
+DROP TABLE IF EXISTS t_04512_set_alias_outer;
+DROP TABLE IF EXISTS t_04512_set_alias_inner;
+CREATE TABLE t_04512_set_alias_outer ENGINE = Alias('t_04512_set_alias_inner');
+CREATE TABLE t_04512_set_alias_inner ENGINE = Alias('t_04512_set');
+SELECT [1, 2, 3] IN t_04512_set_alias_outer AS chain_row_present, [9, 9] IN t_04512_set_alias_outer AS chain_row_absent;
+
+DROP TABLE t_04512_set_alias_outer;
+DROP TABLE t_04512_set_alias_inner;
 DROP TABLE t_04512_set_alias;
 DROP TABLE t_04512_set;

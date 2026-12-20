@@ -109,8 +109,9 @@ private:
 
 /// Returns the underlying `StorageSet`, resolving a chain of `StorageAlias` wrappers, or nullptr.
 /// Shares ownership: through an alias the caller holds only the wrapper, not the target.
-/// A `context` means the set is about to be consumed: every alias is then checked as `checkNoRowPolicy`
-/// checks the target, which the caller still calls. Pass none only to ask whether this is a set-backed table.
+/// With a `context`, each alias needs `SHOW_TABLES` on its target before it is resolved, and if the
+/// chain ends in a set, every alias is checked as `checkNoRowPolicy` checks the target, which the
+/// caller still calls.
 std::shared_ptr<StorageSet> getSetStorageFromTable(const StoragePtr & storage, const ContextPtr & context = nullptr);
 
 }

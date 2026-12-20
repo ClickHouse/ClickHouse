@@ -1,6 +1,7 @@
 #include <base/pathToString.h>
 #include <filesystem>
 #include <optional>
+#include <unordered_set>
 #include <Access/Common/AccessFlags.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Compression/CompressedReadBuffer.h>
@@ -253,41 +254,37 @@ void StorageSet::checkNoRowPolicy(const ContextPtr & context) const
 
 std::shared_ptr<StorageSet> getSetStorageFromTable(const StoragePtr & storage, const ContextPtr & context)
 {
-    /// Resolve first and only then check access: this is called for every table on the right of `IN`,
-    /// so a check while walking would apply set semantics to aliases whose target is not set-backed.
     std::vector<StorageID> alias_ids;
+    std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
     StoragePtr current = storage;
-    std::shared_ptr<StorageSet> storage_set;
 
-    /// Bound the walk so a self-referential or cyclic alias chain cannot loop forever.
-    for (size_t depth = 0; current && depth < 64; ++depth)
+    while (current)
     {
         /// Share ownership with the caller: through an alias the caller holds only the wrapper.
-        storage_set = castStorage<StorageSet>(current, DeferredTable::Load);
-        if (storage_set)
-            break;
+        if (auto storage_set = castStorage<StorageSet>(current, DeferredTable::Load))
+        {
+            /// Each alias on the way is held to what `checkNoRowPolicy` requires of the target.
+            if (context && !alias_ids.empty())
+            {
+                const auto metadata = storage_set->getInMemoryMetadataPtr(context, false);
+                const Names column_names = metadata->getColumns().getNamesOfPhysical();
+                for (const auto & alias_id : alias_ids)
+                    checkSetOperandAccess(alias_id, column_names, context);
+            }
+            return storage_set;
+        }
 
         auto alias = castStorage<StorageAlias>(current, DeferredTable::Load);
-        if (!alias)
+        /// A repeated name means a cyclic chain, which reaches no table.
+        if (!alias || !visited.insert(alias->getStorageID()).second)
             return nullptr;
 
         alias_ids.push_back(alias->getStorageID());
-        current = alias->tryGetTargetTable();
+        /// As in `StorageAlias::read`, a user who may not see the target learns nothing about it.
+        current = context ? alias->getTargetTable(StorageAlias::TargetAccess{context, AccessType::SHOW_TABLES}) : alias->tryGetTargetTable();
     }
 
-    if (!storage_set)
-        return nullptr;
-
-    /// Each alias on the way is held to what `checkNoRowPolicy` requires of the target.
-    if (context && !alias_ids.empty())
-    {
-        const auto metadata = storage_set->getInMemoryMetadataPtr(context, false);
-        const Names column_names = metadata->getColumns().getNamesOfPhysical();
-        for (const auto & alias_id : alias_ids)
-            checkSetOperandAccess(alias_id, column_names, context);
-    }
-
-    return storage_set;
+    return nullptr;
 }
 
 

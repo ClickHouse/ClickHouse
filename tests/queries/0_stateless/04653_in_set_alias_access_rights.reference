@@ -58,3 +58,8 @@ ACCESS_DENIED
 No row policy
   mutation
 1
+Alias to an array table granted, target not granted
+  EXPLAIN QUERY TREE through t_arr_set_alias
+ACCESS_DENIED
+  EXPLAIN QUERY TREE through t_arr_mt_alias
+ACCESS_DENIED

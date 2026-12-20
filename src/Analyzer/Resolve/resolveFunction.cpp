@@ -2664,7 +2664,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             ///
             /// Any other table with a single `Array` column one dimension deeper than the left
             /// argument is flattened to the set of that array's elements.
-            if (!getSetStorageFromTable(table_node->getStorage()))
+            if (!getSetStorageFromTable(table_node->getStorage(), scope.context))
                 flattenArrayTableExpressionOnRightOfIn(in_second_argument, in_first_argument, table_node->getStorageSnapshot(), scope.context);
         }
         else if (table_function_node)
