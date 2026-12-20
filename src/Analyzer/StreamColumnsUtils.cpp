@@ -17,6 +17,8 @@
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
 
+#include <algorithm>
+
 namespace DB
 {
 
@@ -146,6 +148,16 @@ WindowSettingsPtr tryGetWindowSettings(const TableExpressionNodePtr & table_expr
         return tryGetWindowSettingsOfFirst(cross_join_node->getTableExpressions());
 
     return nullptr;
+}
+
+void validateStreamColumnNamesOfSubquery(const TableExpressionNodePtr & subquery_node, const NamesAndTypes & columns)
+{
+    const auto it = std::ranges::find_if(columns, [](const NameAndTypePair & column) { return isStreamColumnName(column.name); });
+    if (it != columns.end() && tryGetStreamColumnSource(subquery_node, StreamColumn::TimeAttribute))
+        throw Exception(ErrorCodes::ILLEGAL_STREAM,
+            "Subquery {} reads a table as a stream with WATERMARK, so it cannot have a column named '{}': this is the name of a stream column",
+            subquery_node->formatASTForErrorMessage(),
+            it->name);
 }
 
 }

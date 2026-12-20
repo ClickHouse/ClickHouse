@@ -20,4 +20,7 @@ std::optional<NameAndTypePair> tryGetStreamColumnSource(const TableExpressionNod
 /// Returns the window of the stream that table_expression reads, or null if it reads no stream with a window.
 WindowSettingsPtr tryGetWindowSettings(const TableExpressionNodePtr & table_expression);
 
+/// Throws if subquery_node, a query or a union whose rows have stream columns, has a column with the name of a stream column.
+void validateStreamColumnNamesOfSubquery(const TableExpressionNodePtr & subquery_node, const NamesAndTypes & columns);
+
 }
