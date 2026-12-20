@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-parallel
 # - no-fasttest: writes and reads Parquet files, needs S3 (MinIO) and Iceberg
+# - no-parallel: checks hits in the server-wide query condition cache, which a concurrent test can clear
 
 # ORDER BY <String column> LIMIT over Parquet skips row groups by the statistics of the sort column
 # also without `use_top_k_dynamic_filtering_for_variable_length_types`, but then without a per-row filter.
@@ -191,7 +192,7 @@ touch -d '2020-01-01 00:00:00' "${USER_FILES_PATH:?}/${CLICKHOUSE_DATABASE}/0533
 # Without parallel replicas, which would read the object storage tables on the replicas: the counters checked below
 # are those of the initial query.
 SETTINGS="use_top_k_dynamic_filtering = 1, query_plan_max_limit_for_top_k_optimization = 10000, max_threads = 1,
-    max_parsing_threads = 1, max_block_size = 65409, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1,
+    max_parsing_threads = 1, max_block_size = 65409, optimize_move_to_prewhere = 1,
     input_format_parquet_filter_push_down = 1, input_format_parquet_preserve_order = 0, enable_parallel_replicas = 0"
 qcc_settings="${SETTINGS}, use_top_k_dynamic_filtering_for_variable_length_types = 0"
 
@@ -220,30 +221,28 @@ reads+="SELECT s FROM t_05339_s3_glob ORDER BY s DESC LIMIT 3 SETTINGS ${SETTING
 ${CLICKHOUSE_CLIENT} --query "${reads}"
 
 # The predicate is false only in row group 8, which holds the largest s, so the read for DESC skips row groups
-# whose rows match it. Another test can drop the cache at any time, hence the attempts, each with a new predicate.
+# whose rows match it.
 declare -A cache_counts
 # $1: table, $2: 1 to also count after a read without use_query_condition_cache_for_top_k
 read_with_query_condition_cache() {
-    local queries="" attempt predicate counts without_cache count correct=1
-    for attempt in 1 2; do
-        predicate="intDiv(v, 1000) != 8 AND v != ${attempt}000000"
+    local queries="" predicate counts without_cache count correct=1
+    predicate="intDiv(v, 1000) != 8 AND v != 1000000"
+    queries+="
+        SELECT s FROM $1 WHERE ${predicate} ORDER BY s DESC LIMIT 3
+            SETTINGS ${qcc_settings}, use_query_condition_cache = 1 FORMAT Null;
+        SELECT count() FROM $1 WHERE ${predicate}
+            SETTINGS ${qcc_settings}, use_query_condition_cache = 1, log_comment = '$1_count';
+        SELECT s FROM $1 WHERE ${predicate} ORDER BY s DESC LIMIT 3
+            SETTINGS ${qcc_settings}, use_query_condition_cache = 1, use_query_condition_cache_for_top_k = 0,
+                log_comment = '$1_topk' FORMAT Null;"
+    if [ "$2" = 1 ]; then
+        predicate="intDiv(v, 1000) != 8 AND v != 1100000"
         queries+="
-            SELECT s FROM $1 WHERE ${predicate} ORDER BY s DESC LIMIT 3
-                SETTINGS ${qcc_settings}, use_query_condition_cache = 1 FORMAT Null;
-            SELECT count() FROM $1 WHERE ${predicate}
-                SETTINGS ${qcc_settings}, use_query_condition_cache = 1, log_comment = '$1_count';
-            SELECT s FROM $1 WHERE ${predicate} ORDER BY s DESC LIMIT 3
-                SETTINGS ${qcc_settings}, use_query_condition_cache = 1, use_query_condition_cache_for_top_k = 0,
-                    log_comment = '$1_topk' FORMAT Null;"
-        if [ "$2" = 1 ]; then
-            predicate="intDiv(v, 1000) != 8 AND v != ${attempt}100000"
-            queries+="
-            SELECT s FROM $1 WHERE ${predicate} ORDER BY s DESC LIMIT 3
-                SETTINGS ${qcc_settings}, use_query_condition_cache = 1, use_query_condition_cache_for_top_k = 0 FORMAT Null;
-            SELECT count() FROM $1 WHERE ${predicate}
-                SETTINGS ${qcc_settings}, use_query_condition_cache = 1, log_comment = '$1_written';"
-        fi
-    done
+        SELECT s FROM $1 WHERE ${predicate} ORDER BY s DESC LIMIT 3
+            SETTINGS ${qcc_settings}, use_query_condition_cache = 1, use_query_condition_cache_for_top_k = 0 FORMAT Null;
+        SELECT count() FROM $1 WHERE ${predicate}
+            SETTINGS ${qcc_settings}, use_query_condition_cache = 1, log_comment = '$1_written';"
+    fi
     counts=$(${CLICKHOUSE_CLIENT} --query "${queries}
         SELECT count() FROM $1 WHERE intDiv(v, 1000) != 8 AND v != 1000000 SETTINGS ${qcc_settings}, use_query_condition_cache = 0")
     without_cache=$(tail -n 1 <<< "${counts}")
