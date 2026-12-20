@@ -15,3 +15,17 @@ It allows to integrate JEMalloc into CMake project.
   This can be done with the following command:
 
       gg JEMALLOC_HAVE_CLOCK_MONOTONIC_COARSE | cut -d: -f1 | xargs sed -i 's@#define JEMALLOC_HAVE_CLOCK_MONOTONIC_COARSE@/* #undef JEMALLOC_HAVE_CLOCK_MONOTONIC_COARSE */@'
+
+- JEMALLOC_HAVE_DLSYM should be disabled, except on FreeBSD
+
+  With it, the background threads find `pthread_create` with `dlsym(RTLD_NEXT)`, which only
+  matters for applications that wrap `pthread_create` (we don't) and for lazy locking, and call
+  it through the returned pointer, which Clang CFI (`ENABLE_CFI`) rejects: the target is outside
+  the binary. Without it, jemalloc calls `pthread_create` directly.
+
+  FreeBSD keeps it: jemalloc forces lazy locking there, which wraps `pthread_create` and needs
+  `dlsym` to find the real one, otherwise every program aborts at the first allocation.
+
+  This can be done with the following command:
+
+      gg '#define JEMALLOC_HAVE_DLSYM' | grep -v freebsd | cut -d: -f1 | xargs sed -i 's@^#define JEMALLOC_HAVE_DLSYM *$@/* #undef JEMALLOC_HAVE_DLSYM */@'

@@ -11,7 +11,6 @@
 #include <Common/FramePointers.h>
 #include <Common/formatIPv6.h>
 #include <Common/DateLUT.h>
-#include <Common/DateLUTImpl.h>
 #include <Common/LocalDate.h>
 #include <Common/LocalDateTime.h>
 #include <Common/transformEndianness.h>
@@ -32,6 +31,7 @@
 #include <Core/Names.h>
 
 #include <IO/IsTriviallySerializable.h>
+#include <IO/PeekableReadBuffer.h>
 #include <IO/ReadBuffer.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/VarInt.h>
@@ -52,6 +52,7 @@ class PeekableReadBuffer;
 namespace ErrorCodes
 {
     extern const int CANNOT_PARSE_DATE;
+    extern const int CANNOT_PARSE_NUMBER;
     extern const int CANNOT_PARSE_BOOL;
     extern const int CANNOT_PARSE_DATETIME;
     extern const int CANNOT_PARSE_UUID;
@@ -75,7 +76,7 @@ inline char parseEscapeSequence(char c)
         case 'b':
             return '\b';
         case 'e':
-            return '\x1B';      /// \e escape sequence is non standard for C and C++ but supported by gcc and clang.
+            return '\x1B';      /// \e escape sequence is non standard for C and C++ but supported by clang.
         case 'f':
             return '\f';
         case 'n':
@@ -287,8 +288,22 @@ inline void assertStringCaseInsensitive(const String & s, ReadBuffer & buf)
   * If true, then check all characters in s and throw exception if it doesn't match.
   * If false, then return false, and leave position in buffer unchanged.
   */
-bool checkStringByFirstCharacterAndAssertTheRest(const char * s, ReadBuffer & buf);
-bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitive(const char * s, ReadBuffer & buf);
+bool checkStringByFirstCharacterAndAssertTheRestSlow(const char * s, ReadBuffer & buf);
+bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitiveSlow(const char * s, ReadBuffer & buf);
+
+inline bool checkStringByFirstCharacterAndAssertTheRest(const char * s, ReadBuffer & buf)
+{
+    if (buf.hasPendingData() && *buf.position() != *s)
+        return false;
+    return checkStringByFirstCharacterAndAssertTheRestSlow(s, buf);
+}
+
+inline bool checkStringByFirstCharacterAndAssertTheRestCaseInsensitive(const char * s, ReadBuffer & buf)
+{
+    if (buf.hasPendingData() && !equalsCaseInsensitive(*s, *buf.position()))
+        return false;
+    return checkStringByFirstCharacterAndAssertTheRestCaseInsensitiveSlow(s, buf);
+}
 
 inline bool checkStringByFirstCharacterAndAssertTheRest(const String & s, ReadBuffer & buf)
 {
@@ -530,7 +545,7 @@ struct NullOutput
     void append(const char *) {}
     void append(const char *, const char *) {}
     void push_back(char) {} /// NOLINT
-    size_t size() const { return 0; }
+    [[nodiscard]] size_t size() const { return 0; }
 };
 
 template <typename ReturnType>
@@ -1033,13 +1048,101 @@ inline ReturnType readDateTimeTextImpl(time_t & datetime, ReadBuffer & buf, cons
     return readDateTimeTextFallback<ReturnType, dt64_mode>(datetime, buf, date_lut, allowed_date_delimiters, allowed_time_delimiters, saturate_on_overflow);
 }
 
-/** In hhh:mm:ss format, according to specified time zone.
-  * As an exception, also supported parsing of unix timestamp in form of decimal number.
-  */
 template <typename ReturnType = void, bool t64_mode = false>
 inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLUTImpl & date_lut,
                                     const char * allowed_date_delimiters = nullptr,
-                                    const char * allowed_time_delimiters = nullptr)
+                                    const char * allowed_time_delimiters = nullptr);
+
+/// The value is cut off by the end of the buffer, so copy it and parse the copy. Out of line to keep the in-buffer path small.
+template <typename ReturnType, bool t64_mode>
+NO_INLINE ReturnType readTimeTextSplit(time_t & time, ReadBuffer & buf, int negative_multiplier, const DateLUTImpl & date_lut,
+                             const char * allowed_date_delimiters, const char * allowed_time_delimiters)
+{
+    static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
+
+    /// Look ahead past the buffer end, then consume only what the value takes, as if it were all in the buffer.
+    if (auto * peekable = dynamic_cast<PeekableReadBuffer *>(&buf))
+    {
+        PeekableReadBufferCheckpoint checkpoint(*peekable);
+        char lookahead[9];
+        size_t lookahead_size = 0;
+        while (lookahead_size < sizeof(lookahead) && !peekable->eof()
+            && (isNumericASCII(*peekable->position()) || isSymbolIn(*peekable->position(), allowed_time_delimiters)))
+        {
+            lookahead[lookahead_size] = *peekable->position();
+            ++lookahead_size;
+            ++peekable->position();
+        }
+        peekable->rollbackToCheckpoint();
+
+        ReadBufferFromMemory lookahead_buf(lookahead, lookahead_size);
+        if constexpr (throw_exception)
+            readTimeTextImpl<ReturnType, t64_mode>(time, lookahead_buf, date_lut, allowed_date_delimiters, allowed_time_delimiters);
+        else if (!readTimeTextImpl<ReturnType, t64_mode>(time, lookahead_buf, date_lut, allowed_date_delimiters, allowed_time_delimiters))
+            return false;
+
+        peekable->ignore(lookahead_buf.position() - lookahead);
+        time *= negative_multiplier;
+        return ReturnType(true);
+    }
+
+    /// hhh:mm:ss. Copy at most this, so a field delimiter after the value (like ':' in CustomSeparated) is left unread.
+    char token[9];
+    size_t token_size = 0;
+    auto copy_digits = [&](size_t max_digits)
+    {
+        for (size_t i = 0; i < max_digits && !buf.eof() && isNumericASCII(*buf.position()); ++i)
+        {
+            token[token_size] = *buf.position();
+            ++token_size;
+            ++buf.position();
+        }
+    };
+
+    copy_digits(3);
+    for (size_t group = 0; group < 2 && !buf.eof() && isSymbolIn(*buf.position(), allowed_time_delimiters); ++group)
+    {
+        /// Take the delimiter only if two digits follow it. If they are past the end of the buffer, assume they are digits.
+        const char * pos = buf.position();
+        const char * end = buf.buffer().end();
+        if ((pos + 1 < end && !isNumericASCII(pos[1])) || (pos + 2 < end && !isNumericASCII(pos[2])))
+            break;
+
+        token[token_size] = *pos;
+        ++token_size;
+        ++buf.position();
+        copy_digits(2);
+    }
+
+    ReadBufferFromMemory token_buf(token, token_size);
+    if constexpr (throw_exception)
+        readTimeTextImpl<ReturnType, t64_mode>(time, token_buf, date_lut, allowed_date_delimiters, allowed_time_delimiters);
+    else if (!readTimeTextImpl<ReturnType, t64_mode>(time, token_buf, date_lut, allowed_date_delimiters, allowed_time_delimiters))
+        return false;
+
+    if (token_buf.position() != token + token_size)
+    {
+        /// Otherwise the Time64 caller reads the fraction after the failed value, as for -.5
+        while (!buf.eof() && *buf.position() == '.')
+            ++buf.position();
+
+        if constexpr (throw_exception)
+            throw Exception(ErrorCodes::CANNOT_PARSE_DATETIME, "Cannot parse Time {}", std::string_view(token, token_size));
+        else
+            return false;
+    }
+
+    time *= negative_multiplier;
+    return ReturnType(true);
+}
+
+/** In hhh:mm:ss format, according to specified time zone.
+  * As an exception, also supported parsing of unix timestamp in form of decimal number.
+  */
+template <typename ReturnType, bool t64_mode>
+inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLUTImpl & date_lut,
+                                    const char * allowed_date_delimiters,
+                                    const char * allowed_time_delimiters)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
@@ -1097,6 +1200,17 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
     const char * s = buf.position();
     const char * buf_end = buf.buffer().end();
 
+    /// A value can be split only by the end of a buffer that has at most hhh:mm:ss left. In-memory buffers hold the whole value.
+    if (buf_end - s <= 9 && !buf.isMemoryBuffer())
+    {
+        const char * token_end = s;
+        while (token_end < buf_end && (isNumericASCII(*token_end) || isSymbolIn(*token_end, allowed_time_delimiters)))
+            ++token_end;
+
+        if (token_end == buf_end)
+            return readTimeTextSplit<ReturnType, t64_mode>(time, buf, negative_multiplier, date_lut, allowed_date_delimiters, allowed_time_delimiters);
+    }
+
     // Additional safety check for buffer boundaries
     size_t available_bytes = buf_end - s;
 
@@ -1123,7 +1237,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = (s[4] - '0') * 10 + (s[5] - '0');
             second = (s[7] - '0') * 10 + (s[8] - '0');
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 9;
 
             return ReturnType(true);
@@ -1139,7 +1253,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = (s[3] - '0') * 10 + (s[4] - '0');
             second = (s[6] - '0') * 10 + (s[7] - '0');
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 8;
 
             return ReturnType(true);
@@ -1155,7 +1269,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = (s[2] - '0') * 10 + (s[3] - '0');
             second = (s[5] - '0') * 10 + (s[6] - '0');
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 7;
 
             return ReturnType(true);
@@ -1169,7 +1283,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = (s[0] - '0') * 10 + (s[1] - '0');
             second = (s[3] - '0') * 10 + (s[4] - '0');
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 5;
 
             return ReturnType(true);
@@ -1183,7 +1297,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = s[0] - '0';
             second = (s[2] - '0') * 10 + (s[3] - '0');
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 4;
 
             return ReturnType(true);
@@ -1195,7 +1309,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = 0;
             second = (s[0] - '0') * 10 + (s[1] - '0');
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 2;
 
             return ReturnType(true);
@@ -1207,7 +1321,7 @@ inline ReturnType readTimeTextImpl(time_t & time, ReadBuffer & buf, const DateLU
             minute = 0;
             second = s[0] - '0';
 
-            time = date_lut.makeTime(hour, minute, second) * negative_multiplier;
+            time = makeTime(date_lut, hour, minute, second) * negative_multiplier;
             buf.position() += 1;
 
             return ReturnType(true);
@@ -1288,6 +1402,11 @@ inline ReturnType readDateTimeTextImpl(DateTime64 & datetime64, UInt32 scale, Re
             {
                 negative_fraction_multiplier = -1;
             }
+        }
+        /// A negative timestamp with a zero whole part, e.g. `-0.5`, has its sign only in the text.
+        else if (is_negative_timestamp && components.whole == 0 && components.fractional != 0)
+        {
+            negative_fraction_multiplier = -1;
         }
     }
     /// 253402300800 is the time_t value for 10000-01-01 UTC (a bit over the last year supported by DateTime64).
@@ -1492,6 +1611,9 @@ inline bool tryReadTime64Text(Time64 & time64, UInt32 scale, ReadBuffer & buf, c
 {
     return readTimeTextImpl<bool>(time64, scale, buf, date_lut, allowed_date_delimiters, allowed_time_delimiters);
 }
+
+/// Whether the whole `text` is a `DateTime64` value, so that a conversion to `Date` can ignore its time of day.
+bool isDateTimeText(std::string_view text);
 
 /// Reading a `DateTime`/`DateTime64` column from an unquoted number in the `JSON`, `Values` and similar text
 /// formats (see `SerializationDateTime`/`SerializationDateTime64`). The number is a Unix timestamp (seconds
@@ -2078,24 +2200,40 @@ inline void readTextWithSizeSuffix(T & x, ReadBuffer & buf) { readText(x, buf); 
 template <is_integer T>
 inline void readTextWithSizeSuffix(T & x, ReadBuffer & buf)
 {
-    readIntText(x, buf);
+    const auto number_start = buf.count();
+    readIntText<ReadIntTextCheckOverflow::CHECK_OVERFLOW>(x, buf);
     if (buf.eof())
         return;
 
+    const bool has_digits = buf.count() != number_start;
     /// Updates x depending on the suffix
-    auto finish = [&buf, &x] (UInt64 base, int power_of_two) mutable
+    auto finish = [&buf, &x, has_digits] (UInt64 base, int power_of_two) mutable
     {
         ++buf.position();
+        UInt64 multiplier = 0;
         if (buf.eof())
         {
-            x *= base; /// For decimal suffixes, such as k, M, G etc.
+            multiplier = base; /// For decimal suffixes, such as k, M, G etc.
         }
         else if (*buf.position() == 'i')
         {
-            x = (x << power_of_two); // NOLINT /// For binary suffixes, such as ki, Mi, Gi, etc.
+            multiplier = 1ULL << power_of_two; /// For binary suffixes, such as ki, Mi, Gi, etc.
             ++buf.position();
         }
-        return;
+        else
+            return;
+
+        if (!has_digits)
+            throwNumberWithoutDigits();
+        if (x == 0)
+            return;
+
+        /// The multiplier can be wider than T (e.g. 'T' or 'Ti' for a 32-bit setting).
+        bool overflow = false;
+        if constexpr (sizeof(T) < sizeof(UInt64))
+            overflow = multiplier > static_cast<UInt64>(std::numeric_limits<T>::max());
+        if (overflow || common::mulOverflow(x, static_cast<T>(multiplier), x))
+            throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Overflow while parsing a number with a size suffix");
     };
 
     switch (*buf.position())
@@ -2181,20 +2319,10 @@ inline bool tryParse(T & res, std::string_view s)
 
 
 /** Skip UTF-8 BOM if it is under cursor.
-  * As BOM is usually located at start of stream, and buffer size is usually larger than three bytes,
-  *  the function expects, that all three bytes of BOM is fully in buffer (otherwise it don't skip anything).
+  * If BOM is split between buffers, it is skipped only for PeekableReadBuffer,
+  *  because other buffers cannot return to the start of BOM if it is not there.
   */
-inline void skipBOMIfExists(ReadBuffer & buf)
-{
-    if (!buf.eof()
-        && buf.position() + 3 < buf.buffer().end()
-        && buf.position()[0] == '\xEF'
-        && buf.position()[1] == '\xBB'
-        && buf.position()[2] == '\xBF')
-    {
-        buf.position() += 3;
-    }
-}
+void skipBOMIfExists(ReadBuffer & buf);
 
 
 /// Skip to next character after next \n. If no \n in stream, skip to end.
@@ -2225,7 +2353,17 @@ void saveUpToPosition(ReadBuffer & in, Memory<Allocator<false>> & memory, char *
   * of our buffer and the current cursor in the end of the buffer. When we call eof() it calls next().
   * And this function can fill the buffer with new data, so we will lose the data from previous buffer state.
   */
-bool loadAtPosition(ReadBuffer & in, Memory<Allocator<false>> & memory, char * & current);
+bool loadAtPositionSlow(ReadBuffer & in, Memory<Allocator<false>> & memory, char * & current);
+
+inline bool loadAtPosition(ReadBuffer & in, Memory<Allocator<false>> & memory, char * & current)
+{
+    chassert(current <= in.buffer().end());
+
+    if (current < in.buffer().end())
+        return true;
+
+    return loadAtPositionSlow(in, memory, current);
+}
 
 /// Skip data until start of the next row or eof (the end of row is determined by two delimiters:
 /// row_after_delimiter and row_between_delimiter).

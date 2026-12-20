@@ -1,0 +1,24 @@
+timeSeriesGroupToTags:
+Map(String, String)	{'__name__':'http_requests','env':'dev','region':'eu'}	dev		['__name__','env','region']	1
+Map(String, String)	{}
+timeSeriesIdToTags:
+Map(String, String)	{'__name__':'http_requests','region':'eu','row':'0'}	0
+Map(String, String)	{'__name__':'http_requests','region':'eu','row':'1'}	1
+prometheusQuery, instant vector:
+Map(String, String)	{'__name__':'http_requests','instance':'host1','job':'api'}	api	2
+Map(String, String)	{'__name__':'http_requests','instance':'host2','job':'db'}	db	4
+Map(String, String)	{'job':'api'}	2
+Map(String, String)	{'job':'db'}	4
+prometheusQuery, no tags:
+Map(String, String)	{}	6
+Map(String, String)	{}	7
+prometheusQuery, range vector:
+Map(String, String)	{'__name__':'http_requests','instance':'host1','job':'api'}	host1	[1,2]
+Map(String, String)	{'__name__':'http_requests','instance':'host2','job':'db'}	host2	[3,4]
+prometheusQueryRange:
+Map(String, String)	{'__name__':'http_requests','instance':'host1','job':'api'}	[1,2]
+Map(String, String)	{'__name__':'http_requests','instance':'host2','job':'db'}	[3,4]
+Map(String, String)	{}	[7,7]
+filter by tags:
+4
+2

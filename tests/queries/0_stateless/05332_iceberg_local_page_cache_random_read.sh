@@ -68,6 +68,13 @@ ${CLICKHOUSE_LOCAL} --path "./${work_dir}/db" "${page_cache[@]}" --allow_insert_
     SELECT ProfileEvents['PageCacheMisses'] > 0 FROM system.query_log
         WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'cold';
     SELECT ProfileEvents['PageCacheMisses'], ProfileEvents['PageCacheHits'] > 0 FROM system.query_log
-        WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'warm';"
+        WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'warm';
+    -- The metadata files alone would give the two results above: they are read sequentially through the same
+    -- cache. The positional reads fetch the data files, which hold about 1 MiB against the 60 KiB of metadata,
+    -- so compare what each pass takes from the files themselves. A warm pass whose positional reads went around
+    -- the cache would read the data files again and take about as many bytes as the cold pass.
+    SELECT anyIf(bytes, pass = 'cold') > 100000, anyIf(bytes, pass = 'warm') * 10 < anyIf(bytes, pass = 'cold')
+    FROM (SELECT log_comment AS pass, ProfileEvents['ReadBufferFromFileDescriptorReadBytes'] AS bytes FROM system.query_log
+        WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('cold', 'warm'));"
 
 rm -rf "./${work_dir}"
