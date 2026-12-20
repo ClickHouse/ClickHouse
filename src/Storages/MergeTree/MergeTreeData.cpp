@@ -7494,6 +7494,25 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         };
         for (const auto & command : commands)
         {
+            /// `CLEAR COLUMN` (represented as `DROP_COLUMN` with `clear = true`) on a Quantized-coded column
+            /// would schedule a mutation that stores the type default `[]` (empty array) on every row. The
+            /// mutation's constant-column write path bypasses `SerializationQuantizedVector::encodeCodes` and
+            /// succeeds silently, but any subsequent merge reads the length-0 value row-by-row through the real
+            /// codec and throws `SIZES_OF_ARRAYS_DONT_MATCH`, permanently blocking merges on the table. Reject
+            /// at ALTER time so the error surfaces at the user's command instead of a later background merge.
+            if (command.type == AlterCommand::DROP_COLUMN && command.clear
+                && old_metadata.getColumns().has(command.column_name)
+                && !quantize_signature(old_metadata.getColumns().get(command.column_name).codec).empty())
+            {
+                throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                    "CLEAR COLUMN is not supported on columns with the Quantized(...) codec (column {}): the "
+                    "mutation would store the type default [] on every row, which violates the codec's declared "
+                    "dimensions and permanently breaks subsequent merges with SIZES_OF_ARRAYS_DONT_MATCH. To remove "
+                    "the data in such a column, create a new table without the codec and INSERT ... SELECT, or DROP "
+                    "and re-add the column with an explicit DEFAULT of the correct dimensions.",
+                    backQuoteIfNeed(command.column_name));
+            }
+
             if (command.type != AlterCommand::ADD_COLUMN && command.type != AlterCommand::MODIFY_COLUMN)
                 continue;
             const bool old_has = old_metadata.getColumns().has(command.column_name);
