@@ -7,7 +7,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
-#include <DataTypes/TypeTree.h>
+#include <DataTypes/hasNullable.h>
 
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
@@ -34,13 +34,6 @@ namespace ErrorCodes
 
 /// 0b10 -- can be false only
 [[clang::no_destroy]] static const Field FALSE_FIELD(2u);
-
-/// ColumnVariant::getExtremes, which ColumnDynamic delegates to, sets both bounds to Null without
-/// reading the rows, and a Null bound in Range means "unbounded", never "the value NULL".
-static bool hasMeaningfulFieldExtremes(const IDataType & type)
-{
-    return !anyInTypeTree(type, [](const IDataType & subtype) { return isDynamic(subtype) || isVariant(subtype); });
-}
 
 
 MergeTreeIndexGranuleSet::MergeTreeIndexGranuleSet(
