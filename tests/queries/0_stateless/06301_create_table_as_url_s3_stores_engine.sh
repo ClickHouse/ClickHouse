@@ -25,15 +25,14 @@ mkdir -p "${CLICKHOUSE_USER_FILES_UNIQUE}"
 data_file="${CLICKHOUSE_USER_FILES_UNIQUE}/data.csv"
 echo "1" > "${data_file}"
 
-# A relative URL is resolved again each time its table is loaded, so the tables that have one do not outlive the test.
+# The tables are dropped before the named collections they hold.
 function cleanup()
 {
     $CLICKHOUSE_CLIENT --ast_fuzzer_any_query 0 -q "
         SET ignore_drop_queries_probability = 0;
-        DROP TABLE IF EXISTS t_url_relative;
-        DROP TABLE IF EXISTS t_s3_relative;
-        DROP TABLE IF EXISTS t_s3_collection_relative;
-        DROP TABLE IF EXISTS t_url_collection" \
+        DROP TABLE IF EXISTS t_url, t_url_inferred, t_url_headers, t_url_password, t_url_collection, t_url_list, t_url_file, t_url_relative;
+        DROP TABLE IF EXISTS t_s3, t_s3_inferred, t_s3_keys, t_s3_partition, t_s3_kv, t_s3_collection, t_s3_list, t_s3_settings;
+        DROP TABLE IF EXISTS t_s3_relative, t_s3_collection_relative, t_gcs, t_cosn, t_oss, t_hdfs" \
         && $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${collection}; DROP NAMED COLLECTION IF EXISTS ${collection}_relative"
     rm -rf "${CLICKHOUSE_USER_FILES_UNIQUE}"
 }

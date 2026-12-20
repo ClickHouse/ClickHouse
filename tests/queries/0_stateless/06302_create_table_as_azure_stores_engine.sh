@@ -56,3 +56,5 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE t_azure_format_account_engine (x UInt32, s String) ENGINE = AzureBlobStorage('${AZURE_URL}', '${container}', 'a.csv', 'csv', '${AZURE_KEY}', 'CSV', 'auto', 'wildcard')
 " 2>&1 | grep -o "Code: [0-9]*" | head -n1
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE t_azure, t_azure_key, t_azure_list"
