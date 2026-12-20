@@ -1,9 +1,13 @@
 -- Tags: no-fasttest, no-ordinary-database
+-- Disable force_primary_key_reverse_order: reversed key changes data layout in granules breaking EXPLAIN index output
+SET force_primary_key_reverse_order = 0;
 -- Tests pre vs. post-filtering for vector search.
 SET explain_query_plan_default = 'legacy';
 
-SET enable_analyzer = 1;
 SET parallel_replicas_local_plan = 1; -- this setting is randomized, set it explicitly to have local plan for parallel replicas
+-- With plan-based parallel replicas, the probe plan of automatic parallel replicas searches the vector index of every part,
+-- which the checks of `USearchSearchCount` below count: https://github.com/ClickHouse/ClickHouse/issues/136526
+SET automatic_parallel_replicas_mode = 0;
 
 DROP TABLE IF EXISTS tab;
 

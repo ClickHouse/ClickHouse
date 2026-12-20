@@ -22,10 +22,9 @@ DESC format(CSV, '00.0');
 DESC format(CSV, '0000000.1');
 DESC format(CSV, '0.0000000000000000000000001');
 
--- 3. Zero-padded integers deliberately stay String. Do not "simplify" this group away: with integer
--- inference enabled these values infer an integer type, and the TSV value parser (readIntTextUnsafe)
--- reads the leading '0' as the whole value, so inferring a number would turn a wrong type into a hard
--- parse error on data that reads today. This is the parser-side limitation of issue #5999.
+-- 3. Zero-padded integers deliberately stay `String`. Do not "simplify" this group away: a leading zero
+-- carries information in these formats (zip codes, phone numbers), so the field must keep its exact
+-- bytes even though the `TSV` value parser can read it as a number.
 SELECT 'group 3: zero-padded integers stay String';
 DESC format(TSV, '00');
 DESC format(TSV, '007');
@@ -108,29 +107,33 @@ SELECT 'group 9: type merge';
 DESC format(TSV, '0.0\n0.5');
 DESC format(TSV, '0.5\n1.5');
 
--- 10. Exponent forms deliberately keep inferring String in the TSV family. Do not remove this group:
--- schema inference accepts exponent values whose exponent has no digits, such as `0.5e+`, that the value
--- parser's precise float reader rejects, so admitting them here would turn a wrong type into a hard parse
--- error.
-SELECT 'group 10: exponent forms stay String in TSV';
+-- 10. A leading zero no longer forces exponent forms to String. Inference now validates the number it
+-- delimited with the same parser the value reader uses, so a malformed exponent such as `0.5e+` is
+-- declined by inference itself and a valid one such as `0e5` is admitted. The leading-zero check
+-- therefore covers integers only, and TSV agrees with CSV throughout this group.
+SELECT 'group 10: valid exponent forms infer Float64 in TSV, as in CSV';
 DESC format(TSV, '0e5') SETTINGS input_format_try_infer_exponent_floats = 1;
 DESC format(TSV, '0E5') SETTINGS input_format_try_infer_exponent_floats = 1;
 DESC format(TSV, '0e-5') SETTINGS input_format_try_infer_exponent_floats = 1;
 DESC format(TSV, '0.5e10') SETTINGS input_format_try_infer_exponent_floats = 1;
+SELECT 'group 10: and they read back as numbers';
+SELECT * FROM format(TSV, '0e5') SETTINGS input_format_try_infer_exponent_floats = 1;
+SELECT * FROM format(TSV, '0.5e10') SETTINGS input_format_try_infer_exponent_floats = 1;
+SELECT 'group 10: malformed exponent forms stay String, now via inference itself';
 DESC format(TSV, '0.5e+') SETTINGS input_format_try_infer_exponent_floats = 1;
 DESC format(TSV, '0e+') SETTINGS input_format_try_infer_exponent_floats = 1;
 DESC format(TSV, '0.5e-') SETTINGS input_format_try_infer_exponent_floats = 1;
-SELECT 'group 10: the malformed exponent is readable only because it stays String';
+SELECT 'group 10: so they still read back verbatim';
 SELECT * FROM format(TSV, '0.5e+') SETTINGS input_format_try_infer_exponent_floats = 1;
 SELECT * FROM format(TSV, '0e+') SETTINGS input_format_try_infer_exponent_floats = 1;
 SELECT * FROM format(TSV, '0.5e-') SETTINGS input_format_try_infer_exponent_floats = 1;
 SELECT d, dynamicType(d) FROM format(TSV, 'd Dynamic', '0.5e+') SETTINGS input_format_try_infer_exponent_floats = 1;
 SELECT d, dynamicType(d) FROM format(TSV, 'd Dynamic', '0e+') SETTINGS input_format_try_infer_exponent_floats = 1;
-SELECT 'group 10: the CSV divergence that deliberately remains';
+SELECT 'group 10: CSV agrees with TSV, and the malformed form is readable in both';
 DESC format(CSV, '0e5') SETTINGS input_format_try_infer_exponent_floats = 1;
 DESC format(CSV, '0.5e10') SETTINGS input_format_try_infer_exponent_floats = 1;
 DESC format(CSV, '0.5e+') SETTINGS input_format_try_infer_exponent_floats = 1;
-SELECT * FROM format(CSV, '0.5e+') SETTINGS input_format_try_infer_exponent_floats = 1; -- { serverError CANNOT_PARSE_NUMBER }
+SELECT * FROM format(CSV, '0.5e+') SETTINGS input_format_try_infer_exponent_floats = 1;
 
 -- 11. The integer part of the check is derived from the inferred type, so it follows
 -- input_format_try_infer_integers: with integer inference disabled, inference yields Float64, the value
@@ -184,10 +187,9 @@ SELECT d, dynamicType(d) FROM format(TSV, 'd Dynamic', '007');
 SELECT d, dynamicType(d) FROM format(CSV, 'd Dynamic', '0.0');
 
 -- 15. TSKV also uses the Escaped rule, so a leading-zero decimal now infers Float64 there too. TSKV
--- decodes escape sequences before inferring but parses the original bytes when reading, so a field whose
--- escapes were decoded must keep inferring String. Nested values are out of that guard's reach, so an
--- escaped number inside an array still infers a numeric element type. The escaped forms below use unhex
--- so the exact wire bytes are unambiguous: 783D305C783245350A is `x=0\x2E5` plus a newline.
+-- infers from the raw field bytes, the same bytes its value path parses, so an escaped value infers
+-- String and reads back. The escaped forms below use unhex so the exact wire bytes are unambiguous:
+-- 783D305C783245350A is `x=0\x2E5` plus a newline.
 SELECT 'group 15: TSKV plain values';
 DESC format(TSKV, 'x=0.5\n');
 SELECT * FROM format(TSKV, 'x=0.5\n');
@@ -210,10 +212,13 @@ DESC format(TSKV, unhex('783D615C783245620A'));
 SELECT * FROM format(TSKV, unhex('783D615C783245620A'));
 DESC format(TSKV, unhex('783D305C700A'));
 SELECT * FROM format(TSKV, unhex('783D305C700A'));
--- The guard requires both a decoded escape and a numeric inferred type, so a decoded escape in a Date or
--- in a nested value keeps that type. DESC only: both reads fail here and on master alike.
+-- An escape in a Date or in a nested value used to keep that type, because inference tested only the
+-- top-level inferred type of the decoded field. Inference now reads the raw bytes, so both infer String
+-- and both read back. Kept here as a cross-check that the two fixes compose.
 -- 783D323032302D30312D305C7833310A is `x=2020-01-0\x31` plus a newline, 633D5B305C783245355D0A is
 -- `c=[0\x2E5]` plus a newline.
-SELECT 'group 15: a decoded escape outside the numeric guard keeps its type';
+SELECT 'group 15: an escape in a Date or a nested value now infers String and reads back';
 DESC format(TSKV, unhex('783D323032302D30312D305C7833310A'));
+SELECT * FROM format(TSKV, unhex('783D323032302D30312D305C7833310A'));
 DESC format(TSKV, unhex('633D5B305C783245355D0A'));
+SELECT * FROM format(TSKV, unhex('633D5B305C783245355D0A'));

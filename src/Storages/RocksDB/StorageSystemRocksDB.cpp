@@ -13,6 +13,7 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Storages/StorageProxy.h>
 #include <Databases/IDatabase.h>
 #include <rocksdb/statistics.h>
 
@@ -28,10 +29,10 @@ ColumnsDescription StorageSystemRocksDB::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"database", std::make_shared<DataTypeString>(), "Database name."},
-        {"table", std::make_shared<DataTypeString>(), "Name of the table with StorageEmbeddedRocksDB engine."},
-        {"name", std::make_shared<DataTypeString>(), "Metric name."},
-        {"value", std::make_shared<DataTypeUInt64>(), "Metric value."},
+        {"database", make_intrusive<DataTypeString>(), "Database name."},
+        {"table", make_intrusive<DataTypeString>(), "Name of the table with StorageEmbeddedRocksDB engine."},
+        {"name", make_intrusive<DataTypeString>(), "Metric name."},
+        {"value", make_intrusive<DataTypeUInt64>(), "Metric value."},
     };
 }
 
@@ -39,8 +40,8 @@ ColumnsDescription StorageSystemRocksDB::getColumnsDescription()
 Block StorageSystemRocksDB::getFilterSampleBlock() const
 {
     return {
-        { {}, std::make_shared<DataTypeString>(), "database" },
-        { {}, std::make_shared<DataTypeString>(), "table" },
+        { {}, make_intrusive<DataTypeString>(), "database" },
+        { {}, make_intrusive<DataTypeString>(), "table" },
     };
 }
 
@@ -61,7 +62,7 @@ void StorageSystemRocksDB::fillData(MutableColumns & res_columns, ContextPtr con
         for (auto iterator = db.second->getTablesIterator(context); iterator->isValid(); iterator->next())
         {
             StoragePtr table = iterator->table();
-            RocksDBStoragePtr rocksdb_table = table ? std::dynamic_pointer_cast<StorageEmbeddedRocksDB>(table) : nullptr;
+            RocksDBStoragePtr rocksdb_table = table ? castStorage<StorageEmbeddedRocksDB>(table, DeferredTable::Skip) : nullptr;
             if (!rocksdb_table)
                 continue;
 
@@ -91,8 +92,8 @@ void StorageSystemRocksDB::fillData(MutableColumns & res_columns, ContextPtr con
     {
         Block filtered_block
         {
-            { col_database_to_filter, std::make_shared<DataTypeString>(), "database" },
-            { col_table_to_filter, std::make_shared<DataTypeString>(), "table" },
+            { col_database_to_filter, make_intrusive<DataTypeString>(), "database" },
+            { col_table_to_filter, make_intrusive<DataTypeString>(), "table" },
         };
 
         VirtualColumnUtils::filterBlockWithPredicate(predicate, filtered_block, context);

@@ -1,7 +1,9 @@
 #pragma once
 
 #include <Parsers/IAST.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
+namespace Poco::JSON { class Object; }
 
 namespace DB
 {
@@ -52,6 +54,8 @@ public:
     }
 
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
+    void writeJSON(WriteBuffer & out) const override;
+    void readJSON(const Poco::JSON::Object & json) override;
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
@@ -96,7 +100,7 @@ private:
         }
     }
 
-    std::unordered_map<Child, size_t> positions;
+    UnorderedMapWithMemoryTracking<Child, size_t> positions;
 };
 
 class ASTStorageOrderByElement : public IAST
@@ -113,6 +117,8 @@ public:
 
     String getID(char) const override { return "StorageOrderByElement"; }
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
+    void writeJSON(WriteBuffer & out) const override;
+    void readJSON(const Poco::JSON::Object & json) override;
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;

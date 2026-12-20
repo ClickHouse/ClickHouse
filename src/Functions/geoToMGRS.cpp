@@ -28,14 +28,18 @@ public:
     static constexpr auto name = "geoToMGRS";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionGeoToMGRS>(); }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return !integerArgumentMayHoldUnusedValuesOutsideInt64(arguments);
+    }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         FunctionArgumentDescriptors mandatory_args{
             {"longitude", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isFloat), nullptr, "Float*"},
@@ -44,14 +48,14 @@ public:
             {"precision", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isInteger), nullptr, "(U)Int*"}};
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const IColumn * lon_column = arguments[0].column.get();
         const IColumn * lat_column = arguments[1].column.get();
-        const IColumn * precision_column = arguments.size() >= 3 ? arguments[2].column.get() : nullptr;
+        const ColumnPtr precision_column = arguments.size() >= 3 ? clampIntegerColumnToInt64(arguments[2].column) : nullptr;
 
         auto col_str = ColumnString::create();
         col_str->reserve(input_rows_count);
@@ -108,7 +112,7 @@ The string is `<zone><band><100km square><easting><northing>`, for example `31UD
     FunctionDocumentation::Examples examples = {
         {"Basic usage", "SELECT geoToMGRS(2.294497, 48.858222)", "31UDQ4825111935"},
         {"Lower precision (100 m)", "SELECT geoToMGRS(2.294497, 48.858222, 3)", "31UDQ482119"}};
-    FunctionDocumentation::IntroducedIn introduced_in = {26, 8};
+    FunctionDocumentation::IntroducedIn introduced_in = {26, 7};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Geo;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 

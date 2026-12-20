@@ -5,12 +5,13 @@
 #include <vector>
 
 #include <Common/VectorWithMemoryTracking.h>
+#include <DataTypes/DataTypePtr_fwd.h>
+#include <Interpreters/Context_fwd.h>
 
 namespace DB
 {
 
 class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 
 class IQueryTreeNode;
 using QueryTreeNodePtr = std::shared_ptr<IQueryTreeNode>;
@@ -29,7 +30,7 @@ struct TypoCorrection
 
     static void collectTableExpressionValidIdentifiers(
         const Identifier & unresolved_identifier,
-        const QueryTreeNodePtr & table_expression,
+        const ITableExpressionNode & table_expression,
         const AnalysisTableExpressionData & table_expression_data,
         std::unordered_set<Identifier> & valid_identifiers_result);
 
@@ -52,6 +53,12 @@ struct TypoCorrection
     static VectorWithMemoryTracking<String> collectIdentifierTypoHints(
         const Identifier & unresolved_identifier,
         const std::unordered_set<Identifier> & valid_identifiers);
+
+    /// Names of the user-defined, ordinary, aggregate and window functions.
+    static VectorWithMemoryTracking<String> collectFunctionNames(const ContextPtr & context);
+
+    /// Calls of the functions named as `unresolved_identifier`, ignoring case, e.g. `uptime()` for `uptime`.
+    static VectorWithMemoryTracking<String> collectFunctionCallHints(const Identifier & unresolved_identifier, const ContextPtr & context);
 };
 
 }
