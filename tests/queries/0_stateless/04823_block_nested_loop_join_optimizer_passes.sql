@@ -12,7 +12,6 @@ SET query_plan_join_swap_table = 'false';
 -- Pinned because the plan assertions below name where the filter landed, and the test harness
 -- randomizes all four.
 SET optimize_move_to_prewhere = 1;
-SET query_plan_optimize_prewhere = 1;
 SET query_plan_convert_outer_join_to_inner_join = 1;
 SET query_plan_filter_push_down = 1;
 
@@ -61,7 +60,7 @@ WHERE explain LIKE '%Type: cross%';
 -- A condition over both sides cannot be pushed anywhere and stays above the operator.
 SELECT 'both sides routed', count() FROM (EXPLAIN SELECT l.id, r.id FROM bnl_l l LEFT JOIN bnl_r r ON l.x < r.y WHERE l.x + r.y > 4)
 WHERE explain LIKE '%BlockNestedLoopJoin%';
-SELECT 'both sides above', count() FROM (EXPLAIN SELECT l.id, r.id FROM bnl_l l LEFT JOIN bnl_r r ON l.x < r.y WHERE l.x + r.y > 4)
+SELECT 'both sides above', count() FROM (EXPLAIN SELECT l.id, r.id FROM bnl_l l LEFT JOIN bnl_r r ON l.x < r.y WHERE l.x + r.y > 4 SETTINGS enable_parallel_replicas = 0)
 WHERE explain LIKE '%Filter (WHERE)%';
 
 -- Whichever way the filter goes, the result is the one the unoptimized plan produces.

@@ -4,6 +4,7 @@
 #include <Parsers/Access/ParserRolesOrUsersSet.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/CommonParsers.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -82,6 +83,10 @@ bool ParserSetRoleQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
         if (!parseRoles(pos, expected, roles))
             return false;
 
+        /// A role named `DEFAULT` right after `SET ROLE` would be read back as `SET ROLE DEFAULT`.
+        if (kind == Kind::SET_ROLE)
+            roles->quote_default = true;
+
         if (kind == Kind::SET_DEFAULT_ROLE)
         {
             if (!parseToUsers(pos, expected, to_users))
@@ -103,9 +108,9 @@ bool ParserSetRoleQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     return true;
 }
 
-std::map<String, Documentation> ParserSetRoleQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserSetRoleQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["SET ROLE"] =
     {
