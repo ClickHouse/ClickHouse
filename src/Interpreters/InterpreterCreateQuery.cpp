@@ -5323,7 +5323,7 @@ void InterpreterCreateQuery::convertMergeTreeTableIfPossible(ASTCreateQuery & cr
         if (getContext()->hasZooKeeper() || getContext()->hasAuxiliaryZooKeeper(znode_info->zookeeper_name))
             StorageReplicatedMergeTree::throwIfReplicaIsActive(
                 getContext()->getDefaultOrAuxiliaryZooKeeper(znode_info->zookeeper_name),
-                fs::path(znode_info->path) / "replicas" / znode_info->replica_name);
+                znode_info->path + "/replicas/" + znode_info->replica_name);
     }
 
     /// Ensure the old detached table instance is destroyed before we remove
