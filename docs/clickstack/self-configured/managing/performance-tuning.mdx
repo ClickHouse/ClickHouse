@@ -828,15 +828,13 @@ The service detects the setting from the table's `CREATE` statement and emits
 the leaner WHERE clause automatically when both columns are enabled. No
 application config change is required.
 
-To opt into the optimization on an existing logs or traces table:
-
-```sql
-ALTER TABLE otel_logs
-MODIFY SETTING enable_block_number_column = 1, enable_block_offset_column = 1
-```
-
-The settings apply to data written after the `ALTER`. Existing parts continue
-to use the old per-row lookup until they're rewritten by a merge.
+The two settings can be set only when the table is created. They can't be
+changed on an existing table with `ALTER TABLE ... MODIFY SETTING`: existing
+parts keep the columns they were written with, so the
+`(_block_number, _block_offset)` pairs in them wouldn't be unique. To opt into
+the optimization for an existing logs or traces table, create a new table with
+both settings enabled and copy the data into it with `INSERT ... SELECT`.
+The only change allowed on an existing table is disabling both settings at once.
 
 ## Optimization 5. Exploiting materialized views {#exploiting-materialized-views}
 

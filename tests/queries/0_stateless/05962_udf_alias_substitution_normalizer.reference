@@ -1,0 +1,8 @@
+-- substitution off: the stored body keeps its aliases
+2	21
+((a * 10 AS a, a AS b, b + 1).3)
+-- substitution on: each alias reference is replaced by the expression it names
+2	21
+((a * 10, a * 10, (a * 10) + 1).3)
+-- substitution on: a body whose two aliases name each other is rejected
+0
