@@ -152,6 +152,29 @@ namespace
         subnet = IPSubnet{pattern};
     }
 
+    /// Whether a like pattern is a pattern of an IPv6 address,
+    /// e.g. "2a02:6b8::%", "1:2345:0:0:0:0:0:%", "1_34:5678:0:0:0:0:0:%" or "%:5678:0:0:0:0:0:1".
+    /// A host name cannot contain a colon, so it is decided by the first hextet: it is either empty and followed
+    /// by one more colon (the pattern starts with "::"), or the wildcard "%" (it stands for a whole hextet),
+    /// or one to four characters, each of them a hexadecimal digit or the wildcard "_" (it stands for one hexadecimal digit).
+    /// This is how `parseLikePatternIfIPSubnet` interprets the wildcards.
+    bool isIPv6LikePattern(const String & pattern)
+    {
+        if (pattern.starts_with("::"))
+            return true;
+
+        size_t first_colon = pattern.find(':');
+        if (first_colon == String::npos)
+            return false;
+
+        std::string_view first_hextet = std::string_view{pattern}.substr(0, first_colon);
+        if (first_hextet == "%")
+            return true;
+
+        return !first_hextet.empty() && first_hextet.size() <= 4
+            && std::ranges::all_of(first_hextet, [](char c) { return isHexDigit(c) || c == '_'; });
+    }
+
     /// Extracts a subnet, a host name or a host name regular expression from a like pattern.
     void parseLikePattern(
         const String & pattern, std::optional<IPSubnet> & subnet, std::optional<String> & name, std::optional<String> & name_regexp)
@@ -164,10 +187,7 @@ namespace
             return;
         }
 
-        size_t first_not_hex = pattern.find_first_not_of("0123456789ABCDEFabcdef");
-        if (((first_not_hex != String::npos) && (first_not_hex >= 1) && (first_not_hex <= 4)
-             && (pattern[first_not_hex] == ':'))
-            || pattern.starts_with("::"))
+        if (isIPv6LikePattern(pattern))
         {
             parseLikePatternIfIPSubnet(pattern, subnet.emplace(), IPAddress::IPv6);
             return;
