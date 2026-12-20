@@ -45,6 +45,8 @@ void FunctionFactory::registerFunction(
     if (!functions.emplace(name, FunctionFactoryData{creator, documentation}).second)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FunctionFactory: the function name '{}' is not unique", name);
 
+    registerNameIgnoringCase(name);
+
     String function_name_lowercase = Poco::toLower(name);
     if (isAlias(name) || isAlias(function_name_lowercase))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FunctionFactory: the function name '{}' is already registered as alias",
@@ -190,10 +192,17 @@ FunctionOverloadResolverPtr FunctionFactory::tryGetImpl(
 
 FunctionOverloadResolverPtr FunctionFactory::tryGet(
     const std::string & name,
-    ContextPtr context) const
+    ContextPtr context,
+    Case case_sensitiveness) const
 {
-    auto impl = tryGetImpl(name, context);
-    return impl ? std::move(impl) : nullptr;
+    if (auto impl = tryGetImpl(name, context))
+        return impl;
+
+    if (case_sensitiveness == Case::Insensitive)
+        if (auto registered_name = tryGetNameIgnoringCase(name))
+            return tryGetImpl(*registered_name, context);
+
+    return nullptr;
 }
 
 FunctionFactory & FunctionFactory::instance()

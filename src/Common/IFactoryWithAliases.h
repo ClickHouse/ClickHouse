@@ -3,8 +3,10 @@
 #include <Common/Exception.h>
 #include <Common/NamePrompter.h>
 #include <base/types.h>
+#include <Core/Types.h>
 #include <Poco/String.h>
 
+#include <optional>
 #include <unordered_map>
 
 namespace DB
@@ -13,6 +15,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int AMBIGUOUS_IDENTIFIER;
 }
 
 /** If stored objects may have several names (aliases)
@@ -82,6 +85,31 @@ public:
 
         if (!aliases.emplace(alias_name, real_name).second)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "{}: alias name '{}' is not unique", factory_name, alias_name);
+
+        registerNameIgnoringCase(alias_name);
+    }
+
+    /// The registered spelling of a name or alias written in any case, or `nullopt` when nothing matches.
+    /// Throws `AMBIGUOUS_IDENTIFIER` when the matching spellings belong to different objects (by `getAliasToOrName`).
+    [[nodiscard]] std::optional<String> tryGetNameIgnoringCase(const String & name) const
+    {
+        auto it = lowercase_name_to_names.find(Poco::toLower(name));
+        if (it == lowercase_name_to_names.end())
+            return {};
+
+        const Strings & names = it->second;
+        const String target = getAliasToOrName(names.front());
+        const String * registered_name = nullptr;
+        for (const String & spelling : names)
+        {
+            if (getAliasToOrName(spelling) != target)
+                throw Exception(ErrorCodes::AMBIGUOUS_IDENTIFIER,
+                    "{}: the name '{}' ignoring case is ambiguous", getFactoryName(), name);
+            if (!registered_name && getMap().contains(spelling))
+                registered_name = &spelling;
+        }
+
+        return registered_name ? *registered_name : names.front();
     }
 
 
@@ -128,6 +156,15 @@ public:
 
     ~IFactoryWithAliases() override = default;
 
+protected:
+    /// Record a registered name or alias so it can be looked up ignoring case. `FunctionFactory`,
+    /// `AggregateFunctionFactory` and `WindowFunctionFactory` read it; `DataTypeFactory` and
+    /// `TableFunctionFactory` fill it only with their aliases and never read it.
+    void registerNameIgnoringCase(const String & name)
+    {
+        lowercase_name_to_names[Poco::toLower(name)].push_back(name);
+    }
+
 private:
     using InnerMap = std::unordered_map<String, Value>; // name -> creator
     using AliasMap = std::unordered_map<String, String>; // alias -> original name
@@ -141,6 +178,9 @@ private:
 
     /// Case insensitive aliases
     AliasMap case_insensitive_aliases{};
+
+    /// Lower-cased name -> the registered spellings (names and aliases) that lower-case to it.
+    std::unordered_map<String, Strings> lowercase_name_to_names{};
 };
 
 }

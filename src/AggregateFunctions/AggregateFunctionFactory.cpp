@@ -60,6 +60,8 @@ void AggregateFunctionFactory::registerFunction(const String & name, Value creat
         throw Exception(ErrorCodes::LOGICAL_ERROR, "AggregateFunctionFactory: the aggregate function name '{}' is not unique",
             name);
 
+    registerNameIgnoringCase(name);
+
     if (case_sensitiveness == Case::Insensitive)
     {
         auto key = Poco::toLower(name);
@@ -920,6 +922,33 @@ bool AggregateFunctionFactory::isAggregateFunctionName(const String & name_) con
             return true;
     }
     return false;
+}
+
+std::optional<String> AggregateFunctionFactory::tryGetNameWithCombinatorsIgnoringCase(const String & name) const
+{
+    if (name.size() > MAX_AGGREGATE_FUNCTION_NAME_LENGTH)
+        return {};
+
+    if (auto registered = tryGetNameIgnoringCase(name))
+        return registered;
+
+    /// Peel a combinator suffix and resolve the remaining prefix ignoring case. Every matching suffix
+    /// is tried, in the factory's longest-first order, and the internal `Null` combinator is skipped.
+    const String name_lowercase = Poco::toLower(name);
+    for (const auto & combinator : AggregateFunctionCombinatorFactory::instance().getAllAggregateFunctionCombinators())
+    {
+        if (combinator.combinator_ptr->isForInternalUsageOnly())
+            continue;
+
+        const String suffix_lowercase = Poco::toLower(combinator.name);
+        if (suffix_lowercase.size() >= name_lowercase.size() || !name_lowercase.ends_with(suffix_lowercase))
+            continue;
+
+        if (auto nested = tryGetNameWithCombinatorsIgnoringCase(name.substr(0, name.size() - combinator.name.size())))
+            return *nested + combinator.name;
+    }
+
+    return {};
 }
 
 AggregateFunctionFactory & AggregateFunctionFactory::instance()
