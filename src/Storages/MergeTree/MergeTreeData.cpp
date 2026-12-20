@@ -5291,6 +5291,18 @@ void MergeTreeData::prewarmCaches(ThreadPool & pool, const CachesToPrewarm & cac
     LOG_TRACE(log, "Prewarmed caches in {:.3f} seconds", watch.elapsedSeconds());
 }
 
+void MergeTreeData::tryPrewarmCaches(ThreadPool & pool, const CachesToPrewarm & caches)
+{
+    try
+    {
+        prewarmCaches(pool, caches);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Failed to prewarm caches, the table is loaded with cold caches");
+    }
+}
+
 /// Is the part directory old.
 /// True if its modification time and the modification time of all files inside it is less then threshold.
 /// (Only files on the first level of nesting are considered).

@@ -816,6 +816,9 @@ public:
     /// Prewarm mark cache, index mark cache, primary index cache and statistics cache for the most recent data parts.
     void prewarmCaches(ThreadPool & pool, const CachesToPrewarm & caches);
 
+    /// Best effort, used at table load: a failure is logged and the table loads with cold caches.
+    void tryPrewarmCaches(ThreadPool & pool, const CachesToPrewarm & caches);
+
     String getLogName() const { return log.loadName(); }
 
     Int64 getMaxBlockNumber() const;

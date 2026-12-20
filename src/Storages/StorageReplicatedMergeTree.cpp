@@ -602,7 +602,7 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
     }
 
     loadDataParts(skip_sanity_checks, expected_parts_on_this_replica);
-    prewarmCaches(getActivePartsLoadingThreadPool().get(), getCachesToPrewarm(0));
+    tryPrewarmCaches(getActivePartsLoadingThreadPool().get(), getCachesToPrewarm(0));
 
     if (expectsExistingState(mode))
     {

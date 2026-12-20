@@ -49,6 +49,7 @@ namespace DB
     REGULAR(smt_blobs_list_zero_byte_append) \
     REGULAR(merge_tree_sink_on_start_random_sleep) \
     REGULAR(merge_tree_marks_load_sync_sleep) \
+    REGULAR(merge_tree_marks_load_throw) \
     REGULAR(merge_tree_sequential_source_sleep_before_read) \
     REGULAR(merge_tree_sequential_source_throw_in_constructor) \
     REGULAR(replicated_sends_sleep_before_file_send) \
