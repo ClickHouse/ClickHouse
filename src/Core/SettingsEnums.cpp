@@ -138,6 +138,11 @@ IMPLEMENT_SETTING_ENUM(HashJoinLayout, ErrorCodes::BAD_ARGUMENTS,
      {"serial",   HashJoinLayout::SERIAL},
      {"parallel", HashJoinLayout::PARALLEL}})
 
+IMPLEMENT_SETTING_ENUM(JoinRuntimeBloomFilterBuiltByJoin, ErrorCodes::BAD_ARGUMENTS,
+    {{"auto",   JoinRuntimeBloomFilterBuiltByJoin::AUTO},
+     {"forced", JoinRuntimeBloomFilterBuiltByJoin::FORCED},
+     {"off",    JoinRuntimeBloomFilterBuiltByJoin::OFF}})
+
 
 IMPLEMENT_SETTING_ENUM(HashJoinAmacMode, ErrorCodes::BAD_ARGUMENTS,
     {{"auto", HashJoinAmacMode::AUTO},
