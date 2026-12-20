@@ -12,13 +12,16 @@ Run from the repository root.
 """
 
 import os
+import posixpath
 import re
 
 PARSERS = "src/Parsers"
 
-# Not part of the library: unit tests, examples and fuzzers link whatever they test against,
-# and the generated PromQL parser includes only the ANTLR runtime.
-SKIPPED_DIRECTORIES = ("tests", "examples", "fuzzers", "generated")
+# Not part of the library: unit tests, examples and fuzzers link whatever they test against.
+SKIPPED_DIRECTORIES = ("tests", "examples", "fuzzers")
+
+# The generated PromQL parser includes only the ANTLR runtime.
+SKIPPED_PATHS = ("src/Parsers/Prometheus/grammar/generated",)
 
 # Everything a compiler may read: sources, headers and the fragments they include.
 SOURCE_SUFFIXES = (".h", ".hpp", ".cpp", ".cc", ".c", ".inc")
@@ -99,7 +102,9 @@ INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]')
 
 def library_files():
     for directory, subdirectories, names in os.walk(PARSERS):
-        subdirectories[:] = sorted(d for d in subdirectories if d not in SKIPPED_DIRECTORIES)
+        subdirectories[:] = sorted(
+            d for d in subdirectories if d not in SKIPPED_DIRECTORIES and f"{directory}/{d}" not in SKIPPED_PATHS
+        )
         for name in sorted(names):
             if name.endswith(SOURCE_SUFFIXES):
                 yield f"{directory}/{name}"
@@ -112,7 +117,8 @@ def foreign_includes(path):
             match = INCLUDE.match(line)
             if not match:
                 continue
-            header = match.group(1)
+            # `Parsers/../Interpreters/Context.h` is a header of `Interpreters`.
+            header = posixpath.normpath(match.group(1))
             # A header without a directory is a system header or the only header of a library.
             if "/" not in header:
                 continue
