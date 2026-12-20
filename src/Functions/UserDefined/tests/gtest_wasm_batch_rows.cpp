@@ -12,7 +12,7 @@ namespace
 /// The walk never reads the columns, it only needs a non-empty argument list.
 ColumnsWithTypeAndName oneArgument()
 {
-    return {ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "x")};
+    return {ColumnWithTypeAndName(ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), "x")};
 }
 
 /// A call costs `fixed` bytes plus `per_row` for every row it carries.

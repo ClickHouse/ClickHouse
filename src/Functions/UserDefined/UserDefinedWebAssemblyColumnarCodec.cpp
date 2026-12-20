@@ -343,7 +343,8 @@ MutableColumnPtr lowCardinalityFromFullColumn(const IColumn & values, const Data
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(&values))
     {
         nested = &nullable->getNestedColumn();
-        null_map = nullable->getNullMapData().data();
+        if (const auto map = nullable->tryGetNullMapData())
+            null_map = map->data();
     }
 
     MutableColumnPtr special = nested->cloneEmpty();
@@ -445,7 +446,10 @@ ColumnPtr concatColumnarResults(const Columns & parts, const DataTypePtr & type)
         {
             const auto & nullable = assert_cast<const ColumnNullable &>(*part);
             nested.push_back(nullable.getNestedColumnPtr());
-            null_map->insertRangeFrom(nullable.getNullMapColumn(), 0, nullable.size());
+            if (const auto * part_null_map = nullable.tryGetNullMapColumn())
+                null_map->insertRangeFrom(*part_null_map, 0, nullable.size());
+            else
+                null_map->insertManyDefaults(nullable.size());
         }
         return ColumnNullable::create(concatColumnarResults(nested, nullable_type->getNestedType()), std::move(null_map));
     }
@@ -537,7 +541,7 @@ ColumnPtr cutColumnar(const ColumnPtr & col, const DataTypePtr & type, size_t st
         const auto & nullable = assert_cast<const ColumnNullable &>(*col);
         return ColumnNullable::create(
             cutColumnar(nullable.getNestedColumnPtr(), nullable_type->getNestedType(), start, length),
-            nullable.getNullMapColumnPtr()->cut(start, length));
+            nullable.hasNullMap() ? nullable.tryGetNullMapColumnPtr()->cut(start, length) : nullptr);
     }
 
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
@@ -756,8 +760,10 @@ void writeComplexData(const IColumn & col, uint32_t n, uint8_t * dst)
     }
     if (const auto * null_col = typeid_cast<const ColumnNullable *>(&col))
     {
-        const auto & nm = null_col->getNullMapData();
-        std::memcpy(dst, nm.data(), n);
+        if (const auto nm = null_col->tryGetNullMapData())
+            std::memcpy(dst, nm->data(), n);
+        else
+            std::memset(dst, 0, n);
         writeComplexData(null_col->getNestedColumn(), n, dst + n);
         return;
     }
@@ -975,8 +981,10 @@ void writeColData(
         col = &top_null_col->getNestedColumn();
         if (is_nullable && desc.null_offset)
         {
-            const auto & nm = top_null_col->getNullMapData();
-            std::memcpy(buf.data() + desc.null_offset, nm.data(), num_rows);
+            if (const auto nm = top_null_col->tryGetNullMapData())
+                std::memcpy(buf.data() + desc.null_offset, nm->data(), num_rows);
+            else
+                std::memset(buf.data() + desc.null_offset, 0, num_rows);
         }
     }
 

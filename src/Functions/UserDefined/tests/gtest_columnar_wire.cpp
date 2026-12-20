@@ -101,7 +101,7 @@ TEST(ColumnarWire, StringEncodeDecodeRoundTrip)
     ColDescriptor desc = readDesc(buf);
     EXPECT_EQ(desc.type, COL_BYTES);
 
-    auto result_type = std::make_shared<DataTypeString>();
+    auto result_type = make_intrusive<DataTypeString>();
     auto decoded = readColumnarOutput({buf.data(), buf.size()}, result_type, 3);
 
     const auto * decoded_str = typeid_cast<const ColumnString *>(decoded.get());
@@ -250,8 +250,8 @@ TEST(ColumnarWire, DecodeArrayOfTupleUInt64Float64)
     f64[0] = 1.5;  f64[1] = 2.5;  f64[2] = 3.5;
 
     // Decode
-    DataTypes field_types = {std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeFloat64>()};
-    auto result_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(field_types));
+    DataTypes field_types = {make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeFloat64>()};
+    auto result_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(field_types));
     auto decoded = readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows);
 
     const auto * arr = typeid_cast<const ColumnArray *>(decoded.get());
@@ -554,7 +554,7 @@ TEST(ColumnarWire, DecodeFixed8AsInt8)
     int8_t vals[3] = {-1, 0, 127};
     std::memcpy(buf.data() + data_off, vals, 3);
 
-    auto result_type = std::make_shared<DataTypeInt8>();
+    auto result_type = make_intrusive<DataTypeInt8>();
     auto decoded = readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows);
 
     const auto * col = typeid_cast<const ColumnVector<Int8> *>(decoded.get());
@@ -583,7 +583,7 @@ TEST(ColumnarWire, BoundsCheckDataOverflow)
     desc.data_size   = num_rows * 8u;  // 24 — exceeds actual payload
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    auto result_type = std::make_shared<DataTypeUInt64>();
+    auto result_type = make_intrusive<DataTypeUInt64>();
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows),
                  DB::Exception);
 }
@@ -613,7 +613,7 @@ TEST(ColumnarWire, BoundsCheckWireOffsetOutOfRange)
     uint32_t wire_offs[2] = {0, 100};  // 100 >> data_size (5)
     std::memcpy(buf.data() + offsets_off, wire_offs, 8);
 
-    auto result_type = std::make_shared<DataTypeString>();
+    auto result_type = make_intrusive<DataTypeString>();
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows),
                  DB::Exception);
 }
@@ -638,7 +638,7 @@ TEST(ColumnarWire, BoundsCheckComplexArrayOffsetsOverflow)
     desc.data_size   = data_size;
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    auto result_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+    auto result_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows),
                  DB::Exception);
 }
@@ -673,7 +673,7 @@ TEST(ColumnarWire, BoundsCheckComplexStringCharsOverflow)
     uint64_t inner[2] = {0, 9999};
     std::memcpy(buf.data() + data_off + 16, inner, 16);
 
-    auto result_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
+    auto result_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows),
                  DB::Exception);
 }
@@ -699,8 +699,8 @@ TEST(ColumnarWire, BoundsCheckComplexFixedDataOverflow)
     desc.data_size   = data_size;
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    DataTypes fields = {std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeUInt64>()};
-    auto result_type = std::make_shared<DataTypeTuple>(fields);
+    DataTypes fields = {make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeUInt64>()};
+    auto result_type = make_intrusive<DataTypeTuple>(fields);
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows),
                  DB::Exception);
 }
@@ -752,7 +752,7 @@ TEST(ColumnarWire, BoundsCheckComplexArrayOffsetNotMonotonic)
 {
     // Array(UInt64), 2 rows: outer offsets [0, 3, 1], then 1 element.
     auto buf = makeComplexFrame(2, {0, 3, 1, 42}, "");
-    expectIncorrectData(buf, std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), 2,
+    expectIncorrectData(buf, make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()), 2,
         "Array offsets must be non-decreasing");
 }
 
@@ -760,7 +760,7 @@ TEST(ColumnarWire, BoundsCheckComplexArrayOffsetExceedsTotal)
 {
     // Array(UInt64), 2 rows: outer offsets [0, 10, 5], then 5 elements.
     auto buf = makeComplexFrame(2, {0, 10, 5, 1, 2, 3, 4, 5}, "");
-    expectIncorrectData(buf, std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), 2,
+    expectIncorrectData(buf, make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()), 2,
         "Array offsets must be non-decreasing");
 }
 
@@ -768,7 +768,7 @@ TEST(ColumnarWire, BoundsCheckComplexStringOffsetNotMonotonic)
 {
     // Array(String), 1 row of 3 strings: outer [0, 3], inner [0, 2, 1, 3], 3 chars.
     auto buf = makeComplexFrame(1, {0, 3, 0, 2, 1, 3}, "abc");
-    expectIncorrectData(buf, std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), 1,
+    expectIncorrectData(buf, make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), 1,
         "String offsets must be non-decreasing");
 }
 
@@ -776,7 +776,7 @@ TEST(ColumnarWire, BoundsCheckComplexStringOffsetExceedsTotal)
 {
     // Array(String), 1 row of 2 strings: outer [0, 2], inner [0, 10, 2], 2 chars.
     auto buf = makeComplexFrame(1, {0, 2, 0, 10, 2}, "ab");
-    expectIncorrectData(buf, std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), 1,
+    expectIncorrectData(buf, make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), 1,
         "String offsets must be non-decreasing");
 }
 
@@ -786,7 +786,7 @@ TEST(ColumnarWire, BoundsCheckComplexTupleStringOffsetExceedsTotalBeforeCopy)
 {
     // Tuple(String), 2 rows: offsets [0, 100, 1], 1 char.
     auto buf = makeComplexFrame(2, {0, 100, 1}, "x");
-    expectIncorrectData(buf, std::make_shared<DataTypeTuple>(DataTypes{std::make_shared<DataTypeString>()}), 2,
+    expectIncorrectData(buf, make_intrusive<DataTypeTuple>(DataTypes{make_intrusive<DataTypeString>()}), 2,
         "String offsets must be non-decreasing");
 }
 
@@ -812,7 +812,7 @@ TEST(ColumnarWire, BoundsCheckComplexTotalElemsExceedsData)
     outer_offs[0] = 0;
     outer_offs[1] = 0xFFFFFFFF;
 
-    auto arr_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+    auto arr_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, arr_type, num_rows), DB::Exception);
 }
 
@@ -839,7 +839,7 @@ TEST(ColumnarWire, BoundsCheckComplexDataEndTruncated)
     uint32_t val = 42;
     std::memcpy(buf.data() + data_off + 4, &val, 4);
 
-    auto arr_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+    auto arr_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, arr_type, num_rows), DB::Exception);
 }
 
@@ -867,7 +867,7 @@ TEST(ColumnarWire, NullableDescriptorMissingNullMapRejected)
     desc.data_size   = num_rows * 8u;
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    auto result_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
+    auto result_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>());
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows),
                  DB::Exception);
 }
@@ -895,7 +895,7 @@ TEST(ColumnarWire, NullableBitAgainstNonNullableDeclaredTypeRejected)
     desc.data_size   = num_rows * 8u;
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    auto result_type = std::make_shared<DataTypeUInt64>();  // not Nullable, but wire says it is
+    auto result_type = make_intrusive<DataTypeUInt64>();  // not Nullable, but wire says it is
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows),
                  DB::Exception);
 }
@@ -908,7 +908,7 @@ TEST(ColumnarWire, NullableBitAgainstNonNullableDeclaredTypeRejected)
 
 TEST(ColumnarWire, LowCardinalityStringEncodeDecodeRoundTrip)
 {
-    auto lowcard_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto lowcard_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
     auto lc_col = lowcard_type->createColumn();
 
     auto full = ColumnString::create();
@@ -953,7 +953,7 @@ TEST(ColumnarWire, LowCardinalityStringEncodeDecodeRoundTrip)
 
 TEST(ColumnarWire, LowCardinalityNonDefaultReservedSlotRejected)
 {
-    auto lowcard_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeUInt64>());
+    auto lowcard_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeUInt64>());
     auto lc_col = lowcard_type->createColumn();
     auto full = ColumnUInt64::create();
     full->insertValue(7);
@@ -981,7 +981,7 @@ namespace
 
 ColumnPtr makeFilteredLowCardinality()
 {
-    auto lowcard_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto lowcard_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
     auto lc_col = lowcard_type->createColumn();
     auto full = ColumnString::create();
     full->insertData("public", 6);
@@ -1004,7 +1004,7 @@ TEST(ColumnarWire, LowCardinalityDictionaryCompactedToReferencedRows)
     ColumnPtr filtered = makeFilteredLowCardinality();
     ASSERT_EQ(dictionaryRows(assert_cast<const ColumnLowCardinality &>(*filtered)), 3u);
 
-    DataTypePtr lowcard_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    DataTypePtr lowcard_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
     ColumnPtr compacted = compactLowCardinalityDictionaries(filtered, lowcard_type);
     auto buf = encodeCHColumn(compacted.get(), 1);
     ColDescriptor desc = readDesc(buf);
@@ -1028,7 +1028,7 @@ TEST(ColumnarWire, VariantLowCardinalityAlternativeDictionaryCompacted)
     discriminators->insertValue(0);
     ColumnPtr variant = ColumnVariant::create(ColumnPtr(std::move(discriminators)), Columns{makeFilteredLowCardinality()});
 
-    DataTypePtr variant_type = std::make_shared<DataTypeVariant>(DataTypes{std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())});
+    DataTypePtr variant_type = make_intrusive<DataTypeVariant>(DataTypes{make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())});
     ColumnPtr compacted = compactLowCardinalityDictionaries(variant, variant_type);
     ASSERT_NE(compacted.get(), variant.get());
     const auto & alternative = assert_cast<const ColumnVariant &>(*compacted).getVariantByLocalDiscriminator(0);
@@ -1040,8 +1040,8 @@ TEST(ColumnarWire, VariantLowCardinalityAlternativeDictionaryCompacted)
 /// inserting the values again would merge `-0.0` into the default `+0.0`.
 TEST(ColumnarWire, LowCardinalityCompactionKeepsNegativeZero)
 {
-    auto float_type = std::make_shared<DataTypeFloat64>();
-    DataTypePtr lowcard_type = std::make_shared<DataTypeLowCardinality>(float_type);
+    auto float_type = make_intrusive<DataTypeFloat64>();
+    DataTypePtr lowcard_type = make_intrusive<DataTypeLowCardinality>(float_type);
     auto keys = ColumnFloat64::create();
     keys->insertValue(0.0); /// default
     keys->insertValue(1.5);
@@ -1065,7 +1065,7 @@ TEST(ColumnarWire, LowCardinalityCompactionKeepsNegativeZero)
 /// `LowCardinality(Nullable)` keeps NULL and the default in slots 0 and 1 even when unreferenced.
 TEST(ColumnarWire, NullableLowCardinalityCompactionKeepsSpecialSlots)
 {
-    DataTypePtr lowcard_type = std::make_shared<DataTypeLowCardinality>(makeNullable(std::make_shared<DataTypeString>()));
+    DataTypePtr lowcard_type = make_intrusive<DataTypeLowCardinality>(makeNullable(make_intrusive<DataTypeString>()));
     auto lc_col = lowcard_type->createColumn();
     lc_col->insert(Field("public"));
     lc_col->insert(Field("secret"));
@@ -1084,7 +1084,7 @@ TEST(ColumnarWire, NullableLowCardinalityCompactionKeepsSpecialSlots)
 /// `LowCardinality` column whose rows are `-0.0`, then NULL when `nullable`.
 static ColumnPtr makeNegativeZeroLowCardinality(bool nullable)
 {
-    DataTypePtr float_type = std::make_shared<DataTypeFloat64>();
+    DataTypePtr float_type = make_intrusive<DataTypeFloat64>();
     auto keys = ColumnFloat64::create();
     keys->insertValue(0.0); /// default, or NULL when nullable
     if (nullable)
@@ -1107,9 +1107,9 @@ TEST(ColumnarWire, NestedLowCardinalityResultKeepsNegativeZero)
 {
     for (bool nullable : {false, true})
     {
-        DataTypePtr float_type = std::make_shared<DataTypeFloat64>();
-        DataTypePtr array_type = std::make_shared<DataTypeArray>(
-            std::make_shared<DataTypeLowCardinality>(nullable ? makeNullable(float_type) : float_type));
+        DataTypePtr float_type = make_intrusive<DataTypeFloat64>();
+        DataTypePtr array_type = make_intrusive<DataTypeArray>(
+            make_intrusive<DataTypeLowCardinality>(nullable ? makeNullable(float_type) : float_type));
         ColumnPtr elements = makeNegativeZeroLowCardinality(nullable);
         auto offsets = ColumnArray::ColumnOffsets::create();
         offsets->insertValue(elements->size());
@@ -1128,15 +1128,15 @@ TEST(ColumnarWire, NestedLowCardinalityResultKeepsNegativeZero)
 /// Batch results are concatenated without reinserting dictionary entries by value.
 TEST(ColumnarWire, ConcatColumnarResultsKeepsNegativeZero)
 {
-    DataTypePtr float_type = std::make_shared<DataTypeFloat64>();
-    DataTypePtr lowcard_type = std::make_shared<DataTypeLowCardinality>(float_type);
+    DataTypePtr float_type = make_intrusive<DataTypeFloat64>();
+    DataTypePtr lowcard_type = make_intrusive<DataTypeLowCardinality>(float_type);
     ColumnPtr part = makeNegativeZeroLowCardinality(false);
     ColumnPtr lc_result = concatColumnarResults({part, part}, lowcard_type);
     ASSERT_EQ(lc_result->size(), 2u);
     EXPECT_TRUE(std::signbit(lc_result->getFloat64(0)));
     EXPECT_TRUE(std::signbit(lc_result->getFloat64(1)));
 
-    DataTypePtr nullable_type = std::make_shared<DataTypeLowCardinality>(makeNullable(float_type));
+    DataTypePtr nullable_type = make_intrusive<DataTypeLowCardinality>(makeNullable(float_type));
     ColumnPtr nullable_part = makeNegativeZeroLowCardinality(true);
     ColumnPtr nullable_result = concatColumnarResults({nullable_part, nullable_part}, nullable_type);
     ASSERT_EQ(nullable_result->size(), 4u);
@@ -1144,7 +1144,7 @@ TEST(ColumnarWire, ConcatColumnarResultsKeepsNegativeZero)
     EXPECT_TRUE(nullable_result->isNullAt(3));
 
     /// Variant(LowCardinality(Float64), UInt64), one row of each alternative per part.
-    DataTypePtr variant_type = std::make_shared<DataTypeVariant>(DataTypes{lowcard_type, std::make_shared<DataTypeUInt64>()});
+    DataTypePtr variant_type = make_intrusive<DataTypeVariant>(DataTypes{lowcard_type, make_intrusive<DataTypeUInt64>()});
     const auto & variants = assert_cast<const DataTypeVariant &>(*variant_type).getVariants();
     const auto lc_global = assert_cast<const DataTypeVariant &>(*variant_type).tryGetVariantDiscriminator(lowcard_type->getName()).value();
     auto numbers = ColumnUInt64::create();
@@ -1171,8 +1171,8 @@ TEST(ColumnarWire, ConcatColumnarResultsKeepsNegativeZero)
 /// `Nullable(Tuple(LowCardinality(Float64)))`: concatenation descends through `Nullable` too.
 TEST(ColumnarWire, ConcatNullableTupleLowCardinalityKeepsNegativeZero)
 {
-    DataTypePtr lowcard_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeFloat64>());
-    DataTypePtr type = makeNullable(std::make_shared<DataTypeTuple>(DataTypes{lowcard_type}));
+    DataTypePtr lowcard_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeFloat64>());
+    DataTypePtr type = makeNullable(make_intrusive<DataTypeTuple>(DataTypes{lowcard_type}));
     auto null_map = ColumnUInt8::create();
     null_map->insertValue(0);
     ColumnPtr part = ColumnNullable::create(ColumnTuple::create(Columns{makeNegativeZeroLowCardinality(false)}), std::move(null_map));
@@ -1190,8 +1190,8 @@ TEST(ColumnarWire, ConcatNullableTupleLowCardinalityKeepsNegativeZero)
 /// `ColumnArray::replicate` and `cut` reinsert nested dictionary entries by value; `-0.0` must survive both.
 TEST(ColumnarWire, ConstAndCutArrayLowCardinalityKeepNegativeZero)
 {
-    DataTypePtr lowcard_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeFloat64>());
-    DataTypePtr type = std::make_shared<DataTypeArray>(lowcard_type);
+    DataTypePtr lowcard_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeFloat64>());
+    DataTypePtr type = make_intrusive<DataTypeArray>(lowcard_type);
     auto offsets = ColumnArray::ColumnOffsets::create();
     offsets->insertValue(1);
     ColumnPtr array = ColumnArray::create(makeNegativeZeroLowCardinality(false), std::move(offsets));
@@ -1212,8 +1212,8 @@ TEST(ColumnarWire, ConstAndCutArrayLowCardinalityKeepNegativeZero)
 /// shares the source dictionary rather than reinserting into a new one, and keeps `-0.0`.
 TEST(ColumnarWire, CutArrayLowCardinalityTouchesOnlySelectedRows)
 {
-    DataTypePtr type = std::make_shared<DataTypeArray>(
-        std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeFloat64>()));
+    DataTypePtr type = make_intrusive<DataTypeArray>(
+        make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeFloat64>()));
     constexpr size_t rows = 1000;
     constexpr size_t elements_per_row = 100;
     ColumnPtr element = makeNegativeZeroLowCardinality(false);
@@ -1240,9 +1240,9 @@ TEST(ColumnarWire, CutArrayLowCardinalityTouchesOnlySelectedRows)
 /// that row's elements and keeps the source dictionary and `-0.0`.
 TEST(ColumnarWire, CutVariantArrayLowCardinalityTouchesOnlySelectedRows)
 {
-    DataTypePtr array_type = std::make_shared<DataTypeArray>(
-        std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeFloat64>()));
-    DataTypePtr type = std::make_shared<DataTypeVariant>(DataTypes{array_type, std::make_shared<DataTypeUInt64>()});
+    DataTypePtr array_type = make_intrusive<DataTypeArray>(
+        make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeFloat64>()));
+    DataTypePtr type = make_intrusive<DataTypeVariant>(DataTypes{array_type, make_intrusive<DataTypeUInt64>()});
     const auto & variant_type = assert_cast<const DataTypeVariant &>(*type);
     const auto array_global = variant_type.tryGetVariantDiscriminator(array_type->getName()).value();
     constexpr size_t rows = 1000;
@@ -1286,13 +1286,13 @@ TEST(ColumnarWire, CutVariantArrayLowCardinalityTouchesOnlySelectedRows)
 /// A nested dictionary over 256 entries has `UInt16` indexes, unlike an empty column of the type.
 TEST(ColumnarWire, ResultMatchesTypeAcceptsWiderLowCardinalityIndexes)
 {
-    DataTypePtr type = std::make_shared<DataTypeArray>(
-        std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeUInt64>()));
+    DataTypePtr type = make_intrusive<DataTypeArray>(
+        make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeUInt64>()));
     auto values = ColumnUInt64::create();
     for (UInt64 i = 1; i <= 300; ++i)
         values->insertValue(i);
     auto offsets = ColumnArray::ColumnOffsets::create(1, 300);
-    ColumnPtr nested = DataTypeLowCardinality(std::make_shared<DataTypeUInt64>()).createColumn();
+    ColumnPtr nested = DataTypeLowCardinality(make_intrusive<DataTypeUInt64>()).createColumn();
     auto lc = IColumn::mutate(std::move(nested));
     assert_cast<ColumnLowCardinality &>(*lc).insertRangeFromFullColumn(*values, 0, values->size());
     ColumnPtr array = ColumnArray::create(std::move(lc), std::move(offsets));
@@ -1300,8 +1300,8 @@ TEST(ColumnarWire, ResultMatchesTypeAcceptsWiderLowCardinalityIndexes)
     ASSERT_FALSE(typeid_cast<const ColumnUInt8 *>(&data.getIndexes()));
     EXPECT_FALSE(array->structureEquals(*type->createColumn()));
     EXPECT_TRUE(columnarResultMatchesType(*array, type));
-    EXPECT_FALSE(columnarResultMatchesType(*array, std::make_shared<DataTypeArray>(
-        std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()))));
+    EXPECT_FALSE(columnarResultMatchesType(*array, make_intrusive<DataTypeArray>(
+        make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()))));
 }
 
 /// `LowCardinality(UInt64)` with the given dictionary keys (slot 0 is the default) and indexes.
@@ -1338,8 +1338,8 @@ static void expectDistinctDictionary(const IColumn & column, const std::vector<U
 TEST(ColumnarWire, NestedLowCardinalityResultDeduplicatesKeys)
 {
     /// Tuple(LowCardinality(UInt64)) travels materialized in COL_COMPLEX.
-    DataTypePtr lowcard_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeUInt64>());
-    DataTypePtr tuple_type = std::make_shared<DataTypeTuple>(DataTypes{lowcard_type});
+    DataTypePtr lowcard_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeUInt64>());
+    DataTypePtr tuple_type = make_intrusive<DataTypeTuple>(DataTypes{lowcard_type});
     auto values = ColumnUInt64::create();
     for (UInt64 value : {7, 7, 0, 0})
         values->insertValue(value);
@@ -1351,7 +1351,7 @@ TEST(ColumnarWire, NestedLowCardinalityResultDeduplicatesKeys)
 
 TEST(ColumnarWire, ConcatColumnarResultsDeduplicatesKeys)
 {
-    DataTypePtr lowcard_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeUInt64>());
+    DataTypePtr lowcard_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeUInt64>());
     ColumnPtr part = makeUInt64LowCardinality({0, 7}, {1});
     ColumnPtr result = concatColumnarResults({part, part}, lowcard_type);
     expectDistinctDictionary(*result, {7, 7}, 2);
@@ -1360,7 +1360,7 @@ TEST(ColumnarWire, ConcatColumnarResultsDeduplicatesKeys)
 TEST(ColumnarWire, GuestLowCardinalityDictionaryDeduplicated)
 {
     /// The guest repeats 7 and sends the default value 0 as a separate entry.
-    DataTypePtr lowcard_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeUInt64>());
+    DataTypePtr lowcard_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeUInt64>());
     ColumnPtr column = makeUInt64LowCardinality({0, 7, 7, 0}, {1, 2, 3, 0});
     auto buf = encodeCHColumn(column.get(), 4);
     auto decoded = readColumnarOutput({buf.data(), buf.size()}, lowcard_type, 4);
@@ -1391,7 +1391,7 @@ TEST(ColumnarWire, BoundsCheckWrappedNullOffsetRejected)
     desc.data_size   = num_rows * 8u;
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    auto result_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
+    auto result_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>());
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows), DB::Exception);
 }
 
@@ -1413,7 +1413,7 @@ TEST(ColumnarWire, BoundsCheckWrappedColBytesOffsetsOffsetRejected)
     desc.data_size      = data_size;
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    auto result_type = std::make_shared<DataTypeString>();
+    auto result_type = make_intrusive<DataTypeString>();
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows), DB::Exception);
 }
 
@@ -1448,7 +1448,7 @@ TEST(ColumnarWire, BoundsCheckWrappedLowCardIndexOffsetsOffsetRejected)
     desc.data_size   = header_bytes;
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    auto result_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto result_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows), DB::Exception);
 }
 
@@ -1473,7 +1473,7 @@ TEST(ColumnarWire, BoundsCheckFixed64DataSizeMismatchRejected)
     desc.data_size   = 1;  // should be num_rows * 8 = 24
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    auto result_type = std::make_shared<DataTypeUInt64>();
+    auto result_type = make_intrusive<DataTypeUInt64>();
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows), DB::Exception);
 }
 
@@ -1498,7 +1498,7 @@ TEST(ColumnarWire, OutputRejectsDataOffsetInsideHeader)
     desc.data_size   = 8;
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    auto result_type = std::make_shared<DataTypeUInt64>();
+    auto result_type = make_intrusive<DataTypeUInt64>();
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows), DB::Exception);
 }
 
@@ -1519,7 +1519,7 @@ TEST(ColumnarWire, OutputRejectsNullOffsetInsideHeader)
     desc.data_size   = 8;
     std::memcpy(buf.data() + FRAME_HEADER_BYTES, &desc, COL_DESC_BYTES);
 
-    auto result_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
+    auto result_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>());
     EXPECT_THROW(readColumnarOutput({buf.data(), buf.size()}, result_type, num_rows), DB::Exception);
 }
 
@@ -1544,19 +1544,19 @@ struct WireFixture
 std::vector<WireFixture> canonicalWireFixtures()
 {
     using namespace wire_fixture;
-    auto lowcard_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto lowcard_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
     return {
-        {"bytes_plain", BYTES_PLAIN, BYTES_PLAIN_len, std::make_shared<DataTypeString>()},
-        {"fixed64_plain", FIXED64_PLAIN, FIXED64_PLAIN_len, std::make_shared<DataTypeUInt64>()},
-        {"fixedwidth_fs8", FIXEDWIDTH_FS8, FIXEDWIDTH_FS8_len, std::make_shared<DataTypeFixedString>(8)},
-        {"fixedwidth_fs8_const", FIXEDWIDTH_FS8_CONST, FIXEDWIDTH_FS8_CONST_len, std::make_shared<DataTypeFixedString>(8)},
-        {"fixedn_fs16", FIXEDN_FS16, FIXEDN_FS16_len, std::make_shared<DataTypeFixedString>(16)},
+        {"bytes_plain", BYTES_PLAIN, BYTES_PLAIN_len, make_intrusive<DataTypeString>()},
+        {"fixed64_plain", FIXED64_PLAIN, FIXED64_PLAIN_len, make_intrusive<DataTypeUInt64>()},
+        {"fixedwidth_fs8", FIXEDWIDTH_FS8, FIXEDWIDTH_FS8_len, make_intrusive<DataTypeFixedString>(8)},
+        {"fixedwidth_fs8_const", FIXEDWIDTH_FS8_CONST, FIXEDWIDTH_FS8_CONST_len, make_intrusive<DataTypeFixedString>(8)},
+        {"fixedn_fs16", FIXEDN_FS16, FIXEDN_FS16_len, make_intrusive<DataTypeFixedString>(16)},
         {"fixedn_fs16_nullable", FIXEDN_FS16_NULLABLE, FIXEDN_FS16_NULLABLE_len,
-            std::make_shared<DataTypeNullable>(std::make_shared<DataTypeFixedString>(16))},
-        {"fixedn_zero_rows", FIXEDN_ZERO_ROWS, FIXEDN_ZERO_ROWS_len, std::make_shared<DataTypeFixedString>(16)},
-        {"fixedn_uuid", FIXEDN_UUID, FIXEDN_UUID_len, std::make_shared<DataTypeUUID>()},
-        {"fixedn_ipv6", FIXEDN_IPV6, FIXEDN_IPV6_len, std::make_shared<DataTypeIPv6>()},
-        {"fixedn_decimal128", FIXEDN_DECIMAL128, FIXEDN_DECIMAL128_len, std::make_shared<DataTypeDecimal<Decimal128>>(38, 4)},
+            make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFixedString>(16))},
+        {"fixedn_zero_rows", FIXEDN_ZERO_ROWS, FIXEDN_ZERO_ROWS_len, make_intrusive<DataTypeFixedString>(16)},
+        {"fixedn_uuid", FIXEDN_UUID, FIXEDN_UUID_len, make_intrusive<DataTypeUUID>()},
+        {"fixedn_ipv6", FIXEDN_IPV6, FIXEDN_IPV6_len, make_intrusive<DataTypeIPv6>()},
+        {"fixedn_decimal128", FIXEDN_DECIMAL128, FIXEDN_DECIMAL128_len, make_intrusive<DataTypeDecimal<Decimal128>>(38, 4)},
         {"lowcard_string_w1", LOWCARD_STRING_W1, LOWCARD_STRING_W1_len, lowcard_string},
         {"lowcard_string_w2", LOWCARD_STRING_W2, LOWCARD_STRING_W2_len, lowcard_string},
         {"lowcard_string_w4", LOWCARD_STRING_W4, LOWCARD_STRING_W4_len, lowcard_string},
@@ -1564,9 +1564,9 @@ std::vector<WireFixture> canonicalWireFixtures()
         {"lowcard_dict_gt_rows", LOWCARD_DICT_GT_ROWS, LOWCARD_DICT_GT_ROWS_len, lowcard_string},
         {"lowcard_string_const", LOWCARD_STRING_CONST, LOWCARD_STRING_CONST_len, lowcard_string},
         {"lowcard_nullable_string", LOWCARD_NULLABLE_STRING, LOWCARD_NULLABLE_STRING_len,
-            std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()))},
+            make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()))},
         {"variant_u64_string", VARIANT_U64_STRING, VARIANT_U64_STRING_len,
-            std::make_shared<DataTypeVariant>(DataTypes{std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeString>()})},
+            make_intrusive<DataTypeVariant>(DataTypes{make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeString>()})},
     };
 }
 
@@ -1617,7 +1617,7 @@ TEST(ColumnarWire, FixedDescriptorForVariableWidthTypeIsIncorrectData)
     std::span<const uint8_t> frame(wire_fixture::FIXED64_PLAIN, wire_fixture::FIXED64_PLAIN_len);
     try
     {
-        readColumnarOutput(frame, std::make_shared<DataTypeString>(), 2);
+        readColumnarOutput(frame, make_intrusive<DataTypeString>(), 2);
         FAIL() << "expected an exception";
     }
     catch (const Exception & e)
@@ -1642,7 +1642,7 @@ TEST(ColumnarWire, ZeroByteFixedNForVariableWidthTypeIsIncorrectData)
 
     try
     {
-        readColumnarOutput({buf.data(), buf.size()}, std::make_shared<DataTypeString>(), num_rows);
+        readColumnarOutput({buf.data(), buf.size()}, make_intrusive<DataTypeString>(), num_rows);
         FAIL() << "expected an exception";
     }
     catch (const Exception & e)
