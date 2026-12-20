@@ -13609,7 +13609,7 @@ void MergeTreeData::dropDetached(const ASTPtr & partition, bool part, bool part_
         {
             if (!synced_disks.emplace(rename_info.disk->getName()).second)
                 continue;
-            if (auto guard = rename_info.disk->getDirectorySyncGuard(fs::path(relative_data_path) / DETACHED_DIR_NAME))
+            if (auto guard = rename_info.disk->getDirectorySyncGuard(pathToGenericString(fs::path(relative_data_path) / DETACHED_DIR_NAME)))
                 dir_sync_guards.push_back(std::move(guard));
         }
     }
