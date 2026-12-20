@@ -152,8 +152,7 @@ void DDLLoadingDependencyVisitor::visit(const ASTStorage & storage, Data & data)
         extractTableNameFromArgument(*storage.engine, data, 0);
     else if (storage.engine->name == "Remote" || storage.engine->name == "RemoteSecure")
     {
-        /// The engine builds its sharding key when the table is loaded, and the key has no fixed position:
-        /// visit every argument, as for the arguments of the `remote` table function.
+        /// The sharding key, built when the table is loaded, has no fixed position among the arguments.
         if (storage.engine->arguments)
             TableLoadingDependenciesVisitor{data}.visit(storage.engine->arguments);
     }

@@ -101,8 +101,7 @@ void TableFunctionRemote::evaluateArgumentsOfNestedFunctions(const ASTPtr & ast,
 namespace
 {
 
-/// Engine arguments are parsed as expressions, which have no syntax for a bare select (`view(SELECT ...)`)
-/// or for `SETTINGS` among the arguments of a function.
+/// Engine arguments are parsed as expressions, which cannot hold a bare select or a nested `SETTINGS`.
 bool hasTableFunctionOnlySyntax(const ASTPtr & argument)
 {
     const auto * function = argument->as<ASTFunction>();

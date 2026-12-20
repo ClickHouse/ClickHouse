@@ -74,7 +74,7 @@ private:
     /// of the created `StorageDistributed`, e.g. SETTINGS skip_unavailable_shards = 1.
     SettingsChanges settings_changes;
 
-    /// The arguments after `parseArguments`, with the values of their expressions; the `Remote` engine takes the same list.
+    /// The arguments after `parseArguments`, with their expressions evaluated.
     ASTs definition_arguments;
 };
 
