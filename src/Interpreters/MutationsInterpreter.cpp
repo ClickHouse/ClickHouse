@@ -1337,7 +1337,10 @@ void MutationsInterpreter::prepare(bool dry_run)
         patch_affected_materialized = affected_materialized_closure(patch_updated_columns);
 
     /// CLEAR uses only the readable dependency closure.
-    /// Key columns keep their stored values; checkAlterEligibility refuses a CLEAR that reaches one.
+    /// Key columns keep their stored values. `checkAlterEligibility` refuses a CLEAR that reaches one, but it sees the
+    /// metadata of the moment the CLEAR is queued: a later `MODIFY COLUMN` can make an already queued CLEAR reach a key
+    /// column, and so can a CLEAR queued by an older version without the check. Recalculating it would break the
+    /// sort order of the part and leave the mutation stuck, so the key columns stop the closure here.
     NameSet clear_affected_materialized;
     if (!clear_column_names.empty())
     {
