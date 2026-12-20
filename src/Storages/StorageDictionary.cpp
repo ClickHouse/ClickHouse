@@ -62,6 +62,9 @@ namespace ErrorCodes
 
 namespace
 {
+    /// Makes the check that a loader name is free and the registration of the dictionary under it one step.
+    std::mutex dictionary_names_mutex;
+
     void checkNamesAndTypesCompatibleWithDictionary(const String & dictionary_name, const ColumnsDescription & columns, const DictionaryStructure & dictionary_structure)
     {
         auto dictionary_names_and_types = StorageDictionary::getNamesAndTypes(dictionary_structure, false);
@@ -340,12 +343,14 @@ LoadablesConfigurationPtr StorageDictionary::getConfiguration() const
 void StorageDictionary::renameInMemory(const StorageID & new_table_id)
 {
     auto old_table_id = getStorageID();
+    std::unique_lock<std::mutex> dictionary_names_lock;
 
     /// In an `Ordinary` database the dictionary is registered in the loader by its full name, which can be taken
     /// by a dictionary of another database (`c` in `r.b` and `b.c` in `r`) or by a dictionary from *.xml config files.
     if (location == Location::SameDatabaseAndNameAsDictionary && new_table_id.uuid == UUIDHelpers::Nil
         && new_table_id.getInternalDictionaryName() != old_table_id.getInternalDictionaryName())
     {
+        dictionary_names_lock = std::unique_lock(dictionary_names_mutex);
         const auto & external_dictionaries_loader = getContext()->getExternalDictionariesLoader();
         if (external_dictionaries_loader.getCurrentStatus(new_table_id.getFullNameNotQuoted()) != ExternalLoader::Status::NOT_EXIST)
             throw Exception(ErrorCodes::DICTIONARY_ALREADY_EXISTS,
@@ -467,6 +472,7 @@ void registerStorageDictionary(StorageFactory & factory)
         {
             auto dictionary_id = args.table_id;
             auto & external_dictionaries_loader = local_context->getExternalDictionariesLoader();
+            std::unique_lock dictionary_names_lock(dictionary_names_mutex);
 
             /// A dictionary with the same full name could be defined in *.xml config files.
             if (external_dictionaries_loader.getCurrentStatus(dictionary_id.getFullNameNotQuoted()) != ExternalLoader::Status::NOT_EXIST)
@@ -494,6 +500,7 @@ void registerStorageDictionary(StorageFactory & factory)
                 DictionarySourceFactory::instance().getSecretArgumentsSpec(source_type));
             auto result_storage = std::make_shared<StorageDictionary>(
                 dictionary_id, abstract_dictionary_configuration, local_context, args.query.sql_security);
+            dictionary_names_lock.unlock();
 
             bool lazy_load = external_dictionaries_loader.getObjectLazyLoadOverride(*abstract_dictionary_configuration, "dictionary")
                 .value_or(local_context->getServerSettings()[ServerSetting::dictionaries_lazy_load].value);
