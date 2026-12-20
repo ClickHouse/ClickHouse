@@ -21,34 +21,22 @@ WITH toUInt64(ignore(number)) AS z,
 SELECT count() FROM numbers(1) GROUP BY toNullable(tuple(b))
 SETTINGS max_memory_usage = 1000000000; -- { serverError MEMORY_LIMIT_EXCEEDED }
 
--- 2^64 - 1 empty tuples do not fit in any allocation.
-WITH toUInt64(ignore(number)) AS z,
-     arrayWithConstant(42007935 + z, tuple()) AS a,
-     arrayFlatten(replicate(a, arrayWithConstant(65537 + z, tuple()))) AS b,
-     arrayFlatten(replicate(b, arrayWithConstant(6700417 + z, tuple()))) AS c
-SELECT count() FROM numbers(1) GROUP BY c
+-- 2^64 - 1 empty tuples do not fit in any allocation. Doubling the array and adding one element 64 times builds them at once.
+SELECT count() FROM numbers(1)
+GROUP BY arrayFold((acc, i) -> arrayConcat(acc, acc, [tuple()]), range(64 + toUInt64(ignore(number))), CAST([] AS Array(Tuple())))
 SETTINGS max_memory_usage = 1000000000; -- { serverError CANNOT_ALLOCATE_MEMORY }
 
-WITH toUInt64(ignore(number)) AS z,
-     arrayWithConstant(42007935 + z, tuple()) AS a,
-     arrayFlatten(replicate(a, arrayWithConstant(65537 + z, tuple()))) AS b,
-     arrayFlatten(replicate(b, arrayWithConstant(6700417 + z, tuple()))) AS c
-SELECT count() FROM numbers(1) GROUP BY toNullable(tuple(c))
+SELECT count() FROM numbers(1)
+GROUP BY toNullable(tuple(arrayFold((acc, i) -> arrayConcat(acc, acc, [tuple()]), range(64 + toUInt64(ignore(number))), CAST([] AS Array(Tuple())))))
 SETTINGS max_memory_usage = 1000000000; -- { serverError CANNOT_ALLOCATE_MEMORY }
 
 -- Two bytes for each of 2^64 - 1 elements: the size itself overflows.
-WITH toUInt64(ignore(number)) AS z,
-     arrayWithConstant(42007935 + z, tuple(tuple(), tuple())) AS a,
-     arrayFlatten(replicate(a, arrayWithConstant(65537 + z, tuple()))) AS b,
-     arrayFlatten(replicate(b, arrayWithConstant(6700417 + z, tuple()))) AS c
-SELECT count() FROM numbers(1) GROUP BY c
+SELECT count() FROM numbers(1)
+GROUP BY arrayFold((acc, i) -> arrayConcat(acc, acc, [tuple(tuple(), tuple())]), range(64 + toUInt64(ignore(number))), CAST([] AS Array(Tuple(Tuple(), Tuple()))))
 SETTINGS max_memory_usage = 1000000000; -- { serverError TOO_LARGE_ARRAY_SIZE }
 
-WITH toUInt64(ignore(number)) AS z,
-     arrayWithConstant(42007935 + z, tuple(toNullable(tuple()))) AS a,
-     arrayFlatten(replicate(a, arrayWithConstant(65537 + z, tuple()))) AS b,
-     arrayFlatten(replicate(b, arrayWithConstant(6700417 + z, tuple()))) AS c
-SELECT count() FROM numbers(1) GROUP BY c
+SELECT count() FROM numbers(1)
+GROUP BY arrayFold((acc, i) -> arrayConcat(acc, acc, [tuple(toNullable(tuple()))]), range(64 + toUInt64(ignore(number))), CAST([] AS Array(Tuple(Nullable(Tuple())))))
 SETTINGS max_memory_usage = 1000000000; -- { serverError TOO_LARGE_ARRAY_SIZE }
 
 -- `Array(Nothing)` elements take no memory either: 2^63 of them do not fit in any allocation.
@@ -59,6 +47,11 @@ SETTINGS max_memory_usage = 1000000000; -- { serverError CANNOT_ALLOCATE_MEMORY 
 SELECT count() FROM numbers(1)
 GROUP BY toNullable(tuple(arrayFold((acc, i) -> arrayConcat(acc, acc), range(63 + toUInt64(ignore(number))), arrayResize(materialize([]), 1))))
 SETTINGS max_memory_usage = 1000000000; -- { serverError CANNOT_ALLOCATE_MEMORY }
+
+-- Such an array cannot be converted to a literal either, for example as the value of a scalar subquery.
+SELECT count() FROM numbers(1)
+GROUP BY (SELECT toNullable(tuple(arrayFold((acc, i) -> arrayConcat(acc, acc), range(63 + toUInt64(ignore(number))), arrayResize(materialize([]), 1)))) FROM numbers(8) LIMIT 1)
+SETTINGS max_memory_usage = 1000000000; -- { serverError TOO_LARGE_ARRAY_SIZE }
 
 -- Small arrays group and serialize as before.
 SELECT k, count() FROM (SELECT toNullable(tuple(arrayWithConstant(number % 3, tuple()))) AS k FROM numbers(7)) GROUP BY k ORDER BY k;
