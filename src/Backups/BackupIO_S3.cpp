@@ -134,7 +134,7 @@ private:
         bool is_internal_backup)
     {
         S3Settings settings;
-        settings.loadFromConfig(context->getConfigRef(), "s3", context->getSettingsRef());
+        settings.loadFromConfig(context->getConfigRefSlow(), "s3", context->getSettingsRef());
 
         if (auto endpoint_settings = context->getStorageS3Settings().getSettings(
                 s3_uri.uri.toString(), context->getUserName(), /*ignore_user=*/is_internal_backup))
@@ -311,7 +311,7 @@ private:
 
         S3::ClientSettings client_settings{
             .use_virtual_addressing = s3_uri.is_virtual_hosted_style,
-            .gcs_issue_compose_request = context->getConfigRef().getBool("s3.gcs_issue_compose_request", false),
+            .gcs_issue_compose_request = context->getConfigRefSlow().getBool("s3.gcs_issue_compose_request", false),
             .is_s3express_bucket = S3::isS3ExpressEndpoint(s3_uri.endpoint),
         };
 
@@ -561,7 +561,7 @@ BackupWriterS3::BackupWriterS3(
     : BackupWriterDefault(read_settings_, write_settings_, getLogger("BackupWriterS3"))
     , s3_uri(s3_uri_)
     , data_source_description{DataSourceType::ObjectStorage, ObjectStorageType::S3, MetadataStorageType::None, s3_uri.endpoint, false, false, ""}
-    , s3_capabilities(getCapabilitiesFromConfig(context_->getConfigRef(), "s3"))
+    , s3_capabilities(getCapabilitiesFromConfig(context_->getConfigRefSlow(), "s3"))
     , disk_client_factory(S3BackupClientCreator(context_))
 {
     s3_settings = resolveBackupS3Settings(s3_uri, named_collection_auth, allow_s3_native_copy, context_, is_internal_backup);
@@ -747,22 +747,18 @@ std::unique_ptr<ReadBuffer> BackupWriterS3::readFile(const String & file_name, s
 
 std::unique_ptr<WriteBuffer> BackupWriterS3::writeFile(const String & file_name)
 {
-    return std::make_unique<WriteBufferFromS3>(
-        client,
-        s3_uri.bucket,
-        fs::path(s3_uri.key) / file_name,
-        DBMS_DEFAULT_BUFFER_SIZE,
-        s3_settings.request_settings,
-        blob_storage_log,
-        std::nullopt,
-        threadPoolCallbackRunnerUnsafe<void>(getBackupsIOThreadPool().get(), ThreadName::S3_BACKUP_WRITER),
-        write_settings);
+    return writeFileImpl(file_name, write_settings);
 }
 
 std::unique_ptr<WriteBuffer> BackupWriterS3::writeFileIfNotExists(const String & file_name)
 {
     WriteSettings conditional_write_settings = write_settings;
     conditional_write_settings.object_storage_write_if_none_match = "*";
+    return writeFileImpl(file_name, conditional_write_settings);
+}
+
+std::unique_ptr<WriteBuffer> BackupWriterS3::writeFileImpl(const String & file_name, const WriteSettings & file_write_settings)
+{
     return std::make_unique<WriteBufferFromS3>(
         client,
         s3_uri.bucket,
@@ -772,7 +768,7 @@ std::unique_ptr<WriteBuffer> BackupWriterS3::writeFileIfNotExists(const String &
         blob_storage_log,
         std::nullopt,
         threadPoolCallbackRunnerUnsafe<void>(getBackupsIOThreadPool().get(), ThreadName::S3_BACKUP_WRITER),
-        conditional_write_settings);
+        file_write_settings);
 }
 
 void BackupWriterS3::removeFile(const String & file_name)

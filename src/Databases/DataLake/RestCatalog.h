@@ -81,6 +81,8 @@ public:
 
     void createTableAtDefaultLocation(const String & namespace_name, const String & table_name, Poco::JSON::Object::Ptr metadata_content) const override;
 
+    [[nodiscard]] bool supportsMetadataUpdates() const override { return true; }
+
     bool updateMetadata(const String & namespace_name, const String & table_name, const String & new_metadata_path, const String & base_catalog_metadata_location, Poco::JSON::Object::Ptr new_snapshot, Poco::JSON::Object::Ptr new_metadata) const override;
 
     bool updateSchema(
@@ -128,6 +130,8 @@ public:
         /// Whether the `endpoints` of the catalog configuration include the view endpoints,
         /// or nothing if the configuration does not list its endpoints (servers older than the endpoint discovery).
         std::optional<bool> lists_view_endpoints;
+        /// `uri` of the `overrides` with `v1` appended, if it is on the scheme, host and port of `base_url`.
+        std::filesystem::path uri;
 
         [[nodiscard]] std::string toString() const;
     };
@@ -179,6 +183,12 @@ protected:
     std::optional<std::string> getNamespaceLocation(const std::string & namespace_name) const;
 
     const std::filesystem::path base_url;
+
+    std::filesystem::path getBaseURL(const CatalogState & catalog_state) const
+    {
+        return catalog_state.config.uri.empty() ? base_url : catalog_state.config.uri;
+    }
+
     const LoggerPtr log;
 
     MultiVersion<CatalogState> state{std::make_unique<const CatalogState>()};
@@ -198,7 +208,7 @@ protected:
     /// request never mixes the endpoint of one state version with the auth of another.
     /// Virtual so `S3TablesCatalog` can override the network primitive for SigV4 signing;
     /// default arguments are therefore omitted (clang-tidy `google-default-arguments`).
-    virtual DB::ReadWriteBufferFromHTTPPtr createReadBuffer(
+    virtual std::unique_ptr<DB::ReadBuffer> createReadBuffer(
         const CatalogState & catalog_state,
         const std::string & endpoint,
         const Poco::URI::QueryParameters & params,
@@ -255,6 +265,7 @@ protected:
         TableMetadata & result) const;
 
     /// Load catalog config (special http handler) utilizing information from catalog_state and auth_headers.
+    /// `catalog_state.config` must not have a `uri`: the config is always requested from `base_url`.
     Config loadConfig(const CatalogState & catalog_state, const std::optional<DB::HTTPHeaderEntries> & auth_headers = std::nullopt);
     virtual DB::HTTPHeaderEntries getAuthHeaders(const CatalogState & catalog_state, bool update_token) const;
 
@@ -268,7 +279,8 @@ protected:
         const String & endpoint,
         Poco::JSON::Object::Ptr request_body,
         const String & method,
-        bool ignore_result) const;
+        bool ignore_result,
+        bool allow_retries) const;
 
     std::pair<std::shared_ptr<IStorageCredentials>, String> getCredentialsAndEndpoint(Poco::JSON::Object::Ptr object, const String & location) const;
 
@@ -289,6 +301,8 @@ protected:
         std::unique_ptr<AccessToken> & new_access_token);
 
 private:
+    [[nodiscard]] bool isSnapshotCommitted(const CatalogState & catalog_state, const String & endpoint, const Poco::JSON::Object::Ptr & snapshot) const;
+
     /// Builds the body of the `POST /tables` request. If there is no `location`, the catalog uses its default location.
     Poco::JSON::Object::Ptr buildCreateTableRequestBody(
         const String & table_name, const std::optional<String> & location, Poco::JSON::Object::Ptr metadata_content) const;
