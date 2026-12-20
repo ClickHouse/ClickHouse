@@ -34,9 +34,9 @@ public:
 
     bool onProgress(uint64_t read_rows, uint64_t read_bytes, const StorageLimitsList & storage_limits);
 
-    /// Applies the progress that a failed query has not reported yet to its counters and quota, as if the query went
-    /// on: what it read is charged as well. Checks no limits, which could only fail the query again.
-    void onProgressOfFailedQuery(uint64_t read_rows, uint64_t read_bytes);
+    /// Applies the progress that a failed or cancelled query has not reported yet to its counters and quota, as if the query
+    /// went on: what it read is charged as well. Checks no limits, which could only fail the query again.
+    void onProgressOfStoppedQuery(uint64_t read_rows, uint64_t read_bytes);
 
 private:
     void updateProfileEvents(uint64_t read_rows, uint64_t read_bytes);

@@ -299,7 +299,7 @@ public:
     }
 
     bool updateProgressIn(const Progress & value);
-    /// The same without waiting for the query's priority: for the progress applied after the query failed.
+    /// The same without waiting for the query's priority: for the progress applied after the query failed or was cancelled.
     void addProgressIn(const Progress & value);
     bool updateProgressOut(const Progress & value);
 

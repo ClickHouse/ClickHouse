@@ -65,7 +65,14 @@ bool ReadProgressCallback::onProgress(uint64_t read_rows, uint64_t read_bytes, c
     if (process_list_elem)
     {
         if (!process_list_elem->updateProgressIn(value))
+        {
+            /// The query is cancelled, but what it read is still charged.
+            if (quota)
+                quota->usedForQuery(normalized_query_hash, {{QuotaType::READ_ROWS, value.read_rows}, {QuotaType::READ_BYTES, value.read_bytes}},
+                    /*check_exceeded=*/ false);
+            updateProfileEvents(read_rows, read_bytes);
             return false;
+        }
 
         /// The total amount of data processed or intended for processing in all sources, possibly on remote servers.
 
@@ -120,7 +127,7 @@ bool ReadProgressCallback::onProgress(uint64_t read_rows, uint64_t read_bytes, c
     return true;
 }
 
-void ReadProgressCallback::onProgressOfFailedQuery(uint64_t read_rows, uint64_t read_bytes)
+void ReadProgressCallback::onProgressOfStoppedQuery(uint64_t read_rows, uint64_t read_bytes)
 {
     if (process_list_elem)
     {

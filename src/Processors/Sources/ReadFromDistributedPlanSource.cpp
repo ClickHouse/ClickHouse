@@ -95,6 +95,14 @@ std::optional<Chunk> ReadFromDistributedPlanSource::tryGenerate()
 
 std::optional<ISource::ReadProgress> ReadFromDistributedPlanSource::getReadProgress()
 {
+    /// The cleanup gets the last progress of the tasks, and a cancellation can run it on another thread, so a cancelled
+    /// query reports its progress only once the cleanup is done.
+    if (cancellation->isCancelled())
+    {
+        std::lock_guard lock(executor_mutex);
+        cleanupLocked();
+    }
+
     const Progress value = task_progress->fetchAndResetPiecewiseAtomically();
     if (value.total_rows_to_read)
         addTotalRowsApprox(value.total_rows_to_read);

@@ -93,8 +93,8 @@ private:
     void detachSpillables();
     void cancelWithException(std::exception_ptr cause);
     void logProcessorsProfile(Int32 exception_code, const String & exception);
-    /// Charges the read progress the processors have not reported yet to the failed query.
-    void reportReadProgressOfFailedQuery() noexcept;
+    /// Charges the read progress the processors have not reported yet to the failed or cancelled query.
+    void reportReadProgressOfStoppedQuery() noexcept;
     void logAndRethrowException();
 
     // Methods for CPU scheduling
