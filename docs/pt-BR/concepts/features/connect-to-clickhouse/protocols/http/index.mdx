@@ -766,15 +766,25 @@ X-ClickHouse-Progress: {"read_rows":"1000000","read_bytes":"8000000","total_rows
 
 Os campos de cabeçalho possíveis são:
 
-| Campo de cabeçalho   | Descrição                                                                  |
-| -------------------- | -------------------------------------------------------------------------- |
-| `read_rows`          | Número de linhas lidas.                                                    |
-| `read_bytes`         | Volume de dados lidos em bytes.                                            |
-| `total_rows_to_read` | Número total de linhas a serem lidas.                                      |
-| `written_rows`       | Número de linhas gravadas.                                                 |
-| `written_bytes`      | Volume de dados gravados em bytes.                                         |
-| `elapsed_ns`         | Tempo de execução da consulta em nanossegundos.                            |
-| `memory_usage`       | Memória usada pela consulta, em bytes. (**Disponível a partir da v25.11**) |
+| Campo de cabeçalho     | Descrição                                                                                                                                                           |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read_rows`            | Número de linhas lidas.                                                                                                                                             |
+| `read_bytes`           | Volume de dados lidos em bytes.                                                                                                                                     |
+| `total_rows_to_read`   | Número total de linhas a serem lidas.                                                                                                                               |
+| `written_rows`         | Número de linhas gravadas.                                                                                                                                          |
+| `written_bytes`        | Volume de dados gravados em bytes.                                                                                                                                  |
+| `async_accepted_rows`  | Número de linhas aceitas por uma [inserção assíncrona](/pt-BR/reference/settings/session-settings/async-insert#async_insert). Somente em `X-ClickHouse-Summary`.          |
+| `async_accepted_bytes` | Volume de dados aceitos por uma [inserção assíncrona](/pt-BR/reference/settings/session-settings/async-insert#async_insert), em bytes. Somente em `X-ClickHouse-Summary`. |
+| `elapsed_ns`           | Tempo de execução da consulta em nanossegundos.                                                                                                                     |
+| `memory_usage`         | Memória usada pela consulta, em bytes. (**Disponível a partir da v25.11**)                                                                                          |
+
+`async_accepted_bytes` é informado assim que a inserção assíncrona é armazenada em buffer, independentemente de o
+cliente aguardar ou não o flush. `async_accepted_rows` só é conhecido depois que a carga útil é interpretada durante
+o descarregamento do buffer; por isso, é informado apenas com `wait_for_async_insert=1`:
+
+```text
+X-ClickHouse-Summary: {"read_rows":"3","read_bytes":"27","written_rows":"3","written_bytes":"27","async_accepted_rows":"3","async_accepted_bytes":"48","total_rows_to_read":"0","result_rows":"3","result_bytes":"27","elapsed_ns":"4505959","memory_usage":"1111711"}
+```
 
 As requisições em execução não são interrompidas automaticamente se a conexão HTTP for perdida. O parsing e a formatação dos dados são realizados no lado do servidor, e o uso da rede pode ser ineficiente.
 

@@ -762,15 +762,25 @@ X-ClickHouse-Progress: {"read_rows":"1000000","read_bytes":"8000000","total_rows
 
 使用可能なヘッダーフィールドは次のとおりです。
 
-| ヘッダーフィールド            | 説明                                           |
-| -------------------- | -------------------------------------------- |
-| `read_rows`          | 読み取られた行数。                                    |
-| `read_bytes`         | 読み取られたデータ量 (バイト単位) 。                         |
-| `total_rows_to_read` | 読み取り対象の総行数。                                  |
-| `written_rows`       | 書き込まれた行数。                                    |
-| `written_bytes`      | 書き込まれたデータ量 (バイト単位) 。                         |
-| `elapsed_ns`         | クエリの実行時間 (ナノ秒単位) 。                           |
-| `memory_usage`       | クエリが使用したメモリ量 (バイト単位) 。 (**v25.11 以降で利用可能**)  |
+| ヘッダーフィールド              | 説明                                                                                                                         |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `read_rows`            | 読み取られた行数。                                                                                                                  |
+| `read_bytes`           | 読み取られたデータ量 (バイト単位) 。                                                                                                       |
+| `total_rows_to_read`   | 読み取り対象の総行数。                                                                                                                |
+| `written_rows`         | 書き込まれた行数。                                                                                                                  |
+| `written_bytes`        | 書き込まれたデータ量 (バイト単位) 。                                                                                                       |
+| `async_accepted_rows`  | [非同期挿入](/ja/reference/settings/session-settings/async-insert#async_insert)によって受け付けられた行数。`X-ClickHouse-Summary` のみ。            |
+| `async_accepted_bytes` | [非同期挿入](/ja/reference/settings/session-settings/async-insert#async_insert)によって受け付けられたデータ量 (バイト単位) 。`X-ClickHouse-Summary` のみ。 |
+| `elapsed_ns`           | クエリの実行時間 (ナノ秒単位) 。                                                                                                         |
+| `memory_usage`         | クエリが使用したメモリ量 (バイト単位) 。 (**v25.11 以降で利用可能**)                                                                                |
+
+`async_accepted_bytes` は、クライアントが flush の完了を待機するかどうかにかかわらず、非同期挿入がバッファリングされた時点で報告されます。
+一方、`async_accepted_rows` はバッファのフラッシュ時にペイロードがパースされるまで確定しないため、
+`wait_for_async_insert=1` の場合にのみ報告されます。
+
+```text
+X-ClickHouse-Summary: {"read_rows":"3","read_bytes":"27","written_rows":"3","written_bytes":"27","async_accepted_rows":"3","async_accepted_bytes":"48","total_rows_to_read":"0","result_rows":"3","result_bytes":"27","elapsed_ns":"4505959","memory_usage":"1111711"}
+```
 
 HTTP 接続が切断されても、実行中のリクエストは自動的には停止しません。パースおよびデータのフォーマットはサーバー側で行われるため、ネットワークを効率的に利用できない場合があります。
 

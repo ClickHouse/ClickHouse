@@ -766,15 +766,25 @@ X-ClickHouse-Progress: {"read_rows":"1000000","read_bytes":"8000000","total_rows
 
 Los posibles campos del encabezado son:
 
-| Campo del encabezado | Descripción                                                                       |
-| -------------------- | --------------------------------------------------------------------------------- |
-| `read_rows`          | Número de filas leídas.                                                           |
-| `read_bytes`         | Volumen de datos leídos, en bytes.                                                |
-| `total_rows_to_read` | Número total de filas que se van a leer.                                          |
-| `written_rows`       | Número de filas escritas.                                                         |
-| `written_bytes`      | Volumen de datos escritos, en bytes.                                              |
-| `elapsed_ns`         | Tiempo de ejecución de la consulta, en nanosegundos.                              |
-| `memory_usage`       | Memoria, en bytes, utilizada por la consulta. (**Disponible a partir de v25.11**) |
+| Campo del encabezado   | Descripción                                                                                                                                                         |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read_rows`            | Número de filas leídas.                                                                                                                                             |
+| `read_bytes`           | Volumen de datos leídos, en bytes.                                                                                                                                  |
+| `total_rows_to_read`   | Número total de filas que se van a leer.                                                                                                                            |
+| `written_rows`         | Número de filas escritas.                                                                                                                                           |
+| `written_bytes`        | Volumen de datos escritos, en bytes.                                                                                                                                |
+| `async_accepted_rows`  | Número de filas aceptadas por una [inserción asíncrona](/es/reference/settings/session-settings/async-insert#async_insert). Solo en `X-ClickHouse-Summary`.            |
+| `async_accepted_bytes` | Volumen de datos aceptados por una [inserción asíncrona](/es/reference/settings/session-settings/async-insert#async_insert), en bytes. Solo en `X-ClickHouse-Summary`. |
+| `elapsed_ns`           | Tiempo de ejecución de la consulta, en nanosegundos.                                                                                                                |
+| `memory_usage`         | Memoria, en bytes, utilizada por la consulta. (**Disponible a partir de v25.11**)                                                                                   |
+
+`async_accepted_bytes` se notifica en cuanto la inserción asíncrona se ha almacenado temporalmente en el búfer, tanto si el
+Client espera al vaciado como si no. `async_accepted_rows` solo se conoce una vez que se ha analizado la carga útil durante
+el vaciado del búfer, por lo que solo se notifica con `wait_for_async_insert=1`:
+
+```text
+X-ClickHouse-Summary: {"read_rows":"3","read_bytes":"27","written_rows":"3","written_bytes":"27","async_accepted_rows":"3","async_accepted_bytes":"48","total_rows_to_read":"0","result_rows":"3","result_bytes":"27","elapsed_ns":"4505959","memory_usage":"1111711"}
+```
 
 Las solicitudes en ejecución no se detienen automáticamente si se pierde la conexión HTTP. El análisis y el formateo de datos se realizan del lado del servidor, por lo que el uso de la red puede resultar ineficiente.
 

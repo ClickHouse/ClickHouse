@@ -763,15 +763,25 @@ X-ClickHouse-Progress: {"read_rows":"1000000","read_bytes":"8000000","total_rows
 
 사용 가능한 헤더 필드는 다음과 같습니다:
 
-| 헤더 필드                | 설명                                        |
-| -------------------- | ----------------------------------------- |
-| `read_rows`          | 읽은 행 수입니다.                                |
-| `read_bytes`         | 읽은 데이터의 크기(바이트)입니다.                       |
-| `total_rows_to_read` | 읽어야 할 전체 행 수입니다.                          |
-| `written_rows`       | 기록된 행 수입니다.                               |
-| `written_bytes`      | 기록된 데이터의 크기(바이트)입니다.                      |
-| `elapsed_ns`         | 쿼리 실행 시간(나노초)입니다.                         |
-| `memory_usage`       | 쿼리가 사용한 메모리(바이트)입니다. (**v25.11부터 사용 가능**) |
+| 헤더 필드                  | 설명                                                                                                                                          |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read_rows`            | 읽은 행 수입니다.                                                                                                                                  |
+| `read_bytes`           | 읽은 데이터의 크기(바이트)입니다.                                                                                                                         |
+| `total_rows_to_read`   | 읽어야 할 전체 행 수입니다.                                                                                                                            |
+| `written_rows`         | 기록된 행 수입니다.                                                                                                                                 |
+| `written_bytes`        | 기록된 데이터의 크기(바이트)입니다.                                                                                                                        |
+| `async_accepted_rows`  | [비동기 삽입(asynchronous insert)](/ko/reference/settings/session-settings/async-insert#async_insert)으로 수락된 행 수입니다. `X-ClickHouse-Summary`에만 포함됩니다. |
+| `async_accepted_bytes` | [비동기 삽입](/ko/reference/settings/session-settings/async-insert#async_insert)으로 수락된 데이터의 크기(바이트)입니다. `X-ClickHouse-Summary`에만 포함됩니다.             |
+| `elapsed_ns`           | 쿼리 실행 시간(나노초)입니다.                                                                                                                           |
+| `memory_usage`         | 쿼리가 사용한 메모리(바이트)입니다. (**v25.11부터 사용 가능**)                                                                                                   |
+
+`async_accepted_bytes`는 클라이언트가 플러시를 기다리는지 여부와 관계없이 비동기 삽입이 버퍼에 저장되는 즉시
+보고됩니다. 반면 `async_accepted_rows`는 버퍼를 플러시하는 과정에서 payload가 파싱된 후에야 알 수 있으므로,
+`wait_for_async_insert=1`인 경우에만 보고됩니다:
+
+```text
+X-ClickHouse-Summary: {"read_rows":"3","read_bytes":"27","written_rows":"3","written_bytes":"27","async_accepted_rows":"3","async_accepted_bytes":"48","total_rows_to_read":"0","result_rows":"3","result_bytes":"27","elapsed_ns":"4505959","memory_usage":"1111711"}
+```
 
 실행 중인 요청은 HTTP 연결이 끊어지더라도 자동으로 중지되지 않습니다. 파싱과 데이터 서식 지정은 서버 측에서 수행되므로, 네트워크를 통한 처리는 비효율적일 수 있습니다.
 

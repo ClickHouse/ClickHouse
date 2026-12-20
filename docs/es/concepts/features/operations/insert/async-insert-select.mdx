@@ -7,7 +7,7 @@ keywords: ['inserciones asíncronas', 'async_insert', 'insert select', 'async_in
 doc_type: 'guide'
 ---
 
-No solo un `INSERT ... VALUES` simple puede pasar por la cola de [inserción asíncrona](/optimize/asynchronous-inserts): `INSERT ... SELECT` también puede hacerlo. En esta página se describe cuándo ocurre, cómo se contabiliza la parte de escritura y qué sucede cuando la consulta se cancela o supera el tiempo de espera.
+No solo un `INSERT ... VALUES` simple puede pasar por la cola de [inserción asíncrona](/es/optimize/asynchronous-inserts): `INSERT ... SELECT` también puede hacerlo. En esta página se describe cuándo ocurre, cómo se contabiliza la parte de escritura y qué sucede cuando la consulta se cancela o supera el tiempo de espera.
 
 ## Elegibilidad y enrutamiento {#eligibility-and-routing}
 
@@ -44,8 +44,8 @@ Para ayudar a que un `SELECT` genere el bloque único que exige la ruta asíncro
 La parte de escritura se atribuye a la consulta de vaciado, no al `INSERT ... SELECT` original:
 
 * La consulta de vaciado registra los `ProfileEvents` de escritura (`InsertedRows`, `InsertedBytes`) y genera su propia fila de escritura en `system.query_log`. En la fila del `INSERT ... SELECT` original, esos `ProfileEvents` aparecen con valor `0`. Para ver las cifras de escritura del propio vaciado, consulte su fila en `system.query_log` y `system.asynchronous_insert_log`.
-* Con `wait_for_async_insert = 1` (el valor predeterminado), los valores `written_rows` y `written_bytes` de la consulta (y el encabezado HTTP `X-ClickHouse-Summary`) reflejan las filas y los bytes aceptados desde el `SELECT`, no el total de la propia consulta de vaciado. Si el vaciado falla, el error se sigue notificando al client.
-* Con `wait_for_async_insert = 0`, esas cifras no se notifican, ya que la consulta termina antes de que exista el resultado del vaciado.
+* Con `wait_for_async_insert = 1` (el valor predeterminado), los valores `written_rows` y `written_bytes` de la consulta (y el encabezado HTTP `X-ClickHouse-Summary`) reflejan las filas y los bytes aceptados desde el `SELECT`, no el total de la propia consulta de vaciado. El resumen también incluye `async_accepted_rows` y `async_accepted_bytes`. Si el vaciado falla, el error se sigue notificando al client.
+* Con `wait_for_async_insert = 0`, `written_rows` y `written_bytes` no se notifican, ya que la consulta termina antes de que exista el resultado del vaciado. `X-ClickHouse-Summary` solo informa de `async_accepted_bytes`, el tamaño del bloque encolado.
 * La cuota `WRITTEN_BYTES` se contabiliza una sola vez, en la ruta de vaciado, y no se revierte si el vaciado falla.
 
 ## Cancelación y tiempos de espera {#cancellation-and-timeouts}
@@ -57,6 +57,6 @@ El bloque se pone en cola antes de que empiece la espera del vaciado, por lo que
 
 ## Cuándo se fijan las decisiones {#when-decisions-are-bound}
 
-La elegibilidad para la ruta asíncrona se decide una única vez al inicio de la consulta, antes de que el bloque se ponga en cola, y una comprobación de acceso previa rechaza de forma anticipada cualquier inserción no autorizada. Que un `INSERT ... SELECT` tome o no la ruta asíncrona depende de la forma del bloque resultante, no solo de `async_insert`.
+La elegibilidad para la ruta asíncrona se decide una sola vez al inicio de la consulta, antes de que el bloque se ponga en cola, y una comprobación de acceso previa rechaza de forma anticipada cualquier inserción no autorizada. Que un `INSERT ... SELECT` tome o no la ruta asíncrona depende de la forma del bloque del resultado, no solo de `async_insert`.
 
-La búsqueda del destino y la autorización de la vinculación se ejecutan posteriormente, en el momento del vaciado, igual que en [cualquier inserción asíncrona](/optimize/asynchronous-inserts): si entre el encolado y el vaciado se asocia una vista materializada al destino o se revoca un privilegio, el vaciado se verá afectado.
+La búsqueda del destino y la autorización de la vinculación se ejecutan después, en el momento del vaciado, igual que en [cualquier inserción asíncrona](/es/optimize/asynchronous-inserts): si entre el encolado y el vaciado se adjunta una vista materializada al destino o se revoca un permiso, el cambio afecta al vaciado.

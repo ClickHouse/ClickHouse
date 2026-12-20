@@ -761,24 +761,34 @@ X-ClickHouse-Progress: {"read_rows":"1000000","read_bytes":"8000000","total_rows
 
 可能的请求头字段如下：
 
-| 请求头字段                | 描述                                      |
-| -------------------- | --------------------------------------- |
-| `read_rows`          | 读取的行数。                                  |
-| `read_bytes`         | 读取的数据量 (以字节为单位) 。                       |
-| `total_rows_to_read` | 待读取的总行数。                                |
-| `written_rows`       | 已写入的行数。                                 |
-| `written_bytes`      | 已写入的数据量 (以字节为单位) 。                      |
-| `elapsed_ns`         | 查询运行时长 (以纳秒为单位) 。                       |
-| `memory_usage`       | 查询使用的内存量 (以字节为单位) 。 (**自 v25.11 起可用**)  |
+| 请求头字段                  | 描述                                                                                                                   |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `read_rows`            | 读取的行数。                                                                                                               |
+| `read_bytes`           | 读取的数据量 (以字节为单位) 。                                                                                                    |
+| `total_rows_to_read`   | 待读取的总行数。                                                                                                             |
+| `written_rows`         | 已写入的行数。                                                                                                              |
+| `written_bytes`        | 已写入的数据量 (以字节为单位) 。                                                                                                   |
+| `async_accepted_rows`  | [异步插入](/zh/reference/settings/session-settings/async-insert#async_insert)所接受的行数。仅适用于 `X-ClickHouse-Summary`。            |
+| `async_accepted_bytes` | [异步插入](/zh/reference/settings/session-settings/async-insert#async_insert)所接受的数据量 (以字节为单位) 。仅适用于 `X-ClickHouse-Summary`。 |
+| `elapsed_ns`           | 查询运行时长 (以纳秒为单位) 。                                                                                                    |
+| `memory_usage`         | 查询使用的内存量 (以字节为单位) 。 (**自 v25.11 起可用**)                                                                               |
+
+异步插入一旦被缓冲，就会报告 `async_accepted_bytes`，无论
+客户端是否等待刷写完成。而 `async_accepted_rows` 只有在刷写缓冲区、解析载荷之后才能确定，
+因此仅在设置 `wait_for_async_insert=1` 时才会报告：
+
+```text
+X-ClickHouse-Summary: {"read_rows":"3","read_bytes":"27","written_rows":"3","written_bytes":"27","async_accepted_rows":"3","async_accepted_bytes":"48","total_rows_to_read":"0","result_rows":"3","result_bytes":"27","elapsed_ns":"4505959","memory_usage":"1111711"}
+```
 
 即使 HTTP 连接断开，正在运行的请求也不会自动停止。解析和数据格式化均在服务端执行，因此利用网络状态来控制请求可能无效。
 
 支持以下可选参数：
 
-| 参数                | 描述                                                                                                                                  |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `query_id` (可选)   | 可作为查询 ID 传递 (任意字符串) 。参见 [`replace_running_query`](/zh/reference/settings/session-settings/replace-running-query#replace_running_query) |
-| `quota_key` (可选)  | 可作为配额键传递 (任意字符串) 。参见[“配额”](/zh/concepts/features/configuration/server-config/quotas)                                                   |
+| 参数               | 描述                                                                                                                                  |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `query_id` (可选)  | 可作为查询 ID 传递 (任意字符串) 。参见 [`replace_running_query`](/zh/reference/settings/session-settings/replace-running-query#replace_running_query) |
+| `quota_key` (可选) | 可作为配额键传递 (任意字符串) 。参见[“配额”](/zh/concepts/features/configuration/server-config/quotas)                                                   |
 
 HTTP 接口支持传递外部数据 (外部临时表) 用于查询。详情请参阅[“用于查询处理的外部数据”](/zh/reference/engines/table-engines/special/external-data)。
 
