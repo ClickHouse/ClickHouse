@@ -280,6 +280,7 @@ insert, a merge or a mutation that writes such a part takes more memory, up to t
 the part. The setting `max_bytes_to_buffer_for_packed_part` limits this memory by moving the data to
 temporary files.
 )", 0, \
+        {"27.1", 1_GiB, 1_GiB, "The default is the same in every build: builds for ClickHouse Cloud no longer use 0 by default."}, \
         {"26.12", 0, 1_GiB, "New setting. A table that writes new data parts to object storage keeps the parts smaller than 1 GiB in packed storage by default. The previous value (0) keeps `min_bytes_for_full_part_storage` in effect for such tables, so older `compatibility` modes preserve the previous behavior."}) \
     DECLARE(UInt32, min_level_for_full_part_storage, 0, R"(
     Minimal part level to use full type of storage for data part instead of packed
