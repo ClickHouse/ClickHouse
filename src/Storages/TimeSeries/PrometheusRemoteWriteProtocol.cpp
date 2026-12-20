@@ -313,7 +313,7 @@ bool readStringField(CodedInputStream & input, std::string_view & value)
     value = {static_cast<const char *>(data), static_cast<size_t>(length)};
     if (!input.Skip(length))
         return false;
-    
+
     return true;
 }
 
