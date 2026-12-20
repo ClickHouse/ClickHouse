@@ -77,7 +77,39 @@ def test_external_tables_interactive_mode(started_cluster, external_users_file):
         interactive_client.expect(prompt)
 
 
-def test_set_query_throw_on_missed_external_file(started_cluster):
+def test_external_tables_do_not_shadow_tables_in_other_queries(started_cluster, external_users_file):
+    command = get_client_command(started_cluster, external_users_file)
+    node.query("DROP TABLE IF EXISTS default.users SYNC")
+
+    with client(command=command) as interactive_client:
+        interactive_client.expect(prompt)
+
+        # Queries other than SELECT, EXPLAIN and DESCRIBE are executed without external tables,
+        # so an unqualified `users` refers to the ordinary table.
+        interactive_client.send("CREATE TABLE users (id UInt32) ENGINE = MergeTree ORDER BY id;")
+        interactive_client.expect(prompt)
+
+        interactive_client.send("INSERT INTO users VALUES (42);")
+        interactive_client.expect(prompt)
+
+        interactive_client.send("SELECT 'real', sum(id) FROM default.users;")
+        interactive_client.expect("real")
+        interactive_client.expect("42")
+        interactive_client.expect(prompt)
+
+        # SELECT still sees the external table.
+        interactive_client.send("SELECT 'external', count() FROM users;")
+        interactive_client.expect("external")
+        interactive_client.expect("3")
+        interactive_client.expect(prompt)
+
+        interactive_client.send("DROP TABLE users SYNC;")
+        interactive_client.expect(prompt)
+
+    assert node.query("EXISTS TABLE default.users").strip() == "0"
+
+
+def test_set_query_does_not_read_external_file(started_cluster):
     TMP_DIR.mkdir(exist_ok=True)
     missing_external_users_file = TMP_DIR / "external_tables_interactive_mode_missing_users.csv"
     missing_external_users_file.unlink(missing_ok=True)
@@ -85,8 +117,12 @@ def test_set_query_throw_on_missed_external_file(started_cluster):
     with client(command=get_client_command(started_cluster, missing_external_users_file)) as interactive_client:
         interactive_client.expect(prompt)
 
+        # `SET` does not use external tables, so the file is neither read nor uploaded.
         interactive_client.send("SET max_block_size = 1000;")
         interactive_client.expect(prompt)
+        assert "Exception" not in interactive_client.before
 
+        interactive_client.send("SELECT count() FROM users;")
+        interactive_client.expect(prompt)
         assert "Exception" in interactive_client.before
         assert "No such file" in interactive_client.before

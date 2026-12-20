@@ -16,6 +16,8 @@ If you need to run more than one query with a large volume of external data, do 
 
 External data can be uploaded using either the command-line client (in both interactive and non-interactive modes) or the HTTP interface.
 
+In the command-line client, external data is sent together with `SELECT`, `EXPLAIN` and `DESCRIBE` queries. In the non-interactive mode, other queries throw an exception when external data is specified. In the interactive mode, the external data is uploaded again with every `SELECT`, `EXPLAIN` or `DESCRIBE` query, while other queries (such as `SET`, `INSERT`, `DROP` or `ALTER`) are executed without it, so they keep referring to ordinary tables even if a table with the same name is specified with `--name`.
+
 In the command-line client, you can specify a parameters section in the format
 
 ```bash

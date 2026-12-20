@@ -67,6 +67,7 @@
 #include <Parsers/Access/ASTCreateUserQuery.h>
 #include <Parsers/ASTDropQuery.h>
 #include <Parsers/ASTExplainQuery.h>
+#include <Parsers/TablePropertiesQueriesASTs.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTUseQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -999,13 +1000,28 @@ void ClientBase::adjustQueryEnd(
 /// Convert external tables to ExternalTableData and send them using the connection.
 void ClientBase::sendExternalTables(ASTPtr parsed_query)
 {
-    const auto * select = parsed_query->as<ASTSelectWithUnionQuery>();
+    /// External tables are attached to the query context on the server, where they shadow ordinary tables
+    /// with the same unqualified name. Send them only with queries that read data or inspect it,
+    /// so that `INSERT`, `DROP`, `ALTER`, `OPTIMIZE` and other statements keep targeting ordinary tables.
+    bool can_use_external_data = parsed_query->as<ASTSelectWithUnionQuery>()
+        || parsed_query->as<ASTExplainQuery>()
+        || parsed_query->as<ASTDescribeQuery>();
     bool has_external_data = !external_tables.empty() || !external_scalars.empty();
-    if (!select && has_external_data && !is_interactive)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "External tables could be sent only with select query");
 
     if (isEmbeeddedClient() && has_external_data)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "External tables are not allowed in embedded more");
+
+    if (!can_use_external_data && has_external_data)
+    {
+        if (!is_interactive)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "External tables could be sent only with SELECT, EXPLAIN or DESCRIBE queries");
+
+        /// In the interactive mode, other queries (e.g. `SET`) are executed without external data,
+        /// and the data is not read or uploaded for them. The server still expects the end of external data.
+        ExternalTablesData no_tables;
+        connection->sendExternalTablesData(no_tables);
+        return;
+    }
 
     Scalars scalars;
     std::vector<ExternalTableDataPtr> tables;
