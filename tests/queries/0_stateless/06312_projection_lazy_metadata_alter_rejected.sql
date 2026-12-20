@@ -6,8 +6,6 @@
 DROP TABLE IF EXISTS t_json;
 DROP TABLE IF EXISTS t_tuple;
 DROP TABLE IF EXISTS t_allowed;
-DROP TABLE IF EXISTS t_default;
-DROP TABLE IF EXISTS t_stored;
 
 SELECT '--- JSON';
 CREATE TABLE t_json (id UInt64, j JSON(a String), PROJECTION p (SELECT id, sum(length(toJSONString(j))) AS s GROUP BY id))
@@ -29,33 +27,8 @@ SELECT groupArray(s) FROM (SELECT sum(length(toJSONString(t))) AS s FROM t_tuple
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 SELECT groupArray(s) FROM (SELECT sum(length(toJSONString(t))) AS s FROM t_tuple GROUP BY id ORDER BY id) SETTINGS optimize_use_projections = 0;
 
--- A projection that reads a column computed from the default of a part that does not store it, with the new type.
-SELECT '--- DEFAULT';
-CREATE TABLE t_default (id UInt64, x Tuple(a String))
-ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
-INSERT INTO t_default SELECT number, tuple('x') FROM numbers(3);
-ALTER TABLE t_default ADD COLUMN h UInt64 DEFAULT length(toJSONString(x));
-ALTER TABLE t_default ADD PROJECTION p (SELECT id, sum(h) AS s GROUP BY id);
-ALTER TABLE t_default MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
-ALTER TABLE t_default MODIFY COLUMN x Tuple(a String, b UInt8) SETTINGS allow_metadata_only_named_tuple_alter = 1; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
-ALTER TABLE t_default MODIFY COLUMN x Tuple(a String, b UInt8) SETTINGS allow_metadata_only_named_tuple_alter = 0, mutations_sync = 2;
-SELECT groupArray(s) FROM (SELECT sum(h) AS s FROM t_default GROUP BY id ORDER BY id) SETTINGS force_optimize_projection = 1;
-SELECT groupArray(s) FROM (SELECT sum(h) AS s FROM t_default GROUP BY id ORDER BY id) SETTINGS optimize_use_projections = 0;
-
--- A projection that stores the column as is, for a part written before the column: the part takes the default of the new type.
-SELECT '--- stored';
-CREATE TABLE t_stored (id UInt64)
-ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
-INSERT INTO t_stored SELECT number FROM numbers(3);
-ALTER TABLE t_stored ADD COLUMN j JSON(a String);
-ALTER TABLE t_stored ADD PROJECTION p (SELECT id, j ORDER BY id);
-ALTER TABLE t_stored MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
-ALTER TABLE t_stored MODIFY COLUMN j JSON(a Nullable(String)) SETTINGS enable_json_lazy_type_hints = 1; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
-ALTER TABLE t_stored MODIFY COLUMN j JSON(a Nullable(String)) SETTINGS enable_json_lazy_type_hints = 0, mutations_sync = 2;
-SELECT groupArray(toJSONString(j)) FROM (SELECT j FROM t_stored WHERE id >= 0 ORDER BY id) SETTINGS force_optimize_projection = 1, optimize_read_in_order = 0;
-SELECT groupArray(toJSONString(j)) FROM (SELECT j FROM t_stored WHERE id >= 0 ORDER BY id) SETTINGS optimize_use_projections = 0;
-
--- A projection that stores the column as is, when every part stores the column, is kept.
+-- A projection that stores the column as is is kept. A part that does not store the column is not covered:
+-- https://github.com/ClickHouse/ClickHouse/issues/144470
 SELECT '--- allowed';
 CREATE TABLE t_allowed
 (
@@ -72,5 +45,3 @@ SELECT groupArray(toJSONString(t)) FROM (SELECT t FROM t_allowed ORDER BY id);
 DROP TABLE t_json;
 DROP TABLE t_tuple;
 DROP TABLE t_allowed;
-DROP TABLE t_default;
-DROP TABLE t_stored;

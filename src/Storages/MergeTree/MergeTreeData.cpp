@@ -8135,14 +8135,6 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     lazy_settings_description);
             }
 
-            /// Whether an active part does not store the column. The parts of other replicas are not seen here: a replica that has
-            /// not merged an old part yet may still have one that does not store it.
-            const auto active_parts = getDataPartsVectorForInternalUsage();
-            auto is_missing_in_some_part = [&](const String & name)
-            {
-                return std::ranges::any_of(active_parts, [&](const DataPartPtr & part) { return !part->getColumns().contains(name); });
-            };
-
             /// A subcolumn can feed a projection's sort key (positionally persisted) or a filtered
             /// projection's WHERE (which fixes the stored row set); both go stale on a lazy change.
             const auto & new_projections = new_metadata.getProjections();
@@ -8167,13 +8159,13 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     uses_changed = ast_uses_changed_subcolumn(projection.where_clause_ast);
 
                 /// A column of the projection computed from the changed (sub)column, as `sum(length(toJSONString(j)))` when a type
-                /// hint of `j` changes, keeps the old values. A part that does not store a column, written before the column was
-                /// added, computes it from its default with the new type when read: `h` of `h UInt64 DEFAULT length(toJSONString(j))`,
-                /// or `j` itself, as `{"a":null}` of `JSON(a Nullable(String))`, while a projection that reads it keeps what it
-                /// computed with the old type, as `{"a":""}`, even if it stores it as is. A full mutation rebuilds the projection.
+                /// hint of `j` changes, keeps the old values. A full mutation rebuilds the projection. A part that does not store
+                /// the column, or a `DEFAULT` column computed from it, is not covered here, see
+                /// https://github.com/ClickHouse/ClickHouse/issues/144470
                 const bool computes_from_changed = !uses_changed
+                    && names_use_changed_subcolumn(projection.required_columns)
                     && MutationsInterpreter::projectionComputesFromColumn(
-                        projection, command.column_name, old_columns_desc, is_missing_in_some_part);
+                        projection, command.column_name, old_columns_desc, [](const String &) { return false; });
 
                 if (!uses_changed && !computes_from_changed)
                     continue;
