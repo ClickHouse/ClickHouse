@@ -520,7 +520,7 @@ struct Reader
 
         Hyperrectangle hyperrectangle; // min/max for each column; parallel to extended_sample_block
         /// Which entries of `hyperrectangle` came from statistics that exclude NaN; parallel to it.
-        std::vector<UInt8> bounds_may_hide_nan;
+        VectorWithMemoryTracking<UInt8> bounds_may_hide_nan;
 
         /// TopN dynamic filtering: min/max of the sort column in this row group, set only when the
         /// statistics are complete and prove the chunk has no nulls (see getTopKSortColumnRange).
@@ -933,7 +933,7 @@ private:
     void getHyperrectangleForRowGroup(
         size_t row_group_idx,
         Hyperrectangle & hyperrectangle,
-        std::vector<UInt8> & bounds_may_hide_nan,
+        VectorWithMemoryTracking<UInt8> & bounds_may_hide_nan,
         bool only_spatial_bbox = false) const;
     /// Whether all four `covering.bbox` columns of `spatial_key_conditions[spatial_key_condition_idx]`
     /// report a known `null_count` of zero in this row group. Spatial pruning (both row-group and

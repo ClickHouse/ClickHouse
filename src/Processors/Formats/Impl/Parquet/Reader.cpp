@@ -632,7 +632,7 @@ static bool typeMayHoldNaN(const IDataType & type)
 void Reader::getHyperrectangleForRowGroup(
     size_t row_group_idx,
     Hyperrectangle & hyperrectangle,
-    std::vector<UInt8> & bounds_may_hide_nan,
+    VectorWithMemoryTracking<UInt8> & bounds_may_hide_nan,
     bool only_spatial_bbox) const
 {
     bounds_may_hide_nan.assign(hyperrectangle.size(), 0);
@@ -1523,7 +1523,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         size_t start_global_row_idx = 0;
         std::pair<size_t, size_t> requested_rows_slice {0, 0};
         Hyperrectangle hyperrectangle;
-        std::vector<UInt8> bounds_may_hide_nan;
+        VectorWithMemoryTracking<UInt8> bounds_may_hide_nan;
         std::optional<Range> top_k_sort_column_range;
     };
     VectorWithMemoryTracking<RowGroupCandidate> candidates;
@@ -1572,7 +1572,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         }
 
         Hyperrectangle hyperrectangle(extended_sample_block.columns(), Range::createWholeUniverse());
-        std::vector<UInt8> bounds_may_hide_nan(extended_sample_block.columns(), 0);
+        VectorWithMemoryTracking<UInt8> bounds_may_hide_nan(extended_sample_block.columns(), 0);
         if ((options.format.parquet.filter_push_down && format_filter_info->key_condition)
             || !spatial_key_conditions.empty() || join_runtime_filter_key_condition)
         {
@@ -3340,7 +3340,7 @@ void Reader::applyColumnIndex(ColumnChunk & column, const PrimitiveColumnInfo & 
         const IDataType & output_block_type = *extended_sample_block_data_types.at(column_info.idx_in_output_block);
 
         Hyperrectangle hyperrectangle(extended_sample_block.columns(), Range::createWholeUniverse());
-        std::vector<UInt8> bounds_may_hide_nan(extended_sample_block.columns(), 0);
+        VectorWithMemoryTracking<UInt8> bounds_may_hide_nan(extended_sample_block.columns(), 0);
         size_t prev_row_idx = 0; // start of the latest range of rows that pass filter
         size_t pruned_pages = 0;
         size_t pruned_pages_by_join_runtime_filter = 0;

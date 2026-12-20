@@ -8742,7 +8742,7 @@ bool KeyCondition::mayReadNullKeyValue(
 /// Whether a set can contain an element equal to NaN, for a column whose bounds hide one.
 /// `ordered_set` is sorted, NaN sorts after every finite value and NULL sorts after NaN,
 /// so for a single-column set this is the last non-NULL element.
-static bool setMayMatchHiddenNaN(const MergeTreeSetIndex & set_index, const std::vector<UInt8> & bounds_may_hide_nan)
+static bool setMayMatchHiddenNaN(const MergeTreeSetIndex & set_index, const VectorWithMemoryTracking<UInt8> & bounds_may_hide_nan)
 {
     const auto & mapping = set_index.getIndexesMapping();
     const auto & columns = set_index.getOrderedSet();
@@ -8767,7 +8767,7 @@ static bool setMayMatchHiddenNaN(const MergeTreeSetIndex & set_index, const std:
     return false;
 }
 
-static bool anyBoundsMayHideNaN(const std::vector<size_t> & key_columns, const std::vector<UInt8> * bounds_may_hide_nan)
+static bool anyBoundsMayHideNaN(const std::vector<size_t> & key_columns, const VectorWithMemoryTracking<UInt8> * bounds_may_hide_nan)
 {
     if (!bounds_may_hide_nan)
         return false;
@@ -8814,7 +8814,7 @@ BoolMask KeyCondition::checkInHyperrectangle(
     const DataTypes & data_types,
     const ColumnIndexToBloomFilter & column_index_to_column_bf,
     const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn,
-    const std::vector<UInt8> * bounds_may_hide_nan) const
+    const VectorWithMemoryTracking<UInt8> * bounds_may_hide_nan) const
 {
     absl::InlinedVector<BoolMask, 16> rpn_stack;
 

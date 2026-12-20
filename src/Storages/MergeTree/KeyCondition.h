@@ -149,7 +149,7 @@ public:
         const DataTypes & data_types,
         const ColumnIndexToBloomFilter & column_index_to_column_bf = {},
         const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn = nullptr,
-        const std::vector<UInt8> * bounds_may_hide_nan = nullptr) const;
+        const VectorWithMemoryTracking<UInt8> * bounds_may_hide_nan = nullptr) const;
 
     /// Optimized overload. Instead of all/prefix of key columns, any subsequence of key column information (in order) can be given.
     /// `key_col_to_sparse_pos` maps key index to position in `sparse_hyperrectangle`, or -1 if not tracked.
