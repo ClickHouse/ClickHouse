@@ -145,6 +145,10 @@ public:
         for (size_t i = 1; i < spec_end; ++i)
         {
             double magnitude = sqrt(out[i].real() * out[i].real() + out[i].imag() * out[i].imag());
+            // Only the even-length Nyquist bin has no negative-frequency partner among nonzero frequencies.
+            if (2 * i == len)
+                magnitude *= 0.5;
+
             if (magnitude > max_mag)
             {
                 max_mag = magnitude;
