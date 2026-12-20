@@ -63,6 +63,7 @@
 namespace ProfileEvents
 {
     extern const Event TextIndexReadDictionaryBlocks;
+    extern const Event TextIndexDictionaryBytesRead;
     extern const Event TextIndexPatternScanSkippedByCost;
     extern const Event TextIndexReadSparseIndexBlocks;
     extern const Event TextIndexReadGranulesMicroseconds;
@@ -709,6 +710,15 @@ DictionaryBlockRanges blocksMatchingTokenKeyRanges(
     return merged_ranges;
 }
 
+/// Compressed bytes of a dictionary block. Each dictionary block starts a new compressed block, so a block
+/// ends where the next one starts, and the last block ends at the end of the dictionary file.
+UInt64 getDictionaryBlockBytes(const DictionarySparseIndex & sparse_index, size_t block_idx, size_t dictionary_file_size)
+{
+    UInt64 begin_offset = sparse_index.getOffsetInFile(block_idx);
+    UInt64 end_offset = block_idx + 1 < sparse_index.size() ? sparse_index.getOffsetInFile(block_idx + 1) : dictionary_file_size;
+    return end_offset > begin_offset ? end_offset - begin_offset : 0;
+}
+
 /// Below this many dictionary tokens and dictionary bytes the scan is cheap whatever the readable rows are,
 /// so the cost check below does not bypass it. Both bounds are needed: with the `array` tokenizer a token is a whole
 /// value, so a few tokens may still take many bytes to read and match.
@@ -1050,6 +1060,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
         auto * data_buffer = dictionary_stream.getDataBuffer();
 
         ProfileEvents::increment(ProfileEvents::TextIndexReadDictionaryBlocks);
+        ProfileEvents::increment(ProfileEvents::TextIndexDictionaryBytesRead, getDictionaryBlockBytes(sparse_index, block_idx, dictionary_stream.getFileSize()));
         auto tokens_column = TextIndexSerialization::deserializeTokens(*data_buffer).first;
         const auto & block_tokens = assert_cast<const ColumnString &>(*tokens_column);
         auto [matched_indices, missing_tokens] = matchTokens(block_tokens, std::move(needed_tokens));
@@ -1170,6 +1181,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
             auto * data_buffer = dictionary_stream.getDataBuffer();
 
             ProfileEvents::increment(ProfileEvents::TextIndexReadDictionaryBlocks);
+            ProfileEvents::increment(ProfileEvents::TextIndexDictionaryBytesRead, getDictionaryBlockBytes(sparse_index, block_idx, dictionary_stream.getFileSize()));
             auto tokens_column = TextIndexSerialization::deserializeTokens(*data_buffer, scan_budget.max_decoded_bytes - decoded_bytes).first;
             if (!tokens_column)
             {
@@ -1872,6 +1884,10 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
     readVarUInt(info.header, istr);
     readVarUInt(info.cardinality, istr);
 
+    /// The writer omits a token without row ids, and the readers expect at least one row range.
+    if (info.cardinality == 0)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted data in text index: token without row ids");
+
     /// Position metadata is always right after (header, cardinality),
     /// before any posting data, to keep the layout consistent for all token types.
     if (info.header & EmbeddedPositions)
@@ -1905,7 +1921,7 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
         {
             skipVarUInts(istr, info.cardinality);
         }
-        else if (info.cardinality != 0)
+        else
         {
             readVarUInts(istr, info.cardinality, info.embedded_postings);
             checkRawRowIdsOrder(info.embedded_postings);
@@ -1933,7 +1949,7 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
         if (!(info.header & SingleBlock))
             readVarUInt(num_postings_blocks, istr);
 
-        if (num_postings_blocks == 0 && info.cardinality != 0)
+        if (num_postings_blocks == 0)
         {
             throw Exception(ErrorCodes::CORRUPTED_DATA,
                 "Corrupted data in text index: posting list with {} row ids has no blocks", info.cardinality);
