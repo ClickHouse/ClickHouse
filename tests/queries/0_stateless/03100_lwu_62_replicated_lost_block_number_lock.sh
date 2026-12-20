@@ -25,15 +25,28 @@ UPDATE t_lwu_lost_lock SET c1 = 100 WHERE id = 1 SETTINGS enable_lightweight_upd
 
 block_numbers_path="/clickhouse/tables/${CLICKHOUSE_DATABASE}/t_lwu_lost_lock/block_numbers/all"
 update_output="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_update.out"
+stalled_update_query_id="${CLICKHOUSE_DATABASE}_stalled_update"
 
 # Allocates its block number, then stalls before taking its snapshot.
-$CLICKHOUSE_CLIENT -q "
+$CLICKHOUSE_CLIENT --query_id="$stalled_update_query_id" -q "
 UPDATE t_lwu_lost_lock SET c1 = 200 WHERE id = 2
 SETTINGS enable_lightweight_update = 1, merge_tree_storage_snapshot_sleep_ms = 45000" > "$update_output" 2>&1 &
 update_pid=$!
 
 for _ in {1..100}; do
     [[ $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.zookeeper WHERE path = '$block_numbers_path'") -gt 0 ]] && break
+    sleep 0.1
+done
+
+# Reconnect only once the update sleeps before its snapshot, so that it cannot fail before it.
+for _ in {1..300}; do
+    $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS text_log"
+    [[ $($CLICKHOUSE_CLIENT -q "
+        SELECT count() FROM system.text_log
+        WHERE event_date >= yesterday() AND event_time >= now() - 600
+            AND query_id = '$stalled_update_query_id'
+            AND message_format_string = 'Injecting {}ms artificial delay before taking storage snapshot'
+        SETTINGS max_rows_to_read = 0") -gt 0 ]] && break
     sleep 0.1
 done
 
@@ -59,7 +72,7 @@ $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.parts WHERE database = current
 
 wait $update_pid
 grep -c LOGICAL_ERROR "$update_output"
-grep -q '(ABORTED)' "$update_output" && echo 1 || echo 0
+grep -q 'is not locked anymore.*(ABORTED)' "$update_output" && echo 1 || echo 0
 
 $CLICKHOUSE_CLIENT -q "SELECT id, c1 FROM t_lwu_lost_lock WHERE id IN (1, 2, 3) ORDER BY id"
 
