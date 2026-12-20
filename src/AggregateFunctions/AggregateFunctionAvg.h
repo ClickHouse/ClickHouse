@@ -489,11 +489,53 @@ public:
     using Fraction = typename Base::Fraction;
     using ColVecType = ColumnVectorOrDecimal<T>;
 
+    /// `avg` of Decimal32 and Decimal64 adds the non-negative values before the first negative one in a batch with `addNonNegativeToDecimal128Total`.
+    static constexpr bool add_non_negative_rows_narrow = std::is_same_v<T, Decimal32> || std::is_same_v<T, Decimal64>;
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const final
     {
         increment(place, Numerator(static_cast<const ColVecType &>(*columns[0]).getData()[row_num]));
         ++this->data(place).denominator;
+    }
+
+    void addBatch( /// NOLINT
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        const IColumn ** columns,
+        Arena * arena,
+        ssize_t if_argument_pos = -1) const override
+    {
+        if constexpr (add_non_negative_rows_narrow)
+        {
+            row_begin = addDecimalsUntilNegative<false, T>(row_begin, row_end, places, place_offset, columns, if_argument_pos, addNonNegativeRow);
+            /// Not inlined, see `addDecimalsUntilNegative`.
+            if (row_begin != row_end)
+                [[clang::noinline]] WithLookupTable8::addBatch(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+        }
+        else
+            WithLookupTable8::addBatch(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+    }
+
+    void addBatchWithNonNullPlaces( /// NOLINT
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        const IColumn ** columns,
+        Arena * arena,
+        ssize_t if_argument_pos = -1) const override
+    {
+        if constexpr (add_non_negative_rows_narrow)
+        {
+            row_begin = addDecimalsUntilNegative<true, T>(row_begin, row_end, places, place_offset, columns, if_argument_pos, addNonNegativeRow);
+            /// Not inlined, see `addDecimalsUntilNegative`.
+            if (row_begin != row_end)
+                [[clang::noinline]] WithLookupTable8::addBatchWithNonNullPlaces(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+        }
+        else
+            WithLookupTable8::addBatchWithNonNullPlaces(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
     }
 
     void addManyDefaults(
@@ -579,19 +621,26 @@ public:
 
 #if USE_EMBEDDED_COMPILER
 
-    void compileAddImpl(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_ptr, const ValuesWithType & arguments) const
+    void compileAddImpl(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_ptr, const ValuesWithType & arguments, bool non_negative_argument) const
     requires(canBeNativeType<Numerator>() && canBeNativeType<Denominator>())
     {
         llvm::IRBuilder<> & b = static_cast<llvm::IRBuilder<> &>(builder);
 
-        auto * numerator_type = toNativeType<Numerator>(b);
+        if (add_non_negative_rows_narrow && non_negative_argument)
+        {
+            compileAddNonNegativeToDecimal128Total(b, aggregate_data_ptr, arguments[0].value);
+        }
+        else
+        {
+            auto * numerator_type = toNativeType<Numerator>(b);
 
-        auto * numerator_ptr = aggregate_data_ptr;
-        auto * numerator_value = b.CreateLoad(numerator_type, numerator_ptr);
-        numerator_value->setAlignment(llvm::Align(alignof(Numerator)));
-        auto * value_cast_to_numerator = nativeCast(b, arguments[0], toNativeDataType<Numerator>());
-        auto * numerator_result_value = numerator_type->isIntegerTy() ? b.CreateAdd(numerator_value, value_cast_to_numerator) : b.CreateFAdd(numerator_value, value_cast_to_numerator);
-        b.CreateStore(numerator_result_value, numerator_ptr)->setAlignment(llvm::Align(alignof(Numerator)));
+            auto * numerator_ptr = aggregate_data_ptr;
+            auto * numerator_value = b.CreateLoad(numerator_type, numerator_ptr);
+            numerator_value->setAlignment(llvm::Align(alignof(Numerator)));
+            auto * value_cast_to_numerator = nativeCast(b, arguments[0], toNativeDataType<Numerator>());
+            auto * numerator_result_value = numerator_type->isIntegerTy() ? b.CreateAdd(numerator_value, value_cast_to_numerator) : b.CreateFAdd(numerator_value, value_cast_to_numerator);
+            b.CreateStore(numerator_result_value, numerator_ptr)->setAlignment(llvm::Align(alignof(Numerator)));
+        }
 
         auto * denominator_type = toNativeType<Denominator>(b);
         static constexpr size_t denominator_offset = offsetof(Fraction, denominator);
@@ -605,7 +654,15 @@ public:
     void compileAdd(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_ptr, const ValuesWithType & arguments) const override
     {
         if constexpr (canBeNativeType<Numerator>() && canBeNativeType<Denominator>())
-            compileAddImpl(builder, aggregate_data_ptr, arguments);
+            compileAddImpl(builder, aggregate_data_ptr, arguments, false);
+    }
+
+    [[nodiscard]] bool hasCompileAddNonNegative() const override { return add_non_negative_rows_narrow; }
+
+    void compileAddNonNegative(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_ptr, const ValuesWithType & arguments) const override
+    {
+        if constexpr (canBeNativeType<Numerator>() && canBeNativeType<Denominator>())
+            compileAddImpl(builder, aggregate_data_ptr, arguments, true);
     }
 
 #endif
@@ -614,6 +671,12 @@ private:
     static void NO_SANITIZE_UNDEFINED increment(AggregateDataPtr __restrict place, Numerator inc)
     {
         AggregateFunctionAvg::data(place).numerator += inc;
+    }
+
+    static ALWAYS_INLINE void addNonNegativeRow(AggregateDataPtr __restrict place, UInt64 value)
+    {
+        addNonNegativeToDecimal128Total(AggregateFunctionAvg::data(place).numerator.value, value);
+        ++AggregateFunctionAvg::data(place).denominator;
     }
 };
 }

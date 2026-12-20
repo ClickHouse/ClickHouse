@@ -15,6 +15,7 @@
 #    include <llvm/IR/BasicBlock.h>
 #    include <llvm/IR/Function.h>
 #    include <llvm/IR/IRBuilder.h>
+#    include <llvm/IR/MDBuilder.h>
 
 namespace
 {
@@ -338,74 +339,141 @@ static void compileAddIntoAggregateStatesFunctions(llvm::Module & module,
         previous_columns_size += function_arguments_size;
     }
 
-    /// Initialize loop
+    /// Initialize loops
+
+    /// The functions that add a row whose first argument is not negative with cheaper code (see
+    /// `IAggregateFunction::hasCompileAddNonNegative`). If there are any, the rows are added by two copies of the loop.
+    /// The first one adds them with `compileAddNonNegative` while the first arguments of these functions are not
+    /// negative. At the first row where one of them is negative it passes to the second one, which adds that row and
+    /// the rest of the batch with `compileAdd`. So the rows of a batch with negative values cost one predictable
+    /// branch, and after the first negative value the code is the same as without these functions.
+    std::vector<char> add_non_negative(functions.size());
+    bool has_add_non_negative = false;
+    for (size_t i = 0; i < functions.size(); ++i)
+    {
+        const auto & argument_types = functions[i].function->getArgumentTypes();
+        if (!functions[i].function->hasCompileAddNonNegative() || argument_types.empty() || argument_types[0]->isNullable())
+            continue;
+        auto * argument_type = toNativeType(b, argument_types[0]);
+        add_non_negative[i] = argument_type->isIntegerTy() && argument_type->getIntegerBitWidth() <= 64;
+        has_add_non_negative |= add_non_negative[i];
+    }
 
     auto * end = llvm::BasicBlock::Create(b.getContext(), "end", add_into_aggregate_states_func);
     auto * loop = llvm::BasicBlock::Create(b.getContext(), "loop", add_into_aggregate_states_func);
+    auto * loop_non_negative
+        = has_add_non_negative ? llvm::BasicBlock::Create(b.getContext(), "loop_non_negative", add_into_aggregate_states_func) : nullptr;
 
-    b.CreateCondBr(b.CreateICmpEQ(row_start_arg, row_end_arg), end, loop);
+    b.CreateCondBr(b.CreateICmpEQ(row_start_arg, row_end_arg), end, has_add_non_negative ? loop_non_negative : loop);
 
-    b.SetInsertPoint(loop);
-
-    /// Loop
-
-    auto * counter_phi = b.CreatePHI(row_start_arg->getType(), 2);
-    counter_phi->addIncoming(row_start_arg, entry);
-
-    llvm::Value * aggregation_place = nullptr;
-
-    if (places_argument_type == AddIntoAggregateStatesPlacesArgumentType::MultiplePlaces)
-        aggregation_place = b.CreateLoad(b.getInt8Ty()->getPointerTo(), b.CreateGEP(b.getInt8Ty()->getPointerTo(), places_arg, counter_phi));
-    else
-        aggregation_place = places_arg;
-
-    ValuesWithType function_arguments;
-    previous_columns_size = 0;
-
-    for (const auto & function : functions)
+    /// Generates the loop that starts with `loop_block` and returns the phi of its row number.
+    auto generate_loop = [&](llvm::BasicBlock * loop_block, bool non_negative_arguments)
     {
-        const auto & arguments_types = function.function->getArgumentTypes();
-        size_t function_arguments_size = arguments_types.size();
+        b.SetInsertPoint(loop_block);
 
-        for (size_t column_argument_index = 0; column_argument_index < function_arguments_size; ++column_argument_index)
+        auto * counter_phi = b.CreatePHI(row_start_arg->getType(), 3);
+
+        llvm::Value * aggregation_place = nullptr;
+
+        if (places_argument_type == AddIntoAggregateStatesPlacesArgumentType::MultiplePlaces)
+            aggregation_place = b.CreateLoad(b.getInt8Ty()->getPointerTo(), b.CreateGEP(b.getInt8Ty()->getPointerTo(), places_arg, counter_phi));
+        else
+            aggregation_place = places_arg;
+
+        /// The first arguments of the functions in `add_non_negative`, loaded before any state is updated.
+        std::vector<llvm::Value *> first_arguments(functions.size());
+
+        if (non_negative_arguments)
         {
-            auto & column = columns[previous_columns_size + column_argument_index];
-            const auto & argument_type = arguments_types[column_argument_index];
-
-            auto * column_data_element = b.CreateLoad(column.data_element_type, b.CreateGEP(column.data_element_type, column.data_ptr, counter_phi));
-
-            if (!argument_type->isNullable())
+            llvm::Value * bits = nullptr;
+            size_t column_index = 0;
+            for (size_t i = 0; i < functions.size(); ++i)
             {
-                function_arguments.emplace_back(column_data_element, argument_type);
-                continue;
+                if (add_non_negative[i])
+                {
+                    auto & column = columns[column_index];
+                    first_arguments[i] = b.CreateLoad(column.data_element_type, b.CreateGEP(column.data_element_type, column.data_ptr, counter_phi));
+                    auto * argument = b.CreateSExt(first_arguments[i], b.getInt64Ty());
+                    bits = bits ? b.CreateOr(bits, argument) : argument;
+                }
+                column_index += functions[i].function->getArgumentTypes().size();
             }
 
-            auto * column_null_data_with_offset = b.CreateGEP(b.getInt8Ty(), column.null_data_ptr, counter_phi);
-            auto * is_null = b.CreateICmpNE(b.CreateLoad(b.getInt8Ty(), column_null_data_with_offset), b.getInt8(0));
-            auto * nullable_unitialized = llvm::Constant::getNullValue(toNullableType(b, column.data_element_type));
-            auto * first_insert = b.CreateInsertValue(nullable_unitialized, column_data_element, {0});
-            auto * nullable_value = b.CreateInsertValue(first_insert, is_null, {1});
-            function_arguments.emplace_back(nullable_value, argument_type);
+            auto * add_block = llvm::BasicBlock::Create(b.getContext(), "add_non_negative", add_into_aggregate_states_func);
+            b.CreateCondBr(b.CreateICmpSLT(bits, b.getInt64(0)), loop, add_block, llvm::MDBuilder(b.getContext()).createBranchWeights(1, 1U << 20));
+            b.SetInsertPoint(add_block);
         }
 
-        size_t aggregate_function_offset = function.aggregate_data_offset;
-        auto * aggregation_place_with_offset = b.CreateConstInBoundsGEP1_64(b.getInt8Ty(), aggregation_place, aggregate_function_offset);
+        ValuesWithType function_arguments;
+        size_t function_columns_offset = 0;
 
-        const auto * aggregate_function_ptr = function.function;
-        aggregate_function_ptr->compileAdd(b, aggregation_place_with_offset, function_arguments);
+        for (size_t i = 0; i < functions.size(); ++i)
+        {
+            const auto & function = functions[i];
+            const auto & arguments_types = function.function->getArgumentTypes();
+            size_t function_arguments_size = arguments_types.size();
 
-        function_arguments.clear();
+            for (size_t column_argument_index = 0; column_argument_index < function_arguments_size; ++column_argument_index)
+            {
+                auto & column = columns[function_columns_offset + column_argument_index];
+                const auto & argument_type = arguments_types[column_argument_index];
 
-        previous_columns_size += function_arguments_size;
+                auto * column_data_element = column_argument_index == 0 && first_arguments[i]
+                    ? first_arguments[i]
+                    : b.CreateLoad(column.data_element_type, b.CreateGEP(column.data_element_type, column.data_ptr, counter_phi));
+
+                if (!argument_type->isNullable())
+                {
+                    function_arguments.emplace_back(column_data_element, argument_type);
+                    continue;
+                }
+
+                auto * column_null_data_with_offset = b.CreateGEP(b.getInt8Ty(), column.null_data_ptr, counter_phi);
+                auto * is_null = b.CreateICmpNE(b.CreateLoad(b.getInt8Ty(), column_null_data_with_offset), b.getInt8(0));
+                auto * nullable_unitialized = llvm::Constant::getNullValue(toNullableType(b, column.data_element_type));
+                auto * first_insert = b.CreateInsertValue(nullable_unitialized, column_data_element, {0});
+                auto * nullable_value = b.CreateInsertValue(first_insert, is_null, {1});
+                function_arguments.emplace_back(nullable_value, argument_type);
+            }
+
+            size_t aggregate_function_offset = function.aggregate_data_offset;
+            auto * aggregation_place_with_offset = b.CreateConstInBoundsGEP1_64(b.getInt8Ty(), aggregation_place, aggregate_function_offset);
+
+            const auto * aggregate_function_ptr = function.function;
+            if (non_negative_arguments && add_non_negative[i])
+                aggregate_function_ptr->compileAddNonNegative(b, aggregation_place_with_offset, function_arguments);
+            else
+                aggregate_function_ptr->compileAdd(b, aggregation_place_with_offset, function_arguments);
+
+            function_arguments.clear();
+
+            function_columns_offset += function_arguments_size;
+        }
+
+        /// End of loop
+
+        auto * current_block = b.GetInsertBlock();
+        auto * value = b.CreateAdd(counter_phi, llvm::ConstantInt::get(size_type, 1));
+        counter_phi->addIncoming(value, current_block);
+
+        b.CreateCondBr(b.CreateICmpEQ(value, row_end_arg), end, loop_block);
+
+        return counter_phi;
+    };
+
+    if (has_add_non_negative)
+    {
+        auto * counter_non_negative_phi = generate_loop(loop_non_negative, true);
+        counter_non_negative_phi->addIncoming(row_start_arg, entry);
+        /// The row where the first loop passes to the second one is added by the second one.
+        auto * counter_phi = generate_loop(loop, false);
+        counter_phi->addIncoming(counter_non_negative_phi, loop_non_negative);
     }
-
-    /// End of loop
-
-    auto * current_block = b.GetInsertBlock();
-    auto * value = b.CreateAdd(counter_phi, llvm::ConstantInt::get(size_type, 1));
-    counter_phi->addIncoming(value, current_block);
-
-    b.CreateCondBr(b.CreateICmpEQ(value, row_end_arg), end, loop);
+    else
+    {
+        auto * counter_phi = generate_loop(loop, false);
+        counter_phi->addIncoming(row_start_arg, entry);
+    }
 
     b.SetInsertPoint(end);
     b.CreateRetVoid();

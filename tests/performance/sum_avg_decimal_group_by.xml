@@ -1,0 +1,19 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <create_query>CREATE TABLE sum_avg_decimal (n UInt32, k8 UInt8, k16 UInt16, k1m UInt32, p64 Decimal(18, 2), m64 Decimal(18, 2), p32 Decimal(9, 2), m32 Decimal(9, 2)) ENGINE = MergeTree ORDER BY n</create_query>
+    <fill_query>INSERT INTO sum_avg_decimal SELECT number, number % 8, number % 1000, intHash32(number) % 1000000, toDecimal64(cityHash64(number) % 100000000, 2), toDecimal64(toInt64(cityHash64(number, 2) % 200000001) - 100000000, 2), toDecimal32(cityHash64(number, 1) % 10000000, 2), toDecimal32(toInt64(cityHash64(number, 3) % 19999999) - 9999999, 2) FROM numbers_mt(70000000) SETTINGS max_threads = 8</fill_query>
+    <fill_query>OPTIMIZE TABLE sum_avg_decimal FINAL</fill_query>
+
+    <!-- p64 and p32 are not negative, m64 and m32 have both signs. -->
+    <query>SELECT k8, sum(p64), avg(p64) FROM sum_avg_decimal GROUP BY k8 FORMAT Null</query>
+    <query>SELECT k8, sum(p32), avg(p32) FROM sum_avg_decimal GROUP BY k8 FORMAT Null</query>
+    <query>SELECT k16, sum(p64), avg(p32) FROM sum_avg_decimal GROUP BY k16 FORMAT Null SETTINGS min_count_to_compile_aggregate_expression = 0</query>
+    <query>SELECT k16, sum(m64), avg(m32) FROM sum_avg_decimal GROUP BY k16 FORMAT Null SETTINGS min_count_to_compile_aggregate_expression = 0</query>
+    <query>SELECT k1m, sum(p64), avg(p64) FROM sum_avg_decimal GROUP BY k1m FORMAT Null</query>
+    <query>SELECT k1m, sum(m64), avg(m64) FROM sum_avg_decimal GROUP BY k1m FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS sum_avg_decimal</drop_query>
+</test>
