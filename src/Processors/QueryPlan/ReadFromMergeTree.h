@@ -793,6 +793,7 @@ public:
     /// expressions of the changes are deterministic - `AlterConversions` does not apply others on the fly - but they, their
     /// predicates and the `MATERIALIZED` columns can read a column the read fills from a non-deterministic default.
     bool recomputesColumnsNonDeterministically() const;
+    bool recomputesColumnsNonDeterministically(const RangesInDataParts & parts) const;
 
     /// Whether some columns of this read were moved to a lazy read, which addresses the rows of this one by their part
     /// offsets. The read puts the parts it reads where the lazy read reads them from, when it builds its pipeline.

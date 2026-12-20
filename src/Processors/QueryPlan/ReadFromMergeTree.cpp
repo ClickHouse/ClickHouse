@@ -5772,13 +5772,18 @@ static Names getColumnsReadByMutationCommand(const MutationCommand & command)
 
 bool ReadFromMergeTree::recomputesColumnsNonDeterministically() const
 {
+    return recomputesColumnsNonDeterministically(getParts());
+}
+
+bool ReadFromMergeTree::recomputesColumnsNonDeterministically(const RangesInDataParts & parts) const
+{
     if ((!mutations_snapshot || !mutations_snapshot->hasDataMutations()) && !data.hasEnabledMaskingPolicies(context))
         return false;
 
     const auto & metadata = storage_snapshot->metadata;
     const auto & columns = metadata->getColumns();
     const MaterializedColumnDependencies dependencies(columns, context);
-    for (const auto & part : getParts())
+    for (const auto & part : parts)
     {
         /// A projection part carries a fake data version, which makes every mutation look pending.
         if (part.data_part->isProjectionPart())
@@ -6399,7 +6404,23 @@ bool ReadFromMergeTree::pinPartsToReceivedMarks()
                     "Distributed read: part {} selected by the coordinator is outdated on this replica and cannot be "
                     "read as the coordinator read it (replaced by a mutation or an update); retry the query", it->first);
 
-            task_parts->emplace_back(part, nullptr, next_part_index++, next_part_offset, it->second, RangesInDataPartReadHints{});
+            RangesInDataPart outdated_part(part, nullptr, next_part_index++, next_part_offset, it->second, RangesInDataPartReadHints{});
+            /// The lazy read was planned over the snapshot's parts: it must get the main read's values in this one too.
+            if (hasLazilyReadColumns())
+            {
+                const RangesInDataParts parts_to_check{outdated_part};
+                const auto non_deterministic = getNonDeterministicDefaults(
+                    columns_read_lazily, storage_snapshot->metadata->getColumns(), [&](const String & column)
+                    {
+                        return isFilledFromDefaultInSomePart(column, parts_to_check, storage_snapshot->metadata, mutations_snapshot, context);
+                    }, context);
+                if (!non_deterministic.empty() || recomputesColumnsNonDeterministically(parts_to_check))
+                    throw Exception(ErrorCodes::NO_SUCH_DATA_PART,
+                        "Distributed read: part {} selected by the coordinator is outdated on this replica, and a lazy read "
+                        "would compute other values for its columns than the main read; retry the query", it->first);
+            }
+
+            task_parts->push_back(std::move(outdated_part));
             next_part_offset += part->rows_count;
             /// `part_values` was built over the snapshot, which lacks this part; the filter still applies to its rows.
             if (indexes && indexes->part_values)
