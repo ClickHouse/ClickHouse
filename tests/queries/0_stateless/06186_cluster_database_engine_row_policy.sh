@@ -32,7 +32,7 @@ function cleanup()
 
 cleanup
 
-$CLICKHOUSE_CLIENT --enable_database_cluster=1 -m -q "
+$CLICKHOUSE_CLIENT -m -q "
 CREATE TABLE t (id UInt32, tenant String) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t VALUES (1, 'other'), (2, 'mine'), (3, 'mine');
 CREATE TABLE t_dist AS t ENGINE = Distributed(test_shard_localhost, ${DB}, t);
