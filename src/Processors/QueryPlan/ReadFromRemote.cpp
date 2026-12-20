@@ -250,12 +250,13 @@ ReadFromRemote::ReadFromRemote(
 
 void ReadFromRemote::enableMemoryBoundMerging()
 {
-    DB::enableMemoryBoundMerging(stage, &shards, *context);
+    DB::enableMemoryBoundMerging(stage, aggregation_in_order_enforced ? nullptr : &shards, *context);
 }
 
 void ReadFromRemote::enforceAggregationInOrder(const SortDescription & sort_description, bool use_explicit_sorting)
 {
-    DB::enforceAggregationInOrder(stage, &shards, sort_description, use_explicit_sorting, *context);
+    DB::enforceAggregationInOrder(stage, aggregation_in_order_enforced ? nullptr : &shards, sort_description, use_explicit_sorting, *context);
+    aggregation_in_order_enforced = true;
 }
 
 static ASTSelectQuery & getSelectQuery(ASTPtr ast)
@@ -572,7 +573,8 @@ static bool addFilters(
         return false;
 
     const auto & settings = rewrite_context->getSettingsRef();
-    if (!settings[Setting::allow_push_predicate_ast_for_distributed_subqueries])
+    /// A filter pushed from an enclosing scope may have been built with other settings than the remote query runs with.
+    if (!settings[Setting::allow_push_predicate_ast_for_distributed_subqueries] || rewrite_context->settingsDifferFromEnclosingScope())
         return false;
 
     /// A replica plans an IN with a subquery without parallel replicas if the setting forbids it, reading the whole table.

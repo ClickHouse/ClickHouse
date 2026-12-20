@@ -42,9 +42,12 @@ public:
             auto &sort_node_typed = sort_node->as<SortNode &>();
             auto *function_expression = sort_node_typed.getExpression()->as<FunctionNode>();
             /// Splitting a key would read its arguments, which do not exist after aggregation.
-            if (sort_node_typed.withFill() || !function_expression || function_expression->getFunctionName() !=
-                "tuple"
-                || isGroupByKeyAfterAggregation(sort_node_typed.getExpression(), group_by_keys))
+            /// A tuple key applies its collator only to the elements that support collation, a split key would apply it to each.
+            if (sort_node_typed.withFill() || !function_expression || function_expression->getFunctionName() != "tuple"
+                || isGroupByKeyAfterAggregation(sort_node_typed.getExpression(), group_by_keys)
+                || (sort_node_typed.getCollator()
+                    && !std::ranges::all_of(function_expression->getArguments().getNodes(), [](const QueryTreeNodePtr & argument)
+                        { return argument->getResultType()->createColumn()->isCollationSupported(); })))
             {
                 result_nodes.push_back(sort_node);
                 continue;
