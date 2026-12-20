@@ -382,7 +382,7 @@ struct ArrayAggregateImpl
     /// Integers are multiplied in `Float64`, the result type, because their product could overflow.
     /// Decimals are multiplied exactly, like with `*`, so that the product is not rounded at each step.
     template <typename Element>
-    static bool executeProduct(const ColumnPtr & mapped, const ColumnArray::Offsets & offsets, ColumnPtr & res_ptr)
+    static bool executeProduct(const ColumnPtr & mapped, ColumnArray::OffsetsView offsets, ColumnPtr & res_ptr)
     {
         using ColVecType = ColumnVectorOrDecimal<Element>;
         /// The decimal type of the sum, which is wide enough for the product of a few decimals.
