@@ -10,8 +10,8 @@
     <!-- p64 and p32 are not negative, m64 and m32 have both signs. -->
     <query>SELECT k8, sum(p64), avg(p64) FROM sum_avg_decimal GROUP BY k8 FORMAT Null</query>
     <query>SELECT k8, sum(p32), avg(p32) FROM sum_avg_decimal GROUP BY k8 FORMAT Null</query>
-    <query>SELECT k16, sum(p64), avg(p32) FROM sum_avg_decimal GROUP BY k16 FORMAT Null SETTINGS min_count_to_compile_aggregate_expression = 0</query>
-    <query>SELECT k16, sum(m64), avg(m32) FROM sum_avg_decimal GROUP BY k16 FORMAT Null SETTINGS min_count_to_compile_aggregate_expression = 0</query>
+    <query>SELECT k16, sum(p64), avg(p32) FROM sum_avg_decimal GROUP BY k16 FORMAT Null SETTINGS compile_aggregate_expressions = 1, min_count_to_compile_aggregate_expression = 0</query>
+    <query>SELECT k16, sum(m64), avg(m32) FROM sum_avg_decimal GROUP BY k16 FORMAT Null SETTINGS compile_aggregate_expressions = 1, min_count_to_compile_aggregate_expression = 0</query>
     <query>SELECT k1m, sum(p64), avg(p64) FROM sum_avg_decimal GROUP BY k1m FORMAT Null</query>
     <query>SELECT k1m, sum(m64), avg(m64) FROM sum_avg_decimal GROUP BY k1m FORMAT Null</query>
 

@@ -1,7 +1,7 @@
--- `sum`, `avg` and `sumCount` of Decimal32 and Decimal64 values add a batch of rows without negative values to the
--- Decimal128 totals with one 64-bit addition per row, and increment the high half of a total on a carry. A batch with
--- a negative value takes the 128-bit addition; in compiled code a value takes it from the first negative value of the
--- batch on. Every result must equal the same aggregate of the values converted to Decimal128.
+-- `sum`, `avg` and `sumCount` of Decimal32 and Decimal64 values add the rows of a batch up to its first negative value
+-- to the Decimal128 totals with one 64-bit addition per row, and increment the high half of a total on a carry. That
+-- row and the rest of the batch take the 128-bit addition, in interpreted and in compiled code. Every result must equal
+-- the same aggregate of the values converted to Decimal128.
 
 SET max_threads = 1, max_block_size = 1000;
 
