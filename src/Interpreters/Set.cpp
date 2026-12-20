@@ -995,6 +995,14 @@ void Set::matchTupleKeys(
     const ColumnsWithTypeAndName & columns, const ColumnRawPtrs & keys,
     ColumnUInt8::Container & result, bool negative, std::optional<NullMapView> null_map) const
 {
+    /// Exact matches and null rows cannot benefit from any width pattern.
+    size_t first_candidate = 0;
+    while (first_candidate < result.size()
+           && (result[first_candidate] != negative || (null_map && (*null_map)[first_candidate])))
+        ++first_candidate;
+    if (first_candidate == result.size())
+        return;
+
     Columns probes;
     auto collect = [&](auto && self, const IDataType & target, const DataTypePtr & type, const ColumnPtr & probe) -> bool
     {
@@ -1041,7 +1049,7 @@ void Set::matchTupleKeys(
             continue;
 
         const size_t batch_size = std::clamp<size_t>((1 << 20) / bytes_per_row, 1, 4096);
-        for (size_t begin = 0; begin < result.size(); begin += batch_size)
+        for (size_t begin = first_candidate; begin < result.size(); begin += batch_size)
         {
             if (status && !status->checkTimeLimit())
                 throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded while matching Dynamic tuple keys in IN");

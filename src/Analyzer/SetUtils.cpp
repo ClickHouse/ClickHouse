@@ -331,6 +331,10 @@ std::optional<ColumnPtr> convertSetMember(
     auto value = convertColumnToTypeCheckEnum(*member.column, member.type, probe, params.forbid_unknown_enum_values);
     if (!value || storage == probe)
         return value;
+    /// FunctionIn receives decoded probes. Use the same Dynamic tag for
+    /// ordinary members of a promoted nested LowCardinality(String) key.
+    if (const auto * lc = typeid_cast<const DataTypeLowCardinality *>(probe.get()); lc && isDynamic(storage))
+        return castColumnAccurate({(*value)->convertToFullColumnIfLowCardinality(), lc->getDictionaryType(), ""}, storage);
     return castColumnAccurate({*value, probe, ""}, storage);
 }
 

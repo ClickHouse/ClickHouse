@@ -169,3 +169,15 @@ FROM numbers(2) ORDER BY number SETTINGS transform_null_in = 1;
 WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
 SELECT (toNullable('ab'), toUInt8(1)) IN ((x, 257), ('ab', 1)), (toNullable('ab'), toUInt8(1)) IN ((x, 257), ('ab\0', 1))
 SETTINGS transform_null_in = 1;
+
+-- A promoted tuple leaf must retain matches for ordinary dictionary strings.
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x
+SELECT tuple(toLowCardinality('c')) IN (tuple(x), tuple('c')),
+       tuple(toLowCardinality('c')) NOT IN (tuple(x), tuple('c'));
+
+WITH CAST(toFixedString('ab', 3) AS Dynamic) AS x,
+     toLowCardinality(if(number = 0, 'c', if(number = 1, 'ab', 'd'))) AS s
+SELECT tuple(s) IN [tuple(x), tuple('c')], tuple(s) NOT IN (tuple(x), tuple('c')),
+       tuple(tuple(s), 1) IN ((tuple(x), 1), (tuple('c'), 1)),
+       tuple(toLowCardinality(toNullable(s))) IN (tuple(x), tuple('c'))
+FROM numbers(3) ORDER BY number;
