@@ -2688,12 +2688,37 @@ void readTSVFieldCRLF(String & s, ReadBuffer & buf)
 
 String escapeDotInJSONKey(const String & key)
 {
-    return boost::replace_all_copy(key, ".", "%2E");
+    /// `.` -> `%2E` and `%` -> `%25`, so the result has no dots and decodes back to the same key.
+    String result;
+    result.reserve(key.size());
+    for (char c : key)
+    {
+        if (c == '.')
+            result += "%2E";
+        else if (c == '%')
+            result += "%25";
+        else
+            result += c;
+    }
+    return result;
 }
 
 String unescapeDotInJSONKey(const String & key)
 {
-    return boost::replace_all_copy(key, "%2E", ".");
+    /// `%2E` -> `.` and `%25` -> `%`; any other `%` is kept as is.
+    String result;
+    result.reserve(key.size());
+    for (size_t i = 0; i < key.size(); ++i)
+    {
+        if (key[i] == '%' && i + 2 < key.size() && key[i + 1] == '2' && (key[i + 2] == 'E' || key[i + 2] == '5'))
+        {
+            result += key[i + 2] == 'E' ? '.' : '%';
+            i += 2;
+        }
+        else
+            result += key[i];
+    }
+    return result;
 }
 
 namespace

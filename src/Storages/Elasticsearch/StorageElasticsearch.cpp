@@ -119,7 +119,7 @@ std::optional<String> tryGetSourcePath(const NameAndTypePair & column, bool esca
     if (path.empty() || path.contains('`'))
         return std::nullopt;
 
-    if (escape_dots_in_keys && path.contains("%2E"))
+    if (escape_dots_in_keys && (path.contains("%2E") || path.contains("%25")))
         return std::nullopt;
 
     if (!hasOnlyPlainKeys(path))

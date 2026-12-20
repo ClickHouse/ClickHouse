@@ -19,3 +19,5 @@ x	String
 --- Variant partition sources
 the Iceberg type `variant` cannot be a partition source
 0
+--- Percent in JSON keys
+{"a%25b":3,"a%2Eb":2,"a%b":4,"a.b":1}	['a%2525b','a%252Eb','a%25b','a%2Eb']

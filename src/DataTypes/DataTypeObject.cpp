@@ -1813,7 +1813,8 @@ Code: 117. DB::Exception: Cannot insert data into JSON column: Duplicate path fo
 
 If you want to keep keys with dots and avoid formatting them as nested objects, you can enable
 setting [json_type_escape_dots_in_keys](/reference/settings/formats/other#json_type_escape_dots_in_keys) (available starting from version `25.8`). In this case during parsing all dots in JSON keys will be
-escaped into `%2E` and unescaped back during formatting.
+escaped into `%2E` and unescaped back during formatting. Since version 27.1, `%` in a key is also escaped, as `%25`
+(the key `a%b` is stored as the path `a%25b`). Earlier versions keep `%` as is, so a key that contains `%2E` is read back with a dot.
 
 ```sql title="Query"
 SET json_type_escape_dots_in_keys=1;

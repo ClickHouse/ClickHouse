@@ -3,3 +3,10 @@
 {"a.b":42,"a":{"b":"Hello World!"}}	42	Hello World!
 {"a.b":42,"a":{"b":"Hello World!"}}	42	Hello World!	Hello World!
 {"a.b":42,"a":{"b":"Hello World!"}}	42	UInt8
+{"a%25b":3,"a%2Eb":2,"a%b":4,"a.b":1}	['a%2525b','a%252Eb','a%25b','a%2Eb']
+{"j":{"a%25b":3,"a%2Eb":2,"a%b":4,"a.b":1}}
+{"a%2Eb":1}	['a%252Eb']
+{"%":2,"100%":1,"a%2e":3}	['%25','100%25','a%252e']
+2	2	1	4	4
+{"a%b":4}	4	UInt8
+2800	0	0

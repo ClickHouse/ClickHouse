@@ -707,7 +707,7 @@ When enabled, parsing a JSON object into the `JSON` type skips the per-object du
 )", 0, \
         {"26.11", false, false, "Add a setting to skip per-object duplicate-key detection when keys are known to be unique"}) \
     DECLARE(Bool, json_type_escape_dots_in_keys, false, R"(
-When enabled, dots in JSON keys will be escaped during parsing.
+When enabled, dots in JSON keys will be escaped during parsing: a dot is escaped as `%2E` and a `%` as `%25`. Both are unescaped when the JSON is formatted.
 )", 0, \
         {"25.8", false, false, "Add new setting that allows to escape dots in JSON keys during JSON type parsing"}) \
     DECLARE(UInt64, input_format_json_max_depth, 1000, R"(
