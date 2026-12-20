@@ -6025,6 +6025,11 @@ bool StorageReplicatedMergeTree::fetchPart(
             /// Keep this region small: no download and no ZooKeeper access under the lock.
             FailPointInjection::pauseFailPoint(FailPoints::rmt_fetch_pause_before_publish_to_detached);
 
+            /// A part downloaded without zero-copy is the only owner of its blobs,
+            /// so if it is not published they must be removed together with its metadata.
+            if (!part_to_clone && !try_fetch_shared)
+                part->remove_tmp_policy = IMergeTreeDataPart::BlobsRemovalPolicyForTemporaryParts::REMOVE_BLOBS;
+
             auto data_parts_lock = lockParts();
 
             /// `rename` below only sees our own disk, while the detached namespace spans the whole

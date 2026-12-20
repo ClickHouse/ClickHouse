@@ -15,6 +15,7 @@ dst = cluster.add_instance(
     "dst",
     main_configs=["configs/config.d/storage_configuration.xml"],
     with_zookeeper=True,
+    with_minio=True,
     stay_alive=True,
     tmpfs=[
         "/test_fetch_detached_jbod1:size=100M",
@@ -190,6 +191,123 @@ def test_fetch_does_not_clobber_finished_detached_part(started_cluster):
     assert "tmp_clone" not in detached_rows(dst, name, "name")
 
     # 4. the surviving part is the one DETACH produced, and it is still attachable
+    dst.query(f"ALTER TABLE {name} ATTACH PART '{part}'")
+    assert dst.query(f"SELECT k, v FROM {name} ORDER BY k").strip() == "2\tfrom_dst_detached"
+
+    dst.query(f"DROP TABLE {name} SYNC")
+    src.query(f"DROP TABLE {name} SYNC")
+
+
+def test_fetch_part_does_not_clobber_finished_detached_part(started_cluster):
+    """W2 through FETCH PART, which does not retry and reports the refusal as UNFINISHED."""
+    name = "t_clobber_part"
+    create_tables(name)
+
+    src.query(f"INSERT INTO {name} VALUES (1, 'from_src')", settings=INSERT_SETTINGS)
+    dst.query(
+        f"INSERT INTO {name} VALUES (2, 'from_dst_detached')", settings=INSERT_SETTINGS
+    )
+    part = dst.query(f"SELECT name FROM system.parts WHERE database = currentDatabase()"
+                     f" AND table = '{name}' AND active").strip()
+
+    dst.query(f"SYSTEM ENABLE FAILPOINT {FETCH_PAUSE}")
+    results = []
+    fetch = run_fetch_in_background(
+        dst,
+        f"ALTER TABLE {name} FETCH PART '{part}' FROM '/clickhouse/tables/{name}_src'",
+        results,
+    )
+    try:
+        wait_for_pause(dst, FETCH_PAUSE)
+        dst.query(f"ALTER TABLE {name} DETACH PART '{part}'")
+        detached_bytes = part_fingerprint(dst, name, part)
+        assert detached_bytes != ""
+    finally:
+        dst.query(f"SYSTEM DISABLE FAILPOINT {FETCH_PAUSE}")
+    fetch.join()
+
+    assert len(results) == 1
+    assert "UNFINISHED" in results[0], results[0]
+    assert detached_rows(dst, name, "name") == part
+    assert part_fingerprint(dst, name, part) == detached_bytes
+
+    dst.query(f"ALTER TABLE {name} ATTACH PART '{part}'")
+    assert dst.query(f"SELECT k, v FROM {name} ORDER BY k").strip() == "2\tfrom_dst_detached"
+
+    dst.query(f"DROP TABLE {name} SYNC")
+    src.query(f"DROP TABLE {name} SYNC")
+
+
+def unreferenced_s3_objects(node):
+    """Objects of the `s3` disk that no metadata file of `node` refers to."""
+    referenced = set(
+        node.query(
+            "SELECT remote_path FROM system.remote_data_paths WHERE disk_name = 's3'"
+        ).split()
+    )
+    stored = {
+        obj.object_name
+        for obj in cluster.minio_client.list_objects(
+            cluster.minio_bucket, "data/", recursive=True
+        )
+    }
+    return stored - referenced
+
+
+def wait_for_removal_of_new_unreferenced_objects(node, before, timeout=60):
+    """Unreferenced objects that appeared after `before` was taken and are still stored after
+    `timeout`. The disk removes blobs asynchronously, so a correct removal needs a moment."""
+    deadline = time.monotonic() + timeout
+    while True:
+        leaked = unreferenced_s3_objects(node) - before
+        if not leaked or time.monotonic() > deadline:
+            return leaked
+        time.sleep(0.5)
+
+
+def test_refused_fetch_removes_its_objects_on_zero_copy_disk(started_cluster):
+    """W2 on a zero-copy object storage disk. Every attempt of FETCH PARTITION downloads
+    the part again, and a refused one must remove the objects it wrote, not only its
+    metadata."""
+    name = "t_zero_copy"
+    create_tables(
+        name,
+        dst_settings=", storage_policy = 's3', allow_remote_fs_zero_copy_replication = 1"
+        ", disable_fetch_partition_for_zero_copy_replication = 0"
+        ", disable_detach_partition_for_zero_copy_replication = 0",
+    )
+
+    src.query(f"INSERT INTO {name} VALUES (1, 'from_src')", settings=INSERT_SETTINGS)
+    dst.query(
+        f"INSERT INTO {name} VALUES (2, 'from_dst_detached')", settings=INSERT_SETTINGS
+    )
+    part = dst.query(f"SELECT name FROM system.parts WHERE database = currentDatabase()"
+                     f" AND table = '{name}' AND active").strip()
+    assert dst.query(
+        f"SELECT disk_name FROM system.parts WHERE database = currentDatabase()"
+        f" AND table = '{name}' AND active"
+    ).strip() == "s3"
+    unreferenced_before = unreferenced_s3_objects(dst)
+
+    dst.query(f"SYSTEM ENABLE FAILPOINT {FETCH_PAUSE}")
+    results = []
+    fetch = run_fetch_in_background(
+        dst,
+        f"ALTER TABLE {name} FETCH PARTITION tuple() FROM '/clickhouse/tables/{name}_src'",
+        results,
+    )
+    try:
+        wait_for_pause(dst, FETCH_PAUSE)
+        dst.query(f"ALTER TABLE {name} DETACH PART '{part}'")
+    finally:
+        dst.query(f"SYSTEM DISABLE FAILPOINT {FETCH_PAUSE}")
+    fetch.join()
+
+    assert len(results) == 1
+    assert "TOO_MANY_RETRIES_TO_FETCH_PARTS" in results[0], results[0]
+    assert detached_rows(dst, name, "name") == part
+    assert wait_for_removal_of_new_unreferenced_objects(dst, unreferenced_before) == set()
+
     dst.query(f"ALTER TABLE {name} ATTACH PART '{part}'")
     assert dst.query(f"SELECT k, v FROM {name} ORDER BY k").strip() == "2\tfrom_dst_detached"
 

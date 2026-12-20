@@ -7,6 +7,12 @@
             <jbod2>
                 <path>/test_fetch_detached_jbod2/</path>
             </jbod2>
+            <s3>
+                <type>s3</type>
+                <endpoint>http://minio1:9001/root/data/</endpoint>
+                <access_key_id>minio</access_key_id>
+                <secret_access_key>ClickHouse_Minio_P@ssw0rd</secret_access_key>
+            </s3>
         </disks>
         <policies>
             <two_disks>
@@ -19,6 +25,13 @@
                     </second>
                 </volumes>
             </two_disks>
+            <s3>
+                <volumes>
+                    <main>
+                        <disk>s3</disk>
+                    </main>
+                </volumes>
+            </s3>
         </policies>
     </storage_configuration>
 </clickhouse>
