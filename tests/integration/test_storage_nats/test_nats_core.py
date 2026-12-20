@@ -343,7 +343,8 @@ def test_nats_materialized_column(nats_cluster):
             SETTINGS nats_url = 'nats1:4444',
                      nats_subjects = 'mvmaterialized',
                      nats_format = 'JSONEachRow',
-                     nats_row_delimiter = '\\n';
+                     nats_row_delimiter = '\\n'
+            SQL SECURITY DEFINER;
         CREATE TABLE test.view1 (key UInt64, value UInt64)
             ENGINE = MergeTree()
             ORDER BY key;
@@ -382,7 +383,8 @@ def test_nats_materialized_column_from_subcolumn(nats_cluster):
             SETTINGS nats_url = 'nats1:4444',
                      nats_subjects = 'mvsubcolumn',
                      nats_format = 'JSONEachRow',
-                     nats_row_delimiter = '\\n';
+                     nats_row_delimiter = '\\n'
+            SQL SECURITY DEFINER;
         CREATE TABLE test.view (key UInt64, value UInt64)
             ENGINE = MergeTree()
             ORDER BY key;
@@ -397,6 +399,114 @@ def test_nats_materialized_column_from_subcolumn(nats_cluster):
     asyncio.run(publish_messages(nats_cluster, "mvsubcolumn", messages))
 
     nats_helpers.check_query_result(instance, "SELECT * FROM test.view ORDER BY key")
+
+
+def wait_for_log_count_above(fragment, count, timeout=60):
+    deadline = time.monotonic() + timeout
+    while (current := int(instance.count_in_log(fragment))) <= count:
+        assert time.monotonic() < deadline, "No new log line with: " + fragment
+        time.sleep(0.5)
+    return current
+
+
+def test_nats_materialized_column_needs_definer(nats_cluster):
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64, value UInt64 MATERIALIZED key + 1)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_subjects = 'mvneedsdefiner',
+                     nats_format = 'JSONEachRow',
+                     nats_row_delimiter = '\\n';
+        CREATE TABLE test.view (key UInt64, value UInt64)
+            ENGINE = MergeTree()
+            ORDER BY key;
+        """
+    )
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+
+    # Without a definer the background consumption has no user, so it does not compute the column.
+    refusal = "Cannot compute the MATERIALIZED column .value. of a NATS table without a user"
+    refused_before = int(instance.count_in_log(refusal))
+    instance.query("CREATE MATERIALIZED VIEW test.consumer TO test.view AS SELECT key, value FROM test.nats")
+    nats_helpers.wait_for_mv_attached_to_table(instance, "test.nats")
+    wait_for_log_count_above(refusal, refused_before)
+
+    instance.query("ALTER TABLE test.nats MODIFY SQL SECURITY DEFINER DEFINER = CURRENT_USER")
+    messages = [json.dumps({"key": i}) for i in range(50)]
+    asyncio.run(publish_messages(nats_cluster, "mvneedsdefiner", messages))
+
+    nats_helpers.wait_query_result(instance, "SELECT count() FROM test.view WHERE value = key + 1", 50)
+    assert int(instance.query("SELECT count() FROM test.view")) == 50
+
+
+def test_nats_materialized_column_definer_rights(nats_cluster):
+    user = "nats_mat_definer"
+    instance.query(
+        f"""
+        DROP USER IF EXISTS {user};
+        DROP DATABASE IF EXISTS nats_mat_secret SYNC;
+        CREATE DATABASE nats_mat_secret;
+        CREATE TABLE nats_mat_secret.data (id UInt64, v String) ENGINE = MergeTree ORDER BY id;
+        INSERT INTO nats_mat_secret.data VALUES (1, 'one'), (2, 'two');
+        CREATE DICTIONARY nats_mat_secret.dict (id UInt64, v String) PRIMARY KEY id
+            SOURCE(CLICKHOUSE(DB 'nats_mat_secret' TABLE 'data')) LAYOUT(FLAT()) LIFETIME(0);
+        CREATE USER {user};
+        GRANT CREATE TABLE ON test.* TO {user};
+        GRANT NATS ON *.* TO {user};
+        GRANT dictGet ON nats_mat_secret.dict TO {user};
+        """
+    )
+    try:
+        instance.query(
+            """
+            CREATE TABLE test.nats (key UInt64, value String MATERIALIZED dictGet('nats_mat_secret.dict', 'v', key))
+                ENGINE = NATS
+                SETTINGS nats_url = 'nats1:4444',
+                         nats_subjects = 'mvdefinerrights',
+                         nats_format = 'JSONEachRow',
+                         nats_row_delimiter = '\\n'
+                SQL SECURITY DEFINER
+            """,
+            user=user,
+        )
+        nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+
+        # The column is computed with the rights of the definer, so a revoked grant stops the consumption.
+        instance.query(
+            f"""
+            REVOKE dictGet ON nats_mat_secret.dict FROM {user};
+            CREATE TABLE test.view (key UInt64, value String) ENGINE = MergeTree() ORDER BY key;
+            """
+        )
+        denied = "necessary to have the grant dictGet ON nats_mat_secret.dict"
+        denied_before = int(instance.count_in_log(denied))
+        instance.query("CREATE MATERIALIZED VIEW test.consumer TO test.view AS SELECT key, value FROM test.nats")
+        nats_helpers.wait_for_mv_attached_to_table(instance, "test.nats")
+        denied_count = wait_for_log_count_above(denied, denied_before)
+
+        asyncio.run(publish_messages(nats_cluster, "mvdefinerrights", [json.dumps({"key": 1})]))
+        wait_for_log_count_above(denied, denied_count + 1)
+        assert int(instance.query("SELECT count() FROM test.view")) == 0
+
+        instance.query(f"GRANT dictGet ON nats_mat_secret.dict TO {user}")
+        asyncio.run(publish_messages(nats_cluster, "mvdefinerrights", [json.dumps({"key": 2})]))
+        result = instance.query_with_retry(
+            "SELECT value FROM test.view WHERE key = 2",
+            retry_count=60,
+            sleep_time=0.5,
+            check_callback=lambda result: result == "two\n",
+        )
+        assert result == "two\n"
+    finally:
+        instance.query(
+            f"""
+            DROP TABLE IF EXISTS test.consumer SYNC;
+            DROP TABLE IF EXISTS test.nats SYNC;
+            DROP USER IF EXISTS {user};
+            DROP DATABASE IF EXISTS nats_mat_secret SYNC;
+            """
+        )
 
 
 def test_nats_protobuf(nats_cluster):

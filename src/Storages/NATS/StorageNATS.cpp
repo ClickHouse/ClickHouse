@@ -49,6 +49,7 @@
 #include <Common/StringUtils.h>
 #include <Common/ThreadPool.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <Common/setThreadName.h>
 
 namespace DB
@@ -100,6 +101,7 @@ static const auto MAX_THREAD_WORK_DURATION_MS = 60000;
 
 namespace ErrorCodes
 {
+extern const int ACCESS_DENIED;
 extern const int LOGICAL_ERROR;
 extern const int BAD_ARGUMENTS;
 extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
@@ -642,10 +644,26 @@ static void addMaterializedColumns(Pipe & pipe, const Block & header, const Colu
 {
     const auto & pipe_header = pipe.getHeader();
     bool has_missing = false;
+    const String * missing_with_expression = nullptr;
     for (const auto & column : header)
-        has_missing |= !pipe_header.has(column.name);
+    {
+        if (pipe_header.has(column.name))
+            continue;
+        has_missing = true;
+        if (!missing_with_expression && columns.hasDefault(column.name))
+            missing_with_expression = &column.name;
+    }
     if (!has_missing)
         return;
+
+    /// A context without a user has full access, so nothing could authorize the expressions.
+    if (missing_with_expression && !context->getUserID())
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Cannot compute the MATERIALIZED column {} of a NATS table without a user, because a context without one has full access. "
+            "A table computes its MATERIALIZED columns while consuming into materialized views only with SQL SECURITY DEFINER, "
+            "with the rights of the definer",
+            backQuote(*missing_with_expression));
 
     auto adding_missing_defaults_dag = addMissingDefaults(pipe_header, header.getNamesAndTypesList(), columns, context);
     auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(pipe_header, adding_missing_defaults_dag.getRequiredColumnsNames(), context);
@@ -1127,7 +1145,7 @@ bool StorageNATS::streamToViews(UInt64 cycle_epoch)
 
     auto pipe = Pipe::unitePipes(std::move(pipes));
     if (!pipe.empty())
-        addMaterializedColumns(pipe, block_io.pipeline.getHeader(), metadata_snapshot->getColumns(), new_context);
+        addMaterializedColumns(pipe, block_io.pipeline.getHeader(), metadata_snapshot->getColumns(), parsing_context);
     block_io.pipeline.complete(std::move(pipe));
     /// Read all consumers in parallel when CPU slots are available, as Kafka and RabbitMQ do.
     /// Each NATSSource measures its flush deadline from when its own read begins in generateImpl,
