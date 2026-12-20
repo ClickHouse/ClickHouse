@@ -1,8 +1,6 @@
 #include <IO/Base64WriteBuffer.h>
 
-#if USE_SIMDUTF
-
-#include <simdutf.h>
+#include <Common/Base64Codec.h>
 
 #include <algorithm>
 #include <cstring>
@@ -30,7 +28,7 @@ void Base64WriteBuffer::nextImpl()
     /// base64 emits 4 output bytes per 3 input bytes. Encode through a fixed local buffer and forward with
     /// `out.write`, which copes with any destination buffer size. Encoding straight into `out`'s buffer would
     /// assume it can expose at least four contiguous bytes, which `WriteBuffer` does not guarantee.
-    /// The input chunk is a multiple of 3 so each `binary_to_base64` call encodes only whole groups (no
+    /// The input chunk is a multiple of 3 so each `Base64::encode` call encodes only whole groups (no
     /// padding) until the final group, which is emitted from `carry` in `finalizeImpl`.
     static constexpr size_t input_chunk = 3072;
     /// Up to two carried-over bytes are prepended, so stage at most `input_chunk + 2` bytes per call.
@@ -53,7 +51,7 @@ void Base64WriteBuffer::nextImpl()
         const size_t aligned = staged / 3 * 3;
         if (aligned)
         {
-            const size_t encoded_size = simdutf::binary_to_base64(input, aligned, encoded, simdutf::base64_default);
+            const size_t encoded_size = Base64::encode(input, aligned, encoded, Base64::Variant::Normal);
             out.write(encoded, encoded_size);
         }
 
@@ -71,12 +69,10 @@ void Base64WriteBuffer::finalizeImpl()
     {
         char tail[4];
         const size_t encoded_size
-            = simdutf::binary_to_base64(reinterpret_cast<const char *>(carry), carry_size, tail, simdutf::base64_default);
+            = Base64::encode(reinterpret_cast<const char *>(carry), carry_size, tail, Base64::Variant::Normal);
         out.write(tail, encoded_size);
         carry_size = 0;
     }
 }
 
 }
-
-#endif
