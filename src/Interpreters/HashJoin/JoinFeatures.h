@@ -39,8 +39,10 @@ struct JoinFeatures
 
     static constexpr bool is_maps_all = std::is_same_v<std::decay_t<Map>, HashJoin::MapsAll>;
 
-    /// Whether the map stores no right row at all, so nothing of the right side can be read from it.
-    static constexpr bool is_maps_set = std::is_same_v<std::decay_t<Map>, HashJoin::MapsSet>;
+    /// Whether the maps are only built for a join of one clause: INNER ANY on a set map needs one disjunct, and RIGHT ANTI
+    /// on one row per key is used for `EXCEPT DISTINCT`, which always has a single clause.
+    static constexpr bool one_clause_only = (inner && is_any_join && SetJoinMaps<Map>)
+        || (right && is_anti_join && std::is_same_v<std::decay_t<Map>, HashJoin::MapsOne>);
 };
 
 }

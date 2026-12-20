@@ -1,6 +1,9 @@
 -- Tags: no-replicated-database, no-parallel-replicas
 -- no-replicated-database, no-parallel-replicas: EXPLAIN output differs.
 
+-- Disable force_primary_key_reverse_order: EXPLAIN output shows the read type `InOrder`/`InReverseOrder`, which flips with a descending key
+SET force_primary_key_reverse_order = 0;
+
 -- https://github.com/ClickHouse/ClickHouse/issues/116801
 -- A query `WHERE grp = 'x' ORDER BY ts DESC LIMIT n` on a table with
 -- `ORDER BY (ts, grp)` and a projection `ORDER BY (grp, ts)`.
@@ -12,7 +15,6 @@ SET optimize_use_projections = 1;
 SET optimize_use_projection_filtering = 1;
 SET query_plan_optimize_lazy_materialization = 0;
 SET read_in_order_use_virtual_row = 1;
-SET query_plan_optimize_prewhere = 1;
 SET query_plan_merge_filters = 1;
 SET query_plan_remove_unused_columns = 1;
 SET optimize_move_to_prewhere = 1;
