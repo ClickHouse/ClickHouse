@@ -1,4 +1,3 @@
-#include <base/memmem.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionsStringSearchToString.h>
 #include <base/find_symbols.h>
@@ -9,8 +8,8 @@ namespace DB
 
 struct ExtractURLParameterImpl
 {
-    static void vector(ColumnString::CharsView data,
-        ColumnString::OffsetsView offsets,
+    static void vector(const ColumnString::Chars & data,
+        const ColumnString::Offsets & offsets,
         std::string pattern,
         ColumnString::Chars & res_data, ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
@@ -104,9 +103,9 @@ The function assumes that the parameter in the `url` parameter is encoded in the
 SELECT extractURLParameter('http://example.com/?param1=value1&param2=value2', 'param1');
         )",
         R"(
-┌─extractURLParameter('http://example.com/?param1=value1&param2=value2', 'param1')─┐
-│ value1                                                                           │
-└──────────────────────────────────────────────────────────────────────────────────┘
+┌─extractURLPa⋯, 'param1')─┐
+│ value1                   │
+└──────────────────────────┘
         )"
     }
     };

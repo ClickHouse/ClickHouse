@@ -24,8 +24,6 @@ MetadataStorageType metadataTypeFromString(const String & type)
         return MetadataStorageType::PlainRewritable;
     if (check_type == "web")
         return MetadataStorageType::StaticWeb;
-    if (check_type == "web_index")
-        return MetadataStorageType::WebIndex;
     if (check_type == "keeper")
         return MetadataStorageType::Keeper;
     if (check_type == "memory")
@@ -68,8 +66,6 @@ String DataSourceDescription::name() const
             {
                 case ObjectStorageType::S3:
                     return "s3";
-                case ObjectStorageType::GCS:
-                    return "gcs";
                 case ObjectStorageType::HDFS:
                     return "hdfs";
                 case ObjectStorageType::Azure:

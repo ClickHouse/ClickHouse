@@ -5,10 +5,8 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/levenshteinDistance.h>
-#include <Common/levenshteinDistanceWeighted.h>
 #include <Common/PODArray.h>
 #include <Common/iota.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -30,484 +28,23 @@ namespace ErrorCodes
     extern const int SIZES_OF_ARRAYS_DONT_MATCH;
 }
 
-namespace
-{
-
-using ArrayColumns = VectorWithMemoryTracking<const ColumnArray *>;
-
-template <typename... Types>
-struct TypesOf
-{
-    /// Calls `func` with a null pointer to every type in turn, until it returns true.
-    template <typename Func>
-    static bool any(Func && func)
-    {
-        return (func(static_cast<const Types *>(nullptr)) || ...);
-    }
-};
-
-/// Arrays of these types are compared as they are stored. Arrays of other types, except strings, are compared as `Field`.
-using NumericElementTypes = TypesOf<
-    UInt8, UInt16, UInt32, UInt64, UInt128, UInt256,
-    Int8, Int16, Int32, Int64, Int128, Int256,
-    Float32, Float64,
-    Decimal32, Decimal64, Decimal128, Decimal256, Decimal512, DateTime64>;
-
-/// Every type that `getReturnTypeImpl` accepts for the weights.
-using WeightTypes = TypesOf<
-    UInt8, UInt16, UInt32, UInt64, UInt128, UInt256,
-    Int8, Int16, Int32, Int64, Int128, Int256,
-    BFloat16, Float32, Float64>;
-
-template <typename Column>
-void extractStrings(const Column & data, size_t offset, size_t count, VectorWithMemoryTracking<std::string_view> & res)
-{
-    res.clear();
-    res.reserve(count);
-    for (size_t j = 0; j < count; ++j)
-        res.emplace_back(data.getDataAt(offset + j));
-}
-
-
-/// `arrayLevenshteinDistance`: the distance without weights.
-
-template <typename N>
-bool tryLevenshteinNumber(const ColumnArray & from_array, const ColumnArray & to_array, ColumnUInt32::Container & res_values)
-{
-    const ColumnVectorOrDecimal<N> * column_from = checkAndGetColumn<ColumnVectorOrDecimal<N>>(&from_array.getData());
-    const ColumnVectorOrDecimal<N> * column_to = checkAndGetColumn<ColumnVectorOrDecimal<N>>(&to_array.getData());
-    if (!column_from || !column_to)
-        return false;
-
-    ColumnArray::OffsetsView from_offsets = from_array.getOffsets();
-    ColumnArray::Offset prev_from_offset = 0;
-
-    ColumnArray::OffsetsView to_offsets = to_array.getOffsets();
-    ColumnArray::Offset prev_to_offset = 0;
-
-    for (size_t row = 0; row < from_array.size(); row++)
-    {
-        std::span<const N> from(column_from->getData().begin() + prev_from_offset, from_offsets[row] - prev_from_offset);
-        prev_from_offset = from_offsets[row];
-        std::span<const N> to(column_to->getData().begin() + prev_to_offset, to_offsets[row] - prev_to_offset);
-        prev_to_offset = to_offsets[row];
-
-        res_values[row] = static_cast<UInt32>(levenshteinDistance<N>(from, to));
-    }
-    return true;
-}
-
-template <typename Column>
-bool tryLevenshteinString(const ColumnArray & from_array, const ColumnArray & to_array, ColumnUInt32::Container & res_values)
-{
-    const Column * from_data = checkAndGetColumn<Column>(&from_array.getData());
-    const Column * to_data = checkAndGetColumn<Column>(&to_array.getData());
-    if (!from_data || !to_data)
-        return false;
-
-    VectorWithMemoryTracking<std::string_view> from;
-    VectorWithMemoryTracking<std::string_view> to;
-    for (size_t row = 0; row < from_array.size(); row++)
-    {
-        extractStrings(*from_data, from_array.getOffset(row), from_array.getSize(row), from);
-        extractStrings(*to_data, to_array.getOffset(row), to_array.getSize(row), to);
-        res_values[row] = static_cast<UInt32>(levenshteinDistance<std::string_view>(from, to));
-    }
-    return true;
-}
-
-void levenshteinGeneric(const ColumnArray & from_array, const ColumnArray & to_array, ColumnUInt32::Container & res_values)
-{
-    for (size_t row = 0; row < from_array.size(); row++)
-    {
-        // Effective Levenshtein realization from Common/levenshteinDistance
-        Array from = from_array[row].safeGet<Array>();
-        Array to = to_array[row].safeGet<Array>();
-        res_values[row] = static_cast<UInt32>(levenshteinDistance<Field>(from, to));
-    }
-}
-
-ColumnPtr executeLevenshtein(const ArrayColumns & columns)
-{
-    const ColumnArray & from_array = *columns[0];
-    const ColumnArray & to_array = *columns[1];
-
-    auto res = ColumnUInt32::create();
-    ColumnUInt32::Container & res_values = res->getData();
-    res_values.resize(from_array.size());
-
-    if (NumericElementTypes::any([&]<typename N>(const N *) { return tryLevenshteinNumber<N>(from_array, to_array, res_values); })
-        || tryLevenshteinString<ColumnString>(from_array, to_array, res_values)
-        || tryLevenshteinString<ColumnFixedString>(from_array, to_array, res_values))
-        return res;
-
-    levenshteinGeneric(from_array, to_array, res_values);
-    return res;
-}
-
-
-/// `arrayLevenshteinDistanceWeighted` and `arraySimilarity`: the distance with weights.
-///
-/// The calculation depends on the type of the elements (how to compare them) and on the type of the weights (how to
-/// sum them). The two are separated, so that the code is not compiled for every pair of types: `IElementsOfArrays`
-/// gives the elements with the way to compare them, and the weights are converted to one of the three types in which
-/// they are summed. See `LevenshteinDistanceWeighted`.
-
-class IElementsOfArrays
-{
-public:
-    virtual ~IElementsOfArrays() = default;
-
-    /// The arrays in the row. The pointers are valid until the next call.
-    virtual LevenshteinArrays get(size_t row) = 0;
-};
-
-class NumericElementsOfArrays final : public IElementsOfArrays
-{
-public:
-    template <typename N>
-    NumericElementsOfArrays(const ColumnArray & from_array_, const ColumnArray & to_array_, const N * from_data_, const N * to_data_)
-        : from_array(from_array_)
-        , to_array(to_array_)
-        , from_data(reinterpret_cast<const char *>(from_data_))
-        , to_data(reinterpret_cast<const char *>(to_data_))
-        , element_size(sizeof(N))
-        , compare(&levenshteinCompareRow<N>)
-    {
-    }
-
-    LevenshteinArrays get(size_t row) override
-    {
-        return
-        {
-            from_data + from_array.getOffset(row) * element_size, from_array.getSize(row),
-            to_data + to_array.getOffset(row) * element_size, to_array.getSize(row),
-            element_size, compare, nullptr
-        };
-    }
-
-private:
-    const ColumnArray & from_array;
-    const ColumnArray & to_array;
-    const char * from_data;
-    const char * to_data;
-    size_t element_size;
-    LevenshteinCompareRowFunc compare;
-};
-
-template <typename Column>
-class StringElementsOfArrays final : public IElementsOfArrays
-{
-public:
-    StringElementsOfArrays(const ColumnArray & from_array_, const ColumnArray & to_array_, const Column & from_data_, const Column & to_data_)
-        : from_array(from_array_), to_array(to_array_), from_data(from_data_), to_data(to_data_)
-    {
-    }
-
-    LevenshteinArrays get(size_t row) override
-    {
-        extractStrings(from_data, from_array.getOffset(row), from_array.getSize(row), from);
-        extractStrings(to_data, to_array.getOffset(row), to_array.getSize(row), to);
-        return LevenshteinArrays::ofStrings(from, to);
-    }
-
-private:
-    const ColumnArray & from_array;
-    const ColumnArray & to_array;
-    const Column & from_data;
-    const Column & to_data;
-    VectorWithMemoryTracking<std::string_view> from;
-    VectorWithMemoryTracking<std::string_view> to;
-};
-
-class GenericElementsOfArrays final : public IElementsOfArrays
-{
-public:
-    GenericElementsOfArrays(const ColumnArray & from_array_, const ColumnArray & to_array_)
-        : from_array(from_array_), to_array(to_array_)
-    {
-    }
-
-    LevenshteinArrays get(size_t row) override
-    {
-        from = from_array[row].safeGet<Array>();
-        to = to_array[row].safeGet<Array>();
-        return LevenshteinArrays::comparedOneByOne<Field>(from, to);
-    }
-
-private:
-    const ColumnArray & from_array;
-    const ColumnArray & to_array;
-    Array from;
-    Array to;
-};
-
-std::unique_ptr<IElementsOfArrays> createElementsOfArrays(const ColumnArray & from_array, const ColumnArray & to_array)
-{
-    std::unique_ptr<IElementsOfArrays> res;
-
-    auto try_numbers = [&]<typename N>(const N *)
-    {
-        const ColumnVectorOrDecimal<N> * column_from = checkAndGetColumn<ColumnVectorOrDecimal<N>>(&from_array.getData());
-        const ColumnVectorOrDecimal<N> * column_to = checkAndGetColumn<ColumnVectorOrDecimal<N>>(&to_array.getData());
-        if (!column_from || !column_to)
-            return false;
-        res = std::make_unique<NumericElementsOfArrays>(from_array, to_array, column_from->getData().data(), column_to->getData().data());
-        return true;
-    };
-
-    auto try_strings = [&]<typename Column>(const Column *)
-    {
-        const Column * from_data = checkAndGetColumn<Column>(&from_array.getData());
-        const Column * to_data = checkAndGetColumn<Column>(&to_array.getData());
-        if (!from_data || !to_data)
-            return false;
-        res = std::make_unique<StringElementsOfArrays<Column>>(from_array, to_array, *from_data, *to_data);
-        return true;
-    };
-
-    if (NumericElementTypes::any(try_numbers) || TypesOf<ColumnString, ColumnFixedString>::any(try_strings))
-        return res;
-
-    return std::make_unique<GenericElementsOfArrays>(from_array, to_array);
-}
-
-/// Integer weights are summed exactly, whatever their values are, and the sum is converted to Float64 once at the end.
-/// Usually the sum of the absolute values of the weights of both arrays fits in Int64. Then no sum of a part of the
-/// weights can overflow Int64, so the weights are summed in it. Otherwise they are summed in a wide integer that is
-/// enough for any feasible number of weights: overflowing it would need more than 2^64 elements.
-/// Floating point weights are summed in Float64.
-template <typename Weight>
-using WideAccumulator = std::conditional_t<(sizeof(Weight) > 16), wide::integer<512, signed>, Int256>;
-
-/// Converts the weights to Int64 and adds their absolute values to `sum_of_absolute_values`.
-/// Returns false if a weight or the sum does not fit in Int64.
-template <typename Weight>
-bool tryConvertWeightsToInt64(std::span<const Weight> weights, PODArray<Int64> & res, UInt64 & sum_of_absolute_values)
-{
-    static constexpr Int64 max = std::numeric_limits<Int64>::max();
-
-    res.resize(weights.size());
-    for (size_t i = 0; i < weights.size(); ++i)
-    {
-        const Weight weight = weights[i];
-        if constexpr (sizeof(Weight) >= sizeof(Int64))
-        {
-            /// The lowest value of Int64 does not fit as well: its absolute value is not in Int64.
-            if constexpr (is_signed_v<Weight>)
-            {
-                if (weight < -max || weight > max)
-                    return false;
-            }
-            else
-            {
-                if (weight > static_cast<UInt64>(max))
-                    return false;
-            }
-        }
-
-        const Int64 value = static_cast<Int64>(weight);
-        res[i] = value;
-
-        /// None of the two is greater than the maximum of Int64, so the sum does not overflow.
-        sum_of_absolute_values += static_cast<UInt64>(value < 0 ? -value : value);
-        if (sum_of_absolute_values > static_cast<UInt64>(max))
-            return false;
-    }
-    return true;
-}
-
-template <typename Weight, typename Accumulator>
-std::span<const Accumulator> convertWeights(std::span<const Weight> weights, PODArray<Accumulator> & res)
-{
-    if constexpr (std::is_same_v<Weight, Accumulator>)
-    {
-        return weights;
-    }
-    else
-    {
-        res.resize(weights.size());
-        for (size_t i = 0; i < weights.size(); ++i)
-            res[i] = static_cast<Accumulator>(weights[i]);
-        return {res.data(), res.size()};
-    }
-}
-
-/// The result for a row: the distance, or the similarity, which is the distance relative to the sum of the weights.
-template <typename Accumulator>
-Float64 calculateRow(
-    LevenshteinDistanceWeighted<Accumulator> & calculator,
-    const LevenshteinArrays & arrays,
-    std::span<const Accumulator> from_weights,
-    std::span<const Accumulator> to_weights,
-    bool similarity)
-{
-    const Float64 distance = calculator.calculate(arrays, from_weights, to_weights);
-    if (!similarity)
-        return distance;
-
-    if (distance == 0)
-        return 1.0;
-
-    // Sum the weights in the accumulator (exact for integral weights, no overflow/UB), then
-    // convert once to Float64 to match the distance domain. Mirrors `LevenshteinDistanceWeighted`.
-    Accumulator weights_acc = 0;
-    for (const auto & weight : from_weights)
-        weights_acc += weight;
-    for (const auto & weight : to_weights)
-        weights_acc += weight;
-    const Float64 weights_sum = static_cast<Float64>(weights_acc);
-    if (weights_sum == 0)
-        return 1.0;
-    return 1.0 - (distance / weights_sum);
-}
-
-/// Returns false if the weights have another type.
-template <typename Weight>
-bool tryExecuteWeighted(
-    IElementsOfArrays & elements,
-    const ColumnArray & from_weights_array,
-    const ColumnArray & to_weights_array,
-    bool similarity,
-    ColumnFloat64::Container & res_values)
-{
-    const ColumnVector<Weight> * column_from_weights = checkAndGetColumn<ColumnVector<Weight>>(&from_weights_array.getData());
-    const ColumnVector<Weight> * column_to_weights = checkAndGetColumn<ColumnVector<Weight>>(&to_weights_array.getData());
-    if (!column_from_weights || !column_to_weights)
-        return false;
-
-    const Weight * from_weights_data = column_from_weights->getData().data();
-    const Weight * to_weights_data = column_to_weights->getData().data();
-
-    auto weights_of_row = [&](size_t row) -> std::pair<std::span<const Weight>, std::span<const Weight>>
-    {
-        return
-        {
-            {from_weights_data + from_weights_array.getOffset(row), from_weights_array.getSize(row)},
-            {to_weights_data + to_weights_array.getOffset(row), to_weights_array.getSize(row)}
-        };
-    };
-
-    if constexpr (is_integer<Weight>)
-    {
-        LevenshteinDistanceWeighted<Int64> calculator;
-        LevenshteinDistanceWeighted<WideAccumulator<Weight>> wide_calculator;
-        PODArray<Int64> from_converted;
-        PODArray<Int64> to_converted;
-        PODArray<WideAccumulator<Weight>> from_wide;
-        PODArray<WideAccumulator<Weight>> to_wide;
-
-        for (size_t row = 0; row < res_values.size(); row++)
-        {
-            const auto [from_weights, to_weights] = weights_of_row(row);
-            const LevenshteinArrays arrays = elements.get(row);
-
-            UInt64 sum_of_absolute_values = 0;
-            if (tryConvertWeightsToInt64(from_weights, from_converted, sum_of_absolute_values)
-                && tryConvertWeightsToInt64(to_weights, to_converted, sum_of_absolute_values))
-            {
-                res_values[row] = calculateRow<Int64>(
-                    calculator, arrays, {from_converted.data(), from_converted.size()}, {to_converted.data(), to_converted.size()}, similarity);
-            }
-            else
-            {
-                res_values[row] = calculateRow<WideAccumulator<Weight>>(
-                    wide_calculator, arrays, convertWeights(from_weights, from_wide), convertWeights(to_weights, to_wide), similarity);
-            }
-        }
-    }
-    else
-    {
-        LevenshteinDistanceWeighted<Float64> calculator;
-        PODArray<Float64> from_converted;
-        PODArray<Float64> to_converted;
-
-        for (size_t row = 0; row < res_values.size(); row++)
-        {
-            const auto [from_weights, to_weights] = weights_of_row(row);
-            res_values[row] = calculateRow<Float64>(
-                calculator, elements.get(row), convertWeights(from_weights, from_converted), convertWeights(to_weights, to_converted), similarity);
-        }
-    }
-    return true;
-}
-
-/// If `similarity`, the result is the similarity of the arrays, from 0 to 1, and the distance otherwise.
-ColumnPtr executeWeighted(const ArrayColumns & columns, bool similarity, const String & function_name)
-{
-    /// Every array must have as many weights as elements.
-    for (size_t i = 0; i < 2; i++)
-    {
-        const ColumnArray * hs_column = columns[i];
-        const ColumnArray * weights_column = columns[i + 2];
-        if (hs_column->hasEqualOffsets(*weights_column))
-            continue;
-
-        for (size_t row = 0; row < hs_column->size(); row++)
-        {
-            const size_t hs_size = hs_column->getSize(row);
-            const size_t weights_size = weights_column->getSize(row);
-            if (hs_size != weights_size)
-                throw Exception(
-                    ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
-                    "Arguments {} ({}, size {}) and {} ({}, size {}) of function {} must be arrays of the same size",
-                    toString(i + 1),
-                    hs_column->getName(),
-                    hs_size,
-                    toString(i + 3),
-                    weights_column->getName(),
-                    weights_size,
-                    function_name);
-        }
-    }
-
-    auto res = ColumnFloat64::create();
-    ColumnFloat64::Container & res_values = res->getData();
-    res_values.resize(columns[0]->size());
-
-    const auto elements = createElementsOfArrays(*columns[0], *columns[1]);
-
-    if (!WeightTypes::any([&]<typename Weight>(const Weight *)
-        {
-            return tryExecuteWeighted<Weight>(*elements, *columns[2], *columns[3], similarity, res_values);
-        }))
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "Unexpected code branch of function {}. No matching column types for {} and {}",
-            function_name,
-            columns[2]->getName(),
-            columns[3]->getName());
-
-    return res;
-}
-
-}
-
 /// arrayLevenshteinDistance([1,2,3,4], [1,3,2,4]) = 2
 /// arrayLevenshteinDistanceWeighted([1,2,3,4], [1,3,2,4]) = 2
 template <typename T>
-class FunctionArrayLevenshtein final : public IFunction
+class FunctionArrayLevenshtein : public IFunction
 {
 public:
     static constexpr auto name = T::name;
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionArrayLevenshtein<T>>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return T::arguments; }
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    size_t getNumberOfArguments() const override { return T::arguments; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] String getSignatureString() const override
-    {
-        if constexpr (requires { T::signature; })
-            return T::signature;
-        else
-            return {};
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         FunctionArgumentDescriptors args_descriptors;
         args_descriptors = FunctionArgumentDescriptors{
@@ -517,7 +54,7 @@ public:
             {"to_weights", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isArray), nullptr, "Array"},
         };
         validateFunctionArguments(*this, arguments, args_descriptors);
-        VectorWithMemoryTracking<DataTypePtr> nested_types;
+        std::vector<DataTypePtr> nested_types;
         nested_types.reserve(2);
         for (size_t index = 2; index < 4; ++index)
         {
@@ -531,14 +68,6 @@ public:
                     toString(index + 1),
                     getName(),
                     nested_type->getName());
-            /// There is no kernel for the weights of 512 bits, see `WeightTypes`.
-            if (WhichDataType(nested_type).isInt512() || WhichDataType(nested_type).isUInt512())
-                throw Exception(
-                    ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                    "Argument {} of function {} must not be an array of 512-bit integers. Found {}.",
-                    toString(index + 1),
-                    getName(),
-                    nested_type->getName());
         }
 
         if (nested_types[0]->getName() != nested_types[1]->getName())
@@ -548,15 +77,15 @@ public:
                 getName(),
                 nested_types[0]->getName(),
                 nested_types[1]->getName());
-        return make_intrusive<DataTypeFloat64>();
+        return std::make_shared<DataTypeFloat64>();
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         size_t num_arguments = arguments.size();
 
         Columns holders(num_arguments);
-        ArrayColumns columns(num_arguments);
+        std::vector<const ColumnArray *> columns(num_arguments);
 
         for (size_t i = 0; i < num_arguments; ++i)
         {
@@ -575,7 +104,7 @@ public:
         return execute(columns);
     }
 private:
-    [[nodiscard]] ColumnPtr execute(const ArrayColumns &) const
+    ColumnPtr execute(std::vector<const ColumnArray *>) const
     {
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
@@ -583,13 +112,438 @@ private:
             "Supported names: 'arrayLevenshteinDistance', 'arrayLevenshteinDistanceWeighted', 'arraySimilarity'",
             getName());
     }
+
+    template <typename N, typename Result>
+    bool levenshteinString(std::vector<const ColumnArray *> columns, Result::Container & res_values) const
+    {
+        const N * from_data = checkAndGetColumn<N>(&columns[0]->getData());
+        const N * to_data = checkAndGetColumn<N>(&columns[1]->getData());
+        if (!from_data || !to_data)
+            return false;
+        if (T::arguments == 4)
+        {
+            if constexpr (std::is_same_v<Result, ColumnFloat64>)
+            {
+                if (!(
+                    levenshteinWeightedString<N, UInt8>(columns, res_values)
+                    || levenshteinWeightedString<N, UInt16>(columns, res_values)
+                    || levenshteinWeightedString<N, UInt32>(columns, res_values)
+                    || levenshteinWeightedString<N, UInt64>(columns, res_values)
+                    || levenshteinWeightedString<N, UInt128>(columns, res_values)
+                    || levenshteinWeightedString<N, UInt256>(columns, res_values)
+                    || levenshteinWeightedString<N, Int8>(columns, res_values)
+                    || levenshteinWeightedString<N, Int16>(columns, res_values)
+                    || levenshteinWeightedString<N, Int32>(columns, res_values)
+                    || levenshteinWeightedString<N, Int64>(columns, res_values)
+                    || levenshteinWeightedString<N, Int128>(columns, res_values)
+                    || levenshteinWeightedString<N, Int256>(columns, res_values)
+                    || levenshteinWeightedString<N, Float32>(columns, res_values)
+                    || levenshteinWeightedString<N, Float64>(columns, res_values)))
+                    throw Exception(
+                        ErrorCodes::LOGICAL_ERROR,
+                        "Unexpected code branch of function {}. No fitting levenshteinWeightedString",
+                        getName());
+                return true;
+            }
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Unexpected code branch of function {}. Wrong expected result type in levenshteinString",
+                getName());
+        }
+        const ColumnArray::Offsets & from_offsets = columns[0]->getOffsets();
+        ColumnArray::Offset prev_from_offset = 0;
+
+        const ColumnArray::Offsets & to_offsets = columns[1]->getOffsets();
+        ColumnArray::Offset prev_to_offset = 0;
+        const auto extract_array = [](const N * data, size_t prev_offset, size_t count)
+        {
+            std::vector<std::string_view> temp;
+            temp.reserve(count);
+            for (size_t j = 0; j < count; ++j) { temp.emplace_back(data->getDataAt(prev_offset + j)); }
+            return temp;
+        };
+
+        using ElementType = Result::Container::value_type;
+        for (size_t row = 0; row < columns[0]->size(); row++)
+        {
+            const size_t m = from_offsets[row] - prev_from_offset;
+            const size_t n = to_offsets[row] - prev_to_offset;
+            const std::vector<std::string_view> from = extract_array(from_data, prev_from_offset, m);
+            const std::vector<std::string_view> to = extract_array(to_data, prev_to_offset, n);
+            prev_from_offset = from_offsets[row];
+            prev_to_offset = to_offsets[row];
+            res_values[row] = static_cast<ElementType>(levenshteinDistance<std::string_view>(from, to));
+        }
+        return true;
+    }
+
+    template <typename N, typename Result>
+    bool levenshteinNumber(std::vector<const ColumnArray *> columns, Result::Container & res_values) const
+    {
+        const ColumnVectorOrDecimal<N> * column_from = checkAndGetColumn<ColumnVectorOrDecimal<N>>(&columns[0]->getData());
+        const ColumnVectorOrDecimal<N> * column_to = checkAndGetColumn<ColumnVectorOrDecimal<N>>(&columns[1]->getData());
+        if (!column_from || !column_to)
+            return false;
+
+        if (T::arguments == 4)
+        {
+            if constexpr (std::is_same_v<Result, ColumnFloat64>)
+            {
+                if (!(
+                    levenshteinWeightedNumber<N, UInt8>(columns, res_values)
+                    || levenshteinWeightedNumber<N, UInt16>(columns, res_values)
+                    || levenshteinWeightedNumber<N, UInt32>(columns, res_values)
+                    || levenshteinWeightedNumber<N, UInt64>(columns, res_values)
+                    || levenshteinWeightedNumber<N, UInt128>(columns, res_values)
+                    || levenshteinWeightedNumber<N, UInt256>(columns, res_values)
+                    || levenshteinWeightedNumber<N, Int8>(columns, res_values)
+                    || levenshteinWeightedNumber<N, Int16>(columns, res_values)
+                    || levenshteinWeightedNumber<N, Int32>(columns, res_values)
+                    || levenshteinWeightedNumber<N, Int64>(columns, res_values)
+                    || levenshteinWeightedNumber<N, Int128>(columns, res_values)
+                    || levenshteinWeightedNumber<N, Int256>(columns, res_values)
+                    || levenshteinWeightedNumber<N, Float32>(columns, res_values)
+                    || levenshteinWeightedNumber<N, Float64>(columns, res_values)))
+                    throw Exception(
+                        ErrorCodes::LOGICAL_ERROR,
+                        "Unexpected code branch of function {}. No fitting levenshteinWeightedNumber",
+                        getName());
+                return true;
+            }
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Unexpected code branch of function {}. Wrong expected result type in levenshteinNumber",
+                getName());
+        }
+
+        const ColumnArray::Offsets & from_offsets = columns[0]->getOffsets();
+        ColumnArray::Offset prev_from_offset = 0;
+
+        const ColumnArray::Offsets & to_offsets = columns[1]->getOffsets();
+        ColumnArray::Offset prev_to_offset = 0;
+
+        using ElementType = Result::Container::value_type;
+        for (size_t row = 0; row < columns[0]->size(); row++)
+        {
+            std::span<const N> from(column_from->getData().begin() + prev_from_offset, from_offsets[row] - prev_from_offset);
+            prev_from_offset = from_offsets[row];
+            std::span<const N> to(column_to->getData().begin() + prev_to_offset, to_offsets[row] - prev_to_offset);
+            prev_to_offset = to_offsets[row];
+
+            res_values[row] = static_cast<ElementType>(levenshteinDistance<N>(from, to));
+        }
+        return true;
+    }
+
+    template<typename Result>
+    void levenshteinGeneric(std::vector<const ColumnArray *> columns, Result::Container & res_values) const
+    {
+        if (T::arguments == 4)
+        {
+            if constexpr (std::is_same_v<Result, ColumnFloat64>)
+            {
+                if (!(
+                    levenshteinWeightedGeneric<UInt8>(columns, res_values)
+                    || levenshteinWeightedGeneric<UInt16>(columns, res_values)
+                    || levenshteinWeightedGeneric<UInt32>(columns, res_values)
+                    || levenshteinWeightedGeneric<UInt64>(columns, res_values)
+                    || levenshteinWeightedGeneric<UInt128>(columns, res_values)
+                    || levenshteinWeightedGeneric<UInt256>(columns, res_values)
+                    || levenshteinWeightedGeneric<Int8>(columns, res_values)
+                    || levenshteinWeightedGeneric<Int16>(columns, res_values)
+                    || levenshteinWeightedGeneric<Int32>(columns, res_values)
+                    || levenshteinWeightedGeneric<Int64>(columns, res_values)
+                    || levenshteinWeightedGeneric<Int128>(columns, res_values)
+                    || levenshteinWeightedGeneric<Int256>(columns, res_values)
+                    || levenshteinWeightedGeneric<Float32>(columns, res_values)
+                    || levenshteinWeightedGeneric<Float64>(columns, res_values)))
+                    throw Exception(
+                        ErrorCodes::LOGICAL_ERROR,
+                        "Unexpected code branch of function {}. No fitting levenshteinWeightedGeneric",
+                        getName());
+                return;
+            }
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Unexpected code branch of function {}. Wrong expected result type in levenshteinGeneric",
+                getName());
+        }
+
+        const ColumnArray * column_from = columns[0];
+        const ColumnArray * column_to = columns[1];
+        using ElementType = Result::Container::value_type;
+        for (size_t row = 0; row < column_from->size(); row++)
+        {
+            // Effective Levenshtein realization from Common/levenshteinDistance
+            Array from = (*column_from)[row].safeGet<Array>();
+            Array to = (*column_to)[row].safeGet<Array>();
+            res_values[row] = static_cast<ElementType>(levenshteinDistance<Field>(from, to));
+        }
+    }
+
+    template <typename N, typename W>
+    bool levenshteinWeightedString(std::vector<const ColumnArray *> columns, ColumnFloat64::Container & res_values) const
+    {
+        const N * from_data = checkAndGetColumn<N>(&columns[0]->getData());
+        const N * to_data = checkAndGetColumn<N>(&columns[1]->getData());
+        if (!from_data || !to_data)
+            return false;
+        const ColumnArray::Offsets & from_offsets = columns[0]->getOffsets();
+        ColumnArray::Offset prev_from_offset = 0;
+
+        const ColumnArray::Offsets & to_offsets = columns[1]->getOffsets();
+        ColumnArray::Offset prev_to_offset = 0;
+
+        const ColumnVector<W> * column_from_weights = checkAndGetColumn<ColumnVector<W>>(&columns[2]->getData());
+        const ColumnVector<W> * column_to_weights = checkAndGetColumn<ColumnVector<W>>(&columns[3]->getData());
+        if (!column_from_weights || !column_to_weights)
+            return false;
+
+        const ColumnArray::Offsets & from_weights_offsets = columns[2]->getOffsets();
+        ColumnArray::Offset prev_from_weights_offset = 0;
+
+        const ColumnArray::Offsets & to_weights_offsets = columns[3]->getOffsets();
+        ColumnArray::Offset prev_to_weights_offset = 0;
+
+        const auto extract_array = [](const N * data, size_t prev_offset, size_t count)
+        {
+            std::vector<std::string_view> temp;
+            temp.reserve(count);
+            for (size_t j = 0; j < count; ++j) { temp.emplace_back(data->getDataAt(prev_offset + j)); }
+            return temp;
+        };
+
+        for (size_t row = 0; row < columns[0]->size(); row++)
+        {
+            const size_t m = from_offsets[row] - prev_from_offset;
+            const size_t n = to_offsets[row] - prev_to_offset;
+            const std::vector<std::string_view> from = extract_array(from_data, prev_from_offset, m);
+            const std::vector<std::string_view> to = extract_array(to_data, prev_to_offset, n);
+            prev_from_offset = from_offsets[row];
+            prev_to_offset = to_offsets[row];
+
+            std::span<const W> from_weights(column_from_weights->getData().begin() + prev_from_weights_offset, from_weights_offsets[row] - prev_from_weights_offset);
+            prev_from_weights_offset = from_weights_offsets[row];
+            std::span<const W> to_weights(column_to_weights->getData().begin() + prev_to_weights_offset, to_weights_offsets[row] - prev_to_weights_offset);
+            prev_to_weights_offset = to_weights_offsets[row];
+
+            res_values[row] = static_cast<Float64>(DB::levenshteinDistanceWeighted<std::string_view, W>(from, to, from_weights, to_weights));
+        }
+        return true;
+    }
+
+    template <typename N, typename W>
+    bool levenshteinWeightedNumber(std::vector<const ColumnArray *> columns, ColumnFloat64::Container & res_values) const
+    {
+        const ColumnVectorOrDecimal<N> * column_from = checkAndGetColumn<ColumnVectorOrDecimal<N>>(&columns[0]->getData());
+        const ColumnVectorOrDecimal<N> * column_to = checkAndGetColumn<ColumnVectorOrDecimal<N>>(&columns[1]->getData());
+        if (!column_from || !column_to)
+            // just to be on the safe side, it's already checked
+            return false;
+
+        const ColumnArray::Offsets & from_offsets = columns[0]->getOffsets();
+        ColumnArray::Offset prev_from_offset = 0;
+        const ColumnArray::Offsets & to_offsets = columns[1]->getOffsets();
+        ColumnArray::Offset prev_to_offset = 0;
+
+        const ColumnVector<W> * column_from_weights = checkAndGetColumn<ColumnVector<W>>(&columns[2]->getData());
+        const ColumnVector<W> * column_to_weights = checkAndGetColumn<ColumnVector<W>>(&columns[3]->getData());
+        if (!column_from_weights || !column_to_weights)
+            return false;
+
+        const ColumnArray::Offsets & from_weights_offsets = columns[2]->getOffsets();
+        ColumnArray::Offset prev_from_weights_offset = 0;
+        const ColumnArray::Offsets & to_weights_offsets = columns[3]->getOffsets();
+        ColumnArray::Offset prev_to_weights_offset = 0;
+
+        for (size_t row = 0; row < columns[0]->size(); row++)
+        {
+            std::span<const N> from(column_from->getData().begin() + prev_from_offset, from_offsets[row] - prev_from_offset);
+            prev_from_offset = from_offsets[row];
+            std::span<const N> to(column_to->getData().begin() + prev_to_offset, to_offsets[row] - prev_to_offset);
+            prev_to_offset = to_offsets[row];
+
+            std::span<const W> from_weights(column_from_weights->getData().begin() + prev_from_weights_offset, from_weights_offsets[row] - prev_from_weights_offset);
+            prev_from_weights_offset = from_weights_offsets[row];
+            std::span<const W> to_weights(column_to_weights->getData().begin() + prev_to_weights_offset, to_weights_offsets[row] - prev_to_weights_offset);
+            prev_to_weights_offset = to_weights_offsets[row];
+
+            res_values[row] = static_cast<Float64>(DB::levenshteinDistanceWeighted<N, W>(from, to, from_weights, to_weights));
+        }
+        return true;
+    }
+
+    template<typename W>
+    bool levenshteinWeightedGeneric(std::vector<const ColumnArray *> columns, ColumnFloat64::Container & res_values) const
+    {
+        const ColumnArray * column_from = columns[0];
+        const ColumnArray * column_to = columns[1];
+
+        const ColumnVector<W> * column_from_weights = checkAndGetColumn<ColumnVector<W>>(&columns[2]->getData());
+        const ColumnVector<W> * column_to_weights = checkAndGetColumn<ColumnVector<W>>(&columns[3]->getData());
+        if (!column_from_weights || !column_to_weights)
+            return false;
+        const ColumnArray::Offsets & from_weights_offsets = columns[2]->getOffsets();
+        ColumnArray::Offset prev_from_weights_offset = 0;
+
+        const ColumnArray::Offsets & to_weights_offsets = columns[3]->getOffsets();
+        ColumnArray::Offset prev_to_weights_offset = 0;
+
+        for (size_t row = 0; row < column_from->size(); row++)
+        {
+            // Effective Levenshtein realization from Common/levenshteinDistance
+            Array from = (*column_from)[row].safeGet<Array>();
+            Array to = (*column_to)[row].safeGet<Array>();
+
+            std::span<const W> from_weights(column_from_weights->getData().begin() + prev_from_weights_offset, from_weights_offsets[row] - prev_from_weights_offset);
+            prev_from_weights_offset = from_weights_offsets[row];
+            std::span<const W> to_weights(column_to_weights->getData().begin() + prev_to_weights_offset, to_weights_offsets[row] - prev_to_weights_offset);
+            prev_to_weights_offset = to_weights_offsets[row];
+
+            res_values[row] = static_cast<Float64>(DB::levenshteinDistanceWeighted<Field, W>(from, to, from_weights, to_weights));
+        }
+        return true;
+    }
+
+    template <typename ResultColumn, typename... Types>
+    bool tryLevenshteinNumber(std::vector<const ColumnArray *> columns, ResultColumn::Container & res_values) const
+    {
+        return (levenshteinNumber<Types, ResultColumn>(columns, res_values) || ...);
+    }
+
+    template <typename ResultColumn, typename... Types>
+    bool tryLevenshteinString(std::vector<const ColumnArray *> columns, ResultColumn::Container & res_values) const
+    {
+        return (levenshteinString<Types, ResultColumn>(columns, res_values) || ...);
+    }
+
+    ColumnPtr levenshteinImpl(std::vector<const ColumnArray *> columns) const
+    {
+        auto res = ColumnUInt32::create();
+        ColumnUInt32::Container & res_values = res->getData();
+        res_values.resize(columns[0]->size());
+        if (tryLevenshteinNumber<
+                ColumnUInt32,
+                UInt8,
+                UInt16,
+                UInt32,
+                UInt64,
+                UInt128,
+                UInt256,
+                Int8,
+                Int16,
+                Int32,
+                Int64,
+                Int128,
+                Int256,
+                Float32,
+                Float64,
+                Decimal32,
+                Decimal64,
+                Decimal128,
+                Decimal256,
+                DateTime64>(columns, res_values)
+            || tryLevenshteinString<ColumnUInt32, ColumnString, ColumnFixedString>(columns, res_values))
+            return res;
+        levenshteinGeneric<ColumnUInt32>(columns, res_values);
+        return res;
+    }
+
+    ColumnPtr weightedLevenshteinImpl(std::vector<const ColumnArray *> columns) const
+    {
+        for (size_t i = 0; i < 2; i++)
+        {
+            const ColumnArray * hs_column = columns[i];
+            const ColumnArray * weights_column = columns[i+2];
+            for (size_t row = 0; row < hs_column->size(); row++)
+            {
+                Array hs = (*hs_column)[row].safeGet<Array>();
+                Array weights = (*weights_column)[row].safeGet<Array>();
+                if (hs.size() != weights.size())
+                    throw Exception(
+                        ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
+                        "Arguments {} ({}, size {}) and {} ({}, size {}) of function {} must be arrays of the same size",
+                        toString(i + 1),
+                        hs_column->getName(),
+                        hs.size(),
+                        toString(i + 3),
+                        weights_column->getName(),
+                        weights.size(),
+                        getName());
+            }
+        }
+        auto res = ColumnFloat64::create();
+        ColumnFloat64::Container & res_values = res->getData();
+        res_values.resize(columns[0]->size());
+        if (tryLevenshteinNumber<
+                ColumnFloat64,
+                UInt8,
+                UInt16,
+                UInt32,
+                UInt64,
+                UInt128,
+                UInt256,
+                Int8,
+                Int16,
+                Int32,
+                Int64,
+                Int128,
+                Int256,
+                Float32,
+                Float64,
+                Decimal32,
+                Decimal64,
+                Decimal128,
+                Decimal256,
+                DateTime64>(columns, res_values)
+            || tryLevenshteinString<ColumnFloat64, ColumnString, ColumnFixedString>(columns, res_values))
+            return res;
+        levenshteinGeneric<ColumnFloat64>(columns, res_values);
+        return res;
+    }
+
+    template <typename W>
+    bool similarity(std::vector<const ColumnArray *> columns, ColumnPtr distance, ColumnFloat64::Container & res_values) const
+    {
+        const ColumnVector<W> * column_from_weights = checkAndGetColumn<ColumnVector<W>>(&columns[2]->getData());
+        const ColumnVector<W> * column_to_weights = checkAndGetColumn<ColumnVector<W>>(&columns[3]->getData());
+        if (!column_from_weights || !column_to_weights)
+            return false;
+
+        const ColumnArray::Offsets & from_weights_offsets = columns[2]->getOffsets();
+        ColumnArray::Offset prev_from_weights_offset = 0;
+        const ColumnArray::Offsets & to_weights_offsets = columns[3]->getOffsets();
+        ColumnArray::Offset prev_to_weights_offset = 0;
+
+        for (size_t row = 0; row < distance->size(); row++)
+        {
+            std::span<const W> from_weights(column_from_weights->getData().begin() + prev_from_weights_offset, from_weights_offsets[row] - prev_from_weights_offset);
+            prev_from_weights_offset = from_weights_offsets[row];
+            std::span<const W> to_weights(column_to_weights->getData().begin() + prev_to_weights_offset, to_weights_offsets[row] - prev_to_weights_offset);
+            prev_to_weights_offset = to_weights_offsets[row];
+
+            if (distance->getFloat64(row) == 0)
+            {
+                res_values[row] = 1.0;
+                continue;
+            }
+            W weights_sum = std::accumulate(from_weights.begin(), from_weights.end(), W{}) +
+                            std::accumulate(to_weights.begin(), to_weights.end(), W{});
+            if (weights_sum == 0)
+            {
+                res_values[row] = 1.0;
+                continue;
+            }
+            res_values[row] = 1.0 - (distance->getFloat64(row) / static_cast<Float64>(weights_sum));
+        }
+        return true;
+    }
 };
 
 struct SimpleLevenshtein
 {
     static constexpr auto name{"arrayLevenshteinDistance"};
     static constexpr size_t arguments = 2;
-    static constexpr auto signature = "(Array, Array) -> UInt32";
 };
 
 template <>
@@ -601,42 +555,56 @@ DataTypePtr FunctionArrayLevenshtein<SimpleLevenshtein>::getReturnTypeImpl(const
         {"to", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isArray), nullptr, "Array"},
     };
     validateFunctionArguments(*this, arguments, args_descriptors);
-    return make_intrusive<DataTypeUInt32>();
+    return std::make_shared<DataTypeUInt32>();
 }
 
 
 template <>
-ColumnPtr FunctionArrayLevenshtein<SimpleLevenshtein>::execute(const ArrayColumns & columns) const
+ColumnPtr FunctionArrayLevenshtein<SimpleLevenshtein>::execute(std::vector<const ColumnArray *> columns) const
 {
-    return executeLevenshtein(columns);
+    return levenshteinImpl(columns);
 }
 
 struct Weighted
 {
     static constexpr auto name{"arrayLevenshteinDistanceWeighted"};
     static constexpr size_t arguments = 4;
-    static constexpr auto signature
-        = "(Array, Array, Array(T : Integer | Float), Array(T)) -> Float64";
 };
 
 template <>
-ColumnPtr FunctionArrayLevenshtein<Weighted>::execute(const ArrayColumns & columns) const
+ColumnPtr FunctionArrayLevenshtein<Weighted>::execute(std::vector<const ColumnArray *> columns) const
 {
-    return executeWeighted(columns, false, getName());
+    return weightedLevenshteinImpl(columns);
 }
 
 struct Similarity
 {
     static constexpr auto name{"arraySimilarity"};
     static constexpr size_t arguments = 4;
-    static constexpr auto signature
-        = "(Array, Array, Array(T : Integer | Float), Array(T)) -> Float64";
 };
 
 template <>
-ColumnPtr FunctionArrayLevenshtein<Similarity>::execute(const ArrayColumns & columns) const
+ColumnPtr FunctionArrayLevenshtein<Similarity>::execute(std::vector<const ColumnArray *> columns) const
 {
-    return executeWeighted(columns, true, getName());
+    ColumnPtr distance = weightedLevenshteinImpl(columns);
+    auto result = ColumnFloat64::create();
+    ColumnFloat64::Container & res_values = result->getData();
+    res_values.resize(distance->size());
+    if (!(
+        similarity<UInt8>(columns, distance, res_values) || similarity<UInt16>(columns, distance, res_values)
+        || similarity<UInt32>(columns, distance, res_values) || similarity<UInt64>(columns, distance, res_values)
+        || similarity<UInt128>(columns, distance, res_values) || similarity<UInt256>(columns, distance, res_values)
+        || similarity<Int8>(columns, distance, res_values) || similarity<Int16>(columns, distance, res_values)
+        || similarity<Int32>(columns, distance, res_values) || similarity<Int64>(columns, distance, res_values)
+        || similarity<Int128>(columns, distance, res_values) || similarity<Int256>(columns, distance, res_values)
+        || similarity<Float32>(columns, distance, res_values) || similarity<Float64>(columns, distance, res_values)))
+        throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Unexpected code branch of function {}. No matching column types for {} and {}",
+                getName(),
+                columns[2]->getName(),
+                columns[3]->getName());
+    return result;
 }
 
 REGISTER_FUNCTION(ArrayLevenshtein)
@@ -644,8 +612,8 @@ REGISTER_FUNCTION(ArrayLevenshtein)
     FunctionDocumentation::Description description_arrayLevDis = "Calculates the Levenshtein distance for two arrays.";
     FunctionDocumentation::Syntax syntax_arrayLevDis = "arrayLevenshteinDistance(from, to)";
     FunctionDocumentation::Arguments arguments_arrayLevDis = {
-        {"from", "The first array. [`Array(T)`](/reference/data-types/array)."},
-        {"to", "The second array. [`Array(T)`](/reference/data-types/array)."}
+        {"from", "The first array. [`Array(T)`](/sql-reference/data-types/array)."},
+        {"to", "The second array. [`Array(T)`](/sql-reference/data-types/array)."}
     };
     FunctionDocumentation::ReturnedValue returned_value_arrayLevDis = {"Levenshtein distance between the first and the second arrays.", {"Float64"}};
     FunctionDocumentation::Examples example_arrayLevDis = {
@@ -667,8 +635,8 @@ The number of elements for the array and its weights should match.
     )";
     FunctionDocumentation::Syntax syntax_arrayLevDisW = "arrayLevenshteinDistanceWeighted(from, to, from_weights, to_weights)";
     FunctionDocumentation::Arguments arguments_arrayLevDisW = {
-        {"from", "first array. [`Array(T)`](/reference/data-types/array)."},
-        {"to", "second array. [`Array(T)`](/reference/data-types/array)."},
+        {"from", "first array. [`Array(T)`](/sql-reference/data-types/array)."},
+        {"to", "second array. [`Array(T)`](/sql-reference/data-types/array)."},
         {"from_weights", "weights for the first array.", {"Array((U)Int*|Float*)"}},
         {"to_weights", "weights for the second array.", {"Array((U)Int*|Float*)"}},
     };

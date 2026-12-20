@@ -72,7 +72,7 @@ struct CustomWeekTransformImpl
 
         if constexpr (std::is_same_v<FromDataType, DataTypeString>)
         {
-            const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
+            static const DateLUTImpl & utc_time_zone = DateLUT::instance("UTC");
             const auto * sources = checkAndGetColumn<DataTypeString::ColumnType>(source_col.get());
 
             auto col_to = ToDataType::ColumnType::create();
