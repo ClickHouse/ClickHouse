@@ -86,7 +86,7 @@ SELECT
 
 -- monthName delegates to dateName and has no time zone argument, so pin the session time zone
 -- for its calendar boundary.
-SET timezone = 'UTC';
+SET session_timezone = 'UTC';
 WITH toDateTime64('1969-02-28 23:59:59.500', 3, 'UTC') AS t
 SELECT monthName(t), toMonth(t);
 
