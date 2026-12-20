@@ -665,24 +665,36 @@ std::shared_ptr<const EnabledMaskingPolicies> ContextAccess::getEnabledMaskingPo
 }
 #endif
 
+void ContextAccess::checkRowPoliciesAreKnown() const
+{
+    if (initialized && !user && !user_was_dropped)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "ContextAccess is inconsistent (bug 55041)");
+
+    if (failed_to_find_row_policies_of_initial_user)
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "The row policies of the initial user could not be found on this node, see the log for the error");
+
+    if (!unknown_current_roles_of_initial_user.empty())
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Not all of the current roles of the initial user are known on this node: [{}]",
+            boost::algorithm::join(unknown_current_roles_of_initial_user, ", "));
+}
+
+bool ContextAccess::hasRestrictingRowPolicyFilter(RowPolicyFilterType filter_type) const
+{
+    std::lock_guard lock{mutex};
+    checkRowPoliciesAreKnown();
+    return (enabled_row_policies && enabled_row_policies->hasRestrictingFilter(filter_type))
+        || (row_policies_of_initial_user && row_policies_of_initial_user->hasRestrictingFilter(filter_type));
+}
+
 RowPolicyFilterPtr ContextAccess::getRowPolicyFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type) const
 {
     RowPolicyFilterPtr filter;
 
     {
         std::lock_guard lock{mutex};
-
-        if (initialized && !user && !user_was_dropped)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "ContextAccess is inconsistent (bug 55041)");
-
-        if (failed_to_find_row_policies_of_initial_user)
-            throw Exception(ErrorCodes::ACCESS_DENIED,
-                "The row policies of the initial user could not be found on this node, see the log for the error");
-
-        if (!unknown_current_roles_of_initial_user.empty())
-            throw Exception(ErrorCodes::ACCESS_DENIED,
-                "Not all of the current roles of the initial user are known on this node: [{}]",
-                boost::algorithm::join(unknown_current_roles_of_initial_user, ", "));
+        checkRowPoliciesAreKnown();
 
         if (enabled_row_policies)
             filter = enabled_row_policies->getFilter(database, table_name, filter_type);
