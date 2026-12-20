@@ -1,6 +1,8 @@
 #include <Dictionaries/DictionaryHelpers.h>
 
 #include <Common/assert_cast.h>
+#include <Common/memcpySmall.h>
+#include <base/arithmeticOverflow.h>
 #include <base/unaligned.h>
 
 namespace DB
@@ -9,6 +11,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int TOO_LARGE_STRING_SIZE;
     extern const int TYPE_MISMATCH;
 }
 
@@ -89,7 +92,11 @@ void DictionaryDefaultValues::setConstant(const IColumn & result_column, const F
 
         /// The type of the value is checked here, and not when it is inserted for a key that is not found.
         if (typeid_cast<const ColumnString *>(&result_column))
-            constant_string = constant.safeGet<String>();
+        {
+            const String & string = constant.safeGet<String>();
+            constant_string_chars.assign(string.data(), string.data() + string.size());
+            constant_string = {constant_string_chars.data(), constant_string_chars.size()};
+        }
         else if (typeid_cast<const ColumnArray *>(&result_column))
             std::ignore = constant.safeGet<Array>();
         else if (typeid_cast<const ColumnMap *>(&result_column))
@@ -298,34 +305,63 @@ void convertDictionaryLookupStatesToDefaultMask(UInt8 * default_mask, UInt8 * nu
     }
 }
 
+namespace
+{
+
+ALWAYS_INLINE void copyStringValue(UInt8 * __restrict to, const char * __restrict from, size_t size)
+{
+    if (size <= 16)
+        memcpySmallAllowReadWriteOverflow15(to, from, size);
+    else
+        memcpy(to, from, size);
+}
+
+}
+
 void insertDictionaryStringValues(
     ColumnString & out,
-    const std::string_view * values,
+    std::string_view * values,
     const UInt8 * states,
     size_t size,
     const DictionaryDefaultValues * default_values)
 {
-    size_t found_bytes = 0;
+    UInt8 any_key_without_value = 0;
     for (size_t i = 0; i < size; ++i)
-        if (states[i] == DictionaryLookupState::found)
-            found_bytes += values[i].size();
+        any_key_without_value |= states[i];
 
-    out.getOffsets().reserve(size);
-    out.getChars().reserve(found_bytes);
+    if (any_key_without_value)
+    {
+        for (size_t i = 0; i < size; ++i)
+            if (states[i] != DictionaryLookupState::found)
+                values[i] = default_values ? default_values->getString(i) : std::string_view{};
+    }
 
+    auto & chars = out.getChars();
+    auto & offsets = out.getOffsets();
+
+    const size_t old_rows = offsets.size();
+    offsets.resize(old_rows + size);
+    IColumn::Offset * __restrict res_offsets = offsets.data() + old_rows;
+
+    const IColumn::Offset old_bytes = chars.size();
+    size_t end = old_bytes;
     for (size_t i = 0; i < size; ++i)
     {
-        if (states[i] == DictionaryLookupState::found)
-        {
-            out.insertData(values[i].data(), values[i].size());
-        }
-        else if (default_values)
-        {
-            std::string_view value = default_values->getString(i);
-            out.insertData(value.data(), value.size());
-        }
-        else
-            out.insertDefault();
+        if (common::addOverflow(end, values[i].size(), end))
+            throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large size of String column for the values of {} keys", size);
+        res_offsets[i] = end;
+    }
+
+    chars.resize(end);
+    UInt8 * __restrict res_chars = chars.data();
+
+    /// The values are padded (`Arena`, `DictionaryDefaultValues::getString`), so they can be read past their ends, and `chars`
+    /// is a `PaddedPODArray`: what a copy writes past the end of its value is overwritten by the next copy.
+    IColumn::Offset begin = old_bytes;
+    for (size_t i = 0; i < size; ++i)
+    {
+        copyStringValue(res_chars + begin, values[i].data(), values[i].size());
+        begin = res_offsets[i];
     }
 }
 

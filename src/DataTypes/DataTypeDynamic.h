@@ -45,6 +45,19 @@ public:
     std::unique_ptr<SubcolumnInfo> getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const override;
     bool canResolveDynamicSubcolumn(std::string_view subcolumn_name) const override;
 
+    struct ParsedSubcolumnName
+    {
+        /// The type named by the first component of the name, or nullptr if it is not a valid type name.
+        DataTypePtr type;
+        /// The name of the subcolumn of `type` that the rest of the name refers to (`null` is the null map).
+        String nested_name;
+        /// Whether the name ends inside back quotes, so the first component of a name under it continues past it.
+        bool first_component_may_continue = false;
+    };
+
+    /// Splits `subcolumn_name` in the same way as `getDynamicSubcolumnInfo` does.
+    static ParsedSubcolumnName parseSubcolumnName(std::string_view subcolumn_name);
+
     size_t getMaxDynamicTypes() const { return max_dynamic_types; }
 
     void updateHashImpl(SipHash & hash) const override;
