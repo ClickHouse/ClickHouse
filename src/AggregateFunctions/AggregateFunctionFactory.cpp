@@ -904,21 +904,15 @@ bool AggregateFunctionFactory::isAggregateFunctionName(const String & name_) con
     if (name_.size() > MAX_AGGREGATE_FUNCTION_NAME_LENGTH)
         throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too long name of aggregate function, maximum: {}", MAX_AGGREGATE_FUNCTION_NAME_LENGTH);
 
-    if (aggregate_functions.contains(name_) || isAlias(name_))
-        return true;
-
-    String name_lowercase = Poco::toLower(name_);
-    if (case_insensitive_aggregate_functions.contains(name_lowercase) || isAlias(name_lowercase))
+    if (aggregate_functions.contains(name_) || isAlias(name_) || isCaseInsensitive(name_))
         return true;
 
     String name = name_;
     while (AggregateFunctionCombinatorPtr combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(name))
     {
         name = name.substr(0, name.size() - combinator->getName().size());
-        name_lowercase = name_lowercase.substr(0, name_lowercase.size() - combinator->getName().size());
 
-        if (aggregate_functions.contains(name) || isAlias(name) || case_insensitive_aggregate_functions.contains(name_lowercase)
-            || isAlias(name_lowercase))
+        if (aggregate_functions.contains(name) || isAlias(name) || isCaseInsensitive(name))
             return true;
     }
     return false;
@@ -926,9 +920,6 @@ bool AggregateFunctionFactory::isAggregateFunctionName(const String & name_) con
 
 std::optional<String> AggregateFunctionFactory::tryGetNameWithCombinatorsIgnoringCase(const String & name) const
 {
-    if (name.size() > MAX_AGGREGATE_FUNCTION_NAME_LENGTH)
-        return {};
-
     if (auto registered = tryGetNameIgnoringCase(name))
         return registered;
 
@@ -941,7 +932,7 @@ std::optional<String> AggregateFunctionFactory::tryGetNameWithCombinatorsIgnorin
             continue;
 
         const String suffix_lowercase = Poco::toLower(combinator.name);
-        if (suffix_lowercase.size() >= name_lowercase.size() || !name_lowercase.ends_with(suffix_lowercase))
+        if (!name_lowercase.ends_with(suffix_lowercase))
             continue;
 
         if (auto nested = tryGetNameWithCombinatorsIgnoringCase(name.substr(0, name.size() - combinator.name.size())))

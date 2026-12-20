@@ -3,7 +3,6 @@
 #include <Common/Exception.h>
 #include <Common/NamePrompter.h>
 #include <base/types.h>
-#include <Core/Types.h>
 #include <Poco/String.h>
 
 #include <optional>
@@ -97,7 +96,7 @@ public:
         if (it == lowercase_name_to_names.end())
             return {};
 
-        const Strings & names = it->second;
+        const std::vector<String> & names = it->second;
         const String target = getAliasToOrName(names.front());
         const String * registered_name = nullptr;
         for (const String & spelling : names)
@@ -180,7 +179,7 @@ private:
     AliasMap case_insensitive_aliases{};
 
     /// Lower-cased name -> the registered spellings (names and aliases) that lower-case to it.
-    std::unordered_map<String, Strings> lowercase_name_to_names{};
+    std::unordered_map<String, std::vector<String>> lowercase_name_to_names{};
 };
 
 }
