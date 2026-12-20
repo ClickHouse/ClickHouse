@@ -1,0 +1,28 @@
+ids / processed	0	06321_ids/f01.csv
+ids / processed	1	06321_ids/f02.csv
+ids / processed	2	06321_ids/f04.csv
+ids / processed	3	06321_ids/f00.csv
+ids / buckets	0
+ids / buckets	1
+ids / buckets	2
+ids / buckets	3
+ids / pointers are the ids	1
+ids / pointers after reload	0	06321_ids/f01.csv
+ids / pointers after reload	1	06321_ids/f02.csv
+ids / pointers after reload	2	06321_ids/f04.csv
+ids / pointers after reload	3	06321_ids/f00.csv
+ids / read	[3,5,6,7,8,9,10,11]
+ids / read is expected	1
+shards / buckets	0
+shards / buckets	1
+shards / bucket 0	1	06321_shards/a.csv
+shards / bucket 1	0
+zero / processed	0
+zero / pointers	0	06321_zero/q.csv
+zero / pointers	1	06321_zero/q.csv
+zero / pointers	2	06321_zero/q.csv
+zero / pointers	3	06321_zero/q.csv
+definition / bucket 0	1	06321_definition/a.csv
+definition / bucket 1	0
+unknown / buckets	0
+unknown / stored table loaded	1

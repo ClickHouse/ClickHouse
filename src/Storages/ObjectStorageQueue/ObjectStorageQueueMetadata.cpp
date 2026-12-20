@@ -564,6 +564,7 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
     const std::string & format,
     const ContextPtr & context,
     const ObjectStorageQueueTableMetadata::Source & source,
+    std::optional<size_t> shards_num_from_definition,
     bool strict,
     LoggerPtr log)
 {
@@ -608,10 +609,11 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
         {
             auto zk_client = getZooKeeper(log, zookeeper_name);
             std::optional<ObjectStorageQueueTableMetadata> metadata_from_zk;
+            std::string metadata_str;
             Coordination::Stat stat;
             if (zk_client->exists(table_metadata_path))
             {
-                const auto metadata_str = zk_client->get(table_metadata_path, &stat);
+                metadata_str = zk_client->get(table_metadata_path, &stat);
                 LOG_TRACE(log, "Metadata in keeper: {}", metadata_str);
                 metadata_from_zk.emplace(ObjectStorageQueueTableMetadata::parse(metadata_str));
             }
@@ -626,19 +628,27 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
                     table_metadata.source_hash = metadata_from_zk->source_hash;
                 }
                 table_metadata.checkEquals(metadata_from_zk.value());
-                if (metadata_from_zk->source_hash.empty())
-                {
-                    if (strict)
-                        throw Exception(
-                            ErrorCodes::METADATA_MISMATCH,
-                            "Existing table metadata in ZooKeeper has no source, as an older version wrote it. "
-                            "Attach the main table (following the same `keeper_path`) of this queue on an upgraded server, or use another `keeper_path`");
+                if (metadata_from_zk->source_hash.empty() && strict)
+                    throw Exception(
+                        ErrorCodes::METADATA_MISMATCH,
+                        "Existing table metadata in ZooKeeper has no source, as an older version wrote it. "
+                        "Attach the main table (following the same `keeper_path`) of this queue on an upgraded server, or use another `keeper_path`");
 
-                    if (!table_metadata.source_hash.empty())
-                    {
-                        metadata_from_zk->source_hash = table_metadata.source_hash;
-                        code = zk_client->trySet(table_metadata_path, metadata_from_zk->toString(), stat.version);
-                    }
+                if (metadata_from_zk->getMode() == ObjectStorageQueueMode::ORDERED && metadata_from_zk->getBucketsNum() > 1
+                    && metadata_from_zk->getBucketingMode() == ObjectStorageQueueBucketingMode::PATH
+                    && metadata_from_zk->getPartitioningMode() == ObjectStorageQueuePartitioningMode::NONE
+                    && !ObjectStorageQueueOrderedFileMetadata::migrateFromProcessingIds(
+                        zk_client, zookeeper_path, metadata_from_zk->getBucketsNum(), metadata_str, stat.version,
+                        shards_num_from_definition, strict, zookeeper_name, log))
+                {
+                    code = Coordination::Error::ZBADVERSION;
+                    return;
+                }
+
+                if (metadata_from_zk->source_hash.empty() && !table_metadata.source_hash.empty())
+                {
+                    metadata_from_zk->source_hash = table_metadata.source_hash;
+                    code = zk_client->trySet(table_metadata_path, metadata_from_zk->toString(), stat.version);
                 }
                 return;
             }

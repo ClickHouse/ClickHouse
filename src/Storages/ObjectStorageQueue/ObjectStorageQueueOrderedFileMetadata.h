@@ -83,6 +83,20 @@ public:
         size_t prev_value,
         const std::string & zookeeper_name_);
 
+    /// Versions before 24.6 kept an Ordered queue with more than one processing id without the `buckets` node:
+    /// the pointer of each processing id in `processed/<id>`, or one pointer of the queue in `processed`. Moves them to
+    /// `buckets/<bucket>/processed`. Returns false if Keeper changed concurrently and must be read again.
+    static bool migrateFromProcessingIds(
+        const std::shared_ptr<ZooKeeperWithFaultInjection> & zk_client,
+        const std::string & zk_path,
+        size_t buckets_num,
+        const std::string & table_metadata_str,
+        int32_t table_metadata_version,
+        std::optional<size_t> shards_num_from_definition,
+        bool strict,
+        const std::string & zookeeper_name_,
+        LoggerPtr log_);
+
     /// Represents the processed / failed state of a single file path as seen in Keeper.
     struct ProcessingStateFromKeeper
     {
