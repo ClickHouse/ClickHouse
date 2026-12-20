@@ -178,6 +178,9 @@ static std::vector<SPKIHash> parseDistrustedPublicKeys(const Poco::Util::Abstrac
 	{
 		if (config.has(prefix + "." + name + "[@from_zk]"))
 			throw fromZooKeeperError(prefix + "." + name);
+		if (config.has(prefix + "." + name + "[@encrypted_by]"))
+			throw SSLException("Configuration error: " + prefix + "." + name + " cannot be encrypted (encrypted_by): not every "
+				"program that reads the list decrypts its configuration. Write the hash itself");
 
 		if (name != "sha256" && !name.starts_with("sha256["))
 			throw SSLException("Configuration error: unknown element " + prefix + "." + name + ", expected 'sha256'");
@@ -210,8 +213,10 @@ void checkDistrustedPublicKeysNotFromZooKeeper(
 	const Poco::Util::AbstractConfiguration & without_zookeeper, const Poco::Util::AbstractConfiguration & with_zookeeper)
 {
 	if (distrustedPublicKeysElements(without_zookeeper) != distrustedPublicKeysElements(with_zookeeper))
-		throw SSLException("Configuration error: openSSL.distrustedPublicKeys cannot come from ZooKeeper (from_zk), which is "
-			"read over a connection that the list has to check. Write the keys into the configuration file");
+		throw SSLException("Configuration error: openSSL.distrustedPublicKeys differs from the one in the configuration files "
+			"without ZooKeeper. It cannot come from ZooKeeper (from_zk), which is read over a connection that the list has to "
+			"check, or from the preprocessed configuration that the server starts with while ZooKeeper is unavailable. Write "
+			"the keys into the configuration file");
 }
 
 

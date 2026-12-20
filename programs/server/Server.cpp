@@ -2873,12 +2873,12 @@ try
             }
 
 #if USE_SSL
-            /// Before `config().replace`: an invalid entry, or one that ZooKeeper supplied, rejects the reload (and the startup,
-            /// whose first load is this callback).
+            /// Before `config().replace`: an invalid entry, or a list that differs from the one of the files without ZooKeeper,
+            /// rejects the reload (and the startup, whose first load is this callback).
+            Poco::Net::validateDistrustedPublicKeys(*reload_config);
             Poco::Net::checkDistrustedPublicKeysNotFromZooKeeper(
                 *ConfigProcessor(config_path).loadConfig(/* allow_zk_includes = */ true, /* is_config_changed = */ false).configuration,
                 *loaded_config);
-            Poco::Net::validateDistrustedPublicKeys(*reload_config);
 #endif
 
             /// Parsed BEFORE config().replace below, for the same reason as above.

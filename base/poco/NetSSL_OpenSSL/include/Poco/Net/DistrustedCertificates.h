@@ -45,7 +45,7 @@ namespace Net
     NetSSL_API void loadDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config, bool only_if_not_loaded = false);
     /// Replaces the configured list with `openSSL.distrustedPublicKeys`: one `sha256` element of 64 hexadecimal digits
     /// per key, absent or empty clears it. Throws `SSLException` on any other content and keeps the current list.
-    /// An element that still carries `from_zk` (a substitution not done) throws an error that says so.
+    /// An element that still carries `from_zk` (a substitution not done), or that carries `encrypted_by`, throws an error that says so.
 
     NetSSL_API void validateDistrustedPublicKeys(const Poco::Util::AbstractConfiguration & config);
     /// Throws what `loadDistrustedPublicKeys` would throw for `config`, and changes nothing.

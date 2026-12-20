@@ -423,7 +423,7 @@ def test_distrusted_public_keys_from_zookeeper_reload(started_cluster):
     instance.exec_in_container(["bash", "-c", f"echo '{content}' > {DISTRUSTED_KEYS_CONFIG}"])
     try:
         error = instance.query_and_get_error("SYSTEM RELOAD CONFIG")
-        assert "openSSL.distrustedPublicKeys cannot come from ZooKeeper" in error, error
+        assert "openSSL.distrustedPublicKeys differs from the one in the configuration files" in error, error
         assert instance.query(query) == "1\n"
     finally:
         instance.exec_in_container(["rm", "-f", DISTRUSTED_KEYS_CONFIG])

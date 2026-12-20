@@ -204,6 +204,8 @@ TEST(DistrustedCertificates, FromConfiguration)
              R"(<sha256 from_zk="/missing_node"/>)",
              R"(<include from_zk="/missing_node"/>)",
              R"(<sha256 from_zk="/missing_node" replace="1">376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01c</sha256>)",
+             /// Decrypted only by the server and Keeper, so it is rejected everywhere.
+             R"(<sha256 encrypted_by="AES_128_GCM_SIV">376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01c</sha256>)",
              "376a1a7082a593dccc20d561d119e9ab8d30f11cc321d0a37fa41f0df284e01c"})
     {
         EXPECT_THROW(load(invalid), Poco::Net::SSLException) << invalid;
