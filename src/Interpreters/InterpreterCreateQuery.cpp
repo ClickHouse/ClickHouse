@@ -1296,7 +1296,6 @@ std::optional<AccessRightsElement> InterpreterCreateQuery::getRequiredAccessOfTa
 namespace
 {
 
-/// A table function that may define a table and has no table engine, e.g. `numbers`.
 bool hasNoTableEngine(const ITableFunction & table_function)
 {
     return table_function.canBeUsedToCreateTable() && table_function.getEngineNameForAccessCheck().empty();
@@ -1436,8 +1435,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// Set the table engine if it was not specified explicitly.
     setEngine(create);
 
-    /// `setEngine` gave a copy `CREATE TABLE c AS t` the call that defines `t`. It is refused by the name of the function,
-    /// before the inherited call is parsed below.
+    /// For a copy `CREATE TABLE c AS t`, `setEngine` copied the call that defines `t`.
     if (!create.as_table.empty() && isNewTableFromTableFunction(create, mode))
     {
         const auto & name = create.as_table_function->as<ASTFunction &>().name;
@@ -2674,21 +2672,19 @@ void InterpreterCreateQuery::rewriteTableFunctionWithoutTableEngine(ASTCreateQue
     if (!isNewTableFromTableFunction(create, getTableLoadingStrictnessLevel(create)))
         return;
 
-    /// A copy is parsed, because parsing may change the arguments. Parsed as the query: an error of the arguments comes first.
+    /// A copy is parsed, because parsing may change the arguments.
     const auto table_function = TableFunctionFactory::instance().get(
         create.as_table_function->clone(), getContext(), /*is_replayed_definition=*/ false, /*creates_table=*/ false);
 
     const auto & function = create.as_table_function->as<ASTFunction &>();
     if (table_function->getName() == TableFunctionView::name)
     {
-        /// No `REPLACE VIEW` statement exists.
         if (create.replace_table && !create.create_or_replace)
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                 "`REPLACE TABLE ... AS view(...)` is not supported: the query creates a view. "
                 "Use `CREATE OR REPLACE VIEW ... AS SELECT ...`, or set the server setting "
                 "`create_table_as_table_function_with_engine` to 0");
 
-        /// A view would store them unused.
         if (create.columns_list && (create.columns_list->indices || create.columns_list->constraints))
             throw Exception(ErrorCodes::INCORRECT_QUERY, "Indexes and constraints are not supported for table functions");
 
@@ -2697,7 +2693,6 @@ void InterpreterCreateQuery::rewriteTableFunctionWithoutTableEngine(ASTCreateQue
         create.reset(create.as_table_function);
         create.set(create.select, select);
         create.is_ordinary_view = true;
-        /// `CREATE OR REPLACE TABLE` becomes `CREATE OR REPLACE VIEW`.
         create.replace_view = create.replace_table;
         create.replace_table = false;
         create.create_or_replace = false;
@@ -2710,7 +2705,6 @@ void InterpreterCreateQuery::rewriteTableFunctionWithoutTableEngine(ASTCreateQue
         return;
     }
 
-    /// A function that can never define a table is left to `throwIfTableFunctionCannotBeUsedToCreateTable`.
     if (hasNoTableEngine(*table_function))
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "No table engine can store `{}(...)`, so `CREATE TABLE ... AS {}(...)` is not supported. "
@@ -4998,7 +4992,7 @@ BlockIO InterpreterCreateQuery::execute()
             table_function->evaluateArgumentsOfTableDefinition(function, getContext());
     }
 
-    /// Before the access check and the `ON CLUSTER` handoff: `AS view(...)` is checked and sent as the view it becomes.
+    /// Before the access check and the `ON CLUSTER` handoff, so both see the resulting `CREATE VIEW`.
     rewriteTableFunctionWithoutTableEngine(create);
 
     if (!create.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
