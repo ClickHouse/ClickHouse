@@ -223,6 +223,28 @@ TEST(AWSProfileConfig, CommentsAndWhitespace)
     EXPECT_EQ(config.tryGetProfile("second")->getValue("x"), "1");
 }
 
+TEST(AWSProfileConfig, IndentedSettingsAfterEmptyValue)
+{
+    /// The settings of an indented profile have the same indentation as a setting with an empty value before them:
+    /// they are not its nested settings.
+    auto config = AWS::ProfileConfig::parse(
+        "[default]\n"
+        "  aws_session_token =\n"
+        "  aws_access_key_id = TESTKEY\n"
+        "  aws_secret_access_key = TESTSECRET\n"
+        "  s3 =\n"
+        "      addressing_style = path\n"
+        "  region = us-east-1\n",
+        /* is_config_file */ false);
+
+    const auto * profile = config.tryGetProfile("default");
+    ASSERT_NE(profile, nullptr);
+    EXPECT_EQ(profile->getValue("aws_access_key_id"), "TESTKEY");
+    EXPECT_EQ(profile->getSecret("aws_secret_access_key"), "TESTSECRET");
+    EXPECT_EQ(profile->getValue("region"), "us-east-1");
+    EXPECT_FALSE(profile->values.contains("addressing_style"));
+}
+
 TEST(AWSProfileConfig, Empty)
 {
     for (bool is_config_file : {false, true})

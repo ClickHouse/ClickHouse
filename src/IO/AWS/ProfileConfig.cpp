@@ -132,7 +132,10 @@ ProfileConfig ProfileConfig::parse(std::string_view content, bool is_config_file
     /// A setting with an empty value can be followed by indented lines with its nested settings.
     /// They are not settings of a profile, and they are skipped there. In a `services` section they are
     /// what the section is for: they are kept under the name of that setting and a dot.
+    /// A nested setting is indented more than its parent: a following line with the same indentation, such as
+    /// the next setting of an indented profile, is a setting of its own.
     bool previous_value_is_empty = false;
+    size_t parent_indentation = 0;
     bool current_is_services = false;
     String parent_name;
 
@@ -191,8 +194,10 @@ ProfileConfig ProfileConfig::parse(std::string_view content, bool is_config_file
             continue;
         }
 
-        bool is_indented = isWhitespaceASCII(raw_line.front());
-        if (is_indented && previous_value_is_empty)
+        size_t indentation = 0;
+        while (indentation < raw_line.size() && isWhitespaceASCII(raw_line[indentation]))
+            ++indentation;
+        if (previous_value_is_empty && indentation > parent_indentation)
         {
             size_t nested_equals = line.find('=');
             if (current && current_is_services && nested_equals != std::string_view::npos)
@@ -209,7 +214,10 @@ ProfileConfig ProfileConfig::parse(std::string_view content, bool is_config_file
         std::string_view value = trimView(stripInlineComment(line.substr(equals + 1)));
         previous_value_is_empty = value.empty();
         if (previous_value_is_empty)
+        {
             parent_name = String(name);
+            parent_indentation = indentation;
+        }
 
         if (current && !name.empty())
         {
