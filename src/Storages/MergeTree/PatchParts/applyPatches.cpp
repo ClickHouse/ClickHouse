@@ -324,7 +324,7 @@ ColumnRawPtrs extractRawColumns(const Block & block, const Names & column_names)
     return out;
 }
 
-Block getBlockWithSortingKey(const Block & block, const Block & key_columns, const KeyDescription & sorting_key)
+Block getBlockWithSortingKey(const Block & block, const Block & key_columns, const KeyDescription & sorting_key, const String & part_name)
 {
     Block result;
     /// `key_columns` holds the key materialized once per main block, before any patch was applied,
@@ -339,6 +339,9 @@ Block getBlockWithSortingKey(const Block & block, const Block & key_columns, con
     /// Key comparisons require the same column class on all sides.
     for (auto & column : result)
     {
+        if (!column.column)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Column '{}' required to apply patch parts by sorting key has no data in part '{}'", column.name, part_name);
         column.column = recursiveRemoveLowCardinality(removeSpecialRepresentations(column.column->convertToFullColumnIfConst()));
         column.type = recursiveRemoveLowCardinality(column.type);
     }
@@ -774,7 +777,8 @@ void updateHashWithColumn(SipHash & hash, const ColumnWithTypeAndName & column)
     hash.update(type_name.data(), type_name.size());
 }
 
-std::vector<PatchIndicesPtr> applyPatchesMergeOnKey(const Block & result_block, const Block & key_columns, const MergeOnKeyGroup & group)
+std::vector<PatchIndicesPtr> applyPatchesMergeOnKey(
+    const Block & result_block, const Block & key_columns, const MergeOnKeyGroup & group, const String & part_name)
 {
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ApplyPatchMergeOnKeyMicroseconds);
     size_t main_rows = result_block.rows();
@@ -784,7 +788,7 @@ std::vector<PatchIndicesPtr> applyPatchesMergeOnKey(const Block & result_block, 
 
     const auto & sorting_key = *group.sorting_key;
     const auto & reverse_flags = sorting_key.reverse_flags;
-    auto sorting_key_block = getBlockWithSortingKey(result_block, key_columns, sorting_key);
+    auto sorting_key_block = getBlockWithSortingKey(result_block, key_columns, sorting_key, part_name);
     BlockCursor result_cursor(sorting_key_block, sorting_key);
 
     PatchIndicesGroups indices_groups;
@@ -865,7 +869,8 @@ void applyPatchesToBlock(
     Block & versions_block,
     const Block & key_columns,
     const std::vector<PatchReadResultToApply> & patch_read_results,
-    UInt64 source_data_version)
+    UInt64 source_data_version,
+    const String & part_name)
 {
     applyPatchesToBlockLegacy(result_block, versions_block, patch_read_results, source_data_version);
     std::vector<MergeOnKeyGroup> merge_on_key_groups;
@@ -898,7 +903,7 @@ void applyPatchesToBlock(
     /// and is applied directly, without combining with other patches.
     for (const auto & group : merge_on_key_groups)
     {
-        auto merge_on_key_patches = applyPatchesMergeOnKey(result_block, key_columns, group);
+        auto merge_on_key_patches = applyPatchesMergeOnKey(result_block, key_columns, group, part_name);
 
         for (auto & patch_indices : merge_on_key_patches)
         {

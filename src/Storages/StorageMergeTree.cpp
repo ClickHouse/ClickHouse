@@ -1156,9 +1156,12 @@ void StorageMergeTree::alter(
             /// sanityCheck must work event without storage.
             if ((*new_storage_settings)[MergeTreeSetting::non_replicated_deduplication_window] != 0 && format_version < MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Deduplication for non-replicated MergeTree in old syntax is not supported");
-
-            deduplication_log->setDeduplicationWindowSize((*new_storage_settings)[MergeTreeSetting::non_replicated_deduplication_window]);
         }
+
+        /// Called even if the setting did not change: the settings are committed before this call, so after a failed
+        /// call the retried `ALTER` has to apply the window to the log again. It does nothing if the window is the same.
+        if (deduplication_log)
+            deduplication_log->setDeduplicationWindowSize((*new_storage_settings)[MergeTreeSetting::non_replicated_deduplication_window]);
     }
 }
 
@@ -4106,6 +4109,12 @@ void StorageMergeTree::clonePartsToDetached(const DataPartsVector & parts, Conte
     }
 }
 
+void StorageMergeTree::checkPartsCanBeClonedToDetached(const DataPartsVector & parts)
+{
+    for (const auto & part : parts)
+        part->checkCanPickNameInDetached("");
+}
+
 void StorageMergeTree::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr query_context, TableExclusiveLockHolder &)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageMergeTree::truncate");
@@ -4218,6 +4227,8 @@ void StorageMergeTree::dropPart(const String & part_name, bool detach, ContextPt
             /// It is only a fast path, not a reservation: the removal itself is what decides, so the
             /// clone to `detached/` is made after it, out of `covered_parts`.
             checkPartsCanBeRemovedNonTransactionally({part}, NonTransactionalRemovalKind::Discard);
+            if (detach)
+                checkPartsCanBeClonedToDetached({part});
 
             {
                 auto future_parts = initCoverageWithNewEmptyParts({part});
@@ -4344,6 +4355,8 @@ void StorageMergeTree::dropPartition(const ASTPtr & partition, bool detach, Cont
             /// Same as in `dropPart`: refuse before anything is written, and clone to `detached/`
             /// only once the removal has gone through.
             checkPartsCanBeRemovedNonTransactionally(parts, NonTransactionalRemovalKind::Discard);
+            if (detach)
+                checkPartsCanBeClonedToDetached(parts);
 
             auto future_parts = initCoverageWithNewEmptyParts(parts);
 
