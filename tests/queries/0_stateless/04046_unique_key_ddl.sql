@@ -101,13 +101,13 @@ ORDER BY (b); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE uk_t (id UInt64, a UInt64 ALIAS id + 1)
 ENGINE = MergeTree
 UNIQUE KEY (a)
-ORDER BY (id); -- { serverError BAD_ARGUMENTS }
+ORDER BY (id); -- { serverError UNKNOWN_IDENTIFIER }
 
 -- 7f. UNIQUE KEY on an EPHEMERAL column is rejected for the same reason.
 CREATE TABLE uk_t (id UInt64, e UInt64 EPHEMERAL)
 ENGINE = MergeTree
 UNIQUE KEY (e)
-ORDER BY (id); -- { serverError BAD_ARGUMENTS }
+ORDER BY (id); -- { serverError UNKNOWN_IDENTIFIER }
 
 -- 7g. UNIQUE KEY on a virtual column (e.g. `_part`) is rejected. Virtual columns
 -- are not in the stored block; `getKeyFromAST` resolves against physical + virtual,
@@ -340,9 +340,9 @@ DROP TABLE IF EXISTS uk_ttl_inline_pk;
 DROP TABLE IF EXISTS uk_ttl_storage_pk;
 DROP TABLE IF EXISTS uk_ttl_full;
 
--- 22a. Constant TTL: the BAD_ARGUMENTS check fires before the UNIQUE KEY + TTL reject.
+-- 22a. Constant TTL: the BAD_TTL_EXPRESSION check fires before the UNIQUE KEY + TTL reject.
 CREATE TABLE uk_ttl_inline_pk (c0 Int PRIMARY KEY)
-ENGINE = MergeTree() UNIQUE KEY (c0) TTL 1; -- { serverError BAD_ARGUMENTS }
+ENGINE = MergeTree() UNIQUE KEY (c0) TTL 1; -- { serverError BAD_TTL_EXPRESSION }
 
 -- 22b. Inline PRIMARY KEY.
 CREATE TABLE uk_ttl_inline_pk (c0 Int PRIMARY KEY, ts DateTime)

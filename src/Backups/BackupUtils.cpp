@@ -3,6 +3,7 @@
 #include <Backups/BackupUtils.h>
 #include <Backups/IBackup.h>
 #include <Backups/DDLAdjustingForBackupVisitor.h>
+#include <Databases/DatabaseBackup.h>
 #include <Databases/DDLRenamingVisitor.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Disks/IStoragePolicy.h>
@@ -23,6 +24,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
+#include <Common/CurrentMemoryTracker.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
@@ -310,9 +312,22 @@ bool compareRestoredDatabaseDef(
     const ContextPtr & global_context)
 {
     /// A legacy BigLake database still has the `disk` that its restored definition does not, so it must have the same one.
-    return compareRestoredTableDef(restored_database_create_query, create_query_from_backup, global_context)
+    if (compareRestoredTableDef(restored_database_create_query, create_query_from_backup, global_context)
         || (create_query_from_backup_with_disk
-            && compareRestoredTableDef(restored_database_create_query, *create_query_from_backup_with_disk, global_context));
+            && compareRestoredTableDef(restored_database_create_query, *create_query_from_backup_with_disk, global_context)))
+        return true;
+
+    /// A `Backup` database pins the backups it was authorized for when it is created, and a definition backed up
+    /// before the pin existed has none, so the database restored from it has a pin the backed-up one lacks. Only this
+    /// difference is ignored. A pinned definition does not match an existing database without a pin, which can read
+    /// other backups.
+    auto restored = boost::static_pointer_cast<ASTCreateQuery>(restored_database_create_query.clone());
+    auto from_backup = boost::static_pointer_cast<ASTCreateQuery>(create_query_from_backup.clone());
+    const bool restored_had_pin = DatabaseBackup::tryRemovePinnedBackupChain(*restored);
+    const bool from_backup_had_pin = DatabaseBackup::tryRemovePinnedBackupChain(*from_backup);
+    if (!restored_had_pin || from_backup_had_pin)
+        return false;
+    return compareRestoredTableDef(*restored, *from_backup, global_context);
 }
 
 bool isInnerTable(const QualifiedTableName & table_name)
@@ -450,6 +465,20 @@ void openBaseBackups(const IBackup & backup)
         if (!opened.insert(base_backup->getUUID()).second)
             throw Exception(ErrorCodes::BACKUP_DAMAGED, "Backup {}: Its base backups form a cycle", backup.getNameForLogging());
     }
+}
+
+static constexpr size_t check_memory_limit_interval = 1000;
+
+void checkMemoryLimitPeriodically(size_t num_files)
+{
+    if (num_files % check_memory_limit_interval == 0)
+        CurrentMemoryTracker::check();
+}
+
+void checkMemoryLimitPeriodically(size_t num_files_before, size_t num_files_after)
+{
+    if (num_files_before / check_memory_limit_interval != num_files_after / check_memory_limit_interval)
+        CurrentMemoryTracker::check();
 }
 
 }
