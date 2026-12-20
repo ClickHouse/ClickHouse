@@ -19,6 +19,7 @@
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnCompressed.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
+#include <Columns/findEqualRangeEndOfValuesAssumeSorted.h>
 #include <Columns/IColumnImpl.h>
 #include <Columns/MaskOperations.h>
 #include <Columns/RadixSortHelper.h>
@@ -130,15 +131,8 @@ llvm::Value * ColumnDecimal<T>::compileComparator(llvm::IRBuilderBase & builder,
 template <is_decimal T>
 size_t ColumnDecimal<T>::getEqualRangeEndAssumeSorted(size_t begin, size_t end, int) const
 {
-    if (begin >= end)
-        return begin;
-
-    const T * d = data.data();
-    const auto ref = d[begin].value;
-
-    /// A native integer comparison is cheap, so use a longer linear probe (the default is 8).
-    static constexpr size_t linear_probe = 16;
-    return findEqualRangeEndAssumeSorted(begin, end, linear_probe, [&](size_t i) { return d[i].value == ref; });
+    static_assert(sizeof(T) == sizeof(NativeT));
+    return findEqualRangeEndOfValuesAssumeSorted<NativeT>(data.data(), begin, end);
 }
 
 template <is_decimal T>
@@ -173,7 +167,14 @@ void ColumnDecimal<T>::updateHashWithValue(size_t n, SipHash & hash) const
 template <is_decimal T>
 void ColumnDecimal<T>::updateHashWithValueRange(size_t begin, size_t end, SipHash & hash) const
 {
-    hash.update(reinterpret_cast<const char *>(&data[begin]), (end - begin) * sizeof(T));
+    /// Value by value on big-endian platforms, so that the hash is the same as on little-endian ones.
+    if constexpr (std::endian::native == std::endian::big)
+    {
+        for (size_t i = begin; i < end; ++i)
+            updateHashWithValue(i, hash);
+    }
+    else
+        hash.update(reinterpret_cast<const char *>(&data[begin]), (end - begin) * sizeof(T));
 }
 
 /// Finalized per-row CRC32C hash of a decimal value (seeded with `WEAK_HASH32_INITIAL_VALUE`).
@@ -468,11 +469,12 @@ template <is_decimal T>
 void ColumnDecimal<T>::insertFromEither(
     const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, IColumn::FilterView condition)
 {
+    /// The arrays of the sources rather than spans of them: a source can be this column, and it is read after the resize.
     insertFromEitherFixedSize(
         data,
-        assert_cast<const Self &>(src_true).getData(),
+        assert_cast<const Self &>(src_true).data,
         src_true_is_const,
-        assert_cast<const Self &>(src_false).getData(),
+        assert_cast<const Self &>(src_false).data,
         src_false_is_const,
         condition);
 }

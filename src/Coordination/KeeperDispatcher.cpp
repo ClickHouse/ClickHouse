@@ -281,15 +281,9 @@ void KeeperDispatcher::shutdownBeforeConnectionsFinish()
         if (dispatcher)
             dispatcher->shutdownRequests();
 
-        if (server)
-            server->shutdown();
-
-        /// Only now is nuraft's commit thread joined, so no thread can produce responses anymore.
-        /// TCP handlers can still own responses until they finish.
         ready_to_finish_shutdown.store(true, std::memory_order_release);
 
-        /// On the normal path, run here rather than leaving it to the guard: until the commit
-        /// thread is joined a late commit can still complete a waiter itself.
+        /// Complete the waiters before the TCP handlers are waited for; a late commit then finds none.
         fail_session_id_waiters.reset();
     }
     catch (...)
@@ -305,8 +299,22 @@ void KeeperDispatcher::shutdownAfterConnectionsFinish(bool closed_all_connection
 
     try
     {
-        if (ready_to_finish_shutdown.load(std::memory_order_acquire) && dispatcher)
-            dispatcher->drainAndCheckQueues(closed_all_connections);
+        if (ready_to_finish_shutdown.load(std::memory_order_acquire))
+        {
+            try
+            {
+                if (server)
+                    server->shutdown();
+
+                /// Only now is nuraft's commit thread joined, so no thread can produce responses anymore.
+                if (dispatcher)
+                    dispatcher->drainAndCheckQueues(closed_all_connections);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(__PRETTY_FUNCTION__);
+            }
+        }
 
         snapshot_s3.shutdown();
 
@@ -506,6 +514,15 @@ bool KeeperDispatcher::putRequest(const Coordination::ZooKeeperRequestPtr & requ
         return dispatcher_old->putRequest(request, session_id, use_xid_64);
     else
         return dispatcher->putRequest(request, session_id, use_xid_64);
+}
+
+PutRequestResult KeeperDispatcher::tryPutRequest(
+    const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64, bool is_retry)
+{
+    if (dispatcher_old)
+        return dispatcher_old->putRequest(request, session_id, use_xid_64) ? PutRequestResult::Queued : PutRequestResult::ShuttingDown;
+    else
+        return dispatcher->tryPutRequest(request, session_id, use_xid_64, is_retry);
 }
 
 void KeeperDispatcher::forceRecovery()
