@@ -6962,6 +6962,9 @@ Apply TTL for old data, after ALTER MODIFY TTL query
 Allows data types without explicit modifiers [NULL or NOT NULL](/reference/statements/create/table#null-or-not-null-modifiers) in column definition will be [Nullable](/reference/data-types/nullable).
 It applies to `CREATE TABLE`, `ALTER TABLE ... ADD COLUMN` and `ALTER TABLE ... MODIFY COLUMN`.
 
+Since version 27.1, a type that cannot be inside `Nullable` (for example `Array`, `Map`, `LowCardinality` or `AggregateFunction`) and a `SimpleAggregateFunction` keep the declared type.
+Before, such a column was an error, and a `SimpleAggregateFunction` became `Nullable`.
+
 Possible values:
 
 - 1 — The data types in column definitions are set to `Nullable` by default.

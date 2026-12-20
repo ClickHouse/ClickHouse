@@ -89,6 +89,9 @@ public:
 
     static DataTypePtr getColumnType(const ASTColumnDeclaration & col_decl, bool make_columns_nullable, bool pin_current_state_version);
 
+    /// Whether `data_type_default_nullable` makes a column of this type, declared without `NULL` or `NOT NULL`, `Nullable`.
+    static bool isNullableByDefault(const DataTypePtr & type);
+
     /// Obtain information about columns, their types, default values and column comments,
     ///  for case when columns in CREATE query is specified explicitly.
     /// check_defaults_over_virtual_columns rejects DEFAULT/MATERIALIZED expressions over virtual columns;

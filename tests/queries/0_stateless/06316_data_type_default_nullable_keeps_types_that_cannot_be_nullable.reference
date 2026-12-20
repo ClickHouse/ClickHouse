@@ -1,0 +1,25 @@
+k	UInt32
+i	Nullable(UInt8)
+t	Nullable(Tuple(UInt8))
+a	Array(UInt8)
+lc	LowCardinality(String)
+lcn	LowCardinality(Nullable(String))
+m	Map(String, UInt64)
+af	AggregateFunction(sum, UInt64)
+saf	SimpleAggregateFunction(sum, UInt64)
+v	Variant(String, UInt8)
+d	Dynamic
+n.x	Array(UInt8)
+td	Array(UInt8)
+lcd	LowCardinality(Nullable(String))
+alter
+a	Array(UInt16)
+saf	SimpleAggregateFunction(sum, UInt64)
+a2	Array(String)
+lc2	LowCardinality(String)
+saf2	SimpleAggregateFunction(max, UInt64)
+i2	Nullable(UInt8)
+aggregating merge
+1	30	SimpleAggregateFunction(sum, UInt64)
+table function structure
+[1,2]	Array(UInt8)
