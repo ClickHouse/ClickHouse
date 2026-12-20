@@ -2007,11 +2007,9 @@ StorageMetadataPtr StorageReplicatedMergeTree::getMetadataCommittedByPendingAlte
     if (DatabaseCatalog::instance().getDatabase(getStorageID().database_name)->getEngineName() == "Replicated")
         return nullptr;
 
-    const fs::path replica_path_fs(replica_path);
-
-    const String zk_columns = zookeeper->get(replica_path_fs / "columns");
+    const String zk_columns = zookeeper->get(zkutil::joinZooKeeperPath(replica_path, "columns"));
     auto columns_from_zk = ColumnsDescription::parse(zk_columns);
-    const String zk_metadata = zookeeper->get(replica_path_fs / "metadata");
+    const String zk_metadata = zookeeper->get(zkutil::joinZooKeeperPath(replica_path, "metadata"));
 
     if (columns_from_zk == current_metadata->getColumns())
     {
@@ -2033,7 +2031,7 @@ StorageMetadataPtr StorageReplicatedMergeTree::getMetadataCommittedByPendingAlte
     }
 
     String replica_metadata_version_str;
-    if (!zookeeper->tryGet(replica_path_fs / "metadata_version", replica_metadata_version_str))
+    if (!zookeeper->tryGet(zkutil::joinZooKeeperPath(replica_path, "metadata_version"), replica_metadata_version_str))
         return nullptr;
     const Int32 replica_metadata_version = parse<Int32>(replica_metadata_version_str);
 
@@ -2041,11 +2039,11 @@ StorageMetadataPtr StorageReplicatedMergeTree::getMetadataCommittedByPendingAlte
     /// committed in this replica's own znodes above. Several entries may legitimately carry the same
     /// alter_version (see ReplicatedMergeTreeAltersSequence), and all of them match the same two znodes.
     LogEntryPtr pending_alter;
-    for (const String & entry_name : zookeeper->getChildren(replica_path_fs / "queue"))
+    for (const String & entry_name : zookeeper->getChildren(zkutil::joinZooKeeperPath(replica_path, "queue")))
     {
         String entry_str;
         Coordination::Stat entry_stat;
-        if (!zookeeper->tryGet(replica_path_fs / "queue" / entry_name, entry_str, &entry_stat))
+        if (!zookeeper->tryGet(zkutil::joinZooKeeperPath(replica_path, "queue", entry_name), entry_str, &entry_stat))
             continue;
 
         LogEntryPtr entry = LogEntry::parse(entry_str, entry_stat, format_version);
