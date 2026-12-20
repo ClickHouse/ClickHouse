@@ -12,10 +12,8 @@
 #include <Parsers/IAST_fwd.h>
 #include <Parsers/ASTLiteral.h>
 
-#include <IO/BitHelpers.h>
-
+#include <algorithm>
 #include <cstring>
-#include <cstdlib>
 #include <type_traits>
 #include <limits>
 
@@ -49,29 +47,29 @@ namespace ErrorCodes
  * Second item is written as delta (sizeof(a[0])*8 bits):              a[1] - a[0]
  * Loop over remaining items and calculate double delta:
  *   double_delta = a[i] - 2 * a[i - 1] + a[i - 2]
- *   Write it in compact binary form with `BitWriter`
+ *   Write it in compact binary form
  *   if double_delta == 0:
  *      write 1bit:                                                    0
  *   else if -63 < double_delta < 64:
  *      write 2 bit prefix:                                            10
  *      write sign bit (1 if signed):                                  x
- *      write 7-1 bits of abs(double_delta - 1):                       xxxxxx
+ *      write 7-1 bits of abs(double_delta) - 1:                       xxxxxx
  *   else if -255 < double_delta < 256:
  *      write 3 bit prefix:                                            110
  *      write sign bit (1 if signed):                                  x
- *      write 9-1 bits of abs(double_delta - 1):                       xxxxxxxx
+ *      write 9-1 bits of abs(double_delta) - 1:                       xxxxxxxx
  *   else if -2047 < double_delta < 2048:
  *      write 4 bit prefix:                                            1110
  *      write sign bit (1 if signed):                                  x
- *      write 12-1 bits of abs(double_delta - 1):                      xxxxxxxxxxx
+ *      write 12-1 bits of abs(double_delta) - 1:                      xxxxxxxxxxx
  *   else if double_delta fits into 32-bit int:
  *      write 5 bit prefix:                                            11110
  *      write sign bit (1 if signed):                                  x
- *      write 32-1 bits of abs(double_delta - 1):                      xxxxxxxxxxx...
+ *      write 32-1 bits of abs(double_delta) - 1:                      xxxxxxxxxxx...
  *   else
  *      write 5 bit prefix:                                            11111
  *      write sign bit (1 if signed):                                  x
- *      write 64-1 bits of abs(double_delta - 1):                      xxxxxxxxxxx...
+ *      write 64-1 bits of abs(double_delta) - 1:                      xxxxxxxxxxx...
  *
  * @example sequence of UInt8 values [1, 2, 3, 4, 5, 6, 7, 8, 9 10] is encoded as (codec header is omitted):
  *
@@ -95,29 +93,27 @@ namespace ErrorCodes
  * double_delta (DD) = -20 - 2 * 10 + (-10) = -50
  * .- 2-bit prefix                                                         : 0b10
  * | .- sign-bit                                                           : 0b1
- * | |.- abs(DD - 1) = 49                                                  : 0b110001
+ * | |.- abs(DD) - 1 = 49                                                  : 0b110001
  * | ||
  * | ||      DD = 20 - 2 * (-20) + 10 = 70
  * | ||      .- 3-bit prefix                                               : 0b110
  * | ||      |  .- sign bit                                                : 0b0
- * | ||      |  |.- abs(DD - 1) = 69                                       : 0b1000101
+ * | ||      |  |.- abs(DD) - 1 = 69                                       : 0b1000101
  * | ||      |  ||
  * | ||      |  ||        DD = -40 - 2 * 20 + (-20) = -100
  * | ||      |  ||        .- 3-bit prefix                                  : 0b110
  * | ||      |  ||        |    .- sign-bit                                 : 0b0
- * | ||      |  ||        |    |.- abs(DD - 1) = 99                        : 0b1100011
+ * | ||      |  ||        |    |.- abs(DD) - 1 = 99                        : 0b1100011
  * | ||      |  ||        |    ||
  * | ||      |  ||        |    ||       DD = 40 - 2 * (-40) + 20 = 140
  * | ||      |  ||        |    ||       .- 3-bit prefix                    : 0b110
  * | ||      |  ||        |    ||       |  .- sign bit                     : 0b0
- * | ||      |  ||        |    ||       |  |.- abs(DD - 1) = 139           : 0b10001011
+ * | ||      |  ||        |    ||       |  |.- abs(DD) - 1 = 139           : 0b10001011
  * | ||      |  ||        |    ||       |  ||
  * V_vv______V__vv________V____vv_______V__vv________,- padding bits
  * 10111000 11100010 00101110 10110001 11100100 01011000
  *
- * Please also see unit tests for:
- *   * Examples on what output `BitWriter` produces on predefined input.
- *   * Compatibility tests solidifying encoded binary output on set of predefined sequences.
+ * Compatibility tests check the encoded bytes for predefined sequences.
  */
 class CompressionCodecDoubleDelta : public ICompressionCodec
 {
@@ -181,53 +177,16 @@ struct WriteSpec
     const UInt8 prefix_bits;
     const UInt8 prefix;
     const UInt8 data_bits;
+
+    [[nodiscard]] constexpr unsigned bitCount() const { return prefix_bits + data_bits; }
 };
 
-// delta size prefix and data lengths based on few high bits peeked from binary stream
-const WriteSpec WRITE_SPEC_LUT[32] = {
-    // 0b0 - 1-bit prefix, no data to read
-    /* 00000 */ {1, 0b0, 0},
-    /* 00001 */ {1, 0b0, 0},
-    /* 00010 */ {1, 0b0, 0},
-    /* 00011 */ {1, 0b0, 0},
-    /* 00100 */ {1, 0b0, 0},
-    /* 00101 */ {1, 0b0, 0},
-    /* 00110 */ {1, 0b0, 0},
-    /* 00111 */ {1, 0b0, 0},
-    /* 01000 */ {1, 0b0, 0},
-    /* 01001 */ {1, 0b0, 0},
-    /* 01010 */ {1, 0b0, 0},
-    /* 01011 */ {1, 0b0, 0},
-    /* 01100 */ {1, 0b0, 0},
-    /* 01101 */ {1, 0b0, 0},
-    /* 01110 */ {1, 0b0, 0},
-    /* 01111 */ {1, 0b0, 0},
-
-    // 0b10 - 2 bit prefix, 7 bits of data
-    /* 10000 */ {2, 0b10, 7},
-    /* 10001 */ {2, 0b10, 7},
-    /* 10010 */ {2, 0b10, 7},
-    /* 10011 */ {2, 0b10, 7},
-    /* 10100 */ {2, 0b10, 7},
-    /* 10101 */ {2, 0b10, 7},
-    /* 10110 */ {2, 0b10, 7},
-    /* 10111 */ {2, 0b10, 7},
-
-    // 0b110 - 3 bit prefix, 9 bits of data
-    /* 11000 */ {3, 0b110, 9},
-    /* 11001 */ {3, 0b110, 9},
-    /* 11010 */ {3, 0b110, 9},
-    /* 11011 */ {3, 0b110, 9},
-
-    // 0b1110 - 4 bit prefix, 12 bits of data
-    /* 11100 */ {4, 0b1110, 12},
-    /* 11101 */ {4, 0b1110, 12},
-
-    // 5-bit prefixes
-    /* 11110 */ {5, 0b11110, 32},
-    /* 11111 */ {5, 0b11111, 64},
-};
-
+constexpr WriteSpec ZERO{1, 0b0, 0};
+constexpr WriteSpec SMALL{2, 0b10, 7};
+constexpr WriteSpec MEDIUM{3, 0b110, 9};
+constexpr WriteSpec LARGE{4, 0b1110, 12};
+constexpr WriteSpec DELTA_32{5, 0b11110, 32};
+constexpr WriteSpec DELTA_64{5, 0b11111, 64};
 
 template <typename T>
 WriteSpec getDeltaWriteSpec(const T & value)
@@ -235,22 +194,22 @@ WriteSpec getDeltaWriteSpec(const T & value)
     // TODO: to speed up things a bit by counting number of leading zeroes instead of doing lots of comparisons
     if (value > -63 && value < 64)
     {
-        return WriteSpec{2, 0b10, 7};
+        return SMALL;
     }
     if (value > -255 && value < 256)
     {
-        return WriteSpec{3, 0b110, 9};
+        return MEDIUM;
     }
     if (value > -2047 && value < 2048)
     {
-        return WriteSpec{4, 0b1110, 12};
+        return LARGE;
     }
     if (value > std::numeric_limits<Int32>::min() && value < std::numeric_limits<Int32>::max())
     {
-        return WriteSpec{5, 0b11110, 32};
+        return DELTA_32;
     }
 
-    return WriteSpec{5, 0b11111, 64};
+    return DELTA_64;
 }
 
 WriteSpec getDeltaMaxWriteSpecByteSize(UInt8 data_bytes_size)
@@ -271,216 +230,273 @@ UInt64 getCompressedDataSize(UInt8 data_bytes_size, UInt32 uncompressed_size)
     const UInt64 items_count = uncompressed_size / data_bytes_size;
     const auto double_delta_write_spec = getDeltaMaxWriteSpecByteSize(data_bytes_size);
 
-    const UInt64 max_item_size_bits = double_delta_write_spec.prefix_bits + double_delta_write_spec.data_bits;
+    const UInt64 max_item_size_bits = double_delta_write_spec.bitCount();
 
     // + 7 is to round up to next byte.
     return (items_count * max_item_size_bits + 7) / 8;
 }
 
-/// Double delta coding is modular arithmetic by definition: the deltas wrap around, and the
+using BitBuffer = unsigned __int128;
+
+/// Double delta coding is modular arithmetic by definition. The deltas wrap around, and the
 /// decoder recovers the original values by wrapping back.
 template <typename ValueType>
 UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW compressDataForType(const char * source, UInt32 source_size, char * dest)
 {
-    // Since only unsigned int has granted 2-complement overflow handling,
-    // we are doing math here only on unsigned types.
-    // To simplify and booletproof code, we enforce ValueType to be unsigned too.
-    static_assert(is_unsigned_v<ValueType>, "ValueType must be unsigned.");
-    using UnsignedDeltaType = ValueType;
-
-    // We use signed delta type to turn huge unsigned values into smaller signed:
-    // ffffffff => -1
-    using SignedDeltaType = typename std::make_signed_t<UnsignedDeltaType>;
-
+    static_assert(is_unsigned_v<ValueType>);
     if (source_size % sizeof(ValueType) != 0)
         throw Exception(ErrorCodes::CANNOT_COMPRESS, "Cannot compress with DoubleDelta codec, data size {} is not aligned to {}",
                         source_size, sizeof(ValueType));
-    const char * source_end = source + source_size;
-    const char * dest_start = dest;
 
     const UInt32 items_count = source_size / sizeof(ValueType);
     unalignedStoreLittleEndian<UInt32>(dest, items_count);
-    dest += sizeof(items_count);
+    UInt32 pos = sizeof(items_count);
+    if (!items_count)
+        return pos;
 
-    ValueType prev_value{};
-    UnsignedDeltaType prev_delta{};
+    const ValueType first = unalignedLoadLittleEndian<ValueType>(source);
+    unalignedStoreLittleEndian<ValueType>(dest + pos, first);
+    pos += sizeof(ValueType);
+    if (items_count == 1)
+        return pos;
 
-    if (source < source_end)
+    ValueType value = unalignedLoadLittleEndian<ValueType>(source + sizeof(ValueType));
+    ValueType delta = value - first;
+    unalignedStoreLittleEndian<ValueType>(dest + pos, delta);
+    pos += sizeof(ValueType);
+
+    /// The low `pending` bits hold the unwritten suffix. Each append adds at most 64 bits,
+    /// so at most one complete word needs to be flushed.
+    const UInt64 capacity = pos + getCompressedDataSize(sizeof(ValueType), source_size - 2 * sizeof(ValueType));
+    BitBuffer bits = 0;
+    unsigned pending = 0;
+    auto append = [&](unsigned width, UInt64 payload)
     {
-        prev_value = unalignedLoadLittleEndian<ValueType>(source);
-        unalignedStoreLittleEndian<ValueType>(dest, prev_value);
-
-        source += sizeof(prev_value);
-        dest += sizeof(prev_value);
-    }
-
-    if (source < source_end)
-    {
-        const ValueType curr_value = unalignedLoadLittleEndian<ValueType>(source);
-
-        prev_delta = curr_value - prev_value;
-        unalignedStoreLittleEndian<UnsignedDeltaType>(dest, prev_delta);
-
-        source += sizeof(curr_value);
-        dest += sizeof(prev_delta);
-        prev_value = curr_value;
-    }
-
-    BitWriter writer(dest, getCompressedDataSize(sizeof(ValueType), static_cast<UInt32>(source_end - source)));
-
-    int item = 2;
-    for (; source < source_end; source += sizeof(ValueType), ++item)
-    {
-        const ValueType curr_value = unalignedLoadLittleEndian<ValueType>(source);
-
-        const UnsignedDeltaType delta = curr_value - prev_value;
-        const UnsignedDeltaType double_delta = delta - prev_delta;
-
-        prev_delta = delta;
-        prev_value = curr_value;
-
-        if (double_delta == 0)
+        bits = (bits << width) | payload;
+        pending += width;
+        if (pending >= 64)
         {
-            writer.writeBits(1, 0);
+            pending -= 64;
+            if (capacity - pos < sizeof(UInt64)) [[unlikely]]
+                throw Exception(ErrorCodes::CANNOT_COMPRESS, "Insufficient buffer for double-delta-encoded data");
+            unalignedStoreBigEndian<UInt64>(dest + pos, static_cast<UInt64>(bits >> pending));
+            pos += sizeof(UInt64);
+        }
+    };
+
+    for (UInt32 i = 2; i < items_count; ++i)
+    {
+        const ValueType next = unalignedLoadLittleEndian<ValueType>(source + i * sizeof(ValueType));
+        const ValueType next_delta = next - value;
+        const ValueType change = next_delta - delta;
+        value = next;
+        delta = next_delta;
+
+        if (change == 0)
+        {
+            /// Check the endpoint first to reject short runs cheaply, then verify every intermediate value.
+            constexpr unsigned run = 32;
+            if (items_count - i >= run)
+            {
+                const auto last = static_cast<ValueType>(value + UInt64{run - 1} * delta);
+                if (unalignedLoadLittleEndian<ValueType>(source + (i + run - 1) * sizeof(ValueType)) == last)
+                {
+                    ValueType mismatch = 0;
+                    for (unsigned j = 1; j < run - 1; ++j)
+                    {
+                        const auto expected = static_cast<ValueType>(value + UInt64{j} * delta);
+                        mismatch |= unalignedLoadLittleEndian<ValueType>(source + (i + j) * sizeof(ValueType)) ^ expected;
+                    }
+                    if (!mismatch)
+                    {
+                        append(run, 0);
+                        i += run - 1;
+                        value = last;
+                        continue;
+                    }
+                }
+            }
+            append(1, 0);
+            continue;
+        }
+
+        /// The wrapped difference is reinterpreted as signed and sign-extended on purpose, also for 8-bit types.
+        const Int64 double_delta = static_cast<std::make_signed_t<ValueType>>(change); // NOLINT(bugprone-signed-char-misuse,cert-str34-c)
+        const UInt64 sign = double_delta < 0;
+        /// Store the magnitude minus one. Complementing negative values also handles the signed minimum.
+        const UInt64 magnitude = sign ? ~static_cast<UInt64>(double_delta) : static_cast<UInt64>(double_delta) - 1;
+        const auto spec = getDeltaWriteSpec(double_delta);
+        const UInt64 payload = (sign << (spec.data_bits - 1)) | magnitude;
+        if (spec.data_bits == 64)
+        {
+            append(spec.prefix_bits, spec.prefix);
+            append(spec.data_bits, payload);
         }
         else
-        {
-            const SignedDeltaType signed_dd = static_cast<SignedDeltaType>(double_delta);
-            const auto sign = signed_dd < 0;
-
-            // -1 shrinks dd down to fit into number of bits, and there can't be 0, so it is OK.
-            const auto abs_value =
-                signed_dd == std::numeric_limits<SignedDeltaType>::min()
-                    ? (static_cast<UnsignedDeltaType>(-1) >> 1)
-                    : static_cast<UnsignedDeltaType>(std::abs(signed_dd) - 1);
-            const auto write_spec = getDeltaWriteSpec(signed_dd);
-
-            writer.writeBits(write_spec.prefix_bits, write_spec.prefix);
-            writer.writeBits(1, sign);
-            writer.writeBits(write_spec.data_bits - 1, abs_value);
-        }
+            append(spec.bitCount(), (static_cast<UInt64>(spec.prefix) << spec.data_bits) | payload);
     }
 
-    writer.flush();
+    const unsigned tail_size = (pending + 7) / 8;
+    if (capacity - pos < tail_size) [[unlikely]]
+        throw Exception(ErrorCodes::CANNOT_COMPRESS, "Insufficient buffer for double-delta-encoded data");
+    char tail[sizeof(UInt64)];
+    unalignedStoreBigEndian<UInt64>(tail, static_cast<UInt64>(bits << (64 - pending)));
+    memcpy(dest + pos, tail, tail_size);
+    return pos + tail_size;
+}
 
-    return static_cast<UInt32>((dest - dest_start) + (writer.count() + 7) / 8);
+/// At most seven leading bits of the first word have already been consumed.
+/// All prefixes in the batch must fit in the remaining bits, even if the last payload does not.
+template <WriteSpec spec, unsigned count>
+bool matchesPrefixes(UInt64 word)
+{
+    static_assert((count - 1) * spec.bitCount() + spec.prefix_bits <= 64 - 7);
+    constexpr auto repeat = [](UInt64 prefix)
+    {
+        UInt64 result = 0;
+        for (unsigned i = 0; i < count; ++i)
+            result |= prefix << (64 - spec.prefix_bits - i * spec.bitCount());
+        return result;
+    };
+    constexpr UInt64 mask = repeat((1U << spec.prefix_bits) - 1);
+    return (word & mask) == repeat(spec.prefix);
+}
+
+inline UInt64 NO_SANITIZE_UNSIGNED_OVERFLOW decodeDoubleDelta(UInt64 payload, unsigned data_bits)
+{
+    const UInt64 sign = UInt64{1} << (data_bits - 1);
+    const UInt64 magnitude = (payload & (sign - 1)) + 1;
+    return (payload & sign) ? -magnitude : magnitude;
+}
+
+template <typename ValueType, WriteSpec spec, unsigned count, typename Word>
+void NO_SANITIZE_UNSIGNED_OVERFLOW decodeBatch(Word bits, char * dest, UInt64 & value, UInt64 & delta)
+{
+    static_assert(count * spec.bitCount() <= sizeof(Word) * 8 - 7);
+    for (unsigned i = 0; i < count; ++i)
+    {
+        if constexpr (spec.data_bits != 0)
+        {
+            const auto payload = static_cast<UInt64>(bits >> (sizeof(Word) * 8 - (i + 1) * spec.bitCount()));
+            delta += decodeDoubleDelta(payload, spec.data_bits);
+        }
+        value += delta;
+        unalignedStoreLittleEndian<ValueType>(dest + i * sizeof(ValueType), static_cast<ValueType>(value));
+    }
 }
 
 template <typename ValueType>
 UInt32 NO_SANITIZE_UNSIGNED_OVERFLOW decompressDataForType(const char * source, UInt32 source_size, char * dest, UInt32 output_size)
 {
-    static_assert(is_unsigned_v<ValueType>, "ValueType must be unsigned.");
-    using UnsignedDeltaType = ValueType;
+    static_assert(is_unsigned_v<ValueType>);
 
-    const char * source_end = source + source_size;
-    const char * output_end = dest + output_size;
-    const char * const original_dest = dest;
-
-    if (source + sizeof(UInt32) > source_end)
+    if (source_size < sizeof(UInt32))
         return 0;
 
-    const UInt32 items_count = unalignedLoadLittleEndian<UInt32>(source);
-    source += sizeof(items_count);
-
-    ValueType prev_value{};
-    UnsignedDeltaType prev_delta{};
-
-    // decoding first item
-    if (source + sizeof(ValueType) > source_end || items_count < 1)
+    UInt32 remaining = unalignedLoadLittleEndian<UInt32>(source);
+    source += sizeof(remaining);
+    source_size -= sizeof(remaining);
+    if (remaining != output_size / sizeof(ValueType) || source_size < std::min<UInt32>(remaining, 2) * sizeof(ValueType))
+        throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress double-delta-encoded data");
+    if (!remaining)
         return 0;
 
-    prev_value = unalignedLoadLittleEndian<ValueType>(source);
-    if (dest + sizeof(prev_value) > output_end)
-        throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress double-delta-encoded data");
-    unalignedStoreLittleEndian<ValueType>(dest, prev_value);
+    /// Modular addition gives the same low bits when narrowed only at the store.
+    UInt64 value = unalignedLoadLittleEndian<ValueType>(source);
+    unalignedStoreLittleEndian<ValueType>(dest, static_cast<ValueType>(value));
+    if (remaining == 1)
+        return sizeof(ValueType);
 
-    source += sizeof(prev_value);
-    dest += sizeof(prev_value);
+    UInt64 delta = unalignedLoadLittleEndian<ValueType>(source + sizeof(ValueType));
+    value += delta;
+    unalignedStoreLittleEndian<ValueType>(dest + sizeof(ValueType), static_cast<ValueType>(value));
+    source += 2 * sizeof(ValueType);
+    source_size -= 2 * sizeof(ValueType);
+    dest += 2 * sizeof(ValueType);
+    remaining -= 2;
 
-    // decoding second item
-    if (source + sizeof(UnsignedDeltaType) > source_end || items_count < 2)
-        return static_cast<UInt32>(dest - original_dest);
-
-    prev_delta = unalignedLoadLittleEndian<UnsignedDeltaType>(source);
-    prev_value = prev_value + static_cast<ValueType>(prev_delta);
-    if (dest + sizeof(prev_value) > output_end)
-        throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress double-delta-encoded data");
-    unalignedStoreLittleEndian<ValueType>(dest, prev_value);
-
-    source += sizeof(prev_delta);
-    dest += sizeof(prev_value);
-
-    UInt32 items_read = 2;
-    UInt8 bit_offset = 0;
-
-    /// Read up to two words per delta; leave the final bytes to `BitReader`.
-    while (items_read < items_count && source_end - source >= 16)
+    size_t bit_offset = 0;
+    while (remaining)
     {
-        const UInt64 word = unalignedLoadBigEndian<UInt64>(source);
-        const auto write_spec = WRITE_SPEC_LUT[(word << bit_offset) >> (64 - 5)];
-        UnsignedDeltaType double_delta = 0;
-        if (write_spec.data_bits != 0)
+        const size_t byte_offset = bit_offset / 8;
+        const char * pos = source + byte_offset;
+        /// Zero-pad the last word locally. Check consumption against the real size below.
+        char tail[sizeof(BitBuffer)];
+        if (source_size - byte_offset < sizeof(tail)) [[unlikely]]
         {
-            const UInt8 payload_offset = bit_offset + write_spec.prefix_bits;
-            const UInt64 encoded_delta = write_spec.data_bits == 64
-                ? (word << payload_offset) | (unalignedLoadBigEndian<UInt64>(source + 8) >> (64 - payload_offset))
-                : word >> (64 - payload_offset - write_spec.data_bits);
-            double_delta = static_cast<UnsignedDeltaType>((encoded_delta & maskLowBits<UInt64>(write_spec.data_bits - 1)) + 1);
-            if ((encoded_delta >> (write_spec.data_bits - 1)) & 1)
-                double_delta = static_cast<UnsignedDeltaType>(-double_delta);
+            memset(tail, 0, sizeof(tail));
+            memcpy(tail, pos, source_size - byte_offset);
+            pos = tail;
         }
 
-        const UInt8 consumed_bits = bit_offset + write_spec.prefix_bits + write_spec.data_bits;
-        source += consumed_bits / 8;
-        bit_offset = consumed_bits % 8;
-
-        prev_delta += double_delta;
-        prev_value += prev_delta;
-        if (dest + sizeof(prev_value) > output_end)
-            throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress double-delta-encoded data");
-        unalignedStoreLittleEndian<ValueType>(dest, prev_value);
-        dest += sizeof(prev_value);
-        ++items_read;
-    }
-
-    BitReader reader(source, source_end - source);
-    if (bit_offset)
-        reader.readBits(bit_offset);
-
-    // since data is tightly packed, up to 1 bit per value, and last byte is padded with zeroes,
-    // we have to keep track of items to avoid reading more that there is.
-    for (; items_read < items_count && !reader.eof(); ++items_read)
-    {
-        UnsignedDeltaType double_delta = 0;
-
-        static_assert(sizeof(WRITE_SPEC_LUT)/sizeof(WRITE_SPEC_LUT[0]) == 32); // 5-bit prefix lookup table
-        const auto write_spec = WRITE_SPEC_LUT[reader.peekByte() >> (8 - 5)]; // only 5 high bits of peeked byte value
-
-        reader.skipBufferedBits(write_spec.prefix_bits); // discard the prefix value, since we've already used it
-        if (write_spec.data_bits != 0)
+        const UInt64 word = unalignedLoadBigEndian<UInt64>(pos) << (bit_offset % 8);
+        unsigned count = 0;
+        if (matchesPrefixes<ZERO, 32>(word) && remaining >= 32)
         {
-            const UInt8 sign = reader.readBit();
-            double_delta = static_cast<UnsignedDeltaType>(reader.readBits(write_spec.data_bits - 1) + 1);
-            if (sign)
-            {
-                /// It's well defined for unsigned data types.
-                /// In contrast, it's undefined to do negation of the most negative signed number due to overflow.
-                double_delta = static_cast<UnsignedDeltaType>(-double_delta);
-            }
+            decodeBatch<ValueType, ZERO, 32>(word, dest, value, delta);
+            count = 32;
+            bit_offset += 32;
+        }
+        else if (matchesPrefixes<SMALL, 4>(word) && remaining >= 4)
+        {
+            decodeBatch<ValueType, SMALL, 4>(word, dest, value, delta);
+            count = 4;
+            bit_offset += count * SMALL.bitCount();
+        }
+        else if ((word >> 62) < 0b11)
+        {
+            /// A single zero or small difference in a mixed sequence.
+            const bool nonzero = word >> 63;
+            if (nonzero)
+                delta += decodeDoubleDelta(word >> (64 - SMALL.bitCount()), SMALL.data_bits);
+            value += delta;
+            unalignedStoreLittleEndian<ValueType>(dest, static_cast<ValueType>(value));
+            count = 1;
+            bit_offset += nonzero ? SMALL.bitCount() : ZERO.bitCount();
+        }
+        else if (matchesPrefixes<DELTA_32, 2>(word) && remaining >= 2)
+        {
+            decodeBatch<ValueType, DELTA_32, 2>(unalignedLoadBigEndian<BitBuffer>(pos) << (bit_offset % 8), dest, value, delta);
+            count = 2;
+            bit_offset += count * DELTA_32.bitCount();
+        }
+        else if (matchesPrefixes<DELTA_64, 1>(word))
+        {
+            decodeBatch<ValueType, DELTA_64, 1>(unalignedLoadBigEndian<BitBuffer>(pos) << (bit_offset % 8), dest, value, delta);
+            count = 1;
+            bit_offset += DELTA_64.bitCount();
+        }
+        else if (matchesPrefixes<MEDIUM, 2>(word) && remaining >= 2)
+        {
+            decodeBatch<ValueType, MEDIUM, 2>(word, dest, value, delta);
+            count = 2;
+            bit_offset += count * MEDIUM.bitCount();
+        }
+        else if (matchesPrefixes<LARGE, 3>(word) && remaining >= 3)
+        {
+            decodeBatch<ValueType, LARGE, 3>(word, dest, value, delta);
+            count = 3;
+            bit_offset += count * LARGE.bitCount();
+        }
+        else
+        {
+            /// The remaining prefixes are 110, 1110 and 11110. Bits three and four distinguish them.
+            constexpr WriteSpec specs[] = {MEDIUM, MEDIUM, LARGE, DELTA_32};
+            const auto & spec = specs[(word >> 60) & 3];
+            delta += decodeDoubleDelta(word >> (64 - spec.bitCount()), spec.data_bits);
+            value += delta;
+            unalignedStoreLittleEndian<ValueType>(dest, static_cast<ValueType>(value));
+            count = 1;
+            bit_offset += spec.bitCount();
         }
 
-        const UnsignedDeltaType delta = double_delta + prev_delta;
-        const ValueType curr_value = prev_value + delta;
-        if (dest + sizeof(curr_value) > output_end)
-            throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress double-delta-encoded data");
-        unalignedStoreLittleEndian<ValueType>(dest, curr_value);
-        dest += sizeof(curr_value);
-
-        prev_delta = curr_value - prev_value;
-        prev_value = curr_value;
+        if (bit_offset > static_cast<size_t>(source_size) * 8) [[unlikely]]
+            throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Unexpected end of double-delta-encoded data");
+        remaining -= count;
+        dest += count * sizeof(ValueType);
     }
 
-    return static_cast<UInt32>(dest - original_dest);
+    return output_size;
 }
 
 /// Returns nullopt if the codec is not applicable to the type and `throw_if_not_applicable` is false.
