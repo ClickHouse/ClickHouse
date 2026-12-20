@@ -120,4 +120,21 @@ ${CLICKHOUSE_CLIENT} --user "${USER}" -q "INSERT INTO nalias_${N} SELECT number 
 ${CLICKHOUSE_CLIENT} -q "
 DROP QUOTA IF EXISTS ${QUOTA_LOW};
 DROP USER IF EXISTS ${USER};
+DROP TABLE mv_${N};
+DROP TABLE qmv_${N};
+DROP TABLE alias_${N};
+DROP TABLE mvalias_${N};
+DROP TABLE qalias_${N};
+DROP TABLE qmvalias_${N};
+DROP TABLE nalias_${N};
+DROP TABLE dist_${N};
+DROP TABLE direct_${N};
+DROP TABLE target_${N};
+DROP TABLE mvdst_${N};
+DROP TABLE mvsrc_${N};
+DROP TABLE qtarget_${N};
+DROP TABLE dlocal_${N};
+DROP TABLE qmvdst_${N};
+DROP TABLE qmvsrc_${N};
+DROP TABLE ntarget_${N};
 "
