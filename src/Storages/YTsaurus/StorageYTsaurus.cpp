@@ -18,27 +18,41 @@
 #include <QueryPipeline/Pipe.h>
 
 #include <boost/algorithm/string/split.hpp>
+#include <utility>
 
 namespace DB
 {
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int UNKNOWN_STORAGE;
 }
 
 namespace Setting
 {
-    extern const SettingsBool allow_experimental_ytsaurus_table_engine;
+    extern const SettingsBool enable_ytsaurus_table_engine;
 }
 
 namespace YTsaurusSetting
 {
     extern const YTsaurusSettingsBool encode_utf8;
     extern const YTsaurusSettingsBool enable_heavy_proxy_redirection;
+    extern const YTsaurusSettingsUInt64Auto input_row_limit;
+    extern const YTsaurusSettingsUInt64Auto output_row_limit;
 }
 
+
+void YTsaurusStorageConfiguration::validate() const
+{
+    if (cypress_path.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Empty `cypress_path` is passed to the YTsaurus data source");
+    if (!std::in_range<Int64>(settings[YTsaurusSetting::input_row_limit].valueOr(0)))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "YTsaurus setting `input_row_limit` must fit in Int64");
+    if (!std::in_range<Int64>(settings[YTsaurusSetting::output_row_limit].valueOr(0)))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "YTsaurus setting `output_row_limit` must fit in Int64");
+}
 
 StorageYTsaurus::StorageYTsaurus(
     const StorageID & table_id_,
@@ -68,8 +82,8 @@ StorageYTsaurus::StorageYTsaurus(
 VirtualColumnsDescription StorageYTsaurus::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -125,12 +139,19 @@ YTsaurusStorageConfiguration StorageYTsaurus::processNamedCollectionResult(
         if (!column_description.empty())
             configuration.ytsaurus_columns_description = std::move(column_description);
     }
+    configuration.validate();
     return configuration;
+}
+
+SecretArgumentsSpec ytsaurusSecretArguments()
+{
+    /// YTsaurus('http_proxy_url', 'cypress_path', 'oauth_token')
+    return {.positional_secret_slots = {2}, .secret_keys = {"oauth_token"}, .destination_keys = {"http_proxy_urls"}};
 }
 
 YTsaurusStorageConfiguration StorageYTsaurus::getConfiguration(ASTs engine_args, const YTsaurusSettings & settings, ContextPtr context, const StorageID * table_id)
 {
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, true, nullptr, table_id))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, ytsaurusSecretArguments(), true, nullptr, table_id))
     {
         return StorageYTsaurus::processNamedCollectionResult(*named_collection, settings);
     }
@@ -148,6 +169,7 @@ YTsaurusStorageConfiguration StorageYTsaurus::getConfiguration(ASTs engine_args,
     else
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
                             "Incorrect Ytsarurus table schema. Expected YTsaurus(http_proxy_url, cypress_path, oauth_token)");
+    configuration.validate();
     return configuration;
 }
 
@@ -156,28 +178,31 @@ void registerStorageYTsaurus(StorageFactory & factory)
 {
     factory.registerStorage("YTsaurus", [](const StorageFactory::Arguments & args)
     {
-        if (args.mode <= LoadingStrictnessLevel::CREATE && !args.getLocalContext()->getSettingsRef()[Setting::allow_experimental_ytsaurus_table_engine])
+        if (isFreshDefinition(args.mode) && !args.getLocalContext()->getSettingsRef()[Setting::enable_ytsaurus_table_engine])
             throw Exception(ErrorCodes::UNKNOWN_STORAGE, "Table engine YTsaurus is experimental. "
-                "Set `allow_experimental_ytsaurus_table_engine` setting to enable it");
+                "Set `enable_ytsaurus_table_engine` setting to enable it");
+        auto configuration = StorageYTsaurus::getConfiguration(
+            args.engine_args, YTsaurusSettings::createFromQuery(*args.storage_def), args.getLocalContext(), &args.table_id);
+        /// Skipped for a stored definition so that a forbidden header does not block server startup;
+        /// the client still checks it.
+        if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))
+            YTsaurusClient::checkHeaders(args.getLocalContext(), configuration.oauth_token);
         return std::make_shared<StorageYTsaurus>(
             args.table_id,
-            StorageYTsaurus::getConfiguration(args.engine_args, YTsaurusSettings::createFromQuery(*args.storage_def), args.getLocalContext(), &args.table_id),
+            std::move(configuration),
             args.columns,
             args.constraints,
             args.comment);
     },
-    /// YTsaurus('http_proxy_url', 'cypress_path', 'oauth_token')
-    SecretArgumentsSpec{.positional_secret_slots = {2}, .secret_keys = {"oauth_token"}},
+    ytsaurusSecretArguments(),
     {
         .supports_settings = true,
         .source_access_type = AccessTypeObjects::Source::YTSAURUS,
+        .named_collection_argument = true,
         .has_builtin_setting_fn = YTsaurusSettings::hasBuiltin
     },
     Documentation{
         .description = R"DOCS_MD(
-import CloudNotSupportedBadge from '@theme/badges/CloudNotSupportedBadge';
-import ExperimentalBadge from '@theme/badges/ExperimentalBadge';
-
 # YTsaurus table engine
 
 <ExperimentalBadge/>
@@ -198,11 +223,11 @@ The YTsaurus table engine allows you to import data from a YTsaurus cluster.
 <Info>
 This is an experimental feature that may change in backwards-incompatible ways in future releases.
 Enable usage of the YTsaurus table engine
-using setting [`allow_experimental_ytsaurus_table_engine`](/reference/settings/session-settings/allow-experimental#allow_experimental_ytsaurus_table_engine).
+using setting [`enable_ytsaurus_table_engine`](/reference/settings/session-settings/enable#enable_ytsaurus_table_engine).
 
 You can do so using:
 
-`SET allow_experimental_ytsaurus_table_engine = 1`.
+`SET enable_ytsaurus_table_engine = 1`.
 </Info>
 
 **Engine parameters**
