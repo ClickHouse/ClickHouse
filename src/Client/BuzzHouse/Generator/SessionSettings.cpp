@@ -427,7 +427,7 @@ String getNextIcebergExpireTimestamp(RandomGenerator & rg, FuzzConfig & fc)
 }
 
 std::unordered_map<String, CHSetting> performanceSettings
-    = {{"adaptive_aggregator_combine_arg_min_max", trueOrFalseSetting},
+    = {{"adaptive_aggregator_combine_rows", trueOrFalseSetting},
        {"adaptive_aggregator_disable_thaw", trueOrFalseSetting},
        {"allow_aggregate_partitions_independently", trueOrFalseSetting},
        {"allow_block_nested_loop_join", trueOrFalseSetting},
@@ -1257,6 +1257,7 @@ std::unordered_map<String, CHSetting> serverSettings = {
     {"formatdatetime_parsedatetime_m_is_month_name", trueOrFalseSettingNoOracle},
     {"fsync_metadata", trueOrFalseSettingNoOracle},
     {"function_base58_max_input_size", CHSetting(highRange, {}, false)},
+    {"function_concat_appends_elements_to_arrays_and_tuples", trueOrFalseSettingNoOracle},
     {"function_date_trunc_return_type_behavior", trueOrFalseSettingNoOracle},
     {"function_json_value_return_type_allow_complex", trueOrFalseSettingNoOracle},
     {"function_json_value_return_type_allow_nullable", trueOrFalseSettingNoOracle},
@@ -2441,6 +2442,7 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
     {"use_page_cache_lookahead_for_text_index", trueOrFalseSettingNoOracle},
     {"use_paimon_metadata_files_cache", trueOrFalseSetting},
     {"use_legacy_to_time", trueOrFalseSettingNoOracle},
+    {"use_lz4_library_compression", trueOrFalseSetting},
     {"use_lz4_library_decompression", trueOrFalseSetting},
     {"use_native_gcs", trueOrFalseSettingNoOracle},
     {"use_page_cache_for_disks_without_file_cache", trueOrFalseSetting},
