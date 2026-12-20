@@ -258,6 +258,9 @@ void KeeperRequestDispatcherOld::requestThread()
         };
 
         KeeperRequestForSession request;
+        /// Set for a request taken from `pending_request`: the read loop below finished its `DispatcherRequestsQueue`
+        /// operation when it popped the request, so it must not be finished again.
+        bool queue_wait_finished = false;
 
         const auto & dynamic_settings = keeper_context->getCoordinationSettings();
         uint64_t operation_timeout_ms = dynamic_settings[CoordinationSetting::operation_timeout_ms].totalMilliseconds();
@@ -280,6 +283,7 @@ void KeeperRequestDispatcherOld::requestThread()
             {
                 request = std::move(*pending_request);
                 pending_request.reset();
+                queue_wait_finished = true;
             }
             else if (requests_queue->tryPop(request, operation_timeout_ms))
             {
@@ -298,7 +302,7 @@ void KeeperRequestDispatcherOld::requestThread()
             /// SessionID uses internal IDs (session_id = -1), ignore it just to be safe.
             int64_t last_checked_session_id = keeper_internal_get_session_id;
             bool last_checked_session_live = true;
-            auto is_stale_session_request = [&](const KeeperRequestForSession & req) -> bool
+            auto is_stale_session_request = [&](const KeeperRequestForSession & req, bool finish_queue_wait = true) -> bool
             {
                 if (req.request->getOpNum() != Coordination::OpNum::Close
                     && req.request->getOpNum() != Coordination::OpNum::SessionID)
@@ -322,19 +326,22 @@ void KeeperRequestDispatcherOld::requestThread()
                         /// Finalize the dispatcher_requests_queue span that was initialized
                         /// when the request was enqueued. Without this the span leaks because
                         /// handle_opentelemetry_spans (which normally finalizes it) is skipped.
-                        req.request->spans.maybeFinalize(
-                            KeeperSpan::DispatcherRequestsQueue,
-                            [&]
-                            {
-                                return std::vector<OpenTelemetry::SpanAttribute>{
-                                    {"keeper.operation", Coordination::opNumToString(req.request->getOpNum())},
-                                    {"keeper.session_id", req.session_id},
-                                    {"keeper.xid", req.request->xid},
-                                    {"keeper.stale", true},
-                                };
-                            },
-                            OpenTelemetry::SpanStatus::ERROR,
-                            "Session is no longer live");
+                        if (finish_queue_wait)
+                        {
+                            req.request->spans.maybeFinalize(
+                                KeeperSpan::DispatcherRequestsQueue,
+                                [&]
+                                {
+                                    return std::vector<OpenTelemetry::SpanAttribute>{
+                                        {"keeper.operation", Coordination::opNumToString(req.request->getOpNum())},
+                                        {"keeper.session_id", req.session_id},
+                                        {"keeper.xid", req.request->xid},
+                                        {"keeper.stale", true},
+                                    };
+                                },
+                                OpenTelemetry::SpanStatus::ERROR,
+                                "Session is no longer live");
+                        }
 
                         return true;
                     }
@@ -342,10 +349,11 @@ void KeeperRequestDispatcherOld::requestThread()
                 return false;
             };
 
-            if (is_stale_session_request(request))
+            if (is_stale_session_request(request, /* finish_queue_wait = */ !queue_wait_finished))
                 continue;
 
-            handle_opentelemetry_spans(request.request, request.session_id);
+            if (!queue_wait_finished)
+                handle_opentelemetry_spans(request.request, request.session_id);
 
             Int64 mem_soft_limit = keeper_context->getKeeperMemorySoftLimit();
             if (server->isExceedingMemorySoftLimit() && checkIfRequestIncreaseMem(request.request))
