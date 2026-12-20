@@ -6,6 +6,7 @@ import http.client
 import json
 import re
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -30,7 +31,7 @@ from ci.jobs.scripts.coverage_selection import (
     timestamp,
     validate_snapshots,
 )
-from ci.jobs.scripts.find_tests import Targeting
+from ci.jobs.scripts.find_tests import GitHubUnavailableError, Targeting
 from ci.jobs.scripts.perf import test_discovery
 from ci.jobs.scripts.test_selection_config import (
     INTEGRATION_SELECTION_CONFIG,
@@ -63,6 +64,8 @@ HARNESS_PATHS = (
     "programs/server/users.xml",
     "programs/server/config.d/",
 )
+# What git reports when the transfer broke, not the request: no connection, a TLS or HTTP failure, a cut-off pack.
+GIT_TRANSPORT_ERRORS = ("unable to access", "RPC failed", "early EOF", "unexpected disconnect")
 
 
 def full_suite_reason(info, build_type):
@@ -553,11 +556,31 @@ class PerformanceSelection(Targeting):
         return snapshots, tests, manifests[0]["binary_sha"]
 
     def fetch_revisions(self, *revisions):
-        """The checkout is shallow: fetch the revisions `source` reads, without history."""
-        subprocess.run(
-            ["git", "fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "origin", *revisions],
-            check=True,
-        )
+        """The checkout is shallow: fetch the revisions `source` reads, without history.
+        A failed transfer is retried like `_github_get`, then `GitHubUnavailableError`."""
+        deadline = time.monotonic() + self.config.github_retry_sec
+        attempt = 0
+        while True:
+            attempt += 1
+            # SIGTERM, so git removes its lock files; a stalled TLS handshake would hold the attempt for 300 s.
+            fetch = subprocess.run(
+                ["timeout", "--kill-after=10", "60",
+                 "git", "fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", "origin", *revisions],
+                stderr=subprocess.PIPE,
+                text=True,
+                errors="replace",
+            )
+            sys.stderr.write(fetch.stderr)
+            if fetch.returncode == 0:
+                return
+            error = fetch.stderr.strip() or f"exit code {fetch.returncode}"
+            if fetch.returncode not in (124, 137) and not any(e in fetch.stderr for e in GIT_TRANSPORT_ERRORS):
+                raise RuntimeError(f"git fetch of {' '.join(revisions)} failed: {error}")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise GitHubUnavailableError(f"git fetch of {' '.join(revisions)} failed {attempt} times: {error}")
+            print(f"WARNING: git fetch failed, attempt {attempt}, {remaining:.0f} s left to retry")
+            time.sleep(min(2**attempt, remaining))
 
     def source(self, revision, path):
         key = revision, path
@@ -701,3 +724,71 @@ class PerformanceSelection(Targeting):
         )
         selected_files = sorted(available[name] for name in selected)
         return selected_files, set(selected_files)
+
+
+# Where the `perf_select_tests_hook` pre-hook leaves the selection it ran on the
+# host (where the privileged CIDB connection is reachable), and the in-docker job
+# reads it from - never the secret. Mirrors `PREHOOK_SELECTION_MANIFEST` of the
+# targeted stateless/integration selection.
+PERF_SELECTION_PREHOOK_MANIFEST = Path("ci/tmp/perf_selection_prehook.json")
+
+
+def run_perf_prehook_selection(info):
+    """Run the PR performance selection and return the manifest payload.
+
+    Runs on the host in `perf_select_tests_hook`, where `_ci_db` can resolve the
+    privileged CIDB connection. Classifies the same failures the in-docker
+    `PerformanceSelection.select` raised so the job reproduces its skip/rerun/error
+    handling from the payload."""
+    from ci.jobs.scripts.find_tests import GitHubUnavailableError
+    from ci.praktika.cidb import CIDBTimeoutError
+
+    selector = PerformanceSelection(info)
+    try:
+        test_files = test_discovery.list_test_files("./tests/performance/")
+        selected, _ = selector.select(test_files)
+        return {
+            "status": "ok",
+            "selected": selected,
+            "selection_diagnostics": selector.selection_diagnostics,
+        }
+    except CIDBTimeoutError as ex:
+        return {"status": "cidb_timeout", "message": str(ex)}
+    except GitHubUnavailableError as ex:
+        return {"status": "github_unavailable", "message": str(ex)}
+    except Exception as ex:  # noqa: BLE001 - classified and handed to the job
+        import traceback
+
+        return {
+            "status": "error",
+            "message": f"{ex}\n{traceback.format_exc()}",
+            "selection_diagnostics": selector.selection_diagnostics,
+        }
+
+
+def load_perf_prehook_selection():
+    """Return `(selected_files, selection_diagnostics)` the `perf_select_tests_hook`
+    pre-hook computed host-side, re-raising the same exception types the in-docker
+    `PerformanceSelection.select` raised so the job's handling is unchanged.
+
+    On the error path the (partial) diagnostics travel on the raised exception's
+    `selection_diagnostics` attribute, so the job can still write them."""
+    from ci.jobs.scripts.find_tests import GitHubUnavailableError
+    from ci.praktika.cidb import CIDBTimeoutError
+
+    if not PERF_SELECTION_PREHOOK_MANIFEST.is_file():
+        raise RuntimeError(
+            f"Performance selection pre-hook left no manifest at [{PERF_SELECTION_PREHOOK_MANIFEST}]"
+        )
+    payload = json.loads(PERF_SELECTION_PREHOOK_MANIFEST.read_text())
+    status = payload.get("status")
+    if status == "ok":
+        return payload["selected"], payload["selection_diagnostics"]
+    message = payload.get("message", "")
+    if status == "cidb_timeout":
+        raise CIDBTimeoutError(message or "CIDB timed out during performance selection")
+    if status == "github_unavailable":
+        raise GitHubUnavailableError(message or "GitHub API failed during performance selection")
+    error = RuntimeError(message or f"Performance selection pre-hook failed (status [{status}])")
+    error.selection_diagnostics = payload.get("selection_diagnostics", {})
+    raise error

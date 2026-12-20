@@ -2,220 +2,195 @@
 sidebarTitle: 'المصادقة باستخدام JWT مع Entra ID'
 slug: /cloud/security/jwt-authentication-entra-id
 title: 'المصادقة باستخدام JWT مع Microsoft Entra ID'
-description: 'كيفية تهيئة Microsoft Entra ID لإصدار رموز JWT لخدمة ClickHouse Cloud، مع ربط أدوار التطبيق في Entra ID بأدوار ClickHouse'
-doc_type: 'guide'
-keywords: ['ClickHouse Cloud', 'JWT', 'JWKS', 'Entra ID', 'Azure AD', 'Microsoft', 'OAuth', 'OIDC', 'أدوار التطبيق', 'المصادقة', 'مزوّد الهوية']
+description: 'كيفية تهيئة Microsoft Entra ID لإصدار رموز JWT لخدمة ClickHouse Cloud أو لعنقود ClickHouse Private / Government، مع ربط أدوار التطبيق في Entra ID بأدوار ClickHouse'
+keywords: ['ClickHouse Cloud', 'ClickHouse Private', 'ClickHouse Government', 'JWT', 'JWKS', 'Entra ID', 'Azure AD', 'Microsoft', 'OAuth', 'OIDC', 'أدوار التطبيق', 'المصادقة', 'موفّر الهوية']
 ---
 
 import { EnterprisePlanFeatureBadge } from "/snippets/ar/components/EnterprisePlanFeatureBadge/EnterprisePlanFeatureBadge.jsx";
 
 import { VersionBadge } from "/snippets/ar/components/VersionBadge/VersionBadge.jsx";
 
+import RegisterEntraId from "/snippets/ar/cloud/security/_jwt_entra_id_register.mdx";
+
 <VersionBadge minVersion="26.4" />
 
-<EnterprisePlanFeatureBadge feature="المصادقة باستخدام JWT مع موفر هوية مخصص" />
+يوضّح هذا الدليل كيفية تمكين المستخدمين والتطبيقات من الاتصال بـ ClickHouse باستخدام رموز وصول **Microsoft Entra ID** بدلًا من كلمات مرور قاعدة البيانات. كان Entra ID يُعرف سابقًا باسم Azure Active Directory.
 
-يوضّح هذا الدليل كيفية إعداد **Microsoft Entra ID** (المعروف سابقًا باسم Azure Active Directory) بحيث يتصل المستخدمون والتطبيقات بخدمة ClickHouse Cloud باستخدام رموز وصول Entra ID بدلًا من كلمات مرور قاعدة البيانات. تُربَط أدوار التطبيقات في Entra ID بأدوار ClickHouse، ومن ثَمّ تتحكم في الوصول بتعيين المستخدمين والمجموعات والتطبيقات لأدوار التطبيقات في Entra ID.
+يُربَط كل دور تطبيق في Entra ID بدور في ClickHouse. وللتحكم في الوصول، تُعيّن المستخدمين والمجموعات والتطبيقات لأدوار التطبيقات في Entra ID.
+
+يتناول هذا الدليل كلًّا من ClickHouse Cloud وClickHouse Private. اختر **Cloud** أو **Private** لعرض الخطوات الخاصة بنوع النشر لديك.
 
 <Tip>
-  يتناول هذا الدليل الإعدادات المطلوبة في Entra ID والقيم التي يجب إدخالها في ClickHouse Cloud. للاطلاع على معلومات عامة حول مزوّدي JWT، راجع [إعداد المصادقة باستخدام JWT](/ar/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup). وللاطلاع على مطالبات الرموز وآلية عمل المستخدمين المؤقتين، راجع المرجع [المصادقة باستخدام JWT](/ar/concepts/features/security/external-authenticators/jwt).
+  للاطلاع على المصادقة باستخدام JWT مع موفّري هوية آخرين، راجع [إعداد المصادقة باستخدام JWT](/ar/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup). وللاطلاع على مطالبات الرموز والمستخدمين المؤقتين، راجع المرجع [المصادقة باستخدام JWT](/ar/concepts/features/security/external-authenticators/jwt).
 </Tip>
-
-## قبل أن تبدأ {#before-you-begin}
-
-ستحتاج إلى ما يلي:
-
-* مؤسسة مشتركة في خطة **Enterprise**، وخدمة تعمل بالإصدار **26.4 من ClickHouse أو أحدث**.
-* دور في ClickHouse Cloud يمتلك صلاحية `control-plane:service:manage` على الخدمة (مثل **مسؤول** أو **مسؤول الخدمة**) لإضافة موفّر JWT.
-* صلاحية الوصول إلى **Microsoft Entra admin center** بدور **Cloud Application Administrator** على الأقل.
-* ترخيص Microsoft Entra ID P1 أو P2 إذا أردت تعيين مجموعات لأدوار التطبيق بدلاً من مستخدمين أفراد.
-* [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) (`az`) و[`clickhouse-client`](/ar/concepts/features/interfaces/client) لاختبار الإعداد.
-* قائمة بأدوار ClickHouse التي تريد منحها عبر Entra ID، إذ يقابل كلَّ دور منها دورُ تطبيق في Entra ID يحمل الاسم نفسه. يستخدم هذا الدليل دورين:
-
-  | قيمة دور التطبيق | امتيازات ClickHouse                  |
-  | ---------------- | ------------------------------------ |
-  | `ch_analyst`     | `SELECT` و`INSERT` على `analytics.*` |
-  | `ch_readonly`    | `SELECT` على `*.*`                   |
 
 ## آلية العمل {#how-it-works}
 
-1. تسجّل في Entra ID تطبيقًا يمثّل خدمة ClickHouse Cloud الخاصة بك، وتعرّف فيه دور تطبيق واحدًا مقابل كل دور من أدوار ClickHouse.
-2. تُسند مستخدمي Entra ID ومجموعاته وتطبيقاته إلى أدوار التطبيق هذه.
-3. يسجّل المستخدم الدخول باستخدام Azure CLI أو `clickhouse-client --login`، أو يستخدم التطبيقُ تدفّق منح بيانات اعتماد العميل (client credentials grant). عندئذٍ يُصدر Entra ID رمز وصول بالإصدار v2.0، تحمل فيه مطالبة `aud` معرّف التطبيق (العميل)، وتسرد مطالبة `roles` أدوار التطبيق المُسندة إلى المُستدعي.
-4. تتحقق ClickHouse Cloud من توقيع الرمز باستخدام المفاتيح العامة لـ Entra ID، وتفحص المطالبتين `iss` و`aud`، ثم تُنشئ مستخدمًا مؤقتًا يحمل امتيازات أدوار ClickHouse المذكورة في مطالبة `roles`، على ألّا تتجاوز امتيازات المستخدم `default`.
+1. تسجّل تطبيقًا في Entra ID يمثّل خدمة ClickHouse أو العنقود الخاص بك، وتنشئ دور تطبيق (app role) واحدًا لكل دور في ClickHouse.
+2. تعيّن مستخدمي Entra ID ومجموعاته وتطبيقاته إلى أدوار التطبيق.
+3. يسجّل المستخدم الدخول باستخدام Azure CLI أو `clickhouse-client --login`، أما التطبيق فيستخدم منحة بيانات اعتماد العميل. بعد ذلك يُصدر Entra ID رمز وصول من الإصدار v2.0، تحمل فيه مطالبة `aud` معرّف التطبيق (العميل)، وتسرد مطالبة `roles` أدوار التطبيق الخاصة بالجهة المستدعية.
+4. يتحقق ClickHouse من توقيع الرمز باستخدام المفاتيح العامة لـ Entra ID، ومن المطالبتين `iss` و`aud`، ثم ينشئ مستخدمًا مؤقتًا يحمل امتيازات أدوار ClickHouse الواردة في مطالبة `roles`. ولا يحصل المستخدم المؤقت أبدًا على امتيازات تتجاوز الحد الأقصى للصلاحيات. في ClickHouse Cloud، يمثّل المستخدم `default` الحد الأقصى للصلاحيات، أما في ClickHouse Private، فتحدده باستخدام `permission_limit`.
 
-## تسجيل ClickHouse في Entra ID {#register-in-entra-id}
+<RegisterEntraId />
 
-<Steps>
-  <Step title="أنشئ تسجيلًا للتطبيق" id="create-app-registration">
-    في مركز إدارة Microsoft Entra، افتح **App registrations** واختر **New registration**:
+<View title="Cloud">
+  <EnterprisePlanFeatureBadge feature="المصادقة باستخدام JWT مع موفّر هوية مخصص" />
 
-    * **Name**: اسم للعرض، مثل `clickhouse-cloud-production`.
-    * **Supported account types**: مستأجر واحد. تبعًا لإصدار البوابة، يظهر هذا الخيار باسم **Single tenant only** أو **Accounts in this organizational directory only**.
-    * **Redirect URI**: اتركه فارغًا. يسجّل المستخدمون الدخول عبر تدفق رمز الجهاز (device code flow)، وهو لا يستخدم عنوان URI لإعادة التوجيه.
+  ## قبل البدء {#before-you-begin}
 
-    <div className="ch-image-lg">
-      <Frame>
-        ![نموذج تسجيل تطبيق في مركز إدارة Microsoft Entra بنوع حساب لمستأجر واحد ومن دون عنوان URI لإعادة التوجيه](/images/cloud/security/jwt/entra-register-application.webp)
-      </Frame>
-    </div>
+  ستحتاج إلى:
 
-    اختر **Register**. في صفحة **Overview**، انسخ القيم التالية:
+  * مؤسسة مشتركة في خطة **Enterprise** وخدمة تعمل بـ **ClickHouse الإصدار 26.4 أو أحدث**.
+  * دور في ClickHouse Cloud يملك صلاحية `control-plane:service:manage` على الخدمة (مثل **مسؤول** أو **مسؤول الخدمة**) لإضافة موفّر JWT.
+  * إمكانية الوصول إلى **Microsoft Entra admin center** بدور **Cloud Application Administrator** على الأقل.
+  * ترخيص Microsoft Entra ID P1 أو P2 إذا أردت تعيين مجموعات إلى أدوار التطبيق بدلًا من مستخدمين أفراد.
+  * [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) (`az`) و[`clickhouse-client`](/ar/concepts/features/interfaces/client) لاختبار الإعداد. يفترض هذا الدليل استخدام `clickhouse-client` الإصدار 26.10 أو أحدث.
+  * قائمة بأدوار ClickHouse التي تريد منحها عبر Entra ID، إذ يصبح كلٌّ منها دور تطبيق في Entra ID بالاسم نفسه. يستخدم هذا الدليل دورين:
 
-    * **Application (client) ID**، ويُشار إليه أدناه بـ `<CLIENT_ID>`. تصبح هذه القيمة مطالبة `aud` في الرموز المميزة.
-    * **Directory (tenant) ID**، ويُشار إليه أدناه بـ `<TENANT_ID>`. وهو جزء من الجهة المُصدِرة ومن عنوان URL لمجموعة JWKS.
-  </Step>
+    | قيمة دور التطبيق | امتيازات ClickHouse                  |
+    | ---------------- | ------------------------------------ |
+    | `ch_analyst`     | `SELECT` و`INSERT` على `analytics.*` |
+    | `ch_readonly`    | `SELECT` على `*.*`                   |
 
-  <Step title="اطلب رموز الوصول من الإصدار v2.0" id="request-v2-tokens">
-    افتراضيًا، يُصدر Entra ID رموز وصول من الإصدار v1.0، وتكون الجهة المُصدِرة لها `https://sts.windows.net/<TENANT_ID>/`. لذا، قم بتهيئة التطبيق لتلقّي رموز من الإصدار v2.0 بدلًا منها، إذ تكون الجهة المُصدِرة لها `https://login.microsoftonline.com/<TENANT_ID>/v2.0`، وتكون قيمة المطالبة `aud` فيها دائمًا هي معرّف العميل.
+  ## إنشاء أدوار مطابقة في ClickHouse {#create-clickhouse-roles}
 
-    في تسجيل التطبيق، افتح **Manifest**، واضبط إصدار رمز الوصول على `2`، ثم اختر **Save**. يختلف اسم الخاصية بحسب صيغة ملف البيان التي يعرضها المحرر:
+  اتصل بخدمتك بصفتك المستخدم `default`، من وحدة تحكم SQL مثلًا، وأنشئ دورًا لكل قيمة من قيم أدوار التطبيق:
 
-    * صيغة Microsoft Graph: الخاصية `requestedAccessTokenVersion` ضمن القسم `api`.
-    * صيغة Azure AD Graph: الخاصية `accessTokenAcceptedVersion` في المستوى الأعلى (top-level)، كما هو موضّح في لقطة الشاشة أدناه.
+  ```sql
+  CREATE ROLE ch_analyst;
+  GRANT SELECT, INSERT ON analytics.* TO ch_analyst;
 
-    <div className="ch-image-lg">
-      <Frame>
-        ![محرر ملف بيان التطبيق مع ضبط accessTokenAcceptedVersion على 2](/images/cloud/security/jwt/entra-manifest-token-version.webp)
-      </Frame>
-    </div>
-  </Step>
+  CREATE ROLE ch_readonly;
+  GRANT SELECT ON *.* TO ch_readonly;
+  ```
 
-  <Step title="إتاحة واجهة برمجة تطبيقات" id="expose-an-api">
-    افتح **Expose an API**:
+  ضع في اعتبارك ما يلي:
 
-    1. بجوار **Application ID URI**، اختر **Add**، واقبل القيمة الافتراضية `api://<CLIENT_ID>`، ثم احفظ. يستخدم العملاء عنوان URI هذا لطلب رموز الوصول إلى ClickHouse. ولا يؤثر ذلك في مطالبة `aud` ضمن رموز الإصدار v2.0، إذ تظل قيمتها معرّف العميل.
+  * أسماء الأدوار حساسة لحالة الأحرف، ويجب أن تطابق قيم أدوار التطبيق.
+  * يتجاهل ClickHouse الأسماء الواردة في مطالبة `roles` التي لا تطابق دورًا موجودًا في الخدمة.
+  * يمثّل المستخدم `default` الحد الأقصى للصلاحيات لموفّري JWT في ClickHouse Cloud، لذا يُسقط ClickHouse أي امتيازات للدور لا يملكها المستخدم `default`.
 
-       <div className="ch-image-lg">
-         <Frame>
-           ![صفحة Expose an API مع لوحة Application ID URI التي تعرض قيمة api:// الافتراضية](/images/cloud/security/jwt/entra-application-id-uri.webp)
-         </Frame>
-       </div>
+  ## إضافة Entra ID كموفّر JWT {#add-jwt-provider}
 
-    2. اختر **Add a scope** واملأ النموذج. يطلب المستخدمون هذا النطاق عند تسجيل الدخول، أما التطبيقات التي تصادق بهويتها الخاصة فلا تستخدمه.
+  اتبع الخطوات الواردة في [إضافة موفّر JWT](/ar/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup#add-a-jwt-provider) وأدخل القيم التالية:
 
-       | الحقل                          | القيمة                                                     |
-       | ------------------------------ | ---------------------------------------------------------- |
-       | **Scope name**                 | `access_as_application`                                    |
-       | **Who can consent?**           | **Admins only**                                            |
-       | **Admin consent display name** | على سبيل المثال: `Access ClickHouse as the signed-in user` |
-       | **Admin consent description**  | أي وصف                                                     |
-       | **State**                      | **Enabled**                                                |
+  | الحقل           | القيمة                                                                   |
+  | --------------- | ------------------------------------------------------------------------ |
+  | **Name**        | أي اسم، مثل `entra-id`                                                   |
+  | **الجهة المُصدِرة**      | `https://login.microsoftonline.com/<tenant-id>/v2.0`                     |
+  | **الجمهور المستهدف**    | `<client-id>`، أي معرّف التطبيق (العميل). لا تستخدم `api://<client-id>`. |
+  | **عنوان URL لمجموعة JWKS**    | `https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys`      |
+  | **مطالبة الأدوار** | `roles`                                                                  |
 
-       <div className="ch-image-lg">
-         <Frame>
-           ![لوحة Add a scope تعرض النطاق access_as_application، مع اقتصار الموافقة على المسؤولين، وضبط الحالة على Enabled](/images/cloud/security/jwt/entra-add-scope.webp)
-         </Frame>
-       </div>
-  </Step>
+  <Warning>
+    اضبط **مطالبة الأدوار** على `roles`. إذا تركته فارغًا، فسيقرأ ClickHouse الأدوار من مطالبة `clickhouse:roles` التي لا تتضمنها رموز Entra ID، وستتم مصادقة المستخدمين دون أي امتيازات.
+  </Warning>
+</View>
 
-  <Step title="امنح تطبيق العميل صلاحية تسجيل دخول المستخدمين" id="authorize-client-application">
-    يحصل المستخدمون على الرموز المميزة عبر تطبيق عميل عام. ويُغني التفويض المسبق لهذا التطبيق على النطاق `access_as_application` المستخدمين عن تقديم الموافقة. يستخدم هذا الدليل Azure CLI، ومعرّف العميل الخاص به هو `04b07795-8ddb-461a-bbee-02f9e1bf7b46`، وذلك لكلٍّ من `az` و`clickhouse-client --login`.
+<View title="خاص">
+  ## قبل أن تبدأ {#before-you-begin}
 
-    في **Expose an API**، ضمن **Authorized client applications**، اختر **Add a client application**. أدخل `04b07795-8ddb-461a-bbee-02f9e1bf7b46`، واختر النطاق `api://<CLIENT_ID>/access_as_application`، ثم اختر **Add application**.
+  تحتاج إلى ما يلي:
 
-    <div className="ch-image-lg">
-      <Frame>
-        ![لوحة إضافة تطبيق عميل مع تحديد معرّف عميل Azure CLI والنطاق access_as_application](/images/cloud/security/jwt/entra-authorize-client-application.webp)
-      </Frame>
-    </div>
+  * عنقود ClickHouse Private يعمل بإصدار **ClickHouse 26.4 أو أحدث**.
+  * صلاحية تعديل تكوين الخادم للعنقود، سواء في المورد `ClickHouseCluster` أو في قيم إصدار Helm.
+  * إمكانية الوصول إلى **Microsoft Entra admin center** بدور **Cloud Application Administrator** أو دور أعلى.
+  * اشتراك Microsoft Entra ID P1 أو P2، إذا كنت ستعيّن مجموعات بدلاً من مستخدمين أفراد لأدوار التطبيق.
+  * [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) (`az`) و[`clickhouse-client`](/ar/concepts/features/interfaces/client) لاختبار الإعداد.
+  * قائمة بأدوار ClickHouse المراد منحها عبر Entra ID. يقابل كل دور في ClickHouse دورَ تطبيق في Entra ID يحمل الاسم نفسه. يستخدم هذا الدليل دورين:
 
-    <Note>
-      لاستخدام تطبيق عميل خاص بك بدلاً من Azure CLI، سجّل تطبيقاً منفصلاً، واضبط **Allow public client flows** على **Yes** ضمن **Authentication**، ثم فوّض معرّف العميل الخاص به مسبقاً هنا. بعد ذلك مرّر معرّف العميل هذا عبر الخيار `--oauth-client-id` عند [تسجيل الدخول باستخدام clickhouse-client](#sign-in-with-clickhouse-client). وإذا كان المستأجر لديك لا يسمح بموافقة المستخدمين، فيتعيّن على أحد المسؤولين أيضاً منح الموافقة على الصلاحيات `openid` و`profile` و`offline_access` الخاصة بهذا التطبيق.
-    </Note>
-  </Step>
+    | قيمة دور التطبيق | امتيازات ClickHouse                  |
+    | ---------------- | ------------------------------------ |
+    | `ch_analyst`     | `SELECT` و`INSERT` على `analytics.*` |
+    | `ch_readonly`    | `SELECT` على `*.*`                   |
 
-  <Step title="إنشاء أدوار التطبيق" id="create-app-roles">
-    يقابل كل دور تطبيق دورًا واحدًا في ClickHouse. فقيمة **Value** لدور التطبيق هي ما يظهر في مطالبة `roles` ضمن الرمز المميز، ويجب أن تطابق اسم دور ClickHouse تمامًا، بما في ذلك حالة الأحرف.
+  ## إنشاء أدوار مطابقة في ClickHouse {#create-clickhouse-roles}
 
-    افتح **App roles** واختر **Create app role** لكل دور من أدوار ClickHouse:
+  اتصل بالعنقود باستخدام `clickhouse-client` بصفة مستخدم يملك صلاحية إنشاء الأدوار ومنح الامتيازات. ثم أنشئ دوراً في ClickHouse لكل قيمة من قيم أدوار التطبيق:
 
-    | الحقل                                    | القيمة                                                                                                                                                |
-    | ---------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-    | **Display name**                         | اسم واضح للقراءة، مثل `ClickHouse analyst`                                                                                                            |
-    | **Allowed member types**                 | **Both (Users/Groups + Applications)**. اختر **Users/Groups** إذا كان الاتصال مقتصرًا على الأشخاص، أو **Applications** إذا كان مقتصرًا على التطبيقات. |
-    | **Value**                                | اسم دور ClickHouse، مثل `ch_analyst`                                                                                                                  |
-    | **Description**                          | أي وصف                                                                                                                                                |
-    | **Do you want to enable this app role?** | محدد                                                                                                                                                  |
+  ```sql
+  CREATE ROLE ch_analyst;
+  GRANT SELECT, INSERT ON analytics.* TO ch_analyst;
 
-    يعرّف المثال التالي ثلاثة أدوار تطبيق، قيمها أسماء أدوار في ClickHouse:
+  CREATE ROLE ch_readonly;
+  GRANT SELECT ON *.* TO ch_readonly;
+  ```
 
-    <div className="ch-image-lg">
-      <Frame>
-        ![صفحة App roles تعرض ClickHouse Admin وClickHouse Analyst DB وClickHouse Read Only بالقيم ch_admin وch_analyst وch_readonly](/images/cloud/security/jwt/entra-app-roles.webp)
-      </Frame>
-    </div>
-  </Step>
+  تنطبق القواعد التالية:
 
-  <Step title="اشتراط التعيين" id="require-assignment">
-    افتراضيًا، يمكن لأي مستخدم في المستأجر الخاص بك الحصول على رمز مميز للتطبيق. ولقصر الرموز المميزة على المستخدمين والمجموعات والتطبيقات التي تُسندها إلى دور تطبيق، افتح **Enterprise applications**، واختر التطبيق الذي يحمل اسم تسجيل التطبيق نفسه، ثم افتح **Properties**، واضبط **Assignment required?** على **Yes**، ثم اختر **Save**.
+  * أسماء الأدوار حساسة لحالة الأحرف، ويجب أن يطابق كل اسم دور قيمةَ دور التطبيق تماماً.
+  * يتجاهل ClickHouse الأسماء الواردة في المطالبة `roles` التي لا تقابل دوراً موجوداً على العنقود.
+  * يزيل ClickHouse من كل دور أي امتياز لا يملكه مستخدم `permission_limit`. ويستخدم هذا الدليل المستخدم `default` بوصفه مستخدم `permission_limit`.
 
-    <div className="ch-image-lg">
-      <Frame>
-        ![خصائص تطبيق المؤسسة مع ضبط Assignment required على Yes](/images/cloud/security/jwt/entra-assignment-required.webp)
-      </Frame>
-    </div>
-  </Step>
+  ## تهيئة مُصادِق JWT {#configure-jwt-authenticator}
 
-  <Step title="تعيين المستخدمين والمجموعات لأدوار التطبيق" id="assign-users-and-groups">
-    في تطبيق المؤسسة نفسه، افتح **Users and groups** واختر **Add user/group**. اختر مستخدمًا أو مجموعة، ثم اختر دور تطبيق، وبعدها اختر **Assign**. كرّر هذه الخطوات لكل مستخدم أو مجموعة.
+  أضف إدخال `jwt` إلى `user_directories` في تكوين الخادم للعنقود، مستخدماً القيم التالية:
 
-    <div className="ch-image-lg">
-      <Frame>
-        ![صفحة Users and groups في تطبيق المؤسسة، وتظهر فيها مستخدمًا مُسنَدًا إليه دور التطبيق ClickHouse Read Only](/images/cloud/security/jwt/entra-assign-users-and-groups.webp)
-      </Frame>
-    </div>
+  | الإعداد                   | القيمة                                                                                                                                    |
+  | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+  | `aud`                     | `<client-id>`، وهو معرّف التطبيق (العميل). لا تستخدم `api://<client-id>`.                                                                 |
+  | `iss`                     | `https://login.microsoftonline.com/<tenant-id>/v2.0`                                                                                      |
+  | `jwks.url`                | `https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys`. في العنقود المعزول عن الشبكة، استخدم URL نسخة داخلية من هذا المستند. |
+  | `jwks.update_interval_ms` | الفاصل الزمني بالمللي ثانية الذي يعيد ClickHouse بعده جلب المفاتيح. تستخدم الأمثلة القيمة `300000` (5 دقائق).                             |
+  | `permission_limit.user`   | المستخدم الذي تمثّل امتيازاته الحد الأقصى لامتيازات مستخدمي JWT، مثل `default`. ويُشار إليه في هذا الدليل بمستخدم `permission_limit`.     |
+  | `remap_claims.roles`      | `roles`، وهي المطالبة التي تتضمن أدوار التطبيق في Entra ID.                                                                               |
 
-    إذا أُسنِدت إلى المستخدم عدة أدوار تطبيق، سواء مباشرةً أو عبر المجموعات، فإنه يحصل عليها جميعًا في المطالبة `roles`.
+  <Tabs>
+    <Tab title="المورد ClickHouseCluster" id="clickhousecluster-resource">
+      ضع التهيئة ضمن `spec.extraConfig.server` في المورد `ClickHouseCluster`:
 
-    <Note>
-      يتطلب إسناد المجموعات إلى أدوار التطبيق ترخيص Microsoft Entra ID P1 أو P2. المجموعات المتداخلة غير مدعومة، إذ لا يحصل على دور التطبيق سوى الأعضاء المباشرين في المجموعة المُسنَد إليها.
-    </Note>
-  </Step>
-</Steps>
+      ```yaml
+      spec:
+        extraConfig:
+          server:
+            user_directories:
+              jwt:
+                aud: "<client-id>"
+                iss: "https://login.microsoftonline.com/<tenant-id>/v2.0"
+                jwks:
+                  url: "https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys"
+                  update_interval_ms: 300000
+                permission_limit:
+                  user: default
+                remap_claims:
+                  roles: roles
+      ```
+    </Tab>
 
-## إنشاء أدوار مطابقة في ClickHouse {#create-clickhouse-roles}
+    <Tab title="قيم Helm" id="helm-values">
+      ضع التهيئة ضمن `server.config` في قيم إصدار Helm:
 
-اتصل بخدمتك بصفة المستخدم `default`، من وحدة تحكم SQL مثلًا، وأنشئ دورًا مقابلًا لكل قيمة من قيم أدوار التطبيق:
+      ```yaml
+      server:
+        config:
+          user_directories:
+            jwt:
+              aud: "<client-id>"
+              iss: "https://login.microsoftonline.com/<tenant-id>/v2.0"
+              jwks:
+                url: "https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys"
+                update_interval_ms: 300000
+              permission_limit:
+                user: default
+              remap_claims:
+                roles: roles
+      ```
+    </Tab>
+  </Tabs>
 
-```sql
-CREATE ROLE ch_analyst;
-GRANT SELECT, INSERT ON analytics.* TO ch_analyst;
+  <Warning>
+    اضبط `remap_claims.roles` على `roles`، وإلا فسيقرأ ClickHouse الأدوار من المطالبة `clickhouse:roles`. ولأن رموز Entra ID لا تتضمن هذه المطالبة، سيتصل المستخدمون دون أي امتيازات.
+  </Warning>
+</View>
 
-CREATE ROLE ch_readonly;
-GRANT SELECT ON *.* TO ch_readonly;
-```
+## الاتصال كمستخدم {#connect-as-a-user}
 
-ضع في اعتبارك ما يلي:
-
-* أسماء الأدوار حساسة لحالة الأحرف، ويجب أن تطابق قيم أدوار التطبيق.
-* يتجاهل ClickHouse الأسماء الواردة في مطالبة `roles` التي لا تطابق أي دور موجود في الخدمة.
-* يمثّل المستخدم `default` الحد الأقصى للصلاحيات لموفّري JWT في ClickHouse Cloud، إذ يحذف ClickHouse أي امتيازات للدور لا يمتلكها المستخدم `default`.
-
-## إضافة Entra ID بوصفه موفّر JWT {#add-jwt-provider}
-
-اتبع الخطوات الواردة في [إضافة موفّر JWT](/ar/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup#add-a-jwt-provider) وأدخل القيم التالية:
-
-| الحقل                      | القيمة                                                                   |
-| -------------------------- | ------------------------------------------------------------------------ |
-| **الاسم**                  | أي اسم، مثل `entra-id`                                                   |
-| **الجهة المُصدِرة**        | `https://login.microsoftonline.com/<TENANT_ID>/v2.0`                     |
-| **الجمهور المستهدف**       | `<CLIENT_ID>`، أي معرّف التطبيق (العميل). لا تستخدم `api://<CLIENT_ID>`. |
-| **عنوان URL لمجموعة JWKS** | `https://login.microsoftonline.com/<TENANT_ID>/discovery/v2.0/keys`      |
-| **مطالبة الأدوار**         | `roles`                                                                  |
-
-<Warning>
-  اضبط **مطالبة الأدوار** على `roles`. فإذا تركتها فارغة، سيقرأ ClickHouse الأدوار من المطالبة `clickhouse:roles`، وهي مطالبة لا تتضمنها رموز Entra ID المميزة، وبذلك يُصادَق على المستخدمين دون أي امتيازات.
-</Warning>
-
-## الاتصال بصفتك مستخدمًا {#connect-as-a-user}
-
-عيّن القيم المأخوذة من تسجيل تطبيقك، واسم مضيف الخدمة الخاص بك، على هيئة متغيرات shell:
+ضع قيم ID الخاصة بتسجيل تطبيقك، واسم المضيف لخدمة ClickHouse أو العنقود الخاص بك، في متغيرات shell:
 
 ```bash
-TENANT_ID="<TENANT_ID>"
-CLIENT_ID="<CLIENT_ID>"
-CH_HOST="<your-service-hostname>"
+TENANT_ID="<tenant-id>"
+CLIENT_ID="<client-id>"
+CH_HOST="<your-clickhouse-hostname>"
 ```
 
 ### تمرير رمز من Azure CLI {#pass-an-azure-cli-token}
@@ -226,10 +201,10 @@ CH_HOST="<your-service-hostname>"
 az login --tenant "$TENANT_ID" --allow-no-subscriptions
 TOKEN=$(az account get-access-token --resource "api://$CLIENT_ID" --query accessToken --output tsv)
 
-clickhouse-client --host "$CH_HOST" --secure --jwt "$TOKEN"
+clickhouse-client --host "$CH_HOST" --jwt "$TOKEN"
 ```
 
-يعمل الرمز المميز نفسه مع واجهة HTTP:
+يعمل الرمز نفسه مع واجهة HTTP:
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" "https://$CH_HOST:8443/?query=SELECT%20currentUser()"
@@ -252,9 +227,9 @@ clickhouse-client --host "$CH_HOST" --secure --login \
 
 ## الاتصال كتطبيق {#connect-as-an-application}
 
-تُصادِق التطبيقات، مثل مهام ETL والخدمات الخلفية، بهويتها الخاصة باستخدام تدفق منح بيانات اعتماد العميل (client credentials grant) في OAuth 2.0. ويجب أن تسمح أدوار التطبيق التي تمنحها لأي تطبيق بنوع العضو **Applications**.
+تُصادِق التطبيقات، مثل مهام ETL والخدمات الخلفية، بهويتها الخاصة باستخدام تدفق منحة بيانات اعتماد العميل (منحة بيانات اعتماد العميل) في OAuth 2.0. ويجب أن تسمح أدوار التطبيق التي تمنحها لأي تطبيق بنوع العضو **Applications**.
 
-1. في **App registrations**، سجّل تطبيقًا منفصلًا لعبء العمل. ثم ضمن **Certificates &amp; secrets**، أنشئ سر عميل أو حمّل شهادة. يُشار في الأوامر أدناه إلى معرّف العميل الخاص بعبء العمل وسرّه بـ `<WORKLOAD_CLIENT_ID>` و`<WORKLOAD_CLIENT_SECRET>`.
+1. في **App registrations**، سجّل تطبيقًا منفصلًا لعبء العمل. ثم ضمن **Certificates &amp; secrets**، أنشئ سر عميل أو حمّل شهادة. يُشار في الأوامر أدناه إلى معرّف العميل الخاص بعبء العمل وسرّه بـ `<workload-client-id>` و`<workload-client-secret>`.
 2. في تسجيل التطبيق الخاص بعبء العمل، افتح **API permissions** واختر **Add a permission**. ضمن **APIs my organization uses**، ابحث عن تطبيق ClickHouse، واختر **Application permissions**، ثم حدّد أدوار التطبيق التي يحتاجها عبء العمل، واختر **Add permissions**.
 3. اختر **Grant admin consent** لتعيين أدوار التطبيق لعبء العمل.
 
@@ -263,14 +238,14 @@ clickhouse-client --host "$CH_HOST" --secure --login \
 ```bash
 TOKEN=$(curl -s "https://login.microsoftonline.com/$TENANT_ID/oauth2/v2.0/token" \
   -d grant_type=client_credentials \
-  -d client_id="<WORKLOAD_CLIENT_ID>" \
-  --data-urlencode client_secret="<WORKLOAD_CLIENT_SECRET>" \
+  -d client_id="<workload-client-id>" \
+  --data-urlencode client_secret="<workload-client-secret>" \
   --data-urlencode scope="api://$CLIENT_ID/.default" | jq -r .access_token)
 
 curl -H "Authorization: Bearer $TOKEN" "https://$CH_HOST:8443/?query=SELECT%20currentUser()"
 ```
 
-في الشيفرة المخصصة لبيئة الإنتاج، استخدم [Microsoft Authentication Library (MSAL)](https://learn.microsoft.com/entra/identity-platform/msal-overview) أو مكتبة Azure Identity الخاصة بلغة البرمجة التي تعمل بها. إذ تخزّن هاتان المكتبتان الرموز المميزة في ذاكرة التخزين المؤقت، وتطلبان رموزًا جديدة قبل انتهاء صلاحية الرموز الحالية.
+في الشيفرة المخصصة لبيئة الإنتاج، استخدم [Microsoft Authentication Library (MSAL)](https://learn.microsoft.com/entra/identity-platform/msal-overview) أو مكتبة Azure Identity الخاصة بلغة البرمجة التي تعمل بها. إذ تخزّن هاتان المكتبتان الرموز في ذاكرة التخزين المؤقت، وتطلبان رموزًا جديدة قبل انتهاء صلاحية الرموز الحالية.
 
 ## التحقق {#verify}
 
@@ -284,13 +259,13 @@ SHOW CURRENT ROLES;
 
 | الاستعلام              | النتيجة المتوقعة                                                                                                  |
 | ---------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `SELECT currentUser()` | اسم بالصيغة `JWT::<sub>::<hash>`، حيث `<sub>` هي قيمة مطالبة `sub` في الرمز المميز                                |
-| `SHOW GRANTS`          | امتيازات الأدوار الواردة في مطالبة `roles` ضمن الرمز المميز، مثل `GRANT SELECT ON *.* TO ...` للدور `ch_readonly` |
+| `SELECT currentUser()` | اسم بالصيغة `JWT::<sub>::<hash>`، حيث `<sub>` هي قيمة مطالبة `sub` في الرمز                                |
+| `SHOW GRANTS`          | امتيازات الأدوار الواردة في مطالبة `roles` ضمن الرمز، مثل `GRANT SELECT ON *.* TO ...` للدور `ch_readonly` |
 | `SHOW CURRENT ROLES`   | لا توجد صفوف                                                                                                      |
 
-لا يمنح ClickHouse الأدوار نفسها للمستخدم المؤقت، بل يجمع امتيازات الأدوار المذكورة في الرمز المميز، ثم يأخذ تقاطعها مع امتيازات المستخدم `default`، ويمنح النتيجة للمستخدم مباشرةً. ولهذا لا يُعيد `SHOW CURRENT ROLES` أي صفوف.
+لا يمنح ClickHouse الأدوار نفسها للمستخدم المؤقت، بل يجمع امتيازات الأدوار المذكورة في الرمز، ثم يأخذ تقاطعها مع امتيازات [الحد الأقصى للصلاحيات](/ar/concepts/features/security/external-authenticators/jwt#access-rights)، ويمنح النتيجة للمستخدم مباشرةً. ولهذا لا يُعيد `SHOW CURRENT ROLES` أي صفوف.
 
-في رموز المستخدمين المميزة، يضبط Entra ID قيمة `sub` على معرّف مُبهم فريد لكل تركيبة من المستخدم والتطبيق، وهو ليس عنوان البريد الإلكتروني للمستخدم ولا معرّف الكائن (object ID) الخاص به.
+في رموز المستخدمين، يضبط Entra ID قيمة `sub` على معرّف مُبهم فريد لكل تركيبة من المستخدم والتطبيق، وهو ليس عنوان البريد الإلكتروني للمستخدم ولا معرّف الكائن (object ID) الخاص به.
 
 ## أفضل الممارسات {#best-practices}
 
@@ -314,7 +289,7 @@ SHOW CURRENT ROLES;
   </Accordion>
 
   <Accordion title="يُرفض الرمز بسبب الجمهور المستهدف" id="audience-mismatch">
-    * يجب أن تكون قيمة **الجمهور المستهدف** الخاصة بالمزوّد في ClickHouse Cloud هي معرّف العميل، لا `api://<CLIENT_ID>`.
+    * اضبط الجمهور المستهدف على معرّف العميل، لا على `api://<client-id>`. في ClickHouse Cloud، يمثّل الجمهور المستهدف الحقل **الجمهور المستهدف** الخاص بالمزوّد. أما في ClickHouse Private، فهو الإعداد `aud`.
     * تحقّق من أنك طلبت رمزًا لتطبيق ClickHouse، إذ يُعيد الأمر `az account get-access-token` بدون الخيار `--resource` رمزًا لـ Azure Resource Manager.
   </Accordion>
 
@@ -329,10 +304,10 @@ SHOW CURRENT ROLES;
   <Accordion title="تنجح المصادقة لكن الاستعلامات تفشل بالخطأ ACCESS_DENIED" id="no-privileges">
     لا يملك المستخدم المؤقت الامتيازات التي يحتاجها الاستعلام. تحقّق مما يلي:
 
-    * أن قيمة **مطالبة الأدوار** الخاصة بالمزوّد مضبوطة على `roles`.
+    * أن مطالبة الأدوار هي `roles`. في ClickHouse Cloud، يمثّل ذلك الحقل **مطالبة الأدوار** الخاص بالمزوّد. أما في ClickHouse Private، فهو الإعداد `remap_claims.roles`.
     * أن الرمز يحتوي على المطالبة `roles`، إذ تغيب هذه المطالبة عندما يكون المُستدعي مُسنَدًا إلى التطبيق دون دور تطبيق.
-    * أن كل قيمة في المطالبة `roles` تطابق دورًا موجودًا في ClickHouse على الخدمة، مع مراعاة حالة الأحرف.
-    * أن المستخدم `default` يملك الامتيازات التي منحتها للدور.
+    * أن كل قيمة في المطالبة `roles` تطابق دورًا موجودًا في ClickHouse على الخدمة أو العنقود، مع مراعاة حالة الأحرف.
+    * أن الحد الأقصى للصلاحيات يتضمّن الامتيازات التي منحتها للدور. في ClickHouse Cloud، يمثّل المستخدم `default` الحد الأقصى للصلاحيات. أما في ClickHouse Private، فهو المستخدم `permission_limit`.
 
     لعرض المطالبات الموجودة في رمز ما، فُكّ ترميز حمولته محليًا:
 
@@ -342,11 +317,11 @@ SHOW CURRENT ROLES;
   </Accordion>
 
   <Accordion title="يُرفض الرمز بعد تهيئة سياسة لمطابقة المطالبات" id="app-signing-key">
-    إذا هيّأت سياسة لمطابقة المطالبات أو مفتاح توقيع مخصصًا للتطبيق، فإن Entra ID يوقّع رموزه بمفتاح غير موجود في JWKS الخاص بالمستأجر. في هذه الحالة، اضبط **عنوان URL لمجموعة JWKS** الخاص بالمزوّد على `https://login.microsoftonline.com/<TENANT_ID>/discovery/v2.0/keys?appid=<CLIENT_ID>`.
+    إذا هيّأت سياسة لمطابقة المطالبات أو مفتاح توقيع مخصصًا للتطبيق، فإن Entra ID يوقّع رموزه بمفتاح غير موجود في JWKS الخاص بالمستأجر. في هذه الحالة، اضبط عنوان URL لمجموعة JWKS على `https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys?appid=<client-id>`. في ClickHouse Cloud، يمثّل ذلك الحقل **عنوان URL لمجموعة JWKS** الخاص بالمزوّد. أما في ClickHouse Private، فهو الإعداد `jwks.url`.
   </Accordion>
 </AccordionGroup>
 
 ## موارد ذات صلة {#related}
 
-* [إعداد المصادقة باستخدام JWT](/ar/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup): إضافة موفّري JWT وتحديثهم وإزالتهم في وحدة تحكم ClickHouse Cloud.
-* [المصادقة باستخدام JWT](/ar/concepts/features/security/external-authenticators/jwt): مطالبات الرمز المميز، والمستخدمون المؤقتون، واستخدامها من جهة العميل.
+* [إعداد المصادقة باستخدام JWT](/ar/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup): إعداد المصادقة باستخدام JWT مع موفّري هوية آخرين، على ClickHouse Cloud أو ClickHouse Private.
+* [المصادقة باستخدام JWT](/ar/concepts/features/security/external-authenticators/jwt): مطالبات الرمز، والمستخدمون المؤقتون، واستخدامها من جهة العميل.
