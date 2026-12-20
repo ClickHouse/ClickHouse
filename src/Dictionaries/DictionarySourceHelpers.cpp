@@ -27,7 +27,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/filesystemHelpers.h>
 
-#include <boost/algorithm/string/predicate.hpp>
+#include <Common/StringUtils.h>
 
 #include <algorithm>
 
@@ -111,7 +111,7 @@ size_t continuationOfTypeName(const VectorWithMemoryTracking<Token> & tokens, si
     const auto is_word = [&](size_t i, std::string_view word)
     {
         return i < tokens.size() && tokens[i].type == TokenType::BareWord
-            && boost::iequals(std::string_view(tokens[i].begin, tokens[i].size()), word);
+            && equalsCaseInsensitive(std::string_view(tokens[i].begin, tokens[i].size()), word);
     };
     /// `VARYING` or `LARGE OBJECT` at `i`: the number of its tokens.
     const auto varying_or_large_object = [&](size_t i) -> size_t
@@ -161,14 +161,14 @@ bool isKeywordReservedBySQLServer(std::string_view word)
         "NOT", "NULL", "ON", "OR", "ORDER", "OUTER", "OVER", "RIGHT", "SELECT", "SOME", "THEN", "TOP", "UNION", "WHEN",
         "WHERE", "WITH"};
     for (const auto keyword : keywords)
-        if (boost::iequals(word, keyword))
+        if (equalsCaseInsensitive(word, keyword))
             return true;
     return false;
 }
 
 bool isWordAS(const Token & token)
 {
-    return token.type == TokenType::BareWord && boost::iequals(std::string_view(token.begin, token.size()), "AS");
+    return token.type == TokenType::BareWord && equalsCaseInsensitive(std::string_view(token.begin, token.size()), "AS");
 }
 
 /// Whether SQL Server can read a bare word after the token as an alias: the token ends an expression, a table or an item of
@@ -185,8 +185,8 @@ bool endsExpression(const Token & token)
         case TokenType::BareWord:
         {
             const std::string_view word(token.begin, token.size());
-            return !isKeywordReservedBySQLServer(word) || boost::iequals(word, "NULL") || boost::iequals(word, "END")
-                || boost::iequals(word, "ASC") || boost::iequals(word, "DESC");
+            return !isKeywordReservedBySQLServer(word) || equalsCaseInsensitive(word, "NULL") || equalsCaseInsensitive(word, "END")
+                || equalsCaseInsensitive(word, "ASC") || equalsCaseInsensitive(word, "DESC");
         }
         default:
             return false;
@@ -363,7 +363,7 @@ void checkExternalDictionaryODBCQueryIsUnambiguous(const String & query, const S
     /// part of the type: the query is parsed by ClickHouse above, and none of these words starts a statement. The word after
     /// the type is checked.
     const auto is_word = [&](size_t i, std::string_view word)
-    { return tokens[i].type == TokenType::BareWord && boost::iequals(std::string_view(tokens[i].begin, tokens[i].size()), word); };
+    { return tokens[i].type == TokenType::BareWord && equalsCaseInsensitive(std::string_view(tokens[i].begin, tokens[i].size()), word); };
     const auto ends_top = [&](size_t i)
     {
         return (i >= 1 && tokens[i].type == TokenType::Number && is_word(i - 1, "TOP"))
