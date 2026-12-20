@@ -27,6 +27,13 @@ headers "http_wait_end_of_query=1&send_progress_in_http_headers=0" \
     "SELECT count() FROM remote('127.0.0.1', remote('127.0.0.1:1,127.0.0.1', system.one)) SETTINGS skip_unavailable_shards = 1, prefer_localhost_replica = 0 FORMAT Null" \
     | grep -q '^X-ClickHouse-Skipped-Shards: 1/3' && echo 'Ok' || echo 'Fail'
 
+# A partial result is not stored in the query result cache: a second run is executed again and reports the skip too
+CACHED="$QUERY, use_query_cache = 1, query_cache_system_table_handling = 'save', query_cache_tag = 'skipped_shards'"
+for attempt in 1 2; do
+    headers "http_wait_end_of_query=1&send_progress_in_http_headers=0" "$CACHED FORMAT Null" | grep -q '^X-ClickHouse-Skipped-Shards: 1/2' && echo 'Ok' || echo 'Fail'
+done
+${CLICKHOUSE_CLIENT} --send_logs_level=fatal -q "SELECT count() FROM system.query_cache WHERE tag = 'skipped_shards'" | grep -q '^0$' && echo 'Ok' || echo 'Fail'
+
 # No shard was skipped, no header
 headers "send_progress_in_http_headers=0" "SELECT count() FROM system.one FORMAT Null" | grep -qi '^X-ClickHouse-Skipped-Shards:' && echo 'Fail' || echo 'Ok'
 

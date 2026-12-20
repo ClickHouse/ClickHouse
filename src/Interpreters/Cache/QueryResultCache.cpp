@@ -7,6 +7,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InDepthNodeVisitor.h>
+#include <Interpreters/ProcessList.h>
 #include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTCreateFunctionWithDriverQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -740,7 +741,8 @@ QueryResultCacheWriter::QueryResultCacheWriter(
     bool squash_partial_results_,
     size_t max_block_size_,
     bool write_to_memory_cache_,
-    QueryResultCacheOnDiskPtr on_disk_cache_)
+    QueryResultCacheOnDiskPtr on_disk_cache_,
+    std::weak_ptr<QueryStatus> query_status_)
     : cache(cache_)
     , key(key_)
     , max_entry_size_in_bytes(max_entry_size_in_bytes_)
@@ -750,6 +752,7 @@ QueryResultCacheWriter::QueryResultCacheWriter(
     , max_block_size(max_block_size_)
     , write_to_memory_cache(write_to_memory_cache_)
     , on_disk_cache(on_disk_cache_)
+    , query_status(std::move(query_status_))
 {
     if (!write_to_memory_cache)
         skip_memory_insert = true;
@@ -783,6 +786,7 @@ QueryResultCacheWriter::QueryResultCacheWriter(const QueryResultCacheWriter & ot
     , max_block_size(other.max_block_size)
     , write_to_memory_cache(other.write_to_memory_cache)
     , on_disk_cache(other.on_disk_cache)
+    , query_status(other.query_status)
     , skip_memory_insert(other.skip_memory_insert)
     , skip_disk_insert(other.skip_disk_insert)
     /// The copy also inherits the original's early-skip decision. `skip_insert` is set in the
@@ -866,6 +870,12 @@ void QueryResultCacheWriter::finalizeWrite()
     if (result_is_incomplete)
     {
         LOG_TRACE(logger, "Skipped insert because the query result is incomplete (a consumer stopped reading it before the end), query: {}", doubleQuoteString(key.query_string));
+        return;
+    }
+
+    if (auto status = query_status.lock(); status && status->getSkippedShards() > 0)
+    {
+        LOG_TRACE(logger, "Skipped insert because the query skipped {} of the {} shards it expected, query: {}", status->getSkippedShards(), status->getShards(), doubleQuoteString(key.query_string));
         return;
     }
 
@@ -1253,6 +1263,7 @@ QueryResultCacheWriter QueryResultCache::createWriter(
     size_t max_block_size,
     size_t max_query_result_cache_size_in_bytes_quota,
     size_t max_query_result_cache_entries_quota,
+    std::weak_ptr<QueryStatus> query_status,
     bool write_to_memory_cache,
     QueryResultCacheOnDiskPtr on_disk_cache)
 {
@@ -1273,7 +1284,7 @@ QueryResultCacheWriter QueryResultCache::createWriter(
     }
     return QueryResultCacheWriter(
         cache, key, max_entry_size_in_bytes_copy, max_entry_size_in_rows_copy, min_query_runtime, squash_partial_results, max_block_size,
-        write_to_memory_cache, on_disk_cache);
+        write_to_memory_cache, on_disk_cache, std::move(query_status));
 }
 
 void QueryResultCache::clear(const std::optional<String> & tag)

@@ -637,6 +637,7 @@ static void addStreamInQueryResultCacheStepIfNeeded(
                         settings[Setting::max_block_size],
                         settings[Setting::query_cache_max_size_in_bytes],
                         settings[Setting::query_cache_max_entries],
+                        query_context->getProcessListElementSafe(),
                         write_to_memory_cache,
                         write_to_on_disk_cache));
 

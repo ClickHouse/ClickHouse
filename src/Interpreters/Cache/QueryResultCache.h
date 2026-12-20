@@ -18,6 +18,7 @@ namespace DB
 {
 
 struct Settings;
+class QueryStatus;
 
 class QueryResultCacheWriter;
 class QueryResultCacheReader;
@@ -196,6 +197,7 @@ public:
         size_t max_block_size,
         size_t max_query_result_cache_size_in_bytes_quota,
         size_t max_query_result_cache_entries_quota,
+        std::weak_ptr<QueryStatus> query_status,
         bool write_to_memory_cache = true,
         QueryResultCacheOnDiskPtr on_disk_cache = nullptr);
 
@@ -281,6 +283,7 @@ private:
     const size_t max_block_size;
     const bool write_to_memory_cache; /// if false, the result is written only to the on-disk cache
     const QueryResultCacheOnDiskPtr on_disk_cache; /// nullptr if the result is not written to the on-disk cache
+    const std::weak_ptr<QueryStatus> query_status; /// the query the result belongs to, see finalizeWrite()
     Cache::MappedPtr query_result TSA_GUARDED_BY(mutex) = std::make_shared<QueryResultCache::Entry>();
     bool skip_memory_insert = false; /// (set in the ctor, then accessed only in finalizeWrite)
     bool skip_disk_insert = false; /// (set in the ctor, then accessed only in finalizeWrite)
@@ -298,7 +301,8 @@ private:
         bool squash_partial_results_,
         size_t max_block_size_,
         bool write_to_memory_cache_,
-        QueryResultCacheOnDiskPtr on_disk_cache_);
+        QueryResultCacheOnDiskPtr on_disk_cache_,
+        std::weak_ptr<QueryStatus> query_status_);
 
     friend class QueryResultCache; /// for createWriter()
 };
