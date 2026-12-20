@@ -44,6 +44,7 @@ do
         $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
         # The tasks are queries of their own, `<id>::<task>`, with the query as their initial query. A dispatched task's row
         # has the worker's default database, so the tasks are found through the query's own row.
+        # The log tables are read without a distributed plan: a merge of their parts during such a read fails it.
         $CLICKHOUSE_CLIENT --query "
             SELECT if(quota.1 > 0 AND quota.1 <= tasks.1 AND quota.2 > 0 AND quota.2 <= tasks.2 AND initiator.2 = quota.1,
                 'charged what the tasks read', format('charged {}, the query reports {}, the tasks read {}',
@@ -59,7 +60,8 @@ do
                         WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
                             AND type IN ('QueryFinish', 'ExceptionWhileProcessing') AND query_id LIKE '%::%'
                             AND initial_query_id = initiator.1) AS tasks
-            )"
+            )
+            SETTINGS make_distributed_plan = 0"
         $CLICKHOUSE_CLIENT --query "DROP QUOTA $quota"
     done
 done

@@ -33,6 +33,7 @@ function check_charged()
     $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
     # The tasks are queries of their own, `<id>::<task>`, with the query as their initial query. A dispatched task's row has
     # the worker's default database, so the tasks are found through the query's own row.
+    # The log tables are read without a distributed plan: a merge of their parts during such a read fails it.
     $CLICKHOUSE_CLIENT --query "
         SELECT if(quota.1 = tasks.1 AND quota.2 = tasks.2 AND tasks.1 >= 100000,
             'charged what the tasks read', format('charged {}, the tasks read {}', toString(quota), toString(tasks)))
@@ -45,7 +46,8 @@ function check_charged()
                         AND query_id LIKE '%::%' AND initial_query_id IN (
                         SELECT query_id FROM system.query_log
                         WHERE event_date >= yesterday() AND current_database = currentDatabase() AND query_id = '$2')) AS tasks
-        )"
+        )
+        SETTINGS make_distributed_plan = 0"
     $CLICKHOUSE_CLIENT --query "DROP QUOTA $quota"
 }
 
