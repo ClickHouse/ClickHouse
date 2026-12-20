@@ -345,7 +345,7 @@ public:
         cancel_error_code.store(error_code, std::memory_order_relaxed);
     }
 
-    int getCancelErrorCode() const noexcept
+    [[nodiscard]] int getCancelErrorCode() const noexcept
     {
         return cancel_error_code.load(std::memory_order_relaxed);
     }

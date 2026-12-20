@@ -165,7 +165,7 @@ public:
     /// Request an asynchronous jemalloc dirty-page purge (no-op without jemalloc).
     void triggerPurge();
 
-    uint64_t getPeriodMs() const noexcept { return rss_update_period_ms; }
+    [[nodiscard]] uint64_t getPeriodMs() const noexcept { return rss_update_period_ms; }
 
     MemoryUsageSource getSource();
 

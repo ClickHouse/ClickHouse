@@ -37,7 +37,7 @@ struct MemoryPressureDecision
     Int64 fallback_min_query_memory_bytes = 0;
 };
 
-MemoryPressureDecision computeMemoryPressureDecision(
+[[nodiscard]] MemoryPressureDecision computeMemoryPressureDecision(
     Int64 resident_bytes,
     Int64 hard_limit_bytes,
     Int64 physical_limit_bytes,
@@ -72,13 +72,13 @@ public:
     /// Hot-reload the threshold ratio (`0.0` disables and stops the worker thread; `(0.0, 1.0]` enables).
     void setThresholdRatio(double ratio);
 
-    double getThresholdRatio() const noexcept
+    [[nodiscard]] double getThresholdRatio() const noexcept
     {
         return threshold_ratio.load(std::memory_order_relaxed);
     }
 
     /// Live active threshold ratio of the server's `MemoryPressureKiller` for `system.server_settings`.
-    static double getActiveThresholdRatio() noexcept;
+    [[nodiscard]] static double getActiveThresholdRatio() noexcept;
 
     /// Idempotently unregister from `MemoryWorker` and join the worker thread.
     /// Must be called during server shutdown before `ProcessList::killAllQueries` and context teardown.

@@ -112,7 +112,7 @@ public:
             parent.waitIfNeed(value.first, wait_time);
         }
 
-        Priority getPriority() const noexcept
+        [[nodiscard]] Priority getPriority() const noexcept
         {
             return value.first;
         }
