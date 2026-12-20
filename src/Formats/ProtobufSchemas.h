@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include <base/types.h>
 #include <boost/noncopyable.hpp>
+#include <Common/ListWithMemoryTracking.h>
 #include <Common/SipHash.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
@@ -17,6 +18,7 @@ namespace google
 namespace protobuf
 {
     class Descriptor;
+    class FileDescriptor;
 }
 }
 
@@ -26,6 +28,10 @@ class FormatSchemaInfo;
 
 /** Keeps google protobuf schemas parsed from files.
   * This class is used to handle the "Protobuf" input/output formats.
+  *
+  * Every distinct schema file gets its own importer, and a schema given in the `format_schema` setting
+  * is a distinct file for every distinct text, so the number of importers is bounded: the least recently
+  * used one is evicted when there are more than `max_entries`. A schema that fails to compile is not kept.
   */
 class ProtobufSchemas : private boost::noncopyable
 {
@@ -61,6 +67,9 @@ public:
     // Clear cached protobuf schemas
     void clear();
 
+    /// The maximum number of cached importers, 0 means no limit.
+    void setMaxEntries(size_t max_entries_);
+
     class ImporterWithSourceTree;
     struct DescriptorHolder
     {
@@ -85,6 +94,8 @@ public:
     getMessageTypeForFormatSchema(const FormatSchemaInfo & info, WithEnvelope with_envelope, const String & google_protos_path);
 
 private:
+    ProtobufSchemas();
+
     struct ImporterKey
     {
         String schema_directory;
@@ -106,7 +117,20 @@ private:
         }
     };
 
-    UnorderedMapWithMemoryTracking<ImporterKey, std::shared_ptr<ImporterWithSourceTree>, ImporterKeyHash> importers;
+    struct Entry
+    {
+        std::shared_ptr<ImporterWithSourceTree> importer;
+        const google::protobuf::FileDescriptor * file_descriptor;
+        /// The position of the key in `lru`.
+        ListWithMemoryTracking<ImporterKey>::iterator lru_position;
+    };
+
+    void evictIfNeeded(std::lock_guard<std::mutex> & lock);
+
+    /// Keys from the most to the least recently used.
+    ListWithMemoryTracking<ImporterKey> lru;
+    UnorderedMapWithMemoryTracking<ImporterKey, Entry, ImporterKeyHash> importers;
+    size_t max_entries;
     std::mutex mutex;
 };
 
