@@ -28,6 +28,7 @@
 #include <DataTypes/Serializations/SerializationQBit.h>
 
 #include <Core/AccurateComparison.h>
+#include <Core/DecimalScaleBounds.h>
 
 #include <Functions/DateTimeTransforms.h>
 
@@ -300,6 +301,22 @@ bool isDateTime64TicksSourceFieldType(Field::Types::Which which)
     }
 }
 
+bool isWideIntegerFieldType(Field::Types::Which which)
+{
+    switch (which)
+    {
+        case Field::Types::UInt128:
+        case Field::Types::Int128:
+        case Field::Types::UInt256:
+        case Field::Types::Int256:
+        case Field::Types::UInt512:
+        case Field::Types::Int512:
+            return true;
+        default:
+            return false;
+    }
+}
+
 /// `value` as an `Int64`, or nullopt when it is outside the `Int64` range.
 template <typename T>
 std::optional<Int64> int64FromInteger(const T & value)
@@ -334,7 +351,7 @@ std::optional<Int64> ticksFromDecimalField(const DecimalField<DecimalType> & fro
             return std::nullopt;
         ticks = value / divisor;
     }
-    else if (common::mulOverflow(value, multiplier_to / scale_multiplier_from, ticks))
+    else if (DecimalScaleBounds<Wide>(multiplier_to / scale_multiplier_from).mulOverflow(value, ticks))
     {
         return std::nullopt;
     }
@@ -601,7 +618,7 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
     if (const auto * array = typeid_cast<const DataTypeArray *>(type.get()))
     {
         auto nested = widenIntegerElements(array->getNestedType(), carrier);
-        return nested ? std::make_shared<DataTypeArray>(nested) : nullptr;
+        return nested ? make_intrusive<DataTypeArray>(nested) : nullptr;
     }
 
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(type.get()))
@@ -618,8 +635,8 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
         }
         if (!widened)
             return nullptr;
-        return tuple->hasExplicitNames() ? std::make_shared<DataTypeTuple>(elements, tuple->getElementNames())
-                                         : std::make_shared<DataTypeTuple>(elements);
+        return tuple->hasExplicitNames() ? make_intrusive<DataTypeTuple>(elements, tuple->getElementNames())
+                                         : make_intrusive<DataTypeTuple>(elements);
     }
 
     if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
@@ -628,7 +645,7 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
         auto value = widenIntegerElements(map->getValueType(), carrier);
         if (!key && !value)
             return nullptr;
-        return std::make_shared<DataTypeMap>(key ? key : map->getKeyType(), value ? value : map->getValueType());
+        return make_intrusive<DataTypeMap>(key ? key : map->getKeyType(), value ? value : map->getValueType());
     }
 
     const WhichDataType which(type);
@@ -643,8 +660,8 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
         || (carrier == WideIntegerCarrier::SignedExceptUInt256 && !which.isUInt256())
         || (carrier == WideIntegerCarrier::SameSignedness && which.isInt());
     if (to_signed)
-        return which.isInt256() ? nullptr : std::make_shared<DataTypeInt256>();
-    return which.isUInt256() ? nullptr : std::make_shared<DataTypeUInt256>();
+        return which.isInt256() ? nullptr : make_intrusive<DataTypeInt256>();
+    return which.isUInt256() ? nullptr : make_intrusive<DataTypeUInt256>();
 }
 
 }
@@ -1142,20 +1159,42 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             return dynamic_cast<const IDataTypeEnum &>(type).castToValue(src);
         }
 
-        if (which_type.isDate() && src.getType() == Field::Types::UInt64)
+        if (which_type.isEnum() && isWideIntegerFieldType(src.getType()))
+        {
+            /// Enum values fit `Int64`, so a wider integer is checked as the same `Int64` value.
+            Field narrowed = convertNumericType<Int64>(src, type, strict, convert_inexact_floats);
+            if (narrowed.isNull())
+                return {};
+            return dynamic_cast<const IDataTypeEnum &>(type).castToValue(narrowed);
+        }
+
+        if (which_type.isDate() && (src.getType() == Field::Types::UInt64 || isWideIntegerFieldType(src.getType())))
         {
             /// Date is UInt16 under the hood; range-check so out-of-range integers
             /// don't get silently truncated by the Date serializer downstream.
             return convertNumericType<UInt16>(src, type, strict, convert_inexact_floats);
         }
 
-        if (which_type.isDateTime() && src.getType() == Field::Types::UInt64)
+        /// `Int64` is not accepted: it is also the `Field` of a `Date32` or `Time` value, which is not a number of seconds since the epoch.
+        if (which_type.isDateTime() && (src.getType() == Field::Types::UInt64 || isWideIntegerFieldType(src.getType())))
         {
             /// `DateTime` stores `UInt32` under the hood, so `UInt64` is the canonical `Field` type,
             /// but only a value that fits `UInt32` is representable: range-check it, or the column
             /// insertion downstream truncates it modulo 2^32 and an exact `IN` constant matches an
             /// unrelated row - `dt IN (toUInt64(4294967296))` matched the epoch row.
             return convertNumericType<UInt32>(src, type, strict, convert_inexact_floats);
+        }
+
+        if (which_type.isTime() && isWideIntegerFieldType(src.getType()))
+        {
+            /// A `Time` value is within `[-MAX_TIME_TIMESTAMP, MAX_TIME_TIMESTAMP]` seconds.
+            Field converted = convertNumericType<Int32>(src, type, strict, convert_inexact_floats);
+            if (converted.isNull())
+                return {};
+            const Int64 seconds = converted.safeGet<Int64>();
+            if (seconds < -static_cast<Int64>(MAX_TIME_TIMESTAMP) || seconds > static_cast<Int64>(MAX_TIME_TIMESTAMP))
+                return {};
+            return converted;
         }
 
         if (which_type.isTime() && (src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::Int64))
@@ -1166,7 +1205,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             return convertNumericType<Int32>(src, type, strict, convert_inexact_floats);
         }
 
-        if (which_type.isDate32() && (src.getType() == Field::Types::Int64 || src.getType() == Field::Types::UInt64))
+        if (which_type.isDate32()
+            && (src.getType() == Field::Types::Int64 || src.getType() == Field::Types::UInt64 || isWideIntegerFieldType(src.getType())))
         {
             /// `Date32` stores an `Int32` day number under the hood (the canonical `Field` type is `Int64`),
             /// but only `[DATE_LUT_MIN_EXTEND_DAY_NUM, DATE_LUT_MAX_EXTEND_DAY_NUM]` = `[0000-01-01, 9999-12-31]`
@@ -1227,7 +1267,10 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             /// Already in needed type.
             return src;
         }
-        if (which_type.isIPv4() && src.getType() == Field::Types::UInt64)
+        /// `IPv4` is compared only with unsigned integers.
+        if (which_type.isIPv4()
+            && (src.getType() == Field::Types::UInt64 || src.getType() == Field::Types::UInt128 || src.getType() == Field::Types::UInt256
+                || src.getType() == Field::Types::UInt512))
         {
             /// Convert through UInt32, which is the underlying type for native IPv4.
             Field converted = convertNumericType<UInt32>(src, type, strict, convert_inexact_floats);

@@ -33,9 +33,11 @@ Valores posibles:
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.10"},{"label": "0"},{"label": "Nueva configuración experimental"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.10"},{"label": "0"},{"label": "Nuevo parámetro de configuración experimental"}]}]} />
 
 Reescribe expresiones como &#39;x IN subquery&#39; como JOIN. Esto puede resultar útil para optimizar toda la consulta mediante la reordenación de JOIN.
+
+De este modo, la subconsulta pasa a formar parte del plan de consulta como si fuera una tabla unida: el `IN` no interviene en el análisis de la clave primaria ni en la lectura en orden, y no se conserva el orden de las filas.
 
 ## rewrite_intersect_except_distinct_to_join {#rewrite_intersect_except_distinct_to_join}
 

@@ -111,6 +111,8 @@ private:
         struct UnpackedArray
         {
             bool is_const = false;
+            bool is_nullable = false;
+            /// Empty if the elements are not `Nullable` or have no NULLs.
             std::optional<NullMapView> null_map;
             std::optional<NullMapView> overflow_mask;
             std::optional<ColumnArray::ColumnOffsets::ContainerView> offsets;
@@ -234,22 +236,22 @@ DataTypePtr FunctionArrayIntersect::getReturnTypeImpl(const DataTypes & argument
 
     // If any DataTypeNothing in ArrayModeIntersect or all arrays are DataTypeNothing
     if (has_nothing || (nested_types.empty() && !has_only_null))
-        result_type = std::make_shared<DataTypeNothing>();
+        result_type = make_intrusive<DataTypeNothing>();
     else if (mode == ArraySetMode::Intersect)
     {
         if (nested_types.empty())
-            result_type = makeNullable(std::make_shared<DataTypeNothing>());
+            result_type = makeNullable(make_intrusive<DataTypeNothing>());
         else
             result_type = getMostSubtype(nested_types, true);
 
         /// Only `NULL` can be common with an array of `NULL`s, and the other arguments' common type may not hold it.
         if (has_only_null && !canContainNull(*result_type))
-            result_type = std::make_shared<DataTypeNothing>();
+            result_type = make_intrusive<DataTypeNothing>();
     }
     else
         result_type = getLeastSupertype(nested_types);
 
-    return std::make_shared<DataTypeArray>(result_type);
+    return make_intrusive<DataTypeArray>(result_type);
 }
 
 ColumnPtr FunctionArrayIntersect::castRemoveNullable(const ColumnPtr & column, const DataTypePtr & data_type) const
@@ -261,7 +263,7 @@ ColumnPtr FunctionArrayIntersect::castRemoveNullable(const ColumnPtr & column, c
         if (nullable_type)
         {
             auto cast_column = castRemoveNullable(nested, nullable_type->getNestedType());
-            return ColumnNullable::create(cast_column, column_nullable->getNullMapColumnPtr());
+            return ColumnNullable::create(cast_column, column_nullable->tryGetNullMapColumnPtr());
         }
         return castRemoveNullable(nested, data_type);
     }
@@ -329,7 +331,7 @@ FunctionArrayIntersect::CastArgumentsResult FunctionArrayIntersect::castColumns(
     if (is_numeric_or_string)
     {
         auto type_nullable_nested = makeNullable(type_nested);
-        nullable_return_type = std::make_shared<DataTypeArray>(type_nullable_nested);
+        nullable_return_type = make_intrusive<DataTypeArray>(type_nullable_nested);
     }
 
     const bool nested_is_nullable = type_nested->isNullable();
@@ -427,7 +429,8 @@ FunctionArrayIntersect::UnpackedArrays FunctionArrayIntersect::prepareArrays(
 
             if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(arg.nested_column))
             {
-                arg.null_map = column_nullable->getNullMapData();
+                arg.is_nullable = true;
+                arg.null_map = column_nullable->tryGetNullMapData();
                 arg.nested_column = &column_nullable->getNestedColumn();
             }
 
@@ -648,7 +651,7 @@ ColumnPtr FunctionArrayIntersect::execute(const UnpackedArrays & arrays, Mutable
         if (!columns.back())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected array type for function arrayIntersect");
 
-        if (arg.null_map)
+        if (arg.is_nullable)
             has_nullable = true;
     }
 

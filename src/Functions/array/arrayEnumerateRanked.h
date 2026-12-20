@@ -117,9 +117,9 @@ public:
 
         /// Return type is the array of the depth as the maximum effective depth of arguments, containing UInt32.
 
-        DataTypePtr type = std::make_shared<DataTypeUInt32>();
+        DataTypePtr type = make_intrusive<DataTypeUInt32>();
         for (DepthType i = 0; i < arrays_depths.max_array_depth; ++i)
-            type = std::make_shared<DataTypeArray>(type);
+            type = make_intrusive<DataTypeArray>(type);
 
         return type;
     }

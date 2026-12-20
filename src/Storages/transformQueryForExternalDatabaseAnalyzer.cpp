@@ -147,8 +147,8 @@ std::optional<ColumnWithTypeAndName> renderEnumLeaves(const ColumnPtr & column, 
             types.push_back(element->type);
         }
         DataTypePtr result_type = tuple_type->hasExplicitNames()
-            ? std::make_shared<DataTypeTuple>(types, tuple_type->getElementNames())
-            : std::make_shared<DataTypeTuple>(types);
+            ? make_intrusive<DataTypeTuple>(types, tuple_type->getElementNames())
+            : make_intrusive<DataTypeTuple>(types);
         return ColumnWithTypeAndName{ColumnTuple::create(std::move(columns)), result_type, ""};
     }
 
@@ -156,8 +156,8 @@ std::optional<ColumnWithTypeAndName> renderEnumLeaves(const ColumnPtr & column, 
         return {};
 
     DataTypePtr result_type = isStringOrFixedString(operand_value_type)
-        ? DataTypePtr(std::make_shared<DataTypeString>())
-        : DataTypePtr(std::make_shared<DataTypeInt64>());
+        ? DataTypePtr(make_intrusive<DataTypeString>())
+        : DataTypePtr(make_intrusive<DataTypeInt64>());
     auto result = convertColumnToTypeOrNull(*value->column, value->type, result_type);
     if (!result)
         return {};
@@ -300,19 +300,19 @@ private:
 
         const WhichDataType which(type);
         if (which.isDateTime() || which.isDateTime64())
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         if (which.isNullable())
             return makeNullable(replaceDateTimesWithStrings(assert_cast<const DataTypeNullable &>(*type).getNestedType()));
         if (which.isLowCardinality())
             return replaceDateTimesWithStrings(assert_cast<const DataTypeLowCardinality &>(*type).getDictionaryType());
         if (which.isArray())
-            return std::make_shared<DataTypeArray>(replaceDateTimesWithStrings(assert_cast<const DataTypeArray &>(*type).getNestedType()));
+            return make_intrusive<DataTypeArray>(replaceDateTimesWithStrings(assert_cast<const DataTypeArray &>(*type).getNestedType()));
         if (which.isTuple())
         {
             DataTypes elements;
             for (const auto & element : assert_cast<const DataTypeTuple &>(*type).getElements())
                 elements.push_back(replaceDateTimesWithStrings(element));
-            return std::make_shared<DataTypeTuple>(std::move(elements));
+            return make_intrusive<DataTypeTuple>(std::move(elements));
         }
         return type;
     }
@@ -333,9 +333,9 @@ private:
         {
             DataTypePtr utc_type;
             if (which.isDateTime())
-                utc_type = std::make_shared<DataTypeDateTime>("UTC");
+                utc_type = make_intrusive<DataTypeDateTime>("UTC");
             else
-                utc_type = std::make_shared<DataTypeDateTime64>(assert_cast<const DataTypeDateTime64 &>(*type).getScale(), "UTC");
+                utc_type = make_intrusive<DataTypeDateTime64>(assert_cast<const DataTypeDateTime64 &>(*type).getScale(), "UTC");
 
             auto column = utc_type->createColumnConst(1, value);
             WriteBufferFromOwnString out;
@@ -433,11 +433,11 @@ private:
                 return nullptr;
             if (isFixedString(removeLowCardinalityAndNullable(key_type)))
             {
-                DataTypePtr string_type = std::make_shared<DataTypeString>();
+                DataTypePtr string_type = make_intrusive<DataTypeString>();
                 key_type = removeLowCardinality(key_type)->isNullable() ? makeNullable(string_type) : string_type;
             }
         }
-        DataTypePtr set_lhs_type = lhs_tuple_type ? std::make_shared<DataTypeTuple>(key_types) : key_types.front();
+        DataTypePtr set_lhs_type = lhs_tuple_type ? make_intrusive<DataTypeTuple>(key_types) : key_types.front();
 
         bool has_string_key = std::ranges::any_of(key_types, [](const auto & key_type) { return isString(removeLowCardinalityAndNullable(key_type)); });
         if (!holdsEnumValue(constant_node->getColumn()->getDataColumnPtr(), constant_node->getResultType())

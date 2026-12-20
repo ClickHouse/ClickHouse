@@ -2,6 +2,7 @@
 
 #include <Columns/ColumnNullable.h>
 #include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/isValidUTF8.h>
 #include <Common/NamedCollections/NamedCollections.h>
 #include <Common/RemoteHostFilter.h>
@@ -915,8 +916,8 @@ StorageMSSQL::StorageMSSQL(
 VirtualColumnsDescription StorageMSSQL::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -1055,7 +1056,7 @@ StorageMSSQL::Configuration StorageMSSQL::getConfiguration(
     Configuration configuration;
 
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
-            engine_args, context, /* throw_unknown_collection= */ true, /* complex_args= */ nullptr, table_id, settings_ast))
+            engine_args, context, mysqlPostgreSQLSecretArguments(4), /* throw_unknown_collection= */ true, /* complex_args= */ nullptr, table_id, settings_ast))
     {
         /// A collection is found, so the first argument is its name.
         configuration.named_collection_name = engine_args.front()->as<ASTIdentifier &>().name();

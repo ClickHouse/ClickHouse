@@ -70,13 +70,13 @@ private:
 
         /// Integers are converted to Float64.
         if (Impl::always_returns_float64 || !isNativeFloat(argument))
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
         return argument;
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return Impl::always_returns_float64 ? std::make_shared<DataTypeFloat64>() : nullptr;
+        return Impl::always_returns_float64 ? make_intrusive<DataTypeFloat64>() : nullptr;
     }
 
     template <typename T, typename ReturnType>
