@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Storages/Distributed/DistributedAsyncInsertBatch.h>
 #include <Storages/Distributed/DistributedAsyncInsertHeader.h>
 #include <Storages/Distributed/DistributedAsyncInsertHelpers.h>
@@ -26,8 +27,10 @@
 #include <Common/formatReadable.h>
 #include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
+#include <base/scope_guard.h>
 #include <Compression/CheckingCompressedReadBuffer.h>
 #include <IO/Operators.h>
+#include <IO/ReadHelpers.h>
 #include <filesystem>
 
 
@@ -122,14 +125,14 @@ DistributedAsyncInsertDirectoryQueue::DistributedAsyncInsertDirectoryQueue(
     const std::string & relative_path_,
     ConnectionPoolWithFailoverPtr pool_,
     ActionBlocker & monitor_blocker_,
-    BackgroundSchedulePool & bg_pool)
+    const BackgroundSchedulePoolPtr & bg_pool)
     : storage(storage_)
     , pool(std::move(pool_))
     , disk(disk_)
     , relative_path(relative_path_)
-    , path(fs::path(disk->getPath()) / relative_path / "")
-    , broken_relative_path(fs::path(relative_path) / "broken")
-    , broken_path(fs::path(path) / "broken" / "")
+    , path(pathToGenericString(pathFromString(disk->getPath()) / pathFromString(relative_path) / ""))
+    , broken_relative_path(pathToGenericString(pathFromString(relative_path) / "broken"))
+    , broken_path(pathToGenericString(pathFromString(path) / "broken" / ""))
     , should_batch_inserts(storage.getDistributedSettingsRef()[DistributedSetting::background_insert_batch])
     , split_batch_on_failure(storage.getDistributedSettingsRef()[DistributedSetting::background_insert_split_batch_on_failure])
     , dir_fsync(storage.getDistributedSettingsRef()[DistributedSetting::fsync_directories])
@@ -147,11 +150,11 @@ DistributedAsyncInsertDirectoryQueue::DistributedAsyncInsertDirectoryQueue(
     , metric_broken_bytes(CurrentMetrics::BrokenDistributedBytesToInsert, 0)
     , metric_broken_files(CurrentMetrics::BrokenDistributedFilesToInsert, 0)
 {
-    fs::create_directory(broken_path);
+    fs::create_directory(pathFromString(broken_path));
 
     initializeFilesFromDisk();
 
-    task_handle = bg_pool.createTask(storage.getStorageID(), getLoggerName() + "/Bg", [this]{ run(); });
+    task_handle = bg_pool->createTask(storage.getStorageID(), getLoggerName() + "/Bg", [this]{ run(); });
     task_handle->activateAndSchedule();
 }
 
@@ -185,7 +188,7 @@ void DistributedAsyncInsertDirectoryQueue::shutdownAndDropAllData()
     }
 
     auto dir_sync_guard = getDirectorySyncGuard(relative_path);
-    fs::remove_all(path);
+    fs::remove_all(pathFromString(path));
 }
 
 void DistributedAsyncInsertDirectoryQueue::shutdownWithoutFlush()
@@ -197,6 +200,32 @@ void DistributedAsyncInsertDirectoryQueue::shutdownWithoutFlush()
     task_handle->deactivate();
 }
 
+std::chrono::milliseconds DistributedAsyncInsertDirectoryQueue::calculateSleepTime(
+    std::chrono::milliseconds default_sleep_time,
+    std::chrono::milliseconds max_sleep_time,
+    size_t error_count)
+{
+    if (default_sleep_time.count() <= 0)
+        return std::min(default_sleep_time, max_sleep_time);
+
+    const UInt64 q = doubleToUInt64(std::exp2(error_count));
+    /// Clamp before multiplying: default_sleep_time * q can overflow for large error_count.
+    if (q > static_cast<UInt64>(max_sleep_time.count() / default_sleep_time.count()))
+        return max_sleep_time;
+
+    return std::min(std::chrono::milliseconds(default_sleep_time.count() * static_cast<Int64>(q)), max_sleep_time);
+}
+
+void DistributedAsyncInsertDirectoryQueue::updateSleepTime()
+{
+    size_t error_count = 0;
+    {
+        std::lock_guard status_lock(status_mutex);
+        error_count = status.error_count;
+    }
+    sleep_time = calculateSleepTime(default_sleep_time, max_sleep_time, error_count);
+}
+
 
 void DistributedAsyncInsertDirectoryQueue::run()
 {
@@ -205,6 +234,7 @@ void DistributedAsyncInsertDirectoryQueue::run()
     std::lock_guard lock{mutex};
 
     bool do_sleep = false;
+    bool had_error = false;
     while (!pending_files.isFinished())
     {
         do_sleep = true;
@@ -220,27 +250,11 @@ void DistributedAsyncInsertDirectoryQueue::run()
                 /// No errors while processing existing files.
                 /// Let's see maybe there are more files to process.
                 do_sleep = false;
-
-                const auto now = std::chrono::system_clock::now();
-                if (now - last_decrease_time > decrease_error_count_period)
-                {
-                    std::lock_guard status_lock(status_mutex);
-
-                    status.error_count /= 2;
-                    last_decrease_time = now;
-                }
             }
             catch (...)
             {
                 tryLogCurrentException(getLoggerName().data());
-
-                UInt64 q = doubleToUInt64(std::exp2(status.error_count));
-                std::chrono::milliseconds new_sleep_time(default_sleep_time.count() * q);
-                if (new_sleep_time.count() < 0)
-                    sleep_time = max_sleep_time;
-                else
-                    sleep_time = std::min(new_sleep_time, max_sleep_time);
-
+                had_error = true;
                 do_sleep = true;
             }
         }
@@ -251,8 +265,25 @@ void DistributedAsyncInsertDirectoryQueue::run()
             break;
     }
 
+    /// Decay error_count on a non-failing, unblocked run so the backoff relaxes after recovery.
+    /// Skip on error (keep growing during an outage) and while sends are stopped (preserve backoff).
+    if (!had_error && !monitor_blocker.isCancelled())
+    {
+        const auto now = std::chrono::system_clock::now();
+        std::lock_guard status_lock(status_mutex);
+        if (now - last_decrease_time > decrease_error_count_period)
+        {
+            status.error_count /= 2;
+            last_decrease_time = now;
+        }
+    }
+
+    /// Recompute the backoff here, the only place sleep_time is used, so it tracks error_count up and down.
     if (!pending_files.isFinished() && do_sleep)
+    {
+        updateSleepTime();
         task_handle->scheduleAfter(sleep_time.count());
+    }
 }
 
 
@@ -316,7 +347,7 @@ ConnectionPoolWithFailoverPtr DistributedAsyncInsertDirectoryQueue::createPool(c
 
 bool DistributedAsyncInsertDirectoryQueue::hasPendingFiles() const
 {
-    return fs::exists(current_batch_file_path) || !current_file.empty() || !pending_files.empty();
+    return fs::exists(pathFromString(current_batch_file_path)) || !current_file.empty() || !pending_files.empty();
 }
 
 void DistributedAsyncInsertDirectoryQueue::initializeFilesFromDisk()
@@ -331,20 +362,20 @@ void DistributedAsyncInsertDirectoryQueue::initializeFilesFromDisk()
     {
         size_t bytes_count = 0;
 
-        for (fs::directory_iterator it{path}; it != end; ++it)
+        for (fs::directory_iterator it{pathFromString(path)}; it != end; ++it)
         {
             const auto & file_path = it->path();
-            const auto & base_name = file_path.stem().string();
-            if (!it->is_directory() && startsWith(fs::path(file_path).extension(), ".bin") && parse<UInt64>(base_name))
+            const String base_name = pathToGenericString(file_path.stem());
+            if (!it->is_directory() && startsWith(pathToGenericString(file_path.extension()), ".bin") && parse<UInt64>(base_name))
             {
-                if (!pending_files.push(fs::absolute(file_path).string()))
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot schedule a file '{}'", file_path.string());
+                if (!pending_files.push(pathToGenericString(fs::absolute(file_path))))
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot schedule a file '{}'", pathToGenericString(file_path));
                 bytes_count += fs::file_size(file_path);
             }
             else if (base_name != "tmp" && base_name != "broken")
             {
                 /// It is OK to log current_batch.txt here too (useful for debugging).
-                LOG_WARNING(log, "Unexpected file {} in {}", file_path.string(), path);
+                LOG_WARNING(log, "Unexpected file {} in {}", pathToGenericString(file_path), path);
             }
         }
 
@@ -362,13 +393,16 @@ void DistributedAsyncInsertDirectoryQueue::initializeFilesFromDisk()
         size_t broken_bytes_count = 0;
         size_t broken_files = 0;
 
-        for (fs::directory_iterator it{broken_path}; it != end; ++it)
+        for (fs::directory_iterator it{pathFromString(broken_path)}; it != end; ++it)
         {
             const auto & file_path = it->path();
-            if (!it->is_directory() && startsWith(fs::path(file_path).extension(), ".bin") && parse<UInt64>(file_path.stem()))
+            if (!it->is_directory() && startsWith(pathToGenericString(file_path.extension()), ".bin") && parse<UInt64>(pathToGenericString(file_path.stem())))
+            {
                 broken_bytes_count += fs::file_size(file_path);
+                broken_files++;
+            }
             else
-                LOG_WARNING(log, "Unexpected file {} in {}", file_path.string(), broken_path);
+                LOG_WARNING(log, "Unexpected file {} in {}", pathToGenericString(file_path), broken_path);
         }
 
         LOG_TRACE(log, "Broken files set to {}", broken_files);
@@ -494,8 +528,11 @@ struct DistributedAsyncInsertDirectoryQueue::BatchHeader
 
     bool operator==(const BatchHeader & other) const
     {
+        /// The whole batch is sent with the `ClientInfo` of its first file, so files that the shard would
+        /// authenticate differently must never be merged into one batch.
         return std::tie(settings, query, client_info.query_kind, client_info.client_agent, client_info.is_internal) ==
                std::tie(other.settings, other.query, other.client_info.query_kind, other.client_info.client_agent, other.client_info.is_internal) &&
+               getRemoteAuthenticationIdentity(client_info) == getRemoteAuthenticationIdentity(other.client_info) &&
                blocksHaveEqualStructure(header, other.header);
     }
 
@@ -505,6 +542,9 @@ struct DistributedAsyncInsertDirectoryQueue::BatchHeader
         {
             SipHash hash_state;
             hash_state.update(batch_header.query.data(), batch_header.query.size());
+            const auto [initial_user, initial_host] = getRemoteAuthenticationIdentity(batch_header.client_info);
+            hash_state.update(initial_user.data(), initial_user.size());
+            hash_state.update(initial_host.data(), initial_host.size());
             hash_state.update(batch_header.client_info.client_agent.data(), batch_header.client_info.client_agent.size());
             hash_state.update(batch_header.client_info.is_internal);
             batch_header.header.updateHash(hash_state);
@@ -515,12 +555,10 @@ struct DistributedAsyncInsertDirectoryQueue::BatchHeader
 
 bool DistributedAsyncInsertDirectoryQueue::addFileAndSchedule(const std::string & file_path, size_t file_size, size_t ms)
 {
-    if (!pending_files.push(fs::absolute(file_path).string()))
-    {
-        LOG_DEBUG(log, "File {} had not been scheduled, since the table had been detached", file_path);
-        return false;
-    }
+    std::string absolute_file_path = pathToGenericString(fs::absolute(pathFromString(file_path)));
 
+    /// Count the file before it is pushed: the background task can send it and uncount it in `markAsSend`
+    /// as soon as it is in the queue, which would take the counters below zero for a while.
     {
         std::lock_guard lock(status_mutex);
         metric_pending_files.add();
@@ -528,6 +566,23 @@ bool DistributedAsyncInsertDirectoryQueue::addFileAndSchedule(const std::string 
         status.bytes_count += file_size;
         ++status.files_count;
     }
+
+    /// Uncount the file if it does not get into the queue: either the queue is finished, or `push` throws.
+    scope_guard uncount_file([&]
+    {
+        std::lock_guard lock(status_mutex);
+        metric_pending_files.sub();
+        metric_pending_bytes.sub(file_size);
+        status.bytes_count -= file_size;
+        --status.files_count;
+    });
+
+    if (!pending_files.push(std::move(absolute_file_path)))
+    {
+        LOG_DEBUG(log, "File {} had not been scheduled, since the table had been detached", file_path);
+        return false;
+    }
+    uncount_file.release();
 
     return task_handle->scheduleAfter(ms, false);
 }
@@ -542,7 +597,7 @@ DistributedAsyncInsertDirectoryQueue::Status DistributedAsyncInsertDirectoryQueu
 void DistributedAsyncInsertDirectoryQueue::processFilesWithBatching(bool force, const SettingsChanges & settings_changes)
 {
     /// Possibly, we failed to send a batch on the previous iteration. Try to send exactly the same batch.
-    if (fs::exists(current_batch_file_path))
+    if (fs::exists(pathFromString(current_batch_file_path)))
     {
         LOG_DEBUG(log, "Restoring the batch");
 
@@ -552,7 +607,7 @@ void DistributedAsyncInsertDirectoryQueue::processFilesWithBatching(bool force, 
 
         /// Remove the batch info unconditionally since it is either valid and sent or broken and should be re-created from scratch.
         auto dir_sync_guard = getDirectorySyncGuard(relative_path);
-        fs::remove(current_batch_file_path);
+        fs::remove(pathFromString(current_batch_file_path));
     }
 
     std::unordered_map<BatchHeader, DistributedAsyncInsertBatch, BatchHeader::Hash> header_to_batch;
@@ -563,7 +618,7 @@ void DistributedAsyncInsertDirectoryQueue::processFilesWithBatching(bool force, 
     {
         while ((force || !monitor_blocker.isCancelled()) && !pending_files.isFinished() && pending_files.tryPop(file_path))
         {
-            if (!fs::exists(file_path))
+            if (!fs::exists(pathFromString(file_path)))
             {
                 LOG_WARNING(log, "File {} does not exist, likely due to current_batch.txt processing", file_path);
                 continue;
@@ -658,14 +713,14 @@ void DistributedAsyncInsertDirectoryQueue::processFilesWithBatching(bool force, 
 
         /// current_batch.txt will not exist if there was no send
         /// (this is the case when all batches that was pending has been marked as pending)
-        if (fs::exists(current_batch_file_path))
-            fs::remove(current_batch_file_path);
+        if (fs::exists(pathFromString(current_batch_file_path)))
+            fs::remove(pathFromString(current_batch_file_path));
     }
 }
 
 void DistributedAsyncInsertDirectoryQueue::markAsBroken(const std::string & file_path)
 {
-    const String & broken_file_path = fs::path(broken_path) / fs::path(file_path).filename();
+    const String & broken_file_path = pathToGenericString(pathFromString(broken_path) / pathFromString(file_path).filename());
 
     auto dir_sync_guard = getDirectorySyncGuard(relative_path);
     auto broken_dir_sync_guard = getDirectorySyncGuard(broken_relative_path);
@@ -673,7 +728,7 @@ void DistributedAsyncInsertDirectoryQueue::markAsBroken(const std::string & file
     {
         std::lock_guard status_lock(status_mutex);
 
-        size_t file_size = fs::file_size(file_path);
+        size_t file_size = fs::file_size(pathFromString(file_path));
 
         --status.files_count;
         status.bytes_count -= file_size;
@@ -685,13 +740,13 @@ void DistributedAsyncInsertDirectoryQueue::markAsBroken(const std::string & file
         metric_broken_bytes.add(file_size);
     }
 
-    fs::rename(file_path, broken_file_path);
+    fs::rename(pathFromString(file_path), pathFromString(broken_file_path));
     LOG_ERROR(log, "Renamed `{}` to `{}`", file_path, broken_file_path);
 }
 
 void DistributedAsyncInsertDirectoryQueue::markAsSend(const std::string & file_path)
 {
-    size_t file_size = fs::file_size(file_path);
+    size_t file_size = fs::file_size(pathFromString(file_path));
 
     {
         std::lock_guard status_lock(status_mutex);
@@ -701,7 +756,7 @@ void DistributedAsyncInsertDirectoryQueue::markAsSend(const std::string & file_p
         status.bytes_count -= file_size;
     }
 
-    fs::remove(file_path);
+    fs::remove(pathFromString(file_path));
 }
 
 SyncGuardPtr DistributedAsyncInsertDirectoryQueue::getDirectorySyncGuard(const std::string & dir_path)
@@ -724,7 +779,7 @@ void DistributedAsyncInsertDirectoryQueue::updatePath(const std::string & new_re
     {
         std::lock_guard status_lock(status_mutex);
         relative_path = new_relative_path;
-        path = fs::path(disk->getPath()) / relative_path / "";
+        path = pathToGenericString(pathFromString(disk->getPath()) / pathFromString(relative_path) / "");
     }
     current_batch_file_path = path + "current_batch.txt";
 

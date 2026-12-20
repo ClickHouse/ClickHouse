@@ -19,7 +19,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int ACCESS_ENTITY_ALREADY_EXISTS;
     extern const int BAD_ARGUMENTS;
 }
 
@@ -77,6 +76,9 @@ namespace
         {
             auto duration = query_limits.duration;
 
+            if (!query_limits.drop && duration.count() <= 0)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Quota interval duration must be positive, got {} seconds", duration.count());
+
             auto it = boost::range::find_if(quota_all_limits, [&](const Quota::Limits & x) { return x.duration == duration; });
             if (query_limits.drop)
             {
@@ -104,6 +106,7 @@ namespace
                 auto quota_type_i = static_cast<size_t>(quota_type);
                 quota_limits.max[quota_type_i] = query_limits.max[quota_type_i];
             }
+            quota_limits.profile_events_max = query_limits.profile_events_max;
         }
 
         if (override_to_roles)
@@ -120,7 +123,16 @@ BlockIO InterpreterCreateQuotaQuery::execute()
     auto & query = updated_query_ptr->as<ASTCreateQuotaQuery &>();
 
     auto & access_control = getContext()->getAccessControl();
-    getContext()->checkAccess(query.alter ? AccessType::ALTER_QUOTA : AccessType::CREATE_QUOTA);
+
+    /// `CREATE QUOTA OR REPLACE` throws away an existing quota of the same name - including which roles
+    /// it applies to - so it is a drop followed by a create and requires the privileges of both. `DROP
+    /// QUOTA` is required whether or not the quota currently exists, mirroring `REPLACE TABLE`, so that
+    /// the check does not reveal which quotas exist either.
+    AccessFlags required_access = query.alter ? AccessType::ALTER_QUOTA : AccessType::CREATE_QUOTA;
+    if (query.or_replace)
+        required_access |= AccessType::DROP_QUOTA;
+
+    getContext()->checkAccess(required_access);
 
     if (!query.cluster.empty())
     {
@@ -130,7 +142,11 @@ BlockIO InterpreterCreateQuotaQuery::execute()
 
     std::optional<RolesOrUsersSet> roles_from_query;
     if (query.roles)
+    {
         roles_from_query = RolesOrUsersSet{*query.roles, access_control, getContext()->getUserID()};
+        if (access_control.doesForbidSQLAccessEntitiesTargetingUsersConfig())
+            roles_from_query->throwIfTargetingUsersFromUsersConfig(access_control);
+    }
 
     IAccessStorage * storage = &access_control;
     MultipleAccessStorage::StoragePtr storage_ptr;
@@ -152,10 +168,12 @@ BlockIO InterpreterCreateQuotaQuery::execute()
         if (query.if_exists)
         {
             auto ids = storage->find<Quota>(query.names);
-            storage->tryUpdate(ids, update_func);
+            /// The IDs are resolved in the requested storage, but the update goes through `AccessControl`,
+            /// so a rename is checked against the names in the other storages too.
+            access_control.tryUpdate(ids, update_func);
         }
         else
-            storage->update(storage->getIDs<Quota>(query.names), update_func);
+            access_control.update(storage->getIDs<Quota>(query.names), update_func);
     }
     else
     {
@@ -167,21 +185,16 @@ BlockIO InterpreterCreateQuotaQuery::execute()
             new_quotas.emplace_back(std::move(new_quota));
         }
 
+        /// With a named storage, the check for a name collision in the other storages and the insertion
+        /// are done under one lock in `AccessControl`, so that no concurrent statement takes the name in between.
         if (!query.storage_name.empty())
-        {
-            for (const auto & name : query.names)
-            {
-                if (auto another_storage_ptr = access_control.findExcludingStorage(AccessEntityType::QUOTA, name, storage_ptr))
-                    throw Exception(ErrorCodes::ACCESS_ENTITY_ALREADY_EXISTS, "Quota {} already exists in storage {}", name, another_storage_ptr->getStorageName());
-            }
-        }
-
-        if (query.if_not_exists)
-            storage->tryInsert(new_quotas);
+            access_control.insertInto(query.storage_name, new_quotas, query.or_replace, !query.if_not_exists);
+        else if (query.if_not_exists)
+            access_control.tryInsert(new_quotas);
         else if (query.or_replace)
-            storage->insertOrReplace(new_quotas);
+            access_control.insertOrReplace(new_quotas);
         else
-            storage->insert(new_quotas);
+            access_control.insert(new_quotas);
     }
 
     return {};
