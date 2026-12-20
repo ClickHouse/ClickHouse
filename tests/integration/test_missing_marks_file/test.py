@@ -149,14 +149,20 @@ def test_query_read_path(started_cluster):
         node.query("SYSTEM DROP MARK CACHE")
 
         # The query reads only b, so the loader is asked for b's marks. The part's column statistics
-        # would answer `sum` without reading b at all, so they are not used here.
+        # would answer `sum` without reading b at all, so they are not used here. The client also
+        # asks for the server's error log lines, which it receives along with the error.
         error = node.query_and_get_error(
             f"SELECT sum(b) FROM {table}",
-            settings={"use_statistics_for_sum_avg_aggregation": 0},
+            settings={
+                "use_statistics_for_sum_avg_aggregation": 0,
+                "send_logs_level": "error",
+            },
         )
         assert_reports_missing_marks(error, part_name, removed, "b")
-        # The error reaches the client, which may be allowed to see only b, so it must not name a.
-        assert "a.bin" not in error and "`a`" not in error, error
+        assert "<Error>" in error, error
+        # The client may be allowed to see only b, so nothing it receives may name a.
+        for hidden in ("`a`", "a.bin", "a.cmrk2"):
+            assert hidden not in error, error
     finally:
         drop_table(table)
 
