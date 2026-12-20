@@ -5,6 +5,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <DataTypes/TypeTree.h>
 #include <Formats/FormatSettings.h>
 #include <IO/ReadHelpers.h>
@@ -279,7 +280,7 @@ class AggregateFunctionArgMinMaxMany final
 
 public:
     AggregateFunctionArgMinMaxMany(const DataTypes & argument_types_, const Array & parameters_, UInt64 max_elems_)
-        : Base(argument_types_, parameters_, std::make_shared<DataTypeArray>(argument_types_[0]))
+        : Base(argument_types_, parameters_, make_intrusive<DataTypeArray>(argument_types_[0]))
         , max_elems(max_elems_)
         , data_type_arg(argument_types_[0])
         , data_type_val(argument_types_[1])
