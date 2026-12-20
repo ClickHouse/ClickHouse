@@ -325,35 +325,6 @@ bool canBindNameInScope(const std::string & name, IdentifierResolveScope & scope
         || IdentifierResolver::tryBindIdentifierToJoinUsingColumn(lookup, scope);
 }
 
-/// The expression has an identifier `name` that the query spells as a function allowed without parentheses.
-bool hasNiladicFunctionSpelledAs(const std::string & name, const IQueryTreeNode & expression, const ContextPtr & context)
-{
-    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_visit{&expression};
-    while (!nodes_to_visit.empty())
-    {
-        const auto * node = nodes_to_visit.back();
-        nodes_to_visit.pop_back();
-
-        if (const auto * identifier_node = node->as<IdentifierNode>())
-        {
-            const auto & identifier = identifier_node->getIdentifier();
-            if (!identifier.isShort() || identifier.getFullName() != name || !node->hasOriginalAST())
-                continue;
-
-            auto function_resolver = FunctionFactory::instance().tryGet(name, context,
-                isCaseInsensitiveIdentifiersSettingActive(context) ? FunctionFactory::Case::Insensitive : FunctionFactory::Case::Sensitive);
-            if (function_resolver && function_resolver->allowsOmittingParentheses())
-                return true;
-        }
-
-        for (const auto & child : node->getChildren())
-            if (child)
-                nodes_to_visit.push_back(child.get());
-    }
-
-    return false;
-}
-
 /** Returns true if the argument named `name` has to be hidden in the lambdas of `lambda_scopes_to_hide`
   * while an expression bound to an alias is resolved starting from `referencing_scope`.
   *
@@ -366,8 +337,7 @@ bool hasToHideLambdaArgument(
     const std::string & name,
     IdentifierResolveScope & referencing_scope,
     const std::unordered_set<IdentifierResolveScope *> & lambda_scopes_to_hide,
-    bool allow_to_resolve_niladic_functions,
-    const IQueryTreeNode * lower_cased_alias_expression)
+    bool allow_to_resolve_niladic_functions)
 {
     bool allow_to_check_aliases = true;
     for (auto * current_scope = &referencing_scope; current_scope != nullptr; current_scope = current_scope->parent_scope)
@@ -408,9 +378,6 @@ bool hasToHideLambdaArgument(
             referencing_scope.isCaseInsensitiveIdentifiersEnabled() ? FunctionFactory::Case::Insensitive : FunctionFactory::Case::Sensitive);
         if (function_resolver && function_resolver->allowsOmittingParentheses())
             return true;
-
-        if (lower_cased_alias_expression && hasNiladicFunctionSpelledAs(name, *lower_cased_alias_expression, referencing_scope.context))
-            return true;
     }
 
     return false;
@@ -440,8 +407,7 @@ void hideLambdaArgumentsShadowingAliasExpression(
     IdentifierResolveScope & referencing_scope,
     IdentifierResolveScope & alias_scope,
     HiddenExpressionArguments & hidden_arguments,
-    bool allow_to_resolve_niladic_functions,
-    const IQueryTreeNode * lower_cased_alias_expression)
+    bool allow_to_resolve_niladic_functions)
 {
     std::unordered_set<IdentifierResolveScope *> lambda_scopes;
     for (auto * current_scope = &referencing_scope;
@@ -456,7 +422,7 @@ void hideLambdaArgumentsShadowingAliasExpression(
     {
         for (const auto & [argument_name, _] : lambda_scope->expression_argument_name_to_node)
         {
-            if (hasToHideLambdaArgument(argument_name, referencing_scope, lambda_scopes, allow_to_resolve_niladic_functions, lower_cased_alias_expression))
+            if (hasToHideLambdaArgument(argument_name, referencing_scope, lambda_scopes, allow_to_resolve_niladic_functions))
                 hidden_arguments.hide(*lambda_scope, argument_name);
         }
     }
@@ -1664,8 +1630,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
             *scope_to_resolve_alias_expression,
             scope,
             hidden_lambda_arguments,
-            identifier_resolve_context.allow_to_resolve_niladic_functions,
-            scope_to_resolve_alias_expression->isCaseInsensitiveIdentifiersEnabled() ? it->get() : nullptr);
+            identifier_resolve_context.allow_to_resolve_niladic_functions);
     }
 
     QueryTreeNodePtr alias_node = *it;
@@ -3580,10 +3545,9 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
             if (const auto * func = subtree_node->as<FunctionNode>())
             {
-                if (AggregateFunctionFactory::instance().isAggregateFunctionName(func->getFunctionName()))
-                    return true;
-                if (scope.isCaseInsensitiveIdentifiersEnabled()
-                    && AggregateFunctionFactory::instance().tryGetNameWithCombinatorsIgnoringCase(func->getFunctionName()))
+                if (AggregateFunctionFactory::instance().isAggregateFunctionName(func->getFunctionName())
+                    || (scope.isCaseInsensitiveIdentifiersEnabled()
+                        && AggregateFunctionFactory::instance().tryGetNameWithCombinatorsIgnoringCase(func->getFunctionName())))
                     return true;
             }
 
