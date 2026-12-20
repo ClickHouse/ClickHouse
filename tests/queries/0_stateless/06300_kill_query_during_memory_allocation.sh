@@ -38,4 +38,27 @@ else
     cat "$err_file"
 fi
 
+# Regression test: a cancelled/timed-out query with a tiny `max_untracked_memory` budget
+# must still record its rows in `system.processors_profile_log` during executor finalization.
+profile_comment="cancel_profiles_${CLICKHOUSE_DATABASE}_$$"
+$CLICKHOUSE_CLIENT --query="
+    SELECT sleep(2)
+    SETTINGS max_execution_time = 0.1, max_untracked_memory = 1,
+        max_threads = 1, log_processors_profiles = 1, log_queries = 1,
+        log_comment = '${profile_comment}'
+    FORMAT Null
+" 2>/dev/null || true
+
+$CLICKHOUSE_CLIENT --query="SYSTEM FLUSH LOGS query_log, processors_profile_log"
+$CLICKHOUSE_CLIENT --query="
+    SELECT count() > 0
+    FROM system.processors_profile_log
+    WHERE query_id IN
+    (
+        SELECT query_id FROM system.query_log
+        WHERE log_comment = '${profile_comment}'
+            AND type = 'ExceptionWhileProcessing'
+    )
+"
+
 $CLICKHOUSE_CLIENT --query="SELECT name, changeable_without_restart FROM system.server_settings WHERE name = 'memory_worker_cancel_queries_threshold_ratio'"

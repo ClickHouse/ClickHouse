@@ -6,6 +6,7 @@
 #include <Common/ThreadPool.h>
 #include <Common/CurrentThread.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/ConcurrencyControl.h>
 #include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/Stopwatch.h>
@@ -221,6 +222,10 @@ void PipelineExecutor::logProcessorsProfile(Int32 exception_code, const String &
     if (!profile_processors)
         return;
 
+    /// Recording processor profiles runs during execution finalization (including after query
+    /// cancellation or timeout); do not let a pending `cancel_error_code` abort profile logging.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Process);
+
     const auto & processors = graph->getProcessors();
 
     VectorWithMemoryTracking<ProcessorsProfileLogInfo> profiles;
@@ -278,6 +283,8 @@ void PipelineExecutor::execute(size_t num_threads, bool concurrency_control)
     }
     catch (...)
     {
+        /// Do not let a pending `cancel_error_code` interrupt exception finalization and profile logging.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Process);
         span.addAttribute(DB::ExecutionStatus::fromCurrentException());
         finalizeExecution(std::current_exception());
         throw;
@@ -323,6 +330,8 @@ bool PipelineExecutor::executeUntil(std::atomic_bool * yield_flag)
     }
     catch (...)
     {
+        /// Do not let a pending `cancel_error_code` interrupt exception finalization and profile logging.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Process);
         finalizeExecution(std::current_exception());
         throw;
     }
