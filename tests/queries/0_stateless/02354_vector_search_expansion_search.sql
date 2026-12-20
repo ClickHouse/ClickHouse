@@ -1,6 +1,4 @@
--- Tags: no-fasttest, long, no-asan, no-ubsan, no-tsan, no-debug, no-flaky-check
--- ^^ Disable test for slow builds: generating data takes time but a sufficiently large data set
--- is necessary for different hnsw_candidate_list_size_for_search settings to make a difference
+-- Tags: no-fasttest
 
 -- Tests vector search with setting 'hnsw_candidate_list_size_for_search'
 
@@ -14,7 +12,7 @@ CREATE TABLE tab(id Int32, vec Array(Float32), INDEX idx vec TYPE vector_similar
 -- Generate random values but with a fixed seed (conceptually), so that the data is deterministic.
 -- Unfortunately, no random functions in ClickHouse accepts a seed. Instead, abuse the numbers table + hash functions to provide
 -- deterministic randomness.
-INSERT INTO tab SELECT number, [sipHash64(number)/18446744073709551615, wyHash64(number)/18446744073709551615] FROM numbers(660000); -- 18446744073709551615 is the biggest UInt64
+INSERT INTO tab SELECT number, [sipHash64(number)/18446744073709551615, wyHash64(number)/18446744073709551615] FROM numbers(10000); -- 18446744073709551615 is the biggest UInt64
 
 -- hnsw_candidate_list_size_for_search = 0 is illegal
 WITH [0.5, 0.5] AS reference_vec
@@ -24,26 +22,24 @@ ORDER BY L2Distance(vec, reference_vec)
 LIMIT 3
 SETTINGS hnsw_candidate_list_size_for_search = 0; -- { serverError INVALID_SETTING_VALUE }
 
-DROP TABLE IF EXISTS results;
-CREATE TABLE results(id Int32) ENGINE = Memory;
+-- The index is approximate and built by several threads, so the matches of two candidate list sizes can be the same.
+-- Compare how many graph nodes the searches visit instead.
+SELECT id FROM tab ORDER BY L2Distance(vec, [0.5, 0.5]) LIMIT 1
+SETTINGS log_comment = '02354_vector_search_expansion_search_default' FORMAT Null;
 
--- Standard vector search with default hnsw_candidate_list_size_for_search = 64
-INSERT INTO results
-    SELECT id
-    FROM tab
-    ORDER BY L2Distance(vec, [0.5, 0.5])
-    LIMIT 1;
+SELECT id FROM tab ORDER BY L2Distance(vec, [0.5, 0.5]) LIMIT 1
+SETTINGS hnsw_candidate_list_size_for_search = 1, log_comment = '02354_vector_search_expansion_search_1' FORMAT Null;
 
--- Vector search with custom hnsw_candidate_list_size_for_search
-INSERT INTO results
-    SELECT id
-    FROM tab
-    ORDER BY L2Distance(vec, [0.5, 0.5])
-    LIMIT 1
-    SETTINGS hnsw_candidate_list_size_for_search = 1;
+SYSTEM FLUSH LOGS query_log;
 
--- Expect that matches are different
-SELECT count(distinct *) FROM results;
+SELECT
+    sumIf(ProfileEvents['USearchSearchCount'], log_comment = '02354_vector_search_expansion_search_default') > 0,
+    sumIf(ProfileEvents['USearchSearchCount'], log_comment = '02354_vector_search_expansion_search_1') > 0,
+    sumIf(ProfileEvents['USearchSearchVisitedMembers'], log_comment = '02354_vector_search_expansion_search_1')
+        < sumIf(ProfileEvents['USearchSearchVisitedMembers'], log_comment = '02354_vector_search_expansion_search_default')
+FROM system.query_log
+WHERE current_database = currentDatabase()
+    AND type = 'QueryFinish'
+    AND log_comment IN ('02354_vector_search_expansion_search_default', '02354_vector_search_expansion_search_1');
 
-DROP TABLE results;
 DROP TABLE tab;
