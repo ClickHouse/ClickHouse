@@ -93,6 +93,8 @@ SELECT count() FROM t_attach WHERE d = (SELECT max(d) FROM t_attach_src WHERE k 
 
 SELECT 'TTL';
 CREATE TABLE t_ttl (d Date) ENGINE = MergeTree ORDER BY tuple() TTL toDateTime(d) + INTERVAL 10 YEAR;
+-- The TTL may already be expired when the clock is shifted, so keep a TTL merge from rewriting the inserted parts.
+SYSTEM STOP MERGES t_ttl;
 INSERT INTO t_ttl SELECT toDate('2024-01-02') SETTINGS session_timezone = 'Asia/Tokyo';
 INSERT INTO t_ttl SELECT toDate('2024-01-02') SETTINGS session_timezone = 'America/Los_Angeles';
 SELECT groupUniqArray(delete_ttl_info_max = (SELECT max(toDateTime(d) + INTERVAL 10 YEAR) FROM t_ttl)) FROM system.parts WHERE database = currentDatabase() AND table = 't_ttl' AND active;
