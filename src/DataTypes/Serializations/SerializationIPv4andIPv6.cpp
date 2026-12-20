@@ -163,7 +163,7 @@ void SerializationIP<IPv>::deserializeBinary(DB::IColumn & column, DB::ReadBuffe
 template <typename IPv>
 void SerializationIP<IPv>::serializeBinaryBulk(const DB::IColumn & column, DB::WriteBuffer & ostr, size_t offset, size_t limit) const
 {
-    const typename ColumnVector<IPv>::Container & x = typeid_cast<const ColumnVector<IPv> &>(column).getData();
+    typename ColumnVector<IPv>::ContainerView x = typeid_cast<const ColumnVector<IPv> &>(column).getData();
 
     size_t size = x.size();
 
@@ -180,7 +180,8 @@ void SerializationIP<IPv>::deserializeBinaryBulk(DB::IColumn & column, DB::ReadB
     typename ColumnVector<IPv>::Container & x = typeid_cast<ColumnVector<IPv> &>(column).getData();
     size_t initial_size = x.size();
     x.resize(initial_size + limit);
-    size_t size = istr.readBig(reinterpret_cast<char*>(&x[initial_size]), sizeof(IPv) * limit);
+    size_t size = istr.readBigWithPadding(
+        reinterpret_cast<char*>(&x[initial_size]), sizeof(IPv) * limit, (x.capacity() - x.size()) * sizeof(IPv) + x.pad_right);
     x.resize(initial_size + size / sizeof(IPv));
 }
 

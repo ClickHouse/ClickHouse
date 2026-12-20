@@ -1,5 +1,7 @@
+#include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionMerge.h>
+#include <AggregateFunctions/FactoryHelpers.h>
 
 #include <Columns/ColumnAggregateFunction.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
@@ -13,67 +15,9 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
 
-
-AggregateFunctionMerge::AggregateFunctionMerge(const AggregateFunctionPtr & nested_, const DataTypePtr & argument, const Array & params_)
-    : IAggregateFunctionHelper<AggregateFunctionMerge>({argument}, params_, createResultType(nested_))
-    , nested_func(nested_)
-{
-    const DataTypeAggregateFunction * data_type = typeid_cast<const DataTypeAggregateFunction *>(argument.get());
-
-    if (!data_type)
-        throw Exception(
-            ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-            "Illegal type {} of argument for aggregate function {}, expected {} or equivalent type",
-            argument->getName(),
-            getName(),
-            getStateType()->getName());
-
-    argument_func = data_type->getFunction();
-
-    if (nested_func->haveSameStateRepresentation(*argument_func))
-        return;
-
-    if (data_type->getFunctionName() != nested_func->getName())
-        throw Exception(
-            ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-            "Illegal type {} of argument for aggregate function with Merge suffix because it corresponds to different aggregate function: "
-            "{} instead of {}",
-            argument->getName(),
-            data_type->getFunctionName(),
-            nested_func->getName());
-
-    if (canMergeStatesOf(*nested_func, *argument_func))
-    {
-        merge_state_from_different_variant = true;
-        return;
-    }
-
-    throw Exception(
-        ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-        "Illegal type {} of argument for aggregate function with Merge suffix because it corresponds to a different implementation "
-        "of aggregate function '{}'. The state was produced by a different implementation (for example, aggregation vs window variant). "
-        "Merging between window and aggregation variants is not supported for this aggregate function. "
-        "State variants: '{}' vs '{}'. State types: '{}' vs '{}'",
-        argument->getName(),
-        data_type->getFunctionName(),
-        toString(nested_func->getStateVariant()),
-        toString(argument_func->getStateVariant()),
-        nested_func->getStateType()->getName(),
-        argument_func->getStateType()->getName());
-}
-
 void AggregateFunctionMerge::add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const
 {
-    const auto & column = assert_cast<const ColumnAggregateFunction &>(*columns[0]);
-    auto * const rhs = column.getData()[row_num];
-
-    if (!merge_state_from_different_variant)
-    {
-        nested_func->merge(place, rhs, arena);
-        return;
-    }
-
-    nested_func->mergeStateFromDifferentVariant(place, *argument_func, rhs, arena);
+    nested_func->merge(place, assert_cast<const ColumnAggregateFunction &>(*columns[0]).getData()[row_num], arena);
 }
 
 namespace
@@ -86,11 +30,7 @@ public:
 
     [[nodiscard]] bool transformsArgumentTypes() const override { return true; }
 
-    [[nodiscard]] bool acceptsNestedFunction(const IAggregateFunction & nested_function, const DataTypes & arguments) const override
-    {
-        const auto * argument = typeid_cast<const DataTypeAggregateFunction *>(arguments[0].get());
-        return argument && AggregateFunctionMerge::canMergeStatesOf(nested_function, *argument->getFunction());
-    }
+    [[nodiscard]] bool consumesStatesOfNestedFunction() const override { return true; }
 
     [[nodiscard]] DataTypes transformArguments(const DataTypes & arguments) const override
     {
@@ -129,9 +69,39 @@ public:
                 argument->getName(),
                 getName());
 
+        if (!nested_function->haveSameStateRepresentation(*function->getFunction()))
+            throw Exception(
+                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Illegal type {} of argument for aggregate function with {} suffix. because it corresponds to different aggregate "
+                "function: {} instead of {}",
+                argument->getName(),
+                getName(),
+                function->getFunctionName(),
+                nested_function->getName());
+
         return std::make_shared<AggregateFunctionMerge>(nested_function, argument, params);
     }
     };
+
+/// The aggregate function `merge`: the nested function is the function of the argument type.
+AggregateFunctionPtr createAggregateFunctionMerge(
+    const std::string & name, const DataTypes & argument_types, const Array & parameters, const Settings *)
+{
+    assertNoParameters(name, parameters);
+    assertUnary(name, argument_types);
+
+    const DataTypePtr & argument = argument_types[0];
+    const auto * state_type = typeid_cast<const DataTypeAggregateFunction *>(argument.get());
+    if (!state_type)
+        throw Exception(
+            ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+            "Illegal type {} of argument for aggregate function {}. It must be AggregateFunction(...)",
+            argument->getName(),
+            name);
+
+    return std::make_shared<AggregateFunctionMerge>(
+        state_type->getFunction(), argument, parameters, AggregateFunctionMerge::Kind::Function);
+}
 
 }
 
@@ -142,6 +112,80 @@ void registerAggregateFunctionCombinatorMerge(AggregateFunctionCombinatorFactory
         .description = "Applied as a suffix to an aggregate function name (e.g. `uniqMerge`), it merges intermediate aggregation states produced by the `State` combinator and returns the final result.",
         .syntax = "<aggregate_function>Merge",
         .related = {"State"}});
+}
+
+void registerAggregateFunctionMerge(AggregateFunctionFactory & factory);
+void registerAggregateFunctionMerge(AggregateFunctionFactory & factory)
+{
+    FunctionDocumentation::Description description = R"(
+Merges the intermediate states of an aggregate function and returns the final result of that aggregate function.
+
+The aggregate function and its parameters are taken from the type of the argument, so there is no need to repeat them in the query,
+as it is required by the [`-Merge`](/reference/functions/aggregate-functions/combinators#-merge) combinator:
+for an argument of type `AggregateFunction(quantiles(0.5, 0.9), UInt64)`, `merge(state)` returns the same result as `quantilesMerge(0.5, 0.9)(state)`.
+
+Combinators can be applied to the function: for example, `mergeIf(state, cond)` merges the states of the rows matching the condition,
+and `mergeState(state)` returns the merged state instead of the final result.
+
+<Note>
+An aggregate function also merges the states of itself if a state is passed as its only argument: `sum(state)` is the same as `sumMerge(state)`.
+See the setting [`implicit_merge_of_aggregate_function_states`](/reference/settings/session-settings#implicit_merge_of_aggregate_function_states).
+</Note>
+    )";
+    FunctionDocumentation::Syntax syntax = "merge(state)";
+    FunctionDocumentation::Arguments arguments = {
+        {"state", "Intermediate state of an aggregate function, as returned by the [`-State`](/reference/functions/aggregate-functions/combinators#-state) combinator or stored in a table.", {"AggregateFunction"}}
+    };
+    FunctionDocumentation::ReturnedValue returned_value = {"Returns the result of the aggregate function of the argument type, calculated from the merged states. The type is the result type of that aggregate function.", {"Any"}};
+    FunctionDocumentation::Examples examples = {
+    {
+        "Merging states of different aggregate functions",
+        R"(
+SELECT merge(s), merge(q), toTypeName(s), toTypeName(q)
+FROM
+(
+    SELECT sumState(number) AS s, quantilesExactState(0.5, 0.9)(number) AS q
+    FROM numbers(100)
+    GROUP BY number % 10
+)
+        )",
+        R"(
+┌─merge(s)─┬─merge(q)─┬─toTypeName(s)──────────────────┬─toTypeName(q)───────────────────────────────────────┐
+│     4950 │ [50,90]  │ AggregateFunction(sum, UInt64) │ AggregateFunction(quantilesExact(0.5, 0.9), UInt64) │
+└──────────┴──────────┴────────────────────────────────┴─────────────────────────────────────────────────────┘
+        )"
+    },
+    {
+        "Reading from an AggregatingMergeTree table",
+        R"(
+CREATE TABLE visits_agg (day Date, users AggregateFunction(uniq, UInt64), duration AggregateFunction(avg, UInt64))
+ENGINE = AggregatingMergeTree ORDER BY day;
+
+INSERT INTO visits_agg
+SELECT toDate('2026-01-01') + number % 2 AS day, uniqState(intDiv(number, 10)), avgState(number)
+FROM numbers(100)
+GROUP BY day;
+
+SELECT day, merge(users), merge(duration) FROM visits_agg GROUP BY day ORDER BY day;
+        )",
+        R"(
+┌────────day─┬─merge(users)─┬─merge(duration)─┐
+│ 2026-01-01 │           10 │              49 │
+│ 2026-01-02 │           10 │              50 │
+└────────────┴──────────────┴─────────────────┘
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
+    FunctionDocumentation::Category category = FunctionDocumentation::Category::AggregateFunction;
+    FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
+
+    /// The properties of the nested function are unknown until the type of the argument is known, so they are the most restrictive ones:
+    /// the states of functions like `groupArray` and `deltaSum` can be merged. These are the properties found by the name.
+    /// If the argument is known, the function has the properties of the function of the states, as the function with
+    /// the -Merge combinator has: see `AggregateFunctionFactory::get` and `AggregateFunctionFactory::tryGetProperties` with the arguments.
+    AggregateFunctionProperties properties = { .is_order_dependent = true, .requires_ordered_rows_per_state = true };
+    factory.registerFunction("merge", {createAggregateFunctionMerge, documentation, properties});
 }
 
 }
