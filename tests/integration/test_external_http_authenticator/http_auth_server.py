@@ -4,88 +4,58 @@ import json
 from typing import List
 
 GOOD_PASSWORD = "good_password"
-# See output format examples: 01418_custom_settings.sql
-TEST_CASES = {
-    "test_user_1": {
-        "response": {
-            "settings": {
-                "auth_str": "test_user",
-                "auth_int": 100,
-                "auth_signed": -100,
-                "auth_float": 100.1,
-                "auth_bool": True,
-                "auth_false": False,
-                "auth_int_min": -(1 << 63),
-                "auth_uint_max": (1 << 64) - 1,
-                "max_threads": 4,
-                "optimize_move_to_prewhere": False,
-            }
-        },
-        "dump_settings": {
-            "auth_str": "'test_user'",
-            "auth_int": "Int64_100",
-            "auth_signed": "Int64_-100",
-            "auth_float": "Float64_100.1",
-            "auth_bool": "Bool_1",
-            "auth_false": "Bool_0",
-            "auth_int_min": "Int64_-9223372036854775808",
-            "auth_uint_max": "UInt64_18446744073709551615",
-        },
-        "get_settings": {
-            "auth_str": "test_user",
-            "auth_int": "100",
-            "auth_signed": "-100",
-            "auth_float": "100.1",
-            "auth_bool": "true",
-            "auth_false": "false",
-            "auth_int_min": "-9223372036854775808",
-            "auth_uint_max": "18446744073709551615",
-            "max_threads": "4",
-            "optimize_move_to_prewhere": "false",
-        },
+USER_RESPONSES = {
+    "test_user_1": {"settings": {"auth_user": "'test_user'", "auth_num": "UInt64_15"}},
+    "test_user_2": {},
+    "test_user_3": "",
+    "test_user_4": "not json string",
+}
+# `profile` is not a setting, so it is never in `query_log.Settings`: keep these out of `USER_RESPONSES`.
+PROFILE_USER_RESPONSES = {
+    "profile_user": {"settings": {"profile": "auth_profile"}},
+    "profile_and_value_user": {
+        "settings": {"profile": "auth_profile", "max_threads": "7"}
     },
-    "test_user_2": {"response": {}},
-    "test_user_3": {"response": ""},
-    "test_user_4": {"response": "not json string"},
-    "test_extra_legacy": {
-        "response": {
-            "settings": {
-                "auth_str": "'legacy'",
-                "auth_num": "UInt64_15",
-                "auth_array": "Array_[Int64_1, Int64_2]",
-                "max_threads": "4",
-            }
-        },
-        "dump_settings": {
-            "auth_str": "'legacy'",
-            "auth_num": "UInt64_15",
-            "auth_array": "Array_[Int64_1, Int64_2]",
-        },
-        "get_settings": {
-            "auth_str": "legacy",
-            "auth_num": "15",
-            "auth_array": "[1,2]",
-            "max_threads": "4",
-        },
+    "bounded_profile_user": {
+        "settings": {"profile": "auth_profile_bounded", "max_threads": "7"}
     },
-    **{
-        user: {
-            "response": {"settings": {"auth_a": 100, key: value}},
-            "absent_settings": ["auth_a"],
-        }
-        for user, (key, value) in {
-            "test_user_5": ("auth_z", {}),
-            "test_extra_array": ("auth_z", []),
-            "test_extra_null": ("auth_z", None),
-            "test_extra_bad_setting": ("max_threads", "abc"),
-            "test_extra_uint_overflow": ("auth_z", 1 << 64),
-            "test_extra_int_underflow": ("auth_z", -(1 << 63) - 1),
-        }.items()
+    "quoted_profile_user": {"settings": {"profile": "'auth_profile'"}},
+    "profile_and_readonly_user": {
+        "settings": {"profile": "auth_profile", "readonly": "1"}
+    },
+    "unknown_profile_user": {"settings": {"profile": "no_such_auth_profile"}},
+    "spaced_quoted_profile_user": {"settings": {"profile": " 'auth_profile' "}},
+    "unclosed_quote_profile_user": {
+        "settings": {"profile": "'no_such_quoted_auth_profile"}
     },
 }
+# A value that cannot be converted rejects the login.
+BAD_VALUE_USER_RESPONSES = {
+    "bad_value_and_readonly_user": {
+        "settings": {"max_threads": "abc", "readonly": "1"}
+    },
+    "bad_unknown_setting_user": {
+        "settings": {"max_threads": "3", "readonly": "1", "zzz_unknown_bad": "x"}
+    },
+}
+# The responses to this user start with an interim `103 Early Hints` response.
+EARLY_HINTS_USER = "early_hints_user"
+# The client rejects the first response to each user with this prefix.
+RETRY_USER = "retry_user"
+# One more than the client accepts before the final response.
+TOO_MANY_INTERIM_RESPONSES = 101
+# The server accepts only this exact pair for this user. The ClickHouse user `prefix_user:segment` with
+# the password `secret` would be sent as the same credentials.
+PREFIX_USER = "prefix_user"
+PREFIX_USER_PASSWORD = "segment:secret"
 
 
 class RequestHandler(http.server.BaseHTTPRequestHandler):
+    # Keeps the connections alive, so that the client reuses them.
+    protocol_version = "HTTP/1.1"
+    retry_users_seen = set()
+    basic_auth_requests = 0
+
     @classmethod
     def decode_basic(cls, data: bytes) -> List[str]:
         decoded_data = base64.b64decode(data).decode("utf-8")
@@ -95,11 +65,16 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
         self.send_response(http.HTTPStatus.UNAUTHORIZED)
         self.send_header("WWW-Authenticate", 'Basic realm="Test"')
         self.send_header("Content-type", "text/html")
+        self.send_header("Content-Length", "0")
         self.end_headers()
 
     def do_ACCESS_GRANTED(self, user: str) -> None:
         self.send_response(http.HTTPStatus.OK)
-        response = TEST_CASES.get(user, {}).get("response")
+        response = {
+            **USER_RESPONSES,
+            **PROFILE_USER_RESPONSES,
+            **BAD_VALUE_USER_RESPONSES,
+        }.get(user)
 
         if isinstance(response, dict):
             body = json.dumps(response)
@@ -116,10 +91,20 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
         if self.path == "/health":
             self.send_response(http.HTTPStatus.OK)
             self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", "2")
             self.end_headers()
             self.wfile.write(b"OK")
 
+        elif self.path == "/basic_auth_requests":
+            body = str(RequestHandler.basic_auth_requests).encode("utf-8")
+            self.send_response(http.HTTPStatus.OK)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         elif self.path == "/basic_auth":
+            RequestHandler.basic_auth_requests += 1
             auth_header = self.headers.get("Authorization")
 
             if auth_header is None:
@@ -134,7 +119,25 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
                 return
 
             user_name, password = self.decode_basic(data)
-            if password == GOOD_PASSWORD:
+            if user_name.startswith(RETRY_USER):
+                if user_name not in RequestHandler.retry_users_seen:
+                    RequestHandler.retry_users_seen.add(user_name)
+                    self.wfile.write(
+                        b"HTTP/1.1 103 Early Hints\r\n\r\n" * TOO_MANY_INTERIM_RESPONSES
+                    )
+                    self.close_connection = True
+                    return
+
+            if user_name == EARLY_HINTS_USER:
+                self.wfile.write(
+                    b"HTTP/1.1 103 Early Hints\r\nLink: </style.css>; rel=preload\r\n\r\n"
+                )
+                self.wfile.flush()
+
+            if password == GOOD_PASSWORD or (user_name, password) == (
+                PREFIX_USER,
+                PREFIX_USER_PASSWORD,
+            ):
                 self.do_ACCESS_GRANTED(user_name)
             elif self.headers.get("Custom-Header") == "ok" and not self.headers.get(
                 "User-Agent"
@@ -143,9 +146,12 @@ class RequestHandler(http.server.BaseHTTPRequestHandler):
             else:
                 self.do_AUTHHEAD()
 
+        else:
+            self.send_error(http.HTTPStatus.NOT_FOUND)
+
 
 if __name__ == "__main__":
-    httpd = http.server.HTTPServer(
+    httpd = http.server.ThreadingHTTPServer(
         (
             "0.0.0.0",
             8000,

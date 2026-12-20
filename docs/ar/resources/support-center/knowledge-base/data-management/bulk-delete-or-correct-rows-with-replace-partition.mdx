@@ -1,0 +1,155 @@
+---
+title: 'كيفية حذف الصفوف أو تصحيحها بشكل جماعي باستخدام REPLACE PARTITION بدلاً من عملية تعديل'
+sidebarTitle: 'الحذف أو التصحيح الجماعي باستخدام REPLACE PARTITION'
+slug: /resources/support-center/knowledge-base/data-management/bulk-delete-or-correct-rows-with-replace-partition
+description: 'احذف عددًا كبيرًا من صفوف جدول MergeTree مقسّم إلى أقسام أو صحّحها دون عملية تعديل: أعِد بناء التقسيمات المتأثرة في جدول مرحلي، ثم بدّلها بالتقسيمات الأصلية باستخدام REPLACE PARTITION.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Data', 'Best Practices']
+keywords: ['REPLACE PARTITION', 'delete', 'update', 'mutation', 'staging table', 'partition']
+---
+
+لحذف عدد كبير من صفوف جدول `MergeTree` مقسّم إلى أقسام أو تصحيحها دون اللجوء إلى عملية تعديل من نوع `ALTER TABLE ... DELETE` أو `ALTER TABLE ... UPDATE`، اكتب الصفوف التي تريد الاحتفاظ بها، بعد تصحيحها، في جدول مرحلي له البنية نفسها، ثم بدّل التقسيمات كاملةً باستخدام [`ALTER TABLE ... REPLACE PARTITION`](/ar/reference/statements/alter/partition#replace-partition). وبذلك يقتصر الجزء المكلف على عبارة `INSERT ... SELECT` عادية يمكنك فحصها وتكرارها قبل المساس بجدول بيئة الإنتاج، ثم يُستبدَل كل تقسيم بشكل ذرّي.
+
+## مثال {#example}
+
+الجدول `events` مقسّم إلى تقسيمات حسب الشهر:
+
+```sql
+CREATE TABLE events
+(
+    event_date Date,
+    user_id UInt32,
+    action LowCardinality(String),
+    payload String
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(event_date)
+ORDER BY (user_id, event_date);
+
+INSERT INTO events
+SELECT
+    toDate('2026-01-01') + number % 90,
+    number % 997,
+    ['view', 'click', 'purchase'][number % 3 + 1],
+    concat('payload-', toString(number))
+FROM numbers(900000);
+```
+
+في شهرَي يناير وفبراير، يجب حذف جميع صفوف المستخدمَين `17` و`42`، وإفراغ `payload` الخاص بالمستخدم `99`:
+
+```sql
+SELECT
+    toYYYYMM(event_date) AS month,
+    count() AS rows,
+    countIf(user_id IN (17, 42)) AS rows_to_delete,
+    countIf(user_id = 99 AND payload != '') AS rows_to_correct
+FROM events
+GROUP BY month
+ORDER BY month;
+```
+
+```text
+   ┌──month─┬───rows─┬─rows_to_delete─┬─rows_to_correct─┐
+1. │ 202601 │ 310000 │            622 │             313 │
+2. │ 202602 │ 280000 │            564 │             280 │
+3. │ 202603 │ 310000 │            620 │             310 │
+   └────────┴────────┴────────────────┴─────────────────┘
+```
+
+أنشئ الجدول المرحلي باستخدام `CREATE TABLE ... AS`، إذ ينسخ الأعمدة والمفاتيح والفهارس والإسقاطات والإعدادات. ثم املأه بالنسخة المنقّحة من التقسيمات المتأثرة:
+
+```sql
+CREATE TABLE events_staging AS events;
+
+INSERT INTO events_staging
+SELECT * REPLACE (if(user_id = 99, '', payload) AS payload)
+FROM events
+WHERE event_date < '2026-03-01'
+  AND user_id NOT IN (17, 42);
+```
+
+تحقّق من الجدول المرحلي قبل المتابعة، كأن تتحقّق مثلًا من عدد الصفوف في كل تقسيم:
+
+```sql
+SELECT
+    partition_id,
+    sum(rows) AS rows
+FROM system.parts
+WHERE database = currentDatabase() AND table = 'events_staging' AND active
+GROUP BY partition_id
+ORDER BY partition_id;
+```
+
+```text
+   ┌─partition_id─┬───rows─┐
+1. │ 202601       │ 309378 │
+2. │ 202602       │ 279436 │
+   └──────────────┴────────┘
+```
+
+يتطلب كل تقسيم عبارة `REPLACE PARTITION` خاصة به. وعند وجود عدد كبير من التقسيمات، أنشئ العبارات من `system.parts`:
+
+```sql
+SELECT DISTINCT
+    format('ALTER TABLE events REPLACE PARTITION ID \'{}\' FROM events_staging;', partition_id) AS statement
+FROM system.parts
+WHERE database = currentDatabase() AND table = 'events_staging' AND active
+ORDER BY statement;
+```
+
+```text
+   ┌─statement─────────────────────────────────────────────────────────────┐
+1. │ ALTER TABLE events REPLACE PARTITION ID '202601' FROM events_staging; │
+2. │ ALTER TABLE events REPLACE PARTITION ID '202602' FROM events_staging; │
+   └───────────────────────────────────────────────────────────────────────┘
+```
+
+استبدل التقسيمات واطّلع على النتيجة:
+
+```sql
+ALTER TABLE events REPLACE PARTITION ID '202601' FROM events_staging;
+ALTER TABLE events REPLACE PARTITION ID '202602' FROM events_staging;
+
+SELECT
+    toYYYYMM(event_date) AS month,
+    count() AS rows,
+    countIf(user_id IN (17, 42)) AS rows_to_delete,
+    countIf(user_id = 99 AND payload != '') AS rows_to_correct
+FROM events
+GROUP BY month
+ORDER BY month;
+```
+
+```text
+   ┌──month─┬───rows─┬─rows_to_delete─┬─rows_to_correct─┐
+1. │ 202601 │ 309378 │              0 │               0 │
+2. │ 202602 │ 279436 │              0 │               0 │
+3. │ 202603 │ 310000 │            620 │             310 │
+   └────────┴────────┴────────────────┴─────────────────┘
+```
+
+لا يحذف الأمر `REPLACE PARTITION` البيانات من الجدول المرحلي، لذا احذف هذا الجدول في النهاية:
+
+```sql
+DROP TABLE events_staging;
+```
+
+## المتطلبات {#what-it-requires}
+
+* يجب أن يتطابق الجدولان في البنية، ومفتاح التقسيم، ومفتاح الفرز، والمفتاح الأساسي، وسياسة التخزين، ويجب أن يحتوي جدول بيئة الإنتاج على كل فهرس وكل إسقاط موجود في الجدول المرحلي. القائمة الكاملة متوفرة في مرجع [`REPLACE PARTITION`](/ar/reference/statements/alter/partition#replace-partition). عند وجود أي اختلاف يُبلَّغ عنه بخطأ مثل `Tables have different ordering`، ولا يُستبدَل أي شيء.
+* يجب أن يحتوي الجدول المرحلي على بيانات في التقسيم. منذ الإصدار 26.6، يفشل استبدال تقسيم من مصدر لا يحتوي على أي جزء بيانات بالخطأ `BAD_ARGUMENTS` بدلاً من إفراغ التقسيم بصمت (راجع [`allow_replace_partition_from_empty_source`](/ar/reference/settings/session-settings/allow#allow_replace_partition_from_empty_source)). إذا لم يكن هناك أي صف في التقسيم ينبغي الاحتفاظ به، فاستخدم `ALTER TABLE ... DROP PARTITION`.
+* تحتاج إلى مساحة قرص كافية لنسخة ثانية من الصفوف التي تحتفظ بها إلى أن تُزال أجزاء البيانات القديمة. لا تنسخ عملية التبديل نفسها أي بيانات عندما يكون الجدولان على القرص المحلي نفسه، إذ تُربط ملفات أجزاء البيانات المرحلية بروابط صلبة (hard links) داخل جدول بيئة الإنتاج. تصبح أجزاء البيانات المُستبدَلة غير نشطة، وتُحذف من القرص بعد انقضاء المدة المحددة في [`old_parts_lifetime`](/ar/reference/settings/merge-tree-settings/other#old_parts_lifetime)، وقيمتها الافتراضية 480 ثانية.
+
+## ما يجب الانتباه إليه {#what-to-watch-out-for}
+
+* **تضيع الصفوف المُدرَجة بعد النسخ.** يُستبدَل التقسيم بمحتوى الجدول المرحلي، لذا فإن أي صف يُدرَج في تقسيم جدول بيئة الإنتاج بين تنفيذ `INSERT ... SELECT` وتنفيذ `REPLACE PARTITION` سيختفي. استخدم هذه الطريقة مع التقسيمات التي لم تعد تستقبل بيانات، أو أوقف عمليات الكتابة إليها طوال مدة العملية.
+* **الاستبدال ذرّي على مستوى التقسيم الواحد، لا على مستوى مجموعة التقسيمات.** يُستبدَل كل تقسيم بشكل ذرّي، لكن التقسيمات تُستبدَل واحدًا تلو الآخر. لذا فإن أي استعلام يُنفَّذ في أثناء ذلك سيرى بعض التقسيمات في حالتها الجديدة وبعضها الآخر في حالتها القديمة.
+* **لا تُحدَّث العروض المُجسَّدة.** تُفعَّل العروض المُجسَّدة عند الإدراج في جدولها المصدر. ولا يؤدي الإدراج في الجدول المرحلي ولا `REPLACE PARTITION` إلى تفعيل العروض المرتبطة بجدول بيئة الإنتاج، ولذلك تظل جداولها المستهدفة محتوية على بيانات مشتقة من الصفوف المحذوفة أو المعدَّلة.
+* **تُعاد كتابة التقسيم بأكمله.** تناسب هذه الطريقة التغييرات التي تشمل عددًا كبيرًا من الصفوف، أو صفوفًا متفرقة في أنحاء التقسيم. أما إذا كان عدد الصفوف قليلًا، فإن [`DELETE` الخفيف](/ar/concepts/features/operations/delete/lightweight-delete) أو التعديل يتطلب جهدًا أقل.
+
+## صفحات ذات صلة {#related-pages}
+
+* تقارن صفحة [نظرة عامة على الحذف](/ar/concepts/features/operations/delete/overview) بين الطرق الأخرى لحذف البيانات.
+* توضح صفحة [تجنّب عمليات التعديل](/ar/concepts/best-practices/avoid-mutations) تكلفة عملية التعديل.
+* تستعين صفحة [تحقيق الإدراج الذري والاتساق بين جداول متعددة](/ar/resources/support-center/knowledge-base/data-import-export/achieving-atomic-inserts) بالجداول المرحلية وعمليات التقسيم لتحميل البيانات الجديدة.
