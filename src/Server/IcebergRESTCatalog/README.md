@@ -288,6 +288,7 @@ All paths start with `/v1/{prefix}`, except the config endpoint.
 | `POST` | `/namespaces/{namespace}/register` | Register a table from a metadata file |
 | `POST` | `/namespaces/{namespace}/tables/{table}/unregister` | Remove a table from the catalog and keep its files |
 | `POST` | `/namespaces/{namespace}/tables/{table}/metrics` | Report metrics |
+| `GET` | `/namespaces/{namespace}/tables/{table}/credentials` | Load vended credentials for a table |
 | `POST` | `/tables/rename` | Rename a table |
 | `POST` | `/transactions/commit` | Commit updates to several tables |
 
@@ -465,7 +466,7 @@ The response is the normal load table response with two more fields, `config` an
 }
 ```
 
-The `config` inside `storage-credentials` is a copy of the first `config`.
+The `config` inside `storage-credentials` has the same S3 properties as the first `config`.
 
 Without the header, the response has no keys. The client must have its own storage credentials.
 
@@ -490,7 +491,7 @@ The table properties `write.data.path` and `write.metadata.path` are not support
 - These table updates are not supported: `assign-uuid`, `upgrade-format-version`, `add-spec`, `set-default-spec`,
   `add-sort-order`, `set-default-sort-order`, `set-location`, the statistics updates, `remove-partition-specs`,
   `remove-schemas` and the encryption key updates.
-- These endpoints are not supported: views, functions, scan planning, `/v1/oauth/tokens`, `/credentials` and `/sign`.
+- These endpoints are not supported: views, functions, scan planning, `/v1/oauth/tokens` and `/sign`.
 - The list endpoints ignore `pageToken` and `pageSize`. They return the whole list.
 - Drop table with `purgeRequested=true` is not supported.
 - A request body can have at most 1 MiB.
@@ -499,6 +500,3 @@ The table properties `write.data.path` and `write.metadata.path` are not support
 <!-- TODO: remove the format version limit after https://github.com/ClickHouse/ClickHouse/pull/142469 -->
 <!-- TODO: remove the partition spec and sort order updates from the list
      after https://github.com/ClickHouse/ClickHouse/pull/142466 -->
-<!-- TODO: add the `/credentials` endpoint and the `client.refresh-credentials-endpoint` property to "Credential vending"
-     and to the endpoint table, and remove `/credentials` from the list above,
-     after https://github.com/ClickHouse/ClickHouse/pull/143440 -->
