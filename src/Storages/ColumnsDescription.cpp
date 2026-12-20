@@ -894,9 +894,8 @@ Names ColumnsDescription::getNamesOfPhysical() const
 namespace
 {
 
-/// Whether reads of one column at the substream paths `lhs` and `rhs` (empty for the whole column) may return the same
-/// data. Only different elements of a `Tuple` and different paths of `JSON` share none: any other step (array sizes, null
-/// map, variant discriminators, ...) is shared by everything read through it.
+/// Whether reads of one column at substream paths `lhs` and `rhs` (empty for the whole column) may return the same data.
+/// Only different `Tuple` elements and different `JSON` paths share none; any other step is shared by reads through it.
 bool mayReadSameData(const ISerialization::SubstreamPath & lhs, const ISerialization::SubstreamPath & rhs)
 {
     auto is_json_path = [](const ISerialization::Substream & substream)
@@ -923,7 +922,6 @@ bool mayReadSameData(const ISerialization::SubstreamPath & lhs, const ISerializa
     return true;
 }
 
-/// The subcolumns of the columns of a table that have `SELECT` revoked by their own name, collected once per column.
 class RevokedSubcolumns
 {
 public:
@@ -971,8 +969,7 @@ private:
         for (auto & name : access_rights->getColumnsWithExplicitRevokeAndPrefix(
                  AccessType::SELECT, database, table_id.getTableName(), storage_name + '.'))
         {
-            /// Grants are matched by name, so a revoked name counts for the column it resolves to, and one that resolves to
-            /// nothing (e.g. an element dropped by `ALTER`) for the whole column.
+            /// A revoked name that resolves to nothing (e.g. an element dropped by `ALTER`) covers the whole column.
             auto subcolumn = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
             if (!subcolumn)
             {
@@ -1063,8 +1060,6 @@ Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
         if (seen.insert(name_to_check).second)
             result.push_back(std::move(name_to_check));
 
-        /// A revoke on a subcolumn applies to every read of its column that may return its data, so the revoked name is
-        /// checked too: for the column itself, the subcolumns read through it and the other subcolumns sharing its data.
         if (column)
             revoked_subcolumns.appendReadBy(*column, result, seen);
     }
