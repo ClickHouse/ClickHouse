@@ -1,7 +1,0 @@
-<clickhouse>
-  <users>
-    <default>
-      <profile>readonly</profile>
-    </default>
-  </users>
-</clickhouse>

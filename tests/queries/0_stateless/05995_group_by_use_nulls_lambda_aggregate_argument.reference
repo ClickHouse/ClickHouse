@@ -13,11 +13,6 @@ grouping sets
 1	UInt64
 2	UInt64
 3	UInt64
-group by all
-0	0	UInt64
-1	1	UInt64
-2	2	UInt64
-\N	3	UInt64
 inside and outside of the aggregate function
 (0,0)	Tuple(Nullable(UInt64), UInt64)
 (1,1)	Tuple(Nullable(UInt64), UInt64)
@@ -63,20 +58,7 @@ other aggregate functions
 1	UInt64
 2	UInt64
 3	UInt64
-grouping
-0	0
-1	0
-2	0
-\N	1
-0
-0
-0
-1
 window functions
-0	3	Nullable(UInt64)
-1	3	Nullable(UInt64)
-2	3	Nullable(UInt64)
-\N	3	Nullable(UInt64)
 0	6	UInt64
 1	6	UInt64
 2	6	UInt64

@@ -3,7 +3,6 @@
 #include <vector>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnString.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -23,11 +22,11 @@ struct MultiSearchFirstPositionImpl
     static constexpr bool is_column_array = false;
     static constexpr auto name = Name::name;
 
-    static auto getReturnType() { return make_intrusive<DataTypeNumber<ResultType>>(); }
+    static auto getReturnType() { return std::make_shared<DataTypeNumber<ResultType>>(); }
 
     static void vectorConstant(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const Array & needles_arr,
         PaddedPODArray<UInt64> & res,
         PaddedPODArray<UInt64> & /*offsets*/,
@@ -43,7 +42,7 @@ struct MultiSearchFirstPositionImpl
                 "Number of arguments for function {} doesn't match: passed {}, should be at most {}",
                 name, std::to_string(needles_arr.size()), std::to_string(std::numeric_limits<UInt8>::max()));
 
-        VectorWithMemoryTracking<std::string_view> needles;
+        std::vector<std::string_view> needles;
         needles.reserve(needles_arr.size());
         for (const auto & needle : needles_arr)
             needles.emplace_back(needle.safeGet<String>());
@@ -81,10 +80,10 @@ struct MultiSearchFirstPositionImpl
     }
 
     static void vectorVector(
-        ColumnString::CharsView haystack_data,
-        ColumnString::OffsetsView haystack_offsets,
+        const ColumnString::Chars & haystack_data,
+        const ColumnString::Offsets & haystack_offsets,
         const IColumn & needles_data,
-        ColumnArray::OffsetsView needles_offsets,
+        const ColumnArray::Offsets & needles_offsets,
         PaddedPODArray<ResultType> & res,
         PaddedPODArray<UInt64> & /*offsets*/,
         bool /*allow_hyperscan*/,
@@ -100,7 +99,7 @@ struct MultiSearchFirstPositionImpl
 
         const ColumnString & needles_data_string = checkAndGetColumn<ColumnString>(needles_data);
 
-        VectorWithMemoryTracking<std::string_view> needles;
+        std::vector<std::string_view> needles;
 
         auto res_callback = [](const UInt8 * start, const UInt8 * end) -> UInt64
         {
