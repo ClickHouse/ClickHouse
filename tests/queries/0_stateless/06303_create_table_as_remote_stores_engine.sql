@@ -96,3 +96,20 @@ SELECT 'queued', data_files > 0 FROM system.distribution_queue WHERE database = 
 SELECT 'before_flush', count() FROM src;
 SYSTEM FLUSH DISTRIBUTED t_remote;
 SELECT 'after_flush', count() FROM src;
+
+DROP TABLE t_remote;
+DROP TABLE t_qualified;
+DROP TABLE t_password;
+DROP TABLE t_sharding;
+DROP TABLE t_settings;
+DROP TABLE t_function;
+DROP TABLE t_secure;
+DROP TABLE t_list;
+DROP TABLE t_copy;
+DROP TABLE t_cluster;
+DROP TABLE t_cluster_function;
+DROP TABLE t_all_replicas;
+DROP TABLE t_view;
+DROP TABLE t_nested_settings;
+DROP TABLE t_nested_view;
+DROP TABLE src;

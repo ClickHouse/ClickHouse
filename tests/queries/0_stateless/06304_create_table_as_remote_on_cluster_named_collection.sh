@@ -23,6 +23,7 @@ function cleanup()
     $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS t_dict_target"
     $CLICKHOUSE_CLIENT -q "DROP DICTIONARY IF EXISTS d2"
     $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS dict_src"
+    $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS own"
 }
 cleanup
 trap cleanup EXIT
