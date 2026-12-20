@@ -228,15 +228,8 @@ void StorageSnapshot::check(const Names & column_names, bool list_columns_in_err
 
     for (const auto & name : column_names)
     {
-        /// A name of an `EPHEMERAL` column means that column, not a subcolumn of the same name, and it is not stored.
-        const auto * column = columns.tryGet(name);
-        bool is_ephemeral = column && column->default_desc.kind == ColumnDefaultKind::Ephemeral;
-        bool has_column = (!is_ephemeral && columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name)) || metadata->virtuals.has(name);
-
-        if (!has_column && is_ephemeral)
-            throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
-                "Column {} of table {} is EPHEMERAL, it is not stored and cannot be read",
-                backQuote(name), storage.getStorageID().getNameForLogs());
+        /// `EPHEMERAL` columns are not readable, so a name of one means the subcolumn of the same name, if any.
+        bool has_column = columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name) || metadata->virtuals.has(name);
 
         if (!has_column)
             throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
