@@ -385,6 +385,9 @@ private:
     /// It will allow to make some progress before failing and remain operational even in extreme cases.
     size_t current_multi_batch_size = 1;
 
+    /// Throws ABORTED if a patch part spans a block number that a lightweight update holds locked, and that lock is gone in Keeper.
+    void checkLightweightUpdateBlockNumbersAreLocked(const MergeTreeData::IMutationsSnapshot::Params & params, const MergeTreeData::DataPartsVector & patch_parts) const;
+
 public:
     ReplicatedMergeTreeQueue(StorageReplicatedMergeTree & storage_, ReplicatedMergeTreeMergeStrategyPicker & merge_strategy_picker_);
     ~ReplicatedMergeTreeQueue() = default;

@@ -17354,17 +17354,20 @@ MergeTreeData::createStorageSnapshot(const StorageMetadataPtr & metadata_snapsho
 
     bool apply_mutations_on_fly = query_context->getSettingsRef()[Setting::apply_mutations_on_fly];
     bool apply_patch_parts = query_context->getSettingsRef()[Setting::apply_patch_parts];
+    auto max_mutation_versions = query_context->getPartitionIdToMaxBlock(getStorageID().uuid);
+    bool max_mutation_versions_are_locked_by_query = max_mutation_versions != nullptr;
 
     IMutationsSnapshot::Params params
     {
         .metadata_version = metadata_snapshot->getMetadataVersion(),
         .min_part_metadata_version = parts_info.min_metadata_version,
         .min_part_data_versions = std::move(parts_info.min_data_versions),
-        .max_mutation_versions = query_context->getPartitionIdToMaxBlock(getStorageID().uuid),
+        .max_mutation_versions = std::move(max_mutation_versions),
         .need_data_mutations = apply_mutations_on_fly,
         .need_alter_mutations = apply_mutations_on_fly || apply_patch_parts,
         .need_patch_parts = apply_patch_parts,
         .has_lightweight_delete_parts = parts_info.has_lightweight_delete_parts,
+        .max_mutation_versions_are_locked_by_query = max_mutation_versions_are_locked_by_query,
     };
 
     snapshot_data->mutations_snapshot = getMutationsSnapshot(params);

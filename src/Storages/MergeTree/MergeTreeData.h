@@ -679,6 +679,8 @@ public:
             bool need_alter_mutations = false;
             bool need_patch_parts = false;
             bool has_lightweight_delete_parts = false;
+            /// `max_mutation_versions` are the block numbers that the query (a lightweight update) holds locked while it runs.
+            bool max_mutation_versions_are_locked_by_query = false;
         };
 
         static Int64 getMinPartDataVersionForPartition(const Params & params, const String & partition_id);

@@ -2515,6 +2515,49 @@ NameSet ReplicatedMergeTreeQueue::MutationsSnapshot::getColumnsChangedOnFly() co
     return res;
 }
 
+void ReplicatedMergeTreeQueue::checkLightweightUpdateBlockNumbersAreLocked(
+    const MergeTreeData::IMutationsSnapshot::Params & params, const MergeTreeData::DataPartsVector & patch_parts) const
+{
+    if (!params.max_mutation_versions_are_locked_by_query || !params.max_mutation_versions)
+        return;
+
+    /// A patch merge may span a block number only after its lock is gone.
+    PartitionIdsHint partitions_to_check;
+    for (const auto & patch : patch_parts)
+    {
+        auto partition_id = patch->info.getOriginalPartitionId();
+        auto it = params.max_mutation_versions->find(partition_id);
+        if (it == params.max_mutation_versions->end())
+            continue;
+
+        Int64 min_patch_version = patch->getPatchPartIndex().getMinDataVersion();
+        Int64 max_patch_version = patch->getPatchPartIndex().getMaxDataVersion();
+        if (min_patch_version <= it->second && it->second < max_patch_version)
+            partitions_to_check.insert(partition_id);
+    }
+
+    if (partitions_to_check.empty())
+        return;
+
+    auto zookeeper = storage.getZooKeeper();
+    /// A new session may not see yet that the locks of the expired one are removed.
+    zookeeper->sync(zkutil::joinZooKeeperPath(zookeeper_path, "block_numbers"));
+
+    std::optional<PartitionIdsHint> partition_ids_hint = partitions_to_check;
+    auto committing_blocks = getCommittingBlocks(zookeeper, zookeeper_path, partition_ids_hint, /*with_data=*/ false);
+
+    for (const auto & partition_id : partitions_to_check)
+    {
+        Int64 block_number = params.max_mutation_versions->at(partition_id);
+        auto it = committing_blocks.find(partition_id);
+        if (it == committing_blocks.end() || !it->second.contains(block_number))
+            throw Exception(ErrorCodes::ABORTED,
+                "The block number {} of the lightweight update in partition {} is not locked anymore, "
+                "probably because the Keeper session that held it expired. Retry the query",
+                block_number, partition_id);
+    }
+}
+
 MergeTreeData::MutationsSnapshotPtr ReplicatedMergeTreeQueue::getMutationsSnapshot(const MutationsSnapshot::Params & params) const
 {
     DataPartsVector patch_parts;
@@ -2523,6 +2566,8 @@ MergeTreeData::MutationsSnapshotPtr ReplicatedMergeTreeQueue::getMutationsSnapsh
 
     if (params.need_patch_parts)
         patch_parts = storage.getPatchPartsVectorForInternalUsage();
+
+    checkLightweightUpdateBlockNumbersAreLocked(params, patch_parts);
 
     /// ALTERs every base part has passed are kept for the patch parts that have not.
     Int64 min_metadata_version = std::min(params.min_part_metadata_version, params.min_patch_metadata_version);
