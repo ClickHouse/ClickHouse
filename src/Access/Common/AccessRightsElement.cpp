@@ -8,7 +8,7 @@
 #include <Interpreters/Context.h>
 #include <Parsers/IAST.h>
 #include <Common/re2.h>
-#include <unordered_set>
+#include <unordered_map>
 
 
 namespace DB
@@ -329,22 +329,24 @@ void AccessRightsElement::replaceDeprecated()
         throw Exception(ErrorCodes::LOGICAL_ERROR, "replaceDeprecated() was called on an access element with multiple access flags: {}", access_flags.toString());
 
     static const auto deprecated_source_types = [] {
-        std::unordered_set<AccessType> result;
-        #define ADD_DEPRECATED_SOURCE_TYPE(name, alias) result.insert(AccessType::name);
+        std::unordered_map<AccessType, String> result;
+        #define ADD_DEPRECATED_SOURCE_TYPE(name, alias) \
+            result.emplace(AccessType::name, String{AccessTypeObjects::toStringSource(AccessTypeObjects::Source::name)});
         APPLY_FOR_SOURCE(ADD_DEPRECATED_SOURCE_TYPE)
         #undef ADD_DEPRECATED_SOURCE_TYPE
         return result;
     }();
 
     const auto current_access_type = access_flags.toAccessTypes()[0];
-    if (deprecated_source_types.contains(current_access_type))
+    if (auto it = deprecated_source_types.find(current_access_type); it != deprecated_source_types.end())
     {
         if (!anyDatabase())
             /// This will leave statements like `REVOKE S3 ON system.*` untouched
             /// These statements will be deleted afterwards with `eraseNotGrantable()`
             return;
         access_flags = AccessType::READ | AccessType::WRITE;
-        parameter = DB::toString(current_access_type);
+        /// Spelled like `READ ON <source>` is parsed (`unifySource`), e.g. `ARROW_FLIGHT`, not `ARROW FLIGHT`.
+        parameter = it->second;
     }
     else if (current_access_type == AccessType::SOURCES)
     {

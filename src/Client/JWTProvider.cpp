@@ -13,7 +13,10 @@
 #include <Poco/Net/HTTPBasicCredentials.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
-#include <Poco/StreamCopier.h>
+#include <IO/Operators.h>
+#include <IO/ReadHelpers.h>
+#include <IO/WriteHelpers.h>
+#include <IO/HTTPCommon.h>
 #include <Poco/URI.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Object.h>
@@ -80,8 +83,8 @@ void JWTProvider::storeAccessTokenFromResponse(const Poco::JSON::Object::Ptr & t
 
 JWTProvider::JWTProvider(
     JWTProviderOptions options,
-    std::ostream & out,
-    std::ostream & err)
+    WriteBuffer & out,
+    WriteBuffer & err)
     : oauth_url(normalizeOAuthIssuerURL(std::move(options.auth_url)))
     , oauth_client_id(std::move(options.client_id))
     , oauth_client_secret(std::move(options.client_secret))
@@ -242,12 +245,14 @@ void JWTProvider::deviceCodeLogin()
     applyClientAuthentication(device_code_request, device_code_request_body);
 
     device_code_request.setContentLength(device_code_request_body.length());
-    device_code_session->sendRequest(device_code_request) << device_code_request_body;
+    auto device_code_out = sendHTTPRequest(*device_code_session, device_code_request);
+    writeString(device_code_request_body, *device_code_out);
+    device_code_out->finalize();
 
     Poco::Net::HTTPResponse device_code_response;
-    std::istream & device_code_rs = device_code_session->receiveResponse(device_code_response);
+    auto device_code_rs = receiveHTTPResponse(*device_code_session, device_code_response);
     std::string device_code_response_body;
-    Poco::StreamCopier::copyToString(device_code_rs, device_code_response_body);
+    readStringUntilEOF(device_code_response_body, *device_code_rs);
 
     if (device_code_response.getStatus() != Poco::Net::HTTPResponse::HTTP_OK)
     {
@@ -272,7 +277,7 @@ void JWTProvider::deviceCodeLogin()
         = Poco::Timestamp().epochTime() + device_code_object->getValue<int>("expires_in");
 
     output_stream << formatDeviceLoginInstructions(
-        verification_uri, user_code, verification_uri_complete, preferCompleteVerificationURI());
+        verification_uri, user_code, verification_uri_complete, preferCompleteVerificationURI()) << flush;
 
     const std::string open_url = browserVerificationURL(verification_uri_complete, verification_uri);
     if (!verification_uri_complete.empty())
@@ -296,7 +301,7 @@ void JWTProvider::deviceCodeLogin()
         }
 
         error_stream << "Warning: token polling failed (" << failure_message << "); retrying in "
-                     << interval_seconds << "s\n";
+                     << interval_seconds << "s\n" << flush;
     };
 
     while (Poco::Timestamp().epochTime() < expires_at_ts)
@@ -318,12 +323,14 @@ void JWTProvider::deviceCodeLogin()
             applyClientAuthentication(token_request, token_request_body);
 
             token_request.setContentLength(token_request_body.length());
-            token_session->sendRequest(token_request) << token_request_body;
+            auto token_out = sendHTTPRequest(*token_session, token_request);
+            writeString(token_request_body, *token_out);
+            token_out->finalize();
 
             Poco::Net::HTTPResponse token_response;
-            std::istream & token_rs = token_session->receiveResponse(token_response);
+            auto token_rs = receiveHTTPResponse(*token_session, token_response);
             std::string response_body;
-            Poco::StreamCopier::copyToString(token_rs, response_body);
+            readStringUntilEOF(response_body, *token_rs);
 
             if (token_response.getStatus() == Poco::Net::HTTPResponse::HTTP_OK)
             {
@@ -406,12 +413,14 @@ void JWTProvider::refreshIdPAccessToken()
     applyClientAuthentication(request, request_body);
 
     request.setContentLength(request_body.length());
-    session->sendRequest(request) << request_body;
+    auto request_out = sendHTTPRequest(*session, request);
+    writeString(request_body, *request_out);
+    request_out->finalize();
 
     Poco::Net::HTTPResponse response;
-    std::istream & rs = session->receiveResponse(response);
+    auto rs = receiveHTTPResponse(*session, response);
     std::string response_body;
-    Poco::StreamCopier::copyToString(rs, response_body);
+    readStringUntilEOF(response_body, *rs);
 
     if (response.getStatus() != Poco::Net::HTTPResponse::HTTP_OK)
     {
@@ -431,12 +440,12 @@ std::string JWTProvider::httpGet(const Poco::URI & uri)
     auto session = createHTTPSession(uri);
     Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_GET, uri.getPathAndQuery(), Poco::Net::HTTPMessage::HTTP_1_1);
     request.set("Accept", "application/json");
-    session->sendRequest(request);
+    sendHTTPRequest(*session, request)->finalize();
 
     Poco::Net::HTTPResponse response;
-    std::istream & rs = session->receiveResponse(response);
+    auto rs = receiveHTTPResponse(*session, response);
     std::string body;
-    Poco::StreamCopier::copyToString(rs, body);
+    readStringUntilEOF(body, *rs);
 
     if (response.getStatus() != Poco::Net::HTTPResponse::HTTP_OK)
     {
@@ -490,7 +499,7 @@ void JWTProvider::tryOpenURLInBrowser(const std::string & url)
 #endif
 }
 
-void JWTProvider::tryPrintQRCode(const std::string & url, std::ostream & out)
+void JWTProvider::tryPrintQRCode(const std::string & url, WriteBuffer & out)
 {
     if (url.empty())
         return;
@@ -525,17 +534,19 @@ void JWTProvider::tryPrintQRCode(const std::string & url, std::ostream & out)
         return;
     }
 
-    out << "\nQR code for the shortcut URL (scan with another device):\n";
+    /// Flushed here: the code is read from another process, which is a wait.
+    out << "\nQR code for the shortcut URL (scan with another device):\n" << flush;
     char buffer[4096];
     ssize_t n = 0;
     while ((n = read(pipefd[0], buffer, sizeof(buffer))) > 0)
-        out.write(buffer, static_cast<std::streamsize>(n));
+        out.write(buffer, static_cast<size_t>(n));
+    out << flush;
     closeFD(pipefd[0]);
 
     int wait_status = 0;
     waitpid(pid, &wait_status, 0);
     if (WIFEXITED(wait_status) && WEXITSTATUS(wait_status) == 0)
-        out << "\n";
+        out << "\n" << flush;
 #else
     (void)url;
     (void)out;
@@ -567,8 +578,8 @@ bool JWTProviderOptions::empty() const
 std::unique_ptr<JWTProvider> createJwtProvider(
     JWTProviderOptions options,
     const std::string & host,
-    std::ostream & out,
-    std::ostream & err)
+    WriteBuffer & out,
+    WriteBuffer & err)
 {
     /// Explicit OAuth options mean that the user authenticates against their own IdP, so the generic
     /// device flow is used even for ClickHouse Cloud hosts (for example, a Cloud service with JWT

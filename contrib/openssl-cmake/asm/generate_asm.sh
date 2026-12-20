@@ -84,10 +84,10 @@ declare -a jobs=(
     "crypto/sm4/asm/vpsm4_ex-armv8.pl crypto/sm4/asm/vpsm4_ex-armv8.S linux64"
 
     # ARCH_PPC64LE
-    "crypto/aes/asm/aesp8-ppc.pl crypto/aes/aesp8-ppc.s linux64v2"
-    "crypto/modes/asm/aes-gcm-ppc.pl crypto/modes/aes-gcm-ppc.s linux64v2"
-    "crypto/modes/asm/ghashp8-ppc.pl crypto/modes/ghashp8-ppc.s linux64v2"
-    "crypto/ppccpuid.pl crypto/ppccpuid.s linux64v2"
+    "crypto/aes/asm/aesp8-ppc.pl crypto/aes/aesp8-ppc.s linux64le"
+    "crypto/modes/asm/aes-gcm-ppc.pl crypto/modes/aes-gcm-ppc.s linux64le"
+    "crypto/modes/asm/ghashp8-ppc.pl crypto/modes/ghashp8-ppc.s linux64le"
+    "crypto/ppccpuid.pl crypto/ppccpuid.s linux64le"
 
     # ARCH_S390X
     "crypto/aes/asm/aes-s390x.pl crypto/aes/aes-s390x.S linux64"
@@ -122,4 +122,12 @@ for entry in "${jobs[@]}"; do
     else
         mkdir_and_run "$full_in" "$full_out"
     fi
+done
+
+# `x86_64cpuid.pl` and `s390xcpuid.pl` hook `OPENSSL_cpuid_setup` into the `.init` section. musl runs `.init`
+# before `.init_array` and ignores `.preinit_array`, so under a sanitizer the hook calls the instrumented
+# `OPENSSL_cpuid_setup` before the sanitizer runtime is initialized, and every binary dies at startup.
+# `OPENSSL_init_crypto` calls `OPENSSL_cpuid_setup` anyway (`ossl_init_base`), so drop the hook.
+for file in crypto/x86_64cpuid.s crypto/s390xcpuid.S; do
+    sed -i '/^\.section[[:space:]]*\.init$/{N;/\n[[:space:]]*\(call\|brasl[[:space:]]*%r14,\)[[:space:]]*OPENSSL_cpuid_setup$/d}' "$OPENSSL_BINARY_DIR/$file"
 done
