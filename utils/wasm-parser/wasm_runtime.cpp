@@ -380,8 +380,9 @@ const AccessControl & Context::getAccessControl() const
 ContextPtr ContextData::global_context_instance;
 ContextPtr ContextData::background_context_instance;
 
-/// No timezone database is linked in (see `getTimeZone` above), so nothing validates.
-void SettingFieldTimezone::validateTimezone(const std::string &) {}
+/// No timezone database is linked in (see `getTimeZone` above), so nothing validates, and no alias
+/// of a time zone is resolved to its canonical name: the name stays as it is.
+String SettingFieldTimezone::validatedTimezone(std::string_view tz_str) { return String(tz_str); }
 
 /// `DateLUT` reads the session timezone out of the settings; without a server context it never
 /// gets that far, but the reference still has to resolve.
