@@ -19,7 +19,6 @@
 
 #include <Poco/Event.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadPool_fwd.h>
 #include <Common/ThreadWithStackSize.h>
 #include <Common/Priority.h>
@@ -151,20 +150,12 @@ public:
     /// located on the stack of the current thread, the stack must not be unwound until all jobs are finished. However,
     /// if ThreadPool is a local object, it will wait for all scheduled jobs in its own destructor.
     void scheduleOrThrowOnError(Job job, Priority priority = {});
-    /// The span of a `NamedJob` is named after it; the span of a plain job after the type of the job.
-    void scheduleOrThrowOnError(DB::NamedJob job, Priority priority = {});
 
     /// Similar to scheduleOrThrowOnError(...). Wait for specified amount of time and schedule a job or return false.
-    /// The timeout is signed, because it is fed by settings such as `lock_acquire_timeout`, whose value is an
-    /// Int64 count of microseconds and can be negative. A negative timeout means "already expired", i.e. give up
-    /// immediately if there is no free thread, the same as `wait_microseconds = 0`.
-    [[nodiscard]] bool trySchedule(Job job, Priority priority = {}, Int64 wait_microseconds = 0) noexcept;
-    [[nodiscard]] bool trySchedule(DB::NamedJob job, Priority priority = {}, Int64 wait_microseconds = 0) noexcept;
+    [[nodiscard]] bool trySchedule(Job job, Priority priority = {}, uint64_t wait_microseconds = 0) noexcept;
 
     /// Similar to scheduleOrThrowOnError(...). Wait for specified amount of time and schedule a job or throw an exception.
-    /// See trySchedule() above about the sign of `wait_microseconds`.
-    void scheduleOrThrow(Job job, Priority priority = {}, Int64 wait_microseconds = 0, bool propagate_opentelemetry_tracing_context = true);
-    void scheduleOrThrow(DB::NamedJob job, Priority priority = {}, Int64 wait_microseconds = 0, bool propagate_opentelemetry_tracing_context = true);
+    void scheduleOrThrow(Job job, Priority priority = {}, uint64_t wait_microseconds = 0, bool propagate_opentelemetry_tracing_context = true);
 
     /// Wait for all currently active jobs to be done.
     /// You may call schedule and wait many times in arbitrary order.
@@ -226,8 +217,6 @@ private:
     size_t queue_size;
 
     size_t scheduled_jobs = 0;
-    /// Schedulers waiting for a slot. Each of them is about to add a job, so a thread that finishes a job stays for it.
-    size_t waiting_schedulers = 0;
 
     // Originally equals to max_threads, but changes dynamically.
     // Decrements with every new thread started, increments when it finishes.
@@ -262,7 +251,7 @@ private:
     size_t idle_thread_count = 0;
 
     template <typename ReturnType>
-    ReturnType scheduleImpl(DB::ThreadName name, Job job, Priority priority, std::optional<Int64> wait_microseconds, bool propagate_opentelemetry_tracing_context = true);
+    ReturnType scheduleImpl(Job job, Priority priority, std::optional<uint64_t> wait_microseconds, bool propagate_opentelemetry_tracing_context = true);
 
     /// Tries to start new threads if there are scheduled jobs and the limit `max_threads` is not reached. Must be called with the mutex locked.
     void startNewThreadsNoLock();
@@ -284,9 +273,6 @@ private:
     /// excess threads from the bottom of the stack (oldest-idle first) so the
     /// recently-active workers stay in the LIFO position they earned.
     void wakeUpExcessIdleThreadsNoLock();
-
-    /// The number of threads to keep, up to `max_threads`: one per scheduled job or waiting scheduler, plus `max_free_threads`. Must be called with mutex held.
-    size_t threadsToKeepNoLock() const;
 
     void finishNoLock(const std::lock_guard<std::mutex> & lock);
     void finalize();
@@ -361,7 +347,6 @@ struct ThreadFromGlobalPoolState
 /// Worker entry point implementing ThreadFromGlobalPoolImpl's constructor body.
 /// Lives in the .cpp so that ThreadStatus, scope_guard and friends do not leak via this header.
 void startThreadFromGlobalPool(
-    DB::ThreadName name,
     std::shared_ptr<ThreadFromGlobalPoolState> state,
     std::function<void()> func,
     UInt64 global_profiler_real_time_period_ns,
@@ -384,23 +369,15 @@ public:
 
     template <typename Function, typename... Args>
     explicit ThreadFromGlobalPoolImpl(Function && func, Args &&... args)
-        : ThreadFromGlobalPoolImpl(DB::NamedJob{DB::ThreadName::UNKNOWN,
+        : state(std::make_shared<ThreadFromGlobalPoolState>())
+    {
+        startThreadFromGlobalPool(
+            state,
             [my_func = std::forward<Function>(func),
              my_args = std::make_tuple(std::forward<Args>(args)...)]() mutable
             {
                 std::apply(my_func, my_args);
-            }})
-    {
-    }
-
-    /// The span of the thread in the trace is named after the job, see ThreadPool::scheduleOrThrow.
-    explicit ThreadFromGlobalPoolImpl(DB::NamedJob job)
-        : state(std::make_shared<ThreadFromGlobalPoolState>())
-    {
-        startThreadFromGlobalPool(
-            job.name,
-            state,
-            std::move(job.function),
+            },
             GlobalThreadPool::instance().global_profiler_real_time_period_ns,
             GlobalThreadPool::instance().global_profiler_cpu_time_period_ns,
             global_trace_collector_allowed,
@@ -446,12 +423,12 @@ public:
         state.reset();
     }
 
-    [[nodiscard]] bool joinable() const
+    bool joinable() const
     {
         return initialized();
     }
 
-    [[nodiscard]] std::thread::id get_id() const
+    std::thread::id get_id() const
     {
         return state ? state->thread_id.load() : std::thread::id{};
     }
@@ -462,7 +439,7 @@ protected:
     /// Internally initialized() should be used over joinable(),
     /// since it is enough to know that the thread is initialized,
     /// and ignore that fact that thread cannot join itself.
-    [[nodiscard]] bool initialized() const
+    bool initialized() const
     {
         return static_cast<bool>(state);
     }

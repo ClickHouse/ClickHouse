@@ -1,14 +1,10 @@
 #pragma once
 
-#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/ISourceStep.h>
 #include <Processors/Transforms/LazyMaterializingTransform.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Storages/prepareReadingFromFormat.h>
 #include <Interpreters/StorageID.h>
-
-#include <optional>
-#include <Common/PaddedSpan.h>
 
 namespace DB
 {
@@ -26,23 +22,17 @@ struct LazyObjectStorageFileRegistry
     /// The global row index of a row is (file_index << ROW_INDEX_BITS) | row_index_in_file.
     /// 2^40 rows per file and 2^24 files per query are both far beyond practical limits.
     static constexpr size_t ROW_INDEX_BITS = 40;
-    static constexpr UInt64 MAX_ROWS_PER_FILE = 1ull << ROW_INDEX_BITS;
+    static constexpr UInt64 MAX_ROWS_PER_FILE = 1ul << ROW_INDEX_BITS;
     static constexpr UInt64 ROW_INDEX_MASK = MAX_ROWS_PER_FILE - 1;
-    static constexpr UInt64 MAX_FILES = 1ull << (64 - ROW_INDEX_BITS);
+    static constexpr UInt64 MAX_FILES = 1ul << (64 - ROW_INDEX_BITS);
 
     std::mutex mutex;
-    VectorWithMemoryTracking<ObjectInfoPtr> files;
-    /// The number of sources of the main branch.
-    size_t main_read_streams = 0;
+    std::vector<ObjectInfoPtr> files;
 
     UInt64 registerFile(const ObjectInfoPtr & object_info);
 };
 
 using LazyObjectStorageFileRegistryPtr = std::shared_ptr<LazyObjectStorageFileRegistry>;
-
-/// The number of leaf columns a columnar file stores for `header` (each Tuple element, Map keys and values, the nested column
-/// of Array, Nullable and LowCardinality), or nullopt for a `JSON` or `Dynamic` column, whose number depends on the file.
-std::optional<size_t> countLeafColumns(const Block & header);
 
 /// Shared state between the two branches of lazy materialization for object storage.
 struct ObjectStorageLazyMaterializingRows : public ILazyMaterializingRows
@@ -55,13 +45,13 @@ struct ObjectStorageLazyMaterializingRows : public ILazyMaterializingRows
 
     /// Filled by filterRangesAndFillRows: the files that contain surviving rows, in the order of
     /// their file index, with the sorted row indexes to read from each of them.
-    VectorWithMemoryTracking<FileRows> rows_in_files;
+    std::vector<FileRows> rows_in_files;
 
     LazyObjectStorageFileRegistryPtr file_registry;
 
     explicit ObjectStorageLazyMaterializingRows(LazyObjectStorageFileRegistryPtr file_registry_);
 
-    void filterRangesAndFillRows(PaddedSpan<const UInt64> sorted_indexes) override;
+    void filterRangesAndFillRows(const PaddedPODArray<UInt64> & sorted_indexes) override;
 };
 
 using ObjectStorageLazyMaterializingRowsPtr = std::shared_ptr<ObjectStorageLazyMaterializingRows>;
@@ -82,9 +72,7 @@ public:
         const std::optional<DB::FormatSettings> & format_settings_,
         ReadFromFormatInfo info_,
         ContextPtr context_,
-        size_t max_block_size_,
-        size_t main_read_leaf_columns_,
-        size_t max_num_streams_);
+        size_t max_block_size_);
 
     void setLazyMaterializingRows(ObjectStorageLazyMaterializingRowsPtr lazy_materializing_rows_);
 
@@ -104,9 +92,6 @@ private:
     ReadFromFormatInfo info;
     ContextPtr context;
     size_t max_block_size;
-    size_t main_read_leaf_columns;
-    /// The stream limit of the main read (`max_streams_to_max_threads_ratio`, `max_streams_for_files_processing_in_cluster_functions`).
-    size_t max_num_streams;
 
     ObjectStorageLazyMaterializingRowsPtr lazy_materializing_rows;
 };
