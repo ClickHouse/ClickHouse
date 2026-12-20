@@ -25,7 +25,7 @@ Field customSettingValue(const String & key, const Poco::Dynamic::Var & value)
     if (value.isBoolean())
         return value.extract<bool>();
     if (value.isInteger())
-        return value.isSigned() ? Field(value.extract<Int64>()) : Field(value.extract<UInt64>());
+        return value.isSigned() ? Field(value.convert<Int64>()) : Field(value.convert<UInt64>());
     if (value.isNumeric())
         return value.extract<Float64>();
     if (!value.isString())

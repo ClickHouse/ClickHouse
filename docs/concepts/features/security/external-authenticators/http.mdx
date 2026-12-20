@@ -108,4 +108,4 @@ The profile is applied before the other settings of the response, so its constra
 
 Since version 26.12, the login also fails if a value cannot be converted to the type of its setting. A custom setting takes its value in the dump format, for example `'text'` or `UInt64_15`. Earlier versions skip such a value, together with every setting after it in alphabetical order.
 
-Since version 27.1, a custom setting takes a JSON string, number or boolean, for example `{"settings": {"my_text": "text", "my_number": 15}}`. A string in the dump format, for example `'text'` or `UInt64_15`, is still decoded: send `"'UInt64_15'"` for the literal string `UInt64_15`. A JSON `null`, array or object, or a malformed dump, fails the login.
+Since version 27.1, a custom setting takes a JSON string, number or boolean, for example `{"settings": {"my_text": "text", "my_number": 15}}`. A string in the dump format, for example `'text'` or `UInt64_15`, is still decoded: send `"'UInt64_15'"` for the literal string `UInt64_15`. A JSON `null`, array or object, or a dump that cannot be decoded, for example `UInt64_x`, fails the login.

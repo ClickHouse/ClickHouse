@@ -161,12 +161,12 @@ def test_json_values_from_auth_response(started_cluster: ClickHouseCluster):
     try:
         assert (
             instance.query(
-                "SELECT getSetting('max_threads'), getSetting('optimize_move_to_prewhere')",
+                "SELECT getSetting('max_threads'), getSetting('optimize_move_to_prewhere'), getSetting('auth_str')",
                 user=JSON_VALUES_USER,
                 password=GOOD_PASSWORD,
                 query_id=query_id,
             )
-            == "4\tfalse\n"
+            == "4\tfalse\ttext\n"
         )
         instance.query("SYSTEM FLUSH LOGS")
         query_settings = json.loads(
