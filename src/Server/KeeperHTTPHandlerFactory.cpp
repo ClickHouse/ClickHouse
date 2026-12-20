@@ -439,7 +439,7 @@ try
     }
     else
     {
-        std::ostringstream stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+        WriteBufferFromOwnString stream;
         KeeperClientBase client(stream, stream);
         client.zookeeper = keeper_client->get();
         client.cwd = client.getAbsolutePath(cwd);

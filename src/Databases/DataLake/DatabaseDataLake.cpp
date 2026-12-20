@@ -14,6 +14,7 @@
 #include <Databases/DataLake/Common.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Databases/DataLake/StaticStorageCredentials.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
 #include <base/scope_guard.h>
@@ -190,6 +191,14 @@ namespace FailPoints
 
 namespace
 {
+
+/// The tables of other storages take other positional arguments. A table of unknown storage is not read, so it may be
+/// shown with the S3 ones.
+bool isNonS3StorageType(DatabaseDataLakeStorageType storage_type)
+{
+    return storage_type == DatabaseDataLakeStorageType::Azure || storage_type == DatabaseDataLakeStorageType::Local
+        || storage_type == DatabaseDataLakeStorageType::HDFS;
+}
 
 /// The checks of the catalog definition that need no connection, so they also run where building the catalog is deferred.
 void throwIfCatalogDefinitionInvalid(const DatabaseDataLakeSettings & settings)
@@ -1009,6 +1018,9 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
         if (table_metadata.hasLocation() || !lightweight)
             result.storage_type = table_metadata.getStorageType();
     }
+    /// A table on a `disk` reads its positional arguments as the format and the compression method.
+    if (!settings[DatabaseDataLakeSetting::disk].changed && !isNonS3StorageType(result.storage_type))
+        DataLake::rewriteS3CredentialArguments(result.args);
 
     /// Only one arg means the user gave no credentials in CREATE DATABASE. Find them elsewhere.
     if (result.args.size() == 1)
@@ -1823,6 +1835,9 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
         /* is_table_function */!want_stateful,
         /* lazy_init */!want_stateful);
 
+    /// The initiator may read this table through the `StorageObjectStorageCluster` above.
+    result_storage->setHasClusterVariant();
+
     if (context_->hasQueryContext() && context_->getSettingsRef()[Setting::log_queries])
         context_->getQueryContext()->addQueryFactoriesInfo(Context::QueryLogFactories::Storage, result_storage->getName());
 
@@ -2356,6 +2371,9 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
             storage_engine_arguments->children.emplace_back();
 
         storage_engine_arguments->children[0] = make_intrusive<ASTLiteral>(table_endpoint);
+        const auto storage_type = table_metadata.tryGetStorageType();
+        if (!settings[DatabaseDataLakeSetting::disk].changed && (!storage_type || !isNonS3StorageType(*storage_type)))
+            DataLake::rewriteS3CredentialArguments(storage_engine_arguments->children);
     }
     else
     {
