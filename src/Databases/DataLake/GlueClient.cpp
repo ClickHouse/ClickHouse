@@ -236,6 +236,19 @@ String Client::getEndpointForRegion(const String & region_or_fips_variant)
     return DB::AWS::getRegionalEndpoint("glue", region_or_fips_variant);
 }
 
+namespace
+{
+
+/// An endpoint that is given without a scheme is an `https` one, as for the AWS SDKs.
+String withDefaultScheme(const String & endpoint)
+{
+    if (endpoint.starts_with("http://") || endpoint.starts_with("https://"))
+        return endpoint;
+    return "https://" + endpoint;
+}
+
+}
+
 String Client::getDefaultEndpoint(const String & region)
 {
     String endpoint = DB::AWS::getConfiguredEndpoint("glue");
@@ -243,11 +256,7 @@ String Client::getDefaultEndpoint(const String & region)
         return getEndpointForRegion(region);
 
     DB::AWS::checkCustomEndpoint("Glue", endpoint, region);
-
-    /// An endpoint that is given without a scheme is an `https` one, as for the AWS SDKs.
-    if (!endpoint.starts_with("http://") && !endpoint.starts_with("https://"))
-        endpoint = "https://" + endpoint;
-    return endpoint;
+    return withDefaultScheme(endpoint);
 }
 
 String Client::getEndpoint(const String & region, const String & endpoint_override)
@@ -256,7 +265,7 @@ String Client::getEndpoint(const String & region, const String & endpoint_overri
         return getDefaultEndpoint(region);
 
     DB::AWS::checkCustomEndpoint("Glue", endpoint_override, region);
-    return endpoint_override;
+    return withDefaultScheme(endpoint_override);
 }
 
 Client::Client(

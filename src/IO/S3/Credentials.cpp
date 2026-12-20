@@ -571,8 +571,8 @@ static bool isUsableAWSMetadataEndpoint(const String & endpoint)
 
     try
     {
-        AWS::HTTPRequest request;
-        request.setEndpoint(endpoint);
+        /// Validate it as the metadata client takes it: an endpoint without a scheme, such as `host:port`, is an `http` one.
+        AWS::ResourceClient::createRequest(AWS::HTTPMethod::Get, endpoint);
         return true;
     }
     catch (const Poco::Exception & e)
@@ -2074,7 +2074,8 @@ AWSAssumeRoleClient::AWSAssumeRoleClient(
 {
     if (!sts_endpoint_override.empty())
     {
-        endpoint = sts_endpoint_override;
+        /// An endpoint without a scheme, such as `host:port`, is an `http` one, as the AWS SDK took it.
+        endpoint = sts_endpoint_override.contains("://") ? String(sts_endpoint_override) : "http://" + String(sts_endpoint_override);
     }
     else
     {
