@@ -38,16 +38,31 @@ else
     cat "$err_file"
 fi
 
-# Regression test: a cancelled/timed-out query with a tiny `max_untracked_memory` budget
-# must still record its rows in `system.processors_profile_log` during executor finalization.
-profile_comment="cancel_profiles_${CLICKHOUSE_DATABASE}_$$"
-$CLICKHOUSE_CLIENT --query="
-    SELECT sleep(2)
-    SETTINGS max_execution_time = 0.1, max_untracked_memory = 1,
-        max_threads = 1, log_processors_profiles = 1, log_queries = 1,
-        log_comment = '${profile_comment}'
+# Regression test: a query cancelled while `PipelineExecutor` is actively executing with a tiny
+# `max_untracked_memory` budget must still record its rows in `system.processors_profile_log`.
+# Wait for `read_rows >= 1` before sending `KILL QUERY` so we never race against query planning
+# on slow sanitizer/debug runners.
+profile_query_id="cancel_profiles_${CLICKHOUSE_DATABASE}_$$"
+$CLICKHOUSE_CLIENT --query_id="$profile_query_id" --query="
+    SELECT sleepEachRow(0.2) FROM numbers(300)
+    SETTINGS max_block_size = 1, max_untracked_memory = 1,
+        max_threads = 1, log_processors_profiles = 1, log_queries = 1
     FORMAT Null
-" 2>/dev/null || true
+" 2>/dev/null &
+profile_pid=$!
+
+for _ in $(seq 1 200); do
+    if ! kill -0 "$profile_pid" 2>/dev/null; then
+        break
+    fi
+    if [ "$($CLICKHOUSE_CLIENT --query="SELECT count() FROM system.processes WHERE query_id = '$profile_query_id' AND read_rows >= 1")" -ge 1 ]; then
+        break
+    fi
+    sleep 0.05
+done
+
+$CLICKHOUSE_CLIENT --query="KILL QUERY WHERE query_id = '$profile_query_id' SYNC FORMAT Null"
+wait "$profile_pid" || true
 
 $CLICKHOUSE_CLIENT --query="SYSTEM FLUSH LOGS query_log, processors_profile_log"
 $CLICKHOUSE_CLIENT --query="
@@ -57,7 +72,7 @@ $CLICKHOUSE_CLIENT --query="
     (
         SELECT query_id FROM system.query_log
         WHERE current_database = currentDatabase()
-            AND log_comment = '${profile_comment}'
+            AND query_id = '${profile_query_id}'
             AND type = 'ExceptionWhileProcessing'
     )
 "
