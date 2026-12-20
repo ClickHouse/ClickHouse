@@ -3047,7 +3047,8 @@ A column with an explicit `CODEC` is not selected adaptively, and its structural
 A part to which a `TTL ... RECOMPRESS` rule with a codec other than `Default` applies is not selected adaptively: its columns without a `CODEC` get exactly the codec of the rule.
 The smallest output wins and incompressible blocks are stored raw. The choice is made on one block in every `adaptive_codec_selection_period` blocks and reused for the blocks in between.
 A column whose default codec includes encryption (e.g. `AES_128_GCM_SIV`) is never selected adaptively, so encryption is always applied.
-Per-block codecs are reported by the [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/index) table function.
+Per-block codecs are reported by the [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/mergeTreeCodecBlockCounts) table function.
+The [adaptive codec selection guide](/guides/clickhouse/data-modelling/compression/adaptive-codec-selection) has examples.
 )", 0, \
         {"26.12", false, true, "Adaptive codec selection is production-ready and enabled by default."}, \
         {"26.11", false, false, "Adaptive codec selection was moved to Beta."}, \
