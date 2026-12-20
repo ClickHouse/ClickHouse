@@ -1159,8 +1159,14 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
             removeWrittenManifests();
     };
 
+    IcebergStatisticsNdvPendingWrite pending_statistics_write;
     try
     {
+        if (write_column_sketches)
+            statistics_file_path = writeIcebergTableStatisticsNdv(
+                sketches, /*union_with_parent=*/ true, metadata, new_snapshot, filename_generator, resolver, object_storage,
+                context, &pending_statistics_write);
+
         ManifestFileCacheKeys parent_manifests;
         std::optional<Iceberg::ManifestCompactionSearcher> compaction_searcher;
         if (auto merge_settings = Iceberg::getManifestMergeSettings(metadata, context->getSettingsRef());
@@ -1300,10 +1306,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
             snapshot.writeManifestListToObjectStorage(object_storage, resolver, context);
         }
 
-        if (write_column_sketches)
-            statistics_file_path = writeIcebergTableStatisticsNdv(
-                sketches, /*union_with_parent=*/ true, metadata, new_snapshot, filename_generator, resolver, object_storage,
-                context);
+        pending_statistics_write.wait();
 
         {
             fiu_do_on(FailPoints::iceberg_writes_cleanup,
@@ -1361,9 +1364,13 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
     }
     catch (...)
     {
+        pending_statistics_write.wait();
         /// The snapshot that references the files is published, or may be.
         if (!committed && !commit_outcome_unknown)
             removeDataFilesAndManifests();
+        /// The catalog may have published the new snapshot: do not serve the metadata cached before the commit.
+        if (commit_outcome_unknown)
+            persistent_table_components.invalidateMetadataCache();
         throw;
     }
     return true;

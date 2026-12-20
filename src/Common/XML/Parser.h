@@ -168,6 +168,10 @@ public:
     /// The exceptions of the handler and of the input pass through.
     void parse();
 
+    /// Reports everything through the next start or end tag. An empty element reports both in one call.
+    /// Returns false after checking the epilog and reaching the end of the document.
+    bool parseNextTag();
+
     /// Where the markup or the text that is being reported to the handler starts.
     Position getPosition();
 
@@ -206,6 +210,7 @@ private:
     /// The end of the data.
     size_t end = 0;
     bool input_finished = false;
+    bool started = false;
 
     /// The line and the column of `position_offset`.
     size_t position_offset = 0;
@@ -250,7 +255,6 @@ private:
     void parseProlog();
     std::string_view skipDeclarationKeyword();
     void parseDocumentType(bool is_allowed);
-    void parseContent();
     void parseEpilog();
     void skipWhitespaceBetweenMarkup();
     [[noreturn]] void failOnUnexpectedCharacter(ErrorCode code);
