@@ -94,6 +94,10 @@ protected:
 private:
     void updateRowsToRead(size_t mark_number);
 
+    /// Drops the rows of `columns` whose part-local offset — `begin` for the first row —
+    /// is set in the task's `delete_bitmap`. Returns the surviving row count.
+    size_t applyDeleteBitmapFilter(Columns & columns, UInt64 begin, size_t num_rows);
+
     const MergeTreeData & storage;
     StorageSnapshotPtr storage_snapshot;
     MergeTreeReadTaskInfoPtr read_task_info;
@@ -187,14 +191,7 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
 
     const auto & context = storage.getContext();
     ReadSettings read_settings = context->getReadSettings();
-    const bool read_if_exists_otherwise_bypass
-        = !(*storage.getSettings())[MergeTreeSetting::force_read_through_cache_for_merges];
-    read_settings.filesystem_cache_settings.read_if_exists_otherwise_bypass = read_if_exists_otherwise_bypass;
-    read_settings.filesystem_cache_settings.cache_temporarily
-        = read_if_exists_otherwise_bypass && (*storage.getSettings())[MergeTreeSetting::cache_temporarily_for_merges];
-#if ENABLE_DISTRIBUTED_CACHE
-    read_settings.distributed_cache_settings.read_if_exists_otherwise_bypass = read_if_exists_otherwise_bypass;
-#endif
+    setMergeCachePolicy(read_settings, *storage.getSettings());
 
     if (!allow_remote_fs_prefetch)
         read_settings.remote_fs_settings.prefetch = false;
@@ -259,12 +256,16 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
         Block sample_block_from_part;
         for (const auto & column : read_task_info->task_columns.columns)
         {
-            if (auto column_in_part = read_task_info->data_part_info->tryGetColumn(column.name))
+            if (auto column_in_part = read_task_info->data_part_info->tryGetColumnForTable(column.name, storage_snapshot->metadata->getColumns()))
                 sample_block_from_part.insert(ColumnWithTypeAndName(column_in_part->type->createColumn(), column_in_part->type, column_in_part->name));
         }
 
         size_predictor = std::make_unique<MergeTreeBlockSizePredictor>(
-            read_task_info->data_part_info, sample_block_from_part.getNames(), sample_block_from_part, /*allow_subcolumns_sizes_calculation=*/ false);
+            read_task_info->data_part_info,
+            sample_block_from_part.getNames(),
+            sample_block_from_part,
+            storage_snapshot->metadata,
+            /*allow_subcolumns_sizes_calculation=*/ false);
     }
 
     /// Reading may start at a non-zero mark, so track the actual first mark
@@ -345,6 +346,9 @@ try
 
     if (read_result.num_rows > rows_to_read)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Read {} rows, more than requested to read: {}", read_result.num_rows, rows_to_read);
+
+    const UInt64 chunk_first_row
+        = index_granularity.getMarkStartingRow(current_mark) + index_granularity.getMarkRows(current_mark) - current_rows_to_read;
 
     size_t rows_left = read_result.num_rows;
     while (current_mark < end_mark && rows_left >= current_rows_to_read)
@@ -444,6 +448,9 @@ try
             *filtered_rows_count += read_result.num_rows - num_result_rows;
     }
 
+    if (read_task_info->delete_bitmap && !read_task_info->delete_bitmap->empty())
+        num_result_rows = applyDeleteBitmapFilter(result_columns, chunk_first_row, num_result_rows);
+
     /// NOTE: this chunk may have zero rows if all rows were filtered out,
     /// but it must be returned anyway because an empty chunk finishes the source.
     auto result = Chunk(std::move(result_columns), num_result_rows);
@@ -461,6 +468,19 @@ catch (...)
     if (!isRetryableException(std::current_exception()) && !isQueryCancellation(std::current_exception()))
         read_task_info->data_part_info->reportBroken();
     throw;
+}
+
+size_t MergeTreeSequentialSource::applyDeleteBitmapFilter(Columns & columns, UInt64 begin, size_t num_rows)
+{
+    IColumn::Filter filter(num_rows, 1);
+    const size_t dead = read_task_info->delete_bitmap->clearInFilter(begin, num_rows, filter.data());
+    if (dead == 0)
+        return num_rows;
+
+    const size_t kept = num_rows - dead;
+    for (auto & column : columns)
+        column = column->filter(filter, kept);
+    return kept;
 }
 
 void MergeTreeSequentialSource::finish()
@@ -498,6 +518,7 @@ Pipe createMergeTreeSequentialSource(
     info->merged_part_offsets = std::move(merged_part_offsets);
     info->part_index_in_query = data_part.part_index_in_query;
     info->part_starting_offset_in_query = data_part.part_starting_offset_in_query;
+    info->delete_bitmap = std::move(data_part.delete_bitmap);
     info->const_virtual_fields.emplace("_part_index", info->part_index_in_query);
     info->const_virtual_fields.emplace("_part_starting_offset", info->part_starting_offset_in_query);
     /// No `SAMPLE` clause reaches this path, so the sample factor is 1 - the same value
@@ -770,6 +791,26 @@ bool canPrefetchInMergeOrMutation(
     }
 
     return estimated_memory <= settings[Setting::filesystem_prefetch_max_memory_usage];
+}
+
+void setMergeCachePolicy(ReadSettings & read_settings, const MergeTreeSettings & storage_settings)
+{
+    const bool read_if_exists_otherwise_bypass = !storage_settings[MergeTreeSetting::force_read_through_cache_for_merges];
+    read_settings.filesystem_cache_settings.read_if_exists_otherwise_bypass = read_if_exists_otherwise_bypass;
+    read_settings.filesystem_cache_settings.cache_temporarily
+        = read_if_exists_otherwise_bypass && storage_settings[MergeTreeSetting::cache_temporarily_for_merges];
+#if ENABLE_DISTRIBUTED_CACHE
+    read_settings.distributed_cache_settings.read_if_exists_otherwise_bypass = read_if_exists_otherwise_bypass;
+#endif
+}
+
+ReadSettings getMergeReadSettings(const ContextPtr & context, const MergeTreeSettings & storage_settings)
+{
+    ReadSettings read_settings = context->getReadSettings();
+    setMergeCachePolicy(read_settings, storage_settings);
+    addThrottler(read_settings.remote_throttler, context->getMergesThrottler());
+    addThrottler(read_settings.local_throttler, context->getMergesThrottler());
+    return read_settings;
 }
 
 }

@@ -78,7 +78,7 @@ public:
                 "Illegal type {} of argument 3 of function {}. Must be integer (values are converted to UInt32 for the H3 API)",
                 arguments[2]->getName(), getName());
 
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -150,7 +150,7 @@ public:
         {
             flags_column_holder = castColumnAccurate(
                 {col_flags_materialized, arguments[2].type, {}},
-                std::make_shared<DataTypeInt64>());
+                make_intrusive<DataTypeInt64>());
             const auto * col_flags_i64 = checkAndGetColumn<ColumnInt64>(flags_column_holder.get());
             if (!col_flags_i64)
                 throw Exception(
