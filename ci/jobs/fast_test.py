@@ -40,7 +40,6 @@ def clone_submodules():
         "contrib/magic_enum",
         "contrib/abseil-cpp",
         "contrib/boost",
-        "contrib/libxml2",
         "contrib/fmtlib",
         "contrib/cctz",
         "contrib/libdivide",
