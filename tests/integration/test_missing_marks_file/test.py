@@ -164,8 +164,12 @@ def test_query_read_path(started_cluster):
         removed = remove_all_marks_files(part_path)
         node.query("SYSTEM DROP MARK CACHE")
 
-        # The query reads only b, so the loader is asked for b's marks.
-        error = node.query_and_get_error(f"SELECT sum(b) FROM {table}")
+        # The query reads only b, so the loader is asked for b's marks. The part's column statistics
+        # would answer `sum` without reading b at all, so they are not used here.
+        error = node.query_and_get_error(
+            f"SELECT sum(b) FROM {table}",
+            settings={"use_statistics_for_sum_avg_aggregation": 0},
+        )
         assert "NO_FILE_IN_DATA_PART" in error, error
         assert_names_the_part_state(error, part_name, removed, "b")
     finally:
