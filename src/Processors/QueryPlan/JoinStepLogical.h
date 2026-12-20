@@ -163,6 +163,7 @@ public:
     [[nodiscard]] std::optional<double> getEstimatedCost() const { return estimated_cost; }
     [[nodiscard]] std::optional<double> getEstimatedSelectivity() const { return estimated_selectivity; }
     [[nodiscard]] bool hasImpreciseEstimate() const { return imprecise_estimate; }
+    [[nodiscard]] bool estimateAssumesUniqueKey() const { return estimate_assumes_unique_key; }
     [[nodiscard]] const UnorderedMapWithMemoryTracking<String, ColumnStats> & getResultColumnStats() const { return result_column_stats; }
     [[nodiscard]] std::optional<UInt64> getInputRowsEstimation(JoinTableSide side) const;
 
@@ -172,7 +173,8 @@ public:
         bool imprecise_estimate_ = false,
         std::optional<double> estimated_cost_ = {},
         std::optional<double> estimated_selectivity_ = {},
-        UInt64 cluster_id_ = 0)
+        UInt64 cluster_id_ = 0,
+        bool estimate_assumes_unique_key_ = false)
     {
         optimized = true;
         result_rows_estimation = estimated_rows_;
@@ -181,6 +183,7 @@ public:
         estimated_cost = estimated_cost_;
         estimated_selectivity = estimated_selectivity_;
         cluster_id = cluster_id_;
+        estimate_assumes_unique_key = estimate_assumes_unique_key_;
     }
 
     [[nodiscard]] UInt64 getClusterId() const { return cluster_id; }
@@ -214,6 +217,11 @@ public:
 
     [[nodiscard]] UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const override;
 
+    /// The positions of the outputs with a name clash: computed from an input whose name a join condition reads and
+    /// the header of its side has more than once. The physical join finds its keys by name and cannot tell such
+    /// columns apart, so they are not touched: the join never removes them, and lazy materialization leaves them.
+    [[nodiscard]] VectorWithMemoryTracking<size_t> getOutputPositionsWithNameClash() const;
+
     /// Passes a column of one side through the join unchanged: the join reads it from that side and outputs
     /// it under the same name, last. For the side the join can leave unmatched it comes out the way the join
     /// stands such a column - NULL where it is Nullable, the default otherwise - so a `Nullable` column
@@ -232,6 +240,10 @@ public:
     /// physical join tries the planned algorithm first and falls back to that list.
     [[nodiscard]] std::optional<JoinAlgorithm> getPlannedAlgorithm() const { return planned_algorithm; }
     void setPlannedAlgorithm(JoinAlgorithm algorithm) { planned_algorithm = algorithm; }
+
+    /// Both inputs are stored sorted by one of the equality keys.
+    [[nodiscard]] bool inputsSortedByKey() const { return inputs_sorted_by_key; }
+    void setInputsSortedByKey(bool value) { inputs_sorted_by_key = value; }
 
     /// For a join planned as `full_sorting_merge`: the output column its result is sorted by, and whether it is sharded.
     struct PlannedMergeOrder
@@ -336,6 +348,7 @@ protected:
     /// True when the row count estimation used by join reordering was derived from the primary index
     /// rather than column statistics (because `use_statistics` is enabled but statistics are missing).
     bool imprecise_estimate = false;
+    bool estimate_assumes_unique_key = false;
     UInt64 right_hash_table_cache_key = 0;
     UInt64 join_output_cache_key = 0;
 
@@ -353,6 +366,7 @@ private:
 
     bool disjunctions_optimization_applied = false;
     std::optional<JoinAlgorithm> planned_algorithm;
+    bool inputs_sorted_by_key = false;
     std::optional<PlannedMergeOrder> planned_merge_order;
 };
 
