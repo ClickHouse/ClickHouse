@@ -125,9 +125,7 @@ public:
         }
     }
 
-    /// Batch add with a per-row aggregation state. Tables with time series data are typically sorted by (series, timestamp),
-    /// so rows come in long runs of the same state. The batch is split into runs of equal `places[i]`, and each run is added
-    /// at once instead of sample by sample.
+    /// Rows usually come in runs of one series (tables are sorted by series, timestamp): each run of equal `places[i]` is added at once.
     void addBatch( /// NOLINT
         size_t row_begin,
         size_t row_end,
@@ -139,7 +137,6 @@ public:
     {
         if (array_of_pairs_argument || array_arguments)
         {
-            /// A row of arrays holds a whole series, so the generic path's per-row overhead is amortized.
             Base::addBatch(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
             return;
         }
@@ -172,7 +169,6 @@ public:
                 }
                 else if (run_end == i + 1)
                 {
-                    /// A run of one row (the rows of a few series alternate) is added as a sample on its own.
                     samples.add(timestamp_data[i], value_data[i]);
                 }
                 else
