@@ -2141,7 +2141,7 @@ ASTPtr columnConstantToCompactExactLiteralAST(const ColumnPtr & column, size_t r
         auto carrier_type = rewriteTypeTree(type, [](const DataTypePtr & node) -> DataTypePtr
         {
             if (auto scale = tryGetDecimalScale(*node))
-                return std::make_shared<DataTypeDecimal256>(DecimalUtils::max_precision<Decimal256>, *scale);
+                return make_intrusive<DataTypeDecimal256>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal256>), *scale);
             return node;
         }, CustomizationPolicy::Keep);
         auto carrier = castColumn({column->cut(row, 1), type, ""}, carrier_type);
