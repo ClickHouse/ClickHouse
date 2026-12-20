@@ -937,13 +937,13 @@ namespace
     public:
         explicit MemorySnapshotSource(nuraft::ptr<nuraft::buffer> buffer_) : buffer(std::move(buffer_)) {}
 
-        size_t size() const override { return buffer->size(); }
+        [[nodiscard]] size_t size() const override { return buffer->size(); }
 
-        std::unique_ptr<RangeReader> makeRangeReader() const override { return std::make_unique<MemoryRangeReader>(*buffer); }
+        [[nodiscard]] std::unique_ptr<RangeReader> makeRangeReader() const override { return std::make_unique<MemoryRangeReader>(*buffer); }
 
-        bool inMemory() const override { return true; }
+        [[nodiscard]] bool inMemory() const override { return true; }
 
-        bool isRemote() const override { return false; }
+        [[nodiscard]] bool isRemote() const override { return false; }
 
     private:
         class MemoryRangeReader final : public RangeReader
@@ -971,13 +971,13 @@ namespace
             : disk(std::move(disk_)), path(std::move(path_)), file_size(file_size_)
         {}
 
-        size_t size() const override { return file_size; }
+        [[nodiscard]] size_t size() const override { return file_size; }
 
-        std::unique_ptr<RangeReader> makeRangeReader() const override { return std::make_unique<DiskRangeReader>(*this); }
+        [[nodiscard]] std::unique_ptr<RangeReader> makeRangeReader() const override { return std::make_unique<DiskRangeReader>(*this); }
 
-        bool inMemory() const override { return false; }
+        [[nodiscard]] bool inMemory() const override { return false; }
 
-        bool isRemote() const override { return disk->isRemote(); }
+        [[nodiscard]] bool isRemote() const override { return disk->isRemote(); }
 
     private:
         class DiskRangeReader final : public RangeReader
@@ -998,7 +998,7 @@ namespace
                 if (bytes.size() < n)
                     bytes.resize(n);
                 if (n == 0)
-                    return {bytes.data(), 0};
+                    return {};
 
                 if (!in)
                     in = source.disk->readFile(source.path, getReadSettings(), n);
@@ -1827,7 +1827,7 @@ bool KeeperSnapshotReader::detectChunks(std::shared_ptr<const SnapshotSource> so
         frame_reader = source_->makeRangeReader();
     const std::string_view frame_bytes
         = frame_size <= end_size ? end_bytes.substr(end_size - frame_size) : frame_reader->read(index_offset, frame_size);
-    ReadBufferFromMemory frame(frame_bytes.data(), frame_size);
+    ReadBufferFromMemory frame(frame_bytes);
     const auto read_uint64 = [&]
     {
         UInt64 value = 0;
