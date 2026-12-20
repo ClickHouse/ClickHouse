@@ -26,7 +26,9 @@ inline void throwIfDivisionLeadsToFPE(A a, B b)
         throw Exception(ErrorCodes::ILLEGAL_DIVISION, "Division by zero");
 
     /// http://avva.livejournal.com/2548306.html
-    if constexpr (is_signed_v<A> && is_signed_v<B>)
+    /// Only a signed integer `A` is checked: `std::numeric_limits<Float>::min()` is the smallest
+    /// positive value, not the domain minimum, and dividing a float by -1 cannot overflow (cf. `moduloLeadsToFPE`).
+    if constexpr (is_integer<A> && is_signed_v<A> && is_signed_v<B>)
     {
         if (a == std::numeric_limits<A>::min() && b == -1) [[unlikely]]
             throw Exception(ErrorCodes::ILLEGAL_DIVISION, "Division of minimal signed number by minus one");
@@ -44,7 +46,8 @@ inline bool divisionLeadsToFPE(A a, B b)
     if (b == 0) [[unlikely]]
         return true;
 
-    if constexpr (is_signed_v<A> && is_signed_v<B>)
+    /// Kept in sync with `throwIfDivisionLeadsToFPE`: a floating `A` must not be tested here.
+    if constexpr (is_integer<A> && is_signed_v<A> && is_signed_v<B>)
     {
         if (a == std::numeric_limits<A>::min() && b == -1) [[unlikely]]
             return true;
@@ -420,27 +423,22 @@ struct PositiveModuloImpl : ModuloImpl<A, B>
         {
             if (res < 0)
             {
-                if constexpr (is_unsigned_v<B>)
+                if constexpr (is_integer<OriginResultType>)
                 {
-                    if constexpr (is_integer<OriginResultType>)
+                    /// `res + |b|` is in `[0, |b|)`; unlike `-b`, `|b|` fits the unsigned type even for the most negative `b`.
+                    using UnsignedOriginResultType = make_unsigned_t<OriginResultType>;
+                    auto magnitude_b = static_cast<UnsignedOriginResultType>(b);
+                    if constexpr (is_signed_v<B>)
                     {
-                        /// Perform the addition in unsigned arithmetic to avoid
-                        /// undefined behavior when b does not fit in the signed OriginResultType.
-                        /// This is correct because mathematically 0 <= res + b < b.
-                        return static_cast<ResultType>(
-                            static_cast<make_unsigned_t<OriginResultType>>(res) + static_cast<make_unsigned_t<OriginResultType>>(b));
+                        if (b < 0)
+                            magnitude_b = static_cast<UnsignedOriginResultType>(UnsignedOriginResultType(0) - magnitude_b);
                     }
-                    else
-                    {
-                        return static_cast<ResultType>(res + static_cast<OriginResultType>(b));
-                    }
+                    return static_cast<ResultType>(static_cast<UnsignedOriginResultType>(res) + magnitude_b);
                 }
                 else
                 {
-                    if (b == std::numeric_limits<B>::lowest())
-                        throw Exception(ErrorCodes::ILLEGAL_DIVISION, "Division by the most negative number");
-                    return static_cast<ResultType>(
-                        res + (b >= 0 ? static_cast<OriginResultType>(b) : static_cast<OriginResultType>(-b)));
+                    const auto float_b = static_cast<OriginResultType>(b);
+                    return static_cast<ResultType>(res + (float_b >= 0 ? float_b : -float_b));
                 }
             }
         }
