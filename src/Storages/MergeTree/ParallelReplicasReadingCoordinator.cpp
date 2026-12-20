@@ -279,13 +279,13 @@ public:
 
     void markReplicaAsUnavailable(size_t replica_number) override;
 
-    bool isReadingCompleted() const override;
+    [[nodiscard]] bool isReadingCompleted() const override;
 
-    bool mayHaveUnassignedRanges() const override { return !state_initialized || assigned_marks < total_marks; }
+    [[nodiscard]] bool mayHaveUnassignedRanges() const override { return !state_initialized || assigned_marks < total_marks; }
 
-    bool initializedWithEmptyRanges() const override { return state_initialized && all_parts_to_read.empty(); }
+    [[nodiscard]] bool initializedWithEmptyRanges() const override { return state_initialized && all_parts_to_read.empty(); }
 
-    RangesInDataPartsDescription getRegisteredParts() const override
+    [[nodiscard]] RangesInDataPartsDescription getRegisteredParts() const override
     {
         RangesInDataPartsDescription result;
         for (const auto & part : all_parts_to_read)
@@ -380,10 +380,10 @@ private:
         size_t & current_marks_amount,
         RangesInDataPartsDescription & description);
 
-    size_t computeConsistentHash(const std::string & part_name, size_t segment_begin, ScanMode scan_mode) const;
+    [[nodiscard]] size_t computeConsistentHash(const std::string & part_name, size_t segment_begin, ScanMode scan_mode) const;
     /// The replica allowed to steal the segment from its owner: one of the other replicas, so that a slow owner
     /// cannot keep its segments to itself. Equals the owner only when there is a single replica.
-    size_t computeStealer(const std::string & part_name, size_t segment_begin) const;
+    [[nodiscard]] size_t computeStealer(const std::string & part_name, size_t segment_begin) const;
 
     void tryToTakeFromDistributionQueue(
         size_t replica_num, size_t min_marks_per_request, size_t & current_marks_amount, RangesInDataPartsDescription & description);
@@ -411,7 +411,7 @@ private:
         size_t & current_marks_amount,
         RangesInDataPartsDescription & description);
 
-    bool possiblyCanReadPart(size_t replica, const RangesInDataPartDescription & description) const;
+    [[nodiscard]] bool possiblyCanReadPart(size_t replica, const RangesInDataPartDescription & description) const;
     void enqueueSegment(const RangesInDataPartDescription & description, const MarkRange & segment, size_t owner);
     void enqueueToStealerOrStealingQueue(const RangesInDataPartDescription & description, const MarkRange & segment);
 };
