@@ -8,6 +8,7 @@ CREATE TABLE t_null_ttl AS null('d DateTime TTL d + INTERVAL 1 DAY');
 CREATE TABLE t_random AS generateRandom('a UInt8, s String', 2, 5, 3, SETTINGS null_ratio = 0.5);
 CREATE TABLE t_random_null AS generateRandom('a UInt8', NULL, 5, 3);
 CREATE TABLE t_random_plain AS generateRandom('a UInt8');
+CREATE TABLE random_null_other AS generateRandom('a UInt8', NULL, 5, 3);
 
 CREATE TABLE dict_src (id UInt64, value String) ENGINE = Memory;
 INSERT INTO dict_src VALUES (1, 'one'), (2, 'two');
@@ -51,6 +52,13 @@ WITH
     (SELECT groupArray(a) FROM (SELECT a FROM t_random_cast LIMIT 10)) AS from_table,
     (SELECT groupArray(a) FROM (SELECT toString(a) AS a FROM generateRandom('a UInt8', 42) LIMIT 10)) AS from_function
 SELECT 't_random_cast', length(from_table), from_table = from_function
+SETTINGS max_threads = 1;
+
+-- Each table with a `NULL` seed gets a random seed of its own.
+WITH
+    (SELECT groupArray(a) FROM (SELECT a FROM t_random_null LIMIT 100)) AS from_table,
+    (SELECT groupArray(a) FROM (SELECT a FROM random_null_other LIMIT 100)) AS from_other
+SELECT 't_random_null', length(from_table), from_table != from_other
 SETTINGS max_threads = 1;
 
 SELECT toTypeName(a) FROM t_random_cast LIMIT 1;
@@ -108,6 +116,7 @@ DROP TABLE t_null_ttl;
 DROP TABLE t_random;
 DROP TABLE t_random_null;
 DROP TABLE t_random_plain;
+DROP TABLE random_null_other;
 DROP TABLE t_null_cols;
 DROP TABLE t_null_list_ttl;
 DROP TABLE t_random_cast;
