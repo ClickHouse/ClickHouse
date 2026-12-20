@@ -736,7 +736,11 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
     /// `INSERT ... SELECT` tail directly on the `SELECT` pipeline.
     pipeline.addSimpleTransform([&](const SharedHeader & in_header) -> ProcessorPtr
     {
-        auto counting = std::make_shared<CountingTransform>(in_header, context->getQuota(), context->getNormalizedQueryHash());
+        auto counting = std::make_shared<CountingTransform>(
+            in_header,
+            context->getInsertSource().value_or(InsertSource::Direct),
+            context->getQuota(),
+            context->getNormalizedQueryHash());
         counting->setProcessListElement(context->getProcessListElement());
         counting->setProgressCallback(context->getProgressCallback());
 
@@ -1393,6 +1397,7 @@ QueryPipeline InterpreterInsertQuery::buildPushPipelineFromDependencies(
         /// Added even when accounting is skipped: `pipeline_input` comes from the first head transform.
         auto counting = std::make_shared<CountingTransform>(
             insert_header,
+            context_->getInsertSource().value_or(InsertSource::Direct),
             skip_write_accounting_ ? nullptr : context_->getQuota(),
             context_->getNormalizedQueryHash());
         if (skip_write_accounting_)
