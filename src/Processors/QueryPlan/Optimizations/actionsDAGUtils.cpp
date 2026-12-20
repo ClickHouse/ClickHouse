@@ -1172,4 +1172,15 @@ VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> findAppliedRuntim
     return findAppliedRuntimeFilters(dag.tryFindInOutputs(filter_column_name));
 }
 
+VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, std::string_view>> findApplyFilterCalls(const ActionsDAG & dag)
+{
+    VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, std::string_view>> calls;
+    for (const auto & node : dag.getNodes())
+        if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base && node.function_base->getName() == "__applyFilter"
+            && node.children.size() >= 2)
+            if (const auto * label = typeid_cast<const ColumnConst *>(node.children.front()->column.get()))
+                calls.emplace_back(&node, label->getDataAt(0));
+    return calls;
+}
+
 }
