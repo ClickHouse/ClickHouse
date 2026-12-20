@@ -29,18 +29,23 @@ void fillSet(TestSet & set, size_t start, size_t count)
 /// Compare the bytes with the original hash set after each insertion.
 TEST(UniqExactSmallSet, SerializedOrderAcrossGrowth)
 {
-    UniqExactSet<Key, TrivialHash> set;
-    HashSetWithStackMemory<Key, TrivialHash, 4> reference;
-    for (const Key key : {63, 127, 191, 255, 319, 383, 447, 511, 0, 0, 63, 575, 639})
+    /// The zero key counts towards the size at which the table grows, inserted before or after the others.
+    for (const auto & keys : {std::vector<Key>{63, 127, 191, 255, 319, 383, 447, 511, 0, 0, 63, 575, 639},
+                              std::vector<Key>{0, 63, 127, 191, 255, 319, 383, 447, 511, 575}})
     {
-        set.insert<const Key &, SetLevelHint::singleLevel>(key);
-        reference.insert(key);
+        UniqExactSet<Key, TrivialHash> set;
+        HashSetWithStackMemory<Key, TrivialHash, 4> reference;
+        for (const Key key : keys)
+        {
+            set.insert<const Key &, SetLevelHint::singleLevel>(key);
+            reference.insert(key);
 
-        WriteBufferFromOwnString actual;
-        WriteBufferFromOwnString expected;
-        set.write(actual);
-        reference.write(expected);
-        EXPECT_EQ(actual.str(), expected.str()) << key;
+            WriteBufferFromOwnString actual;
+            WriteBufferFromOwnString expected;
+            set.write(actual);
+            reference.write(expected);
+            EXPECT_EQ(actual.str(), expected.str()) << key;
+        }
     }
 }
 

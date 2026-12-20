@@ -41,7 +41,9 @@ class UniqExactSet
     static constexpr size_t initial_size_degree = std::is_same_v<Hash, UInt128TrivialHash> ? 3 : 4;
     static constexpr size_t slot_count = size_t{1} << initial_size_degree;
     static constexpr size_t inline_capacity = slot_count / 2;
-    static_assert(slot_count < sizeof(UInt32) * 8, "The slot mask also needs a bit for zero");
+    /// The upper byte of `InlineSet::occupied` counts the keys, so that a full set is found by one comparison.
+    static constexpr size_t count_shift = 24;
+    static_assert(slot_count < count_shift, "The slot bits and the key count must not overlap");
 
     /// Use the same probe sequence as the initial hash table. A bit per occupied
     /// slot lets a merge visit only live keys, in hash table order. Bit zero
@@ -49,8 +51,10 @@ class UniqExactSet
     struct InlineSet
     {
         using Cell = HashTableCell<Key, Hash>;
-        UInt32 occupied = 0;
         std::array<Cell, slot_count + 1> cells;
+        /// The bits below `count_shift` mark the slots, the bits above count the keys, the zero key included.
+        /// After the cells, so that it shares a cache line with the index of the `std::variant` that holds the set.
+        UInt32 occupied = 0;
 
         InlineSet()
         {
@@ -58,8 +62,11 @@ class UniqExactSet
                 cell.setZero();
         }
 
-        [[nodiscard]] size_t size() const { return static_cast<size_t>(std::popcount(occupied)); }
+        [[nodiscard]] size_t size() const { return occupied >> count_shift; }
         [[nodiscard]] bool empty() const { return !occupied; }
+        /// The initial hash table grows when an insertion makes it more than half full.
+        [[nodiscard]] bool full() const { return occupied >= (UInt32{inline_capacity} << count_shift); }
+        [[nodiscard]] UInt32 slots() const { return occupied & ((UInt32{1} << count_shift) - 1); }
 
         /// Return zero for a duplicate and the empty slot for a new nonzero key.
         [[nodiscard]] size_t ALWAYS_INLINE emptySlot(const Key & key) const
@@ -91,7 +98,7 @@ class UniqExactSet
             bool operator==(const Iterator &) const = default;
         };
 
-        [[nodiscard]] Iterator begin() const { return {cells.data(), occupied}; }
+        [[nodiscard]] Iterator begin() const { return {cells.data(), slots()}; }
         [[nodiscard]] Iterator end() const { return {cells.data(), 0}; }
     };
 
@@ -106,7 +113,7 @@ class UniqExactSet
         {
             std::copy_n(small.cells.begin() + 1, slot_count, this->buf);
             this->buf[slot - 1].key = key;
-            relocate(small.occupied | (1U << slot));
+            relocate(small.slots() | (1U << slot));
         }
 
         /// Allocate the final buffer once. An empty destination copies the source slots
@@ -116,7 +123,7 @@ class UniqExactSet
             if (!small.empty())
             {
                 std::copy_n(small.cells.begin() + 1, slot_count, this->buf);
-                relocate(small.occupied);
+                relocate(small.slots());
             }
             this->merge(rhs);
         }
@@ -873,15 +880,16 @@ private:
             if (ZeroTraits::check(key))
             {
                 /// The zero key uses no probe slot and cannot trigger a resize.
-                small->occupied |= 1;
+                if (!(small->occupied & 1))
+                    small->occupied += (UInt32{1} << count_shift) | 1;
                 return;
             }
             if (const size_t slot = small->emptySlot(key))
             {
-                if (unlikely(small->size() >= inline_capacity))
+                if (unlikely(small->full()))
                     return grow(*small, slot, key);
                 small->cells[slot].key = key;
-                small->occupied |= 1U << slot;
+                small->occupied += (UInt32{1} << count_shift) | (UInt32{1} << slot);
             }
             return;
         }
