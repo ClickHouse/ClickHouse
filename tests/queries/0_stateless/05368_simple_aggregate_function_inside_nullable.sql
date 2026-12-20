@@ -89,6 +89,12 @@ SELECT arrayIntersect([tuple(m)], [tuple(toNullable(toUInt64(40)))]), tuple(m) <
 SELECT sum(if(number > 0, CAST(1, 'SimpleAggregateFunction(sum, UInt64)'), NULL)) AS x, toTypeName(x), min(if(number > 0, CAST(1, 'SimpleAggregateFunction(sumWithOverflow, Bool)'), NULL)) AS y, toTypeName(y) FROM numbers(3);
 SELECT x, toTypeName(x) FROM (SELECT m AS x FROM t UNION ALL SELECT NULL) ORDER BY x;
 SELECT count(), toTypeName(any(m)) FROM t JOIN (SELECT x AS m FROM jn) AS r USING (m);
+CREATE TABLE jd (d Date) ENGINE = Memory;
+CREATE TABLE jt (t SimpleAggregateFunction(max, DateTime('UTC'))) ENGINE = Memory;
+INSERT INTO jd VALUES ('2024-01-01');
+INSERT INTO jt VALUES ('2024-01-01 00:00:00');
+SELECT count() FROM jd AS a JOIN jt AS b ON a.d = b.t WHERE a.d IN ('2024-01-01', '2024-01-02');
+SELECT count() FROM jd AS a RIGHT JOIN jt AS b ON a.d = b.t WHERE a.d IN ('2024-01-01', '2024-01-02');
 WITH CAST(toDateTime('2024-01-01 00:00:00'), 'SimpleAggregateFunction(max, DateTime)') AS hit, CAST(toDateTime('2024-01-01 00:00:01'), 'SimpleAggregateFunction(max, DateTime)') AS miss, materialize(CAST([toDate('2024-01-01')], 'Array(LowCardinality(Date))')) AS lc, materialize([toDate('2024-01-01')]) AS plain
 SELECT has(lc, hit), indexOf(lc, hit), countEqual(lc, hit), has(plain, hit), has(lc, miss), indexOf(lc, miss), countEqual(lc, miss), has(plain, miss) SETTINGS allow_suspicious_low_cardinality_types = 1, session_timezone = 'UTC';
 CREATE TABLE kd (d Nullable(Date)) ENGINE = MergeTree ORDER BY d SETTINGS allow_nullable_key = 1;
