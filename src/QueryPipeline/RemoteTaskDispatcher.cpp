@@ -12,6 +12,7 @@
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
 #include <IO/HTTPCommon.h>
+#include <base/scope_guard.h>
 
 #include <algorithm>
 #include <utility>
@@ -38,6 +39,8 @@ namespace DB
 namespace Setting
 {
     extern const SettingsUInt64 distributed_plan_worker_query_lease_ms;
+    extern const SettingsBool use_query_condition_cache;
+    extern const SettingsBool allow_experimental_analyzer;
 }
 
 namespace ErrorCodes
@@ -216,14 +219,18 @@ void RemoteTaskDispatcher::sendQueuedBatches(Worker & worker)
 {
     TaskCollectors collectors;
     collectors.logs = running_tasks.receivesWorkerLogs();
+    const auto & settings = context->getSettingsRef();
+    collectors.query_condition_cache = settings[Setting::use_query_condition_cache] && settings[Setting::allow_experimental_analyzer];
     while (auto batch = takeNextBatch(worker))
     {
         const auto token = openOnWorker(worker);
-        if (!token || running_tasks.cancelStarted())
+        if (!token || !running_tasks.beginSend())
         {
             stopSending(worker);
             return;
         }
+        /// Ends after `markStarted` below, so the teardown waits for the tasks without a gap.
+        SCOPE_EXIT(running_tasks.endSend());
         size_t task_count = 0;
         for (const auto & batch_stage : batch->stages)
             task_count += batch_stage.tasks.size();

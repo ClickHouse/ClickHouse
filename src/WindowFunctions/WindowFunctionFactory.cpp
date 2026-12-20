@@ -92,6 +92,8 @@ GeneralWindowFunctionPtr WindowFunctionFactory::get(const String & name, NullsAc
 {
     if (action == NullsAction::RESPECT_NULLS)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Function {} does not support RESPECT NULLS", name);
+    if (action == NullsAction::IGNORE_NULLS)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Function {} does not support IGNORE NULLS", name);
 
     const Value & registration = find(name);
     const String resolved_name = getAliasToOrName(name);
