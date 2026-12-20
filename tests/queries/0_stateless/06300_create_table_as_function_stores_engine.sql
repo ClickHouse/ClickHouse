@@ -102,3 +102,19 @@ DROP TABLE t_dict;
 DROP DICTIONARY d; -- { serverError HAVE_DEPENDENT_OBJECTS }
 DROP TABLE t_dict_unqualified;
 DROP DICTIONARY d;
+
+DROP TABLE t_null;
+DROP TABLE t_null_ttl;
+DROP TABLE t_random;
+DROP TABLE t_random_null;
+DROP TABLE t_random_plain;
+DROP TABLE t_null_cols;
+DROP TABLE t_null_list_ttl;
+DROP TABLE t_random_cast;
+DROP TABLE t_random_copy;
+DROP TABLE t_random_same;
+DROP TABLE t_null_cast;
+DROP TABLE t_dict_sub;
+DROP TABLE t_dict_later;
+DROP DICTIONARY d_later;
+DROP TABLE dict_src;
