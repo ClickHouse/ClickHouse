@@ -1,6 +1,7 @@
 -- `enable_case_insensitive_identifiers`: names of ordinary, aggregate (with combinators) and window
 -- functions are matched ignoring case, in calls and where an identifier names a function. A name
--- registered as written keeps its meaning and result name. The `untuple` construct and UDF names stay exact.
+-- registered as written keeps its meaning and result name. A lambda alias and a column named like a
+-- function win ignoring case; the `untuple` construct stays exact.
 
 SELECT '-- registered spellings, setting off: the twins of the case-insensitive lines below';
 SET enable_case_insensitive_identifiers = 0;
@@ -15,12 +16,23 @@ SELECT arrayMap(x -> x + 1, [1, 2]);
 SELECT arrayMap(toString, [1, 2]), arrayFilter(isNotNull, [1, NULL]), arrayMap(lengthUTF8 | isNotNull, ['ab']);
 SELECT arrayMap(arrayMap(_ + 1, _1), [[1, 2], [3]]);
 SELECT * FROM (SELECT * APPLY x -> argMax(x, number) FROM (SELECT number, number % 2 AS k FROM numbers(4)) GROUP BY k WITH ROLLUP) ORDER BY ALL SETTINGS group_by_use_nulls = 1;
+SELECT median(number) FROM numbers(5);
+SELECT medianIf(number, number > 1) FROM numbers(5);
+SELECT quantileIf(0.5)(number, number > 1) FROM numbers(5);
+SELECT groupConcat(toString(number), ',') FROM numbers(3);
+WITH x -> x + 1 AS tostring SELECT tostring(1), tostring(1);
+SELECT toString(number) FROM remote('127.0.0.2', numbers(2)) ORDER BY 1;
+SELECT currentDatabase = currentDatabase();
+WITH currentDatabase AS n SELECT n = currentDatabase();
+SELECT tostring FROM (SELECT 1 AS tostring);
+SELECT toString(number % 2) AS k, count() FROM numbers(4) GROUP BY toString(number % 2) ORDER BY k;
 
 SELECT '-- the wrong-case names are unknown with the setting off';
 SELECT TOSTRING(1); -- { serverError UNKNOWN_FUNCTION }
 SELECT UNIQEXACT(1); -- { serverError UNKNOWN_FUNCTION }
 SELECT sumif(1, 1); -- { serverError UNKNOWN_FUNCTION }
 SELECT LAGINFRAME(1) OVER (); -- { serverError UNKNOWN_FUNCTION }
+SELECT MEDIAN(1); -- { serverError UNKNOWN_FUNCTION }
 
 SELECT '-- the names are matched ignoring case with the setting on';
 SET enable_case_insensitive_identifiers = 1;
@@ -34,6 +46,10 @@ SELECT MULTIIF(1, 1, throwIf(1), 2, 3);
 SELECT ARRAYMAP(x -> x + 1, [1, 2]);
 SELECT arrayMap(ARRAYMAP(_ + 1, _1), [[1, 2], [3]]);
 SELECT * FROM (SELECT * APPLY x -> ARGMAX(x, number) FROM (SELECT number, number % 2 AS k FROM numbers(4)) GROUP BY k WITH ROLLUP) ORDER BY ALL SETTINGS group_by_use_nulls = 1;
+SELECT MEDIAN(number) FROM numbers(5);
+SELECT MEDIANIf(number, number > 1) FROM numbers(5);
+SELECT QUANTILEIF(0.5)(number, number > 1) FROM numbers(5);
+SELECT GROUPCONCAT(toString(number), ',') FROM numbers(3);
 
 SELECT '-- a scoped lambda wins over the function of the same name ignoring case';
 WITH x -> x + 1 AS tostring SELECT TOSTRING(1), toString(1);
@@ -43,7 +59,13 @@ SELECT TOSTRING(number) FROM remote('127.0.0.2', numbers(2)) ORDER BY 1;
 
 SELECT '-- niladic functions named by an identifier';
 SELECT CURRENTDATABASE = currentDatabase();
-WITH currentDatabase AS n SELECT n = currentDatabase();
+WITH CURRENTDATABASE AS n SELECT n = currentDatabase();
+
+SELECT '-- a column named like a function in another case wins';
+SELECT TOSTRING FROM (SELECT 1 AS tostring);
+
+SELECT '-- a wrong-case call in GROUP BY';
+SELECT TOSTRING(number % 2) AS k, count() FROM numbers(4) GROUP BY TOSTRING(number % 2) ORDER BY k;
 
 SELECT '-- an identifier that names a function as an argument of a higher-order function';
 SELECT arrayMap(TOSTRING, [1, 2]), arrayFilter(ISNOTNULL, [1, NULL]), arrayMap(LENGTHUTF8 | isnotnull, ['ab']);

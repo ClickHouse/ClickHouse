@@ -16,6 +16,18 @@ abs(-1)	if(1, 2, 3)
 2	0
 3	1
 3	1
+2
+3
+3
+0,1,2
+2	2
+0
+1
+1
+1
+1
+0	2
+1	2
 -- the wrong-case names are unknown with the setting off
 -- the names are matched ignoring case with the setting on
 toString(1)	toString(1)	toString(1)
@@ -34,6 +46,10 @@ ABS(-1)	IF(1, 2, 3)
 2	0
 3	1
 3	1
+2
+3
+3
+0,1,2
 -- a scoped lambda wins over the function of the same name ignoring case
 2	2
 -- a query sent to a shard carries the registered name
@@ -42,6 +58,11 @@ ABS(-1)	IF(1, 2, 3)
 -- niladic functions named by an identifier
 1
 1
+-- a column named like a function in another case wins
+1
+-- a wrong-case call in GROUP BY
+0	2
+1	2
 -- an identifier that names a function as an argument of a higher-order function
 ['1','2']	[1]	[1]
 -- not registered in a factory, stays exact
