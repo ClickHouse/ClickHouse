@@ -9087,9 +9087,27 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
         return rhs_constant && rhs_constant->getSourceExpression() && is_equal_without_root_alias(rhs_constant->getSourceExpression(), lhs);
     };
 
+    /// With `group_by_use_nulls` a key expression becomes Nullable as a whole, but a matcher converts the columns it
+    /// matched before its transformers, so compare the expressions as written.
+    auto is_same_as_written = [&](const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs)
+    {
+        if (is_same_expression(lhs, rhs))
+            return true;
+        if (scope.nullable_group_by_keys.empty())
+            return false;
+
+        auto lhs_restored = lhs->clone();
+        auto rhs_restored = rhs->clone();
+        RestoreNullableGroupByKeysState lhs_state;
+        RestoreNullableGroupByKeysState rhs_state;
+        const bool lhs_changed = restoreNullableGroupByKeys(lhs_restored, scope.nullable_group_by_keys, scope.context, lhs_state);
+        const bool rhs_changed = restoreNullableGroupByKeys(rhs_restored, scope.nullable_group_by_keys, scope.context, rhs_state);
+        return (lhs_changed || rhs_changed) && is_same_expression(lhs_restored, rhs_restored);
+    };
+
     auto check_same_expression = [&](const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs, const std::string & name)
     {
-        if (!is_same_expression(lhs, rhs))
+        if (!is_same_as_written(lhs, rhs))
             throw Exception(ErrorCodes::MULTIPLE_EXPRESSIONS_FOR_ALIAS,
                 "Multiple expressions {} and {} for alias {}. In scope {}",
                 rhs->formatASTForErrorMessage(),

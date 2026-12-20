@@ -64,6 +64,9 @@ SELECT tuple(toTypeName(a) AS f_a), tuple(toString(a) AS f_a) FROM (SELECT 1 AS 
 SELECT * APPLY (x -> x, 'f_') FROM (SELECT 1 AS a) GROUP BY ALL WITH ROLLUP ORDER BY ALL SETTINGS group_by_use_nulls = 1 FORMAT TSVWithNames;
 SELECT * APPLY (toString, 'f_') FROM (SELECT 1 AS a) GROUP BY ALL SETTINGS group_by_use_nulls = 1 FORMAT TSVWithNames;
 SELECT * APPLY (toTypeName, 'f_'), * APPLY (toString, 'f_') FROM (SELECT 1 AS a) GROUP BY ALL WITH ROLLUP SETTINGS group_by_use_nulls = 1; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
+WITH toString(a) AS f_a SELECT a, * APPLY (toString, 'f_') FROM (SELECT 1 AS a) GROUP BY ALL WITH ROLLUP ORDER BY ALL SETTINGS group_by_use_nulls = 1 FORMAT TSVWithNames;
+SELECT toString(a) AS f_a, * APPLY (toString, 'f_') FROM (SELECT 1 AS a) GROUP BY GROUPING SETS ((a), (toString(a))) ORDER BY 1 SETTINGS group_by_use_nulls = 1 FORMAT TSVWithNames;
+WITH toString(a + 1) AS f_a SELECT a, * APPLY (toString, 'f_') FROM (SELECT 1 AS a) GROUP BY ALL WITH ROLLUP SETTINGS group_by_use_nulls = 1; -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
 -- The names of the discarded first resolution of GROUP BY ALL must not enable renaming, so this stays an error as without the prefix.
 WITH 3 AS "1" SELECT 1, "1", * APPLY (x -> x, 'f_') FROM (SELECT 1 AS a) GROUP BY ALL WITH ROLLUP SETTINGS group_by_use_nulls = 1; -- { serverError AMBIGUOUS_COLUMN_NAME }
 
