@@ -1,0 +1,18 @@
+-- Query cache on disk in read-only mode: the queries run normally
+1
+1
+10
+-- No query cache on disk: the queries run normally
+1
+1
+10
+-- Query cache on disk with writes: the checks apply
+QUERY_CACHE_USED_WITH_NONDETERMINISTIC_FUNCTIONS
+QUERY_CACHE_USED_WITH_SYSTEM_TABLE
+-- Nothing was written by the read-only queries
+10
+QueryCacheOnDiskMisses
+4950
+4950
+49995000
+1

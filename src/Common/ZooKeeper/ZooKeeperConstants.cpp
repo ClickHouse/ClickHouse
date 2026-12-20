@@ -5,7 +5,7 @@
 namespace Coordination
 {
 
-static const std::unordered_set<int32_t> VALID_OPERATIONS =
+[[clang::no_destroy]] static const std::unordered_set<int32_t> VALID_OPERATIONS =
 {
     static_cast<int32_t>(OpNum::Close),
     static_cast<int32_t>(OpNum::Error),
@@ -42,6 +42,8 @@ static const std::unordered_set<int32_t> VALID_OPERATIONS =
     static_cast<int32_t>(OpNum::SetWatch),
     static_cast<int32_t>(OpNum::SetWatch2),
     static_cast<int32_t>(OpNum::ListRecursive),
+    static_cast<int32_t>(OpNum::ListWithOptions),
+    static_cast<int32_t>(OpNum::EnablePipelinedRequests),
 };
 
 OpNum getOpNum(int32_t raw_op_num)
@@ -89,6 +91,8 @@ std::string_view opNumToString(OpNum op_num)
         case OpNum::SetWatch2: return "SetWatch2";
         case OpNum::TryRemove: return "TryRemove";
         case OpNum::ListRecursive: return "ListRecursive";
+        case OpNum::ListWithOptions: return "ListWithOptions";
+        case OpNum::EnablePipelinedRequests: return "EnablePipelinedRequests";
         case OpNum::FilteredListWithStatsAndData: return "FilteredListWithStatsAndData";
     }
 }
@@ -109,6 +113,7 @@ const char * toOperationTypeMetricLabel(OpNum op_num)
         case OpNum::CheckWatch:
         case OpNum::CheckStat:
         case OpNum::ListRecursive:
+        case OpNum::ListWithOptions:
             return "readonly";
 
         case OpNum::Multi:
@@ -139,6 +144,7 @@ const char * toOperationTypeMetricLabel(OpNum op_num)
         case OpNum::Error:
         case OpNum::Heartbeat:
         case OpNum::Auth:
+        case OpNum::EnablePipelinedRequests:
         case OpNum::SessionID:
             return "session";
     }

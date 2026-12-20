@@ -39,9 +39,9 @@ public:
 
     DataTypePtr createResultType() const
     {
-        DataTypes types {std::make_shared<DataTypeNumber<Float64>>(), std::make_shared<DataTypeNumber<Float64>>() };
+        DataTypes types {make_intrusive<DataTypeNumber<Float64>>(), make_intrusive<DataTypeNumber<Float64>>() };
         Strings names {"f_statistic", "p_value"};
-        return std::make_shared<DataTypeTuple>(
+        return make_intrusive<DataTypeTuple>(
             std::move(types),
             std::move(names)
         );
@@ -118,10 +118,10 @@ void registerAggregateFunctionAnalysisOfVariance(AggregateFunctionFactory & fact
         FunctionDocumentation::Description description_analysisOfVariance = R"(
 Provides a statistical test for one-way analysis of variance (ANOVA test). It is a test over several groups of normally distributed observations to find out whether all groups have the same mean or not.
 
-:::note
+<Note>
 Groups are enumerated starting from 0 and there should be at least two groups to perform a test.
 There should be at least one group with the number of observations greater than one.
-:::
+</Note>
     )";
     FunctionDocumentation::Syntax syntax_analysisOfVariance = R"(
 analysisOfVariance(val, group_no)
@@ -139,8 +139,9 @@ SELECT analysisOfVariance(number, number % 2) FROM numbers(1048575);
         )",
         R"(
 ┌─analysisOfVariance(number, modulo(number, 2))─┐
-│ (0,1)                                         │
-└───────────────────────────────────────────────┘
+├─────────────f_statistic─┬─────────────p_value─┤
+│                       0 │                   1 │
+└─────────────────────────┴─────────────────────┘
         )"
     }
     };

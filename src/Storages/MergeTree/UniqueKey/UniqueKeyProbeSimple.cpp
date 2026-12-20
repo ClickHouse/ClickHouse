@@ -43,18 +43,14 @@ std::vector<ProbeResult> UniqueKeyProbeSimple::probeBatch(const Block & keys, co
 
     /// Encode the whole key batch once, in unique-key column order — targets
     /// consume the encoded bytes and never re-encode.
-    Columns uk_columns;
-    uk_columns.reserve(unique_key_column_names.size());
-    for (const auto & name : unique_key_column_names)
-        uk_columns.push_back(keys.getByName(name).column);
-
     VectorWithMemoryTracking<String> encoded;
-    UniqueKeyEncoding::encodeBlock(uk_columns, /*permutation=*/nullptr, max_encoded_size, encoded);
+    UniqueKeyEncoding::encodeBlockKeys(keys, unique_key_column_names, max_encoded_size, encoded);
 
     std::vector<std::string_view> views;
     views.reserve(n);
     for (const auto & e : encoded)
         views.emplace_back(e.data(), e.size());
+    const EncodedKeyBatch batch(std::move(views));
 
     /// Snapshot captured once — the caller holds the active-parts list stable
     /// for the batch. Walk newest-first: the first live hit per key wins;
@@ -70,8 +66,8 @@ std::vector<ProbeResult> UniqueKeyProbeSimple::probeBatch(const Block & keys, co
         if (!target)
             continue;
 
-        target->findRowIndexBatch(views, batch_out);
-        const IMergeTreeDataPart * underlying = target->getUnderlyingPart();
+        target->findRowIndexBatch(batch, batch_out);
+        const auto & underlying = target->getUnderlyingPart();
 
         for (size_t i = 0; i < n; ++i)
         {
