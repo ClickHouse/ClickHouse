@@ -55,6 +55,11 @@ workflow = Workflow.Config(
     enable_report=True,
     enable_cidb=True,
     enable_merge_ready_status=True,
+    # GitHub removes a failing pull request from the queue only when its group is the
+    # first one. Until then every group built on top of it is lost. A failed job
+    # that passed in the group below shows that the pull request of the group is the
+    # one to remove, so it is removed at once. See `ci/praktika/merge_queue.py`.
+    enable_merge_queue_culprit_removal=True,
     enable_commit_status_on_failure=True,
     enable_job_filtering_by_changes=True,
     # The Config Workflow stores the PR diff once for the jobs that select tests by it.

@@ -33,6 +33,7 @@ from .hook_cache import CacheRunnerHooks
 from .hook_html import HtmlRunnerHooks
 from .host_metrics import HostMetricsCollector
 from .info import Info
+from .merge_queue import MergeQueue
 from .native_jobs import _check_and_link_open_issues, _is_praktika_job
 from .result import Result, ResultInfo
 from .runtime import RunConfig
@@ -1189,6 +1190,11 @@ class Runner:
         info = Info()
         report_url = info.get_job_report_url(latest=False)
 
+        if not is_final_job:
+            # Before the report is generated, so that an error of the removal gets
+            # into the report.
+            self._remove_merge_queue_culprit(workflow, job, result, report_url)
+
         if _should_post_commit_status(workflow) and (
             workflow.enable_commit_status_on_failure
             and not result.is_ok()
@@ -1336,7 +1342,65 @@ class Runner:
         else:
             print("NOTE: Repo state is clean after job")
 
+        if is_final_job:
+            # The last thing the workflow does: it can wait for the group below, and
+            # the statuses, the report and the usage data must not wait with it.
+            self._remove_merge_queue_culprit(
+                workflow,
+                job,
+                result,
+                info.get_report_url(latest=False),
+                wait_s=MergeQueue.BASE_WAIT_S,
+            )
+
         return is_ok
+
+    @staticmethod
+    def _merge_group_failed_jobs(workflow, job, result):
+        """The jobs whose failure fails the merge group: this job, or, in the final
+        job, all the jobs of the workflow."""
+
+        def fails_merge_group(job_config, job_result):
+            return (
+                job_config is not None
+                and not job_config.allow_failure
+                and job_result.is_completed()
+                and not job_result.is_ok()
+                and not job_result.is_dropped()
+            )
+
+        if job.name != Settings.FINISH_WORKFLOW_JOB_NAME:
+            return [job.name] if fails_merge_group(job, result) else []
+        return [
+            r.name
+            for r in Result.from_fs(workflow.name).results
+            if r.name != job.name
+            and fails_merge_group(next(iter(workflow.find_jobs(r.name)), None), r)
+        ]
+
+    def _remove_merge_queue_culprit(self, workflow, job, result, report_url, wait_s=0):
+        """Remove the pull request of a failed merge group from the merge queue if the
+        failure came with it, see `MergeQueue`.
+
+        A failed job looks at the group below at once. The final job looks again, for
+        all the failed jobs, and gives the group below the time to finish them.
+        """
+        if not (
+            workflow.enable_merge_queue_culprit_removal
+            and Info().is_merge_queue_event
+        ):
+            return
+        failed_job_names = self._merge_group_failed_jobs(workflow, job, result)
+        if not failed_job_names:
+            return
+        if not GHAuth.auth(workflow, no_strict=True):
+            error = "Failed to authenticate to GitHub to look at the merge queue"
+            print(f"ERROR: {error}")
+            _Environment.get().add_workflow_error(error)
+            return
+        MergeQueue.try_remove_culprit(
+            workflow.name, failed_job_names, report_url=report_url, wait_s=wait_s
+        )
 
     LOCAL_ENV_FILE = "ci/local.env"
 
