@@ -3,8 +3,7 @@
 -- A compact part keeps no per-column sizes, so the input-bytes estimate cannot read them off the
 -- part and has to derive the compression ratio. Deriving it by compressing a sample with the
 -- built-in default codec is wrong whenever the data is stored with another one: for `ZSTD` the
--- estimate came out ~1.5x too large, which inflates `effective_max_reading_threads` and flips the
--- decision to enable parallel replicas.
+-- estimate came out ~1.5x too large, which flips the decision to enable parallel replicas.
 
 SET use_uncompressed_cache=0;
 
