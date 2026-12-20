@@ -4,6 +4,7 @@ t_ice_auto	IcebergLocal	CREATE TABLE db.t_ice_auto (`id` Int64, `s` String) ENGI
 t_ice_cdf	Proxy	CREATE TABLE db.t_ice_cdf (`id` Int64, `s` String) AS icebergLocal(\'DIR/\', \'Parquet\')
 t_ice_copy	Proxy	CREATE TABLE db.t_ice_copy (`id` Int64, `s` String) AS icebergLocal(\'DIR/\', \'Parquet\')
 t_ice_list	Proxy	CREATE TABLE db.t_ice_list (`id` Int64, `s` String) AS icebergLocal(\'DIR/\', \'Parquet\')
+t_ice_replace	Proxy	CREATE TABLE db.t_ice_replace (`id` Int64, `s` String) AS icebergLocal(\'DIR/\', \'Parquet\')
 t_ice_settings	Proxy	CREATE TABLE db.t_ice_settings (`id` Int64, `s` String) AS icebergLocal(\'DIR/\', \'Parquet\', SETTINGS iceberg_timezone_for_timestamptz = \'UTC\')
 t_ice_structure	IcebergLocal	CREATE TABLE db.t_ice_structure (`id` Int64) AS icebergLocal(\'DIR/\', \'Parquet\', \'id Int64\')
 --- the table reads the existing Iceberg table
@@ -37,3 +38,7 @@ DATA_TYPE_CANNOT_BE_USED_IN_TABLES
 --- files of the existing table after the failed CREATE queries
 0
 5
+UNKNOWN_TABLE
+--- files of the existing table after the failed REPLACE
+0
+3

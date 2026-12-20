@@ -7,7 +7,7 @@
 # A new `CREATE TABLE ... AS deltaLakeLocal(...)` without a column list is stored as a table of the `DeltaLakeLocal` engine with
 # the same arguments without `structure`. The engine reads the columns of the existing table and writes nothing to the
 # storage, also with `allow_delta_lake_create_table`.
-# A query with a column list and a call with a `structure` keep the table function.
+# A query with a column list, a call with a `structure` and `CREATE OR REPLACE` keep the table function.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -41,6 +41,7 @@ $CLICKHOUSE_CLIENT -q "
     -- These keep the table function.
     CREATE TABLE t_delta_structure AS deltaLakeLocal('$P', 'Parquet', 'id Int32');
     CREATE TABLE t_delta_list (id Int32, name String) AS deltaLakeLocal('$P');
+    CREATE OR REPLACE TABLE t_delta_replace AS deltaLakeLocal('$P');
 "
 
 echo "--- files written to the log by the CREATE queries"
@@ -78,5 +79,6 @@ $CLICKHOUSE_CLIENT -q "
     DROP TABLE t_delta_create;
     DROP TABLE t_delta_structure;
     DROP TABLE t_delta_list;
+    DROP TABLE t_delta_replace;
     DROP TABLE src;
 "

@@ -2613,6 +2613,10 @@ void InterpreterCreateQuery::rewriteTableFunctionToTableEngine(ASTCreateQuery & 
     auto table_function = TableFunctionFactory::instance().get(
         create.as_table_function->clone(), getContext(), /*is_replayed_definition=*/ false, /*creates_table=*/ true);
 
+    /// `REPLACE` drops the table it created when it fails, and the drop of an `Iceberg` table may delete the files it reads.
+    if (create.replace_table && table_function->tableEngineReadsColumnsFromSource())
+        return;
+
     ASTPtr storage = table_function->getTableEngineDefinition(properties.columns_inferred_from_table_function);
     if (!storage)
         return;

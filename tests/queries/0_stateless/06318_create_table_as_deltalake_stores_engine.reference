@@ -6,6 +6,7 @@
 t_delta	DeltaLakeLocal	CREATE TABLE db.t_delta (`id` Int32, `name` String) ENGINE = DeltaLakeLocal(\'P\')
 t_delta_create	DeltaLakeLocal	CREATE TABLE db.t_delta_create (`id` Int32, `name` String) ENGINE = DeltaLakeLocal(\'P\')
 t_delta_list	Proxy	CREATE TABLE db.t_delta_list (`id` Int32, `name` String) AS deltaLakeLocal(\'P\')
+t_delta_replace	Proxy	CREATE TABLE db.t_delta_replace (`id` Int32, `name` String) AS deltaLakeLocal(\'P\')
 t_delta_structure	DeltaLakeLocal	CREATE TABLE db.t_delta_structure (`id` Int32) AS deltaLakeLocal(\'P\', \'Parquet\', \'id Int32\')
 --- the table reads the existing Delta Lake table
 0	0
