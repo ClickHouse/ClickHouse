@@ -91,6 +91,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     ParserKeyword s_move_part(Keyword::MOVE_PART);
     ParserKeyword s_drop_detached_partition(Keyword::DROP_DETACHED_PARTITION);
     ParserKeyword s_drop_detached_part(Keyword::DROP_DETACHED_PART);
+    ParserKeyword s_like(Keyword::LIKE);
     ParserKeyword s_fetch_partition(Keyword::FETCH_PARTITION);
     ParserKeyword s_fetch_part(Keyword::FETCH_PART);
     ParserKeyword s_replace_partition(Keyword::REPLACE_PARTITION);
@@ -297,6 +298,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
             }
             else if (s_drop_detached_part.ignore(pos, expected))
             {
+                command->part_like = s_like.ignore(pos, expected);
                 if (!parser_string_and_substituion.parse(pos, command_partition, expected))
                     return false;
 
@@ -1939,6 +1941,29 @@ ALTER TABLE table_name [ON CLUSTER cluster] DROP DETACHED PARTITION|PART ALL|par
 ```
 
 Removes the specified part or all parts of the specified partition from `detached`.
+
+To remove detached parts whose full directory names match a case-sensitive SQL `LIKE` pattern, use:
+
+```sql
+ALTER TABLE table_name [ON CLUSTER cluster] DROP DETACHED PART LIKE 'pattern'
+    SETTINGS allow_drop_detached = 1;
+```
+
+For example, remove parts with the `ignored_` prefix:
+
+```sql
+ALTER TABLE mt DROP DETACHED PART LIKE 'ignored\\_%'
+    SETTINGS allow_drop_detached = 1;
+```
+
+`%` matches any sequence of characters and `_` matches one character. Use backslash to escape
+literal `%`, `_`, or backslash characters; backslashes must also be escaped in SQL string literals.
+The pattern matches the name including any detachment reason prefix and retry suffix. No matches
+is a no-op. Entries starting with `attaching_` or `deleting_` are skipped because another operation
+may be using them. Other matching detached entries, including malformed part names, can be removed.
+This operation is local to the executing server unless `ON CLUSTER` is specified, and requires
+`allow_drop_detached = 1`, like the exact-name form.
+
 Read more about setting the partition expression in a section [How to set the partition expression](#how-to-set-partition-expression).
 
 ## FORGET PARTITION {#forget-partition}
@@ -2046,6 +2071,10 @@ For the query to run successfully, the following conditions must be met:
 - Both tables must have the same storage policy.
 - If the source part has non-adaptive index granularity, both tables must have the same `index_granularity`: such a part stores no per-mark row counts, so the destination table's value is used to interpret its marks.
 - The destination table must include all indices and projections from the source table. If the `enforce_index_structure_match_on_partition_manipulation` setting is enabled in destination table, the indices and projections must be identical. Otherwise, the destination table can have a superset of the source table's indices and projections.
+
+<Note>
+On `SharedMergeTree`, `REPLACE PARTITION`, `ATTACH PARTITION ... FROM` and `MOVE PARTITION ... TO TABLE` don't wait for other replicas, whatever the [`alter_sync`](/reference/settings/session-settings/alter#alter_sync) value. A read on another replica right after the statement can miss the new parts. See [`ALTER` and mutation visibility](/products/cloud/features/infrastructure/shared-merge-tree#alter-and-mutation-visibility).
+</Note>
 
 ## MOVE PARTITION TO TABLE {#move-partition-to-table}
 
@@ -2330,6 +2359,7 @@ The examples of `ALTER ... PARTITION` queries are demonstrated in the tests [`00
 ALTER TABLE table_name [ON CLUSTER cluster] DETACH PARTITION|PART partition_expr
 ALTER TABLE table_name [ON CLUSTER cluster] DROP PARTITION|PART partition_expr
 ALTER TABLE table_name [ON CLUSTER cluster] DROP DETACHED PARTITION|PART ALL|partition_expr
+ALTER TABLE table_name [ON CLUSTER cluster] DROP DETACHED PART LIKE 'pattern'
 ALTER TABLE table_name [ON CLUSTER cluster] FORGET PARTITION partition_expr
 ALTER TABLE table_name [ON CLUSTER cluster] ATTACH PARTITION|PART partition_expr
 ALTER TABLE table2 [ON CLUSTER cluster] ATTACH PARTITION partition_expr FROM table1

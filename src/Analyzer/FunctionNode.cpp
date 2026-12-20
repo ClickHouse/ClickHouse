@@ -32,7 +32,7 @@ namespace ErrorCodes
 }
 
 FunctionNode::FunctionNode(String function_name_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::FUNCTION, children_size)
     , function_name(function_name_)
 {
     children[parameters_child_index] = std::make_shared<ListNode>();

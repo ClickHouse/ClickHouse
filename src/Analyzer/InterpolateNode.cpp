@@ -12,7 +12,7 @@ namespace DB
 {
 
 InterpolateNode::InterpolateNode(std::shared_ptr<IdentifierNode> expression_, QueryTreeNodePtr interpolate_expression_)
-    : ITableExpressionNode(children_size)
+    : ITableExpressionNode(QueryTreeNodeType::INTERPOLATE, children_size)
 {
     if (expression_)
     {

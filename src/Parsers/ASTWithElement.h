@@ -20,6 +20,11 @@ public:
     /// Quoting of the CTE name as written in the query. Next to `is_materialized`, so it fits in the padding.
     IdentifierPartQuote name_quote = IdentifierPartQuote::Unquoted;
 
+    /// WITH RECURSIVE t USING KEY (a, b) AS (subquery), a keyed recursive CTE:
+    /// the recursion accumulates one row per key (new rows replace same-key rows)
+    /// and each step's working table contains only the changed rows.
+    ASTPtr key_columns;
+
     /** Get the text that identifies this element. */
     String getID(char) const override { return "WithElement"; }
 

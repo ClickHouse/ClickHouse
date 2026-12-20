@@ -1038,7 +1038,8 @@ bool QueryPlan::applyDistributedPlanFallbackToLocal(QueryPlanOptimizationSetting
         return false;
     }
 
-    if (!settings.distributed_plan_fallback_to_local_execution)
+    /// A plan built outside of a query (e.g. a TTL subquery at table load) is not the user's query, so it always runs locally.
+    if (!settings.distributed_plan_fallback_to_local_execution && CurrentThread::tryGetQueryContext())
         throw Exception(*reason, ErrorCodes::SUPPORT_IS_DISABLED);
 
     LOG_INFO(
@@ -1275,6 +1276,11 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
         /// In case of persisted exchange use ConcatProcessor to first execute the whole distributed plan and after that read the result from the file.
         if (final_result_exchange.kind == ExchangeDescription::Kind::Persisted)
             inputs.addTransform(std::make_shared<ConcatProcessor>(inputs.getSharedHeader(), inputs.numOutputPorts()));
+        else
+        {
+            /// The driving source outputs no rows, so a single output keeps the order of the result.
+            inputs.resize(1);
+        }
 
         /// Plan stub that will be used if distributed plan is enabled
         QueryPlan read_from_distributed;

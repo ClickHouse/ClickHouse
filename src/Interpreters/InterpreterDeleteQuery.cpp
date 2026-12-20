@@ -125,6 +125,8 @@ BlockIO InterpreterDeleteQuery::execute()
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                 "DELETE on UNIQUE KEY tables is not supported inside a Replicated database");
 
+        /// The other replicas evaluate a partition value without the user, see `rejectPartitionValuesInReplicatedDatabase`.
+        rejectPartitionValuesInReplicatedDatabase(*query_ptr, table_id);
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
         guard->releaseTableLock();
         return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), {.run_as_submitting_user = true}, std::move(guard));

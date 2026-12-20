@@ -12,10 +12,12 @@
 #include <Access/ContextAccess.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageAlias.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/MaterializedView/RefreshSet.h>
 #include <Storages/MaterializedView/RefreshTask.h>
 
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/TableNameHints.h>
@@ -81,6 +83,7 @@ namespace ErrorCodes
     extern const int UNKNOWN_TABLE;
     extern const int TABLE_UUID_MISMATCH;
     extern const int SEMI_ANTI_JOIN_COLUMN_ACCESS_DENIED;
+    extern const int QUERY_NOT_ALLOWED;
 }
 
 namespace
@@ -209,22 +212,6 @@ static FunctionNodePtr wrapExpressionNodeInSubcolumn(QueryTreeNodePtr expression
 static FunctionNodePtr wrapExpressionNodeInTupleElement(QueryTreeNodePtr expression, std::string subcolumn_name, const ContextPtr & context)
 {
     return wrapExpressionNodeInFunctionWithSecondConstantStringArgument(expression, "tupleElement", subcolumn_name, context);
-}
-
-/** Wrap expression node in tuple element function calls for nested paths.
-  * Example: Expression node: compound_expression. Nested path: nested_path_1.nested_path_2.
-  * Result: tupleElement(tupleElement(compound_expression, 'nested_path_1'), 'nested_path_2').
-  */
-QueryTreeNodePtr IdentifierResolver::wrapExpressionNodeInTupleElement(QueryTreeNodePtr expression_node, IdentifierView nested_path, const ContextPtr & context)
-{
-    size_t nested_path_parts_size = nested_path.getPartsSize();
-    for (size_t i = 0; i < nested_path_parts_size; ++i)
-    {
-        std::string nested_path_part(nested_path[i]);
-        expression_node = DB::wrapExpressionNodeInTupleElement(std::move(expression_node), std::move(nested_path_part), context);
-    }
-
-    return expression_node;
 }
 
 QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierAsNestedPrefix(
@@ -668,6 +655,25 @@ void IdentifierResolver::checkAccessToTableMetadata(
         context->checkAccess(AccessType::SELECT, storage_id);
 }
 
+/// An expression executed later in the background must not read a stream-like table: each read consumes messages.
+static void checkStreamLikeTableNotReadInBackground(const TableNode & table_node, const ContextPtr & context)
+{
+    if (!context->isAnalyzingBackgroundExpressions())
+        return;
+
+    /// A replica replaying a DDL entry that the initiator already committed does not repeat the check.
+    if (isSecondaryDDLReplay(context))
+        return;
+
+    /// A table of a database with `lazy_load_tables` can still be a `StorageTableProxy`.
+    auto storage = resolveStorageProxyLoading(table_node.getStorage());
+    /// `FileLog` is read like a stream, but it is not an `IStreamingStorage`.
+    if (storage->isStreamingStorage() || storage->getName() == "FileLog")
+        throw Exception(ErrorCodes::QUERY_NOT_ALLOWED,
+            "Table {} with engine {} cannot be read in an expression that is executed in the background, such as a mutation",
+            table_node.getStorageID().getNameForLogs(), storage->getName());
+}
+
 IdentifierResolveResult IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
     const Identifier & table_identifier,
     const ContextPtr & context,
@@ -677,7 +683,10 @@ IdentifierResolveResult IdentifierResolver::tryResolveTableIdentifierFromDatabas
 {
     if (auto result = tryResolveTableIdentifier(
             table_identifier, context, allow_compound_table_identifier_qualification, original_ast, replaced_storage))
+    {
+        checkStreamLikeTableNotReadInBackground(*result, context);
         return { .resolved_identifier = std::move(result), .resolve_place = IdentifierResolvePlace::DATABASE_CATALOG };
+    }
 
     return {};
 }
@@ -3102,8 +3111,7 @@ QueryTreeNodePtr IdentifierResolver::tryResolveExpressionFromArrayJoinNestedExpr
                     array_join_column_expression_typed.getColumn(), array_join_column_expression_typed.getColumnSource());
 
                 const auto & nested_key_name = nested_keys_names[i - 1].safeGet<String>();
-                Identifier nested_identifier = Identifier(nested_key_name);
-                return wrapExpressionNodeInTupleElement(array_join_column, nested_identifier, scope.context);
+                return DB::wrapExpressionNodeInTupleElement(array_join_column, nested_key_name, scope.context);
             }
         }
     }

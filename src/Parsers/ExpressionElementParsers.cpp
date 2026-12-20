@@ -1,6 +1,7 @@
 #include <cerrno>
 #include <cmath>
 #include <cstdlib>
+#include <span>
 #include <limits>
 #include <unordered_map>
 #include <unordered_set>
@@ -532,7 +533,7 @@ protected:
     bool parseImpl(Pos & pos, ASTPtr & /*node*/, Expected & expected) override
     {
         last_array_level = 0;
-        ParserTokenSequence brackets_parser(VectorWithMemoryTracking<TokenType>{TokenType::OpeningSquareBracket, TokenType::ClosingSquareBracket});
+        ParserTokenSequence brackets_parser(TokenType::OpeningSquareBracket, TokenType::ClosingSquareBracket);
         if (!brackets_parser.check(pos, expected))
             return false;
         ++last_array_level;
@@ -549,16 +550,20 @@ private:
 
 bool ParserCompoundIdentifier::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    auto element_parser = std::make_unique<ParserIdentifier>(options.allow_query_parameter, options.highlight);
-    VectorWithMemoryTracking<std::pair<ParserPtr, SpecialDelimiter>> delimiter_parsers;
+    ParserIdentifier element_parser(options.allow_query_parameter, options.highlight);
+    ParserTokenSequence json_dynamic_type_delimiter(TokenType::Dot, TokenType::Colon);
+    ParserTokenSequence json_prefix_delimiter(TokenType::Dot, TokenType::Caret);
+    ParserTokenSequence json_combined_delimiter(TokenType::Dot, TokenType::At);
+    ParserToken dot_delimiter(TokenType::Dot);
+    const std::array<std::pair<IParser *, SpecialDelimiter>, 4> all_delimiter_parsers{{
+        {&json_dynamic_type_delimiter, SpecialDelimiter::JSON_PATH_DYNAMIC_TYPE},
+        {&json_prefix_delimiter, SpecialDelimiter::JSON_PATH_PREFIX},
+        {&json_combined_delimiter, SpecialDelimiter::JSON_PATH_COMBINED},
+        {&dot_delimiter, SpecialDelimiter::NONE},
+    }};
     /// `allow_json_subcolumns` enables the `.:Type`, `.^path` and `.@path` delimiters; otherwise they stay unconsumed
-    if (options.allow_json_subcolumns)
-    {
-        delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(VectorWithMemoryTracking<TokenType>{TokenType::Dot, TokenType::Colon}), SpecialDelimiter::JSON_PATH_DYNAMIC_TYPE);
-        delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(VectorWithMemoryTracking<TokenType>{TokenType::Dot, TokenType::Caret}), SpecialDelimiter::JSON_PATH_PREFIX);
-        delimiter_parsers.emplace_back(std::make_unique<ParserTokenSequence>(VectorWithMemoryTracking<TokenType>{TokenType::Dot, TokenType::At}), SpecialDelimiter::JSON_PATH_COMBINED);
-    }
-    delimiter_parsers.emplace_back(std::make_unique<ParserToken>(TokenType::Dot), SpecialDelimiter::NONE);
+    const std::span<const std::pair<IParser *, SpecialDelimiter>> delimiter_parsers
+        = options.allow_json_subcolumns ? std::span(all_delimiter_parsers) : std::span(all_delimiter_parsers).last(1);
     ParserArrayOfJSONIdentifierAddition array_of_json_identifier_addition;
 
     IdentifierName parts;
@@ -570,7 +575,7 @@ bool ParserCompoundIdentifier::parseImpl(Pos & pos, ASTPtr & node, Expected & ex
     while (true)
     {
         ASTPtr element;
-        if (!element_parser->parse(pos, element, expected)
+        if (!element_parser.parse(pos, element, expected)
             || (last_special_delimiter != SpecialDelimiter::NONE && element->as<ASTIdentifier>()->isParam()))
         {
             if (is_first)
@@ -1690,6 +1695,11 @@ bool ParserCastOperator::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
 }
 
 
+const char * ParserNull::getName() const
+{
+    return toStringView(Keyword::NULL_KEYWORD).data();
+}
+
 bool ParserNull::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
     ParserKeyword nested_parser(Keyword::NULL_KEYWORD);
@@ -1794,19 +1804,25 @@ bool ParserNumber::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
             return true;
         }
 
-        expected.add(pos, "number");
+        expected.add(pos, name);
         return false;
     };
 
     /// NaN and Inf
     if (pos->type == TokenType::BareWord)
     {
+        /// `strtod` reads no other word than `inf`, `infinity` and `nan`.
+        if (const char c = *pos->begin; c != 'i' && c != 'I' && c != 'n' && c != 'N')
+        {
+            expected.add(pos, name);
+            return false;
+        }
         return try_read_float(pos->begin, pos->end);
     }
 
     if (pos->type != TokenType::Number)
     {
-        expected.add(pos, "number");
+        expected.add(pos, name);
         return false;
     }
 
@@ -1827,7 +1843,7 @@ bool ParserNumber::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         }
         if (unlikely(buf_size > MAX_LENGTH_OF_NUMBER))
         {
-            expected.add(pos, "number");
+            expected.add(pos, name);
             return false;
         }
     }
@@ -2297,7 +2313,23 @@ bool ParserLiteral::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ParserBool bool_p;
     ParserStringLiteral str_p;
 
-    if (null_p.parse(pos, node, expected))
+    /// A string or a number is not `NULL` nor a `Bool`: the parsers of those would only add what they expect, which
+    /// is added here in the same order, for the message of a syntax error.
+    const bool is_string = pos->type == TokenType::StringLiteral || pos->type == TokenType::HereDoc;
+    if (is_string || pos->type == TokenType::Number)
+    {
+        expected.add(pos, ParserKeyword(Keyword::NULL_KEYWORD).getName());
+    }
+    if (is_string)
+    {
+        expected.add(pos, ParserNumber::name);
+        expected.add(pos, ParserBool::name);
+        expected.add(pos, ParserKeyword(Keyword::TRUE_KEYWORD).getName());
+        expected.add(pos, ParserKeyword(Keyword::FALSE_KEYWORD).getName());
+        return str_p.parse(pos, node, expected);
+    }
+
+    if (pos->type != TokenType::Number && null_p.parse(pos, node, expected))
         return true;
 
     if (num_p.parse(pos, node, expected))

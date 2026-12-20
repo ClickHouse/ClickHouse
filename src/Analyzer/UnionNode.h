@@ -178,6 +178,24 @@ public:
         recursive_cte_table.emplace(std::move(recursive_cte_table_value));
     }
 
+    /// Returns true if union node is a keyed recursive CTE (WITH RECURSIVE name USING KEY (...) AS), false otherwise
+    [[nodiscard]] bool hasRecursiveCTEKeyColumns() const
+    {
+        return !recursive_cte_key_columns.empty();
+    }
+
+    /// Get keyed recursive CTE key column names
+    [[nodiscard]] const Names & getRecursiveCTEKeyColumns() const
+    {
+        return recursive_cte_key_columns;
+    }
+
+    /// Set keyed recursive CTE key column names
+    void setRecursiveCTEKeyColumns(Names recursive_cte_key_columns_value)
+    {
+        recursive_cte_key_columns = std::move(recursive_cte_key_columns_value);
+    }
+
     /// Get union node CTE name
     [[nodiscard]] const std::string & getCTEName() const
     {
@@ -258,11 +276,6 @@ public:
 
     void addCorrelatedColumn(const QueryTreeNodePtr & correlated_column);
 
-    [[nodiscard]] QueryTreeNodeType getNodeType() const override
-    {
-        return QueryTreeNodeType::UNION;
-    }
-
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;
 
 protected:
@@ -280,6 +293,7 @@ private:
     bool is_materialized = false;
     bool is_recursive_cte = false;
     std::optional<RecursiveCTETable> recursive_cte_table;
+    Names recursive_cte_key_columns;
     std::string cte_name;
     /// Double quotes pin the CTE name to exact-case matching under `standard` name matching.
     IdentifierPartQuote cte_name_quote = IdentifierPartQuote::Unquoted;

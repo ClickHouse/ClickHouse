@@ -37,7 +37,7 @@ const char * toString(ColumnTransfomerType type)
 }
 
 IColumnTransformerNode::IColumnTransformerNode(size_t children_size)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::TRANSFORMER, children_size)
 {}
 
 /// ApplyColumnTransformerNode implementation
