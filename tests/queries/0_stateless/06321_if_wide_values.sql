@@ -1,5 +1,6 @@
 -- The function `if` over values of 128 bits and wider (numbers, decimals, `UUID`, `IPv6`): every combination of
--- a column and a constant in the branches, branches of the same type and of different types.
+-- a column and a constant in the branches, branches of the same type and of different types, conditions that
+-- change from row to row, that hold for long runs of rows, and that are true or false for a row in a hundred.
 -- Every line has the number of rows where `if` differs from the choice by `arrayElement`, which is zero,
 -- and a checksum of the values of `if`.
 
@@ -7,7 +8,7 @@ DROP TABLE IF EXISTS t_if_wide;
 
 CREATE TABLE t_if_wide
 (
-    c UInt8,
+    c UInt8, r UInt8, s UInt8,
     i64 Int64, u64 UInt64, d64 Decimal(18, 4), s64 Decimal(18, 2),
     i128 Int128, j128 Int128, u128 UInt128, v128 UInt128,
     i256 Int256, j256 Int256, u256 UInt256, v256 UInt256,
@@ -19,13 +20,18 @@ CREATE TABLE t_if_wide
     ip1 IPv6, ip2 IPv6
 ) ENGINE = Memory;
 
--- The condition has zeros, ones and other non-zero values. All the bytes of the values are random.
+-- The condition `c` has zeros, ones and other non-zero values in random order. The condition `r` has runs of zeros
+-- and of non-zero values that are longer than the 64 rows processed at once, and that begin and end inside of them,
+-- two of them at the second row of the 64.
+-- The condition `s` is true once in 97 rows. All the bytes of the values are random.
 INSERT INTO t_if_wide
 WITH
     sipHash128(number, 1) AS h1, sipHash128(number, 2) AS h2, sipHash128(number, 3) AS h3, sipHash128(number, 4) AS h4,
     sipHash128(number, 5) AS h5, sipHash128(number, 6) AS h6, sipHash128(number, 7) AS h7, sipHash128(number, 8) AS h8
 SELECT
     [0, 1, 0, 2, 255, 0, 1, 128][cityHash64(number) % 8 + 1],
+    multiIf(number < 200, 0, number < 513, [1, 2, 255, 128][number % 4 + 1], number < 705, 0, number < 840, 3, cityHash64(number, 99) % 3),
+    number % 97 = 13,
     reinterpret(substring(h1, 1, 8), 'Int64'), reinterpret(substring(h2, 1, 8), 'UInt64'),
     reinterpret(substring(h3, 1, 8), 'Decimal(18, 4)'), reinterpret(substring(h4, 1, 8), 'Decimal(18, 2)'),
     reinterpret(h1, 'Int128'), reinterpret(h2, 'Int128'), reinterpret(h3, 'UInt128'), reinterpret(h4, 'UInt128'),
@@ -39,6 +45,8 @@ SELECT
 FROM numbers(1000);
 
 SELECT 'Rows by condition', arraySort(groupArray((c, n))) FROM (SELECT c, count() AS n FROM t_if_wide GROUP BY c);
+SELECT 'Rows by runs', arraySort(groupArray((r, n))) FROM (SELECT r, count() AS n FROM t_if_wide GROUP BY r);
+SELECT 'Rows by the rare condition', arraySort(groupArray((s, n))) FROM (SELECT s, count() AS n FROM t_if_wide GROUP BY s);
 
 SELECT 'Int128',
     [countIf(if(c, a, b) != [b, a][(c != 0) + 1]), countIf(if(c, a, kb) != [kb, a][(c != 0) + 1]),
@@ -174,6 +182,48 @@ SELECT 'Decimal256 and integers', toTypeName(if(c, d256, 0)), toTypeName(if(c, d
     [sum(cityHash64(if(c, d256, 0))), sum(cityHash64(if(c, 0, d256))), sum(cityHash64(if(c, d256, i64 % 1000))), sum(cityHash64(if(c, i64 % 1000, d256)))]
 FROM t_if_wide;
 
+-- The same loops with the other kinds of conditions: `runs of rows`.
+SELECT 'Runs',
+    [countIf(if(x, i128, j128) != [j128, i128][(x != 0) + 1]), countIf(if(x, d256, kd) != [kd, d256][(x != 0) + 1]),
+     countIf(if(x, ki, i512) != [i512, ki][(x != 0) + 1]), countIf(if(x, d128, 0) != [0, d128][(x != 0) + 1]),
+     countIf(if(x, ip1, ip2) != [ip2, ip1][(x != 0) + 1]), countIf(if(x, 0, d256) != [d256, 0][(x != 0) + 1]),
+     countIf(if(x, i256, i64) != [i64, i256][(x != 0) + 1]), countIf(if(x, uuid1, ku) != [ku, uuid1][(x != 0) + 1])],
+    [sum(cityHash64(if(x, i128, j128))), sum(cityHash64(if(x, d256, kd))), sum(cityHash64(if(x, ki, i512))), sum(cityHash64(if(x, d128, 0))),
+     sum(cityHash64(if(x, ip1, ip2))), sum(cityHash64(if(x, 0, d256))), sum(cityHash64(if(x, i256, i64))), sum(cityHash64(if(x, uuid1, ku)))]
+FROM (SELECT r AS x, * FROM t_if_wide)
+WHERE NOT ignore(
+    toDecimal256('-987654321098765432109876543210987654321098765432109876543210987654321098.7654', 4) AS kd,
+    reinterpret(unhex('0123456789ABCDEFFEDCBA98765432100F1E2D3C4B5A69788796A5B4C3D2E1F00123456789ABCDEFFEDCBA98765432100F1E2D3C4B5A69788796A5B4C3D2E1F0'), 'Int512') AS ki,
+    toUUID('01234567-89ab-cdef-fedc-ba9876543210') AS ku);
+
+-- The same loops with the other kinds of conditions: `true for a row in a hundred`.
+SELECT 'Rarely true',
+    [countIf(if(x, i128, j128) != [j128, i128][(x != 0) + 1]), countIf(if(x, d256, kd) != [kd, d256][(x != 0) + 1]),
+     countIf(if(x, ki, i512) != [i512, ki][(x != 0) + 1]), countIf(if(x, d128, 0) != [0, d128][(x != 0) + 1]),
+     countIf(if(x, ip1, ip2) != [ip2, ip1][(x != 0) + 1]), countIf(if(x, 0, d256) != [d256, 0][(x != 0) + 1]),
+     countIf(if(x, i256, i64) != [i64, i256][(x != 0) + 1]), countIf(if(x, uuid1, ku) != [ku, uuid1][(x != 0) + 1])],
+    [sum(cityHash64(if(x, i128, j128))), sum(cityHash64(if(x, d256, kd))), sum(cityHash64(if(x, ki, i512))), sum(cityHash64(if(x, d128, 0))),
+     sum(cityHash64(if(x, ip1, ip2))), sum(cityHash64(if(x, 0, d256))), sum(cityHash64(if(x, i256, i64))), sum(cityHash64(if(x, uuid1, ku)))]
+FROM (SELECT s AS x, * FROM t_if_wide)
+WHERE NOT ignore(
+    toDecimal256('-987654321098765432109876543210987654321098765432109876543210987654321098.7654', 4) AS kd,
+    reinterpret(unhex('0123456789ABCDEFFEDCBA98765432100F1E2D3C4B5A69788796A5B4C3D2E1F00123456789ABCDEFFEDCBA98765432100F1E2D3C4B5A69788796A5B4C3D2E1F0'), 'Int512') AS ki,
+    toUUID('01234567-89ab-cdef-fedc-ba9876543210') AS ku);
+
+-- The same loops with the other kinds of conditions: `false for a row in a hundred`.
+SELECT 'Rarely false',
+    [countIf(if(x, i128, j128) != [j128, i128][(x != 0) + 1]), countIf(if(x, d256, kd) != [kd, d256][(x != 0) + 1]),
+     countIf(if(x, ki, i512) != [i512, ki][(x != 0) + 1]), countIf(if(x, d128, 0) != [0, d128][(x != 0) + 1]),
+     countIf(if(x, ip1, ip2) != [ip2, ip1][(x != 0) + 1]), countIf(if(x, 0, d256) != [d256, 0][(x != 0) + 1]),
+     countIf(if(x, i256, i64) != [i64, i256][(x != 0) + 1]), countIf(if(x, uuid1, ku) != [ku, uuid1][(x != 0) + 1])],
+    [sum(cityHash64(if(x, i128, j128))), sum(cityHash64(if(x, d256, kd))), sum(cityHash64(if(x, ki, i512))), sum(cityHash64(if(x, d128, 0))),
+     sum(cityHash64(if(x, ip1, ip2))), sum(cityHash64(if(x, 0, d256))), sum(cityHash64(if(x, i256, i64))), sum(cityHash64(if(x, uuid1, ku)))]
+FROM (SELECT NOT s AS x, * FROM t_if_wide)
+WHERE NOT ignore(
+    toDecimal256('-987654321098765432109876543210987654321098765432109876543210987654321098.7654', 4) AS kd,
+    reinterpret(unhex('0123456789ABCDEFFEDCBA98765432100F1E2D3C4B5A69788796A5B4C3D2E1F00123456789ABCDEFFEDCBA98765432100F1E2D3C4B5A69788796A5B4C3D2E1F0'), 'Int512') AS ki,
+    toUUID('01234567-89ab-cdef-fedc-ba9876543210') AS ku);
+
 -- `Nullable` branches and a `Nullable` condition.
 SELECT 'Nullable', toTypeName(if(c, toNullable(d128), e128)), toTypeName(if(c, i256, NULL)),
     [countIf(if(c, toNullable(d128), e128) != [e128, d128][(c != 0) + 1]),
@@ -187,5 +237,27 @@ SELECT 'Sums', sum(if(c, d128, 0)) = sumIf(d128, c != 0), sum(if(c, 0, d128)) = 
     sum(if(c, s64, 0)) = sumIf(s64, c != 0), toTypeName(sum(if(c, s64, 0))), sum(if(c, s64, 0)),
     sum(if(c, i128 % 1000000, 0)) = sumIf(i128 % 1000000, c != 0), sum(if(c, i128 % 1000000, 0))
 FROM t_if_wide;
+
+-- Other users of the same choice of wide values: `greatest` and `least` of a column and constants,
+-- and the defaults in place of the values of the rows without a match in a `JOIN`.
+SELECT 'greatest and least',
+    [countIf(greatest(d128, kd128) != if(d128 > kd128, d128, kd128)), countIf(least(d256, kd256) != if(d256 < kd256, d256, kd256)),
+     countIf(greatest(uuid1, ku) != if(uuid1 > ku, uuid1, ku)), countIf(least(ip1, kip) != if(ip1 < kip, ip1, kip)),
+     countIf(greatest(i256, ki) != if(i256 > ki, i256, ki))],
+    [sum(cityHash64(greatest(d128, kd128))), sum(cityHash64(least(d256, kd256))), sum(cityHash64(greatest(uuid1, ku))),
+     sum(cityHash64(least(ip1, kip))), sum(cityHash64(greatest(i256, ki)))]
+FROM t_if_wide
+WHERE NOT ignore(toDecimal128('1234567890123456789012345678.9012', 4) AS kd128,
+    toDecimal256('-98765432109876543210987654321098765432109876543210.9876', 4) AS kd256,
+    toUUID('80000000-89ab-cdef-fedc-ba9876543210') AS ku, toIPv6('8000:4567:89ab:cdef:fedc:ba98:7654:3210') AS kip,
+    toInt256('-9876543210987654321098765432109876543210987654321098765432109876543210987654') AS ki);
+
+SELECT 'JOIN', count(), countIf(r.d256 = 0), sum(cityHash64(r.d256)), countIf(r.i128 = 0), sum(cityHash64(r.i128)),
+    countIf(r.uuid1 = toUUID('00000000-0000-0000-0000-000000000000')), sum(cityHash64(r.uuid1))
+FROM t_if_wide AS l LEFT JOIN t_if_wide AS r ON l.i64 = r.i64 AND r.c != 0;
+
+SELECT 'JOIN with defaults for NULL', count(), countIf(r.d256 = 0), sum(cityHash64(r.d256)), countIf(r.i128 = 0), sum(cityHash64(r.i128))
+FROM t_if_wide AS l LEFT JOIN (SELECT i64, if(c = 1, NULL, d256) AS d256, if(c = 2, NULL, i128) AS i128 FROM t_if_wide) AS r ON l.i64 = r.i64
+SETTINGS join_use_nulls = 0;
 
 DROP TABLE t_if_wide;

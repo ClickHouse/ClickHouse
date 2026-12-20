@@ -3,7 +3,9 @@
 #include <Columns/IColumn.h>
 #include <Common/PODArray.h>
 
+#include <algorithm>
 #include <bit>
+#include <cstring>
 #include <optional>
 #include <type_traits>
 
@@ -19,6 +21,9 @@ namespace DB
 /// Out of line and taking values by value: an inlined `throw` gives the per-row `insertRangeFrom` a stack canary.
 [[noreturn]] void throwInsertRangeFromOutOfBound(std::string_view column_name, size_t start, size_t length, size_t size);
 
+/// Transform 64-byte mask to 64-bit mask
+inline UInt64 bytes64MaskToBits64Mask(const UInt8 * bytes64);
+
 /// The values of 16, 32 and 64 bytes: the numbers and decimals of 128 bits and wider, `UUID`, `IPv6`.
 template <typename T>
 concept IsWideFixedSizeValue = std::is_trivially_copyable_v<T> && (sizeof(T) == 16 || sizeof(T) == 32 || sizeof(T) == 64);
@@ -26,7 +31,6 @@ concept IsWideFixedSizeValue = std::is_trivially_copyable_v<T> && (sizeof(T) == 
 /// `res = condition ? value_true : value_false` for a wide value, as a blend of its 64-bit lanes by a mask.
 /// The conditional operator over such values is compiled either to a jump, which is mispredicted for half of the rows
 /// when the condition is random, or to a load of the chosen one of two copies of the values written to the stack.
-/// The blend has neither, and takes the same time whatever the condition is.
 template <IsWideFixedSizeValue T>
 ALWAYS_INLINE void selectWideValue(T & res, bool condition, const T & value_true, const T & value_false)
 {
@@ -41,6 +45,51 @@ ALWAYS_INLINE void selectWideValue(T & res, bool condition, const T & value_true
     const UInt64 mask = static_cast<UInt64>(-static_cast<Int64>(condition));
     const Lanes lanes = (lanes_true & mask) | (lanes_false & ~mask);
     SIMD::store(&res, lanes);
+}
+
+/// `out[i] = condition[i] ? src_true[i] : src_false[i]` for `rows` wide values. A constant source has one value.
+///
+/// The rows are processed by 64. Where the condition is the same for all of them, the values are copied from one
+/// source and the other source is not read: a condition often holds for long runs of rows. The other rows are blended,
+/// see `selectWideValue`: it has no jump to mispredict, and it reads both sources in order, so the values that are taken
+/// from a source once in many rows are not cache misses.
+template <IsWideFixedSizeValue T, bool true_is_const, bool false_is_const>
+void selectWideValues(T * out, const UInt8 * condition, const T * src_true, const T * src_false, size_t rows)
+{
+    static constexpr size_t rows_in_chunk = 64;
+
+    auto blend = [&](size_t from, size_t to) ALWAYS_INLINE
+    {
+        for (size_t i = from; i < to; ++i)
+            selectWideValue(out[i], condition[i] != 0, src_true[true_is_const ? 0 : i], src_false[false_is_const ? 0 : i]);
+    };
+
+    auto copy = [&](const T * src, bool is_const, size_t from) ALWAYS_INLINE
+    {
+        if (is_const)
+        {
+            const T value = *src;
+            std::fill_n(out + from, rows_in_chunk, value);
+        }
+        else
+            memcpy(static_cast<void *>(out + from), src + from, rows_in_chunk * sizeof(T));
+    };
+
+    size_t pos = 0;
+    for (; pos + rows_in_chunk <= rows; pos += rows_in_chunk)
+    {
+        /// A bit for a non-zero byte.
+        const UInt64 chunk_mask = bytes64MaskToBits64Mask(condition + pos);
+
+        if (chunk_mask == 0)
+            copy(src_false, false_is_const, pos);
+        else if (chunk_mask == ~0ULL)
+            copy(src_true, true_is_const, pos);
+        else
+            blend(pos, pos + rows_in_chunk);
+    }
+
+    blend(pos, rows);
 }
 
 /// Implements `IColumn::insertFromEither` for columns of fixed-size values: appends `condition.size()` values,
@@ -64,15 +113,17 @@ void insertFromEitherFixedSize(
     const UInt8 * condition_data = condition.data();
 
     /// Both values are loaded unconditionally, so that the loop is a select and can be vectorized.
+    /// The wide values, which do not fit into a register, have a loop of their own.
     auto select = [&]<bool true_is_const, bool false_is_const>()
     {
-        for (size_t i = 0; i < rows; ++i)
+        using T = typename Container::value_type;
+        if constexpr (IsWideFixedSizeValue<T>)
         {
-            if constexpr (IsWideFixedSizeValue<typename Container::value_type>)
-            {
-                selectWideValue(out[i], condition_data[i] != 0, true_data[true_is_const ? 0 : i], false_data[false_is_const ? 0 : i]);
-            }
-            else
+            selectWideValues<T, true_is_const, false_is_const>(out, condition_data, true_data, false_data, rows);
+        }
+        else
+        {
+            for (size_t i = 0; i < rows; ++i)
             {
                 const auto value_true = true_data[true_is_const ? 0 : i];
                 const auto value_false = false_data[false_is_const ? 0 : i];
