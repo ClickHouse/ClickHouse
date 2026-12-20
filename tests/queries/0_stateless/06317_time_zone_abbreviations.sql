@@ -80,7 +80,7 @@ SELECT timeZoneOffset(toDateTime(1705320000, 'CET')), timeZoneOffset(toDateTime(
 SELECT CAST('2024-01-15 10:30:45' AS DateTime('JST')) AS a, toUnixTimestamp(a), CAST('2024-01-15 10:30:45.123' AS DateTime64(3, 'EDT')) AS b, toUnixTimestamp(b);
 WITH toDateTime('2024-01-15 10:30:45', 'UTC') AS t
 SELECT toString(t, 'MSK'), formatDateTime(t, '%F %T', 'AEDT'), toStartOfDay(t, 'NZDT'), toDate(t, 'SST'), toUnixTimestamp('2024-01-15 10:30:45', 'ACST');
-SELECT now('PST') = now('Fixed/UTC-08:00:00'), toTypeName(now64(3, 'BST'));
+SELECT timeZoneOf(now('PST')), toTypeName(now64(3, 'BST'));
 
 -- `IST` is the time of India, of Israel and of Ireland, so it is not accepted.
 SELECT toDateTime(0, 'IST'); -- { serverError BAD_ARGUMENTS }

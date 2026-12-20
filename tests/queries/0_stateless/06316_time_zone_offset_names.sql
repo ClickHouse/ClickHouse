@@ -39,7 +39,7 @@ SELECT toHour(t, 'Etc/GMT+3'), toHour(t, 'GMT+3'), toHour(t, 'Etc/GMT-3'), toHou
 SELECT CAST('2024-01-15 10:30:45' AS DateTime('+03:00')) AS a, toUnixTimestamp(a), CAST('2024-01-15 10:30:45.123' AS DateTime64(3, 'UTC-5')) AS b, toUnixTimestamp(b);
 WITH toDateTime('2024-01-15 10:30:45', 'UTC') AS t
 SELECT toString(t, '+03:00'), formatDateTime(t, '%F %T', '-08:00'), toStartOfDay(t, '+13:00'), toDate(t, '-11'), toUnixTimestamp('2024-01-15 10:30:45', '+0530');
-SELECT now('+03:00') = now('Fixed/UTC+03:00:00'), toTypeName(now64(3, 'UTC+3')), timeZoneOffset(toDateTime(0, '-03:30'));
+SELECT timeZoneOf(now('+03:00')), toTypeName(now64(3, 'UTC+3')), timeZoneOffset(toDateTime(0, '-03:30'));
 
 -- Not an offset that a time zone can have.
 SELECT toDateTime(0, '+14:15'); -- { serverError BAD_ARGUMENTS }
