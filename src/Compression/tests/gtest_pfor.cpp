@@ -40,6 +40,10 @@ void checkBlocksRoundTrip(const std::vector<T> & in, PFor::Delta mode)
     EXPECT_EQ(consumed, sa) << "decode must consume exactly what encode produced (n=" << n << ")";
     for (size_t i = 0; i < n; ++i)
         ASSERT_EQ(decoded[i], in[i]) << "mismatch at " << i << " of " << n;
+
+    EXPECT_EQ(PFor::skipBlocks<T>(a.data(), n, a.data() + sa), sa) << "skip must step over exactly what encode produced (n=" << n << ")";
+    if (n > 0)
+        EXPECT_EQ(PFor::skipBlocks<T>(a.data(), n, a.data() + sa - 1), 0u) << "skip must fail closed on a truncated stream (n=" << n << ")";
 }
 
 /// Round-trips through the self-describing buffer API (varint count + flags + block stream).
@@ -55,12 +59,42 @@ void checkSelfDescribingRoundTrip(const std::vector<T> & in, PFor::Delta mode)
     EXPECT_EQ(decoded, in);
 }
 
-/// Exercises both the headerless and the self-describing APIs.
+/// Fills buffers of a few sizes with the prefixes of `in` that `EncodedBytesBound` accepts, as a caller does
+/// that fills a buffer without encoding. Checks that each accepted prefix encodes within its buffer.
+template <typename T, PFor::Delta mode>
+void checkEncodedBytesBound(const std::vector<T> & in)
+{
+    for (const size_t max_bytes : {size_t{16}, size_t{256}, size_t{4096}})
+    {
+        PFor::EncodedBytesBound<T, mode> bound;
+        size_t accepted = 0;
+        while (accepted < in.size() && bound.tryAddValue(in[accepted], max_bytes))
+            ++accepted;
+
+        std::vector<uint8_t> out(PFor::maxCompressedBytes<T>(accepted));
+        const size_t encoded = PFor::encodeBlocks<T>(std::span<const T>(in.data(), accepted), mode, out.data());
+        ASSERT_LE(encoded, max_bytes) << "the bound accepts a prefix that does not fit (n=" << accepted << ")";
+    }
+}
+
+/// Exercises both the headerless and the self-describing APIs, and the bound of the headerless encoding.
 template <typename T>
 void checkRoundTrip(const std::vector<T> & in, PFor::Delta mode)
 {
     checkBlocksRoundTrip<T>(in, mode);
     checkSelfDescribingRoundTrip<T>(in, mode);
+    switch (mode)
+    {
+        case PFor::Delta::none:
+            checkEncodedBytesBound<T, PFor::Delta::none>(in);
+            break;
+        case PFor::Delta::d0:
+            checkEncodedBytesBound<T, PFor::Delta::d0>(in);
+            break;
+        case PFor::Delta::d1:
+            checkEncodedBytesBound<T, PFor::Delta::d1>(in);
+            break;
+    }
 }
 
 /// Inclusive prefix sum of `gaps` (turns gaps into a non-decreasing value stream).
@@ -329,6 +363,10 @@ TEST(PForBlockDecode, RejectsImpossibleExceptionHeader)
     EXPECT_EQ(PFor::decodeBlocks<uint32_t>(hb_zero.data(), 1, PFor::Delta::none, &out, hb_zero.data() + hb_zero.size()), 0u);
     const std::vector<uint8_t> hb_over = {4, 1, 29};  // hb > typeBits(32) - b(4): patch shifts out of range
     EXPECT_EQ(PFor::decodeBlocks<uint32_t>(hb_over.data(), 1, PFor::Delta::none, &out, hb_over.data() + hb_over.size()), 0u);
+
+    /// Skipping validates the same header fields.
+    EXPECT_EQ(PFor::skipBlocks<uint32_t>(hb_zero.data(), 1, hb_zero.data() + hb_zero.size()), 0u);
+    EXPECT_EQ(PFor::skipBlocks<uint32_t>(hb_over.data(), 1, hb_over.data() + hb_over.size()), 0u);
 }
 
 /// A duplicate exception position would OR two patches into one value, so the block must be rejected.

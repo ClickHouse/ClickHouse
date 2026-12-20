@@ -13,10 +13,18 @@
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DDLWorker.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/StorageID.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Parsers/ASTAlterQuery.h>
+#include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTHelpers.h>
+#include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTPartition.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/ASTQueryWithOutput.h>
+#include <Parsers/ASTRenameQuery.h>
 #include <Parsers/ASTSystemQuery.h>
 #include <Processors/Sinks/EmptySink.h>
 #include <base/sort.h>
@@ -65,6 +73,91 @@ bool isSupportedAlterTypeForOnClusterDDLQuery(int type)
     return !unsupported_alter_types.contains(type);
 }
 
+
+/// A literal, or a tuple, an array or a `CAST` of literals, which needs no privilege to evaluate.
+static bool isLiteralPartitionValue(const IAST & ast)
+{
+    if (ast.as<ASTLiteral>())
+    {
+        return true;
+    }
+
+    /// Only the arguments: the parameters of a function, e.g. `array(...)(...)`, are evaluated before the function is checked.
+    const auto * function = ast.as<ASTFunction>();
+    if (!function || function->parameters || function->children.size() != (function->arguments ? 1 : 0))
+    {
+        return false;
+    }
+
+    const auto * arguments = function->arguments ? function->arguments->as<ASTExpressionList>() : nullptr;
+    if (function->name == "tuple" || function->name == "array")
+    {
+        return !arguments
+            || std::ranges::all_of(arguments->children, [](const ASTPtr & argument) { return isLiteralPartitionValue(*argument); });
+    }
+
+    /// The conversions that a typed literal such as `DATE '2020-01-01'` is parsed into.
+    if (function->name == "toDate" || function->name == "toDate32" || function->name == "toDateTime" || function->name == "toDateTime64")
+    {
+        return arguments && std::ranges::all_of(arguments->children, [](const ASTPtr & argument) { return argument->as<ASTLiteral>(); });
+    }
+
+    if (isFunctionCast(function) && arguments && arguments->children.size() == 2)
+    {
+        return isLiteralPartitionValue(*arguments->children[0]) && arguments->children[1]->as<ASTLiteral>();
+    }
+
+    return false;
+}
+
+/// The first partition whose value is not a literal; null if there is none. The partitions of the elements of `BACKUP` and
+/// `RESTORE` are among the children too.
+static const ASTPartition * findPartitionWithNonLiteralValue(const IAST & ast)
+{
+    if (const auto * partition = ast.as<ASTPartition>())
+    {
+        return partition->value && !isLiteralPartitionValue(*partition->value) ? partition : nullptr;
+    }
+
+    for (const auto & child : ast.children)
+    {
+        if (const auto * found = findPartitionWithNonLiteralValue(*child))
+        {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+void rejectPartitionValuesWithoutInitiatorUser(const IAST & ast)
+{
+    if (const auto * partition = findPartitionWithNonLiteralValue(ast))
+    {
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "The partition value {} is not a literal. The hosts of a query with ON CLUSTER evaluate it without the "
+            "initiating user, so it can only be a literal, or a tuple, an array or a CAST of literals. To use an "
+            "expression, let every host "
+            "run the query as the initiating user: enable the server setting distributed_ddl_use_initial_user_and_roles "
+            "on every host, and set distributed_ddl_entry_format_version to at least {}",
+            partition->value->formatForErrorMessage(),
+            DDLLogEntry::INITIATOR_USER_VERSION);
+    }
+}
+
+void rejectPartitionValuesInReplicatedDatabase(const IAST & ast, const StorageID & table_id)
+{
+    if (const auto * partition = findPartitionWithNonLiteralValue(ast))
+    {
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "The partition value {} of table {} is not a literal. The other replicas of a Replicated database evaluate it "
+            "without the user, and after the queries queued before it, so it can only be a literal, or a tuple, an array or a "
+            "CAST of literals. Use such a value or PARTITION ID",
+            partition->value->formatForErrorMessage(),
+            table_id.getNameForLogs());
+    }
+}
 
 static bool needsDefaultDatabaseForBareDictionaryOnCluster(const ASTPtr & query_ptr)
 {
@@ -203,6 +296,9 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
     AddDefaultDatabaseVisitor visitor(context, current_database, !use_local_default_database);
     visitor.visitDDL(query_ptr);
 
+    /// The hosts have only these rights on named collections, see `DDLWorker::processTask`.
+    access_to_check.append_range(getNamedCollectionsOfQuery(query_ptr).getRights());
+
     /// Check access rights, assume that all servers have the same users config
     context->checkAccess(access_to_check);
 
@@ -212,7 +308,7 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
     /// packet is stripped separately (in `setSettingsIfRequired`), but a worker parses `entry.query` before
     /// applying that packet, so an initiator-only setting written in the statement itself would otherwise
     /// reach an older worker as `UNKNOWN_SETTING` or be re-applied on a newer worker.
-    ClusterProxy::stripInitiatorOnlySettingsFromQuery(query_ptr);
+    ClusterProxy::stripInitiatorOnlySettingsFromDDLQuery(query_ptr);
     entry.query = query_ptr->formatWithSecretsOneLine();
     entry.initiator = ddl_worker.getCommonHostID();
     entry.setSettingsIfRequired(context);
@@ -226,6 +322,10 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
 
     /// The workers run the query as the initiator's user and roles only if the entry carries them.
     const bool workers_use_initiator_user = !entry.initiator_user.empty() && entry.version >= DDLLogEntry::INITIATOR_USER_VERSION;
+    if (!workers_use_initiator_user)
+    {
+        rejectPartitionValuesWithoutInitiatorUser(*query_ptr);
+    }
     if (params.additional_access_check)
         for (const auto & default_database : access_check_default_databases)
             params.additional_access_check(default_database, /* throw_if_unresolved = */ !workers_use_initiator_user);
@@ -257,27 +357,63 @@ BlockIO getDDLOnClusterStatus(const String & node_path, const String & replicas_
 
 bool maybeRemoveOnCluster(const ASTPtr & query_ptr, ContextPtr context)
 {
-    const auto * query = dynamic_cast<const ASTQueryWithTableAndOutput *>(query_ptr.get());
-    if (!query || !query->table)
+    auto * query_on_cluster = dynamic_cast<ASTQueryWithOnCluster *>(query_ptr.get());
+    if (!query_on_cluster || query_on_cluster->cluster.empty())
         return false;
 
-    String database_name = query->getDatabase();
-    if (database_name.empty())
-        database_name = context->getCurrentDatabase();
+    /// Extract the target database(s). For multi-element queries (RENAME / EXCHANGE TABLES)
+    /// all elements must reference the same database, otherwise we can't safely pass through.
+    String database_name;
+    const String & current_database = context->getCurrentDatabase();
 
-    auto * query_on_cluster = dynamic_cast<ASTQueryWithOnCluster *>(query_ptr.get());
-    auto database = DatabaseCatalog::instance().tryGetDatabase(database_name);
-    if (database && database->shouldReplicateQuery(context, query_ptr))
+    if (const auto * with_table = dynamic_cast<const ASTQueryWithTableAndOutput *>(query_ptr.get()))
     {
-        if (!context->getSettingsRef()[Setting::ignore_on_cluster_for_replicated_database] && database_name != query_on_cluster->cluster)
+        if (!with_table->table)
             return false;
-        /// It's Replicated database and query is replicated on database level,
-        /// so ON CLUSTER clause is redundant.
-        query_on_cluster->cluster.clear();
-        return true;
+        database_name = with_table->getDatabase();
+        if (database_name.empty())
+            database_name = current_database;
+    }
+    else if (const auto * rename = dynamic_cast<const ASTRenameQuery *>(query_ptr.get()))
+    {
+        if (rename->database)
+            return false;  /// RENAME DATABASE: target DB does not yet have a Replicated catalog
+        for (const auto & elem : rename->getElements())
+        {
+            String from = elem.from.getDatabase();
+            String to = elem.to.getDatabase();
+            if (from.empty())
+                from = current_database;
+            if (to.empty())
+                to = current_database;
+            if (from != to)
+                return false;
+            if (database_name.empty())
+                database_name = from;
+            else if (database_name != from)
+                return false;
+        }
+        if (database_name.empty())
+            return false;
+    }
+    else
+    {
+        return false;
     }
 
-    return false;
+    auto database = DatabaseCatalog::instance().tryGetDatabase(database_name);
+    if (!database || !database->shouldReplicateQuery(context, query_ptr))
+        return false;
+
+    if (!context->getSettingsRef()[Setting::ignore_on_cluster_for_replicated_database]
+        && database_name != query_on_cluster->cluster)
+        return false;
+
+    /// It's a Replicated database and the query is replicated at the database level,
+    /// so the ON CLUSTER clause is redundant when the cluster name matches the database name
+    /// (the database's automatic cluster) or when `ignore_on_cluster_for_replicated_database` is set.
+    query_on_cluster->cluster.clear();
+    return true;
 }
 
 }

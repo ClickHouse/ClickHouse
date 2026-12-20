@@ -43,13 +43,20 @@ public:
             instance_holder->shutdown();
     }
 
+    /// The instance if one was created, else `nullptr`; never constructs one.
+    static Derived * instanceIfAny()
+    {
+        return instance_raw_ptr.load();
+    }
+
 private:
     static Derived & createInstanceOrThrow();
 
     static inline std::atomic<Derived *> instance_raw_ptr;
-    /// It was supposed to be std::optional, but gcc fails to compile it for some reason
-    static inline std::shared_ptr<Derived> instance_holder;
-    static inline std::mutex instance_mutex;
+    /// `no_destroy`: the members are constant-initialized, and skipping the exit-time destructor means
+    /// no static initializer at all in the translation units including this header.
+    [[clang::no_destroy]] static inline std::shared_ptr<Derived> instance_holder;
+    [[clang::no_destroy]] static inline std::mutex instance_mutex;
 };
 
 class TransactionsInfoLog;
@@ -143,7 +150,8 @@ public:
     ///
     /// On miss in the local `tid_to_csn` map, reads the Keeper `/log` tail directly before
     /// reporting UnknownCSN, so the returned UnknownCSN is authoritative ("not committed")
-    /// rather than "consumer is behind Keeper". Throws on persistent Keeper error.
+    /// rather than "consumer is behind Keeper". A RUNNING transaction of this server is answered UnknownCSN
+    /// without the read. Throws on persistent Keeper error.
     static CSN getCSN(const TransactionID & tid);
 
     /// Ensures that getCSN returned UnknownCSN because transaction is not committed and not because entry was removed from the log.
@@ -218,7 +226,7 @@ public:
     TransactionsList getTransactionsList() const;
 
     /// Waits for provided CSN (and all previous ones) to be loaded from the log.
-    /// Returns false if waiting was interrupted (e.g. by shutdown)
+    /// Returns false if waiting was interrupted by shutdown or a cancelled query.
     bool waitForCSNLoaded(CSN csn) const { return txn_log.waitForCSNLoaded(csn); }
 
     bool isShuttingDown() const { return stop_flag.load(); }
