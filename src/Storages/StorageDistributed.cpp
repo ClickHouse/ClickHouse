@@ -5,6 +5,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 
+#include <Databases/DatabaseBackup.h>
 #include <Databases/IDatabase.h>
 #include <Databases/LoadingStrictnessLevel.h>
 
@@ -694,6 +695,7 @@ StorageDistributed::StorageDistributed(
     if (!relative_data_path.empty())
     {
         storage_policy = getContext()->getStoragePolicy(storage_policy_name_);
+        DatabaseBackup::checkStoragePolicyOwner(*storage_policy, id_);
         data_volume = storage_policy->getVolume(0);
         if (storage_policy->getVolumes().size() > 1)
             LOG_WARNING(log, "Storage policy for Distributed table has multiple volumes. "
@@ -2749,8 +2751,7 @@ void registerStorageDistributed(StorageFactory & factory)
                 *structure_context->getCluster(expanded_cluster_name),
                 StorageID{remote_database, remote_table},
                 structure_context,
-                /* table_func_ptr = */ nullptr);
-            columns.clearColumnTTLs();
+                /* table_func_ptr = */ nullptr).cloneNamesTypesAndDefaults();
         }
 
         return std::make_shared<StorageDistributed>(
@@ -3159,10 +3160,7 @@ void registerStorageRemote(StorageFactory & factory)
                     args.getLocalContext(),
                     parsed.remote_table_function_ptr);
                 if (columns.empty())
-                {
-                    columns = std::move(inferred);
-                    columns.clearColumnTTLs();
-                }
+                    columns = inferred.cloneNamesTypesAndDefaults();
             }
             catch (const Exception & e)
             {

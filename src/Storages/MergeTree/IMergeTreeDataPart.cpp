@@ -22,6 +22,7 @@
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/hasNullable.h>
 #include <IO/HashingWriteBuffer.h>
 #include <IO/PackedFilesReader.h>
 #include <IO/ReadBufferFromString.h>
@@ -162,6 +163,7 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int CANNOT_READ_ALL_DATA;
+    extern const int DIRECTORY_ALREADY_EXISTS;
     extern const int LOGICAL_ERROR;
     extern const int NO_FILE_IN_DATA_PART;
     extern const int CORRUPTED_DATA;
@@ -321,25 +323,28 @@ void MergeTreePartMinMaxIndex::update(const Block & block, const NamesAndTypesLi
         hyperrectangle.reserve(columns_to_update.size());
 
     size_t i = 0;
-    for (const auto & [column_name, _] : columns_to_update)
+    for (const auto & [column_name, column_type] : columns_to_update)
     {
-        FieldRef min_value;
-        FieldRef max_value;
-        /// Next to a `Map` column `a` and a `Tuple` column `a.key_x`, the subcolumn `a.key_x.y` is the element
-        /// of `a.key_x`, not a subcolumn of the value of the key `x.y` of `a`.
-        const ColumnWithTypeAndName column_and_type = block.has(column_name)
-            ? block.getByName(column_name)
-            : table_columns.getSubcolumnFromBlock(block, column_name);
-        const auto & src_column = column_and_type.column;
-        /// Only LowCardinality needs unwrapping to expose a nested Nullable; gate the call so other
-        /// columns are untouched. LC(Nullable(T)) then takes getExtremesNullLast (keeps the +inf NULL
-        /// sentinel; otherwise mixed NULL/non-NULL parts lose it and IS NULL wrongly prunes). getExtremes
-        /// on LC materializes internally too, so this adds no extra work.
-        const auto column = src_column->lowCardinality() ? src_column->convertToFullColumnIfLowCardinality() : src_column;
-        if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(column.get()))
-            column_nullable->getExtremesNullLast(min_value, max_value, 0, column->size());
-        else
-            column->getExtremes(min_value, max_value, 0, column->size());
+        FieldRef min_value = NEGATIVE_INFINITY;
+        FieldRef max_value = POSITIVE_INFINITY;
+        if (hasMeaningfulFieldExtremes(*column_type))
+        {
+            /// Next to a `Map` column `a` and a `Tuple` column `a.key_x`, the subcolumn `a.key_x.y` is the element
+            /// of `a.key_x`, not a subcolumn of the value of the key `x.y` of `a`.
+            const ColumnWithTypeAndName column_and_type = block.has(column_name)
+                ? block.getByName(column_name)
+                : table_columns.getSubcolumnFromBlock(block, column_name);
+            const auto & src_column = column_and_type.column;
+            /// Only LowCardinality needs unwrapping to expose a nested Nullable; gate the call so other
+            /// columns are untouched. LC(Nullable(T)) then takes getExtremesNullLast (keeps the +inf NULL
+            /// sentinel; otherwise mixed NULL/non-NULL parts lose it and IS NULL wrongly prunes). getExtremes
+            /// on LC materializes internally too, so this adds no extra work.
+            const auto column = src_column->lowCardinality() ? src_column->convertToFullColumnIfLowCardinality() : src_column;
+            if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(column.get()))
+                column_nullable->getExtremesNullLast(min_value, max_value, 0, column->size());
+            else
+                column->getExtremes(min_value, max_value, 0, column->size());
+        }
 
         if (!initialized)
             hyperrectangle.emplace_back(min_value, true, max_value, true);
@@ -925,6 +930,9 @@ std::pair<DayNum, DayNum> IMergeTreeDataPart::getMinMaxDate() const
     if (storage.minmax_idx_date_column_pos != -1 && getMinMaxIndex()->initialized && !info.isPatch())
     {
         const auto & hyperrectangle = getMinMaxIndex()->hyperrectangle[storage.minmax_idx_date_column_pos];
+        /// The range of a column without a file in the part is unknown, see `MergeTreePartMinMaxIndex::load`.
+        if (hyperrectangle.left.isNull() || hyperrectangle.right.isNull())
+            return {};
         return {
             DayNum(static_cast<DayNum::UnderlyingType>(hyperrectangle.left.safeGet<UInt64>())),
             DayNum(static_cast<DayNum::UnderlyingType>(hyperrectangle.right.safeGet<UInt64>()))};
@@ -937,6 +945,9 @@ std::pair<time_t, time_t> IMergeTreeDataPart::getMinMaxTime() const
     if (storage.minmax_idx_time_column_pos != -1 && getMinMaxIndex()->initialized && !info.isPatch())
     {
         const auto & hyperrectangle = getMinMaxIndex()->hyperrectangle[storage.minmax_idx_time_column_pos];
+        /// See `getMinMaxDate`.
+        if (hyperrectangle.left.isNull() || hyperrectangle.right.isNull())
+            return {};
 
         /// The case of DateTime
         if (hyperrectangle.left.getType() == Field::Types::UInt64)
@@ -3569,7 +3580,13 @@ std::optional<String> IMergeTreeDataPart::getRelativePathForPrefix(const String 
     if (detached && parent_part)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot detach projection");
 
-    return getDataPartStorage().getRelativePathForPrefix(storage.log.load(), prefix, detached, broken);
+    /// detached/ is a table-wide namespace: it is enumerated across the disks of the storage policy,
+    /// so the name must be free on those too, not just on the disk this part happens to live on.
+    IDataPartStorage::NameTakenChecker name_taken_anywhere;
+    if (detached)
+        name_taken_anywhere = [this](const String & dir_name) { return storage.isDetachedNameTakenOnEnumerableDisk(dir_name); };
+
+    return getDataPartStorage().getRelativePathForPrefix(storage.log.load(), prefix, detached, broken, name_taken_anywhere);
 }
 
 std::optional<String> IMergeTreeDataPart::getRelativePathForDetachedPart(const String & prefix, bool broken) const
@@ -3610,10 +3627,12 @@ void IMergeTreeDataPart::renameToDetached(const String & prefix, bool ignore_err
         return;
     }
 
-    auto path_to_detach = getRelativePathForDetachedPart(prefix, /* broken */ false);
-    chassert(path_to_detach);
     try
     {
+        /// Picking the name is inside the try on purpose: it can fail to find a free one, and a
+        /// caller that opted into ignore_error must be able to skip such a detach too.
+        auto path_to_detach = getRelativePathForDetachedPart(prefix, /* broken */ false);
+        chassert(path_to_detach);
         renameTo(path_to_detach.value(), true);
     }
     /// This exceptions majority of cases:
@@ -3639,6 +3658,20 @@ void IMergeTreeDataPart::renameToDetached(const String & prefix, bool ignore_err
             // Don't throw when the destination is to the detached folder. It might be able to
             // recover in some cases, such as fetching parts into multi-disks while some of the
             // disks are broken.
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+        }
+        else
+            throw;
+    }
+    /// - no free directory name left in detached/ (all the '_tryN' candidates are taken)
+    catch (const Exception & e)
+    {
+        if (ignore_error && e.code() == ErrorCodes::DIRECTORY_ALREADY_EXISTS)
+        {
+            // A background or startup detach that cannot pick a usable name must be logged and
+            // skipped, not escalated: some of these callers terminate the server on an exception.
+            // Only that one code is tolerated: the block also covers the rename itself, and
+            // swallowing a storage failure there would forget the part while it is still in place.
             tryLogCurrentException(__PRETTY_FUNCTION__);
         }
         else
@@ -3729,12 +3762,21 @@ IndexSize IMergeTreeDataPart::getIndexSizeFromFile() const
     return {};
 }
 
+/// The partition key columns that `MergeTreePartMinMaxIndex::store` writes a file for: it writes the index as a prefix,
+/// which ends at the first column whose range is never known.
+static NamesAndTypesList getPartitionKeyMinMaxColumnsWithFiles(const StorageInMemoryMetadata & metadata, const MergeTreeSettingsPtr & settings)
+{
+    auto columns = MergeTreeData::getMinMaxColumns(metadata, settings, MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY);
+    auto it = std::ranges::find_if(columns, [](const auto & column) { return !hasMeaningfulFieldExtremes(*column.type); });
+    columns.erase(it, columns.end());
+    return columns;
+}
+
 void IMergeTreeDataPart::checkConsistencyBase() const
 {
     auto metadata_snapshot = getMetadataSnapshot();
 
     const auto & pk = metadata_snapshot->getPrimaryKey();
-    const auto & partition_key = metadata_snapshot->getPartitionKey();
 
     if (!checksums.empty())
     {
@@ -3754,7 +3796,7 @@ void IMergeTreeDataPart::checkConsistencyBase() const
 
             if (!isEmpty() && !parent_part)
             {
-                for (const String & col_name : partition_key.expression->getRequiredColumns())
+                for (const auto & [col_name, _] : getPartitionKeyMinMaxColumnsWithFiles(*metadata_snapshot, storage.getSettings()))
                 {
                     if (!checksums.files.contains("minmax_" + escapeForFileName(col_name) + ".idx"))
                         /// check hash one more time
@@ -3819,7 +3861,7 @@ void IMergeTreeDataPart::checkConsistencyBase() const
 
             if (!parent_part)
             {
-                for (const String & col_name : partition_key.expression->getRequiredColumns())
+                for (const auto & [col_name, _] : getPartitionKeyMinMaxColumnsWithFiles(*metadata_snapshot, storage.getSettings()))
                     try
                     {
                         check_file_not_empty("minmax_" + escapeForFileName(col_name) + ".idx");
