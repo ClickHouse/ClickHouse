@@ -659,10 +659,20 @@ SETTINGS min_bytes_for_wide_part = '1G', min_rows_for_wide_part = 1000000000,
 
 INSERT INTO t_skip_empty_case56_pk SELECT 0, number, number FROM numbers(10);
 
+SELECT 'case56_pk_columns_in_part';
+SELECT part_type, column FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 't_skip_empty_case56_pk' AND active
+ORDER BY column;
+
 ALTER TABLE t_skip_empty_case56_pk CLEAR INDEX ib;
 ALTER TABLE t_skip_empty_case56_pk MATERIALIZE INDEX ib;
 ALTER TABLE t_skip_empty_case56_pk UPDATE c = c + 1 WHERE 1;
 ALTER TABLE t_skip_empty_case56_pk MODIFY COLUMN c UInt32;
+
+SELECT 'case56_pk_columns_after_mutation';
+SELECT part_type, column FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 't_skip_empty_case56_pk' AND active
+ORDER BY column;
 
 SELECT 'case56_pk_mutated';
 SELECT count(), sum(b), sum(c) FROM t_skip_empty_case56_pk;
@@ -698,7 +708,18 @@ SETTINGS min_bytes_for_wide_part = '1G', min_rows_for_wide_part = 1000000000,
 
 INSERT INTO t_skip_empty_case56_partition SELECT 0, number, number FROM numbers(10);
 
+SELECT 'case56_partition_columns_in_part';
+SELECT part_type, column FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 't_skip_empty_case56_partition' AND active
+ORDER BY column;
+
 ALTER TABLE t_skip_empty_case56_partition UPDATE c = c + 1 WHERE 1;
+
+SELECT 'case56_partition_columns_after_mutation';
+SELECT part_type, column FROM system.parts_columns
+WHERE database = currentDatabase() AND table = 't_skip_empty_case56_partition' AND active
+ORDER BY column;
+SELECT count() FROM t_skip_empty_case56_partition WHERE p = 0;
 
 SELECT 'case56_partition';
 SELECT p, count(), sum(c) FROM t_skip_empty_case56_partition GROUP BY p;

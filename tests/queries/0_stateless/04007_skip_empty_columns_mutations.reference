@@ -78,12 +78,27 @@ case55_pending
 case55_merged
 1	100	0
 2	200	\N
+case56_pk_columns_in_part
+Compact	b
+Compact	c
+case56_pk_columns_after_mutation
+Compact	a
+Compact	b
+Compact	c
 case56_pk_mutated
 10	45	55
 case56_pk_merged
 15	105
 1
 0
+case56_partition_columns_in_part
+Compact	b
+Compact	c
+case56_partition_columns_after_mutation
+Compact	b
+Compact	c
+Compact	p
+10
 case56_partition
 0	10	55
 0
