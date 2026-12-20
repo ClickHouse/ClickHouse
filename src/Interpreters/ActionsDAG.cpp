@@ -3,6 +3,7 @@
 #include <Analyzer/FunctionNode.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -19,6 +20,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ArrayJoinAction.h>
 #include <Interpreters/SetSerialization.h>
+#include <Interpreters/castColumn.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <Core/SortDescription.h>
@@ -444,24 +446,35 @@ const ActionsDAG::Node & ActionsDAG::addFunctionImpl(
     /// If all arguments are constants, and function is suitable to be executed in 'prepare' stage - execute function.
     if (node.function_base->isSuitableForConstantFolding())
     {
+        /// With `group_by_use_nulls`, `FunctionNode::wrap_with_nullable` makes the declared result type `Nullable`,
+        /// while the function itself is resolved for the non-`Nullable` type. Execute the function with its own
+        /// result type and cast the folded constant to the declared type afterwards.
+        const auto & base_result_type = node.function_base->getResultType();
+        const bool wrapped_with_nullable = !node.result_type->equals(*base_result_type)
+            && node.result_type->equals(*makeNullableOrLowCardinalityNullableSafe(base_result_type));
+        const auto & execute_result_type = wrapped_with_nullable ? base_result_type : node.result_type;
+
         ColumnPtr column;
 
         if (all_const)
         {
             size_t num_rows = arguments.empty() ? 0 : arguments.front().column->size();
-            column = node.function->execute(arguments, node.result_type, num_rows, true);
-            if (column->getDataType() != node.result_type->getColumnType())
+            column = node.function->execute(arguments, execute_result_type, num_rows, true);
+            if (column->getDataType() != execute_result_type->getColumnType())
                 throw Exception(
                     ErrorCodes::LOGICAL_ERROR,
                     "Unexpected return type from {}. Expected {}. Got {}",
                     node.function->getName(),
-                    node.result_type->getColumnType(),
+                    execute_result_type->getColumnType(),
                     column->getDataType());
         }
         else
         {
-            column = node.function_base->getConstantResultForNonConstArguments(arguments, node.result_type);
+            column = node.function_base->getConstantResultForNonConstArguments(arguments, execute_result_type);
         }
+
+        if (column && wrapped_with_nullable)
+            column = castColumn({column, base_result_type, {}}, node.result_type);
 
         /// If the result is not a constant, just in case, we will consider the result as unknown.
         if (column && isColumnConst(*column))
