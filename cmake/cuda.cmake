@@ -13,6 +13,9 @@ if (ENABLE_GPU)
     # gnu_get_libc_version, none of which musl has. And libcuda.so.1 is NVIDIA's closed
     # binary linked against glibc, so a musl process could not load it either way. A musl
     # build wanting GPU work has to put it behind a separate glibc process.
+    #
+    # The Linux toolchain files default USE_MUSL to OFF when ENABLE_GPU is set, so this only
+    # fires for an explicit -DUSE_MUSL=ON, or for a build directory configured for musl first.
     if (USE_MUSL)
         message (FATAL_ERROR "ENABLE_GPU is incompatible with USE_MUSL. See cmake/cuda.cmake.")
     endif ()
@@ -34,6 +37,15 @@ if (ENABLE_GPU)
         set (CMAKE_CUDA_COMPILER "${GPU_NVCC}" CACHE FILEPATH "nvcc to compile .cu with")
     endif ()
 
+    # `-real` emits machine code for that architecture alone, with no PTX for the driver to
+    # compile for another one, and machine code only runs on the GPUs of the same major
+    # architecture. So the default serves Turing (a Tesla T4) and nothing newer: on an Ampere,
+    # Ada or Blackwell GPU every kernel launch fails with "no kernel image is available for
+    # execution on the device". Build for such a GPU with its own compute capability, which
+    # differs between GPUs of one generation: for Blackwell it is 10.0 for a B200
+    # (-DCMAKE_CUDA_ARCHITECTURES=100-real) and 12.0 for a GeForce RTX 50 series
+    # (-DCMAKE_CUDA_ARCHITECTURES=120-real). A list of them, such as "100-real;120-real",
+    # serves several.
     if (NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
         set (CMAKE_CUDA_ARCHITECTURES "75-real" CACHE STRING "CUDA architectures to generate code for")
     endif ()
@@ -54,7 +66,10 @@ if (ENABLE_GPU)
         message (FATAL_ERROR "The GPU engine expects nvcc, got ${CMAKE_CUDA_COMPILER_ID}.")
     endif ()
 
-    set (GPU_CUDA_MINIMUM_VERSION 13.0)
+    # 13.0 does not work: its `nv/target` lacks `NV_HAS_FEATURE_SM_100f`, which the bundled CCCL
+    # uses, so cuDF does not compile, and its runtime lacks `cudaStreamGetDevResource`, which
+    # the nvcomp that cuDF pins calls, so the binary does not link.
+    set (GPU_CUDA_MINIMUM_VERSION 13.1)
     if (CMAKE_CUDA_COMPILER_VERSION VERSION_LESS ${GPU_CUDA_MINIMUM_VERSION})
         message (FATAL_ERROR
             "CUDA ${CMAKE_CUDA_COMPILER_VERSION} is unsupported, the minimum required version is "

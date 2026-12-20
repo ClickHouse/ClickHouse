@@ -1,17 +1,11 @@
 #pragma once
 
 #include <Common/VectorWithMemoryTracking.h>
-#include <Columns/FilterDescription.h>
 #include <Columns/IColumn_fwd.h>
+#include <Core/SortCursor.h>
 #include <Processors/Chunk.h>
 
 #include <boost/smart_ptr/intrusive_ptr.hpp>
-
-namespace DB
-{
-struct SortCursorImpl;
-struct SortCursor;
-}
 
 namespace DB::detail
 {
@@ -28,13 +22,11 @@ struct SharedChunk : Chunk
 {
     ColumnRawPtrs all_columns;
     ColumnRawPtrs sort_columns;
+    /// The `SortCursorImpl::sort_value_columns` of `sort_columns`.
+    VectorWithMemoryTracking<SortCursorImpl::SortValueColumn> sort_value_columns;
 
     /// Used in ReplacingSortedAlgorithm when using skipping final
     MutableColumnPtr replace_final_selection;
-
-    /// The chunk's row filter, resolved from its infos when the chunk is taken from the
-    /// allocator, or nullptr when it carries none. Owned by the chunk's infos.
-    const IColumnFilter * row_filter_mask = nullptr;
 
     using Chunk::Chunk;
     using Chunk::operator=;
@@ -112,6 +104,55 @@ struct RowRef
 
     static size_t checkEqualsFirstNonEqual(size_t size, size_t offset, const IColumn ** lhs, size_t lhs_row, const IColumn ** rhs, size_t rhs_row);
 
+    using SortValueColumn = SortCursorImpl::SortValueColumn;
+
+    /// The same as `checkEquals` and `checkEqualsFirstNonEqual` for the values of the sort columns.
+    [[nodiscard]] static ALWAYS_INLINE bool
+    sortValuesEqual(const SortValueColumn & lhs, size_t lhs_row, const SortValueColumn & rhs, size_t rhs_row)
+    {
+        if (!lhs.null_map)
+        {
+            if (lhs.values_type == TypeIndex::UInt64 && rhs.values_type == TypeIndex::UInt64)
+                return static_cast<const UInt64 *>(lhs.values)[lhs_row] == static_cast<const UInt64 *>(rhs.values)[rhs_row];
+            if (!lhs.values)
+                return lhs.column->compareAt(lhs_row, rhs_row, *rhs.column, 1) == 0;
+        }
+
+        return sortValuesEqualGeneric(lhs, lhs_row, rhs, rhs_row);
+    }
+
+    [[nodiscard]] static bool sortValuesEqualGeneric(const SortValueColumn & lhs, size_t lhs_row, const SortValueColumn & rhs, size_t rhs_row);
+
+    [[nodiscard]] static ALWAYS_INLINE bool
+    checkEquals(size_t size, const SortValueColumn * lhs, size_t lhs_row, const SortValueColumn * rhs, size_t rhs_row)
+    {
+        for (size_t col_number = 0; col_number < size; ++col_number)
+        {
+            if (!sortValuesEqual(lhs[col_number], lhs_row, rhs[col_number], rhs_row))
+                return false;
+        }
+
+        return true;
+    }
+
+    [[nodiscard]] static ALWAYS_INLINE size_t checkEqualsFirstNonEqual(
+        size_t size, size_t offset, const SortValueColumn * lhs, size_t lhs_row, const SortValueColumn * rhs, size_t rhs_row)
+    {
+        if (size > 0 && !sortValuesEqual(lhs[offset], lhs_row, rhs[offset], rhs_row))
+            return offset;
+
+        for (size_t col_number = 0; col_number < size; ++col_number)
+        {
+            if (col_number == offset)
+                continue;
+
+            if (!sortValuesEqual(lhs[col_number], lhs_row, rhs[col_number], rhs_row))
+                return col_number;
+        }
+
+        return size;
+    }
+
     [[nodiscard]] size_t firstNonEqualSortColumnsWith(size_t offset, const RowRef & other) const
     {
         return checkEqualsFirstNonEqual(num_columns, offset, sort_columns, row_num, other.sort_columns, other.row_num);
@@ -166,13 +207,14 @@ struct RowRefWithOwnedChunk
 
     [[nodiscard]] size_t firstNonEqualSortColumnsWith(size_t offset, const RowRefWithOwnedChunk & other) const
     {
-        return RowRef::checkEqualsFirstNonEqual(sort_columns->size(), offset, sort_columns->data(), row_num, other.sort_columns->data(), other.row_num);
+        const auto & values = owned_chunk->sort_value_columns;
+        return RowRef::checkEqualsFirstNonEqual(values.size(), offset, values.data(), row_num, other.owned_chunk->sort_value_columns.data(), other.row_num);
     }
 
     [[nodiscard]] bool hasEqualSortColumnsWith(const RowRefWithOwnedChunk & other) const
     {
-        return RowRef::checkEquals(sort_columns->size(), sort_columns->data(), row_num,
-                                   other.sort_columns->data(), other.row_num);
+        const auto & values = owned_chunk->sort_value_columns;
+        return RowRef::checkEquals(values.size(), values.data(), row_num, other.owned_chunk->sort_value_columns.data(), other.row_num);
     }
 };
 

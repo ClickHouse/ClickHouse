@@ -1,11 +1,11 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Cost.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Group.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/ImplementationStrategy.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Statistics.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/StatisticsDerivation.h>
 #include <Common/logger_useful.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
@@ -70,6 +70,9 @@ CostConfig parseCostConfig(const String & json_str)
         read("unknown_leaf_cost", config.unknown_leaf_cost);
         read("funnel_sequential_cost_per_row", config.funnel_sequential_cost_per_row);
         read("merge_sequential_cost_per_row", config.merge_sequential_cost_per_row);
+        read("row_cost", config.row_cost);
+        read("task_start_overhead", config.task_start_overhead);
+        read("filter_column_read_weight", config.filter_column_read_weight);
     }
     catch (const Poco::Exception & e)
     {
@@ -79,8 +82,8 @@ CostConfig parseCostConfig(const String & json_str)
 
     /// All values must be finite and non-negative. Zero is allowed (it lets a test ignore a
     /// dimension, e.g. `{"network_weight":0}`). A negative value is rejected: it would make
-    /// more work look cheaper and can produce negative costs, which the optimizer's pruning
-    /// relies on never happening.
+    /// more work look cheaper and can produce negative costs, and then a plan could cost less
+    /// than a part of it.
     auto require = [&](Float64 value, const char * name)
     {
         if (!std::isfinite(value) || value < 0)
@@ -96,6 +99,9 @@ CostConfig parseCostConfig(const String & json_str)
     require(config.unknown_leaf_cost, "unknown_leaf_cost");
     require(config.funnel_sequential_cost_per_row, "funnel_sequential_cost_per_row");
     require(config.merge_sequential_cost_per_row, "merge_sequential_cost_per_row");
+    require(config.row_cost, "row_cost");
+    require(config.task_start_overhead, "task_start_overhead");
+    require(config.filter_column_read_weight, "filter_column_read_weight");
     return config;
 }
 
@@ -111,6 +117,9 @@ String CostConfig::dump() const
     obj.set("unknown_leaf_cost", unknown_leaf_cost);
     obj.set("funnel_sequential_cost_per_row", funnel_sequential_cost_per_row);
     obj.set("merge_sequential_cost_per_row", merge_sequential_cost_per_row);
+    obj.set("row_cost", row_cost);
+    obj.set("task_start_overhead", task_start_overhead);
+    obj.set("filter_column_read_weight", filter_column_read_weight);
     std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
     obj.stringify(oss);
     return oss.str();
@@ -139,7 +148,7 @@ static Cost hashJoinCost(const CostInputs & inputs, bool is_broadcast)
     const auto & right_stats = inputStats(inputs, 1);
 
     Cost cost;
-    cost.work = (left_stats.estimated_row_count + inputs.output_stats.estimated_row_count) / inputs.parallelism;
+    cost.work = inputs.config.row_cost * (left_stats.estimated_row_count + inputs.output_stats.estimated_row_count) / inputs.parallelism;
 
     /// The build side is materialized fully on every node for a broadcast join (the nodes build
     /// concurrently) and 1/N per node otherwise. The build is work, not a sequential phase:
@@ -148,7 +157,7 @@ static Cost hashJoinCost(const CostInputs & inputs, bool is_broadcast)
         ? right_stats.estimated_row_count
         : right_stats.estimated_row_count / inputs.parallelism;
     /// Hash table materialization: memory allocation + cache pressure.
-    cost.work += inputs.config.hash_table_build_factor * build_rows_per_node
+    cost.work += inputs.config.row_cost * inputs.config.hash_table_build_factor * build_rows_per_node
         + build_rows_per_node * right_stats.estimated_bytes_per_row;
     return cost;
 }
@@ -159,18 +168,40 @@ static Cost fullReadCost(const CostInputs & inputs)
     /// Price the scan volume, not the output volume: a filter the primary key cannot prune
     /// leaves the whole granule selection to scan, and without this a replicated read of such
     /// a table would look orders of magnitude cheaper than the scan it does.
+    /// The columns that only the filter reads are not in the output; they count with their own weight.
+    const Float64 filter_bytes = inputs.config.filter_column_read_weight * inputs.output_stats.physical_filter_read_bytes;
     if (inputs.output_stats.physical_read_bytes > 0)
-        return Cost{.work = inputs.output_stats.physical_read_bytes};
-    return Cost{.work = inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row};
+        return Cost{.work = inputs.output_stats.physical_read_bytes + filter_bytes};
+    return Cost{.work = inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row + filter_bytes};
+}
+
+/// The count of the distinct values that an aggregation without keys puts into the hash sets of its
+/// `uniqExact` states, and the bytes of these values that the width of its output rows does not have. Each
+/// thread fills a set with the values, and the sets are then merged into one. A non-final aggregation emits
+/// the states, so the width of its rows has the bytes; a final one emits the counts.
+/// A single `uniqExact` in a final aggregation takes much less time for a value, so it has none here. With
+/// radix partitioning it builds a small set for each bucket and merges nothing. In the order of its argument,
+/// equal values are adjacent, and it needs no set. Radix partitioning is a setting of the pipeline that is on
+/// by default, and the cost model takes it as on.
+static std::pair<Float64, Float64> distinctValuesInHashSets(const CostInputs & inputs)
+{
+    const auto * aggregating_step = typeid_cast<const AggregatingStep *>(inputs.step);
+    if (!aggregating_step || !aggregating_step->getParams().keys.empty() || aggregating_step->canUseRadixUniqExact())
+        return {0, 0};
+    auto [values, bytes] = estimateDistinctValuesOfStates(*aggregating_step, inputStats(inputs, 0));
+    return {values, aggregating_step->getFinal() ? bytes : 0};
 }
 
 /// Hash table build + probe + output materialization, divided when each node handles 1/N.
+/// The distinct values of the `uniqExact` states are entries of hash tables as the output rows are.
 static Cost aggregationCost(const CostInputs & inputs, Float64 divide_by)
 {
+    const auto [distinct_state_values, distinct_state_bytes] = distinctValuesInHashSets(inputs);
     Cost cost;
-    cost.work = (inputs.output_stats.estimated_row_count
+    cost.work = (inputs.config.row_cost * inputs.output_stats.estimated_row_count
                  + inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row
-                 + inputStats(inputs, 0).estimated_row_count) / divide_by;
+                 + inputs.config.row_cost * distinct_state_values + distinct_state_bytes
+                 + inputs.config.row_cost * inputStats(inputs, 0).estimated_row_count) / divide_by;
     return cost;
 }
 
@@ -181,7 +212,7 @@ static Cost distinctCost(const CostInputs & inputs, bool is_final)
 {
     const Float64 input_rows = inputs.input_physical_rows.value_or(inputStats(inputs, 0).estimated_row_count);
     Cost cost;
-    cost.work = (input_rows + inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row)
+    cost.work = (inputs.config.row_cost * input_rows + inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row)
         / inputs.parallelism;
     if (is_final)
         cost.sequential = inputs.config.merge_sequential_cost_per_row * input_rows / inputs.parallelism;
@@ -248,7 +279,7 @@ static Cost windowCost(const CostInputs & inputs)
 {
     Cost cost;
     cost.work = inputs.output_stats.estimated_row_count
-        * (1.0 + inputs.output_stats.estimated_bytes_per_row) / inputs.parallelism;
+        * (inputs.config.row_cost + inputs.output_stats.estimated_bytes_per_row) / inputs.parallelism;
     return cost;
 }
 
@@ -257,16 +288,30 @@ Cost WindowStrategy::estimateOperatorCost(const CostInputs & inputs) const
     return windowCost(inputs);
 }
 
+/// The merge inserts each distinct value of the `uniqExact` states of its input into its own states, so a
+/// value has the price of an input row.
 static Cost mergingAggregatedCost(const CostInputs & inputs)
 {
+    const auto & input_statistics = inputStats(inputs, 0);
+    const Float64 values_in_states = estimateDistinctValuesInStates(*inputs.step->getInputHeaders().front(), input_statistics);
     Cost cost;
-    cost.work = (inputs.output_stats.estimated_row_count
+    cost.work = (inputs.config.row_cost * inputs.output_stats.estimated_row_count
         + inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row
-        + inputStats(inputs, 0).estimated_row_count) / inputs.parallelism;
+        + inputs.config.row_cost * (input_statistics.estimated_row_count + values_in_states))
+        / inputs.parallelism;
     /// Sequential ~ output groups (hash table size). Penalizes gather-to-one-node
     /// merge for large outputs; bucket-level merge within a node is parallel.
     cost.sequential = inputs.output_stats.estimated_row_count / inputs.parallelism;
     return cost;
+}
+
+/// The fixed cost of an exchange: its own part and the start of one task for each node of its larger side.
+static Float64 exchangeFixedCost(const CostInputs & inputs)
+{
+    Float64 task_count = std::max(1.0, inputs.node_count);
+    if (inputs.first_input_properties)
+        task_count = std::max(task_count, Float64(inputs.first_input_properties->distribution.node_count));
+    return inputs.config.exchange_fixed_overhead + inputs.config.task_start_overhead * task_count;
 }
 
 static Cost broadcastExchangeCost(const CostInputs & inputs)
@@ -278,7 +323,7 @@ static Cost broadcastExchangeCost(const CostInputs & inputs)
     /// is the per-node bound. A shuffle moves 1/N per node, so a broadcast still costs N times
     /// a shuffle of the same data.
     cost.network += inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row;
-    cost.sequential += inputs.config.exchange_fixed_overhead;
+    cost.sequential += exchangeFixedCost(inputs);
     return cost;
 }
 
@@ -292,11 +337,13 @@ static Cost exchangeCost(const CostInputs & inputs, const IQueryPlanStep & step)
     /// 1/N of the data per node, all nodes concurrently; without the division one node
     /// scanning the whole table is priced the same as the cluster shuffling it, and the
     /// optimizer keeps big scans on a single node.
+    /// The row width has the distinct values in `uniqExact` states. The exchange sends and reads such a state
+    /// value by value, so a value has the price of a row in the funnel below.
     Float64 network_bytes = rows * inputs.output_stats.estimated_bytes_per_row;
     if (dynamic_cast<const ShuffleExchangeStep *>(&step))
         network_bytes /= std::max(1.0, inputs.node_count);
     cost.network += network_bytes;
-    cost.sequential += inputs.config.exchange_fixed_overhead;
+    cost.sequential += exchangeFixedCost(inputs);
     /// Gather (N->1) and Scatter (1->N) funnel every row through a single node that
     /// sends or receives them sequentially, so their transfer stays undivided and each row
     /// pays the funnel cost. Without it a gather of a large input looks as cheap as a
@@ -310,7 +357,8 @@ static Cost exchangeCost(const CostInputs & inputs, const IQueryPlanStep & step)
         if (const auto * sorted_gather = dynamic_cast<const GatherExchangeStep *>(&step);
             sorted_gather && sorted_gather->getMaintainSortDescription())
             funnel_rows = std::min(funnel_rows, inputs.output_stats.estimated_row_count);
-        cost.sequential += inputs.config.funnel_sequential_cost_per_row * funnel_rows;
+        const Float64 values_in_states = estimateDistinctValuesInStates(*step.getOutputHeader(), inputs.output_stats);
+        cost.sequential += inputs.config.funnel_sequential_cost_per_row * (funnel_rows + values_in_states);
     }
     if (const auto * gather = dynamic_cast<const GatherExchangeStep *>(&step);
         gather && gather->getMaintainSortDescription())
@@ -346,7 +394,7 @@ static Cost sortCost(const CostInputs & inputs, const SortingStep & sorting_step
         ? std::min(rows, Float64(sorting_step.getLimit()))
         : rows;
     Cost cost;
-    cost.work += rows * std::max(1.0, std::log2(sorted_rows)) / inputs.parallelism;
+    cost.work += inputs.config.row_cost * rows * std::max(1.0, std::log2(sorted_rows)) / inputs.parallelism;
     /// N-way merge is single-threaded and sees only the rows the sort emits. A partitioned
     /// sort keeps its per-partition streams instead of merging them into one, so it pays no
     /// merge.
@@ -452,16 +500,7 @@ ExpressionCost CostEstimator::estimateCost(GroupExpressionPtr expression)
     bool has_unsatisfiable_input = false;
     for (const auto & input : expression->inputs)
     {
-        ExpressionWithCost best;
-        if (input.group_id == expression->group_id)
-            /// Self-referential enforcer input: price it against an acyclic source (excluding
-            /// itself), so the cost reflects a plan that can actually be built.
-            best = memo.getGroup(input.group_id)->selectInputImplementation(
-                input.required_properties, memo.getContext().cost_config,
-                UnorderedSetWithMemoryTracking<GroupExpression *>{expression.get()}, /*input_is_self_referential=*/true);
-        else
-            best = memo.getGroup(input.group_id)->getBestImplementation(input.required_properties, memo.getContext().cost_config);
-
+        auto best = memo.getGroup(input.group_id)->getBestImplementation(input.required_properties, memo.getContext().cost_config);
         if (!best.expression)
             has_unsatisfiable_input = true;
         selected_inputs.push_back(std::move(best));
