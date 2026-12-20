@@ -97,6 +97,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int TYPE_MISMATCH;
+    extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
 bool isNodePartOfTree(const IQueryTreeNode * node, const IQueryTreeNode * root)
@@ -1701,6 +1702,9 @@ Field getFieldFromColumnForASTLiteralImpl(const ColumnPtr & column, size_t row, 
             size_t start = offsets[static_cast<ssize_t>(row) - 1];
             size_t end = offsets[row];
             Array array;
+            /// An array of elements that take no memory, like empty tuples, can hold up to 2^64 - 1 of them.
+            if (end - start > array.max_size())
+                throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Cannot convert an array of {} elements to a literal", end - start);
             array.reserve(end - start);
             for (size_t i = start; i != end; ++i)
                 array.push_back(getFieldFromColumnForASTLiteralImpl(nested_column, i, nested_data_type, is_inside_object, datetime64_as_numbers, date_time_as_numbers));
