@@ -82,12 +82,14 @@ Byte 1: data = 0x02, continuation = 0 → accumulator = (0x02 << 7) | 0x2C = 300
 | UInt64  | 8   | 리틀 엔디언                |
 | UInt128 | 16  | 리틀 엔디언                |
 | UInt256 | 32  | 리틀 엔디언                |
+| UInt512 | 64  | 리틀 엔디언                |
 | Int8    | 1   | 원시 바이트, 2의 보수         |
 | Int16   | 2   | 리틀 엔디언, 2의 보수         |
 | Int32   | 4   | 리틀 엔디언, 2의 보수         |
 | Int64   | 8   | 리틀 엔디언, 2의 보수         |
 | Int128  | 16  | 리틀 엔디언, 2의 보수         |
 | Int256  | 32  | 리틀 엔디언, 2의 보수         |
+| Int512  | 64  | 리틀 엔디언, 2의 보수         |
 | Float32 | 4   | IEEE 754 단정밀도, 리틀 엔디언 |
 | Float64 | 8   | IEEE 754 배정밀도, 리틀 엔디언 |
 
@@ -205,20 +207,21 @@ BlockInfo는 필드의 시퀀스로, 각 필드 앞에는 VarUInt 필드 ID가 �
 
 이 순서는 위의 kind 바이트 값 순서와 다르다는 점에 유의하십시오. 그 밖의 스택은 어떤 writer도 만들지 않고, 어떤 머티리얼라이즈 단계로도 선언된 타입의 전체 컬럼(full column)으로 풀어낼 수 없는 컬럼 레이아웃을 나타냅니다. 예를 들어 값 컬럼 자체가 희소이거나 복제된 `ColumnSparse`는 감싸진 상태 그대로 남습니다.
 
-**`Tuple` 컬럼의 재귀적 `kind_stack`.** 위의 `kind_stack` payload는 한 컬럼 자체의 직렬화 정보를 나타내는 바이트(또는 `COMBINATION` 시퀀스)입니다. `Tuple`은 `SerializationInfoTuple`을 가지며, 이는 먼저 튜플 *자체의* kind-stack payload를 쓴 다음 *각* 원소의 전체 kind-stack payload를 순서대로 씁니다. 디코더도 같은 재귀 구조로 읽어 들입니다. 따라서 `Tuple(A, B, C)`의 필드 4 바이트는 `[tuple_kind][A_kind][B_kind][C_kind]`이며, 원소가 다시 복합 타입이면 해당 원소의 payload도 재귀적으로 구성됩니다. `has_custom_serialization` 바이트(필드 3)는 튜플 자체의 정보 *또는 원소 중 하나의* 정보라도 기본값이 아니면 설정되므로, 희소이거나 복제된 원소 하나만 특수한 `Tuple`도 kind-stack payload를 포함하게 됩니다. `Tuple`에 대해 맨 앞의 enum 바이트 하나만 읽는 디코더는 너무 일찍 읽기를 멈추고, 나머지 원소 kind 바이트를 컬럼 데이터로 잘못 해석합니다.
+**`Tuple` 컬럼의 재귀적 `kind_stack`.** 위의 `kind_stack` payload는 한 컬럼 자체의 직렬화 정보를 나타내는 바이트(또는 `COMBINATION` 시퀀스)입니다. `Tuple`은 `SerializationInfoTuple`을 가지며, 이는 먼저 튜플 *자체의* kind-stack payload를 쓴 다음 *각* 원소의 전체 kind-stack payload를 순서대로 씁니다. 디코더도 같은 재귀 구조로 읽어 들입니다. 따라서 `Tuple(A, B, C)`의 필드 4 바이트는 `[tuple_kind][A_kind][B_kind][C_kind]`이며, 원소가 다시 복합 타입이면 해당 원소의 payload도 재귀적으로 구성됩니다. `has_custom_serialization` 바이트(필드 3)는 튜플 자체의 정보 *또는 원소 중 하나의* 정보라도 기본값이 아니면 설정되므로, 희소인 원소 하나만 특수한 `Tuple`도 kind-stack payload를 포함하게 됩니다. `Tuple`에 대해 맨 앞의 enum 바이트 하나만 읽는 디코더는 너무 일찍 읽기를 멈추고, 나머지 원소 kind 바이트를 컬럼 데이터로 잘못 해석합니다.
+원소의 스택에는 `REPLICATED`나 `DETACHED`가 절대 포함되지 않습니다. 둘 다 최상위 컬럼 전체만 감싸며, 디코더는 원소 스택에 이 중 하나라도 있으면 `INCORRECT_DATA`로 거부합니다.
 
-**희소 wire 형식.** `kind_stack = 0x01`이면 컬럼 `data`는 하나의 공유 TCP 스트림에 연달아 기록되는 두 개의 스트림으로 구성됩니다:
+**희소 wire 형식.** `kind_stack = 0x01`이면 컬럼 `data`는 하나의 공유 TCP 스트림 안에 연속으로 기록되는 두 개의 스트림으로 구성됩니다.
 
 1. **오프셋 스트림(Offset stream)** — `VarUInt`의 시퀀스입니다. 각 값 `v`는 다음 중 하나입니다.
-   * 62번 위치의 상위 비트가 0인 `v`: `(v & 0x3FFFFFFFFFFFFFFF)` = 다음 명시적 non-default 값 앞에 오는 기본값 위치의 개수입니다. 해당 non-default 위치는 `cursor + group_size`이며, 여기서 `cursor`는 현재 진행 중인 위치입니다. 이후 `cursor`는 `group_size + 1`만큼 증가합니다.
-   * 62번 비트가 설정된 `v`(`END_OF_GRANULE_FLAG`): 플래그를 해제한 값 = 마지막 non-default 값 뒤에 오는 후행 기본값 위치의 개수입니다. 이 값은 해당 블록의 오프셋 스트림이 끝났음을 나타냅니다.
-2. **values 스트림** — 내부 타입으로 조밀하게 인코딩된 `count`개의 non-default 값입니다. 여기서 `count`는 위에서 읽은 VarUInt 중 EOG가 아닌 값의 개수입니다.
+   * 62번 위치의 상위 비트가 0인 `v`: `(v & 0x3FFFFFFFFFFFFFFF)` = 다음 명시적 기본값이 아닌 값 앞에 오는 기본값 위치의 개수입니다. 해당 기본값이 아닌 위치는 `cursor + group_size`이며, 여기서 `cursor`는 현재 진행 중인 위치입니다. 이후 `cursor`는 `group_size + 1`만큼 증가합니다.
+   * 62번 비트가 설정된 `v`(`END_OF_GRANULE_FLAG`): 플래그를 해제한 값 = 마지막 기본값이 아닌 값 뒤에 오는 후행 기본값 위치의 개수입니다. 이 값은 해당 블록의 오프셋 스트림이 끝났음을 나타냅니다.
+2. **values 스트림** — 내부 타입으로 밀집하게 인코딩된 `count`개의 기본값이 아닌 값입니다. 여기서 `count`는 위에서 읽은 VarUInt 중 EOG가 아닌 값의 개수입니다.
 
-디코더는 명시되지 않은 모든 위치를 내부 타입의 기본값(정수와 부동소수점은 `0`, `String`은 `""`, `Date`는 `0`일 등)으로 채워 `num_rows`개 엔트리로 구성된 조밀한 컬럼을 재구성합니다.
+디코더는 명시되지 않은 모든 위치를 내부 타입의 기본값(정수와 부동소수점은 `0`, `String`은 `""`, `Date`는 `0`일 등)으로 채워 `num_rows`개 엔트리로 구성된 밀집한 컬럼을 재구성합니다.
 
-희소 `Nullable(T)` 컬럼은 `Nullable(T)`의 기본값이 **NULL**이므로 특수한 경우에 해당합니다. 희소 인코딩에서는 일반적인 `Nullable` null-map 스트림을 완전히 생략합니다. 오프셋 스트림은 non-default 위치, 즉 non-NULL 위치를 식별하고, values 스트림은 해당 non-NULL 값만 `T`로 조밀하게 담으며, 명시되지 않은 모든 위치는 NULL로 재구성됩니다. 따라서 디코더는 values 스트림에서 null map을 찾아서는 *안 되며*, 빈 위치를 실제 값 `0`으로 채워서도 *안 됩니다*. 빈 위치는 NULL로 채워야 합니다.
+희소 `Nullable(T)` 컬럼은 `Nullable(T)`의 기본값이 **NULL**이므로 특수한 경우에 해당합니다. 희소 인코딩에서는 일반적인 `Nullable` null-map 스트림을 완전히 생략합니다. 오프셋 스트림은 기본값이 아닌 위치, 즉 non-NULL 위치를 식별하고, values 스트림은 해당 non-NULL 값만 `T`로 밀집하게 담으며, 명시되지 않은 모든 위치는 NULL로 재구성됩니다. 따라서 디코더는 values 스트림에서 null map을 찾아서는 *안 되며*, 빈 위치를 실제 값 `0`으로 채워서도 *안 됩니다*. 빈 위치는 NULL로 채워야 합니다.
 
-**Replicated wire 형식.** `kind_stack = 0x04`이면 컬럼 `data`는 딕셔너리입니다. 즉, 서로 다른 원소 값의 목록과 그 목록을 가리키는 행별 인덱스로 구성됩니다(`LowCardinality`와 동일한 조회 구조). 내부 타입 자체가 버전 관리되는 타입이면(예: `LowCardinality(T)`) 해당 타입의 상태 접두사가 인덱스 스트림보다 **먼저** 기록됩니다. 복제된 직렬화는 `num_rows`를 기록하기 전에 prefix 단계를 내부 타입에 위임하기 때문입니다. 접두사가 비어 있는 내부 타입(리프 타입과 일반 복합 타입)은 여기에 아무 바이트도 기록하지 않습니다.
+**Replicated wire 형식.** `kind_stack = 0x04`이면 컬럼 `data`는 딕셔너리입니다. 즉, 서로 다른 원소 값의 목록과 그 목록을 가리키는 행별 인덱스로 구성됩니다(`LowCardinality`와 동일한 조회 구조). 내부 타입 자체가 버전이 명시된 타입이면(예: `LowCardinality(T)`) 해당 타입의 상태 접두사가 인덱스 스트림보다 **먼저** 기록됩니다. 복제된 직렬화는 `num_rows`를 기록하기 전에 prefix 단계를 내부 타입에 위임하기 때문입니다. 접두사가 비어 있는 내부 타입(리프 타입과 일반 복합 타입)은 여기에 아무 바이트도 기록하지 않습니다.
 
 ```text
 [inner type's state prefix]              empty for leaf inners; e.g. LowCardinality version (Int64 = 1)
@@ -229,7 +232,7 @@ BlockInfo는 필드의 시퀀스로, 각 필드 앞에는 VarUInt 필드 ID가 �
 [elements: num_elements dense inner-type values]
 ```
 
-디코더(decoder)는 각 출력 행 `i`에 대해 `elements[indexes[i]]`를 선택하여 밀집(dense) 컬럼을 재구성합니다. 복합 내부 타입은 재귀적으로 처리됩니다. 즉, 원소 목록을 먼저 내부 타입으로 구체화한 다음 인덱싱합니다. 지원되는 내부 타입에는 리프 타입, `Nullable(T)`, `Array(T)`, `Tuple(...)`, `Map(K, V)`, `Nested(...)`(각 필드는 `Array`처럼 확장됨), `LowCardinality(T)`(공유 딕셔너리는 유지되고 원소별 키만 인덱싱됨)가 있습니다.
+디코더(decoder)는 각 출력 행 `i`에 대해 `elements[indexes[i]]`를 선택하여 밀집(밀집) 컬럼을 재구성합니다. 복합 내부 타입은 재귀적으로 처리됩니다. 즉, 원소 목록을 먼저 내부 타입으로 구체화한 다음 인덱싱합니다. 지원되는 내부 타입에는 리프 타입, `Nullable(T)`, `Array(T)`, `Tuple(...)`, `Map(K, V)`, `Nested(...)`(각 필드는 `Array`처럼 확장됨), `LowCardinality(T)`(공유 딕셔너리는 유지되고 원소별 키만 인덱싱됨)가 있습니다.
 
 **분리된 wire 형식.** `DETACHED`(`0x02`)와 `DETACHED_OVER_SPARSE`(`0x03`)는 내부에서만 쓰이는 것이 아니라 실제로 네트워크 전송 데이터에도 *나타납니다*. TCP 경로에서 압축이 활성화되어 있고 협상된 revision이 `DBMS_MIN_REVISON_WITH_PARALLEL_BLOCK_MARSHALLING`(v54478) 이상이면, 컬럼은 다음 세 단계를 거칩니다.
 
@@ -239,17 +242,44 @@ BlockInfo는 필드의 시퀀스로, 각 필드 앞에는 VarUInt 필드 ID가 �
 
 래핑된 컬럼이 희소 컬럼이었다면 스택은 `{DEFAULT, SPARSE, DETACHED}`가 되며, 이는 `DETACHED_OVER_SPARSE`로 직렬화됩니다. 이러한 컬럼을 디코딩하는 클라이언트는 blob 길이와 바이트를 읽은 다음, blob의 압축을 해제하여 내부 컬럼 payload를 복원합니다(압축 섹션의 [`ColumnBLOB` 참고 사항](#compression-negotiation) 참조).
 
-`DETACHED`에는 방향성이 있습니다. 서버가 보내는 결과 블록에서만, 그리고 최상위 컬럼 전체에 대해서만 나타날 수 있으며, `Tuple`의 원소 kind 중 하나로는 결코 나타나지 않습니다. 다른 kind와 달리 `DETACHED`는 런타임 컬럼을 선언된 유형의 컬럼이 아닌 `ColumnBLOB`로 만듭니다. 따라서 수신 측은 자체 파이프라인에서 blob을 다시 변환하는 경우에만 이를 허용합니다. 이러한 이유로 서버는 클라이언트가 보내는 모든 블록(외부 테이블 데이터, 스칼라, 삽입 데이터 등)에 `DETACHED`가 포함되어 있으면 `INCORRECT_DATA` 오류로 거부합니다.
+`DETACHED`에는 방향성이 있습니다. 서버가 보내는 결과 블록에서만, 그리고 최상위 컬럼 전체에 대해서만 나타날 수 있으며, `Tuple`의 원소 kind 중 하나로는 결코 나타나지 않습니다. 다른 kind와 달리 `DETACHED`는 런타임 컬럼을 선언된 유형의 컬럼이 아닌 `ColumnBLOB`로 만듭니다. 따라서 수신 측은 자체 파이프라인에서 blob을 다시 변환하는 경우에만 이를 허용합니다.
 
-### 블록 변형 {#block-variants}
+**서버로 보내는 블록의 kind.** 기본값이 아닌 kind에는 모두 방향성이 있으며, 서버가 보내는 결과 블록에만 나타납니다.
+서버로 보내는 블록(삽입 데이터, `input` 테이블 함수의 데이터, 외부 테이블 데이터, 스칼라)에는 클라이언트가 보낸 것이든 다른 서버가 보낸 것이든 `DEFAULT` 스택만 포함됩니다. 송신 측은 전송 전에 컬럼을 완전한(full) 컬럼으로 변환하며, 이러한 블록에 다른 kind가 포함되어 있으면 서버는 `INCORRECT_DATA` 오류를 반환하며 거부합니다.
 
-모든 Data 계열 패킷은 동일한 블록 wire 형식을 사용합니다. 각 변형은 컬럼 수와 행 수만 다릅니다.
+### 블록(Block) 변형 {#block-variants}
 
-| 변형    | num&#95;columns | num&#95;rows | 용도                                                         |
-| ----- | --------------- | ------------ | ---------------------------------------------------------- |
-| 헤더 블록 | N &gt; 0        | 0            | 결과 스키마(컬럼명 + 타입)를 알립니다.                                    |
-| 결과 블록 | N &gt; 0        | M &gt; 0     | 실제 결과 행을 담습니다.                                             |
-| 빈 블록  | 0               | 0            | 센티널(sentinel)입니다. 클라이언트 측에서는 입력의 끝을, 서버 측에서는 경계 표시를 나타냅니다. |
+Data 계열의 모든 패킷은 동일한 블록(Block) wire 형식을 공유합니다. 각 변형은 컬럼 수와 행 수만 다릅니다.
+
+| 변형                  | num&#95;columns | num&#95;rows | 용도                                                                                                                   |
+| ------------------- | --------------- | ------------ | -------------------------------------------------------------------------------------------------------------------- |
+| 헤더 블록(Block)(Header block) | N &gt; 0        | 0            | 결과 스키마(컬럼 이름 + 타입)를 알립니다.                                                                                            |
+| 결과 블록(Block)               | N &gt; 0        | M &gt; 0     | 실제 결과 행입니다.                                                                                                          |
+| 빈 블록(Block)                | 0               | 0            | 센티널입니다. 클라이언트 측에서는 입력 종료를, 서버 측에서는 경계를 표시합니다.                                                                        |
+| 컬럼 없는 행 블록(Block)          | 0               | M &gt; 0     | 값을 전혀 담지 않는 행으로, 행의 개수 자체가 결과입니다. revision `54498` 이상에서 기록됩니다(`DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT`). |
+
+`num_rows`는 `num_columns`와 독립적으로 기록되므로, 블록(Block)은 컬럼을 전혀 담지 않고도 행을
+선언할 수 있습니다. 이는 모순이 아닙니다. 쿼리는 서버에 행의 개수만 요청할 수 있으며
+(예: `SELECT count() OVER () FROM distributed_table WHERE x > 0`에서 세그먼트가 계산하는 부분으로,
+윈도 함수는 initiator에서 평가되고 인수를 받지 않습니다), 이 경우 응답의 모든 행에는 값이 없습니다. 리더는 이러한 블록(Block)의 행 수(row count)를 반드시 `num_rows`에서 가져와야 합니다. 셀 수 있는 컬럼이
+없으므로 다른 출처가 없으며, (비어 있는) payload에서 개수를 복원할 수도 없습니다. 행 수가
+유일한 정보이므로, `num_rows > 0`인 컬럼 없는 블록(Block)은 다른 `num_columns = 0` 변형과 마찬가지로
+컬럼 엔트리를 전혀 담지 않습니다.
+
+이러한 행은 중간 결과에만 존재합니다. `Complete` 스테이지의 결과에는 항상 컬럼이 있습니다. 따라서
+이 변형은 `Complete` 이전 스테이지로 전송된 쿼리의 결과에서만 유효합니다. 그 밖의 모든 곳,
+즉 `Complete` 쿼리의 결과, 클라이언트가 서버로 보내는 데이터, `Log` 및
+`ProfileEvents` 패킷에서는 리더가 revision과 관계없이 이를 잘못된 데이터(`INCORRECT_DATA`)로 처리합니다.
+따라서 일반 결과의 컨슈머는 행은 있지만 컬럼은 없는 블록(Block)을 받는 일이 없습니다.
+
+revision `54498` 미만의 리더는 이 변형을 거부하므로(`INCORRECT_DATA`), writer는 협상된 revision이
+그 이상일 때에만 이를 내보냅니다. 그 미만에서는 writer가 행이 유실되는 빈 블록(Block)을 기록하는 대신
+오류(`NOT_IMPLEMENTED`)를 발생시켜 해당 블록(Block)을 거부하며, 컬럼 없는 결과를 기대하는 initiator도
+해당 revision 미만의 피어를 같은 방식으로 거부합니다. writer의 오류는 어떤 데이터보다도 먼저
+도착하므로, `skip_unavailable_shards_mode = 'unavailable_or_exception_before_processing'`로
+실행 중인 이전 버전의 initiator는 이를 처리 시작 전에 실패한 다른 세그먼트와 동일하게 취급합니다. 즉, 해당 모드의 설정대로 세그먼트를 건너뛰고 오류를 로그에 기록합니다. 또한 이를 통해
+revision `0`으로 기록되는 `Native` 파일에도 이 변형이 포함되지 않으므로, 이 파일에서는 컬럼 없이 행 수만 선언된 경우
+여전히 잘린 스트림이나 손상된 스트림의 징후로 간주됩니다.
 
 ### 바이트 수준 예시 {#byte-level-examples}
 
@@ -322,12 +352,14 @@ revision은 하나의 `UInt64` 값이며, `NativeWriter`와 `NativeReader` 모�
 | wire 상의 `LowCardinality`                  | `DBMS_MIN_REVISION_WITH_LOW_CARDINALITY_TYPE`                      | `54405`  | 특수한 경우로, 단순한 임계값 미만 규칙을 따르지 **않습니다**. `LowCardinality(T)`는 revision이 *0이 아니면서* `54405` 미만이거나, 별도로 제거가 강제된 경우에만 기본 타입 `T`로 변환됩니다. Revision `0`에서는 그대로 유지됩니다. 아래 참고 사항을 확인하십시오.                                                                                                                                                                                                                                                                                                                                                                         |
 | V2 `Dynamic` / `JSON` 직렬화                 | `DBMS_MIN_REVISION_WITH_V2_DYNAMIC_AND_JSON_SERIALIZATION`         | `54473`  | `Dynamic`과 `JSON`/`Object`가 V2 대신 V1 직렬화(`max_dynamic_*` 매개변수 포함)를 사용합니다.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | 오프셋 방식 `String` 직렬화                       | `DBMS_MIN_REVISION_WITH_STRING_WITH_SIZE_STREAM_SERIALIZATION`     | `54492`  | 임계값 미만에서는 `String` 컬럼 데이터가 [오프셋 레이아웃](#string-type)(`UInt64` 형식의 누적 바이트 오프셋 뒤에 모든 데이터를 연결) 대신 값별 레이아웃(행마다 `VarUInt` 길이 프리픽스 + 원시 바이트)을 사용합니다. 오직 revision으로만 제어되며, 컬럼별 wire 마커는 없습니다. 임계값 이상에서는 복합 타입(`Array`, `Nullable`, `Map`, `Tuple`, `Variant`, `Dynamic`, `JSON`) 내부에 중첩된 `String`에도 오프셋 레이아웃이 적용되지만, `LowCardinality` 컬럼의 딕셔너리에는 적용되지 **않습니다**. `LowCardinality` 딕셔너리는 항상 기본 중첩 직렬화로 기록되므로, 그 안의 `String` 값은 값별 레이아웃을 유지합니다(`LowCardinality(String)` 및 `LowCardinality(Nullable(String))` 포함). `Buffers` 포맷은 프로토콜에 속하지 않으며 항상 값별 레이아웃을 사용합니다. |
+| 컬럼(column)이 없는 블록의 행 수(row count)         | `DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT`               | `54498`  | 컬럼이 없는 블록은 항상 `num_rows = 0`을 선언하므로, 값이 없는 행(rows)은 전송할 수 없습니다([블록 변형](#block-variants) 참조). 임계값 미만에서는 헤더를 전달받지 않은 리더가 `num_columns = 0`이면서 `num_rows > 0`인 경우를 손상된 데이터로 간주하여 `INCORRECT_DATA` 예외를 발생시킵니다.                                                                                                                                                                                                                                                                                                                                            |
 | 집계 함수 버전 관리                               | `DBMS_MIN_REVISION_WITH_AGGREGATE_FUNCTIONS_VERSIONING`            | `54452`  | `AggregateFunction` 상태가 버전 정보 없이 기록됩니다.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `quantileDeterministic` 상태의 `skip_degree` | `DBMS_MIN_REVISION_WITH_QUANTILE_DETERMINISTIC_SKIP_DEGREE`        | `54491`  | `AggregateFunction(quantileDeterministic, ...)` 상태(및 같은 함수의 `quantiles`/`median` 표기)가 끝부분의 `UInt8 skip_degree` 없이 상태 버전 `0`으로 기록됩니다. [타입 별칭](#type-aliases)의 참고 사항을 확인하십시오.                                                                                                                                                                                                                                                                                                                                                                           |
 | `uniq` 상태의 64비트 해시 샘플                     | `DBMS_MIN_REVISION_WITH_UNIQ_STATE_VERSION_1`                      | `54493`  | `AggregateFunction(uniq, ...)` 상태가 상태 버전 `0`으로 기록되며, 앞부분의 플래그 바이트와 끝부분의 64비트 해시 샘플이 모두 포함되지 않습니다. [타입 별칭](#type-aliases)의 참고 사항을 확인하십시오.                                                                                                                                                                                                                                                                                                                                                                                                              |
+| 버전이 명시된 `-Merge` 상태                       | `DBMS_MIN_REVISION_WITH_MERGE_COMBINATOR_STATE_VERSION`            | `54494`  | `-Merge` 함수 자체의 상태(머지 대상이 되는 상태가 아님)는 버전 `0`으로 기록되며, 타입에 버전이 명시되지 않은 경우 버전 `0`으로 읽힙니다. 예를 들어 분산 `quantileDeterministicMerge(state)`에서 세그먼트는 `AggregateFunction(quantileDeterministicMerge, AggregateFunction(1, quantileDeterministic, UInt64, UInt64))`를 전송합니다. 이때 payload는 바깥쪽 `AggregateFunction`의 버전을 따르는데, 여기서는 그 버전이 `0`이므로 끝부분의 `skip_degree`가 없습니다. `1`은 인수 타입에 속하며 이 payload에는 적용되지 않습니다. [타입 별칭](#type-aliases)의 참고 사항을 확인하십시오.                                                                                                             |
 | `BlockInfo`의 `out_of_order_buckets`       | `DBMS_MIN_REVISION_WITH_OUT_OF_ORDER_BUCKETS_IN_AGGREGATION`       | `54480`  | `BlockInfo` 필드 ID `3`이 기록되지 않습니다([BlockInfo](#blockinfo) 참조).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | 병렬 블록 마셜링(`DETACHED`)                     | `DBMS_MIN_REVISON_WITH_PARALLEL_BLOCK_MARSHALLING`                 | `54478`  | 컬럼이 `ColumnBLOB`로 감싸지지 않으며, `DETACHED` / `DETACHED_OVER_SPARSE` 종류가 나타나지 않습니다([kind&#95;stack](#kind-stack-and-sparse-encoding) 참조).                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `DateTime(tz)` 타입 매개변수                    | `DBMS_MIN_REVISION_WITH_TIME_ZONE_PARAMETER_IN_DATETIME_DATA_TYPE` | `54337`  | `type` 문자열에서 시간대 매개변수가 제거되어, `DateTime('UTC')`가 단순히 `DateTime`으로 전달됩니다.                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `DateTime(tz)` 타입 매개변수                    | `DBMS_MIN_REVISION_WITH_TIME_ZONE_PARAMETER_IN_DATETIME_DATA_TYPE` | `54337`  | `type` 문자열에서 시간대 매개변수가 제외됩니다. 즉, `DateTime('UTC')`는 매개변수 없이 `DateTime`으로만 전달됩니다.                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
 따라서 revision `0`은 거의 모든 항목에서 가장 보수적인 인코딩입니다. 스트림에는 `BlockInfo`도, `has_custom_serialization` 바이트도 없으며, V1 `Dynamic`/`JSON`이 사용되고, 집계 함수 버전도 없고, 시간대 매개변수가 제거된 순수한 `DateTime`만 포함됩니다. 다만 revision `0`에서 집계 함수 *state* 버전은 예외입니다. 버전을 도출할 기준이 되는 피어가 없기 때문입니다. 이 스트림은 이를 생성한 쪽(`StripeLog` 데이터 파일, `Set`/`Join` 백업, `Native` 포맷 파일)이 직접 쓰고 다시 읽습니다. 그래서 writer는 state를 버전 `0`으로 낮추지 않고 유형에 고정된 버전을 그대로 유지하며(평소처럼 유형 문자열에 명시함), 고정된 버전이 없는 유형만 버전 `0`으로 기록됩니다.
 
@@ -400,43 +432,45 @@ revision은 하나의 `UInt64` 값이며, `NativeWriter`와 `NativeReader` 모�
 
 각 값은 일정한 바이트 수를 차지합니다. `M`개의 행으로 이루어진 컬럼은 wire 상에서 정확히 `bytes_per_row × M` 바이트를 차지하며, 각 값은 구분자나 패딩 없이 연속으로 이어 붙여집니다.
 
-| 유형 문자열              | 값당 바이트 수        | 논리적 값                                                                                   | wire 인코딩                                       |
-| ------------------- | --------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| `UInt8`             | 1               | 부호 없는 8비트 정수                                                                            | 원시 바이트                                         |
-| `UInt16`            | 2               | 부호 없는 16비트 정수                                                                           | 리틀 엔디언                                         |
-| `UInt32`            | 4               | 부호 없는 32비트 정수                                                                           | 리틀 엔디언                                         |
-| `UInt64`            | 8               | 부호 없는 64비트 정수                                                                           | 리틀 엔디언                                         |
-| `UInt128`           | 16              | 부호 없는 128비트 정수                                                                          | 리틀 엔디언                                         |
-| `UInt256`           | 32              | 부호 없는 256비트 정수                                                                          | 리틀 엔디언                                         |
-| `Int8`              | 1               | 부호 있는 8비트, 2의 보수                                                                        | 원시 바이트                                         |
-| `Int16`             | 2               | 부호 있는 16비트, 2의 보수                                                                       | 리틀 엔디언                                         |
-| `Int32`             | 4               | 부호 있는 32비트, 2의 보수                                                                       | 리틀 엔디언                                         |
-| `Int64`             | 8               | 부호 있는 64비트, 2의 보수                                                                       | 리틀 엔디언                                         |
-| `Int128`            | 16              | 부호 있는 128비트, 2의 보수                                                                      | 리틀 엔디언                                         |
-| `Int256`            | 32              | 부호 있는 256비트, 2의 보수                                                                      | 리틀 엔디언                                         |
-| `Float32`           | 4               | IEEE 754 단정밀도                                                                           | 리틀 엔디언                                         |
-| `Float64`           | 8               | IEEE 754 배정밀도                                                                           | 리틀 엔디언                                         |
-| `BFloat16`          | 2               | IEEE 754 `Float32`의 상위 16비트                                                             | 리틀 엔디언                                         |
-| `Bool`              | 1               | `0x00` = false, `0x01` = true                                                           | 원시 바이트                                         |
-| `Date`              | 2               | `1970-01-01` 이후 경과 일수                                                                   | 리틀 엔디언 UInt16                                  |
-| `Date32`            | 4               | `1970-01-01` 이후 경과 일수(부호 있음, 1970년 이전 값 허용)                                             | 리틀 엔디언 Int32                                   |
-| `DateTime`          | 4               | 초 단위 Unix 타임스탬프                                                                         | 리틀 엔디언 UInt32                                  |
-| `DateTime(tz)`      | 4               | `DateTime`과 동일, 시간대는 메타데이터로 저장됨                                                         | 리틀 엔디언 UInt32                                  |
-| `DateTime64(s)`     | 8               | 스케일 `s` 기준 틱 수(epoch 이후 10^-s초 단위)                                                      | 리틀 엔디언 Int64                                   |
-| `DateTime64(s, tz)` | 8               | `DateTime64(s)`와 동일, 시간대는 메타데이터로 저장됨                                                    | 리틀 엔디언 Int64                                   |
-| `Time`              | 4               | 초 단위의 부호 있는 시계상의 지속 시간                                                                  | 리틀 엔디언 Int32                                   |
-| `Time64(s)`         | 8               | 스케일 `s` 기준 틱 단위의 부호 있는 시계상의 지속 시간                                                       | 리틀 엔디언 Int64                                   |
-| `Interval<Unit>`    | 8               | 부호 있는 개수, 단위는 유형 문자열에 지정됨                                                               | 리틀 엔디언 Int64                                   |
-| `UUID`              | 16              | 128비트 식별자                                                                               | 각각 바이트 순서를 뒤집은 LE UInt64 두 개([UUID](#uuid) 참조) |
-| `IPv4`              | 4               | IPv4 주소                                                                                 | 리틀 엔디언 UInt32                                  |
-| `IPv6`              | 16              | IPv6 주소                                                                                 | 네트워크 바이트 순서, 스왑 없음                             |
-| `Enum8`             | 1               | 부호 있는 8비트(variant 인덱스)                                                                  | 원시 바이트                                         |
-| `Enum16`            | 2               | 부호 있는 16비트(variant 인덱스)                                                                 | 리틀 엔디언                                         |
-| `Decimal(P, S)`     | 4 / 8 / 16 / 32 | `value × 10^S`를 부호 있는 정수로 저장, 폭은 P에 따라 결정됨(≤9 → 4 B, ≤18 → 8 B, ≤38 → 16 B, ≤76 → 32 B) | 리틀 엔디언 부호 있는 정수                                |
+| 유형 문자열              | 값당 바이트 수             | 논리적 값                                                                                                | wire 인코딩                                       |
+| ------------------- | -------------------- | ---------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `UInt8`             | 1                    | 부호 없는 8비트 정수                                                                                         | 원시 바이트                                         |
+| `UInt16`            | 2                    | 부호 없는 16비트 정수                                                                                        | 리틀 엔디언                                         |
+| `UInt32`            | 4                    | 부호 없는 32비트 정수                                                                                        | 리틀 엔디언                                         |
+| `UInt64`            | 8                    | 부호 없는 64비트 정수                                                                                        | 리틀 엔디언                                         |
+| `UInt128`           | 16                   | 부호 없는 128비트 정수                                                                                       | 리틀 엔디언                                         |
+| `UInt256`           | 32                   | 부호 없는 256비트 정수                                                                                       | 리틀 엔디언                                         |
+| `UInt512`           | 64                   | 부호 없는 512비트 정수                                                                                       | 리틀 엔디언                                         |
+| `Int8`              | 1                    | 부호 있는 8비트, 2의 보수                                                                                     | 원시 바이트                                         |
+| `Int16`             | 2                    | 부호 있는 16비트, 2의 보수                                                                                    | 리틀 엔디언                                         |
+| `Int32`             | 4                    | 부호 있는 32비트, 2의 보수                                                                                    | 리틀 엔디언                                         |
+| `Int64`             | 8                    | 부호 있는 64비트, 2의 보수                                                                                    | 리틀 엔디언                                         |
+| `Int128`            | 16                   | 부호 있는 128비트, 2의 보수                                                                                   | 리틀 엔디언                                         |
+| `Int256`            | 32                   | 부호 있는 256비트, 2의 보수                                                                                   | 리틀 엔디언                                         |
+| `Int512`            | 64                   | 부호 있는 512비트, 2의 보수                                                                                   | 리틀 엔디언                                         |
+| `Float32`           | 4                    | IEEE 754 단정밀도                                                                                        | 리틀 엔디언                                         |
+| `Float64`           | 8                    | IEEE 754 배정밀도                                                                                        | 리틀 엔디언                                         |
+| `BFloat16`          | 2                    | IEEE 754 `Float32`의 상위 16비트                                                                          | 리틀 엔디언                                         |
+| `Bool`              | 1                    | `0x00` = false, `0x01` = true                                                                        | 원시 바이트                                         |
+| `Date`              | 2                    | `1970-01-01` 이후 경과 일수                                                                                | 리틀 엔디언 UInt16                                  |
+| `Date32`            | 4                    | `1970-01-01` 이후 경과 일수(부호 있음, 1970년 이전 값 허용)                                                          | 리틀 엔디언 Int32                                   |
+| `DateTime`          | 4                    | 초 단위 Unix 타임스탬프                                                                                      | 리틀 엔디언 UInt32                                  |
+| `DateTime(tz)`      | 4                    | `DateTime`과 동일, 시간대는 메타데이터로 저장됨                                                                      | 리틀 엔디언 UInt32                                  |
+| `DateTime64(s)`     | 8                    | 스케일 `s` 기준 틱 수(epoch 이후 10^-s초 단위)                                                                   | 리틀 엔디언 Int64                                   |
+| `DateTime64(s, tz)` | 8                    | `DateTime64(s)`와 동일, 시간대는 메타데이터로 저장됨                                                                 | 리틀 엔디언 Int64                                   |
+| `Time`              | 4                    | 초 단위의 부호 있는 시계상의 지속 시간                                                                               | 리틀 엔디언 Int32                                   |
+| `Time64(s)`         | 8                    | 스케일 `s` 기준 틱 단위의 부호 있는 시계상의 지속 시간                                                                    | 리틀 엔디언 Int64                                   |
+| `Interval<Unit>`    | 8                    | 부호 있는 개수, 단위는 유형 문자열에 지정됨                                                                            | 리틀 엔디언 Int64                                   |
+| `UUID`              | 16                   | 128비트 식별자                                                                                            | 각각 바이트 순서를 뒤집은 LE UInt64 두 개([UUID](#uuid) 참조) |
+| `IPv4`              | 4                    | IPv4 주소                                                                                              | 리틀 엔디언 UInt32                                  |
+| `IPv6`              | 16                   | IPv6 주소                                                                                              | 네트워크 바이트 순서, 스왑 없음                             |
+| `Enum8`             | 1                    | 부호 있는 8비트(variant 인덱스)                                                                               | 원시 바이트                                         |
+| `Enum16`            | 2                    | 부호 있는 16비트(variant 인덱스)                                                                              | 리틀 엔디언                                         |
+| `Decimal(P, S)`     | 4 / 8 / 16 / 32 / 64 | `value × 10^S`를 부호 있는 정수로 저장, 폭은 P에 따라 결정됨(≤9 → 4 B, ≤18 → 8 B, ≤38 → 16 B, ≤76 → 32 B, ≤153 → 64 B) | 리틀 엔디언 부호 있는 정수                                |
 
 #### 정수 유형 {#integer-types}
 
-`UInt8`–`UInt256`과 `Int8`–`Int256`은 정수 값을 바이너리로 직접 인코딩한 형식입니다. 디코더는 `bytes_per_row × num_rows` 바이트를 읽은 다음 유형에 맞게 해석합니다.
+`UInt8`–`UInt512`와 `Int8`–`Int512`는 정수 값을 바이너리로 직접 인코딩한 형식입니다. 디코더는 `bytes_per_row × num_rows` 바이트를 읽은 다음 유형에 맞게 해석합니다.
 
 `[1, 256, 65536]`을 저장하는 `UInt32` 컬럼의 예는 다음과 같습니다.
 
@@ -564,7 +598,7 @@ F0 B0 00 00              Int32 LE = 45296
 ```
 
 <Note>
-  `Time` 및 `Time64`는 실험적 기능이므로 서버에서 `allow_experimental_time_time64_type = 1`을 설정해야 합니다.
+  `Time` 및 `Time64`는 버전 25.12부터 기본적으로 활성화되어 있습니다. 25.6부터 25.11까지의 서버에서는 `enable_time_time64_type = 1`을 설정해야 합니다.
 </Note>
 
 #### Interval {#interval}
@@ -648,16 +682,17 @@ Enum16('a' = 1, 'b' = 30000)
 
 10의 거듭제곱으로 스케일링된 부호 있는 정수입니다. 정수의 바이트 폭은 **정밀도(precision)** `P`로 결정되며, **스케일(scale)** `S`는 음의 지수(소수점 이하 자릿수)입니다. 두 값 모두 타입 문자열에 포함됩니다.
 
-| 정밀도 (P)     | 기반 정수  | 바이트 |
-| ----------- | ------ | --- |
-| 1 ≤ P ≤ 9   | Int32  | 4   |
-| 10 ≤ P ≤ 18 | Int64  | 8   |
-| 19 ≤ P ≤ 38 | Int128 | 16  |
-| 39 ≤ P ≤ 76 | Int256 | 32  |
+| 정밀도 (P)      | 기반 정수  | 바이트 |
+| ------------ | ------ | --- |
+| 1 ≤ P ≤ 9    | Int32  | 4   |
+| 10 ≤ P ≤ 18  | Int64  | 8   |
+| 19 ≤ P ≤ 38  | Int128 | 16  |
+| 39 ≤ P ≤ 76  | Int256 | 32  |
+| 77 ≤ P ≤ 153 | Int512 | 64  |
 
 wire 인코딩은 기반 정수를 리틀 엔디언 2의 보수로 나타낸 것이며, 논리적 십진수 값은 `wire_integer × 10^(-S)`입니다.
 
-ClickHouse는 타입을 어떻게 선언했는지와 관계없이 항상 `Decimal(P, S)`를 내보냅니다. `Decimal32(S)`, `Decimal64(S)` 등은 모두 wire 상에서 `Decimal(P, S)`로 정규화됩니다(이때 `P`는 해당 폭의 기본 최댓값인 9, 18, 38, 76으로 설정됩니다). 따라서 `Decimal(P, S)`만 인식하는 디코더로도 서버가 내보내는 모든 표기를 처리할 수 있습니다.
+ClickHouse는 타입을 어떻게 선언했는지와 관계없이 항상 `Decimal(P, S)`를 내보냅니다. `Decimal32(S)`, `Decimal64(S)` 등은 모두 wire 상에서 `Decimal(P, S)`로 정규화됩니다(이때 `P`는 해당 폭의 기본 최댓값인 9, 18, 38, 76, 153으로 설정됩니다). 따라서 `Decimal(P, S)`만 인식하는 디코더로도 서버가 내보내는 모든 표기를 처리할 수 있습니다.
 
 `Decimal(9, 4)` 값 `123.4567` → 기반 정수 `1234567`:
 
@@ -1070,7 +1105,7 @@ Field 'b' stream (3 strings, 6 bytes):
 <Note>
   관련된 두 타입은 별칭이 **아닙니다**. 두 타입 모두 유효한 `Native` 컬럼 타입이지만(예를 들어 클라이언트는 `-State` 결합자나 분산 집계를 통해 `AggregateFunction` 컬럼을 받을 수 있습니다), 각각 이 페이지의 범위를 벗어나는 고유한 특수 payload를 가집니다.
 
-  * `AggregateFunction(func, ...)`는 최종 값이 아닌 *중간* 집계 상태(aggregation state)를 보관하며, 바이너리 레이아웃은 집계 함수와 버전에 따라 달라집니다. 함수 이름에는 매개변수가 포함될 수 있으며, 각 매개변수는 `AggregateFunction(topK(3), UInt64)`처럼 SQL 리터럴로 출력됩니다. 일부 집계 함수는 `AggregateFunction(topK('3'::Decimal32(0)), UInt64)`처럼 매개변수에 명시적인 `::Type` 접미사를 붙여 출력하는데, 이는 `Decimal`이나 와이드 정수 값에는 접미사 없이 출력할 수 있는 리터럴 형식이 없기 때문입니다. 이렇게 출력할지 여부는 포맷이 아니라 해당 함수의 특성이므로, 매개변수를 검사하는 디코더는 두 가지 표기를 모두 허용해야 합니다. 인수 타입만 필요한 디코더는 영향을 받지 않습니다. 버전이 지정된 집계 함수는 0이 아닌 상태 버전을 타입 문자열의 첫 번째 인수로 명시합니다(`AggregateFunction(1, quantileDeterministic, UInt64, UInt64)`). 반면 버전 `0`은 출력되지 않으므로 타입 문자열은 `AggregateFunction(quantileDeterministic, UInt64, UInt64)` 그대로 유지됩니다. 협상된 연결(revision이 `0`보다 큰 경우)에서 라이터는 프로토콜 revision **만으로** 버전을 선택하며, 로컬 타입에 고정된 버전은 절대 사용하지 않습니다. 버전 `0`은 wire 상에서 &quot;버전이 공지되지 않음&quot;과 구별할 수 없기 때문입니다. 따라서 같은 함수라도 연결마다 다른 버전을 공지할 수 있으며, 리더는 최신 버전이라고 가정하지 말고 타입 문자열에서 버전을 읽어야 합니다. revision `0`에서는 버전을 도출할 대상 피어가 없습니다. 스트림이 자기 기술적(self-describing)이며 이를 작성한 쪽이 다시 읽기 때문입니다. 따라서 타입에 고정된 버전은 `0`으로 낮춰지지 않고 스트림(및 공지되는 타입 문자열)에 그대로 남습니다. `quantileDeterministic`(`quantilesDeterministic` 및 `medianDeterministic` 표기 포함)은 revision `54491`부터 버전이 지정됩니다. 버전 `1`은 상태 끝에 `UInt8 skip_degree`를 추가하며, 그 앞부분은 버전 `0`과 바이트 수준에서 동일합니다. 이 revision 미만에서는 라이터가 버전 `0` 상태를 내보내므로 이전 버전의 피어는 영향을 받지 않습니다. `uniq`는 revision `54493`부터 버전이 지정됩니다. 버전 `1`은 버전 `0` 레이아웃 앞에 플래그 바이트를 붙이고, 플래그의 비트 `0`이 설정된 경우 각각 상수 `0x9E3779B97F4A0000`과 XOR 연산한 전체 64비트 해시의 소규모 추가 샘플(`UInt8 skip_degree`, `VarUInt count`, 이어서 8바이트 값들)을 끝에 덧붙입니다. 이를 통해 카디널리티가 20억을 넘어도 추정치의 정확도가 유지됩니다. 버전 `0` 상태에는 32비트 주 샘플만 담깁니다. 플래그의 비트 `1`은 64비트 샘플이 *불완전*함을 나타냅니다. 즉 해당 상태가 버전 `0` 상태를 흡수했으며, 그 요소들은 64비트 샘플에 한 번도 반영된 적이 없다는 의미입니다. 이 경우 64비트 샘플은 작성되지 않으며, 리더는 32비트 주 샘플만으로 추정해야 합니다(또한 이후 작성하는 상태에서도 계속 이를 표시해야 합니다). 따라서 두 비트는 상호 배타적이며, 리더는 두 비트가 모두 설정된 상태를 거부해야 합니다. 그 밖의 비트는 정의되어 있지 않으므로, 리더는 다른 비트가 설정된 상태도 거부해야 합니다. `uniq` is versioned from revision `54493`: version `1` prepends a flags byte to the version-`0` layout and, when bit `0` of the flags is set, appends a small additional sample of full 64-bit hashes, each XOR-ed with the constant `0x9E3779B97F4A0000` (`UInt8 skip_degree`, `VarUInt count`, then the 8-byte values), which keeps the estimate accurate at cardinalities above two billion; a version `0` state carries the 32-bit main sample only. Bit `1` of the flags says that the 64-bit sample is *incomplete* — the state has absorbed a version `0` state, whose elements were never offered to a 64-bit sample — in which case no 64-bit sample is written and a reader must estimate from the 32-bit main sample alone (and keep saying so in the states it goes on to write); the two bits are therefore mutually exclusive, and a reader must reject a state that sets both. No other bit is defined, and a reader must reject a state that sets one. 이 모든 내용은 컨테이너 타입 안에 중첩된 상태에도 동일하게 적용됩니다. 여기에는 `Array`, `Tuple`, `Map`, `Nullable`, `Variant`(대안 타입에 명시된 버전은 판별자 순서는 그대로 둔 채 타입 문자열만 바꿉니다), 그리고 `Nested` / `SimpleAggregateFunction` 래퍼가 포함됩니다. 집계 함수 결합자에도 마찬가지로 적용됩니다. 버전이 지정된 함수 위의 통과형 결합자(`uniqIf`, `uniqArray`, `uniqForEach`, `uniqMap`, `uniqArgMin` / `uniqArgMax`, `uniqOrNull` / `uniqOrDefault`, `uniqResample` 및 암시적 `Nullable` 인수 어댑터)는 payload에 포함된 중첩 상태에 버전을 전달하고, 새로 생성된 상태의 타입 문자열에 중첩 함수의 현재 버전을 일반 함수와 똑같이 명시하며(`AggregateFunction(1, uniqIf, UInt64, UInt8)`), 협상된 연결에서는 같은 방식으로 프로토콜 revision에서 버전을 도출합니다. 래퍼의 사용자 지정 이름에는 인수 타입의 사본이 하나 더 들어 있으므로, 라이터는 협상된 것과 동일한 집계 상태 버전으로 이 사본도 다시 구성해야 합니다. 그렇지 않으면 헤더가 버전 `0` payload에 대해 버전 `1`을 공지할 수 있습니다. `Variant`에는 wire 상에서 아예 표현할 수 없는 예외 상황이 하나 있습니다. 두 대안 타입이 명시된 상태 버전만 다른 경우(타입 문자열이 다르므로 컬럼 타입으로는 유효함), 협상된 revision에 맞춰 둘 다 버전을 다시 지정하면 같은 대안 타입으로 합쳐집니다. 따라서 송신 측은 payload의 실제 작성 버전과 다른 버전을 공지하는 대신 전송을 실패 처리해야 합니다. `Dynamic`은 revision 기반 버전 지정의 의도적인 예외입니다. `Dynamic` 컬럼은 자체 타입 목록과 [바이너리 타입 인코딩](/ko/reference/data-types/data-types-binary-encoding)을 통해 중첩 타입을 직접 공지하며, 바이너리 타입 인코딩의 명시적 버전 필드에는 명시된 상태 버전이 담깁니다(공유 variant의 값은 저장된 상태에서도 이 방식으로 타입을 포함합니다). 이러한 공지는 컬럼 자체 데이터의 일부로, 모든 피어와 모든 매체에서 동일하므로 협상된 revision에 맞춰 다시 작성되지 않습니다. 따라서 `Dynamic` 값 안에 중첩된 상태는 연결이나 매체와 관계없이 항상 타입에 명시된 버전으로 작성되며(`-State` 쿼리 결과는 버전을 명시하므로 새로 생성된 상태에는 버전이 포함됩니다), 타입에 버전이 명시되지 않은 경우에는 버전 `0`으로 작성됩니다.
+  * `AggregateFunction(func, ...)`는 최종 값이 아닌 *중간* 집계 상태(aggregation state)를 보관하며, 바이너리 레이아웃은 집계 함수와 버전에 따라 달라집니다. 함수 이름에는 매개변수가 포함될 수 있으며, 각 매개변수는 `AggregateFunction(topK(3), UInt64)`처럼 SQL 리터럴로 출력됩니다. 값을 접미사 없는 리터럴로는 모호함 없이 표현할 수 없는 매개변수, 즉 `Decimal`, 와이드 정수, `UUID`, `IPv4`/`IPv6` 또는 음수가 아닌 `Int64` 값은 `AggregateFunction(topK('3'::Decimal32(0)), UInt64)`처럼 명시적인 `::Type` 접미사를 붙여 출력되며, 배열이나 튜플 매개변수 안에서는 접미사가 각 원소에 붙습니다. 따라서 매개변수를 검사하는 디코더는 두 가지 표기를 모두 허용해야 합니다. 인수 타입만 필요한 디코더는 영향을 받지 않습니다. 버전이 지정된 집계 함수는 0이 아닌 상태 버전을 타입 문자열의 첫 번째 인수로 명시합니다(`AggregateFunction(1, quantileDeterministic, UInt64, UInt64)`). 반면 버전 `0`은 출력되지 않으므로 타입 문자열은 `AggregateFunction(quantileDeterministic, UInt64, UInt64)` 그대로 유지됩니다. 협상된 연결(revision이 `0`보다 큰 경우)에서 라이터는 프로토콜 revision **만으로** 버전을 선택하며, 로컬 타입에 고정된 버전은 절대 사용하지 않습니다. 버전 `0`은 wire 상에서 &quot;버전이 공지되지 않음&quot;과 구별할 수 없기 때문입니다. 따라서 같은 함수라도 연결마다 다른 버전을 공지할 수 있으며, 리더는 최신 버전이라고 가정하지 말고 타입 문자열에서 버전을 읽어야 합니다. revision `0`에서는 버전을 도출할 대상 피어가 없습니다. 스트림이 자기 기술적(self-describing)이며 이를 작성한 쪽이 다시 읽기 때문입니다. 따라서 타입에 고정된 버전은 `0`으로 낮춰지지 않고 스트림(및 공지되는 타입 문자열)에 그대로 남습니다. `quantileDeterministic`(`quantilesDeterministic` 및 `medianDeterministic` 표기 포함)은 revision `54491`부터 버전이 지정됩니다. 버전 `1`은 상태 끝에 `UInt8 skip_degree`를 추가하며, 그 앞부분은 버전 `0`과 바이트 수준에서 동일합니다. 이 revision 미만에서는 라이터가 버전 `0` 상태를 내보내므로 이전 버전의 피어는 영향을 받지 않습니다. `uniq`는 revision `54493`부터 버전이 지정됩니다. 버전 `1`은 버전 `0` 레이아웃 앞에 플래그 바이트를 붙이고, 플래그의 비트 `0`이 설정된 경우 각각 상수 `0x9E3779B97F4A0000`과 XOR 연산한 전체 64비트 해시의 소규모 추가 샘플(`UInt8 skip_degree`, `VarUInt count`, 이어서 8바이트 값들)을 끝에 덧붙입니다. 이를 통해 카디널리티가 20억을 넘어도 추정치의 정확도가 유지됩니다. 버전 `0` 상태에는 32비트 주 샘플만 담깁니다. 플래그의 비트 `1`은 64비트 샘플이 *불완전*함을 나타냅니다. 즉 해당 상태가 버전 `0` 상태를 흡수했으며, 그 요소들은 64비트 샘플에 한 번도 반영된 적이 없다는 의미입니다. 이 경우 64비트 샘플은 작성되지 않으며, 리더는 32비트 주 샘플만으로 추정해야 합니다(또한 이후 작성하는 상태에서도 계속 이를 표시해야 합니다). 따라서 두 비트는 상호 배타적이며, 리더는 두 비트가 모두 설정된 상태를 거부해야 합니다. 그 밖의 비트는 정의되어 있지 않으므로, 리더는 다른 비트가 설정된 상태도 거부해야 합니다. 이 모든 내용은 컨테이너 타입 안에 중첩된 상태에도 동일하게 적용됩니다. 여기에는 `Array`, `Tuple`, `Map`, `Nullable`, `Variant`(대안 타입에 명시된 버전은 판별자 순서는 그대로 둔 채 타입 문자열만 바꿉니다), 그리고 `Nested` / `SimpleAggregateFunction` 래퍼가 포함됩니다. 집계 함수 결합자에도 마찬가지로 적용됩니다. 버전이 지정된 함수 위의 통과형 결합자(`uniqIf`, `uniqArray`, `uniqForEach`, `uniqMap`, `uniqArgMin` / `uniqArgMax`, `uniqOrNull` / `uniqOrDefault`, `uniqResample` 및 암시적 `Nullable` 인수 어댑터)는 payload에 포함된 중첩 상태에 버전을 전달하고, 새로 생성된 상태의 타입 문자열에 중첩 함수의 현재 버전을 일반 함수와 똑같이 명시하며(`AggregateFunction(1, uniqIf, UInt64, UInt8)`), 협상된 연결에서는 같은 방식으로 프로토콜 revision에서 버전을 도출합니다. 래퍼의 사용자 지정 이름에는 인수 타입의 사본이 하나 더 들어 있으므로, 라이터는 협상된 것과 동일한 집계 상태 버전으로 이 사본도 다시 구성해야 합니다. 그렇지 않으면 헤더가 버전 `0` payload에 대해 버전 `1`을 공지할 수 있습니다. `Variant`에는 wire 상에서 아예 표현할 수 없는 예외 상황이 하나 있습니다. 두 대안 타입이 명시된 상태 버전만 다른 경우(타입 문자열이 다르므로 컬럼 타입으로는 유효함), 협상된 revision에 맞춰 둘 다 버전을 다시 지정하면 같은 대안 타입으로 합쳐집니다. 따라서 송신 측은 payload의 실제 작성 버전과 다른 버전을 공지하는 대신 전송을 실패 처리해야 합니다. `Dynamic`은 revision 기반 버전 지정의 의도적인 예외입니다. `Dynamic` 컬럼은 자체 타입 목록과 [바이너리 타입 인코딩](/ko/reference/data-types/data-types-binary-encoding)을 통해 중첩 타입을 직접 공지하며, 바이너리 타입 인코딩의 명시적 버전 필드에는 명시된 상태 버전이 담깁니다(공유 variant의 값은 저장된 상태에서도 이 방식으로 타입을 포함합니다). 이러한 공지는 컬럼 자체 데이터의 일부로, 모든 피어와 모든 매체에서 동일하므로 협상된 revision에 맞춰 다시 작성되지 않습니다. 따라서 `Dynamic` 값 안에 중첩된 상태는 연결이나 매체와 관계없이 항상 타입에 명시된 버전으로 작성되며(`-State` 쿼리 결과는 버전을 명시하므로 새로 생성된 상태에는 버전이 포함됩니다), 타입에 버전이 명시되지 않은 경우에는 버전 `0`으로 작성됩니다.
   * `QBit(T, N[, stride])`는 벡터 검색 워크로드를 위해 비트 평면을 전치한 형태로 벡터를 저장합니다. wire 상의 스트림 레이아웃(그룹 우선 `FixedString` 비트 평면 스트림이며, 명시적 `stride`가 있으면 `element_size * (N / stride)`개)과 바이너리 타입 인코딩(태그 `0x36`, `stride != N`이면 `0x37` `QBitWithStride`)은 [`QBit` 데이터 타입 페이지](/ko/reference/data-types/qbit)와 [바이너리 타입 인코딩](/ko/reference/data-types/data-types-binary-encoding) 참고 문서에 설명되어 있으므로, `Native` 리더가 C++ 소스를 보고 이를 직접 알아낼 필요는 없습니다.
 </Note>
 
@@ -1426,29 +1461,76 @@ ClickHouse는 내부 프레임 포맷을 사용하여 `Native` 스트림의 컬�
 | `0x82` | LZ4  | body는 **LZ4 블록 포맷**이며, LZ4 프레임 포맷이 *아닙니다*. 매직 넘버가 없습니다.      |
 | `0x90` | ZSTD | body는 원시 zstd 단일 프레임 스트림입니다(표준 zstd 매직 넘버가 body에 포함됩니다).     |
 
-메서드 바이트는 [컬럼 수준 코덱](/ko/reference/statements/create/table/codec)도 인코딩합니다. 이 코덱들은 스트림 전체 프레이밍이 아니라 MergeTree 디스크 저장 경로에서 컬럼별로 적용됩니다. 하지만 `decompress=1` HTTP 입력 경로는 각 프레임의 메서드 바이트를 보고 코덱을 결정하므로, 이러한 바이트도 입력에 정상적으로 나타날 수 있습니다. 따라서 규격을 준수하는 디코더는 할당된 값 공간 전체를 인식해야 하며, 구현하지 않은 바이트를 만나면 body를 잘못 해석하지 말고 거부해야 합니다. 이들 코덱의 body 형식은 코덱마다 다르며 이 범용 프레임 규약의 범위에 포함되지 않습니다.
+### per-column 코덱 프레임 {#per-column-codec-frames}
 
-| 바이트    | 메서드                                |
-| ------ | ---------------------------------- |
-| `0x91` | `Multiple` (중첩된 코덱 시퀀스를 감싸는 복합 코덱) |
-| `0x92` | `Delta`                            |
-| `0x93` | `T64`                              |
-| `0x94` | `DoubleDelta`                      |
-| `0x95` | `Gorilla`                          |
-| `0x96` | `AES_128_GCM_SIV` (암호화)            |
-| `0x97` | `AES_256_GCM_SIV` (암호화)            |
-| `0x98` | `FPC`                              |
-| `0x9a` | `GCD`                              |
-| `0x9c` | `ALP`                              |
-| `0x9d` | `SZ3`                              |
-| `0x9e` | `Quantized`                        |
-| `0x9f` | `ZXC`                              |
+위의 세 가지 메서드 바이트(`NONE`/`LZ4`/`ZSTD`)는 ClickHouse 전송 계층이 *생성*하는 유일한 바이트입니다. `compress=1` 출력과 네트워크 압축 경로는 이 중 하나를 사용합니다. 하지만 프레임을 디코딩하는 공용 `CompressedReadBuffer`는 전체 코덱 레지스트리에서 메서드 바이트에 해당하는 코덱으로 디스패치하므로, 등록된 per-column 코덱 바이트(아래 목록 참조)는 HTTP `decompress=1` 경로를 포함한 모든 입력에서 *허용*됩니다. 따라서 상호 운용되는 구현체가 이러한 프레임을 생성할 필요는 없지만, 완전한 범용 리더라면 이를 인식해야 합니다(또는 알 수 없는 바이트를 잘못 파싱하지 말고 거부해야 합니다).
 
-`DoubleDelta`(`0x94`)는 2차 차분을 MSB 우선 방식의 접두사/부호/크기 비트로 저장합니다. 워드 단위로 디코딩하더라도 이 인코딩 방식, 요소 개수, 마지막 바이트 패딩은 그대로 유지됩니다.
+`0xa0`(PCO)는 `PCO` 코덱이 기록한 자기 설명형 body를 담고 있습니다.
 
-`0x9c`(`ALP`)는 `Float32` 및 `Float64`용 **베타** 무손실 코덱(적응형 무손실 부동소수점 압축)입니다. `CODEC(ALP)`로 테이블을 생성하려면 `enable_alp_codec` 설정이 활성화되어 있어야 하지만, 이전에 기록된 데이터를 계속 읽을 수 있도록 압축 해제 시에는 이 메서드 바이트가 항상 허용됩니다. `0x9d`(`SZ3`)는 `Float32`, `Float64` 및 해당 타입의 `Array`를 위한 **실험적** 오차 한정 *손실* 코덱입니다. `CODEC(SZ3)`로 테이블을 생성하려면 `enable_sz3_codec` 설정이 활성화되어 있어야 하지만, 이전에 기록된 데이터를 계속 읽을 수 있도록 압축 해제 시에는 이 메서드 바이트가 항상 허용됩니다. `0x9f`(`ZXC`)는 **실험적** 비대칭 LZ 코덱으로, 압축은 느리지만 압축 해제는 매우 빠르며 압축률은 `LZ4`와 `ZSTD`의 중간 수준입니다. `CODEC(ZXC)`로 테이블을 생성하려면 `enable_zxc_codec` 설정이 활성화되어 있어야 하지만, 이전에 기록된 데이터를 계속 읽을 수 있도록 압축 해제 시에는 이 메서드 바이트가 항상 허용됩니다. 바이트 `0x99`(`DeflateQpl`)와 `0x9b`(`ZSTD_QPL`)는 현재 제거된 코덱에 할당되었던 값으로, 예약된 상태이며 재사용되지 않습니다.
+```text
+[1 byte:  W]        ← element width in bytes (1, 2, 4 or 8); high bit 0x80 = "stored"
+[1 byte:  B]        ← number of leading raw bytes = uncompressed_size mod W
+[B bytes]           ← the raw leading partial value (as in Gorilla/FPC)
+[payload]           ← if the 0x80 flag is set: the raw uncompressed bytes;
+                      otherwise: a standalone pcodec (.pco) stream of (uncompressed_size − B) / W values
+```
+
+`0x80` 플래그가 해제되어 있으면 payload는 독립형 `.pco` 스트림입니다. 이 스트림은 참조 pcodec 구현과 바이트 단위로 호환되며, 자신의 숫자 타입 정보를 스스로 담고 있습니다. 저장 형식(플래그 설정)은 압축해도 블록 크기가 줄어들지 않는 경우에만 사용되므로, 출력 크기는 최대 입력 크기에 헤더 2바이트를 더한 값으로 제한됩니다. `PCO`는 압축할 때 컬럼 타입이 필요하지만, 디코딩할 때는 컬럼 타입이 없어도 됩니다. 원소 너비 `W`와 `.pco` 스트림 내부에 포함된 숫자 타입만으로 충분하기 때문입니다. 예상 컬럼 타입을 알고 있는 디코더는 `W`가 해당 타입과 일치하지 않거나, 압축된 형식에서 내장된 숫자 타입이 해당 타입과 일치하지 않는 블록을 만나면 값을 재해석하지 않고 해당 블록을 거부합니다.
+
+`0xa1`(GDeflate)는 `GDeflate` 코덱이 기록한 body를 담고 있습니다. 비압축 바이트는 65536바이트 단위의 청크로 분할되며(마지막 청크는 이보다 짧을 수 있음), 각 청크는 서로 독립적인 GDeflate 페이지 하나로 압축됩니다. GDeflate는 32개의 인터리브된 하위 스트림을 사용하는 Deflate 변형으로, nvcomp와 DirectStorage는 이를 GPU에서 압축 해제합니다.
+
+```text
+[4 bytes:  N LE u32]                       ← number of chunks = ceil(uncompressed_size / 65536)
+[4 bytes × N: compressed chunk size LE u32]
+[chunk × N]                                ← each a GDeflate page, followed by zero bytes up to a multiple of 4
+```
+
+청크 `i`는 블록의 바이트 `[i × 65536, min((i + 1) × 65536, uncompressed_size))`로 확장됩니다. 첫 번째 청크는 크기 정보 바로 뒤에서 시작하며, 모든 청크는 body 시작 지점으로부터 4의 배수 위치에서 시작합니다.
+
+메서드 바이트는 [컬럼 수준 코덱](/ko/reference/statements/create/table/codec)도 인코딩합니다. 이 코덱들은 스트림 전체 프레이밍이 아니라 MergeTree 디스크 저장 경로에서 per-column으로 적용됩니다. 하지만 `decompress=1` HTTP 입력 경로는 각 프레임의 메서드 바이트를 보고 코덱을 결정하므로, 이러한 바이트도 입력에 정상적으로 나타날 수 있습니다. 따라서 규격을 준수하는 디코더는 할당된 값 공간 전체를 인식해야 하며, 구현하지 않은 바이트를 만나면 body를 잘못 해석하지 말고 거부해야 합니다. 이들 코덱의 body 형식은 코덱마다 다르며 이 범용 프레임 규약의 범위에 포함되지 않습니다.
+
+| 바이트    | 메서드                                                   |
+| ------ | ----------------------------------------------------- |
+| `0x91` | `Multiple` (중첩된 코덱 시퀀스를 감싸는 합성 코덱)                    |
+| `0x92` | `Delta`                                               |
+| `0x93` | `T64`                                                 |
+| `0x94` | `DoubleDelta`                                         |
+| `0x95` | `Gorilla`                                             |
+| `0x96` | `AES_128_GCM_SIV` (암호화)                               |
+| `0x97` | `AES_256_GCM_SIV` (암호화)                               |
+| `0x98` | `FPC`                                                 |
+| `0x9a` | `GCD`                                                 |
+| `0x9c` | `ALP`                                                 |
+| `0x9d` | `SZ3`                                                 |
+| `0x9e` | `Quantized`                                           |
+| `0x9f` | `ZXC`                                                 |
+| `0xa0` | `PCO` ([열별 코덱 프레임](#per-column-codec-frames) 참조)      |
+| `0xa1` | `GDeflate` ([열별 코덱 프레임](#per-column-codec-frames) 참조) |
+| `0xa2` | `Wallaby`                                             |
+| `0xa3` | `MinLZ`                                               |
+| `0xa4` | `MISA77`                                              |
+
+`DoubleDelta`(`0x94`)는 2차 차이를 MSB 우선의 접두사/부호/크기 비트로 저장합니다. 워드 단위 디코딩은 이 인코딩, 원소 개수 및 마지막 바이트의 패딩을 그대로 유지합니다.
+
+바이트 `0x99`(`DeflateQpl`)와 `0x9b`(`ZSTD_QPL`)는 현재 제거된 코덱에 할당되었던 값으로, 예약된 상태이며 재사용되지 않습니다.
+
+`0x9c`(`ALP`)는 `Float32` 및 `Float64`용 무손실 코덱(적응형 무손실 부동소수점 압축)입니다.
+
+`0x9d`(`SZ3`)는 `Float32`, `Float64` 및 해당 타입의 `Array`를 위한 **실험적** 오차 한정 *손실* 코덱입니다. `CODEC(SZ3)`로 테이블을 생성하려면 `enable_sz3_codec` 설정이 활성화되어 있어야 하지만, 이전에 기록된 데이터를 계속 읽을 수 있도록 압축 해제 시에는 이 메서드 바이트가 항상 허용됩니다.
 
 `0x9e`(`Quantized`)는 밀집 벡터 컬럼(`Array(Float32)` 등)을 위한 **실험적** 컬럼 코덱입니다. `NONE`과 마찬가지로 패스스루 코덱이므로 원래 정밀도의 body가 그대로 저장되지만, 이 코덱을 지정하면 벡터 검색 가속에 사용되는 압축된 양자화 보조 스트림을 기록하는 직렬화가 함께 연결됩니다. `CODEC(Quantized(...))`로 테이블을 생성하려면 `enable_quantized_codec` 설정이 활성화되어 있어야 하며, 압축 해제 시에는 이 메서드 바이트가 항상 허용됩니다.
+
+`0x9f`(`ZXC`)는 **베타** 비대칭 LZ 코덱으로, 압축은 느리지만 압축 해제는 매우 빠르며 압축률은 `LZ4`와 `ZSTD`의 중간 수준입니다. `CODEC(ZXC)`로 테이블을 생성하려면 `enable_zxc_codec` 설정이 활성화되어 있어야 하지만, 이전에 기록된 데이터를 계속 읽을 수 있도록 압축 해제 시에는 이 메서드 바이트가 항상 허용됩니다.
+
+`0xa0`(`PCO`)는 고정 폭 숫자 컬럼용 **베타** 무손실 코덱으로, pcodec Rust 라이브러리로 구현되어 있습니다. `CODEC(PCO)`로 테이블을 생성하려면 `enable_pco_codec` 설정이 활성화되어 있어야 합니다. 이 라이브러리가 포함된 빌드에서는 이전에 기록된 데이터를 계속 읽을 수 있도록 압축 해제 시 이 메서드 바이트가 항상 허용됩니다. 이 라이브러리 없이 빌드된 서버(Rust 없이 빌드했거나 `ENABLE_PCO=OFF`로 빌드한 경우)는 이 코덱을 등록하지 않으며, `0xa0` 프레임을 `UNKNOWN_CODEC` 오류와 함께 거부합니다.
+
+`0xa1`(`GDeflate`)는 GPU가 청크를 병렬로 압축 해제할 수 있는 **실험적** Deflate 변형입니다. `CODEC(GDeflate)`로 테이블을 생성하려면 `enable_gdeflate_codec` 설정이 활성화되어 있어야 하지만, 이전에 기록된 데이터를 계속 읽을 수 있도록 압축 해제 시에는 이 메서드 바이트가 항상 허용됩니다.
+
+`0xa2`(`Wallaby`)는 `Float32` 및 `Float64` 컬럼용 **실험적** 무손실 코덱입니다. 최대 16384개 값으로 이루어진 각 청크의 값을 정수(공통 분모의 분자, 상수의 배수 또는 비트 패턴)로 변환하고, 앞선 값들을 바탕으로 각 값을 예측한 뒤, 해당 청크에 맞춰진 알파벳을 사용하는 엔트로피 코더(tANS)로 잔차를 부호화합니다. 블록은 형식 버전과 부동소수점 폭을 담은 바이트로 시작합니다. `CODEC(Wallaby)`로 테이블을 생성하려면 `enable_wallaby_codec` 설정이 활성화되어 있어야 하지만, 이전에 기록된 데이터를 계속 읽을 수 있도록 압축 해제 시에는 이 메서드 바이트가 항상 허용됩니다.
+
+`0xa3`(`MinLZ`)는 **실험적** LZ 코덱으로, 수준 -1, 1, 2에서는 `LZ4`와 같은 계열이며 수준 4부터 7까지는 엔트로피 부호화를 사용합니다. body는 [MinLZ 포맷](https://github.com/minio/minlz/blob/main/SPEC.md)의 블록 하나 또는 여러 개로 구성됩니다. 비압축 데이터는 8 MiB(8388608바이트) 단위의 청크로 분할되고 마지막 청크에는 나머지 데이터가 담기며, 각 청크가 하나의 MinLZ 블록이 됩니다. 블록의 첫 바이트는 `0x00`이며, 그 뒤에 오는 헤더가 블록의 유형을 나타냅니다. 블록 유형은 데이터를 그대로 저장한 블록, 포맷 첫 번째 버전의 블록, 엔트로피 부호화를 사용한 블록([SIMD 블록](https://github.com/minio/minlz/blob/main/SPEC_SIMD.md), 블록 유형 1) 중 하나입니다. 수준 4부터 7까지는 세 가지 유형의 블록을 모두 기록하고 나머지 수준에서는 앞의 두 가지만 기록하지만, 리더는 수준과 관계없이 세 가지 유형을 모두 허용합니다. 마지막 블록을 제외한 모든 블록 앞에는 해당 블록의 크기(바이트)가 리틀 엔디언 `UInt32`로 붙으며, 마지막 블록은 body의 나머지 부분 전체를 차지합니다. 따라서 데이터가 8 MiB 이하인 body는 정확히 하나의 MinLZ 블록이며, 0바이트 데이터는 단일 바이트 `0x00`으로 표현됩니다. `CODEC(MinLZ)`로 테이블을 생성하려면 `enable_minlz_codec` 설정이 활성화되어 있어야 하지만, 이전에 기록된 데이터를 계속 읽을 수 있도록 압축 해제 시에는 이 메서드 바이트가 항상 허용됩니다.
+
+`0xa4`(`MISA77`)는 한 번 기록한 뒤 여러 번 읽는 데이터를 위한 **실험적** LZ 코덱으로, 압축은 느리지만 압축 해제는 매우 빠릅니다. body는 하나의 스트림으로, 56비트 리틀 엔디언으로 표현된 압축되지 않은 크기, 플래그 바이트 1개, 그리고 플래그가 지정하는 포맷의 데이터로 구성됩니다. 플래그 `0x80`은 ClickHouse의 light2 포맷을 지정하며, 수준 1부터 5까지는 이 포맷으로 기록합니다. light2는 misa77 라이브러리의 light 포맷을 변경한 것으로, 임의 길이의 일치, 16바이트 이상의 거리, 3바이트 제어 레코드를 사용하며, 제어 레코드에 들어가지 않는 길이는 별도의 스트림에 담습니다. 이 포맷은 `contrib/misa77-cmake/light2/light2_format.h`에 설명되어 있습니다. 그 밖의 플래그는 misa77 라이브러리 버전 0.9의 스트림을 나타내며, 하위 2비트로 포맷을 지정합니다. 포맷은 heavy(1, 수준 6) 또는 entropy(2, 수준 11~13)입니다. 라이브러리의 light 포맷(0)은 기록되지 않으며 압축 해제 시 거부됩니다. `CODEC(MISA77)`로 테이블을 생성하려면 `enable_misa77_codec` 설정이 활성화되어 있어야 합니다. 라이브러리가 포함된 빌드에서는 이전에 기록된 데이터를 계속 읽을 수 있도록 압축 해제 시 이 메서드 바이트가 항상 허용됩니다. 라이브러리 없이 빌드된 서버(`ENABLE_MISA77=OFF` 또는 빅 엔디언 타깃)는 이 코덱을 등록하지 않으며 `0xa4` 프레임을 `UNKNOWN_CODEC` 오류로 거부합니다.
 
 ### 체크섬 {#checksum}
 

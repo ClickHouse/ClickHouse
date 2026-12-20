@@ -8,6 +8,8 @@
 # * async_insert = 0: an async INSERT is written by a background flush, not by the query we KILL.
 # * auto_statistics_types = '': the per-block statistics pass runs before the column write, with no cancellation point.
 # * compute_exact_num_defaults_for_sparse_columns = 0: the exact count of default values is another such pass.
+# * storage_policy = 'default': on a write-through filesystem cache, a granule's write can wait for seconds on a
+#   cache lock held by the randomized consistency checks of debug and sanitizer builds.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -34,11 +36,12 @@ for part_type in Compact Wide; do
     ${CLICKHOUSE_CLIENT} -q "
         CREATE TABLE t_write_cancel ($columns)
         ENGINE = MergeTree ORDER BY tuple()
-        SETTINGS index_granularity = 1, auto_statistics_types = '', compute_exact_num_defaults_for_sparse_columns = 0, $part_settings"
+        SETTINGS index_granularity = 1, auto_statistics_types = '', compute_exact_num_defaults_for_sparse_columns = 0,
+            storage_policy = 'default', $part_settings"
 
     query_id="write_cancel_${CLICKHOUSE_DATABASE}_${part_type}_$$"
 
-    ${CLICKHOUSE_CLIENT} --query_id "$query_id" -q "
+    ${CLICKHOUSE_CLIENT} --compression 0 --query_id "$query_id" -q "
         INSERT INTO t_write_cancel (c1)
         SETTINGS max_block_size = $num_rows, max_insert_block_size = $num_rows,
             min_insert_block_size_rows = 0, min_insert_block_size_bytes = 0,
@@ -46,12 +49,13 @@ for part_type in Compact Wide; do
         SELECT toUInt8(number % 256) FROM numbers($num_rows)" >/dev/null 2>"$insert_err" &
     insert_pid=$!
 
-    # Wait until the INSERT is writing the part (past source generation), so the cancellation
-    # has to be observed inside the writer rather than between blocks.
+    # Wait until the writer is inside its granule loop, i.e. has compressed its first block (the INSERT runs with
+    # `--compression 0`, so no network block is counted). Before that it builds the list of all granules of the block
+    # without a cancellation point, which takes seconds on sanitizer builds.
     writing=0
     for _ in $(seq 1 600); do
         writing=$(${CLICKHOUSE_CLIENT} -q "
-            SELECT ProfileEvents['MergeTreeDataWriterBlocks'] > 0
+            SELECT ProfileEvents['CompressedWriteBufferBlocks'] > 0
             FROM system.processes WHERE query_id = '$query_id'")
         [ "$writing" = "1" ] && break
         kill -0 "$insert_pid" 2>/dev/null || break
