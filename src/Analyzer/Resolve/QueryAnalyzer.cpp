@@ -21,6 +21,7 @@
 #include <Analyzer/RecursiveCTE.h>
 #include <Analyzer/SetUtils.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/StreamColumnsUtils.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
@@ -116,6 +117,7 @@ namespace Setting
     extern const SettingsBool analyzer_compatibility_prefer_alias_over_subcolumn;
     extern const SettingsBool analyzer_compatibility_allow_cte_redefinition;
     extern const SettingsBool enable_streaming_queries;
+    extern const SettingsBool group_by_unwrap_nested_tuples;
     extern const SettingsBool analyzer_compatibility_join_using_top_level_identifier;
     extern const SettingsBool analyzer_compatibility_multiple_joins_qualify_column_names;
     extern const SettingsBool analyzer_inline_views;
@@ -180,6 +182,19 @@ namespace ErrorCodes
 
 namespace
 {
+
+/// Whether `IColumn::compareAt` establishes equality for every value of the type. `isComparableForEquality`
+/// alone is not enough: `Variant` reports itself comparable regardless of its variants, also when it is
+/// nested in a container type, and `Dynamic` and `JSON` hold values of types that are only known at run
+/// time, aggregate function states included. Walk the declared type tree and reject those.
+bool canCompareValuesForEquality(const DataTypePtr & type)
+{
+    return !anyInTypeTree(*type, [](const IDataType & nested_type)
+    {
+        WhichDataType which(nested_type);
+        return which.isDynamic() || which.isObject() || !nested_type.isComparableForEquality();
+    });
+}
 
 /// A `MATERIALIZED` CTE is materialized once, so its body cannot be correlated.
 /// Must run for every reference: clones of one body can resolve differently.
@@ -727,6 +742,11 @@ ProjectionName QueryAnalyzer::calculateFunctionProjectionName(const QueryTreeNod
 
     buffer << close_bracket;
 
+    if (function_node_typed.getNullsAction() == NullsAction::RESPECT_NULLS)
+        buffer << " RESPECT NULLS";
+    else if (function_node_typed.getNullsAction() == NullsAction::IGNORE_NULLS)
+        buffer << " IGNORE NULLS";
+
     return buffer.str();
 }
 
@@ -1102,7 +1122,7 @@ static bool hasTableExpressionNode(const QueryTreeNodePtr & node)
     return false;
 }
 
-[[maybe_unused]] static void validateWatermarkSettings(
+static void validateWatermarkSettings(
     const WatermarkSettings & watermark,
     const StorageSnapshotPtr & storage_snapshot,
     IdentifierResolveScope & scope)
@@ -1148,7 +1168,7 @@ static bool hasTableExpressionNode(const QueryTreeNodePtr & node)
             "WATERMARK expression is computed for each row, so it cannot contain aggregate functions, window functions or arrayJoin");
 }
 
-[[maybe_unused]] static void validateWindowSettings(
+static void validateWindowSettings(
     const StreamSettings & stream_settings,
     const StorageSnapshotPtr & storage_snapshot)
 {
@@ -1223,39 +1243,54 @@ void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & ta
     }
 }
 
-std::pair<bool, UInt64> QueryAnalyzer::recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into)
+QueryAnalyzer::MaxOrdinaryExpressionsResult QueryAnalyzer::recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into)
 {
     checkStackSize();
 
-    if (node->as<ColumnNode>())
+    if (const auto * column_node = node->as<ColumnNode>())
     {
+        /// A lambda parameter is not a valid GROUP BY key: report its binding lambda instead.
+        if (auto column_source = column_node->getColumnSourceOrNull();
+            column_source && column_source->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS)
+            return {false, {column_source.get()}, 0};
+
         into.push_back(node);
-        return {false, 1};
+        return {false, {}, 1};
+    }
+
+    /// A lambda is never a key itself: keys come from its body, where its own parameters are bound.
+    if (auto * lambda_node = node->as<LambdaNode>())
+    {
+        auto body_result = recursivelyCollectMaxOrdinaryExpressions(lambda_node->getExpression(), into);
+        body_result.referenced_lambda_arguments.erase(&lambda_node->getArguments());
+        return body_result;
     }
 
     auto * function = node->as<FunctionNode>();
 
     if (!function)
-        return {false, 0};
+        return {false, {}, 0};
 
     // We don't need to have GROUPING under GROUP BY ALL, so we treat GROUPING
     // as an aggregate function for GROUP BY ALL expansion
     if (function->isAggregationCall() || function->isWindowCall() || Poco::icompare(function->getFunctionName(), "grouping") == 0)
-        return {true, 0};
+        return {true, {}, 0};
 
     UInt64 pushed_children = 0;
     bool has_aggregate = false;
+    std::unordered_set<const IQueryTreeNode *> referenced_lambda_arguments;
 
     for (auto & child : function->getArguments().getNodes())
     {
-        auto [child_has_aggregate, child_pushed_children] = recursivelyCollectMaxOrdinaryExpressions(child, into);
-        has_aggregate |= child_has_aggregate;
-        pushed_children += child_pushed_children;
+        auto child_result = recursivelyCollectMaxOrdinaryExpressions(child, into);
+        has_aggregate |= child_result.has_aggregate;
+        pushed_children += child_result.pushed_children;
+        referenced_lambda_arguments.merge(child_result.referenced_lambda_arguments);
     }
 
-    /// The current function is not aggregate function and there is no aggregate function in its arguments,
-    /// so use the current function to replace its arguments
-    if (!has_aggregate)
+    /// Without aggregates or unbound lambda parameters below it, the current function replaces its
+    /// arguments as a single key.
+    if (!has_aggregate && referenced_lambda_arguments.empty())
     {
         for (UInt64 i = 0; i < pushed_children; i++)
             into.pop_back();
@@ -1264,7 +1299,7 @@ std::pair<bool, UInt64> QueryAnalyzer::recursivelyCollectMaxOrdinaryExpressions(
         pushed_children = 1;
     }
 
-    return {has_aggregate, pushed_children};
+    return {has_aggregate, std::move(referenced_lambda_arguments), pushed_children};
 }
 
 /** Expand GROUP BY ALL by extracting all the SELECT-ed expressions that are not aggregate functions.
@@ -3934,11 +3969,12 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
     if (original_ast)
         matcher_node->setOriginalAST(original_ast);
 
-    /// Apply REPLACE transformer mappings to WHERE and HAVING clauses of the current query
+    /// Apply REPLACE transformer mappings to the other clauses of the query the matcher is resolved in.
+    /// A matcher in a lambda body is resolved in a child scope and does not change the outer query.
     if (!replace_transformer_mappings.empty())
     {
         auto * query_scope = scope.getNearestQueryScope();
-        if (query_scope && query_scope->scope_node)
+        if (query_scope == &scope && query_scope->scope_node)
         {
             auto * query_node = query_scope->scope_node->as<QueryNode>();
             if (query_node)
@@ -3961,45 +3997,11 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                             }
                         }
 
-                        if (auto * function_node = current->as<FunctionNode>())
+                        if (!current->as<LambdaNode>() && !current->as<MatcherNode>()
+                            && !isTableExpressionNodeType(current->getNodeType()))   /// table, table function, query, union
                         {
-                            auto & arguments = function_node->getArguments().getNodes();
-                            for (auto & arg : arguments)
-                                replace_recursive(arg);
-
-                            /// Also process WindowNode for window functions like ROW_NUMBER() OVER (ORDER BY ...)
-                            if (function_node->getWindowNode())
-                            {
-                                auto window_node = function_node->getWindowNode();
-                                replace_recursive(window_node);
-                                function_node->getWindowNode() = window_node;
-                            }
-                        }
-                        else if (auto * list_node = current->as<ListNode>())
-                        {
-                            auto & nodes = list_node->getNodes();
-                            for (auto & child_node : nodes)
-                                replace_recursive(child_node);
-                        }
-                        else if (auto * sort_node = current->as<SortNode>())
-                        {
-                            if (auto & expression = sort_node->getExpression())
-                                replace_recursive(expression);
-                        }
-                        else if (auto * window_node = current->as<WindowNode>())
-                        {
-                            if (window_node->hasOrderBy())
-                            {
-                                auto order_by_node = window_node->getOrderByNode();
-                                replace_recursive(order_by_node);
-                                window_node->getOrderByNode() = order_by_node;
-                            }
-                            if (window_node->hasPartitionBy())
-                            {
-                                auto partition_by_node = window_node->getPartitionByNode();
-                                replace_recursive(partition_by_node);
-                                window_node->getPartitionByNode() = partition_by_node;
-                            }
+                            for (auto & child : current->getChildren())
+                                replace_recursive(child);
                         }
                     };
 
@@ -4067,6 +4069,13 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     auto window_node = query_node->getWindowNode();
                     replace_identifiers_in_node(window_node);
                     query_node->getWindowNode() = window_node;
+                }
+
+                if (query_node->hasQualify())
+                {
+                    auto qualify_node = query_node->getQualify();
+                    replace_identifiers_in_node(qualify_node);
+                    query_node->getQualify() = qualify_node;
                 }
 
                 {
@@ -4291,6 +4300,30 @@ ProjectionNames QueryAnalyzer::resolveLambda(const QueryTreeNodePtr & lambda_nod
             lambda_arguments_nodes_size,
             arguments_size,
             scope.scope_node->formatASTForErrorMessage());
+
+    /// A lambda can ignore its arguments or return one of them, so the result does not show how big the expansion is.
+    /// Count the nodes of every copy of a lambda against the limit of the whole query.
+    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_count{lambda_node_to_resolve.get()};
+    while (!nodes_to_count.empty())
+    {
+        const auto * node_to_count = nodes_to_count.back();
+        nodes_to_count.pop_back();
+        ++lambda_copies_tree_size;
+
+        for (const auto & child : node_to_count->getChildren())
+            if (child)
+                nodes_to_count.push_back(child.get());
+    }
+
+    const auto * root_scope = &scope;
+    while (root_scope->parent_scope)
+        root_scope = root_scope->parent_scope;
+
+    size_t max_size = root_scope->context->getSettingsRef()[Setting::max_expanded_ast_elements];
+    if (lambda_copies_tree_size > max_size)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Query tree is too big. Maximum: {}",
+            max_size);
 
     /// Initialize aliases in lambda scope
     QueryExpressionsAliasVisitor visitor(scope.aliases, scope.context);
@@ -4648,6 +4681,7 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                 }
 
                 auto hints = TypoCorrection::collectIdentifierTypoHints(unresolved_identifier, valid_identifiers);
+                hints.append_range(TypoCorrection::collectFunctionCallHints(unresolved_identifier, scope.context));
 
                 /// The caller may accept only a part of the columns the expression is resolved over,
                 /// in which case suggesting any other one sends the user down a dead end: the name
@@ -5234,25 +5268,45 @@ void QueryAnalyzer::validateSortingKeyType(const DataTypePtr & sorting_key_type,
 namespace
 {
 
-void expandTuplesInList(QueryTreeNodes & key_list)
+void expandTupleKey(const QueryTreeNodePtr & key, bool unwrap_nested, QueryTreeNodes & expanded_keys)
+{
+    const auto * function = key->as<FunctionNode>();
+    /// a `tuple` that the query does not write is folded into a constant when its arguments are constants
+    if (const auto * constant = key->as<ConstantNode>(); constant && constant->hasSourceExpression() && !constant->getSourceExpression()->hasOriginalAST())
+        function = constant->getSourceExpression()->as<FunctionNode>();
+
+    if (function == nullptr || function->getFunctionName() != "tuple")
+    {
+        expanded_keys.push_back(key);
+        return;
+    }
+
+    /// The element of a one-element tuple stays one key, so wrapping a key in `tuple(...)` keeps it whole.
+    const auto & arguments = function->getArguments().getNodes();
+    if (!unwrap_nested || arguments.size() == 1)
+    {
+        expanded_keys.insert(expanded_keys.end(), arguments.begin(), arguments.end());
+        return;
+    }
+
+    for (const auto & argument : arguments)
+        expandTupleKey(argument, unwrap_nested, expanded_keys);
+}
+
+void expandTuplesInList(QueryTreeNodes & key_list, bool unwrap_nested)
 {
     QueryTreeNodes expanded_keys;
     expanded_keys.reserve(key_list.size());
-    for (auto const & key : key_list)
-    {
-        const auto * function = key->as<FunctionNode>();
-        /// a `tuple` that the query does not write is folded into a constant when its arguments are constants
-        if (const auto * constant = key->as<ConstantNode>(); constant && constant->hasSourceExpression() && !constant->getSourceExpression()->hasOriginalAST())
-            function = constant->getSourceExpression()->as<FunctionNode>();
-
-        if (function != nullptr && function->getFunctionName() == "tuple")
-        {
-            std::copy(function->getArguments().begin(), function->getArguments().end(), std::back_inserter(expanded_keys));
-        }
-        else
-            expanded_keys.push_back(key);
-    }
+    for (const auto & key : key_list)
+        expandTupleKey(key, unwrap_nested, expanded_keys);
     key_list = std::move(expanded_keys);
+}
+
+/// With `ROLLUP`, `CUBE` and `GROUPING SETS` a nested tuple stays one key, because there the keys define the subtotals.
+bool unwrapNestedTupleKeys(const QueryNode & query_node, const ContextPtr & context)
+{
+    return context->getSettingsRef()[Setting::group_by_unwrap_nested_tuples] && !query_node.isGroupByWithRollup()
+        && !query_node.isGroupByWithCube() && !query_node.isGroupByWithGroupingSets();
 }
 
 bool nodeSupportsConvertToNullable(const QueryTreeNodePtr & node)
@@ -5790,6 +5844,7 @@ void QueryAnalyzer::restoreNullableGroupByKeysInAggregateFunctionArgument(QueryT
 void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierResolveScope & scope, bool validate_key_types)
 {
     QueryTreeNodes nullable_group_by_keys;
+    const bool unwrap_nested = unwrapNestedTupleKeys(query_node_typed, scope.context);
 
     if (query_node_typed.isGroupByWithGroupingSets())
     {
@@ -5802,7 +5857,7 @@ void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierR
             // Remove redundant calls to `tuple` function. It simplifies checking if expression is an aggregation key.
             // It's required to support queries like: SELECT number FROM numbers(3) GROUP BY (number, number % 2)
             auto & group_by_list = grouping_sets_keys_list_node->as<ListNode &>().getNodes();
-            expandTuplesInList(group_by_list);
+            expandTuplesInList(group_by_list, unwrap_nested);
         }
 
         for (const auto & grouping_set : query_node_typed.getGroupBy().getNodes())
@@ -5827,7 +5882,7 @@ void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierR
         // Remove redundant calls to `tuple` function. It simplifies checking if expression is an aggregation key.
         // It's required to support queries like: SELECT number FROM numbers(3) GROUP BY (number, number % 2)
         auto & group_by_list = query_node_typed.getGroupBy().getNodes();
-        expandTuplesInList(group_by_list);
+        expandTuplesInList(group_by_list, unwrap_nested);
 
         for (const auto & group_by_elem : query_node_typed.getGroupBy().getNodes())
         {
@@ -6313,6 +6368,7 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
     else if (query_node || union_node)
     {
         table_expression_data.column_names_and_types = query_node ? query_node->getProjectionColumns() : union_node->computeProjectionColumns();
+        validateStreamColumnNamesOfSubquery(table_expression_node, table_expression_data.column_names_and_types);
 
         /// Subquery / union projection lists are typically small; populate eagerly so the
         /// lazy populator is never installed. Emplacing the optional marks the map populated.
@@ -7815,13 +7871,15 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
     /// Get the view's inner query AST.
     const auto & storage_snapshot = table_node->getStorageSnapshot();
 
-    /// Inlining would make a sealed view transparent to all optimizations.
-    if (view->isSealed(*storage_snapshot->metadata, scope.context))
-        return;
-
     /// An inlined `DEFINER` / `NONE` body could be shipped to parallel replicas, and its own query context would have no owner.
+    /// Inlining would also make a sealed view transparent to all optimizations, and only such views can be sealed
+    /// (see `StorageView::isSealed`).
     const auto & view_metadata = *storage_snapshot->metadata;
     if (view_metadata.sql_security_type == SQLSecurityType::DEFINER || view_metadata.sql_security_type == SQLSecurityType::NONE)
+        return;
+
+    /// Such a body is read without the invoker's filters and custom key, which then apply to the columns of the view.
+    if (StorageView::readsTableFunctionWithStoredCredentials(view_metadata))
         return;
 
     auto storage_id = storage->getStorageID();
@@ -8817,7 +8875,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     /// `GROUP BY` rejects, would be silently accepted. See https://github.com/ClickHouse/ClickHouse/issues/83433.
     if (was_group_by_all)
     {
-        expandTuplesInList(query_node_typed.getGroupBy().getNodes());
+        expandTuplesInList(query_node_typed.getGroupBy().getNodes(), unwrapNestedTupleKeys(query_node_typed, scope.context));
 
         /// Only the acceptance check is optional; the tuple expansion above is not.
         if (scope.context->getSettingsRef()[Setting::validate_group_by_all_key_types])
@@ -8977,6 +9035,26 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
             ? non_recursive_query->as<QueryNode &>().getProjectionColumns()
             : non_recursive_query->as<UnionNode &>().computeProjectionColumns();
 
+        /// USING KEY: key columns must be a subset of the CTE projection columns.
+        for (const auto & key_column_name : union_node_typed.getRecursiveCTEKeyColumns())
+        {
+            bool key_column_found = false;
+            for (const auto & column : temporary_table_columns)
+            {
+                if (column.name == key_column_name)
+                {
+                    key_column_found = true;
+                    break;
+                }
+            }
+
+            if (!key_column_found)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Recursive CTE {} USING KEY column {} is not present in the non-recursive subquery projection",
+                    union_node_typed.getCTEName(),
+                    key_column_name);
+        }
+
         /// Column types are determined by iteratively applying `getLeastSupertype` across the non-recursive
         /// and recursive sides until the types stabilize (or until the configured limit of widening steps).
         /// Each widening step requires re-resolving the recursive queries with the new column types,
@@ -8990,6 +9068,8 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
 
         TemporaryTableHolderPtr final_temporary_table_holder;
         StoragePtr final_temporary_table_storage;
+        TemporaryTableHolderPtr final_settled_table_holder;
+        StoragePtr final_settled_table_storage;
 
         auto resolve_recursive_queries_with_current_types = [&]
         {
@@ -9004,12 +9084,42 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
             recursive_cte_table_node = std::make_shared<TableNode>(temporary_table_storage, non_recursive_query_mutable_context);
             recursive_cte_table_node->setTemporaryTableName(union_node_typed.getCTEName());
 
+            /// USING KEY: additionally expose the accumulated keyed state (one row per key)
+            /// to the recursive members as the `<cte_name>_settled` table.
+            TemporaryTableHolderPtr settled_table_holder;
+            StoragePtr settled_table_storage;
+            TableNodePtr settled_table_node;
+            if (union_node_typed.hasRecursiveCTEKeyColumns())
+            {
+                settled_table_holder = std::make_shared<TemporaryTableHolder>(
+                    non_recursive_query_mutable_context,
+                    ColumnsDescription{NamesAndTypesList{temporary_table_columns.begin(), temporary_table_columns.end()}},
+                    ConstraintsDescription{},
+                    nullptr /*query*/,
+                    true /*create_for_global_subquery*/);
+                settled_table_storage = settled_table_holder->getTable();
+
+                settled_table_node = std::make_shared<TableNode>(settled_table_storage, non_recursive_query_mutable_context);
+                settled_table_node->setTemporaryTableName(union_node_typed.getCTEName() + "_settled");
+            }
+
+            /// Scalar subqueries and `EXISTS` reading these tables cannot be folded during analysis.
+            size_t previous_keyed_recursive_cte_tables_size = keyed_recursive_cte_tables_in_resolve_process.size();
+            SCOPE_EXIT({ keyed_recursive_cte_tables_in_resolve_process.resize(previous_keyed_recursive_cte_tables_size); });
+            if (settled_table_storage)
+            {
+                keyed_recursive_cte_tables_in_resolve_process.emplace_back(temporary_table_storage, union_node_typed.getCTEName());
+                keyed_recursive_cte_tables_in_resolve_process.emplace_back(settled_table_storage, union_node_typed.getCTEName() + "_settled");
+            }
+
             for (size_t i = 1; i < queries_nodes.size(); ++i)
             {
                 auto & query_node = queries_nodes[i];
 
                 IdentifierResolveScope & subquery_scope = createIdentifierResolveScope(query_node, &scope /*parent_scope*/);
                 subquery_scope.expression_argument_name_to_node[union_node_typed.getCTEName()] = recursive_cte_table_node;
+                if (settled_table_node)
+                    subquery_scope.expression_argument_name_to_node[union_node_typed.getCTEName() + "_settled"] = settled_table_node;
 
                 auto query_node_type = query_node->getNodeType();
                 if (query_node_type == QueryTreeNodeType::QUERY)
@@ -9037,16 +9147,19 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
                         scope.scope_node->formatASTForErrorMessage());
 
                 /// A materialized CTE referenced from a recursive member is materialized once, before the recursion
-                /// starts, while the working table of this recursive CTE is still empty, so it cannot read the
-                /// working table: fail instead of snapshotting an empty table. Checked after every widening pass,
-                /// because a later pass would otherwise report a schema mismatch of the materialized CTE instead.
+                /// starts, while the working table (and the `<cte_name>_settled` table of `USING KEY`) of this
+                /// recursive CTE is still empty, so it cannot read either of them: fail instead of snapshotting an
+                /// empty table. Checked after every widening pass, because a later pass would otherwise report a
+                /// schema mismatch of the materialized CTE instead.
                 traverseQueryTree(query_node, Everything{}, [&](const QueryTreeNodePtr & node)
                 {
                     auto * table_node = node->as<TableNode>();
                     if (!table_node || !table_node->isMaterializedCTE())
                         return;
 
-                    if (isStorageUsedInTree(temporary_table_storage, table_node->getMaterializedCTESubquery().get()))
+                    const auto * materialized_subquery = table_node->getMaterializedCTESubquery().get();
+                    if (isStorageUsedInTree(temporary_table_storage, materialized_subquery)
+                        || (settled_table_storage && isStorageUsedInTree(settled_table_storage, materialized_subquery)))
                         throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
                             "Materialized CTE '{}' cannot read recursive CTE '{}' from its recursive member. In scope {}",
                             table_node->getMaterializedCTE()->cte_name,
@@ -9057,6 +9170,8 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
 
             final_temporary_table_holder = std::move(temporary_table_holder);
             final_temporary_table_storage = std::move(temporary_table_storage);
+            final_settled_table_holder = std::move(settled_table_holder);
+            final_settled_table_storage = std::move(settled_table_storage);
         };
 
         /// Initial resolve with column types from the non-recursive query.
@@ -9097,6 +9212,9 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
         }
 
         recursive_cte_table.emplace(std::move(final_temporary_table_holder), std::move(final_temporary_table_storage), std::move(temporary_table_columns));
+        recursive_cte_table->key_columns = union_node_typed.getRecursiveCTEKeyColumns();
+        recursive_cte_table->settled_holder = std::move(final_settled_table_holder);
+        recursive_cte_table->settled_storage = std::move(final_settled_table_storage);
     }
 
     size_t queries_nodes_size = queries_nodes.size();
@@ -9125,7 +9243,13 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
         }
     }
 
-    if (recursive_cte_table && isStorageUsedInTree(recursive_cte_table->storage, union_node.get()))
+    /// With USING KEY, reading the accumulated state `<cte_name>_settled` from a recursive member
+    /// is a self-reference too, even if the working table itself is not read.
+    bool is_recursive_cte = recursive_cte_table
+        && (isStorageUsedInTree(recursive_cte_table->storage, union_node.get())
+            || (recursive_cte_table->settled_storage && isStorageUsedInTree(recursive_cte_table->settled_storage, union_node.get())));
+
+    if (is_recursive_cte)
     {
         if (union_node_typed.getUnionMode() != SelectUnionMode::UNION_ALL)
             throw Exception(ErrorCodes::UNSUPPORTED_METHOD,
@@ -9154,7 +9278,34 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
             });
         }
 
+        /// With USING KEY, a produced row is propagated only when it differs from the accumulated row of its
+        /// key, and the comparison is `IColumn::compareAt`, which cannot establish equality for every type:
+        /// `ColumnAggregateFunction::compareAt` reports every pair of states as equal, so a row whose aggregate
+        /// state changed would be dropped and the recursion would stop early with a wrong result. Reject such
+        /// column types, including when nested in a container type or possible at run time in `Dynamic` or `JSON`.
+        if (!recursive_cte_table->key_columns.empty())
+        {
+            for (const auto & column : recursive_cte_table->columns)
+            {
+                if (!canCompareValuesForEquality(column.type))
+                    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                        "Column {} of recursive CTE {} with USING KEY has type {}, whose values cannot be compared for "
+                        "equality, so changes to them would not be detected. Keep a comparable value instead, "
+                        "for example the result of `finalizeAggregation`. In scope {}",
+                        column.name,
+                        union_node_typed.getCTEName(),
+                        column.type->getName(),
+                        scope.scope_node->formatASTForErrorMessage());
+            }
+        }
+
         union_node_typed.setRecursiveCTETable(std::move(*recursive_cte_table));
+    }
+    else if (union_node_typed.hasRecursiveCTEKeyColumns())
+    {
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "USING KEY is specified for CTE {} but the CTE is not recursive (it does not reference itself)",
+            union_node_typed.getCTEName());
     }
 }
 

@@ -137,7 +137,8 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
                 round(progress * 100, 2) AS progress,
                 is_mutation,
                 formatReadableSize(total_size_bytes_compressed) AS size_compressed,
-                formatReadableSize(memory_usage) AS memory_usage
+                formatReadableSize(memory_usage) AS memory_usage,
+                state
             FROM system.merges
             )";
 

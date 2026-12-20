@@ -449,9 +449,6 @@ class JobConfigs:
         command="python3 ./ci/jobs/check_style.py",
         run_in_docker="clickhouse/style-test",
         enable_gh_auth=True,
-        post_hooks=[
-            "python3 ./ci/jobs/scripts/job_hooks/set_sync_status_awaiting_hook.py"
-        ],
     )
     code_review = Job.Config(
         name=JobNames.CODE_REVIEW,
@@ -465,6 +462,15 @@ class JobConfigs:
         enable_gh_auth=True,
         # needs permissions to resolve review comments
         gh_auth_lambda_name=GH_AUTH_WRITE_LAMBDA_NAME,
+    )
+    # Posts the `CH Inc sync` awaiting marker once `Style check` and `Code Review` pass.
+    # Wired into the `PR` workflow only (see pull_request.py), as it is the only workflow
+    # whose changes are synced to the private repository.
+    set_sync_status_job = Job.Config(
+        name=JobNames.SET_SYNC_STATUS,
+        runs_on=RunnerLabels.ARM_TINY,
+        command="python3 ./ci/jobs/set_sync_status_job.py",
+        enable_gh_auth=True,
     )
     fast_test = Job.Config(
         name=JobNames.FAST_TEST,
@@ -673,7 +679,7 @@ class JobConfigs:
     cfi_stress_job = common_stress_job_config.parametrize(
         Job.ParamSet(
             parameter="amd_cfi",
-            runs_on=RunnerLabels.FUNC_TESTER_AMD,
+            runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.CH_AMD_CFI],
         ),
     )
@@ -1044,8 +1050,15 @@ class JobConfigs:
             runs_on=RunnerLabels.AMD_LARGE,
             requires=[ArtifactNames.CH_AMD_MSAN],
         ),
+        # The `amd_debug` flaky check runs in the configuration of the `amd_debug, ParallelReplicas, s3 storage`
+        # jobs, always with the plain profile and never with the automatic one (see `functional_tests.py`).
+        # Those jobs run a changed test once, so a test that fails there one time in ten passes in the
+        # pull request and fails on `master`. The plain configuration is repeated by the `amd_release` flaky
+        # check and by the three sanitizer ones, whose builds check the same assertions as the debug build.
+        # Tests that the configuration skips (`zookeeper`, `shard`, `no-parallel-replicas`, `no-s3-storage`)
+        # are repeated by those four jobs only.
         Job.ParamSet(
-            parameter="amd_debug, flaky check",
+            parameter="amd_debug, ParallelReplicas, s3 storage, flaky check",
             runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.CH_AMD_DEBUG],
         ),
@@ -1061,12 +1074,10 @@ class JobConfigs:
             requires=[ArtifactNames.CH_AMD_RELEASE],
         ),
     )
-    # The merge queue reruns the targeted selection (the changed tests and the tests
-    # covering the changed lines) against the merge group state, on the only build
-    # the queue makes, repeating each selected test with randomized settings. Kept
-    # alongside the full `amd_release` suite (`functional_tests_full_mq_jobs`) for now.
-    # TODO: based on collected statistics, check whether this targeted job catches
-    # anything the full suite misses in the queue; if not, drop it.
+    # The merge queue reruns the targeted selection (the changed tests, the tests
+    # covering the changed lines, and the tests changed on `master` since the PR CI
+    # that coverage does not know yet) against the merge group state, on the only
+    # build the queue makes, repeating each selected test with randomized settings.
     stateless_tests_targeted_mq_jobs = common_ft_job_config.parametrize(
         Job.ParamSet(
             parameter="amd_release, targeted",
@@ -1130,11 +1141,11 @@ class JobConfigs:
     ).set_allow_failure(True).parametrize(
         Job.ParamSet(
             parameter="functional tests, amd64",
-            runs_on=RunnerLabels.FUNC_TESTER_AMD,
+            runs_on=RunnerLabels.AMD_MEDIUM,
         ),
         Job.ParamSet(
             parameter="functional tests, aarch64",
-            runs_on=RunnerLabels.FUNC_TESTER_ARM,
+            runs_on=RunnerLabels.ARM_MEDIUM,
         ),
     )
     functional_tests_jobs = common_ft_job_config.parametrize(
@@ -1310,16 +1321,13 @@ class JobConfigs:
             for batch in range(1, total_batches + 1)
         ],
     )
-    # Merge-queue-only: run the full (non-sanitizer) stateless suite against the
-    # optimized `amd_release` binary (the only build the queue makes) on the merge
-    # group state. Unlike the per-PR targeted selection this used to replace, it runs
-    # the entire suite, so a test newly added on `master` and a pull request that
-    # changes that test's output cannot both pass on their own and then break once
-    # combined in the queue. This exercises the actual release binary (PGO/BOLT); PRs
-    # run the plain `arm_release` jobs of `functional_tests_jobs`. The parallel flavor
-    # runs as a single job (it is fast enough not to need batching); the sequential
-    # flavor is split into 2 batches. See `ci/workflows/merge_queue.py`.
-    functional_tests_full_mq_jobs = common_ft_job_config.parametrize(
+    # MasterCI-only: run the full (non-sanitizer) stateless suite against the
+    # optimized `amd_release` binary, which pull requests do not run; PRs run the
+    # plain `arm_release` jobs of `functional_tests_jobs`. This exercises the actual
+    # release binary (PGO/BOLT). The parallel flavor runs as a single job (it is fast
+    # enough not to need batching); the sequential flavor is split into 2 batches.
+    # See `ci/workflows/master.py`.
+    functional_tests_master_release_jobs = common_ft_job_config.parametrize(
         Job.ParamSet(
             parameter="amd_release, parallel",
             runs_on=RunnerLabels.AMD_MEDIUM_CPU,
@@ -1527,52 +1535,52 @@ class JobConfigs:
     stress_test_jobs = common_stress_job_config.parametrize(
         Job.ParamSet(
             parameter="amd_debug",
-            runs_on=RunnerLabels.FUNC_TESTER_AMD,
+            runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.CH_AMD_DEBUG],
         ),
         Job.ParamSet(
             parameter="amd_asan_ubsan",
-            runs_on=RunnerLabels.FUNC_TESTER_AMD,
+            runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.CH_AMD_ASAN_UBSAN],
         ),
         Job.ParamSet(
             parameter="amd_tsan",
-            runs_on=RunnerLabels.FUNC_TESTER_AMD,
+            runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.CH_AMD_TSAN],
         ),
         Job.ParamSet(
             parameter="amd_msan",
-            runs_on=RunnerLabels.FUNC_TESTER_AMD,
+            runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.CH_AMD_MSAN],
         ),
         Job.ParamSet(
             parameter="arm_release",
-            runs_on=RunnerLabels.FUNC_TESTER_ARM,
+            runs_on=RunnerLabels.ARM_MEDIUM,
             requires=[ArtifactNames.CH_ARM_RELEASE],
         ),
         Job.ParamSet(
             parameter="arm_debug",
-            runs_on=RunnerLabels.FUNC_TESTER_ARM,
+            runs_on=RunnerLabels.ARM_MEDIUM,
             requires=[ArtifactNames.CH_ARM_DEBUG],
         ),
         Job.ParamSet(
             parameter="arm_asan_ubsan",
-            runs_on=RunnerLabels.FUNC_TESTER_ARM,
+            runs_on=RunnerLabels.ARM_MEDIUM,
             requires=[ArtifactNames.CH_ARM_ASAN_UBSAN],
         ),
         Job.ParamSet(
             parameter="arm_asan_ubsan, s3",
-            runs_on=RunnerLabels.FUNC_TESTER_ARM,
+            runs_on=RunnerLabels.ARM_MEDIUM,
             requires=[ArtifactNames.CH_ARM_ASAN_UBSAN],
         ),
         Job.ParamSet(
             parameter="arm_tsan",
-            runs_on=RunnerLabels.FUNC_TESTER_ARM,
+            runs_on=RunnerLabels.ARM_MEDIUM,
             requires=[ArtifactNames.CH_ARM_TSAN],
         ),
         Job.ParamSet(
             parameter="arm_msan",
-            runs_on=RunnerLabels.FUNC_TESTER_ARM,
+            runs_on=RunnerLabels.ARM_MEDIUM,
             requires=[ArtifactNames.CH_ARM_MSAN],
         ),
     )
@@ -1580,12 +1588,12 @@ class JobConfigs:
     stress_test_azure_jobs = common_stress_job_config.parametrize(
         Job.ParamSet(
             parameter="azure, amd_msan",
-            runs_on=RunnerLabels.FUNC_TESTER_AMD,
+            runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.CH_AMD_MSAN],
         ),
         Job.ParamSet(
             parameter="azure, amd_tsan",
-            runs_on=RunnerLabels.FUNC_TESTER_AMD,
+            runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.CH_AMD_TSAN],
         ),
     )
@@ -1614,7 +1622,7 @@ class JobConfigs:
     ).parametrize(
         Job.ParamSet(
             parameter="amd_release",
-            runs_on=RunnerLabels.FUNC_TESTER_AMD,
+            runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.DEB_AMD_RELEASE],
         ),
     )
@@ -1855,9 +1863,7 @@ class JobConfigs:
     # The same for the full integration run: all test modules, including the ones the coverage
     # run leaves to `excluded_from_llvm`, except the modules that skip themselves on ARM
     # (`is_arm()`: `test_storage_hdfs`, `test_storage_kafka`, `test_ytsaurus`, ...). Those are
-    # left to the targeted amd jobs, which select them by their per-module coverage;
-    # `test_ytsaurus` gets that coverage from the per-test coverage run only, see
-    # `PER_TEST_COVERAGE_KEEP_PREFIXES` in `integration_tests_configs.py`.
+    # left to the targeted amd jobs, which select them by their per-module coverage.
     integration_test_arm_release_coverage_replacement_pr_jobs = (
         common_integration_test_job_config.parametrize(
             *[
@@ -1983,27 +1989,27 @@ class JobConfigs:
     ).parametrize(
         Job.ParamSet(
             parameter="amd_debug",
-            runs_on=RunnerLabels.FUNC_TESTER_AMD,
+            runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.CH_AMD_DEBUG],
         ),
         Job.ParamSet(
             parameter="arm_asan_ubsan",
-            runs_on=RunnerLabels.FUNC_TESTER_ARM,
+            runs_on=RunnerLabels.ARM_MEDIUM,
             requires=[ArtifactNames.CH_ARM_ASAN_UBSAN],
         ),
         Job.ParamSet(
             parameter="amd_tsan",
-            runs_on=RunnerLabels.FUNC_TESTER_AMD,
+            runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.CH_AMD_TSAN],
         ),
         Job.ParamSet(
             parameter="amd_msan",
-            runs_on=RunnerLabels.FUNC_TESTER_AMD,
+            runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.CH_AMD_MSAN],
         ),
         Job.ParamSet(
             parameter="amd_release, oracle",
-            runs_on=RunnerLabels.FUNC_TESTER_AMD,
+            runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.CH_AMD_RELEASE],
         ),
     )
@@ -2051,12 +2057,12 @@ class JobConfigs:
     ).parametrize(
         Job.ParamSet(
             parameter="amd_debug, targeted",
-            runs_on=RunnerLabels.FUNC_TESTER_AMD,
+            runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.CH_AMD_DEBUG],
         ),
         Job.ParamSet(
             parameter="amd_debug, targeted, old_compatibility",
-            runs_on=RunnerLabels.FUNC_TESTER_AMD,
+            runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.CH_AMD_DEBUG],
         ),
     )
@@ -2069,12 +2075,14 @@ class JobConfigs:
                 "./ci/docker/integration",
                 "./ci/jobs/ast_fuzzer_job.py",
                 "./ci/jobs/buzzhouse_job.py",
+                "./ci/jobs/integration_test_job.py",
                 "./ci/jobs/lacasadeldolor_job.py",
                 "./ci/jobs/scripts/cidb_cluster.py",
                 "./ci/jobs/scripts/clickhouse_service.py",
                 "./ci/jobs/scripts/docker_in_docker.sh",
                 "./ci/jobs/scripts/integration_tests_configs.py",
                 "./ci/jobs/scripts/log_parser.py",
+                "./ci/jobs/scripts/prefetch-integration-test-images",
                 # `run-fuzzer.sh` runs `clickhouse_proc.py logs_export_*`
                 "./ci/jobs/scripts/clickhouse_proc.py",
                 "./ci/jobs/scripts/log_export.py",
@@ -2134,7 +2142,7 @@ class JobConfigs:
     performance_coverage_jobs = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         name=JobNames.PERFORMANCE,
-        runs_on=RunnerLabels.FUNC_TESTER_AMD,
+        runs_on=RunnerLabels.AMD_MEDIUM,
         command='python3 ./ci/jobs/performance_coverage.py --test-options "{PARAMETER}"',
         run_in_docker="clickhouse/performance-comparison+--security-opt seccomp=unconfined",
         # Whole instrumented XML files can exceed six hours even when placed
@@ -2190,7 +2198,7 @@ class JobConfigs:
         *[
             Job.ParamSet(
                 parameter=f"amd_release, master_head, {batch}/{total_batches}",
-                runs_on=RunnerLabels.FUNC_TESTER_AMD,
+                runs_on=RunnerLabels.AMD_MEDIUM,
                 requires=[ArtifactNames.CH_AMD_RELEASE],
             )
             for total_batches in (6,)
@@ -2199,7 +2207,7 @@ class JobConfigs:
         *[
             Job.ParamSet(
                 parameter=f"arm_release, master_head, {batch}/{total_batches}",
-                runs_on=RunnerLabels.FUNC_TESTER_ARM,
+                runs_on=RunnerLabels.ARM_MEDIUM,
                 requires=[ArtifactNames.CH_ARM_RELEASE],
             )
             for total_batches in (6,)
@@ -2216,8 +2224,8 @@ class JobConfigs:
                 requires=[artifact],
             )
             for arch, runner, artifact in (
-                ("amd", RunnerLabels.FUNC_TESTER_AMD, ArtifactNames.CH_AMD_RELEASE),
-                ("arm", RunnerLabels.FUNC_TESTER_ARM, ArtifactNames.CH_ARM_RELEASE),
+                ("amd", RunnerLabels.AMD_MEDIUM, ArtifactNames.CH_AMD_RELEASE),
+                ("arm", RunnerLabels.ARM_MEDIUM, ArtifactNames.CH_ARM_RELEASE),
             )
             for total_batches in (6, 8)
             for batch in range(1, total_batches + 1)
@@ -2230,7 +2238,7 @@ class JobConfigs:
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         post_hooks=[PERF_CIDB_UPLOAD_HOOK],
         name=JobNames.PERFORMANCE,
-        runs_on=RunnerLabels.FUNC_TESTER_ARM,
+        runs_on=RunnerLabels.ARM_MEDIUM,
         command='python3 ./ci/jobs/performance_tests.py --test-options "{PARAMETER}"',
         # Default seccomp blocks `io_uring` (`io_uring.xml`)
         run_in_docker="clickhouse/performance-comparison+--security-opt seccomp=unconfined",
@@ -2297,7 +2305,7 @@ class JobConfigs:
         *[
             Job.ParamSet(
                 parameter=f"arm_release, release_base, {batch}/{total_batches}",
-                runs_on=RunnerLabels.FUNC_TESTER_ARM,
+                runs_on=RunnerLabels.ARM_MEDIUM,
                 requires=[ArtifactNames.CH_ARM_RELEASE],
             )
             for total_batches in (6,)
@@ -2307,7 +2315,7 @@ class JobConfigs:
     clickbench_jobs = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         name=JobNames.CLICKBENCH,
-        runs_on=RunnerLabels.FUNC_TESTER_AMD,
+        runs_on=RunnerLabels.AMD_MEDIUM,
         command="python3 ./ci/jobs/clickbench.py",
         digest_config=Job.CacheDigestConfig(
             include_paths=[
@@ -2330,12 +2338,12 @@ class JobConfigs:
     ).parametrize(
         Job.ParamSet(
             parameter=BuildTypes.AMD_RELEASE,
-            runs_on=RunnerLabels.FUNC_TESTER_AMD,
+            runs_on=RunnerLabels.AMD_MEDIUM,
             requires=[ArtifactNames.CH_AMD_RELEASE],
         ),
         Job.ParamSet(
             parameter=BuildTypes.ARM_RELEASE,
-            runs_on=RunnerLabels.FUNC_TESTER_ARM,
+            runs_on=RunnerLabels.ARM_MEDIUM,
             requires=[ArtifactNames.CH_ARM_RELEASE],
         ),
     )
@@ -2357,11 +2365,13 @@ class JobConfigs:
         ]
     )
     # The Iceberg configuration of `performance_comparison_iceberg_jobs` in `NightlyExtendedPerformance`, every query of every test.
+    # The pool of the pull request jobs, not `arm-medium-storage`: these jobs skip the `long` tests, which are the ones that
+    # need its 500 GB disk, and the MergeTree runs they are compared with run on the same instance type.
     nightly_iceberg_performance_jobs = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         post_hooks=[PERF_CIDB_UPLOAD_HOOK],
         name=JobNames.PERFORMANCE,
-        runs_on=RunnerLabels.ARM_MEDIUM_STORAGE,
+        runs_on=RunnerLabels.ARM_MEDIUM,
         command='python3 ./ci/jobs/nightly_extended_performance.py --test-options "{PARAMETER}"',
         run_in_docker="clickhouse/performance-comparison+--security-opt seccomp=unconfined",
         timeout=16 * 3600,
@@ -2376,7 +2386,7 @@ class JobConfigs:
     )
     docs_job_mintlify = Job.Config(
         name=JobNames.DOCS_MINTLIFY,
-        runs_on=RunnerLabels.FUNC_TESTER_ARM,
+        runs_on=RunnerLabels.ARM_MEDIUM,
         command="python3 ./ci/jobs/docs_job_mintlify.py",
         digest_config=Job.CacheDigestConfig(
             include_paths=[
@@ -2403,7 +2413,7 @@ class JobConfigs:
     )
     docker_server = Job.Config(
         name=JobNames.DOCKER_SERVER,
-        runs_on=RunnerLabels.AMD_TINY,
+        runs_on=RunnerLabels.AMD_SMALL_CI_SERVICE,
         # --apt-mirror-region points apt at the in-region AWS Ubuntu mirror; the
         # runners are in us-east-1, where Canonical's mirrors are often unreachable.
         command="python3 ./ci/jobs/docker_server.py --tag-type head --allow-build-reuse --apt-mirror-region us-east-1",
@@ -2421,7 +2431,7 @@ class JobConfigs:
     )
     docker_keeper = Job.Config(
         name=JobNames.DOCKER_KEEPER,
-        runs_on=RunnerLabels.AMD_TINY,
+        runs_on=RunnerLabels.AMD_SMALL_CI_SERVICE,
         # --apt-mirror-region points apt at the in-region AWS Ubuntu mirror; the
         # runners are in us-east-1, where Canonical's mirrors are often unreachable.
         command="python3 ./ci/jobs/docker_server.py --tag-type head --allow-build-reuse --apt-mirror-region us-east-1",
@@ -2464,12 +2474,12 @@ class JobConfigs:
     ).parametrize(
         Job.ParamSet(
             parameter="arm_release",
-            runs_on=RunnerLabels.FUNC_TESTER_ARM,
+            runs_on=RunnerLabels.ARM_MEDIUM,
             requires=[ArtifactNames.CH_ARM_RELEASE],
         ),
         Job.ParamSet(
             parameter="arm_asan_ubsan",
-            runs_on=RunnerLabels.FUNC_TESTER_ARM,
+            runs_on=RunnerLabels.ARM_MEDIUM,
             requires=[ArtifactNames.CH_ARM_ASAN_UBSAN],
         ),
     )
@@ -2489,12 +2499,12 @@ class JobConfigs:
     ).parametrize(
         Job.ParamSet(
             parameter="arm_release",
-            runs_on=RunnerLabels.FUNC_TESTER_ARM,
+            runs_on=RunnerLabels.ARM_MEDIUM,
             requires=[ArtifactNames.CH_ARM_RELEASE],
         ),
         Job.ParamSet(
             parameter="arm_asan_ubsan",
-            runs_on=RunnerLabels.FUNC_TESTER_ARM,
+            runs_on=RunnerLabels.ARM_MEDIUM,
             requires=[ArtifactNames.CH_ARM_ASAN_UBSAN],
         ),
     )
@@ -2525,7 +2535,7 @@ class JobConfigs:
     )
     sqltest_master_job = Job.Config(
         name=JobNames.SQL_TEST,
-        runs_on=RunnerLabels.FUNC_TESTER_ARM,
+        runs_on=RunnerLabels.ARM_MEDIUM,
         command="python3 ./ci/jobs/sqltest_job.py",
         digest_config=Job.CacheDigestConfig(
             include_paths=[
@@ -2539,7 +2549,7 @@ class JobConfigs:
     )
     sqllogic_test_master_job = Job.Config(
         name=JobNames.SQL_LOGIC_TEST,
-        runs_on=RunnerLabels.FUNC_TESTER_ARM,
+        runs_on=RunnerLabels.ARM_MEDIUM,
         command="python3 ./ci/jobs/sqllogic_test.py",
         digest_config=Job.CacheDigestConfig(
             include_paths=[
@@ -2554,7 +2564,7 @@ class JobConfigs:
     )
     docs_examples_job = Job.Config(
         name=JobNames.DOCS_EXAMPLES,
-        runs_on=RunnerLabels.FUNC_TESTER_ARM,
+        runs_on=RunnerLabels.ARM_MEDIUM,
         command="python3 ./ci/jobs/docs_examples_job.py",
         digest_config=Job.CacheDigestConfig(
             include_paths=[
@@ -2594,11 +2604,11 @@ class JobConfigs:
     # inside the runtime of the fast test it runs alongside.
     docs_examples_mq_job = docs_examples_job.set_requires(
         ArtifactNames.CH_AMD_RELEASE, reset=True
-    ).set_runs_on(RunnerLabels.FUNC_TESTER_AMD)
+    ).set_runs_on(RunnerLabels.AMD_MEDIUM)
     sqlstorm_test_job = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         name=JobNames.SQL_STORM_TEST,
-        runs_on=RunnerLabels.FUNC_TESTER_ARM,
+        runs_on=RunnerLabels.ARM_MEDIUM,
         command="python3 ./ci/jobs/sqlstorm_test.py",
         digest_config=Job.CacheDigestConfig(
             include_paths=[
