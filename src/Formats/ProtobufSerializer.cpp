@@ -3779,6 +3779,7 @@ namespace
         /// This is only the first filter, buildMessageSerializerImpl() does other checks after calling this function.
         static bool findFieldsByColumnName(
             std::string_view column_name,
+            const IDataType & data_type,
             const MessageDescriptor & message_descriptor,
             VectorWithMemoryTracking<std::pair<const FieldDescriptor *, std::string_view /* suffix */>> & out_field_descriptors_with_suffixes,
             bool google_wrappers_special_treatment)
@@ -3807,8 +3808,12 @@ namespace
                 }
             }
 
-            if (!out_field_descriptors_with_suffixes.empty())
-                return true; /// We have an exact match, no need to compare prefixes.
+            /// A dotted `Nested` array like `items.count` can match a scalar `items_count` after separator folding.
+            /// Prefer a repeated message at the dot in that case, keeping the exact match if there is none.
+            const bool has_exact_match = !out_field_descriptors_with_suffixes.empty();
+            if (has_exact_match && (data_type.getTypeId() != TypeIndex::Array || column_name.find('.') == std::string_view::npos
+                                    || out_field_descriptors_with_suffixes.front().first->is_repeated()))
+                return true;
 
             /// Find all fields which name is used as prefix in column's name; i.e. we're checking
             /// column_name == field_name + '.' + nested_message_field_name
@@ -3816,12 +3821,18 @@ namespace
             {
                 const auto & field_descriptor = *message_descriptor.field(i);
                 std::string_view suffix;
+                if (has_exact_match && (!field_descriptor.is_repeated() || field_descriptor.name().size() >= column_name.size()
+                                        || column_name[field_descriptor.name().size()] != '.'))
+                    continue;
                 if (columnNameStartsWithFieldName(column_name, field_descriptor, suffix)
                     && !otherFieldMatchesWithSameCase(column_name, field_descriptor, message_descriptor))
                 {
                     out_field_descriptors_with_suffixes.emplace_back(&field_descriptor, suffix);
                 }
             }
+
+            if (has_exact_match && out_field_descriptors_with_suffixes.size() > 1)
+                out_field_descriptors_with_suffixes.erase(out_field_descriptors_with_suffixes.begin());
 
             /// Shorter suffixes first.
             ::sort(out_field_descriptors_with_suffixes.begin(), out_field_descriptors_with_suffixes.end(),
@@ -4103,7 +4114,8 @@ namespace
                 const auto & column_name = column_names[column_idx];
                 const auto & data_type = data_types[column_idx];
 
-                if (!findFieldsByColumnName(column_name, message_descriptor, field_descriptors_with_suffixes, google_wrappers_special_treatment))
+                if (!findFieldsByColumnName(
+                        column_name, *data_type, message_descriptor, field_descriptors_with_suffixes, google_wrappers_special_treatment))
                     continue;
 
                 if ((field_descriptors_with_suffixes.size() == 1) && field_descriptors_with_suffixes[0].second.empty())
@@ -4153,7 +4165,8 @@ namespace
                             || otherFieldMatchesWithSameCase(column_names[j], *field_descriptor, message_descriptor))
                             continue;
                         /// Skip a column which exactly matches another field, it's read from that field.
-                        findFieldsByColumnName(column_names[j], message_descriptor, other_field_descriptors_with_suffixes, google_wrappers_special_treatment);
+                        findFieldsByColumnName(
+                            column_names[j], *data_types[j], message_descriptor, other_field_descriptors_with_suffixes, google_wrappers_special_treatment);
                         if (std::none_of(other_field_descriptors_with_suffixes.begin(), other_field_descriptors_with_suffixes.end(),
                                 [&](const auto & other) { return other.first == field_descriptor; }))
                             continue;
