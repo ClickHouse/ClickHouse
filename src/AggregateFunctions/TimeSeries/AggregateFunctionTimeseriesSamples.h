@@ -188,8 +188,6 @@ public:
         return *this;
     }
 
-    /// Usually a new sample continues the growing chunk, and the chunk has room for it, so only that is checked here,
-    /// and this function is small enough to be inlined into the loops adding samples row by row.
     ALWAYS_INLINE void add(TimestampType timestamp, ValueType value)
     {
         auto & samples = growing_chunk.samples;
@@ -426,8 +424,7 @@ private:
         growing_chunk.samples.reserve_exact(sorted_chunks.chunks.empty() ? INITIAL_GROWING_CHUNK_CAPACITY : MAX_GROWING_CHUNK_SIZE);
     }
 
-    /// Adds a sample which doesn't simply continue the growing chunk: the first one, an out-of-order or duplicate one,
-    /// or one which needs more memory or fills the chunk.
+    /// The first sample, an out-of-order or duplicate one, or one which needs more memory or fills the growing chunk.
     NO_INLINE void addSlow(TimestampType timestamp, ValueType value)
     {
         auto & samples = growing_chunk.samples;
