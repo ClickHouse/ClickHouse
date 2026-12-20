@@ -1,4 +1,5 @@
 #pragma once
+#include <Columns/ColumnSet.h>
 #include <Interpreters/PreparedSets.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -7,6 +8,7 @@ namespace DB
 {
 
 class FutureSet;
+class QueryFoldedConstantsCache;
 using FutureSetPtr = std::shared_ptr<FutureSet>;
 
 struct SerializedSetsRegistry
@@ -23,9 +25,13 @@ struct SerializedSetsRegistry
     /// `ActionsDAG::serialize` (skips large constant values), that one drives the step's own
     /// `serialize`. Set both or neither.
     bool for_cache_key = false;
+    /// With `for_cache_key`: identify a constant the query folded from a non-deterministic expression by that
+    /// expression (see the `folded_constants` of `ActionsDAG::updateHash`).
+    const QueryFoldedConstantsCache * folded_constants = nullptr;
+    /// With `for_cache_key`: the key matches the two plans of automatic parallel replicas, see `for_autopr_plan_matching`
+    /// of `ActionsDAG::updateHash`.
+    bool for_autopr_plan_matching = false;
 };
-
-class ColumnSet;
 
 struct DeserializedSetsRegistry
 {
@@ -34,7 +40,8 @@ struct DeserializedSetsRegistry
         UInt64 operator()(const FutureSet::Hash & key) const { return key.low64 ^ key.high64; }
     };
 
-    UnorderedMapWithMemoryTracking<FutureSet::Hash, ListWithMemoryTracking<ColumnSet *>, Hashing> sets;
+    /// The registry co-owns the columns: the `ActionsDAG` node of a column can be removed before the set is made.
+    UnorderedMapWithMemoryTracking<FutureSet::Hash, ListWithMemoryTracking<ColumnSet::MutablePtr>, Hashing> sets;
 };
 
 }

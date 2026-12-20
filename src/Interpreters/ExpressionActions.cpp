@@ -1,7 +1,10 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/Set.h>
+#include <Common/StackWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/ProfileEvents.h>
+#include <Common/CurrentThread.h>
 #include <Interpreters/ArrayJoinAction.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/TableJoin.h>
@@ -20,6 +23,7 @@
 #include <Columns/ColumnConst.h>
 #include <queue>
 #include <stack>
+#include <base/scope_guard.h>
 #include <base/sort.h>
 #include <Common/JSONBuilder.h>
 #include <Functions/FunctionsMiscellaneous.h>
@@ -115,6 +119,7 @@ ExpressionActionsPtr ExpressionActions::clone() const
 
     copy->required_columns = required_columns;
     copy->result_positions = result_positions;
+    copy->result_position_is_last_use = result_position_is_last_use;
     copy->sample_block = sample_block;
 
     copy->project_inputs = project_inputs;
@@ -180,7 +185,8 @@ namespace
     struct LazyExecutionInfo
     {
         bool can_be_lazy_executed{};
-        /// For each node we need to know all it's ancestors that are short-circuit functions.
+        /// For each node we need to know its ancestors that are short-circuit functions, except the ones that reach it
+        /// only through a lazily executed argument of another short-circuit function.
         /// Also we need to know which arguments of this short-circuit functions are ancestors for the node
         /// (we will store the set of indexes of arguments), because for some short-circuit function we shouldn't
         /// enable lazy execution for nodes that are common descendants of different function arguments.
@@ -216,6 +222,7 @@ static void setLazyExecutionInfo(
     for (const auto & parent : node_info.parents)
     {
         setLazyExecutionInfo(parent, reverse_info, short_circuit_nodes, lazy_execution_infos);
+        bool is_executed_on_all_rows_of_parent = true;
         /// Update current node info according to parent info.
         if (short_circuit_nodes.contains(parent))
         {
@@ -228,10 +235,13 @@ static void setLazyExecutionInfo(
                     indexes.insert(i);
             }
 
+            /// Only the arguments with disabled lazy execution are executed on all rows of the function.
+            is_executed_on_all_rows_of_parent = false;
             for (auto idx : short_circuit_nodes.at(parent).arguments_with_disabled_lazy_execution)
             {
                 if (idx < parent->children.size() && node == parent->children[idx])
                 {
+                    is_executed_on_all_rows_of_parent = true;
                     /// We shouldn't add this index in node info in this case.
                     indexes.erase(idx);
                     /// Disable lazy execution for current node only if it's disabled for short-circuit node,
@@ -246,6 +256,10 @@ static void setLazyExecutionInfo(
         else
             /// If lazy execution is disabled for one of parents, we should disable it for current node.
             lazy_execution_info.can_be_lazy_executed &= lazy_execution_infos[parent].can_be_lazy_executed;
+
+        /// Example: if(cond1, expr, if(cond2, expr, 0)), expr is not a common descendant of the outer if arguments.
+        if (!is_executed_on_all_rows_of_parent)
+            continue;
 
         /// Update info about short-circuit ancestors according to parent info.
         for (const auto & [short_circuit_node, indexes] : lazy_execution_infos[parent].short_circuit_ancestors_info)
@@ -278,7 +292,8 @@ static bool findLazyExecutedNodes(
     const ActionsDAG::NodeRawConstPtrs & children,
     std::unordered_map<const ActionsDAG::Node *, LazyExecutionInfo> & lazy_execution_infos,
     bool force_enable_lazy_execution,
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes_out)
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes_out,
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & not_lazy_executed_nodes)
 {
     bool has_lazy_node = false;
     for (const auto * child : children)
@@ -290,8 +305,8 @@ static bool findLazyExecutedNodes(
             continue;
         }
 
-        /// Skip nodes that cannot be lazy executed.
-        if (!lazy_execution_infos[child].can_be_lazy_executed)
+        /// Skip nodes that cannot be lazy executed or were already found not lazy executed.
+        if (!lazy_execution_infos[child].can_be_lazy_executed || not_lazy_executed_nodes.contains(child))
             continue;
 
         /// We cannot propagate lazy execution through arrayJoin, because when we execute
@@ -306,7 +321,8 @@ static bool findLazyExecutedNodes(
             case ActionsDAG::ActionType::FUNCTION:
             {
                 /// Propagate lazy execution through function arguments.
-                bool has_lazy_child = findLazyExecutedNodes(child->children, lazy_execution_infos, force_enable_lazy_execution, lazy_executed_nodes_out);
+                bool has_lazy_child = findLazyExecutedNodes(
+                    child->children, lazy_execution_infos, force_enable_lazy_execution, lazy_executed_nodes_out, not_lazy_executed_nodes);
 
                 /// Use lazy execution when:
                 ///  - It's force enabled.
@@ -317,11 +333,17 @@ static bool findLazyExecutedNodes(
                     has_lazy_node = true;
                     lazy_executed_nodes_out.insert(child);
                 }
+                else
+                    not_lazy_executed_nodes.insert(child);
                 break;
             }
             case ActionsDAG::ActionType::ALIAS:
                 /// Propagate lazy execution through alias.
-                has_lazy_node |= findLazyExecutedNodes(child->children, lazy_execution_infos, force_enable_lazy_execution, lazy_executed_nodes_out);
+                if (findLazyExecutedNodes(
+                        child->children, lazy_execution_infos, force_enable_lazy_execution, lazy_executed_nodes_out, not_lazy_executed_nodes))
+                    has_lazy_node = true;
+                else
+                    not_lazy_executed_nodes.insert(child);
                 break;
             default:
                 break;
@@ -389,6 +411,49 @@ static size_t countConsumers(const ActionsDAG::Node * node, const ActionsDAGReve
     return res;
 }
 
+static bool isLazilyExecuted(const ActionsDAG::Node * node, const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes)
+{
+    while (node->type == ActionsDAG::ActionType::ALIAS)
+        node = node->children.front();
+    return lazy_executed_nodes.contains(node);
+}
+
+static bool hasLazilyExecutedNodesUsedOutside(
+    const ActionsDAG::Node * argument,
+    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes,
+    const ActionsDAGReverseInfo & reverse_info)
+{
+    auto get_parents = [&](const ActionsDAG::Node * node) -> const auto &
+    {
+        return reverse_info.nodes_info[reverse_info.reverse_index.at(node)].parents;
+    };
+
+    if (!isLazilyExecuted(argument, lazy_executed_nodes))
+        return false;
+    if (get_parents(argument).size() != 1)
+        return true;
+
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> part;
+    part.insert(argument);
+    StackWithMemoryTracking<const ActionsDAG::Node *> nodes;
+    nodes.push(argument);
+    while (!nodes.empty())
+    {
+        const auto * node = nodes.top();
+        nodes.pop();
+        for (const auto * child : node->children)
+            if (isLazilyExecuted(child, lazy_executed_nodes) && part.insert(child).second)
+                nodes.push(child);
+    }
+
+    for (const auto * node : part)
+        if (node != argument)
+            for (const auto * parent : get_parents(node))
+                if (!part.contains(parent))
+                    return true;
+    return false;
+}
+
 static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> processShortCircuitFunctions(
     const ActionsDAG & actions_dag,
     ShortCircuitFunctionEvaluation short_circuit_function_evaluation,
@@ -454,21 +519,47 @@ static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> processShortCirc
 
     auto reverse_info = getActionsDAGReverseInfo(nodes, actions_dag.getOutputs());
 
-    /// For each node we fill LazyExecutionInfo.
-    std::unordered_map<const ActionsDAG::Node *, LazyExecutionInfo> lazy_execution_infos;
-    for (const auto & node : nodes)
-        setLazyExecutionInfo(&node, reverse_info, short_circuit_nodes, lazy_execution_infos);
-
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> lazy_executed_nodes;
-    for (const auto & [node, settings] : short_circuit_nodes)
+    auto find_lazy_executed_nodes = [&]
     {
-        /// Recursively find nodes that should be lazy executed.
-        findLazyExecutedNodes(
-            node->children,
-            lazy_execution_infos,
-            settings.force_enable_lazy_execution || short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::FORCE_ENABLE,
-            lazy_executed_nodes);
+        /// For each node we fill LazyExecutionInfo.
+        std::unordered_map<const ActionsDAG::Node *, LazyExecutionInfo> lazy_execution_infos;
+        for (const auto & node : nodes)
+            setLazyExecutionInfo(&node, reverse_info, short_circuit_nodes, lazy_execution_infos);
+
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> lazy_executed_nodes;
+        for (const auto & [node, settings] : short_circuit_nodes)
+        {
+            /// `force_enable_lazy_execution` can differ between functions, so the nodes found not lazy executed are not shared.
+            UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> not_lazy_executed_nodes;
+            /// Recursively find nodes that should be lazy executed.
+            findLazyExecutedNodes(
+                node->children,
+                lazy_execution_infos,
+                settings.force_enable_lazy_execution || short_circuit_function_evaluation == ShortCircuitFunctionEvaluation::FORCE_ENABLE,
+                lazy_executed_nodes,
+                not_lazy_executed_nodes);
+        }
+        return lazy_executed_nodes;
+    };
+
+    auto lazy_executed_nodes = find_lazy_executed_nodes();
+
+    /// A lazily executed node of a reordered argument that is also used outside it is executed again by each use, so such an argument
+    /// is executed first again. This only shrinks the lazy set.
+    /// A lazily executed function keeps its `short_circuit_eager_arguments` entry: its heavy argument is lazy in either order.
+    bool order_restored = false;
+    for (const auto & [node, _] : short_circuit_eager_arguments)
+    {
+        if (hasLazilyExecutedNodesUsedOutside(node->children.front(), lazy_executed_nodes, reverse_info))
+        {
+            short_circuit_nodes.at(node).arguments_with_disabled_lazy_execution = {0};
+            order_restored = true;
+        }
     }
+
+    if (order_restored)
+        lazy_executed_nodes = find_lazy_executed_nodes();
+
     return lazy_executed_nodes;
 }
 
@@ -635,14 +726,18 @@ void ExpressionActions::linearizeActions(
             arguments.emplace_back(argument);
         }
 
+        UnorderedMapWithMemoryTracking<size_t, size_t> arguments_per_position;
+        for (const auto & argument : arguments)
+            ++arguments_per_position[argument.pos];
+        for (auto & argument : arguments)
+            argument.unique_in_action = arguments_per_position[argument.pos] == 1;
+
         if (node->type == ActionsDAG::ActionType::INPUT)
         {
             /// Argument for input is special. It contains the position from required columns.
             ExpressionActions::Argument argument;
             argument.needed_later = !cur_info.parents.empty();
             arguments.emplace_back(argument);
-
-            //required_columns.push_back({node->result_name, node->result_type});
         }
 
         auto & action = actions.emplace_back(Action{node, arguments, free_position, lazy_executed_nodes.contains(node)});
@@ -682,6 +777,11 @@ void ExpressionActions::linearizeActions(
         ColumnWithTypeAndName col{node->column, node->result_type, node->result_name};
         sample_block.insert(std::move(col));
     }
+
+    result_position_is_last_use.resize(result_positions.size());
+    UnorderedSetWithMemoryTracking<size_t> used_later;
+    for (size_t i = result_positions.size(); i > 0; --i)
+        result_position_is_last_use[i - 1] = used_later.insert(result_positions[i - 1]).second;
 
     for (const auto * input : inputs)
     {
@@ -838,14 +938,14 @@ namespace
     };
 }
 
-static void replicateColumns(ColumnsWithTypeAndName & columns, const IColumn::Offsets & offsets)
+static void replicateColumns(ColumnsWithTypeAndName & columns, IColumn::OffsetsView offsets)
 {
     for (auto & column : columns)
         if (column.column)
             column.column = column.column->replicate(offsets);
 }
 
-static void replicateColumnsLazily(ColumnsWithTypeAndName & columns, const IColumn::Offsets & offsets, const ColumnPtr & indexes)
+static void replicateColumnsLazily(ColumnsWithTypeAndName & columns, IColumn::OffsetsView offsets, const ColumnPtr & indexes)
 {
     for (auto & column : columns)
     {
@@ -890,10 +990,17 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
                 break;
             }
 
+            /// A column that is needed later is moved to the arguments and back after the function is executed, unless
+            /// the arguments are kept by a lazy `ColumnFunction` or the column is passed to the function more than once.
+            auto is_borrowed = [&](const ExpressionActions::Argument & argument)
+            {
+                return argument.needed_later && argument.unique_in_action && !action.is_lazy_executed;
+            };
+
             ColumnsWithTypeAndName arguments(action.arguments.size());
             for (size_t i = 0; i < arguments.size(); ++i)
             {
-                if (!action.arguments[i].needed_later)
+                if (!action.arguments[i].needed_later || is_borrowed(action.arguments[i]))
                     arguments[i] = std::move(columns[action.arguments[i].pos]);
                 else
                     arguments[i] = columns[action.arguments[i].pos];
@@ -928,6 +1035,12 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
                         res_column.column->getName(),
                         action.toString(),
                         Block(arguments).dumpStructure());
+                }
+
+                for (size_t i = 0; i < arguments.size(); ++i)
+                {
+                    if (is_borrowed(action.arguments[i]))
+                        columns[action.arguments[i].pos] = std::move(arguments[i]);
                 }
             }
             break;
@@ -1026,9 +1139,28 @@ static void executeAction(const ExpressionActions::Action & action, ExecutionCon
     }
 }
 
-void ExpressionActions::execute(
-    Block & block, size_t & num_rows, bool dry_run, bool allow_duplicates_in_input, const std::atomic<bool> * is_cancelled) const
+static thread_local bool query_cancellation_check_enabled = false;
+
+void ExpressionActions::checkQueryCancellationIfRequested()
 {
+    if (query_cancellation_check_enabled)
+        CurrentThread::checkIfNotCancelled();
+}
+
+void ExpressionActions::execute(
+    Block & block,
+    size_t & num_rows,
+    bool dry_run,
+    bool allow_duplicates_in_input,
+    const std::atomic<bool> * is_cancelled,
+    bool check_query_cancellation) const
+{
+    /// Lambda bodies are executed by nested `execute` calls, so the check has to reach them too.
+    const bool reset_query_cancellation_check = check_query_cancellation && !query_cancellation_check_enabled;
+    if (reset_query_cancellation_check)
+        query_cancellation_check_enabled = true;
+    SCOPE_EXIT({ if (reset_query_cancellation_check) query_cancellation_check_enabled = false; });
+
     ExecutionContext execution_context
     {
         .inputs = block.data,
@@ -1070,6 +1202,8 @@ void ExpressionActions::execute(
             throw;
         }
 
+        checkQueryCancellationIfRequested();
+
         if (is_cancelled && is_cancelled->load(std::memory_order_acquire))
         {
             /// Return an empty block with the names and types of result columns
@@ -1082,11 +1216,18 @@ void ExpressionActions::execute(
     Block res;
     res.reserve(result_positions.size() + block.columns());
 
-    /// Note: `result_positions` may reference the same column position more than once
-    /// (e.g. when an output node is requested twice), so keep copying here rather than moving.
-    for (auto pos : result_positions)
-        if (execution_context.columns[pos].column)
-            res.insert(execution_context.columns[pos]);
+    /// `result_positions` may reference the same column position more than once (e.g. when an output node is
+    /// requested twice), so the column is moved only at its last use.
+    for (size_t i = 0; i < result_positions.size(); ++i)
+    {
+        auto & column = execution_context.columns[result_positions[i]];
+        if (!column.column)
+            continue;
+        if (result_position_is_last_use[i])
+            res.insert(std::move(column));
+        else
+            res.insert(column);
+    }
 
     /// Carry through the input columns that were not consumed as action inputs.
     /// `project_inputs`/`allow_duplicates_in_input` drop all inputs; otherwise keep the ones whose
@@ -1201,10 +1342,18 @@ Columns ExpressionActions::executeOnColumns(
     Columns res;
     res.reserve(result_positions.size() + inputs.size());
 
-    /// Result columns first, in `sample_block`/`result_positions` order (a position may repeat).
-    for (auto pos : result_positions)
-        if (execution_context.columns[pos].column)
-            res.push_back(execution_context.columns[pos].column);
+    /// Result columns first, in `sample_block`/`result_positions` order (a position may repeat, so the column is
+    /// moved only at its last use).
+    for (size_t i = 0; i < result_positions.size(); ++i)
+    {
+        auto & column = execution_context.columns[result_positions[i]].column;
+        if (!column)
+            continue;
+        if (result_position_is_last_use[i])
+            res.push_back(std::move(column));
+        else
+            res.push_back(column);
+    }
 
     /// Then the input columns that were not consumed as action inputs (unless the inputs are projected away).
     if (!project_inputs)
@@ -1223,14 +1372,15 @@ Columns ExpressionActions::executeOnColumns(
     return res;
 }
 
-void ExpressionActions::execute(Block & block, bool dry_run, bool allow_duplicates_in_input, const std::atomic<bool> * is_cancelled) const
+void ExpressionActions::execute(
+    Block & block, bool dry_run, bool allow_duplicates_in_input, const std::atomic<bool> * is_cancelled, bool check_query_cancellation) const
 {
     size_t num_rows = block.rows();
 
-    execute(block, num_rows, dry_run, allow_duplicates_in_input, is_cancelled);
+    execute(block, num_rows, dry_run, allow_duplicates_in_input, is_cancelled, check_query_cancellation);
 
     if (block.empty())
-        block.insert({DataTypeUInt8().createColumnConst(num_rows, 0), std::make_shared<DataTypeUInt8>(), "_dummy"});
+        block.insert({DataTypeUInt8().createColumnConst(num_rows, 0), make_intrusive<DataTypeUInt8>(), "_dummy"});
 }
 
 Names ExpressionActions::getRequiredColumns() const

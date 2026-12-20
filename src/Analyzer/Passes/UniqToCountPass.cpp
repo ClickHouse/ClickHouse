@@ -164,7 +164,7 @@ public:
             return;
 
         /// A window function also processes subtotals, and totals of the subquery, which can be equal.
-        if (function_node->isWindowFunction() && (query_node->hasGroupBy() || subquery_node->isGroupByWithTotals()))
+        if (function_node->isWindowCall() && (query_node->hasGroupBy() || subquery_node->isGroupByWithTotals()))
             return;
 
         /// `count` has no parameters, and does not return NULL as some variants do if all arguments are NULL, or if there are none.
@@ -174,7 +174,7 @@ public:
         auto & uniq_arguments_nodes = function_node->getArguments().getNodes();
 
         /// The arguments must be different columns of the subquery, and not correlated columns with the same names.
-        QueryTreeNodePtrWithHashSet unique_arguments;
+        QueryTreeNodePtrWithLocalHashSet unique_arguments;
         for (const auto & uniq_argument_node : uniq_arguments_nodes)
         {
             const auto * column_node = uniq_argument_node->as<ColumnNode>();
