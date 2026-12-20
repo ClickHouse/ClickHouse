@@ -1495,23 +1495,22 @@ void processAndOptimizeTextIndexFunctions(
             break;
         }
 
+        /// A read filter left as written is rewritten on a copy, so that the steps above see what its later rewrite computes.
+        std::optional<ActionsDAG> read_filter_copy;
         if (skipping_read_filters)
-        {
-            compose(filter_step ? filter_step->getExpression() : expression_step->getExpression());
-            continue;
-        }
+            read_filter_copy = (filter_step ? filter_step->getExpression() : expression_step->getExpression()).clone();
 
         if (read_from_merge_tree_step && filter_step && it == walk_begin)
         {
-            ActionsDAG & filter_dag = filter_step->getExpression();
-            bool direct_read_allowed = direct_read_from_text_index && !prewhere_optimized && !already_has_direct_read;
+            ActionsDAG & filter_dag = read_filter_copy ? *read_filter_copy : filter_step->getExpression();
+            bool direct_read_allowed = !read_filter_copy && direct_read_from_text_index && !prewhere_optimized && !already_has_direct_read;
             auto composed_nodes = compose(filter_dag);
             ActionsDAG::NodeRawConstPtrs transformed_nodes;
             const auto * result_filter_node = processAndOptimizeTextIndexDAG(
                 *read_from_merge_tree_step, filter_dag, text_index_infos, filter_step->getFilterColumnName(), direct_read_allowed, &transformed_nodes);
             make_opaque(composed_nodes, transformed_nodes);
 
-            if (!result_filter_node)
+            if (!result_filter_node || read_filter_copy)
                 continue;
 
             bool removes_filter_column = filter_step->removesFilterColumn();
@@ -1524,7 +1523,7 @@ void processAndOptimizeTextIndexFunctions(
         }
 
         /// Inject-only rewrite: a merged postprocessor DAG reads only the indexed column, so inputs and output names are unchanged -- reuse the step's input header.
-        ActionsDAG & dag = filter_step ? filter_step->getExpression() : expression_step->getExpression();
+        ActionsDAG & dag = read_filter_copy ? *read_filter_copy : (filter_step ? filter_step->getExpression() : expression_step->getExpression());
         auto composed_nodes = compose(dag);
         ExpandedSizes step_sizes;
         ActionsDAG::NodeMapping matched_nodes;
@@ -1555,7 +1554,7 @@ void processAndOptimizeTextIndexFunctions(
         ActionsDAG::NodeRawConstPtrs transformed_nodes;
         bool is_rewritten = applyTextIndexInject(scan_context, dag, text_index_infos, get_composed_node, transformed_nodes);
         make_opaque(composed_nodes, transformed_nodes);
-        if (!is_rewritten)
+        if (!is_rewritten || read_filter_copy)
             continue;
 
         const SharedHeader & input_header = step->getInputHeaders().front();
