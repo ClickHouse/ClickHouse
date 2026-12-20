@@ -310,9 +310,9 @@ struct RegisteredFunctionArity
   * disruptive for queries run with `terminate_on_any_exception` enabled.
   */
 std::optional<RegisteredFunctionArity> tryGetRegisteredFunctionArity(
-    const String & function_name, const ContextPtr & context, FunctionFactory::Case case_sensitiveness = FunctionFactory::Case::Sensitive)
+    const String & function_name, const ContextPtr & context)
 {
-    auto resolver = FunctionFactory::instance().tryGet(function_name, context, case_sensitiveness);
+    auto resolver = FunctionFactory::instance().tryGet(function_name, context);
     if (!resolver && UserDefinedExecutableFunctionFactory::has(function_name, context)) /// NOLINT(readability-static-accessed-through-instance)
     {
         /// `has` first: `tryGet` instantiates `UserDefinedFunction` with empty parameters,
@@ -2301,8 +2301,12 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     {
                         const auto & identifier_name = identifier.getFullName();
 
-                        if (auto inner_arity = tryGetRegisteredFunctionArity(identifier_name, scope.context,
-                                scope.isCaseInsensitiveIdentifiersEnabled() ? FunctionFactory::Case::Insensitive : FunctionFactory::Case::Sensitive))
+                        /// A name registered as written, or a UDF of exactly that name, is never changed;
+                        /// otherwise the arity is read for the registered spelling found ignoring case.
+                        auto registered_name = scope.isCaseInsensitiveIdentifiersEnabled()
+                            ? getRegisteredFunctionName(identifier_name, false, scope) : identifier_name;
+
+                        if (auto inner_arity = tryGetRegisteredFunctionArity(registered_name, scope.context))
                         {
                             /// Determine the lambda arity:
                             /// - Inner function with fixed arity: use it directly. This handles
@@ -2379,10 +2383,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
         IsHigherOrderFunction is_higher_order_function = [&](const String & name)
         {
-            auto resolver = FunctionFactory::instance().tryGet(
-                name,
-                scope.context,
-                scope.isCaseInsensitiveIdentifiersEnabled() ? FunctionFactory::Case::Insensitive : FunctionFactory::Case::Sensitive);
+            auto registered_name = scope.isCaseInsensitiveIdentifiersEnabled()
+                ? getRegisteredFunctionName(name, false, scope) : name;
+            auto resolver = FunctionFactory::instance().tryGet(registered_name, scope.context);
             return resolver && resolver->isHigherOrderFunction();
         };
 
@@ -2412,8 +2415,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     scope.scope_node->formatASTForErrorMessage());
 
             const auto & operand_name = operand_identifier.getFullName();
-            auto operand_arity = tryGetRegisteredFunctionArity(operand_name, scope.context,
-                scope.isCaseInsensitiveIdentifiersEnabled() ? FunctionFactory::Case::Insensitive : FunctionFactory::Case::Sensitive);
+            auto registered_name = scope.isCaseInsensitiveIdentifiersEnabled()
+                ? getRegisteredFunctionName(operand_name, false, scope) : operand_name;
+            auto operand_arity = tryGetRegisteredFunctionArity(registered_name, scope.context);
             if (!operand_arity)
                 return nullptr;
 
