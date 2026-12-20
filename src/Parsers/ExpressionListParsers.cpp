@@ -40,6 +40,7 @@
 
 #include <fmt/core.h>
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -1016,6 +1017,20 @@ struct ParserExpressionImpl
     ParserColumnsMatcher columns_matcher_parser;
     ParserQualifiedColumnsMatcher qualified_columns_matcher_parser;
     ParserSubquery subquery_parser;
+
+    /// An `arrayExists`/`arrayAll` function built for the array form of `SOME`/`ALL`.
+    struct ArrayQuantifierLambda
+    {
+        ASTPtr node;    /// holding it keeps the address unique while it is indexed
+        ASTPtr array;   /// its array argument, which the summary does not cover
+        size_t names_end = 0;   /// all of `_a` .. `_a<names_end - 1>` occur in `node` outside `array`
+        SetWithMemoryTracking<size_t> names_above;   /// the numbers of the other `_a<N>` names there
+        const char * end = nullptr;   /// `pos->begin` when it was built
+        bool walked = false;
+    };
+    /// In the order they were built.
+    VectorWithMemoryTracking<ArrayQuantifierLambda> array_quantifier_lambdas;
+    UnorderedMapWithMemoryTracking<const IAST *, size_t> array_quantifier_lambda_index;
 
     bool parse(std::unique_ptr<Layer> start, IParser::Pos & pos, ASTPtr & node, Expected & expected);
 
@@ -3735,7 +3750,31 @@ bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & po
 
         pos = saved_checkpoint.first;
         layers.back()->current_checkpoint = saved_checkpoint.second;
+
+        /// The lambdas built after this position belong to the reading that is thrown away.
+        while (!array_quantifier_lambdas.empty() && array_quantifier_lambdas.back().end > pos->begin)
+        {
+            array_quantifier_lambda_index.erase(array_quantifier_lambdas.back().node.get());
+            array_quantifier_lambdas.pop_back();
+        }
     }
+}
+
+/// The number of a lambda variable name of the array form of `SOME`/`ALL`: `_a` is 0, `_a<k>` is `k`.
+static std::optional<size_t> arrayQuantifierLambdaNumber(std::string_view name)
+{
+    if (!name.starts_with("_a"))
+        return {};
+    name.remove_prefix(2);
+    if (name.empty())
+        return 0;
+    if (name.front() < '1' || name.front() > '9')
+        return {};
+    size_t number = 0;
+    auto [ptr, ec] = std::from_chars(name.data(), name.data() + name.size(), number);
+    if (ec != std::errc() || ptr != name.data() + name.size())
+        return {};
+    return number;
 }
 
 /// Comparison and string-search predicates that are valid on the left of `SOME`/`ALL` for
@@ -3968,34 +4007,58 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                     /// `argument` to find a lambda variable name that does not
                     /// collide with any identifier it references or alias it defines
                     /// (otherwise the lambda parameter would shadow the identifier
-                    /// or conflict with the alias).
-                    UnorderedSetWithMemoryTracking<String> used_identifiers;
-                    std::function<void(const IAST *)> collect_identifiers = [&](const IAST * node)
+                    /// or conflict with the alias). The walk takes the `_a<N>` names of
+                    /// the lambdas built here from their summaries, instead of walking them.
+                    size_t names_end = 0;
+                    SetWithMemoryTracking<size_t> names;
+                    auto add_name = [&](std::string_view name)
+                    {
+                        if (auto number = arrayQuantifierLambdaNumber(name))
+                            names.insert(*number);
+                    };
+                    std::function<void(const IAST *)> collect_names = [&](const IAST * node)
                     {
                         if (!node)
                             return;
                         /// The operand can be as deep as a chain of operators in it.
                         checkStackSize();
                         if (auto alias = node->tryGetAlias(); !alias.empty())
-                            used_identifiers.insert(alias);
+                            add_name(alias);
                         if (const auto * ident = node->as<ASTIdentifier>())
                         {
                             /// Record the full name and every part. A compound identifier
                             /// such as `_a.x` binds its first part (`_a`) during analysis,
                             /// so the lambda variable must avoid colliding with `_a`, not
                             /// just with the whole `_a.x`.
-                            used_identifiers.insert(ident->name());
+                            add_name(ident->name());
                             for (const auto & part : ident->name_parts)
-                                used_identifiers.insert(part);
+                                add_name(part);
+                        }
+                        if (auto it = array_quantifier_lambda_index.find(node); it != array_quantifier_lambda_index.end())
+                        {
+                            auto & built = array_quantifier_lambdas[it->second];
+                            if (!built.walked)
+                            {
+                                built.walked = true;
+                                names_end = std::max(names_end, built.names_end);
+                                if (built.names_above.size() > names.size())
+                                    names.swap(built.names_above);
+                                names.merge(built.names_above);
+                                built.names_above.clear();
+                                collect_names(built.array.get());
+                                return;
+                            }
                         }
                         for (const auto & child : node->children)
-                            collect_identifiers(child.get());
+                            collect_names(child.get());
                     };
-                    collect_identifiers(argument.get());
+                    collect_names(argument.get());
 
-                    String lambda_var = "_a";
-                    for (size_t suffix = 1; used_identifiers.contains(lambda_var); ++suffix)
-                        lambda_var = "_a" + std::to_string(suffix);
+                    size_t number = names_end;
+                    while (names.contains(number))
+                        ++number;
+                    String lambda_var = number == 0 ? "_a" : "_a" + std::to_string(number);
+                    names.erase(names.begin(), names.upper_bound(number));
 
                     /// `LIKE` / `SIMILAR TO` (and their variants) accept a trailing `ESCAPE 'char'`
                     /// clause after the array quantifier: `expr SIMILAR TO SOME(arr) ESCAPE '#'`.
@@ -4023,6 +4086,9 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                     auto lambda = makeASTLambda({lambda_var}, std::move(body));
                     const char * fn_name = some_kw ? "arrayExists" : "arrayAll";
                     function = makeASTFunction(fn_name, std::move(lambda), tmp);
+
+                    array_quantifier_lambda_index.emplace(function.get(), array_quantifier_lambdas.size());
+                    array_quantifier_lambdas.push_back({function, tmp, number + 1, std::move(names), pos->begin});
                 }
             }
 

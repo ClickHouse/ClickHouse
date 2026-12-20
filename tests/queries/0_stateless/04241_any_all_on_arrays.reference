@@ -62,3 +62,10 @@
 1
 1
 1
+SELECT arrayExists(lambda(tuple(_a2), (arrayAll(lambda(tuple(_a1), (arrayAll(lambda(tuple(_a), x < _a), y) + x) < _a1), y) + x) LIKE _a2), z)
+SELECT arrayAll(lambda(tuple(_a1), (arrayAll(lambda(tuple(_a), x < _a), f(arrayAll(lambda(tuple(_a), x < _a), y)))) < _a1), z)
+SELECT arrayExists(lambda(tuple(_a2), (arrayAll(lambda(tuple(_a), x < _a), y) AS _a1) < _a2), z)
+SELECT arrayExists(lambda(tuple(_a2), (arrayAll(lambda(tuple(_a), _a1 < _a), y)) < _a2), z)
+SELECT arrayAll(lambda(tuple(_a), (_a99999999999999999999999 + x) < _a), y)
+SELECT f(arrayAll(lambda(tuple(_a1), ((arrayAll(lambda(tuple(_a), (case + x) < _a), y) + case) + x) < _a1), y))
+1

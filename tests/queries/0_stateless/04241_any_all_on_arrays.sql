@@ -119,3 +119,13 @@ SELECT 1 IS NOT DISTINCT FROM SOME([NULL, 1]);    -- exists: 1 not distinct from
 -- The keyword form must stay equivalent to the explicit lambda form even with `NULL`.
 SELECT (NULL IS NOT DISTINCT FROM SOME([NULL, 1])) = arrayExists(_a -> NULL IS NOT DISTINCT FROM _a, [NULL, 1]);
 SELECT (1 IS DISTINCT FROM ALL([NULL])) = arrayAll(_a -> 1 IS DISTINCT FROM _a, [NULL]);
+
+-- Lambda names in chains and nested forms, and a long chain, which parses in linear time.
+SELECT formatQuerySingleLine('SELECT x < ALL(y) + x < ALL(y) + x LIKE SOME(z)');
+SELECT formatQuerySingleLine('SELECT (x < ALL(f(x < ALL(y)))) < ALL(z)');
+SELECT formatQuerySingleLine('SELECT ((x < ALL(y)) AS _a1) < SOME(z)');
+SELECT formatQuerySingleLine('SELECT (_a1 < ALL(y)) < SOME(z)');
+SELECT formatQuerySingleLine('SELECT (_a99999999999999999999999 + x) < ALL(y)');
+SELECT formatQuerySingleLine('SELECT f(case + x < ALL(y) + case + x < ALL(y))');
+SELECT (1 < ALL([2])) + (1 < ALL([2])) < ALL([3]);
+SELECT formatQuery('SELECT ' || repeat('x<ALL(y)+', 20000) || 'x'); -- { serverError TOO_DEEP_AST }
