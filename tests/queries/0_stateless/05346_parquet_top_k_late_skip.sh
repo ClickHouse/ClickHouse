@@ -96,6 +96,8 @@ ${CLICKHOUSE_CLIENT} --query "
 CACHE="max_threads = 1, max_parsing_threads = 2, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1,
     use_query_condition_cache_for_top_k = 1, query_plan_max_limit_for_top_k_optimization = 1000, use_columns_cache = 0"
 # Each attempt has its own predicate, so its own cache entry: the second read must use the entry the first one wrote.
+# The query condition cache is shared by the whole server, so the entry may be evicted or cleared by concurrent
+# queries before the second read: then the attempt is repeated, and the results of both reads are still compared.
 cached=""
 for a in $(seq 1 20); do
     query="SELECT k, v FROM t_05346 WHERE p = 1 AND v != ${a}000000 ORDER BY k LIMIT 3
@@ -103,7 +105,7 @@ for a in $(seq 1 20); do
     written=$(run_query "${query}")
     if [ "$(event ParquetTopKSkippedRowGroups)" -ge 38 ]; then
         cached="${written}; $(run_query "${query}"), cache hit: $(($(event QueryConditionCacheHits) > 0))"
-        break
+        [ "$(event QueryConditionCacheHits)" -gt 0 ] && break
     fi
 done
 echo "${cached:-no read skipped 38 row groups}"
