@@ -1,11 +1,11 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <exception>
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -15,11 +15,14 @@
 #include <Common/HyperLogLogCounter.h>
 #include <Common/PODArray.h>
 #include <Common/PartitionedRecordBuffer.h>
+#include <Common/assert_cast.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregation.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveDistinctKeyCounter.h>
+#include <Interpreters/AdaptiveAggregation/AdaptiveMissBatch.h>
 #include <Interpreters/AdaptiveAggregation/AdaptivePartitionLayout.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptivePartitionTails.h>
+#include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowArguments.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Interpreters/AdaptiveAggregation/StagedRecords.h>
 #include <Interpreters/AdaptiveAggregation/TopK/AdaptiveTopKNullKey.h>
@@ -53,11 +56,6 @@ constexpr size_t adaptive_staging_block_buckets = 16;
 /// Fixed-width arguments are gathered column by column into bounded batches of staged records, so
 /// width and nullability are dispatched once per field while the destination rows remain in cache.
 constexpr size_t adaptive_argument_staging_batch_rows = 1024;
-/// A batch of misses that keeps the bytes of its keys (see `AdaptiveMissBatch`) is staged once it holds this many of
-/// them, in the middle of the block if need be. The serialized methods serialize row by row when the keys of a block are
-/// large, so the kept keys of a whole block could take as much memory as its records. Bounded, they are a small scratch
-/// per producer, which the writer reads back from the cache.
-constexpr size_t adaptive_miss_batch_max_key_bytes = 256 << 10;
 /// Fixed lookahead of the drain's hash prefetch.
 constexpr size_t adaptive_drain_prefetch_look_ahead = 16;
 /// How much of the next range a walk over staged records requests into L2 as it enters a range: a page,
@@ -82,7 +80,22 @@ constexpr size_t adaptive_spill_min_buffer_bytes = 4 << 10;
 /// The merge takes a bucket's partitions in units of about this many records and source cells each, so a unit's
 /// table, grown to hold them, stays in the cache while the unit is drained and converted; a bucket smaller than a
 /// unit is merged as one, which spares a small bucket the fixed cost of every further unit.
+/// A claim of the bucket merge takes as many consecutive buckets as give it about one unit (see
+/// `Aggregator::adaptiveMergeBucketsPerClaim`).
 constexpr size_t adaptive_merge_unit_records = 16'384;
+/// A claim of the bucket merge takes half a unit with at most this many merge threads: few threads merge
+/// more records each, into a table that grows with the claim, and measurements showed half a unit faster.
+constexpr size_t adaptive_merge_few_threads = 4;
+/// A claim of the bucket merge holds its keys and states until it converts them, in table order, to its
+/// chunk: the claims merging at once hold that much memory, and the conversion and every reader of a result
+/// of states walk the claim's arena. So a claim takes at most this many bytes of keys and states:
+/// measurements showed the readers of states as fast with this bound as with one bucket per claim.
+constexpr size_t adaptive_merge_claim_bytes = 512 << 10;
+/// A block of the output of the bucket merge holds `max_block_size` rows or this many bytes, whichever comes
+/// first, the memory by which the merge by partitions bounds its chunks too (see `planPartitionMerge`). A
+/// unit converts into chunks of at most a block, and a merge source joins smaller chunks into blocks (see
+/// `AdaptiveClaimChunkSquashing`).
+constexpr size_t adaptive_merge_block_bytes = 4 << 20;
 /// Once the merge ends, what the producers left is freed in parallel jobs of this many producers each (see
 /// `Aggregator::releaseAdaptiveMergeSources`). Freeing a producer's table, cell index, arenas, staging buffer and
 /// count bins takes about twenty microseconds, as waking a thread of the pool does, so fewer producers do not pay
@@ -182,8 +195,10 @@ struct AdaptiveAggregationSession
     {
     }
 
-    /// Maps a merge claim to its bucket, ordered by pruning bounds when pruning is enabled.
-    UInt32 bucketToMerge(UInt32 claim) const;
+    /// Maps a merge claim to the first of the `buckets_per_claim` consecutive buckets that it merges: claim
+    /// `n` starts at bucket `n * buckets_per_claim`. Under the pruning, whose claims take one bucket each,
+    /// claim `n` takes the `n`-th bucket of the order of the pruning bounds.
+    UInt32 bucketToMerge(UInt32 claim, UInt32 buckets_per_claim) const;
 
     /// Whether some producer froze. Read after the finish barrier.
     bool engaged() const { return frozen_producers > 0; }
@@ -262,8 +277,13 @@ struct AdaptiveAggregationSession
     size_t frozen_producers = 0;
     size_t thawed_producers = 0;
 
-    /// The cells of the producers' tables, published under the same mutex.
+    /// The cells of the producers' tables and the used bytes of their arenas, and their staged records and
+    /// the bytes of those, published under the same mutex. The bucket merge sizes its claims by them (see
+    /// `Aggregator::adaptiveMergeBucketsPerClaim`).
     size_t table_cells = 0;
+    size_t table_arena_bytes = 0;
+    size_t staged_records = 0;
+    size_t staged_record_bytes = 0;
 
     /// A rank that `bucket_top_k` groups of a descending top-K are known to reach, the floor that the merge's
     /// threshold starts from (see `AdaptiveTopKThreshold`): the largest of the producers' floors, each the threshold
@@ -327,11 +347,13 @@ struct AdaptiveAggregationSession
 /// One adaptive merge task, which merges a sequence of buckets one at a time (see
 /// `Aggregator::mergeAndConvertAdaptiveBucket`). It keeps the bucket it merged last, whose table it takes over for the
 /// next one, and its working memory, so the units of its buckets do not allocate it again: the places of a unit's
-/// merge and the source slots whose states merge into them, the places, pointers and ranges of a partition's records,
-/// and for a count-first unit the hashes of its best groups and the counts an ascending selection keeps.
+/// merge and the source slots whose states merge into them, the places, pointers and ranges of a partition's records
+/// and the indexes of the records that carry slot fields, and for a count-first unit the hashes of its best groups and
+/// the counts an ascending selection keeps.
 struct AdaptiveMergeTask
 {
-    /// The bucket the task merged last, or -1 before its first.
+    /// The first bucket of the run of buckets that the task merged last, whose slot holds the task's table,
+    /// or -1 before its first.
     Int32 previous_bucket = -1;
 
 
@@ -343,174 +365,10 @@ struct AdaptiveMergeTask
     AggregateDataPtrs merge_group;
     PaddedPODArray<AggregateDataPtr> record_places;
     RowPointers records;
+    PaddedPODArray<UInt32> diverged_records;
     AdaptiveRecordRanges ranges;
     std::vector<std::pair<UInt64, UInt64>> best_counts_and_hashes;
     PaddedPODArray<UInt64> best_hashes;
-};
-
-/// What `Aggregator::appendDelayedRecords` staged for a batch, for the accounting of the batch (see
-/// `Aggregator::accountStagedBatch`): the bytes of the keys, and the bytes of the whole records as the buffer
-/// holds them.
-struct AdaptiveStagedBytes
-{
-    size_t key_bytes = 0;
-    size_t record_bytes = 0;
-};
-
-/// The misses of a frozen producer's current block, or of a part of it, one descriptor per delayed record in
-/// staging order: the routing hash, the source row of the record's arguments, the multiplicity of a record
-/// that stands for several rows, and the key. The misses are added in row order. A descriptor stands for the
-/// misses of its key that combined into it as the tail of its partition (see `AdaptivePartitionTails`): a
-/// count record counts them, and the record of a row selection takes the best of their rows (see
-/// `AdaptiveRowSelection`), so its source row moves forward to a later row. The source rows are therefore
-/// distinct, but they ascend only until a source row moves. A batch has a multiplicity for every record or
-/// for none: it is filled by `add` while it has none and by `addCount` once it has them, from its first
-/// record or from `materializeMultiplicities` on. A string-like key is kept as its size, and the writer
-/// reads its bytes from the key state, which holds them for the whole block. When the state
-/// does not, as with the serialized methods that serialize row by row, the kernel keeps the bytes as well,
-/// one key after another, and once for all the records of a constant key: building the key again would
-/// serialize it a second time. The kernel stages such a batch whenever the kept bytes reach
-/// `adaptive_miss_batch_max_key_bytes`. A fixed-width key is kept as its value, which the kernel has at hand,
-/// while reading it back from the key columns would pack it a second time. A key of fixed-width values and a
-/// string is kept as its size, `sizeof(Keys)` plus the size of the string, from which the record format takes
-/// the size it stores, and the writer reads both parts from the key state. The arrays are cleared after every
-/// staging but keep their capacity.
-class AdaptiveMissBatch
-{
-public:
-    /// Adds the miss of `row`, with the bytes of a string-like key if `keep_key_bytes`. The row follows every
-    /// row that the batch took.
-    template <typename RecordKey, typename Key>
-    ALWAYS_INLINE void add(UInt32 row, UInt64 hash, const Key & key, bool keep_key_bytes)
-    {
-        chassert(source_rows.empty() || source_rows.back() < row);
-        chassert(multiplicities.empty());
-        source_rows.push_back(row);
-        hashes.push_back(hash);
-        addKey<RecordKey>(key, keep_key_bytes);
-    }
-
-    /// Adds a record of the key of `row` that stands for `multiplicity` rows, a count record or the record of
-    /// a row selection that counts rows, with the bytes of a string-like key if `keep_key_bytes`. A
-    /// fixed-width key stages no size: the writer substitutes the compile-time constant, so the hot staging
-    /// loop skips a dead store per record.
-    template <typename RecordKey, typename Key>
-    ALWAYS_INLINE void addCount(UInt32 row, UInt64 hash, const Key & key, UInt32 multiplicity, bool keep_key_bytes)
-    {
-        chassert(source_rows.empty() || source_rows.back() < row);
-        chassert(multiplicities.size() == source_rows.size());
-        hashes.push_back(hash);
-        multiplicities.push_back(multiplicity);
-        addKey<RecordKey>(key, keep_key_bytes);
-        source_rows.push_back(row);
-    }
-
-    /// The multiplicity of record `i` of a batch that has multiplicities, which grows by the rows that
-    /// combine into the record. The reference is valid until the next `addCount`.
-    ALWAYS_INLINE UInt32 & multiplicityOf(size_t i) { return multiplicities[i]; }
-
-    /// Whether the records of the batch carry multiplicities. The records of a row selection that counts
-    /// rows may go without while each stands for one row (see `AdaptiveRunCombiner`), and the writer then
-    /// gives each the multiplicity 1.
-    [[nodiscard]] bool hasMultiplicities() const { return !multiplicities.empty(); }
-
-    /// Gives the records of the batch, all added by `add`, the multiplicity 1, before the first of them
-    /// takes another row.
-    void materializeMultiplicities()
-    {
-        chassert(multiplicities.empty());
-        multiplicities.resize_fill(size(), 1);
-    }
-
-    /// Moves the arguments of record `i` to `row`, a better row of its key under a row selection (see
-    /// `AdaptiveRowSelection`). The row is the kernel's current one, so it follows every row that the batch
-    /// took.
-    ALWAYS_INLINE void setSourceRow(size_t i, UInt32 row)
-    {
-        chassert(row > source_rows[i]);
-        source_rows[i] = row;
-    }
-
-    /// Notes that a record of the batch replaces a record of an earlier batch, of `staged` bytes, which a
-    /// better row of its key rolled back (see `AdaptivePartitionTails`). The accounting counts the staged
-    /// records net of them.
-    ALWAYS_INLINE void addReplaced(const AdaptiveStagedBytes & staged)
-    {
-        ++replaced_records;
-        replaced.key_bytes += staged.key_bytes;
-        replaced.record_bytes += staged.record_bytes;
-    }
-    [[nodiscard]] size_t replacedRecords() const { return replaced_records; }
-    [[nodiscard]] const AdaptiveStagedBytes & replacedBytes() const { return replaced; }
-
-    /// Marks the block's keys as constant, before the misses are added: their columns hold a single row, from which every
-    /// key is read, while the arguments of each record stay at its source row. The records then share the kept bytes of
-    /// the key.
-    void setKeysConst()
-    {
-        chassert(empty());
-        keys_are_const = true;
-    }
-    [[nodiscard]] bool keysAreConst() const { return keys_are_const; }
-
-    [[nodiscard]] size_t size() const { return hashes.size(); }
-    [[nodiscard]] bool empty() const { return hashes.empty(); }
-
-    /// The descriptors, read-only, for the writer and the accounting of the batch. The keys are the sizes of string-like
-    /// keys with the bytes the kernel kept, one key after another, or the raw bytes of one fixed-width key per record.
-    [[nodiscard]] const PaddedPODArray<UInt32> & getSourceRows() const { return source_rows; }
-    [[nodiscard]] const PaddedPODArray<UInt64> & getHashes() const { return hashes; }
-    [[nodiscard]] const PaddedPODArray<UInt64> & getKeySizes() const { return key_sizes; }
-    [[nodiscard]] const PaddedPODArray<char> & getKeys() const { return keys; }
-    [[nodiscard]] const PaddedPODArray<UInt32> & getMultiplicities() const { return multiplicities; }
-
-    void clear()
-    {
-        source_rows.clear();
-        hashes.clear();
-        key_sizes.clear();
-        keys.clear();
-        multiplicities.clear();
-        keys_are_const = false;
-        replaced_records = 0;
-        replaced = {};
-    }
-
-private:
-    template <typename RecordKey, typename Key>
-    ALWAYS_INLINE void addKey(const Key & key, [[maybe_unused]] bool keep_key_bytes)
-    {
-        if constexpr (is_keys_and_packed_string<RecordKey>)
-        {
-            /// The state reads the packed values and the string in place, so the batch keeps only the size of
-            /// the key, which the record format turns into the size it stores (see
-            /// `StagedKeysAndPackedStringKey`).
-            key_sizes.push_back(sizeof(key.keys) + static_cast<std::string_view>(key.str).size());
-        }
-        else if constexpr (adaptive_key_stages_bytes<RecordKey>)
-        {
-            const auto bytes = static_cast<std::string_view>(key);
-            /// The records of a constant key share the bytes kept for the first of them.
-            if (keep_key_bytes && (!keys_are_const || key_sizes.empty()))
-                keys.insert(bytes.data(), bytes.data() + bytes.size());
-            key_sizes.push_back(bytes.size());
-        }
-        else
-        {
-            const RecordKey staged = key;
-            const char * bytes = reinterpret_cast<const char *>(&staged);
-            keys.insert(bytes, bytes + sizeof(staged));
-        }
-    }
-
-    PaddedPODArray<UInt32> source_rows;
-    PaddedPODArray<UInt64> hashes;
-    PaddedPODArray<UInt64> key_sizes;
-    PaddedPODArray<char> keys;
-    PaddedPODArray<UInt32> multiplicities;
-    bool keys_are_const = false;
-    size_t replaced_records = 0;
-    AdaptiveStagedBytes replaced;
 };
 
 /// Whether `Method` keeps the NULL key in a slot of its own outside the cells of its table (see
@@ -525,6 +383,9 @@ struct AdaptiveLocalProbes
 {
     size_t hits = 0;
     size_t null_rows = 0;
+    /// The missed rows that repeat the previous row in the key and the compared arguments, which the probe
+    /// left out of the stager (see `FrozenTableProbe::probeRows`).
+    size_t collapsed = 0;
 };
 
 /// Per-transform context of the adaptive aggregation: the thread's lifecycle phase and its
@@ -673,18 +534,45 @@ struct AdaptiveAggregationProducer
     std::unique_ptr<PartitionedRecordBuffer> partitions;
     /// Memory that the staged records in `partitions` take.
     [[nodiscard]] size_t stagedBytes() const { return partitions ? partitions->allocatedChunkBytes() : 0; }
-    /// The producer's staged records, including those already written to disk, for the merge-work estimate.
+    /// The producer's staged records and their bytes as the buffer holds them, including those written to
+    /// disk. The records count in the merge-work estimate, and both size the claims of the bucket merge (see
+    /// `Aggregator::adaptiveMergeBucketsPerClaim`).
     size_t total_staged_records = 0;
+    size_t total_staged_record_bytes = 0;
 
     /// The current block's misses.
     AdaptiveMissBatch misses;
+    /// The ranks of the current block's rows in each ordering column of the aggregation's row selection,
+    /// filled as far as the kernel asks for them (see `AdaptiveRowSelectionRanks`).
+    std::array<AdaptiveRowSelectionRanks, adaptive_max_ordering_groups> ordering_ranks;
+    /// The compared arguments of the current block's rows under the aggregation's row selection (see
+    /// `AdaptiveRowArguments`). The tails keep a pointer to them, so they come first.
+    AdaptiveRowArguments row_arguments;
     /// The tails of the producer's partitions, into which the misses of a key-only, count or row-selection
-    /// aggregation combine (see `AdaptivePartitionTails`). The first frozen block of a phase creates them,
-    /// and they are dropped with the records they point into.
+    /// aggregation combine (see `AdaptivePartitionTails`). The first frozen block of a phase creates them
+    /// (see `getOrCreateTails`). They go at the next freeze, and with the records they point into when the
+    /// producer spills or hands over `partitions`.
     std::unique_ptr<IAdaptivePartitionTails> tails;
-    /// The ranks of the current block's rows under the aggregation's row selection, filled as far as the
-    /// kernel asks for them (see `AdaptiveRowSelectionRanks`).
-    AdaptiveRowSelectionRanks row_selection_ranks;
+
+    /// The tails, typed by `RecordKey`, the record key of the aggregation, which the first call of a frozen
+    /// phase creates. `compares_arguments` tells that a miss combines only into a record whose rows it
+    /// repeats in `row_arguments`, and `ordering_groups` is the number of ordering groups of the row selection
+    /// (see `AdaptivePartitionTails`). The caller guarantees that the producer is frozen.
+    template <typename RecordKey>
+    AdaptivePartitionTails<RecordKey> & getOrCreateTails(bool compares_arguments, size_t ordering_groups)
+    {
+        if (!tails)
+            tails = std::make_unique<AdaptivePartitionTails<RecordKey>>(
+                session->layout, *partitions, compares_arguments ? &row_arguments : nullptr, ordering_groups);
+        return assert_cast<AdaptivePartitionTails<RecordKey> &>(*tails);
+    }
+
+    /// The tails, typed by `RecordKey`, or null when the producer has none.
+    template <typename RecordKey>
+    AdaptivePartitionTails<RecordKey> * tryGetTails()
+    {
+        return tails ? &assert_cast<AdaptivePartitionTails<RecordKey> &>(*tails) : nullptr;
+    }
 
     /// The producer's count bins when the aggregation prunes by the top-K, allocated by the first freeze and handed
     /// over at the finish.

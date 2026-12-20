@@ -1,0 +1,174 @@
+---
+title: 'Как проверить, были ли вставки дедуплицированы'
+sidebarTitle: 'Проверка дедупликации вставок'
+slug: /resources/support-center/knowledge-base/monitoring-debugging/check-insert-deduplication
+description: 'Поиск вставок, которые ClickHouse пропустил как дубликаты: событие DuplicatedInsertedBlocks в system.query_log и записи INSERT_WAS_DEDUPLICATED в system.part_log.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Ingestion', 'System Tables', 'Troubleshooting']
+keywords: ['дедупликация вставок', 'DuplicatedInsertedBlocks', 'INSERT_WAS_DEDUPLICATED', 'system.part_log', 'system.query_log', 'отсутствующие строки']
+---
+
+Если `INSERT` повторяет блок данных, который таблица уже получила, ClickHouse пропускает этот блок, но всё равно сообщает об успешном выполнении — так повторная вставка не создаёт дубликатов. Если после успешной вставки часть строк, судя по всему, отсутствует, проверьте, не была ли вставка дедуплицирована:
+
+* на уровне запроса: событие профилирования `DuplicatedInsertedBlocks` в [`system.query_log`](/ru/reference/system-tables/query_log) больше нуля;
+* на уровне таблицы: в [`system.part_log`](/ru/reference/system-tables/part_log) есть запись `NewPart` с ошибкой `INSERT_WAS_DEDUPLICATED`.
+
+Асинхронные вставки дедуплицируются при сбросе буфера на диск и фиксируются иначе: см. раздел [Асинхронные вставки](#asynchronous-inserts).
+
+## Пример {#example}
+
+Таблицы `Replicated*MergeTree` по умолчанию ведут журнал дедупликации. Обычная таблица `MergeTree` делает это, только если задана настройка [`non_replicated_deduplication_window`](/ru/reference/settings/merge-tree-settings/other#non_replicated_deduplication_window). Именно она используется в этом примере, чтобы он оставался автономным. В пример также включено materialized view, чтобы показать, что дедупликация выполняется и для его целевой таблицы. Для вставок отключён `async_insert`, чтобы каждая из них была записана отдельным запросом:
+
+```sql
+CREATE TABLE events
+(
+    id UInt64,
+    message String
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS non_replicated_deduplication_window = 100;
+
+CREATE TABLE events_per_message
+(
+    message String,
+    events UInt64
+)
+ENGINE = SummingMergeTree
+ORDER BY message
+SETTINGS non_replicated_deduplication_window = 100;
+
+CREATE MATERIALIZED VIEW events_mv TO events_per_message AS
+SELECT
+    message,
+    count() AS events
+FROM events
+GROUP BY message;
+
+INSERT INTO events SETTINGS async_insert = 0 VALUES (1, 'first'), (2, 'second');
+INSERT INTO events SETTINGS async_insert = 0 VALUES (1, 'first'), (2, 'second');
+INSERT INTO events SETTINGS async_insert = 0 VALUES (3, 'third');
+
+SELECT count() FROM events;
+```
+
+```text
+   ┌─count()─┐
+1. │       3 │
+   └─────────┘
+```
+
+Все три вставки выполнены успешно, но в таблице три строки, а не пять: вторая вставка повторяла первую и была пропущена.
+
+## Поиск дедуплицированных вставок в журнале запросов {#find-deduplicated-inserts-in-the-query-log}
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    query,
+    written_rows,
+    ProfileEvents['DuplicatedInsertedBlocks'] AS duplicated_blocks
+FROM system.query_log
+WHERE type = 'QueryFinish'
+    AND query_kind = 'Insert'
+    AND has(tables, 'default.events')
+    AND event_time >= now() - INTERVAL 10 MINUTE
+ORDER BY event_time_microseconds;
+```
+
+```text
+   ┌─query────────────────────────────────────────────────┬─written_rows─┬─duplicated_blocks─┐
+1. │ INSERT INTO events SETTINGS async_insert = 0 VALUES  │            4 │                 0 │
+2. │ INSERT INTO events SETTINGS async_insert = 0 VALUES  │            4 │                 4 │
+3. │ INSERT INTO events SETTINGS async_insert = 0 VALUES  │            2 │                 0 │
+   └──────────────────────────────────────────────────────┴──────────────┴───────────────────┘
+```
+
+Ненулевое значение `duplicated_blocks` указывает на вставку, в которой был пропущен хотя бы один блок — в самой таблице или в целевой таблице materialized view. Рассматривайте это значение как флаг, а не как точное количество блоков. `written_rows` здесь не поможет: этот показатель учитывает все строки, которые запрос отправил в таблицы, независимо от того, были ли они сохранены.
+
+## Поиск затронутых таблиц в журнале частей {#find-the-affected-tables-in-the-part-log}
+
+Каждая часть, созданная при вставке, регистрируется в `system.part_log` как событие `NewPart`. Блок, пропущенный как дубликат, тоже регистрируется — с ошибкой `INSERT_WAS_DEDUPLICATED` (код 389):
+
+```sql
+SELECT
+    database,
+    table,
+    countIf(error = 0) AS new_parts,
+    countIf(errorCodeToName(error) = 'INSERT_WAS_DEDUPLICATED') AS deduplicated_blocks
+FROM system.part_log
+WHERE event_type = 'NewPart'
+    AND event_time >= now() - INTERVAL 10 MINUTE
+GROUP BY
+    database,
+    table
+ORDER BY
+    database,
+    table;
+```
+
+```text
+   ┌─database─┬─table──────────────┬─new_parts─┬─deduplicated_blocks─┐
+1. │ default  │ events             │         2 │                   1 │
+2. │ default  │ events_per_message │         2 │                   1 │
+   └──────────┴────────────────────┴───────────┴─────────────────────┘
+```
+
+`system.part_log` также содержит `query_id` вставки, поэтому эту таблицу можно соединить через JOIN с `system.query_log` и посмотреть, какой запрос был дедуплицирован и в какой таблице:
+
+```sql
+SELECT
+    q.query,
+    p.table,
+    errorCodeToName(p.error) AS result
+FROM system.part_log AS p
+INNER JOIN system.query_log AS q ON q.query_id = p.query_id
+WHERE p.event_type = 'NewPart'
+    AND q.type = 'QueryFinish'
+    AND p.event_time >= now() - INTERVAL 10 MINUTE
+ORDER BY
+    p.event_time_microseconds,
+    p.table;
+```
+
+```text
+   ┌─query────────────────────────────────────────────────┬─table──────────────┬─result──────────────────┐
+1. │ INSERT INTO events SETTINGS async_insert = 0 VALUES  │ events             │ OK                      │
+2. │ INSERT INTO events SETTINGS async_insert = 0 VALUES  │ events_per_message │ OK                      │
+3. │ INSERT INTO events SETTINGS async_insert = 0 VALUES  │ events             │ INSERT_WAS_DEDUPLICATED │
+4. │ INSERT INTO events SETTINGS async_insert = 0 VALUES  │ events_per_message │ INSERT_WAS_DEDUPLICATED │
+5. │ INSERT INTO events SETTINGS async_insert = 0 VALUES  │ events             │ OK                      │
+6. │ INSERT INTO events SETTINGS async_insert = 0 VALUES  │ events_per_message │ OK                      │
+   └──────────────────────────────────────────────────────┴────────────────────┴─────────────────────────┘
+```
+
+Журнал сервера содержит ту же информацию в текстовом виде. Для non-replicated таблицы сообщение выглядит как `Block with ID ... already exists as part ...; ignoring it`, а для реплицируемой таблицы — `Block with ID ... already exists locally as part ...; ignoring it.` или `... already exists on other replicas as part ...; ignoring it.`; оба сообщения записываются с уровнем `Information`. Найти их можно в [`system.text_log`](/ru/reference/system-tables/text_log) по условию `message LIKE 'Block with ID%ignoring it%'`.
+
+## Асинхронные вставки {#asynchronous-inserts}
+
+При `async_insert = 1` (значение по умолчанию начиная с ClickHouse 26.2) данные нескольких запросов `INSERT` накапливаются в буфере и записываются отдельной операцией сброса на диск. Дедупликация выполняется во время сброса, поэтому она отражается в записи о сбросе в `system.query_log` (`query_kind = 'AsyncInsertFlush'`), а не в записях запросов `INSERT`, где `DuplicatedInsertedBlocks` остаётся равным нулю. Её учитывают два события:
+
+* `SelfDuplicatedAsyncInserts`: вставки, повторяющие другую вставку в рамках того же сброса;
+* `DuplicatedAsyncInserts`: вставки, повторяющие данные, которые уже поступили в таблицу до сброса.
+
+```sql
+SELECT
+    event_time,
+    ProfileEvents['SelfDuplicatedAsyncInserts'] AS duplicates_within_flush,
+    ProfileEvents['DuplicatedAsyncInserts'] AS duplicates_of_earlier_inserts
+FROM system.query_log
+WHERE type = 'QueryFinish'
+    AND query_kind = 'AsyncInsertFlush'
+    AND has(tables, 'default.events')
+    AND event_time >= now() - INTERVAL 10 MINUTE
+    AND (duplicates_within_flush > 0 OR duplicates_of_earlier_inserts > 0)
+ORDER BY event_time_microseconds;
+```
+
+`system.part_log` отражает только один случай: сброс на диск, при котором все вставки повторяли ранее записанные данные, фиксируется с `INSERT_WAS_DEDUPLICATED`, как показано выше. Сброс на диск, при котором часть вставок была отброшена как дубликаты, а остальные записаны, отображается как обычная запись `NewPart` без ошибки, поэтому для асинхронных вставок проверяйте оба события. См. раздел [Дедупликация для асинхронных вставок](/ru/concepts/features/operations/insert/deduplicating-inserts-on-retries#deduplication-for-asynchronous-inserts).
+
+## Если дедупликация не нужна {#if-the-deduplication-is-not-wanted}
+
+Дедупликация сравнивает вставляемые блоки целиком, поэтому она срабатывает и тогда, когда вы намеренно вставляете одни и те же данные дважды, например в тесте. Чтобы намеренно вставить идентичные данные, задайте для каждой вставки свой [`insert_deduplication_token`](/ru/reference/settings/session-settings/insert#insert_deduplication_token) или отключите дедупликацию для запроса с помощью [`deduplicate_insert = 'disable'`](/ru/reference/settings/session-settings/deduplicate-insert#deduplicate_insert). О том, как идентифицируются блоки, как долго они запоминаются и как в этом участвуют materialized view, рассказывается в разделе [Дедупликация вставок при повторных попытках](/ru/concepts/features/operations/insert/deduplicating-inserts-on-retries).

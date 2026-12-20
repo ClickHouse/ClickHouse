@@ -13,9 +13,7 @@ doc_type: 'guide'
 
 まず、テーブルを [Google のオブジェクトストレージ (GCS) ](https://cloud.google.com/storage) にエクスポートし、その後そのデータを [ClickHouse Cloud](https://clickhouse.com/cloud) にインポートします。BigQuery から ClickHouse に移行する各テーブルについて、この手順を繰り返す必要があります。
 
-<div id="how-long-will-exporting-data-to-clickhouse-take">
-  ## ClickHouse へのデータのエクスポートにはどれくらい時間がかかりますか？
-</div>
+## ClickHouse へのデータのエクスポートにはどれくらい時間がかかりますか？ {#how-long-will-exporting-data-to-clickhouse-take}
 
 BigQuery から ClickHouse へのデータのエクスポートにかかる時間は、データセットのサイズによって異なります。目安として、このガイドを使用して BigQuery から ClickHouse に [4TB の一般公開 Ethereum データセット](https://cloud.google.com/blog/products/data-analytics/ethereum-bigquery-public-dataset-smart-contract-analytics) をエクスポートする場合、約 1 時間かかります。
 
@@ -70,10 +68,6 @@ BigQuery から ClickHouse へのデータのエクスポートにかかる時�
     まず、ClickHouse で[テーブルを作成](/ja/reference/statements/create/table)する必要があります。
 
     ```sql
-    -- If your BigQuery table contains a column of type STRUCT, you must enable this setting
-    -- to map that column to a ClickHouse column of type Nested
-    SET input_format_parquet_import_nested = 1;
-
     CREATE TABLE default.mytable
     (
             `timestamp` DateTime64(6),
@@ -82,6 +76,10 @@ BigQuery から ClickHouse へのデータのエクスポートにかかる時�
     ENGINE = MergeTree
     ORDER BY (timestamp);
     ```
+
+    <Note>
+      バージョン 21.9 から 23.7 では、BigQuery の `ARRAY<STRUCT>` カラムのような構造体の配列を `Nested` カラムに読み込めるようにするため、挿入の前に `SET input_format_parquet_import_nested = 1;` を実行してください。
+    </Note>
 
     テーブルを作成したら、クラスター内に ClickHouse レプリカが複数ある場合は、エクスポートを高速化するために設定 `parallel_distributed_insert_select` を有効にします。ClickHouse ノードが 1 つしかない場合は、この手順は省略できます。
 
@@ -128,9 +126,7 @@ BigQuery から ClickHouse へのデータのエクスポートにかかる時�
   </Step>
 </Steps>
 
-<div id="further-reading-and-support">
-  ## 参考資料とサポート
-</div>
+## 参考資料とサポート {#further-reading-and-support}
 
 このガイドに加えて、[ClickHouse を使って BigQuery を高速化する方法と増分インポートへの対応方法](https://clickhouse.com/blog/clickhouse-bigquery-migrating-data-for-realtime-queries)を紹介したブログ記事も併せてご覧になることをおすすめします。
 
