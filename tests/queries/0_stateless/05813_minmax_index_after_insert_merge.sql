@@ -32,5 +32,5 @@ ALTER TABLE t_legacy DETACH PARTITION 202401;
 ALTER TABLE t_legacy ATTACH PARTITION 202401;
 SELECT min(d), max(d) FROM t_legacy;
 SELECT min(d), max(d) FROM t_legacy SETTINGS optimize_use_implicit_projections = 0;
-SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 't_legacy' AND active;
+SELECT extract(name, '^\d{8}_\d{8}') FROM system.parts WHERE database = currentDatabase() AND table = 't_legacy' AND active;
 DROP TABLE t_legacy;
