@@ -291,6 +291,9 @@ void VortexBlockInputFormat::driveQueue(FFI_VortexTaskQueue queue) noexcept
 void VortexBlockInputFormat::exportBlock(const FFI_VortexColumnView & view, DeliveredSplit & split)
 {
     const size_t num_rows = view.rows;
+    /// A chunk with no rows and no columns would end the read.
+    if (num_rows == 0)
+        return;
     auto decoded = exportVortexColumns(view, *scan_schema, format_settings, requested_types);
 
     ColumnPtr row_index;
