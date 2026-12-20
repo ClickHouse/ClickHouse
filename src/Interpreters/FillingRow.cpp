@@ -116,8 +116,6 @@ std::pair<Field, Field> fillRepresentableRangeOfColumnType(const IDataType & typ
                 return {Field(static_cast<UInt128>(0)), Field(std::numeric_limits<UInt128>::max())};
             case TypeIndex::UInt256:
                 return {Field(static_cast<UInt256>(0)), Field(std::numeric_limits<UInt256>::max())};
-            case TypeIndex::UInt512:
-                return {Field(static_cast<UInt512>(0)), Field(std::numeric_limits<UInt512>::max())};
             case TypeIndex::Int8:
                 return {Field(static_cast<Int64>(std::numeric_limits<Int8>::min())), Field(static_cast<Int64>(std::numeric_limits<Int8>::max()))};
             case TypeIndex::Int16:
@@ -130,8 +128,6 @@ std::pair<Field, Field> fillRepresentableRangeOfColumnType(const IDataType & typ
                 return {Field(std::numeric_limits<Int128>::min()), Field(std::numeric_limits<Int128>::max())};
             case TypeIndex::Int256:
                 return {Field(std::numeric_limits<Int256>::min()), Field(std::numeric_limits<Int256>::max())};
-            case TypeIndex::Int512:
-                return {Field(std::numeric_limits<Int512>::min()), Field(std::numeric_limits<Int512>::max())};
             default:
                 break;
         }
@@ -306,38 +302,6 @@ void FillingRow::checkFillingTowardsConstraintFitsColumnType(size_t i)
         checkGeneratedValueFitsColumnType(next_value, i);
 }
 
-bool FillingRow::resetKeysAfter(size_t pos, const FillingRow & next_original_row)
-{
-    bool is_less = false;
-    for (size_t i = pos + 1; i < size(); ++i)
-    {
-        const auto & descr = getFillDescription(i);
-        if (!descr.fill_from.isNull())
-            row[i] = descr.fill_from;
-        else
-            row[i] = next_original_row[i];
-
-        is_less |= (
-            (next_original_row[i].isNull() || less(row[i], next_original_row[i], getDirection(i))) &&
-            (constraints[i].isNull() || less(row[i], constraints[i], getDirection(i)))
-        );
-    }
-
-    /// The first differing later key decides, except for NULL and NaN: `less` does not order them as the sort does.
-    for (size_t i = 0; i < size(); ++i)
-    {
-        if (equals(row[i], next_original_row[i]))
-            continue;
-
-        if (i < pos || row[i].isNaN() || next_original_row[i].isNull() || next_original_row[i].isNaN())
-            return is_less;
-
-        return is_less && less(row[i], next_original_row[i], getDirection(i));
-    }
-
-    return false;
-}
-
 bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
 {
 
@@ -362,8 +326,10 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
     if (pos == row_size)
         return false;
 
-    /// `less` orders NaN above every value, which is its sort position only for `nulls_direction == 1`.
-    if (next_original_row[pos].isNaN() && sort_description[pos].nulls_direction != 1)
+    if (row[pos].isNaN() || row[pos].isInf())
+        return false;
+
+    if (next_original_row[pos].isNaN() || next_original_row[pos].isInf())
         return false;
 
     if (!next_original_row[pos].isNull() && less(next_original_row[pos], row[pos], getDirection(pos)))
@@ -432,14 +398,6 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
         return true;
     }
 
-    /// Stepping never starts from or reaches a non-finite value, so it stops here unless a border comes before the next value.
-    if (row[pos].isNaN() || row[pos].isInf())
-        return false;
-
-    if ((next_original_row[pos].isNaN() || next_original_row[pos].isInf())
-        && (constraints[pos].isNull() || !less(constraints[pos], next_original_row[pos], getDirection(pos))))
-        return false;
-
     auto next_value = row[pos];
     getFillDescription(pos).step_func(next_value, 1);
 
@@ -469,7 +427,20 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
     row[pos] = next_value;
     if (equals(row[pos], next_original_row[pos]))
     {
-        bool is_less = resetKeysAfter(pos, next_original_row);
+        bool is_less = false;
+        for (size_t i = pos + 1; i < row_size; ++i)
+        {
+            const auto & descr = getFillDescription(i);
+            if (!descr.fill_from.isNull())
+                row[i] = descr.fill_from;
+            else
+                row[i] = next_original_row[i];
+
+            is_less |= (
+                (next_original_row[i].isNull() || less(row[i], next_original_row[i], getDirection(i))) &&
+                (constraints[i].isNull() || less(row[i], constraints[i], getDirection(i)))
+            );
+        }
 
         value_changed = true;
         return is_less;
@@ -493,24 +464,26 @@ bool FillingRow::shift(const FillingRow & next_original_row, bool& value_changed
         if (less(next_original_row[pos], row[pos], getDirection(pos)))
             return false;
 
-        /// No step reaches a non-finite value: put the cursor on it, `next` never steps from there. The later keys are
-        /// unset, so the cursor neither sorts after the row (as their `TO` would) nor fills them.
-        if (next_original_row[pos].isNaN() || next_original_row[pos].isInf())
-        {
-            row[pos] = next_original_row[pos];
-            for (size_t i = pos + 1; i < size(); ++i)
-                row[i] = Field{};
-            value_changed = false;
-            return false;
-        }
-
         Field next_value = doLongJump(getFillDescription(pos), pos, next_original_row[pos]);
 
         row[pos] = std::move(next_value);
 
         if (equals(row[pos], next_original_row[pos]))
         {
-            bool is_less = resetKeysAfter(pos, next_original_row);
+            bool is_less = false;
+            for (size_t i = pos + 1; i < size(); ++i)
+            {
+                const auto & descr = getFillDescription(i);
+                if (!descr.fill_from.isNull())
+                    row[i] = descr.fill_from;
+                else
+                    row[i] = next_original_row[i];
+
+                is_less |= (
+                    (next_original_row[i].isNull() || less(row[i], next_original_row[i], getDirection(i))) &&
+                    (constraints[i].isNull() || less(row[i], constraints[i], getDirection(i)))
+                );
+            }
 
             logDebug("is less: {}", is_less);
 
@@ -564,8 +537,7 @@ void FillingRow::initUsingTo(size_t from_pos)
 }
 
 /// The exact sum of a value and a numeric step, in a type wide enough to hold it, or Null for the types without a
-/// wider one (`Int256`, `UInt256`, `Int512`, `UInt512`, `Decimal256`, and `Float64`, which saturates instead of
-/// wrapping around).
+/// wider one (`Int256`, `UInt256`, `Decimal256`, and `Float64`, which saturates instead of wrapping around).
 static Field exactNumericSum(const Field & value, const Field & step)
 {
     /// The value of an integer or a decimal field as a number of units, with the scale of the decimal.
@@ -635,18 +607,12 @@ void FillingRow::updateConstraintsWithStalenessRow(const Columns& base_row, size
 
             /// A numeric step wraps around in its carrier (`Int64`, `UInt64`, the `Decimal64` ticks of `DateTime64`),
             /// so a border past the end of the carrier lands behind the base value and would stop the filling before
-            /// the values in between that the column can hold. Recompute such a border exactly in a wider type, or,
-            /// for `Int256`, `UInt256`, `Int512` and `UInt512` that have no wider type, put it past every value of the
-            /// type.
+            /// the values in between that the column can hold. Recompute such a border exactly in a wider type.
             const int direction = getDirection(i);
             if (!staleness_border.isNaN() && !base_value.isNaN() && less(staleness_border, base_value, direction))
             {
                 if (auto exact_border = exactNumericSum(base_value, descr.fill_staleness); !exact_border.isNull())
                     staleness_border = std::move(exact_border);
-                else if (
-                    base_value.getType() == Field::Types::Int256 || base_value.getType() == Field::Types::UInt256
-                    || base_value.getType() == Field::Types::Int512 || base_value.getType() == Field::Types::UInt512)
-                    staleness_border = Field(direction * std::numeric_limits<Float64>::infinity());
             }
 
             constraints[i] = findBorder(descr.fill_to, staleness_border, direction);

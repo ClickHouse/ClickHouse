@@ -4,8 +4,6 @@
 check, the user can write a backup to (and read one from) any bucket the server can reach.
 """
 
-import re
-
 import pytest
 
 from helpers.cluster import ClickHouseCluster
@@ -152,10 +150,10 @@ def test_named_collection_destination_requires_the_whole_source_grant(started_cl
         node.query(f"DROP NAMED COLLECTION IF EXISTS {collection}")
 
 
-def azure(path, container=None):
+def azure(path):
     return (
         f"AzureBlobStorage('{cluster.env_variables['AZURITE_CONNECTION_STRING']}', "
-        f"'{container or cluster.azurite_container}', '{path}')"
+        f"'{cluster.azurite_container}', '{path}')"
     )
 
 
@@ -190,26 +188,17 @@ def test_azure_destination_requires_the_matching_direction(started_cluster):
     node.query("DROP TABLE d67785.r9 SYNC")
 
 
-def test_azure_filtered_grant_matches_the_blob_url(started_cluster):
+def test_azure_filtered_grant_matches_the_blob_path(started_cluster):
     # The whole-source case above would still pass if the hook returned an empty URI, which is what
     # a filtered grant distinguishes: an empty URI can only be satisfied whole-source. It also pins
-    # WHICH string the filter is matched against - the URL of the blob, the same one the
-    # `azureBlobStorage` table function authorizes, so the account and the container are part of it.
-    connection_string = cluster.env_variables["AZURITE_CONNECTION_STRING"]
-    blob_endpoint = re.search(r"BlobEndpoint=([^;]+)", connection_string).group(1).removesuffix("/")
-    container_url = re.escape(f"{blob_endpoint}/{cluster.azurite_container}").replace("\\", "\\\\")
-    node.query(f"GRANT WRITE ON AZURE('{container_url}/backups/.*') TO {USER}")
+    # WHICH string the filter is matched against - the blob path inside the container, the same one
+    # the `azureBlobStorage` table function authorizes, not a URL carrying account and container.
+    node.query(f"GRANT WRITE ON AZURE('backups/.*') TO {USER}")
 
     node.query(f"BACKUP TABLE d67785.secrets TO {azure('backups/az_ok')} FORMAT Null", user=USER)
 
     error = node.query_and_get_error(
         f"BACKUP TABLE d67785.secrets TO {azure('other/az_denied')}", user=USER
-    )
-    assert "ACCESS_DENIED" in error, error
-    assert "WRITE ON AZURE" in error, error
-
-    error = node.query_and_get_error(
-        f"BACKUP TABLE d67785.secrets TO {azure('backups/az_other', 'other-container')}", user=USER
     )
     assert "ACCESS_DENIED" in error, error
     assert "WRITE ON AZURE" in error, error
@@ -492,52 +481,3 @@ def test_on_cluster_is_authorized_on_the_initiator(started_cluster):
         f"BACKUP TABLE d67785.secrets ON CLUSTER one_shard TO {s3(ALLOWED + '/b4')} FORMAT Null",
         user=USER,
     )
-
-
-def test_restore_on_cluster_refuses_a_cyclic_base_backup_chain(started_cluster):
-    # The initiator opens the whole base chain to authorize it, and the metadata is writable by
-    # whoever can write the backup, so a -> b -> a must be refused instead of being walked forever.
-    # The comment change keeps `.sql` in each backup, so no file of `cyc_a` needs its crafted base:
-    # without the walk this RESTORE succeeds.
-    node.query("DROP TABLE IF EXISTS d67785.cyclic SYNC")
-    node.query(
-        "CREATE TABLE d67785.cyclic (x UInt64) ENGINE = MergeTree ORDER BY x "
-        "COMMENT 'a comment long enough that dropping it shrinks the .sql file'"
-    )
-    node.query("INSERT INTO d67785.cyclic VALUES (5)")
-    node.query("BACKUP TABLE d67785.cyclic TO File('cyc_a') FORMAT Null")
-    node.query("ALTER TABLE d67785.cyclic MODIFY COMMENT ''")
-    node.query(
-        "BACKUP TABLE d67785.cyclic TO File('cyc_b') "
-        "SETTINGS base_backup = File('cyc_a') FORMAT Null"
-    )
-
-    metadata_b = node.exec_in_container(
-        ["cat", "/var/lib/clickhouse/backups/cyc_b/.backup"], user="root"
-    )
-    uuid_b = re.search(r"<uuid>([^<]+)</uuid>", metadata_b).group(1)
-    base_of_a = (
-        f"<base_backup>File('cyc_b')</base_backup><base_backup_uuid>{uuid_b}</base_backup_uuid>"
-    )
-    node.exec_in_container(
-        [
-            "bash",
-            "-c",
-            f"sed -i \"s#</uuid>#</uuid>{base_of_a}#\" /var/lib/clickhouse/backups/cyc_a/.backup",
-        ],
-        user="root",
-    )
-    assert base_of_a in node.exec_in_container(
-        ["cat", "/var/lib/clickhouse/backups/cyc_a/.backup"], user="root"
-    )
-
-    error = node.query_and_get_error(
-        "RESTORE TABLE d67785.cyclic AS d67785.r_cyc ON CLUSTER one_shard FROM File('cyc_b')",
-        timeout=60,
-    )
-    assert "WRONG_BASE_BACKUP" in error, error
-    assert (
-        node.query("SELECT count() FROM system.tables WHERE database = 'd67785' AND name = 'r_cyc'")
-        == "0\n"
-    )
-    node.query("DROP TABLE d67785.cyclic SYNC")

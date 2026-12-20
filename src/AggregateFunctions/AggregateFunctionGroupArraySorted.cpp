@@ -61,15 +61,6 @@ struct GroupArraySortedData
 
     static constexpr size_t partial_sort_max_elements_factor = 2;
 
-    /// The sort strategy trims the values only when there are `max_elements * partial_sort_max_elements_factor` of them.
-    static size_t maxStateSize(size_t max_elements)
-    {
-        if constexpr (strategy == GroupArraySortedStrategy::heap)
-            return max_elements;
-        else
-            return max_elements * partial_sort_max_elements_factor - 1;
-    }
-
     Array values;
 
     static bool compare(const T & lhs, const T & rhs)
@@ -254,7 +245,7 @@ public:
     explicit GroupArraySorted(
         const DataTypePtr & data_type_, const Array & parameters_, UInt64 max_elements_)
         : IAggregateFunctionDataHelper<Data, GroupArraySorted<Data, T>>(
-            {data_type_}, parameters_, make_intrusive<DataTypeArray>(data_type_))
+            {data_type_}, parameters_, std::make_shared<DataTypeArray>(data_type_))
         , max_elements(max_elements_)
         , serialization(data_type_->getDefaultSerialization())
     {
@@ -304,7 +295,7 @@ public:
                 else
                 {
                     writeBinary(true, buf);
-                    serialization->serializeBinary(element, buf, getDefaultFormatSettings());
+                    serialization->serializeBinary(element, buf, {});
                 }
             }
         }
@@ -327,9 +318,8 @@ public:
         size_t size = 0;
         readVarUInt(size, buf);
 
-        const size_t max_size = Data::maxStateSize(max_elements);
-        if (unlikely(size > max_size))
-            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size {}, it should not exceed {}", size, max_size);
+        if (unlikely(size > max_elements))
+            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size, it should not exceed {}", max_elements);
 
         auto & values = this->data(place).values;
 
@@ -341,7 +331,7 @@ public:
                 bool has_value = false;
                 readBinary(has_value, buf);
                 if (has_value)
-                    serialization->deserializeBinary(element, buf, getDefaultFormatSettings());
+                    serialization->deserializeBinary(element, buf, {});
             }
         }
         else

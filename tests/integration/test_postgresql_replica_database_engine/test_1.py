@@ -297,6 +297,9 @@ def test_abrupt_connection_loss_while_heavy_replication(started_cluster):
     time.sleep(2)
 
     with started_cluster.pause_container_using_signal("postgres1"):
+        # for i in range(NUM_TABLES):
+        #     result = instance.query(f"SELECT count() FROM test_database.postgresql_replica_{i}")
+        #     print(result) # Just debug
         pass
 
     check_several_tables_are_synchronized(instance, NUM_TABLES)
@@ -793,16 +796,6 @@ def test_merge_keeps_child_table_capabilities(started_cluster):
     )
     assert int(total_rows) == 10, total_rows
     assert int(total_bytes) > 0, total_bytes
-
-    # Under FINAL, isNull(value) is rewritten to `value.null` through the wrapper, whose nested table
-    # is a ReplacingMergeTree, but not through a Merge, which may declare other column types.
-    for source, rewritten in ((f"test_database.{table_name}", True), ("merge_over_matpg", False)):
-        explain = instance.query(
-            "EXPLAIN QUERY TREE dump_ast = 1 "
-            f"SELECT isNull(value) FROM {source} FINAL "
-            "SETTINGS optimize_functions_to_subcolumns = 1"
-        )
-        assert ("value.null" in explain) == rewritten, explain
 
     instance.query("DROP TABLE merge_over_matpg")
 

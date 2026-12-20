@@ -82,9 +82,8 @@ class Labels:
 
     CI_BUILD = "ci-build"
     CI_FORCE_ALL = "ci-force-all"
-    # Exempts a bug fix PR from the bugfix validation in `new_tests_check.py`, e.g. when
-    # the added tests cannot reproduce the bug on master HEAD in CI. A bug fix PR that
-    # adds no tests passes that check without this label.
+    # Exempts a bug fix PR from the requirement to add new tests in `new_tests_check.py`,
+    # e.g. a dependency bump that has no meaningful regression test.
     CI_SKIP_NEW_TESTS_CHECK = "ci-skip-new-tests-check"
 
     CI_PERFORMANCE = "ci-performance"
@@ -243,39 +242,17 @@ def get_category(pr_body: str) -> Tuple[str, str]:
     return error, matched
 
 
-def _submodule_paths() -> set:
-    # Each line reads "submodule.<name>.path <path>". A changed submodule shows up in
-    # the PR file list as that path itself, because a gitlink is a single tree entry.
-    paths = set()
-    for line in Shell.get_output("git config --file .gitmodules --get-regexp path").splitlines():
-        _, _, path = line.partition(" ")
-        path = path.strip()
-        if path:
-            paths.add(path)
-    return paths
-
-
-def submodule_changed(changed_files, submodule_paths) -> bool:
-    # A bump leaves `.gitmodules` alone but touches the submodule path, which is still
-    # registered. Adding, removing or renaming one always edits `.gitmodules` itself.
-    if ".gitmodules" in changed_files:
-        return True
-    return bool(set(changed_files) & set(submodule_paths))
-
-
 # PRs opened by an automated agent: the agent's own token has no triage rights on
 # the repository, so this hook, which runs with the CI bot's rights, adds the labels
 # and the human owner. The owner answers reviewers; the agent never does.
 # Keyed by the GitHub login of the agent account; `branch_prefix` tells the agents
-# that share one account apart. The pull requests of the coverage agent run the full
-# CI (`ci-force-all`): with `ci-llvm-coverage` only the coverage shards run the
-# `DBReplicated`, `ParallelReplicas` and `AsyncInsert` configurations, and a test
-# that fails there does not fail the shard.
+# that share one account apart. The coverage agent only adds stateless tests, so its
+# pull requests run the LLVM coverage jobs and the flaky checks (`ci-llvm-coverage`).
 AGENT_PRS = {
     "clickgapai": [
         {
             "branch_prefix": "covgap/",  # the coverage agent
-            "labels": [Labels.CI_FORCE_ALL, Labels.CAN_BE_TESTED],
+            "labels": [Labels.CI_LLVM_COVERAGE, Labels.CAN_BE_TESTED],
             "assignees": ["alexbakharew"],
         },
     ],
@@ -321,7 +298,7 @@ def check_labels(category, info):
             "most likely failed to fetch the PR file list from the GitHub API. "
             "See the Config Workflow logs for the underlying error."
         )
-        if submodule_changed(changed_files, _submodule_paths()):
+        if "contrib/" in " ".join(changed_files):
             pr_labels_to_add.append(Labels.SUBMODULE_CHANGED)
 
     if any(label in Labels.AUTO_BACKPORT for label in pr_labels_to_add):
@@ -357,6 +334,16 @@ def check_labels(category, info):
         info.add_pr_label(label)
     for label in pr_labels_to_remove:
         info.remove_pr_label(label)
+
+    if Labels.CI_FORCE_ALL in pr_labels_to_add:
+        # The `review_threads.py` pre-hook runs earlier and has already recorded
+        # the live `ci-force-all` state, which `ci/praktika/native_jobs.py`
+        # prefers over `info.pr_labels`. Update it, so that the label added
+        # here bypasses the filters, changed-file filtering and the cache
+        # lookup in this very run, consistently with `should_skip_job`.
+        from ci.jobs.scripts.workflow_hooks.review_threads import KV_FORCE_ALL
+
+        info.store_kv_data(KV_FORCE_ALL, True)
 
 
 BOT_AUTHORS = {"dependabot[bot]"}

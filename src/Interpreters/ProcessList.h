@@ -153,10 +153,6 @@ protected:
     mutable std::mutex excluded_profile_events_mutex;
     std::unique_ptr<ProfileEvents::Counters> excluded_profile_events TSA_GUARDED_BY(excluded_profile_events_mutex);
 
-    /// What `ReadProgressCallback` has added to `SelectedRows` / `SelectedBytes` of `thread_group` (see `addSelected`).
-    std::atomic<UInt64> selected_rows = 0;
-    std::atomic<UInt64> selected_bytes = 0;
-
     /// Whether a scalar subquery not exempt from quotas has been executed while this query was analyzed. Such a subquery runs
     /// in the thread group of this query, so what it consumes is charged to the quotas over profile events with this query,
     /// even if the query itself is exempt (e.g. `SELECT (SELECT sum(x) FROM t)` reads only `system.one` on its own).
@@ -316,9 +312,6 @@ public:
 
     /// Returns the sum of the excluded profile events, if any were added.
     std::optional<ProfileEvents::Counters::Snapshot> getExcludedProfileEvents() const;
-
-    /// Adds read progress to `selected_rows` / `selected_bytes` saturating, and returns how much of it was added.
-    std::pair<UInt64, UInt64> addSelected(UInt64 rows, UInt64 bytes);
 
     /// See `executed_non_exempt_scalar_subquery`.
     void markNonExemptScalarSubqueryExecuted() { executed_non_exempt_scalar_subquery.store(true, std::memory_order_relaxed); }

@@ -57,7 +57,7 @@ TEST(MergeTreeIndexPotentialSubstreams, TextCoversPositionsWhenDefinitionHasNone
     description.name = "txt";
     description.type = TEXT_INDEX_NAME;
     description.column_names = {"s"};
-    description.data_types = {DB::make_intrusive<DataTypeString>()};
+    description.data_types = {std::make_shared<DataTypeString>()};
 
     auto expression_list = make_intrusive<ASTExpressionList>();
     expression_list->children.push_back(make_intrusive<ASTIdentifier>("s"));

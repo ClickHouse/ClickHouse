@@ -52,7 +52,7 @@ namespace
         {
             /// A literal `NULL` carries no argument type to validate, and the result is `NULL` anyway.
             if (!arguments.empty() && arguments[0].type->onlyNull())
-                return makeNullable(make_intrusive<DataTypeFloat64>());
+                return makeNullable(std::make_shared<DataTypeFloat64>());
 
             ColumnsWithTypeAndName arguments_without_nullable = arguments;
             for (auto & argument : arguments_without_nullable)
@@ -64,7 +64,7 @@ namespace
 
             validateFunctionArguments(*this, arguments_without_nullable, mandatory_args);
 
-            DataTypePtr result_type = make_intrusive<DataTypeFloat64>();
+            DataTypePtr result_type = std::make_shared<DataTypeFloat64>();
             if (arguments[0].type->isNullable())
                 result_type = makeNullable(result_type);
             return result_type;
@@ -72,7 +72,7 @@ namespace
 
         [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
         {
-            return make_intrusive<DataTypeFloat64>();
+            return std::make_shared<DataTypeFloat64>();
         }
 
         [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
@@ -103,15 +103,7 @@ namespace
             if (const auto * col_nullable = checkAndGetColumn<ColumnNullable>(arguments[0].column.get()))
             {
                 const auto & nested_column = col_nullable->getNestedColumn();
-                auto null_map_ptr = col_nullable->tryGetNullMapData();
-                if (!null_map_ptr)
-                {
-                    for (size_t i = 0; i < input_rows_count; ++i)
-                        res_data[i] = parseDuration(std::string_view{nested_column.getDataAt(i)});
-
-                    return ColumnNullable::create(std::move(col_to));
-                }
-                const auto & null_map = *null_map_ptr;
+                const auto & null_map = col_nullable->getNullMapData();
 
                 auto res_null_map = ColumnUInt8::create(input_rows_count);
                 auto & res_null_map_data = res_null_map->getData();

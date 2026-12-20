@@ -110,7 +110,7 @@ CREATE USER $user;
 GRANT CREATE TEMPORARY TABLE ON *.* TO $user;
 GRANT READ ON FILE('${USER_DIR}_clone.*') TO $user;
 GRANT READ ON S3('$s3_clone.*') TO $user;
-GRANT READ ON AZURE('http://localhost:10000/devstoreaccount1/cont/$S3_DIR/azure_abfss.*') TO $user;"
+GRANT READ ON AZURE('$S3_DIR/azure_abfss.*') TO $user;"
 for f in "deltaLakeLocal('${USER_DIR}_clone')" "deltaLake('$s3_clone', 'test', 'testtest')" "deltaLakeAzure('$AZURE', 'cont', '$S3_DIR/azure_abfss/')"; do
     $CLICKHOUSE_CLIENT --user "$user" -q "DESCRIBE $f" | cut -f1
     $CLICKHOUSE_CLIENT --user "$user" -q "SELECT sum(value) FROM $f" 2>&1 \

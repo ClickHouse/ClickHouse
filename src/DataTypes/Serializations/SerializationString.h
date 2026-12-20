@@ -26,12 +26,6 @@ public:
     /// Arbitrary guard against absurd sizes from corrupted input, large enough for any real string.
     static constexpr size_t MAX_STRING_SIZE = 16_GiB;
 
-    /// Throws `TOO_LARGE_STRING_SIZE` if a string of `size` bytes is over the limits of the binary format:
-    /// `format_binary_max_string_size`, a user-facing limit that can be disabled by setting it to `0`, and
-    /// `MAX_STRING_SIZE`, a hard limit that is always enforced. A size that comes from the data has to pass
-    /// it before it is used to resize anything.
-    static void checkStringSize(UInt64 size, const FormatSettings & settings);
-
     static UInt128 getHash(MergeTreeStringSerializationVersion version_);
     static SerializationPtr create(MergeTreeStringSerializationVersion version_ = MergeTreeStringSerializationVersion::SINGLE_STREAM);
 

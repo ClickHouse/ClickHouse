@@ -7,7 +7,6 @@
 #include <Storages/MergeTree/IExecutableTask.h>
 #include <Storages/MergeTree/MutateTask.h>
 #include <Storages/MutationCommands.h>
-#include <Interpreters/MergeTreeTransactionHolder.h>
 #include <Storages/MergeTree/MergeMutateSelectedEntry.h>
 
 
@@ -29,10 +28,18 @@ public:
         StorageMetadataPtr metadata_snapshot_,
         MergeMutateSelectedEntryPtr merge_mutate_entry_,
         TableLockHolder table_lock_holder_,
-        IExecutableTask::TaskResultCallback & task_result_callback_);
+        IExecutableTask::TaskResultCallback & task_result_callback_)
+        : storage(storage_)
+        , metadata_snapshot(std::move(metadata_snapshot_))
+        , merge_mutate_entry(std::move(merge_mutate_entry_))
+        , table_lock_holder(std::move(table_lock_holder_))
+        , task_result_callback(task_result_callback_)
+    {
+        for (auto & part : merge_mutate_entry->future_part->parts)
+            priority.value += part->getBytesOnDisk();
+    }
 
     bool executeStep() override;
-    void setWaitingForPoolSlot(bool waiting) noexcept override;
     void cancel() noexcept override;
 
     void onCompleted() override;
@@ -65,8 +72,6 @@ private:
     Priority priority;
 
     using MergeListEntryPtr = std::unique_ptr<MergeListEntry>;
-    /// Created together with the task: the mutation is listed in `system.merges` from the moment it is assigned,
-    /// so that it is seen there also while it waits for a free thread of the background pool.
     MergeListEntryPtr merge_list_entry;
 
     std::function<void(const ExecutionStatus & execution_status)> write_part_log;
@@ -74,10 +79,7 @@ private:
     IExecutableTask::TaskResultCallback task_result_callback;
     MutateTaskPtr mutate_task;
 
-    /// UNIQUE KEY only, committed by `UniqueKeyTxnCommit::merge`.
-    MergeTreeTransactionHolder uk_txn;
-
-    /// Collects the counters and the memory of all threads of the task.
+    /// Collects the counters and the memory of all threads of the task, from its first step.
     ThreadGroupPtr thread_group;
 
     ContextMutablePtr task_context;

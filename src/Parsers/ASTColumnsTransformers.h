@@ -38,13 +38,10 @@ public:
     ASTPtr clone() const override
     {
         auto res = make_intrusive<ASTColumnsApplyTransformer>(*this);
-        res->children.clear();
-        res->parameters.reset();
-        res->lambda.reset();
         if (parameters)
-            res->set(res->parameters, parameters->clone());
+            res->parameters = parameters->clone();
         if (lambda)
-            res->set(res->lambda, lambda->clone());
+            res->lambda = lambda->clone();
         return res;
     }
     void appendColumnName(WriteBuffer & ostr) const override;
@@ -52,16 +49,8 @@ public:
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
 
-    /// The function `func_name` is not a node of the tree, so the rule about its secret arguments is checked here.
+    /// `parameters` and `lambda` are not in `children`, so they are checked here.
     bool hasSecretParts() const override;
-
-    /// `parameters` and `lambda` are separate pointers to nodes that `children` holds too
-    /// (set them with `IAST::set`), so a visitor that replaces a child has to be able to repair them.
-    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
-    {
-        f(nullptr, &parameters);
-        f(nullptr, &lambda);
-    }
 
     // Case 1  APPLY (quantile(0.9))
     String func_name;
@@ -69,11 +58,7 @@ public:
 
     // Case 2 APPLY (x -> quantile(0.9)(x))
     ASTPtr lambda;
-
-    /// The name of the argument of `lambda`, or an empty string if there is no lambda. It is read from the lambda
-    /// and is not kept as a copy, so that a pass that renames the argument of a lambda does not have to know about
-    /// this class.
-    String getLambdaArgumentName() const;
+    String lambda_arg;
 
     String column_name_prefix;
 
