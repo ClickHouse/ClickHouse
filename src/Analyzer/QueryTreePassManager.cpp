@@ -45,7 +45,6 @@
 #include <Analyzer/Passes/OptimizeGroupByFunctionKeysPass.h>
 #include <Analyzer/Passes/OptimizeGroupByInjectiveFunctionsPass.h>
 #include <Analyzer/Passes/OptimizeLimitByFunctionKeysPass.h>
-#include <Analyzer/Passes/OptimizeLimitByInjectiveFunctionsPass.h>
 #include <Analyzer/Passes/OptimizeRedundantFunctionsInOrderByPass.h>
 #include <Analyzer/Passes/OrderByLimitByDuplicateEliminationPass.h>
 #include <Analyzer/Passes/OrderByTupleEliminationPass.h>
@@ -360,7 +359,6 @@ void addQueryTreePasses(
     manager.addPass(std::make_unique<OrderByTupleEliminationPass>());
 
     manager.addPass(std::make_unique<OptimizeLimitByFunctionKeysPass>());
-    manager.addPass(std::make_unique<OptimizeLimitByInjectiveFunctionsPass>());
 
     manager.addPass(std::make_unique<OrderByLimitByDuplicateEliminationPass>());
 
