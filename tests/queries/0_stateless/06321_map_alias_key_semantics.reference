@@ -1,0 +1,11 @@
+nullable_tuple_0	1	1	1	1
+nullable_tuple_1	1	1	1	1
+nan_tuple_0	1	1	1	1	1	1
+nan_tuple_1	1	1	1	1	1	1
+bf_lcf_0	1	1	0	1
+bf_lcf_1	1	1	0	1
+dyn_0	0	0	1	1	0	0	1	1
+dyn_1	0	0	1	1	0	0	1	1
+exact_0	1	1	1	1	midnight_utc	1	midnight_utc	1
+exact_1	1	1	1	1	midnight_utc	1	midnight_utc	1
+skip_read	0

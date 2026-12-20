@@ -212,7 +212,7 @@ bool canEvaluateOnMissingKey(const QueryTreeNodePtr & node, const IQueryTreeNode
         return array && isString(array->getNestedType()) && isString(args[1]->getResultType());
     }
     if (name == "if" && args.size() == 3)
-        return args[1]->getResultType()->equals(*args[2]->getResultType());
+        return isSameType(*args[1]->getResultType(), *args[2]->getResultType());
 
     DataTypesWithConstInfo types;
     types.reserve(args.size());
@@ -285,7 +285,7 @@ std::optional<bool> tryEvaluateConstantInTuple(
             if (tuple[i].isNull())
                 return std::nullopt;
             const DataTypePtr elem_base = removeLowCardinality(elem_types[i]);
-            if (!lhs_base->equals(*elem_base))
+            if (!isSameType(*lhs_base, *elem_base))
                 return std::nullopt;
             if (lhs_val == tuple[i])
             {
@@ -297,7 +297,7 @@ std::optional<bool> tryEvaluateConstantInTuple(
     else
     {
         const DataTypePtr rhs_base = removeLowCardinality(rhs.getResultType());
-        if (!lhs_base->equals(*rhs_base))
+        if (!isSameType(*lhs_base, *rhs_base))
             return std::nullopt;
         found = (lhs_val == rhs_val);
     }
@@ -803,6 +803,34 @@ DataTypePtr getMapKeyTypeOrNull(const QueryTreeNodePtr & map_expr)
     return assert_cast<const DataTypeMap &>(*type).getKeyType();
 }
 
+/// Only push down map lookups for scalar key types whose values have a unique canonical
+/// representation and identical equality semantics across `arrayElement`, `has`, `mapContainsKey`,
+/// `mapUpdate`, and SQL `equals`. Composite (`Tuple`, `Array`, `Map`), floating-point
+/// (`Float32`, `Float64`, `BFloat16`), decimal (`Decimal*`, `DateTime64`, `Time64`), and dynamic
+/// (`Variant`, `Dynamic`, `JSON`) keys can diverge between `compareAt`, SQL `equals`, and
+/// lambda evaluation, or are unsupported by `arrayElement`/`mapUpdate`.
+bool isSupportedMapKeyType(const DataTypePtr & key_type)
+{
+    if (!key_type || isNullableOrLowCardinalityNullable(key_type))
+        return false;
+
+    const DataTypePtr base = removeLowCardinality(key_type);
+    if (base->getCustomName() && !isBool(base))
+        return false;
+
+    const WhichDataType which(base);
+    return which.isStringOrFixedString()
+        || which.isInteger()
+        || which.isEnum()
+        || which.isDate()
+        || which.isDate32()
+        || which.isDateTime()
+        || which.isTime()
+        || which.isUUID()
+        || which.isIPv4()
+        || which.isIPv6();
+}
+
 QueryTreeNodePtr buildBaseMapAccess(
     const QueryTreeNodePtr & map_expr,
     const QueryTreeNodePtr & key_expr,
@@ -830,11 +858,14 @@ QueryTreeNodePtr tryPushMapAccess(
     auto value_type = getMapValueTypeOrNull(map_expr);
     if (!map_key_type || !value_type)
         return nullptr;
+    if (!isSupportedMapKeyType(map_key_type))
+        return nullptr;
 
     /// A `String` literal probes `LowCardinality(String)` by the same bytes. Keep the
     /// original probe type. Casting to other key types can introduce padding or change membership.
     const auto & probe_type = key_expr->getResultType();
-    if (!probe_type->equals(*map_key_type) && !(isString(probe_type) && isString(removeLowCardinality(map_key_type))))
+    if (!isSameType(*probe_type, *map_key_type)
+        && !(isString(probe_type) && isString(removeLowCardinality(map_key_type))))
         return nullptr;
 
     /// A map with `Nullable(Nothing)` values can still contain keys.
@@ -885,9 +916,9 @@ QueryTreeNodePtr tryPushMapAccess(
 
         auto inner_key_type = getMapKeyTypeOrNull(args[0]);
         auto inner_val_type = getMapValueTypeOrNull(args[0]);
-        if (!inner_key_type || !inner_val_type || !inner_key_type->equals(*map_key_type))
+        if (!inner_key_type || !inner_val_type || !isSameType(*inner_key_type, *map_key_type))
             return buildBaseMapAccess(map_expr, key_expr, kind, ctx);
-        if (kind == MapAccessKind::ArrayElement && !inner_val_type->equals(*value_type))
+        if (kind == MapAccessKind::ArrayElement && !isSameType(*inner_val_type, *value_type))
             return buildBaseMapAccess(map_expr, key_expr, kind, ctx);
 
         return tryPushMapAccess(args[0], key_expr, kind, ctx, depth + 1);
@@ -906,7 +937,7 @@ QueryTreeNodePtr tryPushMapAccess(
             eq_nodes.reserve(args.size() / 2);
             for (size_t i = 0; i < args.size(); i += 2)
             {
-                if (!args[i]->getResultType()->equals(*map_key_type))
+                if (!isSameType(*args[i]->getResultType(), *map_key_type))
                     return nullptr;
                 eq_nodes.push_back(createResolvedFunction(ctx.query_context, "equals", {key_expr->clone(), args[i]->clone()}));
             }
@@ -924,7 +955,7 @@ QueryTreeNodePtr tryPushMapAccess(
         multi_if_args.reserve(args.size() + 1);
         for (size_t i = 0; i < args.size(); i += 2)
         {
-            if (!args[i]->getResultType()->equals(*map_key_type))
+            if (!isSameType(*args[i]->getResultType(), *map_key_type))
                 return nullptr;
             QueryTreeNodePtr v_i = castResultIfNeeded(args[i + 1]->clone(), value_type, ctx.query_context, ctx.fold_cfg);
             multi_if_args.push_back(createResolvedFunction(ctx.query_context, "equals", {key_expr->clone(), args[i]->clone()}));
@@ -1008,7 +1039,7 @@ QueryTreeNodePtr tryPushMapAccess(
             const auto & inner_map = args[1];
 
             auto inner_key_type = getMapKeyTypeOrNull(inner_map);
-            if (isLambdaParamNode(out_k, lambda_args_ptr, k_name) && inner_key_type && inner_key_type->equals(*map_key_type))
+            if (isLambdaParamNode(out_k, lambda_args_ptr, k_name) && inner_key_type && isSameType(*inner_key_type, *map_key_type))
             {
                 const bool uses_v = referencesLambdaParam(out_v, lambda_args_ptr, v_name);
                 if (kind == MapAccessKind::ArrayElement && uses_v && !ctx.short_circuit_enabled)
@@ -1027,7 +1058,7 @@ QueryTreeNodePtr tryPushMapAccess(
                 if (isLambdaParamNode(out_v_k, lambda_args_ptr, v_name))
                 {
                     auto eff_val_type = getMapValueTypeOrNull(inner_map);
-                    if (!eff_val_type || !eff_val_type->equals(*value_type))
+                    if (!eff_val_type || !isSameType(*eff_val_type, *value_type))
                         return buildBaseMapAccess(map_expr, key_expr, kind, ctx);
                     return tryPushMapAccess(inner_map, key_expr, MapAccessKind::ArrayElement, ctx, depth + 1);
                 }
@@ -1071,10 +1102,10 @@ QueryTreeNodePtr tryPushMapAccess(
         auto right_key_type = getMapKeyTypeOrNull(right_map);
         auto left_val_type = getMapValueTypeOrNull(left_map);
         auto right_val_type = getMapValueTypeOrNull(right_map);
-        if (!left_key_type || !right_key_type || !left_key_type->equals(*map_key_type) || !right_key_type->equals(*map_key_type))
+        if (!left_key_type || !right_key_type || !isSameType(*left_key_type, *map_key_type) || !isSameType(*right_key_type, *map_key_type))
             return buildBaseMapAccess(map_expr, key_expr, kind, ctx);
         if (kind == MapAccessKind::ArrayElement
-            && (!left_val_type || !right_val_type || !left_val_type->equals(*value_type) || !right_val_type->equals(*value_type)))
+            && (!left_val_type || !right_val_type || !isSameType(*left_val_type, *value_type) || !isSameType(*right_val_type, *value_type)))
             return buildBaseMapAccess(map_expr, key_expr, kind, ctx);
 
         ctx.applied_rule = true;
@@ -1132,10 +1163,10 @@ QueryTreeNodePtr tryPushMapAccess(
         auto false_k = getMapKeyTypeOrNull(args[2]);
         auto true_v = getMapValueTypeOrNull(args[1]);
         auto false_v = getMapValueTypeOrNull(args[2]);
-        if (!true_k || !false_k || !true_k->equals(*map_key_type) || !false_k->equals(*map_key_type))
+        if (!true_k || !false_k || !isSameType(*true_k, *map_key_type) || !isSameType(*false_k, *map_key_type))
             return buildBaseMapAccess(map_expr, key_expr, kind, ctx);
         if (kind == MapAccessKind::ArrayElement
-            && (!true_v || !false_v || !true_v->equals(*value_type) || !false_v->equals(*value_type)))
+            && (!true_v || !false_v || !isSameType(*true_v, *value_type) || !isSameType(*false_v, *value_type)))
             return buildBaseMapAccess(map_expr, key_expr, kind, ctx);
 
         ctx.applied_rule = true;
@@ -1162,17 +1193,17 @@ QueryTreeNodePtr tryPushMapAccess(
         {
             auto bk = getMapKeyTypeOrNull(args[i]);
             auto bv = getMapValueTypeOrNull(args[i]);
-            if (!bk || !bk->equals(*map_key_type))
+            if (!bk || !isSameType(*bk, *map_key_type))
                 return buildBaseMapAccess(map_expr, key_expr, kind, ctx);
-            if (kind == MapAccessKind::ArrayElement && (!bv || !bv->equals(*value_type)))
+            if (kind == MapAccessKind::ArrayElement && (!bv || !isSameType(*bv, *value_type)))
                 return buildBaseMapAccess(map_expr, key_expr, kind, ctx);
             if (i + 1 == args.size())
                 break;
         }
         auto else_k = getMapKeyTypeOrNull(args.back());
         auto else_v = getMapValueTypeOrNull(args.back());
-        if (!else_k || !else_k->equals(*map_key_type)
-            || (kind == MapAccessKind::ArrayElement && (!else_v || !else_v->equals(*value_type))))
+        if (!else_k || !isSameType(*else_k, *map_key_type)
+            || (kind == MapAccessKind::ArrayElement && (!else_v || !isSameType(*else_v, *value_type))))
             return buildBaseMapAccess(map_expr, key_expr, kind, ctx);
 
         ctx.applied_rule = true;
@@ -1402,9 +1433,7 @@ public:
             || isNothingOrNullableNothing(key_const->getResultType()))
             return;
 
-        /// A lambda can distinguish equal keys, e.g. `1 / k` distinguishes the two signs of zero.
-        /// Check the probe once, including components of composite keys.
-        if (anyFieldSatisfies(key_const->getValue(), isFloatZeroField))
+        if (!isSupportedMapKeyType(getMapKeyTypeOrNull(args[0])))
             return;
 
         if (precheck.forbidden_cols.contains(TableColKey{table_node, alias_col->getColumnName()}))
