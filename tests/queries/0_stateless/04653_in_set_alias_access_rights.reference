@@ -1,49 +1,60 @@
 Alias granted, target not granted
-  enable_analyzer = 1
-ACCESS_DENIED
-  enable_analyzer = 0
+  IN
 ACCESS_DENIED
   serialized plan
 ACCESS_DENIED
 Target granted, alias not granted
-  enable_analyzer = 1
-ACCESS_DENIED
-  enable_analyzer = 0
+  IN
 ACCESS_DENIED
   serialized plan
 ACCESS_DENIED
 Both granted
-  enable_analyzer = 1
-1
-  enable_analyzer = 0
+  IN
 1
   serialized plan
 2
 Target granted on some columns
-  enable_analyzer = 1
-ACCESS_DENIED
-  enable_analyzer = 0
+  IN
 ACCESS_DENIED
   serialized plan
 ACCESS_DENIED
 Target granted on all columns
-  enable_analyzer = 1
-1
-  enable_analyzer = 0
+  IN
 1
   serialized plan
 2
 Alias granted on all columns
-  enable_analyzer = 1
-1
-  enable_analyzer = 0
+  IN
 1
   serialized plan
 2
 Alias granted on some columns
-  enable_analyzer = 1
-ACCESS_DENIED
-  enable_analyzer = 0
+  IN
 ACCESS_DENIED
   serialized plan
 ACCESS_DENIED
+Row policy on the alias
+  IN
+ACCESS_DENIED
+  serialized plan
+ACCESS_DENIED
+  mutation
+ACCESS_DENIED
+2
+  mutation on cluster
+ACCESS_DENIED
+2
+Row policy on the target
+  IN
+ACCESS_DENIED
+  serialized plan
+ACCESS_DENIED
+  mutation
+ACCESS_DENIED
+2
+  mutation on cluster
+ACCESS_DENIED
+2
+No row policy
+  mutation
+1

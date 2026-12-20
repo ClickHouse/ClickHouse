@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Tags: shard
+# Tags: shard, no-replicated-database
 
 # Consuming a set-backed table through an `Alias` on the right of IN replaces reading the alias and
 # the `StorageAlias::read` it would delegate to, so it requires SELECT on both the alias and the
-# target, exactly like an ordinary alias on the right of IN does. The analyzer, the legacy IN
-# implementation and the serialized-plan reconstruction all resolve the alias, so all of them check.
+# target, exactly like an ordinary alias on the right of IN does, and refuses a row policy on either.
+# The analyzer, the serialized-plan reconstruction and the mutation check all resolve the alias.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 user="user_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+policy="policy_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 
 ${CLICKHOUSE_CLIENT} -m --query "
     DROP USER IF EXISTS ${user};
@@ -33,12 +34,9 @@ ${CLICKHOUSE_CLIENT} -m --query "
 
 run_all_paths()
 {
-    for analyzer in 1 0; do
-        echo "  enable_analyzer = ${analyzer}"
-        ${CLICKHOUSE_CLIENT} --user="${user}" --query \
-            "SELECT (1, 2) IN t_set_alias SETTINGS enable_analyzer = ${analyzer}" 2>&1 \
-            | grep -oE "ACCESS_DENIED|^[01]$" | uniq
-    done
+    echo "  IN"
+    ${CLICKHOUSE_CLIENT} --user="${user}" --query "SELECT (1, 2) IN t_set_alias" 2>&1 \
+        | grep -oE "ACCESS_DENIED|^[01]$" | uniq
     # The plan is serialized to the shards, so the set is rebuilt from its table name there. Both
     # ends check, and the initiator checks first, so this asserts the outcome rather than which end
     # produced it: a single-node test cannot give the two ends different grants.
@@ -46,7 +44,7 @@ run_all_paths()
     ${CLICKHOUSE_CLIENT} --user="${user}" --query \
         "SELECT count() FROM cluster('test_cluster_two_shards', currentDatabase(), t_src)
          WHERE (a, b) IN t_set_alias
-         SETTINGS serialize_query_plan = 1, enable_analyzer = 1, prefer_localhost_replica = 0" 2>&1 \
+         SETTINGS serialize_query_plan = 1, prefer_localhost_replica = 0" 2>&1 \
         | grep -oE "ACCESS_DENIED|^[0-9]+$" | uniq
 }
 
@@ -92,6 +90,52 @@ ${CLICKHOUSE_CLIENT} -m --query "
 "
 echo "Alias granted on some columns"
 run_all_paths
+
+# The set cannot be filtered, so a row policy on the alias or on the target refuses it, like it
+# refuses the direct `Set` table. The hosts of an `ON CLUSTER` mutation run it without the user, so
+# the initiator checks it before the entry is enqueued.
+run_mutation()
+{
+    echo "  mutation"
+    ${CLICKHOUSE_CLIENT} --user="${user}" --query \
+        "ALTER TABLE t_src DELETE WHERE (a, b) IN t_set_alias SETTINGS mutations_sync = 2" 2>&1 \
+        | grep -oE "ACCESS_DENIED" | uniq
+    ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM t_src"
+}
+
+run_mutation_on_cluster()
+{
+    echo "  mutation on cluster"
+    ${CLICKHOUSE_CLIENT} --user="${user}" --query \
+        "ALTER TABLE ${CLICKHOUSE_DATABASE}.t_src ON CLUSTER test_shard_localhost
+         DELETE WHERE (a, b) IN ${CLICKHOUSE_DATABASE}.t_set_alias SETTINGS mutations_sync = 2" 2>&1 \
+        | grep -oE "ACCESS_DENIED" | uniq
+    ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM t_src"
+}
+
+${CLICKHOUSE_CLIENT} -m --query "
+    GRANT SELECT ON ${CLICKHOUSE_DATABASE}.t_set_alias TO ${user};
+    GRANT ALTER DELETE ON ${CLICKHOUSE_DATABASE}.t_src TO ${user};
+    GRANT CLUSTER ON *.* TO ${user};
+    CREATE ROW POLICY ${policy} ON ${CLICKHOUSE_DATABASE}.t_set_alias FOR SELECT USING a = 1 TO ${user};
+"
+echo "Row policy on the alias"
+run_all_paths
+run_mutation
+run_mutation_on_cluster
+
+${CLICKHOUSE_CLIENT} -m --query "
+    DROP ROW POLICY ${policy} ON ${CLICKHOUSE_DATABASE}.t_set_alias;
+    CREATE ROW POLICY ${policy} ON ${CLICKHOUSE_DATABASE}.t_set FOR SELECT USING a = 1 TO ${user};
+"
+echo "Row policy on the target"
+run_all_paths
+run_mutation
+run_mutation_on_cluster
+
+${CLICKHOUSE_CLIENT} --query "DROP ROW POLICY ${policy} ON ${CLICKHOUSE_DATABASE}.t_set"
+echo "No row policy"
+run_mutation
 
 ${CLICKHOUSE_CLIENT} -m --query "
     DROP TABLE t_src;
