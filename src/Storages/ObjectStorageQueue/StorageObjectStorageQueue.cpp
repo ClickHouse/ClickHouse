@@ -14,6 +14,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Databases/DatabasesCommon.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/InsertDependenciesBuilder.h>
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -24,6 +25,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/Sources/NullSource.h>
+#include <Processors/Transforms/ExpressionTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/ObjectStorage/Utils.h>
@@ -1193,10 +1195,6 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         const auto batch_size_override = max_files_override.get();
         const size_t effective_max_files = batch_size_override.max_files;
 
-        /// FIXME:
-        /// it is possible that MV is dropped just before we start the insert,
-        /// but in this case we would not throw any exception, so
-        /// data will not be inserted anywhere.
         InterpreterInsertQuery interpreter(
             insert,
             queue_context,
@@ -1205,6 +1203,14 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             /*no_destination=*/ true,
             /*async_insert*/ is_deduplication_v2);
         auto block_io = interpreter.execute();
+
+        /// A chain without views discards the rows, while the batch still commits its files as processed.
+        const auto & insert_dependencies = block_io.pipeline.getResources().insert_dependencies_holders;
+        if (std::ranges::none_of(insert_dependencies, [](const auto & dependencies) { return dependencies && dependencies->isViewsInvolved(); }))
+        {
+            LOG_DEBUG(log, "The dependent views of {} were dropped or detached during the consumption cycle, stopping it", table_id.getNameForLogs());
+            break;
+        }
 
         /// Parse the files with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `queue_context`.
         /// After the insert, which sets the insertion table that the input formats report errors for.
@@ -1260,6 +1266,19 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             sources.emplace_back(source);
         }
         auto pipe = Pipe::unitePipes(std::move(pipes));
+
+        /// The source returns the Hive partition columns after the columns read from the file, the insert expects table order.
+        const auto & insert_header = block_io.pipeline.getHeader();
+        if (!blocksHaveEqualStructure(pipe.getHeader(), insert_header))
+        {
+            auto converting_actions = std::make_shared<ExpressionActions>(ActionsDAG::makeConvertingActions(
+                pipe.getHeader().getColumnsWithTypeAndName(),
+                insert_header.getColumnsWithTypeAndName(),
+                ActionsDAG::MatchColumnsMode::Name,
+                queue_context));
+            pipe.addSimpleTransform([&](const SharedHeader & header)
+                { return std::make_shared<ExpressionTransform>(header, converting_actions); });
+        }
 
         block_io.pipeline.complete(std::move(pipe));
         block_io.pipeline.setNumThreads(threads);

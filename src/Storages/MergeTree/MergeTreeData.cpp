@@ -15,8 +15,10 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/PartitionCommands.h>
 #include <Common/CurrentThread.h>
+#include <Common/OptimizedRegularExpression.h>
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadPool.h>
+#include <Common/likePatternToRegexp.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
 
@@ -115,6 +117,7 @@
 #include <Planner/CollectSets.h>
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Planner.h>
+#include <Planner/PlannerActionsVisitor.h>
 #include <Planner/PlannerContext.h>
 #include <Planner/PlannerProjectionAnalysis.h>
 #include <Planner/Utils.h>
@@ -189,6 +192,7 @@
 #include <Common/LocalDateTime.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/ProfileEventsScope.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/StackTrace.h>
 #include <Common/Stopwatch.h>
@@ -513,6 +517,7 @@ namespace ErrorCodes
     extern const int TOO_MANY_SIMULTANEOUS_QUERIES;
     extern const int INCORRECT_QUERY;
     extern const int INVALID_SETTING_VALUE;
+    extern const int INVALID_TRANSACTION;
     extern const int CANNOT_RESTORE_TABLE;
     extern const int NOT_INITIALIZED;
     extern const int SERIALIZATION_ERROR;
@@ -1174,7 +1179,8 @@ MergeTreeData::MergeTreeData(
     , background_moves_assignee(*this, table_id_, BackgroundJobsAssignee::Type::Moving, getContext())
     , background_streaming_assignee(*this, table_id_, BackgroundJobsAssignee::Type::Streaming, getContext())
 {
-    metadata_.setVirtuals(createVirtuals(metadata_.hasPartitionKey() ? &metadata_.partition_key : nullptr));
+    metadata_.setVirtuals(createVirtuals(
+        metadata_.hasPartitionKey() ? &metadata_.partition_key : nullptr, metadata_.columns, getContext()));
     context_->getGlobalContext()->initializeBackgroundExecutorsIfNeeded();
 
     const auto settings = getSettings();
@@ -1279,7 +1285,8 @@ MergeTreeData::MergeTreeData(
     };
 }
 
-VirtualColumnsDescription MergeTreeData::createVirtuals(const KeyDescription * partition_key)
+VirtualColumnsDescription MergeTreeData::createVirtuals(
+    const KeyDescription * partition_key, const KeyDescription * produced_partition_key)
 {
     VirtualColumnsDescription desc;
 
@@ -1298,13 +1305,28 @@ VirtualColumnsDescription MergeTreeData::createVirtuals(const KeyDescription * p
     desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader, /*deterministic=*/ false);
 
     if (partition_key && partition_key->sample_block.columns() > 0)
-        desc.addEphemeral(PartitionValueColumn::name, PartitionValueColumn::type(partition_key), "Value (a tuple) of a PARTITION BY expression", VirtualsMaterializationPlace::Reader);
+        desc.addEphemeral(
+            PartitionValueColumn::name,
+            PartitionValueColumn::type(*partition_key, produced_partition_key ? *produced_partition_key : *partition_key),
+            "Value (a tuple) of a PARTITION BY expression",
+            VirtualsMaterializationPlace::Reader);
 
     desc.addPersistent(RowExistsColumn::name, RowExistsColumn::type, nullptr, "Persisted mask created by lightweight delete that show whether row exists or is deleted");
     desc.addPersistent(BlockNumberColumn::name, BlockNumberColumn::type, BlockNumberColumn::codec, "Persisted original number of block that was assigned at insert");
     desc.addPersistent(BlockOffsetColumn::name, BlockOffsetColumn::type, BlockOffsetColumn::codec, "Persisted original number of row in block that was assigned at insert");
 
     return desc;
+}
+
+VirtualColumnsDescription MergeTreeData::createVirtuals(
+    const KeyDescription * partition_key, const ColumnsDescription & columns, const ContextPtr & local_context)
+{
+    if (!partition_key)
+        return createVirtuals(nullptr);
+
+    const auto produced_partition_key
+        = MergeTreePartition::adjustPartitionKey(*partition_key, columns, createVirtuals(nullptr), local_context);
+    return createVirtuals(partition_key, &produced_partition_key);
 }
 
 StoragePolicyPtr MergeTreeData::getStoragePolicy() const
@@ -1601,6 +1623,11 @@ bool MergeTreeData::hasBucketedMapSerialization() const
     auto settings = getSettings();
     return (*settings)[MergeTreeSetting::map_serialization_version] == MergeTreeMapSerializationVersion::WITH_BUCKETS
         || (*settings)[MergeTreeSetting::map_serialization_version_for_zero_level_parts] == MergeTreeMapSerializationVersion::WITH_BUCKETS;
+}
+
+bool MergeTreeData::producesMergeableState(const ContextPtr & query_context) const
+{
+    return query_context->canUseParallelReplicasOnInitiator();
 }
 
 static void checkKeyExpression(const ExpressionActions & expr, const Block & sample_block, const String & key_name, bool allow_nullable_key)
@@ -3026,12 +3053,12 @@ void MergeTreeData::MergingParams::check(const MergeTreeSettings & settings, con
 
 Block MergeTreeData::getHeaderWithVirtualsForFilter(const StorageMetadataPtr & metadata) const
 {
-    const auto columns = metadata->getColumns().getAllPhysical();
+    const auto & columns = metadata->getColumns();
     Block header;
     const auto & virtuals_desc = metadata->virtuals;
     for (const auto & name : virtuals_useful_for_filter)
     {
-        if (columns.contains(name))
+        if (columns.hasPhysical(name))
             continue;
         if (auto column = virtuals_desc.tryGet(name, VirtualsKind::All, VirtualsMaterializationPlace::Reader))
             header.insert({column->type->createColumn(), column->type, name});
@@ -3607,9 +3634,12 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPart(
     };
 
     /// A persistent I/O error cannot be told from a damaged disk, so only the last attempt marks the part broken on it.
+    /// Same for a not-found, which cannot be told from a deleted object, but only for an Active part: the other states'
+    /// callers handle a throw their own way (`loadOutdatedDataParts` terminates the server).
     auto should_rethrow = [&](std::exception_ptr exception_ptr)
     {
-        return isRetryableException(exception_ptr) || (!is_last_attempt && isIOErrorException(exception_ptr));
+        return isRetryableException(exception_ptr) || (!is_last_attempt && isIOErrorException(exception_ptr))
+            || (!is_last_attempt && to_state == DataPartState::Active && isObjectStorageNotFoundException(exception_ptr));
     };
 
     try
@@ -3757,7 +3787,8 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPartWithRetries(
         }
         catch (...)
         {
-            if (isRetryableException(std::current_exception()) || isIOErrorException(std::current_exception()))
+            if (isRetryableException(std::current_exception()) || isIOErrorException(std::current_exception())
+                || (to_state == DataPartState::Active && isObjectStorageNotFoundException(std::current_exception())))
                 handle_exception(std::current_exception(),try_no);
             else
                 throw;
@@ -5631,8 +5662,8 @@ void MergeTreeData::removePartsFinally(const MergeTreeData::DataPartsVector & pa
     }
 
     /// The parts are out of the set now, so nothing can resolve them and nothing will consult what
-    /// the unique-key bitmap store still has indexed under their names. Outside the lock above,
-    /// because the store must not be entered under the exclusive side of `data_parts_mutex`.
+    /// the unique-key bitmap store still has indexed under their names. Outside the lock above:
+    /// the reclaim takes a parts lock for each part.
     dropUniqueKeyBitmaps(parts);
 
     LOG_DEBUG(log, "Removing {} parts from memory: Parts: [{}]", parts.size(), fmt::join(parts, ", "));
@@ -6022,7 +6053,17 @@ DeleteBitmapSnapshotPtr MergeTreeData::makeDeleteBitmapSnapshot(const ContextPtr
 {
     /// An explicit transaction, or `implicit_transaction=1`, is already the pin.
     if (auto txn = local_context->getCurrentTransaction())
-        return makeDeleteBitmapSnapshot(txn);
+    {
+        /// Delete bitmaps are kept for the snapshot a transaction registers when it begins, until it ends:
+        /// `SET TRANSACTION SNAPSHOT` registers nothing.
+        const auto state = txn->getState();
+        const CSN snapshot_csn = txn->getSnapshot();
+        if (state != MergeTreeTransaction::RUNNING || snapshot_csn < txn->tid.start_csn)
+            throw Exception(ErrorCodes::INVALID_TRANSACTION,
+                "Transaction {} cannot read UNIQUE KEY table {}: it is not running, or its snapshot is below its start",
+                txn->tid, getStorageID().getNameForLogs());
+        return std::make_shared<const DeleteBitmapSnapshot>(uniqueKeyTxnManager().deleteBitmapStore(), snapshot_csn, txn->tid);
+    }
 
     /// Otherwise this read pins its own snapshot for as long as the returned value lives. Not
     /// autocommit: nothing is written, and the holder's destructor rolls it back, which for a
@@ -6079,6 +6120,17 @@ bool MergeTreeData::isPinnedByDeleteBitmap(const IMergeTreeDataPart & part, cons
     return uniqueKeyTxnManager().deleteBitmapStore().isPinned(part, lock);
 }
 
+bool MergeTreeData::isVisibleToAnyReader(const MergeTreePartInfo & info, const DataPartsAnyLock & lock) const
+{
+    constexpr Int64 OWNERS_OF_AN_UNUSED_PART = 2;
+
+    const auto part = getPartIfExistsUnlocked(info, {DataPartState::Active, DataPartState::Outdated}, lock);
+    return part
+        && (part->getState() == DataPartState::Active
+            || !part->version->canBeRemoved()
+            || part.use_count() > OWNERS_OF_AN_UNUSED_PART);
+}
+
 void MergeTreeData::loadUniqueKeyBitmaps(const DataPartPtr & part)
 {
     if (!unique_key_txn_manager)
@@ -6092,11 +6144,18 @@ void MergeTreeData::dropUniqueKeyBitmaps(const DataPartsVector & parts)
     if (parts.empty() || !unique_key_txn_manager)
         return;
 
+    /// A lock per part: one held over a whole removal pass keeps every commit waiting behind it.
     for (const auto & part : parts)
-    {
-        uniqueKeyTxnManager().deleteBitmapStore().dropPart(*part);
-        LOG_TRACE(log, "Dropped the delete bitmaps of part {}", part->name);
-    }
+        dropUniqueKeyBitmaps(part, readLockParts());
+}
+
+void MergeTreeData::dropUniqueKeyBitmaps(const DataPartPtr & part, const DataPartsAnyLock & lock)
+{
+    if (!unique_key_txn_manager)
+        return;
+
+    uniqueKeyTxnManager().deleteBitmapStore().dropPart(*part, lock);
+    LOG_TRACE(log, "Dropped the delete bitmaps of part {}", part->name);
 }
 
 size_t MergeTreeData::clearEmptyParts()
@@ -9809,9 +9868,8 @@ void MergeTreeData::forcefullyMovePartToDetachedAndRemoveFromMemory(const MergeT
     LOG_TEST(log, "forcefullyMovePartToDetachedAndRemoveFromMemory: removing {} from data_parts_indexes", part->getNameWithState());
     data_parts_indexes.erase(it_part);
 
-    /// This path skips `removePartsFinally`, so it owes the reclaim itself. Safe under the parts
-    /// lock: forgetting an index entry resolves no part.
-    dropUniqueKeyBitmaps({part});
+    /// This path skips `removePartsFinally`, so it owes the reclaim itself.
+    dropUniqueKeyBitmaps(part, lock);
 }
 
 bool MergeTreeData::tryRemovePartImmediately(DataPartPtr && part)
@@ -11541,7 +11599,7 @@ Pipe MergeTreeData::alterPartition(
             break;
 
             case PartitionCommand::DROP_DETACHED_PARTITION:
-                dropDetached(command.partition, command.part, query_context);
+                dropDetached(command.partition, command.part, command.part_like, query_context);
                 break;
 
             case PartitionCommand::FORGET_PARTITION:
@@ -11822,8 +11880,9 @@ public:
         const std::shared_ptr<MergeTreeData> & storage_,
         const BackupPtr & backup_,
         const ContextPtr & query_context_,
-        const ZooKeeperRetriesInfo & zookeeper_retries_info_)
-        : storage(storage_), backup(backup_), query_context(query_context_), zookeeper_retries_info(zookeeper_retries_info_)
+        const ZooKeeperRetriesInfo & zookeeper_retries_info_,
+        bool reset_level_)
+        : storage(storage_), backup(backup_), query_context(query_context_), zookeeper_retries_info(zookeeper_retries_info_), reset_level(reset_level_)
     {
     }
 
@@ -11880,6 +11939,15 @@ private:
             parts.end(),
             [](const MutableDataPartPtr & lhs, const MutableDataPartPtr & rhs) { return lhs->info.min_block < rhs->info.min_block; });
 
+        if (reset_level)
+        {
+            for (const auto & part : parts)
+            {
+                part->info.level = 0;
+                part->info.use_legacy_max_level = false;
+            }
+        }
+
         storage->attachRestoredParts(std::move(parts), query_context, zookeeper_retries_info);
         parts.clear();
         temp_part_dirs.clear();
@@ -11890,6 +11958,7 @@ private:
     const BackupPtr backup;
     const ContextPtr query_context;
     const ZooKeeperRetriesInfo zookeeper_retries_info;
+    const bool reset_level;
     size_t num_parts = 0;
     size_t num_broken_parts = 0;
     MutableDataPartsVector parts;
@@ -11909,8 +11978,17 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
 
     bool restore_broken_parts_as_detached = restorer.getRestoreSettings().restore_broken_parts_as_detached;
 
+    /// FINAL treats a part with a non-zero level as already collapsed, which holds only if the part was merged
+    /// with the same merge semantics. Graphite rollup rules come from the server config, not the table definition.
+    bool reset_level = merging_params.mode != MergingParams::Ordinary
+        && (merging_params.mode == MergingParams::Graphite || !restorer.isTableDefinitionSameAsInBackup(*this));
+
     auto restored_parts_holder = std::make_shared<RestoredPartsHolder>(
-        std::static_pointer_cast<MergeTreeData>(shared_from_this()), backup, restorer.getContext(), restorer.getZooKeeperRetriesInfo());
+        std::static_pointer_cast<MergeTreeData>(shared_from_this()),
+        backup,
+        restorer.getContext(),
+        restorer.getZooKeeperRetriesInfo(),
+        reset_level);
 
     size_t num_parts = 0;
 
@@ -13035,6 +13113,15 @@ std::optional<std::set<String>> MergeTreeData::getPartitionIdsPrunedByPredicate(
         collectSourceColumns(expression, planner_context, /*keep_alias_columns=*/ false);
         collectSets(expression, *planner_context);
 
+        /// The DAG below uses plain column names, so a stored column named like a predicate function (e.g. `toYYYYMM(d)`)
+        /// would be merged into that function node: `KeyCondition` cannot tell them apart, and the build fails if types differ.
+        QueryTreeNodeToName node_to_name;
+        calculateActionNodeName(expression, *planner_context, node_to_name, /*use_column_identifier_as_action_node_name=*/ false);
+        const auto & columns = metadata_snapshot->getColumns();
+        for (const auto & [node, name] : node_to_name)
+            if (node->getNodeType() == QueryTreeNodeType::FUNCTION && columns.has(name))
+                return std::nullopt;
+
         ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
         /// Use plain column names for the DAG inputs (instead of planner column identifiers
         /// like `__table1.x`), so that `PartitionPruner` can match them against the partition
@@ -13546,11 +13633,28 @@ void MergeTreeData::validateDetachedPartName(const String & name)
                             "most likely it is used by another DROP or ATTACH query.", name);
 }
 
-void MergeTreeData::dropDetached(const ASTPtr & partition, bool part, ContextPtr local_context)
+void MergeTreeData::dropDetached(const ASTPtr & partition, bool part, bool part_like, ContextPtr local_context)
 {
     PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
 
-    if (part)
+    if (part_like)
+    {
+        const auto pattern = getPartNameFromAST(partition);
+        const OptimizedRegularExpression regexp(
+            likePatternToRegexp(pattern), OptimizedRegularExpression::RE_NO_CAPTURE | OptimizedRegularExpression::RE_DOT_NL);
+        for (const auto & part_info : getDetachedParts())
+        {
+            /// Do not interfere with concurrent ATTACH or DROP operations, even for LIKE '%'.
+            if (startsWith(part_info.dir_name, "attaching_") || startsWith(part_info.dir_name, "deleting_"))
+                continue;
+            if (regexp.match(part_info.dir_name))
+            {
+                validateDetachedPartName(part_info.dir_name);
+                renamed_parts.addPart(part_info.dir_name, part_info.dir_name, "deleting_" + part_info.dir_name, part_info.disk);
+            }
+        }
+    }
+    else if (part)
     {
         String part_name = getPartNameFromAST(partition);
         validateDetachedPartName(part_name);
@@ -13795,6 +13899,8 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(const 
         }
 
         ActiveDataPartSet active_parts(format_version);
+        /// (disk name, directory name): the same directory name can exist on several disks.
+        SetWithMemoryTracking<std::pair<String, String>> ignored_parts;
 
         auto detached_parts = getDetachedParts();
         std::erase_if(detached_parts, [&partition_id](const DetachedPartInfo & part_info)
@@ -13820,6 +13926,7 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(const 
             if (outcome == ActiveDataPartSet::AddPartOutcome::HasIntersectingPart)
             {
                 LOG_WARNING(log, "Ignoring detached part {} because it intersects another detached part: {}", part_info.dir_name, reason);
+                ignored_parts.emplace(part_info.disk->getName(), part_info.dir_name);
                 part_info.disk->moveDirectory(pathToGenericString(fs::path(relative_data_path) / source_dir / part_info.dir_name),
                     pathToGenericString(fs::path(relative_data_path) / source_dir / ("ignored_" + part_info.dir_name)));
             }
@@ -13830,6 +13937,8 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(const 
         /// Take care to process parts in the correct order. This is needed for Replacing and other special MergeTree variants.
         std::erase_if(detached_parts, [&](const auto & part_info)
         {
+            if (ignored_parts.contains({part_info.disk->getName(), part_info.dir_name}))
+                return true;
             String containing_part = active_parts.getContainingPart(part_info.dir_name);
             return containing_part.empty();
         });
@@ -15798,6 +15907,10 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
     PartitionCommandsResultInfo result;
     std::mutex result_mutex;
 
+    /// Resolve once from the entry settings snapshot so every part of this FREEZE makes the same
+    /// durability decision even if a concurrent ALTER ... MODIFY SETTING swaps the table settings.
+    const bool fsync_freeze_snapshot = (*settings)[MergeTreeSetting::fsync_part_directory];
+
     ThreadPoolCallbackRunnerLocal<void> runner(pool, ThreadName::MERGETREE_FREEZE_PART);
 
     for (const auto & part : data_parts)
@@ -15809,7 +15922,7 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
 
         /// Passing by reference here is fine. All variables outlive the runner.
         runner.enqueueAndKeepTrack(
-            [this, &part, &backup_path, &backup_name, &local_context, &result, &result_mutex]()
+            [this, &part, &backup_path, &backup_name, &local_context, &result, &result_mutex, fsync_freeze_snapshot]()
             {
                 auto component_guard = Coordination::setCurrentComponent("MergeTreeData::freezePartitionsByMatcher");
                 LOG_DEBUG(log, "Freezing part {} snapshot will be placed at {}", part->name, backup_path);
@@ -15830,6 +15943,7 @@ PartitionCommandsResultInfo MergeTreeData::freezePartitionsByMatcher(
                 IDataPartStorage::ClonePartParams params
                 {
                     .make_source_readonly = true,
+                    .fsync_part_directory = fsync_freeze_snapshot,
                     .temporary_data = local_context->getTempDataOnDisk(),
                     .max_bytes_to_buffer_for_packed_part = (*getSettings())[MergeTreeSetting::max_bytes_to_buffer_for_packed_part],
                 };
@@ -16153,6 +16267,12 @@ MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::selectPartsForMove()
             *reason = "part is already moving.";
             return false;
         }
+        /// The commit stamps the part that the transaction holds: a copy that replaced it before would stay unstamped
+        if (!part->version->getInfo().isCreated())
+        {
+            *reason = "part is created by a transaction that has not committed yet.";
+            return false;
+        }
 
         return true;
     };
@@ -16183,6 +16303,11 @@ MergeTreeData::CurrentlyMovingPartsTaggerPtr MergeTreeData::checkPartsForMove(co
         if (currently_moving_parts.contains(part) || partIsAssignedToBackgroundOperation(part))
             throw Exception(ErrorCodes::PART_IS_TEMPORARILY_LOCKED,
                             "Cannot move part '{}' because it's participating in background process", part->name);
+
+        if (!part->version->getInfo().isCreated())
+            throw Exception(ErrorCodes::SERIALIZATION_ERROR,
+                            "Cannot move part '{}' whose creation_tid {} has not committed yet",
+                            part->name, part->version->getInfo().creation_tid);
 
         parts_to_move.emplace_back(part, std::move(reservation));
     }
@@ -17012,13 +17137,39 @@ ReservationPtr MergeTreeData::balancedReservation(
 
             if (!candidates.empty())
             {
-                // Random pick one disk from best candidates
-                std::shuffle(candidates.begin(), candidates.end(), thread_local_rng);
-                String selected_disk_name = candidates.front();
+                /// Among equally occupied disks, prefer the one with the most unreserved space: in a new partition
+                /// every disk is a candidate, and a random pick lets disks of one volume drift far apart in usage.
+                /// Disks with unknown unreserved space compare below every known value, as in `VolumeJBOD`.
+                /// Shuffle first: `max_element` returns the first maximum, so disks with equal unreserved space
+                /// are still picked at random.
+                struct Candidate
+                {
+                    DiskPtr disk;
+                    std::optional<UInt64> unreserved_space;
+                };
+                std::vector<Candidate> candidate_disks;
+                candidate_disks.reserve(candidates.size());
+                for (const auto & disk : disks)
+                {
+                    if (std::find(candidates.begin(), candidates.end(), disk->getName()) != candidates.end())
+                        candidate_disks.push_back({disk, disk->getUnreservedSpace()});
+                }
+                std::shuffle(candidate_disks.begin(), candidate_disks.end(), thread_local_rng);
+                DiskPtr selected_disk = std::ranges::max_element(candidate_disks, {}, &Candidate::unreserved_space)->disk;
+
                 WriteBufferFromOwnString log_str;
                 writeCString("\nbalancer: \n", log_str);
                 for (const auto & [disk_name, per_disk_parts] : disk_parts_for_logging)
                     writeString(fmt::format("  {}: [{}]\n", disk_name, fmt::join(per_disk_parts, ", ")), log_str);
+                writeCString("unreserved space of candidates:\n", log_str);
+                for (const auto & candidate : candidate_disks)
+                    writeString(
+                        fmt::format(
+                            "  {}: {}\n",
+                            candidate.disk->getName(),
+                            candidate.unreserved_space ? fmt::format("{}", ReadableSize(*candidate.unreserved_space)) : "unknown"),
+                        log_str);
+                writeString(fmt::format("selected: {}\n", selected_disk->getName()), log_str);
                 LOG_DEBUG(log, fmt::runtime(log_str.str()));
 
                 if (ttl_infos)
@@ -17029,9 +17180,9 @@ ReservationPtr MergeTreeData::balancedReservation(
                         time_of_move ? time_of_move : time(nullptr),
                         max_volume_index,
                         is_insert,
-                        getStoragePolicy()->getDiskByName(selected_disk_name));
+                        selected_disk);
                 else
-                    reserved_space = tryReserveSpace(part_size, getStoragePolicy()->getDiskByName(selected_disk_name));
+                    reserved_space = tryReserveSpace(part_size, selected_disk);
 
                 if (reserved_space)
                 {
