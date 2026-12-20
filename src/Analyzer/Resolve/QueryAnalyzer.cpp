@@ -1876,7 +1876,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
 
 String QueryAnalyzer::getRegisteredFunctionName(const String & function_name, bool is_window_call, const IdentifierResolveScope & scope) const
 {
-    /// Rule 1: a name registered as written keeps its meaning and its result name.
+    /// A name registered as written keeps its meaning and its result name.
     if (FunctionFactory::instance().has(function_name)
         || AggregateFunctionFactory::instance().isAggregateFunctionName(function_name)
         || WindowFunctionFactory::instance().isWindowFunctionName(function_name)
@@ -1885,7 +1885,7 @@ String QueryAnalyzer::getRegisteredFunctionName(const String & function_name, bo
         || UserDefinedWebAssemblyFunctionFactory::instance().has(function_name))
         return function_name;
 
-    /// Rule 3: otherwise the registered spelling found ignoring case, or the name unchanged.
+    /// Otherwise the registered spelling found ignoring case, or the name unchanged.
     if (is_window_call)
     {
         if (auto name = WindowFunctionFactory::instance().tryGetNameIgnoringCase(function_name))
@@ -3565,7 +3565,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
     /// inside other function calls (e.g. `toString(argMax(x, number))`), not just at the top level.
     /// We use `AggregateFunctionFactory` name lookup (not `FunctionNode::isAggregationCall`) because
     /// APPLY expressions have not been resolved yet at this point — `FunctionNode::kind` is still `UNKNOWN`.
-    auto has_aggregate_function_in_tree = [](const IQueryTreeNode * root) -> bool
+    auto has_aggregate_function_in_tree = [&scope](const IQueryTreeNode * root) -> bool
     {
         if (!root)
             return false;
@@ -3581,6 +3581,9 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
             if (const auto * func = subtree_node->as<FunctionNode>())
             {
                 if (AggregateFunctionFactory::instance().isAggregateFunctionName(func->getFunctionName()))
+                    return true;
+                if (scope.isCaseInsensitiveIdentifiersEnabled()
+                    && AggregateFunctionFactory::instance().tryGetNameWithCombinatorsIgnoringCase(func->getFunctionName()))
                     return true;
             }
 

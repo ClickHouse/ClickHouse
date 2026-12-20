@@ -13,6 +13,8 @@ SELECT multiIf(0, 1, 1, 2, 3), arrayJoin([1, 2]) AS a, tuple(1, 2), 1 AS x, notI
 SELECT multiIf(1, 1, throwIf(1), 2, 3);
 SELECT arrayMap(x -> x + 1, [1, 2]);
 SELECT arrayMap(toString, [1, 2]), arrayFilter(isNotNull, [1, NULL]), arrayMap(lengthUTF8 | isNotNull, ['ab']);
+SELECT arrayMap(arrayMap(_ + 1, _1), [[1, 2], [3]]);
+SELECT * FROM (SELECT * APPLY x -> argMax(x, number) FROM (SELECT number, number % 2 AS k FROM numbers(4)) GROUP BY k WITH ROLLUP) ORDER BY ALL SETTINGS group_by_use_nulls = 1;
 
 SELECT '-- the wrong-case names are unknown with the setting off';
 SELECT TOSTRING(1); -- { serverError UNKNOWN_FUNCTION }
@@ -30,6 +32,8 @@ SELECT ROW_NUMBER() OVER (ORDER BY number), LAGINFRAME(number) OVER (ORDER BY nu
 SELECT MULTIIF(0, 1, 1, 2, 3), ARRAYJOIN([1, 2]) AS a, TUPLE(1, 2), 1 AS x, NOTIN(x, (2, 3));
 SELECT MULTIIF(1, 1, throwIf(1), 2, 3);
 SELECT ARRAYMAP(x -> x + 1, [1, 2]);
+SELECT arrayMap(ARRAYMAP(_ + 1, _1), [[1, 2], [3]]);
+SELECT * FROM (SELECT * APPLY x -> ARGMAX(x, number) FROM (SELECT number, number % 2 AS k FROM numbers(4)) GROUP BY k WITH ROLLUP) ORDER BY ALL SETTINGS group_by_use_nulls = 1;
 
 SELECT '-- a scoped lambda wins over the function of the same name ignoring case';
 WITH x -> x + 1 AS tostring SELECT TOSTRING(1), toString(1);

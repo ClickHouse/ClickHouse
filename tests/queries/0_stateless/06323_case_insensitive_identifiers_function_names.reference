@@ -12,6 +12,10 @@ abs(-1)	if(1, 2, 3)
 1
 [2,3]
 ['1','2']	[1]	[1]
+[[2,3],[4]]
+2	0
+3	1
+3	1
 -- the wrong-case names are unknown with the setting off
 -- the names are matched ignoring case with the setting on
 toString(1)	toString(1)	toString(1)
@@ -26,6 +30,10 @@ ABS(-1)	IF(1, 2, 3)
 2	2	(1,2)	1	1
 1
 [2,3]
+[[2,3],[4]]
+2	0
+3	1
+3	1
 -- a scoped lambda wins over the function of the same name ignoring case
 2	2
 -- a query sent to a shard carries the registered name

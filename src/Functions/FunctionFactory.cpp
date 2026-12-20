@@ -45,12 +45,12 @@ void FunctionFactory::registerFunction(
     if (!functions.emplace(name, FunctionFactoryData{creator, documentation}).second)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FunctionFactory: the function name '{}' is not unique", name);
 
-    registerNameIgnoringCase(name);
-
     String function_name_lowercase = Poco::toLower(name);
     if (isAlias(name) || isAlias(function_name_lowercase))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FunctionFactory: the function name '{}' is already registered as alias",
                         name);
+
+    registerNameIgnoringCase(name);
 
     if (case_sensitiveness == Case::Insensitive)
     {

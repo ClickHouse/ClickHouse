@@ -2379,7 +2379,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
         IsHigherOrderFunction is_higher_order_function = [&](const String & name)
         {
-            auto resolver = FunctionFactory::instance().tryGet(name, scope.context);
+            auto resolver = FunctionFactory::instance().tryGet(
+                name,
+                scope.context,
+                scope.isCaseInsensitiveIdentifiersEnabled() ? FunctionFactory::Case::Insensitive : FunctionFactory::Case::Sensitive);
             return resolver && resolver->isHigherOrderFunction();
         };
 
