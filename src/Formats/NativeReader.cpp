@@ -130,18 +130,26 @@ void NativeReader::resetParser()
     use_index = false;
 }
 
-/// The key of the size hint of a substream: `hash` of the column name, extended by the substream path. Not the stream
-/// name: a `Variant` element is named by its type, so a stream name can be as long as the type name.
-static String getAvgValueSizeHintKey(SipHash hash, const ISerialization::SubstreamPath & path)
+/// The key of the size hint of a substream: `hash` of the column name, extended by the substream path. A `Variant`
+/// element is named by its type, so the names of a path can be as long as the type name: when they exceed 1 KiB in
+/// total, there is no key, and the substream is read without a hint.
+static std::optional<String> getAvgValueSizeHintKey(SipHash hash, const ISerialization::SubstreamPath & path)
 {
+    static constexpr size_t max_names_size = 1024;
+
     auto update_with_string = [&](const String & value)
     {
         hash.update(value.size());
         hash.update(value);
     };
 
+    size_t names_size = 0;
     for (const auto & substream : path)
     {
+        names_size += substream.name_of_substream.size() + substream.variant_element_name.size() + substream.object_path_name.size();
+        if (names_size > max_names_size)
+            return {};
+
         hash.update(static_cast<UInt64>(substream.type));
         hash.update(substream.bucket);
         update_with_string(substream.name_of_substream);
@@ -175,13 +183,15 @@ void NativeReader::readData(
 
         settings.get_avg_value_size_hint_callback = [column_hash, avg_value_size_hints_](const ISerialization::SubstreamPath & substream_path) -> double
         {
-            return (*avg_value_size_hints_)[getAvgValueSizeHintKey(column_hash, substream_path)];
+            const auto key = getAvgValueSizeHintKey(column_hash, substream_path);
+            return key ? (*avg_value_size_hints_)[*key] : 0.0;
         };
 
         settings.update_avg_value_size_hint_callback
             = [column_hash, avg_value_size_hints_](const ISerialization::SubstreamPath & substream_path, const IColumn & column_)
         {
-            IDataType::updateAvgValueSizeHint(column_, (*avg_value_size_hints_)[getAvgValueSizeHintKey(column_hash, substream_path)]);
+            if (const auto key = getAvgValueSizeHintKey(column_hash, substream_path))
+                IDataType::updateAvgValueSizeHint(column_, (*avg_value_size_hints_)[*key]);
         };
     }
 
