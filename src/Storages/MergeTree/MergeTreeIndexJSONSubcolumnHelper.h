@@ -7,7 +7,6 @@
 #include <Core/Block.h>
 #include <Core/Field.h>
 #include <DataTypes/IDataType.h>
-#include <Interpreters/Context_fwd.h>
 
 namespace DB
 {
@@ -82,25 +81,17 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     const JSONIndexArgumentTypes & json_argument_types,
     const IsShadowingJSONSubcolumn & is_shadowing_subcolumn = {});
 
-/// A one-row column with what a key expression of a type that cannot contain NULL reads where the JSON path
-/// is missing: the default of the type, as a cast of a NULL `Dynamic` produces it (an `Enum` reads its first member, not 0).
-ColumnPtr createMissingJSONPathColumn(const DataTypePtr & key_expression_type);
+/// A one-row column with what a key expression matched by `tryMatchNodeToJSONIndex` reads where the JSON path
+/// is missing, or nullptr if that is unknown. It may be NULL. A type default is the one a cast of a NULL `Dynamic`
+/// produces (an `Enum` reads its first member, not 0).
+ColumnPtr createMissingJSONPathColumn(const RPNBuilderTreeNode & key_node);
 
 /// Whether a `JSONAllPaths` index may skip a granule that lacks the path, for an `equals` comparison of
-/// a JSON subcolumn with a constant. The caller has already established that the function is `equals`.
-/// When a JSON path is absent in a granule, the expression evaluates to:
-///   - NULL if the type is Dynamic or Nullable (always safe — comparisons with NULL are false)
-///   - The type's default if the type is non-Nullable (safe only if the comparison
-///     does not hold against that default)
-///
-/// @param key_expression_type  the actual result type of the key expression from the DAG node
-/// @param value_field          the constant value being compared against
-/// @param value_type           the type of that value
-/// @param context              query context, to build the comparison function
+/// a JSON subcolumn with a constant: only if the comparison does not hold on what a missing path reads.
+/// The caller has already established that the function is `equals`.
 bool isJSONPathFilterSafe(
-    const DataTypePtr & key_expression_type,
+    const RPNBuilderTreeNode & key_node,
     const Field & value_field,
-    const DataTypePtr & value_type,
-    const ContextPtr & context);
+    const DataTypePtr & value_type);
 
 }

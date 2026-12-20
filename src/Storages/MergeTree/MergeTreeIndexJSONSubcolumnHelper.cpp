@@ -200,22 +200,64 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     return json_info;
 }
 
-ColumnPtr createMissingJSONPathColumn(const DataTypePtr & key_expression_type)
+static ColumnPtr createDefaultColumn(const DataTypePtr & type)
 {
-    auto column = key_expression_type->createColumn();
-    key_expression_type->insertDefaultInto(*column);
+    auto column = type->createColumn();
+    type->insertDefaultInto(*column);
     return column;
 }
 
-bool isJSONPathFilterSafe(
-    const DataTypePtr & key_expression_type,
-    const Field & value_field,
-    const DataTypePtr & value_type,
-    const ContextPtr & context)
+ColumnPtr createMissingJSONPathColumn(const RPNBuilderTreeNode & key_node)
 {
-    /// Types that can contain NULL (Dynamic, Nullable, LowCardinality(Nullable), Variant)
-    /// store NULL for missing paths — always safe to skip.
-    if (canContainNull(*key_expression_type))
+    const auto & key_type = key_node.getDAGNode()->getWithoutAlias()->result_type;
+
+    if (auto function = key_node.toFunctionNodeOrNull())
+    {
+        const auto function_name = function->getFunctionName();
+        if ((function_name == "CAST" || function_name == "_CAST") && function->getArgumentsSize() == 2)
+        {
+            /// A typed subcolumn that cannot be NULL, e.g. `json.a.:Array(T)`, reads the default of its type.
+            const auto source_type = function->getArgumentAt(0).getDAGNode()->getWithoutAlias()->result_type;
+            const auto target = function->getArgumentAt(1);
+            if (!canContainNull(*source_type))
+            {
+                if (!target.isConstant())
+                    return nullptr;
+
+                ColumnsWithTypeAndName arguments{{createDefaultColumn(source_type), source_type, ""}, target.getConstantColumn()};
+                try
+                {
+                    return function->getDAGNode()->function_base->execute(arguments, key_type, 1, /*dry_run=*/ false)
+                        ->convertToFullColumnIfConst();
+                }
+                catch (const Exception &)
+                {
+                    /// The value is unknown when the `CAST` throws on that default.
+                    return nullptr;
+                }
+            }
+        }
+    }
+
+    /// Otherwise the key is the subcolumn, or a `CAST` of a subcolumn that reads NULL: NULL where the key type can hold it,
+    /// else the default of the key type.
+    if (canContainNull(*key_type))
+        return key_type->createColumnConstWithDefaultValue(1)->convertToFullColumnIfConst();
+
+    return createDefaultColumn(key_type);
+}
+
+bool isJSONPathFilterSafe(
+    const RPNBuilderTreeNode & key_node,
+    const Field & value_field,
+    const DataTypePtr & value_type)
+{
+    const auto missing_path_column = createMissingJSONPathColumn(key_node);
+    if (!missing_path_column)
+        return false;
+
+    /// A comparison with NULL does not hold.
+    if (missing_path_column->isNullAt(0))
         return true;
 
     if (!value_type)
@@ -233,11 +275,12 @@ bool isJSONPathFilterSafe(
         return false;
 
     /// The granule may be skipped only when the comparison does not hold on what a missing path reads.
+    const auto & key_type = key_node.getDAGNode()->getWithoutAlias()->result_type;
     ColumnsWithTypeAndName arguments{
-        {createMissingJSONPathColumn(key_expression_type), key_expression_type, "key"},
+        {missing_path_column, key_type, "key"},
         {value_type->createColumnConst(1, value_field), value_type, "value"}};
 
-    auto equals = FunctionFactory::instance().get("equals", context)->build(arguments);
+    auto equals = FunctionFactory::instance().get("equals", key_node.getContext())->build(arguments);
     auto result = equals->execute(arguments, equals->getResultType(), 1, /*dry_run=*/false);
 
     return !result->getBool(0);

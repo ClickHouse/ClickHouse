@@ -15,6 +15,8 @@ DROP TABLE IF EXISTS t_json_bf;
 DROP TABLE IF EXISTS t_json_tokenbf;
 DROP TABLE IF EXISTS t_json_tuple;
 DROP TABLE IF EXISTS t_json_default;
+DROP TABLE IF EXISTS t_json_cast;
+DROP TABLE IF EXISTS t_json_cast_tokenbf;
 
 CREATE TABLE t_json_bf (id UInt64, data JSON, INDEX idx JSONAllPaths(data) TYPE bloom_filter(0.001) GRANULARITY 1)
 ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
@@ -96,7 +98,31 @@ SELECT arraySort(groupArray(id)) FROM t_json_default WHERE data.alpha::Enum8('fi
 SELECT arraySort(groupArray(id)) FROM t_json_default WHERE data.alpha::Enum8('first' = -1, 'zero' = 0) = 'zero' SETTINGS force_data_skipping_indices = 'idx';
 SELECT arraySort(groupArray(id)) FROM t_json_default WHERE data.alpha::Enum8('first' = -1, 'zero' = 0) IN ('zero') SETTINGS force_data_skipping_indices = 'idx';
 
+-- A typed subcolumn that cannot be NULL reads the default of its type where the path is missing, and a
+-- `CAST` over it converts that value: `[]` becomes the string '[]', which is not NULL, so ids 2 and 4 match.
+CREATE TABLE t_json_cast (id UInt64, data JSON, INDEX idx JSONAllPaths(data) TYPE bloom_filter(0.001) GRANULARITY 1)
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+CREATE TABLE t_json_cast_tokenbf (id UInt64, data JSON, INDEX idx JSONAllPaths(data) TYPE tokenbf_v1(256, 2, 0) GRANULARITY 1)
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+
+INSERT INTO t_json_cast VALUES (1, '{"alpha":[1,2]}'), (2, '{"beta":"y"}'), (3, '{"alpha":[3]}'), (4, '{}');
+INSERT INTO t_json_cast_tokenbf SELECT * FROM t_json_cast;
+
+SELECT arraySort(groupArray(id)) FROM t_json_cast         WHERE CAST(data.alpha.:`Array(Nullable(Int64))`, 'String') = '[]';
+SELECT arraySort(groupArray(id)) FROM t_json_cast_tokenbf WHERE CAST(data.alpha.:`Array(Nullable(Int64))`, 'String') = '[]';
+SELECT arraySort(groupArray(id)) FROM t_json_cast         WHERE CAST(data.alpha.:`Array(Nullable(Int64))`, 'String') IN ('[]');
+SELECT arraySort(groupArray(id)) FROM t_json_cast         WHERE isNotNull(CAST(data.alpha.:`Array(Nullable(Int64))`, 'Nullable(String)'));
+SELECT arraySort(groupArray(id)) FROM t_json_cast_tokenbf WHERE isNotNull(CAST(data.alpha.:`Array(Nullable(Int64))`, 'Nullable(String)'));
+
+-- A constant that differs from that value leaves the index usable, and so does a key that reads NULL.
+SELECT arraySort(groupArray(id)) FROM t_json_cast         WHERE CAST(data.alpha.:`Array(Nullable(Int64))`, 'String') = '[3]' SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM t_json_cast_tokenbf WHERE CAST(data.alpha.:`Array(Nullable(Int64))`, 'String') = '[3]' SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM t_json_cast         WHERE CAST(data.alpha.:`Array(Nullable(Int64))`, 'String') IN ('[3]') SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM t_json_cast         WHERE isNotNull(data.alpha) SETTINGS force_data_skipping_indices = 'idx';
+
 DROP TABLE t_json_bf;
 DROP TABLE t_json_tokenbf;
 DROP TABLE t_json_tuple;
 DROP TABLE t_json_default;
+DROP TABLE t_json_cast;
+DROP TABLE t_json_cast_tokenbf;
