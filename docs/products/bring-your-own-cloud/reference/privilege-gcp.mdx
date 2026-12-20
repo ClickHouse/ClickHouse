@@ -32,7 +32,7 @@ If you use a [Shared VPC](/products/bring-your-own-cloud/onboarding/customizatio
 | `clickhouseGKESharedVPCFirewallRole` | Create, change, and delete firewall rules. Given to the GKE service agent of your BYOC project, not to `clickhouse-management`. | Host project | Firewall rules for the GKE cluster and its load balancers in the host network |
 | `roles/container.hostServiceAgentUser` and `roles/compute.networkUser` | Standard GKE roles for a Shared VPC. Given to the GKE service agent and the Google APIs service agent. `clickhouse-management` also gets `roles/compute.networkUser`. | `roles/container.hostServiceAgentUser`: host project. `roles/compute.networkUser`: the node subnet only. | Standard GKE requirements for a Shared VPC |
 
-For the exact role definitions, see the [Terraform module](https://github.com/ClickHouse/terraform-byoc-onboarding/blob/main/modules/gcp/roles.tf).
+For the exact role definitions, see the [Terraform module](https://github.com/ClickHouse/terraform-google-byoc-onboarding/blob/main/roles.tf).
 
 ## Additional service accounts created by the controller {#additional-service-accounts-created-by-the-controller}
 

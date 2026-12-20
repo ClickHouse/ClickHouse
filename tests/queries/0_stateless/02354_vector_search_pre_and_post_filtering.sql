@@ -5,6 +5,9 @@ SET force_primary_key_reverse_order = 0;
 SET explain_query_plan_default = 'legacy';
 
 SET parallel_replicas_local_plan = 1; -- this setting is randomized, set it explicitly to have local plan for parallel replicas
+-- With plan-based parallel replicas, the probe plan of automatic parallel replicas searches the vector index of every part,
+-- which the checks of `USearchSearchCount` below count: https://github.com/ClickHouse/ClickHouse/issues/136526
+SET automatic_parallel_replicas_mode = 0;
 
 DROP TABLE IF EXISTS tab;
 
