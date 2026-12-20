@@ -12,9 +12,11 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/JoinUtils.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/BroadcastReceiveStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/GatherReceiveStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LazyReadReplacingFinalStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
@@ -25,6 +27,7 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromQueryResultCacheStep.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
+#include <Processors/QueryPlan/ShuffleReceiveStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Storages/StorageMerge.h>
@@ -126,6 +129,23 @@ bool canProduceTotals(QueryPlan::Node & root)
         for (auto * child_plan : step->getChildPlans(/*for_explain=*/ false))
             if (child_plan)
                 stack.push_back(child_plan->getRootNode());
+    }
+    return false;
+}
+
+bool readsExchange(const QueryPlan::Node & root)
+{
+    VectorWithMemoryTracking<const QueryPlan::Node *> stack{&root};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        const auto * step = node->step.get();
+        if (typeid_cast<const GatherReceiveStep *>(step) || typeid_cast<const ShuffleReceiveStep *>(step)
+            || typeid_cast<const BroadcastReceiveStep *>(step))
+            return true;
+        for (const auto * child : node->children)
+            stack.push_back(child);
     }
     return false;
 }
@@ -601,7 +621,9 @@ static void collectDeterminedInputs(const ActionsDAG::Node * node, NameSet & inp
     }
 }
 
-bool isUniqueByColumns(const QueryPlan::Node & root, NameSet columns)
+bool isUniqueByColumns(
+    const QueryPlan::Node & root, NameSet columns,
+    const UnorderedMapWithMemoryTracking<const QueryPlan::Node *, bool> * at_most_one_row)
 {
     const auto has_all = [&](const Names & names)
     {
@@ -610,6 +632,10 @@ bool isUniqueByColumns(const QueryPlan::Node & root, NameSet columns)
 
     for (const auto * node = &root;; node = node->children.front())
     {
+        if (at_most_one_row && columns.empty())
+            if (const auto it = at_most_one_row->find(node); it != at_most_one_row->end())
+                return it->second;
+
         const auto * step = node->step.get();
 
         /// An aggregation outputs one row per value of its keys, unless it is to be finished by another step:
@@ -733,11 +759,6 @@ bool peelPassThroughExpressions(QueryPlan::Node *& node, SortDescription & descr
 
 bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading)
 {
-    /// A STREAM read selects its parts and ranges during execution, so the range set captured
-    /// here is not the one that will be read.
-    if (reading->getQueryInfo().isStream())
-        return false;
-
     /// Allow FINAL only for ReplacingMergeTree.
     if (reading->isQueryWithFinal()
         && reading->getMergeTreeData().merging_params.mode != MergeTreeData::MergingParams::Replacing)
