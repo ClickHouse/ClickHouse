@@ -1,3 +1,6 @@
+-- Tags: no-replicated-database
+-- no-replicated-database: a partition value that is not a literal is refused in a `Replicated` database.
+
 -- A partition expression is arbitrary user SQL, so it can name a different partition every time it is
 -- evaluated. The partitions of a scoped command are therefore resolved exactly once, when the mutation
 -- entry is created, and both the on-the-fly read path and the background materialization read that one
