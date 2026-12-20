@@ -49,6 +49,7 @@ void Field::initEmptyContainer(Types::Which w)
         case Types::Tuple:  new (&storage) Tuple();  break;
         case Types::Map:    new (&storage) Map();    break;
         case Types::Object: new (&storage) Object(); break;
+        case Types::ObjectWithSource: new (&storage) ObjectWithSource(); break;
         default: break;
     }
     which = w;
@@ -91,6 +92,7 @@ void Field::createContainerIteratively(const Field & src)
             case Types::Array: copy_vector(s.get<Array>(), d.get<Array>()); break;
             case Types::Tuple: copy_vector(s.get<Tuple>(), d.get<Tuple>()); break;
             case Types::Map:   copy_vector(s.get<Map>(),   d.get<Map>());   break;
+            case Types::ObjectWithSource: copy_vector(s.get<ObjectWithSource>(), d.get<ObjectWithSource>()); break;
             case Types::Object:
             {
                 /// std::map insertion never invalidates references to existing elements,
@@ -137,6 +139,7 @@ static bool containerIsEmpty(const Field & f)
         case Field::Types::Tuple:  return f.safeGet<Tuple>().empty();
         case Field::Types::Map:    return f.safeGet<Map>().empty();
         case Field::Types::Object: return f.safeGet<Object>().empty();
+        case Field::Types::ObjectWithSource: return f.safeGet<ObjectWithSource>().empty();
         default: return true;
     }
 }
@@ -171,6 +174,7 @@ void Field::destroyContainerIteratively(Types::Which old_which) noexcept
             case Types::Array: steal_from_vector(container.get<Array>()); break;
             case Types::Tuple: steal_from_vector(container.get<Tuple>()); break;
             case Types::Map:   steal_from_vector(container.get<Map>());   break;
+            case Types::ObjectWithSource: steal_from_vector(container.get<ObjectWithSource>()); break;
             case Types::Object:
                 for (auto & [key, elem] : container.get<Object>())
                     if (isContainer(elem.which) && !containerIsEmpty(elem))
@@ -188,6 +192,7 @@ void Field::destroyContainerIteratively(Types::Which old_which) noexcept
         case Types::Tuple:  destroy<Tuple>();  break;
         case Types::Map:    destroy<Map>();    break;
         case Types::Object: destroy<Object>(); break;
+        case Types::ObjectWithSource: destroy<ObjectWithSource>(); break;
         default: break;
     }
 
@@ -199,6 +204,23 @@ void Field::destroyContainerIteratively(Types::Which old_which) noexcept
         /// end of this scope stays shallow (its remaining children are leaves or emptied).
         steal_children(cur, cur.which);
     }
+}
+
+ObjectWithSource::ObjectWithSource(Object object, String source)
+{
+    reserve(2);
+    emplace_back(std::move(object));
+    emplace_back(std::move(source));
+}
+
+const Object & ObjectWithSource::getObject() const
+{
+    return at(0).safeGet<Object>();
+}
+
+const String & ObjectWithSource::getSource() const
+{
+    return at(1).safeGet<String>();
 }
 
 void Field::destroyContainerOrOutOfLine(Types::Which old_which) noexcept
@@ -317,6 +339,7 @@ static int compareFieldsThreeWay(const Field & l, const Field & r)
         case Field::Types::Tuple:
         case Field::Types::Map:
         case Field::Types::Object:
+        case Field::Types::ObjectWithSource:
             return compareContainersThreeWay(l, r);
         default:
             /// Probing both directions is O(1) for a scalar or opaque element, and it leaves
@@ -351,6 +374,8 @@ static int compareContainersThreeWay(const Field & l, const Field & r)
         case Field::Types::Array: return compare_vectors(l.safeGet<Array>(), r.safeGet<Array>());
         case Field::Types::Tuple: return compare_vectors(l.safeGet<Tuple>(), r.safeGet<Tuple>());
         case Field::Types::Map:   return compare_vectors(l.safeGet<Map>(),   r.safeGet<Map>());
+        /// The object first, the text orders equal objects.
+        case Field::Types::ObjectWithSource: return compare_vectors(l.safeGet<ObjectWithSource>(), r.safeGet<ObjectWithSource>());
         case Field::Types::Object:
         {
             /// A `std::map` is ordered lexicographically over its (key, value) pairs.
@@ -403,7 +428,8 @@ bool Field::operator< (const Field & rhs) const
         case Types::Array:   [[fallthrough]];
         case Types::Tuple:   [[fallthrough]];
         case Types::Map:     [[fallthrough]];
-        case Types::Object:  return compareContainersThreeWay(*this, rhs) < 0;
+        case Types::Object:  [[fallthrough]];
+        case Types::ObjectWithSource: return compareContainersThreeWay(*this, rhs) < 0;
         case Types::Decimal32:  return get<DecimalField<Decimal32>>()  < rhs.get<DecimalField<Decimal32>>();
         case Types::Decimal64:  return get<DecimalField<Decimal64>>()  < rhs.get<DecimalField<Decimal64>>();
         case Types::Decimal128: return get<DecimalField<Decimal128>>() < rhs.get<DecimalField<Decimal128>>();
@@ -451,7 +477,8 @@ bool Field::operator<= (const Field & rhs) const
         case Types::Array:   [[fallthrough]];
         case Types::Tuple:   [[fallthrough]];
         case Types::Map:     [[fallthrough]];
-        case Types::Object:  return compareContainersThreeWay(*this, rhs) <= 0;
+        case Types::Object:  [[fallthrough]];
+        case Types::ObjectWithSource: return compareContainersThreeWay(*this, rhs) <= 0;
         case Types::Decimal32:  return get<DecimalField<Decimal32>>()  <= rhs.get<DecimalField<Decimal32>>();
         case Types::Decimal64:  return get<DecimalField<Decimal64>>()  <= rhs.get<DecimalField<Decimal64>>();
         case Types::Decimal128: return get<DecimalField<Decimal128>>() <= rhs.get<DecimalField<Decimal128>>();
@@ -487,6 +514,7 @@ bool Field::operator== (const Field & rhs) const
         case Types::Tuple:   return get<Tuple>()   == rhs.get<Tuple>();
         case Types::Map:     return get<Map>()     == rhs.get<Map>();
         case Types::Object:  return get<Object>()  == rhs.get<Object>();
+        case Types::ObjectWithSource: return get<ObjectWithSource>() == rhs.get<ObjectWithSource>();
         case Types::UInt128: return get<UInt128>() == rhs.get<UInt128>();
         case Types::UInt256: return get<UInt256>() == rhs.get<UInt256>();
         case Types::UInt512: return get<UInt512>() == rhs.get<UInt512>();
@@ -634,6 +662,14 @@ static Field getBinaryValue(UInt8 type, ReadBuffer & buf)
             readBinary(value, buf);
             return value;
         }
+        case Field::Types::ObjectWithSource:
+        {
+            Tuple elements;
+            readBinary(elements, buf);
+            if (elements.size() != 2 || elements[0].getType() != Field::Types::Object || elements[1].getType() != Field::Types::String)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "A value of a JSON type with the source must be an object and a string");
+            return ObjectWithSource(std::move(elements[0].safeGet<Object>()), std::move(elements[1].safeGet<String>()));
+        }
         case Field::Types::AggregateFunctionState:
         {
             AggregateFunctionStateData value;
@@ -769,6 +805,11 @@ void writeBinary(const Object & x, WriteBuffer & buf)
 }
 
 void writeText(const Object & x, WriteBuffer & buf)
+{
+    writeFieldText(Field(x), buf);
+}
+
+void writeText(const ObjectWithSource & x, WriteBuffer & buf)
 {
     writeFieldText(Field(x), buf);
 }
@@ -1393,6 +1434,10 @@ bool anyFieldSatisfies(const Field & field, bool (*predicate)(const Field &))
                 for (const auto & [_, element] : current->safeGet<Object>())
                     pending.push_back(&element);
                 break;
+            case Field::Types::ObjectWithSource:
+                for (const Field & element : current->safeGet<ObjectWithSource>())
+                    pending.push_back(&element);
+                break;
             default:
                 break;
         }
@@ -1410,6 +1455,7 @@ std::string_view fieldTypeToString(Field::Types::Which type)
         case Field::Types::Which::Tuple: return "Tuple"sv;
         case Field::Types::Which::Map: return "Map"sv;
         case Field::Types::Which::Object: return "Object"sv;
+        case Field::Types::Which::ObjectWithSource: return "ObjectWithSource"sv;
         case Field::Types::Which::AggregateFunctionState: return "AggregateFunctionState"sv;
         case Field::Types::Which::Bool: return "Bool"sv;
         case Field::Types::Which::String: return "String"sv;
@@ -1504,6 +1550,7 @@ template NearestFieldType<std::decay_t<AggregateFunctionStateData>> & Field::saf
 template NearestFieldType<std::decay_t<Array>> & Field::safeGet<Array>() &;
 template NearestFieldType<std::decay_t<Map>> & Field::safeGet<Map>() &;
 template NearestFieldType<std::decay_t<Object>> & Field::safeGet<Object>() &;
+template NearestFieldType<std::decay_t<ObjectWithSource>> & Field::safeGet<ObjectWithSource>() &;
 template NearestFieldType<std::decay_t<Tuple>> & Field::safeGet<Tuple>() &;
 template NearestFieldType<std::decay_t<CustomType>> & Field::safeGet<CustomType>() &;
 template NearestFieldType<std::decay_t<NumberLiteral>> & Field::safeGet<NumberLiteral>() &;

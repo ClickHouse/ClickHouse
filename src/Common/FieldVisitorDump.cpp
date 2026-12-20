@@ -122,6 +122,16 @@ String FieldVisitorDump::operator() (const Object & x) const
 
 }
 
+String FieldVisitorDump::operator() (const ObjectWithSource & x) const
+{
+    checkStackSize();
+    WriteBufferFromOwnString wb;
+    wb << "ObjectWithSource_(" << (*this)(x.getObject()) << ", ";
+    writeQuoted(x.getSource(), wb);
+    wb << ')';
+    return wb.str();
+}
+
 String FieldVisitorDump::operator() (const AggregateFunctionStateData & x) const
 {
     WriteBufferFromOwnString wb;

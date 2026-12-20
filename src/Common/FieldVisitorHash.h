@@ -33,6 +33,7 @@ public:
     void operator() (const Tuple & x) const;
     void operator() (const Map & x) const;
     void operator() (const Object & x) const;
+    void operator() (const ObjectWithSource & x) const;
     void operator() (const DecimalField<Decimal32> & x) const;
     void operator() (const DecimalField<Decimal64> & x) const;
     void operator() (const DecimalField<Decimal128> & x) const;

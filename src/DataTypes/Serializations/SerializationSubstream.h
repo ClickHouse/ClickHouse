@@ -166,6 +166,7 @@ struct SerializationSubstream
         /// A SHARED typed path of Object: the identity element of the resolved path, with no file of its own.
         ObjectTypedSharedDataPath,
         ObjectStructure,
+        ObjectSource,
 
         MapKeyValue,
         ObjectDistinctPaths,
@@ -190,6 +191,7 @@ struct SerializationSubstream
             case StringSizes:
             case InlinedStringSizes:
             case TupleElement:
+            case ObjectSource:
             case NamedOffsets:
             case NamedNullMap:
             case NamedVariantDiscriminators:

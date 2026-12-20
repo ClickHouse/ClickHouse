@@ -1,0 +1,6 @@
+typed path with source
+JSON with source inside other types
+['{"a":1}']	{"a" : 1}
+('{"a":1}')	{"a" : 1}
+null with input_format_null_as_default
+{}
