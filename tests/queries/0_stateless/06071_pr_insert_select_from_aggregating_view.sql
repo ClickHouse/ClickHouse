@@ -70,10 +70,15 @@ CREATE TABLE t_06071_alias ENGINE = Alias(v_06071_rows);
 TRUNCATE TABLE t_06071_union_target;
 INSERT INTO t_06071_union_target SELECT * FROM t_06071_alias SETTINGS parallel_replicas_local_plan = 0;
 SELECT count() FROM t_06071_union_target;
-DROP TABLE IF EXISTS t_06071_as_view;
-CREATE TABLE t_06071_as_view AS view(SELECT n AS x FROM {CLICKHOUSE_DATABASE:Identifier}.t_06071_source);
+-- A new `CREATE TABLE ... AS view(...)` creates a view: the wrapper over `view(...)` is defined by a full `ATTACH`,
+-- which needs no `UUID` in a `Memory` database.
+DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Memory;
+-- A full `ATTACH` logs that it is not recommended.
+SET send_logs_level = 'fatal';
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_06071_as_view (x UInt64) AS view(SELECT n AS x FROM {CLICKHOUSE_DATABASE:Identifier}.t_06071_source);
 TRUNCATE TABLE t_06071_union_target;
-INSERT INTO t_06071_union_target SELECT * FROM t_06071_as_view SETTINGS parallel_replicas_local_plan = 0;
+INSERT INTO t_06071_union_target SELECT * FROM {CLICKHOUSE_DATABASE_1:Identifier}.t_06071_as_view SETTINGS parallel_replicas_local_plan = 0;
 SELECT count() FROM t_06071_union_target;
 
 -- The `WITH` clause is not in the query sent to the replicas, so an insert from a CTE is not distributed either.
@@ -101,7 +106,7 @@ WHERE event_date >= yesterday() AND type = 'QueryFinish' AND NOT is_initial_quer
 
 DROP VIEW mv_06071;
 DROP TABLE t_06071_mv_target;
-DROP TABLE t_06071_as_view;
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 DROP TABLE t_06071_alias;
 DROP VIEW v_06071_rows;
 DROP VIEW v_06071_union_plain;

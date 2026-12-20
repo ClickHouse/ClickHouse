@@ -2220,6 +2220,8 @@ Since version 27.1, a table created `AS url(...)`, `AS s3(...)`, `AS gcs(...)`, 
 
 Since version 27.1, a table created `AS remote(...)` or `AS remoteSecure(...)` is also stored as an engine table: `Remote` or `RemoteSecure`, with the same arguments and the `SETTINGS` of the call as the `SETTINGS` clause. An `INSERT` into it is asynchronous by default, as for a `Distributed` table (see `distributed_foreground_insert`). A query with a column list, and a call whose target holds `view(SELECT ...)` or a nested `SETTINGS`, is stored as written.
 
+Since version 27.1, `CREATE TABLE ... AS view(SELECT ...)` creates a view, stored as `CREATE VIEW ... DEFINER = <creator> SQL SECURITY DEFINER AS SELECT ...`. A table function that has no table engine is refused: `numbers`, `numbers_mt`, `zeros`, `zeros_mt`, `primes`, `generate_series`, `generateSeries`, `values`, `format`, `input`, `filesystem`, `timeSeriesSelector`, `prometheusQuery`, `prometheusQueryRange` and `traceView`. Use `CREATE VIEW ... AS SELECT * FROM f(...)` for them. A copy `CREATE TABLE c AS t` of a table defined by `view` or by one of these functions is refused too. Tables created before keep loading.
+
 The server setting `create_table_as_table_function_with_engine = false` keeps the old behavior.
 
 ### Create a table with a SELECT query {#from-select-query}

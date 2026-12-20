@@ -1,10 +1,19 @@
--- A table created from a table function keeps its comment: the comment is not passed to the
+-- Tags: no-replicated-database
+
+-- A table defined by a table function keeps its comment: the comment is not passed to the
 -- table function (unlike to a table engine), so it has to be applied to the storage explicitly,
--- both when the table is created and when its definition is loaded back from the metadata.
+-- both when the table is defined and when its definition is loaded back from the metadata.
+-- The table is defined by a full `ATTACH` (a new `CREATE TABLE ... AS numbers(...)` is not supported),
+-- which needs no `UUID` in an `Ordinary` database.
 
-DROP TABLE IF EXISTS t_comment_table_function;
+SET allow_deprecated_database_ordinary = 1;
+DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Ordinary;
 
-CREATE TABLE t_comment_table_function (number UInt64) AS numbers(1) COMMENT 'Union of one';
+-- A full `ATTACH` logs that it is not recommended.
+SET send_logs_level = 'fatal';
+USE {CLICKHOUSE_DATABASE_1:Identifier};
+ATTACH TABLE t_comment_table_function (number UInt64) AS numbers(1) COMMENT 'Union of one';
 
 SELECT comment FROM system.tables WHERE database = currentDatabase() AND name = 't_comment_table_function';
 
@@ -14,3 +23,5 @@ ATTACH TABLE t_comment_table_function;
 SELECT comment FROM system.tables WHERE database = currentDatabase() AND name = 't_comment_table_function';
 
 DROP TABLE t_comment_table_function;
+USE {CLICKHOUSE_DATABASE:Identifier};
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};

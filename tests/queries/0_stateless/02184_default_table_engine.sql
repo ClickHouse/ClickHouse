@@ -113,14 +113,20 @@ SHOW CREATE TABLE mem;
 DROP TABLE mt;
 DROP TABLE mem;
 
-CREATE TABLE val AS values('n int', 1, 2);
-CREATE TABLE val2 AS val;
-CREATE TABLE log ENGINE=Log AS val;
-SHOW CREATE TABLE val;
-SHOW CREATE TABLE val2;
+-- A new `CREATE TABLE ... AS values(...)` is not supported. A table that exists is defined by a full `ATTACH`,
+-- which needs no `UUID` in a `Memory` database.
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Memory;
+-- A full `ATTACH` logs that it is not recommended.
+SET send_logs_level = 'fatal';
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.val (n Int32) AS values('n int', 1, 2);
+USE {CLICKHOUSE_DATABASE_1:Identifier};
+CREATE TABLE {CLICKHOUSE_DATABASE:Identifier}.val2 AS val; -- { serverError SUPPORT_IS_DISABLED }
+CREATE TABLE {CLICKHOUSE_DATABASE:Identifier}.log ENGINE=Log AS val;
+USE {CLICKHOUSE_DATABASE:Identifier};
+SHOW CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.val;
 SHOW CREATE TABLE log;
-DROP TABLE val;
-DROP TABLE val2;
+DROP TABLE {CLICKHOUSE_DATABASE_1:Identifier}.val;
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 DROP TABLE log;
 
 DROP TABLE IF EXISTS kek;

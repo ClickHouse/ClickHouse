@@ -49,10 +49,15 @@ Table functions can be used as a way to create tables, using the following synta
 CREATE TABLE [IF NOT EXISTS] [db.]table_name AS table_function()
 ```
 
-For example:
+Since version 27.1, most such tables are stored as a table of the engine of the table function.
+A table function that has no table engine, such as `generateSeries`, is refused.
+The server setting `create_table_as_table_function_with_engine = false` keeps the old behavior.
+See [CREATE TABLE](/reference/statements/create/table#from-a-table-function) for the details.
+
+For a table function without a table engine, create a view instead. For example:
 
 ```sql title="Query"
-CREATE TABLE series AS generateSeries(1, 5);
+CREATE VIEW series AS SELECT * FROM generateSeries(1, 5);
 SELECT * FROM series;
 ```
 
@@ -67,7 +72,7 @@ SELECT * FROM series;
 ```
 
 Finally, table functions can be used to `INSERT` data into a table. For example,
-we could write out the contents of the table we created in the previous example
+we could write out the contents of the view we created in the previous example
 to a file on disk using the `file` table function again:
 
 ```sql title="Query"

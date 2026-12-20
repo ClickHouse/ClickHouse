@@ -2,7 +2,7 @@
 
 # Automatic parallel replicas asks whether parallel replicas can read anything for a query before
 # building the candidate plan it would cost them, and answers from the storage the catalog holds for
-# each table. `CREATE TABLE ... AS view(...)` is attached as a `StorageTableFunctionProxy`, which
+# each table. A table defined `AS view(...)` is attached as a `StorageTableFunctionProxy`, which
 # answers `isView() == false` although reading it plans the view's body - and that body is read with
 # parallel replicas. `AutomaticParallelReplicasProbePlansBuilt` counts the candidate plans built, so
 # it must be non-zero here.
@@ -10,15 +10,20 @@
 # Spelled as a shell test because the view's body is stored as written and resolved later, when the
 # proxy materializes, in a context without this test's database: the table has to be qualified, and a
 # query parameter in that position would be stored rather than substituted.
+#
+# A new `CREATE TABLE ... AS view(...)` creates a view, so the table is defined by a full `ATTACH`,
+# which needs a `UUID` in an `Atomic` database.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-${CLICKHOUSE_CLIENT} --query "
+uuid=$(${CLICKHOUSE_CLIENT} --query "SELECT generateUUIDv4()")
+# `send_logs_level=fatal` suppresses the "full table definition is not recommended" warning of a full `ATTACH`.
+${CLICKHOUSE_CLIENT} --send_logs_level fatal --query "
 CREATE TABLE t_05259 (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_05259 SELECT number, number % 100 FROM numbers(10000);
-CREATE TABLE t_05259_proxy AS view(SELECT a, b FROM ${CLICKHOUSE_DATABASE}.t_05259);
+ATTACH TABLE t_05259_proxy UUID '$uuid' (a UInt64, b UInt64) AS view(SELECT a, b FROM ${CLICKHOUSE_DATABASE}.t_05259);
 "
 
 # `sum` rather than `count` so that the query reads a column, and

@@ -175,7 +175,11 @@ private:
     void checkAccessForTablesOfMaterializedView(const ASTCreateQuery & create) const;
     void validateMaterializedViewColumnsAndEngine(const ASTCreateQuery & create, const TableProperties & properties);
     void setEngine(ASTCreateQuery & create) const;
+    /// A `CREATE TABLE ... AS f(...)` that this server receives as a new definition, with the rewrite to an engine enabled.
+    [[nodiscard]] bool isNewTableFromTableFunction(const ASTCreateQuery & create, LoadingStrictnessLevel mode) const;
     void rewriteTableFunctionToTableEngine(ASTCreateQuery & create, TableProperties & properties, LoadingStrictnessLevel mode) const;
+    /// For a function without a table engine: `view(SELECT ...)` becomes `CREATE VIEW`, any other one is refused.
+    void rewriteTableFunctionWithoutTableEngine(ASTCreateQuery & create) const;
     [[nodiscard]] AccessRightsElements getRequiredAccess() const;
 
     /// The part of `getRequiredAccess` for engine settings (`getExportAccess`, `getCreateAccess`), checked again once

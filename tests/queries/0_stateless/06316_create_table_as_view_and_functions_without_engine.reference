@@ -1,0 +1,11 @@
+v_cols	View		CREATE VIEW db.v_cols (`x` UInt64, `s` String) DEFINER = default SQL SECURITY DEFINER AS SELECT x, s FROM db.src
+v_comment	View	c	CREATE VIEW db.v_comment (`x` UInt32) DEFINER = default SQL SECURITY DEFINER COMMENT \'c\' AS SELECT x FROM db.src
+v_empty	View		CREATE VIEW db.v_empty (`x` UInt32) DEFINER = default SQL SECURITY DEFINER AS SELECT x FROM db.src
+v_native	View		CREATE VIEW db.v_native (`x` UInt32, `s` String) DEFINER = default SQL SECURITY DEFINER AS SELECT x, s FROM db.src WHERE x > 1
+v_plain	View		CREATE VIEW db.v_plain (`x` UInt32, `s` String) DEFINER = default SQL SECURITY DEFINER AS SELECT x, s FROM db.src WHERE x > 1
+v_replace	View		CREATE VIEW db.v_replace (`x` UInt32) DEFINER = default SQL SECURITY DEFINER AS SELECT x FROM db.src WHERE x = 1
+1
+2	b
+UInt64
+1
+0
