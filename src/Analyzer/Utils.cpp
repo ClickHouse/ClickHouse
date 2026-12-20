@@ -2130,13 +2130,13 @@ ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, con
 
 ASTPtr columnConstantToCompactExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type)
 {
-    const bool has_member_types = anyInTypeTree(*type, [](const IDataType & nested)
+    const bool carrier_unusable = anyInTypeTree(*type, [](const IDataType & nested)
     {
         WhichDataType which(nested);
-        return which.isVariant() || which.isDynamic() || which.isObject() || which.isQBit();
+        return which.isDecimal512() || which.isVariant() || which.isDynamic() || which.isObject() || which.isQBit();
     });
 
-    if (typeNeedsExactLiteralSerialization(*type) && !has_member_types)
+    if (typeNeedsExactLiteralSerialization(*type) && !carrier_unusable)
     {
         auto carrier_type = rewriteTypeTree(type, [](const DataTypePtr & node) -> DataTypePtr
         {

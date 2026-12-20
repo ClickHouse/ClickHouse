@@ -350,7 +350,8 @@ bool typeNeedsExactLiteralSerialization(const IDataType & type);
 ASTPtr columnConstantToExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type, bool date_time_as_numbers);
 
 /// The same value as `makeCastToTypeNameAST(columnConstantToExactLiteralAST(column, row, type, true), type->getName())`, but
-/// decimal-backed leaves under `Nullable`, `Array`, `Tuple` and `Map` only are carried as one `Decimal(76, S)` literal.
+/// decimal-backed leaves other than `Decimal512` under `Nullable`, `Array`, `Tuple` and `Map` only are carried as one
+/// `Decimal(76, S)` literal.
 ASTPtr columnConstantToCompactExactLiteralAST(const ColumnPtr & column, size_t row, const DataTypePtr & type);
 
 /// Wrap `value` in `_CAST(value, type_name)`, but skip the wrapping when `value` is already a

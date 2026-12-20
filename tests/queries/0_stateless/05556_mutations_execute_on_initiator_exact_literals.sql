@@ -8,6 +8,7 @@ DROP TABLE IF EXISTS t_exact_literals_variant;
 DROP TABLE IF EXISTS t_exact_literals_json;
 DROP TABLE IF EXISTS t_exact_literals_join;
 DROP TABLE IF EXISTS t_exact_literals_join_dst;
+DROP TABLE IF EXISTS t_exact_literals_d512;
 
 CREATE TABLE t_exact_literals (k UInt8, d DateTime64(3, 'UTC'), n Nullable(DateTime64(9, 'UTC')), t Time64(1), x Decimal(9, 2), y Decimal(76, 0), v UInt64 DEFAULT 0)
     ENGINE = MergeTree ORDER BY k;
@@ -65,6 +66,17 @@ SELECT command FROM system.mutations WHERE database = currentDatabase() AND tabl
 SELECT k, x, variantType(x) FROM t_exact_literals_join_dst ORDER BY k;
 SELECT countIf(command LIKE '%joinGet%') FROM system.mutations WHERE database = currentDatabase() AND table = 't_exact_literals_join_dst';
 
+-- Decimal512 does not fit the Decimal(76, S) carrier
+CREATE TABLE t_exact_literals_d512 (k UInt8, x Decimal(153, 100), y Decimal(153, 0), d DateTime64(3, 'UTC'), v UInt64 DEFAULT 0)
+    ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_exact_literals_d512 (k, x, y, d) VALUES (1, 0, 0, '1950-01-01 00:00:00');
+ALTER TABLE t_exact_literals_d512 UPDATE x = (SELECT toDecimal512('1', 100)) WHERE k = 1;
+ALTER TABLE t_exact_literals_d512 UPDATE y = (SELECT toDecimal512(concat('1', repeat('0', 90)), 0)) WHERE k = 1;
+ALTER TABLE t_exact_literals_d512 UPDATE v = v + 1 WHERE (x, d) = (SELECT (toDecimal512('1', 100), toDateTime64('1950-01-01 00:00:00', 3, 'UTC')));
+SELECT k, x = toDecimal512('1', 100), y = toDecimal512(concat('1', repeat('0', 90)), 0), v FROM t_exact_literals_d512 ORDER BY k;
+SELECT countIf(command LIKE '%SELECT%') FROM system.mutations WHERE database = currentDatabase() AND table = 't_exact_literals_d512';
+
+DROP TABLE t_exact_literals_d512;
 DROP TABLE t_exact_literals_join_dst;
 DROP TABLE t_exact_literals_join;
 DROP TABLE t_exact_literals_json;
