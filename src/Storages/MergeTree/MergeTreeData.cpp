@@ -13556,9 +13556,8 @@ void MergeTreeData::validateDetachedPartName(const String & name)
 
 void MergeTreeData::dropDetached(const ASTPtr & partition, bool part, bool part_like, ContextPtr local_context)
 {
-    /// Declared before `renamed_parts` so the guards outlive it and fsync the `detached/`
-    /// directory after the destructor of `PartsTemporaryRename`, covering the rename and its rollback.
-    std::vector<SyncGuardPtr> dir_sync_guards;
+    /// Declared before `renamed_parts`, so on an exception they sync `detached/` after its rollback rename.
+    VectorWithMemoryTracking<SyncGuardPtr> dir_sync_guards;
 
     PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
 
@@ -13603,10 +13602,9 @@ void MergeTreeData::dropDetached(const ASTPtr & partition, bool part, bool part_
 
     if ((*getSettings())[MergeTreeSetting::fsync_part_directory])
     {
-        /// Source `<part>` and renamed `deleting_<part>` share the `detached/` directory, so one
-        /// guard per distinct disk covers both the rename and the unlink. The descriptor is opened
-        /// now (before the rename) and fsync'd on destruction; close-reopen-fsync is kernel-dependent.
-        std::unordered_set<String> synced_disks;
+        /// `<part>` and `deleting_<part>` are both in `detached/`, so one guard per disk covers the rename
+        /// and the unlink. It is opened before the rename: close-reopen-fsync is kernel-dependent.
+        UnorderedSetWithMemoryTracking<String> synced_disks;
         for (const auto & rename_info : renamed_parts.old_and_new_names)
         {
             if (!synced_disks.emplace(rename_info.disk->getName()).second)
@@ -13624,6 +13622,10 @@ void MergeTreeData::dropDetached(const ASTPtr & partition, bool part, bool part_
         LOG_DEBUG(log, "Dropped detached part {}, keep shared data: {}", old_dir, keep_shared);
         old_dir.clear();
     }
+
+    /// The guard's destructor only logs a sync failure, and the drop must not be acknowledged unsynced.
+    for (auto & guard : dir_sync_guards)
+        guard->sync();
 }
 
 void MergeTreeData::optimizeDryRun(
