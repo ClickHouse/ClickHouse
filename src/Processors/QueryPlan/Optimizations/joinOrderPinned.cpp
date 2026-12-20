@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <iterator>
 #include <memory>
 #include <ranges>
 #include <fmt/ranges.h>
@@ -164,22 +165,66 @@ String relationName(const QueryGraph & query_graph, size_t relation)
     return name.empty() ? fmt::format("R{}", relation) : name;
 }
 
+/// The sorted names of the tables of a relation: its own name, or for a relation that is a join made by another join
+/// graph of the query (a large query is split into several graphs), the names in its chain.
+VectorWithMemoryTracking<String> leafNames(const QueryGraph & query_graph, size_t relation)
+{
+    VectorWithMemoryTracking<String> names;
+    const auto & stats = query_graph.relation_stats[relation];
+    if (stats.composite)
+        collectNames(*OrderParser(stats.table_name).parse(), names);
+    else
+        names.push_back(relationName(query_graph, relation));
+    std::ranges::sort(names);
+    return names;
+}
+
+VectorWithMemoryTracking<String> leafNames(const OrderNode & node)
+{
+    VectorWithMemoryTracking<String> names;
+    collectNames(node, names);
+    std::ranges::sort(names);
+    return names;
+}
+
+String leafKey(const VectorWithMemoryTracking<String> & names)
+{
+    return fmt::format("{}", fmt::join(names, "\n"));
+}
+
+/// The subtree of the order with exactly these tables, or null.
+const OrderNode * findSubtree(const OrderNode & node, const VectorWithMemoryTracking<String> & names)
+{
+    const auto own = leafNames(node);
+    if (own == names)
+        return &node;
+    if (!node.left || !std::ranges::includes(own, names))
+        return nullptr;
+    if (const auto * found = findSubtree(*node.left, names))
+        return found;
+    return findSubtree(*node.right, names);
+}
+
 class PinnedOrderBuilder
 {
 public:
-    PinnedOrderBuilder(QueryGraph & query_graph_, const UnorderedMapWithMemoryTracking<String, size_t> & relation_of_name_, std::string_view order_text_)
-        : query_graph(query_graph_), relation_of_name(relation_of_name_), order_text(order_text_)
+    PinnedOrderBuilder(QueryGraph & query_graph_, const UnorderedMapWithMemoryTracking<String, size_t> & relation_of_leaves_, std::string_view order_text_)
+        : query_graph(query_graph_), relation_of_leaves(relation_of_leaves_), order_text(order_text_)
     {
     }
 
+    /// A subtree with the tables of a relation of the graph is that relation.
     DPJoinEntryPtr build(const OrderNode & node)
     {
-        if (!node.left)
+        if (auto it = relation_of_leaves.find(leafKey(leafNames(node))); it != relation_of_leaves.end())
         {
-            const size_t relation = relation_of_name.at(node.name);
-            const auto & stats = query_graph.relation_stats[relation];
-            return std::make_shared<DPJoinEntry>(relation, stats.estimated_rows, stats.column_stats);
+            const auto & stats = query_graph.relation_stats[it->second];
+            return std::make_shared<DPJoinEntry>(it->second, stats.estimated_rows, stats.column_stats);
         }
+        if (!node.left)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Cannot force the join order '{}' of `{}`: '{}' is inside a relation of the join graph that the order splits",
+                order_text, CascadesParams::JOIN_ORDER, node.name);
 
         auto left = build(*node.left);
         auto right = build(*node.right);
@@ -190,10 +235,8 @@ public:
         /// As the greedy algorithm joins a pair (`joinOrderGreedy.cpp`).
         auto edges = getApplicableExpressions(query_graph, left->relations, right->relations);
         const bool transitively_connected = query_graph.areTransitivelyConnected(left->relations, right->relations);
-        const bool connected = transitively_connected || hasEquiConnection(edges, left->relations, right->relations)
-            || std::ranges::any_of(edges, [&](const auto * edge) { return connects(edge, left->relations, right->relations); });
-        if (!connected && (*join_kind == JoinKind::Inner || *join_kind == JoinKind::Cross))
-            fail(*left, *right, "the query has no join condition between them");
+        /// Without a condition between them the pair becomes a cross join below, as in the greedy algorithm: inner and
+        /// cross joins can be reordered freely, a condition is applied at the join where its tables meet.
 
         auto selectivity = computeSelectivity(query_graph, dp_table, expression_selectivity, edges, left->relations, right->relations);
         const auto cost = computeJoinCost(left, right, selectivity);
@@ -236,7 +279,7 @@ private:
     }
 
     QueryGraph & query_graph;
-    const UnorderedMapWithMemoryTracking<String, size_t> & relation_of_name;
+    const UnorderedMapWithMemoryTracking<String, size_t> & relation_of_leaves;
     std::string_view order_text;
     PlanMemo dp_table;
     SelectivityCache expression_selectivity;
@@ -257,22 +300,23 @@ void applyImportedRelationStatistics(QueryGraph & query_graph)
     if (imported.relations.empty())
         return;
 
-    VectorWithMemoryTracking<String> graph_names;
+    VectorWithMemoryTracking<String> graph_leaves;
     for (size_t relation = 0; relation < query_graph.relation_stats.size(); ++relation)
-        graph_names.push_back(relationName(query_graph, relation));
-    VectorWithMemoryTracking<String> sorted_names = graph_names;
-    std::ranges::sort(sorted_names);
+        std::ranges::move(leafNames(query_graph, relation), std::back_inserter(graph_leaves));
+    std::ranges::sort(graph_leaves);
 
+    /// An estimate applies to a plain relation of its name in a graph whose tables all are in its exported graph: the
+    /// exported graph is the whole join, and the query can split it into several graphs.
     size_t applied = 0;
     for (const auto & relation : imported.relations)
     {
-        if (relation.graph != sorted_names)
+        if (!std::ranges::includes(relation.graph, graph_leaves))
             continue;
-        for (size_t index = 0; index < graph_names.size(); ++index)
+        for (size_t index = 0; index < query_graph.relation_stats.size(); ++index)
         {
-            if (graph_names[index] != relation.stats.table_name)
-                continue;
             auto & stats = query_graph.relation_stats[index];
+            if (stats.composite || relationName(query_graph, index) != relation.stats.table_name)
+                continue;
             stats.estimated_rows = relation.stats.estimated_rows;
             stats.column_stats = relation.stats.column_stats;
             stats.source = relation.stats.source;
@@ -285,7 +329,8 @@ void applyImportedRelationStatistics(QueryGraph & query_graph)
     if (applied)
     {
         ProfileEvents::increment(ProfileEvents::JoinOrderImportedRelationsApplied, applied);
-        LOG_DEBUG(getJoinOrderOptimizerLogger(), "Imported the estimates of {} of {} relations of the join graph", applied, graph_names.size());
+        LOG_DEBUG(getJoinOrderOptimizerLogger(), "Imported the estimates of {} of {} relations of the join graph", applied,
+            query_graph.relation_stats.size());
     }
 }
 
@@ -299,10 +344,17 @@ DPJoinEntryPtr tryBuildPinnedJoinOrder(QueryGraph & query_graph)
     if (parameter == query_parameters.end())
         return nullptr;
 
-    UnorderedMapWithMemoryTracking<String, size_t> relation_of_name;
+    UnorderedMapWithMemoryTracking<String, size_t> relation_of_leaves;
+    VectorWithMemoryTracking<String> graph_leaves;
     bool names_repeat = false;
     for (size_t relation = 0; relation < query_graph.relation_stats.size(); ++relation)
-        names_repeat |= !relation_of_name.emplace(relationName(query_graph, relation), relation).second;
+    {
+        auto leaves = leafNames(query_graph, relation);
+        names_repeat |= !relation_of_leaves.emplace(leafKey(leaves), relation).second;
+        std::ranges::move(leaves, std::back_inserter(graph_leaves));
+    }
+    std::ranges::sort(graph_leaves);
+    names_repeat |= std::ranges::adjacent_find(graph_leaves) != graph_leaves.end();
 
     std::string_view all_orders = parameter->second;
     while (!all_orders.empty())
@@ -313,15 +365,10 @@ DPJoinEntryPtr tryBuildPinnedJoinOrder(QueryGraph & query_graph)
         if (std::ranges::all_of(order_text, [](char c) { return c == ' ' || c == '\t' || c == '\r'; }))
             continue;
 
-        auto order = OrderParser(order_text).parse();
-        VectorWithMemoryTracking<String> names;
-        collectNames(*order, names);
-        std::ranges::sort(names);
-        VectorWithMemoryTracking<String> graph_names;
-        for (size_t relation = 0; relation < query_graph.relation_stats.size(); ++relation)
-            graph_names.push_back(relationName(query_graph, relation));
-        std::ranges::sort(graph_names);
-        if (names != graph_names)
+        /// The order can name a larger join than this graph (the query split it): take its part with these tables.
+        const auto order = OrderParser(order_text).parse();
+        const OrderNode * subtree = findSubtree(*order, graph_leaves);
+        if (!subtree)
             continue;
 
         if (names_repeat)
@@ -334,7 +381,7 @@ DPJoinEntryPtr tryBuildPinnedJoinOrder(QueryGraph & query_graph)
                 "with the conflict detector may reorder",
                 order_text, CascadesParams::JOIN_ORDER);
 
-        auto result = PinnedOrderBuilder(query_graph, relation_of_name, order_text).build(*order);
+        auto result = PinnedOrderBuilder(query_graph, relation_of_leaves, order_text).build(*subtree);
         auto not_applied = std::views::filter(query_graph.edges, [](const auto & edge) { return bool(edge); });
         if (!not_applied.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The join order '{}' of `{}` leaves join conditions unapplied: [{}]",

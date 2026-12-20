@@ -18,7 +18,8 @@ namespace DB
 ///
 /// Returns null when the parameter has no order for this graph. Throws `BAD_ARGUMENTS` when the order cannot be built:
 /// a graph whose relation names repeat, a graph that needs the conflict detector (some outer, semi or anti joins), a
-/// join that the kinds of the query forbid in this order, or two operands without a join condition between them.
+/// or a join that the kinds of the query forbid in this order. Two operands without a join condition between them become
+/// a cross join.
 DPJoinEntryPtr tryBuildPinnedJoinOrder(QueryGraph & query_graph);
 
 /// Replaces the estimates of the relations of the graph with the ones in the `relations` of the query parameter
