@@ -37,6 +37,7 @@
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/RPNBuilder.h>
+#include <Storages/MergeTree/StreamFromMergeTree.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -67,6 +68,7 @@ RelationStats
 estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool is_grouping_sets, const RelationStats & input_stats)
 {
     std::optional<Float64> total_number_of_distinct_values = 1;
+    bool multiplies_clamped_ndv = false;
     RelationStats aggregation_stats;
     /// Carry imprecision and source from the input, or the annotation is lost for aggregation subqueries.
     aggregation_stats.imprecise_estimate = input_stats.imprecise_estimate;
@@ -87,6 +89,7 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
             continue;
         }
 
+        multiplies_clamped_ndv |= key_stats->second.ndv_provenance.has(EstimatedRowCountClamp);
         ColumnStats grouping_key_stats = makeGroupingKeyStats(key_stats->second, input_stats);
         const UInt64 key_number_of_distinct_values = grouping_key_stats.num_distinct_values;
         aggregation_stats.column_stats.emplace(key, std::move(grouping_key_stats));
@@ -103,6 +106,9 @@ estimateAggregatingStepStats(const Aggregator::Params & aggregator_params, bool 
 
     if (total_number_of_distinct_values)
         aggregation_stats.estimated_rows = toUInt64Saturating(*total_number_of_distinct_values);
+
+    aggregation_stats.estimate_assumes_unique_key = input_stats.estimate_assumes_unique_key && !aggregator_params.keys.empty()
+        && (aggregation_stats.estimated_rows == input_stats.estimated_rows || multiplies_clamped_ndv);
 
     /// Grouping sets and the overflow row of `WITH TOTALS` under `max_rows_to_group_by` add rows with default key
     /// values, which need not occur in the input.
@@ -155,15 +161,20 @@ bool applyRowLimit(RelationStats & stats, UInt64 limit, UInt64 offset, bool with
         if (!with_ties)
         {
             stats.estimated_rows = std::min(*input_rows - std::min(*input_rows, offset), limit);
+            stats.estimate_assumes_unique_key = false;
             return true;
         }
     }
     if (!stats.estimated_rows || *stats.estimated_rows > limit)
     {
         stats.estimated_rows = limit;
+        stats.estimate_assumes_unique_key = false;
         if (with_ties && stats.source == RowEstimateSource::PrimaryIndex)
             stats.source = RowEstimateSource::NoStatistics;
     }
+    /// A limit without `WITH TIES` equal to the estimate bounds it, whatever join key was assumed unique.
+    else if (!with_ties && *stats.estimated_rows == limit)
+        stats.estimate_assumes_unique_key = false;
     stats.rows_exact = false;
     return true;
 }
@@ -486,7 +497,7 @@ ReadCoverage analyzeReadCoverage(const ReadFromMergeTree & reading, const Ranges
     const auto & query_info = reading.getQueryInfo();
     const bool has_predicates = has_plan_time_filter || reading.getPrewhereInfo() || reading.getRowLevelFilter()
         || reading.getFilterActionsDAG() || reading.getDeferredPrewhereInfo() || reading.getDeferredRowLevelFilter();
-    const bool has_row_selecting_modifiers = query_info.isFinal() || query_info.isStream() || query_info.trivial_limit
+    const bool has_row_selecting_modifiers = query_info.isFinal() || query_info.trivial_limit
         || (query_info.table_expression_modifiers && query_info.table_expression_modifiers->hasSampleSizeRatio())
         || reading.getVectorSearchParameters().has_value();
     /// A transaction snapshot is deliberately absent: the visible parts are the exact input of the read.
@@ -511,6 +522,17 @@ std::optional<RelationStats>
 estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * filter, RelationStatsOptions options)
 {
     IQueryPlanStep * step = node.step.get();
+
+    /// A stream selects its parts while it runs, so its number of rows is not known here.
+    if (const auto * stream = typeid_cast<const StreamFromMergeTree *>(step))
+    {
+        return RelationStats{
+            .estimated_rows = {},
+            .table_name = stream->getStorageSnapshot()->storage.getStorageID().getTableName(),
+            .imprecise_estimate = true,
+            .source = RowEstimateSource::NoStatistics};
+    }
+
     if (const auto * reading = typeid_cast<const ReadFromMergeTree *>(step))
     {
         String table_display_name = reading->getStorageID().getTableName();
@@ -535,7 +557,7 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
                         analyzed_result = single_node_read->getAnalyzedResultForEstimation();
                 }
             }
-            else
+            else if (options.analyze_reads)
             {
                 /// Range analysis normally enforces throwing read limits and memoizes its result.
                 /// At this stage, however, later planning may make the executed read exempt from those
@@ -552,17 +574,6 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
         /// when `has_exact_ranges` is set.
         if (analyzed_result && analyzed_result->has_exact_ranges && analyzed_result->selected_rows == 0)
             return RelationStats{.estimated_rows = 0, .table_name = table_display_name, .rows_exact = true};
-
-        /// `STREAM` defers range analysis until execution. Its placeholder result has zero
-        /// selected rows but does not mean that the relation is empty.
-        if (reading->getQueryInfo().isStream() && analyzed_result && analyzed_result->selected_rows == 0)
-        {
-            return RelationStats{
-                .estimated_rows = {},
-                .table_name = table_display_name,
-                .imprecise_estimate = true,
-                .source = RowEstimateSource::NoStatistics};
-        }
 
         /// A runtime filter prunes nothing at plan time, so it does not count as a filter for the estimate.
         const ActionsDAG::Node * plan_time_filter = prunesNothingAtPlanTime(filter) ? nullptr : filter;
@@ -788,7 +799,8 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
             .column_stats = join_step->getResultColumnStats(),
             .table_name = join_step->getReadableRelationName(),
             .imprecise_estimate = has_plan_time_filter || join_step->hasImpreciseEstimate(),
-            .composite = true};
+            .composite = true,
+            .estimate_assumes_unique_key = !has_plan_time_filter && join_step->estimateAssumesUniqueKey()};
         /// How a join transforms the column statistics of its inputs is not modeled.
         stats.addTransformation(Unmodeled);
         return stats;

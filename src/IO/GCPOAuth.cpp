@@ -13,6 +13,7 @@
 #include <Poco/URI.h>
 #include <Common/Base64.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <IO/HTTPCommon.h>
 
@@ -103,8 +104,9 @@ GCPOAuthToken postTokenRequest(
             ErrorCodes::AUTHENTICATION_FAILED,
             "Unexpected GCP token response: missing 'access_token' or 'token_type'");
 
+    /// RFC 6749, section 5.1: the value of `token_type` is case insensitive.
     auto token_type = object->getValue<String>("token_type");
-    if (token_type != "Bearer")
+    if (!equalsCaseInsensitive(token_type, "Bearer"))
         throw Exception(
             ErrorCodes::AUTHENTICATION_FAILED,
             "Unexpected GCP token type: expected 'Bearer', got '{}'",

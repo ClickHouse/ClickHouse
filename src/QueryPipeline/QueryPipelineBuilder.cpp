@@ -983,7 +983,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
     }
     else
     {
-        if (join->resizeProbeSideToMaxStreams() && !right->hasTotals() && !keep_left_pipeline_layout && num_streams == 1 && max_streams > 1)
+        if (num_streams < std::min(join->getProbeStreamsCutoff(), max_streams) && !right->hasTotals() && !keep_left_pipeline_layout)
         {
             left->resize(max_streams);
             num_streams = max_streams;
