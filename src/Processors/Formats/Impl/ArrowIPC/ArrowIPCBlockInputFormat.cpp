@@ -156,7 +156,8 @@ void ArrowIPCBlockInputFormat::prepareReader()
     for (const auto & header_column : getPort().getHeader())
     {
         requested_top_level_fields.insert(normalize(header_column.name));
-        requested_top_level_fields.insert(normalize(Nested::extractTableName(header_column.name)));
+        for (const auto & [table_name, _] : Nested::getAllColumnAndSubcolumnPairs(header_column.name))
+            requested_top_level_fields.insert(normalize(String(table_name)));
     }
 
     if (stream)
@@ -1119,9 +1120,13 @@ Chunk ArrowIPC::buildChunk(
         {
             bool read_from_nested = false;
 
-            /// A subcolumn of a `Nested`/struct field: `table.a` is extracted from the Arrow field `table`.
-            const String nested_table_name = Nested::extractTableName(header_column.name);
-            if (const auto nested_index = find_decoded(nested_table_name))
+            /// A subcolumn of a `Nested`/struct field: `table.a` is extracted from the Arrow field `table`, the shortest
+            /// prefix of the name that is a field.
+            std::optional<size_t> nested_index;
+            for (const auto & [table_name, _] : Nested::getAllColumnAndSubcolumnPairs(header_column.name))
+                if ((nested_index = find_decoded(String(table_name))))
+                    break;
+            if (nested_index)
             {
                 auto extractor_it = nested_extractors.find(*nested_index);
                 if (extractor_it == nested_extractors.end())

@@ -736,8 +736,17 @@ std::optional<ColumnWithTypeAndName> NestedColumnExtractHelper::extractColumn(co
         return *column;
     }
 
-    const auto nested_names = Nested::splitName(column_name);
-    const auto * root = block.findByName(nested_names.first, case_insentive);
+    /// The shortest prefix that names a column of the block is the root, as in `getColumnAndSubcolumnPair`.
+    const ColumnWithTypeAndName * root = nullptr;
+    std::pair<String, String> nested_names;
+    for (const auto & [root_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(column_name))
+    {
+        if ((root = block.findByName(String(root_name), case_insentive)))
+        {
+            nested_names = {String(root_name), String(subcolumn_name)};
+            break;
+        }
+    }
     if (!root)
         return {};
 

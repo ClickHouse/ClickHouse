@@ -54,6 +54,14 @@ INSERT INTO FUNCTION file(currentDatabase() || '_06316_rows.vortex') SELECT numb
 SELECT groupArray((id, d)) FROM file(currentDatabase() || '_06316_rows.vortex', Vortex, 'id UInt64, d UInt64 DEFAULT rowNumberInBlock()')
 WHERE id % 2 = 1 SETTINGS max_threads = 1;
 
+-- A subcolumn of a column with a dot in its name is read from that column.
+DROP TABLE IF EXISTS t_06316_dotted;
+CREATE TABLE t_06316_dotted (`a.b` Tuple(c UInt64)) ENGINE = File(Vortex);
+INSERT INTO t_06316_dotted VALUES ((42)), ((99));
+SELECT `a.b.c` FROM t_06316_dotted ORDER BY `a.b.c`;
+SELECT `a.b.c` FROM t_06316_dotted WHERE `a.b.c` > 50;
+DROP TABLE t_06316_dotted;
+
 -- The rows the filter removes are removed from the marks of the omitted values too, which fill the default column.
 SET engine_file_truncate_on_insert = 1;
 INSERT INTO FUNCTION file(currentDatabase() || '_06316.vortex') SELECT id, s FROM t_06316;

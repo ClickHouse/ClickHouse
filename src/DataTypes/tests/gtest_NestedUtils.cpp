@@ -428,3 +428,21 @@ GTEST_TEST(NestedUtils, extractPathsOfRootWhoseSubcolumnsCannotBeListed)
     ASSERT_EQ(folded_typed->type->getName(), "UInt32");
     ASSERT_EQ(applyVisitor(FieldVisitorToString(), (*folded_typed->column)[0]), "1");
 }
+
+GTEST_TEST(NestedUtils, extractSubcolumnOfColumnWithDotInName)
+{
+    getContext();
+
+    DataTypePtr tuple = DB::make_intrusive<DataTypeTuple>(DataTypes{DB::make_intrusive<DataTypeUInt64>()}, Strings{"c"});
+    auto column = tuple->createColumn();
+    column->insert(Tuple{UInt64(42)});
+
+    Block block;
+    block.insert({std::move(column), tuple, "a.b"});
+
+    NestedColumnExtractHelper extractor(block, /*case_insentive_=*/false);
+    auto element = extractor.extractColumn("a.b.c");
+    ASSERT_TRUE(element.has_value());
+    ASSERT_EQ(element->type->getName(), "UInt64");
+    ASSERT_EQ(applyVisitor(FieldVisitorToString(), (*element->column)[0]), "42");
+}
