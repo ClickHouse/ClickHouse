@@ -20,7 +20,7 @@ namespace DB
 /// Out of line and taking values by value: an inlined `throw` gives the per-row `insertRangeFrom` a stack canary.
 [[noreturn]] void throwInsertRangeFromOutOfBound(std::string_view column_name, size_t start, size_t length, size_t size);
 
-/// Transform 64-byte mask to 64-bit mask
+/// A bit for every non-zero byte of 64 bytes, defined below.
 inline UInt64 bytes64MaskToBits64Mask(const UInt8 * bytes64);
 
 /// The values of 16, 32 and 64 bytes: the numbers and decimals of 128 bits and wider, `UUID`, `IPv6`.
@@ -76,8 +76,8 @@ void selectWideValues(T * out, const UInt8 * condition, const T * src_true, cons
 
     /// Copies a group from the source, and then the other rows from the other source.
     /// The other rows are the ones with a set bit in `rows_true`, or with a clear bit if `other_rows_are_false`.
-    auto copy = [&](const T * src, bool is_const, const T * other_src, bool other_is_const, const UInt64 * rows_true, bool other_rows_are_false, size_t from)
-        ALWAYS_INLINE
+    auto copy = [&](const T * src, bool is_const, const T * other_src, bool other_is_const,
+        const UInt64 * rows_true, bool other_rows_are_false, size_t from) ALWAYS_INLINE
     {
         if (is_const)
         {
