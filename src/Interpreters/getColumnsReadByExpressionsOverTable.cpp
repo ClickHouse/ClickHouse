@@ -152,10 +152,9 @@ Names filterColumnNamesWithMetadata(const CollectedNames & collected, const Stor
 ///  - of a dotted name, its first part: a subcolumn cannot be mapped to its column, and the first part is that column;
 ///  - of a dotted name, each longer prefix that a grant or a revoke names itself, like `secret.x` of a `Nested` column
 ///    or a revoked `tup.s`, as `getColumnNamesForSelectAccessCheck` lets such an entry take precedence;
-///  - of a dotted name as written, before the prefix of the table was stripped, the same prefixes, but the first part
-///    only when an entry names it: `tt.s` is read as the column `tt` when `tt` is granted or revoked, while `t.col`
-///    keeps working with a grant on `col`;
-///  - of an operand of `IN`, `db.x`, the same as of a name as written, and `x` when the table is named like the
+///  - of a dotted name as written, before the prefix of the table was stripped, the same: `tt.s` and `db.t.col` are
+///    also read as the subcolumn of a column `tt` or `db`, so `t.col` needs a grant on `t` here, not only on `col`;
+///  - of an operand of `IN`, `db.x`, the prefixes that an entry names, and `x` when the table is named like the
 ///    database, since the operand is read as the column `x` then.
 Names filterColumnNamesWithoutMetadata(const CollectedNames & collected, const StorageID & table_id, const ContextPtr & context)
 {
@@ -185,7 +184,7 @@ Names filterColumnNamesWithoutMetadata(const CollectedNames & collected, const S
     for (const auto & [name, _] : collected.identifiers.required_names)
         add_prefixes(name, /* first_part_always= */ true);
     for (const auto & name : collected.dotted_names_as_written)
-        add_prefixes(name, /* first_part_always= */ false);
+        add_prefixes(name, /* first_part_always= */ true);
     for (const auto & operand : collected.in_operands)
     {
         add_prefixes(operand, /* first_part_always= */ false);

@@ -15,11 +15,9 @@ namespace DB
 ///  - an alias of the expression with the name of a column counts as that column (`prefer_column_name_to_alias`);
 ///  - the names in `columns_to_skip`, and their subcolumns, are left out.
 ///
-/// Note: `metadata` is null when this host does not have the table, or must not rely on its copy of it: the other
-/// hosts of `ON CLUSTER` may have other columns. Then every name is checked as written, and a dotted one by its
-/// first part and by each longer prefix that a grant or a revoke names itself.
-/// A `Nested` column granted per column, `SELECT(n.x)`, is refused without `metadata`, because its first part
-/// `n` is not granted.
+/// Note: `metadata` is null when this host does not have the table, or must not rely on its copy of it (`ON CLUSTER`:
+/// the other hosts may have other columns). Then every name is checked as written and by the prefixes that a grant
+/// or a revoke names, which refuses more than the table would, e.g. a `Nested` column granted per column.
 Names getColumnsReadByExpressionsOverTable(
     const ASTs & expressions,
     const StorageID & table_id,
