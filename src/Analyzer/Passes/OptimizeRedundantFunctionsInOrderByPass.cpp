@@ -9,6 +9,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
+#include <Columns/IColumn.h>
 #include <Core/Settings.h>
 #include <Core/SortDescription.h>
 
