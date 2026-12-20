@@ -15,6 +15,8 @@ Contains information about existing constraints in all tables.
 
 Constraints defined on [temporary tables](/reference/statements/create/table/temporary-table) are visible in `system.constraints` only in the session where they were created. They are shown with an empty `database` field.
 
+The `expression` column is empty unless you have the `SHOW COLUMNS` privilege on the table, the privilege that `DESCRIBE` and `SHOW CREATE TABLE` require. Constraints of the temporary tables of your own session are always shown. Before version 27.1, `SHOW TABLES` was enough.
+
 ## Columns {#columns}
 
 - `database` ([String](/reference/data-types/string)) — Database name.
