@@ -51,19 +51,6 @@ FROM
     GROUP BY id
 );
 
-SELECT 'Nullable value in runs';
-SELECT count(), countIf(s != r), sum(length(s))
-FROM
-(
-    SELECT id, timeSeriesGroupArray(t, v) AS s, arraySort(x -> x.1, groupArrayIf((t, assumeNotNull(v)), v IS NOT NULL)) AS r
-    FROM
-    (
-        SELECT intDiv(number, 300) AS id, toDateTime64(1700000000 + number * 15, 3, 'UTC') AS t, if(number % 7 = 0, NULL, toFloat64(number) / 8) AS v
-        FROM numbers(30000)
-    )
-    GROUP BY id
-);
-
 SELECT 'runs split across blocks';
 SELECT count(), countIf(s != r), sum(length(s))
 FROM

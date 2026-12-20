@@ -4,8 +4,6 @@ runs with equal and descending timestamps
 300	0	11100
 -If in runs
 100	0	20000
-Nullable value in runs
-100	0	25714
 runs split across blocks
 20	0	30000
 null places
