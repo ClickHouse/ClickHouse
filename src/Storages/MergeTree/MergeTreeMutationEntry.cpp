@@ -109,13 +109,15 @@ void MergeTreeMutationEntry::commit(UInt64 block_number_)
     chassert(block_number_);
     block_number = block_number_;
     String new_file_name = versionToFileName(block_number);
-    /// Open the guard before the rename so it fsyncs the directory on destruction. See #111380.
     SyncGuardPtr sync_guard;
     if (fsync_directory)
         sync_guard = disk->getDirectorySyncGuard(path_prefix);
     disk->moveFile(path_prefix + file_name, path_prefix + new_file_name);
     is_temp = false;
     file_name = new_file_name;
+    /// After `file_name` is updated: if the sync throws, the destructor of the unregistered entry removes the file.
+    if (sync_guard)
+        sync_guard->sync();
 }
 
 void MergeTreeMutationEntry::removeFile()
@@ -125,12 +127,13 @@ void MergeTreeMutationEntry::removeFile()
         if (!disk->existsFile(path_prefix + file_name))
             return;
 
-        /// Open the guard before the unlink so it fsyncs the directory on destruction. See #111380.
         SyncGuardPtr sync_guard;
         if (fsync_directory)
             sync_guard = disk->getDirectorySyncGuard(path_prefix);
         disk->removeFileIfExists(path_prefix + file_name);
         file_name.clear();
+        if (sync_guard)
+            sync_guard->sync();
     }
 }
 

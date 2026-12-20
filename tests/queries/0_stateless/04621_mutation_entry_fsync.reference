@@ -22,3 +22,10 @@ post-registration rollback fsync_part_directory = 1: DirectorySync>=2 (rename + 
 post-registration rollback fsync_part_directory = 0: DirectorySync=0 (setting honored), no mutation left
 0
 0
+create-commit directory sync error: the ALTER fails, no mutation left after reload, rows kept
+CANNOT_FSYNC
+0
+1
+kill directory sync error: the KILL fails, the mutation is removed
+CANNOT_FSYNC
+0

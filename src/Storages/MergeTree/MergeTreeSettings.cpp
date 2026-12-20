@@ -878,7 +878,7 @@ fsynced on this replica, and acknowledge it before the data is durable.
         {"26.11", false, "auto", "New setting"}) \
     DECLARE(Bool, fsync_part_directory, false, R"(
 Do fsync for part directory after all part operations (writes, renames, etc.).
-Also fsyncs the table directory when a mutation entry file is created, rewritten or removed (including `KILL MUTATION`), so the mutation is durable across power loss.
+Also fsyncs the table directory when a mutation entry file is created or rewritten and when `KILL MUTATION` removes it, so an acknowledged mutation or kill survives a power loss; if that fsync fails, the `ALTER` or `KILL MUTATION` fails.
 )", 0) \
     DECLARE(UInt64, non_replicated_deduplication_window, 0, R"(
 The number of the most recently inserted blocks in the non-replicated
