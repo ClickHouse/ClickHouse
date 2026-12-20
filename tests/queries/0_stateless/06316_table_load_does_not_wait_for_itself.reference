@@ -1,4 +1,4 @@
---- a projection subquery reads system.parts
+--- a projection subquery reads the table through a Merge table
 1
 ASYNC_LOAD_CYCLE	1
 --- a projection subquery reads the table itself
