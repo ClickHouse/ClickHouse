@@ -19,6 +19,7 @@
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 
+#include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 
 
@@ -129,6 +130,27 @@ void NativeReader::resetParser()
     use_index = false;
 }
 
+/// The key of the size hint of a substream: `hash` of the column name, extended by the substream path. Not the stream
+/// name: a `Variant` element is named by its type, so a stream name can be as long as the type name.
+static String getAvgValueSizeHintKey(SipHash hash, const ISerialization::SubstreamPath & path)
+{
+    auto update_with_string = [&](const String & value)
+    {
+        hash.update(value.size());
+        hash.update(value);
+    };
+
+    for (const auto & substream : path)
+    {
+        hash.update(static_cast<UInt64>(substream.type));
+        hash.update(substream.bucket);
+        update_with_string(substream.name_of_substream);
+        update_with_string(substream.variant_element_name);
+        update_with_string(substream.object_path_name);
+    }
+    return getSipHash128AsHexString(hash);
+}
+
 void NativeReader::readData(
     const ISerialization & serialization,
     IColumn & column,
@@ -139,23 +161,27 @@ void NativeReader::readData(
     ValueSizeMap * avg_value_size_hints_)
 {
     ISerialization::DeserializeBinaryBulkSettings settings;
-    settings.getter = [&](ISerialization::SubstreamPath) -> ReadBuffer * { return &istr; };
+    settings.getter = [&](const ISerialization::SubstreamPath &) -> ReadBuffer * { return &istr; };
     settings.position_independent_encoding = false;
     settings.native_format = true;
     settings.format_settings = format_settings;
 
     if (name_and_type != nullptr && avg_value_size_hints_ != nullptr)
     {
-        settings.get_avg_value_size_hint_callback = [&](const ISerialization::SubstreamPath & substream_path) -> double
+        SipHash column_hash;
+        const String name_in_storage = name_and_type->getNameInStorage();
+        column_hash.update(name_in_storage.size());
+        column_hash.update(name_in_storage);
+
+        settings.get_avg_value_size_hint_callback = [column_hash, avg_value_size_hints_](const ISerialization::SubstreamPath & substream_path) -> double
         {
-            auto stream_name = ISerialization::getFileNameForStream(*name_and_type, substream_path, {});
-            return (*avg_value_size_hints_)[stream_name];
+            return (*avg_value_size_hints_)[getAvgValueSizeHintKey(column_hash, substream_path)];
         };
 
-        settings.update_avg_value_size_hint_callback = [&](const ISerialization::SubstreamPath & substream_path, const IColumn & column_)
+        settings.update_avg_value_size_hint_callback
+            = [column_hash, avg_value_size_hints_](const ISerialization::SubstreamPath & substream_path, const IColumn & column_)
         {
-            auto stream_name = ISerialization::getFileNameForStream(*name_and_type, substream_path, {});
-            IDataType::updateAvgValueSizeHint(column_, (*avg_value_size_hints_)[stream_name]);
+            IDataType::updateAvgValueSizeHint(column_, (*avg_value_size_hints_)[getAvgValueSizeHintKey(column_hash, substream_path)]);
         };
     }
 
