@@ -5,6 +5,9 @@
 # Tag no-shared-merge-tree: the drop-replace intent lives in ReplicatedMergeTreeQueue; SharedMergeTree
 #                           uses a different queue
 # Tag no-replicated-database: uses explicit ReplicatedMergeTree ZooKeeper paths
+# Random settings limits: enable_block_number_column=(0, 0); enable_block_offset_column=(0, 0)
+# A table with lightweight updates does not assign the mutation while the REPLACE block is uncommitted,
+# so the mutation would never reach the drop-replace intent this test checks.
 
 # REPLACE PARTITION installs a drop-replace intent before its DROP_RANGE entry exists, so a mutation
 # entry scheduled in that window is refused by shouldExecuteLogEntry rather than allowed to produce a
