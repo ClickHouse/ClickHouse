@@ -263,6 +263,11 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
                 grouping_sets_parameters_list.emplace_back();
                 auto & grouping_sets_parameters = grouping_sets_parameters_list.back();
 
+                /// An unfolded constant key is removed only when another key of the set stays: whether a set
+                /// without keys returns a row for empty input is decided for the whole aggregation.
+                bool another_key_stays = std::ranges::any_of(grouping_set_keys_list_node_typed.getNodes(),
+                    [](const QueryTreeNodePtr & key) { return !key->as<ConstantNode>() && !isFunctionOfConstants(key); });
+
                 for (auto & grouping_set_key_node : grouping_set_keys_list_node_typed.getNodes())
                 {
                     const auto * constant_key = grouping_set_key_node->as<ConstantNode>();
@@ -277,7 +282,7 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
                     if (!constant_key && aggregation_is_local && isUnfoldedConstantKey(grouping_set_key_node, expression_dag_nodes))
                     {
                         group_by_with_constant_keys = true;
-                        if (!group_by_use_nulls && !aggregates_descriptions.empty())
+                        if (!group_by_use_nulls && !aggregates_descriptions.empty() && another_key_stays)
                             continue;
                     }
 

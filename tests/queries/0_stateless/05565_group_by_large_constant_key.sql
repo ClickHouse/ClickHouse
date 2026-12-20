@@ -30,6 +30,11 @@ SELECT 1 FROM numbers(3) GROUP BY repeat('xx', 1000000);
 SELECT count() FROM numbers(10) WHERE number > 100 GROUP BY repeat('xx', 1000000);
 -- The same as for a smaller constant.
 SELECT count() FROM numbers(10) WHERE number > 100 GROUP BY repeat('xx', 1000000) SETTINGS empty_result_for_aggregation_by_constant_keys_on_empty_set = 0;
+-- A grouping set keeps the key when it has no other key, so for empty input each set without keys still returns one row.
+SELECT count() FROM numbers(0) GROUP BY GROUPING SETS ((repeat('xx', 1000000)), ());
+SELECT number, count() FROM numbers(0) GROUP BY GROUPING SETS ((repeat('xx', 1000000)), (number), ()) ORDER BY ALL;
+SELECT count() FROM numbers(0) GROUP BY GROUPING SETS ((repeat('xx', 1000000), number), (repeat('xx', 1000000)), ());
+SELECT length(k), g, count() FROM numbers(4) GROUP BY GROUPING SETS ((repeat('xx', 1000000) AS k, number % 2 AS g), (k), ()) ORDER BY ALL;
 
 -- When other servers run a part of the aggregation, the key stays a key. Without a local plan it is shown by name.
 DROP TABLE IF EXISTS t_large_constant_key;
