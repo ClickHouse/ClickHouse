@@ -88,3 +88,11 @@ SELECT name, replaceAll(create_table_query, currentDatabase(), 'db')
 FROM system.tables WHERE database = currentDatabase() AND name LIKE 't\_%' ORDER BY name;
 
 SELECT * FROM t_remote ORDER BY ALL;
+
+-- A converted table queues an `INSERT` by default, as a typed `Remote` table does.
+SYSTEM STOP DISTRIBUTED SENDS t_remote;
+INSERT INTO t_remote SETTINGS distributed_foreground_insert = 0, prefer_localhost_replica = 0 VALUES (4, 'd');
+SELECT 'queued', data_files > 0 FROM system.distribution_queue WHERE database = currentDatabase() AND table = 't_remote';
+SELECT 'before_flush', count() FROM src;
+SYSTEM FLUSH DISTRIBUTED t_remote;
+SELECT 'after_flush', count() FROM src;

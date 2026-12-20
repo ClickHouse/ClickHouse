@@ -68,3 +68,6 @@ t_view	CREATE TABLE db.t_view (`x` UInt32) AS remote(\'127.0.0.1\', view(SELECT 
 1	a
 2	b
 3	c
+queued	1
+before_flush	3
+after_flush	4
