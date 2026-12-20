@@ -89,3 +89,4 @@ refresh round4
 $STREAMING_CLIENT -q "ALTER TABLE src UPDATE v = v + 1 WHERE 1"
 $STREAMING_CLIENT -q "SYSTEM REFRESH VIEW mv; SYSTEM WAIT VIEW mv" 2>&1 | grep -o -m1 "was rewritten by a mutation"
 $STREAMING_CLIENT -q "DROP TABLE mv"
+$STREAMING_CLIENT -q "DROP TABLE tgt; DROP TABLE src; DROP TABLE ring; DROP TABLE m"
