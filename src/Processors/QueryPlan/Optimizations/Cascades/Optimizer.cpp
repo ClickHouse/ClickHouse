@@ -445,7 +445,7 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, Exp
     if (report_level > 0 || has_pins_parameter)
     {
         labels.emplace(memo, root_key);
-        fingerprints.emplace(memo, query_context->getQueryFoldedConstantsCache().get());
+        fingerprints.emplace(memo, optimization_settings.query_folded_constants.get());
         plan_fingerprint = fingerprints->ofPlan(subtree_root_group_id);
     }
     if (has_pins_parameter)

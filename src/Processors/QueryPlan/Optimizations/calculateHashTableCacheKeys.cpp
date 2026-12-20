@@ -19,6 +19,7 @@
 #include <Interpreters/TableJoin.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Common/typeid_cast.h>
@@ -404,11 +405,34 @@ static bool forwardsInputsInOrder(const IQueryPlanStep & step)
 
 UInt64 calculateStepContentHash(const IQueryPlanStep & step, const QueryFoldedConstantsCache * folded_constants)
 {
-    if (const auto * read = dynamic_cast<const SourceStepWithFilter *>(&step))
-        return calculateHashFromStep(*read, /*for_autopr_plan_matching=*/false, folded_constants);
+    /// The hashes above leave out constant values over 1 KiB, so two filters that differ only in such a value would hash
+    /// the same. Here the predicates and expressions are hashed again with every value: a folded `now()` still counts
+    /// as its expression (`folded_constants`), so the hash stays the same in every execution.
+    const auto update_with_all_constant_values = [folded_constants](SipHash & hash, const ActionsDAG & dag)
+    {
+        dag.updateHash(
+            hash,
+            /*build_independent=*/true,
+            /*input_header=*/nullptr,
+            /*with_variable_size_constant_values=*/true,
+            /*for_autopr_plan_matching=*/false,
+            folded_constants);
+    };
 
     SipHash hash;
+    if (const auto * read = dynamic_cast<const SourceStepWithFilter *>(&step))
+    {
+        hash.update(calculateHashFromStep(*read, /*for_autopr_plan_matching=*/false, folded_constants));
+        if (const auto & prewhere = read->getPrewhereInfo())
+            update_with_all_constant_values(hash, prewhere->prewhere_actions);
+        return hash.get64();
+    }
+
     hash.update(hashSerializedStep(step, /*for_autopr_plan_matching=*/false, folded_constants));
+    if (const auto * expression = typeid_cast<const ExpressionStep *>(&step))
+        update_with_all_constant_values(hash, expression->getExpression());
+    else if (const auto * filter = typeid_cast<const FilterStep *>(&step))
+        update_with_all_constant_values(hash, filter->getExpression());
     /// A step that does not write its parameters gives only its name; its header then tells apart at least the columns it emits.
     if (!writesSerializedForm(step) && step.hasOutputHeader())
     {

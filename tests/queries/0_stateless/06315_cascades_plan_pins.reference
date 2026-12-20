@@ -22,6 +22,8 @@ Pin <label>: 'GatherExchange', the search chose 'Filter HAVING'
 same result
 plans: 3, distinct fingerprints: 3
 plans: 3, distinct fingerprints: 3
+plans: 3, distinct fingerprints: 3
+labels with now64: yes, the same in two reports: yes
 -- 5. errors
 is not a key label of the form
 is not in this plan

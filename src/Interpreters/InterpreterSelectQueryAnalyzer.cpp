@@ -21,6 +21,7 @@
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/CascadesParams.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
 #include <Storages/IStorage.h>
@@ -75,6 +76,7 @@ extern const SettingsBool use_concurrency_control;
 extern const SettingsBool parallel_replicas_local_plan;
 extern const SettingsString cluster_for_parallel_replicas;
 extern const SettingsBool make_distributed_plan;
+extern const SettingsBool enable_cascades_optimizer;
 extern const SettingsBool enable_shared_storage_snapshot_in_query;
 extern const SettingsBool parallel_replicas_plan_based;
 extern const SettingsUInt64 query_plan_max_step_description_length;
@@ -175,8 +177,13 @@ ContextMutablePtr buildContext(const ContextPtr & context, const SelectQueryOpti
         result_context->setSetting("automatic_parallel_replicas_mode", Field(0));
 
     /// The heuristic compares the plan of this query with a plan with parallel replicas, which comes from an analysis
-    /// of its own (see `buildQueryPlanForAutomaticParallelReplicas`). A nested query keeps the cache of the outer one.
-    if (settings[Setting::automatic_parallel_replicas_mode] != 0 && !result_context->getQueryFoldedConstantsCache())
+    /// of its own (see `buildQueryPlanForAutomaticParallelReplicas`). The labels of the Cascades choices in
+    /// `EXPLAIN cascades_choices` and in the pins parameter are to be the same in every execution of the query, so they
+    /// take a folded `now()` as its expression in the same way (see `Fingerprints`). A nested query keeps the cache of
+    /// the outer one.
+    const bool has_cascades_labels = settings[Setting::make_distributed_plan] && settings[Setting::enable_cascades_optimizer]
+        && (result_context->isExplain() || result_context->getQueryParameters().contains(CascadesParams::CHOOSE));
+    if ((settings[Setting::automatic_parallel_replicas_mode] != 0 || has_cascades_labels) && !result_context->getQueryFoldedConstantsCache())
         result_context->setQueryFoldedConstantsCache(std::make_shared<QueryFoldedConstantsCache>());
 
     /// Injecting `SHUFFLE` (the setting `inject_random_order_for_select_without_order_by`) is only valid

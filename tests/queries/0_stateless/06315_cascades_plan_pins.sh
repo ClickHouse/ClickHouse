@@ -137,6 +137,18 @@ LOG=$(PINS="SET param__internal_cascades_choose = '{\"version\": 2, \"pins\": {}
 FINGERPRINTS=$(grep -o -E "Cascades plan with the fingerprint [0-9a-f]+ has no pins" <<< "$LOG" | awk '{ print $6 }')
 echo "plans: $(wc -l <<< "$FINGERPRINTS"), distinct fingerprints: $(sort -u <<< "$FINGERPRINTS" | wc -l)"
 
+# The same for two subqueries that differ only in a constant larger than 1 KiB.
+TWO_LARGE_CONSTANTS="SELECT count() FROM pins_dim WHERE k IN (SELECT k FROM pins_dim WHERE name != repeat('a', 2048) GROUP BY k HAVING count() > 0)
+    OR k IN (SELECT k FROM pins_dim WHERE name != repeat('b', 2048) GROUP BY k HAVING count() > 0)"
+LOG=$(PINS="SET param__internal_cascades_choose = '{\"version\": 2, \"pins\": {}}';" run "$TWO_LARGE_CONSTANTS FORMAT Null SETTINGS send_logs_level = 'debug'" 2>&1)
+FINGERPRINTS=$(grep -o -E "Cascades plan with the fingerprint [0-9a-f]+ has no pins" <<< "$LOG" | awk '{ print $6 }')
+echo "plans: $(wc -l <<< "$FINGERPRINTS"), distinct fingerprints: $(sort -u <<< "$FINGERPRINTS" | wc -l)"
+# A query that filters on `now64` has the same labels in every execution, so the labels of a report pin the next run.
+NOW_QUERY="SELECT k, sum(v) FROM pins_fact WHERE v < toUnixTimestamp64Nano(now64(9)) GROUP BY k"
+FIRST=$(report "$NOW_QUERY" | grep -o -E '\b[DP][0-9]+\.[0-9a-f]{4}\b' | sort -u)
+SECOND=$(report "$NOW_QUERY" | grep -o -E '\b[DP][0-9]+\.[0-9a-f]{4}\b' | sort -u)
+echo "labels with now64: $([ -n "$FIRST" ] && echo yes || echo no), the same in two reports: $([ "$FIRST" == "$SECOND" ] && echo yes || echo no)"
+
 echo "-- 5. errors"
 REPORT=$(report "$JOIN_SMALL")
 PLAN=$(plan_of "$REPORT")
