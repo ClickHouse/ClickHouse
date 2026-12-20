@@ -576,6 +576,7 @@ GlueCatalog::ObjectStorageWithPath GlueCatalog::createObjectStorageForEarlyTable
     DB::ASTs args;
     if (storage->engine->arguments)
         args = storage->engine->arguments->children;
+    DataLake::rewriteS3CredentialArguments(args);
 
     String storage_endpoint = !settings.storage_endpoint.empty() ? settings.storage_endpoint : encodeLocationForURI(s3_location);
     if (args.empty())

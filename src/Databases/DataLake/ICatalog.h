@@ -111,6 +111,7 @@ public:
     [[nodiscard]] bool requiresDataLakeSpecificProperties() const { return with_datalake_specific_metadata; }
 
     [[nodiscard]] StorageType getStorageType() const;
+    [[nodiscard]] std::optional<StorageType> tryGetStorageType() const;
     [[nodiscard]] bool isS3Location() const;
 
     /// Some catalogs (Unity or Glue) may store not only Iceberg/DeltaLake tables but other kinds of "tables"
