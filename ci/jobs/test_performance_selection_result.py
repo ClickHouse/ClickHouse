@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 from ci.jobs import performance_tests as job
 from ci.jobs.scripts import performance_selection
 from ci.jobs.scripts.find_tests import GitHubUnavailableError
+from ci.praktika._environment import _Environment
 from ci.praktika.cidb import CIDBTimeoutError
 from ci.praktika.result import Result
 from ci.praktika.settings import Settings
@@ -28,6 +29,7 @@ class PerformanceSelectionResultTest(unittest.TestCase):
             test_options="arm_release,master_head,2/6", reference_path="local", test=None
         )
         for target, attribute, value in (
+            (_Environment, "get", Mock(return_value=SimpleNamespace(JOB_NAME=self.info.job_name))),
             (Settings, "TEMP_DIR", directory.name),
             (job, "temp_dir", directory.name),
             (job, "TABLE_ENGINE", None),
@@ -82,6 +84,7 @@ class PerformanceSelectionResultTest(unittest.TestCase):
     def test_empty_shard(self):
         result = self.run_selection()
         self.assertEqual(result.status, Result.Status.OK)
-        self.assertEqual(result.info, "No selected tests assigned to this shard")
-        self.assertIn(str(self.selection_path), result.files)
+        self.assertEqual(result.name, self.info.job_name)
+        self.assertEqual(result.results[0].info, "No selected tests assigned to this shard")
+        self.assertIn(str(self.selection_path), result.results[0].files)
         self.assertEqual(json.loads(self.selection_path.read_text())["shard_tests"], [])

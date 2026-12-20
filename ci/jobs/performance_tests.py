@@ -3676,11 +3676,7 @@ def main():
             except (CIDBTimeoutError, GitHubUnavailableError) as error:
                 message = f"Performance tests were not run: test selection unavailable: {error}"
                 info.add_workflow_warning(message)
-                skipped = Result(
-                    name=info.job_name,
-                    status=Result.Status.SKIPPED,
-                    info=message,
-                )
+                skipped = Result.create_from(status=Result.Status.SKIPPED, info=message)
                 skipped.set_comment("Test selection unavailable, rerun to test")
                 skipped.complete_job(do_not_cache=True)
                 return
@@ -3691,8 +3687,7 @@ def main():
                 selection_path.write_text(
                     json.dumps(getattr(error, "selection_diagnostics", {}), indent=2) + "\n"
                 )
-                Result(
-                    name=info.job_name,
+                Result.create_from(
                     status=Result.Status.ERROR,
                     info=f"{error}\n{traceback.format_exc()}",
                     files=[str(selection_path)],
@@ -3709,14 +3704,14 @@ def main():
         selection_path.parent.mkdir(parents=True, exist_ok=True)
         selection_path.write_text(json.dumps(selection, indent=2) + "\n")
         selection_result = Result(
-            name="Performance test selection" if test_files else info.job_name,
+            name="Performance test selection",
             status=Result.Status.OK,
             info=f"{selection['mode']}: {len(test_files)} tests on this shard",
             files=[str(selection_path)],
         )
         if not test_files:
             selection_result.info = "No selected tests assigned to this shard"
-            selection_result.complete_job()
+            Result.create_from(results=[selection_result]).complete_job()
             return
     else:
         test_files = test_files[batch_num::total_batches]
