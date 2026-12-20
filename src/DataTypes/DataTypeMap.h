@@ -23,8 +23,10 @@ private:
 public:
     static constexpr bool is_parametric = true;
 
-    /// Prefix used for dynamic subcolumn names that represent a single map key, e.g. `m.key_foo`.
+    /// Prefix used for dynamic subcolumn names that represent a single map key's value, e.g. `m.key_foo`.
     static constexpr std::string_view KEY_SUBCOLUMN_PREFIX = "key_";
+    /// Prefix used for dynamic subcolumn names that represent a single map key's presence (`UInt8`), e.g. `m.exists_foo`.
+    static constexpr std::string_view EXISTS_SUBCOLUMN_PREFIX = "exists_";
 
     explicit DataTypeMap(const DataTypePtr & nested_);
     explicit DataTypeMap(const DataTypes & elems);
@@ -76,9 +78,15 @@ public:
 private:
     DataTypePtr doCloneWithChildren(const DataTypes & new_children) const override;
     void assertKeyType() const;
-    /// Parses the key of a `key_<serialized_key>` subcolumn name, null if the name is not of that form
-    /// or the key does not parse as the key type.
-    MutableColumnPtr tryParseSubcolumnKey(std::string_view subcolumn_name) const;
+    struct ParsedDynamicSubcolumn
+    {
+        MutableColumnPtr key_column;
+        bool exists_only = false;
+    };
+
+    /// Parses the key of a `key_<serialized_key>` or `exists_<serialized_key>` subcolumn name,
+    /// returning std::nullopt if the name is not of either form or the key does not parse as the key type.
+    std::optional<ParsedDynamicSubcolumn> tryParseSubcolumnKey(std::string_view subcolumn_name) const;
 };
 
 }

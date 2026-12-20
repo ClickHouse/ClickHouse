@@ -8,7 +8,8 @@ SET optimize_functions_to_subcolumns = 1;
 -- read the Map's own keys. The same holds for mapContainsValue() next to a top-level `M.values`.
 DROP TABLE IF EXISTS t_05212_map_keys_ci;
 CREATE TABLE t_05212_map_keys_ci (id UInt64, m Map(String, UInt64), `M.keys` Array(String), `M.values` Array(UInt64))
-ENGINE = MergeTree ORDER BY id;
+ENGINE = MergeTree ORDER BY id
+SETTINGS map_serialization_version = 'basic', map_serialization_version_for_zero_level_parts = 'basic';
 INSERT INTO t_05212_map_keys_ci VALUES (1, map('key', toUInt64(1)), ['other'], [toUInt64(4)]);
 
 SELECT 'mergetree has rewritten', count() > 0

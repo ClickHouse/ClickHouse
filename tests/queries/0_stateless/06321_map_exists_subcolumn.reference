@@ -1,0 +1,69 @@
+=== 1. Bucketed vs basic vs Memory vs wrapper engines ===
+1	0
+1	0
+1	0
+1	0
+1	0
+1	0
+1
+0	1
+0	1
+0	1
+1
+1
+1
+0	1
+1	1	1	0	1	1
+2	0	1	0	0	0
+3	0	0	0	0	0
+1	1	1	0	1	1
+2	0	1	0	0	0
+3	0	0	0	0	0
+1	1	1	0	1	1
+2	0	1	0	0	0
+3	0	0	0	0	0
+1	1	1	1	1	0
+2	0	0	0	1	1
+3	0	0	0	0	1
+1	1	1	1	1	0
+2	0	0	0	1	1
+3	0	0	0	0	1
+1	{'a':'va','b':'vb','':'vempty','x.y':'vdot'}
+2	{'b':'vb2','c':'vc2'}
+3	{}
+=== 2. Nested containers, Compact/Wide/Sparse parts, and SubstreamsCache non-contiguous ranges ===
+1	[1,0]	1	1	1	1
+2	[]	0	\N	0	0
+3	[1]	0	0	0	0
+1	1
+1	1
+2	0
+3	0
+1	1
+2	0
+3	0
+600	801	201	113766	600
+600	801	201	113766	600
+1	{'a':1,'b':2}	2	1	1	1	0	1	1
+2	{'b':3}	1	0	0	0	1	1	1
+3	{}	0	0	0	0	1	0	0
+=== 3. Non-String key types, coercions, NaN/NULL, LowCardinality, and masked secrets ===
+1	1	1	1	1	1	1	1	1	1
+0
+0
+1
+1	1	0	1	0	1	0	1	1	1	0	1	1	1	1	1	0	1	1	0	0	1	0	1	0	1	1	1
+2	0	0	0	0	0	0	1	1	0	0	1	0	0	0	0	1	0	0	0	0	0	0	0	0	0	0	0
+1	1	0	1	0	1	0	1	1	1	0	1	1	1	1	1	0	1	1	0	0	1	0	1	0	1	1	1
+2	0	0	0	0	0	0	1	1	0	0	1	0	0	0	0	1	0	0	0	0	0	0	0	0	0	0	0
+=== 4. Shadowing protection and ALTER TABLE dotted-column check ===
+1	1	0
+2	0	1
+1	1	0
+2	0	1
+=== 5. PREWHERE cost ordering and single-bucket keys-only I/O reduction ===
+1
+50000
+50000
+50000
+1	1

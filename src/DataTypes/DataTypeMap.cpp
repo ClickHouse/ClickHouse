@@ -5,10 +5,12 @@
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnsNumber.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Common/SipHash.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -16,6 +18,7 @@
 #include <DataTypes/Serializations/SerializationMap.h>
 #include <DataTypes/Serializations/SerializationMapKeyValue.h>
 #include <DataTypes/Serializations/SerializationNamed.h>
+#include <DataTypes/Serializations/SerializationNumber.h>
 #include <DataTypes/Serializations/SerializationTuple.h>
 #include <DataTypes/Serializations/SerializationInfoSettings.h>
 #include <Parsers/IAST.h>
@@ -180,76 +183,118 @@ DataTypePtr DataTypeMap::doCloneWithChildren(const DataTypes & new_children) con
     return make_intrusive<DataTypeMap>(new_children[0], new_children[1]);
 }
 
-MutableColumnPtr DataTypeMap::tryParseSubcolumnKey(std::string_view subcolumn_name) const
+std::optional<DataTypeMap::ParsedDynamicSubcolumn> DataTypeMap::tryParseSubcolumnKey(std::string_view subcolumn_name) const
 {
-    if (!subcolumn_name.starts_with(KEY_SUBCOLUMN_PREFIX))
-        return nullptr;
+    bool exists_only = false;
+    std::string_view serialized_key;
+    if (subcolumn_name.starts_with(KEY_SUBCOLUMN_PREFIX))
+    {
+        serialized_key = subcolumn_name.substr(KEY_SUBCOLUMN_PREFIX.size());
+    }
+    else if (subcolumn_name.starts_with(EXISTS_SUBCOLUMN_PREFIX))
+    {
+        exists_only = true;
+        serialized_key = subcolumn_name.substr(EXISTS_SUBCOLUMN_PREFIX.size());
+    }
+    else
+    {
+        return std::nullopt;
+    }
 
     auto key_column = key_type->createColumn();
-    ReadBufferFromString buf(subcolumn_name.substr(KEY_SUBCOLUMN_PREFIX.size()));
-    try
-    {
-        key_type->getDefaultSerialization()->deserializeWholeText(*key_column, buf, getDefaultFormatSettings());
-    }
-    catch (...) // Ok: the name simply does not denote a key of this map
-    {
-        return nullptr;
-    }
+    ReadBufferFromString buf(serialized_key);
+    if (!key_type->getDefaultSerialization()->tryDeserializeWholeText(*key_column, buf, getDefaultFormatSettings()) || !buf.eof())
+        return std::nullopt;
 
-    return key_column;
+    return ParsedDynamicSubcolumn{std::move(key_column), exists_only};
 }
 
 bool DataTypeMap::canResolveDynamicSubcolumn(std::string_view subcolumn_name) const
 {
-    return tryParseSubcolumnKey(subcolumn_name) != nullptr;
+    return tryParseSubcolumnKey(subcolumn_name).has_value();
 }
 
-/// Resolves a dynamic subcolumn like `map['key']` by parsing the key from the subcolumn name,
-/// creating a `SerializationMapKeyValue` that reads the bucket of the key (the whole Map when the key
-/// has a float zero or a `JSON` or `Dynamic` value), and optionally pre-extracting the values from an existing column.
-/// The subcolumn name must start with "key_" followed by the text-serialized key value.
+/// Resolves a dynamic subcolumn like `m.key_<k>` (key value) or `m.exists_<k>` (key presence,
+/// reading only keys without values) by parsing the key from the subcolumn name, creating a
+/// `SerializationMapKeyValue` that reads the bucket of the key (or all buckets when the key
+/// has a float zero or a `JSON`/`Dynamic` value), and optionally pre-extracting from an existing column.
 std::unique_ptr<IDataType::SubcolumnInfo> DataTypeMap::getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t /*initial_array_level*/, bool throw_if_null) const
 {
-    /// Only subcolumns of the form "key_<serialized_key>" are supported.
-    auto key_column = tryParseSubcolumnKey(subcolumn_name);
-    if (!key_column)
+    /// Only subcolumns of the form `key_<serialized_key>` or `exists_<serialized_key>` are supported.
+    auto parsed = tryParseSubcolumnKey(subcolumn_name);
+    if (!parsed)
     {
         if (throw_if_null)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Type {} doesn't have subcolumn {}", getName(), subcolumn_name);
         return nullptr;
     }
 
+    auto & [key_column, exists_only] = *parsed;
+
     /// Create a serialization that reads the bucket containing the requested key.
     auto map_serialization_ptr = removeNamedSerialization(data.serialization);
     const auto & map_serialization = removeNamedSerializationAndCast<SerializationMap>(map_serialization_ptr);
+    const auto map_version = map_serialization.getMapSerializationVersion();
 
     /// The bucket of a key is the hash of its bits. The two zeros are equal, but their bits differ,
     /// so the other zero may be in another bucket. A key with a float zero at any depth, e.g. in a `Tuple`
-    /// or in a path of a `JSON`, reads the whole Map. So does a key with a `JSON` or `Dynamic` value:
+    /// or in a path of a `JSON`, reads all buckets. So does a key with a `JSON` or `Dynamic` value:
     /// older versions put such keys into buckets by another hash of them.
-    bool read_whole_map = map_serialization.getMapSerializationVersion() == MergeTreeMapSerializationVersion::WITH_BUCKETS
+    bool read_whole_map = map_version == MergeTreeMapSerializationVersion::WITH_BUCKETS
         && (key_type->hasDynamicStructure() || anyFieldSatisfies((*key_column)[0], isFloatZeroField));
 
-    auto key_value_serialization = SerializationMapKeyValue::create(
-        map_serialization.getValueSerialization(),
-        read_whole_map ? map_serialization_ptr : map_serialization.getNestedSerialization(),
-        map_serialization.getMapSerializationVersion(),
-        key_column->getPtr(),
-        read_whole_map ? getPtr() : nested,
-        read_whole_map);
-    auto res = std::make_unique<SubcolumnInfo>();
-    res->data = SubstreamData(key_value_serialization).withType(value_type);
+    SerializationPtr subcolumn_serialization;
+    DataTypePtr result_type;
+    if (exists_only)
+    {
+        auto keys_array_serialization = SerializationArray::create(
+            SerializationNamed::create(map_serialization.getKeySerialization(), "keys", ISerialization::Substream::TupleElement),
+            key_type);
+        subcolumn_serialization = SerializationMapKeyValue::create(
+            SerializationNumber<UInt8>::create(),
+            std::move(keys_array_serialization),
+            map_version,
+            key_column->getPtr(),
+            make_intrusive<DataTypeArray>(key_type),
+            read_whole_map,
+            /*exists_only_=*/ true);
+        result_type = make_intrusive<DataTypeUInt8>();
+    }
+    else
+    {
+        subcolumn_serialization = SerializationMapKeyValue::create(
+            map_serialization.getValueSerialization(),
+            read_whole_map ? map_serialization_ptr : map_serialization.getNestedSerialization(),
+            map_version,
+            key_column->getPtr(),
+            read_whole_map ? getPtr() : nested,
+            read_whole_map,
+            /*exists_only_=*/ false);
+        result_type = value_type;
+    }
 
-    res->substreams_path.emplace_back(ISerialization::Substream::MapKeyValue);
+    auto res = std::make_unique<SubcolumnInfo>();
+    res->data = SubstreamData(std::move(subcolumn_serialization)).withType(std::move(result_type));
+
+    res->substreams_path.emplace_back(exists_only ? ISerialization::Substream::MapKeyExists : ISerialization::Substream::MapKeyValue);
     res->substreams_path.back().name_of_substream = subcolumn_name;
 
-    /// If a column is available, pre-extract the values for the requested key.
+    /// If a column is available, pre-extract the values or presence flags for the requested key.
     if (data.column)
     {
         const auto & column_map = assert_cast<const ColumnMap &>(*data.column);
-        auto value_column = value_type->createColumn();
-        extractKeyValueFromMap(*column_map.getNestedColumnPtr(), *key_column->getPtr(), *value_column, 0, data.column->size());
-        res->data.column = std::move(value_column);
+        if (exists_only)
+        {
+            auto exists_column = ColumnUInt8::create();
+            extractKeyExistsFromMap(*column_map.getNestedColumnPtr(), *key_column->getPtr(), *exists_column, 0, data.column->size());
+            res->data.column = std::move(exists_column);
+        }
+        else
+        {
+            auto value_column = value_type->createColumn();
+            extractKeyValueFromMap(*column_map.getNestedColumnPtr(), *key_column->getPtr(), *value_column, 0, data.column->size());
+            res->data.column = std::move(value_column);
+        }
     }
 
     return res;

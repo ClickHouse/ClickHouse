@@ -138,8 +138,10 @@ SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT empty(a2) FROM t_alias_map) 
 SELECT '-- mapKeys(a1) rewrites to m.keys';
 SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT mapKeys(a1) FROM t_alias_map) WHERE explain LIKE '%m.keys%';
 
-SELECT '-- mapContainsKey(a3, key1) rewrites to has(m.keys, key1)';
-SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT mapContainsKey(a3, 'key1') FROM t_alias_map) WHERE explain LIKE '%m.keys%';
+SELECT '-- mapContainsKey(a3, key1) rewrites to m.exists_key1 on bucketed map';
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT mapContainsKey(a3, 'key1') FROM t_alias_map) WHERE explain LIKE '%m.exists_key1%';
+SELECT '-- mapContainsKey(a3, dynamic) rewrites to has(m.keys, dynamic)';
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT mapContainsKey(a3, toString(id)) FROM t_alias_map) WHERE explain LIKE '%m.keys%';
 
 DROP TABLE t_alias_map;
 

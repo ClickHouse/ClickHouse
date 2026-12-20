@@ -53,7 +53,9 @@
 #include <Common/SipHash.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/Field.h>
 #include <Core/Settings.h>
+#include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
@@ -94,6 +96,14 @@ SubcolumnSupportAnswers & getSubcolumnSupportAnswers(const IStorage & storage, S
     if (it == cache.end())
         it = cache.emplace(&storage, SubcolumnSupportAnswers{storage.supportsOptimizationToSubcolumns(), std::nullopt, std::nullopt, std::nullopt}).first;
     return it->second;
+}
+
+bool storageHasBucketedMapSerialization(const IStorage & storage, SubcolumnSupportCache & cache)
+{
+    auto & answers = getSubcolumnSupportAnswers(storage, cache);
+    if (!answers.bucketed_map_serialization)
+        answers.bucketed_map_serialization = storage.hasBucketedMapSerialization();
+    return *answers.bucketed_map_serialization;
 }
 
 struct ColumnContext
@@ -671,16 +681,120 @@ bool optimizeMapFunctionToKeys(FunctionNode & function_node, ColumnContext & ctx
     return true;
 }
 
-void optimizeFunctionMapContainsKey(QueryTreeNodePtr &, FunctionNode & function_node, ColumnContext & ctx)
+bool tryOptimizeMapKeyContainsToSubcolumn(
+    QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx, bool negate)
 {
-    /// Replace `mapContainsKey(map_argument, argument)` with `has(map_argument.keys, argument)`.
+    /// On bucketed Maps, `m.exists_<key>` reads only the single bucket's keys stream instead of
+    /// reassembling `m.keys` across all buckets (and `bucket_indexes`).
+    auto storage = getStorageForColumnSource(ctx.column_source);
+    if (!storage || !storageHasBucketedMapSerialization(*storage, ctx.subcolumn_support_cache))
+        return false;
+
+    auto & function_arguments_nodes = function_node.getArguments().getNodes();
+    if (function_arguments_nodes.size() != 2)
+        return false;
+
+    /// Dynamic keys have no fixed subcolumn; masked constants must not become visible identifiers.
+    const auto * second_argument_constant_node = function_arguments_nodes[1]->as<ConstantNode>();
+    if (!second_argument_constant_node || second_argument_constant_node->isMasked())
+        return false;
+
+    const auto & data_type_map = assert_cast<const DataTypeMap &>(*ctx.column.type);
+    const auto & key_type = data_type_map.getKeyType();
+    if (key_type->hasDynamicStructure())
+        return false;
+
+    const Field & raw_value = second_argument_constant_node->getValue();
+    /// `has` uses SQL equality (`NaN != NaN`) while `KeyMatcher` uses `CompareHelper::equals(..., 1)`.
+    if (anyFieldSatisfies(raw_value, [](const Field & f) { return f.isNull() || isNaNField(f); }))
+        return false;
+
+    const DataTypePtr raw_type = removeLowCardinalityAndNullable(second_argument_constant_node->getResultType());
+    const DataTypePtr base_key_type = removeLowCardinality(key_type);
+
+    /// Accept exact key types, lossless integer widenings, and Enum name lookups. Mixed String/FixedString
+    /// comparisons have padding and LowCardinality-dependent rules, so leave those to the `m.keys` path.
+    Field key_value;
+    if (raw_type->equals(*base_key_type))
+    {
+        key_value = raw_value;
+    }
+    else if ((isInteger(base_key_type) && isInteger(raw_type))
+        || (isEnum(base_key_type) && isString(raw_type)))
+    {
+        key_value = tryConvertFieldToType(raw_value, *base_key_type, raw_type.get(), getDefaultFormatSettings(), /*strict=*/ true);
+        if (key_value.isNull())
+            return false;
+    }
+    else
+    {
+        return false;
+    }
+
+    auto tmp_key_column = key_type->createColumn();
+    if (!tmp_key_column->tryInsert(key_value))
+        return false;
+
+    const auto & format_settings = getDefaultFormatSettings();
+    const auto key_serialization = key_type->getDefaultSerialization();
+    WriteBufferFromOwnString write_buf;
+    key_serialization->serializeText(*tmp_key_column, 0, write_buf, format_settings);
+    String key_text = write_buf.str();
+
+    /// `tryConvertFieldToType` for `Enum` falls back to parsing numeric strings like `'1'` by value,
+    /// whereas `has(Array(Enum), '1')` compares by enum name (`String`). Require an exact name match.
+    if (isEnum(base_key_type) && isString(raw_type) && key_text != raw_value.safeGet<String>())
+        return false;
+
+    /// Verify lossless round-trip through `DataTypeMap::tryParseSubcolumnKey`'s text parser.
+    auto parsed_key_column = key_type->createColumn();
+    ReadBufferFromString read_buf(key_text);
+    if (!key_serialization->tryDeserializeWholeText(*parsed_key_column, read_buf, format_settings) || !read_buf.eof())
+        return false;
+    if (tmp_key_column->compareAt(0, 0, *parsed_key_column, 1) != 0)
+        return false;
+
+    NameAndTypePair column{
+        ctx.column.name + "." + String(DataTypeMap::EXISTS_SUBCOLUMN_PREFIX) + key_text,
+        make_intrusive<DataTypeUInt8>()};
+    if (sourceHasColumn(ctx.column_source, column.name)
+        || !canOptimizeToExpectedSubcolumn(ctx, column.name, SerializationMap::isKeyExistsSubcolumn, column.type))
+        return false;
+
+    auto exists_column_node = std::make_shared<ColumnNode>(column, ctx.column_source);
+    if (negate)
+    {
+        function_arguments_nodes = {std::move(exists_column_node)};
+        resolveOrdinaryFunctionNodeByName(function_node, "not", ctx.context);
+    }
+    else
+    {
+        node = std::move(exists_column_node);
+    }
+    return true;
+}
+
+void optimizeFunctionMapContainsKey(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
+{
+    /// On bucketed Maps, replace `mapContainsKey(m, const_key)` with `m.exists_<key>` to read a single
+    /// bucket's keys stream. Otherwise replace with `has(m.keys, key)`.
+    if (tryOptimizeMapKeyContainsToSubcolumn(node, function_node, ctx, /*negate=*/ false))
+        return;
+
     if (optimizeMapFunctionToKeys(function_node, ctx))
         resolveOrdinaryFunctionNodeByName(function_node, "has", ctx.context);
 }
 
-void optimizeFunctionHasForMap(QueryTreeNodePtr &, FunctionNode & function_node, ColumnContext & ctx)
+void optimizeFunctionHasForMap(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
 {
-    /// Replace `has(map_argument, argument)` and `notHas(map_argument, argument)` with the same
+    /// On bucketed Maps, replace `has(m, const_key)` / `notHas(m, const_key)` with `m.exists_<key>` /
+    /// `not(m.exists_<key>)`. `tryOptimizeMapKeyContainsToSubcolumn` only rewrites exact-type keys
+    /// (never wider FixedString needles), so it is also safe for `LowCardinality` Map keys.
+    const auto function_name = function_node.getFunctionName();
+    if (tryOptimizeMapKeyContainsToSubcolumn(node, function_node, ctx, /*negate=*/ function_name == "notHas"))
+        return;
+
+    /// Otherwise replace `has(map_argument, argument)` and `notHas(map_argument, argument)` with the same
     /// function over `map_argument.keys`.
     const auto & data_type_map = assert_cast<const DataTypeMap &>(*ctx.column.type);
 
@@ -691,10 +805,7 @@ void optimizeFunctionHasForMap(QueryTreeNodePtr &, FunctionNode & function_node,
         return;
 
     if (optimizeMapFunctionToKeys(function_node, ctx))
-    {
-        const auto function_name = function_node.getFunctionName();
         resolveOrdinaryFunctionNodeByName(function_node, function_name, ctx.context);
-    }
 }
 
 template <size_t map_element>
@@ -1346,13 +1457,8 @@ bool storageAllowsTransformer(
     auto & answers = getSubcolumnSupportAnswers(storage, cache);
 
     /// Without buckets the key subcolumn `m.key_<key>` reads the whole Map, so `m['key']` is not rewritten to it.
-    if (function_name == "arrayElement" && isMap(type))
-    {
-        if (!answers.bucketed_map_serialization)
-            answers.bucketed_map_serialization = storage.hasBucketedMapSerialization();
-        if (!*answers.bucketed_map_serialization)
-            return false;
-    }
+    if (function_name == "arrayElement" && isMap(type) && !storageHasBucketedMapSerialization(storage, cache))
+        return false;
 
     if (answers.all_transformers)
         return true;

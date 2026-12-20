@@ -7162,8 +7162,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             /// such a name without being one itself: `key_127` is no key of a `Map(IPv4, ...)`, but `key_127.0.0.1` is.
             /// So these names are bounded by where they can come from instead. A dynamic subcolumn is resolved either
             /// by the prefix type itself or by one of its subcolumns `s` for the names starting with `s.` (the keys of
-            /// a `Map` element `m` of a `Tuple` are `m.key_...`), see `IDataType::getSubcolumnInfo`. A `Map`, also as
-            /// the element of an `Array` or `Nullable`, resolves only the keys, all named `key_...`, `Dynamic` resolves
+            /// a `Map` element `m` of a `Tuple` are `m.key_...` / `m.exists_...`), see `IDataType::getSubcolumnInfo`. A `Map`, also as
+            /// the element of an `Array` or `Nullable`, resolves only `key_...` and `exists_...`, `Dynamic` resolves
             /// only the names starting with a type name followed by a subcolumn of that type (`d.UInt64`, `d.Int64.null`,
             /// `d.Tuple(x UInt64).x`), while `JSON` may resolve any name. The names under `name` are considered as well:
             /// `Map(IPv4, UInt64).key_127` is no subcolumn of a `Dynamic` column, but `Map(IPv4, UInt64).key_127.0.0.1` is.
@@ -7189,9 +7189,14 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     }
                     if (const auto * map = typeid_cast<const DataTypeMap *>(unwrapped))
                     {
-                        if (!rest.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX))
+                        std::string_view prefix;
+                        if (rest.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX))
+                            prefix = DataTypeMap::KEY_SUBCOLUMN_PREFIX;
+                        else if (rest.starts_with(DataTypeMap::EXISTS_SUBCOLUMN_PREFIX))
+                            prefix = DataTypeMap::EXISTS_SUBCOLUMN_PREFIX;
+                        else
                             return false;
-                        /// A key subcolumn `key_k` is resolved only as a whole: the name `key_k.x` is the key `k.x`, never
+                        /// A key subcolumn `key_k` / `exists_k` is resolved only as a whole: the name `key_k.x` is the key `k.x`, never
                         /// a subcolumn `x` of the value of the key `k`. The text of a key of these types has no dots, so
                         /// neither the names under the name nor the name itself, if it has a dot, can be a key, and the
                         /// name is resolved only if it parses as a key (`key_label` and `key_5.label` are no keys of a
@@ -7201,7 +7206,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                         DataTypePtr key_type = removeLowCardinalityAndNullable(map->getKeyType());
                         auto may_be_key_name = [&](const String & key_name)
                         {
-                            String subcolumn_name = String(DataTypeMap::KEY_SUBCOLUMN_PREFIX) + key_name;
+                            String subcolumn_name = String(prefix) + key_name;
                             return (!only_deeper && subcolumn_name == rest) || subcolumn_name.starts_with(String(rest) + ".");
                         };
                         if (const auto * enum8 = typeid_cast<const DataTypeEnum8 *>(key_type.get()))
@@ -7270,7 +7275,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
             /// Whether the prefix column can resolve names under the name of the column with the dotted name: `a.x.y`
             /// through a `JSON` column `a`, a `Tuple` column `a` with an element `x.y`, or a `Map` column `a` for a
-            /// column `a.key_x` (`a.key_x.y` is the key `x.y`), but not through an `Array` column `a` for a column
+            /// column `a.key_x` / `a.exists_x` (`a.key_x.y` is the key `x.y`), but not through an `Array` column `a` for a column
             /// `a.size0`. The names generated dynamically by the prefix type (paths of `JSON` and `Dynamic`, keys of
             /// `Map`) cannot be listed, and no single probe name is valid for every key type (`a.key_1.5` is the key
             /// `1.5` of a `Map(Float64, ...)`, but `a.key_1.y` is no key of it), so a prefix type with a source of
@@ -7315,15 +7320,15 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
             /// The key types of the `Map` types in a type and its subcolumns, also as the nested type of an `Array` or
             /// `Nullable`, with the names of the subcolumns. Only the `Map` types whose keys may be named `subcolumn` or a
-            /// name under it are considered: a `Map` subcolumn `m` resolves only the names `m.key_...`, so changing the
+            /// name under it are considered: a `Map` subcolumn `m` resolves only the names `m.key_...` / `m.exists_...`, so changing the
             /// key type of an element `n` of a `Tuple` column `a` does not affect a column `a.m.key_x`.
             auto get_map_key_types = [](const DataTypePtr & type, const String & subcolumn)
             {
                 std::vector<String> result;
                 auto add = [&](const String & subcolumn_name, const DataTypePtr & subcolumn_type)
                 {
-                    /// The keys of a `Map` at `subcolumn_name` are the names `subcolumn_name.key_...`, so it matters only if
-                    /// it lies under `subcolumn`, or `subcolumn` is such a name, its prefix, or a name under it.
+                    /// The dynamic subcolumns of a `Map` at `subcolumn_name` are `subcolumn_name.key_...` / `subcolumn_name.exists_...`,
+                    /// so it matters only if it lies under `subcolumn`, or `subcolumn` is such a name, its prefix, or a name under it.
                     if (!subcolumn_name.starts_with(subcolumn + "."))
                     {
                         std::string_view rest = subcolumn;
@@ -7336,7 +7341,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                             else
                                 return;
                         }
-                        if (!rest.empty() && !rest.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX))
+                        if (!rest.empty()
+                            && !rest.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX)
+                            && !rest.starts_with(DataTypeMap::EXISTS_SUBCOLUMN_PREFIX))
                             return;
                     }
                     const IDataType * unwrapped = subcolumn_type.get();

@@ -63,6 +63,9 @@ public:
     /// Whether a resolved subcolumn is really the value stored under one key (`m.key_<key>`).
     static bool isKeyValueSubcolumn(const SubstreamPath & path);
 
+    /// Whether a resolved subcolumn is really the presence flag of one key (`m.exists_<key>`).
+    static bool isKeyExistsSubcolumn(const SubstreamPath & path);
+
     void serializeBinary(const Field & field, WriteBuffer & ostr, const FormatSettings & settings) const override;
     void deserializeBinary(Field & field, ReadBuffer & istr, const FormatSettings & settings) const override;
     void serializeBinary(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const override;
@@ -118,6 +121,7 @@ public:
     static void readMapSafe(DB::IColumn & column, absl::FunctionRef<void()> read_func);
 
     SerializationPtr getNestedSerialization() const { return nested_serialization; }
+    SerializationPtr getKeySerialization() const { return key_serialization; }
     SerializationPtr getValueSerialization() const { return value_serialization; }
     MergeTreeMapSerializationVersion getMapSerializationVersion() const { return serialization_version; }
     static size_t getBucketForKey(const ColumnPtr & key_column, size_t row, size_t buckets);
