@@ -1872,7 +1872,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
 bool QueryAnalyzer::isCaseInsensitiveResolutionEnabled(const IdentifierResolveScope & scope) const
 {
     /// Not directly resolving a table function argument name, which is read as written, see `resolveTableFunction`.
-    return !table_function_argument_names_in_resolve_process && scope.isCaseInsensitiveIdentifiersEnabled();
+    return scope.isCaseInsensitiveIdentifiersEnabled();
 }
 
 String QueryAnalyzer::getFunctionNameOfIdentifier(const IdentifierLookup & identifier_lookup, const IdentifierResolveScope & scope) const
@@ -6858,9 +6858,6 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
     table_function_arguments_in_resolve_process = true;
     SCOPE_EXIT({ table_function_arguments_in_resolve_process = previous_table_function_arguments_in_resolve_process; });
 
-    bool previous_table_function_argument_names_in_resolve_process = table_function_argument_names_in_resolve_process;
-    table_function_argument_names_in_resolve_process = true;
-    SCOPE_EXIT({ table_function_argument_names_in_resolve_process = previous_table_function_argument_names_in_resolve_process; });
 
     auto & table_function_arguments = table_function_node_typed.getArguments().getNodes();
     size_t table_function_arguments_size = table_function_arguments.size();
@@ -8756,9 +8753,6 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
     /// A subquery nested in a table function argument is a complete query whose tables and aliases are looked up the way the
     /// builder lower-cased them, so the enclosing argument's read-as-written flag must not leak into it.
-    bool previous_table_function_argument_names_in_resolve_process = table_function_argument_names_in_resolve_process;
-    table_function_argument_names_in_resolve_process = false;
-    SCOPE_EXIT({ table_function_argument_names_in_resolve_process = previous_table_function_argument_names_in_resolve_process; });
 
     bool is_rollup_or_cube = query_node_typed.isGroupByWithRollup() || query_node_typed.isGroupByWithCube();
 
@@ -9387,9 +9381,6 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
         return;
 
     /// As in `resolveQuery`: a nested union does not inherit the read-as-written flag of an enclosing table function argument.
-    bool previous_table_function_argument_names_in_resolve_process = table_function_argument_names_in_resolve_process;
-    table_function_argument_names_in_resolve_process = false;
-    SCOPE_EXIT({ table_function_argument_names_in_resolve_process = previous_table_function_argument_names_in_resolve_process; });
 
     auto & queries_nodes = union_node_typed.getQueries().getNodes();
 
