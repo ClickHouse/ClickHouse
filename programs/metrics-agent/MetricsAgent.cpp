@@ -665,7 +665,7 @@ void formatRows(
         writeChar('\n', out);
     };
 
-    static const std::string empty_key;
+    static const std::string empty;
     for (const auto & [name, value] : values)
     {
         bool excluded = false;
@@ -678,7 +678,7 @@ void formatRows(
             for (const auto & [key, key_value] : value.key_values)
                 write_row(name, value.key_label, key, key_value);
         else
-            write_row(name, {}, empty_key, value.value);
+            write_row(name, empty, empty, value.value);
     }
 }
 
