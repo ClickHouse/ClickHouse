@@ -147,14 +147,17 @@ function error_of()
     run "EXPLAIN cascades_choices = 1 $JOIN_SMALL" 2>&1 | grep -o -E "is not a key label of the form|is not in this plan|has no alternative 'No such join'|its alternatives are: [^.]*Shuffle HashJoin|was not used|^pins: [0-9]+ applied" | sort -u
     PINS=""
 }
+# The fingerprints change from run to run, so a fixed one could match a key of the plan; take one that no key has.
+# `cascades_choices = 2` prints all keys.
+UNUSED=$(comm -23 <(printf '%04x\n' {0..255}) <(run "EXPLAIN cascades_choices = 2 $JOIN_SMALL" | grep -o -E '\b[DP][0-9]+\.[0-9a-f]{4}\b' | sed 's/.*\.//' | sort -u) | head -n1)
 error_of "$PLAN" "\"D1\": 1"
-error_of "$PLAN" "\"D100000.0000\": 1"
+error_of "$PLAN" "\"D100000.$UNUSED\": 1"
 error_of "$PLAN" "\"$LABEL\": \"No such join\""
 # The key of the shuffle join's input is reached only when the join is pinned to the shuffle join.
 SHUFFLE_INPUT=$(awk -v label="$LABEL" '$1 == label { found = 1; next } found && /Shuffle HashJoin  / { sub(/.*inputs /, ""); split($0, inputs, ", "); print inputs[1]; exit }' <<< "$REPORT")
 SHUFFLE_INPUT=$(awk -v short="$SHUFFLE_INPUT" '{ label = $1; sub(/\..*/, "", label) } label == short && / group / { print $1; exit }' <<< "$REPORT")
 error_of "$PLAN" "\"$SHUFFLE_INPUT\": 1"
 # The pins of another plan are not applied to this one: the report has no `pins:` line.
-echo "other plan: $(error_of "P1.0000" "\"$LABEL\": \"Shuffle HashJoin\"" | wc -l) lines"
+echo "other plan: $(error_of "P1.$UNUSED" "\"$LABEL\": \"Shuffle HashJoin\"" | wc -l) lines"
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE pins_fact; DROP TABLE pins_fact2; DROP TABLE pins_dim; DROP TABLE pins_fact_copy;"
