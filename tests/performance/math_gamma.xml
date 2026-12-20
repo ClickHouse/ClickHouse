@@ -18,4 +18,6 @@
     </substitutions>
 
     <query>SELECT count() FROM numbers(10000000) WHERE NOT ignore({func}({arg_positive}))</query>
+    <query>SELECT count() FROM numbers(10000000) WHERE NOT ignore(lgamma(toFloat64(cityHash64(number) % 1600) / 100 - 0.5))</query>
+    <query>SELECT count() FROM numbers(10000000) WHERE NOT ignore(lgamma(toFloat64(number % 700) / 100 + 0.01))</query>
 </test>

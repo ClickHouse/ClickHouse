@@ -26,12 +26,9 @@ Float64 lgamma_wrapper(Float64 arg)
 
 /// The formula below reproduces musl's `lgamma_r` bit for bit, so it is used only where `lgamma_r` is musl's.
 #if defined(USE_MUSL)
-/// For 8 <= x < 2^58, `lgamma_r` of musl (like fdlibm, from which it is derived) returns
-/// (x - 0.5) * (log(x) - 1) + w(1 / x), where w is a polynomial of degree 6. The same expression is evaluated here with
-/// the same coefficients and the same operations in the same order (floating-point contraction is disabled in the
-/// build), so the results are bit-identical. The call per row computed this for one value at a time behind a dozen
-/// branches. Here `log` is computed for these arguments of a block of rows first, then the rest of the expression in a
-/// loop that the compiler vectorizes. The other arguments still go to `lgamma_r`.
+/// For 8 <= x < 2^58, musl's `lgamma_r` returns (x - 0.5) * (log(x) - 1) + w(1 / x), w a polynomial of degree 6.
+/// The same coefficients and operations in the same order (no floating-point contraction in the build) give the
+/// same bits. A block of such arguments computes `log` first, then the rest in a loop that the compiler vectorizes.
 struct LGammaImpl
 {
     static constexpr auto name = "lgamma";
@@ -53,11 +50,7 @@ struct LGammaImpl
         static constexpr Float64 w6 = -1.63092934096575273989e-03;
 
         static constexpr size_t block_size = 256;
-        Float64 args[block_size];
         Float64 results[block_size];
-        UInt16 rows_of_args[block_size];
-        Float64 other_args[block_size];
-        UInt16 rows_of_other_args[block_size];
 
         for (size_t begin = 0; begin < size; begin += block_size)
         {
@@ -67,7 +60,7 @@ struct LGammaImpl
             for (size_t i = 0; i < rows; ++i)
                 num_args += isStirlingArgument(static_cast<Float64>(src[begin + i]));
 
-            if (num_args == 0)
+            if (num_args != rows)
             {
 #pragma clang loop unroll(disable)
                 for (size_t i = 0; i < rows; ++i)
@@ -75,51 +68,21 @@ struct LGammaImpl
                 continue;
             }
 
-            /// The arguments are copied first, because `src` and `dst` can be the same array.
+            /// `src` and `dst` can be the same array, so `dst` is written only after the block is read.
+#pragma clang loop unroll(disable)
             for (size_t i = 0; i < rows; ++i)
-                args[i] = static_cast<Float64>(src[begin + i]);
+                results[i] = std::log(static_cast<Float64>(src[begin + i]));
 
-            if (num_args != rows)
+            for (size_t i = 0; i < rows; ++i)
             {
-                /// The arguments are split without branches: on mixed arguments mispredicted branches cost more than
-                /// the computation.
-                size_t num_other_args = 0;
-                num_args = 0;
-                for (size_t i = 0; i < rows; ++i)
-                {
-                    const Float64 x = args[i];
-                    const bool is_stirling_argument = isStirlingArgument(x);
-                    args[num_args] = x;
-                    rows_of_args[num_args] = static_cast<UInt16>(i);
-                    num_args += is_stirling_argument;
-                    other_args[num_other_args] = x;
-                    rows_of_other_args[num_other_args] = static_cast<UInt16>(i);
-                    num_other_args += !is_stirling_argument;
-                }
-
-#pragma clang loop unroll(disable)
-                for (size_t j = 0; j < num_other_args; ++j)
-                    dst[begin + rows_of_other_args[j]] = lgamma_wrapper(other_args[j]);
-            }
-
-#pragma clang loop unroll(disable)
-            for (size_t j = 0; j < num_args; ++j)
-                results[j] = std::log(args[j]);
-
-            for (size_t j = 0; j < num_args; ++j)
-            {
-                const Float64 x = args[j];
+                const Float64 x = static_cast<Float64>(src[begin + i]);
                 const Float64 z = 1.0 / x;
                 const Float64 y = z * z;
                 const Float64 w = w0 + z * (w1 + y * (w2 + y * (w3 + y * (w4 + y * (w5 + y * w6)))));
-                results[j] = (x - 0.5) * (results[j] - 1.0) + w;
+                results[i] = (x - 0.5) * (results[i] - 1.0) + w;
             }
 
-            if (num_args == rows)
-                memcpy(&dst[begin], results, rows * sizeof(Float64));
-            else
-                for (size_t j = 0; j < num_args; ++j)
-                    dst[begin + rows_of_args[j]] = results[j];
+            memcpy(&dst[begin], results, rows * sizeof(Float64));
         }
     }
 };
