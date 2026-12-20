@@ -971,7 +971,7 @@ String Field::dump() const
     return applyVisitor(FieldVisitorDump(), *this);
 }
 
-Field Field::restoreFromDump(std::string_view dump_)
+Field Field::restoreFromDump(std::string_view dump_, bool plain_string_fallback)
 {
     auto show_error = [&dump_]
     {
@@ -1254,6 +1254,9 @@ Field Field::restoreFromDump(std::string_view dump_)
     {
         return NumberLiteral(String{dump.substr(prefix.length())});
     }
+
+    if (plain_string_fallback)
+        return String{dump_};
 
     show_error();
     UNREACHABLE();

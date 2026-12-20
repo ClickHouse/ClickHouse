@@ -12,6 +12,8 @@ from .http_auth_server import (
     BAD_VALUE_USER_RESPONSES,
     EARLY_HINTS_USER,
     GOOD_PASSWORD,
+    JSON_VALUES,
+    JSON_VALUES_USER,
     PREFIX_USER,
     PREFIX_USER_PASSWORD,
     PROFILE_USER_RESPONSES,
@@ -151,6 +153,33 @@ def test_session_settings_from_auth_response(started_cluster: ClickHouseCluster)
                 assert query_settings.get(key) == value
 
 
+def test_json_values_from_auth_response(started_cluster: ClickHouseCluster):
+    instance.query(
+        f"CREATE USER OR REPLACE {JSON_VALUES_USER} IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC'"
+    )
+    query_id = f"test_query_{uuid.uuid4().hex}"
+    try:
+        assert (
+            instance.query(
+                "SELECT getSetting('max_threads'), getSetting('optimize_move_to_prewhere')",
+                user=JSON_VALUES_USER,
+                password=GOOD_PASSWORD,
+                query_id=query_id,
+            )
+            == "4\tfalse\n"
+        )
+        instance.query("SYSTEM FLUSH LOGS")
+        query_settings = json.loads(
+            instance.query(
+                f"SELECT Settings FROM system.query_log WHERE type = 'QueryFinish' AND query_id = '{query_id}' FORMAT JSON"
+            )
+        )["data"][0]["Settings"]
+        for key, (_, dump) in JSON_VALUES.items():
+            assert query_settings.get(key) == dump, key
+    finally:
+        instance.query(f"DROP USER IF EXISTS {JSON_VALUES_USER}")
+
+
 def test_early_hints_before_the_final_response(started_cluster: ClickHouseCluster):
     """The authentication server sends `103 Early Hints` before every final response to this user:
     the client skips it and uses the final response, and the next request on the same connection
@@ -280,7 +309,7 @@ def test_bad_setting_value_from_auth_response(started_cluster: ClickHouseCluster
                 assert f"{user}: Authentication failed" in error
         for user, value in [
             ("bad_value_and_readonly_user", "'max_threads' to value 'abc'"),
-            ("bad_unknown_setting_user", "'zzz_unknown_bad' to value 'x'"),
+            ("bad_unknown_setting_user", "'zzz_unknown_bad' to value 'UInt64_x'"),
         ]:
             assert instance.contains_in_log(
                 f"user: {user}: Authentication failed: .*while setting {value}"

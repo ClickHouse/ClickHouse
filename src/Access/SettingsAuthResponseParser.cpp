@@ -1,6 +1,7 @@
 #include <Access/SettingsAuthResponseParser.h>
 
 #include <Access/resolveSetting.h>
+#include <Core/BaseSettings.h>
 #include <IO/HTTPCommon.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
@@ -13,40 +14,33 @@ namespace DB
 
 namespace ErrorCodes
 {
-extern const int BAD_ARGUMENTS;
+    extern const int BAD_ARGUMENTS;
 }
 
 namespace
 {
-Field jsonValueToField(const String & setting_name, const Poco::Dynamic::Var & json_value)
+/// A custom setting takes the JSON value itself. A string in the dump format, like `'text'` or `UInt64_15`, is decoded as before.
+Field customSettingValue(const String & key, const Poco::Dynamic::Var & value)
 {
-    if (json_value.isBoolean())
-        return Field{json_value.extract<bool>()};
+    if (value.isBoolean())
+        return value.extract<bool>();
+    if (value.isInteger())
+        return value.isSigned() ? Field(value.extract<Int64>()) : Field(value.extract<UInt64>());
+    if (value.isNumeric())
+        return value.extract<Float64>();
+    if (!value.isString())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting '{}' takes a JSON string, number or boolean", key);
 
-    if (json_value.isString())
+    const auto & str = value.extract<String>();
+    try
     {
-        try
-        {
-            return settingStringToValueUtil(setting_name, json_value.extract<String>());
-        }
-        catch (const Exception &)
-        {
-            return Field{json_value.extract<String>()};
-        }
+        return Field::restoreFromDump(str, /* plain_string_fallback = */ true);
     }
-
-    if (json_value.isInteger())
+    catch (Exception & e)
     {
-        if (json_value.isSigned())
-            return Field{json_value.extract<Int64>()};
-        else
-            return Field{json_value.extract<UInt64>()};
+        e.addMessage("while setting '{}' to value '{}'", key, BaseSettingsHelpers::formatValueForErrorMessage(str));
+        throw;
     }
-
-    if (json_value.isNumeric())
-        return Field{json_value.extract<Float64>()};
-
-    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported JSON value type in HTTP authentication response settings");
 }
 }
 
@@ -98,8 +92,10 @@ SettingsAuthResponseParser::parse(const Poco::Net::HTTPResponse & response, Read
                 bool is_dump = dump.starts_with('\'') && tryReadQuotedString(unquoted, buf) && buf.eof();
                 result.settings.insert(result.settings.begin(), SettingChange{key, Field(is_dump ? unquoted : name)});
             }
+            else if (settingIsBuiltin(key))
+                result.settings.emplace_back(key, settingStringToValueUtil(key, value));
             else
-                result.settings.emplace_back(key, settingCastValueUtil(key, jsonValueToField(key, value)));
+                result.settings.emplace_back(key, customSettingValue(key, value));
         }
     }
     catch (...)
