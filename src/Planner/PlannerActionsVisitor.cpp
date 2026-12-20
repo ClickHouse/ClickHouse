@@ -75,10 +75,8 @@ String calculateActionNodeNameWithCastIfNeeded(const ConstantNode & constant_nod
     const auto & name = constant_node.getValueName({.optimize_const_name_size = optimize_const_name_size});
     bool requires_cast_call = constant_node.hasSourceExpression();
     if (!requires_cast_call)
-    {
-        auto field_type = applyVisitor(FieldToDataType(), constant_node.getValue());
-        requires_cast_call = ConstantNode::requiresCastCall(field_type, constant_node.getResultType());
-    }
+        requires_cast_call = ConstantNode::requiresCastCall(
+            ConstantNode::getTypeOfFormattedLiteral(constant_node.getValue()), constant_node.getResultType());
 
     WriteBufferFromOwnString buffer;
     if (requires_cast_call)
@@ -726,7 +724,7 @@ public:
     PlannerActionsVisitorImpl(
         ActionsDAG & actions_dag,
         const PlannerContextPtr & planner_context_,
-        const ColumnNodePtrWithHashSet & correlated_columns_set_,
+        const ColumnNodePtrWithLocalHashSet & correlated_columns_set_,
         bool use_column_identifier_as_action_node_name_);
 
     std::pair<ActionsDAG::NodeRawConstPtrs, CorrelatedSubtrees> visit(QueryTreeNodePtr expression_node);
@@ -784,6 +782,8 @@ private:
 
     NodeNameAndNodeMinLevel visitExistsFunction(const QueryTreeNodePtr & node);
 
+    NodeNameAndNodeMinLevel visitStreamColumnAccessorFunction(const QueryTreeNodePtr & node, StreamColumn stream_column);
+
     NodeNameAndNodeMinLevel visitFunction(const QueryTreeNodePtr & node);
 
     NodeNameAndNodeMinLevel visitQuery(const QueryTreeNodePtr & node);
@@ -792,7 +792,7 @@ private:
     std::unordered_map<QueryTreeNodePtr, std::string> node_to_node_name;
     CorrelatedSubtrees correlated_subtrees;
     const PlannerContextPtr planner_context;
-    const ColumnNodePtrWithHashSet & correlated_columns_set;
+    const ColumnNodePtrWithLocalHashSet & correlated_columns_set;
     ActionNodeNameHelper action_node_name_helper;
     bool use_column_identifier_as_action_node_name;
 };
@@ -800,7 +800,7 @@ private:
 PlannerActionsVisitorImpl::PlannerActionsVisitorImpl(
     ActionsDAG & actions_dag,
     const PlannerContextPtr & planner_context_,
-    const ColumnNodePtrWithHashSet & correlated_columns_set_,
+    const ColumnNodePtrWithLocalHashSet & correlated_columns_set_,
     bool use_column_identifier_as_action_node_name_
 )
     : planner_context(planner_context_)
@@ -1167,7 +1167,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
     ActionsDAG index_hint_actions_dag;
     auto & index_hint_actions_dag_outputs = index_hint_actions_dag.getOutputs();
     std::unordered_set<std::string_view> index_hint_actions_dag_output_node_names;
-    ColumnNodePtrWithHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
     PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set);
 
     for (const auto & argument : function_node.getArguments())
@@ -1252,6 +1252,22 @@ void markFoldedSecretConstants(const FunctionNode & function_node, const Actions
         mark(index);
 }
 
+PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::visitStreamColumnAccessorFunction(const QueryTreeNodePtr & node, StreamColumn stream_column)
+{
+    const auto & function_node = node->as<FunctionNode &>();
+    const auto function_node_name = action_node_name_helper.calculateActionNodeName(node);
+
+    if (!actions_stack.front().containsInputOrConstantNode(function_node_name))
+        throw Exception(ErrorCodes::ILLEGAL_STREAM,
+            "Function {} can't be evaluated at this point of the query.",
+            getStreamColumnAccessorName(stream_column));
+
+    for (auto & actions_stack_node : actions_stack)
+        actions_stack_node.addInputColumnIfNecessary(function_node_name, function_node.getResultType());
+
+    return {function_node_name, Levels(0)};
+}
+
 PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::visitFunction(const QueryTreeNodePtr & node)
 {
     const auto & function_node = node->as<FunctionNode &>();
@@ -1260,15 +1276,10 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
         return visitIndexHintFunction(node);
     if (function_node.getFunctionName() == "exists")
         return visitExistsFunction(node);
+    if (const auto stream_column = tryGetStreamColumnOfFunctionNode(node))
+        return visitStreamColumnAccessorFunction(node, *stream_column);
 
     auto function_node_name = action_node_name_helper.calculateActionNodeName(node);
-
-    if (const auto stream_column = tryGetStreamColumnOfFunctionNode(node))
-        if (!actions_stack.front().containsInputOrConstantNode(function_node_name))
-            throw Exception(ErrorCodes::ILLEGAL_STREAM,
-                "Function {} reads the column {} of a stream, and the rows have no such column at this point of the query.",
-                getStreamColumnAccessorName(*stream_column),
-                getStreamColumnName(*stream_column));
 
     /// Fast path for the no-lambda case: when there is a single actions scope, an expression that
     /// has already been built can be reused as-is instead of re-traversing it. With the analyzer,
@@ -1463,7 +1474,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
 
 PlannerActionsVisitor::PlannerActionsVisitor(
     const PlannerContextPtr & planner_context_,
-    const ColumnNodePtrWithHashSet & correlated_columns_set_,
+    const ColumnNodePtrWithLocalHashSet & correlated_columns_set_,
     bool use_column_identifier_as_action_node_name_)
     : planner_context(planner_context_)
     , correlated_columns_set(correlated_columns_set_)

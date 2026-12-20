@@ -192,7 +192,9 @@ TRAP(dirname) // Used by libFuzzer to check the directory of `-artifact_prefix`
 /// Note: we should better get rid of glibc, dynamic linking and all that sort of annoying garbage altogether.
 TRAP(ftw)
 TRAP(getc_unlocked)
-//TRAP(getenv) // Ok at program startup
+/// Not a trap: third-party libraries call `getenv` all the time, and should get an answer.
+/// With our musl the answer is that no variable is set, and our code uses `clickhouseGetEnv` (see base/base/clickhouseGetEnv.h).
+//TRAP(getenv)
 TRAP(inet_ntoa)
 TRAP(lgamma)
 TRAP(lgammaf)

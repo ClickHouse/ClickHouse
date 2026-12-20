@@ -25,25 +25,42 @@ namespace ErrorCodes
 namespace
 {
 
-/// One part's `_row_exists`, pulled a block at a time as the rewrite reaches the part's rows.
+/// One part's existing rows, a block at a time as the rewrite reaches them: `_row_exists` from `pipeline` when the part
+/// has one, minus the rows `delete_bitmap` kills.
 class PartRowExists : private boost::noncopyable
 {
 public:
-    explicit PartRowExists(QueryPipeline pipeline_) : pipeline(std::move(pipeline_)), executor(pipeline) {}
+    PartRowExists(std::optional<QueryPipeline> pipeline_, size_t rows_count_, ConstDeleteBitmapPtr delete_bitmap_)
+        : pipeline(std::move(pipeline_)), rows_count(rows_count_), delete_bitmap(std::move(delete_bitmap_))
+    {
+        if (pipeline)
+            executor.emplace(*pipeline);
+    }
 
     /// Whether the part has a row at `cursor`.
     bool hasRow()
     {
         while (position == block_row_exists.size())
         {
-            Chunk chunk;
-            if (!executor.pull(chunk))
-                return false;
-            if (!chunk.hasRows())
-                continue;
-            const auto column = chunk.getColumns().front()->convertToFullIfWrapped();
-            const auto & row_exists = assert_cast<const ColumnUInt8 &>(*column).getData();
-            block_row_exists.assign(row_exists.begin(), row_exists.end());
+            if (!executor)
+            {
+                if (cursor == rows_count)
+                    return false;
+                block_row_exists.assign(std::min<size_t>(rows_count - cursor, DEFAULT_BLOCK_SIZE), UInt8(1));
+            }
+            else
+            {
+                Chunk chunk;
+                if (!executor->pull(chunk))
+                    return false;
+                if (!chunk.hasRows())
+                    continue;
+                const auto column = chunk.getColumns().front()->convertToFullIfWrapped();
+                const auto & row_exists = assert_cast<const ColumnUInt8 &>(*column).getData();
+                block_row_exists.assign(row_exists.begin(), row_exists.end());
+            }
+            if (delete_bitmap)
+                delete_bitmap->clearInFilter(cursor, block_row_exists.size(), block_row_exists.data());
             position = 0;
         }
         return true;
@@ -61,8 +78,10 @@ public:
     size_t cursor = 0;
 
 private:
-    QueryPipeline pipeline;
-    PullingPipelineExecutor executor;
+    std::optional<QueryPipeline> pipeline;
+    std::optional<PullingPipelineExecutor> executor;
+    const size_t rows_count;
+    const ConstDeleteBitmapPtr delete_bitmap;
     IColumn::Filter block_row_exists;
     size_t position = 0;
 };
@@ -76,10 +95,18 @@ size_t MergeTask::rewriteRowsSources(
     std::unique_ptr<ReadBuffer> ttl_skip_flags,
     const MergeTask::GlobalRuntimeContext & global_ctx)
 {
+    const auto & source_parts = global_ctx.future_part->parts;
+    const auto & delete_bitmaps = global_ctx.delete_bitmap_snapshot;
     /// A deque: `emplace_back` never moves an element, and a `PartRowExists` can't move, as its executor refers to its pipeline.
     std::deque<PartRowExists> parts;
-    for (auto & pipeline : row_exists_per_part)
-        parts.emplace_back(std::move(pipeline));
+    if (!row_exists_per_part.empty() || delete_bitmaps)
+    {
+        for (size_t part_index = 0; part_index < source_parts.size(); ++part_index)
+            parts.emplace_back(
+                row_exists_per_part.empty() ? std::nullopt : std::optional(std::move(row_exists_per_part[part_index])),
+                source_parts[part_index]->rows_count,
+                delete_bitmaps ? delete_bitmaps->bitmapAt(source_parts[part_index]->info) : nullptr);
+    }
     size_t num_kept_row_sources = 0;
 
     auto write_row_source = [&](RowSourcePart row_source)
