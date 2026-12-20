@@ -85,6 +85,10 @@ namespace DB::Setting
 namespace DB::FailPoints
 {
     extern const char check_database_datalake_negative[];
+    extern const char rest_catalog_create_namespace_http_error[];
+    extern const char rest_catalog_lose_request_response[];
+    extern const char rest_catalog_skip_namespace_existence_check[];
+    extern const char rest_catalog_update_schema_http_error[];
 }
 
 namespace ProfileEvents
@@ -1228,7 +1232,7 @@ AccessToken BigLakeCatalog::retrieveGoogleCloudAccessToken() const
     /// https://cloud.google.com/compute/docs/metadata/overview
     static constexpr auto DEFAULT_REQUEST_TOKEN_PATH = "/computeMetadata/v1/instance/service-accounts";
 
-    const auto allowed_metadata_hosts = getAllowedBigLakeMetadataServiceHosts(context->getConfigRef());
+    const auto allowed_metadata_hosts = getAllowedBigLakeMetadataServiceHosts(context->getConfigRefSlow());
     if (allowed_metadata_hosts.empty())
         throw DB::Exception(
             DB::ErrorCodes::BAD_ARGUMENTS,
@@ -1317,7 +1321,7 @@ std::optional<StorageType> RestCatalog::getStorageType() const
     return parseStorageTypeFromLocation(state_snapshot->config.default_base_location);
 }
 
-DB::ReadWriteBufferFromHTTPPtr RestCatalog::createReadBuffer(
+std::unique_ptr<DB::ReadBuffer> RestCatalog::createReadBuffer(
     const CatalogState & catalog_state,
     const std::string & endpoint,
     const Poco::URI::QueryParameters & params,
@@ -1986,6 +1990,13 @@ String RestCatalog::sendRequest(const CatalogState & catalog_state, const String
         out_stream_callback = [body_str](DB::WriteBuffer & out)
         {
             DB::writeString(body_str, out);
+
+            /// The connection breaks after the catalog has received the request, but before the response arrives.
+            fiu_do_on(DB::FailPoints::rest_catalog_lose_request_response,
+            {
+                out.finalize();
+                throw Poco::Net::NetException("Injected connection failure after sending the REST catalog request");
+            });
         };
     }
 
@@ -2028,6 +2039,18 @@ void RestCatalog::createNamespaceIfNotExists(const String & namespace_name) cons
         = (getBaseURL(*state_snapshot) / state_snapshot->config.prefix / NAMESPACES_ENDPOINT / encodeNamespaceForURI(namespace_name)).generic_string();
     try
     {
+        /// Lets a test reach the "create" request below for a namespace that is already there,
+        /// which is otherwise only possible by losing a race against a concurrent creator.
+        fiu_do_on(DB::FailPoints::rest_catalog_skip_namespace_existence_check,
+        {
+            throw DB::HTTPException(
+                DB::ErrorCodes::FAULT_INJECTED,
+                check_endpoint,
+                Poco::Net::HTTPResponse::HTTP_NOT_FOUND,
+                "Injecting fault when checking namespace existence",
+                "");
+        });
+
         sendRequest(*state_snapshot, check_endpoint, /* request_body */ nullptr, Poco::Net::HTTPRequest::HTTP_GET, /* ignore_result */ true, /* allow_retries */ true);
         return;
     }
@@ -2046,13 +2069,28 @@ void RestCatalog::createNamespaceIfNotExists(const String & namespace_name) cons
 
     try
     {
+        fiu_do_on(DB::FailPoints::rest_catalog_create_namespace_http_error,
+        {
+            throw DB::HTTPException(
+                DB::ErrorCodes::FAULT_INJECTED,
+                endpoint,
+                Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR,
+                "Injecting fault when creating namespace",
+                "");
+        });
+
         sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false, /* allow_retries */ true);
     }
     catch (const DB::HTTPException & e)
     {
-        /// Lost the race to a concurrent creator.
+        /// `HTTP_CONFLICT` is how the REST catalog reports that the namespace is already there,
+        /// which is exactly the outcome this method asks for, so it is the only consumed error.
+        /// Any other failure means the namespace may not exist and must not be hidden behind
+        /// whatever the subsequent "create table" request happens to answer.
         if (e.getHTTPStatus() != Poco::Net::HTTPResponse::HTTPStatus::HTTP_CONFLICT)
             throw;
+
+        LOG_DEBUG(log, "Namespace '{}' already exists, skipping creation", namespace_name);
     }
 }
 
@@ -2559,12 +2597,35 @@ bool RestCatalog::updateSchema(
 
     try
     {
-        sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false, /* allow_retries */ true);
+        fiu_do_on(DB::FailPoints::rest_catalog_update_schema_http_error,
+        {
+            throw DB::HTTPException(
+                DB::ErrorCodes::FAULT_INJECTED,
+                endpoint,
+                Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR,
+                "Injecting fault when updating schema",
+                "");
+        });
+
+        /// The schema commit is not replayed at the HTTP layer: if the catalog has applied it but the response
+        /// was lost, a replay fails with `409 Conflict`, which the caller takes for a concurrent schema change
+        /// and retries against the updated schema, e.g. `ALTER TABLE ADD COLUMN` then fails because the column
+        /// already exists. The original error is reported instead.
+        sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false, /* allow_retries */ false);
     }
     catch (const DB::HTTPException & ex)
     {
-        LOG_TRACE(log, "Unsucceeded request {}", ex.what());
-        return false;
+        /// 409 Conflict: the `assert-current-schema-id` requirement failed because of a concurrent
+        /// schema change, and the caller retries with the current schema.
+        if (ex.getHTTPStatus() == Poco::Net::HTTPResponse::HTTPStatus::HTTP_CONFLICT)
+        {
+            LOG_DEBUG(log, "updateSchema conflict for {}/{}: {}", namespace_name, table_name, ex.displayText());
+            return false;
+        }
+        /// Anything else is not something a retry with the current schema can fix, so report it as is
+        /// instead of letting the caller retry until it gives up with an unrelated error.
+        LOG_ERROR(log, "updateSchema failed for {}/{}: {}", namespace_name, table_name, ex.displayText());
+        throw;
     }
     return true;
 }
@@ -2601,9 +2662,11 @@ std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredenti
             static constexpr auto session_token_str = "s3.session-token";
             static constexpr auto storage_endpoint_str = "s3.endpoint";
 
+            String gcs_token;
             if (object->has(gcs_token_str))
+                gcs_token = object->get(gcs_token_str).extract<String>();
+            if (!gcs_token.empty())
             {
-                auto gcs_token = object->get(gcs_token_str).extract<String>();
                 LOG_DEBUG(log, "Using GCS OAuth2 token for location {}", location);
                 return {std::make_shared<GCSCredentials>(gcs_token), ""};
             }

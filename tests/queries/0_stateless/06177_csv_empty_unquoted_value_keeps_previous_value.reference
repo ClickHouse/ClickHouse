@@ -1,0 +1,45 @@
+String
+a  	3
+	0
+b\t	2
+	0
+xyz	3
+1	a  	3
+2		0
+3	b\t	2
+4		0
+5	xyz	3
+1	a  	3
+2		0
+3	b  	3
+4		0
+5	xyz	3
+Nullable(String)
+1	a  	3
+2		0
+3	b  	3
+4	\N	\N
+5	xyz	3
+FixedString
+1	a  	612020
+2	\0\0\0	000000
+3	b\t 	620920
+4	\0\0\0	000000
+5	xyz	78797A
+1	a  	612020
+2	\0\0\0	000000
+3	b\t 	620920
+4	\N	\N
+5	xyz	78797A
+The whitespace after an unquoted value is still trimmed
+1	a  	3
+2	b	1
+3	c	1
+4	d	1
+5		0
+6	e	1
+1	a  	3
+2	b  	3
+3	 c \t	4
+4	  	2
+5	e	1

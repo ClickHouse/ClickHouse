@@ -590,6 +590,8 @@ convertFieldToORCLiteral(const ORC::Type & orc_type, const Field & field, DataTy
             case ORC::BOOLEAN: {
                 /// May throw exception
                 auto val = field.safeGet<UInt64>();
+                if (val > 1)
+                    return std::nullopt;
                 return ORC::Literal(val != 0);
             }
             case ORC::BYTE:
@@ -597,12 +599,6 @@ convertFieldToORCLiteral(const ORC::Type & orc_type, const Field & field, DataTy
             case ORC::INT:
             case ORC::LONG: {
                 /// May throw exception.
-                ///
-                /// In particular, it'll throw if we request the column as unsigned, like this:
-                ///   SELECT * FROM file('t.orc', ORC, 'x UInt8') WHERE x > 10
-                /// We have to reject this, otherwise it would miss values > 127 (because
-                /// they're treated as negative by ORC).
-                ///
                 /// An Iceberg `time` read as `Time64(6)` stores the same microseconds as the ORC `long`.
                 if (isIcebergTimeLong(orc_type) && field.getType() == Field::Types::Decimal64)
                 {
@@ -611,6 +607,10 @@ convertFieldToORCLiteral(const ORC::Type & orc_type, const Field & field, DataTy
                         return std::nullopt;
                     return ORC::Literal(time.getValue().value);
                 }
+                /// `safeGet<Int64>` would turn a `UInt64` above `INT64_MAX` into a negative value.
+                if (field.getType() == Field::Types::UInt64
+                    && field.safeGet<UInt64>() > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+                    return std::nullopt;
                 auto val = field.safeGet<Int64>();
                 return ORC::Literal(val);
             }
@@ -3339,7 +3339,10 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
             {
                 /// A value-checking cast (e.g. Int8 -> Enum8) must not inspect the placeholder values ORC leaves at
                 /// null-payload positions: those rows become the Variant NULL discriminator below and are never read.
-                const RequestedTypeCastSettings cast_settings{.null_as_default = null_as_default, .case_insensitive = case_insensitive_matching};
+                const RequestedTypeCastSettings cast_settings{
+                    .null_as_default = null_as_default,
+                    .case_insensitive = case_insensitive_matching,
+                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
                 if (branch_null_maps[i])
                     castColumnToRequestedType(branch_non_nullable, branch_hints[i], *branch_null_maps[i], cast_settings);
                 else
@@ -3626,7 +3629,9 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
                 /// Cast key column to target type, because it can happen
                 /// that parsed type cannot be ClickHouse Map key type.
                 const RequestedTypeCastSettings cast_settings{
-                    .null_as_default = null_as_default && key_type_requested, .case_insensitive = case_insensitive_matching};
+                    .null_as_default = null_as_default && key_type_requested,
+                    .case_insensitive = case_insensitive_matching,
+                    .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
                 castColumnToRequestedType(key_column, key_type_hint, cast_settings);
             }
 
@@ -4062,7 +4067,10 @@ void ORCColumnToCHColumn::orcColumnsToCHChunk(
                 column_mapper ? header_column.name : String{});
         }
 
-        const RequestedTypeCastSettings cast_settings{.null_as_default = null_as_default, .case_insensitive = case_insensitive_matching};
+        const RequestedTypeCastSettings cast_settings{
+            .null_as_default = null_as_default,
+            .case_insensitive = case_insensitive_matching,
+            .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
         castColumnToRequestedType(column, header_column.type, cast_settings, column_i, block_missing_values);
         columns_list.push_back(std::move(column.column));
     }

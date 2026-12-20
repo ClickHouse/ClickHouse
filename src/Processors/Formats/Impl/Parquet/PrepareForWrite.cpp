@@ -20,6 +20,7 @@
 #include <Formats/FormatFilterInfo.h>
 #include <Common/Exception.h>
 #include <Common/WKB.h>
+#include <Common/checkStackSize.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeArray.h>
@@ -632,7 +633,7 @@ void prepareColumnNullable(
     const ColumnNullable * column_nullable = assert_cast<const ColumnNullable *>(column.get());
     ColumnPtr nested_column = column_nullable->getNestedColumnPtr();
     DataTypePtr nested_type = assert_cast<const DataTypeNullable *>(type.get())->getNestedType();
-    NullMapView null_map = column_nullable->getNullMapData();
+    std::optional<NullMapView> null_map = column_nullable->tryGetNullMapData();
 
     size_t child_states_begin = states.size();
     size_t child_schema_idx = schemas.size();
@@ -671,7 +672,10 @@ void prepareColumnNullable(
     for (size_t i = child_states_begin; i < states.size(); ++i)
     {
         auto & s = states[i];
-        updateRepDefLevelsAndFilterColumnForNullable(s, null_map);
+        if (null_map)
+            updateRepDefLevelsAndFilterColumnForNullable(s, *null_map);
+        else
+            updateDefLevelsForAlwaysPresentOptionalGroup(s);
     }
 }
 
@@ -1031,6 +1035,8 @@ void prepareColumnRecursive(
     ColumnChunkWriteStates & states, SchemaElements & schemas, const std::optional<ColumnNameToFieldId> & column_field_ids,
     const String & column_path, const IcebergOptionality & iceberg_optionality)
 {
+    checkStackSize();
+
     /// Remove const and sparse but leave LowCardinality as the encoder can directly use it for
     /// parquet dictionary-encoding.
     column = removeSpecialRepresentations(column)->convertToFullColumnIfConst();
