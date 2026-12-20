@@ -85,13 +85,14 @@ private:
 };
 
 class Block;
+class NamesAndTypesList;
 
 /// Sorts keys ascending by raw UTF-8 bytes and drops duplicate keys (keeping first value)
 /// for a top-level `Map(String, V)` column. No-op for all other column types.
 ColumnPtr normalizeMapColumnKeys(const ColumnPtr & column, const IDataType & type);
 
-/// Normalizes all top-level `Map(String, V)` columns in `block` in place.
-void normalizeBlockMapKeys(Block & block);
+/// Normalizes all physical top-level `Map(String, V)` columns (present in `physical_columns`) in `block`.
+void normalizeBlockMapKeys(Block & block, const NamesAndTypesList & physical_columns);
 
 }
 

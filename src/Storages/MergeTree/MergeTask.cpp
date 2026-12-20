@@ -306,9 +306,15 @@ private:
 class NormalizeMapKeysTransform : public ISimpleTransform
 {
 public:
-    explicit NormalizeMapKeysTransform(SharedHeader header_)
+    NormalizeMapKeysTransform(SharedHeader header_, const NamesAndTypesList & physical_columns)
         : ISimpleTransform(header_, header_, false)
     {
+        for (size_t i = 0; i < header_->columns(); ++i)
+        {
+            const auto & col = header_->getByPosition(i);
+            if (DataTypeMap::isNormalizableMapType(*col.type) && physical_columns.contains(col.name))
+                column_positions.push_back(i);
+        }
     }
 
     String getName() const override { return "NormalizeMapKeys"; }
@@ -317,32 +323,35 @@ protected:
     void transform(Chunk & chunk) override
     {
         const size_t num_rows = chunk.getNumRows();
-        if (num_rows == 0)
+        if (num_rows == 0 || column_positions.empty())
             return;
 
         const auto & header = getInputPort().getHeader();
         auto columns = chunk.detachColumns();
-        for (size_t i = 0; i < columns.size(); ++i)
-        {
-            const auto & type = header.getByPosition(i).type;
-            if (DataTypeMap::isNormalizableMapType(*type))
-                columns[i] = normalizeMapColumnKeys(columns[i], *type);
-        }
+        for (size_t pos : column_positions)
+            columns[pos] = normalizeMapColumnKeys(columns[pos], *header.getByPosition(pos).type);
         chunk.setColumns(std::move(columns), num_rows);
     }
+
+private:
+    std::vector<size_t> column_positions;
 };
 
 class NormalizeMapKeysMergeStep : public ITransformingStep
 {
 public:
-    explicit NormalizeMapKeysMergeStep(SharedHeader input_header_)
+    NormalizeMapKeysMergeStep(SharedHeader input_header_, NamesAndTypesList physical_columns_)
         : ITransformingStep(input_header_, input_header_, getTraits())
+        , physical_columns(std::move(physical_columns_))
     {
     }
 
     void transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
     {
-        pipeline.addSimpleTransform([](const SharedHeader & header) { return std::make_shared<NormalizeMapKeysTransform>(header); });
+        pipeline.addSimpleTransform([cols = physical_columns](const SharedHeader & header)
+        {
+            return std::make_shared<NormalizeMapKeysTransform>(header, cols);
+        });
     }
 
     void updateOutputHeader() override
@@ -353,6 +362,8 @@ public:
     [[nodiscard]] String getName() const override { return "NormalizeMapKeys"; }
 
 private:
+    NamesAndTypesList physical_columns;
+
     static Traits getTraits()
     {
         return Traits
@@ -424,16 +435,21 @@ static void addNormalizeMapKeysMergeStep(
     QueryPlan & plan,
     const IMergeTreeDataPart & source_part,
     const AlterConversions * part_alter_conversions,
+    const NamesAndTypesList & physical_columns,
     const MergeTreeSettings & data_settings)
 {
     const auto & header = plan.getCurrentHeader();
-    if (!std::ranges::any_of(*header, [](const auto & column) { return DataTypeMap::isNormalizableMapType(*column.type); }))
+    NamesAndTypesList target_physical;
+    for (const auto & col : *header)
+        if (DataTypeMap::isNormalizableMapType(*col.type) && physical_columns.contains(col.name))
+            target_physical.emplace_back(col.name, col.type);
+    if (target_physical.empty())
         return;
 
-    if (!needsMapKeyNormalization(data_settings, source_part, part_alter_conversions, header->getNamesAndTypesList()))
+    if (!needsMapKeyNormalization(data_settings, source_part, part_alter_conversions, target_physical))
         return;
 
-    plan.addStep(std::make_unique<NormalizeMapKeysMergeStep>(header));
+    plan.addStep(std::make_unique<NormalizeMapKeysMergeStep>(header, physical_columns));
 }
 
 static void throwIfPipelineCancelled(const QueryPipeline & pipeline)
@@ -2811,7 +2827,7 @@ MergeTask::VerticalMergeStage::createPipelineForReadingOneColumn(const String & 
             getLogger("VerticalMergeStage"));
 
         addNormalizeMapKeysMergeStep(
-            *plan_for_part, *global_ctx->future_part->parts[part_num], global_ctx->alter_conversions[part_num].get(), *global_ctx->data_settings);
+            *plan_for_part, *global_ctx->future_part->parts[part_num], global_ctx->alter_conversions[part_num].get(), global_ctx->storage_columns, *global_ctx->data_settings);
 
         /// Add steps for building missed text indexes and statistics for single parts.
         /// Otherwise they are rebuilt for the resulting part in the end of the pipeline.
@@ -4315,7 +4331,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
             && storesNestedMemberAsNonArray(part, *global_ctx->alter_conversions[i], global_ctx->storage_columns))
             plan_for_part->addStep(std::make_unique<ValidateNestedArraySizesStep>(plan_for_part->getCurrentHeader()));
 
-        addNormalizeMapKeysMergeStep(*plan_for_part, *part, global_ctx->alter_conversions[i].get(), *global_ctx->data_settings);
+        addNormalizeMapKeysMergeStep(*plan_for_part, *part, global_ctx->alter_conversions[i].get(), global_ctx->storage_columns, *global_ctx->data_settings);
 
         /// Add steps for building missed text indexes and statistics for single parts.
         /// Otherwise they are rebuilt for the resulting part in the end of the pipeline.
@@ -4470,17 +4486,22 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
     {
         const auto & merged_header = merge_parts_query_plan.getCurrentHeader();
         const bool need_ttl_re_normalize = (ctx->need_remove_expired_values || !global_ctx->merging_columns_expired_by_ttl.empty())
-            && std::ranges::any_of(*merged_header, [](const auto & col) { return DataTypeMap::isNormalizableMapType(*col.type); });
+            && std::ranges::any_of(*merged_header, [&](const auto & col)
+            {
+                return DataTypeMap::isNormalizableMapType(*col.type) && global_ctx->storage_columns.contains(col.name);
+            });
         const bool is_aggregating_mode = global_ctx->merging_params.mode == MergeTreeData::MergingParams::Aggregating
             || global_ctx->merging_params.mode == MergeTreeData::MergingParams::Summing
             || global_ctx->merging_params.mode == MergeTreeData::MergingParams::Coalescing;
         const bool need_simple_agg_re_normalize = is_aggregating_mode
-            && std::ranges::any_of(*merged_header, [](const auto & col)
+            && std::ranges::any_of(*merged_header, [&](const auto & col)
             {
-                return col.type->getCustomName() != nullptr && DataTypeMap::isNormalizableMapType(*col.type);
+                return col.type->getCustomName() != nullptr
+                    && DataTypeMap::isNormalizableMapType(*col.type)
+                    && global_ctx->storage_columns.contains(col.name);
             });
         if (need_ttl_re_normalize || need_simple_agg_re_normalize)
-            merge_parts_query_plan.addStep(std::make_unique<NormalizeMapKeysMergeStep>(merged_header));
+            merge_parts_query_plan.addStep(std::make_unique<NormalizeMapKeysMergeStep>(merged_header, global_ctx->storage_columns));
     }
 
     /// Secondary indices expressions

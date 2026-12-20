@@ -121,9 +121,13 @@
 #include <Planner/PlannerContext.h>
 #include <Planner/PlannerProjectionAnalysis.h>
 #include <Planner/Utils.h>
+#include <Poco/String.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
+#include <Parsers/ASTAsterisk.h>
+#include <Parsers/ASTColumnsMatcher.h>
 #include <Parsers/ASTConstraintDeclaration.h>
+#include <Parsers/ASTQualifiedAsterisk.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/ASTFunction.h>
@@ -1711,13 +1715,18 @@ TopLevelMapRefKind resolveTopLevelNormalizedMapRef(
 /// invariant under key sorting and keep-first deduplication (`m[k]`, `mapContains`/`mapContainsKey`,
 /// `has`/`notHas`, `m.key_<k>`).
 void checkNormalizedMapExpression(
-    const IAST * ast, const ColumnsDescription & columns, std::string_view clause, NameSet & visiting)
+    const IAST * ast, const ColumnsDescription & columns, std::string_view clause, bool has_normalizable_map, NameSet & visiting)
 {
     if (!ast)
         return;
 
     if (const auto * func = ast->as<ASTFunction>())
     {
+        /// `count(*)` counts rows without inspecting column values.
+        if (Poco::toLower(func->name) == "count" && func->arguments && func->arguments->children.size() == 1
+            && func->arguments->children[0]->as<ASTAsterisk>())
+            return;
+
         if (func->arguments && func->arguments->children.size() == 2)
         {
             const auto & first_arg = *func->arguments->children[0];
@@ -1727,7 +1736,7 @@ void checkNormalizedMapExpression(
             {
                 if (resolveTopLevelNormalizedMapRef(first_arg, columns, alias_guard) == TopLevelMapRefKind::DirectMap)
                 {
-                    checkNormalizedMapExpression(func->arguments->children[1].get(), columns, clause, visiting);
+                    checkNormalizedMapExpression(func->arguments->children[1].get(), columns, clause, has_normalizable_map, visiting);
                     return;
                 }
             }
@@ -1746,11 +1755,21 @@ void checkNormalizedMapExpression(
                 }
                 if (is_keys)
                 {
-                    checkNormalizedMapExpression(func->arguments->children[1].get(), columns, clause, visiting);
+                    checkNormalizedMapExpression(func->arguments->children[1].get(), columns, clause, has_normalizable_map, visiting);
                     return;
                 }
             }
         }
+    }
+    else if (has_normalizable_map
+        && (ast->as<ASTAsterisk>() || ast->as<ASTQualifiedAsterisk>()
+            || ast->as<ASTColumnsRegexpMatcher>() || ast->as<ASTColumnsListMatcher>()
+            || ast->as<ASTQualifiedColumnsRegexpMatcher>() || ast->as<ASTQualifiedColumnsListMatcher>()))
+    {
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "{} cannot use wildcard or `COLUMNS` matcher on a `map_normalize_keys` table with normalizable `Map` columns",
+            clause);
     }
     else if (const auto * ident = ast->as<ASTIdentifier>())
     {
@@ -1762,7 +1781,7 @@ void checkNormalizedMapExpression(
             {
                 if (visiting.insert(name).second)
                 {
-                    checkNormalizedMapExpression(desc.default_desc.expression.get(), columns, clause, visiting);
+                    checkNormalizedMapExpression(desc.default_desc.expression.get(), columns, clause, has_normalizable_map, visiting);
                     visiting.erase(name);
                 }
                 return;
@@ -1783,7 +1802,7 @@ void checkNormalizedMapExpression(
     }
 
     for (const auto & child : ast->children)
-        checkNormalizedMapExpression(child.get(), columns, clause, visiting);
+        checkNormalizedMapExpression(child.get(), columns, clause, has_normalizable_map, visiting);
 }
 
 void checkNormalizedMapKeysProperties(
@@ -1795,10 +1814,14 @@ void checkNormalizedMapKeysProperties(
     if (effective_settings[MergeTreeSetting::serialization_info_version] < MergeTreeSerializationInfoVersion::WITH_TYPES)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting 'map_normalize_keys' requires serialization_info_version >= 'with_types'");
 
+    const bool has_normalizable_map = std::ranges::any_of(
+        metadata.columns.getAllPhysical(),
+        [](const auto & col) { return DataTypeMap::isNormalizableMapType(*col.type); });
+
     NameSet visiting;
     auto check_ast = [&](const ASTPtr & ast, std::string_view clause)
     {
-        checkNormalizedMapExpression(ast.get(), metadata.columns, clause, visiting);
+        checkNormalizedMapExpression(ast.get(), metadata.columns, clause, has_normalizable_map, visiting);
     };
 
     for (const auto & col : metadata.columns)
@@ -1844,7 +1867,7 @@ void checkNormalizedMapKeysProperties(
 
     for (const auto & constraint_ast : metadata.constraints.getConstraints())
         if (const auto * constraint = constraint_ast->as<ASTConstraintDeclaration>())
-            checkNormalizedMapExpression(constraint->expr, metadata.columns, "CONSTRAINT", visiting);
+            checkNormalizedMapExpression(constraint->expr, metadata.columns, "CONSTRAINT", has_normalizable_map, visiting);
 }
 
 }

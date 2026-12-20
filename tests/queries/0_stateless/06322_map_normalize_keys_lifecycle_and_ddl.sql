@@ -209,6 +209,30 @@ ALTER TABLE t_mut_sparse_tuple UPDATE tup = tup WHERE 1;
 SELECT count(), sum(tup.m.key_a), sum(tup.m.key_z) FROM t_mut_sparse_tuple;
 DROP TABLE t_mut_sparse_tuple;
 
+-- Path B (part 4): Partial mutation (`MATERIALIZE COLUMN n`) normalizes rewritten `n` even when legacy `m` is hardlinked,
+-- and `UPDATE n = ...` normalizes both `n` and `m`.
+DROP TABLE IF EXISTS t_mut_partial_two_maps;
+CREATE TABLE t_mut_partial_two_maps (id UInt64, m Map(String, Int64))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'basic',
+    map_serialization_version_for_zero_level_parts = 'basic',
+    map_normalize_keys = 0,
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0,
+    min_bytes_for_full_part_storage = 0;
+
+INSERT INTO t_mut_partial_two_maps VALUES (1, {'z': 1, 'a': 2});
+ALTER TABLE t_mut_partial_two_maps MODIFY SETTING map_normalize_keys = 1;
+ALTER TABLE t_mut_partial_two_maps ADD COLUMN n Map(String, Int64) DEFAULT map('z', toInt64(10), 'a', toInt64(20), 'z', toInt64(30));
+ALTER TABLE t_mut_partial_two_maps MATERIALIZE COLUMN n;
+SELECT m, m['a'], m['z'], n, length(n), n['a'], n['z'] FROM t_mut_partial_two_maps SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT m, m['a'], m['z'], n, length(n), n['a'], n['z'] FROM t_mut_partial_two_maps SETTINGS optimize_functions_to_subcolumns = 0;
+ALTER TABLE t_mut_partial_two_maps UPDATE n = map('y', toInt64(5), 'b', toInt64(6), 'y', toInt64(9)) WHERE 1;
+SELECT m, n, length(n), n['b'], n['y'] FROM t_mut_partial_two_maps SETTINGS optimize_functions_to_subcolumns = 1;
+DROP TABLE t_mut_partial_two_maps;
+
 SELECT '=== 5. Column TTL DEFAULT reset normalizes expired Map on merge ===';
 
 DROP TABLE IF EXISTS t_ttl;
@@ -284,6 +308,14 @@ CREATE TABLE t_ddl_bad_constraint (id UInt64, m Map(String, Int64), CONSTRAINT c
 ENGINE = MergeTree ORDER BY id
 SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
 
+CREATE TABLE t_ddl_bad_columns_matcher (id UInt64, m Map(String, Int64), CONSTRAINT c CHECK length(COLUMNS('^m$')) = 3)
+ENGINE = MergeTree ORDER BY id
+SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
+
+CREATE TABLE t_ddl_bad_asterisk (id UInt64, m Map(String, Int64), CONSTRAINT c CHECK sipHash64(*) != 0)
+ENGINE = MergeTree ORDER BY id
+SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
+
 -- 6c. Invariant references & non-eligible Map types are ALLOWED, and ALTER downgrade to basic is rejected.
 DROP TABLE IF EXISTS t_ddl_ok;
 CREATE TABLE t_ddl_ok
@@ -298,12 +330,13 @@ CREATE TABLE t_ddl_ok
     INDEX idx_val m['k'] TYPE minmax GRANULARITY 1,
     INDEX idx_has mapContains(a, 'k') TYPE minmax GRANULARITY 1,
     PROJECTION p_agg (SELECT id, m['k'], count() GROUP BY id, m['k']),
+    PROJECTION p_cnt (SELECT id, count(*) GROUP BY id),
     CONSTRAINT c_ok CHECK mapContains(m, 'req') OR m['k'] >= 0
 )
 ENGINE = MergeTree
 ORDER BY (id, m['k'], mk, mi, tup)
 TTL d + INTERVAL 1 DAY DELETE WHERE mapContains(m, 'expired')
-SETTINGS serialization_info_version = 'with_missing_columns', map_normalize_keys = 1;
+SETTINGS serialization_info_version = 'with_missing_columns', map_serialization_version = 'basic', map_serialization_version_for_zero_level_parts = 'basic', map_normalize_keys = 1;
 
 ALTER TABLE t_ddl_ok MODIFY SETTING serialization_info_version = 'basic'; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_ddl_ok ADD INDEX idx_bad toString(m) TYPE bloom_filter GRANULARITY 1; -- { serverError BAD_ARGUMENTS }

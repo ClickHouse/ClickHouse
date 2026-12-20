@@ -214,3 +214,21 @@ SYSTEM START MERGES t_agg_map;
 OPTIMIZE TABLE t_agg_map FINAL;
 SELECT id, mapKeys(sm), sm['a'], sm['b'], sm['m'], sm['z'] FROM t_agg_map;
 DROP TABLE t_agg_map;
+
+-- Nested Tuple Map in ORDER BY with optimize_on_insert=1 must keep primary index aligned with stored tuple values.
+DROP TABLE IF EXISTS t_nested_order_key;
+CREATE TABLE t_nested_order_key (id UInt64, t Tuple(m Map(String, UInt64)))
+ENGINE = ReplacingMergeTree ORDER BY t.m
+SETTINGS serialization_info_version = 'with_types', map_serialization_version = 'basic',
+    map_serialization_version_for_zero_level_parts = 'basic', map_normalize_keys = 1,
+    index_granularity = 1, min_bytes_for_wide_part = 0;
+
+INSERT INTO t_nested_order_key SETTINGS optimize_on_insert = 1
+VALUES (1, ({'z': 1, 'a': 2},)), (2, ({'y': 3, 'b': 4},));
+
+SELECT id, t.m FROM t_nested_order_key ORDER BY id SETTINGS optimize_read_in_order = 0;
+SELECT `t.m`
+FROM mergeTreeIndex(currentDatabase(), 't_nested_order_key')
+WHERE rows_in_granule > 0 ORDER BY `t.m`;
+SELECT id FROM t_nested_order_key WHERE t.m = map('z', toUInt64(1), 'a', toUInt64(2));
+DROP TABLE t_nested_order_key;

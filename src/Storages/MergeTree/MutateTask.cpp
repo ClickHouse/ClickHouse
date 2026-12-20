@@ -3492,8 +3492,8 @@ bool PartMergerWriter::mutateOriginalPartAndPrepareProjections()
         if (ctx->recalculate_ttl_only)
             continue;
 
-        if (ctx->new_data_part->hasNormalizedMapKeys())
-            normalizeBlockMapKeys(cur_block);
+        if ((*ctx->data->getSettings())[MergeTreeSetting::map_normalize_keys])
+            normalizeBlockMapKeys(cur_block, ctx->new_data_part->getColumns());
 
         ctx->out->write(cur_block);
 

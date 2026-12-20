@@ -11,6 +11,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Core/Block.h>
 #include <Core/Field.h>
+#include <Core/NamesAndTypes.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeArray.h>
@@ -236,21 +237,21 @@ ColumnPtr normalizeMapColumnKeys(const ColumnPtr & column, const IDataType & typ
         auto normalized = normalizeMapColumnKeys(col_const->getDataColumnPtr(), type);
         if (normalized.get() == col_const->getDataColumnPtr().get())
             return column;
-        return ColumnConst::create(std::move(normalized), col_const->size());
+        return ColumnConst::create(normalized, col_const->size());
     }
     if (const auto * col_sparse = typeid_cast<const ColumnSparse *>(column.get()))
     {
         auto normalized = normalizeMapColumnKeys(col_sparse->getValuesPtr(), type);
         if (normalized.get() == col_sparse->getValuesPtr().get())
             return column;
-        return ColumnSparse::create(std::move(normalized), col_sparse->getOffsetsPtr(), col_sparse->size());
+        return ColumnSparse::create(normalized, col_sparse->getOffsetsPtr(), col_sparse->size());
     }
     if (const auto * col_replicated = typeid_cast<const ColumnReplicated *>(column.get()))
     {
         auto normalized = normalizeMapColumnKeys(col_replicated->getNestedColumn(), type);
         if (normalized.get() == col_replicated->getNestedColumn().get())
             return column;
-        return ColumnReplicated::create(std::move(normalized), col_replicated->getIndexesColumn());
+        return ColumnReplicated::create(normalized, col_replicated->getIndexesColumn());
     }
 
     if (!typeid_cast<const ColumnMap *>(column.get()))
@@ -259,10 +260,10 @@ ColumnPtr normalizeMapColumnKeys(const ColumnPtr & column, const IDataType & typ
     return normalizeMapRows(column);
 }
 
-void normalizeBlockMapKeys(Block & block)
+void normalizeBlockMapKeys(Block & block, const NamesAndTypesList & physical_columns)
 {
     for (auto & col : block)
-        if (col.column && col.type && DataTypeMap::isNormalizableMapType(*col.type))
+        if (col.column && col.type && DataTypeMap::isNormalizableMapType(*col.type) && physical_columns.contains(col.name))
             col.column = normalizeMapColumnKeys(col.column, *col.type);
 }
 
