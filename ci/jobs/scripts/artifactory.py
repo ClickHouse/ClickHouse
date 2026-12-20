@@ -4,6 +4,7 @@ from pathlib import Path
 from shutil import copy2, rmtree
 from typing import Optional
 
+from ci.jobs.scripts.buildx import APT_MIRROR_REGION, in_region_apt_mirror
 from ci.praktika.utils import MetaClasses, Shell
 from ci.jobs.scripts.create_release import (
     PackageDownloader,
@@ -81,7 +82,6 @@ class R2MountPoint:
 
     def init(self):
         print(f"Mount bucket [{self.bucket_name}] to [{self.MOUNT_POINT}]")
-        _CLEAN_LOG_FILE_CMD = f"tail -n 1000 {self.LOG_FILE} > {self.LOG_FILE}_tmp && mv {self.LOG_FILE}_tmp {self.LOG_FILE} ||:"
         _MKDIR_CMD = f"mkdir -p {self.MOUNT_POINT}"
         _MKDIR_FOR_CACHE = f"mkdir -p {self.cache_dir}"
         _UNMOUNT_CMD = (
@@ -89,7 +89,6 @@ class R2MountPoint:
         )
 
         _TEST_MOUNT_CMD = f"mount | grep -q {self.MOUNT_POINT}"
-        Shell.check(_CLEAN_LOG_FILE_CMD, verbose=True)
         Shell.check(_UNMOUNT_CMD, verbose=True)
         Shell.check(_MKDIR_CMD, verbose=True)
         Shell.check(_MKDIR_FOR_CACHE, verbose=True)
@@ -191,6 +190,25 @@ class DebianArtifactory:
         time.sleep(10)
         Shell.check(f"lsof +D {R2MountPoint.MOUNT_POINT}", verbose=True)
 
+    def _install_rotating_apt_mirrors(self, script):
+        mirror = in_region_apt_mirror(APT_MIRROR_REGION)
+        for in_region in (True, False):
+            repoint = (
+                f"sed -i -e 's|http://archive.ubuntu.com|{mirror['apt_archive']}|' "
+                f"-e 's|http://security.ubuntu.com|{mirror['apt_security_archive']}|' "
+                f"-e 's|http://ports.ubuntu.com|{mirror['apt_ports_archive']}|' "
+                "/etc/apt/sources.list.d/ubuntu.sources; "
+            )
+            cmd = (
+                "docker run --rm ubuntu:latest bash -c "
+                f'"{repoint if in_region else ""}apt update -y; apt install -y curl gnupg ca-certificates; {script}"'
+            )
+            print("Running test command:")
+            print(f"  {cmd}")
+            if Shell.check(cmd, verbose=True):
+                return
+        raise RuntimeError(f"apt install failed on every mirror: [{script}]")
+
     def test_packages(self):
         Shell.check("docker pull ubuntu:latest", strict=True, verbose=True)
         print(f"Test packages installation, version [{self.version}]")
@@ -207,26 +225,14 @@ class DebianArtifactory:
             "tee /etc/apt/sources.list.d/clickhouse.list; apt update -y; "
             f"apt-get install -y clickhouse-common-static={self.version} clickhouse-client={self.version}"
         )
-        cmd = (
-            "docker run --rm ubuntu:latest bash -c "
-            f'"apt update -y; apt install -y curl gnupg ca-certificates; {setup_key}; {debian_command}"'
-        )
-        print("Running test command:")
-        print(f"  {cmd}")
-        assert Shell.check(cmd, verbose=True)
+        self._install_rotating_apt_mirrors(f"{setup_key}; {debian_command}")
         print("Test packages installation, version [latest]")
         debian_command_2 = (
             f"echo 'deb [signed-by={self._KEYRING_PATH}] {self.repo_url} stable main' | "
             "tee /etc/apt/sources.list.d/clickhouse.list; apt update -y; "
             "apt-get install -y clickhouse-common-static clickhouse-client"
         )
-        cmd = (
-            "docker run --rm ubuntu:latest bash -c "
-            f'"apt update -y; apt install -y curl gnupg ca-certificates; {setup_key}; {debian_command_2}"'
-        )
-        print("Running test command:")
-        print(f"  {cmd}")
-        assert Shell.check(cmd, verbose=True)
+        self._install_rotating_apt_mirrors(f"{setup_key}; {debian_command_2}")
         self.release_info.debian = debian_command
         self.release_info.dump()
 
