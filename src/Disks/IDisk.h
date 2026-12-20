@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
+#include <base/pathToString.h>
 #include <Interpreters/Context_fwd.h>
 #include <Core/Defines.h>
 #include <Core/Names.h>
@@ -171,6 +172,10 @@ public:
 
     /// Space available for reservation (available space minus reserved space).
     virtual std::optional<UInt64> getUnreservedSpace() const = 0;
+
+    /// Reserves like `reserve`, and also sets `unreserved_space` to the unreserved space of the disk after the attempt.
+    virtual ReservationPtr reserveAndGetUnreservedSpace(
+        UInt64 bytes, const std::optional<ReservationConstraints> & constraints, std::optional<UInt64> & unreserved_space);
 
     /// Amount of bytes which should be kept free on the disk.
     virtual UInt64 getKeepingFreeSpace() const { return 0; }
@@ -484,6 +489,9 @@ public:
     /// Whether removing a directory with `removeSharedRecursive` is cheaper than removing its files one by one.
     virtual bool prefersRecursiveRemoval() const { return false; }
 
+    /// Whether a new file written by `writeFile` appears at once: a reader sees either no file or the complete one.
+    virtual bool supportsAtomicFileCreation() const { return false; }
+
     /// Check if disk is broken. Broken disks will have 0 space and cannot be used.
     virtual bool isBroken() const { return false; }
 
@@ -572,13 +580,20 @@ public:
     virtual bool supportsStat() const { return false; }
     virtual struct stat stat(const String & /*path*/) const { throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Disk does not support stat"); }
 
-    virtual bool supportsChmod() const { return false; }
-    virtual void chmod(const String & /*path*/, mode_t /*mode*/) { throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Disk does not support chmod"); }
-
     /// Was disk created to be used without storage configuration?
     bool isCustomDisk() const { return custom_disk_settings_hash != 0; }
     UInt128 getCustomDiskSettings() const { return custom_disk_settings_hash; }
-    void markDiskAsCustom(UInt128 settings_hash) { custom_disk_settings_hash = settings_hash; }
+    void markDiskAsCustom(UInt128 settings_hash, bool uses_server_credentials, NameSet named_collections = {})
+    {
+        custom_disk_settings_hash = settings_hash;
+        custom_disk_uses_server_credentials = uses_server_credentials;
+        custom_disk_named_collections = std::move(named_collections);
+    }
+    /// A custom disk that uses the server's own credentials, directly or through the disk it wraps.
+    bool customDiskUsesServerCredentials() const { return custom_disk_uses_server_credentials; }
+    /// The named collections that a custom disk takes its settings from, those of the disks it wraps included: using the
+    /// disk requires `NAMED COLLECTION` on them, see `DiskFromAST::ensureDiskIsAllowed`.
+    const NameSet & getCustomDiskNamedCollections() const { return custom_disk_named_collections; }
 
     virtual DiskPtr getDelegateDiskIfExists() const { return nullptr; }
 
@@ -632,6 +647,8 @@ private:
     std::unique_ptr<ThreadPool> copying_thread_pool;
     // 0 means the disk is not custom, the disk is predefined in the config
     UInt128 custom_disk_settings_hash = 0;
+    bool custom_disk_uses_server_credentials = false;
+    NameSet custom_disk_named_collections;
 
     /// The configuration the disk was created from, see keepConfigurationAlive.
     std::shared_ptr<const ConfigurationWithUsageTracking> creation_config;
@@ -655,17 +672,17 @@ class IReservation : boost::noncopyable
 {
 public:
     /// Get reservation size.
-    virtual UInt64 getSize() const = 0;
+    [[nodiscard]] virtual UInt64 getSize() const = 0;
 
     /// Space available for reservation
     /// (with this reservation already take into account).
-    virtual std::optional<UInt64> getUnreservedSpace() const = 0;
+    [[nodiscard]] virtual std::optional<UInt64> getUnreservedSpace() const = 0;
 
     /// Get i-th disk where reservation take place.
     virtual DiskPtr getDisk(size_t i = 0) const = 0; /// NOLINT
 
     /// Get all disks, used in reservation
-    virtual Disks getDisks() const = 0;
+    [[nodiscard]] virtual Disks getDisks() const = 0;
 
     /// Changes amount of reserved space.
     virtual void update(UInt64 new_size) = 0;
@@ -677,7 +694,7 @@ public:
 /// Return full path to a file on disk.
 inline String fullPath(const DiskPtr & disk, const String & path)
 {
-    return fs::path(disk->getPath()) / path;
+    return pathToGenericString(pathFromString(disk->getPath()) / pathFromString(path));
 }
 
 /// Return parent path for the specified path.
@@ -686,20 +703,20 @@ inline String parentPath(const String & path)
     if (path == "/")
         return "/";
     if (path.ends_with('/'))
-        return fs::path(path).parent_path().parent_path() / "";
-    return fs::path(path).parent_path() / "";
+        return pathToGenericString(pathFromString(path).parent_path().parent_path() / "");
+    return pathToGenericString(pathFromString(path).parent_path() / "");
 }
 
 /// Return file name for the specified path.
 inline String fileName(const String & path)
 {
-    return fs::path(path).filename();
+    return pathToGenericString(pathFromString(path).filename());
 }
 
 /// Return directory path for the specified path.
 inline String directoryPath(const String & path)
 {
-    return fs::path(path).parent_path() / "";
+    return pathToGenericString(pathFromString(path).parent_path() / "");
 }
 
 
