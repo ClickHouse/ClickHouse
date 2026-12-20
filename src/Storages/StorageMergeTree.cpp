@@ -2016,8 +2016,9 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
         {
             if (!it->second.is_done)
             {
-                decrementMutationsCounters(mutation_counters, *it->second.commands);
+                /// Can throw (it allocates), so it runs before the counters change.
                 rememberUnfinishedRemovedMutation(it->first);
+                decrementMutationsCounters(mutation_counters, *it->second.commands);
             }
 
             to_kill.emplace(std::move(it->second));
