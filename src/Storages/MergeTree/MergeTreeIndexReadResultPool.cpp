@@ -34,6 +34,7 @@ namespace ProfileEvents
     extern const Event SelectedRanges;
     extern const Event RuntimeFilterGranulesConsidered;
     extern const Event RuntimeFilterGranulesDropped;
+    extern const Event RuntimeFilterIndexReadResultRebuilds;
     extern const Event TopKGranulesSkippedByPrimaryKey;
 }
 
@@ -49,6 +50,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char slowdown_skip_index_read_result_build[];
+    extern const char index_read_result_pause_before_runtime_filters[];
 }
 
 namespace
@@ -169,7 +171,6 @@ void MergeTreeSkipIndexReader::buildTextIndexGranules(
     TextIndexGranulesOfPart & granules) const
 {
     const auto & index_granularity = part_info->getIndexGranularity();
-    const bool all_match = index_granularity.getMarksCountWithoutFinal() == part_ranges.getNumberOfMarks();
     for (const auto & index_and_condition : skip_indexes.useful_indices)
     {
         const auto & index = index_and_condition.index;
@@ -186,8 +187,9 @@ void MergeTreeSkipIndexReader::buildTextIndexGranules(
             index, part_info, index_marks, MarkRanges{{0, index_marks}}, mark_cache.get(), uncompressed_cache.get(),
             vector_similarity_index_cache.get(), reader_settings, /*interruptible_marks_read=*/ true);
         MergeTreeIndexGranulePtr granule;
+        /// The ranges are passed even when they cover the whole part: the cost of the pattern scan is weighed against them.
         reader.read(
-            0, index_and_condition.condition_template->generateForPart(*part_info).get(), granule, all_match ? nullptr : &part_ranges,
+            0, index_and_condition.condition_template->generateForPart(*part_info).get(), granule, &part_ranges,
             tryGetIndexReadTask(index_read_tasks, index->index.name), /*text_index_read_postings=*/ false);
         granules.granules.emplace(index->index.name, std::move(granule));
     }
@@ -200,19 +202,46 @@ bool MergeTreeSkipIndexReader::hasRuntimeFilters() const
     return (dynamic_predicate_builder && (prune_primary_key || !dynamic_skip_indexes.empty())) || global_row_index_predicate_builder;
 }
 
+bool MergeTreeSkipIndexReader::needsRebuildWithRuntimeFilters(const SkipIndexReadResult & result) const
+{
+    return result.built_before_runtime_filters && runtime_filters_ready && runtime_filters_ready()
+        && std::ranges::find(result.granules_selected, true) != result.granules_selected.end();
+}
+
 SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     const MergeTreeDataPartInfoForReaderPtr & part_info,
     const SkipIndexReadInput & input,
     const StorageMetadataPtr & metadata_snapshot,
     const NameSet & all_updated_columns,
     const NameSet & value_updated_columns,
-    SkipIndexReadersOfPart * readers_of_part)
+    SkipIndexReadersOfPart * readers_of_part,
+    const SkipIndexReadResult * result_before_runtime_filters)
 {
     CurrentMetrics::Increment metric(CurrentMetrics::FilteringMarksWithSecondaryKeys);
 
-    auto ranges = input.ranges;
+    /// A build again starts from the granules that the result built before the JOIN runtime filters were ready selected,
+    /// and only prunes them by the filters.
+    MarkRanges ranges;
+    if (result_before_runtime_filters)
+    {
+        const auto & selected = result_before_runtime_filters->granules_selected;
+        for (size_t i = 0; i < selected.size(); ++i)
+        {
+            if (!selected[i])
+                continue;
+            const size_t mark = result_before_runtime_filters->first_mark + i;
+            if (!ranges.empty() && ranges.back().end == mark)
+                ++ranges.back().end;
+            else
+                ranges.emplace_back(mark, mark + 1);
+        }
+    }
+    else
+        ranges = input.ranges;
     size_t total_granules = ranges.getNumberOfMarks();
-    ProfileEvents::increment(ProfileEvents::SkipIndexesOnDataReadEvaluatedMarks, total_granules);
+    /// A build again evaluates no skip index.
+    if (!result_before_runtime_filters)
+        ProfileEvents::increment(ProfileEvents::SkipIndexesOnDataReadEvaluatedMarks, total_granules);
     if (readers_of_part)
         ProfileEvents::increment(ProfileEvents::SkipIndexesOnDataReadEvaluatedMarksPerTask, total_granules);
 
@@ -228,7 +257,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     IndexGranulesMap index_granules;
 
     /// The same RPN template must be used for sizing the bitset, recording and merging the partial results.
-    const KeyCondition * rpn_template_for_part = use_for_disjunctions ? &key_condition_rpn_template->generateForPart(*part_info) : nullptr;
+    const KeyCondition * rpn_template_for_part = use_for_disjunctions && !result_before_runtime_filters
+        ? &key_condition_rpn_template->generateForPart(*part_info) : nullptr;
 
     /// The marks of the input: those of a part, or of a task's ranges, a small piece of the part.
     size_t first_mark = 0;
@@ -246,7 +276,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     /// in a disjunction the indexes exclude granules together in the merge below
     Names indexes_without_own_drops;
 
-    for (const auto & index_and_condition : skip_indexes.useful_indices)
+    const VectorWithMemoryTracking<MergeTreeIndexWithCondition> no_indices;
+    for (const auto & index_and_condition : result_before_runtime_filters ? no_indices : skip_indexes.useful_indices)
     {
         if (is_cancelled)
             return {};
@@ -332,15 +363,12 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     /// of the row in that part (it may be the offset in the parent part stored by the projection), so the projection part
     /// is not pruned this way.
     const bool use_global_row_index = global_row_index_predicate_builder && !part_info->isProjectionPart();
+    bool built_before_runtime_filters = false;
+    bool runtime_filter_granules_considered = result_before_runtime_filters && result_before_runtime_filters->runtime_filter_granules_considered;
     if ((dynamic_predicate_builder || use_global_row_index) && !ranges.empty())
     {
-        /// Pruning by the primary key needs the part itself.
-        auto data_part = part_info->getDataPart();
-        if (!data_part)
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Read-time dynamic predicate pruning is not supported for part {}, which has no concrete data part",
-                part_info->getPartName());
-
+        /// Checked before the predicates are built: a filter that arrives in between only causes one more build.
+        built_before_runtime_filters = runtime_filters_ready && !runtime_filters_ready();
         ActionsDAG predicate_dag;
         const ActionsDAG::Node * predicate = dynamic_predicate_builder ? dynamic_predicate_builder(predicate_dag) : nullptr;
         ActionsDAG global_row_index_predicate_dag;
@@ -373,7 +401,7 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                         global_row_index_key_expression);
 
                 ranges = intersectWithInput(MergeTreeDataSelectExecutor::markRangesFromPKRange(
-                    data_part,
+                    *part_info,
                     ranges,
                     input.part_starting_offset_in_query,
                     metadata_snapshot,
@@ -424,15 +452,22 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             }
 
             const size_t granules_after = ranges.getNumberOfMarks();
-            ProfileEvents::increment(ProfileEvents::RuntimeFilterGranulesConsidered, granules_before);
+            /// Once per part: a build without any ready filter counts nothing.
+            if (!runtime_filter_granules_considered)
+                ProfileEvents::increment(ProfileEvents::RuntimeFilterGranulesConsidered, granules_before);
+            runtime_filter_granules_considered = true;
             ProfileEvents::increment(ProfileEvents::RuntimeFilterGranulesDropped, granules_before - granules_after);
             LOG_DEBUG(log, "Dynamic read-time predicate dropped {}/{} granules in part {}",
                 granules_before - granules_after, granules_before, part_info->getPartName());
         }
     }
 
-    ProfileEvents::increment(ProfileEvents::SelectedMarks, ranges.getNumberOfMarks());
-    ProfileEvents::increment(ProfileEvents::SelectedRanges, ranges.size());
+    /// A build again only drops granules that the build before counted.
+    if (!result_before_runtime_filters)
+    {
+        ProfileEvents::increment(ProfileEvents::SelectedMarks, ranges.getNumberOfMarks());
+        ProfileEvents::increment(ProfileEvents::SelectedRanges, ranges.size());
+    }
 
     /// Placed before the cancellation check below, so tests can reliably
     /// cancel the query mid-build and exercise the null-result path.
@@ -441,14 +476,24 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     if (is_cancelled)
         return {};
 
-    auto res = std::make_shared<SkipIndexReadResult>();
+    /// A build again keeps the rest of the result built before.
+    auto res = result_before_runtime_filters ? std::make_shared<SkipIndexReadResult>(*result_before_runtime_filters)
+                                             : std::make_shared<SkipIndexReadResult>();
+    res->built_before_runtime_filters = built_before_runtime_filters;
+    res->runtime_filter_granules_considered = runtime_filter_granules_considered;
     res->first_mark = first_mark;
     res->for_task = readers_of_part != nullptr;
-    res->granules_selected.resize(end_mark - first_mark, false);
+    res->granules_selected.assign(end_mark - first_mark, false);
     for (const auto & range : ranges)
     {
         for (auto i = range.begin; i < range.end; ++i)
             res->granules_selected[i - first_mark] = true;
+    }
+
+    if (result_before_runtime_filters)
+    {
+        ProfileEvents::increment(ProfileEvents::RuntimeFilterIndexReadResultRebuilds);
+        return res;
     }
 
     res->index_granules = std::move(index_granules);
@@ -1118,6 +1163,7 @@ MergeTreeIndexReadResultPool::MergeTreeIndexReadResultPool(
     MergeTreeSkipIndexReaderPtr skip_index_reader_, MergeTreeProjectionIndexReaderPtr projection_index_reader_)
     : skip_index_reader(std::move(skip_index_reader_))
     , projection_index_reader(std::move(projection_index_reader_))
+    , log(getLogger("MergeTreeIndexReadResultPool"))
 {
     chassert(skip_index_reader || projection_index_reader);
 }
@@ -1135,9 +1181,35 @@ MergeTreeIndexReadResultPool::getOrBuildIndexReadResult(
     std::unique_lock lock(index_read_result_registry_mutex);
     auto it = index_read_result_registry.find(part_index);
 
+    /// A result built before the JOIN runtime filters were ready is replaced once they are, by this task building it again.
+    MergeTreeIndexReadResultPtr result_before_runtime_filters;
+    while (it != index_read_result_registry.end() && skip_index_reader)
+    {
+        auto promise = it->second.promise;
+        auto future = it->second.future;
+        auto sharing = it->second.sharing;
+        lock.unlock();
+        if (sharing)
+            sharing->help();
+        auto res = future.get();
+        if (!res || !res->skip_index_read_result || !skip_index_reader->needsRebuildWithRuntimeFilters(*res->skip_index_read_result))
+            return res;
+
+        lock.lock();
+        it = index_read_result_registry.find(part_index);
+        /// Otherwise another task has replaced it with the result it builds again, which this task waits for.
+        if (it != index_read_result_registry.end() && it->second.promise == promise)
+        {
+            index_read_result_registry.erase(it);
+            it = index_read_result_registry.end();
+            result_before_runtime_filters = std::move(res);
+        }
+    }
+
     if (it == index_read_result_registry.end())
     {
-        auto new_sharing = projection_index_reader
+        /// A build again does not read the projection indexes.
+        auto new_sharing = projection_index_reader && !result_before_runtime_filters
             ? std::make_shared<ProjectionIndexReadSharing>(projection_index_reader->maxThreadsPerPart() - 1)
             : nullptr;
         const auto & entry = index_read_result_registry.emplace(part_index, IndexReadResultEntry(std::move(new_sharing))).first->second;
@@ -1151,6 +1223,23 @@ MergeTreeIndexReadResultPool::getOrBuildIndexReadResult(
         lock.unlock();
         try
         {
+            if (result_before_runtime_filters)
+            {
+                LOG_DEBUG(log, "Building the index read result of part {} again: the JOIN runtime filters arrived after it was built",
+                    part_info->getPartName());
+                auto res = result_before_runtime_filters;
+                auto skip_index_res = skip_index_reader->read(part_info, input, metadata_snapshot, all_updated_columns,
+                    value_updated_columns, /*readers_of_part=*/ nullptr, result_before_runtime_filters->skip_index_read_result.get());
+                /// Unless cancelled. The result built before is still correct, it only prunes less.
+                if (skip_index_res)
+                {
+                    res = std::make_shared<MergeTreeIndexReadResult>(*result_before_runtime_filters);
+                    res->skip_index_read_result = std::move(skip_index_res);
+                }
+                promise->set_value(res);
+                return res;
+            }
+
             MergeTreeIndexReadResultPtr res;
             if (skip_index_reader)
             {
@@ -1175,6 +1264,10 @@ MergeTreeIndexReadResultPool::getOrBuildIndexReadResult(
                     res->projection_index_read_result = std::move(projection_index_res);
                 }
             }
+
+            /// Lets a test make the JOIN runtime filters arrive between the build of the result and its use.
+            if (res && res->skip_index_read_result && res->skip_index_read_result->built_before_runtime_filters)
+                FailPointInjection::pauseFailPoint(FailPoints::index_read_result_pause_before_runtime_filters);
 
             promise->set_value(res);
             return res;
