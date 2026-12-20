@@ -50,6 +50,7 @@
 
 #include <Interpreters/HashJoin/HashJoinMethods.h>
 #include <Interpreters/HashJoin/HashJoinTable.h>
+#include <Interpreters/HashJoin/JoinBloomFilterBuild.h>
 #include <Interpreters/HashJoin/JoinUsedFlags.h>
 #include <Interpreters/HashJoin/LeftBlockState.h>
 #include <Interpreters/HashJoin/gatherJoinOutputColumns.h>
@@ -1531,6 +1532,9 @@ public:
 private:
     JoinResultPtr probe(ScatteredBlock block)
     {
+        auto * filter = join.join_bloom_filter.get();
+        left_block_state.probe_hit_rate_sink = filter && filter->isDeciding() ? filter : nullptr;
+
         JoinResultPtr res;
         const bool joined = dispatchJoinShape(
             join.kind,
@@ -1545,6 +1549,8 @@ private:
         if (!joined)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong JOIN combination: {} {}", join.strictness, join.kind);
 
+        if (filter)
+            filter->onProbedBlock();
         return res;
     }
 
@@ -2367,14 +2373,7 @@ void HashJoin::publishSharedRuntimeFilters()
     if (!table_join->oneDisjunct())
         return;
 
-    const Type key_type = keyType();
-    const bool is_fixed_hash_table =
-        key_type == Type::key8 || key_type == Type::key16 ||
-        key_type == Type::range8_key32 || key_type == Type::range16_key32 ||
-        key_type == Type::range17_key32 || key_type == Type::range18_key32 ||
-        key_type == Type::range8_key64 || key_type == Type::range16_key64 ||
-        key_type == Type::range17_key64 || key_type == Type::range18_key64;
-    if (!is_fixed_hash_table)
+    if (!HashJoinTable::isDirectAddressed(keyType()))
         return;
 
     /// For a single distinct build key, the existing `== const` runtime filter specialization
@@ -2521,7 +2520,9 @@ bool HashJoin::hasPostBuildPhase() const
         && table_join->joinRuntimeFilterFromFixedHashTable()
         && !table_join->getSharedRuntimeFilterDescriptors().empty();
 
-    return rightTableCanBeReranged() || canConvertToFixedHashMap() || needs_shared_filter_publish;
+    const bool needs_join_bloom_filter = data && data->rows_to_join && !join_bloom_filter_candidates.empty();
+
+    return rightTableCanBeReranged() || canConvertToFixedHashMap() || needs_shared_filter_publish || needs_join_bloom_filter;
 }
 
 void HashJoin::runPostBuildPhase()
@@ -2529,5 +2530,38 @@ void HashJoin::runPostBuildPhase()
     tryRerangeRightTableData();
     tryConvertToFixedHashMap();
     publishSharedRuntimeFilters();
+    if (!join_bloom_filter_candidates.empty() && data && data->rows_to_join)
+        join_bloom_filter = HashJoinBloomFilter::create(*data->tables.front(), takeJoinBloomFilterCandidates());
+}
+
+void HashJoin::takeOverJoinBloomFilters()
+{
+    /// For a table that the Bloom filter build cannot read, the build streams keep their filters. A `key32` or `key64` table that
+    /// `tryConvertToFixedHashMap` makes direct-addressed after the build is declined in `HashJoinBloomFilter::create`.
+    const Type key_type = keyType();
+    if (!HashJoinTable::canWriteRuntimeBloomFilterHashes(key_type))
+    {
+        if (!table_join->getSharedRuntimeFilterDescriptors().empty())
+            LOG_TRACE(
+                log,
+                "{}The join does not take over runtime filters: its hash table {}",
+                instance_log_id,
+                HashJoinTable::isDirectAddressed(key_type) ? "is direct-addressed" : "keeps only key hashes");
+        return;
+    }
+    join_bloom_filter_candidates = leaveBloomFiltersToJoin(*table_join, right_table_keys, /*decides_from_probed_rows=*/true);
+}
+
+VectorWithMemoryTracking<JoinBloomFilterCandidate> HashJoin::takeJoinBloomFilterCandidates()
+{
+    return std::exchange(join_bloom_filter_candidates, {});
+}
+
+namespace JoinProbe
+{
+void reportProbeHits(HashJoinBloomFilter & sink, size_t rows, size_t found_keys)
+{
+    sink.onProbedRows(rows, found_keys);
+}
 }
 }
