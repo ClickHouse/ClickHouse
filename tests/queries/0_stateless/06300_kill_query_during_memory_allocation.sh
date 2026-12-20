@@ -56,7 +56,8 @@ $CLICKHOUSE_CLIENT --query="
     WHERE query_id IN
     (
         SELECT query_id FROM system.query_log
-        WHERE log_comment = '${profile_comment}'
+        WHERE current_database = currentDatabase()
+            AND log_comment = '${profile_comment}'
             AND type = 'ExceptionWhileProcessing'
     )
 "
