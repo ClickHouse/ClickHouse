@@ -634,3 +634,74 @@ SELECT 'case55_merged';
 SELECT key, a, b FROM t_skip_empty_case55 ORDER BY key;
 
 DROP TABLE t_skip_empty_case55;
+
+
+-- CASE 56: A mutation of a Compact part reads an omitted primary key or partition key column.
+-- The rewrite recomputes the primary index and the partition min-max index from the read block.
+
+DROP TABLE IF EXISTS t_skip_empty_case56_pk;
+
+CREATE TABLE t_skip_empty_case56_pk
+(
+    a UInt64,
+    b UInt64,
+    c UInt64,
+    INDEX ib b TYPE minmax
+)
+ENGINE = MergeTree
+ORDER BY (a, b)
+SETTINGS min_bytes_for_wide_part = '1G', min_rows_for_wide_part = 1000000000,
+         ratio_of_defaults_for_sparse_serialization = 1.0,
+         skip_empty_columns_on_insert = 1,
+         serialization_info_version = 'with_missing_columns',
+         enable_block_number_column = 0, enable_block_offset_column = 0,
+         add_minmax_index_for_numeric_columns = 0;
+
+INSERT INTO t_skip_empty_case56_pk SELECT 0, number, number FROM numbers(10);
+
+ALTER TABLE t_skip_empty_case56_pk CLEAR INDEX ib;
+ALTER TABLE t_skip_empty_case56_pk MATERIALIZE INDEX ib;
+ALTER TABLE t_skip_empty_case56_pk UPDATE c = c + 1 WHERE 1;
+ALTER TABLE t_skip_empty_case56_pk MODIFY COLUMN c UInt32;
+
+SELECT 'case56_pk_mutated';
+SELECT count(), sum(b), sum(c) FROM t_skip_empty_case56_pk;
+
+INSERT INTO t_skip_empty_case56_pk SELECT 0, number + 10, 0 FROM numbers(5);
+OPTIMIZE TABLE t_skip_empty_case56_pk FINAL;
+ALTER TABLE t_skip_empty_case56_pk DROP COLUMN c;
+
+SELECT 'case56_pk_merged';
+SELECT count(), sum(b) FROM t_skip_empty_case56_pk;
+SELECT count() FROM t_skip_empty_case56_pk WHERE a = 0 AND b = 3;
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_skip_empty_case56_pk' AND NOT is_done;
+
+DROP TABLE t_skip_empty_case56_pk;
+
+DROP TABLE IF EXISTS t_skip_empty_case56_partition;
+
+CREATE TABLE t_skip_empty_case56_partition
+(
+    p UInt64,
+    b UInt64,
+    c UInt64
+)
+ENGINE = MergeTree
+PARTITION BY p
+ORDER BY b
+SETTINGS min_bytes_for_wide_part = '1G', min_rows_for_wide_part = 1000000000,
+         ratio_of_defaults_for_sparse_serialization = 1.0,
+         skip_empty_columns_on_insert = 1,
+         serialization_info_version = 'with_missing_columns',
+         enable_block_number_column = 0, enable_block_offset_column = 0,
+         add_minmax_index_for_numeric_columns = 0;
+
+INSERT INTO t_skip_empty_case56_partition SELECT 0, number, number FROM numbers(10);
+
+ALTER TABLE t_skip_empty_case56_partition UPDATE c = c + 1 WHERE 1;
+
+SELECT 'case56_partition';
+SELECT p, count(), sum(c) FROM t_skip_empty_case56_partition GROUP BY p;
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_skip_empty_case56_partition' AND NOT is_done;
+
+DROP TABLE t_skip_empty_case56_partition;

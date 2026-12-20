@@ -78,3 +78,12 @@ case55_pending
 case55_merged
 1	100	0
 2	200	\N
+case56_pk_mutated
+10	45	55
+case56_pk_merged
+15	105
+1
+0
+case56_partition
+0	10	55
+0

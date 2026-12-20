@@ -1180,7 +1180,18 @@ static void splitAndModifyMutationCommands(
             }
         }
 
-        /// Packed parts rebuild stored indices/projections and must read absent dependencies.
+        /// Packed parts rebuild the primary index, the partition min-max index and stored indices/projections,
+        /// and must read absent dependencies.
+        for (const auto & key_columns : {metadata_snapshot->getColumnsRequiredForPrimaryKey(), metadata_snapshot->getColumnsRequiredForPartitionKey()})
+        {
+            for (const auto & column : key_columns)
+            {
+                auto column_in_storage = getColumnNameInStorage(column);
+                if (column_in_storage && !part_columns.has(*column_in_storage))
+                    extra_columns_for_indices_and_projections.emplace(*column_in_storage);
+            }
+        }
+
         NameSet indices_being_dropped;
         for (const auto & command : commands)
             if (command.type == MutationCommand::Type::DROP_INDEX)
