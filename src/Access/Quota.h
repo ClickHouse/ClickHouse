@@ -3,8 +3,8 @@
 #include <Access/IAccessEntity.h>
 #include <Access/Common/QuotaDefs.h>
 #include <Access/RolesOrUsersSet.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <chrono>
-#include <map>
 #include <optional>
 
 
@@ -33,7 +33,7 @@ struct Quota : public IAccessEntity
         /// Events are kept by name rather than by `ProfileEvents::Event` so that a quota
         /// referencing an event unknown to this build (e.g. after a downgrade) still loads;
         /// such limits are preserved but have no effect.
-        std::map<String, QuotaValue> profile_events_max;
+        MapWithMemoryTracking<String, QuotaValue> profile_events_max;
 
         std::chrono::seconds duration = std::chrono::seconds::zero();
 
