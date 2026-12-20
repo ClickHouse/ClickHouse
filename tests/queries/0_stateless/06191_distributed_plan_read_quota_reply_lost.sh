@@ -51,4 +51,4 @@ $CLICKHOUSE_CLIENT --query "
     )
     SETTINGS make_distributed_plan = 0"
 
-$CLICKHOUSE_CLIENT --query "DROP QUOTA $quota; DROP USER $user"
+$CLICKHOUSE_CLIENT --query "DROP QUOTA $quota; DROP USER $user; DROP TABLE t"

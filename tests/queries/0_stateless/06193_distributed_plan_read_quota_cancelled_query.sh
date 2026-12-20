@@ -80,4 +80,4 @@ do
     $CLICKHOUSE_CLIENT --query "DROP QUOTA $quota"
 done
 
-$CLICKHOUSE_CLIENT --query "DROP USER $user"
+$CLICKHOUSE_CLIENT --query "DROP USER $user; DROP TABLE t"
