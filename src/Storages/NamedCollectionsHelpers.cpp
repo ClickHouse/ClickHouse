@@ -17,6 +17,7 @@
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <algorithm>
+#include <filesystem>
 
 namespace DB
 {
@@ -78,7 +79,8 @@ namespace
 
     /// `XMLConfiguration` accepts indexes, escapes and redundant dots in paths. Compare the
     /// underlying key names so these spellings cannot disguise an override as a new key.
-    String normalizeKey(std::string_view key)
+    /// With `keep_indexes`, `name[N]` stays a different element than `name` (the same as `name[0]`).
+    String normalizeKey(std::string_view key, bool keep_indexes = false)
     {
         String normalized;
         for (size_t i = 0; i < key.size(); ++i)
@@ -88,6 +90,9 @@ namespace
                 auto end = key.find(']', i);
                 if (end == std::string_view::npos)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid named collection key '{}'", key);
+                const auto index = key.substr(i, end - i + 1);
+                if (keep_indexes && index != "[0]")
+                    normalized += index;
                 i = end;
             }
             else if (key[i] == '\\' && i + 1 < key.size())
@@ -116,6 +121,7 @@ namespace
             {"kafka_sasl_mechanism", "sasl.mechanism"},
             {"kafka_sasl_username", "sasl.username"},
             {"kafka_sasl_password", "sasl.password"},
+            {"kafka_broker_list", "metadata.broker.list"},
             {"kafka_compression_codec", "compression.codec"},
             {"kafka_compression_level", "compression.level"},
             {"kafka_autodetect_client_rack", "client.rack"},
@@ -136,6 +142,8 @@ namespace
             /// `log_level` is the only property of the Kafka client with an underscore.
             if (property.name != "log_level")
                 std::ranges::replace(property.name, '_', '.');
+            if (property.name == "bootstrap.servers")
+                property.name = "metadata.broker.list";
             return property;
         }
         return std::nullopt;
@@ -188,12 +196,32 @@ namespace
         return false;
     }
 
-    /// Throws if `key` replaces a stored key that is `NOT OVERRIDABLE`, unless a replayed definition replaces a stored `'auto'`.
-    /// Returns whether `key` replaces a stored key that requires the privilege `SHOW NAMED COLLECTIONS SECRETS`.
-    bool checkOverrideLockAndFindStoredKey(const NamedCollection & collection, const std::string & key, bool is_replayed_definition)
+    /// Whether `key` sets the destination `destination`. Every spelling of a Kafka client property is the same destination.
+    bool isDestinationKey(std::string_view key, std::string_view destination)
     {
-        bool overrides_stored_key = false;
+        if (areEquivalentKeys(key, destination))
+            return true;
+        const auto key_property = getKafkaProperty(key);
+        const auto destination_property = getKafkaProperty(destination);
+        return key_property && destination_property && key_property->name == destination_property->name;
+    }
+
+    struct StoredKeyOverride
+    {
+        /// Replaces a stored key without an explicit `OVERRIDABLE`, which requires `SHOW NAMED COLLECTIONS SECRETS`.
+        bool requires_privilege = false;
+        /// Replaces a stored key explicitly marked `OVERRIDABLE` with the same spelling: the creator of the collection
+        /// allows anyone to replace it. An alias such as `addresses_expr` for `host` can set more than the stored key,
+        /// and another index such as `headers.header[1].name` for `headers.header.name` adds a new element.
+        bool explicitly_overridable = false;
+    };
+
+    /// Throws if `key` replaces a stored key that is `NOT OVERRIDABLE`, unless a replayed definition replaces a stored `'auto'`.
+    StoredKeyOverride checkOverrideLockAndFindStoredKey(const NamedCollection & collection, const std::string & key, bool is_replayed_definition)
+    {
+        StoredKeyOverride result;
         const auto normalized_key = normalizeKey(key);
+        const auto indexed_key = normalizeKey(key, /* keep_indexes= */ true);
         for (const auto & stored_key : collection.getKeys())
         {
             if (!areEquivalentKeys(normalized_key, normalizeKey(stored_key)))
@@ -210,9 +238,47 @@ namespace
             if (replaces_auto)
                 continue;
 
-            overrides_stored_key = true;
+            if (!collection.isOverridable(stored_key, /* default_value= */ false))
+                result.requires_privilege = true;
+            else if (normalizeKey(stored_key, /* keep_indexes= */ true) == indexed_key)
+                result.explicitly_overridable = true;
         }
-        return overrides_stored_key;
+        return result;
+    }
+
+    bool hasExpression(const Poco::Util::AbstractConfiguration & config, const std::string & prefix)
+    {
+        Poco::Util::AbstractConfiguration::Keys keys;
+        config.keys(prefix, keys);
+        return std::ranges::any_of(
+            keys, [&](const std::string & key) { return key == "expression" || hasExpression(config, prefix + "." + key); });
+    }
+
+    bool addsSQLToSource(
+        const Poco::Util::AbstractConfiguration & config,
+        const std::string & config_prefix,
+        const NamedCollection & collection,
+        const SecretArgumentsSpec & spec)
+    {
+        for (const auto * key : {"where", "query", "invalidate_query", "update_field"})
+        {
+            if (config.has(config_prefix + "." + key))
+                return true;
+        }
+
+        if (spec.applies_dictionary_settings)
+        {
+            /// Only the loader reads `dictionary_lazy_load`.
+            Poco::Util::AbstractConfiguration::Keys settings;
+            config.keys(config_prefix.substr(0, config_prefix.rfind('.')) + ".settings", settings);
+            if (std::ranges::any_of(settings, [](const std::string & setting) { return setting != "dictionary_lazy_load"; }))
+                return true;
+        }
+
+        /// A stored `query` is sent instead of the expressions.
+        if (!collection.getOrDefault<String>("query", "").empty())
+            return false;
+        return hasExpression(config, config_prefix.substr(0, config_prefix.find('.')) + ".structure");
     }
 }
 
@@ -233,16 +299,22 @@ void checkNamedCollectionOverrideLock(const NamedCollection & collection, const 
     checkOverrideLockAndFindStoredKey(collection, key, /* is_replayed_definition= */ false);
 }
 
-void checkNamedCollectionOverride(const NamedCollection & collection, const std::string & key, ContextPtr context, bool is_replayed_definition)
+void checkNamedCollectionOverride(
+    const NamedCollection & collection, const std::string & key, ContextPtr context, const SecretArgumentsSpec & spec, bool is_replayed_definition)
 {
     if (!context)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Checking an override of named collection key '{}' requires a context", key);
-    if (checkOverrideLockAndFindStoredKey(collection, key, is_replayed_definition))
+    const auto stored_key_override = checkOverrideLockAndFindStoredKey(collection, key, is_replayed_definition);
+    /// A destination the collection does not store would send the stored credentials wherever the user chooses.
+    const auto normalized_key = normalizeKey(key);
+    const bool is_destination = std::ranges::any_of(
+        spec.destination_keys, [&](const String & destination) { return isDestinationKey(normalized_key, destination); });
+    if (stored_key_override.requires_privilege || (is_destination && !stored_key_override.explicitly_overridable))
         context->checkAccess(AccessType::SHOW_NAMED_COLLECTIONS_SECRETS, collection.getName());
 }
 
 void checkNamedCollectionOverridesInDictionarySource(
-    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context)
+    const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix, ContextPtr context, const SecretArgumentsSpec & spec)
 {
     auto collection_name = config.getString(config_prefix + ".name", "");
     if (collection_name.empty())
@@ -261,8 +333,23 @@ void checkNamedCollectionOverridesInDictionarySource(
         if (key == "name")
             continue;
 
-        checkNamedCollectionOverride(*collection, key, context);
+        checkNamedCollectionOverride(*collection, key, context, spec);
+
+        /// The `MySQL` and `PostgreSQL` sources read `replica` elements, which set the host and the port of a replica
+        /// that receives the stored credentials. Each of their keys overrides the stored key of the same name.
+        if (key.starts_with("replica"))
+        {
+            Poco::Util::AbstractConfiguration::Keys replica_keys;
+            config.keys(config_prefix + "." + key, replica_keys);
+            for (const auto & replica_key : replica_keys)
+                checkNamedCollectionOverride(*collection, replica_key, context, spec);
+        }
     }
+
+    const bool stores_data_key = std::ranges::any_of(spec.data_keys, [&](const String & key)
+        { return collection->has(key) && !collection->isOverridable(key, /* default_value= */ false); });
+    if (stores_data_key && addsSQLToSource(config, config_prefix, *collection, spec))
+        context->checkAccess(AccessType::SHOW_NAMED_COLLECTIONS_SECRETS, collection_name);
 }
 
 void validateNamedCollectionOverrides(
@@ -315,6 +402,7 @@ std::map<String, Field> getParamsMapFromAST(ASTs asts, ContextPtr context)
 MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     ASTs asts,
     ContextPtr context,
+    const SecretArgumentsSpec & spec,
     bool throw_unknown_collection,
     VectorWithMemoryTracking<std::pair<std::string, ASTPtr>> * complex_args,
     const StorageID * dependent_table_id,
@@ -340,7 +428,7 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     if (settings)
     {
         for (const auto & change : settings->changes)
-            checkNamedCollectionOverride(*collection, change.name, context);
+            checkNamedCollectionOverride(*collection, change.name, context, spec);
     }
 
     auto collection_copy = collection->duplicate();
@@ -361,10 +449,10 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
             const auto * function = (*it)->as<ASTFunction>();
             if (!function)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected key-value argument or function");
-            checkNamedCollectionOverride(*collection, function->name, context);
+            checkNamedCollectionOverride(*collection, function->name, context, spec);
             continue;
         }
-        checkNamedCollectionOverride(*collection, value_override->first, context, is_replayed_definition);
+        checkNamedCollectionOverride(*collection, value_override->first, context, spec, is_replayed_definition);
 
         if (const ASTPtr * value = std::get_if<ASTPtr>(&value_override->second))
         {
@@ -439,6 +527,13 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     return collection_copy;
 }
 
+String appendFilenameToNamedCollectionURL(const String & url, const String & filename)
+{
+    if (filename.starts_with('/'))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The file name '{}' must be relative to the `url` of the named collection", filename);
+    return (std::filesystem::path(url) / filename).string();
+}
+
 HTTPHeaderEntries getHeadersFromNamedCollection(const NamedCollection & collection)
 {
     HTTPHeaderEntries headers;
@@ -475,6 +570,7 @@ SecretArgumentsSpec mysqlPostgreSQLSecretArguments(size_t password_slot)
                 if (index != 0)
                     finder.markSecretArgument(index);
         },
+        .destination_keys = {"host", "port"},
     };
 }
 

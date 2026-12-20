@@ -585,20 +585,8 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
 #endif
         if (caches_to_drop.contains("Files"))
         {
-            fs::path format_schema_cached_dir = fs::path(context.system_context->getFormatSchemaPath()) / FormatSchemaInfo::CACHE_DIR_NAME;
-            if (fs::exists(format_schema_cached_dir))
-            {
-                size_t count = 0;
-                for (const auto & entry : fs::directory_iterator(format_schema_cached_dir))
-                {
-                    if (entry.is_regular_file())
-                    {
-                        fs::remove(entry.path());
-                        count++;
-                    }
-                }
-                LOG_INFO(context.log, "Cleared format schema cache files {}", count);
-            }
+            size_t count = FormatSchemaInfo::clearCachedFiles(context.system_context->getFormatSchemaPath());
+            LOG_INFO(context.log, "Cleared format schema cache files {}", count);
         }
     });
 }
