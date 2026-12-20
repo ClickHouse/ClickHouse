@@ -1617,6 +1617,7 @@ static Block makeBlockFromPrimaryKey(
         remaining_select_result.selected_ranges -= part_with_ranges.ranges.size();
         part_with_ranges.ranges = std::move(part_count.to_read);
         part_with_ranges.exact_ranges = std::move(part_count.counted);
+        part_count.index.reset();
     }
 
     remaining_select_result.selected_marks -= counted_marks;
