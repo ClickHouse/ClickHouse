@@ -13,6 +13,7 @@
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeFunction.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/TypeTree.h>
 #include <DataTypes/Serializations/SerializationArray.h>
 #include <DataTypes/Serializations/SerializationMap.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
@@ -113,6 +114,7 @@ struct ColumnContext
     ContextPtr context;
     SubcolumnSupportCache & subcolumn_support_cache;
     bool in_correlated_subquery = false;
+    bool has_indexed_keys_subcolumn = false;
 };
 
 /// A column source is either a TableNode (`FROM t`) or a TableFunctionNode (`FROM file(...)`).
@@ -197,6 +199,10 @@ struct IdentifiersToOptimize
     /// to the identifier: another otherwise eligible direct transformer for it
     /// can be rewritten inside WHERE/PREWHERE.
     ColumnInSourceSet filter_only;
+
+    /// Columns referenced by primary key, partition key, or secondary skip indexes
+    /// (including subcolumns such as `m.keys`).
+    ColumnInSourceSet all_key_columns;
 
     [[nodiscard]] bool empty() const { return everywhere.empty() && filter_only.empty(); }
 };
@@ -681,9 +687,25 @@ bool optimizeMapFunctionToKeys(FunctionNode & function_node, ColumnContext & ctx
     return true;
 }
 
+bool hasUnsupportedMapExistsKeyType(const IDataType & type)
+{
+    /// Dynamic / JSON / Variant keys (including nested inside Tuple / Array / Map) lose active
+    /// alternative or schema info when materialized through `ConstantNode::getValue` (`Field`)
+    /// or text round-tripping; non-comparable types cannot be verified by `compareAt`.
+    return anyInTypeTree(type, [](const IDataType & node)
+    {
+        return node.hasDynamicStructure() || isVariant(node) || !node.isComparable();
+    });
+}
+
 bool tryOptimizeMapKeyContainsToSubcolumn(
     QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx, bool negate)
 {
+    /// Preserve existing key and skip-index analysis on `m.keys` (e.g. `INDEX idx m.keys TYPE bloom_filter`)
+    /// by falling back to `has(m.keys, ...)` / `notHas(m.keys, ...)`.
+    if (ctx.has_indexed_keys_subcolumn)
+        return false;
+
     /// On bucketed Maps, `m.exists_<key>` reads only the single bucket's keys stream instead of
     /// reassembling `m.keys` across all buckets (and `bucket_indexes`).
     auto storage = getStorageForColumnSource(ctx.column_source);
@@ -701,7 +723,7 @@ bool tryOptimizeMapKeyContainsToSubcolumn(
 
     const auto & data_type_map = assert_cast<const DataTypeMap &>(*ctx.column.type);
     const auto & key_type = data_type_map.getKeyType();
-    if (key_type->hasDynamicStructure())
+    if (hasUnsupportedMapExistsKeyType(*key_type))
         return false;
 
     const Field & raw_value = second_argument_constant_node->getValue();
@@ -1782,6 +1804,7 @@ public:
                 result.filter_only.insert(identifier);
         }
 
+        result.all_key_columns = all_key_columns;
         return result;
     }
 
@@ -2186,7 +2209,15 @@ public:
             if (transformer_it != node_transformers.end()
                 && (transformer_it->first.first != TypeIndex::Nullable || !outer_joined_tables.contains(column_source.get())))
             {
-                ColumnContext ctx{std::move(column), column_source, getContext(), subcolumn_support_cache, correlated_columns.innermostIsCorrelated()};
+                const bool has_indexed_keys_subcolumn = isMap(column.type)
+                    && identifiers_to_optimize.all_key_columns.contains(makeColumnInSource(column_source, column.name + ".keys"));
+                ColumnContext ctx{
+                    std::move(column),
+                    column_source,
+                    getContext(),
+                    subcolumn_support_cache,
+                    correlated_columns.innermostIsCorrelated(),
+                    has_indexed_keys_subcolumn};
                 transformer_it->second(node, *function_node, ctx);
 
                 if (!result_type->equals(*node->getResultType()))

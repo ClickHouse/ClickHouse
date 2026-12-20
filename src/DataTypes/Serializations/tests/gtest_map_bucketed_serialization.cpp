@@ -496,15 +496,38 @@ TEST(MapBucketedSerialization, ReadExistsSubcolumnFloatZeroReadsAllBucketsWithou
 TEST(MapBucketedSerialization, EnumerateExistsSubcolumnTupleKeyWithSerializationInfo)
 {
     auto type = DataTypeFactory::instance().get("Map(Tuple(Int64, String, UInt64), String)");
+    auto column = type->createColumn();
+    column->insert(Map{Tuple{Tuple{Int64(1), String("a"), UInt64(2)}, String("v1")}});
+    auto streams = serializeWithBuckets(type, *column);
+
     auto map_ser = getBucketedSerialization(type);
     auto sub_type = type->getSubcolumnType("exists_(1,'a',2)");
     auto sub_ser = type->getSubcolumnSerialization("exists_(1,'a',2)", map_ser);
     auto uint8_info = sub_type->createSerializationInfo({});
 
+    /// Initialize bucketed deserialize state so `enumerateStreams` actually delegates into `SerializationTuple`.
+    std::map<String, std::unique_ptr<ReadBufferFromString>> buffers;
+    ISerialization::DeserializeBinaryBulkSettings read_settings;
+    read_settings.read_statistics = true;
+    read_settings.getter = [&](const ISerialization::SubstreamPath & path) -> ReadBuffer *
+    {
+        auto name = ISerialization::getSubcolumnNameForStream(path);
+        auto stream_it = streams.find(name);
+        if (stream_it == streams.end())
+            return nullptr;
+        auto it = buffers.find(name);
+        if (it == buffers.end())
+            it = buffers.emplace(name, std::make_unique<ReadBufferFromString>(stream_it->second)).first;
+        return it->second.get();
+    };
+    ISerialization::DeserializeBinaryBulkStatePtr bucketed_state;
+    sub_ser->deserializeBinaryBulkStatePrefix(read_settings, bucketed_state, nullptr);
+
     ISerialization::EnumerateStreamsSettings enum_settings;
     ISerialization::SubstreamData data(sub_ser);
     data.type = sub_type;
     data.serialization_info = uint8_info;
+    data.deserialize_state = bucketed_state;
 
     std::vector<String> enumerated;
     EXPECT_NO_THROW(sub_ser->enumerateStreams(
@@ -514,7 +537,9 @@ TEST(MapBucketedSerialization, EnumerateExistsSubcolumnTupleKeyWithSerialization
             enumerated.push_back(ISerialization::getSubcolumnNameForStream(path));
         },
         data));
-    ASSERT_FALSE(enumerated.empty());
+    ASSERT_GT(enumerated.size(), 1u);
+    for (const auto & s : enumerated)
+        ASSERT_EQ(s.find("values"), String::npos) << "Unexpected values stream enumerated: " << s;
 
     /// Also verify BASIC serialization (which delegates immediately into `SerializationTuple::enumerateStreams`).
     auto basic_ser = getBasicSerialization(type);

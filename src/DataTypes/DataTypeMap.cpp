@@ -252,7 +252,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeMap::getDynamicSubcolumnInfo(s
             key_type);
         subcolumn_serialization = SerializationMapKeyValue::create(
             SerializationNumber<UInt8>::create(),
-            std::move(keys_array_serialization),
+            keys_array_serialization,
             map_version,
             key_column->getPtr(),
             make_intrusive<DataTypeArray>(key_type),

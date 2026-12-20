@@ -444,3 +444,98 @@ SELECT
      ORDER BY event_time_microseconds DESC LIMIT 1);
 
 DROP TABLE t_exists_io;
+
+SELECT '=== 6. Variant keys (top-level & nested in Tuple) preserve active alternative ===';
+
+DROP TABLE IF EXISTS t_exists_variant;
+CREATE TABLE t_exists_variant
+(
+    id UInt64,
+    mv Map(Variant(Bool, UInt64), String),
+    mtv Map(Tuple(Variant(Bool, UInt64), Int64), String)
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0;
+
+INSERT INTO t_exists_variant
+SELECT 1, map(CAST(toUInt64(1), 'Variant(Bool, UInt64)'), 'number'), map((CAST(toUInt64(1), 'Variant(Bool, UInt64)'), toInt64(7)), 't_number');
+INSERT INTO t_exists_variant
+SELECT 2, map(CAST(true, 'Variant(Bool, UInt64)'), 'boolean'), map((CAST(true, 'Variant(Bool, UInt64)'), toInt64(7)), 't_boolean');
+
+SELECT countIf(explain LIKE '%.exists_%')
+FROM (
+    EXPLAIN actions = 1
+    SELECT
+        mapContains(mv, CAST(toUInt64(1), 'Variant(Bool, UInt64)')),
+        has(mv, CAST(toUInt64(1), 'Variant(Bool, UInt64)')),
+        notHas(mv, CAST(toUInt64(1), 'Variant(Bool, UInt64)')),
+        mapContains(mtv, (CAST(toUInt64(1), 'Variant(Bool, UInt64)'), toInt64(7)))
+    FROM t_exists_variant
+);
+
+SELECT
+    id,
+    mapContains(mv, CAST(toUInt64(1), 'Variant(Bool, UInt64)')),
+    has(mv, CAST(toUInt64(1), 'Variant(Bool, UInt64)')),
+    notHas(mv, CAST(toUInt64(1), 'Variant(Bool, UInt64)')),
+    mapContains(mv, CAST(true, 'Variant(Bool, UInt64)')),
+    mapContains(mtv, (CAST(toUInt64(1), 'Variant(Bool, UInt64)'), toInt64(7))),
+    mapContains(mtv, (CAST(true, 'Variant(Bool, UInt64)'), toInt64(7)))
+FROM t_exists_variant ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+
+SELECT
+    id,
+    mapContains(mv, CAST(toUInt64(1), 'Variant(Bool, UInt64)')),
+    has(mv, CAST(toUInt64(1), 'Variant(Bool, UInt64)')),
+    notHas(mv, CAST(toUInt64(1), 'Variant(Bool, UInt64)')),
+    mapContains(mv, CAST(true, 'Variant(Bool, UInt64)')),
+    mapContains(mtv, (CAST(toUInt64(1), 'Variant(Bool, UInt64)'), toInt64(7))),
+    mapContains(mtv, (CAST(true, 'Variant(Bool, UInt64)'), toInt64(7)))
+FROM t_exists_variant ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+
+DROP TABLE t_exists_variant;
+
+SELECT '=== 7. Skip index declared directly on m.keys is preserved ===';
+
+DROP TABLE IF EXISTS t_exists_indexed_keys;
+CREATE TABLE t_exists_indexed_keys
+(
+    id UInt64,
+    m Map(String, UInt64),
+    INDEX keys_idx m.keys TYPE bloom_filter(0.01) GRANULARITY 1
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    index_granularity = 512,
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0;
+
+INSERT INTO t_exists_indexed_keys
+SELECT number, map(if(number = 1, 'needle', 'other'), number) FROM numbers(65536);
+OPTIMIZE TABLE t_exists_indexed_keys FINAL;
+
+SELECT count() FROM t_exists_indexed_keys WHERE mapContains(m, 'needle')
+SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'keys_idx';
+
+SELECT count() FROM t_exists_indexed_keys WHERE has(m, 'needle')
+SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'keys_idx';
+
+SELECT id, m FROM t_exists_indexed_keys WHERE mapContains(m, 'needle')
+SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'keys_idx';
+
+SELECT countIf(explain LIKE '%Name: keys_idx%' OR explain LIKE '%Granules: 1/128%') >= 2
+FROM (
+    EXPLAIN indexes = 1
+    SELECT count() FROM t_exists_indexed_keys WHERE mapContains(m, 'needle')
+    SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0
+);
+
+DROP TABLE t_exists_indexed_keys;

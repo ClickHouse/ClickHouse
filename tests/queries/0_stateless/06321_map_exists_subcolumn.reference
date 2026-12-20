@@ -67,3 +67,14 @@
 50000
 50000
 1	1
+=== 6. Variant keys (top-level & nested in Tuple) preserve active alternative ===
+0
+1	1	1	0	0	1	0
+2	0	0	1	1	0	1
+1	1	1	0	0	1	0
+2	0	0	1	1	0	1
+=== 7. Skip index declared directly on m.keys is preserved ===
+1
+1
+1	{'needle':1}
+1
