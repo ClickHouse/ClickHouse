@@ -1593,6 +1593,9 @@ private:
                 for (size_t i = 0; i < series.x.size(); ++i)
                     points.push_back({.x = map_x(series.x[i]), .y = map_y(series.y[i])});
 
+                Float64 spacing = (polyline.points.back().x - polyline.points.front().x) / static_cast<Float64>(polyline.points.size() - 1);
+                scene.line_point_spacing = std::min(scene.line_point_spacing, spacing);
+
                 /// The points of the line show their values when pointed at.
                 if (with_tooltips)
                     for (size_t i = 0; i < series.x.size(); ++i)

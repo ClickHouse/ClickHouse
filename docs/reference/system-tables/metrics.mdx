@@ -914,6 +914,18 @@ Number of threads currently doing filtering of mark ranges by the primary key
 
 Number of threads currently doing filtering of mark ranges by secondary keys
 
+### FormatEncodingThreads {#formatencodingthreads}
+
+Number of threads in the thread pool used for encoding output.
+
+### FormatEncodingThreadsActive {#formatencodingthreadsactive}
+
+Number of threads in the thread pool used for encoding output running a task.
+
+### FormatEncodingThreadsScheduled {#formatencodingthreadsscheduled}
+
+Number of queued or active jobs in the thread pool used for encoding output.
+
 ### FormatParsingThreads {#formatparsingthreads}
 
 Number of threads in the thread pool used for parsing input.
@@ -1685,18 +1697,6 @@ Number of queued or active jobs in the threadpool for processing PARALLEL WITH q
 ### ParallelWithQueryThreads {#parallelwithquerythreads}
 
 Number of threads in the threadpool for processing PARALLEL WITH queries.
-
-### ParquetEncoderThreads {#parquetencoderthreads}
-
-Number of threads in ParquetBlockOutputFormat thread pool.
-
-### ParquetEncoderThreadsActive {#parquetencoderthreadsactive}
-
-Number of threads in ParquetBlockOutputFormat thread pool running a task.
-
-### ParquetEncoderThreadsScheduled {#parquetencoderthreadsscheduled}
-
-Number of queued or active jobs in ParquetBlockOutputFormat thread pool.
 
 ### ParquetMetadataCacheBytes {#parquetmetadatacachebytes}
 
