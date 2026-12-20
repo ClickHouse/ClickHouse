@@ -244,6 +244,13 @@ void ConditionTemplate<Cond>::addTransformation(Transformer transformer_)
 }
 
 template <typename Cond>
+size_t ConditionTemplate<Cond>::getNumTransformations() const
+{
+    std::unique_lock lock(mutex);
+    return transformers.size();
+}
+
+template <typename Cond>
 void ConditionTemplate<Cond>::disableFolding()
 {
     std::unique_lock lock(mutex);

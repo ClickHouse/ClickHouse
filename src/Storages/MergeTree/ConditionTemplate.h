@@ -56,6 +56,8 @@ public:
     /// Maps already generated condition using provided lambda.
     void addTransformation(Transformer transformer_);
 
+    [[nodiscard]] size_t getNumTransformations() const;
+
     /// Stops substituting partition level constants: every part gets the unsubstituted condition.
     void disableFolding();
 
