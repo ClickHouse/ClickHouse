@@ -906,9 +906,15 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
             else
             {
                 column.type = defaults_sample_block.getByName(column.name).type;
-                /// set nullability for case of column declaration w/o type but with default expression
                 if (col_decl.null_modifier.value_or(make_columns_nullable))
                     column.type = makeNullable(column.type);
+                else if (col_decl.null_modifier == false && col_decl.default_specifier == ColumnDefaultSpecifier::Default)
+                {
+                    if (column.type->onlyNull())
+                        throw Exception(ErrorCodes::ILLEGAL_SYNTAX_FOR_DATA_TYPE,
+                            "Cannot infer a non-nullable type for column {} from a NULL default", backQuote(column.name));
+                    column.type = removeNullableOrLowCardinalityNullable(column.type);
+                }
             }
 
             column.default_desc.kind = toColumnDefaultKind(col_decl.default_specifier);
