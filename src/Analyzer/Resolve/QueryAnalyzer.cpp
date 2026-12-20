@@ -20,6 +20,7 @@
 #include <Analyzer/RecursiveCTE.h>
 #include <Analyzer/SetUtils.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/StreamColumnsUtils.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
@@ -739,6 +740,11 @@ ProjectionName QueryAnalyzer::calculateFunctionProjectionName(const QueryTreeNod
     }
 
     buffer << close_bracket;
+
+    if (function_node_typed.getNullsAction() == NullsAction::RESPECT_NULLS)
+        buffer << " RESPECT NULLS";
+    else if (function_node_typed.getNullsAction() == NullsAction::IGNORE_NULLS)
+        buffer << " IGNORE NULLS";
 
     return buffer.str();
 }
@@ -3962,11 +3968,12 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
     if (original_ast)
         matcher_node->setOriginalAST(original_ast);
 
-    /// Apply REPLACE transformer mappings to WHERE and HAVING clauses of the current query
+    /// Apply REPLACE transformer mappings to the other clauses of the query the matcher is resolved in.
+    /// A matcher in a lambda body is resolved in a child scope and does not change the outer query.
     if (!replace_transformer_mappings.empty())
     {
         auto * query_scope = scope.getNearestQueryScope();
-        if (query_scope && query_scope->scope_node)
+        if (query_scope == &scope && query_scope->scope_node)
         {
             auto * query_node = query_scope->scope_node->as<QueryNode>();
             if (query_node)
@@ -3989,45 +3996,11 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                             }
                         }
 
-                        if (auto * function_node = current->as<FunctionNode>())
+                        if (!current->as<LambdaNode>() && !current->as<MatcherNode>()
+                            && !isTableExpressionNodeType(current->getNodeType()))   /// table, table function, query, union
                         {
-                            auto & arguments = function_node->getArguments().getNodes();
-                            for (auto & arg : arguments)
-                                replace_recursive(arg);
-
-                            /// Also process WindowNode for window functions like ROW_NUMBER() OVER (ORDER BY ...)
-                            if (function_node->getWindowNode())
-                            {
-                                auto window_node = function_node->getWindowNode();
-                                replace_recursive(window_node);
-                                function_node->getWindowNode() = window_node;
-                            }
-                        }
-                        else if (auto * list_node = current->as<ListNode>())
-                        {
-                            auto & nodes = list_node->getNodes();
-                            for (auto & child_node : nodes)
-                                replace_recursive(child_node);
-                        }
-                        else if (auto * sort_node = current->as<SortNode>())
-                        {
-                            if (auto & expression = sort_node->getExpression())
-                                replace_recursive(expression);
-                        }
-                        else if (auto * window_node = current->as<WindowNode>())
-                        {
-                            if (window_node->hasOrderBy())
-                            {
-                                auto order_by_node = window_node->getOrderByNode();
-                                replace_recursive(order_by_node);
-                                window_node->getOrderByNode() = order_by_node;
-                            }
-                            if (window_node->hasPartitionBy())
-                            {
-                                auto partition_by_node = window_node->getPartitionByNode();
-                                replace_recursive(partition_by_node);
-                                window_node->getPartitionByNode() = partition_by_node;
-                            }
+                            for (auto & child : current->getChildren())
+                                replace_recursive(child);
                         }
                     };
 
@@ -4095,6 +4068,13 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     auto window_node = query_node->getWindowNode();
                     replace_identifiers_in_node(window_node);
                     query_node->getWindowNode() = window_node;
+                }
+
+                if (query_node->hasQualify())
+                {
+                    auto qualify_node = query_node->getQualify();
+                    replace_identifiers_in_node(qualify_node);
+                    query_node->getQualify() = qualify_node;
                 }
 
                 {
@@ -4713,6 +4693,7 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                 }
 
                 auto hints = TypoCorrection::collectIdentifierTypoHints(unresolved_identifier, valid_identifiers);
+                hints.append_range(TypoCorrection::collectFunctionCallHints(unresolved_identifier, scope.context));
 
                 /// The caller may accept only a part of the columns the expression is resolved over,
                 /// in which case suggesting any other one sends the user down a dead end: the name
@@ -6399,6 +6380,7 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
     else if (query_node || union_node)
     {
         table_expression_data.column_names_and_types = query_node ? query_node->getProjectionColumns() : union_node->computeProjectionColumns();
+        validateStreamColumnNamesOfSubquery(table_expression_node, table_expression_data.column_names_and_types);
 
         /// Subquery / union projection lists are typically small; populate eagerly so the
         /// lazy populator is never installed. Emplacing the optional marks the map populated.
@@ -7922,6 +7904,10 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
     /// (see `StorageView::isSealed`).
     const auto & view_metadata = *storage_snapshot->metadata;
     if (view_metadata.sql_security_type == SQLSecurityType::DEFINER || view_metadata.sql_security_type == SQLSecurityType::NONE)
+        return;
+
+    /// Such a body is read without the invoker's filters and custom key, which then apply to the columns of the view.
+    if (StorageView::readsTableFunctionWithStoredCredentials(view_metadata))
         return;
 
     auto storage_id = storage->getStorageID();
