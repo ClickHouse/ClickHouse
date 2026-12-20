@@ -1400,8 +1400,7 @@ void checkCertificateSource(const RabbitMQSettings & settings, const NamedCollec
     }
 }
 
-/// The `<rabbitmq>` username and password of the server configuration go only to a destination that a named collection
-/// of the server configuration stores. The values are compared, so an override in any spelling of the key counts.
+/// The server `<rabbitmq>` credentials go only to the destination of a config-defined collection, compared by value.
 bool hasDestinationFromServerConfig(const RabbitMQSettings & settings, const NamedCollection * collection, const ContextPtr & context)
 {
     if (!collection)
