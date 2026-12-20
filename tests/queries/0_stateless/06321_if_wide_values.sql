@@ -20,17 +20,31 @@ CREATE TABLE t_if_wide
     ip1 IPv6, ip2 IPv6
 ) ENGINE = Memory;
 
--- The condition `c` has zeros, ones and other non-zero values in random order. The condition `r` has runs of zeros
--- and of non-zero values that are longer than the 64 rows processed at once, and that begin and end inside of them,
--- two of them at the second row of the 64.
+-- The condition `c` has zeros, ones and other non-zero values in random order.
+-- The condition `r` goes over the kinds of the groups of 1024 rows that are processed at once: zeros, non-zero values,
+-- one row of the other kind (the first or the last one of the group), 16 and 17 rows of the other kind, random values.
 -- The condition `s` is true once in 97 rows. All the bytes of the values are random.
 INSERT INTO t_if_wide
 WITH
     sipHash128(number, 1) AS h1, sipHash128(number, 2) AS h2, sipHash128(number, 3) AS h3, sipHash128(number, 4) AS h4,
-    sipHash128(number, 5) AS h5, sipHash128(number, 6) AS h6, sipHash128(number, 7) AS h7, sipHash128(number, 8) AS h8
+    sipHash128(number, 5) AS h5, sipHash128(number, 6) AS h6, sipHash128(number, 7) AS h7, sipHash128(number, 8) AS h8,
+    [1, 2, 255, 128][cityHash64(number, 97) % 4 + 1] AS nonzero,
+    (0, 1, 63, 64, 65, 127, 200, 300, 400, 500, 600, 700, 800, 900, 1022, 1023) AS few
 SELECT
     [0, 1, 0, 2, 255, 0, 1, 128][cityHash64(number) % 8 + 1],
-    multiIf(number < 200, 0, number < 513, [1, 2, 255, 128][number % 4 + 1], number < 705, 0, number < 840, 3, cityHash64(number, 99) % 3),
+    multiIf(
+        intDiv(number, 1024) = 0, 0,
+        intDiv(number, 1024) = 1, nonzero,
+        intDiv(number, 1024) = 2, if(number % 1024 = 0, nonzero, 0),
+        intDiv(number, 1024) = 3, if(number % 1024 = 1023, nonzero, 0),
+        intDiv(number, 1024) = 4, if(number % 1024 IN few, nonzero, 0),
+        intDiv(number, 1024) = 5, if(number % 1024 IN few OR number % 1024 = 512, nonzero, 0),
+        intDiv(number, 1024) = 6, if(number % 1024 = 0, 0, nonzero),
+        intDiv(number, 1024) = 7, if(number % 1024 = 1023, 0, nonzero),
+        intDiv(number, 1024) = 8, if(number % 1024 IN few, 0, nonzero),
+        intDiv(number, 1024) = 9, if(number % 1024 IN few OR number % 1024 = 512, 0, nonzero),
+        intDiv(number, 1024) = 10, cityHash64(number, 99) % 3,
+        cityHash64(number, 98) % 2),
     number % 97 = 13,
     reinterpret(substring(h1, 1, 8), 'Int64'), reinterpret(substring(h2, 1, 8), 'UInt64'),
     reinterpret(substring(h3, 1, 8), 'Decimal(18, 4)'), reinterpret(substring(h4, 1, 8), 'Decimal(18, 2)'),
@@ -42,7 +56,7 @@ SELECT
     reinterpret(h8 || h7 || h6 || h5, 'Decimal(153, 4)'), reinterpret(h4 || h3 || h2 || h1, 'Decimal(153, 4)'),
     reinterpret(h7, 'UUID'), reinterpret(h8, 'UUID'),
     CAST(h3 AS IPv6), CAST(h4 AS IPv6)
-FROM numbers(1000);
+FROM numbers(13000);
 
 SELECT 'Rows by condition', arraySort(groupArray((c, n))) FROM (SELECT c, count() AS n FROM t_if_wide GROUP BY c);
 SELECT 'Rows by runs', arraySort(groupArray((r, n))) FROM (SELECT r, count() AS n FROM t_if_wide GROUP BY r);

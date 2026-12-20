@@ -3,7 +3,6 @@
 #include <Columns/IColumn.h>
 #include <Common/PODArray.h>
 
-#include <algorithm>
 #include <bit>
 #include <cstring>
 #include <optional>
@@ -49,14 +48,25 @@ ALWAYS_INLINE void selectWideValue(T & res, bool condition, const T & value_true
 
 /// `out[i] = condition[i] ? src_true[i] : src_false[i]` for `rows` wide values. A constant source has one value.
 ///
-/// The rows are processed by 64. Where the condition is the same for all of them, the values are copied from one
-/// source and the other source is not read: a condition often holds for long runs of rows. The other rows are blended,
-/// see `selectWideValue`: it has no jump to mispredict, and it reads both sources in order, so the values that are taken
-/// from a source once in many rows are not cache misses.
+/// The rows are blended, see `selectWideValue`: there is no jump to mispredict, and both sources are read in order.
+/// The exception is the rows where a jump would be predicted and the values of one source would not be read:
+/// a condition often holds for long runs of rows. So the rows are processed in groups of 1024, and a group
+/// where the condition is the same for all the rows is copied from one source.
+///
+/// A group where one source is taken for a few rows depends on the size of the value. Values of 16 bytes are blended:
+/// reading the whole of the rare source in order is cheaper than the cache misses of its few values.
+/// For values of 32 and 64 bytes it is the opposite, so the group is copied from the frequent source,
+/// and the few other rows are copied over it one by one.
+///
+/// The decision is not made for a smaller unit: where groups of the two kinds alternate, a source is read
+/// in every other group, which is slower than reading all of it.
 template <IsWideFixedSizeValue T, bool true_is_const, bool false_is_const>
 void selectWideValues(T * out, const UInt8 * condition, const T * src_true, const T * src_false, size_t rows)
 {
     static constexpr size_t rows_in_chunk = 64;
+    static constexpr size_t chunks_in_group = 16;
+    static constexpr size_t rows_in_group = rows_in_chunk * chunks_in_group;
+    static constexpr size_t max_rows_to_copy_one_by_one = sizeof(T) >= 32 ? 16 : 0;
 
     auto blend = [&](size_t from, size_t to) ALWAYS_INLINE
     {
@@ -64,29 +74,52 @@ void selectWideValues(T * out, const UInt8 * condition, const T * src_true, cons
             selectWideValue(out[i], condition[i] != 0, src_true[true_is_const ? 0 : i], src_false[false_is_const ? 0 : i]);
     };
 
-    auto copy = [&](const T * src, bool is_const, size_t from) ALWAYS_INLINE
+    /// Copies a group from the source, and then the other rows from the other source.
+    /// The other rows are the ones with a set bit in `rows_true`, or with a clear bit if `other_rows_are_false`.
+    auto copy = [&](const T * src, bool is_const, const T * other_src, bool other_is_const, const UInt64 * rows_true, bool other_rows_are_false, size_t from)
+        ALWAYS_INLINE
     {
         if (is_const)
         {
-            const T value = *src;
-            std::fill_n(out + from, rows_in_chunk, value);
+            /// The constant is kept in a register: `std::fill_n` reads it from the memory for every row.
+            UInt64VectorType<sizeof(T) / sizeof(UInt64)> value;
+            SIMD::load(value, src);
+            for (size_t i = from; i < from + rows_in_group; ++i)
+                SIMD::store(&out[i], value);
         }
         else
-            memcpy(static_cast<void *>(out + from), src + from, rows_in_chunk * sizeof(T));
+            memcpy(static_cast<void *>(out + from), src + from, rows_in_group * sizeof(T));
+
+        for (size_t chunk = 0; chunk < chunks_in_group; ++chunk)
+        {
+            UInt64 other_rows = other_rows_are_false ? ~rows_true[chunk] : rows_true[chunk];
+            while (other_rows)
+            {
+                const size_t i = from + chunk * rows_in_chunk + std::countr_zero(other_rows);
+                out[i] = other_src[other_is_const ? 0 : i];
+                other_rows &= other_rows - 1;
+            }
+        }
     };
 
     size_t pos = 0;
-    for (; pos + rows_in_chunk <= rows; pos += rows_in_chunk)
+    for (; pos + rows_in_group <= rows; pos += rows_in_group)
     {
-        /// A bit for a non-zero byte.
-        const UInt64 chunk_mask = bytes64MaskToBits64Mask(condition + pos);
+        /// A bit for a row where the condition holds.
+        UInt64 rows_true[chunks_in_group];
+        size_t count_true = 0;
+        for (size_t chunk = 0; chunk < chunks_in_group; ++chunk)
+        {
+            rows_true[chunk] = bytes64MaskToBits64Mask(condition + pos + chunk * rows_in_chunk);
+            count_true += std::popcount(rows_true[chunk]);
+        }
 
-        if (chunk_mask == 0)
-            copy(src_false, false_is_const, pos);
-        else if (chunk_mask == ~0ULL)
-            copy(src_true, true_is_const, pos);
+        if (count_true <= max_rows_to_copy_one_by_one)
+            copy(src_false, false_is_const, src_true, true_is_const, rows_true, false, pos);
+        else if (rows_in_group - count_true <= max_rows_to_copy_one_by_one)
+            copy(src_true, true_is_const, src_false, false_is_const, rows_true, true, pos);
         else
-            blend(pos, pos + rows_in_chunk);
+            blend(pos, pos + rows_in_group);
     }
 
     blend(pos, rows);
