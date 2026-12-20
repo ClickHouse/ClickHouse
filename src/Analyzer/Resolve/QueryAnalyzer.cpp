@@ -9055,11 +9055,6 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
         node->removeAlias();
     }
 
-    /// A prefixed name inside an expression names no result column: like an unused duplicated alias, it is allowed.
-    std::unordered_map<std::string_view, size_t> prefixed_name_count;
-    for (const auto & prefixed : apply_prefixed_names)
-        ++prefixed_name_count[prefixed.name];
-
     /// Compared like the duplicated aliases above, except the root alias: a prefixed name is not an alias.
     /// The column sources are compared by identity: in `FROM t, t` the two instances of `t` give different columns.
     auto is_equal_without_root_alias = [&](const QueryTreeNodePtr & lhs, const QueryTreeNodePtr & rhs)
@@ -9100,18 +9095,19 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     std::unordered_set<std::string_view> checked_projection_names;
     for (size_t i = 0; i < apply_prefixed_names.size(); ++i)
     {
+        /// A prefixed name inside an expression names no result column: like an unused duplicated alias, it is allowed.
+        /// It can repeat an alias of a lambda body, which is not in this scope, so always allow renaming.
+        if (!is_projection_column[i])
+        {
+            has_unused_duplicated_aliases = true;
+            continue;
+        }
+
         const auto & prefixed = apply_prefixed_names[i];
         auto expression_alias_it = scope.aliases.alias_name_to_expression_node.find(prefixed.name);
         auto lambda_alias_it = scope.aliases.alias_name_to_lambda_node.find(prefixed.name);
         const bool has_explicit_alias = expression_alias_it != scope.aliases.alias_name_to_expression_node.end()
             || lambda_alias_it != scope.aliases.alias_name_to_lambda_node.end();
-
-        if (!is_projection_column[i])
-        {
-            if (has_explicit_alias || prefixed_name_count[prefixed.name] > 1)
-                has_unused_duplicated_aliases = true;
-            continue;
-        }
 
         if (has_explicit_alias)
         {

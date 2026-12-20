@@ -33,6 +33,12 @@ f_a
 (f_a)	(f_a)_1
 ('UInt8')	('1')
 (f_a)	(f_a)_1
+('1')	('UInt8')
+(f_a)	(f_a)_1
+('1')	('UInt8')
+arrayMap(lambda(tuple(y), (f_a)), [1])	arrayMap(lambda(tuple(y), (f_a)), [1])_1
+[('UInt8')]	[('1')]
+(f_a)	(f_a)_1
 ('UInt8')	('1')
 f_a
 1
