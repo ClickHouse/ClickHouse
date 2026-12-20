@@ -6222,6 +6222,15 @@ size_t ReadFromMergeTree::getNumStreamsWhenNothingToRead(const AnalysisResult & 
     return result.split_parts.numStreams();
 }
 
+static void checkReceivedRangesWithinPart(const String & part_name, const MarkRanges & ranges, size_t marks_count)
+{
+    for (const auto & range : ranges)
+        if (range.begin >= range.end || range.end > marks_count)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "Distributed read: mark range [{}, {}) of part {} is not within its {} marks",
+                range.begin, range.end, part_name, marks_count);
+}
+
 void ReadFromMergeTree::readDistributedReadTaskBuckets(const BuildQueryPipelineSettings & settings)
 {
     /// Read this task's lanes from this read's own bucket parameter, in the layout
@@ -6273,13 +6282,8 @@ void ReadFromMergeTree::readDistributedReadTaskBuckets(const BuildQueryPipelineS
         for (const auto & part_desc : bucket.marks)
         {
             auto it = marks_count_by_part.find(part_desc.info.getPartNameV1());
-            if (it == marks_count_by_part.end())
-                continue;
-            for (const auto & range : part_desc.ranges)
-                if (range.begin >= range.end || range.end > it->second)
-                    throw Exception(ErrorCodes::INCORRECT_DATA,
-                        "Distributed read: mark range [{}, {}) of part {} is not within its {} marks",
-                        range.begin, range.end, it->first, it->second);
+            if (it != marks_count_by_part.end())
+                checkReceivedRangesWithinPart(it->first, part_desc.ranges, it->second);
         }
 }
 
@@ -6345,6 +6349,66 @@ bool ReadFromMergeTree::pinPartsToReceivedMarks()
         task_part.ranges = std::move(it->second);
         task_parts->push_back(std::move(task_part));
         received_ranges.erase(it);
+    }
+
+    /// A part merged away after the coordinator's snapshot is Outdated here, but still holds the data the
+    /// coordinator selected. It is read with this snapshot's mutations, which are those the coordinator
+    /// applied to it if adding the part does not change the info they are selected by (`createStorageSnapshot`).
+    /// A part replaced by a mutation or by an applied patch has a lower data version and keeps the error.
+    if (!received_ranges.empty() && !storage_snapshot->metadata->hasUniqueKey())
+    {
+        MergeTreeData::DataPartsVector snapshot_data_parts;
+        snapshot_data_parts.reserve(prepared_parts->size());
+        size_t next_part_index = 0;
+        size_t next_part_offset = 0;
+        for (const auto & part : *prepared_parts)
+        {
+            snapshot_data_parts.push_back(part.data_part);
+            next_part_index = std::max(next_part_index, part.part_index_in_query + 1);
+            next_part_offset = std::max(next_part_offset, part.part_starting_offset_in_query + part.data_part->rows_count);
+        }
+        const auto snapshot_info = MergeTreeData::getPartsSnapshotInfo(snapshot_data_parts);
+
+        UnorderedMapWithMemoryTracking<String, MergeTreeData::DataPartPtr> outdated_parts;
+        for (const auto & bucket : distributed_read_task_buckets)
+            for (const auto & part_desc : bucket.marks)
+            {
+                const String part_name = part_desc.info.getPartNameV1();
+                if (!received_ranges.contains(part_name))
+                    continue;
+                auto [it, inserted] = outdated_parts.try_emplace(part_name);
+                if (inserted)
+                    it->second = data.getPartIfExists(part_desc.info, {MergeTreeData::DataPartState::Outdated});
+                if (it->second)
+                    checkReceivedRangesWithinPart(part_name, part_desc.ranges, it->second->index_granularity->getMarksCountWithoutFinal());
+            }
+
+        for (auto it = received_ranges.begin(); it != received_ranges.end();)
+        {
+            const auto & part = outdated_parts[it->first];
+            if (!part)
+            {
+                ++it;
+                continue;
+            }
+
+            auto min_data_version = snapshot_info.min_data_versions->find(part->info.getPartitionId());
+            if (part->getMetadataVersion() < snapshot_info.min_metadata_version
+                || min_data_version == snapshot_info.min_data_versions->end()
+                || part->info.getDataVersion() < min_data_version->second
+                || (part->hasLightweightDelete() && !snapshot_info.has_lightweight_delete_parts))
+                throw Exception(ErrorCodes::NO_SUCH_DATA_PART,
+                    "Distributed read: part {} selected by the coordinator is outdated on this replica and cannot be "
+                    "read as the coordinator read it (replaced by a mutation or an update); retry the query", it->first);
+
+            task_parts->emplace_back(part, nullptr, next_part_index++, next_part_offset, it->second, RangesInDataPartReadHints{});
+            next_part_offset += part->rows_count;
+            /// The worker's plan optimizations filtered the parts by virtual columns over the snapshot, which lacks
+            /// this part; the filter is still applied to its rows.
+            if (indexes && indexes->part_values)
+                indexes->part_values->insert(part->name);
+            it = received_ranges.erase(it);
+        }
     }
 
     if (!received_ranges.empty())
