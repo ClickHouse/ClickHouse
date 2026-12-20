@@ -3,12 +3,13 @@
 # no-fasttest: an encrypted disk requires USE_SSL
 # no-object-storage: the default disk must not contribute DirectorySync events
 # no-shared-merge-tree: custom disk
-# Random settings limits: fsync_metadata=(0, 0)
-# fsync_metadata=0: with it, CREATE TABLE in an Atomic database also syncs the metadata directory
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+
+# With `fsync_metadata`, CREATE TABLE in an Atomic database also syncs the metadata directory.
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --fsync_metadata 0"
 
 # Unique per run: a custom disk is cached under a name hashed from its definition, and nothing
 # evicts it, so a rerun against the same server with a fixed database would reuse the disk, create
