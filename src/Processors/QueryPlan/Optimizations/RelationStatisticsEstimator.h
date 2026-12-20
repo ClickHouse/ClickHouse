@@ -28,6 +28,9 @@ struct RelationStatsOptions
     /// Only `ColumnStats::avg_bytes` of `required_columns` is used, of a relation already estimated in this plan. A `MergeTree`
     /// read skips its condition columns and, under a throwing read limit, reuses that analysis; the estimated rows are meaningless.
     bool only_avg_bytes = false;
+    /// If false, a read without an analysis of its own is not analyzed here either: its statistics come from the parts
+    /// that partition pruning keeps.
+    bool analyze_reads = true;
 };
 
 /// Estimate the number of rows and per-column statistics of the relation produced by the subtree

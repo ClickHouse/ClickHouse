@@ -721,6 +721,12 @@ bool SerializationNullable::tryDeserializeTextQuoted(IColumn & column, ReadBuffe
 
 bool SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(DB::IColumn & nested_column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, const DB::SerializationPtr & nested_serialization, const IDataType * nested_type)
 {
+    if (istr.eof() || (*istr.position() != 'N' && *istr.position() != 'n'))
+    {
+        nested_serialization->deserializeTextQuoted(nested_column, istr, settings);
+        return true;
+    }
+
     bool is_null = false;
     deserializeTextQuotedImpl<void>(nested_column, istr, settings, nested_serialization, is_null, nested_type);
     return !is_null;
@@ -728,6 +734,9 @@ bool SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(DB::IColu
 
 bool SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextQuoted(DB::IColumn & nested_column, DB::ReadBuffer & istr, const DB::FormatSettings & settings, const DB::SerializationPtr & nested_serialization, const IDataType * nested_type)
 {
+    if (istr.eof() || (*istr.position() != 'N' && *istr.position() != 'n'))
+        return nested_serialization->tryDeserializeTextQuoted(nested_column, istr, settings);
+
     bool is_null = false;
     return deserializeTextQuotedImpl<bool>(nested_column, istr, settings, nested_serialization, is_null, nested_type);
 }
