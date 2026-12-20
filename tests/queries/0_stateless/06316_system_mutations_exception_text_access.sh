@@ -100,10 +100,20 @@ probe 'row policy' --user "${u_pol}"
 probe 'always true row policy' --user "${u_true}"
 probe 'SELECT' --user "${u_sel}"
 
-# A user none of the table's row policies is for: with `throw_on_unmatched_row_policies` the status rows stay.
-$CLICKHOUSE_CLIENT --user "${u_unm}" -q "
-    SELECT 'unmatched', table, latest_fail_error_code_name FROM system.mutations
-    WHERE database = '${CLICKHOUSE_DATABASE}' ORDER BY table"
-$CLICKHOUSE_CLIENT --user "${u_unm}" -q "
-    SELECT 'unmatched', table, countIf(type = 'MUTATE_PART') FROM system.replication_queue
-    WHERE database = '${CLICKHOUSE_DATABASE}' GROUP BY table"
+# A user none of the table's row policies is for: when `throw_on_unmatched_row_policies` refuses their reads of
+# the table, the message is empty; otherwise they read every row and see it. The status rows stay either way.
+for table in t t_r; do
+    out=$($CLICKHOUSE_CLIENT --user "${u_unm}" -q "SELECT count() FROM ${CLICKHOUSE_DATABASE}.${table}" 2>&1)
+    [[ "$out" == *ACCESS_DENIED* ]] && refused=1 || refused=0
+    $CLICKHOUSE_CLIENT --user "${u_unm}" --param_refused="${refused}" -q "
+        SELECT 'unmatched', table, latest_fail_error_code_name, (latest_fail_reason = '') = {refused:UInt8}
+        FROM system.mutations
+        WHERE database = '${CLICKHOUSE_DATABASE}' AND table = '${table}'"
+    if [ "${table}" = t_r ]; then
+        $CLICKHOUSE_CLIENT --user "${u_unm}" --param_refused="${refused}" -q "
+            SELECT 'unmatched', table, countIf(type = 'MUTATE_PART'), (countIf(last_exception != '') = 0) = {refused:UInt8}
+            FROM system.replication_queue
+            WHERE database = '${CLICKHOUSE_DATABASE}' AND table = '${table}'
+            GROUP BY table"
+    fi
+done
