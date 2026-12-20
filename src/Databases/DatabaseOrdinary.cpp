@@ -74,6 +74,7 @@ namespace ServerSetting
 {
     extern const ServerSettingsString default_replica_name;
     extern const ServerSettingsString default_replica_path;
+    extern const ServerSettingsBool migrate_tables_as_table_function_to_engine;
 }
 
 namespace ErrorCodes
@@ -576,6 +577,9 @@ void DatabaseOrdinary::loadTableFromMetadata(
         return;
     }
 
+    if (tryLoadTableWithMigratedDefinition(local_context, file_path, name, query, mode))
+        return;
+
     LOG_TRACE(log, "Loading table {}", name.getFullName());
 
     constexpr size_t max_tries = 3;
@@ -619,6 +623,96 @@ void DatabaseOrdinary::loadTableFromMetadata(
             throw;
         }
     }
+}
+
+bool DatabaseOrdinary::tryLoadTableWithMigratedDefinition(
+    ContextMutablePtr local_context,
+    const String & file_path,
+    const QualifiedTableName & name,
+    const ASTCreateQuery & query,
+    LoadingStrictnessLevel mode)
+{
+    if (!query.as_table_function || !local_context->getServerSettings()[ServerSetting::migrate_tables_as_table_function_to_engine])
+        return false;
+
+    /// A `Replicated` database shares its definitions through Keeper, and the server manages the tables of the `system` database.
+    if (getEngineName() == "Replicated" || name.database == DatabaseCatalog::SYSTEM_DATABASE)
+        return false;
+
+    auto db_disk = getDisk();
+    if (db_disk->isReadOnly())
+        return false;
+
+    const String table_name_for_logs = backQuote(name.database) + "." + backQuote(query.getTable());
+
+    ASTPtr migrated;
+    String table_name;
+    StoragePtr table;
+    try
+    {
+        migrated = InterpreterCreateQuery::tryRewriteStoredTableFunctionDefinition(query, local_context);
+        if (!migrated)
+        {
+            LOG_DEBUG(log, "Table {} is kept as written: its definition cannot be rewritten to a table engine", table_name_for_logs);
+            return false;
+        }
+
+        /// The table is created from the text that is stored, as the next load creates it.
+        const String statement = getObjectDefinitionFromCreateQuery(migrated);
+        ParserCreateQuery parser;
+        ASTPtr parsed_ast = parseQuery(
+            parser,
+            statement.data(),
+            statement.data() + statement.size(),
+            "rewritten definition of table " + table_name_for_logs,
+            0,
+            local_context->getSettingsRef()[Setting::max_parser_depth],
+            local_context->getSettingsRef()[Setting::max_parser_backtracks]);
+        auto & parsed = parsed_ast->as<ASTCreateQuery &>();
+        parsed.setDatabase(name.database);
+        parsed.setTable(query.getTable());
+        if (getObjectDefinitionFromCreateQuery(parsed_ast) != statement)
+        {
+            LOG_WARNING(
+                log, "Table {} is kept as written: its rewritten definition is not parsed back to the same definition",
+                table_name_for_logs);
+            return false;
+        }
+
+        auto created = createTableFromAST(parsed, name.database, getTableDataPath(query), local_context, mode);
+        table_name = std::move(created.first);
+        table = std::move(created.second);
+
+        const String tmp_file_path = file_path + ".tmp";
+        writeMetadataFile(
+            db_disk,
+            /*file_path=*/tmp_file_path,
+            /*content=*/statement,
+            /*fsync_metadata=*/getContext()->getSettingsRef()[Setting::fsync_metadata]);
+        db_disk->replaceFile(tmp_file_path, file_path);
+    }
+    catch (...)
+    {
+        /// The storage was neither attached nor started.
+        if (table)
+            table->flushAndShutdown();
+
+        tryLogCurrentException(
+            log,
+            fmt::format("Cannot rewrite the definition of table {} to its table engine, it is loaded as written", table_name_for_logs),
+            LogsLevel::warning);
+        return false;
+    }
+
+    attachTable(local_context, table_name, table, getTableDataPath(query));
+
+    LOG_INFO(
+        log,
+        "The definition of table {} is rewritten from `AS {}` to `{}`",
+        table_name_for_logs,
+        query.as_table_function->formatForLogging(),
+        migrated->as<const ASTCreateQuery &>().storage->formatForLogging());
+    return true;
 }
 
 /// These engines run their ingestion in a background job that only `startup` starts.

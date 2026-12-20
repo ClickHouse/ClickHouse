@@ -1,0 +1,3 @@
+<clickhouse>
+    <migrate_tables_as_table_function_to_engine>1</migrate_tables_as_table_function_to_engine>
+</clickhouse>

@@ -57,6 +57,7 @@ public:
     std::string getName() const override { return name; }
 
     ASTPtr getTableEngineDefinition(bool /*columns_inferred_from_this_call*/) const override;
+    bool canRewriteStoredDefinitionToTableEngine() const override { return has_database_argument; }
 
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
@@ -69,6 +70,8 @@ private:
     String source_database_name_or_regexp;
     String source_table_regexp;
     bool database_is_regexp = false;
+    /// Without a database argument the call reads the current database of each evaluation.
+    bool has_database_argument = false;
 };
 
 VectorWithMemoryTracking<size_t> TableFunctionMerge::skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr) const
@@ -119,6 +122,7 @@ void TableFunctionMerge::parseArguments(const ASTPtr & ast_function, ContextPtr 
     {
         auto [is_regexp, database_ast] = StorageMerge::evaluateDatabaseName(args[0], context);
 
+        has_database_argument = true;
         database_is_regexp = is_regexp;
 
         if (!is_regexp)

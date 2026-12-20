@@ -2224,6 +2224,8 @@ Since version 27.1, `CREATE TABLE ... AS view(SELECT ...)` creates a view, store
 
 The server setting `create_table_as_table_function_with_engine = false` keeps the old behavior.
 
+Tables created before are rewritten at startup if the server setting `migrate_tables_as_table_function_to_engine` is on (available since version 27.1).
+
 ### Create a table with a SELECT query {#from-select-query}
 
 ```sql

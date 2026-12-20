@@ -676,7 +676,31 @@ A copy `CREATE TABLE c AS t` of a table defined by `view` or by one of these fun
 
 If false, the query is stored as written.
 
-Tables created before are not changed and keep loading. Available since version 27.1.
+Tables created before keep loading; they are rewritten only with `migrate_tables_as_table_function_to_engine`. Available since version 27.1.
+)", 0) \
+    DECLARE(Bool, migrate_tables_as_table_function_to_engine, false, R"(
+If true, the server rewrites the stored definition of a table that was created as `CREATE TABLE t AS f(...)`. It does so when it loads the table at startup or with `ATTACH DATABASE`. The table becomes `CREATE TABLE t (columns) ENGINE = E(...)`, the form that a new query gets with `create_table_as_table_function_with_engine`.
+
+A column `TTL` and the codecs of subcolumns, which these table engines do not support, are removed from the column list, as in a copy `CREATE TABLE c AS t` of such a table.
+
+A rewritten definition stays rewritten when the setting is turned off.
+
+A definition stays as written if:
+- the table function has no table engine, or the call has a form that a new query also stores as written;
+- the table function is not `merge`, `null` or `generateRandom`;
+- a `merge` call has no database argument;
+- a `null` call has a structure argument;
+- the call states a structure that differs from the column list of the table;
+- an argument is an expression, such as `getMacro('replica')`, and not a value;
+- the server cannot create the table from the rewritten definition. It logs a warning.
+
+`url` and the object storage functions (`s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage`, `hdfs`) are not rewritten: their table engines read and write with the format settings of the server and of the table's `SETTINGS`, the function with those of the query.
+
+Tables of the `system` database, of a `Replicated` database and of a database on a read-only disk are not rewritten.
+
+An older server may not load a rewritten definition: `GenerateRandom` with a `NULL` seed needs version 27.1. Enable the setting only when every server that reads these definitions runs a version that loads them and no downgrade is planned.
+
+Available since version 27.1.
 )", 0) \
     DECLARE(UInt64, max_build_vector_similarity_index_thread_pool_size, 16, R"(
 The maximum number of threads to use for building vector indexes.

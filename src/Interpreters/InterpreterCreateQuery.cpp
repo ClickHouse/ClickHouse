@@ -2638,6 +2638,29 @@ bool InterpreterCreateQuery::isNewTableFromTableFunction(const ASTCreateQuery & 
         && getContext()->getServerSettings()[ServerSetting::create_table_as_table_function_with_engine];
 }
 
+bool InterpreterCreateQuery::setTableEngineOfTableFunction(
+    ASTCreateQuery & create, const TableFunctionPtr & table_function, bool columns_inferred_from_this_call,
+    ColumnsDescription * columns_to_clean)
+{
+    ASTPtr storage = table_function->getTableEngineDefinition(columns_inferred_from_this_call);
+    if (!storage)
+        return false;
+
+    /// The engine refuses a column `TTL` and subcolumn codecs; a copy `AS` a table or a structure argument may have them.
+    if (columns_to_clean)
+    {
+        columns_to_clean->clearColumnTTLs();
+        columns_to_clean->clearSubcolumnCodecs();
+        create.columns_list->setOrReplace(create.columns_list->columns, formatColumns(*columns_to_clean));
+        create.columns_list->setOrReplace(create.columns_list->codec_declarations, formatCodecDeclarations(*columns_to_clean));
+    }
+
+    create.reset(create.as_table_function);
+    create.set(create.storage, storage);
+    create.is_create_empty = false;
+    return true;
+}
+
 void InterpreterCreateQuery::rewriteTableFunctionToTableEngine(ASTCreateQuery & create, TableProperties & properties, LoadingStrictnessLevel mode) const
 {
     if (!isNewTableFromTableFunction(create, mode))
@@ -2647,24 +2670,51 @@ void InterpreterCreateQuery::rewriteTableFunctionToTableEngine(ASTCreateQuery & 
     auto table_function = TableFunctionFactory::instance().get(
         create.as_table_function->clone(), getContext(), /*is_replayed_definition=*/ false, /*creates_table=*/ true);
 
-    ASTPtr storage = table_function->getTableEngineDefinition(properties.columns_inferred_from_table_function);
-    if (!storage)
+    const bool clean_columns = properties.columns_copied_from_as_table || properties.columns_inferred_from_table_function;
+    if (!setTableEngineOfTableFunction(
+            create, table_function, properties.columns_inferred_from_table_function, clean_columns ? &properties.columns : nullptr))
         return;
 
-    /// The engine refuses a column `TTL` and subcolumn codecs; a copy `AS` a table or a structure argument may have them.
-    if (properties.columns_copied_from_as_table || properties.columns_inferred_from_table_function)
-    {
-        properties.columns.clearColumnTTLs();
-        properties.columns.clearSubcolumnCodecs();
-        create.columns_list->setOrReplace(create.columns_list->columns, formatColumns(properties.columns));
-        create.columns_list->setOrReplace(create.columns_list->codec_declarations, formatCodecDeclarations(properties.columns));
-    }
-
-    create.reset(create.as_table_function);
-    create.set(create.storage, storage);
-    create.is_create_empty = false;
-
     getContext()->checkAccess(AccessType::TABLE_ENGINE, create.storage->engine->name);
+}
+
+ASTPtr InterpreterCreateQuery::tryRewriteStoredTableFunctionDefinition(const ASTCreateQuery & stored, const ContextPtr & local_context)
+{
+    if (!stored.as_table_function || stored.storage)
+        return nullptr;
+
+    /// Without stored columns the structure would have to be read from the source of the function.
+    if (!stored.columns_list || !stored.columns_list->columns)
+        return nullptr;
+
+    /// The function is built as the load of the stored definition builds it; parsing may change the arguments of the copy.
+    ASTPtr parsed_call = stored.as_table_function->clone();
+    auto table_function = TableFunctionFactory::instance().get(
+        parsed_call, local_context, /*is_replayed_definition=*/ true, /*creates_table=*/ true);
+
+    if (!table_function->canRewriteStoredDefinitionToTableEngine() || !table_function->getUsedNamedCollectionName().empty())
+        return nullptr;
+
+    /// An argument that is still an expression gets a new value at each load, so the value of this load must not be stored.
+    ASTPtr evaluated_call = stored.as_table_function->clone();
+    table_function->evaluateArgumentsOfTableDefinition(evaluated_call->as<ASTFunction &>(), local_context);
+    const String stored_call = stored.as_table_function->formatWithSecretsOneLine();
+    if (parsed_call->formatWithSecretsOneLine() != stored_call || evaluated_call->formatWithSecretsOneLine() != stored_call)
+        return nullptr;
+
+    ColumnsDescription columns = getColumnsDescription(*stored.columns_list, local_context, LoadingStrictnessLevel::ATTACH);
+
+    /// A call that states another structure than the stored columns reads with its own structure, as in `ITableFunction::execute`.
+    const bool columns_inferred_from_this_call = !table_function->hasStaticStructure()
+        || columns == table_function->getActualTableStructure(local_context, /*is_insert_query=*/ false);
+
+    ASTPtr migrated = stored.clone();
+    if (!setTableEngineOfTableFunction(
+            migrated->as<ASTCreateQuery &>(), table_function, columns_inferred_from_this_call,
+            columns_inferred_from_this_call ? &columns : nullptr))
+        return nullptr;
+
+    return migrated;
 }
 
 void InterpreterCreateQuery::rewriteTableFunctionWithoutTableEngine(ASTCreateQuery & create) const

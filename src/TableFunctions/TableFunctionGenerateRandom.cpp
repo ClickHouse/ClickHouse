@@ -57,6 +57,7 @@ public:
     void setStructureHint(const ColumnsDescription & structure_hint_) override { structure_hint = structure_hint_; }
 
     ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
+    bool canRewriteStoredDefinitionToTableEngine() const override { return true; }
 
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;

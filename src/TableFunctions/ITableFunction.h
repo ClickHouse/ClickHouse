@@ -164,6 +164,10 @@ public:
     /// `columns_inferred_from_this_call`: the query has no column list, so the table's columns are the structure of this call.
     virtual ASTPtr getTableEngineDefinition(bool /*columns_inferred_from_this_call*/) const { return nullptr; }
 
+    /// True only if the table engine form of a stored `CREATE TABLE ... AS` this call reads and writes like the function form.
+    /// Then the server may replace the stored definition with `getTableEngineDefinition` when it loads the table.
+    virtual bool canRewriteStoredDefinitionToTableEngine() const { return false; }
+
     /// The function sets the expression of `INSERT INTO FUNCTION ... PARTITION BY`.
     /// Only the interpreter of `INSERT INTO FUNCTION` calls it.
     void setPartitionBy(const ASTPtr & partition_by_) { partition_by = partition_by_; }

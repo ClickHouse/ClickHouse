@@ -1,0 +1,62 @@
+--- read
+6
+168
+204
+213
+0
+--- loaded with the migration
+dict	Dictionary	CREATE DICTIONARY d.dict (`id` UInt64, `value` String) PRIMARY KEY id SOURCE(NULL()) LIFETIME(MIN 0 MAX 0) LAYOUT(FLAT())
+src_1	MergeTree	CREATE TABLE d.src_1 (`x` UInt8) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 8192
+src_2	MergeTree	CREATE TABLE d.src_2 (`x` UInt8) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 8192
+t_dict	Proxy	CREATE TABLE d.t_dict (`id` UInt64, `value` String) AS dictionary('d.dict')
+t_merge	Merge	CREATE TABLE d.t_merge (`x` UInt8) ENGINE = Merge('d', '^src')
+t_merge_bad	Proxy	CREATE TABLE d.t_merge_bad (`x` UInt8) AS merge('d', '^bad(')
+t_merge_one	Proxy	CREATE TABLE d.t_merge_one (`x` UInt8) AS merge('^src')
+t_null	Proxy	CREATE TABLE d.t_null (`x` UInt8) AS `null`('x UInt8')
+t_null_auto_expr	Proxy	CREATE TABLE d.t_null_auto_expr (`a` Int32) AS `null`(concat('au', 'to'))
+t_null_empty	Null	CREATE TABLE d.t_null_empty (`a` Int32) ENGINE = `Null`
+t_numbers	SystemNumbers	CREATE TABLE d.t_numbers (`number` UInt64) AS numbers(3)
+t_random	GenerateRandom	CREATE TABLE d.t_random (`x` UInt8) ENGINE = GenerateRandom(1, 10, 2)
+t_random_other	Proxy	CREATE TABLE d.t_random_other (`y` String) AS generateRandom('x UInt8', 1, 10, 2)
+t_remote	Proxy	CREATE TABLE d.t_remote (`dummy` UInt8) AS remote('127.0.0.2', 'system.one')
+t_remote_view	Proxy	CREATE TABLE d.t_remote_view (`dummy` UInt8) AS remote('127.0.0.2', view(SELECT 1 AS dummy))
+t_url	URL	CREATE TABLE d.t_url (`x` UInt8) AS url('http://localhost:1/a.csv', 'CSV', 'x UInt8')
+t_view	Proxy	CREATE TABLE d.t_view (`x` UInt64) AS view(SELECT number AS x FROM numbers(2))
+2
+3
+0
+CREATE TABLE d.t_merge
+(
+    `x` UInt8
+)
+ENGINE = Merge('d', '^src')
+--- read
+6
+168
+204
+213
+0
+--- loaded without the migration
+dict	Dictionary	CREATE DICTIONARY d.dict (`id` UInt64, `value` String) PRIMARY KEY id SOURCE(NULL()) LIFETIME(MIN 0 MAX 0) LAYOUT(FLAT())
+src_1	MergeTree	CREATE TABLE d.src_1 (`x` UInt8) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 8192
+src_2	MergeTree	CREATE TABLE d.src_2 (`x` UInt8) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 8192
+t_dict	Proxy	CREATE TABLE d.t_dict (`id` UInt64, `value` String) AS dictionary('d.dict')
+t_merge	Merge	CREATE TABLE d.t_merge (`x` UInt8) ENGINE = Merge('d', '^src')
+t_merge_bad	Proxy	CREATE TABLE d.t_merge_bad (`x` UInt8) AS merge('d', '^bad(')
+t_merge_one	Proxy	CREATE TABLE d.t_merge_one (`x` UInt8) AS merge('^src')
+t_null	Proxy	CREATE TABLE d.t_null (`x` UInt8) AS `null`('x UInt8')
+t_null_auto_expr	Proxy	CREATE TABLE d.t_null_auto_expr (`a` Int32) AS `null`(concat('au', 'to'))
+t_null_empty	Null	CREATE TABLE d.t_null_empty (`a` Int32) ENGINE = `Null`
+t_numbers	SystemNumbers	CREATE TABLE d.t_numbers (`number` UInt64) AS numbers(3)
+t_random	GenerateRandom	CREATE TABLE d.t_random (`x` UInt8) ENGINE = GenerateRandom(1, 10, 2)
+t_random_other	Proxy	CREATE TABLE d.t_random_other (`y` String) AS generateRandom('x UInt8', 1, 10, 2)
+t_remote	Proxy	CREATE TABLE d.t_remote (`dummy` UInt8) AS remote('127.0.0.2', 'system.one')
+t_remote_view	Proxy	CREATE TABLE d.t_remote_view (`dummy` UInt8) AS remote('127.0.0.2', view(SELECT 1 AS dummy))
+t_url	URL	CREATE TABLE d.t_url (`x` UInt8) AS url('http://localhost:1/a.csv', 'CSV', 'x UInt8')
+t_view	Proxy	CREATE TABLE d.t_view (`x` UInt64) AS view(SELECT number AS x FROM numbers(2))
+--- read
+6
+168
+204
+213
+0
