@@ -164,7 +164,7 @@ ColumnsDescription StorageSystemScheduler::getColumnsDescription()
         {"pending", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "For `allocation_queue` nodes only. The current number of pending resource allocations in this node."
         },
-        {"scheduler", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()),
+        {"scheduler", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()),
             "For `request_queue` nodes only. Effective leaf scheduling algorithm (`fifo`, `fair`, `las` or `priority`), corresponding to the workload `scheduler` setting."
         },
     };
