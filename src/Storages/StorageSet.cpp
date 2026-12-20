@@ -1,7 +1,6 @@
 #include <base/pathToString.h>
 #include <filesystem>
 #include <optional>
-#include <unordered_set>
 #include <Access/Common/AccessFlags.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Compression/CompressedReadBuffer.h>
@@ -27,6 +26,8 @@
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
@@ -254,8 +255,8 @@ void StorageSet::checkNoRowPolicy(const ContextPtr & context) const
 
 std::shared_ptr<StorageSet> getSetStorageFromTable(const StoragePtr & storage, const ContextPtr & context)
 {
-    std::vector<StorageID> alias_ids;
-    std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
+    VectorWithMemoryTracking<StorageID> alias_ids;
+    UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
     StoragePtr current = storage;
 
     while (current)
