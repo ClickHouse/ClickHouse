@@ -242,7 +242,9 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
             replaceStorageInQueryTree(query_tree, subquery_context, storage);
         auto interpreter = std::make_unique<InterpreterSelectQueryAnalyzer>(query_tree, subquery_context, options);
 
-        auto wrap_with_nullable_or_tuple = [](Block & block)
+        const auto & display_names = query_node ? query_node->getProjectionColumnDisplayNames() : union_node->getProjectionColumnDisplayNames();
+
+        auto wrap_with_nullable_or_tuple = [&display_names](Block & block)
         {
             block = materializeBlock(block);
             if (block.columns() == 1)
@@ -258,6 +260,11 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
                 }
             } else
             {
+                /// Tuple element names come from the display names, not from the internal unique names of duplicate columns.
+                if (display_names.size() == block.columns())
+                    for (size_t i = 0; i < display_names.size(); ++i)
+                        block.getByPosition(i).name = display_names[i];
+
                 /** Make unique column names for tuple.
                 *
                 * Example: SELECT (SELECT 2 AS x, x)

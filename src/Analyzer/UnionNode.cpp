@@ -276,6 +276,7 @@ bool UnionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
         && recursive_cte_key_columns == rhs_typed.recursive_cte_key_columns
         && cte_name == rhs_typed.cte_name
         && union_mode == rhs_typed.union_mode
+        && projection_column_display_names == rhs_typed.projection_column_display_names
         && settings_changes == rhs_typed.settings_changes
         && default_settings == rhs_typed.default_settings
         && query_parameters == rhs_typed.query_parameters;
@@ -306,6 +307,16 @@ void UnionNode::updateTreeHashImpl(HashState & state, CompareOptions) const
     state.update(cte_name);
 
     state.update(static_cast<size_t>(union_mode));
+
+    if (!projection_column_display_names.empty())
+    {
+        state.update(projection_column_display_names.size());
+        for (const auto & display_name : projection_column_display_names)
+        {
+            state.update(display_name.size());
+            state.update(display_name);
+        }
+    }
 
     state.update(settings_changes.size());
     for (const auto & change : settings_changes)

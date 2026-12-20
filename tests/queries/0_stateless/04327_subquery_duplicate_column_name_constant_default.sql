@@ -228,3 +228,15 @@ SELECT * FROM (SELECT * FROM (SELECT materialize(1) AS x) ALL LEFT JOIN (SELECT 
 
 -- A correlated union subquery whose first branch repeats a name.
 SELECT o.number, (SELECT max(number) FROM ((SELECT number, o.number FROM numbers(10, 1)) UNION ALL (SELECT 20, o.number))) FROM numbers(2) AS o ORDER BY 1 SETTINGS allow_correlated_subqueries = 1;
+
+-- The tuple of a scalar subquery names its elements as without the renaming of duplicate columns.
+SELECT (SELECT 7 AS q, * FROM (SELECT materialize(0) AS q, 9 AS q_1)).q_1;
+SELECT (SELECT 1 AS a, 2 AS b, * FROM (SELECT materialize(3) AS a, materialize(4) AS b)).b_2;
+SELECT (SELECT 7 AS q, * FROM (SELECT materialize(0) AS q, 9 AS q_1) UNION DISTINCT SELECT 7, 0, 9).q_1;
+SELECT toTypeName((SELECT 7 AS q, * FROM (SELECT materialize(0) AS q, 9 AS q_1))) SETTINGS print_pretty_type_names = 0;
+DESCRIBE (SELECT (SELECT 1 AS a, 2 AS b, * FROM (SELECT materialize(3) AS a, materialize(4) AS b)) AS t) SETTINGS print_pretty_type_names = 0;
+
+-- Scalar subqueries that differ only in the display names of their columns are different scalars.
+SELECT (SELECT 7, * FROM (SELECT materialize(0) AS `7`, materialize(9) AS `7_1`)).`7_1_2`, (SELECT 7, `7` AS `7_2`, `7_1` FROM (SELECT materialize(0) AS `7`, materialize(9) AS `7_1`)).`7_2`;
+SELECT (SELECT 7, `7` AS `7_2`, `7_1` FROM (SELECT materialize(0) AS `7`, materialize(9) AS `7_1`)).`7_2`, (SELECT 7, * FROM (SELECT materialize(0) AS `7`, materialize(9) AS `7_1`)).`7_1_2`;
+SELECT toTypeName((SELECT 7, * FROM (SELECT materialize(0) AS `7`, materialize(9) AS `7_1`) UNION DISTINCT SELECT 7, 0, 9)), toTypeName((SELECT 7, `7` AS `7_2`, `7_1` FROM (SELECT materialize(0) AS `7`, materialize(9) AS `7_1`) UNION DISTINCT SELECT 7, 0, 9)) SETTINGS print_pretty_type_names = 0;

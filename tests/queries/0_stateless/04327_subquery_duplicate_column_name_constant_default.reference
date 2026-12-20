@@ -118,3 +118,11 @@ q_1	UInt8
 1	0
 0	20
 1	20
+0
+4
+0
+Tuple(q UInt8, q_1 UInt8, q_1_2 UInt8)
+t	Tuple(a UInt8, b UInt8, a_1 UInt8, b_2 UInt8)					
+9	0
+0	9
+Tuple(`7` UInt8, `7_1` UInt8, `7_1_2` UInt8)	Tuple(`7` UInt8, `7_2` UInt8, `7_1` UInt8)

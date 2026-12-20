@@ -420,6 +420,7 @@ bool QueryNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions options) 
         is_shuffle == rhs_typed.is_shuffle &&
         is_limit_after_all == rhs_typed.is_limit_after_all &&
         projection_columns == rhs_typed.projection_columns &&
+        projection_column_display_names == rhs_typed.projection_column_display_names &&
         settings_changes == rhs_typed.settings_changes &&
         default_settings == rhs_typed.default_settings &&
         query_parameters == rhs_typed.query_parameters;
@@ -449,6 +450,16 @@ void QueryNode::updateTreeHashImpl(HashState & state, CompareOptions options) co
         state.update(projection_column.name);
 
         projection_column.type->updateHash(state);
+    }
+
+    if (!projection_column_display_names.empty())
+    {
+        state.update(projection_column_display_names.size());
+        for (const auto & display_name : projection_column_display_names)
+        {
+            state.update(display_name.size());
+            state.update(display_name);
+        }
     }
 
     for (const auto & projection_alias : projection_aliases_to_override)
