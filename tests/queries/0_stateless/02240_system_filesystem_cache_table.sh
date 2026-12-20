@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Tags: long, no-fasttest, no-parallel, no-object-storage, no-random-settings
+# Tags: long, no-fasttest, no-parallel, no-object-storage, no-random-settings, no-flaky-check
+# Tag no-flaky-check -- the queries to system.filesystem_cache are too slow there: they read the caches filled by the other
+# tests of the check, and the test does not fit into the timeout with sanitizers
+# min_bytes_for_full_part_storage = 0: the test checks the file segments of the separate files of a part,
+# and on object storage a small part is in packed storage by default.
 
 set -e
 
@@ -18,7 +22,7 @@ for disk in 's3_disk' 'local_disk' 'azure'; do
         CREATE TABLE test_02240_storage_policy (key UInt32, value String)
         Engine=MergeTree()
         ORDER BY key
-        SETTINGS disk=disk(type='cache', path='$cache_path', disk='$disk', max_size=10_000_000_000, cache_on_write_operations=1), min_bytes_for_wide_part = 1000000, compress_marks=false, compress_primary_key=false, serialization_info_version='basic'
+        SETTINGS disk=disk(type='cache', path='$cache_path', disk='$disk', max_size=10_000_000_000, cache_on_write_operations=1), min_bytes_for_wide_part = 1000000, min_bytes_for_full_part_storage = 0, compress_marks=false, compress_primary_key=false, serialization_info_version='basic'
     "
     cache_name=$($CLICKHOUSE_CLIENT -q "SELECT name FROM system.disks WHERE cache_path LIKE '%$cache_path'")
 
