@@ -3,7 +3,10 @@
 #include <memory>
 #include <optional>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/TableFunctionNode.h>
+#include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
+#include <Analyzer/Utils.h>
 #include <Analyzer/createUniqueAliasesIfNecessary.h>
 #include <base/scope_guard.h>
 #include <Columns/ColumnConst.h>
@@ -30,6 +33,8 @@
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/stripQuerySettings.h>
 #include <Planner/Utils.h>
+#include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/ParallelReplicasLocalPlan.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -49,6 +54,7 @@
 #include <Storages/Distributed/DistributedSettings.h>
 #include <Storages/MergeTree/ParallelReplicasReadingCoordinator.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Storages/buildQueryTreeForShard.h>
 #include <Storages/getStructureOfRemoteTable.h>
@@ -84,6 +90,8 @@ namespace Setting
     extern const SettingsSeconds max_execution_time;
     extern const SettingsSeconds max_execution_time_leaf;
     extern const SettingsUInt64 max_memory_usage_for_user;
+    extern const SettingsUInt64 max_result_bytes;
+    extern const SettingsUInt64 max_result_rows;
     extern const SettingsUInt64 max_skip_unavailable_shards_num;
     extern const SettingsFloat max_skip_unavailable_shards_ratio;
     extern const SettingsMaxThreads max_threads;
@@ -472,6 +480,13 @@ static ContextMutablePtr updateSettingsAndClientInfoForCluster(const Cluster & c
     /// Strip the initiator-only settings (query-shaping and result-serialisation) so the
     /// inter-server `Settings` packet does not carry them; see `stripInitiatorOnlySettings`.
     stripInitiatorOnlySettings(new_settings);
+
+    /// Limits on the result apply only to the final result, which is produced on the initiator.
+    /// A shard may run the query up to `Complete` (e.g. for `INSERT SELECT`), and would apply them to its partial result.
+    new_settings[Setting::max_result_rows] = 0;
+    new_settings[Setting::max_result_bytes] = 0;
+    new_settings[Setting::max_result_rows].changed = false;
+    new_settings[Setting::max_result_bytes].changed = false;
 
     new_settings[Setting::run_query_in_background] = false;
 
@@ -1249,7 +1264,7 @@ void executeQueryWithParallelReplicas(
             /// A null plan means the coordinated read could not be marked in it; fall back to sending the
             /// query text, which every replica plans for itself (see `createRemotePlanForParallelReplicas`).
             if (remote_query_plan)
-                remote_query_plan->ensureSerialized(DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+                remote_query_plan->ensureSerialized();
         }
 
         /// The subquery carries its own SETTINGS (shipped to remote replicas via the AST). Pass its
@@ -1602,52 +1617,75 @@ bool isSuitableForInsertSelectWithParallelReplicas(const ASTPtr & select, const 
     SCOPE_EXIT({ in_insert_select_suitability_probe = false; });
 
     InterpreterSelectQueryAnalyzer interpreter(select, context, select_query_options);
+
+    /// A replica executing the shipped INSERT does not read a view in coordination with the others, so each would insert
+    /// all the rows of the view: https://github.com/ClickHouse/ClickHouse/issues/121735. The plan does not show it, the
+    /// read under the view looks like any other read with parallel replicas. A shipped plan would let the replicas read a
+    /// view in coordination: https://github.com/ClickHouse/ClickHouse/issues/141050. A view can also be read through a
+    /// wrapper, e.g. an `Alias` or a table created `AS view(...)`, so only `MergeTree` tables are accepted (an `Alias`
+    /// reports the engine of its target table). A materialized view is read from its target table.
+    if (const auto * query_node = interpreter.getQueryTree()->as<QueryNode>())
+    {
+        for (const auto & table_expression : extractTableExpressions(query_node->getJoinTreeNodeTyped()))
+        {
+            StoragePtr storage;
+            if (const auto * table_node = table_expression->as<TableNode>())
+                storage = table_node->getStorage();
+            else if (const auto * table_function_node = table_expression->as<TableFunctionNode>())
+                storage = table_function_node->getStorage();
+
+            if (const auto * materialized_view = typeid_cast<const StorageMaterializedView *>(storage.get()))
+                storage = materialized_view->tryGetTargetTable();
+
+            if (!storage || !storage->isMergeTree())
+                return false;
+        }
+    }
+
     auto & plan = interpreter.getQueryPlan();
 
     /// Only the query-based step is looked for. The caller pins `parallel_replicas_plan_based` off
     /// (`InterpreterInsertQuery::buildInsertSelectPipelineParallelReplicas`), and what is decided here is
     /// whether the followers - which never run the plan-based implementation - can read this SELECT in a
     /// coordinated way, so `ReadFromParallelReplicasStep` is not the right thing to look for either.
-    auto is_reading_with_parallel_replicas = [](const QueryPlan::Node * node) -> bool
+    /// Every replica runs the whole INSERT SELECT on its share of the data, so the result of the SELECT must be the union of
+    /// the results for the shares: every path from the root must end in a read with parallel replicas (from the other
+    /// replicas, or the initiator's own share with the local plan) and may only compute expressions, filter rows, and unite
+    /// streams. A step that combines rows read by different replicas, e.g. the merge of an aggregation in a view, even in
+    /// one branch of a `UNION ALL`, would be executed on each replica separately, and each would insert its own result.
+    /// Only one read can be coordinated: with two, e.g. the branches of a `UNION ALL` in a view, every replica would read
+    /// all the data of both.
+    size_t remote_reads = 0;
+    std::vector<const QueryPlan::Node *> stack{plan.getRootNode()};
+    while (!stack.empty())
     {
-        struct Frame
+        const auto * node = stack.back();
+        stack.pop_back();
+
+        const auto * step = node->step.get();
+        if (node->children.empty())
         {
-            const QueryPlan::Node * node = nullptr;
-            size_t next_child = 0;
-        };
-
-        using Stack = std::vector<Frame>;
-
-        Stack stack;
-        stack.push_back(Frame{.node = node});
-
-        while (!stack.empty())
-        {
-            auto & frame = stack.back();
-
-            if (frame.node->children.empty())
+            if (typeid_cast<const ReadFromParallelRemoteReplicasStep *>(step))
             {
-                const auto * step = frame.node->step.get();
-                if (typeid_cast<const ReadFromParallelRemoteReplicasStep *>(step))
-                    return true;
-            }
-
-            /// Traverse all children first.
-            if (frame.next_child < frame.node->children.size())
-            {
-                auto next_frame = Frame{.node = frame.node->children[frame.next_child]};
-                ++frame.next_child;
-                stack.push_back(next_frame);
+                ++remote_reads;
                 continue;
             }
 
-            stack.pop_back();
+            const auto * read_from_merge_tree = typeid_cast<const ReadFromMergeTree *>(step);
+            const bool reads_local_share = typeid_cast<const ReadFromLocalParallelReplicaStep *>(step)
+                || (read_from_merge_tree && read_from_merge_tree->isParallelReadingFromReplicas());
+            if (!reads_local_share)
+                return false;
+            continue;
         }
 
-        return false;
-    };
+        if (!typeid_cast<const ExpressionStep *>(step) && !typeid_cast<const FilterStep *>(step) && !typeid_cast<const UnionStep *>(step))
+            return false;
 
-    return is_reading_with_parallel_replicas(plan.getRootNode());
+        stack.insert(stack.end(), node->children.begin(), node->children.end());
+    }
+
+    return remote_reads == 1;
 }
 
 /// find and remove ReadFromParallelRemoteReplicasStep in query plan,

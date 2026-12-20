@@ -2,6 +2,7 @@
 
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Functions/IFunction.h>
 #include <Functions/TimeSeries/TimeSeriesTagsFunctionHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ContextTimeSeriesTagsCollector.h>
@@ -18,6 +19,7 @@ namespace ErrorCodes
 /// Function timeSeriesGroupToSamplingKey(group) returns a stable UInt64 hash derived from the tags
 /// of a specified group. The value is intended as a deterministic sort key for sampling operations
 /// like `limitk` and `limit_ratio`, where Prometheus requires a "deterministic pseudo-random" order.
+/// Function timeSeriesTagsToSamplingKey(tags) returns the same hash for the tags themselves.
 class FunctionTimeSeriesGroupToSamplingKey final : public IFunction
 {
 public:
@@ -86,11 +88,13 @@ Returns a stable `UInt64` sampling key derived from the tags of a specified grou
 
 The value is deterministic: identical input tags always produce the same key.
 It's intended as a sort key for sampling operators like `limitk` and `limit_ratio`.
+
+The function [timeSeriesTagsToSamplingKey](/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToSamplingKey) returns the same sampling key for the tags themselves.
     )";
     FunctionDocumentation::Syntax syntax = "timeSeriesGroupToSamplingKey(group)";
-    FunctionDocumentation::Arguments arguments = {{"group", "A group of tags.", {"UInt64"}}};
+    FunctionDocumentation::Arguments arguments = {{"group", "A group of tags, see [timeSeriesTagsToGroup](/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup).", {"UInt64"}}};
     FunctionDocumentation::ReturnedValue returned_value = {
-        "A stable `UInt64` hash derived from the tags associated with the group.",
+        "A stable `UInt64` hash derived from the tags of the group.",
         {"UInt64"}
     };
     FunctionDocumentation::Examples examples = {
