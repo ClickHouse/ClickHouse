@@ -3799,11 +3799,9 @@ void StorageReplicatedMergeTree::executeClonePartFromShard(const LogEntry & entr
         part = get_part();
         // The fetched part is valuable and should not be cleaned like a temp part.
         part->is_temp = false;
-        /// Unlike the user FETCH path, this rename intentionally replaces an existing directory:
-        /// a CLONE_PART_FROM_SHARD entry that published the part and then failed to be
-        /// acknowledged is re-executed, and there is no "already in detached" early return here,
-        /// so a refusing rename would fail forever on this entry's own leftover and stall the
-        /// MOVE PARTITION TO SHARD orchestrator before DESTINATION_ATTACH.
+        /// Keeps replacing an existing directory: a re-executed CLONE_PART_FROM_SHARD entry has no
+        /// "already in detached" early return, so refusing would fail forever on its own leftover
+        /// and stall MOVE PARTITION TO SHARD before DESTINATION_ATTACH.
         part->renameTo(pathToGenericString(fs::path(DETACHED_DIR_NAME) / entry.new_part_name), true);
 
         LOG_INFO(log, "Cloned part {} to detached directory", part->name);
@@ -6022,11 +6020,9 @@ bool StorageReplicatedMergeTree::fetchPart(
         }
         else
         {
-            /// Publishing a fetched part onto its canonical `detached/` name must not destroy a
-            /// directory somebody else owns. `ALTER TABLE ... DETACH` claims that name under
-            /// `lockParts` (see `executeDropRange` -> `removePartsInRangeFromWorkingSetAndGet...`),
-            /// so taking the same lock here makes the two mutually exclusive. Keep the region
-            /// down to the check and the rename: no download and no ZooKeeper access under it.
+            /// `ALTER TABLE ... DETACH` claims the canonical `detached/` name under `lockParts`, so the
+            /// check and the rename below hold it too and never replace a directory somebody else owns.
+            /// Keep this region small: no download and no ZooKeeper access under the lock.
             FailPointInjection::pauseFailPoint(FailPoints::rmt_fetch_pause_before_publish_to_detached);
 
             auto data_parts_lock = lockParts();
