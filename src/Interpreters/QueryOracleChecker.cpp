@@ -578,7 +578,7 @@ bool hasArrayJoin(const ASTSelectQuery & select)
 /// correctly detects this divergence but the divergence is allowed, so we
 /// must skip these queries (issue #105743).
 /// Scan every slot of an ASTSelectQuery that can host a window function:
-/// SELECT list, QUALIFY clause, named WINDOW definitions, and the FROM clause.
+/// SELECT list, `WITH` clause, QUALIFY clause, named WINDOW definitions, and the FROM clause.
 /// The bare `hasWindowFunctionWithoutOrderBy(select.select())` we used previously
 /// missed `QUALIFY row_number() OVER () = 1` and `WINDOW w AS (...)` cases, and
 /// scanning only the top-level SELECT list missed a window hidden in a FROM
@@ -1454,6 +1454,15 @@ void scanAggregatesSafe(const ASTPtr & ast, SafeAggregateScan & out)
     forEachChild(ast, [&](const ASTPtr & child) { scanAggregatesSafe(child, out); });
 }
 
+/// The SELECT list may reference any `WITH` alias, so its aggregates and window functions count as the query's.
+SafeAggregateScan scanSelectListAndWith(const ASTSelectQuery & select)
+{
+    SafeAggregateScan data;
+    scanAggregatesSafe(select.with(), data);
+    scanAggregatesSafe(select.select(), data);
+    return data;
+}
+
 }
 
 
@@ -1524,14 +1533,9 @@ bool QueryOracleChecker::isSafeForOracle(const ASTSelectQuery & select, GateRela
         return false;
 
     /// Window functions are never safe for oracle testing (relaxable for task 03's ordered-window
-    /// oracle, which applies its own allowlist on top).
-    if (!hasRelax(relax, GateRelax::AllowWindow) && select.select())
-    {
-        SafeAggregateScan data;
-        scanAggregatesSafe(select.select(), data);
-        if (!data.window_functions.empty())
-            return false;
-    }
+    /// oracle, which applies its own allowlist on top). The SELECT list may reference a `WITH` alias.
+    if (!hasRelax(relax, GateRelax::AllowWindow) && !scanSelectListAndWith(select).window_functions.empty())
+        return false;
 
     return true;
 }
@@ -1539,11 +1543,7 @@ bool QueryOracleChecker::isSafeForOracle(const ASTSelectQuery & select, GateRela
 
 bool QueryOracleChecker::hasAggregates(const ASTSelectQuery & select)
 {
-    if (!select.select())
-        return false;
-    SafeAggregateScan data;
-    scanAggregatesSafe(select.select(), data);
-    return !data.aggregates.empty();
+    return !scanSelectListAndWith(select).aggregates.empty();
 }
 
 
@@ -1892,13 +1892,8 @@ bool QueryOracleChecker::checkTLPDistinct(const ASTSelectQuery & select, const C
         return false;
 
     /// Window functions are never safe for oracle testing.
-    if (select.select())
-    {
-        SafeAggregateScan data;
-        scanAggregatesSafe(select.select(), data);
-        if (!data.window_functions.empty())
-            return false;
-    }
+    if (!scanSelectListAndWith(select).window_functions.empty())
+        return false;
 
     if (hasNonDeterministicFunctions(select.clone(), context))
         return false;
@@ -2864,12 +2859,8 @@ bool QueryOracleChecker::checkDistinctViaGroupBy(const ASTSelectQuery & select, 
         return false;
     if (referencesNonDeterministicDatabase(select))
         return false;
-    {
-        SafeAggregateScan data;
-        scanAggregatesSafe(select.select(), data);
-        if (!data.window_functions.empty())
-            return false;
-    }
+    if (!scanSelectListAndWith(select).window_functions.empty())
+        return false;
     if (hasNonDeterministicFunctions(select.clone(), context))
         return false;
 
