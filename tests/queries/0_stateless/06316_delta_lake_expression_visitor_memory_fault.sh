@@ -68,4 +68,11 @@ grep -c 'in list by id' "$DIR/stderr"
 # Some faults (about 20 of 100 reads) must hit a visitor callback, or the check above proves nothing.
 grep -c -m1 'visitorImpl.*fault injected' "$DIR/stderr"
 
+# A failure while delta-kernel creates an expression list must not unwind into delta-kernel (it aborts the process).
+$CLICKHOUSE_LOCAL --ignore-error --send_logs_level=error --query "
+    SYSTEM ENABLE FAILPOINT delta_kernel_fail_expression_visitor_make_list;
+    SELECT count() FROM deltaLakeLocal('$DIR/t') FORMAT Null;
+    SELECT 'alive after makeNewList failure';" 2> "$DIR/stderr_make_list" < /dev/null
+grep -c -m1 'Injecting fault for makeNewList' "$DIR/stderr_make_list"
+
 rm -rf "$DIR"

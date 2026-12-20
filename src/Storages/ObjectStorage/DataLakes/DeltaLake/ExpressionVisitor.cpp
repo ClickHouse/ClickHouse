@@ -25,6 +25,7 @@
 #include <Processors/Chunk.h>
 
 #include <Common/DateLUTImpl.h>
+#include <Common/FailPoint.h>
 #include <Common/LocalDate.h>
 #include <Common/logger_useful.h>
 #include <Columns/ColumnConst.h>
@@ -44,6 +45,12 @@ namespace DB::ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
+    extern const int FAULT_INJECTED;
+}
+
+namespace DB::FailPoints
+{
+    extern const char delta_kernel_fail_expression_visitor_make_list[];
 }
 
 namespace DeltaLake
@@ -241,6 +248,11 @@ public:
     /// Create a new node list and return its id.
     size_t makeNewList(size_t capacity_hint)
     {
+        fiu_do_on(DB::FailPoints::delta_kernel_fail_expression_visitor_make_list,
+        {
+            throw DB::Exception(DB::ErrorCodes::FAULT_INJECTED, "Injecting fault for makeNewList");
+        });
+
         size_t id = list_counter++;
         auto [it, inserted] = node_lists.emplace(id, DB::ActionsDAG::NodeRawConstPtrs{});
         chassert(inserted);
