@@ -264,20 +264,20 @@ Além disso, há argumentos para cada variável de configuração do ClickHouse 
 
 ### Arquivos de configuração {#configuration-files}
 
-O `clickhouse-local` não utiliza a configuração de um servidor ClickHouse instalado no mesmo
-host — ele procura seu próprio arquivo de configuração principal e usa o primeiro dos seguintes que existir:
+Quando você passa `--config-file`, o `clickhouse-local` usa esse caminho e encerra com um erro se o arquivo não existir.
 
-1. o caminho passado com `--config-file`;
-2. `./config.xml`, `./config.yaml` ou `./config.yml`;
-3. `./clickhouse-local.xml`, `./clickhouse-local.yaml` ou `./clickhouse-local.yml`;
-4. `~/.clickhouse-local/config.xml`, `~/.clickhouse-local/config.yaml` ou `~/.clickhouse-local/config.yml`;
-5. `/etc/clickhouse-local/config.xml`, `/etc/clickhouse-local/config.yaml` ou `/etc/clickhouse-local/config.yml`.
+Quando você omite `--config-file`, o `clickhouse-local` usa o primeiro arquivo de configuração que encontrar, nesta ordem:
+
+1. `./config.xml`, `./config.yaml` ou `./config.yml`
+2. `./clickhouse-local.xml`, `./clickhouse-local.yaml` ou `./clickhouse-local.yml`
+3. `~/.clickhouse-local/config.xml`, `~/.clickhouse-local/config.yaml` ou `~/.clickhouse-local/config.yml`
+4. `/etc/clickhouse-local/config.xml`, `/etc/clickhouse-local/config.yaml` ou `/etc/clickhouse-local/config.yml`
 
 Assim como no `clickhouse-server`, os arquivos `.xml`, `.yaml`, `.yml` e `.conf` dos diretórios
-de merge situados junto ao arquivo de configuração principal são mesclados a ele: `config.d` e `conf.d` para
+de mesclagem situados junto ao arquivo de configuração principal são mesclados a ele: `config.d` e `conf.d` para
 `config.xml`, `clickhouse-local.d` e `conf.d` para `clickhouse-local.yaml`, e assim por diante.
 
-Os diretórios de merge do diretório atual são aplicados mesmo quando não há arquivo de configuração principal:
+Os diretórios de mesclagem do diretório atual são aplicados mesmo quando não há arquivo de configuração principal:
 `./config.d` e `./conf.d` são mesclados a uma configuração mínima embutida no binário. Isso
 torna um diretório self-describing — por exemplo, com
 
