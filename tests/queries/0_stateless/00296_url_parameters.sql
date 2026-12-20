@@ -202,9 +202,17 @@ SELECT
 -- A final parameter without a value is still returned.
 SELECT
     extractURLParameterNames('path?a&b&c'),
-    extractURLParameterNames('path?a&b&c=');
+    extractURLParameterNames('path?a&b&c='),
+    extractURLParameters('path?a&b&c'),
+    extractURLParameters('path?a&b&c&'),
+    extractURLParameters('path?a&b&c='),
+    extractURLParameters('path?a&?');
 
 -- The same behavior applies when the URL is not a constant.
 SELECT
     extractURLParameterNames(materialize('path?a&b&c')),
-    extractURLParameterNames(materialize('path?a&b&c='));
+    extractURLParameterNames(materialize('path?a&b&c=')),
+    extractURLParameters(materialize('path?a&b&c')),
+    extractURLParameters(materialize('path?a&b&c&')),
+    extractURLParameters(materialize('path?a&b&c=')),
+    extractURLParameters(materialize('path?a&?'));
