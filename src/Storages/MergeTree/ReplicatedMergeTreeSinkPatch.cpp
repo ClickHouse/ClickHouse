@@ -37,7 +37,15 @@ ReplicatedMergeTreeSinkPatch::~ReplicatedMergeTreeSinkPatch()
 {
     auto component_guard = Coordination::setCurrentComponent("ReplicatedMergeTreeSinkPatch::~ReplicatedMergeTreeSinkPatch");
     update_holder.reset();
-    storage.merge_selecting_task->schedule();
+
+    try
+    {
+        storage.merge_selecting_task->schedule();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(__PRETTY_FUNCTION__);
+    }
 }
 
 void ReplicatedMergeTreeSinkPatch::finishDelayed(const ZooKeeperWithFaultInjectionPtr & zookeeper)
