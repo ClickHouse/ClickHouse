@@ -116,6 +116,20 @@ namespace
 
     /// A backed-up definition names its references instead of pinning them: restoring mints fresh
     /// UUIDs and remaps only `ASTCreateQuery::uuid` and the view-target UUIDs.
+    bool hasTableReferenceUUIDClauses(const IAST & ast)
+    {
+        if (const auto * identifier = ast.as<ASTTableIdentifier>(); identifier && (identifier->has_uuid || identifier->uuid != UUIDHelpers::Nil))
+            return true;
+
+        for (const auto & child : ast.children)
+        {
+            if (child && hasTableReferenceUUIDClauses(*child))
+                return true;
+        }
+        return false;
+    }
+
+    /// Only the subtrees that contain such a clause are modified, so the rest of the tree stays shared.
     void dropTableReferenceUUIDClauses(IAST & ast)
     {
         if (auto * identifier = ast.as<ASTTableIdentifier>())
@@ -124,19 +138,19 @@ namespace
             identifier->has_uuid = false;
         }
 
-        for (const auto & child : ast.children)
+        for (size_t i = 0; i < ast.children.size(); ++i)
         {
-            if (child)
-                dropTableReferenceUUIDClauses(*child);
+            if (ast.children[i] && hasTableReferenceUUIDClauses(*ast.children[i]))
+                dropTableReferenceUUIDClauses(ast.mutableChild(i));
         }
     }
 
     void visitCreateQuery(ASTCreateQuery & create, const DDLAdjustingForBackupVisitor::Data & data)
     {
-        if (create.select)
-            dropTableReferenceUUIDClauses(*create.select);
-        if (create.refresh_strategy)
-            dropTableReferenceUUIDClauses(*create.refresh_strategy);
+        if (create.select && hasTableReferenceUUIDClauses(*create.select))
+            dropTableReferenceUUIDClauses(create.mutableChild(create.select));
+        if (create.refresh_strategy && hasTableReferenceUUIDClauses(*create.refresh_strategy))
+            dropTableReferenceUUIDClauses(create.mutableChild(create.refresh_strategy));
 
         if (create.storage)
             visitStorage(create, data);
