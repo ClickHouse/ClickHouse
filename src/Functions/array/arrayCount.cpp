@@ -47,7 +47,7 @@ struct ArrayCountImpl
         /// UInt64, and not UInt32: an array can contain more than 2^32 elements, and the count of the
         /// matching ones has to be exact for such an array as well. UInt32 is kept only behind the
         /// `array_count_legacy_uint32_result` compatibility setting.
-        return std::make_shared<DataTypeNumber<ResultType>>();
+        return make_intrusive<DataTypeNumber<ResultType>>();
     }
 
     static ColumnPtr execute(const ColumnArray & array, ColumnPtr mapped)
