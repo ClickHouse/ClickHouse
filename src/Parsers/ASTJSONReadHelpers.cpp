@@ -11,6 +11,7 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTTTLElement.h>
+#include <Parsers/Lexer.h>
 #include <Common/checkStackSize.h>
 #include <IO/ReadHelpers.h>
 
@@ -142,6 +143,19 @@ ASTPtr JSONObjectReader::readFunctionChildWithExpressionArguments(const char * k
 void JSONObjectReader::screenArgumentlessFunctions(const IAST & ast, const char * key)
 {
     rejectArgumentlessFunctions(ast, key);
+}
+
+void JSONObjectReader::checkParametrisedAlias(const ASTQueryParameter & parameter)
+{
+    /// The SQL grammar accepts only `AS {name:Identifier}` whose name is one bare word (`ParserSubstitution`):
+    /// any other shape would be stored as a definition that cannot be parsed back.
+    const char * name_end = parameter.name.data() + parameter.name.size();
+    Token name_token = Lexer(parameter.name.data(), name_end).nextToken();
+    bool name_is_bare_word = name_token.type == TokenType::BareWord && name_token.end == name_end;
+    if (!name_is_bare_word || parameter.type != "Identifier" || !parameter.alias.empty() || parameter.parametrised_alias)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "'parametrised_alias' must be a query parameter of type Identifier with a bare-word name and without an alias "
+            "during AST JSON deserialization");
 }
 
 ASTPtr JSONObjectReader::readStringLiteralChild(const char * key) const

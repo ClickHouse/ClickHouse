@@ -280,11 +280,7 @@ public:
                 node.parametrised_alias = boost::dynamic_pointer_cast<ASTQueryParameter>(param_ast);
                 if (!node.parametrised_alias)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected ASTQueryParameter for 'parametrised_alias' during AST JSON deserialization");
-                /// The SQL grammar accepts only `AS {name:Identifier}`: any other shape would be stored as a definition that cannot be parsed back.
-                const auto & parameter = *node.parametrised_alias;
-                if (parameter.type != "Identifier" || !parameter.alias.empty() || parameter.parametrised_alias)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "'parametrised_alias' must be a query parameter of type Identifier without an alias during AST JSON deserialization");
+                checkParametrisedAlias(*node.parametrised_alias);
             }
         }
     }
@@ -365,6 +361,8 @@ private:
 
     /// `readExpressionChild`'s screen, for the template above.
     static void screenArgumentlessFunctions(const IAST & ast, const char * key);
+
+    static void checkParametrisedAlias(const ASTQueryParameter & parameter);
 
     const Poco::JSON::Object & obj;
 };
