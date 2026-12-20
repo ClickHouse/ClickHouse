@@ -63,6 +63,13 @@ public:
         return false;
     }
 
+    [[nodiscard]] bool isBooleanValued() const override
+    {
+        if constexpr (requires { Impl::is_boolean_valued; })
+            return Impl::is_boolean_valued;
+        return false;
+    }
+
     [[nodiscard]] String getSignatureString() const override
     {
         /// `QBit` is accepted only by Impls that opt in (e.g. `length`): there the result is a
@@ -75,7 +82,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeNumber<ResultType>>();
+        return make_intrusive<DataTypeNumber<ResultType>>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }

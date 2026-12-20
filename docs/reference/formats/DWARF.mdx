@@ -16,10 +16,10 @@ doc_type: 'reference'
 
 ## Description {#description}
 
-The `DWARF` format parses DWARF debug symbols from an ELF file (executable, library, or object file).
+The `DWARF` format parses DWARF (versions 2–5) debug symbols from an ELF64 little-endian binary that contains a program header table (such as an executable, shared library, or separate debug file; relocatable `.o` and `.dwo` object files without program headers are not supported).
 It is similar to `dwarfdump`, but much faster (hundreds of MB/s) and supporting SQL.
 It produces one row for each Debug Information Entry (DIE) in the `.debug_info` section
-and includes "null"-entries that the DWARF encoding uses to terminate lists of children in the tree.
+and includes "null"-entries that the DWARF encoding uses to terminate lists of children in the tree. Malformed unit headers, unclosed DIE trees, and out-of-bounds section references are rejected with a parsing exception.
 
 <Info>
 `.debug_info` consists of *units*, which correspond to compilation units:
