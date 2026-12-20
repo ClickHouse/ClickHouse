@@ -31,7 +31,12 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-TIMELIMIT=$((SECONDS + 120))
+# The false positive is an MSan report, so only an MSan build can show it: other builds run the same load briefly.
+DURATION=10
+if [ "$($CLICKHOUSE_CLIENT -q "SELECT value LIKE '%-fsanitize=memory%' FROM system.build_options WHERE name = 'CXX_FLAGS'")" = "1" ]; then
+    DURATION=120
+fi
+TIMELIMIT=$((SECONDS + DURATION))
 
 # The error requires diverse code paths on fibers to create varied stack layouts.
 # Mix distributed queries with different shapes, settings, and error paths
