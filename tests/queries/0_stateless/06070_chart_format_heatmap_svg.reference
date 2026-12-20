@@ -190,11 +190,11 @@ second: 1</title></path>
 first: 2</title></path>
 </g>
 <path class="axis" d="M12 94H228M48 94v4M120 94v4M192 94v4"/>
-<rect class="s0" x="12" y="37" width="10" height="10" rx="2"/>
-<rect class="s1" x="79" y="37" width="10" height="10" rx="2"/>
+<rect class="s0 k0" x="12" y="37" width="10" height="10" rx="2"/>
+<rect class="s1 k1" x="79" y="37" width="10" height="10" rx="2"/>
 <text x="12" y="27.2" class="title">Two values</text>
-<text x="28" y="45.6">first</text>
-<text x="95" y="45.6">second</text>
+<text x="28" y="45.6" class="k0">first</text>
+<text x="95" y="45.6" class="k1">second</text>
 <text x="48" y="111.6" text-anchor="middle">0</text>
 <text x="120" y="111.6" text-anchor="middle">1</text>
 <text x="192" y="111.6" text-anchor="middle">2</text>
