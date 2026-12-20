@@ -52,6 +52,10 @@ SELECT * FROM (SELECT arrayMap(y -> tuple(* APPLY (x -> (toTypeName(x) AS f_a)))
 SELECT * FROM (SELECT tuple(l.* APPLY (x -> l.number, 'f_')), tuple(l.* APPLY (x -> r.number, 'f_')) FROM numbers(2) AS l CROSS JOIN numbers(2) AS r) ORDER BY ALL FORMAT TSVWithNames;
 SELECT * FROM (SELECT tuple(l.number AS x), tuple(r.number AS x) FROM numbers(2) AS l CROSS JOIN numbers(2) AS r) ORDER BY ALL FORMAT TSVWithNames;
 SELECT tuple(l.* APPLY (x -> r.number, 'f_')), tuple(l.* APPLY (x -> r.number, 'f_')) FROM numbers(1) AS l CROSS JOIN numbers(1) AS r FORMAT TSVWithNames;
+SELECT * FROM (WITH x -> x AS f SELECT f(COLUMNS('^a$') APPLY (x -> a, 'f_')), f(COLUMNS('^a$') APPLY (x -> b, 'f_')) FROM (SELECT materialize(1) AS a, materialize(2) AS b)) FORMAT TSVWithNames;
+SELECT * FROM (WITH x -> x AS f SELECT f(COLUMNS('^a$') APPLY (x -> a, 'f_')), f(COLUMNS('^a$') APPLY (x -> a, 'f_')) FROM (SELECT materialize(1) AS a, materialize(2) AS b)) FORMAT TSVWithNames;
+SELECT * FROM (WITH x -> x AS f SELECT f(a AS x), f(b AS x) FROM (SELECT materialize(1) AS a, materialize(2) AS b)) FORMAT TSVWithNames;
+SELECT tuple(* APPLY (toString, 'f_')), * FROM (SELECT 1 AS a), (SELECT 2 AS a) SETTINGS joined_subquery_requires_alias = 0 FORMAT TSVWithNames;
 SELECT * FROM (SELECT * APPLY (x -> x, 'f_') APPLY toString, 'other' AS `toString(f_a)` FROM (SELECT materialize('1') AS a)) FORMAT TSVWithNames;
 SELECT * FROM (SELECT * APPLY (x -> x, 'f_') APPLY toString, * APPLY (x -> x, 'f_') APPLY toString FROM (SELECT materialize('1') AS a)) FORMAT TSVWithNames;
 WITH 3 AS "1" SELECT 1, "1", * APPLY (toString, 'f_') APPLY upper FROM (SELECT 1 AS a); -- { serverError AMBIGUOUS_COLUMN_NAME }

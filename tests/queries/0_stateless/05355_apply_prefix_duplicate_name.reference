@@ -50,6 +50,14 @@ arrayMap(lambda(tuple(y), (f_a)), [1])	arrayMap(lambda(tuple(y), (f_a)), [1])_1
 (1)	(1)
 (f_number)	(f_number)
 (0)	(0)
+f(f_a)	f(f_a)_1
+1	2
+f(f_a)	f(f_a)
+1	1
+f(x)	f(x)_1
+1	2
+(f_a, f_a)	a	a
+('1','2')	1	2
 toString(f_a)	toString(f_a)_1
 1	other
 toString(f_a)	toString(f_a)

@@ -9216,6 +9216,13 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
             for (const auto & projection_column : projection_columns)
                 projection_column_names.insert(projection_column.name);
 
+            /// A column under another name is an expression folded to it, e.g. `f(x)` for `WITH x -> x AS f`.
+            auto is_plain_column = [&](size_t position)
+            {
+                const auto * column = projection_nodes[position]->as<ColumnNode>();
+                return column && column->getColumnName() == projection_columns[position].name;
+            };
+
             for (size_t i = 0; i < projection_columns.size(); ++i)
             {
                 auto [it, inserted] = name_to_first_position.emplace(projection_columns[i].name, i);
@@ -9232,8 +9239,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                     need_rename = !projection_columns[i].type->equals(*first_column.type)
                         || first_constant->getValue() != current_constant->getValue();
                 }
-                else if (projection_nodes[it->second]->getNodeType() != QueryTreeNodeType::COLUMN
-                    || projection_nodes[i]->getNodeType() != QueryTreeNodeType::COLUMN)
+                else if (!is_plain_column(it->second) || !is_plain_column(i))
                 {
                     /// Unequal non-constant expressions can also collide on the column name when the name
                     /// is built from repeated element names, e.g. SELECT tuple(a AS x), tuple(b AS x).
