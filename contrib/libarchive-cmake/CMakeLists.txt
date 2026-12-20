@@ -123,6 +123,9 @@ endif()
 if (TARGET ch_contrib::bzip2)
     target_compile_definitions(_libarchive PRIVATE HAVE_BZLIB_H=1)
     target_link_libraries(_libarchive PRIVATE ch_contrib::bzip2)
+else ()
+    # Without the library, the bzip2 filter calls an external program.
+    target_sources(_libarchive PRIVATE "${LIBRARY_DIR}/libarchive/archive_write_add_filter_program.c")
 endif()
 
 if (OS_LINUX)
