@@ -46,10 +46,6 @@
 #include <Storages/TimeSeries/PrometheusRemoteWriteProtocol.h>
 #include <Storages/TimeSeries/PrometheusHTTPProtocolAPI.h>
 
-#if USE_PROMETHEUS_PROTOBUFS
-#include <google/protobuf/arena.h>
-#endif
-
 
 namespace DB
 {
@@ -390,15 +386,12 @@ public:
         auto table = DatabaseCatalog::instance().getTable(getTimeSeriesTableID(), context);
         PrometheusRemoteWriteProtocol protocol{table, context};
 
-        google::protobuf::Arena arena;
-        prometheus::WriteRequest & write_request = *google::protobuf::Arena::Create<prometheus::WriteRequest>(&arena);
-
         {
             ProtobufZeroCopyInputStreamFromReadBuffer zero_copy_input_stream{std::move(decompressing_buf)};
 
             try
             {
-                if (!write_request.ParsePartialFromZeroCopyStream(&zero_copy_input_stream))
+                if (!protocol.parse(zero_copy_input_stream))
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse WriteRequest");
             }
             catch (const Exception & e)
@@ -413,7 +406,7 @@ public:
 
         try
         {
-            protocol.write(write_request.timeseries(), write_request.metadata());
+            protocol.write();
         }
         catch (const Exception & e)
         {

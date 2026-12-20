@@ -299,7 +299,7 @@ bool parseElement(CodedInputStream & input, google::protobuf::MessageLite & mess
     return readElement(input, [&] { return message.MergePartialFromCodedStream(&input); });
 }
 
-/// Reads a string field of a message held in memory as a view of its bytes, checking UTF-8 as the generated parser does.
+/// Reads a string field of a message held in memory as a view of its bytes.
 bool readStringField(CodedInputStream & input, std::string_view & value)
 {
     int length = 0;
@@ -313,7 +313,6 @@ bool readStringField(CodedInputStream & input, std::string_view & value)
     value = {static_cast<const char *>(data), static_cast<size_t>(length)};
     if (!input.Skip(length))
         return false;
-
     return true;
 }
 
