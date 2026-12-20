@@ -69,6 +69,7 @@ using namespace GatherUtils;
   * cond - UInt8
   * then, else - numeric types for which there is a general type, or dates, datetimes, or strings, or arrays of these types.
   * For better performance, try to use branch free code for numeric types(i.e. cond ? a : b --> !!cond * a + !cond * b)
+  * The values of 128 bits and wider (numbers, decimals, `UUID`) are chosen by `selectWideValue`, which is branch free as well.
 */
 
 template <typename ResultType>
@@ -96,6 +97,14 @@ inline void fillVectorVector(ArrayCond cond, ArrayA a, ArrayB b, ArrayResult & r
 {
 
     size_t size = cond.size();
+
+    if constexpr (IsWideFixedSizeValue<ResultType>)
+    {
+        for (size_t i = 0; i < size; ++i)
+            selectWideValue(res[i], cond[i] != 0, static_cast<ResultType>(a[i]), static_cast<ResultType>(b[i]));
+        return;
+    }
+
     for (size_t i = 0; i < size; ++i)
     {
         if constexpr (is_native_int_or_decimal_v<ResultType>)
@@ -115,6 +124,15 @@ template <typename ArrayCond, typename ArrayA, typename B, typename ArrayResult,
 inline void fillVectorConstant(ArrayCond cond, ArrayA a, B b, ArrayResult & res)
 {
     size_t size = cond.size();
+
+    if constexpr (IsWideFixedSizeValue<ResultType>)
+    {
+        const ResultType new_b = static_cast<ResultType>(b);
+        for (size_t i = 0; i < size; ++i)
+            selectWideValue(res[i], cond[i] != 0, static_cast<ResultType>(a[i]), new_b);
+        return;
+    }
+
     for (size_t i = 0; i < size; ++i)
     {
         if constexpr (is_native_int_or_decimal_v<ResultType>)
@@ -132,6 +150,15 @@ template <typename ArrayCond, typename A, typename ArrayB, typename ArrayResult,
 inline void fillConstantVector(ArrayCond cond, A a, ArrayB b, ArrayResult & res)
 {
     size_t size = cond.size();
+
+    if constexpr (IsWideFixedSizeValue<ResultType>)
+    {
+        const ResultType new_a = static_cast<ResultType>(a);
+        for (size_t i = 0; i < size; ++i)
+            selectWideValue(res[i], cond[i] != 0, new_a, static_cast<ResultType>(b[i]));
+        return;
+    }
+
     for (size_t i = 0; i < size; ++i)
     {
         if constexpr (is_native_int_or_decimal_v<ResultType>)

@@ -5294,6 +5294,15 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
     else if (WhichDataType(from_type).isNothing())
         return createNothingWrapper(to_type.get());
 
+    /// Decimals of the same width and scale are stored in the same way, so a conversion that does not lower
+    /// the precision has nothing to do with the column. Such conversions are added where the common type of decimals
+    /// is needed: `sum(if(cond, x, 0))` over a `Decimal(30, 4)` is calculated as `sumIf` over `x` converted
+    /// to `Decimal(38, 4)`, the type of `if`.
+    if (isDecimal(from_type) && from_type->getTypeId() == to_type->getTypeId()
+        && getDecimalScale(*from_type) == getDecimalScale(*to_type)
+        && getDecimalPrecision(*from_type) <= getDecimalPrecision(*to_type))
+        return createIdentityWrapper(from_type);
+
     WrapperType ret;
 
     auto make_default_wrapper = [&](const auto & types) -> bool

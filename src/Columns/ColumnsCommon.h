@@ -5,6 +5,7 @@
 
 #include <bit>
 #include <optional>
+#include <type_traits>
 
 #include <base/simd.h>
 
@@ -17,6 +18,30 @@ namespace DB
 [[noreturn]] void throwUnsupportedIndexesColumnType(const std::string & name);
 /// Out of line and taking values by value: an inlined `throw` gives the per-row `insertRangeFrom` a stack canary.
 [[noreturn]] void throwInsertRangeFromOutOfBound(std::string_view column_name, size_t start, size_t length, size_t size);
+
+/// The values of 16, 32 and 64 bytes: the numbers and decimals of 128 bits and wider, `UUID`, `IPv6`.
+template <typename T>
+concept IsWideFixedSizeValue = std::is_trivially_copyable_v<T> && (sizeof(T) == 16 || sizeof(T) == 32 || sizeof(T) == 64);
+
+/// `res = condition ? value_true : value_false` for a wide value, as a blend of its 64-bit lanes by a mask.
+/// The conditional operator over such values is compiled either to a jump, which is mispredicted for half of the rows
+/// when the condition is random, or to a load of the chosen one of two copies of the values written to the stack.
+/// The blend has neither, and takes the same time whatever the condition is.
+template <IsWideFixedSizeValue T>
+ALWAYS_INLINE void selectWideValue(T & res, bool condition, const T & value_true, const T & value_false)
+{
+    using Lanes = UInt64VectorType<sizeof(T) / sizeof(UInt64)>;
+
+    Lanes lanes_true;
+    Lanes lanes_false;
+    SIMD::load(lanes_true, &value_true);
+    SIMD::load(lanes_false, &value_false);
+
+    /// All ones for a true condition.
+    const UInt64 mask = static_cast<UInt64>(-static_cast<Int64>(condition));
+    const Lanes lanes = (lanes_true & mask) | (lanes_false & ~mask);
+    SIMD::store(&res, lanes);
+}
 
 /// Implements `IColumn::insertFromEither` for columns of fixed-size values: appends `condition.size()` values,
 /// `src_true[i]` where `condition[i]` is non-zero and `src_false[i]` otherwise (`[0]` for a constant source).
@@ -43,9 +68,16 @@ void insertFromEitherFixedSize(
     {
         for (size_t i = 0; i < rows; ++i)
         {
-            const auto value_true = true_data[true_is_const ? 0 : i];
-            const auto value_false = false_data[false_is_const ? 0 : i];
-            out[i] = condition_data[i] ? value_true : value_false;
+            if constexpr (IsWideFixedSizeValue<typename Container::value_type>)
+            {
+                selectWideValue(out[i], condition_data[i] != 0, true_data[true_is_const ? 0 : i], false_data[false_is_const ? 0 : i]);
+            }
+            else
+            {
+                const auto value_true = true_data[true_is_const ? 0 : i];
+                const auto value_false = false_data[false_is_const ? 0 : i];
+                out[i] = condition_data[i] ? value_true : value_false;
+            }
         }
     };
 

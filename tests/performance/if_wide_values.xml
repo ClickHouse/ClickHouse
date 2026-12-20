@@ -1,0 +1,62 @@
+<test>
+    <!-- The function `if` over values of 128 bits and wider with a condition that cannot be predicted,
+         and what is built on it: `sum(if(cond, x, 0))`, which is calculated as `sumIf` over `x` converted
+         to the type of `if`. For a decimal this conversion changes only the precision of the type. -->
+    <settings>
+        <max_memory_usage>15G</max_memory_usage>
+    </settings>
+
+    <create_query>
+        CREATE TABLE if_wide_values
+        (
+            c UInt8,
+            d64 Decimal(15, 2),
+            d128 Decimal(30, 4), e128 Decimal(30, 4),
+            d256 Decimal(45, 6), e256 Decimal(45, 6),
+            i128 Int128, j128 Int128,
+            i256 Int256,
+            u UUID
+        ) ENGINE = Memory
+    </create_query>
+
+    <fill_query>
+        INSERT INTO if_wide_values SELECT
+            cityHash64(number, 1) % 2,
+            CAST(cityHash64(number, 2) % 10000000 AS Decimal(15, 2)) / 100,
+            CAST(toInt64(cityHash64(number, 3) % 100000000000) - 50000000000 AS Decimal(30, 4)) / 10000,
+            CAST(toInt64(cityHash64(number, 4) % 100000000000) - 50000000000 AS Decimal(30, 4)) / 10000,
+            CAST(toInt64(cityHash64(number, 5) % 1000000000000000) - 500000000000000 AS Decimal(45, 6)) / 1000000,
+            CAST(toInt64(cityHash64(number, 6) % 1000000000000000) - 500000000000000 AS Decimal(45, 6)) / 1000000,
+            toInt128(cityHash64(number, 7)) * 1000000007 - 9223372036854775808,
+            toInt128(cityHash64(number, 8)) * 1000000009 - 9223372036854775808,
+            toInt256(cityHash64(number, 9)) * 18446744073709551557 - 9223372036854775808,
+            reinterpret(sipHash128(number), 'UUID')
+        FROM numbers_mt(20000000) SETTINGS max_threads = 8
+    </fill_query>
+
+    <!-- A column and a constant, and two columns. The integer constant takes the path with the conversion of the branches. -->
+    <query>SELECT count() FROM if_wide_values WHERE NOT ignore(if(c, d128, 0))</query>
+    <query>SELECT count() FROM if_wide_values WHERE NOT ignore(if(c, d128, CAST(0 AS Decimal(30, 4))))</query>
+    <query>SELECT count() FROM if_wide_values WHERE NOT ignore(if(c, d128, e128))</query>
+    <query>SELECT count() FROM if_wide_values WHERE NOT ignore(if(c, d256, 0))</query>
+    <query>SELECT count() FROM if_wide_values WHERE NOT ignore(if(c, d256, CAST(0 AS Decimal(45, 6))))</query>
+    <query>SELECT count() FROM if_wide_values WHERE NOT ignore(if(c, d256, e256))</query>
+    <query>SELECT count() FROM if_wide_values WHERE NOT ignore(if(c, i128, 0))</query>
+    <query>SELECT count() FROM if_wide_values WHERE NOT ignore(if(c, i128, j128))</query>
+    <query>SELECT count() FROM if_wide_values WHERE NOT ignore(if(c, i256, toInt256(0)))</query>
+    <query>SELECT count() FROM if_wide_values WHERE NOT ignore(if(c, u, toUUID('00000000-0000-0000-0000-000000000000')))</query>
+
+    <!-- Narrow decimals, for comparison. -->
+    <query>SELECT count() FROM if_wide_values WHERE NOT ignore(if(c, d64, 0))</query>
+
+    <!-- The conversion of a decimal to a larger precision of the same width. -->
+    <query>SELECT count() FROM if_wide_values WHERE NOT ignore(CAST(d64 AS Decimal(18, 2)), CAST(d128 AS Decimal(38, 4)), CAST(d256 AS Decimal(76, 6)))</query>
+
+    <!-- The sum of the chosen values. -->
+    <query>SELECT sum(if(c, d64, 0)) FROM if_wide_values</query>
+    <query>SELECT sum(if(c, d128, 0)) FROM if_wide_values</query>
+    <query>SELECT sum(if(c, d256, 0)) FROM if_wide_values</query>
+    <query>SELECT sum(if(c, d128, e128)) FROM if_wide_values</query>
+
+    <drop_query>DROP TABLE IF EXISTS if_wide_values</drop_query>
+</test>
