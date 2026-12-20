@@ -21,13 +21,13 @@ INSERT INTO mv_06218 (via, e) VALUES ('view', '042');
 INSERT INTO dst_06218 (via, e) VALUES ('target', '7');
 SELECT via, t, s, y FROM dst_06218 ORDER BY ALL;
 
--- A NULL inserted into an EPHEMERAL column is still seen by the defaults.
+-- A NULL inserted into a non-Nullable EPHEMERAL column is replaced by its default (`insert_null_as_default`), as with INSERT VALUES.
 CREATE TABLE nullable_06218 (e Int32 EPHEMERAL, t String DEFAULT toTypeName(e), y Int32 DEFAULT ifNull(e, 0) + 1) ENGINE = Memory;
 INSERT INTO nullable_06218 (e) SELECT CAST(NULL AS Nullable(Int32));
 INSERT INTO nullable_06218 (e) SELECT CAST(5 AS Nullable(Int32));
 SELECT t, y FROM nullable_06218 ORDER BY ALL;
 
--- A string that is not a number is still an error, and is not taken for a NULL.
+-- A string that is not a number is still an error, and is not taken for a NULL; a NULL is replaced by the default.
 CREATE TABLE nsrc_06218 (a Nullable(String)) ENGINE = Memory;
 CREATE TABLE ndst_06218 (e Int32 EPHEMERAL, y Int32 DEFAULT ifNull(e, -1)) ENGINE = Memory;
 CREATE MATERIALIZED VIEW nmv_06218 TO ndst_06218 AS SELECT a AS e FROM nsrc_06218;
