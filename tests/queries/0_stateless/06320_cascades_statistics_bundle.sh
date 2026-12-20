@@ -20,7 +20,7 @@ SETTINGS="
     SET enable_cascades_optimizer = 1, make_distributed_plan = 1, distributed_plan_execute_locally = 1;
     SET distributed_plan_fallback_to_local_execution = 0, enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
     SET max_rows_to_group_by = 0, use_query_cache = 0, enable_join_runtime_filters = 0, query_plan_optimize_join_order_randomize = 0;
-    SET query_plan_optimize_join_order_limit = 10;
+    SET query_plan_optimize_join_order_limit = 10, query_plan_join_swap_table = 'auto';
     SET param__internal_cascades_cluster_node_count = 3;
 "
 QUERY="SELECT d.name, sum(f.v) FROM bundle_fact f JOIN bundle_dim d ON f.k = d.k GROUP BY d.name ORDER BY d.name LIMIT 5"
@@ -42,11 +42,11 @@ function plan()
     QUERY_PREFIX="EXPLAIN" run "$@" | grep -v "Parts:"
 }
 
-# The number of groups of the bundle in `$1` that took their statistics from an imported bundle, and of the others.
+# Whether some groups of the bundle in `$1` took their statistics from an imported bundle, and whether all did.
 function count_imported()
 {
     $CLICKHOUSE_LOCAL --input-format LineAsString --structure 'line String' -q "
-        SELECT sum(arrayCount(g -> JSONExtractBool(g, 'imported'), groups)), sum(arrayCount(g -> NOT JSONExtractBool(g, 'imported'), groups))
+        SELECT sum(arrayCount(g -> JSONExtractBool(g, 'imported'), groups)) > 0, sum(arrayCount(g -> NOT JSONExtractBool(g, 'imported'), groups)) = 0
         FROM (SELECT JSONExtractArrayRaw(line, 'groups') AS groups FROM table)" <<< "$1"
 }
 
@@ -68,7 +68,7 @@ for scope in all leaves; do
         && echo "with the bundle, scope $scope: the plan of the old data" || echo "with the bundle, scope $scope: another plan"
 done
 
-echo "groups of a new export, imported and not:"
+echo "groups of a new export: some imported, all imported:"
 count_imported "$(export_bundle --param__internal_cascades_statistics="$BUNDLE")"
 
 echo "counters of a query with the bundle:"

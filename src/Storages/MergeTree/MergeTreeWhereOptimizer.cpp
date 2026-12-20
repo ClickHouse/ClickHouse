@@ -1061,7 +1061,7 @@ void MergeTreeWhereOptimizer::checkPinnedPrewhereOrder(
             fail("the condition must be the first condition of the query and of PREWHERE");
         if (condition.must_follow_preceding_conditions)
             for (auto it = conditions.begin(); it != moved[position]; ++it)
-                if (std::find(moved.begin(), moved.begin() + position, it) == moved.begin() + position)
+                if (std::ranges::find(moved.begin(), moved.begin() + position, it) == moved.begin() + position)
                     fail(fmt::format("the condition can throw, so it must follow `{}`, which is before it in the query", conditionName(*it)));
     }
 }
@@ -1073,13 +1073,19 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
         return {};
 
     /// Two reads of a table can have orders: a read takes the longest order whose conditions all are its conditions.
-    std::optional<ConditionIterators> moved;
+    VectorWithMemoryTracking<ConditionIterators> candidates;
     for (const auto & order : where_optimizer_context.pinned_prewhere_orders)
+        if (auto candidate = findPinnedConditions(conditions, order); candidate && !candidate->empty())
+            candidates.push_back(std::move(*candidate));
+    std::optional<ConditionIterators> moved;
+    size_t longest = 0;
+    for (const auto & candidate : candidates)
+        longest = std::max(longest, candidate.size());
+    for (auto & candidate : candidates)
     {
-        auto candidate = findPinnedConditions(conditions, order);
-        if (!candidate || candidate->empty() || (moved && candidate->size() < moved->size()))
+        if (candidate.size() != longest)
             continue;
-        if (moved && candidate->size() == moved->size() && *candidate != *moved)
+        if (moved && candidate != *moved)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Cannot choose the PREWHERE order of {} in `{}`: two different orders of the same length match its conditions",
                 table_name, CascadesParams::PREWHERE_ORDER);

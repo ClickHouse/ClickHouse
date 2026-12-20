@@ -20,7 +20,8 @@ namespace CascadesParams
     /// `StatisticsBundle.h`).
     constexpr auto STATISTICS = "_internal_cascades_statistics";
     /// `all` (the default) uses the statistics of every group of the bundle, `leaves` only those of the groups whose
-    /// statistics come from the storage, so that the derivation above them still runs.
+    /// statistics come from the storage, so that the derivation above them still runs. The estimates of the join
+    /// relations are used with both.
     constexpr auto STATISTICS_SCOPE = "_internal_cascades_statistics_scope";
     /// Join orders to use instead of the searched ones, in the notation of the `Join` line of `EXPLAIN` (see
     /// `joinOrderPinned.h`).

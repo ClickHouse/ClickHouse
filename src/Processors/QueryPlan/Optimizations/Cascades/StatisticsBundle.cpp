@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <limits>
 #include <sstream>
 
 namespace DB
@@ -43,7 +44,9 @@ template <typename Enum>
 Enum enumFromJSON(const Poco::JSON::Object & object, const String & key)
 {
     const auto value = object.getValue<UInt32>(key);
-    const auto result = magic_enum::enum_cast<Enum>(static_cast<std::underlying_type_t<Enum>>(value));
+    using Underlying = std::underlying_type_t<Enum>;
+    const auto result = value <= std::numeric_limits<Underlying>::max()
+        ? magic_enum::enum_cast<Enum>(static_cast<Underlying>(value)) : std::nullopt;
     if (!result)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown value {} of \"{}\"", value, key);
     return *result;
@@ -290,16 +293,20 @@ String formatStatisticsBundle(
     return stringify(bundle);
 }
 
-ImportedStatistics parseImportedStatistics(const String & bundle, std::string_view scope)
+bool importsOnlyLeaves(std::string_view scope)
 {
-    ImportedStatistics result;
-    if (scope == "leaves")
-        result.only_leaves = true;
-    else if (scope != "all")
+    if (scope != "all" && scope != "leaves")
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown value '{}' of `{}`, expected 'all' or 'leaves'", scope,
             CascadesParams::STATISTICS_SCOPE);
+    return scope == "leaves";
+}
+
+ImportedStatistics parseImportedStatistics(const String & bundle)
+{
+    ImportedStatistics result;
     try
     {
+        UnorderedMapWithMemoryTracking<String, String> text_of_group;
         std::string_view rest = bundle;
         while (!rest.empty())
         {
@@ -317,7 +324,13 @@ ImportedStatistics parseImportedStatistics(const String & bundle, std::string_vi
             for (size_t i = 0; groups && i < groups->size(); ++i)
             {
                 auto group = groups->getObject(static_cast<unsigned>(i));
-                result.statistics_of_group[group->getValue<String>("id")] = statisticsFromJSON(*group->getObject("statistics"));
+                const auto id = group->getValue<String>("id");
+                auto statistics = statisticsFromJSON(*group->getObject("statistics"));
+                /// The plans of a query share groups; two lines with other statistics for one group are not one export.
+                const String text = stringify(*statisticsToJSON(statistics));
+                if (auto [it, inserted] = text_of_group.emplace(id, text); !inserted && it->second != text)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "The group {} has different statistics in two lines", id);
+                result.statistics_of_group[id] = std::move(statistics);
             }
             auto relations = root->getArray("relations");
             for (size_t i = 0; relations && i < relations->size(); ++i)
@@ -326,7 +339,8 @@ ImportedStatistics parseImportedStatistics(const String & bundle, std::string_vi
                 auto & imported = result.relations.emplace_back();
                 imported.stats = relationFromJSON(*relation);
                 const auto hash = relation->getValue<String>("hash");
-                if (std::from_chars(hash.data(), hash.data() + hash.size(), imported.hash, 16).ptr != hash.data() + hash.size())
+                const auto [parsed_end, error] = std::from_chars(hash.data(), hash.data() + hash.size(), imported.hash, 16);
+                if (hash.empty() || error != std::errc{} || parsed_end != hash.data() + hash.size())
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse the relation hash '{}'", hash);
             }
         }

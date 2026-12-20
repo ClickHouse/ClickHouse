@@ -72,6 +72,7 @@ $CLICKHOUSE_CLIENT -q "
     FROM system.query_log
     WHERE current_database = currentDatabase() AND log_comment = '06321_none_$CLICKHOUSE_DATABASE' AND type = 'QueryFinish'"
 
+# The planning refuses the order, so the query does not run (it would throw on the rows with `x = 0`).
 echo "a condition that can throw, before the conditions in front of it in the query:"
 GUARDED="SELECT count() FROM prewhere_pin WHERE b != '' AND toUInt32OrZero(b) % 1000 > 0 AND intDiv(1000, x) > 300"
 GUARDED_ORDERS=$(exported_orders "$GUARDED")

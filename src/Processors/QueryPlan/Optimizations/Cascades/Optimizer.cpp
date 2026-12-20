@@ -168,7 +168,8 @@ CascadesOptimizer::CascadesOptimizer(QueryPlan & query_plan_, const QueryPlanOpt
     if (auto it = query_parameters.find(CascadesParams::STATISTICS); it != query_parameters.end())
     {
         const auto scope = query_parameters.find(CascadesParams::STATISTICS_SCOPE);
-        imported_statistics = parseImportedStatistics(it->second, scope == query_parameters.end() ? "all" : scope->second);
+        imported_statistics = parseImportedStatistics(it->second);
+        imported_statistics->only_leaves = scope != query_parameters.end() && importsOnlyLeaves(scope->second);
         group_identities.emplace(memo, optimization_settings.query_folded_constants.get());
         statistics_derivation.setImportedStatistics(*imported_statistics, *group_identities);
     }

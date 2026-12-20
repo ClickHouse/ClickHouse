@@ -43,12 +43,16 @@ struct ImportedRelation
 
 struct ImportedStatistics
 {
+    /// Only the groups whose statistics come from the storage take the imported statistics (`importsOnlyLeaves`).
     bool only_leaves = false;
     UnorderedMapWithMemoryTracking<String, ExpressionStatistics> statistics_of_group;
     VectorWithMemoryTracking<ImportedRelation> relations;
 };
 
-/// Parses the lines of a bundle of the format above for the scope `all` or `leaves`; throws `BAD_ARGUMENTS` on other input.
-ImportedStatistics parseImportedStatistics(const String & bundle, std::string_view scope);
+/// Parses the lines of a bundle of the format above; throws `BAD_ARGUMENTS` on other input.
+ImportedStatistics parseImportedStatistics(const String & bundle);
+
+/// Whether the value of `_internal_cascades_statistics_scope` is `leaves`; throws `BAD_ARGUMENTS` unless it is `all` or `leaves`.
+bool importsOnlyLeaves(std::string_view scope);
 
 }

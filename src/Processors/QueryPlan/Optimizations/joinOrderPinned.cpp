@@ -291,6 +291,8 @@ public:
 
         auto left = build(*node.left);
         auto right = build(*node.right);
+        if (areIntersecting(left->relations, right->relations))
+            fail(*left, *right, "the order names a relation twice; give the tables aliases");
         auto join_kind = isValidJoinOrder(query_graph, left->relations, right->relations);
         if (!join_kind)
             fail(*left, *right, "the joins of the query do not allow this order");
@@ -421,7 +423,7 @@ void applyImportedRelationStatistics(QueryGraph & query_graph, const VectorWithM
     const auto parameter = query_parameters.find(CascadesParams::STATISTICS);
     if (parameter == query_parameters.end())
         return;
-    const auto imported = parseImportedStatistics(parameter->second, "all");
+    const auto imported = parseImportedStatistics(parameter->second);
 
     size_t applied = 0;
     for (const auto & relation : imported.relations)
@@ -454,8 +456,8 @@ namespace
 
 /// The relations of the subtree; adds the two sides of each join of the subtree to `joins`, the lowest first.
 BitSet collectJoins(
-    const OrderNode & node, const UnorderedMapWithMemoryTracking<String, size_t> & relation_of_leaves, std::string_view order_text,
-    VectorWithMemoryTracking<std::pair<BitSet, BitSet>> & joins)
+    const QueryGraph & query_graph, const OrderNode & node, const UnorderedMapWithMemoryTracking<String, size_t> & relation_of_leaves,
+    std::string_view order_text, VectorWithMemoryTracking<std::pair<BitSet, BitSet>> & joins)
 {
     if (auto it = relation_of_leaves.find(leafKey(leafNames(node))); it != relation_of_leaves.end())
         return BitSet().set(it->second);
@@ -463,8 +465,10 @@ BitSet collectJoins(
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Cannot force the join order '{}' of `{}`: '{}' is inside a relation of the join graph that the order splits",
             order_text, CascadesParams::JOIN_ORDER, node.name);
-    auto left = collectJoins(*node.left, relation_of_leaves, order_text, joins);
-    auto right = collectJoins(*node.right, relation_of_leaves, order_text, joins);
+    auto left = collectJoins(query_graph, *node.left, relation_of_leaves, order_text, joins);
+    auto right = collectJoins(query_graph, *node.right, relation_of_leaves, order_text, joins);
+    if (areIntersecting(left, right))
+        failToJoin(query_graph, left, right, order_text, "the order names a relation twice; give the tables aliases");
     joins.emplace_back(left, right);
     return left | right;
 }
@@ -480,7 +484,7 @@ DPJoinEntryPtr solveWithConflictDetector(
             "Cannot force the join order '{}' of `{}`: the join graph has outer, semi or anti joins and more than {} relations",
             order_text, CascadesParams::JOIN_ORDER, DPSUB_MAX_RELATIONS);
     ForcedJoinTree tree;
-    collectJoins(order, relation_of_leaves, order_text, tree.joins);
+    collectJoins(query_graph, order, relation_of_leaves, order_text, tree.joins);
     if (auto result = solveDPSubJoinOrder(query_graph, &tree))
         return result;
     if (!tree.refused_join)
