@@ -140,7 +140,8 @@ struct GroupArrayNumericData<T, false>
 
     // Switch to ordinary Allocator after 4096 bytes to avoid fragmentation and trash in Arena
     using Allocator = MixedAlignedArenaAllocator<alignof(T), 4096>;
-    using Array = PODArray<T, 32, Allocator>;
+    static constexpr size_t initial_bytes = 32;
+    using Array = PODArray<T, initial_bytes, Allocator>;
 
     // For groupArrayLast()
     size_t total_values = 0;
@@ -157,6 +158,7 @@ class GroupArrayNumericImpl final
     : public IAggregateFunctionDataHelper<GroupArrayNumericData<T, Trait::sampler != Sampler::NONE>, GroupArrayNumericImpl<T, Trait>>
 {
     using Data = GroupArrayNumericData<T, Trait::sampler != Sampler::NONE>;
+    using Base = IAggregateFunctionDataHelper<Data, GroupArrayNumericImpl<T, Trait>>;
     static constexpr bool limit_num_elems = Trait::has_limit;
     UInt64 max_elems;
     std::optional<UInt64> seed;
@@ -235,6 +237,39 @@ public:
                     cur_elems.value[rnd] = row_value;
             }
         }
+    }
+
+    void addBatchSinglePlace( /// NOLINT
+        size_t row_begin, size_t row_end, AggregateDataPtr __restrict place, const IColumn ** __restrict columns,
+        Arena * arena, ssize_t if_argument_pos = -1) const override
+    {
+        if constexpr (Trait::sampler == Sampler::NONE && !limit_num_elems)
+        {
+            if (if_argument_pos < 0)
+            {
+                if (row_begin >= row_end)
+                    return;
+                size_t count = row_end - row_begin;
+                auto & cur_elems = this->data(place);
+                auto & value = cur_elems.value;
+                size_t size = value.size();
+                size_t capacity = value.capacity();
+                /// Copies the range at once, into the capacity that `push_back` of each row would reach.
+                if (size + count > capacity)
+                {
+                    if (capacity == 0)
+                        capacity = integerRoundUp(Data::initial_bytes, sizeof(T)) / sizeof(T);
+                    while (capacity < size + count)
+                        capacity *= 2;
+                    value.reserve_exact(capacity, arena);
+                }
+                value.resize_assume_reserved(size + count);
+                memcpy(value.data() + size, storedValuesBegin<T>(*columns[0]) + row_begin * sizeof(T), count * sizeof(T));
+                cur_elems.total_values += count;
+                return;
+            }
+        }
+        Base::addBatchSinglePlace(row_begin, row_end, place, columns, arena, if_argument_pos);
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
