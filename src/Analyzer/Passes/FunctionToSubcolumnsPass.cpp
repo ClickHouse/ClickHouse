@@ -401,18 +401,8 @@ std::optional<NameAndTypePair> tryResolveMapArrayElementSubcolumn(
 
     const auto & data_type_map = assert_cast<const DataTypeMap &>(*column.type);
     const auto & key_type = data_type_map.getKeyType();
-    const auto base_key_type = removeLowCardinality(key_type);
 
-    /// Match the key families accepted by `FunctionArrayElement::executeMap` so unsupported key types
-    /// (e.g. `Float64`, `Decimal`, `Tuple`) still take the normal execution path and throw as expected.
-    const bool supported_key_type = isStringOrFixedString(base_key_type)
-        || (!key_type->lowCardinality()
-            && (isInteger(base_key_type) || isUUID(base_key_type) || isIPv4(base_key_type) || isIPv6(base_key_type)
-                || isDate(base_key_type) || isDate32(base_key_type) || isDateTime(base_key_type) || isEnum(base_key_type)));
-    if (!supported_key_type)
-        return {};
-
-    if (const auto * fixed_string_key = typeid_cast<const DataTypeFixedString *>(base_key_type.get());
+    if (const auto * fixed_string_key = typeid_cast<const DataTypeFixedString *>(removeLowCardinality(key_type).get());
         fixed_string_key && key_value.getType() == Field::Types::String
         && key_value.safeGet<String>().size() != fixed_string_key->getN())
         /// `arrayElement` compares `FixedString(N)` against `String` by exact byte length without zero-padding.
@@ -443,12 +433,17 @@ std::optional<NameAndTypePair> tryResolveMapArrayElementSubcolumn(
     const String key_text = buf.str();
 
     /// Verify lossless round-trip through the text parser used by `DataTypeMap::tryParseSubcolumnKey`.
-    auto parsed_key_column = key_type->createColumn();
-    ReadBufferFromString read_buf(key_text);
-    if (!key_serialization->tryDeserializeWholeText(*parsed_key_column, read_buf, format_settings) || !read_buf.eof())
-        return {};
-    if (tmp_key_column->compareAt(0, 0, *parsed_key_column, 1) != 0)
-        return {};
+    /// Skip `compareAt` for dynamic types (`JSON`/`Dynamic`): `ColumnDynamic::insert(Field)` narrows integer
+    /// fields via `FieldToDataType` (e.g. `Int64(7)` -> `Int8(7)`), whereas text parsing produces `Int64(7)`.
+    if (!key_type->hasDynamicStructure())
+    {
+        auto parsed_key_column = key_type->createColumn();
+        ReadBufferFromString read_buf(key_text);
+        if (!key_serialization->tryDeserializeWholeText(*parsed_key_column, read_buf, format_settings) || !read_buf.eof())
+            return {};
+        if (tmp_key_column->compareAt(0, 0, *parsed_key_column, 1) != 0)
+            return {};
+    }
 
     String subcolumn_name = String(DataTypeMap::KEY_SUBCOLUMN_PREFIX) + key_text;
 
