@@ -1815,11 +1815,16 @@ class JobConfigs:
             runs_on=RunnerLabels.AMD_SMALL,
             requires=[ArtifactNames.CH_AMD_DEBUG],
         ),
-        Job.ParamSet(
-            parameter="arm_release, AsyncInsert, s3 storage, parallel",
-            runs_on=RunnerLabels.ARM_MEDIUM,
-            requires=[ArtifactNames.CH_ARM_RELEASE],
-        ),
+        # As one job it took about 79 minutes and was the last job of about half of the PR runs.
+        *[
+            Job.ParamSet(
+                parameter=f"arm_release, AsyncInsert, s3 storage, parallel, {batch}/{total_batches}",
+                runs_on=RunnerLabels.ARM_MEDIUM,
+                requires=[ArtifactNames.CH_ARM_RELEASE],
+            )
+            for total_batches in (2,)
+            for batch in range(1, total_batches + 1)
+        ],
         Job.ParamSet(
             parameter="arm_release, AsyncInsert, s3 storage, sequential",
             runs_on=RunnerLabels.ARM_SMALL,

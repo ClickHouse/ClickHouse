@@ -2655,7 +2655,7 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (amd_debug, ParallelReplicas, s3 storage, sequential)' --workflow "MasterTests" --ci --timestamp
 
-  stateless_tests_arm_release_asyncinsert_s3_storage_parallel:
+  stateless_tests_arm_release_asyncinsert_s3_storage_parallel_1_2:
     runs-on: [self-hosted, arm-medium]
     needs:
     - build_arm_release
@@ -2663,8 +2663,8 @@ jobs:
     - dockers_build_amd
     - dockers_build_arm
     - dockers_build_multiplatform_manifest
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgQXN5bmNJbnNlcnQsIHMzIHN0b3JhZ2UsIHBhcmFsbGVsKQ==') }}
-    name: "Stateless tests (arm_release, AsyncInsert, s3 storage, parallel)"
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgQXN5bmNJbnNlcnQsIHMzIHN0b3JhZ2UsIHBhcmFsbGVsLCAxLzIp') }}
+    name: "Stateless tests (arm_release, AsyncInsert, s3 storage, parallel, 1/2)"
     outputs:
       data: ${{ steps.run.outputs.DATA }}
       pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
@@ -2694,7 +2694,48 @@ jobs:
         id: run
         run: |
           . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, AsyncInsert, s3 storage, parallel)' --workflow "MasterTests" --ci --timestamp
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, AsyncInsert, s3 storage, parallel, 1/2)' --workflow "MasterTests" --ci --timestamp
+
+  stateless_tests_arm_release_asyncinsert_s3_storage_parallel_2_2:
+    runs-on: [self-hosted, arm-medium]
+    needs:
+    - build_arm_release
+    - config_workflow
+    - dockers_build_amd
+    - dockers_build_arm
+    - dockers_build_multiplatform_manifest
+    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgQXN5bmNJbnNlcnQsIHMzIHN0b3JhZ2UsIHBhcmFsbGVsLCAyLzIp') }}
+    name: "Stateless tests (arm_release, AsyncInsert, s3 storage, parallel, 2/2)"
+    outputs:
+      data: ${{ steps.run.outputs.DATA }}
+      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Prepare env script
+        run: |
+          rm -rf ./ci/tmp
+          mkdir -p ./ci/tmp
+          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
+          export PYTHONPATH=.:./ci
+          cat > ./ci/tmp/workflow_inputs.json << 'EOF'
+          ${{ toJson(inputs) }}
+          EOF
+          cat > ./ci/tmp/workflow_job.json << 'EOF'
+          ${{ toJson(job) }}
+          EOF
+          cat > ./ci/tmp/workflow_status.json << 'EOF'
+          ${{ toJson(needs) }}
+          EOF
+          ENV_SETUP_SCRIPT_EOF
+
+      - name: Run
+        id: run
+        run: |
+          . ./ci/tmp/praktika_setup_env.sh
+          PYTHONUNBUFFERED=1 python3 -m praktika run 'Stateless tests (arm_release, AsyncInsert, s3 storage, parallel, 2/2)' --workflow "MasterTests" --ci --timestamp
 
   stateless_tests_arm_release_asyncinsert_s3_storage_sequential:
     runs-on: [self-hosted, arm-small]
@@ -5502,7 +5543,8 @@ jobs:
     - stateless_tests_arm_asan_ubsan_azure_parallel
     - stateless_tests_arm_asan_ubsan_azure_sequential_1_2
     - stateless_tests_arm_asan_ubsan_azure_sequential_2_2
-    - stateless_tests_arm_release_asyncinsert_s3_storage_parallel
+    - stateless_tests_arm_release_asyncinsert_s3_storage_parallel_1_2
+    - stateless_tests_arm_release_asyncinsert_s3_storage_parallel_2_2
     - stateless_tests_arm_release_asyncinsert_s3_storage_sequential
     - stateless_tests_arm_release_clock_offset_parallel
     - stateless_tests_arm_release_clock_offset_sequential
