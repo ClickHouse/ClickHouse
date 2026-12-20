@@ -1389,6 +1389,12 @@ The following table shows how Iceberg data types are mapped to ClickHouse data t
 | `map` | `Map` |
 | `struct` | `Tuple` |
 
+### `LowCardinality` {#low-cardinality}
+
+Iceberg has no `LowCardinality` type. A `LowCardinality(T)` column of a table that ClickHouse creates or alters is stored as a column of the type `T`, so other engines read it as a plain column. ClickHouse keeps the ids of the fields that it reads as `LowCardinality` (columns, struct fields, list elements, map keys and values) in the table property `clickhouse.low-cardinality-field-ids`, which other engines do not use. The value of the property is a JSON object from a schema id to the ids of such fields, for example `{"0":[2,5],"3":[2]}`. An entry applies to its schema and to the schemas with greater ids up to the next entry. So a schema that another engine adds keeps the `LowCardinality` fields of the schema before it, and a query to an older snapshot returns the types that the schema of the snapshot had.
+
+`ALTER TABLE ... MODIFY COLUMN` can make a column `LowCardinality` or make it a plain column again. This adds a schema with the same Iceberg types and changes the table property. It is not supported, and neither is `ALTER TABLE ... ADD COLUMN` with a `LowCardinality` type, for a table of a catalog that writes the table metadata itself, such as an Iceberg REST catalog.
+
 ## Schema and write compatibility limitations {#schema-and-write-compatibility-limitations}
 
 The data type mappings above apply to reads. The following limitations apply when ClickHouse creates or evolves Iceberg schemas and writes data:
