@@ -8,6 +8,9 @@ class SelectionConfig:
     narrow_region_max_lines: int = 40
     max_precise_region_owners: int = 150
     max_selected_tests_temporary: int = 250
+    # Summed measured duration of the coverage-ranked tests a job runs besides its
+    # mandatory ones; 0 limits them by the count `max_selected_tests_temporary` instead.
+    coverage_time_budget_ms: int = 0
     selection_target: int = 100
     coverage_run_count: int = 3
     coverage_search_days: int = 14
@@ -59,6 +62,7 @@ INTEGRATION_SELECTION_CONFIG = replace(
     SELECTION_CONFIG,
     version="precise-coverage-v6-integration",
     max_selected_tests_temporary=100,
+    coverage_time_budget_ms=90 * 60 * 1000,
     bracket_gap_lines=40,
     min_exported_tests_per_shard=50,
     coverage_check_name_like="Integration%per_test_coverage%",

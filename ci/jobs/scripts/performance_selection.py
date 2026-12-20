@@ -123,6 +123,7 @@ def performance_config(base):
     return replace(
         base,
         max_precise_region_owners=300,
+        coverage_time_budget_ms=0,
         coverage_check_name_like=COVERAGE_CHECK,
         coverage_test_name_pattern=r"^[A-Za-z0-9_]",
         coverage_shards=16,

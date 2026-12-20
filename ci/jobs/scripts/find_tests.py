@@ -1374,6 +1374,22 @@ class Targeting:
         if include_changed_tests and self.job_type == self.STATELESS_JOB_TYPE:
             changed, result = self.get_changed_or_new_tests_with_info(strict=True)
             results.append(result)
+        durations = None
+        if self.job_type == self.INTEGRATION_JOB_TYPE:
+            from ci.jobs.scripts.integration_tests_configs import TEST_DURATIONS
+
+            durations = TEST_DURATIONS
+            # The modules `integration_test_job.py` runs whatever the selection, so
+            # that the time budget does not count them.
+            changed_files = self.info.get_changed_files() or []
+            changed = [
+                f.removeprefix("tests/integration/")
+                for f in changed_files
+                if self.is_integration_test_file(f)
+            ]
+            changed += [
+                m for m in self.owning_test_modules(changed_files) if m not in changed
+            ]
         failed = []
         # The merge queue reruns the selection against the merged state to catch
         # conflicts with `master` changes that landed after the PR's last CI run.
@@ -1401,6 +1417,7 @@ class Targeting:
             normalize,
             self.config,
             master_uncovered=master_uncovered,
+            durations=durations,
         )
         self.selection_diagnostics.update(
             {
@@ -1412,7 +1429,11 @@ class Targeting:
             }
         )
         ranked = [record["test"] for record in selection["selected"]]
-        details = f"Found {len(ranked)} relevant tests; {len(selection['rejected'])} excluded by temporary ceiling"
+        if self.config.coverage_time_budget_ms:
+            limit = f"the time budget of {self.config.coverage_time_budget_ms // 60000} min"
+        else:
+            limit = "temporary ceiling"
+        details = f"Found {len(ranked)} relevant tests; {len(selection['rejected'])} excluded by {limit}"
         if selection["mandatory_overflow"]:
             details += f"; mandatory tests exceed ceiling by {selection['mandatory_overflow']} (all retained)"
         print(details)
