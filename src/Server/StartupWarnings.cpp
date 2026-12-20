@@ -1,9 +1,11 @@
 #include <Server/StartupWarnings.h>
+#include <Server/ReleaseAge.h>
 
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
 #include <Common/LoggingFormatStringHelpers.h>
 #include <Common/ThreadFuzzer.h>
+#include <Common/config_version.h>
 #include <Common/filesystemHelpers.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
@@ -17,8 +19,10 @@
 
 #include <fmt/ranges.h>
 
+#include <chrono>
 #include <filesystem>
 #include <optional>
+#include <string_view>
 #include <unordered_set>
 
 #include "config.h"
@@ -84,6 +88,17 @@ std::vector<String> getSanitizerNames()
 
 void addBuildWarnings(ContextPtr context)
 {
+    const auto today = std::chrono::year_month_day{std::chrono::floor<std::chrono::days>(std::chrono::system_clock::now())};
+    if (isOldOfficialRelease(VERSION_MAJOR, VERSION_MINOR, VERSION_DESCRIBE,
+            std::string_view(VERSION_OFFICIAL).contains("official build"), today))
+    {
+        context->addOrUpdateWarningMessage(
+            Context::WarningType::CLICKHOUSE_VERSION_MAY_BE_OUTDATED,
+            PreformattedMessage::create(
+                "ClickHouse version {} may be outside its support window. Consider upgrading to a supported release.",
+                VERSION_STRING));
+    }
+
 #if !defined(NDEBUG) || !defined(__OPTIMIZE__)
     context->addOrUpdateWarningMessage(
         Context::WarningType::CLICKHOUSE_BUILT_IN_DEBUG_MODE,
