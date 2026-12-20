@@ -17,7 +17,6 @@
 #include <IO/HashingReadBuffer.h>
 #include <IO/S3Common.h>
 #include <Common/CurrentMetrics.h>
-#include <Common/FailPoint.h>
 #include <Common/NetException.h>
 #include <Common/SipHash.h>
 #include <Common/ZooKeeper/IKeeper.h>
@@ -42,11 +41,6 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool check_part_use_direct_io;
     extern const MergeTreeSettingsFloat ratio_of_defaults_for_sparse_serialization;
     extern const MergeTreeSettingsMergeTreeSerializationInfoVersion serialization_info_version;
-}
-
-namespace FailPoints
-{
-    extern const char check_data_part_pause_after_block_read[];
 }
 
 namespace ErrorCodes
@@ -74,6 +68,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char check_data_part_retryable_error[];
+    extern const char check_data_part_pause_after_block_read[];
 }
 
 
@@ -231,6 +226,37 @@ static void ignoreAllUnlessCancelled(ReadBuffer & buf, const std::function<bool(
         /// which takes a process-wide lock, out of the loop on servers that have never enabled a failpoint.
         if (FailPointInjection::hasAnyFailPointBeenRegistered())
             FailPointInjection::pauseFailPoint(FailPoints::check_data_part_pause_after_block_read);
+    }
+}
+
+bool isObjectStorageNotFoundException(std::exception_ptr exception_ptr)
+{
+    try
+    {
+        rethrow_exception(exception_ptr);
+    }
+#if USE_AWS_S3
+    catch (const S3Exception & s3_exception)
+    {
+        /// Only the codes `unretryable_errors` (S3Common.cpp) actually classifies as
+        /// non-retryable: `RESOURCE_NOT_FOUND` is retryable there and already gets the
+        /// budget, and `NO_SUCH_BUCKET` is a whole-storage condition, not a per-object one.
+        return s3_exception.getS3ErrorCode() == Aws::S3::S3Errors::NO_SUCH_KEY;
+    }
+#endif
+#if USE_AZURE_BLOB_STORAGE
+    catch (const Azure::Core::RequestFailedException & e)
+    {
+        /// Azure answers 404 for a missing container too, which is a whole-storage condition
+        /// rather than a per-object one, so exclude it just like S3's `NO_SUCH_BUCKET`.
+        return e.StatusCode == Azure::Core::Http::HttpStatusCode::NotFound && e.ErrorCode != "ContainerNotFound";
+    }
+#endif
+    catch (...)
+    {
+        /// Ok to answer "not a not-found" here: this only classifies, the caller keeps the
+        /// exception and decides what to do with it.
+        return false;
     }
 }
 
