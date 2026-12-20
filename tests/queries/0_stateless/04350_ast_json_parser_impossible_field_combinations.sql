@@ -21,6 +21,7 @@ SELECT formatQueryFromJSON(parseQueryToJSON('SELECT x FROM t ORDER BY x WITH FIL
 SELECT formatQueryFromJSON(parseQueryToJSON('SELECT count() FROM t GROUP BY GROUPING SETS ((a), (b))'));
 SELECT formatQueryFromJSON(parseQueryToJSON('CREATE VIEW v DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT 1'));
 SELECT formatQueryFromJSON(parseQueryToJSON('CREATE VIEW v DEFINER = u SQL SECURITY DEFINER AS SELECT 1'));
+SELECT formatQueryFromJSON(parseQueryToJSON('CREATE TABLE t (x String) ENGINE = Kafka SETTINGS kafka_broker_list = ''b:9092'', kafka_topic_list = ''t'', kafka_group_name = ''g'', kafka_format = ''JSONEachRow'' DEFINER = u SQL SECURITY DEFINER'));
 SELECT formatQueryFromJSON(parseQueryToJSON('ALTER TABLE t MODIFY COLUMN x REMOVE TTL'));
 SELECT formatQueryFromJSON(parseQueryToJSON('ALTER TABLE t MODIFY COLUMN x UInt16 FIRST'));
 SELECT formatQueryFromJSON(parseQueryToJSON('SELECT a FROM t LIMIT 1 BY ALL'));
@@ -114,6 +115,11 @@ SELECT formatQueryFromJSON(replace(parseQueryToJSON('SELECT count() FROM t GROUP
 -- with the one access checks apply.
 -- ---------------------------------------------------------------------------
 SELECT formatQueryFromJSON(replace(parseQueryToJSON('CREATE VIEW v DEFINER = u SQL SECURITY DEFINER AS SELECT 1'), '"definer":{', '"is_definer_current_user":true,"definer":{')); -- { serverError BAD_ARGUMENTS }
+-- A `DEFINER` type with neither a definer nor `DEFINER = CURRENT_USER` has no user to resolve.
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('CREATE TABLE t (x String) ENGINE = Kafka SETTINGS kafka_broker_list = ''b:9092'', kafka_topic_list = ''t'', kafka_group_name = ''g'', kafka_format = ''JSONEachRow'' SQL SECURITY DEFINER'), '"is_definer_current_user":true', '"is_definer_current_user":false')); -- { serverError BAD_ARGUMENTS }
+-- `ParserSQLSecurity` always sets the type: without one, `formatImpl` prints nothing while execution applies a default.
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('CREATE TABLE t (x String) ENGINE = Kafka SETTINGS kafka_broker_list = ''b:9092'', kafka_topic_list = ''t'', kafka_group_name = ''g'', kafka_format = ''JSONEachRow'' SQL SECURITY DEFINER'), ',"security_type":"DEFINER"', '')); -- { serverError BAD_ARGUMENTS }
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t MODIFY SQL SECURITY INVOKER'), ',"security_type":"INVOKER"', '')); -- { serverError BAD_ARGUMENTS }
 
 -- ---------------------------------------------------------------------------
 -- ALTER MODIFY COLUMN has exactly one parser sub-form (`REMOVE` / `MODIFY SETTING` / `RESET SETTING` /
@@ -143,10 +149,10 @@ SELECT formatQueryFromJSON(replace(parseQueryToJSON('SELECT a FROM t LIMIT 1 BY 
 SELECT formatQueryFromJSON(replace(parseQueryToJSON('SELECT a FROM t ORDER BY a LIMIT 1 WITH TIES'), '"order_by":', '"unused_order_by":')); -- { serverError BAD_ARGUMENTS }
 
 -- ---------------------------------------------------------------------------
--- `sql_security` is valid only for view shapes (`supportSQLSecurity()`). `formatImpl` hides it on a
--- plain `CREATE TABLE`, but `InterpreterCreateQuery::createTable` still runs `processSQLSecurityOption`.
+-- `sql_security` is valid where the SQL parser accepts it: views, and table definitions without
+-- `AS table` / `AS table_function`. A `CREATE TABLE ... AS src` cannot carry it.
 -- ---------------------------------------------------------------------------
-SELECT formatQueryFromJSON(replace(parseQueryToJSON('CREATE TABLE t (x UInt8) ENGINE = Memory'), '"attach":false', '"sql_security":{"type":"SQLSecurity","security_type":"DEFINER","is_definer_current_user":true},"attach":false')); -- { serverError BAD_ARGUMENTS }
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('CREATE TABLE t AS src'), '"attach":false', '"sql_security":{"type":"SQLSecurity","security_type":"DEFINER","is_definer_current_user":true},"attach":false')); -- { serverError BAD_ARGUMENTS }
 
 -- ---------------------------------------------------------------------------
 -- REFRESH strategy invariants (`ParserRefreshStrategy`): `OFFSET` is parsed only in the `EVERY`
@@ -257,3 +263,14 @@ SELECT formatQueryFromJSON(parseQueryToJSON('ALTER TABLE t MOVE PART \'all_1_1_0
 SELECT formatQueryFromJSON(parseQueryToJSON('ALTER TABLE t MOVE PARTITION 1 TO TABLE u'));
 SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t MOVE PART \'all_1_1_0\' TO DISK \'d1\''), '"move_destination_type":"DISK","move_destination_name":"d1"', '"move_destination_type":"TABLE","to_table":"u"')); -- { serverError BAD_ARGUMENTS }
 SELECT formatQueryFromJSON(replace(parseQueryToJSON('ALTER TABLE t MOVE PARTITION 1 TO VOLUME \'v\''), '"move_destination_type":"VOLUME"', '"move_destination_type":"SHARD"')); -- { serverError BAD_ARGUMENTS }
+
+-- ---------------------------------------------------------------------------
+-- ASTSubquery: `recursive_with` marks a copy of an element of a WITH RECURSIVE list, and the recursive CTE
+-- it becomes is bound through a table named by `cte_name`, which the same copy always carries. Without the
+-- name that table has none, so the flag alone is parser-impossible. Both fields together round-trip:
+-- ---------------------------------------------------------------------------
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('SELECT 1 IN (SELECT 1)'), '"type":"Subquery"', '"type":"Subquery","cte_name":"src","recursive_with":true'));
+SELECT formatQueryFromJSON(replace(parseQueryToJSON('SELECT 1 IN (SELECT 1)'), '"type":"Subquery"', '"type":"Subquery","recursive_with":true')); -- { serverError BAD_ARGUMENTS }
+-- A `cte_name` subquery prints as a bare identifier, but the query tree is still built from `children[0]`, so
+-- the name is not a body-free shorthand:
+SELECT formatQueryFromJSON('{"type":"Subquery","cte_name":"src"}'); -- { serverError BAD_ARGUMENTS }

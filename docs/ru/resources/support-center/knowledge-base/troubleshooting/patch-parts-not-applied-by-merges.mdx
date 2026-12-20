@@ -1,0 +1,191 @@
+---
+title: 'Почему патч-части легковесных обновлений хранятся по несколько дней, хотя слияния выполняются'
+sidebarTitle: 'Патч-части не применяются слияниями'
+slug: /resources/support-center/knowledge-base/troubleshooting/patch-parts-not-applied-by-merges
+description: 'Патч-часть легковесного UPDATE удаляется только после того, как будут переписаны все части данных её партиции. Узнайте, как найти части, к которым относятся патчи, и как применить эти патчи.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Managing Data', 'Performance and Optimizations']
+keywords: ['lightweight update', 'patch parts', 'APPLY PATCHES', 'merges', 'data_version', 'min_age_to_force_merge_seconds']
+---
+
+Патч-часть, созданная [легковесным `UPDATE`](/ru/reference/statements/update), удаляется только после того, как все части данных её партиции, созданные до обновления, будут переписаны слиянием или мутацией. Слияния других частей, даже в той же партиции, не учитываются. Если в партиции есть часть, которую фоновые слияния больше не выбирают (как правило, одна большая старая часть), патч-части этой партиции сохраняются, пока вы не перепишете эту часть, например с помощью [`ALTER TABLE ... APPLY PATCHES`](/ru/reference/statements/alter/apply-patches).
+
+## Пример {#example}
+
+Для приведённой ниже таблицы задано низкое значение `max_bytes_to_merge_at_max_space_in_pool`, поэтому первая часть оказывается слишком большой для повторного слияния. В реальной таблице ту же роль играет часть, размер которой приблизился к лимиту по умолчанию или значительно превышает размер остальных частей той же партиции.
+
+```sql
+CREATE TABLE events
+(
+    event_date Date,
+    id UInt64,
+    payload String,
+    status String
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(event_date)
+ORDER BY id
+SETTINGS
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1,
+    max_bytes_to_merge_at_max_space_in_pool = 1000000;
+
+INSERT INTO events
+SELECT
+    toDate('2026-01-01') + number % 30,
+    number,
+    hex(sipHash128(number)),
+    'new'
+FROM numbers(200000);
+
+UPDATE events SET status = 'done' WHERE id = 7;
+```
+
+Обновление создаёт патч-часть в отдельной партиции с именем `patch-<hash>-<original partition id>`:
+
+```sql
+SELECT
+    partition_id,
+    name,
+    rows,
+    data_version
+FROM system.parts
+WHERE database = currentDatabase() AND `table` = 'events' AND active
+ORDER BY name;
+```
+
+```text
+   ┌─partition_id──────────────────────────────────┬─name──────────────────────────────────────────────────┬───rows─┬─data_version─┐
+1. │ 202601                                        │ 202601_1_1_0                                          │ 200000 │            1 │
+2. │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601 │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601_3_3_0_2 │      1 │            2 │
+   └───────────────────────────────────────────────┴───────────────────────────────────────────────────────┴────────┴──────────────┘
+```
+
+Вставьте ещё несколько строк в ту же партицию и дождитесь завершения слияния:
+
+```sql
+INSERT INTO events VALUES ('2026-01-30', 1000001, 'a', 'new');
+INSERT INTO events VALUES ('2026-01-31', 1000002, 'b', 'new');
+
+OPTIMIZE TABLE events;
+```
+
+Снова выполните запрос к `system.parts`:
+
+```text
+   ┌─partition_id──────────────────────────────────┬─name──────────────────────────────────────────────────┬───rows─┬─data_version─┐
+1. │ 202601                                        │ 202601_1_1_0                                          │ 200000 │            1 │
+2. │ 202601                                        │ 202601_4_5_1                                          │      2 │            4 │
+3. │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601 │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601_3_3_0_2 │      1 │            2 │
+   └───────────────────────────────────────────────┴───────────────────────────────────────────────────────┴────────┴──────────────┘
+```
+
+В партиции `202601` выполнилось слияние, но оно объединило только две новые части. Большая часть `202601_1_1_0` не была переписана, поэтому патч-часть никуда не делась. Тем не менее запросы пока возвращают корректные результаты, поскольку `SELECT` применяет патч при чтении: `SELECT status FROM events WHERE id = 7` возвращает `done`.
+
+## Почему это происходит {#why-this-happens}
+
+* Патч записывается в часть данных только тогда, когда сама эта часть переписывается: при слиянии, в которое она входит (настройка [`apply_patches_on_merge`](/ru/reference/settings/merge-tree-settings/other#apply_patches_on_merge), включенная по умолчанию), или при мутации.
+* Фоновая задача удаляет патч-часть, когда ни у одной активной части данных партиции `data_version` не меньше `data_version` патча. Части, вставленные после обновления, уже достаточно новые. Все более старые части должны быть переписаны, в том числе те, в которых обновление не изменило ни одной строки.
+* Фоновые слияния выполняются в пределах одной партиции, крупные части сливаются реже мелких, и часть не выбирается для слияния, если его объем превысит [`max_bytes_to_merge_at_max_space_in_pool`](/ru/reference/settings/merge-tree-settings/max-bytes#max_bytes_to_merge_at_max_space_in_pool). Поэтому крупная старая часть может долго оставаться нетронутой, пока соседние мелкие части продолжают сливаться.
+
+Таким образом, стабильное число слияний в таблице еще не означает, что патчи применяются.
+
+## Чем обходятся отложенные патч-части {#what-pending-patch-parts-cost}
+
+* `SELECT`-запросам приходится применять патчи при чтении. Пока в таблице есть патч-части, проекции не используются, а для частей с отложенными патчами не используются и индексы пропуска данных (см. [Вопросы производительности](/ru/reference/statements/update#performance-considerations)).
+* Ленивая материализация ([`query_plan_optimize_lazy_materialization`](/ru/reference/settings/session-settings/query-plan#query_plan_optimize_lazy_materialization)) не применяется к таблице, в которой есть патч-части, из-за чего запросы `SELECT ... ORDER BY ... LIMIT` к широким таблицам могут стать заметно более ресурсоёмкими.
+* Когда размер несжатых данных всех патч-частей таблицы достигает значения [`max_uncompressed_bytes_in_patches`](/ru/reference/settings/merge-tree-settings/max#max_uncompressed_bytes_in_patches) (по умолчанию 30 ГиБ), последующие легковесные обновления отклоняются с ошибкой `TOO_LARGE_LIGHTWEIGHT_UPDATES`.
+
+## Поиск частей, содержащих патчи {#find-the-parts-that-hold-patches}
+
+Подсчитайте число патч-частей в каждой таблице:
+
+```sql
+SELECT
+    database,
+    `table`,
+    count() AS patch_parts,
+    sum(rows) AS rows_in_patches,
+    formatReadableSize(sum(data_uncompressed_bytes)) AS uncompressed
+FROM system.parts
+WHERE active AND startsWith(partition_id, 'patch-')
+GROUP BY
+    database,
+    `table`
+ORDER BY sum(data_uncompressed_bytes) DESC;
+```
+
+```text
+   ┌─database─┬─table──┬─patch_parts─┬─rows_in_patches─┬─uncompressed─┐
+1. │ default  │ events │           1 │               1 │ 91.00 B      │
+   └──────────┴────────┴─────────────┴─────────────────┴──────────────┘
+```
+
+Затем выведите для одной таблицы список частей данных, которые старше самого нового патча в своей партиции. Именно эти части не дают удалить патч-части:
+
+```sql
+WITH patches AS
+    (
+        SELECT
+            replaceRegexpOne(partition_id, '^patch-[0-9a-f]{32}-', '') AS base_partition_id,
+            max(data_version) AS newest_patch_version
+        FROM system.parts
+        WHERE database = currentDatabase() AND `table` = 'events' AND active AND startsWith(partition_id, 'patch-')
+        GROUP BY base_partition_id
+    )
+SELECT
+    partition_id,
+    name,
+    data_version,
+    newest_patch_version,
+    rows,
+    formatReadableSize(bytes_on_disk) AS size
+FROM system.parts AS parts
+INNER JOIN patches ON parts.partition_id = patches.base_partition_id
+WHERE database = currentDatabase() AND `table` = 'events' AND active AND data_version < newest_patch_version
+ORDER BY bytes_on_disk DESC;
+```
+
+```text
+   ┌─partition_id─┬─name─────────┬─data_version─┬─newest_patch_version─┬───rows─┬─size─────┐
+1. │ 202601       │ 202601_1_1_0 │            1 │                    2 │ 200000 │ 6.91 MiB │
+   └──────────────┴──────────────┴──────────────┴──────────────────────┴────────┴──────────┘
+```
+
+## Применение патчей {#apply-the-patches}
+
+Чтобы применить накопившиеся патчи сразу, выполните `APPLY PATCHES` для всей таблицы или для отдельной партиции. Это мутация, которая переписывает только затронутые столбцы. Она выполняется в фоновом режиме, а следить за её ходом можно в [`system.mutations`](/ru/reference/system-tables/mutations). В примере её завершения ожидают с помощью `mutations_sync`:
+
+```sql
+ALTER TABLE events APPLY PATCHES IN PARTITION 202601 SETTINGS mutations_sync = 2;
+```
+
+Запрос к `system.parts` из примера теперь возвращает:
+
+```text
+   ┌─partition_id──────────────────────────────────┬─name──────────────────────────────────────────────────┬───rows─┬─data_version─┐
+1. │ 202601                                        │ 202601_1_1_0_6                                        │ 200000 │            6 │
+2. │ 202601                                        │ 202601_4_5_1_6                                        │      2 │            6 │
+3. │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601 │ patch-1748dd0ab3aee22c6f8a3df840546a1c-202601_3_3_0_2 │      1 │            2 │
+   └───────────────────────────────────────────────┴───────────────────────────────────────────────────────┴────────┴──────────────┘
+```
+
+Теперь у обеих частей данных `data_version` больше версии патча. Применённая патч-часть ещё некоторое время числится активной, пока её не удалит фоновая очистка. Оценивайте отставание по `data_version` частей данных, как в запросе выше, а не по количеству патч-частей.
+
+`OPTIMIZE TABLE events PARTITION 202601 FINAL` тоже применяет патчи, но при этом переписывает все столбцы всех частей партиции.
+
+Чтобы ограничить максимальный возраст патчей без ручного выполнения команд, включите принудительное слияние старых частей:
+
+* [`min_age_to_force_merge_seconds`](/ru/reference/settings/merge-tree-settings/min-age#min_age_to_force_merge_seconds) запускает слияние частей, когда все части в диапазоне старше заданного возраста. При включённой настройке [`min_age_to_force_merge_on_partition_only`](/ru/reference/settings/merge-tree-settings/min-age#min_age_to_force_merge_on_partition_only) это правило применяется только к партиции целиком, поэтому партиция, в которую продолжают поступать вставки, таким способом никогда не сливается.
+* Начиная с ClickHouse 26.2 эти принудительные слияния по умолчанию учитывают `max_bytes_to_merge_at_max_space_in_pool` (настройка [`enable_max_bytes_limit_for_min_age_to_force_merge`](/ru/reference/settings/merge-tree-settings/enable#enable_max_bytes_limit_for_min_age_to_force_merge)), поэтому часть, уже достигшая предельного размера, не переписывается.
+* Настройка [`min_partition_age_to_force_merge_seconds`](/ru/reference/settings/merge-tree-settings/min#min_partition_age_to_force_merge_seconds), доступная начиная с ClickHouse 26.9, принудительно запускает слияния в партициях, в которые больше не поступают вставки.
+* Партиция, состоящая из одной части данных, не сливается с помощью `min_age_to_force_merge_seconds`. Для неё используйте `APPLY PATCHES`.
+
+Каждое принудительное слияние полностью переписывает сливаемые части, поэтому, прежде чем включать эти настройки для большой таблицы, проверьте размер затрагиваемых частей.
+
+## Связанные страницы {#related-pages}
+
+* [Легковесный `UPDATE`](/ru/reference/statements/update)
+* [`ALTER TABLE ... APPLY PATCHES`](/ru/reference/statements/alter/apply-patches)
+* [Слияния частей](/ru/concepts/core-concepts/merges)
