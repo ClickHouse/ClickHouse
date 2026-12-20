@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Server/ServerType.h>
 #include <Common/AsynchronousMetricsKeyValuesMode.h>
 #include <Common/CgroupsMemoryUsageObserver.h>
 #include <Common/MemoryStatisticsOS.h>
@@ -60,7 +61,7 @@ struct AsynchronousMetricValue
         , documentation(documentation_), source(source_.file_name()) {}
     AsynchronousMetricValue() = default; /// For std::unordered_map::operator[].
 
-    bool isMap() const { return key_label != nullptr; }
+    [[nodiscard]] bool isMap() const { return key_label != nullptr; }
 };
 
 using AsynchronousMetricValues = std::unordered_map<std::string, AsynchronousMetricValue>;
@@ -74,9 +75,15 @@ String getLegacyAsynchronousMetricName(const String & metric, const String & key
 /// representation and/or removes the key-value one. Families with no legacy name are left as they are.
 void applyAsynchronousMetricsKeyValuesMode(AsynchronousMetricValues & values, AsynchronousMetricsKeyValuesMode mode);
 
+/// The frequency of every CPU core in MHz, keyed by the core number, read from the contents of `/proc/cpuinfo`.
+/// Lines that do not parse are skipped.
+AsynchronousMetricKeyValues readCPUFrequenciesFromProcCPUInfo(ReadBuffer & in);
+
 struct ProtocolServerMetrics
 {
     String port_name;
+    /// `ServerType::Type::END` for servers with no protocol type of their own (Keeper listeners).
+    ServerType::Type protocol_type = ServerType::Type::END;
     size_t current_threads;
     size_t rejected_connections;
 };
@@ -108,7 +115,7 @@ public:
         const ProtocolServerMetricsFunc & protocol_server_metrics_func_,
         bool update_jemalloc_epoch_,
         bool update_rss_,
-        const ContextPtr & context_);
+        bool collect_psi_metrics);
 
     virtual ~AsynchronousMetrics();
 
@@ -129,16 +136,23 @@ protected:
 private:
     virtual void updateImpl(TimePoint update_time, TimePoint current_time, bool force_update, bool first_run, AsynchronousMetricValues & new_values) = 0;
     virtual void logImpl(AsynchronousMetricValues &) { }
+
+    /// The parts that depend on the environment of the process. The defaults are for a process without a server `Context`,
+    /// such as a standalone monitoring agent. `AsynchronousMetricsWithContext` implements them for the server and Keeper.
+
+    /// The size of the userspace page cache, subtracted from the memory usage in the `*WithoutPageCache` metrics.
+    virtual UInt64 getUserspacePageCacheBytes() const { return 0; }
+    /// Adds the metrics of the process environment (e.g. the logging queues and the compiled expression cache).
+    virtual void updateEnvironmentImpl(AsynchronousMetricValues & /*new_values*/) { }
+    /// In which form the key-value metrics are published.
+    virtual AsynchronousMetricsKeyValuesMode getKeyValuesMode() const { return AsynchronousMetricsKeyValuesMode::KeyValues; }
+    /// Looks at the freshly computed values and updates the warnings of the server.
+    virtual void processWarnings(const AsynchronousMetricValues & /*values*/) const { }
+
+protected:
     static const AsynchronousMetricValue * getAsynchronousMetricValue(const AsynchronousMetricValues & values, std::string_view name);
-    void processWarningForMutationStats(const AsynchronousMetricValues & new_values) const;
 
-    void processWarningForMemoryOverload(const AsynchronousMetricValues & new_values) const;
-    void processWarningForCPUOverload(const AsynchronousMetricValues & new_values) const;
-
-    using Clock = std::chrono::steady_clock;
-    mutable std::optional<Clock::time_point> mem_overload_started;
-    mutable std::optional<Clock::time_point> cpu_overload_started;
-
+private:
     ProtocolServerMetricsFunc protocol_server_metrics_func;
 
     std::unique_ptr<ThreadFromGlobalPool> thread;
@@ -160,13 +174,12 @@ private:
     /// Values store the result of the last update prepared for reading.
     AsynchronousMetricValues values TSA_GUARDED_BY(values_mutex);
 
-#if defined(OS_LINUX) || defined(OS_FREEBSD) || defined(OS_SUNOS)
+#if HAS_MEMORY_STATISTICS_OS
     MemoryStatisticsOS memory_stat TSA_GUARDED_BY(data_mutex);
 #endif
 
     [[maybe_unused]] const bool update_jemalloc_epoch;
     [[maybe_unused]] const bool update_rss;
-    ContextPtr context;
 
 #if defined(OS_LINUX)
     std::optional<ReadBufferFromFilePRead> meminfo TSA_GUARDED_BY(data_mutex);
@@ -187,9 +200,15 @@ private:
 
     std::optional<ReadBufferFromFilePRead> cgroupmem_limit_in_bytes TSA_GUARDED_BY(data_mutex);
     std::shared_ptr<ICgroupsReader> cgroupmem_reader;
+    std::optional<std::string> cgroupmem_dir TSA_GUARDED_BY(data_mutex);
+    /// Where the last reader open failed: the open is retried on every update, the failure is logged once.
+    std::optional<std::string> cgroupmem_failed_dir TSA_GUARDED_BY(data_mutex);
     std::optional<ReadBufferFromFilePRead> cgroupcpu_cfs_period TSA_GUARDED_BY(data_mutex);
     std::optional<ReadBufferFromFilePRead> cgroupcpu_cfs_quota TSA_GUARDED_BY(data_mutex);
     std::optional<ReadBufferFromFilePRead> cgroupcpu_max TSA_GUARDED_BY(data_mutex);
+    std::optional<std::string> cgroupcpu_max_dir TSA_GUARDED_BY(data_mutex);
+    std::optional<ReadBufferFromFilePRead> cgroupcpuset TSA_GUARDED_BY(data_mutex);
+    std::optional<std::string> cgroupcpuset_dir TSA_GUARDED_BY(data_mutex);
     std::optional<ReadBufferFromFilePRead> cgroupcpu_stat TSA_GUARDED_BY(data_mutex);
     std::optional<ReadBufferFromFilePRead> cgroupcpuacct_stat TSA_GUARDED_BY(data_mutex);
 
@@ -302,13 +321,15 @@ private:
     Stopwatch block_devices_rescan_delay TSA_GUARDED_BY(data_mutex);
 
     void openSensors();
+    void openCgroupv2MemoryFiles(const std::optional<std::string> & dir);
     void openBlockDevices();
     void openSensorsChips();
     void openEDAC();
 
     std::unique_ptr<ReadBufferFromFilePRead> openFileIfExists(const std::string & filename);
     void openFileIfExists(const char * filename, std::optional<ReadBufferFromFilePRead> & out);
-    void openCgroupv2MetricFile(const std::string & filename, std::optional<ReadBufferFromFilePRead> & out);
+    /// Returns the cgroup directory of the opened file, or nullopt if it was not opened.
+    std::optional<std::string> openCgroupv2MetricFile(const std::string & filename, std::optional<ReadBufferFromFilePRead> & out);
 
     void applyCgroupCPUMetricsUpdate(AsynchronousMetricValues & new_values, const ProcStatValuesCPU & delta_values, double multiplier);
 
