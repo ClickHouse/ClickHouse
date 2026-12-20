@@ -1323,6 +1323,7 @@ const MapWithMemoryTracking<String, Entry> & aggregateFunctions()
         result.emplace("make_set", rename("groupUniqArray", 1, 1));
         result.emplace("take_any", rename("any", 1, 1));
         result.emplace("dcount", rename("uniq", 1, 1));
+        result.emplace("count_distinct", rename("uniqExact", 1, 1));
         result.emplace("arg_max", rename("argMax", 2, 2));
         result.emplace("arg_min", rename("argMin", 2, 2));
 
@@ -1342,6 +1343,7 @@ const MapWithMemoryTracking<String, Entry> & aggregateFunctions()
         result.emplace("stdevif", conditional("stddevSamp"));
         result.emplace("varianceif", conditional("varSamp"));
         result.emplace("dcountif", conditional("uniq"));
+        result.emplace("count_distinctif", conditional("uniqExact"));
         result.emplace("take_anyif", conditional("any"));
         result.emplace(
             "countif", Entry{1, 1, [](const ASTs & a) -> ASTPtr { return makeASTFunction("countIf", a[0]); }});
