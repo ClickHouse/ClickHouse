@@ -15,3 +15,6 @@ DROP TABLE t_ulid_lc;
 -- does not affect the result type.
 SELECT toTypeName(generateULID(assumeNotNull(materialize(NULL))));
 SELECT generateULID(assumeNotNull(materialize(NULL)), 1); -- { serverError TOO_MANY_ARGUMENTS_FOR_FUNCTION }
+
+-- Two calls in one row must not return the same value, block after block.
+SELECT countIf(a = b) FROM (SELECT generateULID(1) AS a, generateULID(2) AS b FROM numbers(1000)) SETTINGS max_block_size = 1, max_threads = 1;
