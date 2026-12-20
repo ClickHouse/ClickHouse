@@ -1676,11 +1676,14 @@ def test_row_based_formats(nats_cluster):
         nats_helpers.wait_for_mv_attached_to_table(instance, "test.nats")
 
         insert_messages = 0
+        subscribed = threading.Event()
 
         async def sub_to_nats():
             nc = await nats_connect_ssl(nats_cluster)
             sub = await nc.subscribe(format_name)
             await sub.unsubscribe(2)
+            await nc.flush()
+            subscribed.set()
             async for msg in sub.messages:
                 nonlocal insert_messages
                 insert_messages += 1
@@ -1693,7 +1696,7 @@ def test_row_based_formats(nats_cluster):
 
         thread = threading.Thread(target=run_sub)
         thread.start()
-        time.sleep(1)
+        assert subscribed.wait(timeout=60)
 
         instance.query(
             f"INSERT INTO test.nats select number*10 as key, number*100 as value from numbers({num_rows})"

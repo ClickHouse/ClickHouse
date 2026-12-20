@@ -48,7 +48,7 @@ async def publish_messages(cluster_inst, stream, subject, messages=(), bytes=Non
 
     await nc.close()
 
-async def receive_messages(cluster_inst, stream_name, consumer_name, subject, decode_data=True):
+async def receive_messages(cluster_inst, stream_name, consumer_name, subject, decode_data=True, expected_count=None):
     nc = await nats_helpers.nats_connect_ssl(cluster_inst)
     js = nc.jetstream()
 
@@ -58,7 +58,9 @@ async def receive_messages(cluster_inst, stream_name, consumer_name, subject, de
 
     try:
         while True:
-            msgs = await sub.fetch(1)
+            # An `INSERT` returns after the stream has stored all its messages, so an extra one is delivered at once.
+            timeout = 0.5 if expected_count is not None and len(result) >= expected_count else 5
+            msgs = await sub.fetch(1, timeout=timeout)
             for msg in msgs:
                 result.append(msg.data.decode() if decode_data else msg.data)
                 await msg.ack()
@@ -3006,7 +3008,7 @@ def test_row_based_formats(nats_cluster):
             f"INSERT INTO test.nats select number*10 as key, number*100 as value from numbers({num_rows})"
         )
 
-        insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "external_consumer", 'test_subject', decode_data=False))
+        insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "external_consumer", 'test_subject', decode_data=False, expected_count=num_rows))
         assert len(insert_messages) == num_rows
 
         rows = instance.query_with_retry("SELECT count() FROM test.view", retry_count = 100, check_callback = lambda result: int(result) == num_rows)

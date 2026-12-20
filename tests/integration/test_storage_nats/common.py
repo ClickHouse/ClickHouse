@@ -106,10 +106,9 @@ def wait_query_result(instance, query, wait_query_result, sleep_timeout = 0.5, r
 
 def wait_for_table_is_ready(instance, table_name, sleep_timeout = 0.5, time_limit_sec = 60):
     deadline = time.monotonic() + time_limit_sec
-    while (not check_table_is_ready(instance, table_name)) and time.monotonic() < deadline:
+    while not check_table_is_ready(instance, table_name):
+        assert time.monotonic() < deadline, f"{table_name} is not ready after {time_limit_sec} seconds"
         time.sleep(sleep_timeout)
-
-    assert(check_table_is_ready(instance, table_name))
 
 # waiting for subscription to nats subjects (after subscription direct selection is not available and completed with an error)
 def wait_for_mv_attached_to_table(instance, table_name, sleep_timeout = 0.5, time_limit_sec = 60):
@@ -195,7 +194,8 @@ def count_in_log_after(instance, pattern, after_line):
 
 def check_table_is_ready(instance, table_name):
     try:
-        instance.query("SELECT * FROM {}".format(table_name))
+        # Only whether the `SELECT` throws matters, not what it reads.
+        instance.query("SELECT * FROM {} SETTINGS rabbitmq_max_wait_ms = 100".format(table_name))
         return True
     except Exception:
         return False
