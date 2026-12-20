@@ -371,7 +371,11 @@ struct Decoder::Impl /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-mem
             }
             UInt16 * symbols = symbols_by_length[table];
             for (UInt32 i = 0; i < alphabet_size; ++i)
-                symbols[offsets[lengths[i]]++] = static_cast<UInt16>(i);
+            {
+                UInt32 & offset = offsets[lengths[i]];
+                symbols[offset] = static_cast<UInt16>(i);
+                ++offset;
+            }
 
             Int32 * limit = limits[table];
             Int32 * base = bases[table];
@@ -665,17 +669,21 @@ struct Decoder::Impl /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-mem
         while (front + 1 < back)
         {
             const UInt32 front_byte = last_column[front];
-            list[starts[front_byte]++] = (front << LINK_SHIFT) | front_byte;
+            const UInt32 front_slot = starts[front_byte];
+            ++starts[front_byte];
+            list[front_slot] = (front << LINK_SHIFT) | front_byte;
             ++front;
 
             --back;
             const UInt32 back_byte = last_column[back];
-            list[--ends[back_byte]] = (back << LINK_SHIFT) | back_byte;
+            --ends[back_byte];
+            list[ends[back_byte]] = (back << LINK_SHIFT) | back_byte;
         }
         if (front < back)
         {
             const UInt32 byte = last_column[front];
-            list[starts[byte]++] = (front << LINK_SHIFT) | byte;
+            list[starts[byte]] = (front << LINK_SHIFT) | byte;
+            ++starts[byte];
         }
         /// The walks that have nothing to do stay on this element.
         list[n] = n << LINK_SHIFT;

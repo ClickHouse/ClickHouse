@@ -699,7 +699,11 @@ struct QuerySecrets::Automaton
             depth_begin[i] += depth_begin[i - 1];
         VectorWithMemoryTracking<UInt32> by_depth(parent.size());
         for (UInt32 node = 0; node < parent.size(); ++node)
-            by_depth[depth_begin[depth[node]]++] = node;
+        {
+            UInt32 & slot = depth_begin[depth[node]];
+            by_depth[slot] = node;
+            ++slot;
+        }
 
         /// The byte of the node before its `fail` suffix.
         VectorWithMemoryTracking<UInt8> byte_before_fail(parent.size(), 0);

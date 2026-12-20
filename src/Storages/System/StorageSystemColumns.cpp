@@ -534,8 +534,12 @@ protected:
                 ++src_index;
 
                 /// is_nullable
-                if (columns_mask[src_index++])
-                    res_columns[res_index++]->insert(isNullableOrLowCardinalityNullable(column.type));
+                if (columns_mask[src_index])
+                {
+                    res_columns[res_index]->insert(isNullableOrLowCardinalityNullable(column.type));
+                    ++res_index;
+                }
+                ++src_index;
 
                 ++rows_count;
             }
