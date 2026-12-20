@@ -117,6 +117,7 @@
 #include <Planner/CollectSets.h>
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Planner.h>
+#include <Planner/PlannerActionsVisitor.h>
 #include <Planner/PlannerContext.h>
 #include <Planner/PlannerProjectionAnalysis.h>
 #include <Planner/Utils.h>
@@ -13112,6 +13113,15 @@ std::optional<std::set<String>> MergeTreeData::getPartitionIdsPrunedByPredicate(
         collectSourceColumns(expression, planner_context, /*keep_alias_columns=*/ false);
         collectSets(expression, *planner_context);
 
+        /// The DAG below uses plain column names, so a stored column named like a predicate function (e.g. `toYYYYMM(d)`)
+        /// would be merged into that function node: `KeyCondition` cannot tell them apart, and the build fails if types differ.
+        QueryTreeNodeToName node_to_name;
+        calculateActionNodeName(expression, *planner_context, node_to_name, /*use_column_identifier_as_action_node_name=*/ false);
+        const auto & columns = metadata_snapshot->getColumns();
+        for (const auto & [node, name] : node_to_name)
+            if (node->getNodeType() == QueryTreeNodeType::FUNCTION && columns.has(name))
+                return std::nullopt;
+
         ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
         /// Use plain column names for the DAG inputs (instead of planner column identifiers
         /// like `__table1.x`), so that `PartitionPruner` can match them against the partition
@@ -17127,13 +17137,39 @@ ReservationPtr MergeTreeData::balancedReservation(
 
             if (!candidates.empty())
             {
-                // Random pick one disk from best candidates
-                std::shuffle(candidates.begin(), candidates.end(), thread_local_rng);
-                String selected_disk_name = candidates.front();
+                /// Among equally occupied disks, prefer the one with the most unreserved space: in a new partition
+                /// every disk is a candidate, and a random pick lets disks of one volume drift far apart in usage.
+                /// Disks with unknown unreserved space compare below every known value, as in `VolumeJBOD`.
+                /// Shuffle first: `max_element` returns the first maximum, so disks with equal unreserved space
+                /// are still picked at random.
+                struct Candidate
+                {
+                    DiskPtr disk;
+                    std::optional<UInt64> unreserved_space;
+                };
+                std::vector<Candidate> candidate_disks;
+                candidate_disks.reserve(candidates.size());
+                for (const auto & disk : disks)
+                {
+                    if (std::find(candidates.begin(), candidates.end(), disk->getName()) != candidates.end())
+                        candidate_disks.push_back({disk, disk->getUnreservedSpace()});
+                }
+                std::shuffle(candidate_disks.begin(), candidate_disks.end(), thread_local_rng);
+                DiskPtr selected_disk = std::ranges::max_element(candidate_disks, {}, &Candidate::unreserved_space)->disk;
+
                 WriteBufferFromOwnString log_str;
                 writeCString("\nbalancer: \n", log_str);
                 for (const auto & [disk_name, per_disk_parts] : disk_parts_for_logging)
                     writeString(fmt::format("  {}: [{}]\n", disk_name, fmt::join(per_disk_parts, ", ")), log_str);
+                writeCString("unreserved space of candidates:\n", log_str);
+                for (const auto & candidate : candidate_disks)
+                    writeString(
+                        fmt::format(
+                            "  {}: {}\n",
+                            candidate.disk->getName(),
+                            candidate.unreserved_space ? fmt::format("{}", ReadableSize(*candidate.unreserved_space)) : "unknown"),
+                        log_str);
+                writeString(fmt::format("selected: {}\n", selected_disk->getName()), log_str);
                 LOG_DEBUG(log, fmt::runtime(log_str.str()));
 
                 if (ttl_infos)
@@ -17144,9 +17180,9 @@ ReservationPtr MergeTreeData::balancedReservation(
                         time_of_move ? time_of_move : time(nullptr),
                         max_volume_index,
                         is_insert,
-                        getStoragePolicy()->getDiskByName(selected_disk_name));
+                        selected_disk);
                 else
-                    reserved_space = tryReserveSpace(part_size, getStoragePolicy()->getDiskByName(selected_disk_name));
+                    reserved_space = tryReserveSpace(part_size, selected_disk);
 
                 if (reserved_space)
                 {
