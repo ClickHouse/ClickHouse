@@ -33,7 +33,5 @@ ALTER TABLE t_legacy ATTACH PARTITION 202401;
 SELECT min(d), max(d) FROM t_legacy;
 SELECT min(d), max(d) FROM t_legacy SETTINGS optimize_use_implicit_projections = 0;
 -- The insert-time merge can produce different part levels; date bounds and block numbers remain deterministic.
-SELECT replaceRegexpOne(name, '_[0-9]+
-DROP TABLE t_legacy;
-, '_<level>') FROM system.parts WHERE database = currentDatabase() AND table = 't_legacy' AND active;
+SELECT replaceRegexpOne(name, '_[0-9]+$', '_<level>') FROM system.parts WHERE database = currentDatabase() AND table = 't_legacy' AND active;
 DROP TABLE t_legacy;
