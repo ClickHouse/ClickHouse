@@ -348,8 +348,10 @@ QueryPlanAndSets QueryPlan::deserialize(ReadBuffer & in, const ContextPtr & cont
 
         if (step->hasOutputHeader())
         {
-            assertCompatibleHeader(
-                *step->getOutputHeader(), *output_header, fmt::format("deserialization of query plan {} step", step_name));
+            if (!isCompatibleHeader(*step->getOutputHeader(), *output_header))
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "Deserialized step {} has output header {}, but the serialized query plan has {}",
+                    step_name, step->getOutputHeader()->dumpStructure(), output_header->dumpStructure());
         }
         else if (output_header->columns())
             throw Exception(ErrorCodes::INCORRECT_DATA,
