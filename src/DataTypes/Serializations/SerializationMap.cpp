@@ -125,7 +125,7 @@ void SerializationMap::serializeForHashCalculation(const IColumn & column, size_
     nested_serialization->serializeForHashCalculation(extractNestedColumn(column), row_num, ostr);
 }
 
-void SerializationMap::readMapSafe(DB::IColumn & column, std::function<void()> && read_func)
+void SerializationMap::readMapSafe(DB::IColumn & column, absl::FunctionRef<void()> read_func)
 {
     size_t initial_size = column.size();
     try
