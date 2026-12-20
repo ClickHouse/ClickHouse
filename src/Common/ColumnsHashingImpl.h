@@ -77,6 +77,8 @@ struct RowRange
     bool skips_rows = false;
     /// Fewer than one row in `max_rows_per_asked_row` of the range is asked about, so chunked and ordered states pack per row.
     bool asks_few_rows = false;
+    /// If known, which rows those are: the rows whose byte here is not zero (e.g. a null map).
+    const UInt8 * skipped_rows = nullptr;
 };
 
 /// The state type to build over a sub-range of a block. It differs from `State` only where `State` does
