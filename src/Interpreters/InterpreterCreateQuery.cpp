@@ -3481,7 +3481,13 @@ void validateVirtualColumns(IStorage & storage, const ASTCreateQuery & create, L
     validateColumnsAgainstVirtuals(metadata->columns, metadata->virtuals, reject_reserved_names, storage.getName());
 }
 
-void validateStorage(IStorage & storage, const ASTCreateQuery & create, LoadingStrictnessLevel mode, ContextPtr context, bool is_temporary)
+void validateStorage(
+    IStorage & storage,
+    const ASTCreateQuery & create,
+    LoadingStrictnessLevel mode,
+    ContextPtr context,
+    bool is_temporary,
+    bool reads_existing_data)
 try
 {
     validateVirtualColumns(storage, create, mode, context);
@@ -3489,9 +3495,9 @@ try
 }
 catch (...)
 {
-    /// Only a new table owns its data: an attached or restored one and a table from a table function
-    /// may reference existing external data, which `drop` would delete (e.g. an Iceberg table).
-    if (mode == LoadingStrictnessLevel::CREATE && !create.as_table_function)
+    /// Only a new table owns its data: an attached or restored one, a table from a table function and a data lake table that reads an
+    /// existing one may reference existing external data, which `drop` would delete (e.g. an Iceberg table).
+    if (mode == LoadingStrictnessLevel::CREATE && !create.as_table_function && !reads_existing_data)
     {
         try
         {
@@ -3531,7 +3537,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                 properties.constraints,
                 mode,
                 is_restore_from_backup);
-            validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true);
+            validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true, /*reads_existing_data=*/ false);
             return res;
         };
         auto temporary_table = TemporaryTableHolder(getContext(), creator, query_ptr);
@@ -3795,7 +3801,10 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         }
     }
 
-    validateStorage(*res, create, mode, getContext(), create.isTemporary());
+    /// A data lake table created without columns outside a catalog reads an existing table: nothing was created.
+    validateStorage(
+        *res, create, mode, getContext(), create.isTemporary(),
+        /*reads_existing_data=*/ res->isDataLake() && properties.columns.empty() && !database->isDatalakeCatalog());
     if (auto parent_table = getContext()->getParentTable())
         res->parent_table_uuid = *parent_table;
 
@@ -4343,7 +4352,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTemporaryTable(ASTCreateQuery &
             properties.constraints,
             mode,
             is_restore_from_backup);
-        validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true);
+        validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true, /*reads_existing_data=*/ false);
         return res;
     };
 

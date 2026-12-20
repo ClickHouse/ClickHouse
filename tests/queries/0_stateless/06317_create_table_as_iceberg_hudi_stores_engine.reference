@@ -27,3 +27,8 @@ t_hudi	HudiS3	CREATE TABLE db.t_hudi (`id` UInt64) ENGINE = Hudi(s3_conn, filena
 --- paimon
 t_paimon	Proxy	1
 t_paimon_enabled	Proxy	1
+DATA_TYPE_CANNOT_BE_USED_IN_TABLES
+DATA_TYPE_CANNOT_BE_USED_IN_TABLES
+--- files of the existing table after the failed CREATE queries
+0
+5
