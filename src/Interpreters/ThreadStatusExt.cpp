@@ -3,6 +3,7 @@
 #include <Common/OSThreadNiceValue.h>
 #include <Common/Jemalloc.h>
 #include <Common/ThreadStatus.h>
+#include <Common/maskURIPassword.h>
 
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
@@ -349,6 +350,29 @@ void ThreadStatus::attachQueryForLog(const String & query_)
     thread_group->attachQueryForLog(local_data.query_for_logs, local_data.normalized_query_hash);
 }
 
+void ThreadGroup::attachQuerySecrets(std::shared_ptr<const QuerySecrets> secrets)
+{
+    std::lock_guard lock(mutex);
+    shared_data.query_secrets = std::move(secrets);
+}
+
+void ThreadStatus::attachQuerySecrets(const Strings & secrets)
+{
+    if (secrets.empty())
+        return;
+
+    /// A nested query adds to the values of the query it runs in, which its messages are part of.
+    Strings all_values;
+    if (local_data.query_secrets)
+        all_values = local_data.query_secrets->getValues();
+    all_values.insert(all_values.end(), secrets.begin(), secrets.end());
+    auto all_secrets = std::make_shared<const QuerySecrets>(std::move(all_values));
+    local_data.query_secrets = all_secrets;
+
+    if (thread_group)
+        thread_group->attachQuerySecrets(std::move(all_secrets));
+}
+
 void ThreadGroup::attachInternalProfileEventsQueue(const InternalProfileEventsQueuePtr & profile_queue)
 {
     std::lock_guard lock(mutex);
@@ -369,6 +393,13 @@ void CurrentThread::attachInternalProfileEventsQueue(const InternalProfileEvents
     if (unlikely(!current_thread))
         return;
     current_thread->attachInternalProfileEventsQueue(queue);
+}
+
+void CurrentThread::attachQuerySecrets(const Strings & secrets)
+{
+    if (unlikely(!current_thread))
+        return;
+    current_thread->attachQuerySecrets(secrets);
 }
 
 void CurrentThread::attachQueryForLog(const String & query_)
@@ -403,8 +434,10 @@ void ThreadStatus::applyQuerySettings()
 
     DB::Exception::enable_job_stack_trace = settings[Setting::enable_job_stack_trace];
 
+#if !defined(OS_WINDOWS)
     if (boundToOSThread())
         initQueryProfiler();
+#endif
 
     untracked_memory_limit = settings[Setting::max_untracked_memory];
     if (settings[Setting::memory_profiler_step] && settings[Setting::memory_profiler_step] < static_cast<UInt64>(untracked_memory_limit))
@@ -510,8 +543,10 @@ void ThreadStatus::detachFromGroup()
 
     if (boundToOSThread())
     {
+#if !defined(OS_WINDOWS)
         if (thread_group->with_query_context)
             finalizeQueryProfiler();
+#endif
         finalizePerformanceCounters();
     }
 
@@ -764,6 +799,8 @@ void ThreadStatus::initGlobalProfiler([[maybe_unused]] UInt64 global_profiler_re
 #endif
 }
 
+#if !defined(OS_WINDOWS)
+
 void ThreadStatus::initQueryProfiler()
 {
 #if defined(QUERY_PROFILER_SUPPORTED)
@@ -811,6 +848,8 @@ void ThreadStatus::finalizeQueryProfiler()
     query_profiler_real.reset();
     query_profiler_cpu.reset();
 }
+
+#endif
 
 void ThreadStatus::logToQueryThreadLog(QueryThreadLog & thread_log, const String & current_database)
 {

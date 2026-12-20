@@ -197,6 +197,9 @@ public:
 
     QueryPipeline updateLightweight(const MutationCommands & commands, ContextPtr query_context) override;
     bool haveCommittingOps(const CommittingBlocks & committing_blocks, PartitionIdToMaxBlockPtr partitions, std::set<CommittingBlock::Op> ops) const;
+    /// Waits until inserts and mutations that allocated a block number below ours are committed, then
+    /// until the replication queue reaches the state they leave. Throws if the current query is cancelled
+    /// or exceeds `max_execution_time`, whatever its `timeout_overflow_mode`.
     void waitForCommittingOpsToFinish(zkutil::ZooKeeperPtr zookeeper, PartitionIdToMaxBlockPtr partitions, std::set<CommittingBlock::Op> ops, size_t backoff_ms, size_t sync_timeout_ms);
 
     /** Removes a replica from ZooKeeper. If there are no other replicas, it deletes the entire table from ZooKeeper.
@@ -1055,13 +1058,24 @@ private:
     };
 
     const String TMP_PREFIX_REPLACE_PARTITION_FROM = "tmp_replace_from_";
+    /// A partition of a source table with a different partition key: its parts,
+    /// and the partition of this table for them (see `getPartitionOfAdoptedParts`).
+    struct AdoptedSourcePartition
+    {
+        DataPartsVector parts;
+        MergeTreePartition partition;
+    };
+
+    /// `adopted_source_partition` is set if the source table has a different partition key.
+    /// Then its parts are attached, and the parts of the partition are not read again.
     std::unique_ptr<ReplicatedMergeTreeLogEntryData> replacePartitionFromImpl(
         const Stopwatch & watch,
         ProfileEventsScope & profile_events_scope,
         const StorageMetadataPtr & metadata_snapshot,
         const StorageMetadataPtr & source_metadata_snapshot,
         const MergeTreeData & src_data,
-        const String & partition_id,
+        const String & src_partition_id,
+        const AdoptedSourcePartition * adopted_source_partition,
         const zkutil::ZooKeeperPtr & zookeeper,
         bool replace,
         const bool & zero_copy_enabled,
