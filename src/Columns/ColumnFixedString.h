@@ -179,6 +179,8 @@ public:
     void doInsertRangeFrom(const IColumn & src, size_t start, size_t length) override;
 #endif
 
+    void insertRangesFrom(std::span<const SourceRange> ranges) override;
+
     void insertFromEither(
         const IColumn & src_true,
         bool src_true_is_const,
@@ -218,10 +220,7 @@ public:
         chars.shrink_to_fit();
     }
 
-    void resize(size_t size)
-    {
-        chars.resize(n * size);
-    }
+    void resize(size_t size);
 
     void getExtremes(Field & min, Field & max, size_t start, size_t end) const override;
 
