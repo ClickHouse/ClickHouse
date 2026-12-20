@@ -1,0 +1,126 @@
+---
+title: 'Как подобрать min_insert_block_size_bytes, чтобы избежать TOO_MANY_PARTS на широких таблицах'
+sidebarTitle: 'Сайзинг min_insert_block_size_bytes'
+slug: /resources/support-center/knowledge-base/performance-optimization/sizing-min-insert-block-size-bytes
+description: 'min_insert_block_size_bytes учитывает несжатые байты в памяти, поэтому части на диске намного меньше значения настройки. Прежде чем увеличивать её, измерьте коэффициент сжатия и потребление памяти при вставке.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Performance and Optimizations', 'Settings', 'Data Ingestion']
+keywords: ['min_insert_block_size_bytes', 'min_insert_block_size_rows', 'max_insert_threads', 'TOO_MANY_PARTS', 'too many parts', 'insert block size', 'wide table']
+---
+
+`min_insert_block_size_bytes` определяет, сколько данных `INSERT` накапливает, прежде чем записать часть данных. При этом учитывается размер блока в памяти до сжатия. Поэтому на широкой, хорошо сжимаемой таблице части на диске оказываются во много раз меньше значения настройки, а вставка создаёт больше частей, чем можно было бы ожидать. Если части появляются быстрее, чем фоновые слияния успевают их объединять, вставки завершаются ошибкой `TOO_MANY_PARTS` (код ошибки 252).
+
+Если увеличить значение настройки, частей станет меньше, а сами они — крупнее, но каждая вставка будет потреблять больше памяти. Подбирайте значение по двум измерениям: коэффициенту сжатия только что вставленных частей и пиковому потреблению памяти при вставке.
+
+## Как блоки становятся частями {#how-blocks-become-parts}
+
+Во время `INSERT` ClickHouse объединяет входящие данные в блоки и записывает по одной части на каждый блок (и на каждую затрагиваемую им партицию). При настройках по умолчанию блок закрывается, как только достигает либо [`min_insert_block_size_rows`](/ru/reference/settings/session-settings/min-insert#min_insert_block_size_rows) (по умолчанию 1,048,449 строк), либо [`min_insert_block_size_bytes`](/ru/reference/settings/session-settings/min-insert#min_insert_block_size_bytes) (по умолчанию 268,402,944 байт, около 256 МиБ).
+
+В таблице с большим количеством столбцов или с крупными столбцами первым достигается лимит по байтам. Если вы его увеличите, следующим ограничением станет лимит по строкам, поэтому увеличьте оба значения или задайте `min_insert_block_size_rows = 0`, чтобы игнорировать количество строк.
+
+## Пример с замерами {#measured-example}
+
+Таблица ниже имитирует широкую таблицу логов: повторяющиеся строки и столбец `Map`, которые хорошо сжимаются.
+
+```sql
+CREATE TABLE logs
+(
+    timestamp DateTime,
+    service LowCardinality(String),
+    level LowCardinality(String),
+    host LowCardinality(String),
+    trace_id UInt64,
+    message String,
+    attributes Map(LowCardinality(String), String)
+)
+ENGINE = MergeTree
+ORDER BY (service, timestamp);
+
+INSERT INTO logs
+SELECT
+    toDateTime('2026-01-01 00:00:00') + intDiv(number, 100),
+    concat('service-', toString(number % 20)),
+    ['debug', 'info', 'warning', 'error'][number % 4 + 1],
+    concat('host-', toString(number % 50)),
+    cityHash64(number),
+    concat('Request ', toString(number), ' to /api/v1/items/', toString(number % 1000), ' finished with status 200 in ', toString(number % 300), ' ms; ', repeat('payload ', 20)),
+    map('region', concat('region-', toString(number % 5)), 'version', '1.2.3', 'user', toString(number % 10000), 'path', concat('/api/v1/items/', toString(number % 1000)))
+FROM numbers(4000000);
+
+CREATE TABLE logs_copy AS logs;
+SYSTEM STOP MERGES logs_copy;
+
+INSERT INTO logs_copy SELECT * FROM logs SETTINGS max_insert_threads = 1;
+```
+
+Посмотрите, какие части создала вставка (условие `level = 0` отбирает части, которые ещё не были слиты):
+
+```sql
+SELECT
+    count() AS parts,
+    round(avg(rows)) AS rows_per_part,
+    formatReadableSize(avg(data_uncompressed_bytes)) AS uncompressed,
+    formatReadableSize(avg(bytes_on_disk)) AS on_disk,
+    round(sum(data_uncompressed_bytes) / sum(bytes_on_disk), 1) AS ratio,
+    groupUniqArray(part_type) AS part_types
+FROM system.parts
+WHERE database = currentDatabase() AND table = 'logs_copy' AND active AND level = 0;
+```
+
+```text
+   ┌─parts─┬─rows_per_part─┬─uncompressed─┬─on_disk──┬─ratio─┬─part_types─┐
+1. │     5 │        800000 │ 254.08 MiB   │ 8.11 MiB │  31.3 │ ['Wide']   │
+   └───────┴───────────────┴──────────────┴──────────┴───────┴────────────┘
+```
+
+При значении по умолчанию около 256 МиБ каждая часть занимает на диске всего около 8 МиБ. Пиковое потребление памяти при вставке можно посмотреть в `system.query_log`:
+
+```sql
+SELECT
+    formatReadableSize(memory_usage) AS peak_memory,
+    written_rows
+FROM system.query_log
+WHERE type = 'QueryFinish'
+    AND query_kind = 'Insert'
+    AND has(tables, concat(currentDatabase(), '.logs_copy'))
+ORDER BY event_time_microseconds DESC
+LIMIT 1;
+```
+
+```text
+   ┌─peak_memory─┬─written_rows─┐
+1. │ 873.78 MiB  │      4000000 │ -- 4.00 million
+   └─────────────┴──────────────┘
+```
+
+Повторная вставка в очищенную таблицу (`TRUNCATE TABLE logs_copy`) с другими настройками, например `SETTINGS max_insert_threads = 1, min_insert_block_size_bytes = 1073741824, min_insert_block_size_rows = 0`, дала на тестовой машине с версией 26.12 следующие результаты (потребление памяти от запуска к запуску различается):
+
+| `min_insert_block_size_bytes` | `min_insert_block_size_rows` | `max_insert_threads` | Части | Строк в части | Размер части на диске | Пиковое потребление памяти |
+| ----------------------------- | ---------------------------- | -------------------- | ----- | ------------- | --------------------- | -------------------------- |
+| 64 МиБ                        | default                      | 1                    | 20    | 200,000       | 3.57 МиБ              | 449 МиБ                    |
+| 64 МиБ                        | default                      | 8                    | 20    | 200,000       | 3.57 МиБ              | 1.58 ГиБ                   |
+| default                       | default                      | 1                    | 5     | 800,000       | 8.11 МиБ              | 874 МиБ                    |
+| default                       | default                      | 8                    | 5     | 800,000       | 8.09 МиБ              | 2.27 ГиБ                   |
+| 1 ГиБ                         | default                      | 1                    | 4     | 1,000,000     | 10.14 МиБ             | 1.16 ГиБ                   |
+| 1 ГиБ                         | 0                            | 1                    | 2     | 2,000,000     | 20.22 МиБ             | 1.94 ГиБ                   |
+
+## Что показывают цифры {#what-the-numbers-show}
+
+* **Настройка — это не размер части данных.** Размер части на диске можно оценить как размер блока, делённый на коэффициент сжатия частей уровня 0, и исходить из того размера части, который вам нужен. После изменения измерьте коэффициент заново: в этом примере маленькие блоки сжимались хуже (17.8 при 64 МиБ, 31.3 при значении по умолчанию).
+* **Потребление памяти кратно значению настройки, причём множитель непостоянен.** Пока один блок записывается, следующий уже собирается, а блоки учитываются по логическому размеру, который меньше выделенной под них памяти. Берите пиковое потребление памяти реальных вставок из `system.query_log` и увеличивайте значение настройки постепенно, а не рассчитывайте бюджет памяти только по значению настройки.
+* **`max_insert_threads` не влияет на количество частей.** Данные делятся на блоки в одном потоке ещё до передачи потокам вставки, поэтому пороговые значения применяются ко вставке в целом, а не к каждому потоку. Затем потоки параллельно формируют и записывают несколько таких блоков: вставка выполняется быстрее, но потребляет больше памяти. Уменьшение числа потоков позволяет сэкономить память, но не сократить количество частей. Начиная с версии 26.8 значение по умолчанию — `0`, что означает количество ядер CPU; раньше оно было равно `1`.
+* **После увеличения лимита по байтам в игру вступает лимит по строкам.** При 1 ГиБ и лимите по строкам по умолчанию блоки ограничивались примерно одним миллионом строк.
+
+## Прежде чем увеличивать значение настройки {#before-you-raise-the-setting}
+
+* Сервер ограничивает фактическое значение `min_insert_block_size_bytes` долей своего ограничения памяти — [`insert_squashing_max_memory_ratio`](/ru/reference/settings/session-settings/insert#insert_squashing_max_memory_ratio) (по умолчанию 0.1125). Значение выше этого предела уже ни на что не влияет: например, при ограничении памяти 16 ГиБ предел составляет 1.8 ГиБ.
+* После изменения проверьте `part_type` с помощью приведённого выше запроса. Если остальные настройки таблицы имеют значения по умолчанию, часть данных записывается в формате `Wide`, когда размер блока достигает [`min_bytes_for_wide_part`](/ru/reference/settings/merge-tree-settings/min-bytes#min_bytes_for_wide_part) (по умолчанию 10 МиБ в ClickHouse с открытым исходным кодом; значение для вашего сервера см. в `system.merge_tree_settings`), а если не достигает — в формате `Compact`. Если в таблице также заданы [`min_rows_for_wide_part`](/ru/reference/settings/merge-tree-settings/min-rows#min_rows_for_wide_part) или [`min_level_for_wide_part`](/ru/reference/settings/merge-tree-settings/min-level#min_level_for_wide_part) (оба по умолчанию `0`), часть данных становится `Wide`, только если достигнуты все три пороговых значения: блок с меньшим числом строк остаётся `Compact` независимо от размера, а при `min_level_for_wide_part = 1` или выше каждая вставленная часть данных будет `Compact`, поскольку новая часть имеет уровень 0. При сравнении в байтах используется размер блока в памяти, который не совпадает со значениями `data_uncompressed_bytes` или `bytes_on_disk` в `system.parts`. Части `Wide` хранят каждый столбец в отдельных файлах, а значит, каждая вставка требует больше файловых операций — особенно это заметно в объектном хранилище.
+* [`parts_to_delay_insert`](/ru/reference/settings/merge-tree-settings/parts-to#parts_to_delay_insert) и [`parts_to_throw_insert`](/ru/reference/settings/merge-tree-settings/parts-to#parts_to_throw_insert) учитывают активные части данных по каждой партиции. Если одна вставка затрагивает много партиций, каждый блок разделяется на отдельные части — по одной на партицию, и увеличение размера блоков помогает меньше, чем более крупный ключ партиционирования.
+
+## Связанные страницы {#related-pages}
+
+* [Устранение исключения «Too many parts» в ClickHouse](/ru/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts)
+* [Как устранить ошибку TOO MANY PARTS при выполнении INSERT...SELECT?](/ru/resources/support-center/knowledge-base/performance-optimization/insert-select-settings-tuning)
+* [Типы частей и форматы хранения](/ru/resources/support-center/knowledge-base/data-management/understanding-part-types-and-storage-formats)
+* [`max_insert_threads`](/ru/reference/settings/session-settings/max-insert#max_insert_threads)

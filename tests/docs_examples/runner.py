@@ -39,6 +39,15 @@ Each example that runs gets one of three outcomes:
   * `error`  - the example failed to run (or documents an exception and did not throw it);
   * `output` - the example ran, but its output differs from the documented response.
 
+What the comparison establishes is that the documentation agrees with the server, not that an
+example shows what it is meant to show. When the output differs, either side can be the wrong one,
+so decide which before changing anything: if the actual response is not what the example is meant
+to demonstrate, the query (or the function) is wrong, and copying the actual response into the
+documentation would record a broken example as a passing one. That is how the `isValidUTF8`
+example came to pass with a column named `invalid` documented as `1`: its byte escapes were written
+with doubled backslashes, which made the argument plain ASCII text, and the documented response
+had been regenerated from what the server printed.
+
 Examples that are not `ok` must be listed in the known-failures file, which records why each one
 cannot pass. The run fails if an example fails that is not on the list, and also if a listed example
 starts passing, so that the list shrinks as the documentation is fixed. Regenerate it with
@@ -557,6 +566,8 @@ def report(outcomes, known, example_ids, verbose):
 
     if unexpected:
         print(f"\n{len(unexpected)} example(s) unexpectedly not ok:\n")
+        if any(o.status == OUTPUT for o in unexpected):
+            print(OUTPUT_MISMATCH_HINT + "\n")
         for outcome in sorted(unexpected, key=lambda o: o.example.id):
             example = outcome.example
             print(f"  {example.id}  [{outcome.status}]  {example.source}")
@@ -586,6 +597,16 @@ def report(outcomes, known, example_ids, verbose):
             print(f"  {outcome.status:7} {outcome.example.id}")
 
     return not (unexpected or fixed or stale)
+
+
+# Printed with the examples whose output differs from the documented response. The cheapest way to
+# make such an example pass is to paste the actual response over the documented one, and that is the
+# wrong fix whenever the query is the broken side.
+OUTPUT_MISMATCH_HINT = (
+    "  Where the response differs, first decide which side is wrong. If the actual response is not"
+    " what the example is meant to show,\n"
+    "  fix the query (or the function): do not copy the actual response into the documentation."
+)
 
 
 def indent(text, prefix):
