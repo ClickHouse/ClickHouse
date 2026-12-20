@@ -432,7 +432,8 @@ public:
     // Estimates how many slots a new allocation can expect to hold: the slot limit divided evenly
     // between the live allocations and the new one (at least one slot), or `UnlimitedSlots` if there is no limit.
     // It is used to choose the parallelism of a query before its pipeline allocates slots.
-    SlotCount getFairShare() const;
+    // `other_allocations` are live allocations made elsewhere that share the slot limit (CPU leases of the workload scheduler).
+    SlotCount getFairShare(size_t other_allocations = 0) const;
 
     // Sets the current scheduling algorithm. Returns true if `value` is valid
     bool setScheduler(const String & value);

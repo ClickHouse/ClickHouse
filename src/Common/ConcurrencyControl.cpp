@@ -789,12 +789,12 @@ void ConcurrencyControl::setMaxConcurrency(SlotCount value)
     schedule(lock);
 }
 
-SlotCount ConcurrencyControl::getFairShare() const
+SlotCount ConcurrencyControl::getFairShare(size_t other_allocations) const
 {
     std::unique_lock lock{state.mutex};
     if (state.max_concurrency == UnlimitedSlots)
         return UnlimitedSlots;
-    return std::max<SlotCount>(1, state.max_concurrency / (state.allocations + 1));
+    return std::max<SlotCount>(1, state.max_concurrency / (state.allocations + other_allocations + 1));
 }
 
 bool ConcurrencyControl::setScheduler(const String & value)

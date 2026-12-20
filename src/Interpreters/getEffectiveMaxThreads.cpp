@@ -4,6 +4,7 @@
 #include <Interpreters/Context.h>
 #include <Common/ConcurrencyControl.h>
 #include <Common/MemoryTrackerUtils.h>
+#include <Common/Scheduler/CPULeaseAllocation.h>
 #include <Common/logger_useful.h>
 
 
@@ -20,7 +21,8 @@ namespace Setting
 
 QueryMaxThreadsSnapshot::Values QueryMaxThreadsSnapshot::take()
 {
-    return {getServerFreeMemory(), ConcurrencyControl::instance().getFairShare()};
+    /// A query planned for one thread (e.g. a merge) does not compete for the slots of other queries.
+    return {getServerFreeMemory(), ConcurrencyControl::instance().getFairShare(CPULeaseAllocation::getMultiThreadCount())};
 }
 
 const QueryMaxThreadsSnapshot::Values & QueryMaxThreadsSnapshot::get()

@@ -310,3 +310,36 @@ TEST(SchedulerCPULeaseAllocation, UnparkAfterShutdown)
     worker2_slot.reset();
     scheduler.stop();
 }
+
+/// The fair share of CPU slots that chooses an automatic `max_threads` counts the live allocations with more than one
+/// thread (see `getEffectiveMaxThreads`). A lazy allocation counts from its start, by the threads it may use.
+TEST(SchedulerCPULeaseAllocation, MultiThreadCount)
+{
+    TimeSharedScheduler scheduler;
+    auto semaphore = std::make_shared<SemaphoreConstraint>(scheduler.event_queue, SchedulerNodeInfo{}, /*max_requests=*/ 2);
+    auto queue = std::make_shared<RequestQueue>(scheduler.event_queue, SchedulerNodeInfo{});
+    queue->basename = "queue";
+    semaphore->attachChild(queue);
+    scheduler.attachChild(semaphore);
+    scheduler.start(ThreadName::TEST_SCHEDULER);
+
+    ResourceLink link;
+    link.queue = queue.get();
+    const size_t initial = CPULeaseAllocation::getMultiThreadCount();
+
+    auto one_thread = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 1, link, link);
+    EXPECT_EQ(CPULeaseAllocation::getMultiThreadCount(), initial);
+
+    auto two_threads = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, link, link);
+    EXPECT_EQ(CPULeaseAllocation::getMultiThreadCount(), initial + 1);
+
+    auto lazy = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 4, link, link, CPULeaseSettings{}, /*initial_max_slots_=*/ 1);
+    EXPECT_EQ(CPULeaseAllocation::getMultiThreadCount(), initial + 2);
+
+    two_threads.reset();
+    EXPECT_EQ(CPULeaseAllocation::getMultiThreadCount(), initial + 1);
+    lazy.reset();
+    one_thread.reset();
+    EXPECT_EQ(CPULeaseAllocation::getMultiThreadCount(), initial);
+    scheduler.stop();
+}

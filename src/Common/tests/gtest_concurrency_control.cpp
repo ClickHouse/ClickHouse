@@ -1164,15 +1164,21 @@ TEST(ConcurrencyControl, FairShare)
         {
             auto allocation = unlimited.cc.allocate(1, 1);
             ASSERT_EQ(unlimited.cc.getFairShare(), UnlimitedSlots);
+            ASSERT_EQ(unlimited.cc.getFairShare(5), UnlimitedSlots);
         }
 
         ConcurrencyControlTest t(10);
         ASSERT_TRUE(t.cc.setScheduler(scheduler));
         ASSERT_EQ(t.cc.getFairShare(), 10);
 
+        /// Allocations made elsewhere (CPU leases of the workload scheduler) share the limit too.
+        ASSERT_EQ(t.cc.getFairShare(3), 2);
+        ASSERT_EQ(t.cc.getFairShare(20), 1);
+
         std::vector<SlotAllocationPtr> allocations;
         allocations.emplace_back(t.cc.allocate(1, 1));
         ASSERT_EQ(t.cc.getFairShare(), 5);
+        ASSERT_EQ(t.cc.getFairShare(2), 2);
         allocations.emplace_back(t.cc.allocate(1, 10));
         ASSERT_EQ(t.cc.getFairShare(), 3);
         for (size_t i = 0; i < 20; ++i)

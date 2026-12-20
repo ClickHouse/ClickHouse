@@ -193,6 +193,9 @@ public:
     /// For tracing purposes, returns unique identifier for this lease allocation.
     size_t getLeaseId() const { return lease_id; }
 
+    /// Number of live allocations with `max_threads > 1`.
+    static size_t getMultiThreadCount() { return multi_thread_count.load(std::memory_order_relaxed); }
+
 private:
     /// Helper to make a lease
     AcquiredSlotPtr acquireImpl(std::unique_lock<std::mutex> & lock);
@@ -258,6 +261,17 @@ private:
 
     /// Configuration
     const SlotCount max_threads; /// Max number of threads (and allocated slots)
+
+    /// Keeps the allocation in `multi_thread_count` while it lives, if `counted`
+    struct MultiThreadCounter
+    {
+        explicit MultiThreadCounter(bool counted_);
+        ~MultiThreadCounter();
+        MultiThreadCounter(const MultiThreadCounter &) = delete;
+        MultiThreadCounter & operator=(const MultiThreadCounter &) = delete;
+        const bool counted;
+    } multi_thread_counter;
+
     const CPULeaseSettings settings;
     /// Parking gives back the oldest request, which may be a master or a worker one,
     /// so it requires the master and worker threads to use the same resource
@@ -421,6 +435,7 @@ private:
     std::optional<ProfileEvents::Timer> wait_timer;
     const size_t lease_id; /// Unique identifier for this lease allocation, used for tracing
     static std::atomic<size_t> lease_counter;
+    static std::atomic<size_t> multi_thread_count;
 };
 
 }

@@ -63,6 +63,20 @@ namespace ErrorCodes
 }
 
 std::atomic<size_t> CPULeaseAllocation::lease_counter{0};
+std::atomic<size_t> CPULeaseAllocation::multi_thread_count{0};
+
+CPULeaseAllocation::MultiThreadCounter::MultiThreadCounter(bool counted_)
+    : counted(counted_)
+{
+    if (counted)
+        multi_thread_count.fetch_add(1, std::memory_order_relaxed);
+}
+
+CPULeaseAllocation::MultiThreadCounter::~MultiThreadCounter()
+{
+    if (counted)
+        multi_thread_count.fetch_sub(1, std::memory_order_relaxed);
+}
 
 CPULeaseAllocation::Lease::Lease(CPULeaseAllocationPtr && parent_, size_t slot_id_)
     : ISlotLease(slot_id_)
@@ -226,6 +240,7 @@ void CPULeaseAllocation::RequestChain::scheduled()
 
 CPULeaseAllocation::CPULeaseAllocation(SlotCount max_threads_, ResourceLink master_link_, ResourceLink worker_link_, CPULeaseSettings settings_, SlotCount initial_max_slots_)
     : max_threads(max_threads_)
+    , multi_thread_counter(max_threads > 1)
     , settings(std::move(settings_))
     , parking_supported(master_link_ && worker_link_ && master_link_ == worker_link_)
     , log(getLogger("CPULeaseAllocation"))
