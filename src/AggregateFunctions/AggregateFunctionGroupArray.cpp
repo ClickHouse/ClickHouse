@@ -449,6 +449,25 @@ public:
     [[nodiscard]] bool allocatesMemoryInArena() const override { return true; }
 
 private:
+    /// Grows `values_to` for a state that does not fit: exactly for the rest of the batch once the values copied so far
+    /// reach 64 bytes per remaining state, else by doubling. Out of line, so that the copy loop keeps its registers.
+    NO_INLINE size_t growForStates(
+        IColumn & values_to, size_t num_values, size_t value_size, size_t capacity,
+        const AggregateDataPtr * begin, const AggregateDataPtr * end, size_t place_offset) const
+    {
+        const size_t needed = num_values + value_size;
+        if (needed * sizeof(T) >= static_cast<size_t>(end - begin) * 64)
+        {
+            size_t total_values = num_values;
+            for (const auto * it = begin; it != end; ++it)
+                total_values += this->data(*it + place_offset).value.size();
+            values_to.reserve(total_values);
+        }
+        else
+            values_to.reserve(std::max(needed, 2 * capacity));
+        return values_to.capacity();
+    }
+
     template <bool destroy>
     void insertResultsInto(size_t row_begin, size_t row_end, const AggregateDataPtr * places, size_t place_offset, IColumn & to) const
     {
@@ -465,15 +484,8 @@ private:
             for (; i < row_end; ++i)
             {
                 const auto & value = this->data(places[i] + place_offset).value;
-                /// The first state that does not fit reserves the rest of the batch exactly.
-                if (num_values + value.size() > capacity)
-                {
-                    size_t total_values = num_values;
-                    for (size_t j = i; j < row_end; ++j)
-                        total_values += this->data(places[j] + place_offset).value.size();
-                    values_to.reserve(total_values);
-                    capacity = values_to.capacity();
-                }
+                if (unlikely(num_values + value.size() > capacity))
+                    capacity = growForStates(values_to, num_values, value.size(), capacity, places + i, places + row_end, place_offset);
                 if (!value.empty())
                     memcpy(appendStoredValues<T>(values_to, num_values, value.size()), value.data(), value.size() * sizeof(T));
                 num_values += value.size();
