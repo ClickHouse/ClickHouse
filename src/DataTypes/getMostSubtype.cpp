@@ -123,6 +123,37 @@ DataTypePtr getMostSubtype(const DataTypes & types, bool throw_if_result_is_noth
         }
     }
 
+    /// Unwrap `Nullable` before comparing `Tuple` and `Nullable(Tuple(...))`.
+    {
+        bool all_nullable = true;
+        bool have_nullable = false;
+
+        DataTypes nested_types;
+        nested_types.reserve(types.size());
+
+        for (const auto & type : types)
+        {
+            if (const auto * type_nullable = typeid_cast<const DataTypeNullable *>(type.get()))
+            {
+                have_nullable = true;
+                nested_types.emplace_back(type_nullable->getNestedType());
+            }
+            else
+            {
+                all_nullable = false;
+                nested_types.emplace_back(type);
+            }
+        }
+
+        if (have_nullable)
+        {
+            if (all_nullable || force_support_conversion)
+                return make_intrusive<DataTypeNullable>(getMostSubtype(nested_types, false, force_support_conversion));
+
+            return getMostSubtype(nested_types, throw_if_result_is_nothing, force_support_conversion);
+        }
+    }
+
     /// For tuples
     {
         bool have_tuple = false;
@@ -165,37 +196,6 @@ DataTypePtr getMostSubtype(const DataTypes & types, bool throw_if_result_is_noth
                         getMostSubtype(nested_types[elem_idx], throw_if_result_is_nothing, force_support_conversion);
 
             return make_intrusive<DataTypeTuple>(common_tuple_types);
-        }
-    }
-
-    /// For Nullable
-    {
-        bool all_nullable = true;
-        bool have_nullable = false;
-
-        DataTypes nested_types;
-        nested_types.reserve(types.size());
-
-        for (const auto & type : types)
-        {
-            if (const auto * type_nullable = typeid_cast<const DataTypeNullable *>(type.get()))
-            {
-                have_nullable = true;
-                nested_types.emplace_back(type_nullable->getNestedType());
-            }
-            else
-            {
-                all_nullable = false;
-                nested_types.emplace_back(type);
-            }
-        }
-
-        if (have_nullable)
-        {
-            if (all_nullable || force_support_conversion)
-                return make_intrusive<DataTypeNullable>(getMostSubtype(nested_types, false, force_support_conversion));
-
-            return getMostSubtype(nested_types, throw_if_result_is_nothing, force_support_conversion);
         }
     }
 
