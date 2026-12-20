@@ -357,85 +357,6 @@ def build_candidate_queries(changed_lines, hunk_ranges, snapshots, config=SELECT
     )
 
 
-# The file name extensions under which per-test coverage records a stateless test:
-# `.sql.j2` templates are rendered and recorded as `<name>.gen.sql`.
-COVERAGE_TEST_NAME_SUFFIXES = (".sql", ".gen.sql", ".sh", ".py", ".expect")
-
-
-def build_covered_tests_query(test_names, snapshots, config=SELECTION_CONFIG):
-    """The snapshots that recorded each of `test_names` (stateless test names
-    without an extension), as `{"observed_at", "check_name", "test_name"}` rows."""
-    if not test_names:
-        raise ValueError("Covered tests query needs test names")
-    names = ", ".join(
-        sql_string(name + suffix)
-        for name in sorted(test_names)
-        for suffix in COVERAGE_TEST_NAME_SUFFIXES
-    )
-    # `observed_at` must not be named `check_start_time`: the alias would replace the
-    # column in the snapshot predicate.
-    return f"""
-        SELECT DISTINCT toString(check_start_time) AS observed_at, check_name, test_name
-        FROM checks_coverage_lines
-        WHERE {snapshot_predicate(snapshots)}
-          AND test_name IN ({names})
-        ORDER BY test_name, observed_at, check_name
-        FORMAT JSONEachRow
-    """
-
-
-def build_covered_tests_queries(test_names, snapshots, config=SELECTION_CONFIG):
-    queries = []
-    part = []
-    for name in sorted(set(test_names)):
-        if part and len(
-            build_covered_tests_query(part + [name], snapshots, config).encode()
-        ) > config.coverage_query_max_bytes:
-            queries.append(build_covered_tests_query(part, snapshots, config))
-            part = []
-        part.append(name)
-    if part:
-        queries.append(build_covered_tests_query(part, snapshots, config))
-    return queries
-
-
-def build_snapshot_revisions_query(snapshots, config=SELECTION_CONFIG):
-    """The `master` commit each snapshot ran on, as `{"observed_at",
-    "snapshot_check_name", "commit_sha"}` rows. The aliases must not be the names
-    of the columns they come from, or they would replace them in `WHERE`.
-
-    `checks_coverage_lines` has no commit. The export is written near the end of
-    its job and stamped with that time, so its job is the run of that check, at
-    most `coverage_revision_lag_hours` long, that started before the export and
-    ended within `snapshot_job_end_slack_minutes` after it (the job-level row,
-    `test_name = ''`, has the duration). Runs of the same check can overlap, so
-    matching by the end and not by the start time keeps a later run from being
-    credited with an earlier export. When no run or runs of several commits
-    match, `commit_sha` is empty: the revision is unknown.
-    """
-    if not snapshots:
-        raise ValueError("Coverage snapshot is empty")
-    parts = []
-    for s in snapshots:
-        export = f"toDateTime({sql_string(s['check_start_time'])}, 'UTC')"
-        parts.append(
-            f"""
-        SELECT {sql_string(s["check_start_time"])} AS observed_at,
-               {sql_string(s["check_name"])} AS snapshot_check_name,
-               if(uniqExact(commit_sha) = 1, any(commit_sha), '') AS commit_sha
-        FROM checks
-        WHERE check_name = {sql_string(s["check_name"])}
-          AND test_name = ''
-          AND pull_request_number = 0
-          AND check_start_time <= {export}
-          AND check_start_time > {export} - INTERVAL {config.coverage_revision_lag_hours} HOUR
-          AND check_start_time + intDiv(check_duration_ms, 1000) >= {export}
-          AND check_start_time + intDiv(check_duration_ms, 1000)
-              <= {export} + INTERVAL {config.snapshot_job_end_slack_minutes} MINUTE"""
-        )
-    return "\n        UNION ALL".join(parts) + "\n        FORMAT JSONEachRow\n"
-
-
 def build_bracket_spans_queries(hunk_ranges, snapshots, config=SELECTION_CONFIG):
     return split_by_file(
         hunk_ranges,
@@ -591,13 +512,13 @@ def rank_candidates(
 
 
 def protect_selection(
-    changed, failed, candidates, normalize, config=SELECTION_CONFIG, master_uncovered=()
+    changed, failed, candidates, normalize, config=SELECTION_CONFIG, drift=()
 ):
     records = {}
     for source, tests in (
         ("changed", changed),
         ("previously_failed", failed),
-        ("master_uncovered", master_uncovered),
+        ("merge_queue_drift", drift),
     ):
         for test in tests:
             name = normalize(test)

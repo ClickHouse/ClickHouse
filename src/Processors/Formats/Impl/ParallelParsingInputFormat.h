@@ -109,9 +109,8 @@ public:
     {
         // One unit for each thread, including segmentator and reader, plus a
         // couple more units so that the segmentation thread doesn't spuriously
-        // bump into reader thread on wraparound. Capped like in `ParallelFormattingOutputFormat`
-        // (the units only buffer chunks), before adding, because `max_threads` comes from a setting.
-        processing_units.resize(std::min(params.max_threads, size_t{1022}) + 2);
+        // bump into reader thread on wraparound.
+        processing_units.resize(params.max_threads + 2);
     }
 
     ~ParallelParsingInputFormat() override
@@ -344,7 +343,7 @@ private:
         }
     }
 
-    void segmentatorThreadFunction();
+    void segmentatorThreadFunction(ThreadGroupPtr thread_group);
     void parserThreadFunction(size_t current_ticket_number);
 
     /// Cuts the next segment of the input into `unit`. Returns whether more data follows.

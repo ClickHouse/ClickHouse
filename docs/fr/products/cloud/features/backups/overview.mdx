@@ -12,7 +12,7 @@ import { ScalePlanFeatureBadge } from "/snippets/fr/components/ScalePlanFeatureB
 Les sauvegardes de base de données sont conçues pour vous permettre de restaurer un service à un état antérieur à partir de la dernière sauvegarde réussie.
 
 <div id="backups">
-  ## Sauvegardes {#backups}
+  ## Sauvegardes
 </div>
 
 ### Fonctionnement des sauvegardes dans ClickHouse Cloud {#how-backups-work-in-clickhouse-cloud}
@@ -26,13 +26,17 @@ Dans la capture d’écran ci-dessous, les carrés en trait plein représentent 
 Le jour 1, une sauvegarde complète est effectuée pour démarrer la chaîne de sauvegarde. Le jour 2, une sauvegarde incrémentielle est effectuée, et les sauvegardes complète et incrémentielle peuvent toutes deux être utilisées pour la restauration. Au jour 7, la chaîne contient une sauvegarde complète et six sauvegardes incrémentielles, toutes visibles et disponibles pour la restauration. Le jour 8, une nouvelle sauvegarde complète est effectuée et, au jour 9, dès que la nouvelle chaîne contient deux sauvegardes, la chaîne précédente est supprimée.
 
 <div className="ch-image-lg">
-  <Frame>
-    ![Exemple de chaîne de sauvegarde dans ClickHouse Cloud](/images/cloud/manage/backup-chain.webp)
-  </Frame>
+
+<Frame>
+
+![Exemple de chaîne de sauvegarde dans ClickHouse Cloud](/images/cloud/manage/backup-chain.webp)
+
+</Frame>
+
 </div>
 
 <div id="default-backup-policy">
-  ### Politique de sauvegarde par défaut {#default-backup-policy}
+  ### Politique de sauvegarde par défaut
 </div>
 
 Les sauvegardes sont comptabilisées et facturées séparément du stockage dans les niveaux Basic, Scale et Enterprise.
@@ -40,14 +44,8 @@ Actuellement, les services disposent par défaut d’une sauvegarde quotidienne 
 
 Voir [&quot;Consulter et restaurer les sauvegardes&quot;](/fr/products/cloud/guides/backups/review-and-restore-backups) pour plus de détails.
 
-### Sauvegardes et suppression de service {#backups-and-service-deletion}
-
-Les sauvegardes conservées dans le stockage géré par ClickHouse Cloud sont rattachées à leur service source. Une fois le service supprimé, ces sauvegardes ne sont plus accessibles via le processus de restauration habituel. La durée de conservation des sauvegardes que vous avez configurée ne garantit pas la récupération après la suppression du service. Ne comptez pas sur ces sauvegardes pour récupérer un service supprimé.
-
-Pour conserver des sauvegardes indépendamment d&#39;un service, [exportez les sauvegardes vers votre propre compartiment](#byob) avant de supprimer le service, lorsque cette fonctionnalité est prise en charge. La gestion du cycle de vie des objets de sauvegarde dans votre compartiment vous incombe. Une sauvegarde complète et accessible peut être restaurée dans un nouveau service ClickHouse Cloud compatible.
-
 <div id="configurable-backups">
-  ## Sauvegardes configurables {#configurable-backups}
+  ## Sauvegardes configurables
 </div>
 
 <ScalePlanFeatureBadge feature="Configurable Backups" linking_verb_are="True" />
@@ -71,28 +69,22 @@ Consultez [&quot;Configurer les planifications de sauvegarde&quot;](/fr/products
 ## Sauvegardes BYOB (Bring Your Own Bucket) {#byob}
 
 ClickHouse Cloud permet d’exporter des sauvegardes vers le stockage du compte de votre propre fournisseur de services cloud (CSP) (AWS S3, Google Cloud Storage ou Azure Blob Storage).
-Si vous configurez les sauvegardes vers votre propre compartiment, ClickHouse Cloud continue également à effectuer ses propres sauvegardes par défaut.
-Le paramètre de rétention des sauvegardes s’applique aux sauvegardes écrites dans votre compartiment. Les sauvegardes gérées par ClickHouse Cloud utilisent la politique de rétention par défaut.
+Si vous configurez les sauvegardes vers votre propre bucket, ClickHouse Cloud continue également à effectuer ses propres sauvegardes par défaut.
+Le paramètre de rétention des sauvegardes s’applique aux sauvegardes écrites dans votre bucket. Les sauvegardes gérées par ClickHouse Cloud utilisent la politique de rétention par défaut.
 
 Pour en savoir plus sur le fonctionnement des sauvegardes dans ClickHouse Cloud, consultez la documentation sur les [sauvegardes](/fr/products/cloud/guides/backups/review-and-restore-backups).
 
 Dans ce guide, nous expliquons comment exporter des sauvegardes vers votre stockage d’objets AWS, GCP ou Azure, ainsi que comment restaurer ces sauvegardes depuis votre compte vers un nouveau service ClickHouse Cloud.
-Nous présentons également des commandes de sauvegarde et de restauration qui vous permettent d’exporter des sauvegardes vers votre compartiment et de les restaurer.
+Nous présentons également des commandes de sauvegarde et de restauration qui vous permettent d’exporter des sauvegardes vers votre bucket et de les restaurer.
 
 <Info>
   **Sauvegardes inter-régions**
 
   Toute utilisation dans laquelle des sauvegardes sont exportées vers une
   autre région chez le même fournisseur cloud entraîne des frais de [transfert de données](/fr/products/cloud/reference/billing/network-data-transfer).
+
+  Actuellement, nous ne prenons pas en charge la sauvegarde et la restauration pour les services utilisant [Transparent Data Encryption (TDE)](/fr/products/cloud/guides/security/cmek#transparent-data-encryption-tde) ni pour les services réglementés.
 </Info>
-
-<Warning>
-  **Services ne pouvant pas exporter de sauvegardes vers votre propre compartiment**
-
-  Les sauvegardes vers votre propre compartiment ne sont pas disponibles pour les services créés avec le type de conformité **HIPAA** ou **PCI** (services réglementés), ni pour les services utilisant le [chiffrement transparent des données (TDE)](/fr/products/cloud/guides/security/cmek#transparent-data-encryption-tde).
-
-  Pour les services réglementés, il s’agit d’un contrôle de sécurité inhérent à l’environnement réglementé, et non d’un paramètre : l’option **Set up external backup** est désactivée dans la console et le privilège `BACKUP` n’est pas accordé, si bien que `BACKUP ... TO` vers un bucket externe n’est pas non plus autorisé. Les sauvegardes gérées par ClickHouse, la planification configurable des sauvegardes et les restaurations vers un nouveau service dans la même région restent disponibles. Consultez [Configuration initiale HIPAA](/fr/products/cloud/guides/security/compliance/hipaa-onboarding#backups) et [Configuration initiale PCI](/fr/products/cloud/guides/security/compliance/pci-onboarding#backups).
-</Warning>
 
 Consultez [« Exporter des sauvegardes vers votre propre compte cloud »](/fr/products/cloud/guides/backups/bring-your-own-backup/export-backups-to-own-cloud-account) pour voir des exemples montrant comment effectuer des sauvegardes complètes et incrémentielles vers le stockage d’objets AWS, GCP et Azure, ainsi que comment restaurer à partir de ces sauvegardes.
 

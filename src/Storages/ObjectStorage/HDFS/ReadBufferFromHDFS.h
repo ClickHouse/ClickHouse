@@ -6,9 +6,17 @@
 #include <IO/ReadBuffer.h>
 #include <IO/BufferWithOwnMemory.h>
 #include <memory>
+#include <hdfs/hdfs.h>
 #include <base/types.h>
 #include <IO/ReadBufferFromFileBase.h>
-#include <Storages/ObjectStorage/HDFS/Client/Client.h>
+
+namespace Poco
+{
+namespace Util
+{
+class AbstractConfiguration;
+}
+}
 
 namespace DB
 {
@@ -27,9 +35,9 @@ struct ReadBufferFromHDFSImpl;
 
 public:
     ReadBufferFromHDFS(
-        HDFS::ClientPtr client_,
         const String & hdfs_uri_,
         const String & hdfs_file_path_,
+        const Poco::Util::AbstractConfiguration & config_,
         const ReadSettings & read_settings_,
         size_t read_until_position_ = 0,
         bool use_external_buffer = false,

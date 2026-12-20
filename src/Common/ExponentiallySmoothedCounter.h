@@ -40,8 +40,7 @@ struct ExponentiallySmoothedAverage
     /// Also useful analogy is the exponential representation of a number: x = a * exp(b) = a * e (where e = exp(b))
     /// a number x is represented by a curve in 2d plane that can be parameterized by coordinates (a, b) or (a, e).
 
-    /// An empty counter has its point of reference in the infinite past, so any point is newer and it adds 0 to it.
-    double time = -std::numeric_limits<double>::infinity();
+    double time = 0;
 
 
     ExponentiallySmoothedAverage() = default;

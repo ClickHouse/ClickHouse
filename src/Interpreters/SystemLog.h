@@ -5,7 +5,6 @@
 #include <Interpreters/StorageID.h>
 #include <Common/SystemLogBase.h>
 #include <Common/Exception.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Parsers/IAST.h>
 #include <Parsers/IParserBase.h>
 #include <Parsers/ParserCreateQuery.h>
@@ -1038,60 +1037,6 @@ Here you can see:
 - `SourceFromSingleChunk` need to wait, because `ExpressionTransform` does not accept any data during execution of `sleep(1)`, so it will be in `PortFull` state for 1e6 us, and so `output_wait_elapsed_us` > 1e6.
 - `LimitsCheckingTransform`/`NullSource`/`LazyOutputFormat` need to wait until `ExpressionTransform` will execute `sleep(1)` to process the result, so `input_wait_elapsed_us` > 1e6.
 
-### Profiling a join {#profiling-a-join}
-
-When a query reads from several tables, every table has its own read pipeline, and rows pass through many processors on their way to the result.
-Summing `input_rows` or `output_rows` over all processors therefore counts the same rows several times and does not tell how much was read from each table.
-The following example uses two `MergeTree` tables of different sizes on a single server.
-
-```sql title="Query"
-CREATE TABLE big (id UInt64, v UInt64) ENGINE = MergeTree ORDER BY id;
-CREATE TABLE small (id UInt64, w UInt64) ENGINE = MergeTree ORDER BY id;
-
-INSERT INTO big SELECT number, number FROM numbers(1000000);
-INSERT INTO small SELECT number, number FROM numbers(1000);
-
-EXPLAIN PIPELINE
-SELECT count()
-FROM big AS b
-INNER JOIN small AS s ON b.id = s.id
-SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 0;
-```
-
-`EXPLAIN PIPELINE` shows one read pipeline for each side of the join (`ReadFromMergeTree`, with `MergeTreeSelect` sources below it), connected by the join processors. `join_algorithm = 'hash'` and `enable_join_runtime_filters = 0` make this example reproducible: a join runtime filter cannot prune `big` before its source emits rows.
-
-```sql title="Query"
-SELECT count()
-FROM big AS b
-INNER JOIN small AS s ON b.id = s.id
-SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 0, log_processors_profiles = 1;
--- Note the query ID printed by the client, or look it up in `system.query_log`.
-
-SYSTEM FLUSH LOGS;
-
-SELECT
-    id,
-    parent_ids,
-    plan_step,
-    name,
-    plan_step_name,
-    plan_step_description,
-    input_rows,
-    output_rows,
-    elapsed_us
-FROM system.processors_profile_log
-WHERE query_id = '<query_id>'
-ORDER BY plan_step, id;
-```
-
-To interpret the result:
-
-- Look at the source processors, whose `name` is `MergeTreeSelect(...)` (or `MergeTreeSource`) and whose `plan_step_name` is `ReadFromMergeTree`. Their `output_rows` is the number of rows each source produced. Sum it per read step (`plan_step`), not over the whole query. The value is the number of rows that the read step passed on to the rest of the pipeline.
-- Each side of the join has its own `ReadFromMergeTree` step with a different `plan_step`. In the rows from this execution, `parent_ids` lists the IDs of downstream processors. Starting from a source, recursively match every `parent_ids` value to an `id` in the same `query_id` to follow the branch towards the join. This identifies, for example, the branch that feeds `FillingRightJoinSide`.
-- Processors above the sources (for example `ExpressionTransform`, `FillingRightJoinSide`, `ConcatProcessor`, or the join transform itself) consume and produce rows derived from the sources. Do not add their counters to the source counters, because that counts the same rows again.
-- The step information is not always enough to identify a source. `EXPLAIN PIPELINE` is a separate plan: it helps compare processor names and branch shapes, but its plain-text output has neither the logged `id` values nor `parent_ids`. If both tables have similar step descriptions, use the graph from the executed query and the known row counts. In this example, the read sources for `big` sum to 1,000,000 rows and those for `small` sum to 1,000 rows.
-- The row and byte counters of processors describe the data passing through the pipeline, not physical storage reads. They do not include granules or marks that were read and then filtered out, they are affected by the primary key and other index filtering, `PREWHERE`, and column pruning, and they do not reflect compressed bytes read from disk. `SelectedRows`, `SelectedBytes`, and `SelectedMarks` in `system.query_log` are logical selection statistics: they can be nonzero when all data comes from cache. To investigate file reads, use `ReadBufferFromFileDescriptorReadBytes`, which includes reads served by the OS page cache. To investigate local disk or block-device reads that exclude the OS page cache, use `OSReadBytes`.
-
 .see_also
 - [`EXPLAIN PIPELINE`](/reference/statements/explain#explain-pipeline)
 )DOCS_MD";
@@ -1762,7 +1707,7 @@ public:
     SystemLogs(ContextPtr global_context, const Poco::Util::AbstractConfiguration & config);
     SystemLogs(const SystemLogs & other) = default;
 
-    void flush(const VectorWithMemoryTracking<std::pair<String, String>> & names);
+    void flush(const std::vector<std::pair<String, String>> & names);
     void flushAndShutdown();
     void shutdown();
     void handleCrash();
@@ -1779,7 +1724,7 @@ public:
 private:
     [[nodiscard]] std::vector<ISystemLog *> getAllLogs() const;
 
-    void flushImpl(const VectorWithMemoryTracking<std::pair<String, String>> & names, bool should_prepare_tables_anyway, bool ignore_errors);
+    void flushImpl(const std::vector<std::pair<String, String>>  & names, bool should_prepare_tables_anyway, bool ignore_errors);
 };
 
 #if CLICKHOUSE_CLOUD
@@ -1808,38 +1753,36 @@ struct SystemLogSettings
     String union_table_cluster;
 };
 
-class ColumnsDescription;
-class NameAndAliasPair;
-using NamesAndAliases = VectorWithMemoryTracking<NameAndAliasPair>;
-
-/// What the code of a system log needs from the type of the log element (see the example above).
-/// With it that code does not depend on the type, so it is compiled once and not for every system log.
-struct SystemLogElementInfo
-{
-    String (*name)() = nullptr;
-    ColumnsDescription (*getColumnsDescription)() = nullptr;
-    NamesAndAliases (*getNamesAndAliases)() = nullptr;
-    /// `LogElement::alias_columns_are_required`: the table cannot be created without the alias columns.
-    bool alias_columns_are_required = false;
-    /// The element of the `bucketed` schema of `system.metric_log`: its union table has other columns.
-    bool is_bucketed_metric_log = false;
-};
-
-/// A system log without the type of the log element: see `SystemLog` below.
-class SystemLogImpl : public SystemLogBase, private boost::noncopyable, public WithContext
+template <typename LogElement>
+class SystemLog : public SystemLogBase<LogElement>, private boost::noncopyable, public WithContext
 {
 public:
-    using Self = SystemLogImpl;
-    using Base = SystemLogBase;
+    using Self = SystemLog;
+    using Base = SystemLogBase<LogElement>;
+    using Element = LogElement;
+
+    /** Parameter: table name where to write log.
+      * If table is not exists, then it get created with specified engine.
+      * If it already exists, then its structure is checked to be compatible with structure of log record.
+      *  If it is compatible, then existing table will be used.
+      *  If not - then existing table will be renamed to same name but with suffix '_N' at end,
+      *   where N - is a minimal number from 1, for that table with corresponding name doesn't exist yet;
+      *   and new table get created - as if previous table was not exist.
+      */
+    SystemLog(ContextPtr context_,
+              const SystemLogSettings & settings_,
+              std::shared_ptr<SystemLogQueue<LogElement>> queue_ = nullptr);
 
     /// Join the saving thread before any derived state (`log`, `flush_policy`, `table_id`, ...)
     /// is destroyed. `savingThreadFunction` is overridden here and reads those members, so the
     /// join must happen at this level rather than in `~SystemLogBase`. Required for paths that
     /// bypass `shutdown` (for example, when an exception escaped `flushAndShutdown` and left
     /// the saving threads running until `~ContextSharedPart`).
-    ~SystemLogImpl() override;
+    ~SystemLog() override;
 
-    [[nodiscard]] String getName() const override { return log_element.name(); }
+    /** Append a record into log.
+      * Writing to table will be done asynchronously and in case of failure, record could be lost.
+      */
 
     void shutdown() override;
 
@@ -1864,11 +1807,6 @@ public:
     }
 
 protected:
-    SystemLogImpl(ContextPtr context_,
-                  const SystemLogSettings & settings_,
-                  std::shared_ptr<SystemLogQueueBase> queue_,
-                  const SystemLogElementInfo & log_element_);
-
     LoggerPtr log;
 
     using Base::queue;
@@ -1879,8 +1817,6 @@ protected:
     virtual void addSettingsForQuery(ContextMutablePtr & mutable_context, IAST::QueryKind query_kind) const;
 
 private:
-    const SystemLogElementInfo log_element;
-
     /* Saving thread data */
     const StorageID table_id;
     /// The `all_...` table over the log table, its rotated versions and/or the same tables
@@ -1930,7 +1866,7 @@ private:
     void savingThreadFunction() override;
 
     /// flushImpl can be executed only in saving_thread.
-    void flushImpl(const SystemLogQueueBase::Batch & to_flush, uint64_t to_flush_end);
+    void flushImpl(const std::vector<LogElement> & to_flush, uint64_t to_flush_end);
     ASTPtr getCreateTableQuery();
     ASTPtr getCreateUnionTableQuery();
 
@@ -1939,43 +1875,6 @@ private:
     /// so it is recreated with an atomic exchange whenever its definition differs from the
     /// expected one. Failures are logged and never interfere with flushing the log itself.
     void prepareUnionTable();
-};
-
-template <typename LogElement>
-class SystemLog : public SystemLogImpl
-{
-public:
-    using Self = SystemLog;
-    using Base = SystemLogImpl;
-    using Element = LogElement;
-
-    /** Parameter: table name where to write log.
-      * If table is not exists, then it get created with specified engine.
-      * If it already exists, then its structure is checked to be compatible with structure of log record.
-      *  If it is compatible, then existing table will be used.
-      *  If not - then existing table will be renamed to same name but with suffix '_N' at end,
-      *   where N - is a minimal number from 1, for that table with corresponding name doesn't exist yet;
-      *   and new table get created - as if previous table was not exist.
-      */
-    SystemLog(ContextPtr context_,
-              const SystemLogSettings & settings_,
-              std::shared_ptr<SystemLogQueue<LogElement>> queue_ = nullptr);
-
-    /** Append a record into log (asynchronous; may be lost on failure).
-      * Writing to table will be done asynchronously and in case of failure, record could be lost.
-      *
-      * The callback fills the element in place: it is built under a memory-tracker blocker and moved into
-      * the queue, so its allocations are charged to the global tracker only (the flush thread frees them
-      * later and cannot credit the query/user tracker). Build or copy the fields inside the callback; do not
-      * std::move() in buffers allocated before the call - that keeps their charge on the query/user tracker.
-      */
-    template <typename FillElement>
-    requires std::is_invocable_r_v<void, FillElement, LogElement &>
-    void add(FillElement && fill)
-    {
-        /// The queue is created by the constructor or passed to it, with this type in both cases.
-        static_cast<SystemLogQueue<LogElement> &>(*queue).add(std::forward<FillElement>(fill));
-    }
 };
 
 }

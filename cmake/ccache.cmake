@@ -79,31 +79,8 @@ if (CCACHE_EXECUTABLE MATCHES "/ccache$")
 elseif(CCACHE_EXECUTABLE MATCHES "/sccache$")
     message(STATUS "Using sccache: ${CCACHE_EXECUTABLE}")
     set(LAUNCHER ${CCACHE_EXECUTABLE})
-
-    option(ENABLE_SCCACHE_BASEDIRS "Share sccache entries with checkouts at other paths: give each compile SCCACHE_BASEDIRS, set to the source and build directories with ENABLE_BUILD_PATH_MAPPING and empty without it (needs sccache 0.21.0)" ON)
-    if (ENABLE_SCCACHE_BASEDIRS)
-        execute_process(COMMAND "${CCACHE_EXECUTABLE}" --version OUTPUT_VARIABLE SCCACHE_VERSION ERROR_QUIET)
-        string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" SCCACHE_VERSION "${SCCACHE_VERSION}")
-        if (SCCACHE_VERSION VERSION_LESS "0.21.0")
-            message(STATUS "sccache base directories: off, sccache ${SCCACHE_VERSION} is older than 0.21.0")
-        else()
-            # The SCCACHE_BASEDIRS of a compile replaces the server's; an empty one turns them off for objects with absolute paths.
-            if (ENABLE_BUILD_PATH_MAPPING)
-                # The two directories that ENABLE_BUILD_PATH_MAPPING maps away.
-                # With base directories, a hit in preprocessor cache mode restores the .d file of the checkout that filled it.
-                set(SCCACHE_COMPILE_ENV "SCCACHE_BASEDIRS=${PROJECT_SOURCE_DIR}:${CMAKE_BINARY_DIR}" SCCACHE_DIRECT=false)
-                message(STATUS "sccache base directories: ${PROJECT_SOURCE_DIR}:${CMAKE_BINARY_DIR}")
-            else()
-                set(SCCACHE_COMPILE_ENV "SCCACHE_BASEDIRS=")
-                message(STATUS "sccache base directories: off, ENABLE_BUILD_PATH_MAPPING is off")
-            endif()
-            set(LAUNCHER env ${SCCACHE_COMPILE_ENV} ${CCACHE_EXECUTABLE})
-            # nvcc has no path mapping.
-            set(SCCACHE_CUDA_LAUNCHER_ENV env "SCCACHE_BASEDIRS=")
-        endif()
-    endif()
 endif()
 
 set (CMAKE_CXX_COMPILER_LAUNCHER ${LAUNCHER} ${CMAKE_CXX_COMPILER_LAUNCHER})
 set (CMAKE_C_COMPILER_LAUNCHER ${LAUNCHER} ${CMAKE_C_COMPILER_LAUNCHER})
-set (CMAKE_CUDA_COMPILER_LAUNCHER ${SCCACHE_CUDA_LAUNCHER_ENV} ${CCACHE_EXECUTABLE} ${CMAKE_CUDA_COMPILER_LAUNCHER})
+set (CMAKE_CUDA_COMPILER_LAUNCHER ${CCACHE_EXECUTABLE} ${CMAKE_CUDA_COMPILER_LAUNCHER})

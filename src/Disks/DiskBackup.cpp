@@ -2,8 +2,6 @@
 
 #include <Common/logger_useful.h>
 
-#include <Core/UUID.h>
-
 #include <IO/ReadHelpers.h>
 #include <IO/ReadPipeline.h>
 #include <IO/WriteHelpers.h>
@@ -59,7 +57,6 @@ DiskBackup::DiskBackup(std::shared_ptr<IBackup> backup_,
     , backup(std::move(backup_))
     , path_prefix_replacement(std::move(path_prefix_replacement_))
     , logger(getLogger("DiskBackup"))
-    , root_path("backup_" + toString(UUIDHelpers::generateV4()) + "/")
 {
 }
 

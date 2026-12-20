@@ -6,37 +6,30 @@
 namespace DB
 {
 template <typename FieldType, typename TData, bool consecutive_keys_optimization, bool nullable>
-std::string_view AggregationMethodOneNumber<FieldType, TData, consecutive_keys_optimization, nullable>::getKeyFieldData(
-    const AggregationMethodOneNumber::Key & key)
-{
-    static_assert(sizeof(FieldType) <= sizeof(Key));
-    const auto * key_holder = reinterpret_cast<const char *>(&key);
-    if constexpr (sizeof(FieldType) < sizeof(Key) && std::endian::native == std::endian::big)
-        key_holder += sizeof(Key) - sizeof(FieldType);
-    return {key_holder, sizeof(FieldType)};
-}
-
-template <typename FieldType, typename TData, bool consecutive_keys_optimization, bool nullable>
 void AggregationMethodOneNumber<FieldType, TData, consecutive_keys_optimization, nullable>::insertKeyIntoColumns(
     const AggregationMethodOneNumber::Key & key,
     std::vector<IColumn *> & key_columns,
-    const Sizes & /*key_sizes*/)
+    const Sizes & /*key_sizes*/,
+    const IColumn::SerializationSettings *)
 {
     ColumnFixedSizeHelper * column = nullptr;
     if constexpr (nullable)
     {
-        /// The NULL key is inserted separately, and the null map is not needed while there are no NULLs.
         ColumnNullable & nullable_col = assert_cast<ColumnNullable &>(*key_columns[0]);
-        if (nullable_col.hasNullMap())
-            nullable_col.getNullMapColumn().insertDefault();
-        column = static_cast<ColumnFixedSizeHelper *>(&nullable_col.getNestedColumnNoMaterialize());
+        ColumnUInt8 * null_map = assert_cast<ColumnUInt8 *>(&nullable_col.getNullMapColumn());
+        null_map->insertDefault();
+        column = static_cast<ColumnFixedSizeHelper *>(&nullable_col.getNestedColumn());
     }
     else
     {
         column = static_cast<ColumnFixedSizeHelper *>(key_columns[0]);
     }
-    const char * field_data = getKeyFieldData(key).data();
-    column->insertRawData<sizeof(FieldType)>(field_data);
+    static_assert(sizeof(FieldType) <= sizeof(Key));
+    const auto * key_holder = reinterpret_cast<const char *>(&key);
+    if constexpr (sizeof(FieldType) < sizeof(Key) && std::endian::native == std::endian::big)
+        column->insertRawData<sizeof(FieldType)>(key_holder + (sizeof(Key) - sizeof(FieldType)));
+    else
+        column->insertRawData<sizeof(FieldType)>(key_holder);
 }
 
 template struct AggregationMethodOneNumber<UInt8, AggregatedDataWithUInt8Key, false>;
@@ -72,14 +65,13 @@ template struct AggregationMethodOneNumber<UInt64, AggregatedDataWithNullableUIn
 
 template <typename TData, bool nullable>
 void AggregationMethodStringNoCache<TData, nullable>::insertKeyIntoColumns(
-    std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &)
+    std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &, const IColumn::SerializationSettings *)
 {
     if constexpr (nullable)
     {
         ColumnNullable & column_nullable = assert_cast<ColumnNullable &>(*key_columns[0]);
-        assert_cast<ColumnString &>(column_nullable.getNestedColumnNoMaterialize()).insertData(key.data(), key.size());
-        if (column_nullable.hasNullMap())
-            column_nullable.getNullMapData().push_back(false);
+        assert_cast<ColumnString &>(column_nullable.getNestedColumn()).insertData(key.data(), key.size());
+        column_nullable.getNullMapData().push_back(false);
     }
     else
     {
@@ -93,7 +85,7 @@ template struct AggregationMethodStringNoCache<AggregatedDataWithNullableShortSt
 
 template <typename TData>
 void AggregationMethodFixedString<TData>::insertKeyIntoColumns(
-    std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &)
+    std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &, const IColumn::SerializationSettings *)
 {
     assert_cast<ColumnFixedString &>(*key_columns[0]).insertData(key.data(), key.size());
 }
@@ -103,8 +95,7 @@ template struct AggregationMethodFixedString<AggregatedDataWithNullableStringKey
 
 
 template <typename TData, bool nullable>
-void AggregationMethodFixedStringNoCache<TData, nullable>::insertKeyIntoColumns(
-    std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &)
+void AggregationMethodFixedStringNoCache<TData, nullable>::insertKeyIntoColumns(std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &, const IColumn::SerializationSettings *)
 {
     if constexpr (nullable)
         assert_cast<ColumnNullable &>(*key_columns[0]).insertData(key.data(), key.size());
@@ -121,19 +112,15 @@ template <typename SingleColumnMethod>
 void AggregationMethodSingleLowCardinalityColumn<SingleColumnMethod>::insertKeyIntoColumns(
     const Key & key,
     std::vector<IColumn *> & key_columns_low_cardinality,
-    const Sizes & /*key_sizes*/)
+    const Sizes & /*key_sizes*/,
+    const IColumn::SerializationSettings *)
 {
     auto * col = assert_cast<ColumnLowCardinality *>(key_columns_low_cardinality[0]);
 
     if constexpr (std::is_same_v<Key, std::string_view>)
-    {
         col->insertData(key.data(), key.size());
-    }
     else
-    {
-        const auto data = SingleColumnMethod::getKeyFieldData(key);
-        col->insertData(data.data(), data.size());
-    }
+        col->insertData(reinterpret_cast<const char *>(&key), sizeof(key));
 }
 template struct AggregationMethodSingleLowCardinalityColumn<AggregationMethodOneNumber<UInt8, AggregatedDataWithNullableUInt8Key, false>>;
 template struct AggregationMethodSingleLowCardinalityColumn<AggregationMethodOneNumber<UInt16, AggregatedDataWithNullableUInt16Key, false>>;
@@ -149,7 +136,7 @@ template struct AggregationMethodSingleLowCardinalityColumn<AggregationMethodFix
 
 template <typename TData, bool has_nullable_keys, bool has_low_cardinality, bool consecutive_keys_optimization>
 void AggregationMethodKeysFixed<TData, has_nullable_keys, has_low_cardinality, consecutive_keys_optimization>::insertKeyIntoColumns(
-    const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes)
+    const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes, const IColumn::SerializationSettings *)
 {
     /// The caller has already shuffled the columns into the packing order (see `shuffleKeyColumns`), so the
     /// key bytes map onto the columns sequentially and no unpack order is needed.
@@ -198,7 +185,7 @@ template struct AggregationMethodKeysFixed<AggregatedDataWithKeys256TwoLevel, fa
 
 template <typename TData>
 void AggregationMethodKeysAndPackedString<TData>::insertKeyIntoColumns(
-    const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes)
+    const Key & key, std::vector<IColumn *> & key_columns, const Sizes & key_sizes, const IColumn::SerializationSettings *)
 {
     /// The caller has already shuffled the columns into the order of the key's bytes (see
     /// `shuffleKeyColumns`), so the fixed-width values map onto the columns sequentially; the `String` column
@@ -237,11 +224,11 @@ template struct AggregationMethodKeysAndPackedString<AggregatedDataWithKeys128An
 
 template <typename TData, bool nullable, bool prealloc>
 void AggregationMethodSerialized<TData, nullable, prealloc>::insertKeyIntoColumns(
-    std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &)
+    std::string_view key, std::vector<IColumn *> & key_columns, const Sizes &, const IColumn::SerializationSettings * settings)
 {
     ReadBufferFromString buf(key);
     for (auto & column : key_columns)
-        column->deserializeAndInsertFromArena(buf, /*settings=*/nullptr);
+        column->deserializeAndInsertFromArena(buf, settings);
 }
 
 template struct AggregationMethodSerialized<AggregatedDataWithStringKey>;

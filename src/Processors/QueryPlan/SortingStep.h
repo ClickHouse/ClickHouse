@@ -50,13 +50,10 @@ public:
         double max_bytes_ratio_before_external_sort = 0.;
         size_t max_bytes_in_block_before_external_sort = 0;
         size_t max_bytes_in_query_before_external_sort = 0;
-        size_t min_bytes_in_block_before_external_sort = 0;
 
-        size_t max_external_merge_fan_in = 64;
         size_t min_free_disk_space = 0;
         size_t max_block_bytes = 0;
         size_t read_in_order_use_buffering = 0;
-        size_t read_in_order_max_bytes_to_prefetch = 0;
         bool read_in_order_use_virtual_row_per_block = false;
         size_t temporary_files_buffer_size = 0;
         String temporary_files_codec = {};
@@ -65,7 +62,7 @@ public:
         explicit Settings(size_t max_block_size_);
         explicit Settings(const QueryPlanSerializationSettings & settings);
 
-        void updatePlanSettings(QueryPlanSerializationSettings & settings, UInt64 version) const;
+        void updatePlanSettings(QueryPlanSerializationSettings & settings) const;
 
         bool operator==(const Settings & other) const = default;
     };
@@ -114,8 +111,6 @@ public:
     void updateLimit(size_t limit_);
 
     [[nodiscard]] const SortDescription & getSortDescription() const override { return result_description; }
-
-    [[nodiscard]] VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & needed) const override;
 
     [[nodiscard]] bool hasPartitions() const { return !partition_by_description.empty(); }
     [[nodiscard]] const SortDescription & getPartitionByDescription() const { return partition_by_description; }
@@ -192,16 +187,8 @@ public:
     [[nodiscard]] bool supportsDataflowStatisticsCollection() const override { return true; }
     void setTopKThresholdTracker(TopKThresholdTrackerPtr threshold_tracker_) { threshold_tracker = threshold_tracker_; }
     [[nodiscard]] bool hasTopKThresholdTracker() const { return threshold_tracker != nullptr; }
-    /// The input streams, in their order, are consecutive ranges of one data part, so their concatenation is sorted.
-    /// See `useConcatForReadInOrderOfSinglePart`.
-    void setInputStreamsAreConsecutiveRanges(bool value) { input_streams_are_consecutive_ranges = value; }
 
-    void updateLimitByHint(
-        Names limit_by_columns_,
-        UInt64 limit_by_length_,
-        UInt64 limit_by_offset_,
-        UInt64 limit_by_outer_limit_,
-        bool limit_by_always_read_till_end_);
+    void updateLimitByHint(Names limit_by_columns_, UInt64 limit_by_group_length_, bool limit_by_always_read_till_end_);
 
     [[nodiscard]] VectorWithMemoryTracking<size_t> getStepGroups() const override;
     [[nodiscard]] String getStepGroupName(size_t group) const override;
@@ -270,16 +257,12 @@ private:
     bool apply_virtual_row_conversions = false;
 
     TopKThresholdTrackerPtr threshold_tracker;
-    /// Not copied by `clone` and not serialized: without it the sorting merges the streams.
-    bool input_streams_are_consecutive_ranges = false;
 
     Settings sort_settings;
 
     /// See `pushLimitByIntoSort`. Empty means no hint.
     Names limit_by_columns;
     UInt64 limit_by_group_length = 0;
-    UInt64 limit_by_group_offset = 0;
-    UInt64 limit_by_outer_limit = 0;
     bool limit_by_always_read_till_end = false;
 
     Processors scatter_stage;

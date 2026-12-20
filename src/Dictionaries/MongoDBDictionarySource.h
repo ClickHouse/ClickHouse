@@ -21,12 +21,10 @@ namespace ErrorCodes
 class MongoDBDictionarySource final : public IDictionarySource
 {
 public:
-    /// The remote host filter, if given, must outlive the source and its copies.
     MongoDBDictionarySource(
         const DictionaryStructure & dict_struct_,
         std::shared_ptr<MongoDBConfiguration> configuration_,
-        SharedHeader sample_block_,
-        const RemoteHostFilter * remote_host_filter_);
+        SharedHeader sample_block_);
 
     MongoDBDictionarySource(const MongoDBDictionarySource & other);
 
@@ -56,13 +54,9 @@ public:
     [[nodiscard]] std::string toString() const override;
 
 private:
-    /// Reads the documents that match the query.
-    BlockIO load(BSON::Document query);
-
     const DictionaryStructure dict_struct;
     const std::shared_ptr<MongoDBConfiguration> configuration;
     SharedHeader sample_block;
-    const RemoteHostFilter * remote_host_filter;
 };
 
 }

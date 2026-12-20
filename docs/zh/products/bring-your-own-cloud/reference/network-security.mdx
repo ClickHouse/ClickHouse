@@ -11,12 +11,12 @@ doc_type: 'reference'
 
 ClickHouse Cloud 控制平面会维护多种类型的连接，以运行和支持您的 BYOC 部署：
 
-| 目的                            | 连接类型                                                                              | 说明                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| ----------------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **日常运维 — Kubernetes API 服务器** | 默认使用公网端点，各云平台的访问控制方式不同 (在 GCP 上默认使用经 IAM 授权的基于 DNS 的端点)；也可选择通过云服务提供商自身的私有路径实现私网访问 | 管理服务通过 Kubernetes (EKS/GKE/AKS) API 服务器的公网端点与其通信 (在 GCP 上默认通过基于 DNS 的端点)。限制该访问的方式因云平台而异 — AWS 上为 IP 允许列表，GCP 和 Azure 上为云 IAM；请参阅 [Kubernetes API 服务器暴露](#kubernetes-api-server-exposure)。初始部署完成后，您也可以选择通过云服务提供商自身的私有路径切换到私网访问：AWS VPC Lattice 或 Azure Private Link (通过 Tailscale 私网访问 EKS 的方式已弃用)。在 GCP 上，管理服务和部署工具默认使用基于 DNS 的端点，通过 IAM (`container.clusters.connect`) 而非 IP 允许列表进行授权；公网 IP 端点则保持启用，并通过 master 授权网络限制为仅允许 ClickHouse 管理服务的出站 IP 范围访问；这两个端点均不在您的 VPC 网络内。切换到私有模式会禁用公网 IP 端点，且仅将监控和工程师故障排查迁移到 Tailscale。 |
-| **日常运维 — 云服务提供商 API**         | ClickHouse VPC → 云服务提供商                                                           | 管理服务从 ClickHouse Cloud 自有环境调用您的云服务提供商 API (例如 AWS 上的 EKS 和 EC2、GCP 上的 GKE、Azure 上的 AKS)。这不涉及您的 VPC/VNet 或 Tailscale。                                                                                                                                                                                                                                                                                                                                                                                                    |
-| **故障排查 — ClickHouse 服务**      | Tailscale                                                                         | ClickHouse 工程师通过 Tailscale 访问 ClickHouse 服务 (例如系统表) 进行诊断。                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| **故障排查 — Kubernetes API 服务器** | Tailscale                                                                         | ClickHouse 工程师通过 Tailscale 访问 Kubernetes API 服务器以进行集群诊断。                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| 目的                            | 连接类型                                                                          | 说明                                                                                                                                                                                                                                                                                                                                        |
+| ----------------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **日常运维 — Kubernetes API 服务器** | 默认使用公网端点，各云平台的访问控制方式不同；也可选择通过云服务提供商自身的私有路径实现私网访问，在 GCP 上还可使用经 IAM 授权的基于 DNS 的端点 | 管理服务通过 Kubernetes (EKS/GKE/AKS) API 服务器的公网端点与其通信。限制该访问的方式因云平台而异 — AWS 上为 IP 允许列表，GCP 和 Azure 上为云 IAM；请参阅 [Kubernetes API 服务器暴露](#kubernetes-api-server-exposure)。初始部署完成后，您也可以选择通过云服务提供商自身的私有路径切换到私网访问：AWS VPC Lattice 或 Azure Private Link (通过 Tailscale 私网访问 EKS 的方式已弃用)。在 GCP 上，禁用公网 IP 端点后，管理服务将改用经 IAM 授权的基于 DNS 的端点，该端点仍位于您的 VPC 网络之外。 |
+| **日常运维 — 云服务提供商 API**           | ClickHouse VPC → 云服务提供商                                                         | 管理服务从 ClickHouse Cloud 自有环境调用您的云服务提供商 API (例如 AWS 上的 EKS 和 EC2、GCP 上的 GKE、Azure 上的 AKS)。这不涉及您的 VPC/VNet 或 Tailscale。                                                                                                                                                                                                                        |
+| **故障排查 — ClickHouse 服务**      | Tailscale                                                                     | ClickHouse 工程师通过 Tailscale 访问 ClickHouse 服务 (例如系统表) 进行诊断。                                                                                                                                                                                                                                                                                 |
+| **故障排查 — Kubernetes API 服务器** | Tailscale                                                                     | ClickHouse 工程师通过 Tailscale 访问 Kubernetes API 服务器以进行集群诊断。                                                                                                                                                                                                                                                                                  |
 
 ## 云提供商 API 与 Kubernetes API {#cloud-api-vs-kubernetes-api}
 
@@ -36,35 +36,18 @@ ClickHouse Cloud 控制平面会维护多种类型的连接，以运行和支持
 
 ### 基于网络来源的权限边界 {#network-origin-permission-boundaries}
 
-如果您的组织按网络来源限制 IAM 角色代入或云 API 调用 (例如，使用 `aws:SourceIp` 或 `aws:SourceVpc` 的 AWS SCP 或角色信任条件) ，这些条件将阻止 ClickHouse 的自动化操作：这些调用本就来自 ClickHouse Cloud 的网络，而非您的网络。请将 ClickHouse 创建的角色排除在此类条件之外；如果必须按来源配置允许列表，请联系 ClickHouse 获取当前的出站 IP 范围。
+如果您的组织根据网络来源限制 IAM role 承担或 Cloud API 调用 (例如，使用 `aws:SourceIp` 或 `aws:SourceVpc` 的 AWS SCP 或角色信任条件) ，这些条件会阻止 ClickHouse 的自动化操作：这些调用实际来自 ClickHouse Cloud 的网络，而非您的网络。请将 ClickHouse 创建的角色排除在此类条件之外；或者，如果必须按来源设置允许列表，请联系 ClickHouse 获取当前的出站 IP 范围。
 
-在 GCP 上，VPC Service Controls 服务边界会以同样的方式阻止这些调用，包括对 GKE 基于 DNS 的控制平面端点的调用，该端点受 `container.googleapis.com` 管控。如果您的服务边界限制了以下服务，请添加入站规则以放行这些 ClickHouse 身份：
+在 GCP 上，如果 VPC Service Controls 服务边界限制了 `container.googleapis.com`，同样会阻止这些调用，而且还会限制 GKE 基于 DNS 的 control-plane 端点。请添加一条入站规则，允许 ClickHouse 的管理身份访问；您的 ClickHouse 团队可以提供适用于您部署的这些身份信息。
 
-| 身份                                                                     | 用途                                                                               | 服务                                                                                                   |
-| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `clickhouse-management@<project>.iam.gserviceaccount.com`              | 预配和管理您的基础设施，以及 onboarding 预检                                                     | `container`、`compute`、`storage`、`iam`、`cloudresourcemanager`、`serviceusage`；如果启用了 TDE，还包括 `cloudkms` |
-| `<region>-gke-crossplane@dataplane-production.iam.gserviceaccount.com` | 模拟 `clickhouse-management` 的身份                                                   | `iamcredentials`                                                                                     |
-| `<region>-gke-mgmt@dataplane-production.iam.gserviceaccount.com`       | 模拟 `<infra>-dp-mgmt` 的身份；在该过渡完成之前，还会直接连接到您的集群                                    | `iamcredentials`、`container`                                                                         |
-| `<infra>-dp-mgmt@<project>.iam.gserviceaccount.com`                    | 在您的集群中创建和管理 ClickHouse 服务及其存储桶和服务账号，执行状态检查，以及获取负载均衡器和 Private Service Connect 状态 | `container`、`compute`、`storage`、`iam`；如果启用了 TDE 或命名集合，还包括 `cloudkms`                                 |
-| `<region>-byoc-argocd@dataplane-production.iam.gserviceaccount.com`    | 部署 ClickHouse 组件                                                                 | `container`                                                                                          |
-
-服务名称格式为 `<name>.googleapis.com`。`<project>` 是您的项目 ID，`<infra>` 是您的基础设施名称，例如 `infra-ab-123`。`<region>` 取决于您的基础设施所在区域：asia-northeast1 对应 `asia-ne1`；asia-southeast1、europe-west4、us-central1 和 us-east1 则直接使用区域名称。
-
-如果组织策略限制了可在您的项目中被授予角色的主体 (例如 `constraints/iam.managed.allowedPolicyMembers` 或网域限制共享) ，请允许以下 `dataplane-production` 服务账号：
-
-* 全部五个 `<region>-gke-crossplane` 账号 (`asia-ne1`、`asia-southeast1`、`europe-west4`、`us-central1` 和 `us-east1`) 。无论您的基础设施位于哪个区域，初始化模块都会授予它们模拟 `clickhouse-management` 身份的权限。
-* 与您的基础设施区域对应的 `<region>-gke-mgmt` 和 `<region>-byoc-argocd`，它们会在预配期间被授予角色。
-
-如果您的策略拒绝其中任何一项授权，onboarding、预配或升级都将失败。
-
-下一节介绍如何使用 **Tailscale** 私有网络进行故障排查和可选的管理访问。
+以下部分介绍如何使用 **Tailscale** 私有网络进行故障排查和可选的管理访问。
 
 ## Tailscale 私有网络 {#tailscale-private-network}
 
 Tailscale 在 ClickHouse Cloud 的管理服务与你的 BYOC 部署之间提供零信任的私有网络连接。借助这一安全通道，ClickHouse 工程师无需入站公网访问或复杂的 VPN 配置，即可执行故障排查和管理操作；agent 本身仅发起出站连接，并且需要出站互联网访问权限才能连接到 Tailscale 协调服务。
 
 <div id="tailscale-overview">
-  ### 概述 {#tailscale-overview}
+  ### 概述
 </div>
 
 Tailscale 会在 ClickHouse 控制平面 (位于 ClickHouse 的 VPC 中) 与您的 BYOC 数据平面 (位于您的 VPC 中) 之间建立一条加密的私有网络隧道。此连接仅用于：
@@ -80,9 +63,13 @@ Tailscale 会在 ClickHouse 控制平面 (位于 ClickHouse 的 VPC 中) 与您�
 ### BYOC 中 Tailscale 的工作原理 {#how-tailscale-works}
 
 <div className="ch-image-lg">
-  <Frame>
-    ![BYOC Tailscale](/images/cloud/reference/byoc-tailscale-1.webp)
-  </Frame>
+
+<Frame>
+
+![BYOC Tailscale](/images/cloud/reference/byoc-tailscale-1.webp)
+
+</Frame>
+
 </div>
 
 对于每个需要通过 Tailscale 访问的服务或端点，ClickHouse BYOC 会部署：
@@ -94,12 +81,12 @@ Tailscale 会在 ClickHouse 控制平面 (位于 ClickHouse 的 VPC 中) 与您�
    * 注册服务，使其可被发现
    * 与 Nginx pod (容器组) 协调网络设置
 
-3. **Nginx pod (容器组)**：一个 Nginx pod (容器组) ，用于：
+3. **Nginx pod (容器组)&#x20;**：一个 Nginx pod (容器组) ，用于：
    * 终止来自 Tailscale 的 TLS 流量
    * 将流量路由到 Kubernetes 集群内相应的 IP 地址
 
 <div id="tailscale-connection-process">
-  ### 网络连接过程 {#tailscale-connection-process}
+  ### 网络连接过程
 </div>
 
 Tailscale 建立连接的过程如下：
@@ -145,7 +132,7 @@ Tailscale 建立连接的过程如下：
 * 默认情况下，会保留公网端点作为紧急调查和支持需求的备用机制；在验证私网访问后，可与 ClickHouse 协调将其完全禁用
 
 <div id="tailscale-traffic-flow">
-  ### 网络流量流向 {#tailscale-traffic-flow}
+  ### 网络流量流向
 </div>
 
 **Tailscale 连接流程**：
@@ -223,7 +210,7 @@ Tailscale 建立连接的过程如下：
 ClickHouse 管理服务 如何访问 Kubernetes API 服务器，以及该访问受到哪些限制，因云平台而异：
 
 * **AWS (EKS)**：公网端点 通过 集群 的公网访问 CIDR 列表限制为仅允许 ClickHouse 的 出站 CIDR 范围。也可以通过 VPC Lattice 切换为仅私网访问 (用于私有 EKS 访问的 Tailscale 已弃用) —— 参见 [Kubernetes API 私有连接](/zh/products/bring-your-own-cloud/configuration/configurations#k8s-api-private-connection)。
-* **GCP (GKE)**：节点始终为私有。ClickHouse 管理服务和部署工具通过控制平面基于 DNS 的端点 (`*.gke.goog`) 访问控制平面；该端点始终处于启用状态，其授权依据是你项目中每个 ClickHouse 身份所持有的 `container.clusters.connect` IAM 权限，而非源 IP 允许列表。公网 IP 端点同样保持启用，并通过主节点授权网络限制为仅允许 ClickHouse 管理服务的出站地址范围，以及你要求 ClickHouse 额外添加的地址范围。这两个端点都不在你的 VPC 网络内，但都是通往你的集群控制平面的访问路径，因此应将其作为入站访问进行审查。完成初始设置后，可以将集群切换为私有模式，从而禁用公网 IP 端点：此后监控以及工程师的故障排查将通过 Tailscale 访问控制平面的内部 IP 端点 —— 参见 [GCP 私有 control-plane 端点](/zh/products/bring-your-own-cloud/configuration/configurations#k8s-api-private-connection-gcp)。
+* **GCP (GKE)**：节点始终为私有。默认情况下，管理服务使用控制平面的公网 IP 端点；该端点可从任意源地址访问，由云 IAM 而非 IP 允许列表进行授权。基于 DNS 的端点 (`*.gke.goog`) 同样始终处于启用状态，其授权依据是被模拟的服务账号上的 `container.clusters.connect` IAM 权限。这两个端点都不在你的 VPC 网络内，但都是通往你的集群控制平面的访问路径，因此应将其作为入站访问进行审查。完成初始设置后，可以将集群切换为私有模式，从而禁用公网 IP 端点：此后管理服务改用基于 DNS 的端点，而部署工具、监控以及工程师的故障排查则通过 Tailscale 访问控制平面的内部 IP 端点 —— 参见 [GCP 私有 control-plane 端点](/zh/products/bring-your-own-cloud/configuration/configurations#k8s-api-private-connection-gcp)。
 * **Azure (AKS)**：API 服务器 通过其公网 FQDN 访问，并由 Microsoft Entra ID 与 Azure RBAC 共同授权。API 服务器 的授权 IP 地址范围默认不启用；如果你的 policy 有此要求，请联系 ClickHouse。也可以将该 集群 创建为通过 Azure Private Link 访问的私有 集群，并禁用其公网 FQDN —— 参见 [Kubernetes API 私有连接](/zh/products/bring-your-own-cloud/configuration/configurations#k8s-api-private-connection)。
 
 <Note>
