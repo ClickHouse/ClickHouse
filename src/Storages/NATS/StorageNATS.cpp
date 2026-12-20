@@ -666,7 +666,7 @@ static void addMaterializedColumns(Pipe & pipe, const Block & header, const Colu
             backQuote(*missing_with_expression));
 
     auto adding_missing_defaults_dag = addMissingDefaults(pipe_header, header.getNamesAndTypesList(), columns, context);
-    auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(pipe_header, adding_missing_defaults_dag.getRequiredColumnsNames(), context);
+    auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(pipe_header, adding_missing_defaults_dag.getRequiredColumnsNames(), context, &columns);
     auto actions = std::make_shared<ExpressionActions>(
         ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(adding_missing_defaults_dag)));
     pipe.addSimpleTransform(
