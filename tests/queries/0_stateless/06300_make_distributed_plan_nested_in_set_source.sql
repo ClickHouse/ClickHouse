@@ -24,6 +24,8 @@ SYSTEM FLUSH LOGS query_log;
 
 -- The initiator's row reports the rows its tasks read. With a local build of the set, the initiator also reads all
 -- 1000 rows of `t_mid` itself, on top of them.
+-- The parts of the log table are merged in the background, and a merge during a read through a distributed plan
+-- fails the query, so the log table is read without it.
 SELECT '-- the initiator does not read the set source table';
 WITH (
     SELECT (query_id, read_rows)
@@ -34,7 +36,8 @@ WITH (
 ) AS initiator
 SELECT sum(read_rows) = initiator.2
 FROM system.query_log
-WHERE event_date >= yesterday() AND type = 'QueryFinish' AND initial_query_id = initiator.1 AND query_id LIKE '%::%';
+WHERE event_date >= yesterday() AND type = 'QueryFinish' AND initial_query_id = initiator.1 AND query_id LIKE '%::%'
+SETTINGS make_distributed_plan = 0;
 
 -- `WITH TOTALS` in the set source cannot run as a distributed plan: the set builds locally, or the query
 -- throws when the fallback to local execution is disabled, as for an `IN` that is not used by the index analysis.
