@@ -1411,7 +1411,7 @@ TextIndexTaskPostings MergeTreeIndexGranuleText::readPostingsForRows(
         /// by the tasks through the postings cache.
         if (token_info.header & PostingsSerialization::Flags::HasBlockIndex)
         {
-            PostingListCursor cursor(*stream, token_info, condition_text.postingsCache().get(), index_id_for_caches);
+            PostingListCursor cursor(*stream, token_info, scoring, condition_text.postingsCache().get(), index_id_for_caches);
             row_ids.clear();
             for (cursor.advance(static_cast<UInt32>(rows.begin)); cursor.valid() && cursor.value() <= rows.end; cursor.next())
                 row_ids.push_back(cursor.value());
@@ -1419,7 +1419,8 @@ TextIndexTaskPostings MergeTreeIndexGranuleText::readPostingsForRows(
         }
 
         if (!postings_serialization)
-            postings_serialization.emplace(PostingListCodecFactory::createPostingListCodec(postings_codec_type), serialization_version);
+            postings_serialization.emplace(
+                PostingListCodecFactory::createPostingListCodec(postings_codec_type), serialization_version, scoring);
         MergeTreeIndexDeserializationState state{
             .condition = &condition_text, .part_info = part_info, .index = index, .reader_settings = reader_settings};
         return *readPostingsBlock(*stream, state, token_info, 0, *postings_serialization, index_id_for_caches) & rows_bitmap;
