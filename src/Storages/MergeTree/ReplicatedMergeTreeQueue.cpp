@@ -137,9 +137,14 @@ void ReplicatedMergeTreeQueue::initialize(zkutil::ZooKeeperPtr zookeeper)
 
 bool ReplicatedMergeTreeQueue::isVirtualPart(const MergeTreeData::DataPartPtr & data_part) const
 {
+    return hasCoveringVirtualPart(data_part->name);
+}
+
+bool ReplicatedMergeTreeQueue::hasCoveringVirtualPart(const String & part_name) const
+{
     std::lock_guard lock(state_mutex);
-    auto virtual_part_name = virtual_parts.getContainingPart(data_part->info);
-    return !virtual_part_name.empty() && virtual_part_name != data_part->name;
+    auto virtual_part_name = virtual_parts.getContainingPart(part_name);
+    return !virtual_part_name.empty() && virtual_part_name != part_name;
 }
 
 bool ReplicatedMergeTreeQueue::isGoingToBeDropped(const MergeTreePartInfo & part_info, MergeTreePartInfo * out_drop_range_info) const

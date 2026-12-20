@@ -2854,8 +2854,23 @@ bool StorageReplicatedMergeTree::executeLogEntry(LogEntry & entry)
 
 bool StorageReplicatedMergeTree::executeFetch(LogEntry & entry, bool need_to_check_missing_part)
 {
+    /// Only the first attempt uses the source replica, so a source that can't send the part doesn't block the fetch.
+    /// Parts covered by a queued merge or drop use the lookup, so that the covering part is fetched once.
+    String replica;
+    if (entry.type == LogEntry::GET_PART && entry.num_tries == 1 && !entry.source_replica.empty()
+        && entry.source_replica != replica_name && !queue.hasCoveringVirtualPart(entry.new_part_name))
+    {
+        const String source_replica_path = zkutil::joinZooKeeperPath(zookeeper_path, "replicas", entry.source_replica);
+        auto responses = getZooKeeper()->exists(Strings{
+            zkutil::joinZooKeeperPath(source_replica_path, "is_active"),
+            zkutil::joinZooKeeperPath(source_replica_path, "parts", entry.new_part_name)});
+        if (responses[0].error == Coordination::Error::ZOK && responses[1].error == Coordination::Error::ZOK)
+            replica = entry.source_replica;
+    }
+
     /// Looking for covering part. After that entry.actual_new_part_name may be filled.
-    String replica = findReplicaHavingCoveringPart(entry, true);
+    if (replica.empty())
+        replica = findReplicaHavingCoveringPart(entry, true);
     const auto storage_settings_ptr = getSettings();
     auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
 
