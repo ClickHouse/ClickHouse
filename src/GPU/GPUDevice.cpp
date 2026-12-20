@@ -19,6 +19,8 @@ namespace DB::ServerSetting
 {
     extern const ServerSettingsUInt64 gpu_memory_pool_release_threshold;
     extern const ServerSettingsUInt64 gpu_pinned_memory_pool_release_threshold;
+    extern const ServerSettingsUInt64 gpu_memory_pool_reserve;
+    extern const ServerSettingsUInt64 gpu_pinned_memory_pool_reserve;
     extern const ServerSettingsUInt64 gpu_expression_kernel_cache_size;
     extern const ServerSettingsUInt64 gpu_expression_kernel_cache_elements_size;
 }
@@ -48,6 +50,8 @@ GPUDeviceSettings GPUDeviceSettings::fromServerSettings(const ServerSettings & s
     return {
         .memory_pool_release_threshold = server_settings[ServerSetting::gpu_memory_pool_release_threshold],
         .pinned_memory_pool_release_threshold = server_settings[ServerSetting::gpu_pinned_memory_pool_release_threshold],
+        .memory_pool_reserve = server_settings[ServerSetting::gpu_memory_pool_reserve],
+        .pinned_memory_pool_reserve = server_settings[ServerSetting::gpu_pinned_memory_pool_reserve],
         .kernel_cache_max_size_in_bytes = server_settings[ServerSetting::gpu_expression_kernel_cache_size],
         .kernel_cache_max_count = server_settings[ServerSetting::gpu_expression_kernel_cache_elements_size],
     };
@@ -58,6 +62,12 @@ namespace
 
 cudaMemPool_t defaultMemoryPool()
 {
+    /// CUDA loads the modules of the kernels as a kernel of each is first launched: in the first query after the start,
+    /// tens of milliseconds for the group-by kernels alone. Loaded with the context instead, for about a second more of
+    /// the start and 300 MiB of the device, unless the environment says otherwise. Read as CUDA starts, which is here.
+    if (setenv("CUDA_MODULE_LOADING", "EAGER", /*overwrite=*/ 0) != 0) // NOLINT(concurrency-mt-unsafe): before the device is used.
+        throw Exception(ErrorCodes::GPU_ERROR, "Cannot set `CUDA_MODULE_LOADING`");
+
     int count = 0;
     checkCuda(cudaGetDeviceCount(&count), "Cannot count the CUDA devices");
     if (count == 0)
@@ -101,6 +111,24 @@ GPUDevice::GPUDevice(const GPUDeviceSettings & settings)
         "Cannot set the release threshold of the device's memory pool");
 
     PinnedMemoryPool::instance().configure(settings.pinned_memory_pool_release_threshold);
+
+    /// The pools grow by mapping memory, which takes about a millisecond per allocation and more for a large one: the
+    /// first query after the start would wait for it at every allocation of its own.
+    if (settings.memory_pool_reserve != 0)
+    {
+        cudaStream_t stream = pooled_streams.front()->get();
+        void * reserve = nullptr;
+        checkCuda(
+            cudaMallocFromPoolAsync(&reserve, settings.memory_pool_reserve, gpu_resources.memory_pool, stream),
+            "Cannot reserve the memory of the device's memory pool");
+        checkCuda(cudaFreeAsync(reserve, stream), "Cannot return the reserve to the device's memory pool");
+        checkCuda(cudaStreamSynchronize(stream), "Cannot wait for the reserve of the device's memory pool");
+    }
+    if (settings.pinned_memory_pool_reserve != 0)
+    {
+        PinnedMemoryPool & pinned = PinnedMemoryPool::instance();
+        pinned.release(pinned.acquire(settings.pinned_memory_pool_reserve), settings.pinned_memory_pool_reserve);
+    }
 
     setCudfMemoryPool(gpu_resources.memory_pool);
 }

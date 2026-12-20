@@ -5,6 +5,7 @@
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/unary.hpp>
 #include <cudf/utilities/error.hpp>
+#include <cudf/utilities/pinned_memory.hpp>
 
 #include <rmm/error.hpp>
 #include <rmm/mr/cuda_async_view_memory_resource.hpp>
@@ -25,6 +26,9 @@ __host__ void setCudfMemoryPool(cudaMemPool_t pool)
     guarded("making cuDF allocate from the device's memory pool", [&]
     {
         rmm::mr::set_current_device_resource(rmm::mr::cuda_async_view_memory_resource{pool});
+        /// cuDF makes its pool of pinned memory at its first use, of 64 MiB, which `cudaHostAlloc` takes about 50 ms to
+        /// pin: in the first query after the start, unless here.
+        static_cast<void>(cudf::get_pinned_memory_resource());
     });
 }
 
