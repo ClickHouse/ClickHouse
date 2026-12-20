@@ -2094,7 +2094,10 @@ def main():
                     # The job's goal is only to collect coverage: once the
                     # profile of a completed run is published, failed tests do
                     # not make the job fail. They stay visible in sub-results.
-                    reset_success = True
+                    # Except in a pull request, where a shard can be the only run of its
+                    # configuration: there failed tests must fail the merge check.
+                    if info.pr_number <= 0:
+                        reset_success = True
                 else:
                     print(f"ERROR: coverage merge produced no profile:\n{merge_output}")
 
