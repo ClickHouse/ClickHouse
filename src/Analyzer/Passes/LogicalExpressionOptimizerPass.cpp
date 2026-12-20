@@ -2528,7 +2528,8 @@ private:
             /// evaluated it as a boolean. A boolean function already does; anything else keeps the
             /// `AND` and gains its identity operand, which booleanizes without a truncating cast.
             const auto * operand_function = and_operands[0]->as<FunctionNode>();
-            if (operand_function && isBooleanFunction(operand_function->getFunctionName()))
+            const auto operand_function_base = operand_function ? operand_function->getFunction() : nullptr;
+            if (operand_function_base && operand_function_base->isBooleanValued())
             {
                 auto new_node = std::move(and_operands[0]);
                 if (!function_type->equals(*new_node->getResultType()))
