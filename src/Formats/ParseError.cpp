@@ -12,6 +12,7 @@ namespace ErrorCodes
     extern const int CANNOT_PARSE_DATE;
     extern const int CANNOT_PARSE_DATETIME;
     extern const int CANNOT_PARSE_NUMBER;
+    extern const int PROTOBUF_BAD_CAST;
     extern const int CANNOT_PARSE_BOOL;
     extern const int CANNOT_PARSE_UUID;
     extern const int CANNOT_READ_ARRAY_FROM_TEXT;
@@ -35,6 +36,7 @@ bool isParseError(int code)
         || code == ErrorCodes::CANNOT_PARSE_DATE
         || code == ErrorCodes::CANNOT_PARSE_DATETIME
         || code == ErrorCodes::CANNOT_PARSE_NUMBER
+        || code == ErrorCodes::PROTOBUF_BAD_CAST
         || code == ErrorCodes::CANNOT_PARSE_UUID
         || code == ErrorCodes::CANNOT_PARSE_BOOL
         || code == ErrorCodes::CANNOT_READ_ARRAY_FROM_TEXT
