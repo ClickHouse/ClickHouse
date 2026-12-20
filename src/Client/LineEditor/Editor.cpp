@@ -19,7 +19,6 @@
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
-#include <iostream>
 
 namespace DB::LineEditor
 {
@@ -133,9 +132,9 @@ void Editor::SearchPrompt::update(const Terminal & terminal_)
     cursor_row_offset = row_on_screen;
 }
 
-Editor::Editor(std::istream & input_stream_, int in_fd, int out_fd, int err_fd)
+Editor::Editor(int in_fd, int out_fd, int err_fd)
     : terminal(in_fd, out_fd, err_fd)
-    , input_stream(input_stream_)
+    , input_fd(in_fd)
     , last_refresh_time_us(nowMicroseconds())
     , word_break_characters(default_word_break_characters)
     , subword_break_characters(default_subword_break_characters)
@@ -445,8 +444,8 @@ void Editor::setPrompt(const std::string & prompt_text)
 InputResult Editor::readFromStream(std::string & line)
 {
 #if defined(OS_WINDOWS)
-    /// The input of the process that is a console is not read through the stream: see `readLineFromConsole`.
-    if (&input_stream == &std::cin && terminal.isInputInteractive())
+    /// The input that is a console is not read as bytes: see `readLineFromConsole`.
+    if (terminal.isInputInteractive())
     {
         if (!terminal.readLineFromConsole(line))
             return InputResult::EndOfInput;
@@ -456,9 +455,10 @@ InputResult Editor::readFromStream(std::string & line)
     }
 #endif
 
-    std::getline(input_stream, line);
+    if (!input_lines)
+        input_lines.emplace(input_fd);
     /// The last line of the input may have no line feed.
-    if (input_stream.fail() && line.empty())
+    if (!input_lines->readLine(line))
         return InputResult::EndOfInput;
     while (!line.empty() && (line.back() == '\r' || line.back() == '\n'))
         line.pop_back();
