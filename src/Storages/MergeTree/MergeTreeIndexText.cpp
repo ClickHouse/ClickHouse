@@ -649,7 +649,7 @@ constexpr double UNCOMPRESSED_BYTES_PER_SCANNED_TOKEN = 128;
 constexpr double COMPRESSED_BYTES_PER_SCANNED_TOKEN = 24;
 
 /// Below this many tokens to scan the dictionary scan is cheap whatever the readable rows are.
-constexpr size_t MIN_DICTIONARY_TOKENS_TO_SKIP_PATTERN_SCAN = 4096;
+constexpr size_t MIN_DICTIONARY_TOKENS_TO_SKIP_PATTERN_SCAN = 256;
 
 /// Number of tokens in the dictionary block `block_idx`, read from the start of the block.
 size_t readDictionaryBlockTokenCount(const DictionarySparseIndex & sparse_index, MergeTreeIndexReaderStream & dictionary_stream, size_t block_idx)
