@@ -19,12 +19,15 @@ LLVM_VERSION = "23"
 # - the wrong result of `MemoryDependenceAnalysis` for a load with `!invariant.group`: with
 #   `-fstrict-vtable-pointers`, the second iteration of a loop that creates an object with
 #   a vtable in every iteration was deleted as unreachable
-#   (https://github.com/llvm/llvm-project/issues/247718).
+#   (https://github.com/llvm/llvm-project/issues/247718);
+# - the false report of MemorySanitizer for `ptrtoaddr`: LLVM 23.1 checks the shadow of its operand
+#   instead of propagating it, so it reported the copy of an empty `std::optional`
+#   (https://github.com/ClickHouse/ClickHouse/issues/138230).
 #
 # The commit is pinned instead of taking the tip of the branch: this job is cached by the digest
 # of this file, so the toolchain is rebuilt when `LLVM_COMMIT` changes, and only then.
 LLVM_REPO = "https://github.com/ClickHouse/llvm-project.git"
-LLVM_COMMIT = "573aa61c19624881939876f515cd10e1c4da0f8a"
+LLVM_COMMIT = "f1a4b044e4925ff61f5532c274426604b2fa1869"
 LLVM_SOURCE_DIR = f"{TEMP}/llvm-project"
 NINJA_SOURCE_DIR = f"{TEMP}/ninja-src"
 NINJA_BUILD_DIR = f"{TEMP}/ninja-build"
@@ -328,10 +331,12 @@ def clean_dirs(*dirs):
 def write_linker_wrapper(path, lld, args, env=""):
     """Writes an executable `path` that runs `lld` with `args` and the environment `env` added.
     CMake accepts no extra linker flags (PreLoad.cmake), so the training links get them from a wrapper
-    passed as LINKER_NAME. It must be named `ld.lld`: lld picks its flavor from `argv[0]`."""
+    passed as LINKER_NAME. It must be named `ld.lld`: lld picks its flavor from `argv[0]`.
+    The args come after the link's own arguments, so they take precedence over the same option there (lld uses the
+    last value of an option)."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
-        f.write(f'#!/bin/sh\n{env} exec {lld} {args} "$@"\n')
+        f.write(f'#!/bin/sh\n{env} exec {lld} "$@" {args}\n')
     os.chmod(path, 0o755)
 
 
@@ -954,11 +959,12 @@ def main():
         # PGO training for lld's own work (best-effort): the clang runs above give no profile to the code that runs only in
         # lld: the ELF driver (symbol resolution, relocation scan, ICF, output), and, for ThinLTO, bitcode loading, function
         # import and the IR verifier. Its profile is collected and merged on its own, and joins the merge below only if that
-        # succeeded. `--threads=1` (one ThinLTO job) avoids the multithreaded value profiling problem described above, and
-        # each lld process writes a profile file of its own, so lld never waits for a lock.
+        # succeeded. `--threads=1 --thinlto-jobs=1` (one ThinLTO job: the ThinLTO link flags of ClickHouse pass
+        # `--thinlto-jobs=all`, which overrides `--threads`) avoids the multithreaded value profiling problem described
+        # above, and each lld process writes a profile file of its own, so lld never waits for a lock.
         if res:
             lld_env = f"LLD_IN_TEST=1 LLVM_PROFILE_FILE={LLD_PROFRAW_DIR}/lld-%p.profraw"
-            lld_args = "--threads=1"
+            lld_args = "--threads=1 --thinlto-jobs=1"
             lld_results = [
                 Result.from_commands_run(
                     name="Profile collection wrapper (lld)",
