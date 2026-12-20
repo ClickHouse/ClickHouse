@@ -464,6 +464,17 @@ bool TextIndexAnalyzer::hasReadPostings(std::string_view token) const
     return tokens_with_postings.contains(token);
 }
 
+size_t TextIndexAnalyzer::getNumPatternQueries() const
+{
+    QueryHashes all_pattern_queries;
+    for (const auto & [_, query_hashes] : queries_by_pattern)
+    {
+        for (const auto & query_hash : query_hashes)
+            all_pattern_queries.insert(query_hash);
+    }
+    return all_pattern_queries.size();
+}
+
 void TextIndexAnalyzer::bypassPatternQueries()
 {
     QueryHashes all_pattern_queries;
