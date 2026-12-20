@@ -33,18 +33,11 @@
 namespace DB::PrometheusQueryToSQL
 {
 
-/// Lets the converter convert a subtree occurring more than once in the query only once (common subexpression elimination).
-///
-/// The conversion of a subtree depends only on the subtree, its evaluation range (the windows the range getter derives from
-/// the parents are a part of the range) and the repeat range of a step-invariant subtree (see NodeEvaluationRangeGetter).
-/// So two occurrences of the same subtree with the same ranges, e.g. `x` in `max by (pod) (label_replace(x, ...)) or
-/// label_join(x, ...)`, give the same rows, and converting each of them would read the TimeSeries table again, and plan the
-/// query of the selector and build its set of identifiers again.
-///
-/// The first occurrence adds its SELECT query as a named subquery and reads it by name; the next ones read the same subquery,
-/// which is then marked as materialized (see SQLSubqueryType::MATERIALIZED_TABLE) to be evaluated once. Only the results with
-/// one row per series (vector grids) are shared this way: the raw samples read by a range selector could be too big to keep,
-/// and nothing inside a scalar expression is shared (see collect()).
+/// Common subexpression elimination: a subtree occurring more than once with the same ranges is converted only once.
+/// The conversion of a subtree depends only on the subtree, its evaluation range (including the windows derived from the
+/// parents) and the repeat range of a step-invariant subtree (see NodeEvaluationRangeGetter), so such occurrences give the
+/// same rows. The first one becomes a named subquery, materialized once it is read twice. Only vector grids are shared,
+/// never the raw samples of a range selector or anything inside a scalar expression (see collect()).
 class SubtreeReuse
 {
 public:
@@ -56,8 +49,7 @@ public:
         UnorderedMapWithMemoryTracking<String, size_t> counts;
         collect(root, context, visits, counts);
 
-        /// Only the largest repeated subtrees are shared: a subtree of a shared subtree is converted only once anyway,
-        /// unless it also occurs somewhere else.
+        /// Only the largest repeated subtrees are shared: one repeating only inside a shared subtree is converted once anyway.
         for (auto & visit : visits)
         {
             size_t count = counts.at(visit.key);
@@ -84,7 +76,6 @@ public:
         res.node = node;
         if (entry.subquery_index)
         {
-            /// The subquery is read more than once now.
             context.subqueries.at(*entry.subquery_index).subquery_type = SQLSubqueryType::MATERIALIZED_TABLE;
             res.select_query = res.select_query->clone();
         }
@@ -198,9 +189,8 @@ private:
             auto [node, parent_key] = std::move(stack.back());
             stack.pop_back();
 
-            /// Nothing inside a scalar expression is shared. A scalar is read through a scalar subquery, which the analyzer evaluates
-            /// on its own while it analyzes the rest of the query, and a materialized subquery read both inside and outside scalar
-            /// subqueries is not handled correctly (https://github.com/ClickHouse/ClickHouse/issues/129161).
+            /// Nothing inside a scalar expression (read through a scalar subquery) is shared: a materialized subquery read both
+            /// inside and outside scalar subqueries is not handled correctly (https://github.com/ClickHouse/ClickHouse/issues/129161).
             if (node->result_type == ResultType::SCALAR)
                 continue;
 
@@ -211,9 +201,7 @@ private:
         }
     }
 
-    /// Visits the nodes in the same way as visitNodeImpl() does, so a change of the traversal there must be repeated here.
-    /// A difference can only make a repeated subtree miss sharing or get a named subquery it doesn't need, because only
-    /// occurrences of the same subtree (see assignIds()) with the same ranges are shared.
+    /// Visits the same children as visitNodeImpl(), so a change of the traversal there must be repeated here.
     template <typename F>
     static void forEachVisitedChild(const Node * node, const ConverterContext & context, F && f)
     {

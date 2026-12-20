@@ -68,7 +68,6 @@ public:
         virtual ~Node() = default;
         virtual Node * clone(VectorWithMemoryTracking<std::unique_ptr<Node>> & node_list_) const = 0;
         [[nodiscard]] virtual String dumpNode(const PrometheusQueryTree & tree, size_t indent) const = 0;
-        /// Prints a child node in toString(tree, child_to_string).
         using ChildToString = std::function<String(const Node *)>;
 
         /// Returns the text of this node and its children.
