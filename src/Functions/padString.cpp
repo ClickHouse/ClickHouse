@@ -2,6 +2,7 @@
 #include <Columns/ColumnFixedString.h>
 #include <Common/StringUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/memcpySmall.h>
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
@@ -72,7 +73,7 @@ namespace
             }
         }
 
-        ALWAYS_INLINE size_t numCharsInPadString() const
+        [[nodiscard]] ALWAYS_INLINE size_t numCharsInPadString() const
         {
             if constexpr (is_utf8)
                 return utf8_offsets.size() - 1;
@@ -80,7 +81,7 @@ namespace
                 return pad_string.size();
         }
 
-        ALWAYS_INLINE size_t numCharsToNumBytes(size_t count) const
+        [[nodiscard]] ALWAYS_INLINE size_t numCharsToNumBytes(size_t count) const
         {
             if constexpr (is_utf8)
                 return utf8_offsets[count];
@@ -88,25 +89,39 @@ namespace
                 return count;
         }
 
-        void appendTo(StringSink & res_sink, size_t num_chars) const
+        ALWAYS_INLINE void appendTo(StringSink & res_sink, size_t num_chars) const
         {
             if (num_chars == 0)
                 return;
 
-            const size_t step = numCharsInPadString();
-            while (true)
+            if (num_chars <= numCharsInPadString())
             {
-                if (num_chars <= step)
-                {
-                    writeSlice(StringSource::Slice{pad_string.data(), numCharsToNumBytes(num_chars)}, res_sink);
-                    break;
-                }
-                writeSlice(StringSource::Slice{pad_string.data(), numCharsToNumBytes(step)}, res_sink);
-                num_chars -= step;
+                writeSlice(StringSource::Slice{pad_string.data(), numCharsToNumBytes(num_chars)}, res_sink);
+                return;
             }
+
+            res_sink.current_offset = appendRepeatedTo(res_sink.elements, res_sink.current_offset, num_chars);
         }
 
     private:
+        [[nodiscard]] NO_INLINE ColumnString::Offset appendRepeatedTo(ColumnString::Chars & chars, ColumnString::Offset offset, size_t num_chars) const
+        {
+            const size_t step = numCharsInPadString();
+            const size_t step_bytes = numCharsToNumBytes(step);
+            while (num_chars > step)
+            {
+                chars.resize(offset + step_bytes);
+                memcpySmallAllowReadWriteOverflow15(&chars[offset], pad_string.data(), step_bytes);
+                offset += step_bytes;
+                num_chars -= step;
+            }
+
+            const size_t tail_bytes = numCharsToNumBytes(num_chars);
+            chars.resize(offset + tail_bytes);
+            memcpySmallAllowReadWriteOverflow15(&chars[offset], pad_string.data(), tail_bytes);
+            return offset + tail_bytes;
+        }
+
         /// Padded copy of the pad string (pun intended).
         PaddedPODArray<UInt8> pad_string;
 
@@ -156,26 +171,26 @@ namespace
             return std::make_shared<FunctionPadString>(name, is_right_pad, is_utf8);
         }
 
-        String getName() const override { return function_name; }
+        [[nodiscard]] String getName() const override { return function_name; }
 
-        bool isVariadic() const override { return true; }
-        size_t getNumberOfArguments() const override { return 0; }
+        [[nodiscard]] bool isVariadic() const override { return true; }
+        [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
-        bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+        [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-        bool useDefaultImplementationForConstants() const override { return false; }
+        [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
 
-        String getSignatureString() const override
+        [[nodiscard]] String getSignatureString() const override
         {
             return "(StringOrFixedString, Integer, [const String]) -> String";
         }
 
-        DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+        [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
         {
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         }
 
-        ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+        [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
         {
             auto column_string = arguments[0].column;
             auto column_length = arguments[1].column;
@@ -214,7 +229,7 @@ namespace
 
     private:
         template <typename SourceStrings>
-        void executeForSource(SourceStrings && strings, const ColumnPtr & column_length, const String & pad_string, StringSink & res_sink) const
+        ALWAYS_INLINE void executeForSource(SourceStrings && strings, const ColumnPtr & column_length, const String & pad_string, StringSink & res_sink) const
         {
             const auto & chars = strings.getElements();
             bool is_actually_utf8 = is_utf8

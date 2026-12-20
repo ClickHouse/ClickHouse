@@ -1,5 +1,6 @@
 #include <Common/EnvironmentChecks.h>
 #include <Common/IO.h>
+#include <base/clickhouseGetEnv.h>
 
 #include "config.h"
 
@@ -89,6 +90,10 @@ bool readFile(const char * path, std::string & content)
 void checkPreloadConfigurationFile()
 {
     constexpr auto path = "/etc/ld.so.preload";
+
+    /// The loader skips the file if it is not readable, see `rtld.c`.
+    if (0 != access(path, R_OK))
+        return;
 
     std::string content;
     if (!readFile(path, content))
@@ -340,7 +345,7 @@ struct Mapping
     ino_t inode = 0;
     std::string_view path;
 
-    bool isSameFile(const Mapping & other) const { return device == other.device && inode == other.inode; }
+    [[nodiscard]] bool isSameFile(const Mapping & other) const { return device == other.device && inode == other.inode; }
 };
 
 /// Parses a number in the given base at the beginning of `str` and removes it from `str`.
@@ -470,10 +475,17 @@ void checkHarmfulEnvironment(char ** argv)
     bool require_reexec = false;
     for (const auto * var : harmful_env_variables)
     {
-        if (const char * value = getenv(var); value && value[0]) // NOLINT(concurrency-mt-unsafe)
+        if (const char * value = clickhouseGetEnv(var); value && value[0])
         {
             /// NOTE: setenv() is used over unsetenv() since unsetenv() marked as harmful
+#if defined(OS_WINDOWS)
+            /// `_putenv_s` with an empty value is the Windows spelling; like `setenv` with an
+            /// empty string it leaves the variable defined but empty, which is what this wants -
+            /// `unsetenv` is deliberately not used, see the note above.
+            if (_putenv_s(var, ""))
+#else
             if (setenv(var, "", true)) // NOLINT(concurrency-mt-unsafe) // this is safe if not called concurrently
+#endif
                 printErrorAndExit("Cannot override {} environment variable", var);
             require_reexec = true;
         }

@@ -3,10 +3,12 @@
 #include <Columns/ColumnString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Common/Arena.h>
 #include <Common/NaNUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/findExtreme.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/TypeTree.h>
 
 #if USE_EMBEDDED_COMPILER
@@ -177,14 +179,6 @@ void SingleValueDataFixed<T>::insertResultInto(IColumn & to, const DataTypePtr &
 }
 
 template <typename T>
-void SingleValueDataFixed<T>::read(ReadBuffer & buf, const ISerialization &, const DataTypePtr &, Arena *)
-{
-    readBinary(has_value, buf);
-    if (has())
-        readBinaryLittleEndian(value, buf);
-}
-
-template <typename T>
 bool SingleValueDataFixed<T>::isEqualTo(const IColumn & column, size_t index) const
 {
     return has() && assert_cast<const ColVecType &>(column).getData()[index] == value;
@@ -307,50 +301,15 @@ bool SingleValueDataFixed<T>::setIfGreater(const SingleValueDataFixed<T> & to, A
 }
 
 template <typename T>
-bool SingleValueDataFixed<T>::setIfSmaller(const IColumn & column, size_t row_num, Arena * arena)
+bool SingleValueDataFixed<T>::setIfSmaller(const IColumn & column, size_t row_num, Arena *)
 {
-    if constexpr (is_floating_point<T>)
-    {
-        /// Same IEEE 754 trick as setIfSmaller(const T &) — see comment there.
-        T candidate = assert_cast<const ColVecType &>(column).getData()[row_num];
-        if (!has_value || (!isNaN(candidate) && !(value <= candidate)))
-        {
-            has_value = true;
-            value = candidate;
-            return true;
-        }
-        return false;
-    }
-
-    if (!has() || assert_cast<const ColVecType &>(column).getData()[row_num] < value)
-    {
-        set(column, row_num, arena);
-        return true;
-    }
-    return false;
+    return setIfSmaller(assert_cast<const ColVecType &>(column).getData()[row_num]);
 }
 
 template <typename T>
-bool SingleValueDataFixed<T>::setIfGreater(const IColumn & column, size_t row_num, Arena * arena)
+bool SingleValueDataFixed<T>::setIfGreater(const IColumn & column, size_t row_num, Arena *)
 {
-    if constexpr (is_floating_point<T>)
-    {
-        T candidate = assert_cast<const ColVecType &>(column).getData()[row_num];
-        if (!has_value || (!isNaN(candidate) && !(value >= candidate)))
-        {
-            has_value = true;
-            value = candidate;
-            return true;
-        }
-        return false;
-    }
-
-    if (!has() || assert_cast<const ColVecType &>(column).getData()[row_num] > value)
-    {
-        set(column, row_num, arena);
-        return true;
-    }
-    return false;
+    return setIfGreater(assert_cast<const ColVecType &>(column).getData()[row_num]);
 }
 
 template <typename T>
@@ -481,6 +440,29 @@ void SingleValueDataFixed<T>::setGreatestNotNullIf(
     }
 }
 
+/// Fallback for types without a `findExtreme*Index` implementation (128/256-bit integers and decimals): a scalar scan
+/// that updates the index behind a branch. The index is kept behind an opaque pointer (hence NO_INLINE) so that the
+/// compiler does not turn the branch into a chain of selects: clang 23 on AArch64 does that for the inlined loop, and
+/// on monotonic input, where the branch is perfectly predictable, the select chain makes every iteration wait for the
+/// previous one and the scan gets 3x slower.
+template <typename T, bool is_min>
+static NO_INLINE void findExtremeIndexScalarImpl(const T * __restrict ptr, size_t i, size_t row_end, size_t * __restrict index)
+{
+    for (; i < row_end; i++)
+    {
+        if constexpr (is_min)
+        {
+            if (ptr[i] < ptr[*index])
+                *index = i;
+        }
+        else
+        {
+            if (ptr[i] > ptr[*index])
+                *index = i;
+        }
+    }
+}
+
 template <typename T>
 std::optional<size_t> SingleValueDataFixed<T>::getSmallestIndex(const IColumn & column, size_t row_begin, size_t row_end) const
 {
@@ -508,9 +490,7 @@ std::optional<size_t> SingleValueDataFixed<T>::getSmallestIndex(const IColumn & 
         }
         else
         {
-            for (size_t i = index + 1; i < row_end; i++)
-                if (vec.getData()[i] < vec.getData()[index])
-                    index = i;
+            findExtremeIndexScalarImpl<T, true>(vec.getData().data(), index + 1, row_end, &index);
         }
         return index;
     }
@@ -541,9 +521,7 @@ std::optional<size_t> SingleValueDataFixed<T>::getGreatestIndex(const IColumn & 
         }
         else
         {
-            for (size_t i = index + 1; i < row_end; i++)
-                if (vec.getData()[i] > vec.getData()[index])
-                    index = i;
+            findExtremeIndexScalarImpl<T, false>(vec.getData().data(), index + 1, row_end, &index);
         }
         return index;
     }
@@ -1073,6 +1051,7 @@ void SingleValueDataFixed<T>::compileMaxMerge(
 #define DISPATCH(TYPE) template struct SingleValueDataFixed<TYPE>;
 
 FOR_SINGLE_VALUE_NUMERIC_TYPES(DISPATCH)
+FOR_SINGLE_VALUE_WIDE_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
 
 
@@ -1386,6 +1365,14 @@ void SingleValueDataString::read(ReadBuffer & buf, const ISerialization & /*seri
         }
         else
         {
+            /// The buffer was allocated for `size - 1` bytes above, so it may have no room for the appended byte.
+            if (capacity < size)
+            {
+                /// Arena allocations remain valid until the Arena is destroyed.
+                const char * old_data = large_data;
+                allocateLargeDataIfNeeded(size, arena);
+                memcpy(large_data, old_data, size - 1);
+            }
             large_data[size - 1] = last_char;
         }
         ++size;
@@ -1485,7 +1472,7 @@ void SingleValueDataGeneric::write(WriteBuffer & buf, const ISerialization & ser
     if (!value.isNull())
     {
         writeBinary(true, buf);
-        serialization.serializeBinary(value, buf, {});
+        serialization.serializeBinary(value, buf, getDefaultFormatSettings());
     }
     else
         writeBinary(false, buf);
@@ -1497,7 +1484,7 @@ void SingleValueDataGeneric::read(ReadBuffer & buf, const ISerialization & seria
     readBinary(is_not_null, buf);
 
     if (is_not_null)
-        serialization.deserializeBinary(value, buf, {});
+        serialization.deserializeBinary(value, buf, getDefaultFormatSettings());
 }
 
 bool SingleValueDataGeneric::isEqualTo(const IColumn & column, size_t row_num) const
@@ -1608,7 +1595,7 @@ void SingleValueDataGenericWithColumn::write(WriteBuffer & buf, const ISerializa
     if (value)
     {
         writeBinary(true, buf);
-        serialization.serializeBinary(*value, 0, buf, {});
+        serialization.serializeBinary(*value, 0, buf, getDefaultFormatSettings());
     }
     else
         writeBinary(false, buf);
@@ -1623,7 +1610,7 @@ void SingleValueDataGenericWithColumn::read(ReadBuffer & buf, const ISerializati
     {
         auto new_value = type->createColumn();
         new_value->reserve(1);
-        serialization.deserializeBinary(*new_value, buf, {});
+        serialization.deserializeBinary(*new_value, buf, getDefaultFormatSettings());
         value = std::move(new_value);
     }
 }
@@ -1861,6 +1848,13 @@ void generateSingleValueFromType(const DataTypePtr & type, SingleValueDataBaseMe
     static_assert(sizeof(SingleValueDataGenericWithColumn) <= sizeof(SingleValueDataBaseMemoryBlock::memory));
     static_assert(alignof(SingleValueDataGenericWithColumn) <= alignof(SingleValueDataBaseMemoryBlock));
     new (&data.memory) SingleValueDataGenericWithColumn;
+}
+
+bool singleValueTypeIsTotallyOrdered(const DataTypePtr & type)
+{
+    const auto value_type = removeLowCardinality(type);
+    const WhichDataType which(value_type);
+    return !which.isFloat() && (value_type->isValueRepresentedByNumber() || which.isStringOrFixedString());
 }
 
 bool singleValueTypeAllocatesMemoryInArena(TypeIndex idx)
