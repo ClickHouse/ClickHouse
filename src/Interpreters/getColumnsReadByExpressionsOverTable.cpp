@@ -41,7 +41,9 @@ struct CollectedNames
 /// side of `IN`, which a mutation qualifies with the database and the analyzer may still read as a column. The other
 /// table identifiers, the names in `dictGet` / `joinGet`, must be constants, and the identifiers of a subquery belong
 /// to its own tables. Without the database, the table's name stands in: the hosts of `ON CLUSTER` qualify with their own.
-/// `lambda_parameters` are the parameters of the enclosing lambdas: in `x -> x.s` the name `x.s` is not a column `x`.
+/// `lambda_parameters` are the parameters of the enclosing lambdas: in `x -> x.s` the name `x.s` is not a column `x`. The
+/// right side of `IN` is not exempt: a mutation qualifies it with the database whatever the lambda binds, so `'a' IN s`
+/// is `db.s` there, which may be a column.
 void collectNamesAsWritten(const ASTPtr & ast, const StorageID & table_id, const NameSet & lambda_parameters, CollectedNames & collected)
 {
     /// In `WHERE id IN (SELECT k FROM src WHERE v = 'x')` the names `k` and `v` belong to `src`.
@@ -67,8 +69,6 @@ void collectNamesAsWritten(const ASTPtr & ast, const StorageID & table_id, const
         if (const auto * operand = function->arguments->children[1]->as<ASTTableIdentifier>())
         {
             StorageID operand_id = operand->getTableId();
-            if (!operand_id.hasDatabase() && lambda_parameters.contains(operand_id.table_name))
-                return;
             if (!operand_id.hasDatabase())
                 operand_id.database_name = table_id.hasDatabase() ? table_id.database_name : table_id.table_name;
             collected.in_operands.push_back({operand_id.database_name, operand_id.table_name});

@@ -94,14 +94,20 @@ ALTER TABLE $db.schema MODIFY COLUMN hidden Tuple(s String), UPDATE public = hid
 EOF
 ${CLICKHOUSE_CLIENT} --query "SELECT id, public, hidden.p FROM $db.schema"
 
-# `x` in `x -> x.s` is the parameter of the lambda, not the column `x`.
+# `x` in `x -> x.s` is the parameter of the lambda, not the column `x`. But the right side of `IN` is qualified with the
+# database whatever the lambda binds: `'hidden' IN s` is `$db.s`, the subcolumn `s` of the column named like the database.
 echo "-- allowed: a lambda parameter named like a column the user cannot read"
 ${CLICKHOUSE_CLIENT} <<EOF
-CREATE TABLE $db.l (id UInt64, public String, arr Array(Tuple(s String)), x Tuple(s String)) ENGINE = MergeTree ORDER BY id;
-INSERT INTO $db.l VALUES (1, 'public_1', [tuple('arr_1')], tuple('x_1'));
+CREATE TABLE $db.l (id UInt64, public String, arr Array(Tuple(s String)), x Tuple(s String), \`$db\` Tuple(s String)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO $db.l VALUES (1, 'public_1', [tuple('arr_1')], tuple('x_1'), tuple('hidden'));
 GRANT SELECT(arr), ALTER UPDATE ON $db.l TO $user;
 EOF
 ${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 --query "ALTER TABLE $db.l UPDATE public = arrayStringConcat(arrayMap(x -> x.s, arr)) WHERE 1"
+${CLICKHOUSE_CLIENT} --query "SELECT id, public FROM $db.l"
+echo "-- denied: a lambda parameter on the right side of IN, qualified with the database"
+${CLICKHOUSE_CLIENT} --user "$user" <<EOF
+ALTER TABLE $db.l UPDATE public = toString(arrayMap(s -> 'hidden' IN s, [1])) WHERE 1; -- { serverError ACCESS_DENIED }
+EOF
 ${CLICKHOUSE_CLIENT} --query "SELECT id, public FROM $db.l"
 
 ${CLICKHOUSE_CLIENT} <<EOF
