@@ -84,7 +84,7 @@ ALTER TABLE t_repl_05228_part_index UPDATE value = toString(_part_starting_offse
 SELECT key, value FROM t_repl_05228_part_index ORDER BY key;
 DROP TABLE t_repl_05228_part_index SYNC;
 
--- An `ALIAS` or `EPHEMERAL` column over a non-deterministic virtual column is computed on read, so reading it
+-- An `ALIAS` column over a non-deterministic virtual column is computed on read, so reading it
 -- in a mutation reads the virtual column too.
 DROP TABLE IF EXISTS t_repl_05228_alias SYNC;
 CREATE TABLE t_repl_05228_alias (key Int, value String, v String ALIAS _table, w String ALIAS concat(v, 'x'), e String EPHEMERAL _database, a Tuple(s String) ALIAS tuple(_table))
@@ -93,7 +93,8 @@ INSERT INTO t_repl_05228_alias (key, value) VALUES (1, 'a'), (2, 'b');
 ALTER TABLE t_repl_05228_alias DELETE WHERE v != ''; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_repl_05228_alias UPDATE value = w WHERE key = 1; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_repl_05228_alias DELETE WHERE t_repl_05228_alias.v != ''; -- { serverError BAD_ARGUMENTS }
-ALTER TABLE t_repl_05228_alias DELETE WHERE e != ''; -- { serverError BAD_ARGUMENTS }
+-- An `EPHEMERAL` column is insert-only, so a mutation cannot read it at all.
+ALTER TABLE t_repl_05228_alias DELETE WHERE e != ''; -- { serverError UNKNOWN_IDENTIFIER }
 -- Reading only a subcolumn of such a column reads the virtual column too.
 ALTER TABLE t_repl_05228_alias UPDATE value = a.s WHERE 1; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_repl_05228_alias UPDATE value = t_repl_05228_alias.a.s WHERE 1; -- { serverError BAD_ARGUMENTS }
