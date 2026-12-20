@@ -116,12 +116,12 @@ public:
     [[nodiscard]] virtual Path getRawPath() const = 0;
     virtual void setRawPath(const Path & path) = 0;
 
-    /// Raw URI, specified by a user. Used in permission check.
-    [[nodiscard]] virtual std::string_view getRawURI() const = 0;
+    /// The URI that source grant filters are matched against; empty when only the whole-source grant applies.
+    [[nodiscard]] virtual String getRawURI() const = 0;
 
     /// The function returns the URI of the object at `write_path` in the form the source access check uses, so that a
-    /// write to a path computed at write time is checked against the same filtered grants. It returns an empty string
-    /// when the raw URI does not end with the raw path, and then only an unfiltered grant allows the write.
+    /// write to a path computed at write time is checked against the same filtered grants. An empty string means that
+    /// only an unfiltered grant allows the write, e.g. when the raw URI does not end with the raw path.
     [[nodiscard]] virtual String getURIForAccessCheck(const String & write_path) const;
 
     [[nodiscard]] const Path & getPathForRead() const;
@@ -171,8 +171,16 @@ public:
 
     [[nodiscard]] virtual bool isDataLakeConfiguration() const { return false; }
     [[nodiscard]] virtual bool isIcebergConfiguration() const { return false; }
+    [[nodiscard]] virtual bool isDeltaLakeConfiguration() const { return false; }
 
     [[nodiscard]] virtual bool supportsFullyQualifiedPaths() const { return false; }
+
+    /// Set by an Iceberg or Delta Lake table function that only a filtered source grant allows, before the metadata is built.
+    /// It checks the grant for a path in the storage, or for a URI in another bucket.
+    using SourceAccessCheck = std::function<void(const String & path, bool is_uri)>;
+    void setSourceAccessCheck(SourceAccessCheck check) { source_access_check = std::move(check); }
+    [[nodiscard]] const SourceAccessCheck & getSourceAccessCheck() const { return source_access_check; }
+    [[nodiscard]] bool isSourceAccessFiltered() const { return static_cast<bool>(source_access_check); }
 
     [[nodiscard]] virtual bool supportsTotalRows(ContextPtr, ObjectStorageType) const { return false; }
     virtual std::optional<size_t> totalRows(ContextPtr, const std::optional<DataLakeTableStateSnapshot> &) { return {}; }
@@ -460,6 +468,8 @@ public:
 
     /// Set by `initialize` to the named collection the arguments come from.
     String named_collection_name;
+    /// The named collection, with the overrides of the engine arguments.
+    std::shared_ptr<const NamedCollection> named_collection;
 
     /// False when the storage is instantiated from anything other than a user-issued `CREATE`
     /// (ATTACH, server startup, RESTORE, replicated-DDL replay). `initPartitionStrategy` must not
@@ -511,6 +521,8 @@ private:
     // Path used for reading, by default it is the same as `getRawPath`
     // When using `partition_strategy=hive`, a recursive reading pattern will be appended `'table_root/**.parquet'
     Path read_path;
+
+    SourceAccessCheck source_access_check;
 };
 
 using StorageObjectStorageConfigurationPtr = std::shared_ptr<StorageObjectStorageConfiguration>;
