@@ -1,8 +1,10 @@
 #pragma once
 
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/assert_cast.h>
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <DataTypes/DataTypeNullable.h>
 
 #include "config.h"
 
@@ -34,6 +36,21 @@ private:
     size_t num_arguments;
     /// We accept Nullable(Nothing) as condition, but callees always expect UInt8 so we need to avoid calling them
     bool only_null_condition = false;
+    /// The condition is `Nullable` for functions that handle `Nullable` arguments themselves (`RESPECT NULLS`).
+    bool nullable_condition = false;
+
+    bool passesCondition(const IColumn ** columns, size_t row_num) const
+    {
+        const IColumn * condition = columns[num_arguments - 1];
+        if (nullable_condition)
+        {
+            const auto & nullable = assert_cast<const ColumnNullable &>(*condition);
+            if (nullable.isNullAt(row_num))
+                return false;
+            condition = &nullable.getNestedColumn();
+        }
+        return assert_cast<const ColumnUInt8 &>(*condition).getData()[row_num];
+    }
 
 public:
     AggregateFunctionIf(AggregateFunctionPtr nested, const DataTypes & types, const Array & params_)
@@ -44,8 +61,9 @@ public:
             throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION, "Aggregate function {} require at least one argument", getName());
 
         only_null_condition = types.back()->onlyNull();
+        nullable_condition = !only_null_condition && types.back()->isNullable();
 
-        if (!isUInt8(types.back()) && !only_null_condition)
+        if (!isUInt8(removeNullable(types.back())) && !only_null_condition)
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Last argument for aggregate function {} must be UInt8", getName());
     }
 
@@ -59,27 +77,17 @@ public:
         return nested_func->getBaseAggregateFunctionWithSameStateRepresentation();
     }
 
+    /// The state is the state of the nested function.
+    [[nodiscard]] bool canIntersect() const override { return nested_func->canIntersect(); }
+
+    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    {
+        return nested_func->intersect(place, rhs, arena);
+    }
+
     DataTypePtr getNormalizedStateType() const override
     {
         return nested_func->getNormalizedStateType();
-    }
-
-    bool canMergeStateFromDifferentVariant(const IAggregateFunction & rhs) const override
-    {
-        if (!this->haveSameDefinition(rhs))
-            return false;
-
-        chassert(rhs.getNestedFunction() != nullptr);
-
-        return nested_func->canMergeStateFromDifferentVariant(*rhs.getNestedFunction());
-    }
-
-    void mergeStateFromDifferentVariant(
-        AggregateDataPtr __restrict place, const IAggregateFunction & rhs, ConstAggregateDataPtr rhs_place, Arena * arena) const override
-    {
-        chassert(rhs.getNestedFunction() != nullptr);
-
-        nested_func->mergeStateFromDifferentVariant(place, *rhs.getNestedFunction(), rhs_place, arena);
     }
 
     bool isVersioned() const override
@@ -95,6 +103,11 @@ public:
     size_t getDefaultVersion() const override
     {
         return nested_func->getDefaultVersion();
+    }
+
+    DataTypePtr getStateType() const override
+    {
+        return this->getStateTypeWithVersionOf(*nested_func);
     }
 
     void create(AggregateDataPtr __restrict place) const override
@@ -131,7 +144,7 @@ public:
     {
         if (only_null_condition)
             return;
-        if (assert_cast<const ColumnUInt8 &>(*columns[num_arguments - 1]).getData()[row_num])
+        if (passesCondition(columns, row_num))
             nested_func->add(place, columns, row_num, arena);
     }
 
@@ -139,7 +152,7 @@ public:
     {
         if (only_null_condition)
             return;
-        if (assert_cast<const ColumnUInt8 &>(*columns[num_arguments - 1]).getData()[0])
+        if (passesCondition(columns, 0))
             nested_func->addManyDefaults(place, columns, length, arena);
     }
 
@@ -154,6 +167,11 @@ public:
     {
         if (only_null_condition)
             return;
+        if (nullable_condition)
+        {
+            IAggregateFunctionHelper<AggregateFunctionIf>::addBatch(row_begin, row_end, places, place_offset, columns, arena, -1);
+            return;
+        }
         nested_func->addBatch(row_begin, row_end, places, place_offset, columns, arena, num_arguments - 1);
     }
 
@@ -168,6 +186,11 @@ public:
     {
         if (only_null_condition)
             return;
+        if (nullable_condition)
+        {
+            IAggregateFunctionHelper<AggregateFunctionIf>::addBatch(row_begin, row_end, places, place_offset, columns, arena, -1);
+            return;
+        }
         nested_func->addBatchWithNonNullPlaces(
             row_begin, row_end, places, place_offset, columns, arena, num_arguments - 1);
     }
@@ -178,10 +201,17 @@ public:
         AggregateDataPtr __restrict place,
         const IColumn ** columns,
         Arena * arena,
-        ssize_t) const override
+        ssize_t if_argument_pos) const override
     {
         if (only_null_condition)
             return;
+        /// The nested function takes a single `UInt8` condition, so the condition of an enclosing combinator or
+        /// a `Nullable` condition is applied row by row.
+        if (if_argument_pos >= 0 || nullable_condition)
+        {
+            IAggregateFunctionHelper<AggregateFunctionIf>::addBatchSinglePlace(row_begin, row_end, place, columns, arena, if_argument_pos);
+            return;
+        }
         nested_func->addBatchSinglePlace(row_begin, row_end, place, columns, arena, num_arguments - 1);
     }
 
@@ -192,10 +222,18 @@ public:
         const IColumn ** columns,
         const UInt8 * null_map,
         Arena * arena,
-        ssize_t) const override
+        ssize_t if_argument_pos) const override
     {
         if (only_null_condition)
             return;
+        /// The nested function takes a single `UInt8` condition, so the condition of an enclosing combinator or
+        /// a `Nullable` condition is applied row by row.
+        if (if_argument_pos >= 0 || nullable_condition)
+        {
+            IAggregateFunctionHelper<AggregateFunctionIf>::addBatchSinglePlaceNotNull(
+                row_begin, row_end, place, columns, null_map, arena, if_argument_pos);
+            return;
+        }
         nested_func->addBatchSinglePlaceNotNull(row_begin, row_end, place, columns, null_map, arena, num_arguments - 1);
     }
 
@@ -205,7 +243,22 @@ public:
     }
 
     bool isAbleToParallelizeMerge() const override { return nested_func->isAbleToParallelizeMerge(); }
+    bool isParallelizeMergePrepareNeeded() const override { return nested_func->isParallelizeMergePrepareNeeded(); }
+    size_t getEstimatedMergeWork(ConstAggregateDataPtr place) const override { return nested_func->getEstimatedMergeWork(place); }
+    /// The adaptive sampler hashes the condition together with the nested arguments, so distinct
+    /// argument tuples bound the distinct admitted inputs from above.
+    size_t getStateBytesPerDistinctInput() const override { return nested_func->getStateBytesPerDistinctInput(); }
+
+    bool isLargeMergePair(ConstAggregateDataPtr __restrict place, ConstAggregateDataPtr __restrict rhs) const override
+    {
+        return nested_func->isLargeMergePair(place, rhs);
+    }
     bool canOptimizeEqualKeysRanges() const override { return nested_func->canOptimizeEqualKeysRanges(); }
+
+    AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return AggregateFunctionRowSelection::ofRowFilter(nested_func->getRowSelection());
+    }
 
     void parallelizeMergePrepare(AggregateDataPtrs & places, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled) const override
     {
@@ -240,6 +293,16 @@ public:
         nested_func->serialize(place, buf, version);
     }
 
+    std::optional<size_t> getSerializedSizeBound(std::optional<size_t> version) const override
+    {
+        return nested_func->getSerializedSizeBound(version);
+    }
+
+    char * serializeToMemory(ConstAggregateDataPtr __restrict place, char * dst, std::optional<size_t> version) const override
+    {
+        return nested_func->serializeToMemory(place, dst, version);
+    }
+
     void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> version, Arena * arena) const override
     {
         nested_func->deserialize(place, buf, version, arena);
@@ -253,6 +316,28 @@ public:
     void insertMergeResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena * arena) const override
     {
         nested_func->insertMergeResultInto(place, to, arena);
+    }
+
+    void insertResultIntoBatch(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        IColumn & to,
+        Arena * arena) const override
+    {
+        nested_func->insertResultIntoBatch(row_begin, row_end, places, place_offset, to, arena);
+    }
+
+    void insertResultIntoBatchWithoutDestroying(
+        size_t row_begin,
+        size_t row_end,
+        const AggregateDataPtr * places,
+        size_t place_offset,
+        IColumn & to,
+        Arena * arena) const override
+    {
+        nested_func->insertResultIntoBatchWithoutDestroying(row_begin, row_end, places, place_offset, to, arena);
     }
 
     void rollbackInsertResult(ConstAggregateDataPtr __restrict place, IColumn & to) const noexcept override
@@ -276,6 +361,16 @@ public:
 
     AggregateFunctionPtr getNestedFunction() const override { return nested_func; }
 
+    /// Only the `Subadditive` bound survives the filtering: a group whose rows all fail the
+    /// condition has an untouched nested state, whose value is 0 for the subadditive functions
+    /// (`count`, `uniqExact`) - consistent with the bound - but is a bogus default for an extremum.
+    MergedValueBound getMergedValueBound() const override
+    {
+        if (nested_func->getMergedValueBound() == MergedValueBound::Subadditive)
+            return MergedValueBound::Subadditive;
+        return MergedValueBound::Unknown;
+    }
+
     UnorderedSetWithMemoryTracking<size_t> getArgumentsThatCanBeOnlyNull() const override
     {
         return {num_arguments - 1};
@@ -285,7 +380,7 @@ public:
 
     bool isCompilable() const override
     {
-        return canBeNativeType(*this->argument_types.back()) && nested_func->isCompilable();
+        return !nullable_condition && canBeNativeType(*this->argument_types.back()) && nested_func->isCompilable();
     }
 
     void compileCreate(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_ptr) const override

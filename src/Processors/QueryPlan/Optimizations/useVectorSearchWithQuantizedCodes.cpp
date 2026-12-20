@@ -1,4 +1,5 @@
 #include <Columns/ColumnConst.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Compression/CompressionCodecQuantized.h>
 #include <Core/Field.h>
@@ -10,6 +11,8 @@
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <Common/Exception.h>
 #include <Common/VectorQuantizer.h>
+#include <Common/typeid_cast.h>
+#include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Functions/productQuantization.h>
 #include <Functions/vectorQuantization.h>
@@ -35,6 +38,7 @@
 namespace DB::Setting
 {
     extern const SettingsFloat vector_search_index_fetch_multiplier;
+    extern const SettingsBool vector_search_quantized_codes_with_rescoring;
     extern const SettingsBool vector_search_use_quantized_codes;
 }
 
@@ -42,6 +46,7 @@ namespace DB
 {
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int INVALID_SETTING_VALUE;
 }
 }
@@ -74,15 +79,26 @@ namespace DB::QueryPlanOptimizations
 /// (optimizeLazyMaterialization2) runs after this pass and fires on the inner LimitStep (k' <=
 /// query_plan_max_limit_for_lazy_materialization), automatically reading `vec` only for the k' shortlisted rows. The
 /// outer stage then rescores those k' rows against the full-precision vector and returns the exact top-k.
+/// With `vector_search_quantized_codes_with_rescoring = 0`, there is no shortlist: the original sort ranks by `_approx`.
 namespace
 {
 
 /// If the storage column `search_column` carries a `Quantize(...)` codec, return its parameters.
-std::optional<QuantizedCodecParams> findQuantizeCodecParams(const ReadFromMergeTree & read_step, const String & search_column)
+/// Also returns the element type of the search column through `element_type`.
+std::optional<QuantizedCodecParams> findQuantizeCodecParams(
+    const ReadFromMergeTree & read_step, const String & search_column, DataTypePtr & element_type)
 {
     for (const auto & column : read_step.getStorageMetadata()->getColumns())
-        if (column.name == search_column)
-            return tryExtractQuantizedCodecParams(column.codec);
+    {
+        if (column.name != search_column)
+            continue;
+        const auto * array_type = typeid_cast<const DataTypeArray *>(column.type.get());
+        auto params = tryExtractQuantizedCodecParams(column.codec);
+        if (!params || !array_type)
+            return {};
+        element_type = array_type->getNestedType();
+        return params;
+    }
     return {};
 }
 
@@ -117,7 +133,7 @@ bool optimizeVectorSearchWithQuantizedCodes(
     /// a rename ExpressionStep with the actual filter inside the reader. We collect the chain so we can splice the
     /// shortlist ABOVE all of it: this way every filter prefilters the approximate ranking. The codes subcolumn is then
     /// propagated up through the chain (the steps would otherwise drop it as an unknown column).
-    std::vector<QueryPlan::Node *> chain_nodes; /// ordered top (just below the rescore expression) to bottom (just above read)
+    VectorWithMemoryTracking<QueryPlan::Node *> chain_nodes; /// ordered top (just below the rescore expression) to bottom (just above read)
     QueryPlan::Node * read_node = expression_node->children.front();
     ReadFromMergeTree * read_step = nullptr;
     while (true)
@@ -207,10 +223,9 @@ bool optimizeVectorSearchWithQuantizedCodes(
             const auto * data_type_array = typeid_cast<const DataTypeArray *>(child->result_type.get());
             if (data_type_array == nullptr)
                 continue;
+            /// An integer literal such as `[105, 119, 97]` is an Array(UInt8), Array(Int8) or wider integer array.
             const auto & nested = data_type_array->getNestedType();
-            if (!typeid_cast<const DataTypeFloat64 *>(nested.get())
-                && !typeid_cast<const DataTypeFloat32 *>(nested.get())
-                && !typeid_cast<const DataTypeBFloat16 *>(nested.get()))
+            if (!isFloat(nested) && !isNativeInteger(nested))
                 continue;
 
             Field field = child->column->getField();
@@ -218,9 +233,14 @@ bool optimizeVectorSearchWithQuantizedCodes(
                 continue;
             for (const auto & value : field.safeGet<Array>())
             {
-                if (value.getType() != Field::Types::Float64)
+                if (value.getType() == Field::Types::Float64)
+                    reference_vector.push_back(value.safeGet<Float64>());
+                else if (value.getType() == Field::Types::UInt64)
+                    reference_vector.push_back(static_cast<Float64>(value.safeGet<UInt64>()));
+                else if (value.getType() == Field::Types::Int64)
+                    reference_vector.push_back(static_cast<Float64>(value.safeGet<Int64>()));
+                else
                     return false;
-                reference_vector.push_back(value.safeGet<Float64>());
             }
         }
     }
@@ -228,21 +248,35 @@ bool optimizeVectorSearchWithQuantizedCodes(
     if (search_column.empty() || reference_vector.empty())
         return false;
 
-    /// The search column must carry a `Quantize(...)` codec; its parameters describe the codes subcolumn. Resolve it to
-    /// the exact storage column: try the full input name first, so a genuine dotted storage column (e.g. a `Nested`
-    /// component `n.vec`) is matched as-is rather than conflated with a different top-level column. Only if that fails do
-    /// we strip a single leading qualifier (the analyzer qualifies table columns as `table.column`) and retry. Truncating
-    /// unconditionally would turn `n.vec` into `vec` and rank the shortlist by the wrong column.
-    auto params = findQuantizeCodecParams(*read_step, search_column);
-    if (!params && search_column.contains('.'))
+    /// The search column must carry a `Quantize(...)` codec; its parameters describe the codes subcolumn. Resolve the
+    /// name to the exact storage column first. It is either already a storage column - including a genuinely dotted one,
+    /// such as a `Nested` component `n.vec` or even `n.values.id` - or it carries the table qualifier which the analyzer
+    /// prepends (`__table1.vec`). Peel the leading component only when it is a proven qualifier, i.e. when the full name
+    /// is not a column of this table while the remainder is. Peeling based on the codec lookup alone would turn
+    /// `n.values.id` into `values.id` and, if that column happens to carry the codec, rank the shortlist by a different
+    /// vector column instead of leaving the query exact. Same rule as in `useVectorSearch.cpp`.
+    const auto & storage_columns = read_step->getStorageMetadata()->getColumns();
+    auto is_storage_column = [&storage_columns](const String & column_name)
+    {
+        return storage_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, column_name);
+    };
+
+    if (!is_storage_column(search_column) && search_column.contains('.'))
     {
         const String unqualified = search_column.substr(search_column.find('.') + 1);
-        params = findQuantizeCodecParams(*read_step, unqualified);
-        if (params)
+        if (is_storage_column(unqualified))
             search_column = unqualified;
     }
+
+    DataTypePtr element_type;
+    auto params = findQuantizeCodecParams(*read_step, search_column, element_type);
     if (!params)
         return false;
+
+    /// The stored codes of an Array(UInt8) column were computed from shifted elements, shift the reference vector the same way.
+    if (WhichDataType(element_type).isUInt8() && quantizedCodecShiftsUInt8(params->method))
+        for (auto & value : reference_vector)
+            value -= static_cast<Float64>(QUANTIZED_CODEC_UINT8_SHIFT);
 
     /// The rewrite introduces internal columns named `__quantize_*` (the approximate-distance sort key and the constant
     /// function arguments). Blocks permit duplicate column names, so if a column with such a name already flows into the
@@ -266,20 +300,30 @@ bool optimizeVectorSearchWithQuantizedCodes(
     /// column by name below would bind that physical column instead of the companion subcolumn and rank the shortlist on
     /// unrelated bytes (silently, when the widths happen to match). Leave the query exact in that case: the same
     /// fall-back-to-exact this rewrite already takes wherever it cannot apply cleanly.
-    const auto & storage_columns = read_step->getStorageMetadata()->getColumns();
     if (storage_columns.has(codes_column) || (is_pq && storage_columns.has(codebook_column)))
         return false;
 
-    /// `rabitq`/`turboquant` are cosine-only estimators (they drop the vector norm), so their shortlist ranks by angle.
-    /// Do not use it for an L2Distance query: a true L2-nearest row could be dropped before the exact rescore. Leave the
-    /// query exact instead. (`int8`, `prefix` and `product` retain enough to rank L2.)
-    if (is_l2 && !is_pq && !VectorQuantizer::supportsL2(method))
-        return false;
+    /// `rabitq`/`turboquant` are cosine-only estimators (they drop the vector norm). For an L2Distance query their
+    /// shortlist ranks by the angle and the exact rescore ranks by L2Distance. The final distances are exact, but the
+    /// recall depends on how much the vector norms vary: a true L2-nearest row can be missing from the shortlist if its
+    /// norm differs much from that of the reference vector. For normalized vectors, both rankings are the same.
+    const bool is_l2_shortlist = is_l2 && (is_pq || VectorQuantizer::supportsL2(method));
 
     /// Shortlist size k' = k * fetch_multiplier, clamped so that the inner LimitStep stays eligible for lazy
     /// materialization of the heavy vector column.
     auto context = read_step->getContext();
-    const float fetch_multiplier = context->getSettingsRef()[Setting::vector_search_index_fetch_multiplier];
+    const bool with_rescoring = context->getSettingsRef()[Setting::vector_search_quantized_codes_with_rescoring];
+    if (!with_rescoring && is_l2 && !is_l2_shortlist)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Method '{}' of the Quantized codec of column {} cannot estimate L2Distance. "
+            "Set vector_search_quantized_codes_with_rescoring = 1", method, search_column);
+    /// The codes of a shifted `UInt8` column estimate the distance between the shifted vectors, which is a different cosine.
+    if (!with_rescoring && !is_l2 && WhichDataType(element_type).isUInt8() && quantizedCodecShiftsUInt8(method))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Method '{}' of the Quantized codec of column {} cannot estimate cosineDistance over Array(UInt8). "
+            "Set vector_search_quantized_codes_with_rescoring = 1", method, search_column);
+
+    const float fetch_multiplier = with_rescoring ? context->getSettingsRef()[Setting::vector_search_index_fetch_multiplier] : 1.0f;
     /// Reject the same invalid values as the vector-similarity-index path (see MergeTreeIndexVectorSimilarity.cpp), so
     /// `vector_search_index_fetch_multiplier` means the same thing on both access paths instead of silently collapsing
     /// (non-finite / non-positive) or inflating (huge / overflowing) the shortlist.
@@ -308,7 +352,7 @@ bool optimizeVectorSearchWithQuantizedCodes(
 
     /// 1. Pull the codes subcolumn (and, for the trained `product` method, the per-part codebook subcolumn) into the read
     /// list.
-    std::vector<String> extra_columns{codes_column};
+    VectorWithMemoryTracking<String> extra_columns{codes_column};
     if (is_pq)
         extra_columns.push_back(codebook_column);
     for (const auto & extra_column : extra_columns)
@@ -351,7 +395,7 @@ bool optimizeVectorSearchWithQuantizedCodes(
     ActionsDAG approx_dag(inner_input_header->getColumnsWithTypeAndName());
     const auto & code_node = approx_dag.findInOutputs(codes_column);
 
-    auto reference_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
+    auto reference_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
     Array reference_field_array;
     reference_field_array.reserve(reference_vector.size());
     for (Float64 value : reference_vector)
@@ -359,19 +403,19 @@ bool optimizeVectorSearchWithQuantizedCodes(
     const auto & reference_node = approx_dag.addColumn(
         reference_type->createColumnConst(1, Field(reference_field_array)), reference_type, "__quantize_reference");
 
-    auto string_type = std::make_shared<DataTypeString>();
+    auto string_type = make_intrusive<DataTypeString>();
     const auto & method_node = approx_dag.addColumn(
         string_type->createColumnConst(1, Field(method)), string_type, "__quantize_method");
 
-    auto uint64_type = std::make_shared<DataTypeUInt64>();
+    auto uint64_type = make_intrusive<DataTypeUInt64>();
     const auto & dimensions_node = approx_dag.addColumn(
         uint64_type->createColumnConst(1, Field(dimensions)), uint64_type, "__quantize_dimensions");
     const auto & bits_node = approx_dag.addColumn(
         uint64_type->createColumnConst(1, Field(bits)), uint64_type, "__quantize_bits");
 
-    auto uint8_type = std::make_shared<DataTypeUInt8>();
+    auto uint8_type = make_intrusive<DataTypeUInt8>();
     const auto & is_l2_node = approx_dag.addColumn(
-        uint8_type->createColumnConst(1, Field(static_cast<UInt64>(is_l2 ? 1 : 0))), uint8_type, "__quantize_is_l2");
+        uint8_type->createColumnConst(1, Field(static_cast<UInt64>(is_l2_shortlist ? 1 : 0))), uint8_type, "__quantize_is_l2");
 
     const ActionsDAG::Node * approx_node = nullptr;
     if (is_pq)
@@ -402,7 +446,7 @@ bool optimizeVectorSearchWithQuantizedCodes(
     /// consumed inputs (the distance function above still references them).
     /// Exception: keep a companion subcolumn that the rescore expression still consumes - e.g. `SELECT vec.quantized
     /// ... ORDER BY distance LIMIT` selects it - otherwise the rescore above the shortlist would lose its input.
-    std::unordered_set<std::string_view> needed_above;
+    UnorderedSetWithMemoryTracking<std::string_view> needed_above;
     for (const auto * input : expression.getInputs())
         needed_above.insert(input->result_name);
     std::erase_if(approx_dag.getOutputs(), [&](const ActionsDAG::Node * node)
@@ -414,8 +458,37 @@ bool optimizeVectorSearchWithQuantizedCodes(
     /// 4. Allocate the inner shortlist nodes (expression -> sorting -> limit), bottom-up so headers chain correctly.
     auto & inner_expression_node = nodes.emplace_back();
     inner_expression_node.step = std::make_unique<ExpressionStep>(inner_input_header, std::move(approx_dag));
-    inner_expression_node.step->setStepDescription("quantized shortlist approximate distance");
+    if (with_rescoring)
+        inner_expression_node.step->setStepDescription("quantized shortlist approximate distance");
+    else
+        inner_expression_node.step->setStepDescription("quantized codes approximate distance");
     inner_expression_node.children = {inner_child_node};
+
+    if (!with_rescoring)
+    {
+        /// Replace the distance node in place: all its consumers get the approximate distance, and the header is unchanged.
+        const auto & approx_header = inner_expression_node.step->getOutputHeader();
+        const ActionsDAG::Node * converted = &expression.addInput(approx_column_name, approx_header->getByName(approx_column_name).type);
+        if (is_l2)
+        {
+            /// The estimators return the squared L2 distance, slightly negative for a near match due to rounding.
+            auto float32_type = make_intrusive<DataTypeFloat32>();
+            const auto & zero_node = expression.addColumn(float32_type->createColumnConst(1, Field(0.0)), float32_type, "__quantize_zero");
+            converted = &expression.addFunction(FunctionFactory::instance().get("greatest", context), {converted, &zero_node}, {});
+            converted = &expression.addFunction(FunctionFactory::instance().get("sqrt", context), {converted}, {});
+        }
+        if (!converted->result_type->equals(*sort_column_node->result_type))
+            converted = &expression.addCast(*converted, sort_column_node->result_type, {}, context);
+        const_cast<ActionsDAG::Node &>(*sort_column_node) = ActionsDAG::createAlias(*converted, sort_column_node->result_name);
+
+        /// Keep the inputs, so that an unused one is not passed through.
+        expression.removeUnusedActions(/*allow_remove_inputs=*/false);
+        expression_node->children = {&inner_expression_node};
+        expression_node->step->updateInputHeader(approx_header);
+        if (settings.remove_unused_columns)
+            removeUnusedColumns(*expression_node, RemoveUnusedColumnsMode::Local);
+        return true;
+    }
 
     SortDescription approx_sort_description;
     approx_sort_description.emplace_back(approx_column_name, approx_column_name, /*direction=*/1, /*nulls_direction=*/1);
@@ -437,7 +510,7 @@ bool optimizeVectorSearchWithQuantizedCodes(
     /// column as an input is what makes them consumed, so only the columns kept as outputs survive.
     ActionsDAG discard_approx_dag;
     SharedHeader shortlist_header = inner_limit_node.step->getOutputHeader();
-    std::vector<const ActionsDAG::Node *> shortlist_inputs;
+    VectorWithMemoryTracking<const ActionsDAG::Node *> shortlist_inputs;
     shortlist_inputs.reserve(shortlist_header->columns());
     for (const auto & shortlist_column : *shortlist_header)
         shortlist_inputs.push_back(&discard_approx_dag.addInput(shortlist_column.name, shortlist_column.type));
@@ -447,8 +520,6 @@ bool optimizeVectorSearchWithQuantizedCodes(
 
     auto discard_approx_step = std::make_unique<ExpressionStep>(shortlist_header, std::move(discard_approx_dag));
     discard_approx_step->setStepDescription("quantized shortlist discard approximate distance");
-    /// Keep the discarded inputs, or a later pass strips them and re-exposes the column.
-    discard_approx_step->setPreventInputRemoval();
 
     auto & discard_approx_node = nodes.emplace_back();
     discard_approx_node.step = std::move(discard_approx_step);
