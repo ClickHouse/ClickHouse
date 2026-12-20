@@ -65,7 +65,8 @@ warned_for() {
     $CLICKHOUSE_CLIENT --query "
         SELECT count() > 0
         FROM system.text_log
-        WHERE query_id = '${QUERY_ID}'
+        WHERE event_date >= yesterday() AND event_time >= now() - 600
+          AND query_id = '${QUERY_ID}'
           AND level = 'Warning'
           AND message LIKE 'Removing $1 %still depend on it%were registered concurrently%'
     "
