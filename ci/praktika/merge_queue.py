@@ -23,6 +23,7 @@ its own run removes it), when the group below has not said yet (see `wait_s`), o
 the queue has already rebuilt the entry and this run is not its current one.
 """
 
+import json
 import time
 import traceback
 from typing import Dict, List, Optional
@@ -56,6 +57,8 @@ class MergeQueue:
         "stale",
     )
     POLL_INTERVAL_S = 60
+    # How many times to ask GitHub to remove the pull request, see `remove_culprit`.
+    DEQUEUE_ATTEMPTS = 3
     # How long the final job of a failed group waits for the group below to finish the
     # jobs that failed here. The groups of a rebuilt stack start together, so this is
     # about the duration of the longest job.
@@ -168,8 +171,30 @@ mutation($id: ID!) {
 
     @classmethod
     def dequeue(cls, pull_request_id: str) -> None:
-        """Remove the pull request from the merge queue. Raises if GitHub refuses."""
-        GH._gh_graphql_json(cls._DEQUEUE_MUTATION, {"id": pull_request_id})
+        """Ask GitHub once to remove the pull request from the merge queue. Raises if
+        the request fails or GitHub refuses.
+
+        Once: the mutation takes the pull request, not the merge group, so it removes
+        whatever entry the pull request has when it arrives. A retry inside this call
+        would send it again after a backoff, without a look at the entry in between.
+        The caller repeats the call, and reads the entry before each one.
+        """
+        out = GH.get_output_with_retries(
+            [
+                "gh",
+                "api",
+                "graphql",
+                "-f",
+                f"query={cls._DEQUEUE_MUTATION}",
+                "-f",
+                f"id={pull_request_id}",
+            ],
+            retries=1,
+            strict=True,
+        )
+        errors = json.loads(out).get("errors")
+        if errors:
+            raise RuntimeError(f"dequeuePullRequest returned errors: {errors}")
 
     @classmethod
     def remove_culprit(
@@ -209,21 +234,32 @@ mutation($id: ID!) {
             if passed:
                 # The mutation takes the pull request, not the group, so it removes
                 # whatever entry the pull request has by then. The verdict above took
-                # several requests, and the queue could rebuild the group meanwhile:
-                # read the entry again right before the removal. GitHub has no
-                # removal that is conditional on the head commit, so the time between
-                # this read and the mutation stays unprotected.
-                entry = cls._current_entry(pr_number, repo, env.SHA)
-                if not entry:
-                    return cls.Outcome.NOT_CURRENT
-                try:
-                    cls.dequeue(entry["id"])
-                except Exception:
-                    # The queue removes the first entry itself when its group fails:
-                    # if the entry is gone by now, there is nothing left to do.
-                    if not cls._current_entry(pr_number, repo, env.SHA):
+                # several requests, and a failed attempt takes time too, and the queue
+                # could rebuild the group meanwhile: read the entry again right
+                # before every attempt. GitHub has no removal that is conditional on
+                # the head commit, so the time between this read and the one request
+                # of the attempt stays unprotected.
+                #
+                # After a failed attempt the entry can be gone: the queue removes
+                # the first entry itself when its group fails, or the request did its
+                # work and only the answer was lost (then there is no comment). Either
+                # way there is nothing left to do.
+                error = None
+                for attempt in range(cls.DEQUEUE_ATTEMPTS + 1):
+                    entry = cls._current_entry(pr_number, repo, env.SHA)
+                    if not entry:
                         return cls.Outcome.NOT_CURRENT
-                    raise
+                    if attempt == cls.DEQUEUE_ATTEMPTS:
+                        raise error
+                    try:
+                        cls.dequeue(entry["id"])
+                        break
+                    except Exception as e:
+                        error = e
+                        print(
+                            f"Merge queue: attempt [{attempt + 1}] to remove "
+                            f"PR #{pr_number} failed: {e}"
+                        )
                 print(
                     f"Merge queue: removed PR #{pr_number} - {passed} failed in its "
                     f"group and passed in the group below"
