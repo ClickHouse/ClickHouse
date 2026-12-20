@@ -1,5 +1,5 @@
-#include <Server/StartupWarnings.h>
 #include <Server/ReleaseAge.h>
+#include <Server/StartupWarnings.h>
 
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
@@ -89,8 +89,8 @@ std::vector<String> getSanitizerNames()
 void addBuildWarnings(ContextPtr context)
 {
     const auto today = std::chrono::year_month_day{std::chrono::floor<std::chrono::days>(std::chrono::system_clock::now())};
-    if (isOldOfficialRelease(VERSION_MAJOR, VERSION_MINOR, VERSION_DESCRIBE,
-            std::string_view(VERSION_OFFICIAL).contains("official build"), today))
+    const bool official_build = std::string_view(VERSION_OFFICIAL).contains("official build");
+    if (isOldOfficialRelease(VERSION_MAJOR, VERSION_MINOR, VERSION_DESCRIBE, official_build, today))
     {
         context->addOrUpdateWarningMessage(
             Context::WarningType::CLICKHOUSE_VERSION_MAY_BE_OUTDATED,

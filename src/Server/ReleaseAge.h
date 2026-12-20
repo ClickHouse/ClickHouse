@@ -14,10 +14,12 @@ constexpr bool isOldOfficialRelease(
         return false;
 
     unsigned min_age_months = 0;
+    /// The extra month avoids warning before an LTS release's actual one-year support period ends.
     if (version_describe.ends_with("-lts"))
-        min_age_months = 14; /// At least one full month beyond the one-year LTS support period.
+        min_age_months = 14;
+    /// Stable support also depends on newer releases, so age alone is only a hint.
     else if (version_describe.ends_with("-stable"))
-        min_age_months = 6; /// Stable support depends on newer releases, so only say it may have ended.
+        min_age_months = 6;
     else
         return false;
 
