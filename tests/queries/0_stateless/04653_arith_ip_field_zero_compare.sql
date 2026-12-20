@@ -13,6 +13,9 @@
 -- measured, and each IP shape is paired with a numeric-constant control at the same threshold and
 -- table so a count that merely reflects predicate selectivity cannot pass for preserved pruning.
 
+-- Disable force_primary_key_reverse_order: the granule counts asserted below depend on the sorting key direction
+SET force_primary_key_reverse_order = 0;
+
 DROP TABLE IF EXISTS u32g1;
 DROP TABLE IF EXISTS u32g4;
 DROP TABLE IF EXISTS ou32;
