@@ -3805,7 +3805,6 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         }
     }
 
-    /// A data lake table created without columns outside a catalog reads an existing table: nothing was created.
     validateStorage(
         *res, create, mode, getContext(), create.isTemporary(),
         /*reads_existing_data=*/ res->isDataLake() && properties.columns.empty() && !database->isDatalakeCatalog());
