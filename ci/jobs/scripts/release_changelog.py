@@ -83,6 +83,34 @@ def pending_release_tags(now: Optional[float] = None) -> List[str]:
     )
 
 
+def release_branch_and_patch(release_tag: str) -> tuple:
+    """`("26.8", 71)` of `v26.8.71.3-lts`, as `get_branch_and_patch_by_tag` of
+    `ci/tools/changelog.py`."""
+    major, minor, patch = release_tag.removeprefix("v").split(".")[:3]
+    return f"{int(major)}.{int(minor)}", int(patch)
+
+
+def require_release_branches(release_tags: List[str]) -> None:
+    """`changelog.py` limits its search of pull requests on GitHub to the release
+    branch of a patch release (`base:<branch>`) only if `git show-ref` finds the
+    branch. If it does not, the tool says so in its log and goes on with the search
+    over the whole repository: 1353 pull requests instead of 39 for one patch release
+    of 2026-12, each of them one more request, which is how a changelog that takes
+    40 seconds becomes one that waits for the rate limit of the token. Fail instead:
+    the branches are there after a fetch of all the heads."""
+    missing = sorted(
+        {
+            branch
+            for branch, patch in map(release_branch_and_patch, release_tags)
+            if patch > 1 and not Shell.check(f"git show-ref --quiet {branch}")
+        }
+    )
+    assert not missing, (
+        f"the release branches {missing} are not fetched: changelog.py would search "
+        f"the pull requests of the whole repository"
+    )
+
+
 def commit_message(release_tags: List[str]) -> str:
     return "Update version_date.tsv and changelogs after " + ", ".join(release_tags)
 
@@ -94,6 +122,7 @@ def push_changelogs_to_master(
     versions, and push them to master of `repo` as one commit. A dry run generates
     everything and publishes nothing."""
     assert release_tags, "no releases to make the changelogs of"
+    require_release_branches(release_tags)
     uid = os.getuid()
     gid = os.getgid()
     # Most pull requests of a release already have an entry in `CHANGELOG.md` on master, and `changelog.py` copies it. Requesting each of them from GitHub exhausts the hourly rate limit of the token: the script then sleeps until the limit is reset, and the job runs out of its time.

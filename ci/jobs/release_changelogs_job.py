@@ -71,7 +71,12 @@ def main():
             # The changelog needs every commit between two release tags, not the
             # files of that history, see the same step of the release job.
             "git fetch --quiet --filter=tree:0 --unshallow --no-recurse-submodules origin",
-            "git fetch --quiet --no-recurse-submodules origin '+refs/heads/master:refs/remotes/origin/master'",
+            # All the heads, not only master: `changelog.py` searches GitHub for the
+            # pull requests of a patch release by its release branch, and only if it
+            # finds the branch here. Without it the search is not limited to the
+            # branch and returns the pull requests of the whole repository for
+            # these days (see `require_release_branches`).
+            "git fetch --quiet --no-recurse-submodules origin '+refs/heads/*:refs/remotes/origin/*'",
             "git fetch --quiet --tags --no-recurse-submodules origin",
         ],
         workdir=REPO_PATH,
