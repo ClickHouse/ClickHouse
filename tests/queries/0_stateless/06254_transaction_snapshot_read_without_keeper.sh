@@ -104,4 +104,6 @@ $CLICKHOUSE_CLIENT -q "
     FROM system.query_log
     WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'QueryFinish'
         AND current_database = currentDatabase() AND log_comment LIKE 'snapshot_csn %'
-    ORDER BY event_time_microseconds"
+    ORDER BY event_time_microseconds;
+    DROP TABLE t_snapshot_csn;
+    DROP TABLE uk_snapshot_csn"
