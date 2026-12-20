@@ -121,6 +121,7 @@ bool ParserQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     ParserDropNamedCollectionQuery drop_named_collection_p;
     ParserAlterNamedCollectionQuery alter_named_collection_p;
     ParserCreateIcebergWarehouseQuery create_iceberg_warehouse_p;
+    ParserAlterIcebergWarehouseQuery alter_iceberg_warehouse_p;
     ParserDropIcebergWarehouseQuery drop_iceberg_warehouse_p;
     ParserCreateHandlerQuery create_handler_p(end);
     ParserDropHandlerQuery drop_handler_p;
@@ -149,6 +150,7 @@ bool ParserQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         || drop_named_collection_p.parse(pos, node, expected)
         || alter_named_collection_p.parse(pos, node, expected)
         || create_iceberg_warehouse_p.parse(pos, node, expected)
+        || alter_iceberg_warehouse_p.parse(pos, node, expected)
         || drop_iceberg_warehouse_p.parse(pos, node, expected)
         || create_handler_p.parse(pos, node, expected)
         || drop_handler_p.parse(pos, node, expected)
