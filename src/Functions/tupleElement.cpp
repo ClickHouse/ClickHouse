@@ -1,6 +1,7 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/getVariantGlobalDiscriminator.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
@@ -9,7 +10,6 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeVariant.h>
-#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/NullableUtils.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnArray.h>
@@ -151,7 +151,7 @@ public:
         }
         else if (const DataTypeVariant * variant = checkAndGetDataType<DataTypeVariant>(input_type))
         {
-            auto discriminator = getVariantGlobalDiscriminator(arguments[1].column, *variant, number_of_arguments);
+            auto discriminator = getVariantGlobalDiscriminator(getName(), arguments[1].column, *variant, number_of_arguments);
             if (!discriminator)
                 return arguments[2].type;
 
@@ -262,7 +262,7 @@ public:
         }
         else if (const DataTypeVariant * input_type_as_variant = checkAndGetDataType<DataTypeVariant>(input_type))
         {
-            auto discriminator = getVariantGlobalDiscriminator(arguments[1].column, *input_type_as_variant, arguments.size());
+            auto discriminator = getVariantGlobalDiscriminator(getName(), arguments[1].column, *input_type_as_variant, arguments.size());
             if (!discriminator)
                 return arguments[2].column;
 
@@ -307,27 +307,6 @@ public:
     }
 
 private:
-    [[nodiscard]] std::optional<size_t> getVariantGlobalDiscriminator(const ColumnPtr & index_column, const DataTypeVariant & variant, size_t argument_size) const
-    {
-        const auto * name_col = checkAndGetColumnConst<ColumnString>(index_column.get());
-        if (!name_col)
-            throw Exception(
-                ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                "Second argument to {} with Variant argument must be a constant String", getName());
-
-        const auto element_name = name_col->getValue<String>();
-        /// Use the same type-name normalization as variantElement, including aliases.
-        if (auto element_type = DataTypeFactory::instance().tryGet(element_name))
-        {
-            if (auto discriminator = variant.tryGetVariantDiscriminator(element_type->getName()))
-                return discriminator;
-        }
-
-        if (argument_size == 2)
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "{} doesn't contain variant with type {}", variant.getName(), element_name);
-        return std::nullopt;
-    }
-
     [[nodiscard]] std::optional<size_t> getTupleElementIndex(const ColumnPtr & index_column, const DataTypeTuple & tuple, size_t argument_size) const
     {
         if (checkAndGetColumnConst<ColumnUInt8>(index_column.get()) || checkAndGetColumnConst<ColumnUInt16>(index_column.get())

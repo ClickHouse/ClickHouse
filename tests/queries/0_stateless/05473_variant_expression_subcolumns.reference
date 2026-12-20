@@ -26,3 +26,6 @@ Array(UInt64)	1
 2	2
 3	\N
 2	UInt64
+COLUMN id: 2, column_name: v.UInt64, result_type: Nullable(UInt64), source_id: 3
+COLUMN id: 6, column_name: v.UInt64, result_type: Nullable(UInt64), source_id: 3
+FUNCTION id: 2, function_name: tupleElement, function_type: ordinary, result_type: Nullable(UInt64)

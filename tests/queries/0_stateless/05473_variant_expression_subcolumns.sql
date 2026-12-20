@@ -56,4 +56,15 @@ SELECT tupleElement(number::Variant(String, UInt64), 'UInt64') FROM numbers(2);
 SELECT id, tupleElement(v, 'UInt64') FROM test_variant_expression_subcolumns ORDER BY id;
 SELECT id, variantType(v) FROM test_variant_expression_subcolumns
 WHERE tupleElement(v, 'UInt64') = 2 ORDER BY id;
+
+-- Check that the rewrite to the `v.UInt64` subcolumn actually happens.
+SET enable_analyzer = 1;
+SELECT trimLeft(explain) FROM (EXPLAIN QUERY TREE SELECT tupleElement(v, 'UInt64') FROM test_variant_expression_subcolumns)
+WHERE explain LIKE '%v.UInt64%' OR explain LIKE '%function_name: tupleElement%';
+SELECT trimLeft(explain) FROM (EXPLAIN QUERY TREE SELECT id FROM test_variant_expression_subcolumns WHERE tupleElement(v, 'UInt64') = 2)
+WHERE explain LIKE '%v.UInt64%' OR explain LIKE '%function_name: tupleElement%';
+SET optimize_functions_to_subcolumns = 0;
+SELECT trimLeft(explain) FROM (EXPLAIN QUERY TREE SELECT tupleElement(v, 'UInt64') FROM test_variant_expression_subcolumns)
+WHERE explain LIKE '%v.UInt64%' OR explain LIKE '%function_name: tupleElement%';
+
 DROP TABLE test_variant_expression_subcolumns;
