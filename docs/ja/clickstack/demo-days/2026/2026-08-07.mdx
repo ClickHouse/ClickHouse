@@ -9,7 +9,7 @@ keywords: ['ClickStack', 'Demo days']
 
 ## 評価履歴を備えたアラート詳細ページ {#alert-detail-page-with-evaluation-history}
 
-*デモ担当：[@wrn14897](https://github.com/wrn14897)*
+*デモ担当者：[@wrn14897](https://github.com/wrn14897)*
 
 <iframe width="768" height="432" src="https://www.youtube.com/embed/ZMdWe3-Oc7c" title="YouTube ビデオプレーヤー" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
 
@@ -21,11 +21,15 @@ keywords: ['ClickStack', 'Demo days']
 
 グループ化はテーブル内で個別に表示されます。アラートで `GROUP BY` を使用している場合は、評価を開いて、どのグループが発火し、どのグループが発火しなかったかを正確に確認できます。結果の一部だけがしきい値を超える場合、この区別は重要です。エラーも個々の履歴エントリに保存されるため、元の ClickHouse クエリエラーを含め、何がいつ失敗したかを確認できます。
 
-タイミングカラムでは、アラートがスケジュールに追いついているかどうかを確認できます。クエリ期間には、ClickHouse クエリの実行にかかった時間が記録されます。アラートが毎分実行されるようスケジュールされていても、クエリに3分かかる場合、遅延は不可解なものではなく必然です。Webhook期間には、結果を宛先に送信するのにかかった時間が表示されます。
+タイミングカラムでは、アラートがスケジュールに追いついているかどうかを確認できます。クエリ所要時間には、ClickHouse クエリの実行にかかった時間が記録されます。アラートが毎分実行されるようスケジュールされていても、クエリに3分かかる場合、遅延は不可解なものではなく必然です。Webhook所要時間には、結果を宛先に送信するのにかかった時間が表示されます。
 
 スキップされたバケットにより、発生したバックログを可視化できます。値が7の場合、スケジュールされた7つの評価ウィンドウが実行されず、後で処理されたことを意味します。
 
-**関連 PR:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) アラート評価の読み取りモデルと GET /alerts/:id/evaluations、[#2834](https://github.com/hyperdxio/hyperdx/pull/2834) AlertHistory におけるアラート評価エラーと分析データの永続化、[#2835](https://github.com/hyperdxio/hyperdx/pull/2835) 評価履歴を備えたアラート詳細ページ
+<Note>
+  評価履歴はアラート詳細ページで確認できます。`GET /alerts/:id/evaluations` エンドポイントは UI 内部用であり、パブリックな ClickStack API (`/api/v2`) には含まれず、ClickHouse Cloud API からも公開されていません。APIキーを使用してこのエンドポイント経由で評価履歴を取得することはできません。
+</Note>
+
+**関連 PR:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) アラート評価の読み取りモデルと UI 内部エンドポイント、[#2834](https://github.com/hyperdxio/hyperdx/pull/2834) AlertHistory におけるアラート評価エラーと分析データの永続化、[#2835](https://github.com/hyperdxio/hyperdx/pull/2835) 評価履歴を備えたアラート詳細ページ
 
 ## evals を用いた MCP におけるメトリクスツールの利用状況の測定 {#measuring-metric-tool-adoption-in-the-mcp-with-evals}
 

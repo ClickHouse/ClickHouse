@@ -6,6 +6,7 @@
 #include <Storages/StorageInput.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/QueryNode.h>
@@ -29,12 +30,14 @@
 #include <Interpreters/QueryNormalizer.h>
 #include <Interpreters/TranslateQualifiedNamesVisitor.h>
 #include <Interpreters/processColumnTransformers.h>
+#include <Interpreters/readInOrderForInsertSelect.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InsertDependenciesBuilder.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -84,11 +87,13 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_archive_path_syntax;
     extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool async_insert;
     extern const SettingsBool async_insert_select_as_async_insert;
     extern const SettingsBool distributed_foreground_insert;
     extern const SettingsBool insert_null_as_default;
+    extern const SettingsBool optimize_insert_select_in_order;
     extern const SettingsBool optimize_trivial_insert_select;
     extern const SettingsBool parallel_view_processing;
     extern const SettingsDeduplicateInsertSelectMode deduplicate_insert_select;
@@ -156,7 +161,7 @@ namespace ErrorCodes
 
 InterpreterInsertQuery::InterpreterInsertQuery(
     const ASTPtr & query_ptr_, ContextMutablePtr context_, bool allow_materialized_, bool no_squash_, bool no_destination_, bool async_insert_,
-    bool is_initial_insert_, bool positional_arguments_already_resolved_)
+    bool is_initial_insert_, bool positional_arguments_already_resolved_, QuerySnapshotStorePtr query_snapshot_store_, QuerySnapshotParticipantPtr query_snapshot_participant_)
     : WithMutableContext(context_)
     , logger(getLogger("InterpreterInsertQuery"))
     , query_ptr(query_ptr_)
@@ -166,6 +171,8 @@ InterpreterInsertQuery::InterpreterInsertQuery(
     , async_insert(async_insert_)
     , is_initial_insert(is_initial_insert_)
     , positional_arguments_already_resolved(positional_arguments_already_resolved_)
+    , query_snapshot_store(std::move(query_snapshot_store_))
+    , query_snapshot_participant(std::move(query_snapshot_participant_))
 {
     checkStackSize();
     if (auto quota = getContext()->getQuota())
@@ -238,6 +245,71 @@ StoragePtr InterpreterInsertQuery::getTable(ASTInsertQuery & query)
     return resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(query.table_id, current_context));
 }
 
+bool InterpreterInsertQuery::checkStorageInsertAccessBeforeColumnExpansion(
+    const ASTInsertQuery & query,
+    const StoragePtr & table,
+    const StorageMetadataPtr & metadata_snapshot,
+    ContextPtr context_,
+    bool check_insert_grant,
+    bool allow_materialized)
+{
+    /// For table functions the access is checked in `getTable` -> `ITableFunction::execute`.
+    if (query.table_function || !query.table_id)
+        return false;
+
+    /// The storage check may name what the storage guards (e.g. the target of an `Alias` table), and an error of the
+    /// column expansion may name the columns. So a user who cannot insert into any column of the table is denied here,
+    /// on the table itself, before either is reached. A grant on an `ALIAS` column, or on a `MATERIALIZED` column without
+    /// `insert_allow_materialized_columns`, does not count, because such a column cannot be inserted into.
+    /// With a grant on the whole table, the storage check is done here, before the expansion. With a grant only on
+    /// some of the columns, it is left to the caller to do after the exact columns of the insert are checked: otherwise
+    /// an insert into columns without the grant would be denied by the storage check, naming what the storage guards,
+    /// instead of on the table itself.
+    if (check_insert_grant)
+    {
+        const auto access = context_->getAccess();
+        const auto & database = query.table_id.getDatabaseName();
+        const auto & table_name = query.table_id.getTableName();
+        if (!access->isGranted(AccessType::INSERT, database, table_name))
+        {
+            /// With a grant only on some of the columns, the exact columns of the insert are checked after the expansion.
+            /// For an `Alias` table, that is safe only for a plain list of column names: an error of the expansion names only
+            /// what the user wrote. A matcher or a transformer (e.g. `COLUMNS('^secret$') APPLY toString`) is expanded over the
+            /// columns of the hidden target, and its error would name a column the user has no grant on, so it requires the
+            /// grant on the whole table. Other storages do not hide anything behind their columns, so a matcher is allowed there,
+            /// as before.
+            bool only_column_names = true;
+            if (query.columns && table->as<StorageAlias>())
+            {
+                for (const auto & column_ast : query.columns->children)
+                {
+                    if (!column_ast->as<ASTIdentifier>())
+                    {
+                        only_column_names = false;
+                        break;
+                    }
+                }
+            }
+
+            if (only_column_names)
+            {
+                for (const auto & column : metadata_snapshot->getColumns())
+                {
+                    const auto kind = column.default_desc.kind;
+                    if (kind == ColumnDefaultKind::Alias || (kind == ColumnDefaultKind::Materialized && !allow_materialized))
+                        continue;
+                    if (access->isGranted(AccessType::INSERT, database, table_name, column.name))
+                        return false;
+                }
+            }
+            context_->checkAccess(AccessType::INSERT, query.table_id);
+        }
+    }
+
+    table->checkInsertIsAllowed(context_);
+    return true;
+}
+
 Block InterpreterInsertQuery::getSampleBlock(
     const ASTInsertQuery & query,
     const StoragePtr & table,
@@ -250,7 +322,14 @@ Block InterpreterInsertQuery::getSampleBlock(
     if (!query.columns)
     {
         if (no_destination)
-            return metadata_snapshot->getSampleBlockWithVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
+        {
+            /// A physical column overrides a virtual column with the same name (possibly of another type),
+            /// so do not add such a virtual column: it would make the block ambiguous.
+            auto res = metadata_snapshot->getSampleBlock();
+            for (const auto & column : metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::All))
+                res.insertUnique(column);
+            return res;
+        }
         return metadata_snapshot->getSampleBlockNonMaterialized();
     }
 
@@ -537,7 +616,8 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
     // using parallel replicas in this context is unnecessary
     /// Not only on the initiator: a follower or a `*Cluster` worker executing a forwarded INSERT would otherwise
     /// start a coordinated read in a materialized view, and nothing coordinates it.
-    if (context->canUseTaskBasedParallelReplicas())
+    /// Inside a transaction parallel replicas are not used either, but forced ones would make the view fail.
+    if (context->canUseTaskBasedParallelReplicas() || context->getCurrentTransaction())
     {
         auto mutable_context = Context::createCopy(context);
         mutable_context->setSetting("enable_parallel_replicas", Field{0});
@@ -583,8 +663,10 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
     auto insert_dependencies = InsertDependenciesBuilder::create(
         table, query_ptr, std::make_shared<const Block>(std::move(query_sample_block)),
         async_insert, /*skip_destination_table*/ no_destination, max_insert_threads,
-        context, /*preserve_input_order=*/ pipeline.getNumStreams() == 1);
+        context, /*preserve_input_order=*/ pipeline.getNumStreams() == 1, query_snapshot_store);
     returning_insert_views_serial = query.returning && insert_dependencies->getViewProcessingNumThreads() == 1;
+    if (query.returning)
+        returning_metadata = insert_dependencies->getDestinationMetadata();
 
     const auto & settings = context->getSettingsRef();
 
@@ -654,7 +736,11 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
     /// `INSERT ... SELECT` tail directly on the `SELECT` pipeline.
     pipeline.addSimpleTransform([&](const SharedHeader & in_header) -> ProcessorPtr
     {
-        auto counting = std::make_shared<CountingTransform>(in_header, context->getQuota(), context->getNormalizedQueryHash());
+        auto counting = std::make_shared<CountingTransform>(
+            in_header,
+            context->getInsertSource().value_or(InsertSource::Direct),
+            context->getQuota(),
+            context->getNormalizedQueryHash());
         counting->setProcessListElement(context->getProcessListElement());
         counting->setProgressCallback(context->getProgressCallback());
 
@@ -830,7 +916,30 @@ QueryPipeline InterpreterInsertQuery::buildInsertSelectPipeline(
         auto select_query_options = SelectQueryOptions(QueryProcessingStage::Complete, 1)
             .positionalArgumentsAlreadyResolved(positional_arguments_already_resolved);
         InterpreterSelectQueryAnalyzer interpreter_select_analyzer(query.select, select_context, select_query_options);
-        return interpreter_select_analyzer.buildQueryPipeline();
+
+        /// The rows of a single stream are written by a single thread in their order, so if they can be read in the order
+        /// of the table without sorting, its blocks are already sorted and form parts that do not overlap by the sorting key.
+        /// With several insert threads the streams are not merged: the merge takes one thread, while the streams are read,
+        /// sorted and written in parallel, which is faster even though the parts overlap.
+        /// Parallel replicas have to agree on the order of reading, which is decided before this point.
+        InterpreterSelectQueryAnalyzer::QueryPlanCallback read_in_order;
+        if (select_context->getSettingsRef()[Setting::optimize_insert_select_in_order]
+            && max_insert_threads == 1
+            && !no_destination
+            && !select_context->canUseTaskBasedParallelReplicas())
+        {
+            read_in_order = [&](QueryPlan & select_plan, const QueryPlanOptimizationSettings & optimization_settings)
+            {
+                auto metadata_snapshot = table->getInMemoryMetadataPtr(getContext(), false);
+                const auto insert_header = getSampleBlock(query, table, metadata_snapshot, getContext(), no_destination, allow_materialized);
+                if (tryReadInOrderForInsertSelect(select_plan, optimization_settings, insert_header, table, metadata_snapshot, select_context))
+                    LOG_DEBUG(logger, "The rows of INSERT ... SELECT are read in the order of the sorting key of the table");
+            };
+        }
+
+        auto select_pipeline = interpreter_select_analyzer.buildQueryPipeline(read_in_order, query_snapshot_participant);
+        select_ignores_quota = interpreter_select_analyzer.ignoreQuota();
+        return select_pipeline;
     }();
 
     /// ORDER BY ALL should produce a single globally-sorted stream.
@@ -908,6 +1017,8 @@ static bool isInsertSelectTrivialEnoughForDistributedExecution(const ASTInsertQu
 /// Whether the analyzed query reads a subquery, including one the analysis folded into a constant or `__getScalar`.
 static bool hasSubqueryAfterAnalysis(const QueryTreeNodePtr & node)
 {
+    checkStackSize();
+
     if (isQueryOrUnionNode(node))
         return true;
     if (const auto * function = node->as<FunctionNode>())
@@ -1040,7 +1151,8 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
     // using parallel replicas in this context is unnecessary
     /// Not only on the initiator: a follower or a `*Cluster` worker executing a forwarded INSERT would otherwise
     /// start a coordinated read in a materialized view, and nothing coordinates it.
-    if (context->canUseTaskBasedParallelReplicas())
+    /// Inside a transaction parallel replicas are not used either, but forced ones would make the view fail.
+    if (context->canUseTaskBasedParallelReplicas() || context->getCurrentTransaction())
     {
         auto mutable_context = Context::createCopy(context);
         mutable_context->setSetting("enable_parallel_replicas", Field{0});
@@ -1168,12 +1280,11 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
             || hidden_views_forward_to_separate_context);
 
     /// A non-parallel quorum insert (`insert_quorum >= 2` or `'auto'`, with `insert_quorum_parallel = 0`)
-    /// permits a single in-flight quorum part per table: every `ReplicatedMergeTreeSink` checks in
-    /// `onStart` that the quorum of all previous writes is already satisfied (`checkQuorumPrecondition`)
-    /// and throws `UNSATISFIED_QUORUM_FOR_PREVIOUS_WRITE` otherwise. With a write fan-out every branch
-    /// runs its own sink - including branches that receive no data - so sibling sinks of the same
-    /// `INSERT` race against the not-yet-satisfied quorum node of the part committed by the branch that
-    /// got the data. Keep such inserts single-stream.
+    /// permits a single in-flight quorum part per table: every `ReplicatedMergeTreeSink` checks before
+    /// it writes its first rows that the quorum of all previous writes is already satisfied
+    /// (`checkQuorumPrecondition`) and throws `UNSATISFIED_QUORUM_FOR_PREVIOUS_WRITE` otherwise. With a
+    /// write fan-out the blocks of one `INSERT` go to several sinks, so a sink races against the
+    /// not-yet-satisfied quorum node of the part committed by a sibling sink. Keep such inserts single-stream.
     const bool sequential_quorum_insert = !settings[Setting::insert_quorum_parallel]
         && (settings[Setting::insert_quorum].is_auto || settings[Setting::insert_quorum].valueOr(0) >= 2);
 
@@ -1188,6 +1299,8 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
         insert_threads,
         context);
     returning_insert_views_serial = query.returning && insert_dependencies->getViewProcessingNumThreads() == 1;
+    if (query.returning)
+        returning_metadata = insert_dependencies->getDestinationMetadata();
 
     QueryPipeline pipeline
         = buildPushPipelineFromDependencies(
@@ -1273,7 +1386,11 @@ QueryPipeline InterpreterInsertQuery::buildPushPipelineFromDependencies(
             settings[Setting::shrink_over_allocated_columns_min_waste_bytes]));
 
     {
-        auto counting = std::make_shared<CountingTransform>(insert_header, context_->getQuota(), context_->getNormalizedQueryHash());
+        auto counting = std::make_shared<CountingTransform>(
+            insert_header,
+            context_->getInsertSource().value_or(InsertSource::Direct),
+            context_->getQuota(),
+            context_->getNormalizedQueryHash());
         counting->setProcessListElement(context_->getProcessListElement());
         counting->setProgressCallback(context_->getProgressCallback());
         add_head_transform(std::move(counting));
@@ -1381,6 +1498,9 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
     if (!(dst_storage->isMergeTree() || dst_storage->isDataLake()) || !dst_storage->supportsReplication())
         return {};
 
+    if (!isInsertSelectTrivialEnoughForDistributedExecution(query))
+        return {};
+
     auto & select = query.select->as<ASTSelectWithUnionQuery &>();
     StoragePtr src_storage;
     const ASTSelectQuery * select_query = nullptr;
@@ -1404,9 +1524,6 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
 
     auto src_storage_cluster = std::dynamic_pointer_cast<IStorageCluster>(src_storage);
     if (!src_storage_cluster)
-        return {};
-
-    if (!isInsertSelectTrivialEnoughForDistributedExecution(query))
         return {};
 
     /// Do not enable parallel distributed INSERT SELECT in case when query probably comes from another server
@@ -1473,6 +1590,8 @@ std::optional<QueryPipeline> InterpreterInsertQuery::distributedWriteIntoReplica
     ContextMutablePtr query_context = Context::createCopy(local_context);
     query_context->increaseDistributedDepth();
     query_context->setSetting("skip_unavailable_shards", true);
+    /// The replicas parse the path argument again, so they must read the archive syntax as the initiator did.
+    query_context->setSetting("allow_archive_path_syntax", settings[Setting::allow_archive_path_syntax].value);
     /// Same contract as the other remote paths: the inter-server settings packet must not carry the
     /// initiator-only settings either.
     {
@@ -1646,6 +1765,17 @@ BlockIO InterpreterInsertQuery::execute()
 
     table->updateExternalDynamicMetadataIfExists(context);
     auto metadata_snapshot = table->getInMemoryMetadataPtr(context, false);
+
+    /// Access the storage itself guards the write with (e.g. the source access of a table of a
+    /// `URL` database, or the grant on the target of an `Alias` table). It is also checked when the
+    /// sink is created, but that happens in a background flush for asynchronous inserts, so the check
+    /// has to be repeated here. It is done before the columns are expanded: the column list of an
+    /// `Alias` table is the one of its target, and an error of the expansion (e.g. of a column
+    /// transformer) would otherwise show it to a user without access to the target.
+    bool storage_insert_access_checked
+        = checkStorageInsertAccessBeforeColumnExpansion(
+            query, table, metadata_snapshot, context, !skip_target_insert_access_check, allow_materialized);
+
     auto query_sample_block = getSampleBlock(query, table, metadata_snapshot, context, no_destination, allow_materialized);
     /// For table functions we check access while executing
     /// getTable() -> ITableFunction::execute().
@@ -1656,10 +1786,15 @@ BlockIO InterpreterInsertQuery::execute()
     if (!query.table_function && !skip_target_insert_access_check)
         context->checkAccess(AccessType::INSERT, query.table_id, query_sample_block.getNames());
 
+    /// Record the inserted table and its columns in the query log. The tables written by materialized views are
+    /// recorded by `InsertDependenciesBuilder`.
+    if (context->hasQueryContext())
+        context->getQueryContext()->addQueryAccessInfo(table->getStorageID(), query_sample_block.getNames());
+
     /// Access the storage itself guards the write with (e.g. the source access of a table of a
     /// `URL` database). It is also checked when the sink is created, but that happens in a
     /// background flush for asynchronous inserts, so the check has to be repeated here.
-    if (!query.table_function)
+    if (!query.table_function && !storage_insert_access_checked)
         table->checkInsertIsAllowed(context);
 
     /// The RETURNING query reads the inserted data instead of the table, so the access checks and the row policies
@@ -1775,14 +1910,23 @@ BlockIO InterpreterInsertQuery::execute()
     if (query.returning)
         addReturning(query, table, res);
 
+    /// The rows the SELECT and the RETURNING query read are charged to the read quota, as for a SELECT alone.
+    const bool reads_select = query.select && !query.async_insert_flush;
+    if (reads_select || query.returning)
+    {
+        if ((reads_select && !select_ignores_quota) || (query.returning && !returning_ignores_quota))
+            res.pipeline.setQuota(context->getQuota());
+        res.pipeline.setNormalizedQueryHash(context->getNormalizedQueryHash());
+    }
+
     return res;
 }
 
 
 void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StoragePtr & table, BlockIO & res)
 {
-    if (!returning_output)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "The pipeline of INSERT ... RETURNING has no output for the inserted data");
+    if (!returning_output || !returning_metadata)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The pipeline of INSERT ... RETURNING has no output or metadata for the inserted data");
 
     if (!res.pipeline.completed())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The pipeline of INSERT ... RETURNING is not completed");
@@ -1796,7 +1940,7 @@ void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StorageP
 
     /// The RETURNING query reads the inserted data instead of the table,
     /// the same way as a materialized view reads the inserted blocks instead of its source table.
-    auto metadata_snapshot = table->getInMemoryMetadataPtr(context, false);
+    /// The table may have been altered since the data was built, so its structure is described by `returning_metadata`.
     std::shared_ptr<StorageValues> inserted_data_storage;
 
     /// `EXPLAIN PIPELINE` only prints the pipeline, which is not executed. Building the RETURNING query must not run the insert
@@ -1806,11 +1950,11 @@ void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StorageP
     {
         auto empty_block = inserted_data.getHeader().cloneEmpty();
         insert_for_explain = std::move(inserted_data);
-        inserted_data_storage = std::make_shared<StorageValues>(table->getStorageID(), metadata_snapshot->getColumns(), std::move(empty_block));
+        inserted_data_storage = std::make_shared<StorageValues>(table->getStorageID(), returning_metadata->getColumns(), std::move(empty_block));
     }
     else
     {
-        inserted_data_storage = std::make_shared<StorageValues>(table->getStorageID(), metadata_snapshot->getColumns(), std::move(inserted_data));
+        inserted_data_storage = std::make_shared<StorageValues>(table->getStorageID(), returning_metadata->getColumns(), std::move(inserted_data));
     }
 
     auto select_context = Context::createCopy(context);
@@ -1827,6 +1971,7 @@ void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StorageP
     InterpreterSelectQueryAnalyzer interpreter(query.returning->clone(), select_context, SelectQueryOptions(), inserted_data_storage);
     inserted_data_storage->setPreparedPipeReadAllowed(true);
     res.pipeline = QueryPipelineBuilder::getPipeline(interpreter.buildQueryPipeline());
+    returning_ignores_quota = interpreter.ignoreQuota();
 
     /// If the RETURNING query does not read the table, the data still has to be inserted.
     auto unread_data = inserted_data_storage->extractPreparedPipe();
