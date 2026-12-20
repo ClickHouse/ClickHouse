@@ -52,6 +52,16 @@ const QueryPlanStepRegistry::Entry & QueryPlanStepRegistry::getEntry(const std::
     return it->second;
 }
 
+VectorWithMemoryTracking<std::string> QueryPlanStepRegistry::getStepNames() const
+{
+    VectorWithMemoryTracking<std::string> names;
+    names.reserve(steps.size());
+    for (const auto & [name, _] : steps)
+        names.push_back(name);
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
 QueryPlanStepPtr QueryPlanStepRegistry::createStep(
     const std::string & name,
     IQueryPlanStep::Deserialization & ctx) const
@@ -140,7 +150,11 @@ void registerReadFromSystemNumbersStep(QueryPlanStepRegistry & registry);
 
 void QueryPlanStepRegistry::registerPlanSteps()
 {
-    QueryPlanStepRegistry & registry = QueryPlanStepRegistry::instance();
+    registerPlanSteps(QueryPlanStepRegistry::instance());
+}
+
+void QueryPlanStepRegistry::registerPlanSteps(QueryPlanStepRegistry & registry)
+{
 
     registerExpressionStep(registry);
     registerUnionStep(registry);

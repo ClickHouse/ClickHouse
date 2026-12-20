@@ -338,6 +338,9 @@ QueryPlanAndSets QueryPlan::deserialize(ReadBuffer & in, const ContextPtr & cont
             in, sets_registry, context, input_headers, output_header, settings,
             flags.version, step_version, max_type_complexity, flags.skip_data);
         auto step = step_registry.createStep(step_name, ctx);
+        /// Keep the description, so the step looks the same in `EXPLAIN` on the worker, and is written again the same.
+        const size_t description_size = step_description.size();
+        step->setStepDescription(std::move(step_description), description_size);
 
         /// The plan tree assumes that a step has exactly one input per child, e.g. optimizations iterate
         /// over the children and access the input header of each of them.

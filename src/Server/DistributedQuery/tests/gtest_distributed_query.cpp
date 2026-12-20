@@ -50,6 +50,7 @@
 #include <Processors/QueryPlan/ISourceStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
+#include <Processors/QueryPlan/tests/gtest_register_query_plan_steps.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
@@ -465,37 +466,18 @@ private:
     ThreadStatus* previous_thread_status = nullptr;
 };
 
-namespace DB
-{
-
-void registerShuffleSendStep(QueryPlanStepRegistry & registry);
-void registerShuffleReceiveStep(QueryPlanStepRegistry & registry);
-void registerGatherSendStep(QueryPlanStepRegistry & registry);
-void registerGatherReceiveStep(QueryPlanStepRegistry & registry);
-void registerJoinStep(QueryPlanStepRegistry & registry);
-void registerFilterStep(QueryPlanStepRegistry & registry);
-void registerBuildRuntimeFilterStep(QueryPlanStepRegistry & registry);
-
-}
-
 void registerPlanSteps()
 {
     /// The registry is process-wide and rejects a second registration of the same step, so register
     /// once for the whole binary instead of per test.
+    tryRegisterAllPlanSteps();
     static std::once_flag registered;
     std::call_once(registered, []
     {
         QueryPlanStepRegistry & registry = QueryPlanStepRegistry::instance();
 
         registerReadFromFileStep(registry);
-        registerShuffleSendStep(registry);
-        registerShuffleReceiveStep(registry);
-        registerJoinStep(registry);
-        registerGatherSendStep(registry);
-        registerGatherReceiveStep(registry);
         registerPrintTSVStep(registry);
-        registerFilterStep(registry);
-        registerBuildRuntimeFilterStep(registry);
     });
 }
 

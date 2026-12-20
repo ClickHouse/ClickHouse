@@ -311,6 +311,8 @@ public:
     const DataTypePtr & getResultType() const override { return capture->return_type; }
 
     const LambdaCapture & getCapture() const { return *capture; }
+    const LambdaCapturePtr & getCapturePtr() const { return capture; }
+    const ExpressionActionsPtr & getExpressionActions() const { return expression_actions; }
     const ActionsDAG & getAcionsDAG() const { return expression_actions->getActionsDAG(); }
     const ActionsDAG & getActionsDAGForSemanticAnalysis() const
     {
