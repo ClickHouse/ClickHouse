@@ -1376,7 +1376,8 @@ def test_nats_drop_mv(nats_cluster):
     nats_helpers.wait_query_result(instance, "SELECT count() FROM test.view", 20)
 
     instance.query("DROP VIEW test.consumer")
-    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+    # A streaming cycle of the dropped view may still hold the consumer; the messages below must not reach the view.
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats", max_wait_ms = 5000)
 
     messages = []
     for i in range(100, 200):
@@ -1401,7 +1402,7 @@ def test_nats_drop_mv(nats_cluster):
     nats_helpers.wait_query_result(instance, "SELECT count() FROM test.view", 40)
 
     instance.query("DROP VIEW test.consumer")
-    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats", max_wait_ms = 5000)
 
     messages = []
     for i in range(200, 400):
@@ -1425,7 +1426,7 @@ def test_nats_drop_mv(nats_cluster):
     nats_helpers.check_query_result(instance, "SELECT * FROM test.view ORDER BY key")
 
     instance.query("DROP VIEW test.consumer")
-    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats", max_wait_ms = 5000)
 
     messages = []
     for i in range(400, 500):

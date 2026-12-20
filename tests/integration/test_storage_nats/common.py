@@ -104,9 +104,9 @@ def wait_query_result(instance, query, wait_query_result, sleep_timeout = 0.5, r
     
     assert int(query_result) == wait_query_result
 
-def wait_for_table_is_ready(instance, table_name, sleep_timeout = 0.5, time_limit_sec = 60):
+def wait_for_table_is_ready(instance, table_name, sleep_timeout = 0.5, time_limit_sec = 60, max_wait_ms = 100):
     deadline = time.monotonic() + time_limit_sec
-    while not check_table_is_ready(instance, table_name):
+    while not check_table_is_ready(instance, table_name, max_wait_ms):
         assert time.monotonic() < deadline, f"{table_name} is not ready after {time_limit_sec} seconds"
         time.sleep(sleep_timeout)
 
@@ -192,10 +192,11 @@ def count_in_log_after(instance, pattern, after_line):
     )
     return int(result.strip() or 0)
 
-def check_table_is_ready(instance, table_name):
+def check_table_is_ready(instance, table_name, max_wait_ms = 100):
     try:
-        # Only whether the `SELECT` throws matters, not what it reads.
-        instance.query("SELECT * FROM {} SETTINGS rabbitmq_max_wait_ms = 100".format(table_name))
+        # Only whether the `SELECT` throws matters, not what it reads. The setting also bounds
+        # its wait for a consumer that a streaming cycle holds.
+        instance.query("SELECT * FROM {} SETTINGS rabbitmq_max_wait_ms = {}".format(table_name, max_wait_ms))
         return True
     except Exception:
         return False
