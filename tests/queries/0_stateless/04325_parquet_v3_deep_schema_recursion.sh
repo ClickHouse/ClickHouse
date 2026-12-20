@@ -239,14 +239,13 @@ fi
 # finding paths the file does not contain. None of them names a bbox column in the structure hint:
 # injection is the only way those columns can enter the block.
 
-# Only the ROOT lies about num_children. Its four bbox leaves have no physical type, which is an
-# error only for a leaf that is requested, so this arm passes only if the search matched them while
-# the root declared INT32_MAX children: clamping that count is not the same as abandoning the search.
+# Only the ROOT lies about num_children, declaring INT32_MAX children. `checkSchemaTree` rejects
+# such a tree when the footer is read, before the reader searches the schema for anything.
 georootliar=$(timeout 120 ${CLICKHOUSE_LOCAL} --query "
     SELECT * FROM file('${WORK_DIR}/georootliar.parquet', Parquet, 'geometry Point')
     WHERE pointInPolygon(geometry, ${POLY})
     SETTINGS input_format_parquet_spatial_filter_push_down = 1 FORMAT Null" 2>&1)
-if echo "$georootliar" | grep -qF "missing physical type for column bbox_xmin"; then
+if echo "$georootliar" | grep -q "Invalid Parquet schema tree.*INCORRECT_DATA"; then
     echo "geo root liar filtered: rejected"
 else
     echo "geo root liar filtered: UNEXPECTED: $georootliar"
