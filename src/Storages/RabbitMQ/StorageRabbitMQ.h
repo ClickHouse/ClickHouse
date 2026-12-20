@@ -30,6 +30,7 @@ public:
             const ColumnsDescription & columns_,
             const String & comment,
             std::unique_ptr<RabbitMQSettings> rabbitmq_settings_,
+            bool use_server_credentials,
             LoadingStrictnessLevel mode);
 
     ~StorageRabbitMQ() override;
