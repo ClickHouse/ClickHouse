@@ -993,9 +993,8 @@ KeeperRequestBatchPtr KeeperStateMachine::parseRequestInOldFormat(
 
     int32_t length = 0;
     Coordination::read(length, buffer);
-    /// Request should not exceed max_request_size (this is verified in KeeperTCPHandler)
     if (length < static_cast<int32_t>(sizeof(uint32_t)))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Invalid request length: {}", length);
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted log entry: invalid request length {}", length);
 
     /// because of backwards compatibility, only 32bit xid could be written
     /// for that reason we serialize XID in 2 parts:
@@ -1032,7 +1031,8 @@ KeeperRequestBatchPtr KeeperStateMachine::parseRequestInOldFormat(
 
         readIntBinary(zxid, buffer);
 
-        chassert(!buffer.eof());
+        if (buffer.eof())
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted log entry: zxid is not followed by a digest");
 
         readIntBinary(digest.version, buffer);
         if (digest.version != KeeperDigestVersion::NO_DIGEST || !buffer.eof())

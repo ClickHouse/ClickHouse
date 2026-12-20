@@ -67,6 +67,7 @@ namespace DB::CoordinationSetting
 namespace DB::ErrorCodes
 {
     extern const int UNKNOWN_FORMAT_VERSION;
+    extern const int CORRUPTED_DATA;
 }
 
 TEST(CoordinationSettingsValidation, RejectZeroBatchSizes)
@@ -1606,6 +1607,64 @@ TEST_P(CoordinationTest, TestRequestBatchLogEntryVersion)
     auto bad_settings = std::make_shared<CoordinationSettings>();
     (*bad_settings)[CoordinationSetting::write_log_entry_version] = MAX_SUPPORTED_LOG_ENTRY_VERSION + 1;
     EXPECT_THROW(this->keeper_context->updateSettings(bad_settings), DB::Exception);
+}
+
+/// A malformed legacy log entry is rejected as corrupted data.
+TEST_P(CoordinationTest, TestMalformedLegacyLogEntryIsRejected)
+{
+    using namespace Coordination;
+    using namespace DB;
+
+    ChangelogDirTest snapshots("./snapshots");
+    this->setSnapshotDirectory("./snapshots");
+
+    SnapshotsQueue snapshots_queue{1};
+    auto state_machine = std::make_shared<KeeperStateMachine>(
+        [](KeeperResponseForSession) {}, snapshots_queue, this->keeper_context, nullptr);
+    state_machine->init();
+
+    auto create = std::make_shared<ZooKeeperCreateRequest>();
+    create->path = "/a";
+    create->xid = 1;
+    KeeperRequestBatch batch;
+    batch.requests.push_back(KeeperRequestForSession{.session_id = 1, .request = create});
+
+    auto buffers = KeeperStateMachine::serializeRequestBatch(batch, /*log_entry_version=*/0);
+    ASSERT_EQ(buffers.size(), 1);
+    auto & legacy = *buffers[0];
+    EXPECT_EQ(state_machine->parseRequestBatch(legacy, /*final=*/true)->requests.size(), 1);
+
+    auto expect_corrupted = [&](nuraft::buffer & entry)
+    {
+        try
+        {
+            state_machine->parseRequestBatch(entry, /*final=*/true);
+            FAIL() << "Expected an exception";
+        }
+        catch (const DB::Exception & e)
+        {
+            EXPECT_EQ(e.code(), DB::ErrorCodes::CORRUPTED_DATA) << e.message();
+        }
+    };
+
+    /// The request length follows the session id.
+    for (int32_t length : {0, 3, -1, std::numeric_limits<int32_t>::min()})
+    {
+        SCOPED_TRACE(length);
+        WriteBufferFromNuraftBuffer length_buf;
+        Coordination::write(length, length_buf);
+        auto copy = nuraft::buffer::copy(legacy);
+        memcpy(copy->data_begin() + sizeof(int64_t), length_buf.getBuffer()->data_begin(), sizeof(length));
+        expect_corrupted(*copy);
+    }
+
+    /// The entry ends right after the zxid, without the digest version and value.
+    {
+        const size_t truncated_size = legacy.size() - sizeof(uint8_t) - sizeof(uint64_t);
+        auto truncated = nuraft::buffer::alloc(truncated_size);
+        memcpy(truncated->data_begin(), legacy.data_begin(), truncated_size);
+        expect_corrupted(*truncated);
+    }
 }
 
 TEST_P(CoordinationTest, TestCreateNodeWithAuthSchemeForAclWhenAuthIsPrecommitted)
