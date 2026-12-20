@@ -170,6 +170,8 @@ private:
         bool apply_string_filters_during_scan = false;
         const NameSet * columns_read_before_filter = nullptr;
         String top_k_filter_column;
+        /// From `_internal_prewhere_order`: for this table, lists of the conditions to move to PREWHERE, in this order.
+        std::vector<std::vector<String>> pinned_prewhere_orders; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- local to one call
     };
 
     struct OptimizeResult
@@ -177,6 +179,9 @@ private:
         Conditions where_conditions;
         Conditions prewhere_conditions;
     };
+
+    /// The conditions of the first pinned order whose conditions all are in `conditions`, moved to PREWHERE in that order.
+    [[nodiscard]] std::optional<OptimizeResult> tryApplyPinnedPrewhereOrder(Conditions & conditions, const WhereOptimizerContext & where_optimizer_context) const;
 
     [[nodiscard]] std::optional<OptimizeResult> optimizeImpl(const RPNBuilderTreeNode & node, const WhereOptimizerContext & where_optimizer_context) const;
 
@@ -224,6 +229,8 @@ private:
     const NameSet sorting_key_names;
     const NameToIndexMap primary_key_names_positions;
     StorageMetadataPtr storage_metadata;
+    /// `database.table`, to find the pinned PREWHERE orders of this table.
+    String table_name;
     LoggerPtr log;
     UnorderedMapWithMemoryTracking<std::string, UInt64> column_sizes;
     UInt64 total_size_of_queried_columns = 0;

@@ -2,6 +2,7 @@
 
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/RelationEstimateInfo.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Cost.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>
@@ -10,6 +11,8 @@
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+#include <re2/re2.h>
 
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
@@ -66,6 +69,36 @@ ColumnStats columnFromJSON(const Poco::JSON::Object & object)
     column.range_provenance.origin = static_cast<ColumnStatsOrigin>(object.getValue<UInt32>("range_origin"));
     column.range_provenance.transformations = static_cast<UInt16>(object.getValue<UInt32>("range_transformations"));
     return column;
+}
+
+/// The conditions of the PREWHERE of the read, the arguments of its `and` or the one condition, in their order.
+Poco::JSON::Object::Ptr prewhereOrderToJSON(const ReadFromMergeTree & read)
+{
+    const auto & prewhere_info = read.getPrewhereInfo();
+    if (!prewhere_info)
+        return nullptr;
+    const auto * filter = prewhere_info->prewhere_actions.tryFindInOutputs(prewhere_info->prewhere_column_name);
+    if (!filter)
+        return nullptr;
+    /// The plan renames the inputs of the PREWHERE to the identifiers of the query (`__table1.l_discount`) after the
+    /// PREWHERE optimizer named the conditions by the columns of the read (`l_discount`), which is what the import needs.
+    auto condition_name = [](const String & name)
+    {
+        static const re2::RE2 qualifier(R"(__table\d+\.)");
+        String result = name;
+        re2::RE2::GlobalReplace(&result, qualifier, "");
+        return result;
+    };
+    Poco::JSON::Array::Ptr conditions = new Poco::JSON::Array;
+    if (filter->type == ActionsDAG::ActionType::FUNCTION && filter->function_base && filter->function_base->getName() == "and")
+        for (const auto * child : filter->children)
+            conditions->add(condition_name(child->result_name));
+    else
+        conditions->add(condition_name(filter->result_name));
+    Poco::JSON::Object::Ptr object = new Poco::JSON::Object(Poco::JSON_PRESERVE_KEY_ORDER);
+    object->set("table", read.getStorageID().getFullTableName());
+    object->set("prewhere", conditions);
+    return object;
 }
 
 Poco::JSON::Object::Ptr relationToJSON(const RelationEstimateInfo & relation, const String & order)
@@ -196,6 +229,8 @@ String formatStatisticsBundle(
     /// the order the join order search chose; `_internal_join_order` takes its name to force that order.
     Poco::JSON::Array::Ptr join_orders = new Poco::JSON::Array;
     Poco::JSON::Array::Ptr relations = new Poco::JSON::Array;
+    /// The conditions that the PREWHERE optimizer moved, in their order, for `_internal_prewhere_order`.
+    Poco::JSON::Array::Ptr prewhere_orders = new Poco::JSON::Array;
     UnorderedMapWithMemoryTracking<String, String> statistics_of_id;
     for (GroupId group_id = 0; group_id < memo.getGroupCount(); ++group_id)
     {
@@ -211,6 +246,9 @@ String formatStatisticsBundle(
                 if (!relation->composite && !relation->name.empty())
                     relations->add(relationToJSON(*relation, order));
         }
+        if (const auto * read = typeid_cast<const ReadFromMergeTree *>(group->logical_expressions.front()->getQueryPlanStep()))
+            if (auto order = prewhereOrderToJSON(*read))
+                prewhere_orders->add(order);
         if (!group->statistics)
             continue;
         const String id = fingerprints.ofGroup(group_id);
@@ -227,6 +265,7 @@ String formatStatisticsBundle(
     }
     bundle.set("join_orders", join_orders);
     bundle.set("relations", relations);
+    bundle.set("prewhere_orders", prewhere_orders);
     bundle.set("groups", groups);
     return stringify(bundle);
 }
