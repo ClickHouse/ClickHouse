@@ -64,6 +64,7 @@
 #include <Storages/MaterializedView/RefreshSet.h>
 #include <Storages/MaterializedView/RefreshTask.h>
 #include <Storages/IndicesDescription.h>
+#include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDictionary.h>
@@ -273,6 +274,27 @@ size_t getNumberOfTablesToCreate(const ASTCreateQuery & create, LoadingStrictnes
     }
 
     return result;
+}
+
+/// Whether `path` is a directory without data: it holds only directories and a top-level `format_version.txt`,
+/// which is all a MergeTree, Log, Set or Join table writes on `CREATE` before its first insert.
+bool holdsNoTableData(const fs::path & path)
+{
+    std::error_code ec;
+    if (!fs::is_directory(fs::symlink_status(path, ec)))
+        return false;
+    for (fs::recursive_directory_iterator it(path, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+    {
+        const auto status = it->symlink_status(ec);
+        if (ec)
+            return false;
+        if (fs::is_directory(status))
+            continue;
+        if (it.depth() == 0 && fs::is_regular_file(status) && it->path().filename() == MergeTreeData::FORMAT_VERSION_FILE_NAME)
+            continue;
+        return false;
+    }
+    return !ec;
 }
 
 }
@@ -3635,7 +3657,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             !getContext()->getZooKeeperMetadataTransaction()->isInitialQuery() &&
             !DatabaseCatalog::instance().hasUUIDMapping(create.uuid) &&
             Context::getGlobalContextInstance()->isServerCompletelyStarted() &&
-            Context::getGlobalContextInstance()->getConfigRefSlow().getBool("allow_moving_table_directory_to_trash", false))
+            (Context::getGlobalContextInstance()->getConfigRefSlow().getBool("allow_moving_table_directory_to_trash", false) || holdsNoTableData(full_data_path)))
         {
             /// This is a secondary query from a Replicated database. It cannot be retried with another UUID, we must execute it as is.
             /// We don't have a table with this UUID (and all metadata is loaded),
