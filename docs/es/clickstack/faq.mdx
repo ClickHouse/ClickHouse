@@ -62,7 +62,7 @@ Esta página responde a preguntas frecuentes sobre ClickStack Open Source, su re
 </div>
 
 <Accordion title="¿ClickStack admite dashboards parametrizados o variables de dashboard?">
-  Sí, ClickStack admite dashboards parametrizados mediante filtros personalizados y variables, que se rellenan con datos consultados desde ClickHouse. Estos filtros permiten acotar dinámicamente algunos o todos los paneles de un dashboard a un valor específico (por ejemplo, un nombre de servicio, un entorno o un host).
+  Sí, ClickStack admite dashboards parametrizados mediante filtros personalizados y variables, que se rellenan con datos consultados desde ClickHouse. Estos filtros permiten acotar dinámicamente algunos o todos los paneles de un cuadro de mando a un valor específico (por ejemplo, un nombre de servicio, un entorno o un host).
 
   Para obtener más información sobre cómo crear dashboards y aplicar filtros, consulta [Dashboards](/es/clickstack/features/dashboards/overview).
 </Accordion>
@@ -70,14 +70,14 @@ Esta página responde a preguntas frecuentes sobre ClickStack Open Source, su re
 <Accordion title="¿Qué capacidades de drill-down están disponibles?">
   ClickStack admite los siguientes flujos de trabajo de drill-down:
 
-  * [Filtrado a nivel de dashboard](/es/clickstack/features/dashboards/overview#filter-dashboards): los filtros Lucene o SQL, así como los ajustes del intervalo de tiempo aplicados a nivel de dashboard, se propagan a todos los paneles.
-  * Filtros de dashboard personalizados: los dashboards personalizados admiten controles de filtro explícitos que se rellenan con valores de tus datos, lo que permite a los usuarios acotar todos los paneles sin escribir consultas manualmente.
-  * Clic para ver eventos: al hacer clic en datos de un panel de dashboard y seleccionar **View Events**, se abre la página de [Búsqueda](/es/clickstack/features/search) con filtros relevantes para datos de logs y trazas.
+  * [Filtrado a nivel de dashboard](/es/clickstack/features/dashboards/overview#filter-dashboards): los filtros Lucene o SQL, así como los ajustes del intervalo de tiempo aplicados a nivel de dashboard, se propagan a los paneles del creador de gráficos. Los paneles de SQL sin procesar solo los aplican mediante [parámetros de consulta](/es/clickstack/features/dashboards/sql-visualizations#query-parameters) y [macros](/es/clickstack/features/dashboards/sql-visualizations#macros), mientras que los paneles de PromQL aplican el intervalo de tiempo, pero no los filtros Lucene o SQL.
+  * Filtros de dashboard personalizados: los dashboards personalizados admiten controles de filtro explícitos que se rellenan con valores de tus datos, lo que permite a los usuarios acotar los paneles participantes sin escribir consultas manualmente.
+  * Clic para ver eventos: al hacer clic en datos de un panel del cuadro de mando y seleccionar **View Events**, se abre la página de [Búsqueda](/es/clickstack/features/search) con filtros relevantes para datos de logs y trazas.
   * [Drill-downs al hacer clic en filas de tabla](/es/clickstack/features/dashboards/row-click-drilldowns): un table panel puede configurarse para que al hacer clic en una fila se abra la página de Búsqueda u otro dashboard, trasladando los valores de la fila como filtros. Esto admite flujos de trabajo multinivel, como un inventario de servicios que profundiza en un dashboard de detalle por servicio.
   * [Drill-downs de dashboards predefinidos](/es/clickstack/features/dashboards/overview#presets): los dashboards de [Services](/es/clickstack/features/dashboards/overview#services-dashboard), [ClickHouse](/es/clickstack/features/dashboards/overview#clickhouse-dashboard) y [Kubernetes](/es/clickstack/features/dashboards/overview#kubernetes-dashboard) incluyen una navegación de drill-down integrada más completa entre pestañas.
 
     <Note>
-      El drill-down de **View Events** funciona mejor con datos de logs y trazas. Como los datos de metrics no pueden verse en la página de [Búsqueda](/es/clickstack/features/search), al profundizar desde un panel de metrics se abrirán en su lugar logs del intervalo de tiempo seleccionado.
+      El drill-down de **View Events** funciona mejor con datos de logs y trazas. Como los datos de métricas no pueden verse en la página de [Búsqueda](/es/clickstack/features/search), al profundizar desde un panel de métricas se abrirán en su lugar logs del intervalo de tiempo seleccionado.
     </Note>
 </Accordion>
 

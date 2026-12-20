@@ -25,7 +25,7 @@ TEST(DatabaseMemory, CreateTableRefusesDetachedName)
     {
         return std::make_shared<StorageMemory>(
             StorageID(database_name, table_name),
-            ColumnsDescription{{"x", std::make_shared<DataTypeUInt64>()}},
+            ColumnsDescription{{"x", make_intrusive<DataTypeUInt64>()}},
             ConstraintsDescription{},
             String{},
             MemorySettings{});
