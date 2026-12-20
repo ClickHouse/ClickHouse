@@ -679,6 +679,30 @@ TEST(SchedulerTimeSharedWorkloadNode, UpdatePriorityOfLastActiveChildOfFairPolic
     t.consumed("B", 10);
 }
 
+TEST(SchedulerTimeSharedWorkloadNode, NewPriorityPolicyAdoptsEmptiedFairPolicy)
+{
+    ResourceTest t;
+
+    auto all = t.createUnifiedNode("all");
+    auto a = t.createUnifiedNode("A", all);
+    auto b = t.createUnifiedNode("B", all);
+    auto c = t.createUnifiedNode("C", all);
+
+    // The fair node loses its only active child A, and the priority node created for A adopts the emptied fair node
+    t.enqueue(a, {10});
+    t.updateUnifiedNode(a, all, all, {.priority = Priority{2}, .precedence = Priority{}});
+
+    t.dequeue();
+    t.consumed("A", 10);
+
+    // The dequeue above dropped the emptied fair node, so B and C activate it again
+    t.enqueue(b, {10});
+    t.enqueue(c, {10});
+    t.dequeue();
+    t.consumed("B", 10);
+    t.consumed("C", 10);
+}
+
 TEST(SchedulerTimeSharedWorkloadNode, UpdateParentOfIntermediateNode)
 {
     ResourceTest t;
