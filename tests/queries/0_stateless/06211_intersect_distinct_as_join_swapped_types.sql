@@ -1,7 +1,8 @@
 -- `INTERSECT DISTINCT` must return the column types of the first query.
--- The planner casts the second query to these types only if `IDataType::equals` says that the types are different.
--- But `equals` ignores some differences: the time zone of `DateTime`, `Bool` vs `UInt8`, and the parameters of an
--- aggregate function. In these cases, the second query keeps its own type.
+-- The planner casts the second query to these types if `IDataType::equals` says that the types are different,
+-- or if they differ only in the time zone of a `DateTime` outside a `Variant`. But `equals` ignores other differences
+-- too: `Bool` vs `UInt8`, a time zone inside a `Variant`, and the parameters of an aggregate function.
+-- In these cases, the second query keeps its own type.
 -- When the join swaps its inputs, it returns the columns of the second query, so the result gets the wrong type,
 -- for example the time zone of the second query.
 -- So in these cases, the join keeps the first query on the left side, even with `query_plan_join_swap_table = 'true'`.
@@ -36,7 +37,7 @@ SELECT max(explain LIKE '%Input (left): __set_operation_0_%') FROM (EXPLAIN acti
 SELECT finalizeAggregation(s), toTypeName(s) FROM (SELECT s FROM t_first INTERSECT DISTINCT SELECT s FROM t_second);
 SELECT max(explain LIKE '%Input (left): __set_operation_0_%') FROM (EXPLAIN actions = 1 SELECT s FROM t_first INTERSECT DISTINCT SELECT s FROM t_second);
 
--- Only the second column differs in type: the join keeps its sides.
+-- Only the second column differs, in a time zone, which the planner casts: the join swaps its inputs.
 SELECT k, d, toTypeName(d) FROM (SELECT k, d FROM t_first INTERSECT DISTINCT SELECT k, d FROM t_second);
 SELECT max(explain LIKE '%Input (left): __set_operation_0_%') FROM (EXPLAIN actions = 1 SELECT k, d FROM t_first INTERSECT DISTINCT SELECT k, d FROM t_second);
 
