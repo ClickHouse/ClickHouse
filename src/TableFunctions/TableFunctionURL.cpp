@@ -136,8 +136,10 @@ void TableFunctionURL::evaluateArgumentsOfTableDefinition(ASTFunction & ast_func
 ASTPtr TableFunctionURL::getTableEngineDefinition(bool columns_inferred_from_this_call) const
 {
     /// For another backend the `URL` engine needs its own grant; a relative URL and a `*` path are another table there.
+    /// The engine refuses a `Range` header.
     if (!columns_inferred_from_this_call || delegate || is_relative_url
-        || (configuration.http_method.empty() && urlPathHasListableGlobs(filename)))
+        || (configuration.http_method.empty() && urlPathHasListableGlobs(filename))
+        || std::ranges::any_of(configuration.headers, [](const HTTPHeaderEntry & header) { return header.name == "Range"; }))
         return nullptr;
 
     ASTs arguments;

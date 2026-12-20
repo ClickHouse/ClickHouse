@@ -664,7 +664,7 @@ If true, a new `CREATE TABLE t AS f(...)` query is stored as `CREATE TABLE t (co
 
 For `null`, `generateRandom` and `dictionary`, a query with a column list, and a copy `AS` such a table, is stored as written.
 
-For `url`, `s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage` and `hdfs`, the engine (`URL`, `S3`, `GCS`, `COSN`, `OSS`, `AzureBlobStorage`, `HDFS`) takes the same arguments without `structure`. For these, a query with a column list, a call with `SETTINGS`, a relative URL (`url_base`, `s3_base`), and a `url` that has a `*` in its path or names another backend (`s3://`, `file://`, ...) is stored as written.
+For `url`, `s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage` and `hdfs`, the engine (`URL`, `S3`, `GCS`, `COSN`, `OSS`, `AzureBlobStorage`, `HDFS`) takes the same arguments without `structure`. For these, a query with a column list, a call with `SETTINGS`, a relative URL (`url_base`, `s3_base`), and a `url` that has a `*` in its path or a `Range` header, or names another backend (`s3://`, `file://`, ...) is stored as written.
 
 For `remote` and `remoteSecure`, the engine (`Remote`, `RemoteSecure`) takes the same arguments, and the `SETTINGS` of the call become the `SETTINGS` clause of the table. For these, a query with a column list, and a call whose target holds `view(SELECT ...)` or a nested `SETTINGS`, is stored as written.
 
