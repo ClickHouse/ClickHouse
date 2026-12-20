@@ -9,6 +9,7 @@
 #include <IO/WriteHelpers.h>
 #include <IO/parseDateTimeBestEffort.h>
 #include <Common/assert_cast.h>
+#include <Common/DateLUTImpl.h>
 
 namespace DB
 {
@@ -22,6 +23,7 @@ SerializationDateTime64::SerializationDateTime64(
     UInt32 scale_, const TimezoneMixin & time_zone_)
     : SerializationDecimalBase<DateTime64>(DecimalUtils::max_precision<DateTime64>, scale_)
     , TimezoneMixin(time_zone_)
+    , utc_time_zone(DateLUT::instance("UTC"))
 {
 }
 
@@ -35,6 +37,18 @@ UInt128 SerializationDateTime64::getHash(UInt32 scale_, const TimezoneMixin & ti
     hash.update(tz);
     hash.update(time_zone_.hasExplicitTimeZone());
     return hash.get128();
+}
+
+void SerializationDateTime64::serializeTextHive(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    /// Hive timestamps are always the simple `yyyy-MM-dd HH:mm:ss.fffffffff` text, regardless of `date_time_output_format`.
+    /// Delegating to `serializeText` would honor that setting and could emit epoch seconds (`unix_timestamp`) or
+    /// `T...Z` (`iso`), which Hive cannot parse as a `TIMESTAMP`.
+    auto value = assert_cast<const ColumnType &>(column).getData()[row_num];
+    if (settings.date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands)
+        writeDateTimeTextCutTrailingZerosAlignToGroupOfThousands(value, scale, ostr, time_zone);
+    else
+        writeDateTimeText(value, scale, ostr, time_zone);
 }
 
 void SerializationDateTime64::serializeText(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
@@ -199,6 +213,13 @@ bool SerializationDateTime64::tryDeserializeTextQuoted(IColumn & column, ReadBuf
 
 void SerializationDateTime64::serializeTextJSON(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
+    /// A Unix timestamp is a JSON number, which is read back as the same timestamp.
+    if (settings.date_time_output_format == FormatSettings::DateTimeOutputFormat::UnixTimestamp)
+    {
+        serializeText(column, row_num, ostr, settings);
+        return;
+    }
+
     writeChar('"', ostr);
     serializeText(column, row_num, ostr, settings);
     writeChar('"', ostr);

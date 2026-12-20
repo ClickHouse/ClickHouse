@@ -3,9 +3,7 @@
 #include <Poco/Util/LayeredConfiguration.h>
 #include <Poco/Util/Application.h>
 #include <base/getFQDNOrHostName.h>
-
-#include <mutex>
-#include <iomanip>
+#include <Common/DNSResolver.h>
 
 
 GraphiteWriter::GraphiteWriter(const std::string & config_name, const std::string & sub_path)
@@ -36,4 +34,9 @@ GraphiteWriter::GraphiteWriter(const std::string & config_name, const std::strin
             root_path += ".";
         root_path += sub_path;
     }
+}
+
+Poco::Net::SocketAddress GraphiteWriter::resolveAddress() const
+{
+    return DB::DNSResolver::instance().resolveAddress(host, static_cast<UInt16>(port));
 }

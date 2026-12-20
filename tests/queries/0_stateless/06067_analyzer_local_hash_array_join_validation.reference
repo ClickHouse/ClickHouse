@@ -1,0 +1,13 @@
+-- INTERPOLATE with a column of the projection
+0	10
+1	10
+2	10
+0	10
+1	11
+2	10
+-- INTERPOLATE with the same expression of a column of the other subquery
+-- HAVING with TOTALS and a key
+3	[1,3]	1
+
+0	[]	1
+-- HAVING with TOTALS and the same expression of a column of the other subquery

@@ -28,6 +28,8 @@ public:
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & /*metadata_snapshot*/, ContextPtr context, bool async_insert) override;
 
     bool storesDataOnDisk() const override { return true; }
+    /// With `persistent = 0` the table keeps its data only in memory, like `Memory`.
+    bool hasUnreplicatedTableDataOnDisk() const override { return persistent; }
     Strings getDataPaths() const override { return {path}; }
 
 protected:
@@ -82,10 +84,18 @@ public:
     /// Access the insides.
     SetPtr getSet() const;
 
+    /// `IN` consumes the prebuilt set as a whole, so require `SELECT` on every column before checking
+    /// its row policy. The engine has no read path that could apply a non-trivial policy.
+    void checkNoRowPolicy(const ContextPtr & context) const;
+
     void truncate(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr, TableExclusiveLockHolder &) override;
 
     std::optional<UInt64> totalRows(ContextPtr query_context) const override;
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override;
+
+    /// `read` is not supported, but the number of rows is known exactly, so a bare `count` can still
+    /// be answered from `totalRows` instead of failing. `StorageJoin` does the same.
+    bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return true; }
 
 private:
     /// Allows to concurrently truncate the set and work (read/fill) the existing set.
@@ -99,8 +109,8 @@ private:
 
 /// Returns the underlying `StorageSet`, resolving a chain of `StorageAlias` wrappers, or nullptr.
 /// Shares ownership: through an alias the caller holds only the wrapper, not the target.
-/// A `context` means the set is about to be consumed and requires `SELECT` on every alias and on the
-/// target; pass none only to ask whether this is a set-backed table.
+/// A `context` means the set is about to be consumed: every alias is then checked as `checkNoRowPolicy`
+/// checks the target, which the caller still calls. Pass none only to ask whether this is a set-backed table.
 std::shared_ptr<StorageSet> getSetStorageFromTable(const StoragePtr & storage, const ContextPtr & context = nullptr);
 
 }
