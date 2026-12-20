@@ -33,7 +33,7 @@ ${CLICKHOUSE_CLIENT_QUIET} --postgresql_connection_attempt_timeout=1 --postgresq
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE mt (x UInt8) ENGINE = MergeTree ORDER BY x"
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE alias_local ENGINE = Alias(${CLICKHOUSE_DATABASE}, mt)"
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE alias_overlay ENGINE = Alias(${overlay_db}, mt)"
-${CLICKHOUSE_CLIENT} --enable_database_overlay=1 --query "CREATE DATABASE ${overlay_db} ENGINE = Overlay(${CLICKHOUSE_DATABASE})"
+${CLICKHOUSE_CLIENT} --query "CREATE DATABASE ${overlay_db} ENGINE = Overlay(${CLICKHOUSE_DATABASE})"
 
 ${CLICKHOUSE_CLIENT} --query "CREATE USER ${user} IDENTIFIED WITH no_password"
 ${CLICKHOUSE_CLIENT} --query "GRANT SYSTEM MERGES ON ${CLICKHOUSE_DATABASE}.alias_remote TO ${user}"
