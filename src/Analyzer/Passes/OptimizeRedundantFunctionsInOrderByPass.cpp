@@ -21,42 +21,63 @@ namespace Setting
 
 namespace
 {
-
 class OptimizeRedundantFunctionsInOrderByVisitor : public InDepthQueryTreeVisitorWithContext<OptimizeRedundantFunctionsInOrderByVisitor>
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<OptimizeRedundantFunctionsInOrderByVisitor>;
     using Base::Base;
 
-    static bool needChildVisit(QueryTreeNodePtr & node, QueryTreeNodePtr & /*parent*/)
+    void enterImpl(QueryTreeNodePtr &node)
     {
-        if (node->as<FunctionNode>())
-            return false;
-        return true;
+        auto *query_node = node->as<QueryNode>();
+        if (!query_node || !query_node->hasOrderBy())
+            return;
+
+        const auto group_by_keys = getGroupByKeys(*query_node);
+
+        QueryTreeNodes result_nodes;
+
+        for (auto &sort_node: query_node->getOrderBy().getNodes())
+        {
+            auto &sort_node_typed = sort_node->as<SortNode &>();
+            auto *function_expression = sort_node_typed.getExpression()->as<FunctionNode>();
+            /// Splitting a key would read its arguments, which do not exist after aggregation.
+            if (sort_node_typed.withFill() || !function_expression || function_expression->getFunctionName() !=
+                "tuple"
+                || isGroupByKeyAfterAggregation(sort_node_typed.getExpression(), group_by_keys))
+            {
+                result_nodes.push_back(sort_node);
+                continue;
+            }
+
+            for (auto &argument_node: function_expression->getArguments().getNodes())
+            {
+                result_nodes.emplace_back(std::make_shared<SortNode>(argument_node,
+                                                                     sort_node_typed.getSortDirection(),
+                                                                     sort_node_typed.getNullsSortDirection(),
+                                                                     sort_node_typed.getCollator()));
+            }
+        }
+        query_node->getOrderBy().getNodes() = result_nodes;
+        if (getSettings()[Setting::optimize_redundant_functions_in_order_by])
+            optimize_redundant_functions(query_node);
     }
 
-    void enterImpl(QueryTreeNodePtr & node)
+private:
+    /// All the previous column keys.
+    QueryTreeNodePtrWithLocalHashSet existing_keys;
+    /// The previous column keys that compare by value. Only they make a function of them redundant.
+    QueryTreeNodePtrWithLocalHashSet exact_keys;
+
+    void optimize_redundant_functions(QueryNode * query)
     {
-        if (!getSettings()[Setting::optimize_redundant_functions_in_order_by])
-            return;
-
-        auto * query = node->as<QueryNode>();
-        if (!query)
-            return;
-
-        if (!query->hasOrderBy())
-            return;
-
         /// A function of a key can be another key, which has a default value in subtotals.
-        bool keep_functions = query->isGroupByWithRollup() || query->isGroupByWithCube() || query->isGroupByWithGroupingSets();
+        const bool keep_functions = query->isGroupByWithRollup() || query->isGroupByWithCube() || query->isGroupByWithGroupingSets();
 
         auto & order_by = query->getOrderBy();
-        for (auto & elem : order_by.getNodes())
-        {
-            auto * order_by_elem = elem->as<SortNode>();
-            if (order_by_elem->withFill())
+        for (const auto & elem : order_by.getNodes())
+            if (elem->as<SortNode>()->withFill())
                 return;
-        }
 
         QueryTreeNodes new_order_by_nodes;
         new_order_by_nodes.reserve(order_by.getNodes().size());
@@ -64,8 +85,7 @@ public:
         for (auto & elem : order_by.getNodes())
         {
             auto & sort_node = elem->as<SortNode &>();
-            auto & order_by_expr = sort_node.getExpression();
-            switch (order_by_expr->getNodeType())
+            switch (auto & order_by_expr = sort_node.getExpression(); order_by_expr->getNodeType())
             {
                 case QueryTreeNodeType::FUNCTION:
                 {
@@ -99,14 +119,8 @@ public:
         exact_keys.clear();
 
         if (new_order_by_nodes.size() < order_by.getNodes().size())
-            order_by.getNodes() = std::move(new_order_by_nodes);
+            order_by.getNodes() = new_order_by_nodes;
     }
-
-private:
-    /// All the previous column keys.
-    QueryTreeNodePtrWithLocalHashSet existing_keys;
-    /// The previous column keys that compare by value. Only they make a function of them redundant.
-    QueryTreeNodePtrWithLocalHashSet exact_keys;
 
     static bool isRedundantExpression(QueryTreeNodePtr function, const QueryTreeNodePtrWithLocalHashSet & keys)
     {
@@ -152,8 +166,7 @@ private:
 
 void OptimizeRedundantFunctionsInOrderByPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)
 {
-    OptimizeRedundantFunctionsInOrderByVisitor visitor(std::move(context));
-    visitor.visit(query_tree_node);
+    OptimizeRedundantFunctionsInOrderByVisitor(std::move(context)).visit(query_tree_node);
 }
 
 }
