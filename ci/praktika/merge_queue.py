@@ -192,14 +192,8 @@ mutation($id: ID!) {
         assert pr_number, "the merge group has no pull request number"
         deadline = time.monotonic() + wait_s
         while True:
-            entry = cls.get_entry(pr_number, repo)
-            if not entry or entry["head_sha"] != env.SHA:
-                # The pull request has left the queue, or the queue has rebuilt its
-                # group, and this run is not the one the queue is waiting for.
-                print(
-                    f"Merge queue: this run is not of the current group of PR #{pr_number} "
-                    f"(entry: {entry}) - nothing to remove"
-                )
+            entry = cls._current_entry(pr_number, repo, env.SHA)
+            if not entry:
                 return cls.Outcome.NOT_CURRENT
 
             base_run = cls.get_base_run(entry["base_sha"], workflow_name, repo)
@@ -213,17 +207,21 @@ mutation($id: ID!) {
             )
             passed = [j for j, v in verdicts.items() if v == cls.Verdict.PASSED]
             if passed:
+                # The mutation takes the pull request, not the group, so it removes
+                # whatever entry the pull request has by then. The verdict above took
+                # several requests, and the queue could rebuild the group meanwhile:
+                # read the entry again right before the removal. GitHub has no
+                # removal that is conditional on the head commit, so the time between
+                # this read and the mutation stays unprotected.
+                entry = cls._current_entry(pr_number, repo, env.SHA)
+                if not entry:
+                    return cls.Outcome.NOT_CURRENT
                 try:
                     cls.dequeue(entry["id"])
                 except Exception:
                     # The queue removes the first entry itself when its group fails:
                     # if the entry is gone by now, there is nothing left to do.
-                    entry = cls.get_entry(pr_number, repo)
-                    if not entry or entry["head_sha"] != env.SHA:
-                        print(
-                            f"Merge queue: PR #{pr_number} has left its group "
-                            f"meanwhile (entry: {entry})"
-                        )
+                    if not cls._current_entry(pr_number, repo, env.SHA):
                         return cls.Outcome.NOT_CURRENT
                     raise
                 print(
@@ -237,6 +235,21 @@ mutation($id: ID!) {
             if time.monotonic() + cls.POLL_INTERVAL_S > deadline:
                 return cls.Outcome.UNDECIDED
             time.sleep(cls.POLL_INTERVAL_S)
+
+    @classmethod
+    def _current_entry(cls, pr_number: int, repo: str, sha: str) -> Optional[Dict]:
+        """The merge queue entry of the pull request if `sha` is the head commit of
+        its group. `None` if the pull request has left the queue or the queue has
+        rebuilt its group: then the run of `sha` is not the one the queue waits for,
+        and it must not touch the entry."""
+        entry = cls.get_entry(pr_number, repo)
+        if entry and entry["head_sha"] == sha:
+            return entry
+        print(
+            f"Merge queue: this run is not of the current group of PR #{pr_number} "
+            f"(entry: {entry}) - nothing to remove"
+        )
+        return None
 
     @classmethod
     def try_remove_culprit(cls, *args, **kwargs) -> Optional[str]:
