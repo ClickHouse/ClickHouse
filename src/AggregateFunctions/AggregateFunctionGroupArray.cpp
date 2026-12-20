@@ -461,9 +461,19 @@ private:
         try
         {
             offsets_to.reserve(offsets_to.size() + (row_end - row_begin));
+            size_t capacity = values_to.capacity();
             for (; i < row_end; ++i)
             {
                 const auto & value = this->data(places[i] + place_offset).value;
+                /// The first state that does not fit reserves the rest of the batch exactly.
+                if (num_values + value.size() > capacity)
+                {
+                    size_t total_values = num_values;
+                    for (size_t j = i; j < row_end; ++j)
+                        total_values += this->data(places[j] + place_offset).value.size();
+                    values_to.reserve(total_values);
+                    capacity = values_to.capacity();
+                }
                 if (!value.empty())
                     memcpy(appendStoredValues<T>(values_to, num_values, value.size()), value.data(), value.size() * sizeof(T));
                 num_values += value.size();
