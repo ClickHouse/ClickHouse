@@ -1593,9 +1593,6 @@ private:
                 for (size_t i = 0; i < series.x.size(); ++i)
                     points.push_back({.x = map_x(series.x[i]), .y = map_y(series.y[i])});
 
-                Float64 spacing = (polyline.points.back().x - polyline.points.front().x) / static_cast<Float64>(polyline.points.size() - 1);
-                scene.line_point_spacing = std::min(scene.line_point_spacing, spacing);
-
                 /// The points of the line show their values when pointed at.
                 if (with_tooltips)
                     for (size_t i = 0; i < series.x.size(); ++i)
@@ -1606,6 +1603,9 @@ private:
                 /// The line is not drawn across the gaps along X. A piece of a single point is a point.
                 auto gaps = findGaps(series.x);
                 gaps.push_back(series.x.size());
+                /// The length along X of the pieces of the line, and the number of the distances between their adjacent points.
+                Float64 drawn_length = 0;
+                size_t drawn_steps = 0;
                 size_t begin = 0;
                 for (size_t end : gaps)
                 {
@@ -1614,6 +1614,9 @@ private:
                         scene.dots.push_back({.series = series_index, .x = points[begin].x, .y = points[begin].y, .visible = true, .tooltip = {}});
                     else
                     {
+                        drawn_length += points[end - 1].x - points[begin].x;
+                        drawn_steps += end - begin - 1;
+
                         ChartScene::Polyline polyline;
                         polyline.series = series_index;
                         polyline.points.assign(points.begin() + begin, points.begin() + end);
@@ -1624,6 +1627,10 @@ private:
                     }
                     begin = end;
                 }
+
+                /// The gaps do not count: nothing is drawn there, so a wide gap does not make the pieces of the line less dense.
+                if (drawn_steps)
+                    scene.line_point_spacing = std::min(scene.line_point_spacing, drawn_length / static_cast<Float64>(drawn_steps));
             }
         }
 
