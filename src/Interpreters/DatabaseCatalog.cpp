@@ -112,6 +112,13 @@ namespace FailPoints
     extern const char database_catalog_drop_finally_after_notify[];
 }
 
+/// The host of a distributed DDL entry replays it without the initiator's user (see `DDLTaskBase::makeQueryContext`):
+/// its full access says nothing about what the initiator may see, and its error is sent back to the initiator.
+static bool isReplayWithoutUser(const Context & context)
+{
+    return context.getClientInfo().is_restricted_replay && !context.getUserID();
+}
+
 class DatabaseNameHints : public IHints<>
 {
 public:
@@ -124,7 +131,7 @@ public:
     [[nodiscard]] VectorWithMemoryTracking<String> getAllRegisteredNames() const override
     {
         auto context = CurrentThread::tryGetQueryContext();
-        if (!context)
+        if (!context || isReplayWithoutUser(*context))
             return {};
 
         const auto access = context->getAccess();
@@ -2267,12 +2274,14 @@ void DatabaseCatalog::updateDependencies(
     const TableNamesSet & new_view_dependencies)
 {
     std::lock_guard lock{databases_mutex};
-    referential_dependencies.removeDependencies(table_id, /* remove_isolated_tables= */ true);
-    loading_dependencies.removeDependencies(table_id, /* remove_isolated_tables= */ true);
+    /// By name only, like every other edge of these graphs.
+    const StorageID table_name_id{table_id.getQualifiedName()};
+    referential_dependencies.removeDependencies(table_name_id, /* remove_isolated_tables= */ true);
+    loading_dependencies.removeDependencies(table_name_id, /* remove_isolated_tables= */ true);
     if (!new_referential_dependencies.empty())
-        referential_dependencies.addDependencies(table_id, new_referential_dependencies);
+        referential_dependencies.addDependencies(table_name_id, new_referential_dependencies);
     if (!new_loading_dependencies.empty())
-        loading_dependencies.addDependencies(table_id, new_loading_dependencies);
+        loading_dependencies.addDependencies(table_name_id, new_loading_dependencies);
     auto tables_from = view_dependencies.getDependents(table_id);
     for (const auto & the_table_from : tables_from)
         view_dependencies.removeDependency(the_table_from, table_id, /* remove_isolated_tables= */ true);
@@ -2704,9 +2713,8 @@ std::pair<String, String> TableNameHints::getExtendedHintForTable(const String &
 {
     /// load all available databases from the DatabaseCatalog instance
     auto & database_catalog = DatabaseCatalog::instance();
-    /// NOTE Skip cross-database data lake catalog hints to avoid unnecessary access to remote services (can be expensive).
-    /// Remote databases are checked in `TableNameHints::getAllRegisteredNames` before listing their tables.
-    auto all_databases = database_catalog.getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false});
+    /// Data lake catalogs and remote databases are skipped: listing their tables is a request to another server.
+    auto all_databases = database_catalog.getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false, .with_remote_databases = false});
 
     /// Cross-database hints would otherwise leak existence of databases the user cannot `SHOW`.
     /// Match the access checks done by `DatabaseNameHints`: skip databases the user does not have
@@ -2725,6 +2733,10 @@ std::pair<String, String> TableNameHints::getExtendedHintForTable(const String &
     {
         /// this case should be covered already by getHintForTable
         if (database && db_name == database->getDatabaseName())
+            continue;
+
+        /// An `Overlay` database lists the tables of its sources, which can be remote databases; its sources are visited on their own.
+        if (!db->ownsTables())
             continue;
 
         if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, db_name))
@@ -2757,6 +2769,8 @@ std::pair<String, String> TableNameHints::getExtendedHintForTable(const String &
 VectorWithMemoryTracking<String> TableNameHints::getAllRegisteredNames() const
 {
     if (!database)
+        return {};
+    if (context && isReplayWithoutUser(*context))
         return {};
     /// `DataLakeCatalog::getAllTableNames` lists all tables from remote catalog - expensive. Skip when user opted out.
     if (database->isDatalakeCatalog() && context && !context->getSettingsRef()[Setting::show_data_lake_catalogs_in_system_tables])

@@ -30,7 +30,8 @@ the multi-statement save persists it: OK
 the tab snapshot round-trips it: OK
 both restore sites replay it: OK
 --- a vector picture takes the whole width and keeps its proportions
-this._image.classList.toggle('vector', blob.type.startsWith('image/svg+xml'));
+const is_vector = mime.startsWith('image/svg+xml');
+this._image.classList.toggle('vector', is_vector);
 width: 100%;
 height: auto;
 --- the page asks for the width of the result when the query names the format

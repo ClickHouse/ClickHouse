@@ -194,7 +194,18 @@ RemoteQueryExecutor::RemoteQueryExecutor(
 
             const auto protocol_version = result.entry->getServerRevision(ConnectionTimeouts{});
             const auto parallel_replicas_version = result.entry->getParallelReplicasProtocolVersion();
-            const auto query_plan_serialization_version = result.entry->getQueryPlanSerializationVersion();
+            const auto & query_plan_serialization = result.entry->getQueryPlanSerializationCapabilities();
+            /// The remote plan of parallel replicas is serialized once, and the same data is sent to every replica.
+            bool can_read_query_plan = true;
+            if (query_plan && query_plan->isSerialized())
+            {
+                can_read_query_plan = query_plan_serialization.supports(query_plan->getSerializedChoice());
+            }
+            else if (query_plan)
+            {
+                const auto common = QueryPlanSerializationCapabilities().intersect(query_plan_serialization);
+                can_read_query_plan = common.choose().has_value();
+            }
 
             if (extension_ && extension_->parallel_reading_coordinator)
             {
@@ -202,7 +213,7 @@ RemoteQueryExecutor::RemoteQueryExecutor(
                 // replicas with older version considered as unavailable
                 if (protocol_version >= DBMS_MIN_REVISION_WITH_PARALLEL_REPLICAS
                     && parallel_replicas_version >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_STREAM_ID
-                    && (!query_plan || query_plan_serialization_version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS))
+                    && can_read_query_plan)
                 {
                     ProfileEvents::increment(ProfileEvents::ParallelReplicasAvailableCount);
 
@@ -213,15 +224,14 @@ RemoteQueryExecutor::RemoteQueryExecutor(
                     LOG_DEBUG(
                         log,
                         "Disconnecting replica {} (protocol_version={}, parallel_replicas_version={}, "
-                        "query_plan_serialization_version={}): "
-                        "remote replica doesn't support stream id (requires parallel_replicas_version >= {}) or query plan serialization "
-                        "for parallel replicas (requires query_plan_serialization_version >= {})",
+                        "query plan serialization: {}): "
+                        "remote replica doesn't support stream id (requires parallel_replicas_version >= {}) or cannot read "
+                        "the query plan for parallel replicas",
                         result.entry->getDescription(),
                         protocol_version,
                         parallel_replicas_version,
-                        query_plan_serialization_version,
-                        DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_STREAM_ID,
-                        DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS);
+                        query_plan_serialization.toString(),
+                        DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_STREAM_ID);
                     result.entry->disconnect();
                 }
             }
@@ -650,18 +660,14 @@ void RemoteQueryExecutor::sendQueryUnlocked(ClientInfo::QueryKind query_kind, As
     connections = create_connections(async_callback);
     AsyncCallbackSetter<IConnections> async_callback_setter(connections.get(), async_callback);
 
-    /// Plan-level execution limits are serialized beginning with version 10. Before that version,
-    /// sending a plan would silently lose them. Use the original SQL request for old replicas: it
-    /// carries the query settings and lets the remote server build a plan with the same limits.
-    /// This keeps `serialize_query_plan` usable while a cluster is being upgraded.
-    if (query_plan
-        && (query_plan->getMaxThreads() || query_plan->getConcurrencyControl())
-        && !connections->supportsQueryPlanSerializationVersion(DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXECUTION_LIMITS))
+    /// A replica that cannot read the oldest query-plan serialization version that this server writes gets the original
+    /// SQL request. This keeps `serialize_query_plan` usable while a cluster is being upgraded.
+    if (query_plan && !connections->supportsQueryPlanSerializationVersion(QueryPlanSerializationVersion::min))
     {
         LOG_DEBUG(
             log,
-            "Sending query as SQL because a replica does not support query-plan serialization version {} required for execution limits",
-            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXECUTION_LIMITS);
+            "Sending query as SQL because a replica does not support query-plan serialization version {}",
+            QueryPlanSerializationVersion::min);
         query_plan.reset();
         stage = query_plan_fallback_stage;
     }
@@ -1010,10 +1016,13 @@ void RemoteQueryExecutor::throwIfColumnLessResultFromOldServer() const
     /// block of each replica and of each `EndOfStream` packet refuses such a query. Only the sender
     /// matters: with hedged requests, a losing replica is cancelled and sends nothing more, so an old one
     /// must not fail the query that a newer replica answers.
+    /// An older server's result can also have no columns where this server expects one, such as a
+    /// marker column it does not plan; such a replica then sends no block with columns.
     ///
     /// Only an intermediate result can have rows and no columns: at `Complete` a result always has columns,
     /// and a statement without a result, such as an `INSERT SELECT` sent to the shards, has no rows to lose.
-    if (header && header->columns() == 0 && stage != QueryProcessingStage::Complete
+    if (header && (header->columns() == 0 || !connections->hasColumnsFromSenderOfLastPacket())
+        && stage != QueryProcessingStage::Complete
         && connections->getServerRevisionOfLastPacket() < DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT)
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,
@@ -1063,6 +1072,17 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::processPacket(Packet packet
 
             if (!packet.block.empty() && (packet.block.rows() > 0))
             {
+                /// A server of an older revision numbers the two-level buckets by another hash of the key (see
+                /// `DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD`). Two-level aggregation is
+                /// disabled for it, but it still sends numbered buckets when its aggregation spills to disk. Such
+                /// a block is taken as a single-level one, and this server splits it into buckets itself.
+                if (packet.block.info.bucket_num >= 0
+                    && connections->getServerRevisionOfLastPacket() < DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD)
+                {
+                    packet.block.info.bucket_num = -1;
+                    packet.block.info.out_of_order_buckets.clear();
+                }
+
                 got_data_from_replica = true;
                 return ReadResult(adaptBlock(std::move(packet.block)));
             }

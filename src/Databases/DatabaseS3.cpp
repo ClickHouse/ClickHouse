@@ -22,10 +22,10 @@
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/IStorage.h>
 #include <Storages/NamedCollectionsHelpers.h>
+#include <Storages/ObjectStorage/S3/S3PositionalArguments.h>
 #include <Storages/ObjectStorage/S3/S3SecretArguments.h>
 #include <TableFunctions/TableFunctionFactory.h>
 
-#include <boost/algorithm/string.hpp>
 #include <filesystem>
 
 namespace fs = std::filesystem;
@@ -117,8 +117,9 @@ StoragePtr DatabaseS3::getTableImpl(const String & name, ContextPtr context_) co
     }
     else if (config.access_key_id.has_value() && config.secret_access_key.has_value())
     {
-        function->arguments->children.push_back(make_intrusive<ASTLiteral>(config.access_key_id.value()));
-        function->arguments->children.push_back(make_intrusive<ASTLiteral>(String(*config.secret_access_key)));
+        addS3CredentialArguments(
+            function->arguments->children, config.access_key_id.value(), String(*config.secret_access_key), /* session_token= */ "",
+            /* with_structure= */ true);
     }
     /// With `use_environment_credentials`, the positional `s3(url)` form uses the environment credentials by default.
 
@@ -207,7 +208,7 @@ DatabaseS3::Configuration DatabaseS3::parseArguments(ASTs engine_args, ContextPt
 {
     Configuration result;
 
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context_))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context_, s3DatabaseSecretArguments()))
     {
         auto & collection = *named_collection;
 
@@ -281,7 +282,7 @@ DatabaseS3::Configuration DatabaseS3::parseArguments(ASTs engine_args, ContextPt
         if (engine_args.size() == 2)
         {
             auto second_arg = checkAndGetLiteralArgument<String>(engine_args[1], "NOSIGN");
-            if (boost::iequals(second_arg, "NOSIGN"))
+            if (isS3NoSignArgument(second_arg))
                 result.no_sign_request = true;
             else
                 throw Exception::createRuntime(ErrorCodes::BAD_ARGUMENTS, error_message.c_str());
@@ -293,7 +294,7 @@ DatabaseS3::Configuration DatabaseS3::parseArguments(ASTs engine_args, ContextPt
             auto key_id = checkAndGetLiteralArgument<String>(engine_args[1], "access_key_id");
             auto secret_key = checkAndGetLiteralArgument<String>(engine_args[2], "secret_access_key");
 
-            if (key_id.empty() || secret_key.empty() || boost::iequals(key_id, "NOSIGN"))
+            if (key_id.empty() || secret_key.empty() || isS3NoSignArgument(key_id))
                 throw Exception::createRuntime(ErrorCodes::BAD_ARGUMENTS, error_message.c_str());
 
             result.access_key_id = key_id;
