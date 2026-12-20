@@ -45,6 +45,7 @@ source imports `execute_query_fuzzer` into `clickhouse_fuzzer`):
 """
 
 import argparse
+import bz2
 import datetime
 import fnmatch
 import functools
@@ -293,6 +294,11 @@ def lzma_inputs(stream: bytes, container=None) -> list:
     return [bytes([kind, piece, piece, 0]) + stream for kind in kinds for piece in (0, 7)]
 
 
+def bzip2_inputs(stream: bytes) -> list:
+    """`bzip2_decompress_fuzzer`: input piece, output piece (0 is everything at once), then the stream."""
+    return [bytes([piece, piece]) + stream for piece in (0, 7)]
+
+
 def varuint(value: int) -> bytes:
     """`writeVarUInt`: LEB128."""
     out = bytearray()
@@ -421,6 +427,9 @@ def apply_file_rule(rule: dict, files: list, seeds: Seeds, clickhouse) -> None:
         elif adapter == "lzma":
             for item in lzma_inputs(data, rule.get("container")):
                 seeds.add(target, item, path)
+        elif adapter == "bzip2":
+            for item in bzip2_inputs(data):
+                seeds.add(target, item, path)
         elif adapter == "iceberg_manifest":
             item = iceberg_manifest_input(path, data, rule["max_input"])
             if item is not None:
@@ -466,6 +475,18 @@ def generate_deflate(seeds: Seeds, target: str) -> None:
                     )
                     for item in deflate_inputs(stream, container):
                         seeds.add(target, item)
+
+
+def generate_bzip2(seeds: Seeds, target: str) -> None:
+    payloads = sample_payloads()
+    for payload in payloads:
+        # The level is the size of a block: the largest payload takes several blocks at the level 1.
+        for level in (1, 9):
+            for item in bzip2_inputs(bz2.compress(payload * 3, level)):
+                seeds.add(target, item)
+    # Several streams one after another are read as one.
+    for item in bzip2_inputs(b"".join(bz2.compress(payload, 1) for payload in payloads)):
+        seeds.add(target, item)
 
 
 # The first filters of the raw filter chain of `lzma_decompress_fuzzer`, in its order.
@@ -743,6 +764,8 @@ def build_source(source: dict, cache: Path, clickhouse, repository: Path) -> tup
             generate_deflate(seeds, source["rules"][0]["target"])
         elif generator == "lzma":
             generate_lzma(seeds, source["rules"][0]["target"])
+        elif generator == "bzip2":
+            generate_bzip2(seeds, source["rules"][0]["target"])
         elif generator == "codecs":
             generate_codecs(seeds, clickhouse, cache)
         elif generator == "vortex":
