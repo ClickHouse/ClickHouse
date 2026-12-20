@@ -3,6 +3,8 @@
 # no-fasttest: an encrypted disk requires USE_SSL
 # no-object-storage: the default disk must not contribute DirectorySync events
 # no-shared-merge-tree: custom disk
+# Random settings limits: fsync_metadata=(0, 0)
+# fsync_metadata=0: with it, CREATE TABLE in an Atomic database also syncs the metadata directory
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -28,7 +30,8 @@ directory_syncs()
 
 # Exact, not a lower bound: the only producer of DirectorySync is the LocalDirectorySyncGuard
 # destructor, and every other consumer a CREATE TABLE could reach is behind `fsync_part_directory`,
-# which defaults to false and is not randomized. So dropping one required fsync fails here.
+# which defaults to false and is not randomized, or `fsync_metadata`, pinned to 0 above. So dropping
+# one required fsync fails here.
 # An empty result must never satisfy a comparison: `[[ "" -eq 0 ]]` is true.
 synced_exactly()
 {
