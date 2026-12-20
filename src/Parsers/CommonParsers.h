@@ -2,6 +2,7 @@
 
 #include <Parsers/IParserBase.h>
 
+#include <array>
 #include <string_view>
 #include <unordered_set>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -774,9 +775,9 @@ protected:
 class ParserTokenSequence : public IParserBase
 {
 private:
-    VectorWithMemoryTracking<TokenType> token_types;
+    std::array<TokenType, 2> token_types;
 public:
-    ParserTokenSequence(const VectorWithMemoryTracking<TokenType> & token_types_) : token_types(token_types_) {} /// NOLINT
+    ParserTokenSequence(TokenType first, TokenType second) : token_types{first, second} {}
 
 protected:
     [[nodiscard]] const char * getName() const override { return "token sequence"; }

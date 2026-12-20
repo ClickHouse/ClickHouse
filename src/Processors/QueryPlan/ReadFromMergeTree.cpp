@@ -56,7 +56,6 @@
 #include <Planner/Utils.h>
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
 #include <Processors/ConcatProcessor.h>
-#include <Processors/PrefetchingConcatProcessor.h>
 #include <Processors/Merges/MergingSortedTransform.h>
 #include <Processors/QueryPlan/IParameterLookup.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
@@ -426,8 +425,9 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_asynchronous_read_from_io_pool_for_merge_tree;
-    extern const SettingsUInt64 read_in_order_max_bytes_to_prefetch;
-    extern const SettingsBool read_in_order_use_buffering;
+    extern const SettingsBool parallel_replicas_plan_based;
+    extern const SettingsUInt64 max_rows_to_transfer;
+    extern const SettingsUInt64 max_bytes_to_transfer;
     extern const SettingsBool allow_calculating_subcolumns_sizes_for_merge_tree_reading;
     extern const SettingsBool allow_prefetched_read_pool_for_local_filesystem;
     extern const SettingsBool allow_prefetched_read_pool_for_remote_filesystem;
@@ -444,7 +444,6 @@ namespace Setting
     extern const SettingsString force_optimize_projection_name;
     extern const SettingsBool force_primary_key;
     extern const SettingsString ignore_data_skipping_indexes;
-    extern const SettingsBool make_distributed_plan;
     extern const SettingsBool prefer_optimize_projection;
     extern const SettingsUInt64 max_number_of_partitions_for_independent_aggregation;
     extern const SettingsUInt64 max_number_of_partitions_for_independent_distinct;
@@ -791,7 +790,7 @@ std::unique_ptr<ReadFromMergeTree> ReadFromMergeTree::createLocalParallelReplica
         read_task_callback_,
         replica_number);
 
-    /// `prefer_multiple_streams`, `virtual_row_conversion`, `output_each_partition_through_separate_port`
+    /// `virtual_row_conversion`, `output_each_partition_through_separate_port`
     /// and `index_read_tasks` are plan-local state that lives outside `SelectQueryInfo`, so the
     /// constructor does not carry them — propagate them explicitly, like `clone` does.
     /// `virtual_row_conversion` matters because
@@ -806,8 +805,6 @@ std::unique_ptr<ReadFromMergeTree> ReadFromMergeTree::createLocalParallelReplica
     /// synthetic `__text_index_*` columns and only these tasks tell `MergeTreeSelectProcessor` how to
     /// materialize them, so a rebuilt read without them keeps the rewritten filter but cannot produce
     /// its inputs (`optimizeLazyFinal` copies them for the same reason).
-    parallel_replicas_step->prefer_multiple_streams = prefer_multiple_streams;
-    parallel_replicas_step->read_in_order_requested_by_plan_optimizer = read_in_order_requested_by_plan_optimizer;
     parallel_replicas_step->query_task_size_limit = query_task_size_limit;
     parallel_replicas_step->enable_vertical_final = enable_vertical_final;
     parallel_replicas_step->virtual_row_conversion = virtual_row_conversion;
@@ -844,8 +841,9 @@ static MergeTreeReadRangesRefinerPtr createIndexReadRangesRefiner(
     if (!settings[Setting::use_indexes_refiner_in_read_pools])
         return nullptr;
 
-    /// Refining at task-cut time could snapshot JOIN runtime filters before they are published.
-    /// Keep the build at reader initialization instead.
+    /// Refining at task-cut time could snapshot JOIN runtime filters before they are published and narrow the tasks by
+    /// that result. Keep the build at reader initialization instead, where a result built before the filters are ready
+    /// is built again once they are (see `MergeTreeSkipIndexReader::setRuntimeFiltersReadyCheck`).
     if (index_build_context->index_reader_pool->hasRuntimeFilters())
         return nullptr;
 
@@ -2641,7 +2639,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
     bool need_preliminary_merge = (parts_with_ranges.size() > settings[Setting::read_in_order_two_level_merge_threshold]);
 
     /// Preliminary MergingSortedTransform consumes virtual row, so it won't reach downstream sorting and optimization won't work.
-    if (settings[Setting::read_in_order_use_virtual_row_per_block] && virtual_row_conversion)
+    if (emitsVirtualRowPerBlock())
         need_preliminary_merge = false;
 
     const auto read_type = input_order_info->direction == 1 ? ReadType::InOrder : ReadType::InReverseOrder;
@@ -2771,106 +2769,6 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         }
     }
 
-    /// Check if we can use PrefetchingConcatProcessor instead of MergingSorted.
-    /// PrefetchingConcat outputs data from streams in order (0, 1, 2, ...),
-    /// so this is only correct when the complete sequence of ranges across all
-    /// streams is in ascending primary key order.
-    ///
-    /// The splitting takes parts from the back of parts_with_ranges, so for
-    /// multiple parts the stream order is reversed relative to part order.
-    /// We must verify the entire chain, including within-stream part transitions
-    /// (a single stream may span multiple parts).
-    auto can_use_prefetching_concat = [&]() -> bool
-    {
-        if (need_preliminary_merge
-            || output_each_partition_through_separate_port
-            || prefer_multiple_streams
-            || input_order_info->direction != 1
-            || split_parts_and_ranges.size() <= 1)
-            return false;
-
-        /// The opt-outs that stamp `prefer_multiple_streams` (residual filter above the read,
-        /// non-trivial `ORDER BY` expression, `LIMIT BY`, aggregation-/distinct-in-order) are only
-        /// applied by the query-plan entry points that go through `requestReadingInOrder`. The
-        /// legacy `order_optimizer` path (`query_plan_read_in_order = 0` with the old analyzer,
-        /// including the `Merge` children it stamps directly) sets `query_info.input_order_info`
-        /// without that analysis, so it must not take the PrefetchingConcat fast path.
-        if (!read_in_order_requested_by_plan_optimizer)
-            return false;
-
-        /// `PrefetchingConcat` buffers the streams that come later in the order ahead of
-        /// time, so `read_in_order_use_buffering = 0` must disable it like it disables
-        /// the buffering before `MergingSortedTransform`.
-        if (!settings[Setting::read_in_order_use_buffering])
-            return false;
-
-        /// 0 is the value under `compatibility` below 26.12, so it must give the plan of
-        /// those versions.
-        if (settings[Setting::read_in_order_max_bytes_to_prefetch] == 0)
-            return false;
-
-        /// With `read_in_order_use_virtual_row_per_block`, the sources emit zero-row virtual-row
-        /// chunks carrying a primary key block in `ChunkInfo`, which `Chunk::allocatedBytes`
-        /// does not count, so the read-ahead budget would not bound them. `SortingStep` disables
-        /// its buffering in this case for the same reason.
-        if (settings[Setting::read_in_order_use_virtual_row_per_block] && virtual_row_conversion)
-            return false;
-
-        /// Only enable PrefetchingConcat when there is per-chunk CPU work
-        /// (a PREWHERE filter or a row-level security filter). The benefit
-        /// of `PrefetchingConcat` is parallelizing that work across streams.
-        /// For pure pass-through reads (`SELECT * ... ORDER BY pk`) the
-        /// single-output `MergingSortedTransform` is already efficient for
-        /// non-overlapping ranges, and adding a concat with its own buffering
-        /// just introduces scheduling overhead — see the filter-less
-        /// `SELECT * ... ORDER BY key` query in
-        /// `tests/performance/read_in_order_single_part.xml`, which guards
-        /// against this regression.
-        if (!query_info.prewhere_info && !query_info.row_level_filter)
-            return false;
-
-        /// With a `LIMIT` on the sort, the query usually stops long before the later
-        /// streams are reached, so prefetching them only burns CPU and IO that competes
-        /// with the stream actually being consumed. `buildSortingDAG` zeroes
-        /// `input_order_info->limit` when there is a filter, so check the query limit
-        /// carried in `query_task_size_limit` instead. See the `WHERE URL LIKE ...
-        /// ORDER BY ... LIMIT N` queries in `tests/performance/lazyMaterialization.xml`.
-        if (query_task_size_limit)
-            return false;
-
-        /// PrefetchingConcat is only safe when all streams reference the same
-        /// single data part. Ranges from a single part are non-overlapping and
-        /// pre-sorted, so concatenation preserves order.
-        ///
-        /// For multiple parts, the PK index marks only store the first row of
-        /// each granule — not an upper bound for all rows in that granule.
-        /// Comparing mark keys across parts cannot prove that all rows of the
-        /// previous range precede all rows of the next range, so concatenation
-        /// could produce misordered output. Fall back to MergingSortedTransform.
-        const IMergeTreeDataPart * single_part = nullptr;
-        for (const auto & stream : split_parts_and_ranges)
-        {
-            for (const auto & entry : stream)
-            {
-                if (entry.ranges.empty())
-                    continue;
-
-                if (!single_part)
-                    single_part = entry.data_part.get();
-                else if (entry.data_part.get() != single_part)
-                    return false;
-            }
-        }
-
-        return true;
-    };
-
-    /// PrefetchingConcat is a purely local-read optimization; it is only ever
-    /// applied in the `else /* local reading case */` branch below. The gate
-    /// itself already excludes the parallel-replica follower / legacy paths
-    /// because their `split_parts_and_ranges` is empty (`need_split` is false).
-    const bool use_prefetching_concat = can_use_prefetching_concat();
-
     Pipes pipes;
     /// Each split runs as an independent pool. If we pass the top-level `.threads = num_streams`
     /// to every pool, `min_marks_per_request = min_marks_per_task * threads` is inflated by
@@ -2935,32 +2833,6 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         {
             pipes.emplace_back(readInOrder(
                 std::move(item), index_build_context, column_names, pool_settings, read_type, input_order_info->limit));
-        }
-
-        if (use_prefetching_concat)
-        {
-            /// `parts_with_ranges` is consumed by the splitting loop above, so its size
-            /// here is unreliable. The gate already requires a single underlying part,
-            /// so report stream count only.
-            LOG_TRACE(log, "Using PrefetchingConcatProcessor for {} streams (single part)", pipes.size());
-
-            /// Capture the source header before uniting pipes so we can build the
-            /// projection that drops temporary sorting-key columns added back to
-            /// compensate for `PREWHERE` removing them. The downstream sorting step
-            /// builds this projection from `out_projection` only when the early-return
-            /// code paths below run, so we must set it here as well.
-            Block source_header;
-            if (have_input_columns_removed_after_prewhere && !pipes.empty())
-                source_header = pipes.front().getHeader();
-
-            auto pipe = Pipe::unitePipes(std::move(pipes));
-            pipe.addTransform(std::make_shared<PrefetchingConcatProcessor>(
-                pipe.getSharedHeader(), pipe.numOutputPorts(), settings[Setting::read_in_order_max_bytes_to_prefetch]));
-
-            if (have_input_columns_removed_after_prewhere)
-                out_projection = createProjection(source_header);
-
-            return pipe;
         }
     }
 
@@ -3563,9 +3435,8 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
 ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(bool find_exact_ranges) const
 {
     const auto & settings = context->getSettingsRef();
-    /// The ranges are still needed to coordinate replicas or tasks, and to choose a forced or preferred projection.
-    const bool skip_ranges_analysis = no_rows_needed && !is_parallel_reading_from_replicas
-        && !settings[Setting::make_distributed_plan] && !settings[Setting::force_optimize_projection]
+    /// The ranges are still needed to coordinate replicas, and to choose a forced or preferred projection.
+    const bool skip_ranges_analysis = no_rows_needed && !is_parallel_reading_from_replicas && !settings[Setting::force_optimize_projection]
         && !settings[Setting::prefer_optimize_projection] && settings[Setting::force_optimize_projection_name].value.empty();
 
     analyzed_result_ptr = selectRangesToRead(
@@ -4098,6 +3969,18 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
     indexes.skip_indexes = std::move(skip_indexes);
 }
 
+/// The filters of the read build their `IN (subquery)` sets in place, which consumes the plan of the subquery, so a
+/// plan-based parallel replicas fragment can ship such a set only as its values (see `FutureSetFromSubquery::markShippedAsValues`),
+/// and only within the transfer limits: a bigger set does not keep them. A set without its values, bigger than the transfer
+/// limits or than `use_index_for_in_with_subqueries_max_values`, keeps the read local.
+static std::optional<SizeLimits> keepSetElementsForParallelReplicas(const ContextPtr & context)
+{
+    const auto & settings = context->getSettingsRef();
+    if (!settings[Setting::parallel_replicas_plan_based] || !context->canUseParallelReplicasOnInitiator())
+        return {};
+    return SizeLimits(settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], OverflowMode::BREAK);
+}
+
 void ReadFromMergeTree::buildIndexes(
     std::optional<ReadFromMergeTree::Indexes> & indexes,
     const ActionsDAG * filter_actions_dag_,
@@ -4120,7 +4003,8 @@ void ReadFromMergeTree::buildIndexes(
     buildPartitionPruningIndexes(*indexes, filter.dag, data, query_context, metadata_snapshot, skip_partition_pruning_);
 
     indexes->part_values
-        = MergeTreeDataSelectExecutor::filterPartsByVirtualColumns(metadata_snapshot, data, parts, filter.dag->predicate, query_context);
+        = MergeTreeDataSelectExecutor::filterPartsByVirtualColumns(
+            metadata_snapshot, data, parts, filter.dag->predicate, query_context, keepSetElementsForParallelReplicas(query_context));
 
     buildOffsetAndSkipIndexConditions(
         *indexes, filter, metadata_snapshot, *data.getSettings(), vector_search_parameters, top_k_filter_info, query_context,
@@ -4367,9 +4251,9 @@ void ReadFromMergeTree::applyFilters(ActionDAGNodes added_filter_nodes)
         /// the set-building pipeline before the set is ready.
         /// Building sets synchronously here eliminates this race condition entirely.
         if (query_info.prewhere_info)
-            VirtualColumnUtils::buildSetsForDAG(query_info.prewhere_info->prewhere_actions, context);
+            VirtualColumnUtils::buildSetsForDAG(query_info.prewhere_info->prewhere_actions, context, keepSetElementsForParallelReplicas(context));
         if (query_info.row_level_filter)
-            VirtualColumnUtils::buildSetsForDAG(query_info.row_level_filter->actions, context);
+            VirtualColumnUtils::buildSetsForDAG(query_info.row_level_filter->actions, context, keepSetElementsForParallelReplicas(context));
     }
 }
 
@@ -5144,7 +5028,6 @@ bool ReadFromMergeTree::requestReadingInOrder(size_t prefix_size, int direction,
     query_info.input_order_info = std::make_shared<InputOrderInfo>(SortDescription{}, prefix_size, direction, read_limit);
     query_task_size_limit = query_limit ? query_limit : read_limit;
     reader_settings.read_in_order = true;
-    read_in_order_requested_by_plan_optimizer = true;
 
     /// The conversion only produces its own leading sort columns; the extra merge columns of a
     /// widened re-request are default-filled by setVirtualRow, so the announced boundary is wrong.
@@ -5187,6 +5070,11 @@ bool ReadFromMergeTree::setVirtualRowConversions(ActionsDAG virtual_row_conversi
 
     virtual_row_conversion = std::make_shared<ExpressionActions>(std::move(virtual_row_conversion_));
     return true;
+}
+
+bool ReadFromMergeTree::emitsVirtualRowPerBlock() const
+{
+    return virtual_row_conversion && context->getSettingsRef()[Setting::read_in_order_use_virtual_row_per_block];
 }
 
 bool ReadFromMergeTree::canUseVirtualRowWithFinal() const
@@ -5774,8 +5662,6 @@ QueryPlanStepPtr ReadFromMergeTree::clone() const
         number_of_current_replica);
     cloned_step->allow_query_condition_cache = allow_query_condition_cache;
     cloned_step->allow_top_k_prewhere_query_condition_cache = allow_top_k_prewhere_query_condition_cache;
-    cloned_step->prefer_multiple_streams = prefer_multiple_streams;
-    cloned_step->read_in_order_requested_by_plan_optimizer = read_in_order_requested_by_plan_optimizer;
     cloned_step->query_task_size_limit = query_task_size_limit;
     cloned_step->enable_vertical_final = enable_vertical_final;
     cloned_step->virtual_row_conversion = virtual_row_conversion;
@@ -6924,6 +6810,8 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     const bool pending_mutations = mutations_snapshot->hasDataMutations() || mutations_snapshot->hasAlterMutations()
         || mutations_snapshot->hasPatchParts() || data.hasEnabledMaskingPolicies(context);
     MergeTreeIndices runtime_skip_indexes;
+    /// The JOIN runtime filters that the read prunes by: through the primary key, the global row index or a skip index.
+    VectorWithMemoryTracking<String> runtime_pruning_filter_ids;
     if (context->getSettingsRef()[Setting::use_skip_indexes_on_data_read]
         && runtime_filter_lookup
         && !runtime_filters_for_data_read.empty()
@@ -6965,15 +6853,19 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             if (descr.isGlobalRowIndex())
             {
                 runtime_prune_global_row_index = isRuntimeFilterGlobalRowIndexUsable(metadata);
+                if (runtime_prune_global_row_index)
+                    runtime_pruning_filter_ids.push_back(descr.filter_id);
                 continue;
             }
             if (descr.readsAnyOf(pk_columns))
             {
                 runtime_prune_primary_key = true;
+                runtime_pruning_filter_ids.push_back(descr.filter_id);
                 continue;
             }
             if (!collect_skip_indexes)
                 continue;
+            bool prunes_by_skip_index = false;
             for (const auto & index : metadata.getSecondaryIndices())
             {
                 if (ignored_index_names.contains(index.name))
@@ -6982,9 +6874,12 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
                     continue;
                 if (!descr.readsAnyOf(index.column_names))
                     continue;
+                prunes_by_skip_index = true;
                 if (seen_index_names.insert(index.name).second)
                     runtime_skip_indexes.push_back(MergeTreeIndexFactory::instance().get(storage_snapshot->metadata, index, *data_settings));
             }
+            if (prunes_by_skip_index)
+                runtime_pruning_filter_ids.push_back(descr.filter_id);
         }
 
         /// A read that gets here with something to prune kept its descriptors through every rebuild of the
@@ -7159,6 +7054,23 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 
     if (skip_index_reader && top_k_primary_key_column_position)
         skip_index_reader->setTopKPrimaryKeyPruning(*top_k_primary_key_column_position, top_k_filter_info->threshold_tracker);
+
+    /// A part opened before the JOIN runtime filters arrived is pruned by its tasks that start after they do.
+    if (skip_index_reader && runtime_filter_lookup && !runtime_pruning_filter_ids.empty())
+    {
+        skip_index_reader->setRuntimeFiltersReadyCheck(
+            [lookup = runtime_filter_lookup, filter_ids = std::move(runtime_pruning_filter_ids)]
+            {
+                /// `find` also returns a filter that is still being built, which prunes nothing yet.
+                return std::ranges::all_of(
+                    filter_ids,
+                    [&](const String & filter_id)
+                    {
+                        const auto filter = lookup->find(filter_id);
+                        return filter && filter->isReady();
+                    });
+            });
+    }
 
     /// Account SelectedRanges / SelectedMarks here, once all reader-creation paths above have
     /// run. When a read-time skip-index reader is installed (the use_skip_indexes_on_data_read
@@ -8825,7 +8737,8 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
     const auto & table_expression_modifiers = query_info.table_expression_modifiers;
 
     UInt8 flags = 0;
-    if (table_expression_modifiers && table_expression_modifiers->hasFinal())
+    /// A table without modifiers can be read with the query-level FINAL.
+    if (query_info.isFinal())
         flags |= 1;
     if (table_expression_modifiers && table_expression_modifiers->hasSampleSizeRatio())
         flags |= 2;
@@ -9122,14 +9035,6 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
                     "Coordinator asked for a read-in-order distributed read that this node refused");
 
-            /// The coordinator decides the `PrefetchingConcatProcessor` opt-outs (residual filter above the
-            /// read, `LIMIT BY`, reading through a `JOIN`, aggregation-/distinct-in-order) on its own plan and
-            /// stamps them into `prefer_multiple_streams`, but only `input_order_info` travels with the step.
-            /// The worker re-optimizes its fragment with the sort already converted to `FinishSorting`, so
-            /// `optimizeReadInOrder` cannot re-derive those opt-outs here. Fail closed: a distributed
-            /// read-in-order fragment keeps the ordinary `MergingSortedTransform` path. Shipping the flag is
-            /// a follow-up that needs a plan serialization version bump.
-            read_from_merge_tree_step->setPreferMultipleStreams();
             read_from_merge_tree_step->setDistributedReadParamName(std::move(distributed_read_param_name));
         }
         /// Restore the optimizer's correctness decision from the coordinator (see `serialize`).
