@@ -256,6 +256,8 @@ private:
     /// on a mid-insert `SYSTEM STOP`): the insert deduplicates (`deduplicate_insert` is not `disable`)
     /// and every dependent target is known to drop the rows that were inserted before the abort.
     bool replayAfterAbortIsSafe(const ContextPtr & local_context) const;
+    /// Whether the server settings forbid this table to consume files.
+    bool isStreamingDisabled() const;
     /// A background thread function,
     /// executing the whole process of reading from object storage
     /// and pushing result to dependent tables.
