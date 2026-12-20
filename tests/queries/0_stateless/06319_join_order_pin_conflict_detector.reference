@@ -1,0 +1,99 @@
+LEFT JOIN, the outer join first
+Output: count(), sum(bv), sum(cv)
+
+Aggregating
+│  Keys:
+│  Aggregates: count(), sum(bv), sum(cv)
+│  Skip merging: 0
+└──JoinLogical
+   │  Join: cd_a[no_stats~100] ⟕ (cd_b[no_stats~50] ⋈ cd_c[no_stats~25]) ⋈ cd_d[no_stats~80]
+   │  ResultRows: ~~100
+   │  Type: INNER
+   │  Strictness: ALL
+   │  Locality: UNSPECIFIED
+   │  Expression: equals(__table1.k, __table5.k)
+   ├──JoinLogical
+   │  │  Join: cd_a[no_stats~100] ⟕ (cd_b[no_stats~50] ⋈ cd_c[no_stats~25])
+   │  │  ResultRows: ~~100
+   │  │  Type: LEFT
+   │  │  Strictness: ALL
+   │  │  Locality: UNSPECIFIED
+   │  │  Expression: equals(__table1.k, __table2.k)
+   │  ├──ReadFromMergeTree (default.cd_a)
+   │  │     Read type: Default
+   │  │     Parts: 1 | Granules: 1
+   │  │     Output: k
+   │  └──JoinLogical
+   │     │  Join: cd_b[no_stats~50] ⋈ cd_c[no_stats~25]
+   │     │  ResultRows: ~~50
+   │     │  Type: INNER
+   │     │  Strictness: ALL
+   │     │  Locality: UNSPECIFIED
+   │     │  Expression: equals(__table3.k, __table4.k)
+   │     ├──ReadFromMergeTree (default.cd_b)
+   │     │     Read type: Default
+   │     │     Parts: 1 | Granules: 1
+   │     │     Output: k, v
+   │     └──ReadFromMergeTree (default.cd_c)
+   │           Read type: Default
+   │           Parts: 1 | Granules: 1
+   │           Output: v, k
+   └──ReadFromMergeTree (default.cd_d)
+         Read type: Default
+         Parts: 1 | Granules: 1
+         Output: k
+80	300	300
+LEFT JOIN, the outer join before the inner join of its side
+Semi join, after the inner join
+Output: count(), sum(k)
+
+Aggregating
+│  Keys:
+│  Aggregates: count(), sum(k)
+│  Skip merging: 0
+└──JoinLogical
+   │  Join: cd_a[no_stats~100] ⋈ cd_d[no_stats~80] ⋉ (cd_b[no_stats~50] ⋈ cd_c[no_stats~25])
+   │  ResultRows: ~~50
+   │  Type: LEFT
+   │  Strictness: SEMI
+   │  Locality: UNSPECIFIED
+   │  Expression: equals(exists(__table3).__table1.k, __table1.k)
+   ├──JoinLogical
+   │  │  Join: cd_a[no_stats~100] ⋈ cd_d[no_stats~80]
+   │  │  ResultRows: ~~100
+   │  │  Type: INNER
+   │  │  Strictness: ALL
+   │  │  Locality: UNSPECIFIED
+   │  │  Expression: equals(__table1.k, __table2.k)
+   │  ├──ReadFromMergeTree (default.cd_a)
+   │  │     Read type: Default
+   │  │     Parts: 1 | Granules: 1
+   │  │     Output: k
+   │  └──ReadFromMergeTree (default.cd_d)
+   │        Read type: Default
+   │        Parts: 1 | Granules: 1
+   │        Output: k
+   └──JoinLogical
+      │  Join: cd_b[no_stats~50] ⋈ cd_c[no_stats~25]
+      │  ResultRows: ~~50
+      │  Type: INNER
+      │  Strictness: ALL
+      │  Locality: UNSPECIFIED
+      │  Expression: equals(__table5.k, __table6.k)
+      ├──Filter (((WHERE + Renaming correlated columns to equivalent expressions in subquery) + Change column names to column identifiers))
+      │  │  Filter column: k = k
+      │  └──ReadFromMergeTree (default.cd_b)
+      │        Read type: Default
+      │        Parts: 1 | Granules: 1
+      │        Output: k
+      └──Filter (((WHERE + Renaming correlated columns to equivalent expressions in subquery) + Change column names to column identifiers))
+         │  Filter column: k = k
+         └──ReadFromMergeTree (default.cd_c)
+               Read type: Default
+               Parts: 1 | Granules: 1
+               Output: k
+25	300
+Semi join, before the inner join of its side
+Without a pin
+80	300	300
+25	300

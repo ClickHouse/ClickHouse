@@ -225,6 +225,21 @@ UnorderedMapWithMemoryTracking<String, ColumnStats> toLocalColumnNames(
     return result;
 }
 
+[[noreturn]] void failToJoin(
+    const QueryGraph & query_graph, const BitSet & left, const BitSet & right, std::string_view order_text, std::string_view reason)
+{
+    auto names = [&](const BitSet & relations)
+    {
+        VectorWithMemoryTracking<String> result;
+        for (size_t relation = 0; relation < query_graph.relation_stats.size(); ++relation)
+            if (relations.test(relation))
+                result.push_back(relationName(query_graph, relation));
+        return fmt::format("{}", fmt::join(result, ", "));
+    };
+    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot join ({}) with ({}) in the join order '{}' of `{}`: {}",
+        names(left), names(right), order_text, CascadesParams::JOIN_ORDER, reason);
+}
+
 String leafKey(const VectorWithMemoryTracking<String> & names)
 {
     return fmt::format("{}", fmt::join(names, "\n"));
@@ -312,16 +327,7 @@ public:
 private:
     [[noreturn]] void fail(const DPJoinEntry & left, const DPJoinEntry & right, std::string_view reason) const
     {
-        auto names = [&](const DPJoinEntry & entry)
-        {
-            VectorWithMemoryTracking<String> result;
-            for (size_t relation = 0; relation < query_graph.relation_stats.size(); ++relation)
-                if (entry.relations.test(relation))
-                    result.push_back(relationName(query_graph, relation));
-            return fmt::format("{}", fmt::join(result, ", "));
-        };
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot join ({}) with ({}) in the join order '{}' of `{}`: {}",
-            names(left), names(right), order_text, CascadesParams::JOIN_ORDER, reason);
+        failToJoin(query_graph, left.relations, right.relations, order_text, reason);
     }
 
     QueryGraph & query_graph;
@@ -434,6 +440,51 @@ void applyImportedRelationStatistics(QueryGraph & query_graph, const VectorWithM
     }
 }
 
+namespace
+{
+
+/// The relations of the subtree; adds the two sides of each join of the subtree to `joins`, the lowest first.
+BitSet collectJoins(
+    const OrderNode & node, const UnorderedMapWithMemoryTracking<String, size_t> & relation_of_leaves, std::string_view order_text,
+    VectorWithMemoryTracking<std::pair<BitSet, BitSet>> & joins)
+{
+    if (auto it = relation_of_leaves.find(leafKey(leafNames(node))); it != relation_of_leaves.end())
+        return BitSet().set(it->second);
+    if (!node.left)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Cannot force the join order '{}' of `{}`: '{}' is inside a relation of the join graph that the order splits",
+            order_text, CascadesParams::JOIN_ORDER, node.name);
+    auto left = collectJoins(*node.left, relation_of_leaves, order_text, joins);
+    auto right = collectJoins(*node.right, relation_of_leaves, order_text, joins);
+    joins.emplace_back(left, right);
+    return left | right;
+}
+
+/// A graph with outer, semi or anti joins that only DPsub with the conflict detector may reorder: DPsub builds only the
+/// joins of the order, and the conflict detector checks each of them and gives its kind.
+DPJoinEntryPtr solveWithConflictDetector(
+    QueryGraph & query_graph, const OrderNode & order, const UnorderedMapWithMemoryTracking<String, size_t> & relation_of_leaves,
+    std::string_view order_text)
+{
+    if (query_graph.relation_stats.size() > DPSUB_MAX_RELATIONS)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Cannot force the join order '{}' of `{}`: the join graph has outer, semi or anti joins and more than {} relations",
+            order_text, CascadesParams::JOIN_ORDER, DPSUB_MAX_RELATIONS);
+    ForcedJoinTree tree;
+    collectJoins(order, relation_of_leaves, order_text, tree.joins);
+    if (auto result = solveDPSubJoinOrder(query_graph, &tree))
+        return result;
+    if (!tree.refused_join)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot force the join order '{}' of `{}`: the join order search could not build it",
+            order_text, CascadesParams::JOIN_ORDER);
+    const auto & [left, right] = tree.joins[*tree.refused_join];
+    failToJoin(query_graph, left, right, order_text, tree.refused_by_join_kinds
+        ? "the outer, semi or anti joins of the query do not allow this join here"
+        : "no join condition can be applied between them here, and a graph with outer, semi or anti joins cannot have a cross join forced");
+}
+
+}
+
 DPJoinEntryPtr tryBuildPinnedJoinOrder(QueryGraph & query_graph)
 {
     const auto context = CurrentThread::tryGetQueryContext();
@@ -477,10 +528,13 @@ DPJoinEntryPtr tryBuildPinnedJoinOrder(QueryGraph & query_graph)
                 "Cannot force the join order '{}' of `{}`: relations of the join graph have the same name; give them aliases",
                 order_text, CascadesParams::JOIN_ORDER);
         if (query_graph.requires_conflict_detector)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Cannot force the join order '{}' of `{}`: the join graph has outer, semi or anti joins that only the search "
-                "with the conflict detector may reorder",
-                order_text, CascadesParams::JOIN_ORDER);
+        {
+            auto result = solveWithConflictDetector(query_graph, *subtree, relation_of_leaves, order_text);
+            ProfileEvents::increment(ProfileEvents::JoinOrderPinsApplied);
+            LOG_DEBUG(getJoinOrderOptimizerLogger(), "Join order from `{}` with the conflict detector: {}", CascadesParams::JOIN_ORDER,
+                order_text);
+            return result;
+        }
 
         auto result = PinnedOrderBuilder(query_graph, relation_of_leaves, order_text).build(*subtree);
         auto not_applied = std::views::filter(query_graph.edges, [](const auto & edge) { return bool(edge); });

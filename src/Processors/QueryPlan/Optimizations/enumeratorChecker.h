@@ -113,7 +113,10 @@ EnumeratorCheckerWithCosts<TDPTable, TOptimizer>::accept(const UInt result_subse
     /// Resolve validity + the resulting (kind, strictness). With a conflict detector (CD-A/CD-C)
     /// this uses the per-operator check (which can admit semi/anti joins), otherwise the
     /// per-relation outer-join check with strictness fixed to All.
+    if (!optimizer.isAllowedSplit(left_mask, right_mask))
+        return;
     auto resolved = optimizer.resolveJoinMask(left_mask, right_mask);
+    optimizer.noteForcedJoin(left_mask, right_mask, resolved.has_value());
     if (!resolved)
         return;
 
