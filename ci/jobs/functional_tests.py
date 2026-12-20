@@ -1480,10 +1480,9 @@ def main():
             )
 
         elif is_targeted_check:
-            # The merge-queue run gets the same budget as the PR run, equal to the one
-            # of the merge-queue integration targeted check: its reduced rerun_count
-            # usually ends the run earlier anyway. Reaching the limit is not a failure
-            # (see `GLOBAL_TIME_LIMIT_EXIT_CODE` in `FTResultsProcessor`).
+            # The merge-queue run gets the same budget as the PR run: its reduced
+            # rerun_count usually ends the run earlier anyway. Reaching the limit is not
+            # a failure (see `GLOBAL_TIME_LIMIT_EXIT_CODE` in `FTResultsProcessor`).
             TARGETED_CHECK_TIME_LIMIT = 30 * 60
             global_time_limit = max(
                 TARGETED_CHECK_TIME_LIMIT - int(stop_watch.duration), 60

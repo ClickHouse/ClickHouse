@@ -1245,9 +1245,9 @@ def should_skip_merge_queue_job(job_name):
     """Config-time filter for the `MergeQueueCI` workflow.
 
     The merge queue runs a small, fixed set of jobs (style check, fast test, the
-    `amd_release` build, the stateless and integration targeted checks, the docs
-    examples, and the limited clang-tidy check). The targeted checks select from
-    CIDB and skip themselves when the selection is empty. One of the others is
+    `amd_release` build, the stateless targeted check, the docs examples, and the
+    limited clang-tidy check). The targeted check selects from CIDB and skips
+    itself when the selection is empty. One of the others is
     conditional here: the limited clang-tidy check has nothing to analyze when
     the change touches neither a C or C++ file, nor an input of a code generator
     producing C++, nor the clang-tidy configuration or the check's own logic, so

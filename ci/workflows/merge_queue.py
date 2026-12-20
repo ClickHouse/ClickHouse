@@ -16,6 +16,9 @@ workflow = Workflow.Config(
     engine=Workflow.Engine.GH_ACTIONS,
     jobs=[
         JobConfigs.style_check,
+        # The whole Fast test set on the merge group state: the targeted stateless
+        # check below runs only the tests selected for the change.
+        JobConfigs.fast_test,
         # Only the binary is needed here, so drop the package artifacts the release build
         # also provides (the merge queue has no config for them).
         *[
@@ -24,7 +27,6 @@ workflow = Workflow.Config(
             if job.name == "Build (amd_release)"
         ],
         *JobConfigs.stateless_tests_targeted_mq_jobs,
-        *JobConfigs.integration_test_targeted_mq_jobs,
         # Reruns the documentation examples against the merge group state, so a
         # pull request and a `master` commit that are each green on their own
         # cannot break them together. Cheap enough to run unconditionally - see
