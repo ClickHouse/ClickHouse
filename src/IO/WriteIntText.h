@@ -25,8 +25,7 @@ template <> inline constexpr size_t max_int_width<Int512> = 155;  /// -670390396
 namespace DB
 {
 
-/// Integers of up to 128 bits are passed by value, in registers. The 256- and 512-bit ones are passed by reference: by
-/// value, they are copied to the stack at every call, and `itoa` takes them by reference anyway.
+/// Integers wider than 128 bits are taken by reference: by value, they are copied to the stack at every call.
 template <typename T>
 using IntTextArgument = std::conditional_t<(sizeof(T) > 16), const T &, T>;
 

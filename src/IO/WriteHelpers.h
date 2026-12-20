@@ -1337,7 +1337,6 @@ inline void writeText(is_integer auto x, WriteBuffer & buf, [[maybe_unused]] boo
         writeIntText(x, buf);
 }
 
-/// The 256- and 512-bit integers by reference, see `IntTextArgument`.
 inline void writeText(const is_integer auto & x, WriteBuffer & buf, [[maybe_unused]] bool force_decimal_point = false)
     requires (sizeof(x) > 16)
 {
