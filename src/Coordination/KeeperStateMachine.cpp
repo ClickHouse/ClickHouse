@@ -49,6 +49,7 @@ namespace ProfileEvents
     extern const Event KeeperReconfigRequest;
     extern const Event KeeperSnapshotCreations;
     extern const Event KeeperSnapshotCreationsFailed;
+    extern const Event KeeperSnapshotLoadFromFileFailed;
     extern const Event KeeperSnapshotApplys;
     extern const Event KeeperSnapshotApplysFailed;
     extern const Event KeeperSnapshotApplyMicroseconds;
@@ -96,9 +97,32 @@ namespace ErrorCodes
     extern const int CORRUPTED_DATA;
     extern const int CANNOT_SEEK_THROUGH_FILE;
     extern const int UNKNOWN_FORMAT_VERSION;
+    extern const int MEMORY_LIMIT_EXCEEDED;
+    extern const int CANNOT_ALLOCATE_MEMORY;
 }
 
 static constexpr uint64_t nuraft_snapshot_sync_req_framing_size = 89;
+
+/// Called in a catch block: whether the current exception says that memory ran out.
+static bool currentExceptionIsOutOfMemory()
+{
+    try
+    {
+        throw;
+    }
+    catch (const std::bad_alloc &)
+    {
+        return true;
+    }
+    catch (const Exception & e)
+    {
+        return e.code() == ErrorCodes::MEMORY_LIMIT_EXCEEDED || e.code() == ErrorCodes::CANNOT_ALLOCATE_MEMORY;
+    }
+    catch (...) /// Ok: the exception is still handled by the caller
+    {
+        return false;
+    }
+}
 
 /// nuraft::snapshot holds only Raft metadata (last_log_idx, last_log_term, size, cluster_config).
 static nuraft::ptr<nuraft::snapshot> cloneSnapshotMeta(nuraft::snapshot & s)
@@ -169,20 +193,55 @@ void KeeperStateMachine::init()
         {
             std::lock_guard lock(snapshots_lock);
 
-            auto snapshot_buf = snapshot_manager.deserializeSnapshotBufferFromDisk(latest_log_index);
-            if (latest_log_index == std::numeric_limits<uint64_t>::max()
-                || snapshot_manager.deserializeSnapshotMetadataFromBuffer(snapshot_buf)->get_last_log_idx()
-                    == std::numeric_limits<uint64_t>::max())
-                throw Exception(
-                    ErrorCodes::CORRUPTED_DATA, "The last log index of the snapshot is the maximum value and has no next log index");
+            const auto snapshot_file_info = snapshot_manager.getSnapshotPin(latest_log_index);
+            if (!snapshot_file_info)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "No snapshot file for the latest snapshot {}", latest_log_index);
+            const auto throw_if_no_next_log_index = [](uint64_t last_log_index)
+            {
+                if (last_log_index == std::numeric_limits<uint64_t>::max())
+                    throw Exception(
+                        ErrorCodes::CORRUPTED_DATA, "The last log index of the snapshot is the maximum value and has no next log index");
+            };
+            throw_if_no_next_log_index(latest_log_index);
 
-            auto new_storage = KeeperStorage::create(
-                keeper_context->getCoordinationSettings()[CoordinationSetting::dead_session_check_period_ms].totalMilliseconds(),
-                superdigest, keeper_context, /* initialize_system_nodes */ false);
+            const auto create_storage = [&]
+            {
+                return KeeperStorage::create(
+                    keeper_context->getCoordinationSettings()[CoordinationSetting::dead_session_check_period_ms].totalMilliseconds(),
+                    superdigest, keeper_context, /* initialize_system_nodes */ false);
+            };
             /// Loading the latest local snapshot during startup — the only place where
             /// `remove_orphaned_nodes_on_startup` recovery is allowed to remove orphaned nodes.
-            auto snapshot_deserialization_result
-                = snapshot_manager.deserializeSnapshotFromBuffer(snapshot_buf, *new_storage, /*allow_orphaned_nodes_removal=*/ true);
+            /// The file is read as the load goes, never into memory as a whole: a chunked snapshot chunk by
+            /// chunk, by the streams that decompress it. Such a load checks each chunk frame only when it reads
+            /// it, and an error in the middle of it leaves a half-loaded storage. So on any error the storage is
+            /// dropped and the snapshot is loaded once more from a buffer of the whole file, as before: that
+            /// load checks every frame of the file before it starts, and ignores an index that does not
+            /// describe them. A snapshot that it cannot load either fails as it did before. Running out of
+            /// memory is not retried: the load from a buffer needs the memory of the whole file on top.
+            auto new_storage = create_storage();
+            SnapshotDeserializationResult snapshot_deserialization_result;
+            try
+            {
+                snapshot_deserialization_result
+                    = snapshot_manager.deserializeSnapshotFromDisk(*snapshot_file_info, *new_storage, /*allow_orphaned_nodes_removal=*/ true);
+            }
+            catch (...)
+            {
+                if (currentExceptionIsOutOfMemory())
+                    throw;
+                ProfileEvents::increment(ProfileEvents::KeeperSnapshotLoadFromFileFailed);
+                tryLogCurrentException(
+                    log, fmt::format("Failed to load snapshot {} from its file, loading it again from a buffer of the whole file", latest_log_index));
+                new_storage.reset();
+                new_storage = create_storage();
+                auto snapshot_buf = snapshot_manager.deserializeSnapshotBufferFromDisk(*snapshot_file_info);
+                snapshot_deserialization_result
+                    = snapshot_manager.deserializeSnapshotFromBuffer(snapshot_buf, *new_storage, /*allow_orphaned_nodes_removal=*/ true);
+            }
+            /// Checked after the load, from the metadata that it read: reading the metadata before it would
+            /// cost one more read of the file, a request on a remote disk.
+            throw_if_no_next_log_index(snapshot_deserialization_result.snapshot_meta->get_last_log_idx());
             auto latest_snapshot_info = snapshot_manager.getLatestSnapshotInfo();
             chassert(latest_snapshot_info);
 
