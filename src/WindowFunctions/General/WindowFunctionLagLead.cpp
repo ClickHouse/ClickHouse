@@ -1,5 +1,6 @@
 #include <Columns/IColumn.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <WindowFunctions/Common/WindowArguments.h>
@@ -114,7 +115,7 @@ DataTypes bindLagLeadArgumentTypes(DataTypes argument_types, const Settings &)
 DataTypes bindStandardLagLeadArgumentTypes(DataTypes argument_types, const Settings & settings)
 {
     if (!argument_types.empty() && argument_types.size() < 3 && settings[Setting::lag_lead_use_nulls])
-        argument_types[0] = makeNullableOrLowCardinalityNullableSafe(argument_types[0]);
+        argument_types[0] = makeNullableSafe(removeLowCardinality(argument_types[0]));
 
     return bindLagLeadArgumentTypes(std::move(argument_types), settings);
 }
