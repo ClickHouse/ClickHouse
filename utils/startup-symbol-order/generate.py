@@ -39,7 +39,8 @@ LINKER_THUNK = re.compile(r"__AArch64\w*Thunk_")
 # Common query shapes that the server trace runs after the startup: their functions follow the startup functions
 # in the list, so the first queries after a cold start read less of the executable.
 TRAINING_TABLE = [
-    "CREATE TABLE train (id UInt64, t DateTime, d Date, k UInt32, u UInt64, s String, url String, f Float64, i Int16) "
+    "CREATE TABLE train (id UInt64, t DateTime, d Date, k UInt32, u UInt64 CODEC(ZSTD(3)), s String CODEC(ZSTD(3)), "
+    "url String CODEC(ZSTD(3)), f Float64, i Int16) "
     "ENGINE = MergeTree ORDER BY (k, d, id)",
     "INSERT INTO train SELECT number, toDateTime('2024-01-01 00:00:00') + number * 37 % 31536000, toDate(toDateTime('2024-01-01 00:00:00') + number * 37 % 31536000), "
     "number % 1000, cityHash64(number) % 100000, if(number % 3 = 0, '', concat('w', toString(number % 5000))), "
@@ -194,7 +195,13 @@ KEEPER_BENCH = """<clickhouse>
         <connection_timeout_ms>10000</connection_timeout_ms>
         <connection>
             <host>127.0.0.1:{port}</host>
-            <sessions>8</sessions>
+            <sessions>4</sessions>
+        </connection>
+        <connection>
+            <host>127.0.0.1:{port}</host>
+            <sessions>4</sessions>
+            <use_compression>true</use_compression>
+            <use_xid_64>true</use_xid_64>
         </connection>
     </connections>
     <concurrency>8</concurrency>
@@ -215,6 +222,9 @@ KEEPER_BENCH = """<clickhouse>
             </node>
             <node>
                 <name>create</name>
+            </node>
+            <node>
+                <name>multi</name>
             </node>
         </node>
     </setup>
@@ -242,6 +252,17 @@ KEEPER_BENCH = """<clickhouse>
                 <get>
                     <path><tagged>nodes</tagged></path>
                 </get>
+            </multi>
+            <multi>
+                <create>
+                    <path>/{root}/multi</path>
+                    <name_length>16</name_length>
+                    <remove_factor>0.5</remove_factor>
+                </create>
+                <set>
+                    <path><tagged>nodes</tagged></path>
+                    <data><random_string><size>32</size></random_string></data>
+                </set>
             </multi>
         </requests>
     </generator>
@@ -272,7 +293,7 @@ def keeper_command(port, command):
 
 def trace_keeper(binary, workdir, ports):
     """`clickhouse keeper` with one node: the startup, a short load of reads, writes, lists and multi requests from
-    `keeper-bench`, and the shutdown."""
+    `keeper-bench` over plain and compressed sessions, and the shutdown."""
     root = os.path.join(workdir, "keeper")
     os.makedirs(root)
     port, raft_port = ports
@@ -295,8 +316,10 @@ def trace_keeper(binary, workdir, ports):
         <server_id>1</server_id>
         <log_storage_path>{log_storage_path}</log_storage_path>
         <snapshot_storage_path>{root}/coordination/snapshots</snapshot_storage_path>
+        <digest_enabled>true</digest_enabled>
         <coordination_settings>
             <force_sync>false</force_sync>
+            <use_xid_64>true</use_xid_64>
             <heart_beat_interval_ms>0</heart_beat_interval_ms>
             <election_timeout_lower_bound_ms>0</election_timeout_lower_bound_ms>
             <election_timeout_upper_bound_ms>0</election_timeout_upper_bound_ms>
