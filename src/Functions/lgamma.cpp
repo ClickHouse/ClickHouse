@@ -49,7 +49,20 @@ struct LGammaImpl
         static constexpr Float64 w6 = -1.63092934096575273989e-03;
 
         static constexpr size_t block_size = 256;
+        static_assert(block_size <= 256, "row numbers in a block are stored as UInt8");
         Float64 results[block_size];
+        Float64 args[block_size];
+        Float64 other_args[block_size];
+        UInt8 rows_of_args[block_size];
+        UInt8 rows_of_other_args[block_size];
+
+        auto stirling = [](Float64 x, Float64 log_x)
+        {
+            const Float64 z = 1.0 / x;
+            const Float64 y = z * z;
+            const Float64 w = w0 + z * (w1 + y * (w2 + y * (w3 + y * (w4 + y * (w5 + y * w6)))));
+            return (x - 0.5) * (log_x - 1.0) + w;
+        };
 
         for (size_t begin = 0; begin < size; begin += block_size)
         {
@@ -59,7 +72,8 @@ struct LGammaImpl
             for (size_t i = 0; i < rows; ++i)
                 num_args += isStirlingArgument(static_cast<Float64>(src[begin + i]));
 
-            if (num_args != rows)
+            /// With less than a third of the arguments in the range, splitting the block costs more than the formula saves.
+            if (num_args * 3 < rows)
             {
 #pragma clang loop unroll(disable)
                 for (size_t i = 0; i < rows; ++i)
@@ -67,21 +81,48 @@ struct LGammaImpl
                 continue;
             }
 
-            /// `src` and `dst` can be the same array, so `dst` is written only after the block is read.
+            if (num_args == rows)
+            {
+                /// `src` and `dst` can be the same array, so `dst` is written only after the block is read.
 #pragma clang loop unroll(disable)
-            for (size_t i = 0; i < rows; ++i)
-                results[i] = std::log(static_cast<Float64>(src[begin + i]));
+                for (size_t i = 0; i < rows; ++i)
+                    results[i] = std::log(static_cast<Float64>(src[begin + i]));
 
+                for (size_t i = 0; i < rows; ++i)
+                    results[i] = stirling(static_cast<Float64>(src[begin + i]), results[i]);
+
+                memcpy(&dst[begin], results, rows * sizeof(Float64));
+                continue;
+            }
+
+            /// Split the block. As above, all of it is read before `dst` is written.
+            num_args = 0;
+            size_t num_other_args = 0;
             for (size_t i = 0; i < rows; ++i)
             {
                 const Float64 x = static_cast<Float64>(src[begin + i]);
-                const Float64 z = 1.0 / x;
-                const Float64 y = z * z;
-                const Float64 w = w0 + z * (w1 + y * (w2 + y * (w3 + y * (w4 + y * (w5 + y * w6)))));
-                results[i] = (x - 0.5) * (results[i] - 1.0) + w;
+                const bool is_stirling_argument = isStirlingArgument(x);
+                args[num_args] = x;
+                rows_of_args[num_args] = static_cast<UInt8>(i);
+                num_args += is_stirling_argument;
+                other_args[num_other_args] = x;
+                rows_of_other_args[num_other_args] = static_cast<UInt8>(i);
+                num_other_args += !is_stirling_argument;
             }
 
-            memcpy(&dst[begin], results, rows * sizeof(Float64));
+#pragma clang loop unroll(disable)
+            for (size_t j = 0; j < num_other_args; ++j)
+                dst[begin + rows_of_other_args[j]] = lgamma_wrapper(other_args[j]);
+
+#pragma clang loop unroll(disable)
+            for (size_t j = 0; j < num_args; ++j)
+                results[j] = std::log(args[j]);
+
+            for (size_t j = 0; j < num_args; ++j)
+                results[j] = stirling(args[j], results[j]);
+
+            for (size_t j = 0; j < num_args; ++j)
+                dst[begin + rows_of_args[j]] = results[j];
         }
     }
 };
