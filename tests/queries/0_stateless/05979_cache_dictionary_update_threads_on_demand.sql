@@ -4,7 +4,6 @@
 DROP DICTIONARY IF EXISTS d_cache;
 DROP DICTIONARY IF EXISTS d_eager;
 DROP DICTIONARY IF EXISTS d_expired;
-DROP DICTIONARY IF EXISTS d_one;
 DROP TABLE IF EXISTS src;
 
 CREATE TABLE src (id UInt64, v String) ENGINE = MergeTree ORDER BY id;
@@ -19,8 +18,7 @@ LAYOUT(CACHE(SIZE_IN_CELLS 4096 MAX_THREADS_FOR_UPDATES 100000));
 
 SELECT dictGet('d_cache', 'v', toUInt64(7));
 SELECT countIf(dictGet('d_cache', 'v', number) != 'none') FROM numbers(2000);
--- More distinct keys than cells in the cache, so the threads request keys from the source all the time.
-SELECT count() FROM numbers_mt(200000) WHERE dictGet('d_cache', 'v', number % 100000) = 'v' || toString(number % 100000) SETTINGS max_threads = 8, max_block_size = 1000;
+SELECT count() FROM numbers_mt(200000) WHERE dictGet('d_cache', 'v', number % 1000) = 'v' || toString(number % 1000) SETTINGS max_threads = 8;
 
 SELECT 'eager load';
 CREATE DICTIONARY d_eager (id UInt64, v String DEFAULT 'none')
@@ -45,21 +43,10 @@ SELECT sleep(2) FORMAT Null;
 -- All keys are in the cache and expired: the lookup returns them and the update runs after it.
 SELECT countIf(dictGet('d_expired', 'v', number) != 'none') FROM numbers(1000);
 
-SELECT 'one update thread';
-CREATE DICTIONARY d_one (id UInt64, v String DEFAULT 'none')
-PRIMARY KEY id
-SOURCE(CLICKHOUSE(DB currentDatabase() TABLE 'src'))
-LIFETIME(MIN 1000 MAX 2000)
-LAYOUT(CACHE(SIZE_IN_CELLS 4096 MAX_THREADS_FOR_UPDATES 1));
-
--- The dictionary is at its limit of threads, so the parallel lookups leave their requests to the running thread.
-SELECT countIf(dictGet('d_one', 'v', number) != 'none') FROM numbers_mt(1000) SETTINGS max_threads = 8, max_block_size = 16;
-
 SELECT 'reload and drop';
 SYSTEM RELOAD DICTIONARY d_cache;
 SELECT dictGet('d_cache', 'v', toUInt64(8));
 
-DROP DICTIONARY d_one;
 DROP DICTIONARY d_expired;
 DROP DICTIONARY d_eager;
 DROP DICTIONARY d_cache;

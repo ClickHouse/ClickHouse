@@ -33,7 +33,7 @@ public:
             return;
 
         auto * function_node = node->as<FunctionNode>();
-        if (!function_node || !function_node->isAggregationCall() || (function_node->getFunctionName() != "count" && function_node->getFunctionName() != "sum"))
+        if (!function_node || !function_node->isAggregateFunction() || (function_node->getFunctionName() != "count" && function_node->getFunctionName() != "sum"))
             return;
 
         if (function_node->getArguments().getNodes().size() != 1)
@@ -49,15 +49,16 @@ public:
         if (!first_argument_constant_node)
             return;
 
-        /// The column, not a `Field`: a constant argument of `count` can be too large to be a `Field`.
-        if (function_node->getFunctionName() == "count" && !first_argument_constant_node->getColumn()->isNullAt(0))
+        const auto & first_argument_constant_literal = first_argument_constant_node->getValue();
+
+        if (function_node->getFunctionName() == "count" && !first_argument_constant_literal.isNull())
         {
             function_node->getArguments().getNodes().clear();
             resolveAggregateFunctionNodeByName(*function_node, "count");
         }
         else if (function_node->getFunctionName() == "sum" &&
-            first_argument_constant_node->getValue().getType() == Field::Types::UInt64 &&
-            first_argument_constant_node->getValue().safeGet<UInt64>() == 1)
+            first_argument_constant_literal.getType() == Field::Types::UInt64 &&
+            first_argument_constant_literal.safeGet<UInt64>() == 1)
         {
             function_node->getArguments().getNodes().clear();
             resolveAggregateFunctionNodeByName(*function_node, "count");

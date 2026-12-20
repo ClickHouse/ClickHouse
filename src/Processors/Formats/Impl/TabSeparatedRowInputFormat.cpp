@@ -87,6 +87,11 @@ TabSeparatedFormatReader::TabSeparatedFormatReader(PeekableReadBuffer & in_, con
 {
 }
 
+void TabSeparatedFormatReader::skipFieldDelimiter()
+{
+    assertChar('\t', *buf);
+}
+
 void TabSeparatedFormatReader::skipRowEndDelimiter()
 {
     if (buf->eof())
@@ -144,9 +149,9 @@ void TabSeparatedFormatReader::skipHeaderRow()
 }
 
 template <bool is_header_row>
-VectorWithMemoryTracking<String> TabSeparatedFormatReader::readRowImpl()
+std::vector<String> TabSeparatedFormatReader::readRowImpl()
 {
-    VectorWithMemoryTracking<String> fields;
+    std::vector<String> fields;
     do
     {
         fields.push_back(readFieldIntoString<is_header_row>());
@@ -157,29 +162,19 @@ VectorWithMemoryTracking<String> TabSeparatedFormatReader::readRowImpl()
     return fields;
 }
 
-void TabSeparatedFormatReader::setDataTypes(const DataTypes & types)
-{
-    null_as_default_for_field.resize(types.size());
-    for (size_t i = 0; i != types.size(); ++i)
-        null_as_default_for_field[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i]);
-}
-
 bool TabSeparatedFormatReader::readField(IColumn & column, const DataTypePtr & type,
-    const SerializationPtr & serialization, bool /*is_last_file_column*/, const String & /*column_name*/, size_t column_index)
+    const SerializationPtr & serialization, bool is_last_file_column, const String & /*column_name*/, size_t /*column_index*/)
 {
-    /// A field is empty if it is followed by the field delimiter or the end of the row.
-    /// The row can end before the last file column with `input_format_tsv_allow_variable_number_of_columns`.
-    const bool is_empty_field = buf->eof() || *buf->position() == '\t' || *buf->position() == '\n'
-        || (format_settings.tsv.crlf_end_of_line_input && *buf->position() == '\r' && isCRAtEndOfRow(*buf));
+    const bool at_delimiter = !is_last_file_column && !buf->eof() && *buf->position() == '\t';
+    const bool at_last_column_line_end = is_last_file_column && (buf->eof() || *buf->position() == '\n' || (format_settings.tsv.crlf_end_of_line_input && *buf->position() == '\r'));
 
-    if (format_settings.tsv.empty_as_default && is_empty_field)
+    if (format_settings.tsv.empty_as_default && (at_delimiter || at_last_column_line_end))
     {
-        type->insertDefaultInto(column);
+        column.insertDefault();
         return false;
     }
 
-    chassert(column_index < null_as_default_for_field.size());
-    const bool as_nullable = null_as_default_for_field[column_index];
+    bool as_nullable = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type);
 
     if (is_raw)
     {
@@ -309,7 +304,6 @@ void TabSeparatedFormatReader::setReadBuffer(ReadBuffer & in_)
 {
     buf = assert_cast<PeekableReadBuffer *>(&in_);
     FormatWithNamesAndTypesReader::setReadBuffer(*buf);
-    first_row = true;
 }
 
 bool TabSeparatedFormatReader::checkForSuffix()
@@ -373,7 +367,7 @@ void TabSeparatedFormatReader::skipRow()
 
 bool TabSeparatedFormatReader::checkForEndOfRow()
 {
-    return buf->eof() || *buf->position() == '\n' || (format_settings.tsv.crlf_end_of_line_input && *buf->position() == '\r' && isCRAtEndOfRow(*buf));
+    return buf->eof() || *buf->position() == '\n' || (format_settings.tsv.crlf_end_of_line_input && *buf->position() == '\r');
 }
 
 TabSeparatedSchemaReader::TabSeparatedSchemaReader(
@@ -391,7 +385,7 @@ TabSeparatedSchemaReader::TabSeparatedSchemaReader(
 {
 }
 
-std::optional<std::pair<VectorWithMemoryTracking<String>, DataTypes>> TabSeparatedSchemaReader::readRowAndGetFieldsAndDataTypes()
+std::optional<std::pair<std::vector<String>, DataTypes>> TabSeparatedSchemaReader::readRowAndGetFieldsAndDataTypes()
 {
     if (buf.eof())
         return {};
@@ -423,7 +417,7 @@ void registerInputFormatTabSeparated(FormatFactory & factory)
                 const FormatSettings & settings)
             {
                 return std::make_shared<TabSeparatedRowInputFormat>(std::make_shared<const Block>(sample), buf, std::move(params), with_names, with_types, is_raw, settings);
-            }, /*supports_reset_parser=*/ true);
+            });
         };
 
         registerWithNamesAndTypes(is_raw ? "TabSeparatedRaw" : "TabSeparated", register_func);
@@ -1102,12 +1096,6 @@ void registerTSVSchemaReader(FormatFactory & factory)
                 String result = getAdditionalFormatInfoByEscapingRule(
                     settings, is_raw ? FormatSettings::EscapingRule::Raw : FormatSettings::EscapingRule::Escaped);
                 result += fmt::format(", skip_first_lines={}", settings.tsv.skip_first_lines);
-                /// These decide how the text is split into rows, so they change the schema, the row count, or whether the file can be read at all.
-                result += fmt::format(
-                    ", crlf_end_of_line_input={}, allow_variable_number_of_columns={}, skip_trailing_empty_lines={}",
-                    settings.tsv.crlf_end_of_line_input,
-                    settings.tsv.allow_variable_number_of_columns,
-                    settings.tsv.skip_trailing_empty_lines);
                 if (!with_names)
                     result += fmt::format(
                         ", column_names_for_schema_inference={}, try_detect_header={}",
@@ -1115,8 +1103,6 @@ void registerTSVSchemaReader(FormatFactory & factory)
                         settings.tsv.try_detect_header);
                 return result;
             });
-            if (!with_names && !with_types)
-                factory.registerNumRowsDependOnColumnNamesChecker(format_name, [](const FormatSettings & settings) { return settings.tsv.try_detect_header; });
         };
 
         registerWithNamesAndTypes(is_raw ? "TabSeparatedRaw" : "TabSeparated", register_func);

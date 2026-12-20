@@ -41,8 +41,7 @@ bool LimitReadBuffer::nextImpl()
         return false;
     }
 
-    setWorkingBuffer(
-        in->buffer().subrange(in->position(), in->position() + std::min(in->available(), settings.read_no_more - bytes)), 0);
+    BufferBase::set(in->position(), std::min(in->available(), getEffectiveBufferSize() - bytes), 0);
 
     return true;
 }
@@ -56,7 +55,7 @@ LimitReadBuffer::LimitReadBuffer(ReadBuffer & in_, Settings settings_)
     chassert(in);
     chassert(settings.read_no_less <= settings.read_no_more);
 
-    setWorkingBuffer(in->buffer().subrange(in->position(), in->position() + std::min(in->available(), settings.read_no_more)), 0);
+    BufferBase::set(in->position(), std::min(in->available(), getEffectiveBufferSize()), 0);
 }
 
 
@@ -81,9 +80,16 @@ bool LimitReadBuffer::poll(size_t timeout_microseconds)
 
     in->position() = position();
 
-    if (!settings.expect_eof && bytes + offset() >= settings.read_no_more)
+    if (bytes >= getEffectiveBufferSize())
         return true;
 
     return in->poll(timeout_microseconds);
+}
+
+size_t LimitReadBuffer::getEffectiveBufferSize() const
+{
+    if (settings.read_no_less)
+        return settings.read_no_less;
+    return settings.read_no_more;
 }
 }

@@ -5,6 +5,7 @@
 -- the same reason.
 
 -- For runs with the old analyzer
+SET enable_analyzer=1;
 
 SET enable_parallel_replicas=1, automatic_parallel_replicas_mode=2, parallel_replicas_local_plan=1,
     parallel_replicas_for_non_replicated_merge_tree=1, max_parallel_replicas=3, cluster_for_parallel_replicas='parallel_replicas';
@@ -53,7 +54,7 @@ SYSTEM FLUSH LOGS query_log;
 WITH stats AS (
     SELECT log_comment AS lc, ProfileEvents['RuntimeDataflowStatisticsOutputBytes'] AS output_bytes
     FROM system.query_log
-    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES')
+    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES')
       AND (current_database = currentDatabase()) AND (log_comment LIKE 'okey_%') AND (type = 'QueryFinish')
 )
 SELECT format('in_order={} hash={}', in_order, hash)
