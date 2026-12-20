@@ -23,6 +23,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/logger_useful.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfileEventsScope.h>
@@ -495,7 +496,7 @@ void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr
             });
             auto profile_events_scope = std::make_unique<ProfileEventsScope>(&partition.part_counters);
 
-            std::set<std::string> parts_to_wait_for_quorum;
+            MapWithMemoryTracking<std::string, bool> parts_to_wait_for_quorum;
             bool has_unresolved_quorum_conflict = false;
 
             size_t retry_times = 0;
@@ -515,12 +516,12 @@ void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr
                 if (isQuorumEnabled())
                 {
                     if (conflicts.empty())
-                        parts_to_wait_for_quorum.insert(partition.temp_part->part->name);
+                        parts_to_wait_for_quorum.emplace(partition.temp_part->part->name, false);
                     else
                     {
                         for (const auto & hash : conflicts)
                             if (hash.hasConflictPartName())
-                                parts_to_wait_for_quorum.insert(hash.getConflictPartName());
+                                parts_to_wait_for_quorum.emplace(hash.getConflictPartName(), true);
                             else
                                 has_unresolved_quorum_conflict = true;
                     }
@@ -635,8 +636,8 @@ void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr
                         "Unknown quorum status. A block was deduplicated against a part whose deduplication hash was removed in "
                         "the meantime, so its quorum cannot be verified. Retry the insert");
 
-                for (const auto & part : parts_to_wait_for_quorum)
-                    resolveQuorum(zookeeper, part);
+                for (const auto & [part, deduplicated] : parts_to_wait_for_quorum)
+                    resolveQuorum(zookeeper, part, deduplicated);
             }
         }
 
@@ -1539,7 +1540,7 @@ bool ReplicatedMergeTreeSink::isQuorumEnabled() const
     return !required_quorum_size.has_value() || required_quorum_size.value() > 1;
 }
 
-void ReplicatedMergeTreeSink::resolveQuorum(const ZooKeeperWithFaultInjectionPtr & zookeeper, std::string actual_part_name)
+void ReplicatedMergeTreeSink::resolveQuorum(const ZooKeeperWithFaultInjectionPtr & zookeeper, std::string actual_part_name, bool deduplicated)
 {
     if (actual_part_name.empty())
         return;
@@ -1579,6 +1580,12 @@ void ReplicatedMergeTreeSink::resolveQuorum(const ZooKeeperWithFaultInjectionPtr
     quorum_retries_ctl.retryLoop([&]()
     {
         zookeeper->setKeeper(storage.getZooKeeper());
+        if (deduplicated)
+        {
+            quorum_info.status_path = zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "parallel", actual_part_name);
+            if (!zookeeper->exists(quorum_info.status_path))
+                quorum_info.status_path = zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "status");
+        }
         waitForQuorum(
             zookeeper,
             actual_part_name,

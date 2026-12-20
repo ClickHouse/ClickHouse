@@ -127,7 +127,7 @@ protected:
     size_t getQuorumSize(size_t total_replicas) const;
     bool isQuorumEnabled() const;
     String quorumLogMessage() const; /// Used in logs for debug purposes
-    void resolveQuorum(const ZooKeeperWithFaultInjectionPtr & zookeeper, std::string actual_part_name);
+    void resolveQuorum(const ZooKeeperWithFaultInjectionPtr & zookeeper, std::string actual_part_name, bool deduplicated);
     /// Wait for quorum to be satisfied on path (quorum_path) form part (part_name)
     /// Also checks that replica still alive.
     void waitForQuorum(
