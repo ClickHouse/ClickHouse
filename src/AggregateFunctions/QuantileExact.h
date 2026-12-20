@@ -48,11 +48,11 @@ static inline Float64 quantileExactInterpolate(const Value & a, const Value & b,
 
 
 /// Whether a previous selection on the same state left the range partitioned around `nth` or `nth - 1`, judged by up
-/// to 8 samples on each side. The last element, where a running window frame appends, is not sampled.
+/// to 4 samples on each side. The last element, where a running window frame appends, is not sampled.
 template <typename T, typename Less>
 bool quantileExactLooksPartitioned(const T * first, const T * nth, const T * last, Less & less)
 {
-    static constexpr size_t max_samples = 8;
+    static constexpr size_t max_samples = 4;
     const size_t index = static_cast<size_t>(nth - first);
     const size_t left_size = std::max<size_t>(index, 1);
     const size_t right_size = static_cast<size_t>(last - nth) - 2;
@@ -75,8 +75,140 @@ bool quantileExactLooksPartitioned(const T * first, const T * nth, const T * las
     return index >= 1 && !less(nth[-1], max_left) && !less(min_right, nth[-1]);
 }
 
+/// Moves the `last - nth` greatest values (at most 8) to [nth, last), the least of them to `nth`. One pass over
+/// [first, nth) only records the candidates, and at most 8 values move at the end.
+template <typename T, typename Less>
+void quantileExactSelectGreatest(T * first, T * nth, T * last, Less & less)
+{
+    static constexpr size_t max_count = 8;
+    const size_t count = static_cast<size_t>(last - nth);
+    T * candidates[max_count];
+    for (size_t i = 0; i < count; ++i)
+        candidates[i] = nth + i;
+
+    auto find_least = [&]
+    {
+        size_t least = 0;
+        for (size_t i = 1; i < count; ++i)
+            if (less(*candidates[i], *candidates[least]))
+                least = i;
+        return least;
+    };
+
+    size_t least = find_least();
+    T * threshold = candidates[least];
+    bool replaced = false;
+    auto visit = [&](T * it)
+    {
+        if (less(*threshold, *it))
+        {
+            candidates[least] = it;
+            least = find_least();
+            threshold = candidates[least];
+            replaced = true;
+        }
+    };
+
+    if (first != nth)
+    {
+        if (less(*first, nth[-1]))
+            for (T * it = nth; it != first;)
+                visit(--it);
+        else
+            for (T * it = first; it != nth; ++it)
+                visit(it);
+    }
+
+    if (replaced)
+    {
+        UInt32 occupied = 0;
+        for (size_t i = 0; i < count; ++i)
+            if (candidates[i] >= nth)
+                occupied |= 1u << (candidates[i] - nth);
+
+        size_t free_slot = 0;
+        for (size_t i = 0; i < count; ++i)
+        {
+            if (candidates[i] >= nth)
+                continue;
+            while (occupied & (1u << free_slot))
+                ++free_slot;
+            std::swap(*candidates[i], nth[free_slot]);
+            candidates[i] = nth + free_slot;
+            occupied |= 1u << free_slot;
+        }
+    }
+    std::swap(*nth, *candidates[least]);
+}
+
+/// The same for the `nth - first + 1` least values (at most 8): the greatest of them goes to `nth`.
+template <typename T, typename Less>
+void quantileExactSelectLeast(T * first, T * nth, T * last, Less & less)
+{
+    static constexpr size_t max_count = 8;
+    const size_t count = static_cast<size_t>(nth - first) + 1;
+    T * candidates[max_count];
+    for (size_t i = 0; i < count; ++i)
+        candidates[i] = first + i;
+
+    auto find_greatest = [&]
+    {
+        size_t greatest = 0;
+        for (size_t i = 1; i < count; ++i)
+            if (less(*candidates[greatest], *candidates[i]))
+                greatest = i;
+        return greatest;
+    };
+
+    size_t greatest = find_greatest();
+    T * threshold = candidates[greatest];
+    bool replaced = false;
+    auto visit = [&](T * it)
+    {
+        if (less(*it, *threshold))
+        {
+            candidates[greatest] = it;
+            greatest = find_greatest();
+            threshold = candidates[greatest];
+            replaced = true;
+        }
+    };
+
+    if (nth + 1 != last)
+    {
+        if (less(nth[1], last[-1]))
+            for (T * it = nth + 1; it != last; ++it)
+                visit(it);
+        else
+            for (T * it = last; it != nth + 1;)
+                visit(--it);
+    }
+
+    if (replaced)
+    {
+        UInt32 occupied = 0;
+        for (size_t i = 0; i < count; ++i)
+            if (candidates[i] <= nth)
+                occupied |= 1u << (candidates[i] - first);
+
+        size_t free_slot = 0;
+        for (size_t i = 0; i < count; ++i)
+        {
+            if (candidates[i] <= nth)
+                continue;
+            while (occupied & (1u << free_slot))
+                ++free_slot;
+            std::swap(*candidates[i], first[free_slot]);
+            candidates[i] = first + free_slot;
+            occupied |= 1u << free_slot;
+        }
+    }
+    std::swap(*nth, *candidates[greatest]);
+}
+
 /// Same result as `::nth_element`. Unordered ranges of up to 4096 values use `ipnsort::try_select`, whose partition
 /// does not branch on the values; outer targets and ranges that look nearly ordered or partitioned keep Floyd-Rivest.
+/// A target among the 8 greatest or least values of a range of up to 600 takes one pass over the range.
 template <typename T>
 void quantileExactNthElementImpl(T * first, T * nth, T * last)
 {
@@ -96,7 +228,21 @@ void quantileExactNthElementImpl(T * first, T * nth, T * last)
         return;
     }
 
-    if (len >= 17 && index <= len / 2 && quantileExactLooksPartitioned(first, nth, last, less))
+    static constexpr size_t max_extreme_rank = 8;
+    if (len - index <= max_extreme_rank)
+    {
+        quantileExactSelectGreatest(first, nth, last, less);
+        return;
+    }
+
+    if (index < max_extreme_rank)
+    {
+        quantileExactSelectLeast(first, nth, last, less);
+        return;
+    }
+
+    const bool partition_checked = len >= 17 && index <= len / 2;
+    if (partition_checked && quantileExactLooksPartitioned(first, nth, last, less))
     {
         ::nth_element(first, nth, last);
         return;
@@ -128,7 +274,8 @@ void quantileExactNthElementImpl(T * first, T * nth, T * last)
     }
     else
     {
-        if (std::is_sorted(first, last, less))
+        /// A sorted range passes the partition check.
+        if (!partition_checked && std::is_sorted(first, last, less))
             return;
 
         if (std::is_sorted(first, last, greater))
