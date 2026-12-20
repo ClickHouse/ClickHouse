@@ -42,6 +42,7 @@
 #cmakedefine01 USE_ORC
 #cmakedefine01 USE_ARROW
 #cmakedefine01 USE_PROTOBUF
+#cmakedefine01 USE_SUBSTRAIT
 #cmakedefine01 USE_MSGPACK
 #cmakedefine01 USE_ICU
 #cmakedefine01 USE_MYSQL
@@ -69,7 +70,6 @@
 #cmakedefine01 USE_VORTEX
 #cmakedefine01 USE_PCO
 #cmakedefine01 USE_MISA77
-#cmakedefine01 USE_ULID
 #cmakedefine01 USE_LIBFIU
 #cmakedefine01 USE_LIBARCHIVE
 #cmakedefine01 USE_POCKETFFT

@@ -338,12 +338,26 @@ COLLECTIONS = {
         ],
         100,
     ),
+    # BSON dates are milliseconds since the epoch: 2020-01-01 00:00:00.123, 1969-12-31 23:59:58.5,
+    # and 2290-01-01, which does not fit into DateTime64(9).
+    "dates": (
+        [
+            {
+                "x": DateTime(1577836800123),
+                "n": DateTime(-1500),
+                "a": [DateTime(1577836800123), None, DateTime(-1500)],
+                "nested": [[DateTime(1577836800123)], []],
+                "far": DateTime(10098259200000),
+            }
+        ],
+        100,
+    ),
     "numbers": ([{"x": i, "s": f"row {i}"} for i in range(10)], 3),
     "empty": ([], 100),
     # A number that no integer type can hold.
     "out_of_range": ([{"x": 1e300}], 100),
     # A datetime with milliseconds, as a value and in an array.
-    "dates": ([{"dt": DateTime(1704067200123), "a": [DateTime(1704067200123)]}], 100),
+    "dates_ms": ([{"dt": DateTime(1704067200123), "a": [DateTime(1704067200123)]}], 100),
     # Three batches of 8 MB each. The documents share the string, so that the fixture takes no memory.
     "large_batches": ([{"x": i, "padding": PADDING} for i in range(24)], 8),
     # Numbers that only the wide integer types can hold.

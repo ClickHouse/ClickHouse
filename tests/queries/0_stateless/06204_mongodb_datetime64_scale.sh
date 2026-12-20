@@ -23,6 +23,6 @@ PORT=$(head -n1 "$WORK_DIR/ports")
 
 for scale in 0 3 6 9; do
     $CLICKHOUSE_LOCAL -q "
-        SELECT dt, a FROM mongodb('127.0.0.1:$PORT', 'db', 'dates', '', '',
+        SELECT dt, a FROM mongodb('127.0.0.1:$PORT', 'db', 'dates_ms', '', '',
             'dt DateTime64($scale, ''UTC''), a Array(DateTime64($scale, ''UTC''))')"
 done
