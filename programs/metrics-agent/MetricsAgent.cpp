@@ -16,10 +16,10 @@
 
 #include <Poco/ConsoleChannel.h>
 #include <Poco/Logger.h>
+#include <Poco/Net/HTTPClientBody.h>
 #include <Poco/Net/HTTPClientSession.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
-#include <Poco/StreamCopier.h>
 #include <Poco/URI.h>
 
 #include "config.h"
@@ -428,16 +428,17 @@ private:
 
         auto & http = getSession();
         Stopwatch watch;
-        http.sendRequest(request).write(compressed.data(), static_cast<std::streamsize>(compressed.size()));
+        Poco::Net::HTTPRequestBodyWriter request_body(http, http.sendRequestHeaders(request));
+        request_body.write(compressed.data(), compressed.size());
+        request_body.finish();
 
         Poco::Net::HTTPResponse response;
-        auto & response_body = http.receiveResponse(response);
+        Poco::Net::HTTPResponseBodyReader response_body(http, http.receiveResponseHeaders(response));
         std::string body;
-        Poco::StreamCopier::copyToString(response_body, body);
-        /// A premature end of a chunked or fixed-length body is reported by the stream state, not by an exception.
-        if (response_body.bad())
-            throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER,
-                "The response from the server is incomplete (HTTP {}): {}", static_cast<int>(response.getStatus()), body);
+        /// A premature end of a chunked or fixed-length body is an exception of the reader.
+        char buffer[8192];
+        while (size_t size = response_body.read(buffer, sizeof(buffer)))
+            body.append(buffer, size);
 
         if (response.getStatus() != Poco::Net::HTTPResponse::HTTP_OK)
             throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER,
