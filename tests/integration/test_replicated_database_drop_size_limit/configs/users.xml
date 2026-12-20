@@ -1,0 +1,24 @@
+<clickhouse>
+    <profiles>
+        <default>
+            <constraints>
+                <max_table_size_to_drop>
+                    <max>1000</max>
+                </max_table_size_to_drop>
+            </constraints>
+        </default>
+        <admin>
+            <max_table_size_to_drop>1000000000</max_table_size_to_drop>
+        </admin>
+    </profiles>
+    <users>
+        <admin>
+            <password></password>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>admin</profile>
+            <quota>default</quota>
+        </admin>
+    </users>
+</clickhouse>

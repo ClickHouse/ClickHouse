@@ -16050,6 +16050,10 @@ void MergeTreeData::checkTableSizeBelowDropLimit(ContextPtr query_context) const
     if (!supportsReplication() && isStaticStorage())
         return;
 
+    /// A replica replaying a `Replicated` database query follows the initiator, which checked the size.
+    if (isSecondaryDDLReplay(query_context) && !query_context->isRecoveryFromStoredMetadata())
+        return;
+
     auto table_id = getStorageID();
 
     const auto & query_settings = query_context->getSettingsRef();
