@@ -13,48 +13,13 @@
 
 
 #include "Poco/RotateStrategy.h"
-#include "Poco/FileDescriptor.h"
+#include "Poco/FileStream.h"
 #include "Poco/DateTimeParser.h"
 #include "Poco/DateTimeFormatter.h"
 #include "Poco/DateTimeFormat.h"
-#include <cstring>
 
 
 namespace Poco {
-
-
-namespace
-{
-	std::string readFirstLine(const std::string& path, const std::string& prefix)
-		/// Returns the first line of the file, without the newline.
-		/// A line that does not start with the prefix is not read to its end:
-		/// what is returned of it does not start with the prefix either.
-	{
-		FileDescriptor file(path, FileDescriptor::MODE_READ);
-		std::string line;
-		char buffer[4096];
-		for (;;)
-		{
-			/// A failed read ends the line, like the end of the file.
-			Int64 n = file.read(buffer, sizeof(buffer));
-			if (n <= 0)
-				break;
-
-			const char* end = static_cast<const char*>(std::memchr(buffer, '\n', static_cast<std::size_t>(n)));
-			if (end)
-			{
-				line.append(buffer, static_cast<std::size_t>(end - buffer));
-				break;
-			}
-			line.append(buffer, static_cast<std::size_t>(n));
-
-			/// The rest of a line which is not the one that is looked for does not matter, and it can be long.
-			if (line.size() >= prefix.size() && line.compare(0, prefix.size(), prefix) != 0)
-				break;
-		}
-		return line;
-	}
-}
 
 
 //
@@ -99,7 +64,9 @@ bool RotateByIntervalStrategy::mustRotate(LogFile* pFile)
 	{
 		if (pFile->size() != 0)
 		{
-			std::string tag = readFirstLine(pFile->path(), ROTATE_TEXT);
+			Poco::FileInputStream istr(pFile->path());
+			std::string tag;
+			std::getline(istr, tag);
 			if (tag.compare(0, ROTATE_TEXT.size(), ROTATE_TEXT) == 0)
 			{
 				std::string timestamp(tag, ROTATE_TEXT.size());

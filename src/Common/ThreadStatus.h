@@ -41,7 +41,6 @@ class InternalTextLogsQueue;
 struct ViewRuntimeData;
 class QueryViewsLog;
 struct Settings;
-class QuerySecrets;
 enum class ThreadName : uint8_t;
 
 /// Apply memory-profiler / fault-injection / soft-limit related query settings to a `MemoryTracker`.
@@ -72,6 +71,8 @@ using ThrowIfQueryCanceledPredicate = std::function<void()>;
 class ThreadGroup;
 using ThreadGroupPtr = std::shared_ptr<ThreadGroup>;
 
+class MemorySpillScheduler;
+using MemorySpillSchedulerPtr = std::shared_ptr<MemorySpillScheduler>;
 
 class ThreadGroup
 {
@@ -106,6 +107,7 @@ public:
 
     const Int32 os_threads_nice_value;
 
+    MemorySpillSchedulerPtr memory_spill_scheduler;
     ProfileEvents::Counters performance_counters{VariableContext::Process};
     MemoryTracker memory_tracker{VariableContext::Process};
 
@@ -123,7 +125,7 @@ public:
         UInt64 normalized_query_hash = 0;
 
         /// The values the query text hides (`IAST::hasSecretParts`), hidden in the messages of the query too.
-        std::shared_ptr<const QuerySecrets> query_secrets;
+        std::shared_ptr<const Strings> query_secrets;
 
         // Since processors might be added on the fly within expand() function we use atomic_size_t.
         // These two fields are used for EXPLAIN PLAN / PIPELINE.
@@ -147,7 +149,7 @@ public:
     /// Mutation shared data
     void attachInternalTextLogsQueue(const InternalTextLogsQueuePtr & logs_queue, LogsLevel logs_level);
     void attachQueryForLog(const String & query_, UInt64 normalized_hash = 0);
-    void attachQuerySecrets(std::shared_ptr<const QuerySecrets> secrets);
+    void attachQuerySecrets(std::shared_ptr<const Strings> secrets);
     void attachInternalProfileEventsQueue(const InternalProfileEventsQueuePtr & profile_queue);
 
     /// When new query starts, new thread group is created for it, current thread becomes master thread of the query
@@ -289,13 +291,8 @@ protected:
     TimePoint thread_attach_time{};
 
     // CPU and Real time query profilers
-#if !defined(OS_WINDOWS)
-    /// The sampling profilers are POSIX-timer and signal based; see Common/QueryProfiler.h,
-    /// which is not built on Windows. A `unique_ptr` to an incomplete type cannot be destroyed,
-    /// so the members go with it rather than lingering as unusable nulls.
     std::unique_ptr<QueryProfilerReal> query_profiler_real;
     std::unique_ptr<QueryProfilerCPU> query_profiler_cpu;
-#endif
 
     /// Use ptr not to add extra dependencies in the header
     std::unique_ptr<RUsageCounters> last_rusage;
@@ -312,10 +309,10 @@ protected:
 private:
     explicit ThreadStatus(UInt64 thread_id_);
 
-public:
     /// Whether this ThreadStatus owns a dedicated OS thread (as opposed to a fiber).
     bool boundToOSThread() const { return thread_id != NO_OS_THREAD; }
 
+public:
     struct NoOSThreadTag {};
 
     ThreadStatus();
@@ -337,8 +334,6 @@ public:
     std::string_view getQueryId() const;
 
     ContextPtr tryGetQueryContext() const;
-    /// Whether the query context of the thread and `context` have the same owner. Locks neither.
-    [[nodiscard]] bool isQueryContext(const ContextWeakPtr & context) const;
     ContextPtr getGlobalContext() const;
 
     /// Attaches slave thread to existing thread group
@@ -364,7 +359,7 @@ public:
 
     /// Adds to the values that the messages of the query hide; see `SharedData::query_secrets`.
     void attachQuerySecrets(const Strings & secrets);
-    const std::shared_ptr<const QuerySecrets> & getQuerySecrets() const { return local_data.query_secrets; }
+    const std::shared_ptr<const Strings> & getQuerySecrets() const { return local_data.query_secrets; }
 
     bool isQueryCanceled() const;
 
@@ -438,11 +433,9 @@ private:
 
     void initPerformanceCounters();
 
-#if !defined(OS_WINDOWS)
     void initQueryProfiler();
 
     void finalizeQueryProfiler();
-#endif
 
     void logToQueryThreadLog(QueryThreadLog & thread_log, const String & current_database);
 

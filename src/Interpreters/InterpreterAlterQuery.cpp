@@ -5,7 +5,6 @@
 #include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/Common/SQLSecurityDefs.h>
-#include <Access/ContextAccess.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Access/User.h>
 #include <Backups/BackupsWorker.h>
@@ -21,7 +20,6 @@
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/Access/RowPolicyAlterColumns.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpandedASTBudget.h>
 #include <Interpreters/FunctionNameNormalizer.h>
@@ -55,15 +53,11 @@
 #include <Storages/ExecuteCommands.h>
 #include <Storages/StorageKeeperMap.h>
 #include <Storages/ColumnsDescription.h>
-#include <Storages/ConstraintsDescription.h>
 #include <Storages/IStorage.h>
-#include <Storages/IStreamingStorage.h>
 #include <Storages/StorageProxy.h>
-#include <Storages/StreamingSQLSecurity.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
-#include <Storages/getEffectiveRowPolicyFilter.h>
 
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
@@ -117,44 +111,6 @@ namespace ErrorCodes
 namespace
 {
 
-/// A `Replicated`-database host, or an `ON CLUSTER` host that does not run as the initiating user, applies
-/// the statement without the submitting user, so the checks that
-/// `AlterCommands::validate` makes of a `CHECK` constraint there do not see the user's access rights:
-/// `x IN table` would be accepted or rejected depending on whether `table` exists and is a `Set` table,
-/// even when the user may not see it. Run them here as the submitting user, before the statement is enqueued.
-void checkAddedConstraintPermissions(const ASTAlterQuery & alter, const String & database_name, const ContextPtr & context)
-{
-    for (const auto & child : alter.command_list->children)
-    {
-        const auto & command = child->as<const ASTAlterCommand &>();
-        if ((command.type != ASTAlterCommand::ADD_CONSTRAINT && command.type != ASTAlterCommand::MODIFY_CONSTRAINT)
-            || !command.constraint_decl)
-            continue;
-
-        /// On a copy with the default database added to the table identifiers, as the hosts do it.
-        ASTPtr constraint = command.constraint_decl->clone();
-        AddDefaultDatabaseVisitor visitor(context, database_name);
-        visitor.visit(constraint);
-        ConstraintsDescription::validateNoSubqueries({constraint}, context);
-    }
-}
-
-/// The hosts of a `Replicated` database and of `ON CLUSTER` do not have the temporary tables of the session,
-/// so a dependency on one is rejected here (see `AddDefaultDatabaseVisitor`), before the statement is handed over.
-void checkRefreshDependencies(const ASTAlterQuery & alter, const String & database_name, const ContextPtr & context)
-{
-    for (const auto & child : alter.command_list->children)
-    {
-        const auto & command = child->as<const ASTAlterCommand &>();
-        if (command.type != ASTAlterCommand::MODIFY_REFRESH || !command.refresh)
-            continue;
-
-        ASTPtr refresh = command.refresh->clone();
-        AddDefaultDatabaseVisitor visitor(context, database_name);
-        visitor.visit(refresh);
-    }
-}
-
 /// The storage analyzes the new query of `MODIFY QUERY` in `AlterCommands::apply`, which checks the access of
 /// the user to what the query reads: the view is going to read it without the user. But the statement may
 /// be applied by a host that works without the submitting user (a host of a `Replicated` database, or a host
@@ -200,8 +156,7 @@ void checkModifiedQueryPermissions(
         visitor.visit(select);
 
         SelectQueryDescription::getSelectQueryFromASTForMatView(select->clone(), refreshable, view_database_context);
-        InterpreterSelectQueryAnalyzer::getSampleBlock(
-            select, view_database_context, SelectQueryOptions().allowCompoundTableIdentifierQualification(false));
+        InterpreterSelectQueryAnalyzer::getSampleBlock(select, view_database_context);
     }
 }
 
@@ -243,8 +198,7 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
 
         if (command)
         {
-            /// `ON LOCAL GROUP` commands form runs of their own, as in `takeAlterCommands`.
-            if (!previous_is_metadata || (!commands.empty() && commands.back().on_local_group != command->on_local_group))
+            if (!previous_is_metadata)
                 ++metadata_segments;
             commands.emplace_back(std::move(*command));
         }
@@ -372,15 +326,6 @@ struct SegmentsHolder
 
         return std::get<SegmentType>(segments.back());
     }
-
-    /// `ON LOCAL GROUP` commands change the overrides of the replica group, not the table definition, so they form segments of their own.
-    AlterCommands & takeAlterCommands(bool on_local_group)
-    {
-        auto * last = segments.empty() ? nullptr : std::get_if<AlterCommands>(&segments.back());
-        if (!last || (!last->empty() && last->back().on_local_group != on_local_group))
-            return std::get<AlterCommands>(segments.emplace_back(AlterCommands{}));
-        return *last;
-    }
 };
 
 template <class CommandsType>
@@ -404,7 +349,7 @@ CommandSegments parseAlterCommandSegments(const ASTAlterQuery & alter, const Sto
         else if (auto alter_command = AlterCommand::parse(command_ast))
         {
             auto reset_command = alter_command->extractSettingsResets();
-            auto & alter_commands = segments_holder.takeAlterCommands(alter_command->on_local_group);
+            auto & alter_commands = segments_holder.take<AlterCommands>();
             /// The reset goes first, as it does inside one command, where the resets are applied
             /// before the changes: an engine which maps a compatibility name of a setting onto its
             /// canonical one can have both halves end up on the same setting, and then the change
@@ -586,10 +531,6 @@ std::optional<BlockIO> tryRewriteToLightweightUpdate(CommandSegments & segments,
     if (auto supports = table->supportsLightweightUpdate(); !supports)
         return throw_if_needed(supports.error().text);
 
-    const auto metadata_snapshot = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ true);
-    if (auto supports = MergeTreeData::supportsLightweightUpdateOfColumns(*metadata_snapshot, mutation_commands.getAllUpdatedColumns(), context); !supports)
-        return throw_if_needed(supports.error().text);
-
     LOG_DEBUG(getLogger("InterpreterAlterQuery"), "Will execute query '{}' as a lightweight update", query_ptr->formatForErrorMessage());
 
     BlockIO res;
@@ -624,24 +565,6 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
     BlockIO res;
     const auto & settings = context->getSettingsRef();
 
-    /// Whether `ON LOCAL GROUP` is supported does not depend on the other segments, so it is checked before any segment runs.
-    /// This way a statement that cannot succeed applies nothing.
-    for (const auto & segment : segments)
-    {
-        const auto * alter_commands = std::get_if<AlterCommands>(&segment);
-        if (!alter_commands || !alter_commands->anyOnLocalGroup())
-            continue;
-
-        alter_commands->validate(table, context);
-        if (DatabaseCatalog::instance().getDatabase(table->getStorageID().database_name)->getEngineName() != "Shared")
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`ON LOCAL GROUP` is only supported for tables in `Shared` databases");
-#if CLICKHOUSE_CLOUD
-        /// Without a group, the overrides would apply to every replica that has none, like a hidden definition change.
-        if (SharedDatabaseCatalog::instance().getReplicaGroupName().empty())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "`ON LOCAL GROUP` requires `replica_group_name` in the server config");
-#endif
-    }
-
     /// Each segment takes its own locks, a multi-segment ALTER is not atomic against concurrent DDL.
     for (auto & segment : segments)
     {
@@ -661,14 +584,6 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
                 metadata_cache->clear();
             auto metadata_snapshot = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
             alter_commands->validate(table, context);
-
-#if CLICKHOUSE_CLOUD
-            if (alter_commands->anyOnLocalGroup())
-            {
-                SharedDatabaseCatalog::instance().alterTableLocalGroupSettings(table, *alter_commands, alter_lock, context);
-                continue;
-            }
-#endif
 
             bool share_nested = true;
             if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
@@ -758,75 +673,6 @@ void checkNoRowPolicyForExport(const ASTAlterQuery & alter, const String & datab
     }
 }
 
-/// `ATTACH PARTITION ... FROM` and `REPLACE PARTITION ... FROM` copy the parts of another table, and
-/// `MOVE PARTITION ... TO TABLE` moves the parts of the table to another one. The parts are taken as they are stored,
-/// so the row policies of the table they come from do not filter the rows, and the user would read in the destination
-/// the rows that a row policy hides in the source. So the command is refused if a row policy restricts the source.
-/// `hosts_run_without_user` is for the initiator of an `ON CLUSTER` query whose hosts do not run it as the initiating user:
-/// then nobody but the initiator checks the row policies.
-void checkNoRowPolicyForPartitionSources(
-    const ASTAlterQuery & alter, const String & database, const ContextPtr & context, bool hosts_run_without_user)
-{
-    for (const auto & child : alter.command_list->children)
-    {
-        const auto & command = child->as<const ASTAlterCommand &>();
-
-        StorageID source = StorageID::createEmpty();
-        if (command.type == ASTAlterCommand::REPLACE_PARTITION)
-        {
-            /// The name is resolved as in `getRequiredAccessForCommand`.
-            source = StorageID{command.from_database, command.from_table};
-            if (command.from_database.empty())
-            {
-                if (auto temporary_id = context->tryResolveStorageID(source, Context::ResolveExternal))
-                    source = temporary_id;
-                else
-                    source.database_name = context->resolveDatabase(command.from_database);
-            }
-        }
-        else if (command.type == ASTAlterCommand::MOVE_PARTITION && command.move_destination_type == DataDestinationType::TABLE)
-        {
-            source = StorageID{database, alter.getTable()};
-        }
-        else
-        {
-            continue;
-        }
-
-        /// The table may be absent here: with `ON CLUSTER` it is not required on the initiator.
-        RowPolicyFilterPtr row_policy_filter;
-        if (auto storage = DatabaseCatalog::instance().tryGetTable(source, context))
-        {
-            row_policy_filter = getEffectiveRowPolicyFilter(*storage, context);
-        }
-        else
-        {
-            /// Which tables a table reads (an `Alias`, a `Merge` table), and so which row policies apply to its rows, is known
-            /// only where the table is. If a row policy restricts some rows for the user, and the hosts are not going
-            /// to check it as the user, nobody can tell that the parts have no such rows.
-            if (hosts_run_without_user && context->hasRestrictingRowPolicyFilter(RowPolicyFilterType::SELECT_FILTER))
-                throw Exception(
-                    ErrorCodes::UNKNOWN_TABLE,
-                    "Table {}.{} does not exist on the initiator. The other hosts do not run the query as the initiating user. "
-                    "So the initiator must check whether a row policy restricts for the user the rows of the table whose parts "
-                    "are taken to another table, and it cannot do it for a table that it does not have. Run the query on a host "
-                    "that has this table. Alternatively, let every host check the table as the initiating user. For that, "
-                    "enable the server setting distributed_ddl_use_initial_user_and_roles on every host, and set "
-                    "distributed_ddl_entry_format_version to at least {}",
-                    backQuoteIfNeed(source.database_name), backQuoteIfNeed(source.table_name), DDLLogEntry::INITIATOR_USER_VERSION);
-
-            row_policy_filter = context->getRowPolicyFilter(source.database_name, source.table_name, RowPolicyFilterType::SELECT_FILTER);
-        }
-
-        if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
-            throw Exception(
-                ErrorCodes::ACCESS_DENIED,
-                "Cannot take the parts of table {}.{} to another table because a row policy applies to it. "
-                "The parts are taken as they are stored, so their rows cannot be filtered",
-                backQuoteIfNeed(source.database_name), backQuoteIfNeed(source.table_name));
-    }
-}
-
 }
 
 InterpreterAlterQuery::InterpreterAlterQuery(const ASTPtr & query_ptr_, ContextMutablePtr context_) : WithMutableContext(context_), query_ptr(query_ptr_)
@@ -857,7 +703,9 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     for (auto & child : alter.command_list->children)
     {
         auto * command_ast = child->as<ASTAlterCommand>();
-        if (!command_ast->sql_security && command_ast->type == ASTAlterCommand::MODIFY_QUERY)
+        if (command_ast->sql_security)
+            InterpreterCreateQuery::processSQLSecurityOption(getContext(), command_ast->sql_security->as<ASTSQLSecurity &>());
+        else if (command_ast->type == ASTAlterCommand::MODIFY_QUERY)
             modify_query = command_ast->select->as<ASTSelectWithUnionQuery>();
     }
 
@@ -883,27 +731,6 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         /// Resolve once here so every branch below validates against the real structure instead of
         /// the columns-only metadata a lazily loaded table reports.
         table = resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(table_id, getContext()));
-    }
-
-    /// A streaming table refuses the clause before `processSQLSecurityOption` checks the grants of `NONE` and stores
-    /// an ephemeral definer. Without the table on this host, the hosts of `ON CLUSTER` refuse it. Not for a user who
-    /// can't alter the table, so that the error does not tell its engine.
-    const bool check_streaming_definer = table && StreamingSQLSecurity::parsesBackgroundDataAsDefiner(*table)
-        && (skip_access_check || getContext()->getAccess()->isGranted(getRequiredAccess(table)));
-
-    for (auto & child : alter.command_list->children)
-    {
-        auto * command_ast = child->as<ASTAlterCommand>();
-        if (!command_ast->sql_security)
-            continue;
-        auto & sql_security = command_ast->sql_security->as<ASTSQLSecurity &>();
-        if (check_streaming_definer)
-        {
-            StreamingSQLSecurity::throwIfEmptySecurityType(sql_security, table->getName());
-            if (auto streaming_table = castStorage<IStreamingStorage>(table, DeferredTable::Load))
-                streaming_table->checkDefinerNotFromNamedCollection(sql_security);
-        }
-        InterpreterCreateQuery::processSQLSecurityOption(getContext(), sql_security);
     }
 
     if (!alter.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
@@ -932,8 +759,6 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                 "on the initiator, so it must be run from a host that has the view",
                 backQuoteIfNeed(alter.getDatabase()), backQuoteIfNeed(alter.getTable()));
 
-        checkRefreshDependencies(alter, getContext()->resolveDatabase(alter.getDatabase()), getContext());
-
         DDLQueryOnClusterParams params;
         params.access_to_check = getRequiredAccess(table);
 
@@ -950,7 +775,6 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
             /// The hosts run the entry without the user, so the row policy is checked here before the entry is enqueued.
             checkNoRowPolicyForExport(captured_alter, default_database, context);
-            checkNoRowPolicyForPartitionSources(captured_alter, default_database, context, /*hosts_run_without_user=*/ throw_if_unresolved);
 
             /// `throw_if_unresolved` means the hosts do not run the query as this user.
             if (throw_if_unresolved)
@@ -964,10 +788,6 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                         rejectTextIndexTransformWithoutInitiatorUser(*declaration);
                 }
 
-                /// The hosts would validate an added `CHECK` constraint with full access, revealing whether
-                /// a table the user cannot see exists and is a `Set` table, so it is validated here as the user.
-                checkAddedConstraintPermissions(captured_alter, default_database, context);
-
                 /// The hosts would analyze the new query of a view with full access, so it is analyzed here as the user.
                 checkModifiedQueryPermissions(captured_alter, table, default_database, context);
             }
@@ -980,9 +800,6 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         getContext()->checkAccess(getRequiredAccess(table));
         checkNoRowPolicyForExport(alter, getContext()->resolveDatabase(alter.getDatabase()), getContext());
     }
-
-    /// Also when the caller has checked the access by itself (`CREATE OR REPLACE TABLE ... CLONE AS`).
-    checkNoRowPolicyForPartitionSources(alter, getContext()->resolveDatabase(alter.getDatabase()), getContext(), /*hosts_run_without_user=*/ false);
 
     if (!table_id)
         throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} does not exist", backQuoteIfNeed(alter.getDatabase()));
@@ -1010,19 +827,10 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
-        checkAddedConstraintPermissions(alter, table_id.database_name, getContext());
-        checkRefreshDependencies(alter, table_id.database_name, getContext());
-        /// The other replicas evaluate a partition value without the user, see `rejectPartitionValuesInReplicatedDatabase`.
-        rejectPartitionValuesInReplicatedDatabase(*query_ptr, table_id);
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
         guard->releaseTableLock();
-        /// The access check above covers the statement, but not what its execution resolves and evaluates after the entries
-        /// queued before it, e.g. the targets of an `Alias` or a partition value with a scalar subquery. So the replica the
-        /// query is submitted to executes its own copy as the user, and the other replicas execute only the entries that
-        /// succeeded there (see `QueryFlags::run_as_submitting_user`). An internal `ALTER` that skips the access check has
-        /// been authorized by its caller.
         return database->tryEnqueueReplicatedDDL(
-            query_ptr, getContext(), {.run_as_submitting_user = run_as_submitting_user || !skip_access_check}, std::move(guard));
+            query_ptr, getContext(), {.run_as_submitting_user = run_as_submitting_user}, std::move(guard));
     }
 
 #if CLICKHOUSE_CLOUD
@@ -1268,15 +1076,9 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
     for (const auto & child : alter.command_list->children)
     {
         const auto & command = child->as<ASTAlterCommand &>();
-        /// `ON LOCAL GROUP` on a view changes its refresh settings, which is what `MODIFY REFRESH` is granted for.
-        /// Only the settings commands can have it. Other commands with the flag keep their own access.
-        const bool is_settings_command = command.type == ASTAlterCommand::MODIFY_SETTING || command.type == ASTAlterCommand::RESET_SETTING;
-        if (is_settings_command && command.on_local_group && storage && storage->isView())
-            required_access.emplace_back(AccessType::ALTER_VIEW_MODIFY_REFRESH, alter.getDatabase(), alter.getTable());
-        else
-            required_access.append_range(getRequiredAccessForCommand(
-                command, alter.getDatabase(), alter.getTable(), row_exists_column_kind, context_for_source,
-                storage && alter.cluster.empty() ? storage->getName() : ""));
+        required_access.append_range(getRequiredAccessForCommand(
+            command, alter.getDatabase(), alter.getTable(), row_exists_column_kind, context_for_source,
+            storage && alter.cluster.empty() ? storage->getName() : ""));
 
         if (command.type == ASTAlterCommand::MODIFY_QUERY && !sql_security_is_being_replaced)
             addRequiredAccessForModifyQuerySQLSecurity(required_access, storage);
@@ -1567,8 +1369,7 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccessForCommand(
         }
         case ASTAlterCommand::FETCH_PARTITION:
         {
-            /// The source is a ZooKeeper path, it is checked in `StorageReplicatedMergeTree::fetchPartition`.
-            required_access.emplace_back(AccessType::ALTER_FETCH_PARTITION | AccessType::INSERT, database, table);
+            required_access.emplace_back(AccessType::ALTER_FETCH_PARTITION, database, table);
             break;
         }
         case ASTAlterCommand::FREEZE_PARTITION:

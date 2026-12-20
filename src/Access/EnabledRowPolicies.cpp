@@ -67,16 +67,6 @@ RowPolicyFilterPtr EnabledRowPolicies::getFilter(const String & database, const 
     return combineRowPolicyFilters(getFilter(database, table_name, filter_type), std::move(combine_with_filter));
 }
 
-bool EnabledRowPolicies::hasRestrictingFilter(RowPolicyFilterType filter_type) const
-{
-    /// We don't lock `mutex` here.
-    auto loaded = mixed_filters.load();
-    for (const auto & [key, filter] : *loaded)
-        if (key.filter_type == filter_type && filter && !filter->isAlwaysTrue())
-            return true;
-    return false;
-}
-
 RowPolicyFilterPtr combineRowPolicyFilters(RowPolicyFilterPtr filter, RowPolicyFilterPtr combine_with_filter)
 {
     if (filter && combine_with_filter)

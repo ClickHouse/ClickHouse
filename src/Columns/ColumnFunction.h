@@ -47,15 +47,15 @@ public:
     size_t size() const override { return elements_size; }
 
     ColumnPtr cut(size_t start, size_t length) const override;
-    ColumnPtr replicate(OffsetsView offsets) const override;
-    ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override;
-    void filter(FilterView filt) override;
-    void expand(FilterView mask, bool inverted) override;
-    ColumnPtr permute(PermutationView perm, size_t limit) const override;
+    ColumnPtr replicate(const Offsets & offsets) const override;
+    ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override;
+    void filter(const Filter & filt) override;
+    void expand(const Filter & mask, bool inverted) override;
+    ColumnPtr permute(const Permutation & perm, size_t limit) const override;
     ColumnPtr index(const IColumn & indexes, size_t limit) const override;
 
     VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns,
-                                          IColumn::SelectorView selector) const override;
+                                          const IColumn::Selector & selector) const override;
 
     void getExtremes(Field &, Field &, size_t, size_t) const override {}
 

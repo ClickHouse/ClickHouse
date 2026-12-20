@@ -95,26 +95,26 @@ void SerializationTuple::serializeForHashCalculation(const IColumn & column, siz
 }
 
 
-static void restoreElements(size_t num_elems, IColumn & column, size_t old_size)
-{
-    for (size_t i = 0; i < num_elems; ++i)
-    {
-        auto & element_column = extractElementColumn(column, i);
-        if (element_column.size() > old_size)
-        {
-            chassert(element_column.size() - old_size == 1);
-            element_column.popBack(1);
-        }
-    }
-}
-
-/// `old_size` is the size of the tuple before `impl` appended to its elements.
 template <typename ReturnType, typename F>
-static ReturnType addElementSafe(size_t num_elems, IColumn & column, F && impl, size_t old_size)
+static ReturnType addElementSafe(size_t num_elems, IColumn & column, F && impl)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
-    auto restore_elements = [&]() { restoreElements(num_elems, column, old_size); };
+    /// We use the assumption that tuples of zero size do not exist.
+    size_t old_size = column.size();
+
+    auto restore_elements = [&]()
+    {
+        for (size_t i = 0; i < num_elems; ++i)
+        {
+            auto & element_column = extractElementColumn(column, i);
+            if (element_column.size() > old_size)
+            {
+                chassert(element_column.size() - old_size == 1);
+                element_column.popBack(1);
+            }
+        }
+    };
 
     try
     {
@@ -159,21 +159,9 @@ static ReturnType addElementSafe(size_t num_elems, IColumn & column, F && impl, 
     return ReturnType(true);
 }
 
-template <typename ReturnType, typename F>
-static ReturnType addElementSafe(size_t num_elems, IColumn & column, F && impl)
+void SerializationTuple::readElementsSafe(DB::IColumn & column, std::function<void()> && read_func)
 {
-    /// We use the assumption that tuples of zero size do not exist.
-    return addElementSafe<ReturnType>(num_elems, column, std::forward<F>(impl), column.size());
-}
-
-void SerializationTuple::restoreElementsAfterFailedRead(IColumn & column, size_t old_size)
-{
-    restoreElements(assert_cast<ColumnTuple &>(column).getColumns().size(), column, old_size);
-}
-
-void SerializationTuple::finishElementsRead(IColumn & column, size_t old_size)
-{
-    addElementSafe<void>(assert_cast<ColumnTuple &>(column).getColumns().size(), column, [] { return true; }, old_size);
+    addElementSafe<void>(assert_cast<ColumnTuple &>(column).getColumns().size(), column, [&](){ read_func(); return true; });
 }
 
 SerializationTuple::SerializationTuple(ElementSerializations elems_, DataTypes elem_types_, bool has_explicit_names_)
@@ -274,11 +262,10 @@ ReturnType SerializationTuple::deserializeTextImpl(IColumn & column, ReadBuffer 
             }
 
             auto & element_column = extractElementColumn(column, i);
-            /// A SerializationPtr converted from elems[i] would update the reference counter shared by all threads per value.
             if constexpr (throw_exception)
             {
                 if (settings.null_as_default && !isColumnNullableOrLowCardinalityNullable(element_column))
-                    SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(element_column, istr, settings, elems[i]->getNested(), elem_types[i].get());
+                    SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(element_column, istr, settings, elems[i], elem_types[i].get());
                 else
                     elems[i]->deserializeTextQuoted(element_column, istr, settings);
             }
@@ -286,7 +273,7 @@ ReturnType SerializationTuple::deserializeTextImpl(IColumn & column, ReadBuffer 
             {
                 bool ok = false;
                 if (settings.null_as_default && !isColumnNullableOrLowCardinalityNullable(element_column))
-                    ok = SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextQuoted(element_column, istr, settings, elems[i]->getNested(), elem_types[i].get());
+                    ok = SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextQuoted(element_column, istr, settings, elems[i], elem_types[i].get());
                 else
                     ok = elems[i]->tryDeserializeTextQuoted(element_column, istr, settings);
 
@@ -642,7 +629,7 @@ ReturnType SerializationTuple::deserializeTextJSONImpl(IColumn & column, ReadBuf
                 return JSONUtils::deserializeEmpyStringAsDefaultOrNested<ReturnType>(nested_column, istr,
                     [&deserialize_nested, element_pos, this](IColumn & nested_column_, ReadBuffer & buf) -> ReturnType
                     {
-                        return deserialize_nested(nested_column_, buf, elems[element_pos]->getNested(), elem_types[element_pos].get());
+                        return deserialize_nested(nested_column_, buf, elems[element_pos], elem_types[element_pos].get());
                     },
                     elem_types[element_pos].get());
             });
@@ -651,7 +638,7 @@ ReturnType SerializationTuple::deserializeTextJSONImpl(IColumn & column, ReadBuf
         istr,
         settings,
         [&deserialize_nested, &istr, this](IColumn & nested_column, size_t element_pos) -> ReturnType
-        { return deserialize_nested(nested_column, istr, elems[element_pos]->getNested(), elem_types[element_pos].get()); });
+        { return deserialize_nested(nested_column, istr, elems[element_pos], elem_types[element_pos].get()); });
 }
 
 void SerializationTuple::deserializeTextJSON(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const
@@ -714,7 +701,7 @@ void SerializationTuple::deserializeTextCSV(IColumn & column, ReadBuffer & istr,
 
                 auto & element_column = extractElementColumn(column, i);
                 if (settings.null_as_default && !isColumnNullableOrLowCardinalityNullable(element_column))
-                    SerializationNullable::deserializeNullAsDefaultOrNestedTextCSV(element_column, istr, settings, elems[i]->getNested(), elem_types[i].get());
+                    SerializationNullable::deserializeNullAsDefaultOrNestedTextCSV(element_column, istr, settings, elems[i], elem_types[i].get());
                 else
                     elems[i]->deserializeTextCSV(element_column, istr, settings);
             }
@@ -750,7 +737,7 @@ bool SerializationTuple::tryDeserializeTextCSV(IColumn & column, ReadBuffer & is
                 auto & element_column = extractElementColumn(column, i);
                 if (settings.null_as_default && !isColumnNullableOrLowCardinalityNullable(element_column))
                 {
-                if (!SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextCSV(element_column, istr, settings, elems[i]->getNested(), elem_types[i].get()))
+                if (!SerializationNullable::tryDeserializeNullAsDefaultOrNestedTextCSV(element_column, istr, settings, elems[i], elem_types[i].get()))
                     return false;
                 }
                 else
@@ -923,19 +910,15 @@ void SerializationTuple::deserializeBinaryBulkWithMultipleStreams(
             column_tuple.getColumn(i), limit, settings, tuple_state->states[i], cache);
     }
 
-    /// Verify that all Tuple elements have the same size. Use the const overload via `std::as_const`
-    /// to avoid `chassert(use_count() == 1)` in `assumeMutableRef` — after the recursive deserialize,
-    /// the substream cache may hold references to the inner subcolumns, so non-const `getColumn(i)`
-    /// would trip the assertion.
-    const auto & const_column_tuple = std::as_const(column_tuple);
-    size_t expected_size = const_column_tuple.getColumn(0).size();
+    /// Verify that all Tuple elements have the same size.
+    size_t expected_size = column_tuple.getColumn(0).size();
     for (size_t i = 1; i < elems.size(); ++i)
     {
-        if (const_column_tuple.getColumn(i).size() != expected_size)
-            throw Exception(settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::LOGICAL_ERROR, "Unexpected size of tuple element {}: {}. Expected size: {}", i, const_column_tuple.getColumn(i).size(), expected_size);
+        if (column_tuple.getColumn(i).size() != expected_size)
+            throw Exception(settings.native_format ? ErrorCodes::INCORRECT_DATA : ErrorCodes::LOGICAL_ERROR, "Unexpected size of tuple element {}: {}. Expected size: {}", i, column_tuple.getColumn(i).size(), expected_size);
     }
 
-    column_tuple.addSize(expected_size);
+    column_tuple.addSize(column_tuple.getColumn(0).size());
 }
 
 size_t SerializationTuple::getPositionByName(const String & name) const

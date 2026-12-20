@@ -90,7 +90,6 @@ pytest-xdist==3.8.0
 python-dateutil==2.9.0.post0
 python-dotenv==1.2.2
 python-snappy==0.7.3
-python-tds==1.17.1
 pytz==2023.3.post1
 redis==5.0.1
 requests==2.32.5

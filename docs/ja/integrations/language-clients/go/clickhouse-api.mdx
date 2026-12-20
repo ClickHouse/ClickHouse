@@ -235,103 +235,42 @@ return rows.Err()
 
 ## 非同期 INSERT {#async-insert}
 
-[非同期 INSERT](https://clickhouse.com/docs/concepts/features/operations/insert/asyncinserts) を使用すると、サーバーは多数の小さな挿入処理のデータをバッファに保持し、まとめて書き込みます。この動作は次の 2 つのサーバー設定で制御します。
-
-* [`async_insert`](/ja/reference/settings/session-settings#async_insert): `1` で非同期 INSERT を有効にし、`0` で無効にします。
-* [`wait_for_async_insert`](/ja/reference/settings/session-settings#wait_for_async_insert): `1` の場合、サーバーはデータの書き込み後に応答を返します。`0` の場合、サーバーはデータを受信した時点で応答を返します。
-
-これらの設定は `WithSettings` で指定します。Native プロトコルと HTTP プロトコルの両方で、`Exec` および `PrepareBatch` によるバッチに適用されます。
+非同期挿入は、Async メソッドでサポートされています。これにより、クライアントがサーバーでの挿入完了を待つか、データを受信した時点で応答を返すかを指定できます。これは実質的に、[wait&#95;for&#95;async&#95;insert](/ja/reference/settings/session-settings#wait_for_async_insert) パラメータを制御するものです。
 
 ```go
-ctx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
-    "async_insert":          1,
-    "wait_for_async_insert": 1,
-}))
-for i := 0; i < 100; i++ {
-    if err := conn.Exec(ctx, `INSERT INTO example VALUES (?, ?, [1, 2, 3, 4, 5, 6, 7, 8, 9], now())`,
-        i, "Golang SQL database driver"); err != nil {
-        return err
-    }
-}
-```
-
-[完全な例](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/async_native.go)
-
-`wait_for_async_insert` が `0` の場合、挿入は高速になりますが、挿入時のエラーはクライアントに返されません。エラーは `system.asynchronous_insert_log` で確認してください。
-
-### バッチでの非同期 INSERT {#async-insert-batch}
-
-バッチでは、`PrepareBatch` に渡したコンテキストのみが使用されます。`Send` は、そのコンテキストの設定でバッチを送信します。
-
-```go
-ctx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
-    "async_insert":          1,
-    "wait_for_async_insert": 1,
-}))
-batch, err := conn.PrepareBatch(ctx, "INSERT INTO example") // the settings must be on this context
+conn, err := GetNativeConnection(nil, nil, nil)
 if err != nil {
     return err
 }
+ctx := context.Background()
+if err := clickhouse_tests.CheckMinServerServerVersion(conn, 21, 12, 0); err != nil {
+    return nil
+}
+defer func() {
+    conn.Exec(ctx, "DROP TABLE example")
+}()
+conn.Exec(ctx, `DROP TABLE IF EXISTS example`)
+const ddl = `
+    CREATE TABLE example (
+            Col1 UInt64
+        , Col2 String
+        , Col3 Array(UInt8)
+        , Col4 DateTime
+    ) ENGINE = Memory
+`
+if err := conn.Exec(ctx, ddl); err != nil {
+    return err
+}
 for i := 0; i < 100; i++ {
-    if err := batch.Append(uint64(i), "Golang SQL database driver", []uint8{1, 2, 3, 4, 5, 6, 7, 8, 9}, time.Now()); err != nil {
+    if err := conn.AsyncInsert(ctx, fmt.Sprintf(`INSERT INTO example VALUES (
+        %d, '%s', [1, 2, 3, 4, 5, 6, 7, 8, 9], now()
+    )`, i, "Golang SQL database driver"), false); err != nil {
         return err
     }
 }
-return batch.Send()
 ```
 
-[完全な例](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/async_native.go)
-
-### ClickHouse 26.2 以降では非同期 INSERT がデフォルト {#async-insert-default}
-
-ClickHouse 26.2 以降では、デフォルトで `async_insert=1` と `wait_for_async_insert=1` が設定されています。そのため、サーバーは `INSERT` をすぐには書き込みません。データは少なくとも `async_insert_busy_timeout_min_ms`(デフォルトは 50 ms)の間、バッファに保持されます。挿入が頻繁に届く場合、サーバーはこの時間を `async_insert_busy_timeout_max_ms`(デフォルトは 200 ms)まで延長します。その後、バッファを書き込んでから応答を返します。
-
-挿入レートが低い場合、各 `INSERT` に 50 ms 以上かかります。これは Native プロトコルと HTTP プロトコルのどちらでも、またすべてのクライアントで発生します。この遅延は行ごとではなく、`INSERT` ごとに 1 回発生します。
-
-`Exec` の呼び出しごとに 1 行ずつ送信すると、1 つの goroutine で実行できる挿入は 1 秒あたりおよそ 5〜20 回にとどまります。これを回避するには、次のいずれかの方法を取ってください。
-
-* `PrepareBatch` を使用して、1 つの `INSERT` で多数の行をまとめて送信する。
-* クエリ単位で非同期 INSERT を無効化する。
-
-  ```go
-  ctx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
-      "async_insert": 0,
-  }))
-  if err := conn.Exec(ctx, "INSERT INTO example VALUES (1)"); err != nil {
-      return err
-  }
-  ```
-
-  すべてのクエリで非同期 INSERT を無効化するには、`Options.Settings` で `"async_insert": 0` を設定します。
-* `wait_for_async_insert` を `0` に設定する。挿入は高速になりますが、クライアントは挿入エラーを受け取れなくなります。
-
-### `WithAsync` と `AsyncInsert` は非推奨です {#async-insert-deprecated}
-
-`WithAsync`、`WithStdAsync`、`Conn.AsyncInsert` は非推奨であり、次のメジャーバージョンで削除されます。これらは上記の 2 つの設定を指定するだけで、`WithAsync(false)` を指定しても非同期 INSERT は無効化されません。実際には `async_insert=1` と `wait_for_async_insert=0` が設定されるため、クライアントは挿入エラーを受け取れません。
-
-| 非推奨                                       | 代替                                                                                                                                      |
-| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `WithAsync(true)`                         | `WithSettings(clickhouse.Settings{"async_insert": 1, "wait_for_async_insert": 1})`。ClickHouse 26.2 以降をデフォルトのサーバー設定で使用している場合は、削除して構いません。 |
-| `WithAsync(false)`, `WithStdAsync(false)` | `WithSettings(clickhouse.Settings{"async_insert": 1, "wait_for_async_insert": 0})`                                                      |
-| `conn.AsyncInsert(ctx, query, wait)`      | `ctx` に上記の設定を指定したうえで `conn.Exec(ctx, query)`                                                                                            |
-| 従来は代替手段なし: 非同期 INSERT の無効化                | `WithSettings(clickhouse.Settings{"async_insert": 0})`                                                                                  |
-
-`WithSettings` は、先に指定した `WithSettings` の設定をマージせずに置き換えます。すでに `WithSettings` を使用している場合は、非同期 INSERT の設定を同じ `Settings` マップに追加してください。`WithSettings` オプションを 2 つ使用すると、1 つ目の設定はサーバーに渡されません：
-
-```go
-// Incorrect: the second WithSettings removes async_insert and wait_for_async_insert.
-ctx = clickhouse.Context(ctx,
-    clickhouse.WithSettings(clickhouse.Settings{"async_insert": 1, "wait_for_async_insert": 1}),
-    clickhouse.WithSettings(clickhouse.Settings{"log_comment": "import"}),
-)
-
-// Correct: all settings are in one map.
-ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
-    "async_insert":          1,
-    "wait_for_async_insert": 1,
-    "log_comment":           "import",
-}))
-```
+[完全なサンプル](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/async.go)
 
 ## 列指向での挿入 {#columnar-insert}
 
@@ -573,15 +512,15 @@ fmt.Printf("NamedDate count: %d\n", count)
 
 ## コンテキストの使用 {#using-context}
 
-Go の コンテキスト は、期限、キャンセルシグナル、その他のリクエストスコープの値を API の境界をまたいで受け渡すための仕組みです。接続 上のすべての メソッド は、第1引数として コンテキスト を受け取ります。これまでの例では `context.Background()` を使用していましたが、この仕組みを使えば、設定や期限を渡したり、クエリをキャンセルしたりできます。
+Go の コンテキスト は、期限、キャンセルシグナル、その他のリクエストスコープの値を API の境界をまたいで受け渡すための仕組みです。connection 上のすべての method は、第1引数として コンテキスト を受け取ります。これまでの例では `context.Background()` を使用していましたが、この仕組みを使えば、設定や期限を渡したり、クエリをキャンセルしたりできます。
 
-`withDeadline` で作成した コンテキスト を渡すと、クエリの実行時間に上限を設定できます。これは絶対時刻であり、期限が切れても行われるのは 接続 の解放と ClickHouse へのキャンセルシグナル送信だけである点に注意してください。代わりに `WithCancel` を使って、クエリを明示的にキャンセルすることもできます。
+`withDeadline` で作成した コンテキスト を渡すと、クエリの実行時間に上限を設定できます。これは絶対時刻であり、期限が切れても行われるのは connection の解放と ClickHouse へのキャンセルシグナル送信だけである点に注意してください。代わりに `WithCancel` を使って、クエリを明示的にキャンセルすることもできます。
 
 ヘルパーの `clickhouse.WithQueryID` と `clickhouse.WithQuotaKey` を使うと、クエリ ID とクォータキーを指定できます。クエリ ID は、ログでクエリを追跡したり、キャンセルしたりする際に役立ちます。クォータキーは、一意のキー値に基づいて ClickHouse の使用量に制限を課すために使用できます。詳しくは [Quotas Management](/ja/concepts/features/security/access-rights#quotas-management) を参照してください。
 
-また、[Connection Settings](/ja/integrations/language-clients/go/configuration#connection-settings) に示されているように 接続 全体に適用するのではなく、特定のクエリに対してのみ設定が適用されるように、コンテキスト を使うこともできます。
+また、[Connection Settings](/ja/integrations/language-clients/go/configuration#connection-settings) に示されているように connection 全体に適用するのではなく、特定のクエリに対してのみ設定が適用されるように、コンテキスト を使うこともできます。
 
-最後に、`clickhouse.WithBlockSize` を使ってブロックバッファのサイズを制御できます。これは 接続 レベルの設定 `BlockBufferSize` を上書きし、任意の時点でデコードされてメモリ上に保持されるブロックの最大数を制御します。値を大きくすると、メモリ使用量との引き換えに、より高い並列化が期待できます。
+最後に、`clickhouse.WithBlockSize` を使ってブロックバッファのサイズを制御できます。これは connection レベルの設定 `BlockBufferSize` を上書きし、任意の時点でデコードされてメモリ上に保持されるブロックの最大数を制御します。値を大きくすると、メモリ使用量との引き換えに、より高い並列化が期待できます。
 
 上記の例を以下に示します。
 
@@ -606,12 +545,12 @@ if err != nil {
 if err := clickhouse_tests.CheckMinServerServerVersion(conn, 22, 6, 1); err != nil {
     return nil
 }
-// we can use context to pass settings to a specific API call
+// コンテキストを使用して特定のAPI呼び出しに設定を渡すことができる
 ctx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
     "async_insert": "1",
 }))
 
-// queries can be cancelled using the context
+// コンテキストを使用してクエリをキャンセルできる
 ctx, cancel := context.WithCancel(context.Background())
 go func() {
     cancel()
@@ -620,15 +559,15 @@ if err = conn.QueryRow(ctx, "SELECT sleep(3)").Scan(); err == nil {
     return fmt.Errorf("expected cancel")
 }
 
-// set a deadline for a query - this will cancel the query after the absolute time is reached.
-// queries will continue to completion in ClickHouse
+// クエリにデッドラインを設定する - 絶対時刻に達するとクエリがキャンセルされる。
+// ClickHouse 内ではクエリは完了まで実行が継続される
 ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 defer cancel()
 if err := conn.Ping(ctx); err == nil {
-    return fmt.Errorf("expected deadline exceeded")
+    return fmt.Errorf("expected deadline exceeeded")
 }
 
-// set a query id to assist tracing queries in logs e.g. see system.query_log
+// ログでのクエリ追跡を補助するためにクエリIDを設定する（例: system.query_log を参照）
 var one uint8
 queryId, _ := uuid.NewUUID()
 ctx = clickhouse.Context(context.Background(), clickhouse.WithQueryID(queryId.String()))
@@ -641,7 +580,7 @@ defer func() {
     conn.Exec(context.Background(), "DROP QUOTA IF EXISTS foobar")
 }()
 ctx = clickhouse.Context(context.Background(), clickhouse.WithQuotaKey("abcde"))
-// set a quota key - first create the quota
+// クォータキーを設定する - 最初にクォータを作成する
 if err = conn.Exec(ctx, "CREATE QUOTA IF NOT EXISTS foobar KEYED BY client_key FOR INTERVAL 1 minute MAX queries = 5 TO default"); err != nil {
     return err
 }
