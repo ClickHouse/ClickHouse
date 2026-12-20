@@ -149,7 +149,7 @@ String translateRegexpReplacement(const String & replacement, int capture_count)
             const auto code_point = UTF8::convertUTF8ToCodePoint(replacement.data() + end, replacement.size() - end);
             if (!code_point)
                 break;
-            Poco::Unicode::CharacterProperties properties;
+            Poco::Unicode::CharacterProperties properties{};
             Poco::Unicode::properties(*code_point, properties);
             /// Go regexp reference names contain Unicode letters, decimal digits and underscores.
             if (*code_point != '_' && properties.category != Poco::Unicode::UCP_LETTER
