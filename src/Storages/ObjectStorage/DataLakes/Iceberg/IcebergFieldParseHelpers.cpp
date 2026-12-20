@@ -5,7 +5,10 @@
 #include <limits>
 
 #include <base/arithmeticOverflow.h>
+#include <base/unaligned.h>
 #include <Common/Exception.h>
+#include <Core/UUID.h>
+#include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Parsers/Prometheus/parseTimeSeriesTypes.h>
@@ -143,14 +146,24 @@ std::optional<Field> deserializeDecimalBound(const String & str, UInt32 scale, b
 
     if (compensate_rounding && scale)
     {
+        /// Rounding a value that fits the precision to its integral part gives at most `10^max_precision`.
+        /// A bound beyond that comes from values outside the precision or a malformed manifest.
+        const NativeType rounding_limit = DecimalUtils::scaleMultiplier<NativeType>(DecimalUtils::max_precision<DecimalType>);
+        if (unscaled_value > rounding_limit || unscaled_value < -rounding_limit)
+            return std::nullopt;
+
         NativeType scaler = lower_bound ? -10 : 10;
         for (UInt32 i = 1; i < scale; ++i)
             scaler *= 10;
 
-        /// The bound is stored as raw bytes and is never checked against the declared precision, so
-        /// widening it can leave the type. A value that has no widened form is not a usable bound.
-        if (common::addOverflow(unscaled_value, scaler, unscaled_value))
-            return std::nullopt;
+        /// A widened bound outside the precision is unbounded: the data can exceed the precision, and
+        /// decimal functions such as `round` and `negate` overflow on such an endpoint.
+        NativeType widened_value;
+        if (common::addOverflow(unscaled_value, scaler, widened_value) || widened_value >= rounding_limit
+            || widened_value <= -rounding_limit)
+            return lower_bound ? Field(NEGATIVE_INFINITY) : Field(POSITIVE_INFINITY);
+
+        unscaled_value = widened_value;
     }
 
     return DecimalField<DecimalType>(unscaled_value, scale);
@@ -182,7 +195,12 @@ std::optional<Field> deserializeFieldFromBinaryRepr(
     auto non_nullable_type = removeNullable(expected_type);
     if (WhichDataType(non_nullable_type).isDecimal())
         return deserializeDecimalFromBinaryRepr(str, *non_nullable_type, lower_bound, compensate_rounding);
-    if (non_nullable_type->getTypeId() == TypeIndex::Variant)
+    if (non_nullable_type->getTypeId() == TypeIndex::Variant || non_nullable_type->getTypeId() == TypeIndex::Dynamic)
+        return std::nullopt;
+    /// The spec serializes a `uuid` bound as 16 big-endian bytes and orders the pair by unsigned
+    /// byte comparison, while ClickHouse orders `UUID` by its second half. The two orders
+    /// disagree, so even a byte-swapped pair can exclude a value the file holds.
+    if (non_nullable_type->getTypeId() == TypeIndex::UUID)
         return std::nullopt;
 
     /// `insertData` of a fixed-size column ignores the length and reads the width of the type, so a
@@ -196,6 +214,24 @@ std::optional<Field> deserializeFieldFromBinaryRepr(
     Field result;
     column->get(0, result);
     return result;
+}
+
+std::optional<Field> deserializeUUIDFromBinaryRepr(const String & str)
+{
+    if (str.size() != sizeof(UUID))
+        return std::nullopt;
+
+    UUID uuid;
+    UUIDHelpers::getHighBytes(uuid) = unalignedLoadBigEndian<UInt64>(str.data());
+    UUIDHelpers::getLowBytes(uuid) = unalignedLoadBigEndian<UInt64>(str.data() + sizeof(UInt64));
+    return Field(uuid);
+}
+
+std::optional<Field> deserializeUUIDPointFromBinaryRepr(const String & lower, const String & upper)
+{
+    if (lower != upper)
+        return std::nullopt;
+    return deserializeUUIDFromBinaryRepr(lower);
 }
 
 }

@@ -29,6 +29,26 @@ MINIMIZE_ONLY = int(os.getenv("MINIMIZE_ONLY", "0"))
 
 INPUT_TIMEOUT = 0 # for debugging, set 0 when not debugging
 
+# UBSan options for every target. Only `clickhouse_fuzzer` includes `base/base/sanitizer_options.h`, so without these
+# the other targets would print a UBSan report without a stack. `halt_on_error=0` keeps the reports that third-party
+# code is compiled to recover from (`CONTRIB_UBSAN_RECOVER` in `contrib/CMakeLists.txt`) non-fatal; a report in our
+# own code always stops the fuzzer, because it is compiled with `-fno-sanitize-recover=all`. The `[ubsan]` section
+# of `<target>.options` and the `UBSAN_OPTIONS` of the environment are appended and override these.
+DEFAULT_UBSAN_OPTIONS = "print_stacktrace=1:report_error_type=1:halt_on_error=0"
+
+# A UBSan report starts with "<file>:<line>:<column>: runtime error: <message>". The reports that the fuzzer
+# continues after are collected into this file of the results directory of the target: the output of a target
+# that did not fail is truncated (`truncate_output`), so they could not be found in it later.
+UBSAN_REPORTS_FILE = "ubsan_reports.tsv"
+# The same for the corpus minimization, which replays the whole corpus with the same binary.
+UBSAN_REPORTS_MINI_FILE = "ubsan_reports_mini.tsv"
+UBSAN_RUNTIME_ERROR = re.compile(r"^(\S+:\d+:\d+): runtime error: (.*)$")
+UBSAN_SUMMARY = re.compile(r"^SUMMARY: UndefinedBehaviorSanitizer: (\S+)")
+UBSAN_FATAL_TEST_UNIT = re.compile(r"^artifact_prefix=.*; Test unit written to .*/(mini-)?crash-")
+# A report of another sanitizer or of libFuzzer itself (ASan, MSan, LSan, deadly signal, timeout, OOM): the input saved
+# after it is its finding, not one of the UBSan reports printed before it.
+OTHER_ERROR_REPORT = re.compile(r"^==\d+==\s*ERROR: (?!UndefinedBehaviorSanitizer)")
+
 # The fuzzer output is only useful if somebody can read it. Keep the whole file
 # when the run produced findings, otherwise keep the head and the tail so that a
 # long run cannot upload hundreds of megabytes of libFuzzer progress lines.
@@ -90,6 +110,47 @@ def parse_libfuzzer_output(output_log: Path):
             stats["last"] = values
 
     return stats
+
+
+def collect_ubsan_reports(output_log: Path, reports_path: Path):
+    """Count the UBSan reports that did not stop the fuzzer by location, check and message, and write them as TSV."""
+    reports = {}
+    last_report = None
+
+    def add(key, count):
+        reports[key] = reports.get(key, 0) + count
+        if reports[key] == 0:
+            del reports[key]
+
+    with open(output_log, "r", encoding="utf-8", errors="replace") as file:
+        for line in file:
+            line = line.rstrip("\n")
+            match = UBSAN_RUNTIME_ERROR.match(line)
+            if match:
+                # A report without a summary line (`print_summary=0`) has an empty check.
+                last_report = (match.group(1), match.group(2).replace("\t", " "), "")
+                add(last_report, 1)
+                continue
+            match = UBSAN_SUMMARY.match(line)
+            if match and last_report and not last_report[2]:
+                add(last_report, -1)
+                last_report = (last_report[0], last_report[1], match.group(1))
+                add(last_report, 1)
+                continue
+            if OTHER_ERROR_REPORT.match(line):
+                last_report = None
+                continue
+            # The report that stopped the fuzzer is followed by the input that libFuzzer saved; it is a finding of the run.
+            if UBSAN_FATAL_TEST_UNIT.match(line) and last_report:
+                add(last_report, -1)
+                last_report = None
+
+    if not reports:
+        return
+    with open(reports_path, "w", encoding="utf-8") as file:
+        file.write("location\tcheck\tmessage\tcount\n")
+        for (location, message, check), count in sorted(reports.items()):
+            file.write(f"{location}\t{check}\t{message}\t{count}\n")
 
 
 def write_stats(stats_path: str, stats: dict):
@@ -199,6 +260,9 @@ def run_fuzzer(fuzzer: str, timeout: int):
         active_corpus_present = False
         active_corpus_path.mkdir(parents=True, exist_ok=True)
     mini_corpus_dir = f"corpus/{fuzzer}_mini"
+    # Imported seeds, merged into the corpus by the minimization (`deploy_seeds` in `libfuzzer_test_check.py`).
+    seeds_dir = f"seeds/{fuzzer}"
+    seeds_present = os.path.isdir(seeds_dir) and len(os.listdir(seeds_dir)) > 0
     if not os.path.exists(mini_corpus_dir):
         os.makedirs(mini_corpus_dir)
     merge_control_file = f"{fuzzer}_merge_control.txt"
@@ -221,7 +285,9 @@ def run_fuzzer(fuzzer: str, timeout: int):
         "malloc_limit_mb",      # If non-zero, the fuzzer will exit if the target tries to allocate this number of Mb with one malloc call. If zero (default)
                                 # same limit as rss_limit_mb is applied.
         "only_ascii",           # If 1, generate only ASCII (isprint``+``isspace) inputs. Defaults to 0.
+        "use_value_profile",    # If 1, use value profile to guide corpus expansion (adds coverage features for comparison operands). Defaults to 0.
         "dict",                 # Provide a dictionary of input keywords, if absent fuzzer specific dictionary with name <fuzzer>.dict is used when present.
+        "detect_leaks",         # If 1 (default) and LeakSanitizer is enabled, try to detect memory leaks during fuzzing (i.e. not only at shut down).
     ]
 
     allowed_merge_libfuzzer_options = [
@@ -242,26 +308,35 @@ def run_fuzzer(fuzzer: str, timeout: int):
 
     use_fuzzer_args = False
 
-    env_common = {}
+    env_common = {
+        "UBSAN_OPTIONS": ":".join(filter(None, [DEFAULT_UBSAN_OPTIONS, os.environ.get("UBSAN_OPTIONS", "")])),
+    }
 
     path = Path(options_file)
     if path.exists() and path.is_file():
         parser = configparser.ConfigParser()
         parser.read(path)
 
+        # Environment variables of the target, e.g. `FORMAT_NAME` of a `format_fuzzer` instance. `configparser` lowercases keys.
+        if parser.has_section("env"):
+            env_common.update({key.upper(): value for key, value in parser["env"].items()})
+
         if parser.has_section("asan"):
-            env_common["ASAN_OPTIONS"] = (
-                f"{os.environ['ASAN_OPTIONS']}:{':'.join(f'{key}={value}' for key, value in parser['asan'].items())}"
-            )
+            env_common["ASAN_OPTIONS"] = ":".join(
+                [os.environ.get("ASAN_OPTIONS", "")]
+                + [f"{key}={value}" for key, value in parser["asan"].items()]
+            ).lstrip(":")
 
         if parser.has_section("msan"):
-            env_common["MSAN_OPTIONS"] = (
-                f"{os.environ['MSAN_OPTIONS']}:{':'.join(f'{key}={value}' for key, value in parser['msan'].items())}"
-            )
+            env_common["MSAN_OPTIONS"] = ":".join(
+                [os.environ.get("MSAN_OPTIONS", "")]
+                + [f"{key}={value}" for key, value in parser["msan"].items()]
+            ).lstrip(":")
 
         if parser.has_section("ubsan"):
-            env_common["UBSAN_OPTIONS"] = (
-                f"{os.environ['UBSAN_OPTIONS']}:{':'.join(f'{key}={value}' for key, value in parser['ubsan'].items())}"
+            env_common["UBSAN_OPTIONS"] = ":".join(
+                [env_common["UBSAN_OPTIONS"]]
+                + [f"{key}={value}" for key, value in parser["ubsan"].items()]
             )
 
         if parser.has_section("fuzzer_arguments"):
@@ -301,14 +376,14 @@ def run_fuzzer(fuzzer: str, timeout: int):
     artifact_prefix = f"{results_path}"
 
     # Corpus minimization
-    if active_corpus_present and not SKIP_MERGE:
+    if (active_corpus_present or seeds_present) and not SKIP_MERGE:
         logging.info(
             "Running corpus minimization for fuzzer %s for %d seconds...",
             fuzzer,
             timeout,
         )
 
-        merge_libfuzzer_options = f" {libfuzzer_merge_options} -artifact_prefix={artifact_prefix}mini- -merge=1 -max_total_time={timeout} -merge_control_file={merge_control_file} {mini_corpus_dir} {active_corpus_dir}"
+        merge_libfuzzer_options = f" {libfuzzer_merge_options} -artifact_prefix={artifact_prefix}mini- -merge=1 -max_total_time={timeout} -merge_control_file={merge_control_file} {mini_corpus_dir} {active_corpus_dir}{' ' + seeds_dir if seeds_present else ''}"
         cmd_line = f"{DEBUGGER} ./{fuzzer}"
 
         env_fuzzer = {}
@@ -389,6 +464,10 @@ def run_fuzzer(fuzzer: str, timeout: int):
                     f"ERROR\n{stopwatch.start_time_str}\n{stopwatch.duration_seconds}\n"
                 )
             merge_ok = False
+
+        # Before `truncate_output` below can cut them out of the output.
+        if Path(out_path).exists():
+            collect_ubsan_reports(Path(out_path), Path(results_path) / UBSAN_REPORTS_MINI_FILE)
 
         if merge_ok:
             with open(status_path, "w", encoding="utf-8") as status:
@@ -550,6 +629,7 @@ def run_fuzzer(fuzzer: str, timeout: int):
         stats["duration_seconds"] = round(stopwatch.duration_seconds)
         write_stats(f"{results_path}/stats.txt", stats)
         logging.info("Fuzzing statistics for %s: %s", fuzzer, json.dumps(stats, sort_keys=True))
+        collect_ubsan_reports(output_log, Path(results_path) / UBSAN_REPORTS_FILE)
         if read_status_line(status_path) == "OK":
             truncate_output(output_log)
 
@@ -561,10 +641,17 @@ def main():
 
     timeout = 30 if TIMEOUT == 0 else TIMEOUT
 
+    # The targets of this shard (`libfuzzer_test_check.py --shard`), comma-separated;
+    # every executable in the directory if not set.
+    targets = os.getenv("FUZZER_TARGETS")
+    targets = None if targets is None else set(filter(None, targets.split(",")))
+
     current = Path(".")
     with ThreadPoolExecutor(max_workers=RUNNERS) as executor:
         futures = {}
         for fuzzer in current.iterdir():
+            if targets is not None and fuzzer.name not in targets:
+                continue
             if fuzzer.is_file() and os.access(fuzzer, os.X_OK):
                 futures[executor.submit(run_fuzzer, fuzzer.name, timeout)] = fuzzer.name
 
