@@ -547,6 +547,10 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
                 if (level == VariableContext::Global)
                     ProfileEvents::increment(ProfileEvents::GlobalMemoryLimitExceeded);
                 const auto * description = description_ptr.load(std::memory_order_relaxed);
+                /// The process tracker still includes the rejected allocation until the parent call unwinds.
+                const std::string query_usage = query_tracker
+                    ? fmt::format(", query: {}", formatReadableSizeWithBinarySuffix(query_tracker->get()))
+                    : std::string{};
 
                 if (level == VariableContext::Global)
                 {
@@ -554,7 +558,7 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
                     throw DB::Exception(
                         DB::ErrorCodes::MEMORY_LIMIT_EXCEEDED,
                         "{}{} exceeded: "
-                        "would use {} (attempt to allocate chunk of {}), "
+                        "would use {}{} (attempt to allocate chunk of {}), "
                         "current RSS: {}"
                         "{}, " /// page cache
                         "maximum: {}."
@@ -562,6 +566,7 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
                         description ? description : "",
                         description ? " memory limit" : "Memory limit",
                         formatReadableSizeWithBinarySuffix(will_be),
+                        query_usage,
                         formatReadableSizeWithBinarySuffix(size),
                         formatReadableSizeWithBinarySuffix(rss.load(std::memory_order_relaxed)),
                         page_cache_ptr ? ", userspace page cache " + formatReadableSizeWithBinarySuffix(page_cache_ptr->sizeInBytes()) : "",
@@ -572,10 +577,11 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
                 else
                 {
                     throw DB::Exception(DB::ErrorCodes::MEMORY_LIMIT_EXCEEDED,
-                        "{}{} exceeded: would use {} (attempt to allocate chunk of {}), maximum: {}.{}",
+                        "{}{} exceeded: would use {}{} (attempt to allocate chunk of {}), maximum: {}.{}",
                         description ? description : "",
                         description ? " memory limit" : "Memory limit",
                         formatReadableSizeWithBinarySuffix(will_be),
+                        query_usage,
                         formatReadableSizeWithBinarySuffix(size),
                         formatReadableSizeWithBinarySuffix(current_hard_limit),
                         overcommit_result_ignore ? "" : fmt::format(" OvercommitTracker decision: {}.", toDescription(overcommit_result)));
