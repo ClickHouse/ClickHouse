@@ -92,7 +92,7 @@ ClickHouse のすべての出力フォーマットにおいて実装固有のバ
 [`-Merge`](/ja/reference/functions/aggregate-functions/combinators#-merge) コンビネータを使用します。
 
 集約関数に `-Merge` コンビネータを付加すると、複数の
-状態 を受け取ってそれらを結合し、データ全体を集約した結果を返します。
+ステート を受け取ってそれらを結合し、データ全体を集約した結果を返します。
 
 たとえば、次の 2 つのクエリは同じ結果を返します。
 
@@ -100,6 +100,18 @@ ClickHouse のすべての出力フォーマットにおいて実装固有のバ
 SELECT uniq(UserID) FROM table
 
 SELECT uniqMerge(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
+```
+
+`-Merge` コンビネータを使用する場合、集約関数の名前を繰り返し記述する必要はありません。
+集約関数 [`merge`](/ja/reference/functions/aggregate-functions/merge) は、ステートの型から関数とそのパラメータを取得します。
+また、集約関数は、ステートが唯一の引数として渡された場合にも、自身のステートをマージします
+([`implicit_merge_of_aggregate_function_states`](/ja/reference/settings/session-settings#implicit_merge_of_aggregate_function_states) 設定を参照) 。
+したがって、次の 2 つのクエリも同じ結果を返します。
+
+```sql
+SELECT merge(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
+
+SELECT uniq(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
 ```
 
 ## 使用例 {#usage-example}

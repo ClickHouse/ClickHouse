@@ -1,0 +1,19 @@
+-- types
+c0 Array(Int32)
+c1 Array(String)
+c2 Map(String, Int32)
+c3 Tuple(x Int32, y String)
+-- primitive
+c0 Int32
+-- unclosed_array
+BAD_ARGUMENTS
+-- unclosed_map
+BAD_ARGUMENTS
+-- map_one_argument
+DATALAKE_DATABASE_ERROR
+-- map_three_arguments
+DATALAKE_DATABASE_ERROR
+-- unclosed_struct
+BAD_ARGUMENTS
+-- struct_without_colon
+DATALAKE_DATABASE_ERROR

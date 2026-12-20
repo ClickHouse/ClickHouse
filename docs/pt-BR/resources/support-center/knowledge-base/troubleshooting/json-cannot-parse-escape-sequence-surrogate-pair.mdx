@@ -1,0 +1,141 @@
+---
+title: 'Como resolver "Cannot parse escape sequence: missing second part of surrogate pair" ao inserir JSON'
+sidebarTitle: 'JSON: segunda parte do par surrogate ausente'
+slug: /resources/support-center/knowledge-base/troubleshooting/json-cannot-parse-escape-sequence-surrogate-pair
+description: 'Por que um insert de JSON falha com CANNOT_PARSE_ESCAPE_SEQUENCE (código 25) diante de um surrogate sem par ou de um escape Unicode inválido, e como ignorar essas linhas ou armazená-las como estão.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Data Formats', 'Troubleshooting']
+keywords: ['CANNOT_PARSE_ESCAPE_SEQUENCE', 'par surrogate', 'escape Unicode', 'JSONEachRow', 'input_format_json_throw_on_bad_escape_sequence']
+---
+
+O ClickHouse lança `CANNOT_PARSE_ESCAPE_SEQUENCE` (código 25) quando uma string na entrada JSON contém um escape `\u` que ele não consegue decodificar. O caso mais comum é um surrogate UTF-16 sem par, como `\ud834` sem o segundo escape que deveria vir logo depois dele. Como a entrada está malformada, a correção definitiva deve ser feita na aplicação que a gera. No lado do ClickHouse, você pode ignorar as linhas afetadas ou armazenar a sequência inválida como texto literal, definindo `input_format_json_throw_on_bad_escape_sequence = 0`.
+
+## Reproduzir o erro {#reproduce-the-error}
+
+Em JSON, um caractere fora do Plano Multilíngue Básico (Basic Multilingual Plane) é escrito como duas sequências de escape `\u` que formam um par surrogate (surrogate pair) UTF-16: um surrogate alto no intervalo de `\ud800` a `\udbff`, seguido de um surrogate baixo no intervalo de `\udc00` a `\udfff`. Por exemplo, o símbolo musical clave de sol (U+1D11E) é escrito como `\ud834\udd1e`:
+
+```sql
+CREATE TABLE messages
+(
+    id UInt32,
+    body String
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO messages FORMAT JSONEachRow {"id":1,"body":"G clef: \ud834\udd1e"}
+```
+
+Este insert é executado com sucesso. Se a segunda metade do par estiver ausente, o insert falha:
+
+```sql
+INSERT INTO messages FORMAT JSONEachRow {"id":2,"body":"G clef: \ud834"}
+```
+
+```text
+Code: 25. DB::Exception: Cannot parse escape sequence: missing second part of surrogate pair. In JSON input formats you can disable setting input_format_json_throw_on_bad_escape_sequence to save bad escape sequences as is: (while reading the value of key body): (at row 1)
+: While executing ParallelParsingBlockInputFormat. (CANNOT_PARSE_ESCAPE_SEQUENCE)
+```
+
+A mensagem indica a chave (`while reading the value of key body`) e a linha da entrada (`at row 1`) em que o parsing foi interrompido, o que ajuda a encontrar o registro problemático.
+
+## Variantes da mensagem {#variants-of-the-message}
+
+O mesmo código de erro é reportado com quatro mensagens diferentes, dependendo de como o escape está malformado:
+
+| Valor String na entrada                                                                | Mensagem                                                                                       |
+| -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `"\ud834"`: um surrogate alto que não é seguido por `\u`                               | `Cannot parse escape sequence: missing second part of surrogate pair`                          |
+| `"\ud834\u0041"`: um surrogate alto seguido por um escape que não é um surrogate baixo | `Incorrect surrogate pair of unicode escape sequences in JSON`                                 |
+| `"\u"` quando restam menos de quatro bytes de entrada após `\u`                        | `Cannot parse escape sequence: less than four bytes after \u`                                  |
+| `"\ud834\u"` quando restam menos de quatro bytes de entrada após o segundo `\u`        | `Cannot parse escape sequence: less than four bytes after \u of second part of surrogate pair` |
+
+Um escape com menos de quatro dígitos hexadecimais que não esteja bem no final da entrada também pode resultar em um erro diferente. O analisador sintático lê os quatro bytes seguintes a `\u` tal como estão; assim, um escape incompleto consome a aspa de fechamento da string, e o insert falha com um erro como `Cannot parse JSON string: expected closing quote` (`CANNOT_PARSE_QUOTED_STRING`):
+
+```sql
+INSERT INTO messages FORMAT JSONEachRow {"id":2,"body":"G clef: \ud8"}
+```
+
+```text
+Code: 26. DB::Exception: Cannot parse JSON string: expected closing quote: (while reading the value of key body): (at row 1)
+: While executing ParallelParsingBlockInputFormat. (CANNOT_PARSE_QUOTED_STRING)
+```
+
+## De onde vêm os dados inválidos {#where-the-bad-data-comes-from}
+
+Um high surrogate isolado geralmente indica que o produtor cortou uma string no meio de um caractere. Em linguagens cujas strings são sequências de unidades de código UTF-16 (JavaScript, Java, C#), um emoji ou qualquer outro caractere fora do Plano Multilíngue Básico (Basic Multilingual Plane) ocupa duas unidades; assim, truncar uma string em um número fixo de unidades pode manter a primeira metade de um par e descartar a segunda. Corrija o truncamento no produtor para que ele não divida pares. As opções abaixo determinam apenas o que o ClickHouse faz com registros que já estão corrompidos.
+
+## Ignore as linhas com problemas {#skip-the-broken-rows}
+
+Para carregar as linhas válidas e descartar as com problemas, permita um certo número de erros de análise sintática com [`input_format_allow_errors_num`](/pt-BR/reference/settings/formats/input-format#input_format_allow_errors_num) ou [`input_format_allow_errors_ratio`](/pt-BR/reference/settings/formats/input-format#input_format_allow_errors_ratio):
+
+```sql
+INSERT INTO messages SETTINGS input_format_allow_errors_num = 10 FORMAT JSONEachRow
+{"id":2,"body":"G clef: \ud834"}
+{"id":3,"body":"no escapes here"}
+```
+
+```sql
+SELECT
+    id,
+    body,
+    length(body) AS bytes
+FROM messages
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─body────────────┬─bytes─┐
+1. │  1 │ G clef: 𝄞       │    12 │
+2. │  3 │ no escapes here │    15 │
+   └────┴─────────────────┴───────┘
+```
+
+Após um erro, o `JSONEachRow` retoma o parsing na linha seguinte, por isso essa abordagem funciona quando cada linha de dados estiver em uma linha própria.
+
+## Armazenar a sequência inválida sem alterações {#store-the-bad-sequence-as-is}
+
+Para manter as linhas, desative [`input_format_json_throw_on_bad_escape_sequence`](/pt-BR/reference/settings/formats/input-format#input_format_json_throw_on_bad_escape_sequence). Essa configuração vem habilitada por padrão e está disponível desde a versão 24.4. Quando ela está desabilitada, uma sequência de escape que não pode ser decodificada é copiada para o valor exatamente com os caracteres presentes na entrada:
+
+```sql
+INSERT INTO messages SETTINGS input_format_json_throw_on_bad_escape_sequence = 0 FORMAT JSONEachRow {"id":2,"body":"G clef: \ud834"}
+```
+
+```sql
+SELECT
+    id,
+    body,
+    length(body) AS bytes
+FROM messages
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─body────────────┬─bytes─┐
+1. │  1 │ G clef: 𝄞       │    12 │
+2. │  2 │ G clef: \ud834  │    14 │
+3. │  3 │ no escapes here │    15 │
+   └────┴─────────────────┴───────┘
+```
+
+Nada é corrigido: a linha 2 agora contém uma barra invertida, a letra `u` e quatro dígitos hexadecimais, ou seja, seis bytes em vez de um caractere. Quando o valor é gravado novamente como JSON, a barra invertida é escapada (`"G clef: \\ud834"`), de modo que os consumidores dos seus dados recebem os mesmos seis caracteres. Depois, você pode localizar essas linhas com uma expressão regular:
+
+```sql
+SELECT id, body
+FROM messages
+WHERE match(body, '\\\\u[dD][89abAB][0-9a-fA-F]{2}');
+```
+
+```text
+   ┌─id─┬─body───────────┐
+1. │  2 │ G clef: \ud834 │
+   └────┴────────────────┘
+```
+
+A configuração se aplica a valores `String` lidos pelos formatos de entrada JSON. Uma coluna do tipo [`JSON`](/pt-BR/reference/data-types/newjson) interpreta objetos de outra forma: um surrogate não pareado dentro dela é rejeitado com `Cannot parse JSON object here` (`INCORRECT_DATA`), seja qual for o valor da configuração.
+
+## Páginas relacionadas {#related-pages}
+
+* [Configurações de formato para JSON](/pt-BR/reference/formats/JSON/format-settings)
+* [Formato `JSONEachRow`](/pt-BR/reference/formats/JSON/JSONEachRow)

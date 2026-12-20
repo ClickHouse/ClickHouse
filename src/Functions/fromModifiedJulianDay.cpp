@@ -37,7 +37,7 @@ namespace DB
         {
             using ColVecType = typename FromDataType::ColumnType;
             const ColVecType & col_from = checkAndGetColumn<ColVecType>(*arguments[0].column);
-            const typename ColVecType::Container & vec_from = col_from.getData();
+            typename ColVecType::ContainerView vec_from = col_from.getData();
 
             auto col_to = ColumnString::create();
             ColumnString::Chars & data_to = col_to->getChars();
