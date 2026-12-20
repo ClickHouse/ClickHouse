@@ -25,6 +25,7 @@
 #include <base/extended_types.h>
 
 #include <limits>
+#include <optional>
 #include <type_traits>
 
 #if USE_EMBEDDED_COMPILER
@@ -113,7 +114,7 @@ private:
     static void calculateForNumericType(
         auto & result_data,
         const Columns & input_columns,
-        const VectorWithMemoryTracking<const ColumnUInt8::Container *> & input_null_maps,
+        const VectorWithMemoryTracking<std::optional<NullMapView>> & input_null_maps,
         ColumnUInt8::Container & result_null_map_data,
         size_t input_rows_count)
     {
@@ -134,10 +135,8 @@ private:
 
             for (size_t i = 0; i < input_columns.size(); ++i)
             {
-                chassert(input_null_maps[i] != nullptr);
-
                 /// Ignore the entries that are NULL so that we can compute average over non-NULLs only.
-                if ((*input_null_maps[i])[row])
+                if (input_null_maps[i] && (*input_null_maps[i])[row])
                     continue;
 
                 const auto * col_vec = assert_cast<const ResultColumnType *>(input_columns[i].get());
@@ -185,7 +184,7 @@ private:
     static void calculateForDecimalType(
         auto & result_data,
         const Columns & input_columns,
-        const VectorWithMemoryTracking<const ColumnUInt8::Container *> & input_null_maps,
+        const VectorWithMemoryTracking<std::optional<NullMapView>> & input_null_maps,
         ColumnUInt8::Container & result_null_map_data,
         size_t input_rows_count)
     {
@@ -203,8 +202,7 @@ private:
 
             for (size_t i = 0; i < input_columns.size(); ++i)
             {
-                chassert(input_null_maps[i] != nullptr);
-                if ((*input_null_maps[i])[row])
+                if (input_null_maps[i] && (*input_null_maps[i])[row])
                     continue;
 
                 const auto * col_vec = assert_cast<const ResultColumnType *>(input_columns[i].get());
@@ -254,7 +252,7 @@ private:
         Columns columns;
         columns.reserve(converted_columns.size());
 
-        VectorWithMemoryTracking<const ColumnUInt8::Container *> input_null_maps;
+        VectorWithMemoryTracking<std::optional<NullMapView>> input_null_maps;
         ColumnUInt8::MutablePtr result_null_map;
         ColumnUInt8::Container * result_null_map_data = nullptr;
 
@@ -270,7 +268,8 @@ private:
             {
                 const auto * col_nullable = assert_cast<const ColumnNullable *>(col.get());
                 columns.emplace_back(col_nullable->getNestedColumnPtr());
-                input_null_maps.emplace_back(&col_nullable->getNullMapData());
+                /// `std::nullopt` if the column has no NULLs.
+                input_null_maps.emplace_back(col_nullable->tryGetNullMapData());
             }
         }
         else
@@ -285,6 +284,7 @@ private:
                 DataTypeDecimal64,
                 DataTypeDecimal128,
                 DataTypeDecimal256,
+                DataTypeDecimal512,
                 DataTypeDateTime64,
                 DataTypeTime64>; /// these temporal types behave like decimals
 
@@ -319,12 +319,14 @@ private:
                 DataTypeUInt64,
                 DataTypeUInt128,
                 DataTypeUInt256,
+                DataTypeUInt512,
                 DataTypeInt8,
                 DataTypeInt16,
                 DataTypeInt32,
                 DataTypeInt64,
                 DataTypeInt128,
                 DataTypeInt256,
+                DataTypeInt512,
                 DataTypeBFloat16,
                 DataTypeFloat32,
                 DataTypeFloat64,
@@ -387,6 +389,9 @@ struct MidpointImpl
     using ResultType = typename NumberTraits::ResultOfIf<A, B>::Type;
     static const constexpr bool allow_fixed_string = false;
     static const constexpr bool allow_string_integer = false;
+    /// `apply` converts both arguments to the result type and only then calculates, so the kernel of the result type
+    /// gives the same on the columns converted in advance (see `FunctionBinaryArithmetic::executeNumeric`).
+    static constexpr bool is_computed_in_result_type = true;
 
     template <typename Result = ResultType>
     static Result apply(A a, B b)
