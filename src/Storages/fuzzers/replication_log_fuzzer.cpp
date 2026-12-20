@@ -116,7 +116,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
                 /// map, which can write them in another order, and the reader unescapes what the writer does not escape.
                 ReplicatedMergeTreeQuorumAddedParts parts(format_version);
                 parts.fromString(text);
-                std::ignore = parts.getMaxInsertedBlocks();
+                for (const auto & part : parts.added_parts)
+                    std::ignore = MergeTreePartInfo::fromPartName(part.second, format_version);
                 break;
             }
             case 6:
