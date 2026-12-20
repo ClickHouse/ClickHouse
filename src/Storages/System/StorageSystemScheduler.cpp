@@ -165,8 +165,7 @@ ColumnsDescription StorageSystemScheduler::getColumnsDescription()
             "For `allocation_queue` nodes only. The current number of pending resource allocations in this node."
         },
         {"scheduler", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()),
-            "For `request_queue` nodes only. Effective leaf scheduling algorithm (`fifo`, `fair`, `las` or `priority`), corresponding to the workload `scheduler` setting. "
-            "For QuerySlot resources the effective algorithm is `fifo` even if the workload sets a different algorithm."
+            "For `request_queue` nodes only. Effective leaf scheduling algorithm (`fifo`, `fair`, `las` or `priority`), corresponding to the workload `scheduler` setting."
         },
     };
 }

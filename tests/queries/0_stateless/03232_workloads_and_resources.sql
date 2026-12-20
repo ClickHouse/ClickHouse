@@ -87,7 +87,7 @@ create workload sched_ok in all settings scheduler = 'fair' for 03232_write;
 select distinct scheduler from system.scheduler
 where resource = '03232_write' and type = 'request_queue' and has(splitByChar('/', path), 'sched_ok');
 select distinct scheduler from system.scheduler
-where resource = '03232_sched_query' and type = 'request_queue' and has(splitByChar('/', path), 'sched_q');
+where resource = '03232_sched_query' and has(splitByChar('/', path), 'sched_q');
 select distinct scheduler from system.scheduler
 where resource = '03232_write' and type != 'request_queue'
 order by scheduler;
