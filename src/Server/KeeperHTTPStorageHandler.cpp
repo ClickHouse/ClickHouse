@@ -105,6 +105,10 @@ bool setErrorResponseForZKCode(const Coordination::Error error, HTTPServerRespon
             response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_CONFLICT, "Node already exists.");
             *response.send() << "Node already exists.\n";
             return true;
+        case Coordination::Error::ZNOCHILDRENFOREPHEMERALS:
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_CONFLICT, "Parent node is ephemeral.");
+            *response.send() << "Ephemeral nodes cannot have children.\n";
+            return true;
         case Coordination::Error::ZBADVERSION:
             response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_CONFLICT, "Version conflict.");
             *response.send() << "Version conflict. Check the current version and try again.\n";

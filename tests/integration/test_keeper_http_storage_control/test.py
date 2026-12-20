@@ -114,6 +114,21 @@ def test_keeper_http_storage_create_get_exists(started_cluster):
     )
 
 
+def test_keeper_http_storage_create_under_ephemeral(started_cluster):
+    follower = keeper_utils.get_any_follower(cluster, [node1, node2, node3])
+    parent = f"/{uuid.uuid4()}"
+    zk = keeper_utils.get_fake_zk(cluster, follower.name)
+    try:
+        zk.create(parent, ephemeral=True)
+        send_storage_request(
+            follower, "POST", f"{parent}/child", b"child", expected_response_code=409
+        )
+        assert zk.get_children(parent) == []
+    finally:
+        zk.stop()
+        zk.close()
+
+
 def test_keeper_http_storage_set(started_cluster):
     follower = keeper_utils.get_any_follower(cluster, [node1, node2, node3])
     prefix = str(uuid.uuid4())
