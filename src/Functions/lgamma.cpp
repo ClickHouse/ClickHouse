@@ -24,11 +24,10 @@ Float64 lgamma_wrapper(Float64 arg)
     return lgamma_r(arg, &signp);
 }
 
-/// The formula below reproduces musl's `lgamma_r` bit for bit, so it is used only where `lgamma_r` is musl's.
-#if defined(USE_MUSL)
 /// For 8 <= x < 2^58, musl's `lgamma_r` returns (x - 0.5) * (log(x) - 1) + w(1 / x), w a polynomial of degree 6.
 /// The same coefficients and operations in the same order (no floating-point contraction in the build) give the
-/// same bits. A block of such arguments computes `log` first, then the rest in a loop that the compiler vectorizes.
+/// same bits, so this is used only where `lgamma_r` is musl's.
+#if defined(USE_MUSL)
 struct LGammaImpl
 {
     static constexpr auto name = "lgamma";
