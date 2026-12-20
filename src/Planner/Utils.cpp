@@ -53,6 +53,7 @@
 #include <Analyzer/Passes/LogicalExpressionOptimizerPass.h>
 #include <Analyzer/WindowNode.h>
 
+#include <Common/DateLUTImpl.h>
 #include <Core/Settings.h>
 
 #include <Planner/CollectSets.h>
