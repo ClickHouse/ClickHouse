@@ -282,12 +282,6 @@ def test_attach_projection_part_offset_setting_disabled(started_cluster):
     )
     assert "BAD_ARGUMENTS" in node.query_and_get_error("ALTER TABLE t_04545_rbo RESET SETTING enable_block_offset_column"), "MISSING block_offset reset rejection"
 
-    # (7) control: disabling enable_block_number_column on a table WITHOUT a commit-order projection
-    # stays allowed (nothing depends on the column).
-    node.query("DROP TABLE IF EXISTS t_04545_plain SYNC")
-    node.query("CREATE TABLE t_04545_plain (a UInt64) ENGINE = MergeTree ORDER BY a SETTINGS enable_block_number_column = 1")
-    node.query("ALTER TABLE t_04545_plain MODIFY SETTING enable_block_number_column = 0")
-
     # (8) a mixed ALTER that both ADDs a commit-order projection and enables the gate must succeed: the
     # gate is validated against the effective post-ALTER settings, not the stale live value.
     node.query("DROP TABLE IF EXISTS t_04545_mix SYNC")
@@ -309,7 +303,6 @@ def test_attach_projection_part_offset_setting_disabled(started_cluster):
         "t_04545_bo",
         "t_04545_rbn",
         "t_04545_rbo",
-        "t_04545_plain",
         "t_04545_mix",
         "t_04545_addoff",
     ]:

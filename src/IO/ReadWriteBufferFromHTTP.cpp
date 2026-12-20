@@ -1,6 +1,8 @@
 #include <IO/ReadWriteBufferFromHTTP.h>
 
 #include <IO/HTTPCommon.h>
+#include <IO/ReadBufferFromString.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/parseHTTPDate.h>
 #include <Common/Base64.h>
@@ -64,8 +66,11 @@ namespace DB
 namespace
 {
 
-bool isQueryTimeLimitReached()
+bool isQueryTimeLimitReached(bool check_query_cancellation)
 {
+    if (!check_query_cancellation)
+        return false;
+
     CurrentThread::checkIfNotCancelled();
 
     if (auto query_context = CurrentThread::tryGetQueryContext())
@@ -98,6 +103,21 @@ std::optional<size_t> parseContentRangeStart(std::string_view content_range)
     return first;
 }
 
+bool matchesContentRange(std::string_view header, size_t begin, size_t end, size_t size)
+{
+    ReadBufferFromString in(header);
+    auto match_number = [&in](size_t expected)
+    {
+        size_t value = 0;
+        return !in.eof() && isNumericASCII(*in.position()) && tryReadIntText(value, in) && value == expected;
+    };
+
+    return checkStringCaseInsensitive("bytes ", in)
+        && match_number(begin) && checkChar('-', in)
+        && match_number(end) && checkChar('/', in)
+        && match_number(size) && in.eof();
+}
+
 }
 
 namespace ErrorCodes
@@ -107,6 +127,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_SEEK_THROUGH_FILE;
     extern const int SEEK_POSITION_OUT_OF_BOUND;
+    extern const int TIMEOUT_EXCEEDED;
     extern const int QUERY_WAS_CANCELLED;
     extern const int UNEXPECTED_END_OF_FILE;
     extern const int FILE_CHANGED_DURING_READ;
@@ -141,10 +162,7 @@ size_t ReadWriteBufferFromHTTP::getOffset() const
 
 void ReadWriteBufferFromHTTP::prepareRequest(Poco::Net::HTTPRequest & request, std::optional<HTTPRange> range, bool with_request_body) const
 {
-    if (current_uri.getPort())
-        request.setHost(current_uri.getHost(), current_uri.getPort());
-    else
-        request.setHost(current_uri.getHost());
+    request.setHost(current_uri);
 
     if (out_stream_callback && with_request_body)
     {
@@ -245,8 +263,10 @@ ReadWriteBufferFromHTTP::ReadWriteBufferFromHTTP(
     ProxyConfiguration proxy_config_,
     ReadSettings read_settings_,
     ConnectionTimeouts timeouts_,
+    std::optional<std::chrono::steady_clock::time_point> deadline_,
     const Poco::Net::HTTPBasicCredentials & credentials_,
     const RemoteHostFilter * remote_host_filter_,
+    const HTTPHeaderFilter * http_header_filter_,
     size_t buffer_size_,
     size_t max_redirects_,
     bool enable_url_encoding_,
@@ -258,6 +278,7 @@ ReadWriteBufferFromHTTP::ReadWriteBufferFromHTTP(
     HTTPHeaderEntries http_header_entries_,
     RedirectCallback redirect_callback_,
     bool delay_initialization,
+    bool check_query_cancellation_,
     std::optional<HTTPFileInfo> file_info_,
     String expected_etag_)
     : SeekableReadBuffer(nullptr, 0)
@@ -267,13 +288,16 @@ ReadWriteBufferFromHTTP::ReadWriteBufferFromHTTP(
     , proxy_config(std::move(proxy_config_))
     , read_settings(std::move(read_settings_))
     , timeouts(std::move(timeouts_))
+    , deadline(deadline_)
     , credentials(credentials_)
     , remote_host_filter(remote_host_filter_)
+    , http_header_filter(http_header_filter_)
     , buffer_size(buffer_size_)
     , max_redirects(max_redirects_)
     , enable_url_encoding(enable_url_encoding_)
     , use_external_buffer(use_external_buffer_)
     , http_skip_not_found_url(http_skip_not_found_url_)
+    , check_query_cancellation(check_query_cancellation_)
     , out_stream_callback(std::move(out_stream_callback_))
     , out_stream_fixed_content_length(out_stream_fixed_content_length_)
     , redirect_callback(std::move(redirect_callback_))
@@ -299,6 +323,10 @@ ReadWriteBufferFromHTTP::ReadWriteBufferFromHTTP(
             read_settings.http_settings.max_tries,
             read_settings.http_settings.retry_initial_backoff_ms,
             read_settings.http_settings.retry_max_backoff_ms);
+
+    /// The default User-Agent below is not user input and is not checked.
+    if (http_header_filter)
+        headers_to_check = http_header_entries;
 
     // Configure User-Agent if it not already set.
     const std::string user_agent = "User-Agent";
@@ -332,10 +360,20 @@ ReadWriteBufferFromHTTP::CallResult ReadWriteBufferFromHTTP::callImpl(
     if (remote_host_filter)
         remote_host_filter->checkURL(current_uri);
 
+    if (http_header_filter)
+    {
+        http_header_filter->checkHeaders(headers_to_check);
+        http_header_filter->checkBasicCredentials(credentials);
+    }
+
     Poco::Net::HTTPRequest request(method_, current_uri.getPathAndQuery(), Poco::Net::HTTPRequest::HTTP_1_1);
     prepareRequest(request, range, with_request_body);
 
-    auto session = makeHTTPSession(connection_group, current_uri, timeouts, proxy_config);
+    auto session = makeHTTPSession(
+        connection_group, current_uri, getTimeoutsForTry(), proxy_config, /*connect_time=*/ nullptr, HTTPConnectionTransport::FiberUnaware, deadline);
+    /// Connecting and sending use up some of the time.
+    if (deadline)
+        setTimeouts(*session, getTimeoutsForTry());
 
     ProfileEvents::increment(ProfileEvents::ReadWriteBufferFromHTTPRequestsSent);
 
@@ -351,6 +389,9 @@ ReadWriteBufferFromHTTP::CallResult ReadWriteBufferFromHTTP::callImpl(
     if (out_stream_callback && with_request_body)
         out_stream_callback(*body_out);
     body_out->finalize();
+
+    if (deadline)
+        setTimeouts(*session, getTimeoutsForTry());
 
     /// In the external buffer mode the caller hands its own memory to every read, so the body
     /// buffer needs none of its own.
@@ -432,12 +473,17 @@ void ReadWriteBufferFromHTTP::doWithRetries(std::function<void()> && callable,
 
     bool is_retriable = true;
     std::exception_ptr exception = nullptr;
+    String error_message;
+
+    auto throw_deadline_exceeded = [&]
+    {
+        throwIfInterrupted(cancellation, exception, check_query_cancellation);
+        throwDeadlineExceeded(initial_uri, error_message);
+    };
 
     for (size_t attempt = 1; attempt <= read_settings.http_settings.max_tries; ++attempt)
     {
         [[maybe_unused]] bool last_attempt = attempt + 1 > read_settings.http_settings.max_tries;
-
-        String error_message;
 
         /// The callers cannot protect the interval after their last cancellation check and before
         /// this attempt starts. Do not issue a request after cancellation in that interval. A
@@ -445,7 +491,7 @@ void ReadWriteBufferFromHTTP::doWithRetries(std::function<void()> && callable,
         /// data does not issue a request, and it may reveal an error that must not be masked by a
         /// soft cancellation.
         FailPointInjection::pauseFailPoint(FailPoints::storage_url_pause_before_request_attempt);
-        const bool soft_time_limit_reached = isQueryTimeLimitReached() && cancellation;
+        const bool soft_time_limit_reached = isQueryTimeLimitReached(check_query_cancellation) && cancellation;
         if (soft_time_limit_reached && cancellation)
             cancellation->cancel(true);
 
@@ -457,13 +503,16 @@ void ReadWriteBufferFromHTTP::doWithRetries(std::function<void()> && callable,
         if (attempt > 1)
         {
             FailPointInjection::pauseFailPoint(FailPoints::storage_url_pause_before_retry_attempt);
-            const bool retry_soft_time_limit_reached = isQueryTimeLimitReached() && cancellation;
+            const bool retry_soft_time_limit_reached = isQueryTimeLimitReached(check_query_cancellation) && cancellation;
             if (retry_soft_time_limit_reached && cancellation)
                 cancellation->cancel(true);
 
             if (retry_soft_time_limit_reached || isReadCancelled())
                 throw ReadInterruptedException(exception);
         }
+
+        if (deadline && std::chrono::steady_clock::now() >= *deadline)
+            throw_deadline_exceeded();
 
         try
         {
@@ -525,7 +574,10 @@ void ReadWriteBufferFromHTTP::doWithRetries(std::function<void()> && callable,
 
         chassert(exception);
 
-        if (last_attempt || !is_retriable)
+        const bool no_time_for_retry
+            = deadline && std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds_to_wait) >= *deadline;
+
+        if (last_attempt || !is_retriable || no_time_for_retry)
         {
             if (!mute_logging)
                 LOG_DEBUG(log,
@@ -551,12 +603,15 @@ void ReadWriteBufferFromHTTP::doWithRetries(std::function<void()> && callable,
             /// cancellation error could mask the failure that tore the pipeline down. Marking the
             /// error lets that reader tell it from a failure the cancellation has nothing to do
             /// with, which it must not discard.
-            const bool final_attempt_soft_time_limit_reached = isQueryTimeLimitReached() && cancellation;
+            const bool final_attempt_soft_time_limit_reached = isQueryTimeLimitReached(check_query_cancellation) && cancellation;
             if (final_attempt_soft_time_limit_reached && cancellation)
                 cancellation->cancel(true);
 
             if (final_attempt_soft_time_limit_reached || isReadCancelled())
                 throw ReadInterruptedException(exception);
+
+            if (is_retriable && no_time_for_retry)
+                throwDeadlineExceeded(initial_uri, error_message);
 
             std::rethrow_exception(exception);
         }
@@ -564,6 +619,10 @@ void ReadWriteBufferFromHTTP::doWithRetries(std::function<void()> && callable,
         {
             if (on_retry)
                 on_retry();
+
+            /// `on_retry` can block: dropping a chunked response reads the next chunk header.
+            if (deadline && std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds_to_wait) >= *deadline)
+                throw_deadline_exceeded();
 
             /// The retries are logged even for a request whose final error is muted: they can take
             /// minutes, and the user must see what the query is waiting for.
@@ -582,7 +641,7 @@ void ReadWriteBufferFromHTTP::doWithRetries(std::function<void()> && callable,
 
             /// One exit for all the attempts: a killed or timed out query is reported as a cancellation
             /// instead of the network error we happen to have at hand, the same way as it is done for S3.
-            const bool retry_wait_soft_time_limit_reached = isQueryTimeLimitReached() && cancellation;
+            const bool retry_wait_soft_time_limit_reached = isQueryTimeLimitReached(check_query_cancellation) && cancellation;
             if (retry_wait_soft_time_limit_reached && cancellation)
                 cancellation->cancel(true);
 
@@ -611,6 +670,40 @@ void ReadWriteBufferFromHTTP::doWithRetries(std::function<void()> && callable,
             }
         }
     }
+}
+
+
+ConnectionTimeouts ReadWriteBufferFromHTTP::getTimeoutsForTry() const
+{
+    if (!deadline)
+        return timeouts;
+
+    if (std::chrono::steady_clock::now() >= *deadline)
+        throwDeadlineExceeded(initial_uri, {});
+
+    return timeouts.getCappedAt(*deadline);
+}
+
+
+void ReadWriteBufferFromHTTP::throwDeadlineExceeded(const Poco::URI & uri, const String & error_message)
+{
+    throw Exception(
+        ErrorCodes::TIMEOUT_EXCEEDED,
+        "Request to '{}' did not complete by its deadline{}",
+        maskedURI(uri),
+        error_message.empty() ? String() : fmt::format(". Last error: {}", error_message));
+}
+
+
+void ReadWriteBufferFromHTTP::throwIfInterrupted(
+    const CancellationPtr & cancellation, std::exception_ptr exception, bool check_query_cancellation)
+{
+    const bool soft_time_limit_reached = isQueryTimeLimitReached(check_query_cancellation) && cancellation;
+    if (soft_time_limit_reached)
+        cancellation->cancel(true);
+
+    if (soft_time_limit_reached || (cancellation && cancellation->isCancelled()))
+        throw ReadInterruptedException(std::move(exception));
 }
 
 
@@ -674,7 +767,7 @@ bool ReadWriteBufferFromHTTP::waitBeforeRetry(size_t milliseconds) const
             milliseconds -= interval;
 
             /// Throws for `KILL QUERY` and for a time limit with the `throw` overflow mode.
-            if (isQueryTimeLimitReached())
+            if (isQueryTimeLimitReached(check_query_cancellation))
             {
                 cancellation->cancel(/*softly=*/ true);
                 return true;
@@ -698,7 +791,7 @@ bool ReadWriteBufferFromHTTP::waitBeforeRetry(size_t milliseconds) const
         /// Throws for `KILL QUERY` and for a time limit with the `throw` overflow mode. Its `false`
         /// answer - a soft timeout with the `break` overflow mode - is deliberately ignored: with no
         /// cancellation token there is no owner to decide whether a partial result is safe here.
-        std::ignore = isQueryTimeLimitReached();
+        std::ignore = isQueryTimeLimitReached(check_query_cancellation);
     }
 
     return false;
@@ -715,9 +808,29 @@ std::unique_ptr<ReadBuffer> ReadWriteBufferFromHTTP::initialize()
 
     auto result = callWithRedirects(response, method, range);
 
-    if (range.has_value() && response.getStatus() != Poco::Net::HTTPResponse::HTTPStatus::HTTP_PARTIAL_CONTENT)
+    /// Some servers ignore `Range` and return `200 OK`. Unless the caller requires an exact range, this is
+    /// safe at offset zero. At any other offset we would have to download and discard all preceding bytes.
+    const bool partial = response.getStatus() == Poco::Net::HTTPResponse::HTTP_PARTIAL_CONTENT;
+    if (expected_range_object_size && (partial || (range && require_exact_range)))
     {
-        /// Having `200 OK` instead of `206 Partial Content` is acceptable in case we retried with range.begin == 0.
+        /// Without a `Range` request, a `206` response must cover the entire object.
+        const auto size = *expected_range_object_size;
+        const auto begin = getOffset();
+        if (begin >= size)
+            throw Exception(ErrorCodes::HTTP_RANGE_NOT_SATISFIABLE, "Range starts at {} outside an object of size {}", begin, size);
+
+        /// Both open-ended requests and ranges extending past EOF end at the last byte of the object.
+        const auto end = std::min(read_range.end.value_or(size - 1), size - 1);
+        const bool valid_partial = partial && matchesContentRange(response.get("Content-Range", ""), begin, end, size);
+        const bool valid_whole = response.getStatus() == Poco::Net::HTTPResponse::HTTP_OK
+            && begin == 0 && end == size - 1 && response.hasContentLength() && std::cmp_equal(response.getContentLength64(), size);
+        if (!valid_partial && !valid_whole)
+            throw Exception(
+                ErrorCodes::HTTP_RANGE_NOT_SATISFIABLE,
+                "Object response does not match the requested range bytes {}-{}/{}", begin, end, size);
+    }
+    else if (range && !partial)
+    {
         if (getOffset() != 0)
         {
             /// Retry 200 OK
@@ -988,7 +1101,9 @@ off_t ReadWriteBufferFromHTTP::seek(off_t offset_, int whence)
 
 void ReadWriteBufferFromHTTP::setReadUntilPosition(size_t until)
 {
-    until = std::max(until, 1ul);
+    /// Not `1ul`: `unsigned long` is 32-bit on LLP64 (Windows), which fails the `std::max`
+    /// template deduction against `size_t`.
+    until = std::max<size_t>(until, 1);
     if (read_range.end && *read_range.end + 1 == until)
         return;
     read_range.end = until - 1;
@@ -1128,10 +1243,13 @@ ReadWriteBufferFromHTTP::HTTPFileInfo ReadWriteBufferFromHTTP::getFileInfo()
         /// (Unless the error in transient. Don't want to nondeterministically sometimes
         /// fall back to slow whole-file reads when HEAD is actually supported; that sounds
         /// like a nightmare to debug.)
-        if (e.getHTTPStatus() >= 400 && e.getHTTPStatus() <= 499 &&
-            e.getHTTPStatus() != Poco::Net::HTTPResponse::HTTP_TOO_MANY_REQUESTS &&
-            e.getHTTPStatus() != Poco::Net::HTTPResponse::HTTP_REQUEST_TIMEOUT &&
-            e.getHTTPStatus() != Poco::Net::HTTPResponse::HTTP_MISDIRECTED_REQUEST)
+        /// 501 Not Implemented is not transient either: the server does not support HEAD (e.g. Python's
+        /// `BaseHTTPRequestHandler` without `do_HEAD`).
+        if ((e.getHTTPStatus() >= 400 && e.getHTTPStatus() <= 499 &&
+             e.getHTTPStatus() != Poco::Net::HTTPResponse::HTTP_TOO_MANY_REQUESTS &&
+             e.getHTTPStatus() != Poco::Net::HTTPResponse::HTTP_REQUEST_TIMEOUT &&
+             e.getHTTPStatus() != Poco::Net::HTTPResponse::HTTP_MISDIRECTED_REQUEST)
+            || e.getHTTPStatus() == Poco::Net::HTTPResponse::HTTP_NOT_IMPLEMENTED)
         {
             /// But a HEAD interrupted by a cancellation must not come out as a file without
             /// metadata: the caller would go on making requests - here, the requests for the
@@ -1202,6 +1320,13 @@ ReadWriteBufferFromHTTPPtr BuilderRWBufferFromHTTP::createWithBearerToken(std::s
 ReadWriteBufferFromHTTPPtr BuilderRWBufferFromHTTP::createWithBearerToken(
     std::string_view bearer_token_, const Poco::Net::HTTPBasicCredentials & fallback_credentials_)
 {
+    /// Proxy discovery can make a request of its own.
+    if (deadline && std::chrono::steady_clock::now() >= *deadline)
+    {
+        ReadWriteBufferFromHTTP::throwIfInterrupted(cancellation, nullptr, check_query_cancellation);
+        ReadWriteBufferFromHTTP::throwDeadlineExceeded(uri, {});
+    }
+
     ProxyConfiguration proxy_configuration;
 
     if (!bypass_proxy)
@@ -1229,8 +1354,10 @@ ReadWriteBufferFromHTTPPtr BuilderRWBufferFromHTTP::createWithBearerToken(
         proxy_configuration,
         read_settings,
         timeouts,
+        deadline,
         bearer_token_.empty() ? fallback_credentials_ : no_credentials,
         remote_host_filter,
+        http_header_filter,
         buffer_size,
         max_redirects,
         enable_url_encoding,
@@ -1242,6 +1369,7 @@ ReadWriteBufferFromHTTPPtr BuilderRWBufferFromHTTP::createWithBearerToken(
         header_entries,
         redirect_callback,
         delay_initialization,
+        check_query_cancellation,
         /*file_info_=*/ std::nullopt,
         expected_etag));
     return ptr;

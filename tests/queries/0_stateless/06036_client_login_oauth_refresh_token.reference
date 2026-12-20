@@ -1,0 +1,5 @@
+hello tok-device
+refresh rt1 -> tok-refreshed
+hello tok-refreshed
+refresh rt2 -> refused
+NETWORK_ERROR

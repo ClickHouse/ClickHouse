@@ -18,7 +18,8 @@
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/LockMemoryExceptionInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
 
 #include <Processors/ConcatProcessor.h>
@@ -28,6 +29,7 @@
 #include <QueryPipeline/receiveExchangeStreams.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
+#include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/DistributedPlanSets.h>
 #include <Processors/QueryPlan/ExchangeLookup.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -271,7 +273,17 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
     /// capturing the plan change the work the query does.
     PrettyNamesPerPlan pretty_names;
     if (log_capture)
-        pretty_names = QueryPlanFormat::buildPrettyNamesPerPlan(*this, /*only_built_child_plans=*/ true);
+    {
+        try
+        {
+            pretty_names = QueryPlanFormat::buildPrettyNamesPerPlan(*this, /*only_built_child_plans=*/ true);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+            log_capture = nullptr;
+        }
+    }
 
     struct Frame
     {
@@ -324,17 +336,25 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
     /// The two readings are owned differently. The captured plan goes to the log capture, which the
     /// `Context` holds, because the query log still needs it once the pipeline is gone. The clocks
     /// and analyzers go to the pipeline, which is their only owner, so that they are freed with it.
+    /// Both are made as the server's, so they do not take from the memory the query may use while it runs. The captured
+    /// plan is released as the server's too. The profiler is not: its analyzers hold parts of the query, like its joins.
     if (log_capture)
     {
         /// Profiling is a diagnostic and does not get to fail a query that would otherwise run.
-        MemoryTrackerBlockerInThread block_memory_tracker;
+        ServerOwnedMemoryScope server_owned;
+        LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
 
         try
         {
             const PlanWalk walk = PlanWalk::of(*this, /*only_built_child_plans=*/ true);
+            chassert(!walk.has_step_without_index, "a step of a query was built outside of its thread group");
 
-            log_capture->capturePlanStructure(walk, pretty_names, optimization_settings.max_step_description_length);
-            last_pipeline->setStepProfiler(std::make_shared<StepProfiler>(walk, /*collect_work_intervals_=*/ false));
+            /// An empty walk has nothing to key the plan by: see `PlanWalk`.
+            if (walk.plan)
+            {
+                log_capture->capturePlanStructure(walk, pretty_names, optimization_settings.max_step_description_length);
+                last_pipeline->setStepProfiler(std::make_shared<StepProfiler>(walk, log_capture->getCollected().work_intervals));
+            }
         }
         catch (...)
         {
@@ -1019,7 +1039,8 @@ bool QueryPlan::applyDistributedPlanFallbackToLocal(QueryPlanOptimizationSetting
         return false;
     }
 
-    if (!settings.distributed_plan_fallback_to_local_execution)
+    /// A plan built outside of a query (e.g. a TTL subquery at table load) is not the user's query, so it always runs locally.
+    if (!settings.distributed_plan_fallback_to_local_execution && CurrentThread::tryGetQueryContext())
         throw Exception(*reason, ErrorCodes::SUPPORT_IS_DISABLED);
 
     LOG_INFO(
@@ -1040,6 +1061,11 @@ void QueryPlan::takeContextsFrom(const QueryPlan & kept_aside_plan)
         addDistributedPlanDecisionContext(context);
 }
 
+
+bool QueryPlan::tryMoveRootFilterToPrewhere()
+{
+    return QueryPlanOptimizations::tryMoveFilterToPrewhere(*root, nodes);
+}
 
 void QueryPlan::optimize(const QueryPlanOptimizationSettings & optimization_settings)
 {
@@ -1251,6 +1277,11 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
         /// In case of persisted exchange use ConcatProcessor to first execute the whole distributed plan and after that read the result from the file.
         if (final_result_exchange.kind == ExchangeDescription::Kind::Persisted)
             inputs.addTransform(std::make_shared<ConcatProcessor>(inputs.getSharedHeader(), inputs.numOutputPorts()));
+        else
+        {
+            /// The driving source outputs no rows, so a single output keeps the order of the result.
+            inputs.resize(1);
+        }
 
         /// Plan stub that will be used if distributed plan is enabled
         QueryPlan read_from_distributed;
@@ -1357,42 +1388,11 @@ void QueryPlan::explainEstimate(MutableColumns & columns) const
     }
 }
 
-// static void validatePlan(QueryPlan::Node * root, QueryPlan::Nodes & nodes)
-// {
-//     std::unordered_set<const QueryPlan::Node *> used;
-//     std::stack<const QueryPlan::Node *> stack;
-
-//     std::unordered_set<const QueryPlan::Node *> known;
-//     for (const auto & node : nodes)
-//         known.emplace(&node);
-
-//     stack.push(root);
-//     while (!stack.empty())
-//     {
-//         const auto * node = stack.top();
-//         used.insert(node);
-//         stack.pop();
-
-//         if (!known.contains(node))
-//             throw Exception(ErrorCodes::LOGICAL_ERROR, "Node {} {} is not known", node->step->getName(), reinterpret_cast<const void *>(node));
-
-//         for (auto * child : node->children)
-//         {
-//             stack.push(child);
-//         }
-//     }
-
-//     for (const auto * node : known)
-//         if (!used.contains(node))
-//             throw Exception(ErrorCodes::LOGICAL_ERROR, "Node {} {} is not used", node->step->getName(), reinterpret_cast<const void *>(node));
-// }
-
 QueryPlan QueryPlan::extractSubplan(Node * root, Nodes & nodes, const QueryPlan & source_plan)
 {
     auto new_plan = extractSubplan(root, nodes);
 
-    /// The subplan may be executed after `source_plan` has been consumed into a pipeline (e.g. the
-    /// right side of a `JOIN` converted to `IN` is built later as a set), so it must keep the same
+    /// The subplan may be executed after `source_plan` has been consumed into a pipeline, so it must keep the same
     /// execution limits and hold the same table locks, storage holders and interpreter contexts.
     /// append copies the shared handles, so ownership is only shared, never moved out of the source.
     new_plan.max_threads = source_plan.max_threads;
@@ -1433,14 +1433,6 @@ QueryPlan QueryPlan::extractSubplan(Node * root, Nodes & nodes)
         if (used.contains(&*curr))
             new_plan.nodes.splice(new_plan.nodes.end(), nodes, curr);
     }
-
-    // {
-    //     WriteBufferFromOwnString buf;
-    //     new_plan.explainPlan(buf, {.header=true, .actions=true});
-    //     std::cerr << buf.stringView() << std::endl;
-    // }
-
-    // validatePlan(new_plan.root, new_plan.nodes);
 
     return new_plan;
 }
@@ -1543,10 +1535,40 @@ QueryPlan QueryPlan::cloneSubtree(Node * subplan_root, const QueryPlan & source_
     return result;
 }
 
-void QueryPlan::cloneSubplanAndReplace(Node * node_to_replace, Node * subplan_root, Nodes & nodes)
+QueryPlan QueryPlan::cloneSubtreeForShipping(Node * subplan_root, const QueryPlan & source_plan)
+{
+    QueryPlan result;
+    result.nodes.emplace_back(Node{ .step = {}, .children = {} });
+    auto * subplan_copy_root = &result.nodes.back();
+
+    /// Serialization skips these steps, see `QueryPlan::serialize`.
+    const auto skip_delayed_steps = [](const Node & node)
+    {
+        return typeid_cast<const DelayedCreatingSetsStep *>(node.step.get())
+            || typeid_cast<const DelayedMaterializingCTEsStep *>(node.step.get());
+    };
+    cloneSubplanAndReplace(subplan_copy_root, subplan_root, result.nodes, skip_delayed_steps);
+    result.root = subplan_copy_root;
+    result.max_threads = source_plan.max_threads;
+    result.concurrency_control = source_plan.concurrency_control;
+    result.resources.append(source_plan.resources);
+    return result;
+}
+
+void QueryPlan::cloneSubplanAndReplace(
+    Node * node_to_replace, Node * subplan_root, Nodes & nodes, const std::function<bool(const Node &)> & skip_node_predicate)
 {
     if (!subplan_root)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot clone subplan in place because subplan root is null");
+
+    const auto skip_nodes = [&](Node * node)
+    {
+        while (skip_node_predicate && node->children.size() == 1 && skip_node_predicate(*node))
+            node = node->children.front();
+        return node;
+    };
+
+    subplan_root = skip_nodes(subplan_root);
 
     struct Frame
     {
@@ -1586,7 +1608,7 @@ void QueryPlan::cloneSubplanAndReplace(Node * node_to_replace, Node * subplan_ro
         else
         {
             size_t next_child = frame.children.size();
-            auto * child = frame.node->children[next_child];
+            auto * child = skip_nodes(frame.node->children[next_child]);
 
             nodes.emplace_back(Node{ .step = {} });
             nodes.back().children.reserve(child->children.size());
