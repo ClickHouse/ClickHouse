@@ -1,3 +1,4 @@
+-- Random settings limits: aggregation_in_order_max_block_bytes=(1048576, None)
 -- Regression test for a quadratic blowup in aggregation in order that showed up as a
 -- "Hung check failed, possible deadlock found" in the server-side AST fuzzer stress test.
 --

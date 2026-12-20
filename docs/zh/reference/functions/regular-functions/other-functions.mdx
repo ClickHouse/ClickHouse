@@ -27,6 +27,8 @@ import { DeprecatedBadge } from "/snippets/zh/components/DeprecatedBadge/Depreca
 引入版本：v20.1.0
 
 返回 ClickHouse 服务器 的全限定域名。
+如果该函数在分布式表的上下文中执行，则会生成一个普通列，其中包含各分片对应的值。
+否则，返回一个常量值。
 
 <Note>
   此函数是非确定性的：对于相同的参数，它可能返回不同的结果。
@@ -2662,6 +2664,7 @@ SELECT getClientHTTPHeader('Content-Type') SETTINGS allow_get_client_http_header
 如果该函数是在分布式表的上下文中执行，它会生成一个普通列，其中的值与各个分片相关。
 
 与读取该表一样，需要在 `system.macros` 上具有 `SELECT` 权限。
+要求 `system.macros` 上没有行策略，或者其行策略的条件为常量 `1` (`true`) ，否则将返回 `ACCESS_DENIED` 错误。
 
 <Note>
   此函数是非确定性的：对于相同的参数，它可能返回不同的结果。
@@ -2675,11 +2678,11 @@ getMacro(name)
 
 **参数**
 
-* `name` — 要获取的 macro 名称。[`const String`](/zh/reference/data-types/string)
+* `name` — 要获取的 宏 名称。[`const String`](/zh/reference/data-types/string)
 
 **返回值**
 
-返回指定 macro 的值。[`String`](/zh/reference/data-types/string)
+返回指定 宏 的值。[`String`](/zh/reference/data-types/string)
 
 **示例**
 
@@ -2731,11 +2734,12 @@ SELECT getMaxTableNameLengthForDatabase('default');
 
 ## getMergeTreeSetting {#getMergeTreeSetting}
 
-引入于：v25.6.0
+引入版本：v25.6.0
 
 返回 MergeTree 设置的当前值。
 
 需要对 `system.merge_tree_settings` 拥有 `SELECT` 权限，与读取该表的要求相同。
+要求 `system.merge_tree_settings` 上未设置行策略，或者其行策略的条件为常量 `1` (`true`) ，否则将返回 `ACCESS_DENIED` 错误。
 
 <Note>
   此函数是非确定性的：对于相同的参数，可能会返回不同的结果。
@@ -2757,7 +2761,7 @@ getMergeTreeSetting(setting_name)
 
 **示例**
 
-**用法示例**
+**使用示例**
 
 ```sql title=Query
 SELECT getMergeTreeSetting('index_granularity');
@@ -2847,11 +2851,12 @@ SELECT getServerPort('tcp_port');
 
 ## getServerSetting {#getServerSetting}
 
-首次引入于：v25.6.0
+引入版本：v25.6.0
 
 给定服务器设置名称，返回当前设置的值。
 
 需要对 `system.server_settings` 拥有 `SELECT` 权限，与读取该表的要求相同。
+同时，`system.server_settings` 上不能有行策略，或者其行策略的条件必须为常量 `1` (`true`) ，否则将返回 `ACCESS_DENIED` 错误。
 
 <Note>
   此函数是非确定性的：对于相同参数，可能返回不同结果。
@@ -2873,7 +2878,7 @@ getServerSetting(setting_name')
 
 **示例**
 
-**用法示例**
+**使用示例**
 
 ```sql title=Query
 SELECT getServerSetting('allow_use_jemalloc_memory');
@@ -3773,6 +3778,72 @@ SELECT finalizeAggregation(state), toTypeName(state) FROM (SELECT initializeAggr
 │                          0 │ AggregateFunction(sum, UInt8) │
 │                          1 │ AggregateFunction(sum, UInt8) │
 └────────────────────────────┴───────────────────────────────┘
+```
+
+## intersectAggregations {#intersectAggregations}
+
+引入版本：v26.12.0
+
+接收同一聚合函数的多个状态，并返回一个状态：该状态等同于仅对所有输入状态中共同存在的值进行聚合时该函数所得到的状态，即已聚合值集合的交集。
+
+它将 [`bitmapAnd`](/zh/reference/functions/regular-functions/bitmap-functions#bitmapAnd)
+和 [`uniqThetaIntersect`](/zh/reference/functions/regular-functions/uniqtheta-functions#uniqthetaintersect)
+推广到所有支持对状态求交集的聚合函数：
+
+* [`uniqExact`](/zh/reference/functions/aggregate-functions/uniqExact)、[`groupUniqArray`](/zh/reference/functions/aggregate-functions/groupUniqArray) (不带 `max_size` 参数) 和 [`groupBitmap`](/zh/reference/functions/aggregate-functions/groupBitmap) 保存精确的值集合，因此结果是精确的；
+* [`uniq`](/zh/reference/functions/aggregate-functions/uniq) 保存由值的哈希值构成的确定性样本，求交集的对象是哈希值而非值本身。结果采用两个状态中较粗的采样粒度，因此精度可能低于直接对交集进行聚合所得的状态。32 位哈希相同的不同值也会被视为共同值，因此即使两个集合没有任何共同值，结果也可能显示少量重叠：两个各含 6 万个值的不相交集合大约会产生 1 个误匹配，而两个各含 100 万个值的不相交集合会产生数百个误匹配。当交集相对于输入很小时，估算结果并不可靠，此时请改用 `uniqExact` 或 `uniqTheta`；
+* [`uniqTheta`](/zh/reference/functions/aggregate-functions/uniqthetasketch) 对 Theta 草图求交集。
+
+这些状态可以通过保留嵌套函数状态的组合器 (例如 `-If` 或 `-Array`) 生成，
+也可以使用 `Nullable` 参数生成。[`uniqCombined`](/zh/reference/functions/aggregate-functions/uniqCombined)
+和 [`uniqHLL12`](/zh/reference/functions/aggregate-functions/uniqHLL12) 的状态无法求交集，
+因为 HyperLogLog 草图无法判断其中包含哪些值。
+
+**语法**
+
+```sql
+intersectAggregations(state1[, state2, ...])
+```
+
+**参数**
+
+* `state1[, state2, ...]` — 同一聚合函数的状态，或状态表示形式相同的多个函数的状态，例如作用于相同类型的 `uniqState` 和 `uniqIfState`。[`AggregateFunction`](/zh/reference/data-types/aggregatefunction)
+
+**返回值**
+
+返回交集的状态，类型与第一个参数相同。[`AggregateFunction`](/zh/reference/data-types/aggregatefunction)
+
+**示例**
+
+**精确交集**
+
+```sql title=Query
+SELECT finalizeAggregation(intersectAggregations(
+    uniqExactStateIf(number, number % 2 = 0),
+    uniqExactStateIf(number, number % 3 = 0),
+    uniqExactStateIf(number, number % 5 = 0))) AS divisible_by_30
+FROM numbers(1000);
+```
+
+```response title=Response
+┌─divisible_by_30─┐
+│              34 │
+└─────────────────┘
+```
+
+**值集合的交集**
+
+```sql title=Query
+SELECT arraySort(finalizeAggregation(intersectAggregations(
+    groupUniqArrayStateIf(number % 10, number < 50),
+    groupUniqArrayStateIf(number % 10, number % 4 = 0)))) AS res
+FROM numbers(100);
+```
+
+```response title=Response
+┌─res─────────┐
+│ [0,2,4,6,8] │
+└─────────────┘
 ```
 
 ## isConstant {#isConstant}
@@ -5101,6 +5172,73 @@ SELECT pg_table_is_visible(0)
 └────────────────────────┘
 ```
 
+## planToASCII {#planToASCII}
+
+引入版本：v26.12.0
+
+将查询计划渲染为 `EXPLAIN ANALYZE` 输出的文本树。此处的查询计划是指启用 [`log_query_plans`](/zh/reference/settings/session-settings/log-query#log_query_plans) 设置后，写入 [`system.query_log`](/zh/reference/system-tables/query_log) 的 `query_plan` 列中的内容。
+
+渲染结果会尽可能完整：显示执行计划中包含的步骤、步骤详情、索引、投影以及各步骤的统计信息。投影始终会显示，效果与 `EXPLAIN ANALYZE projections = 1` 相同。`EXPLAIN ANALYZE` 在树上方输出的查询摘要不会显示，因为规划时间、读取的行数和字节数以及峰值内存占用并不属于执行计划，而是存储在 `system.query_log` 的其他列中。
+
+空的执行计划 (例如 `QueryStart` 行中的执行计划) 会渲染为空字符串。无法记录到日志的执行计划会渲染为 `Error: ` 后接原因；如果执行计划的版本无法被当前服务器读取，也会这样处理。这样，在查询大量行时，不会因为个别此类行而导致整个查询失败。
+
+**语法**
+
+```sql
+planToASCII(query_plan)
+```
+
+**参数**
+
+* `query_plan` — JSON 格式的查询计划，即 `system.query_log` 中 `query_plan` 列所存储的内容。[`JSON`](/zh/reference/data-types/newjson) 或 [`String`](/zh/reference/data-types/string)
+
+**返回值**
+
+以文本树形式呈现的查询计划。[`String`](/zh/reference/data-types/string)
+
+**示例**
+
+**渲染最近一条记录了执行计划的查询的执行计划**
+
+```sql title=Query
+SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
+SYSTEM FLUSH LOGS query_log;
+
+SELECT planToASCII(query_plan)
+FROM system.query_log
+WHERE type = 'QueryFinish' AND query_plan::String != '{}'
+ORDER BY event_time_microseconds DESC
+LIMIT 1
+FORMAT TSVRaw
+```
+
+```response title=Response
+Output: count()
+
+Expression ((Project names + Projection))
+│  I/O: rows 1 → 1 · 8 B → 8 B
+│    time 1.15 us (0.27%) · parallelism 0.95/1
+└──Aggregating
+   │  Keys:
+   │  Aggregates: count()
+   │  Skip merging: 0
+   │  Memory: bytes 4.10 KB
+   │  I/O: rows 334 → 1 (0.30%) · 0 B → 8 B
+   │    Stage (partial aggregation): time 48.86 us (11.48%) · parallelism 1.00/1
+   │    Stage (final aggregation): time 6.38 us (1.50%) · parallelism 0.98/1
+   └──Expression (Before GROUP BY)
+      │  I/O: rows 334 → 334
+      │    time 1.09 us (0.26%) · parallelism 0.95/1
+      └──Filter ((WHERE + Change column names to column identifiers))
+         │  Filter column: number MOD 3 = 0
+         │  I/O: rows 1.00 thousand → 334 (33.40%) · 8.00 KB → 0 B
+         │    time 13.05 us (3.07%) · parallelism 0.99/1
+         └──ReadFromSystemNumbers
+               Output: number
+               I/O: rows 0 → 1.00 thousand · 0 B → 8.00 KB
+                 time 17.52 us (4.12%) · parallelism 0.99/1
+```
+
 ## queryID {#queryID}
 
 引入版本：v21.9.0
@@ -5966,6 +6104,67 @@ Received exception:
 Code: 395. DB::Exception: Too many. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)
 ```
 
+## timeAttribute {#timeAttribute}
+
+引入版本：v26.12.0
+
+返回 stream 中当前行的时间属性，即该行的事件时间。
+
+对于通过 `STREAM ... WATERMARK FOR column AS expression` 读取的表中的行，该值即为该列的值。
+该值并非表中的列，因此该函数不能用于 `PREWHERE`。
+
+<Note>
+  此函数具有非确定性：对于相同参数，它可能返回不同的结果。
+</Note>
+
+**语法**
+
+```sql
+timeAttribute()
+```
+
+**别名**：`rowTime`
+
+**参数**
+
+* 无。
+
+**返回值**
+
+返回当前行的时间属性，类型与 `WATERMARK FOR` 列的类型相同。[`Date`](/zh/reference/data-types/date) 或 [`Date32`](/zh/reference/data-types/date32) 或 [`DateTime`](/zh/reference/data-types/datetime) 或 [`DateTime64`](/zh/reference/data-types/datetime64)
+
+**示例**
+
+**stream 中每一行的时间**
+
+```sql title=Query
+SET enable_streaming_queries = 1;
+
+CREATE TABLE events
+(
+    ts DateTime,
+    x UInt64
+)
+ENGINE = MergeTree
+ORDER BY ts
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO events VALUES
+    ('2025-01-01 00:00:10', 1),
+    ('2025-01-01 00:00:20', 2);
+
+SELECT x, timeAttribute()
+FROM events STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 5 SECOND
+ORDER BY x;
+```
+
+```response title=Response
+┌─x─┬─────timeAttribute()─┐
+│ 1 │ 2025-01-01 00:00:10 │
+│ 2 │ 2025-01-01 00:00:20 │
+└───┴─────────────────────┘
+```
+
 ## toColumnTypeName {#toColumnTypeName}
 
 引入版本：v1.1.0
@@ -6356,11 +6555,11 @@ uniqThetaIntersect(uniqThetaSketch,uniqThetaSketch)
 
 **参数**
 
-* `uniqThetaSketch` — uniqThetaSketch 对象。[`Tuple`](/zh/reference/data-types/tuple) 或 [`Array`](/zh/reference/data-types/array) 或 [`Date`](/zh/reference/data-types/date) 或 [`DateTime`](/zh/reference/data-types/datetime) 或 [`String`](/zh/reference/data-types/string) 或 [`(U)Int*`](/zh/reference/data-types/int-uint) 或 [`Float*`](/zh/reference/data-types/float) 或 [`Decimal`](/zh/reference/data-types/decimal)
+* `uniqThetaSketch` — uniqThetaSketch 对象。[`AggregateFunction(uniqTheta, T)`](/zh/reference/data-types/aggregatefunction)。[`AggregateFunction(uniqTheta, T)`](/zh/reference/data-types/aggregatefunction)
 
 **返回值**
 
-新的 uniqThetaSketch，其中包含交集结果。[`UInt64`](/zh/reference/data-types/int-uint)
+新的 uniqThetaSketch，其中包含交集结果。[`AggregateFunction(uniqTheta, T)`](/zh/reference/data-types/aggregatefunction)
 
 **示例**
 
@@ -6392,15 +6591,15 @@ uniqThetaNot(uniqThetaSketch,uniqThetaSketch)
 
 **参数**
 
-* `uniqThetaSketch` — uniqThetaSketch 对象。[`Tuple`](/zh/reference/data-types/tuple) 或 [`Array`](/zh/reference/data-types/array) 或 [`Date`](/zh/reference/data-types/date) 或 [`DateTime`](/zh/reference/data-types/datetime) 或 [`String`](/zh/reference/data-types/string) 或 [`(U)Int*`](/zh/reference/data-types/int-uint) 或 [`Float*`](/zh/reference/data-types/float) 或 [`Decimal`](/zh/reference/data-types/decimal)
+* `uniqThetaSketch` — uniqThetaSketch 对象。[`AggregateFunction(uniqTheta, T)`](/zh/reference/data-types/aggregatefunction)。[`AggregateFunction(uniqTheta, T)`](/zh/reference/data-types/aggregatefunction)
 
 **返回值**
 
-返回一个新的 uniqThetaSketch，表示 a&#95;not&#95;b 的结果。[`UInt64`](/zh/reference/data-types/int-uint)
+返回一个新的 uniqThetaSketch，表示 a&#95;not&#95;b 的结果。[`AggregateFunction(uniqTheta, T)`](/zh/reference/data-types/aggregatefunction)
 
 **示例**
 
-**用法示例**
+**使用示例**
 
 ```sql title=Query
 SELECT finalizeAggregation(uniqThetaNot(a, b)) AS a_not_b, finalizeAggregation(a) AS a_cardinality, finalizeAggregation(b) AS b_cardinality
@@ -6416,7 +6615,7 @@ FROM
 
 ## uniqThetaUnion {#uniqThetaUnion}
 
-在 v22.9.0 中引入
+引入版本：v22.9.0
 
 对两个 uniqThetaSketch 对象进行并集计算 (集合运算 ∪) ，结果为一个新的 uniqThetaSketch。
 
@@ -6428,15 +6627,15 @@ uniqThetaUnion(uniqThetaSketch,uniqThetaSketch)
 
 **参数**
 
-* `uniqThetaSketch` — uniqThetaSketch 对象。[`Tuple`](/zh/reference/data-types/tuple) 或 [`Array`](/zh/reference/data-types/array) 或 [`Date`](/zh/reference/data-types/date) 或 [`DateTime`](/zh/reference/data-types/datetime) 或 [`String`](/zh/reference/data-types/string) 或 [`(U)Int*`](/zh/reference/data-types/int-uint) 或 [`Float*`](/zh/reference/data-types/float) 或 [`Decimal`](/zh/reference/data-types/decimal)
+* `uniqThetaSketch` — uniqThetaSketch 对象。[`AggregateFunction(uniqTheta, T)`](/zh/reference/data-types/aggregatefunction)。[`AggregateFunction(uniqTheta, T)`](/zh/reference/data-types/aggregatefunction)
 
 **返回值**
 
-返回一个新的 uniqThetaSketch，其中包含并集运算结果。[`UInt64`](/zh/reference/data-types/int-uint)
+返回一个新的 uniqThetaSketch，其中包含并集运算结果。[`AggregateFunction(uniqTheta, T)`](/zh/reference/data-types/aggregatefunction)
 
 **示例**
 
-**用法示例**
+**使用示例**
 
 ```sql title=Query
 SELECT finalizeAggregation(uniqThetaUnion(a, b)) AS a_union_b, finalizeAggregation(a) AS a_cardinality, finalizeAggregation(b) AS b_cardinality

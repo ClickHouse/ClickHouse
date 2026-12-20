@@ -37,12 +37,30 @@ print_host_state() {
     fi
 }
 
+# The only place that defines the alias range: the timeout post-hook calls `--remove-aliases`.
+LAST_LOOPBACK_ALIAS=21
+
+remove_aliases() {
+    local rc=0
+    for i in $(seq 2 "$LAST_LOOPBACK_ALIAS"); do
+        if ifconfig lo0 | grep -qF "127.0.0.$i "; then
+            sudo ifconfig lo0 -alias 127.0.0.$i || rc=1
+        fi
+    done
+    return $rc
+}
+
+if [ "$1" = --remove-aliases ]; then
+    remove_aliases
+    exit
+fi
+
 print_host_state start
 
 # SIP blocks disabling `bluetoothd`, whose restart loop makes `WirelessRadioManagerd` grow to 1-1.5 cores; it ignores SIGTERM.
 sudo killall -9 WirelessRadioManagerd
 
-for i in $(seq 2 21); do
+for i in $(seq 2 "$LAST_LOOPBACK_ALIAS"); do
     ifconfig lo0 | grep -qF "127.0.0.$i " || sudo ifconfig lo0 alias 127.0.0.$i up || exit 1
 done
 
@@ -54,11 +72,7 @@ export TZ=Europe/Amsterdam
 python3 ./ci/jobs/fast_test.py "$@"
 rc=$?
 
-for i in $(seq 2 21); do
-    if ifconfig lo0 | grep -qF "127.0.0.$i "; then
-        sudo ifconfig lo0 -alias 127.0.0.$i || rc=1
-    fi
-done
+remove_aliases || rc=1
 
 print_host_state end
 
