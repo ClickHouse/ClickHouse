@@ -24,6 +24,7 @@
 #include <Common/quoteString.h>
 #include <Common/logger_useful.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Core/Settings.h>
 #include <Core/BackgroundSchedulePool.h>
 #include <filesystem>
@@ -195,6 +196,7 @@ DatabaseTablesIteratorPtr DatabasePostgreSQL::getTablesIterator(ContextPtr local
 DatabaseDetachedTablesSnapshotIteratorPtr DatabasePostgreSQL::getDetachedTablesIterator(
     ContextPtr /* context */, const FilterByNameFunction & filter_by_table_name, bool /* skip_not_loaded */) const
 {
+    auto component_guard = Coordination::setCurrentComponent("DatabasePostgreSQL::getDetachedTablesIterator");
     SnapshotDetachedTables snapshot;
     std::lock_guard lock(mutex);
     for (const auto & table_name : detached_or_dropped)
@@ -519,6 +521,7 @@ void DatabasePostgreSQL::loadStoredObjects(ContextMutablePtr /* context */, Load
 
 void DatabasePostgreSQL::removeOutdatedTables()
 {
+    auto component_guard = Coordination::setCurrentComponent("DatabasePostgreSQL::removeOutdatedTables");
     std::lock_guard lock{mutex};
 
     std::set<std::string> actual_tables;
@@ -734,7 +737,7 @@ void registerDatabasePostgreSQL(DatabaseFactory & factory)
             configuration = StoragePostgreSQL::processNamedCollectionResult(
                 *named_collection, &postgresql_settings, args.context,
                 globCaller(fmt::format("Database engine '{}'", engine_name)), /*require_table=*/ false);
-            use_table_cache = named_collection->getOrDefault<UInt64>("use_table_cache", 0);
+            use_table_cache = named_collection->getOrDefault<bool>("use_table_cache", false);
         }
         else
         {

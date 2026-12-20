@@ -322,6 +322,8 @@ FiltersForTableExpressionMap collectFiltersForAnalysis(const QueryTreeNodePtr & 
     optimization_settings.materialize_ctes = false; // no need to materialize CTEs to collect filters
     /// This plan collects pushed-down filters and is never executed
     optimization_settings.make_distributed_plan = false;
+    /// Choosing a physical join reads the right table's storage, which the dummy tables above replaced.
+    optimization_settings.keep_logical_steps = true;
     result_query_plan.optimize(optimization_settings);
 
     FiltersForTableExpressionMap res;
@@ -1086,16 +1088,11 @@ void addMergingAggregatedStep(QueryPlan & query_plan,
         settings[Setting::enable_packed_string_keys_in_aggregation],
         settings[Setting::enable_fixed_and_packed_string_keys_in_aggregation]);
 
-    bool is_remote_storage = false;
-    bool parallel_replicas_from_merge_tree = false;
+    bool produces_mergeable_state = false;
 
     const auto & table_expression_node_to_data = planner_context->getTableExpressionNodeToData();
     if (table_expression_node_to_data.size() == 1)
-    {
-        auto it = table_expression_node_to_data.begin();
-        is_remote_storage = it->second.isRemote();
-        parallel_replicas_from_merge_tree = it->second.isMergeTree() && query_context->canUseParallelReplicasOnInitiator();
-    }
+        produces_mergeable_state = table_expression_node_to_data.begin()->second.producesMergeableState();
 
     auto merging_aggregated = std::make_unique<MergingAggregatedStep>(
         query_plan.getCurrentHeader(),
@@ -1103,7 +1100,7 @@ void addMergingAggregatedStep(QueryPlan & query_plan,
         aggregation_analysis_result.grouping_sets_parameters_list,
         query_analysis_result.aggregate_final,
         /// Grouping sets don't work with distributed_aggregation_memory_efficient enabled (#43989)
-        settings[Setting::distributed_aggregation_memory_efficient] && (is_remote_storage || parallel_replicas_from_merge_tree)
+        settings[Setting::distributed_aggregation_memory_efficient] && produces_mergeable_state
             && !query_analysis_result.aggregation_with_rollup_or_cube_or_grouping_sets,
         settings[Setting::aggregation_memory_efficient_merge_threads],
         query_analysis_result.aggregation_should_produce_results_in_order_of_bucket_number,
@@ -1532,7 +1529,7 @@ void addWithFillStepIfNeeded(QueryPlan & query_plan,
                     replaceColumns(interpolate_expression_node, interpolate_node, {{interpolate_node_typed.getExpressionName(), target_column_node}});
                 }
 
-                ColumnNodePtrWithHashSet empty_correlated_columns_set;
+                ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
                 PlannerActionsVisitor planner_actions_visitor(planner_context, empty_correlated_columns_set);
                 auto [expression_to_interpolate_expression_nodes, expression_to_interpolate_correlated_subtrees] = planner_actions_visitor.visit(interpolate_actions_dag,
                     interpolate_node_typed.getExpression());
