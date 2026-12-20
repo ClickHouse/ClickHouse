@@ -229,6 +229,14 @@ AccessRights ContextAccess::addImplicitAccessRights(
 
             "functions", /// Can contain user-defined functions
 
+            /// The settings and limits of the server, which hold no secrets.
+            "server_settings",
+            "merge_tree_settings",
+            "replicated_merge_tree_settings",
+
+            /// Shows only the macros of the server setting `public_macros` to a user without the grant on it.
+            "macros",
+
             /// The following tables hide some rows if the current user doesn't have corresponding SHOW privileges.
             "databases",
             "tables",
@@ -657,24 +665,36 @@ std::shared_ptr<const EnabledMaskingPolicies> ContextAccess::getEnabledMaskingPo
 }
 #endif
 
+void ContextAccess::checkRowPoliciesAreKnown() const
+{
+    if (initialized && !user && !user_was_dropped)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "ContextAccess is inconsistent (bug 55041)");
+
+    if (failed_to_find_row_policies_of_initial_user)
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "The row policies of the initial user could not be found on this node, see the log for the error");
+
+    if (!unknown_current_roles_of_initial_user.empty())
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Not all of the current roles of the initial user are known on this node: [{}]",
+            boost::algorithm::join(unknown_current_roles_of_initial_user, ", "));
+}
+
+bool ContextAccess::hasRestrictingRowPolicyFilter(RowPolicyFilterType filter_type) const
+{
+    std::lock_guard lock{mutex};
+    checkRowPoliciesAreKnown();
+    return (enabled_row_policies && enabled_row_policies->hasRestrictingFilter(filter_type))
+        || (row_policies_of_initial_user && row_policies_of_initial_user->hasRestrictingFilter(filter_type));
+}
+
 RowPolicyFilterPtr ContextAccess::getRowPolicyFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type) const
 {
     RowPolicyFilterPtr filter;
 
     {
         std::lock_guard lock{mutex};
-
-        if (initialized && !user && !user_was_dropped)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "ContextAccess is inconsistent (bug 55041)");
-
-        if (failed_to_find_row_policies_of_initial_user)
-            throw Exception(ErrorCodes::ACCESS_DENIED,
-                "The row policies of the initial user could not be found on this node, see the log for the error");
-
-        if (!unknown_current_roles_of_initial_user.empty())
-            throw Exception(ErrorCodes::ACCESS_DENIED,
-                "Not all of the current roles of the initial user are known on this node: [{}]",
-                boost::algorithm::join(unknown_current_roles_of_initial_user, ", "));
+        checkRowPoliciesAreKnown();
 
         if (enabled_row_policies)
             filter = enabled_row_policies->getFilter(database, table_name, filter_type);
@@ -1309,6 +1329,19 @@ void ContextAccess::checkCanChangeGrants() const
     if (params.readonly)
         throw Exception(ErrorCodes::READONLY, "{}: Cannot change grants in readonly mode.", getUserName());
 }
+
+bool ContextAccess::isSelectGrantedWithoutPublicSystemTables(std::string_view table, const Strings & columns) const
+{
+    if (params.full_access)
+        return true;
+
+    /// Then `addImplicitAccessRights` grants the whole `system` database, not only `always_accessible_tables`.
+    if (!access_control->doesSelectFromSystemDatabaseRequireGrant() && !params.authentication_grants)
+        return true;
+
+    return getAccessRights()->isGranted(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, table, columns);
+}
+
 
 bool ContextAccess::isGrantedWithFilter(const ContextPtr & context, const AccessFlags & flags, std::string_view parameter, std::string_view to_check_by_filter) const
 {
