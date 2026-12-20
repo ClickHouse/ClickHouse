@@ -3,6 +3,7 @@
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
+#include <Processors/SpillableAdapter.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 
 #include <Core/Block.h>
@@ -10,6 +11,8 @@
 
 #include <Common/MultiVersion.h>
 #include <Common/SharedMutex.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <base/defines.h>
 
 #include <mutex>
 
@@ -28,7 +31,7 @@ class HashJoin;
  * Each input block is split into multiple buckets based on the hash of the row join keys.
  * The first bucket is added to the in-memory HashJoin, and the remaining buckets are written to disk for further processing.
  * When the size of HashJoin exceeds the limits, we double the number of buckets.
- * There can be multiple threads calling addBlockToJoin, just like @ConcurrentHashJoin.
+ * There can be multiple threads calling addBlockToJoin, just like HashJoin.
  *
  * 2) At the second stage we process left table blocks via @joinBlock.
  * Again, each input block is split into multiple buckets by hash.
@@ -39,13 +42,19 @@ class HashJoin;
  * Inside @getDelayedBlocks we select the next unprocessed bucket, load right table blocks from disk into in-memory HashJoin,
  * And then join them with left table blocks.
  *
+ * With `hash_join_layout = 'parallel'`, a bucket can be loaded by several streams of the pipeline instead:
+ * @getDelayedBlocksBuild selects the bucket and returns its load as an @IDelayedBlocksBuild. The
+ * @DelayedJoinedBlocksWorkerTransform processors do its steps, each reading its own parts of the bucket's right file,
+ * and @getDelayedBlocks then finishes the bucket. The join starts no threads for it.
+ *
  * After joining the left table blocks, we can load non-joined rows from the right table for RIGHT/FULL JOINs.
- * Note that non-joined rows are processed in multiple threads, unlike HashJoin/ConcurrentHashJoin/MergeJoin.
+ * Note that non-joined rows are processed in multiple threads, unlike MergeJoin.
  */
 class GraceHashJoin final : public IJoin
 {
     class FileBucket;
     class DelayedBlocks;
+    class BucketLoad;
 
     using InMemoryJoinPtr = std::shared_ptr<HashJoin>;
 
@@ -79,7 +88,8 @@ public:
         SharedHeader left_sample_block_, SharedHeader right_sample_block_,
         TemporaryDataOnDiskScopePtr tmp_data_,
         bool any_take_last_row_,
-        size_t external_join_threshold_);
+        size_t external_join_threshold_,
+        size_t max_threads_);
 
     ~GraceHashJoin() override;
 
@@ -91,7 +101,7 @@ public:
 
     void initialize(const Block & sample_block) override;
 
-    bool addBlockToJoin(const Block & block, bool check_limits) override;
+    bool addBlockToJoin(const Block & block, size_t num_rows, JoinBuildContext context) override;
     void checkTypesOfKeys(const Block & block) const override;
     JoinResultPtr joinBlock(Block block) override;
 
@@ -104,6 +114,7 @@ public:
     bool alwaysReturnsEmptySet() const override;
 
     bool supportParallelJoin() const override { return true; }
+    size_t getMaxBuildThreads() const override { return max_threads; }
 
     IBlocksStreamPtr
     getNonJoinedBlocks(const Block & left_sample_block_, const Block & result_sample_block_, UInt64 max_block_size) const override;
@@ -111,28 +122,45 @@ public:
     /// Open iterator over joined blocks.
     /// Must be called after all @joinBlock calls.
     IBlocksStreamPtr getDelayedBlocks() override;
+    /// Selects the next bucket and returns the load of its right side for `num_streams` streams to do together,
+    /// or nullptr when `getDelayedBlocks` loads the bucket itself.
+    DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t num_streams) override;
     bool hasDelayedBlocks() const override { return true; }
 
     void onBuildPhaseFinish() override;
 
     static bool isSupported(const std::shared_ptr<TableJoin> & table_join);
 
-    bool canSpillToDisk() const override { return true; }
-    size_t getSpillableBytes() const override;
-    void requestSpill() override { force_spill = true; }
+    ISpillable * getSpillable() override { return &spillable; }
+    ProcessorMemoryStats getMemoryStats() const;
+    size_t spill(size_t at_least_bytes);
 
 private:
+    SpillableAdapter<GraceHashJoin> spillable{*this};
+
     void initBuckets();
-    /// Create empty join for in-memory processing.
-    InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0);
+    /// Create empty join for in-memory processing; two-level for `parallel_streams` > 0 build streams.
+    InMemoryJoinPtr makeInMemoryJoin(const String & bucket_id, size_t reserve_num = 0, size_t parallel_streams = 0);
 
     /// Add right table block to the @join. Calls @rehash on overflow.
-    void addBlockToJoinImpl(Block block);
+    void addBlockToJoinImpl(Block block, JoinBuildContext context, bool parallel_load = false);
 
-    /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`.
-    void repartitionCurrentBucket(size_t prev_keys_num, Block leftover);
+    /// A part of a bucket's right file: whole blocks in [position, end), or up to the end of the file when end is 0.
+    struct RightPart
+    {
+        size_t position = 0;
+        size_t end = 0;
+        size_t num_blocks = 0;
+    };
+
+    /// Moves `current_bucket` to the next bucket that has data and makes its empty in-memory join. When up to
+    /// `num_streams` streams can load the bucket together, also makes `bucket_load` for them. Returns false when
+    /// no bucket is left. Caller holds `current_bucket_mutex`.
+    bool startNextBucket(size_t num_streams);
+
+    /// Split the bucket held in memory in two, half of it onto disk. Caller holds `hash_join_mutex`, and `load_mutex` during a parallel load.
+    void repartitionCurrentBucket(size_t prev_keys_num, Block leftover, JoinBuildContext context);
     bool canForceRepartition() const;
-    bool forcedSpillPending() const;
 
     /// Check that join satisfies limits on rows/bytes in table_join.
     bool hasMemoryOverflow(size_t total_rows, size_t total_bytes) const;
@@ -163,6 +191,9 @@ private:
     /// Structure block to store in the HashJoin according to sample_block.
     Block prepareRightBlock(const Block & block);
 
+    /// Whether some row of a right block does not go to the hash table: a key part is NULL or the `ON` filter rejects it.
+    bool hasRightRowsWithoutKeys(const Block & block) const;
+
     LoggerPtr log;
     std::shared_ptr<TableJoin> table_join;
     SharedHeader left_sample_block;
@@ -172,9 +203,12 @@ private:
     const size_t initial_num_buckets;
     const size_t max_num_buckets;
     const size_t external_join_threshold;
+    const size_t max_threads;
 
     Names left_key_names;
     Names right_key_names;
+    /// Every right row is in the hash table: no right key part is `Nullable` and the right side has no `ON` filter.
+    bool all_right_rows_have_keys = false;
 
     TemporaryDataOnDiskScopePtr tmp_data;
 
@@ -188,10 +222,22 @@ private:
 
     mutable std::mutex current_bucket_mutex;
 
+    /// `startNextBucket` has selected a bucket that `getDelayedBlocks` has not finished yet, and the load of
+    /// that bucket when several streams do it together. Guarded by `current_bucket_mutex`.
+    bool bucket_started = false;
+    std::shared_ptr<BucketLoad> bucket_load;
+
     InMemoryJoinPtr hash_join;
+    /// The bucket in `hash_join` holds a row that is not in its hash table, see `hasRightRowsWithoutKeys`.
+    /// Atomic, because the streams that load a bucket together set it while they hold `load_mutex` only shared.
+    /// Whatever decides on a split reads it under `hash_join_mutex`, with `load_mutex` held exclusively during such
+    /// a load, so it sees every row added before.
+    std::atomic<bool> hash_join_has_rows_without_keys = false;
     Block hash_join_sample_block;
     mutable std::mutex hash_join_mutex;
-    std::atomic<bool> force_spill = false;
+    /// Taken shared by the inserts of a bucket that several streams load together, and
+    /// exclusively, before hash_join_mutex, by whatever splits the bucket meanwhile.
+    SharedMutex load_mutex;
 
     /// What the buckets built and already released held, for the `max_rows_in_join` /
     /// `max_bytes_in_join` check. The bucket in memory right now is added on top, see `checkSizeLimits`.

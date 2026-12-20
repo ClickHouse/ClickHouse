@@ -20,7 +20,7 @@ SimpleFaultInjection::SimpleFaultInjection(Float64 probability_before, Float64 p
     exceptions_level = std::uncaught_exceptions();
 }
 
-SimpleFaultInjection::~SimpleFaultInjection() noexcept(false)
+SimpleFaultInjection::~SimpleFaultInjection() noexcept(false) /// NOLINT(bugprone-unsafe-to-allow-exceptions) throwing is the point of fault injection
 {
     if (likely(probability_after == 0.0))
         return;
@@ -66,10 +66,16 @@ static void addRootPath(String & path, const String & root_path)
         path = root_path + path;
 }
 
-static void removeRootPath(String & path, const String & root_path)
+void removeRootPath(String & path, const String & root_path)
 {
     if (root_path.empty())
         return;
+
+    if (path == root_path)
+    {
+        path = "/";
+        return;
+    }
 
     if (path.size() <= root_path.size())
         throw Exception::fromMessage(Error::ZDATAINCONSISTENCY, "Received path is not longer than root_path");
