@@ -3932,20 +3932,7 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
             };
         }
 
-        auto condition_template = std::make_shared<ConditionTemplate<MergeTreeIndexConditionPtr>>(filter.dag, factory, metadata_snapshot, query_context, filter.skip_constant_folding);
-
-        /// The direct read from a text index looks up its search queries in the unsubstituted condition,
-        /// so the condition of a part must not be built from a filter folded with the partition values.
-        if (!filter.skip_constant_folding)
-        {
-            const auto * text_condition = typeid_cast<const MergeTreeIndexConditionText *>(condition_template->generateUnsubstituted().get());
-            if (text_condition
-                && std::ranges::any_of(
-                    text_condition->getAllSearchQueries(),
-                    [](const auto & entry) { return entry.second->getDirectReadMode() != TextIndexDirectReadMode::None; }))
-                condition_template = std::make_shared<ConditionTemplate<MergeTreeIndexConditionPtr>>(
-                    filter.dag, std::move(factory), metadata_snapshot, query_context, /*skip_folding=*/ true);
-        }
+        auto condition_template = std::make_shared<ConditionTemplate<MergeTreeIndexConditionPtr>>(filter.dag, std::move(factory), metadata_snapshot, query_context, filter.skip_constant_folding);
 
         const auto & unsubstituted = condition_template->generateUnsubstituted();
         if (unsubstituted && !unsubstituted->alwaysUnknownOrTrue())
@@ -3988,6 +3975,20 @@ static std::optional<SizeLimits> keepSetElementsForParallelReplicas(const Contex
     return SizeLimits(settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], OverflowMode::BREAK);
 }
 
+static bool hasTextIndexDirectReadQuery(const UsefulSkipIndexes & skip_indexes)
+{
+    return std::ranges::any_of(
+        skip_indexes.useful_indices,
+        [](const auto & index)
+        {
+            const auto * text_condition = typeid_cast<const MergeTreeIndexConditionText *>(index.condition_template->generateUnsubstituted().get());
+            return text_condition
+                && std::ranges::any_of(
+                       text_condition->getAllSearchQueries(),
+                       [](const auto & entry) { return entry.second->getDirectReadMode() != TextIndexDirectReadMode::None; });
+        });
+}
+
 void ReadFromMergeTree::buildIndexes(
     std::optional<ReadFromMergeTree::Indexes> & indexes,
     const ActionsDAG * filter_actions_dag_,
@@ -4016,6 +4017,19 @@ void ReadFromMergeTree::buildIndexes(
     buildOffsetAndSkipIndexConditions(
         *indexes, filter, metadata_snapshot, *data.getSettings(), vector_search_parameters, top_k_filter_info, query_context,
         query_info_.isFinal());
+
+    /// The direct read from a text index looks up its search queries in the unsubstituted condition, and the disjunction
+    /// analysis matches the conditions of all indexes by RPN position, so then none of them may fold the partition values.
+    if (!filter.skip_constant_folding && hasTextIndexDirectReadQuery(indexes->skip_indexes))
+    {
+        for (const auto & condition :
+             {indexes->key_condition, indexes->key_condition_rpn_template, indexes->part_offset_condition, indexes->total_offset_condition})
+            if (condition)
+                condition->disableFolding();
+
+        for (const auto & index : indexes->skip_indexes.useful_indices)
+            index.condition_template->disableFolding();
+    }
 }
 
 String SkipIndexOrderCache::makeKey(const IMergeTreeDataPart & part)

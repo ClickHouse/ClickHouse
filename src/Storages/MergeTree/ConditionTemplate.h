@@ -7,6 +7,7 @@
 #include <Storages/MergeTree/MergeTreePartition.h>
 #include <Storages/StorageInMemoryMetadata.h>
 
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <unordered_map>
@@ -55,12 +56,15 @@ public:
     /// Maps already generated condition using provided lambda.
     void addTransformation(Transformer transformer_);
 
+    /// Stops substituting partition level constants: every part gets the unsubstituted condition.
+    void disableFolding();
+
 private:
     const std::shared_ptr<ActionsDAGWithInversionPushDown> dag;
     const Factory factory;
     const StorageMetadataPtr metadata_snapshot;
     const ContextPtr context;
-    const bool skip_folding;
+    std::atomic<bool> skip_folding;
 
     mutable std::mutex mutex;
     mutable std::optional<Cond> unsubstituted;
