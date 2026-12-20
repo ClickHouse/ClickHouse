@@ -1901,7 +1901,8 @@ size_t CachedOnDiskReadBufferFromFile::readBigAt(
             object_size,
             create_settings,
             /* batch_size */0,
-            origin);
+            origin,
+            info.cache_settings.boundary_alignment);
         current_info.file_segments->setIOSchedulingSettings(current_info.io_scheduling);
     }
 

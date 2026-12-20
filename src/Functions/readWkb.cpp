@@ -6,6 +6,7 @@
 #include <IO/ReadBufferFromString.h>
 
 #include <Columns/ColumnFixedString.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/IColumn.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeFixedString.h>
@@ -157,11 +158,25 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] String getSignatureString() const override { return "(String) -> Geometry"; }
+    [[nodiscard]] String getSignatureString() const override { return "(MaybeNullable(String | IsNothing)) -> Geometry"; }
+
+    /// `Geometry` cannot be inside `Nullable`, so a NULL row is written as the NULL of the `Variant`.
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+
+    /// These follow `useDefaultImplementationForNulls` by default, keep them for `Dynamic` and `Variant` arguments.
+    [[nodiscard]] bool useDefaultImplementationForDynamic() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForVariant() const override { return true; }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         auto column = arguments[0].column;
+        const UInt8 * null_map = nullptr;
+        if (const auto * column_nullable = checkAndGetColumn<ColumnNullable>(column.get()))
+        {
+            column = column_nullable->getNestedColumnPtr();
+            if (const auto * null_map_column = column_nullable->tryGetNullMapColumn())
+                null_map = null_map_column->getData().data();
+        }
 
         PointSerializer point_serializer;
         MultiPointSerializer multipoint_serializer;
@@ -176,6 +191,12 @@ public:
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
+            if (null_map && null_map[i])
+            {
+                discriminators_column->insertValue(ColumnVariant::NULL_DISCRIMINATOR);
+                continue;
+            }
+
             auto str = column->getDataAt(i);
             ReadBufferFromString in_buffer(str);
 
@@ -435,13 +456,13 @@ SELECT readWKBGeometryCollection(unhex('0107000000020000000101000000000000000000
 
     factory.registerFunction<FunctionReadWKB<DataTypeGeometryCollectionName, Geo::GeometryCollection, GeometryCollectionSerializer, ReadWKBGeometryCollectionNameHolder>>(function_documentation_geometry_collection);
 
-    factory.registerAlias("ST_GeomCollFromWKB", ReadWKBGeometryCollectionNameHolder::name);
-    factory.registerAlias("ST_PointFromWKB", ReadWKBPointNameHolder::name);
-    factory.registerAlias("ST_LineFromWKB", ReadWKBLineStringNameHolder::name);
-    factory.registerAlias("ST_MPointFromWKB", ReadWKBMultiPointNameHolder::name);
-    factory.registerAlias("ST_MLineFromWKB", ReadWKBMultiLineStringNameHolder::name);
-    factory.registerAlias("ST_PolyFromWKB", ReadWKBPolygonNameHolder::name);
-    factory.registerAlias("ST_MPolyFromWKB", ReadWKBMultiPolygonNameHolder::name);
+    factory.registerAlias("ST_GeomCollFromWKB", ReadWKBGeometryCollectionNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_PointFromWKB", ReadWKBPointNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_LineFromWKB", ReadWKBLineStringNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_MPointFromWKB", ReadWKBMultiPointNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_MLineFromWKB", ReadWKBMultiLineStringNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_PolyFromWKB", ReadWKBPolygonNameHolder::name, FunctionFactory::Case::Insensitive);
+    factory.registerAlias("ST_MPolyFromWKB", ReadWKBMultiPolygonNameHolder::name, FunctionFactory::Case::Insensitive);
 
     FunctionDocumentation::Description description_common = R"(
 Parses a Well-Known Binary (WKB) representation of a Geometry and returns it in the internal ClickHouse format.
