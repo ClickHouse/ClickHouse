@@ -410,7 +410,7 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
         /// Not at the first boundary: a test releases the pause by resuming the fail point, and
         /// pausing at the entry of a chunk would make it a window before the work instead of
         /// one inside it.
-        if (i > 0) [[unlikely]]
+        if (i > 0)
             FailPointInjection::pauseFailPoint(FailPoints::creating_sets_transform_pause);
 
         CurrentThread::checkIfNotCancelled();
