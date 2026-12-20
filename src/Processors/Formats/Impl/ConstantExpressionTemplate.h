@@ -68,6 +68,7 @@ public:
         explicit Cache(size_t max_size_ = 4096) : max_size(max_size_) {}
 
         /// Deduce template of expression of type result_column_type and add it to cache (or use template from cache)
+        /// null_as_default is the format setting; a NULL result becomes the default only if result_column_type cannot contain NULL.
         TemplateStructurePtr getFromCacheOrConstruct(const DataTypePtr & result_column_type,
                                                      bool null_as_default,
                                                      TokenIterator expression_begin,
