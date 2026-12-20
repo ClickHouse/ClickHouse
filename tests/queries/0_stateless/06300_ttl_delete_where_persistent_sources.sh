@@ -30,4 +30,8 @@ ${CLICKHOUSE_CLIENT} --multiquery --query "
     OPTIMIZE TABLE ttl_shadow FINAL;
     SELECT v FROM ttl_udf;
     SELECT v FROM ttl_shadow;
+
+    DROP TABLE ttl_shadow;
+    DROP TABLE ttl_udf;
+    DROP TABLE ttl_src;
 "

@@ -1,3 +1,5 @@
+-- Tags: need-query-parameters
+
 -- The array column hides the table `vals`. The other operand `expired` is a real table.
 CREATE TABLE src (vals Array(UInt64)) ENGINE = Memory;
 INSERT INTO src VALUES ([200, 201]);
@@ -38,14 +40,14 @@ SELECT arraySort(groupArray(v)) FROM ttl_alias;
 DROP TABLE ttl_alias;
 DROP DICTIONARY name;
 
--- The table inside the dictionary argument still needs its database during a merge.
-CREATE TABLE dict_names (name String) ENGINE = Memory;
-INSERT INTO dict_names SELECT concat(currentDatabase(), '.good');
+-- The source inside the dictionary argument needs its database during a merge.
+-- The view supplies the dictionary name on every replica when it replays the DDL.
+CREATE VIEW dict_names AS SELECT 'good' AS name;
 CREATE TABLE ttl_dict (d DateTime, v UInt64) ENGINE = MergeTree ORDER BY d
-    TTL d WHERE dictGet(assumeNotNull((SELECT name FROM dict_names)), 'x', v) = 0;
+    TTL d WHERE dictGet(assumeNotNull((SELECT concat({CLICKHOUSE_DATABASE:String}, '.', name) FROM dict_names)), 'x', v) = 0;
 INSERT INTO ttl_dict SELECT now() - INTERVAL 1 HOUR, number + 100 FROM numbers(2);
 OPTIMIZE TABLE ttl_dict FINAL;
 SELECT count() FROM ttl_dict;
 DROP TABLE ttl_dict;
-DROP TABLE dict_names;
+DROP VIEW dict_names;
 DROP DICTIONARY good;

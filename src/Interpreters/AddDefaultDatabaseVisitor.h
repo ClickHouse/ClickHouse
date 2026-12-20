@@ -1,9 +1,11 @@
 #pragma once
 
 #include <base/scope_guard.h>
+#include <Common/Exception.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <Parsers/ASTWithElement.h>
 #include <Parsers/ASTLiteral.h>
@@ -38,6 +40,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
 
 /// Visitors consist of functions with unified interface 'void visit(Cast & x, ASTPtr & y)', there x is y, successfully cast to Cast.
 /// Both types and function could have const specifiers. The second argument is used by visitor to replaces AST node (y) if needed.
@@ -145,12 +152,16 @@ public:
             substituteDatabaseInTableFunctions(*child);
     }
 
+    /// A definition replayed from metadata may keep a bare dependency that was stored before such a dependency was rejected.
+    void allowTemporaryTableRefreshDependencies() { reject_temporary_table_refresh_dependencies = false; }
+
 private:
 
     ContextPtr context;
 
     const String database_name;
     std::set<String> external_tables;
+    bool reject_temporary_table_refresh_dependencies = true;
     struct TTLScopes : ApplyWithSubqueryVisitor::UnexpandedWith
     {
         struct Inputs;
@@ -721,9 +732,21 @@ private:
 
     void visit(ASTRefreshStrategy & refresh, ASTPtr &) const
     {
-        if (refresh.dependencies)
-            for (auto & table : refresh.dependencies->children)
-                tryVisit<ASTTableIdentifier>(table);
+        if (!refresh.dependencies)
+            return;
+
+        for (auto & table : refresh.dependencies->children)
+        {
+            /// The refresh task resolves the dependencies against the database of the view, and a temporary table
+            /// goes away with the session.
+            const auto * identifier = table->as<ASTTableIdentifier>();
+            if (reject_temporary_table_refresh_dependencies && identifier && !identifier->compound()
+                && external_tables.contains(identifier->shortName()))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "A refreshable materialized view cannot depend on the temporary table {}", backQuoteIfNeed(identifier->shortName()));
+
+            tryVisit<ASTTableIdentifier>(table);
+        }
     }
 
     void visitChildren(IAST & ast) const
