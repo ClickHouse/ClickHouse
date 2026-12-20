@@ -2,6 +2,7 @@
 
 #include <Access/AccessRights.h>
 #include <Access/ContextAccess.h>
+#include <Core/QualifiedTableName.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/MarkTableIdentifiersVisitor.h>
@@ -19,54 +20,50 @@ namespace DB
 namespace
 {
 
-/// The identifiers of the expressions, in the two forms that the check needs.
+/// The identifiers of the expressions, in the forms that the check needs.
 struct CollectedNames
 {
     /// Every identifier after the passes of `TreeRewriter`, except the parameters of lambdas and the names of tables.
     RequiredSourceColumnsVisitor::Data identifiers;
 
-    /// The dotted identifiers as written, before the prefix of the table is stripped: `tt.s` is the subcolumn `s` of a
-    /// column `tt` as well as the column `s` of the table `tt`, and the stripping leaves only the second reading.
+    /// The dotted identifiers as written. The passes below strip the prefix of the table on the copy, so `tt.s` comes
+    /// out as the column `s` of the table `tt`, while the analyzer that runs the mutation sees the original and reads
+    /// the subcolumn `s` of a column `tt` when there is one.
     NameSet dotted_names_as_written;
 
     /// The operands of `IN` that name a table, as a mutation reads them: `x` as `db.x`. The analyzer takes such a name
     /// for a table first, but when the database exists and the table does not, for the column `x` of a table named
     /// `db`, or the subcolumn `x` of a column named `db`. So a table named like its database reads the column.
-    NameSet in_operands;
+    std::vector<QualifiedTableName> in_operands;
 };
 
-/// Collects the dotted identifiers of `ast`, without the names of tables and without the subqueries, which
-/// `RequiredSourceColumnsVisitor` does not count either.
-void collectDottedNames(const ASTPtr & ast, NameSet & names)
+/// Collects from `ast` as written: the dotted identifiers, which may be column references, and the tables on the right
+/// side of `IN`, which a mutation qualifies with the database and the analyzer may still read as a column. The other
+/// table identifiers, the names in `dictGet` / `joinGet`, must be constants, and the identifiers of a subquery belong
+/// to its own tables. Without the database, the table's name stands in: the hosts of `ON CLUSTER` qualify with their own.
+void collectNamesAsWritten(const ASTPtr & ast, const StorageID & table_id, CollectedNames & collected)
 {
+    /// In `WHERE id IN (SELECT k FROM src WHERE v = 'x')` the names `k` and `v` belong to `src`.
     if (ast->as<ASTSubquery>())
         return;
-    if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && !identifier->as<ASTTableIdentifier>() && identifier->compound())
-        names.insert(identifier->name());
-    for (const auto & child : ast->children)
-        collectDottedNames(child, names);
-}
 
-/// Collects the operands of `IN` that are marked as tables, qualified with the database as a mutation qualifies them.
-/// Without the database, the name of the table stands in: the hosts of `ON CLUSTER` qualify with their own then.
-void collectInOperands(const ASTPtr & ast, const StorageID & table_id, NameSet & operands)
-{
-    if (ast->as<ASTSubquery>())
-        return;
+    if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && identifier->compound() && !identifier->as<ASTTableIdentifier>())
+        collected.dotted_names_as_written.insert(identifier->name());
+
     if (const auto * function = ast->as<ASTFunction>();
         function && functionIsInOrGlobalInOperator(function->name) && function->arguments && function->arguments->children.size() == 2)
     {
         if (const auto * operand = function->arguments->children[1]->as<ASTTableIdentifier>())
         {
-            const auto & parts = operand->name_parts;
-            if (parts.size() == 1)
-                operands.insert((table_id.hasDatabase() ? table_id.database_name : table_id.table_name) + "." + parts[0]);
-            else if (parts.size() == 2)
-                operands.insert(parts[0] + "." + parts[1]);
+            StorageID operand_id = operand->getTableId();
+            if (!operand_id.hasDatabase())
+                operand_id.database_name = table_id.hasDatabase() ? table_id.database_name : table_id.table_name;
+            collected.in_operands.push_back({operand_id.database_name, operand_id.table_name});
         }
     }
+
     for (const auto & child : ast->children)
-        collectInOperands(child, table_id, operands);
+        collectNamesAsWritten(child, table_id, collected);
 }
 
 /// Returns the identifiers of `expressions` that may be columns of the table `table_id`: the ones that remain after the
@@ -95,8 +92,7 @@ CollectedNames collectNames(const ASTs & expressions, const StorageID & table_id
         MarkTableIdentifiersVisitor::Data mark_tables_data{aliases};
         MarkTableIdentifiersVisitor(mark_tables_data).visit(copy);
 
-        collectDottedNames(copy, collected.dotted_names_as_written);
-        collectInOperands(copy, table_id, collected.in_operands);
+        collectNamesAsWritten(copy, table_id, collected);
 
         /// `t.col` and `db.t.col` become `col`. The table has no columns here, so nothing else happens: no check that
         /// the column exists, no expansion of `*`.
@@ -126,7 +122,7 @@ Names filterColumnNamesWithMetadata(const CollectedNames & collected, const Stor
         if (required.contains(name) || is_column(name))
             names.push_back(name);
 
-    /// A dotted name as written that is a column or a subcolumn is read as such, whatever the stripping made of it.
+    /// A dotted name as written that is a column or a subcolumn is read as such, whatever the stripped copy says.
     /// A subcolumn is checked as its column at the end.
     for (const auto & name : collected.dotted_names_as_written)
         if (is_column(name))
@@ -136,11 +132,10 @@ Names filterColumnNamesWithMetadata(const CollectedNames & collected, const Stor
     /// a column is, `db.x` as the subcolumn `x` of the column `db`.
     for (const auto & operand : collected.in_operands)
     {
-        const size_t dot = operand.find('.');
-        if (operand.substr(0, dot) == table_id.table_name && is_column(operand.substr(dot + 1)))
-            names.push_back(operand.substr(dot + 1));
-        if (is_column(operand))
-            names.push_back(operand);
+        if (operand.database == table_id.table_name && is_column(operand.table))
+            names.push_back(operand.table);
+        if (const String full_name = operand.getFullName(); is_column(full_name))
+            names.push_back(full_name);
     }
 
     return names;
@@ -187,10 +182,12 @@ Names filterColumnNamesWithoutMetadata(const CollectedNames & collected, const S
         add_prefixes(name, /* first_part_always= */ true);
     for (const auto & operand : collected.in_operands)
     {
-        add_prefixes(operand, /* first_part_always= */ false);
-        const size_t dot = operand.find('.');
-        if (operand.substr(0, dot) == table_id.table_name)
-            add_prefixes(operand.substr(dot + 1), /* first_part_always= */ true);
+        if (has_explicit_grant(operand.database))
+            names.push_back(operand.database);
+        if (const String full_name = operand.getFullName(); has_explicit_grant(full_name))
+            names.push_back(full_name);
+        if (operand.database == table_id.table_name)
+            add_prefixes(operand.table, /* first_part_always= */ true);
     }
     return names;
 }

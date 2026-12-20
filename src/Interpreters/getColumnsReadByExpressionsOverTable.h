@@ -10,8 +10,11 @@ namespace DB
 {
 
 /// Returns the columns of `table_id` that `expressions` read, as names to check `SELECT` on:
-///  - `t.col` and `db.t.col` are reduced to `col`, and a subcolumn is reported as its column;
-///  - a table on the right side of `IN` or in `dictGet` / `joinGet` is not a column;
+///  - `t.col` and `db.t.col` are checked as `col`, and as the subcolumn `col` of a column `t` or `db` when there is one;
+///    a subcolumn is reported as its column;
+///  - a table on the right side of `IN` or in `dictGet` / `joinGet` is not a column, except that a mutation qualifies the
+///    right side of `IN` with the database, and `db.x` is the column `x` of a table named `db`, or the subcolumn `x` of a
+///    column `db`, when there is no such table;
 ///  - an alias of the expression with the name of a column counts as that column (`prefer_column_name_to_alias`);
 ///  - the names in `columns_to_skip`, and their subcolumns, are left out.
 ///
