@@ -515,13 +515,21 @@ void StorageAlias::forwardAlter(
         metadata_cache->clear();
 
     /// The commands were validated and prepared before this lock. Validate them again against the locked target without
-    /// what `prepare` derived (the skips of `IF [NOT] EXISTS`, the merged type of `ADD ENUM VALUES`), then prepare again.
+    /// what `prepare` derived (the skips of `IF [NOT] EXISTS`, the merged type of `ADD ENUM VALUES`, the resolved
+    /// subcolumns), then prepare again.
     AlterCommands commands = params;
     for (auto & command : commands)
     {
         command.ignore = false;
         if (command.add_enum_values)
             command.data_type = nullptr;
+        /// `prepare` splits a `MODIFY COLUMN` of a subcolumn into the column in storage and the subcolumn,
+        /// so `validate` would take it for a command on the whole column.
+        if (!command.subcolumn_name.empty())
+        {
+            command.column_name = command.column_name + "." + command.subcolumn_name;
+            command.subcolumn_name.clear();
+        }
     }
     commands.validate(target_storage, local_context);
     auto target_metadata = target_storage->getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ true);
