@@ -121,10 +121,10 @@ bool insertRows(
 
     if (limit == 0)
     {
-        storage.insertColumnsForKeys(key_column, std::move(columns));
+        storage.insertColumnsForKeys(key_column, std::move(columns), {});
         return false;
     }
-    return failsWithMemoryLimit([&] { storage.insertColumnsForKeys(key_column, std::move(columns)); }, limit);
+    return failsWithMemoryLimit([&] { storage.insertColumnsForKeys(key_column, std::move(columns), {}); }, limit);
 }
 
 template <typename Storage>
