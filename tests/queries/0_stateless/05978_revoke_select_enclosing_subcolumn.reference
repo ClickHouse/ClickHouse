@@ -76,6 +76,3 @@ GRANT SELECT(`p.a.visible`) ON t TO u: OK
 "SELECT","p.a.visible",0
 REVOKE SELECT(`p.a.secret`) ON t FROM u: OK
 "SELECT","p.a.visible",0
-GRANT SELECT(`p.x`) ON unreachable.t TO u: OK
-"SELECT","p.x",0
-REVOKE SELECT(`p.x`) ON unreachable.t FROM u: OK

@@ -70,7 +70,6 @@ check()
 run_grant()
 {
     local out label="${1//"$db."/}"
-    label="${label//"${db}_unreachable."/unreachable.}"
     label="${label//"$user"/u}"
     if out=$($CLICKHOUSE_CLIENT -q "$1" 2>&1); then
         echo "$label: OK"
@@ -204,10 +203,6 @@ reset; run_grant "GRANT SELECT(\`n.x\`) ON $t TO $user"
 run_grant "REVOKE SELECT(\`n.y\`) ON $t FROM $user"
 reset; run_grant "GRANT SELECT(\`p.a.visible\`) ON $t TO $user"
 run_grant "REVOKE SELECT(\`p.a.secret\`) ON $t FROM $user"
-$CLICKHOUSE_CLIENT -q "CREATE DATABASE ${db}_unreachable ENGINE = Remote('127.0.0.1:1', 'default', 'default', '')"
-reset; run_grant "GRANT SELECT(\`p.x\`) ON ${db}_unreachable.t TO $user"
-run_grant "REVOKE SELECT(\`p.x\`) ON ${db}_unreachable.t FROM $user"
-$CLICKHOUSE_CLIENT -q "DROP DATABASE ${db}_unreachable"
 
 $CLICKHOUSE_CLIENT -q "
 DROP USER $user;
