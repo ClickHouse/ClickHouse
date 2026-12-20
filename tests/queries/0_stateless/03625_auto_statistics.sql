@@ -69,7 +69,7 @@ CREATE TABLE test_basic_auto (
     d LowCardinality(Nullable(Int64)),         -- LC(Nullable), gets basic + uniq
     s String                                   -- String, gets basic + uniq
 ) ENGINE = MergeTree() ORDER BY tuple()
-SETTINGS auto_statistics_types = 'uniq, basic';
+SETTINGS auto_statistics_types = 'uniq, basic', auto_statistics_assume_floats_distinct = 0;
 
 INSERT INTO test_basic_auto SELECT
     if(number % 2 = 0, NULL, number),

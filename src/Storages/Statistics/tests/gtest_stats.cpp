@@ -9,9 +9,10 @@
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
-#include <Common/Exception.h>
 #include <Core/Block.h>
 #include <Core/ColumnWithTypeAndName.h>
+#include <Core/Field.h>
+#include <Core/NamesAndTypes.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeEnum.h>
@@ -20,29 +21,31 @@
 #include <DataTypes/DataTypeIPv4andIPv6.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Interpreters/convertFieldToType.h>
 #include <IO/ReadBufferFromString.h>
-#include <IO/WriteBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
-#include <Core/Field.h>
-#include <Core/NamesAndTypes.h>
-#include <DataTypes/DataTypeString.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/TreeRewriter.h>
+#include <Interpreters/convertFieldToType.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ExpressionListParsers.h>
+#include <Parsers/parseQuery.h>
+#include <Storages/ColumnsDescription.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Storages/Statistics/Statistics.h>
 #include <Storages/Statistics/StatisticsBasic.h>
 #include <Storages/Statistics/StatisticsMinMax.h>
-#include <Storages/StatisticsDescription.h>
-#include <Storages/ColumnsDescription.h>
 #include <Storages/Statistics/StatisticsTDigest.h>
-#include <Storages/Statistics/ConditionSelectivityEstimator.h>
-#include <Parsers/parseQuery.h>
-#include <Parsers/ExpressionListParsers.h>
+#include <Storages/StatisticsDescription.h>
+#include <Common/Exception.h>
 
+#include <limits>
 #include "config.h"
 
 using namespace DB;
@@ -51,6 +54,11 @@ namespace DB::ErrorCodes
 {
 extern const int ILLEGAL_STATISTICS;
 extern const int LOGICAL_ERROR;
+}
+
+namespace DB::MergeTreeSetting
+{
+extern const MergeTreeSettingsBool auto_statistics_assume_floats_distinct;
 }
 
 namespace
@@ -1604,6 +1612,338 @@ TEST(Statistics, DeserializeV4BoundsOfAnotherType)
                 }
             }
         }
+    }
+}
+
+namespace
+{
+
+String declaredStatistics(const ColumnsDescription & columns, const String & column_name)
+{
+    return columns.get(column_name).statistics.getNameForLogs();
+}
+
+ColumnsDescription createColumnsForImplicitStatistics()
+{
+    const std::vector<std::pair<String, String>> name_and_types{
+        {"f32", "Float32"},
+        {"f64", "Float64"},
+        {"bf16", "BFloat16"},
+        {"nf64", "Nullable(Float64)"},
+        {"lcf64", "LowCardinality(Float64)"},
+        {"u64", "UInt64"},
+        {"s", "String"},
+    };
+
+    ColumnsDescription columns;
+    for (const auto & [name, type] : name_and_types)
+        columns.add(ColumnDescription(name, DataTypeFactory::instance().get(type)));
+
+    ColumnDescription explicit_uniq("f64_explicit", DataTypeFactory::instance().get("Float64"));
+    explicit_uniq.statistics.data_type = explicit_uniq.type;
+    explicit_uniq.statistics.types_to_desc.emplace(
+        StatisticsType::UniqV2,
+        SingleStatisticsDescription(StatisticsType::UniqV2, make_intrusive<ASTIdentifier>("uniq_v2"), /*is_implicit_=*/false));
+    columns.add(std::move(explicit_uniq));
+
+    return columns;
+}
+
+ColumnStatisticsPtr buildStats(const std::vector<StatisticsType> & types, const String & type_name, const std::vector<Field> & values)
+{
+    auto data_type = DataTypeFactory::instance().get(type_name);
+    MutableColumnPtr column = data_type->createColumn();
+    for (const auto & value : values)
+        column->insert(convertFieldToType(value, *data_type));
+    auto stats = createTestStats(types, data_type);
+    stats->build(std::move(column));
+    return stats;
+}
+
+std::vector<Field> distinctFloats(size_t count)
+{
+    std::vector<Field> values;
+    for (size_t i = 0; i < count; ++i)
+        values.emplace_back(static_cast<Float64>(i + 1));
+    return values;
+}
+
+MergeTreeSettings mergeTreeSettings(bool assume_floats_distinct)
+{
+    MergeTreeSettings settings;
+    settings[MergeTreeSetting::auto_statistics_assume_floats_distinct] = assume_floats_distinct;
+    return settings;
+}
+
+UInt64 ndvOf(const ConditionSelectivityEstimatorPtr & estimator, const String & column_name)
+{
+    const auto profile = estimator->estimateRelationProfile(/*metadata=*/nullptr);
+    auto it = profile.column_stats.find(column_name);
+    return it == profile.column_stats.end() ? 0 : it->second.num_distinct_values;
+}
+
+}
+
+TEST(Statistics, AddImplicitStatisticsAssumeFloatsDistinct)
+{
+    {
+        auto columns = createColumnsForImplicitStatistics();
+        addImplicitStatistics(columns, "basic, uniq_v2", /*assume_floats_distinct=*/true);
+
+        EXPECT_EQ(declaredStatistics(columns, "f32"), "basic(auto)");
+        EXPECT_EQ(declaredStatistics(columns, "f64"), "basic(auto)");
+        EXPECT_EQ(declaredStatistics(columns, "nf64"), "basic(auto)");
+        EXPECT_EQ(declaredStatistics(columns, "bf16"), "basic(auto),uniq_v2(auto)");
+        EXPECT_EQ(declaredStatistics(columns, "lcf64"), "basic(auto),uniq_v2(auto)");
+        EXPECT_EQ(declaredStatistics(columns, "u64"), "basic(auto),uniq_v2(auto)");
+        EXPECT_EQ(declaredStatistics(columns, "s"), "basic(auto),uniq_v2(auto)");
+        EXPECT_EQ(declaredStatistics(columns, "f64_explicit"), "basic(auto),uniq_v2");
+    }
+
+    {
+        auto columns = createColumnsForImplicitStatistics();
+        addImplicitStatistics(columns, "basic, uniq", /*assume_floats_distinct=*/true);
+        EXPECT_EQ(declaredStatistics(columns, "f64"), "basic(auto)");
+        EXPECT_EQ(declaredStatistics(columns, "u64"), "Uniq(auto),basic(auto)");
+
+        auto columns_without_basic = createColumnsForImplicitStatistics();
+        addImplicitStatistics(columns_without_basic, "uniq_v2", /*assume_floats_distinct=*/true);
+        EXPECT_EQ(declaredStatistics(columns_without_basic, "f64"), "uniq_v2(auto)");
+    }
+
+    for (const String & types : {"basic, uniq_v2", "uniq"})
+    {
+        auto columns = createColumnsForImplicitStatistics();
+        addImplicitStatistics(columns, types, /*assume_floats_distinct=*/false);
+
+        const String expected = types == "uniq" ? "Uniq(auto)" : "basic(auto),uniq_v2(auto)";
+        for (const String & column_name : {"f32", "f64", "nf64", "bf16", "lcf64", "u64", "s"})
+            EXPECT_EQ(declaredStatistics(columns, column_name), expected) << column_name;
+        EXPECT_EQ(declaredStatistics(columns, "f64_explicit"), types == "uniq" ? "Uniq(auto),uniq_v2" : "basic(auto),uniq_v2");
+    }
+
+    {
+        auto columns = createColumnsForImplicitStatistics();
+        addImplicitStatistics(columns, "basic, tdigest, uniq", /*assume_floats_distinct=*/true);
+        EXPECT_EQ(declaredStatistics(columns, "f64"), "TDigest(auto),basic(auto)");
+        EXPECT_EQ(declaredStatistics(columns, "u64"), "TDigest(auto),Uniq(auto),basic(auto)");
+    }
+}
+
+TEST(Statistics, AssumedDistinctCardinality)
+{
+    using Source = ColumnStatistics::CardinalitySource;
+    const Float64 placeholder_ratio = 0.1; /// `ConditionSelectivityEstimator::default_cardinality_ratio`
+
+    {
+        auto stats = buildStats({StatisticsType::Basic}, "Float64", distinctFloats(1000));
+
+        EXPECT_EQ(stats->getCardinalitySource(), Source::Unknown);
+        EXPECT_EQ(stats->estimateCardinality(), static_cast<UInt64>(1000 * placeholder_ratio));
+        EXPECT_FALSE(stats->estimateEqual(Field(Float64(10))).has_value());
+
+        stats->setAssumeAllDistinct(true);
+        EXPECT_EQ(stats->getCardinalitySource(), Source::AssumedDistinct);
+        EXPECT_EQ(stats->estimateCardinality(), 1000u);
+
+        auto equal = stats->estimateEqual(Field(Float64(10)));
+        ASSERT_TRUE(equal.has_value());
+        EXPECT_NEAR(*equal, 1.0, 1e-9);
+        EXPECT_EQ(stats->estimateEqual(Field(Float64(0))), 0.0);
+
+        EXPECT_FALSE(stats->getEstimate().estimated_cardinality.has_value());
+    }
+
+    {
+        std::vector<Field> values;
+        for (size_t i = 0; i < 1000; ++i)
+            values.push_back(i % 5 == 0 ? Field() : Field(static_cast<Float64>(i)));
+        auto stats = buildStats({StatisticsType::Basic}, "Nullable(Float64)", values);
+        stats->setAssumeAllDistinct(true);
+        EXPECT_EQ(stats->getCardinalitySource(), Source::AssumedDistinct);
+        EXPECT_EQ(stats->estimateCardinality(), 800u);
+
+        auto equal = stats->estimateEqual(Field(Float64(7)));
+        ASSERT_TRUE(equal.has_value());
+        EXPECT_NEAR(*equal, 1.0, 1e-9);
+    }
+
+    /// For a Nullable column the default is NULL, so zeros are not capped.
+    {
+        std::vector<Field> values;
+        for (size_t i = 0; i < 100; ++i)
+            values.push_back(i < 60 ? Field(Float64(0)) : Field(static_cast<Float64>(i)));
+        auto stats = buildStats({StatisticsType::Basic}, "Nullable(Float32)", values);
+        stats->setAssumeAllDistinct(true);
+        EXPECT_EQ(stats->estimateCardinality(), 100u);
+    }
+
+    {
+        std::vector<Field> values(600, Field(Float64(0)));
+        for (const auto & value : distinctFloats(400))
+            values.push_back(value);
+        auto stats = buildStats({StatisticsType::Basic}, "Float32", values);
+        stats->setAssumeAllDistinct(true);
+        EXPECT_EQ(stats->estimateCardinality(), 401u);
+        EXPECT_EQ(stats->estimateEqual(Field(Float64(0))), 600.0);
+        EXPECT_EQ(stats->estimateEqual(Field(Float64(10))), 1.0);
+
+        auto only_zeros = buildStats({StatisticsType::Basic}, "Float64", std::vector<Field>(50, Field(Float64(0))));
+        only_zeros->setAssumeAllDistinct(true);
+        EXPECT_EQ(only_zeros->estimateCardinality(), 1u);
+        EXPECT_EQ(only_zeros->estimateEqual(Field(Float64(10))), 0.0);
+
+        /// NaNs are not counted as defaults, but min and max skip them, so `min == max` caps the cardinality to the zeros.
+        std::vector<Field> zeros_and_nans(50, Field(Float64(0)));
+        zeros_and_nans.insert(zeros_and_nans.end(), 50, Field(std::numeric_limits<Float64>::quiet_NaN()));
+        auto zeros_and_nans_stats = buildStats({StatisticsType::Basic}, "Float64", zeros_and_nans);
+        zeros_and_nans_stats->setAssumeAllDistinct(true);
+        EXPECT_EQ(zeros_and_nans_stats->estimateCardinality(), 1u);
+        EXPECT_EQ(zeros_and_nans_stats->estimateEqual(Field(Float64(10))), 0.0);
+    }
+
+    /// `-0` is not the default value (`IColumn::isDefaultAt` compares the bits), so its rows count as distinct values.
+    {
+        std::vector<Field> values(600, Field(Float64(-0.0)));
+        for (const auto & value : distinctFloats(400))
+            values.push_back(value);
+        auto stats = buildStats({StatisticsType::Basic}, "Float64", values);
+        stats->setAssumeAllDistinct(true);
+        EXPECT_EQ(stats->estimateDefaults(), 0u);
+        EXPECT_EQ(stats->estimateCardinality(), 1000u);
+    }
+
+    /// A single value is in all non-NULL rows, as with a uniq sketch that counts one value.
+    {
+        auto stats = buildStats({StatisticsType::Basic}, "Float64", std::vector<Field>(100, Field(Float64(7.5))));
+        stats->setAssumeAllDistinct(true);
+        EXPECT_EQ(stats->estimateCardinality(), 1u);
+        EXPECT_EQ(stats->estimateEqual(Field(Float64(7.5))), 100.0);
+
+        std::vector<Field> values(100, Field(Float64(7.5)));
+        values.insert(values.end(), 100, Field());
+        auto nullable_stats = buildStats({StatisticsType::Basic}, "Nullable(Float64)", values);
+        nullable_stats->setAssumeAllDistinct(true);
+        EXPECT_EQ(nullable_stats->estimateCardinality(), 1u);
+        EXPECT_EQ(nullable_stats->estimateEqual(Field(Float64(7.5))), 100.0);
+
+        /// The default of a Nullable column is NULL, so `Basic` doesn't answer for zero.
+        std::vector<Field> zeros_and_nulls(100, Field(Float64(0)));
+        zeros_and_nulls.insert(zeros_and_nulls.end(), 100, Field());
+        auto nullable_zeros_stats = buildStats({StatisticsType::Basic}, "Nullable(Float64)", zeros_and_nulls);
+        nullable_zeros_stats->setAssumeAllDistinct(true);
+        EXPECT_EQ(nullable_zeros_stats->estimateCardinality(), 1u);
+        EXPECT_EQ(nullable_zeros_stats->estimateEqual(Field(Float64(0))), 100.0);
+    }
+
+    /// NaN: `min == max` says nothing.
+    {
+        auto stats = buildStats({StatisticsType::Basic}, "Float64", std::vector<Field>(100, Field(std::numeric_limits<Float64>::quiet_NaN())));
+        stats->setAssumeAllDistinct(true);
+        EXPECT_EQ(stats->estimateCardinality(), 100u);
+    }
+
+    {
+        auto stats = buildStats({StatisticsType::Basic}, "Float64", {});
+        stats->setAssumeAllDistinct(true);
+        EXPECT_EQ(stats->estimateCardinality(), 0u);
+    }
+
+    tryRegisterAggregateFunctions();
+    for (auto type : {StatisticsType::TDigest, StatisticsType::MinMax})
+    {
+        auto stats = buildStats({type}, "Float64", distinctFloats(100));
+        stats->setAssumeAllDistinct(true);
+        EXPECT_EQ(stats->getCardinalitySource(), Source::Unknown);
+    }
+}
+
+TEST(Statistics, EstimatorAllDistinctAssumption)
+{
+    tryRegisterFunctions();
+    tryRegisterAggregateFunctions();
+    using Source = ColumnStatistics::CardinalitySource;
+
+    const std::vector<std::pair<String, String>> columns{
+        {"f64", "Float64"}, {"nf64", "Nullable(Float64)"}, {"lcf64", "LowCardinality(Float64)"}, {"u64", "UInt64"}};
+    auto add_statistics = [&](ConditionSelectivityEstimatorBuilder & builder)
+    {
+        for (const auto & [column_name, type_name] : columns)
+            builder.addStatistics(column_name, buildStats({StatisticsType::Basic}, type_name, distinctFloats(1000)));
+        builder.incrementRowCount(1000);
+        return builder.getEstimator();
+    };
+    auto build_estimator = [&](bool assume_floats_distinct)
+    {
+        ConditionSelectivityEstimatorBuilder builder(getContext().context, mergeTreeSettings(assume_floats_distinct));
+        return add_statistics(builder);
+    };
+
+    {
+        auto estimator = build_estimator(/*assume_floats_distinct=*/true);
+        EXPECT_EQ(ndvOf(estimator, "f64"), 1000u);
+        EXPECT_EQ(ndvOf(estimator, "nf64"), 1000u);
+        for (const String & column_name : {"lcf64", "u64"})
+            EXPECT_EQ(ndvOf(estimator, column_name), 100u) << column_name;
+
+        const auto f64_profile = estimator->estimateRelationProfile(/*metadata=*/nullptr).column_stats.at("f64");
+        EXPECT_EQ(f64_profile.ndv_provenance.origin, ColumnStatsOrigin::AssumedDistinct);
+        EXPECT_EQ(f64_profile.distinctCount(DistinctCountGuarantee::UpperBound), std::optional<UInt64>(1000));
+        EXPECT_FALSE(f64_profile.distinctCount(DistinctCountGuarantee::Exact).has_value());
+        const auto placeholder_profile = estimator->estimateRelationProfile(/*metadata=*/nullptr).column_stats.at("u64");
+        EXPECT_EQ(placeholder_profile.ndv_provenance.origin, ColumnStatsOrigin::SyntheticFallback);
+        EXPECT_FALSE(placeholder_profile.distinctCount(DistinctCountGuarantee::UpperBound).has_value());
+
+        NamesAndTypesList names_and_types{{"f64", DB::make_intrusive<DataTypeFloat64>()}, {"u64", DB::make_intrusive<DataTypeUInt64>()}};
+        EXPECT_EQ(estimateRowsFor(estimator, "f64 = 10", names_and_types), 1u);
+        /// `default_cond_equal_factor` (0.01) of the rows without an estimate.
+        EXPECT_EQ(estimateRowsFor(estimator, "u64 = 10", names_and_types), 10u);
+    }
+
+    {
+        auto estimator = build_estimator(/*assume_floats_distinct=*/false);
+        for (const auto & [column_name, _] : columns)
+            EXPECT_EQ(ndvOf(estimator, column_name), 100u) << column_name;
+    }
+
+    /// Enabled by default.
+    {
+        ConditionSelectivityEstimatorBuilder builder(getContext().context, MergeTreeSettings{});
+        EXPECT_EQ(ndvOf(add_statistics(builder), "f64"), 1000u);
+    }
+
+    /// No MergeTree setting applies to statistics that don't come from MergeTree (e.g. data lake metadata).
+    {
+        ConditionSelectivityEstimatorBuilder builder(getContext().context);
+        auto estimator = add_statistics(builder);
+        for (const auto & [column_name, _] : columns)
+            EXPECT_EQ(ndvOf(estimator, column_name), 100u) << column_name;
+    }
+
+    /// The flag is set only on the estimator's copy, not on the possibly cached statistics passed in.
+    {
+        ConditionSelectivityEstimatorBuilder builder(getContext().context, mergeTreeSettings(/*assume_floats_distinct=*/true));
+        auto stats = buildStats({StatisticsType::Basic}, "Float64", distinctFloats(10));
+        builder.addStatistics("f64", stats);
+        auto estimator = builder.getEstimator();
+        ASSERT_TRUE(estimator != nullptr);
+        EXPECT_EQ(ndvOf(estimator, "f64"), 10u);
+        EXPECT_EQ(stats->getCardinalitySource(), Source::Unknown);
+    }
+
+    std::vector<Field> values;
+    for (size_t i = 0; i < 1000; ++i)
+        values.emplace_back(static_cast<Float64>(i % 10 + 1));
+    for (auto uniq_type : {StatisticsType::Uniq, StatisticsType::UniqV2})
+    {
+        ConditionSelectivityEstimatorBuilder builder(getContext().context, mergeTreeSettings(/*assume_floats_distinct=*/true));
+        builder.incrementRowCount(1000);
+        builder.addStatistics("f64", buildStats({StatisticsType::Basic, uniq_type}, "Float64", values));
+        auto estimator = builder.getEstimator();
+        ASSERT_TRUE(estimator != nullptr);
+        EXPECT_NEAR(static_cast<Float64>(ndvOf(estimator, "f64")), 10.0, 1.0);
+        EXPECT_EQ(estimator->estimateRelationProfile(/*metadata=*/nullptr).column_stats.at("f64").ndv_provenance.origin,
+                  ColumnStatsOrigin::MeasuredStatistics);
     }
 }
 
