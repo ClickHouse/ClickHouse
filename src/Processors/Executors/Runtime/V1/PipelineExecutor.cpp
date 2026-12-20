@@ -7,6 +7,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/ConcurrencyControl.h>
+#include <Common/FiberLocal.h>
 #include <Common/Scheduler/CurrentCPULease.h>
 #include <Common/Stopwatch.h>
 #include <Common/setThreadName.h>
@@ -54,6 +55,28 @@ namespace ErrorCodes
 namespace Runtime::V1
 {
 
+namespace
+{
+
+/// The number of CPU slots of pipeline executors that the current execution context runs on: the slot of the executor whose step
+/// the context executes, and the slots of the outer executors if that executor was started from a processor of another one.
+/// A slot of any kind counts: a lease of the workload scheduler, a slot of `ConcurrencyControl`,
+/// and a slot granted without concurrency control.
+/// Private to a stackful coroutine, which can be resumed or unwound on another thread.
+constinit FiberLocal<size_t, FiberLocalSlot::EXECUTOR_CPU_SLOTS> executor_cpu_slots_of_current_context;
+
+/// Whether the current thread already runs on a CPU slot, so a single-threaded executor started on it runs on that slot
+/// instead of taking a slot of its own. Otherwise every nested executor would be one more allocation of
+/// `ConcurrencyControl`: a source that reads each file with its own executor (`file`, `url`, object storages, data lakes)
+/// would count as many times as it has streams in `ConcurrencyControl::getFairShare`, and the queries started
+/// during such a read would be planned with a single thread.
+bool currentThreadRunsOnCPUSlot()
+{
+    return executor_cpu_slots_of_current_context > 0 || getCurrentCPUSlot();
+}
+
+}
+
 // Class helping a thread to deal with acquired workload resources
 struct WorkloadResources
 {
@@ -69,11 +92,20 @@ struct WorkloadResources
     ISlotLease * prev_cpu_lease = nullptr;
     bool publishes_lease = false; // moved to the new instance by the move constructor
 
+    // Whether this instance is counted in `executor_cpu_slots_of_current_context`
+    bool holds_cpu_slot = false; // moved to the new instance by the move constructor
+
     WorkloadResources(IAcquiredSlot * cpu_slot, const QueryStatusPtr & status)
         : lease(dynamic_cast<ISlotLease*>(cpu_slot))
         , reservation(status ? status->getMemoryReservation() : nullptr)
         , tracker(status ? status->getMemoryTracker() : nullptr)
     {
+        if (cpu_slot)
+        {
+            executor_cpu_slots_of_current_context = executor_cpu_slots_of_current_context + 1;
+            holds_cpu_slot = true;
+        }
+
         if (lease)
         {
             lease->startConsumption();
@@ -97,14 +129,21 @@ struct WorkloadResources
         , tracker(other.tracker)
         , prev_cpu_lease(other.prev_cpu_lease)
         , publishes_lease(other.publishes_lease)
+        , holds_cpu_slot(other.holds_cpu_slot)
     {
         other.publishes_lease = false; // the moved-to instance now owns the publication
+        other.holds_cpu_slot = false;
     }
 
     ~WorkloadResources()
     {
         if (publishes_lease)
             setCurrentCPUSlot(prev_cpu_lease);
+        if (holds_cpu_slot)
+        {
+            chassert(executor_cpu_slots_of_current_context > 0);
+            executor_cpu_slots_of_current_context = executor_cpu_slots_of_current_context - 1;
+        }
     }
 
     bool isCPULeaseRenewNeeded()
@@ -263,8 +302,8 @@ void PipelineExecutor::execute(size_t num_threads, bool concurrency_control)
 
     num_threads = std::max<size_t>(num_threads, 1);
 
-    /// The only thread is the calling one: it runs on the CPU lease that it already has, as in `executeUntil`.
-    if (num_threads == 1 && getCurrentCPUSlot())
+    /// The only thread is the calling one: it runs on the CPU slot that it already has, as in `executeUntil`.
+    if (num_threads == 1 && currentThreadRunsOnCPUSlot())
         concurrency_control = false;
 
     OpenTelemetry::SpanHolder span("PipelineExecutor::execute()");
@@ -299,9 +338,10 @@ bool PipelineExecutor::executeUntil(std::atomic_bool * yield_flag)
     {
         if (!is_execution_initialized)
         {
-            /// In a processor of an outer executor, the thread already runs on a CPU lease, and so does every step here.
-            /// A slot of its own would be a second slot for the same thread: it could wait for the slot that it holds.
-            initializeExecution(1, /*concurrency_control=*/ !getCurrentCPUSlot());
+            /// In a processor of an outer executor, the thread already runs on a CPU slot, and so does every step here.
+            /// A slot of its own would be a second slot for the same thread: it could wait for the slot that it holds,
+            /// and it would be one more allocation in the fair share of the concurrency control.
+            initializeExecution(1, /*concurrency_control=*/ !currentThreadRunsOnCPUSlot());
 
             // Acquire slot until we are done
             single_thread_cpu_slot = cpu_slots->acquire();
