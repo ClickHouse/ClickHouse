@@ -88,8 +88,7 @@ struct ToValidUTF8Impl
             const size_t by_row_end = std::min(input_rows_count, row + rows_by_row_after_invalid);
             bool by_row = invalid_rows > rows / 4;
             /// `writeValidUTF8` converts the non-ASCII characters of a short row with scalar code, while the block checks them
-            /// with vectors, so with 1/7 to 1/4 invalid rows and at least 4096 next rows they switch only if each of 64 rows
-            /// spread over them has few non-ASCII bytes and at least 1/8 of them are invalid.
+            /// with vectors, so on rows with few non-ASCII bytes row mode pays off from fewer invalid rows.
             if (!by_row && invalid_rows > rows / 7 && by_row_end - row >= 64 * 64)
             {
                 const size_t step = (by_row_end - row) / 64;
