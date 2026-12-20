@@ -1346,7 +1346,7 @@ bool QueryResultCache::waitForInsert(
 {
     const auto & settings = context->getSettingsRef();
     /// Run-count and duration thresholds can prevent a write. In particular, each run must still count toward the threshold.
-    const auto timeout = saturatedSeconds(settings[Setting::query_cache_herd_wait_timeout].totalSeconds());
+    const auto timeout = saturatedMicroseconds(settings[Setting::query_cache_herd_wait_timeout].totalMicroseconds());
     if (timeout.count() == 0 || settings[Setting::query_cache_min_query_runs] != 0
         || settings[Setting::query_cache_min_query_duration].totalMilliseconds() != 0)
         return false;
