@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
+
 #include <Core/ShortCircuitFunctionEvaluation.h>
 #include <Interpreters/Context_fwd.h>
 #include <Common/ListWithMemoryTracking.h>
@@ -171,7 +173,7 @@ private:
         const NameSet * columns_read_before_filter = nullptr;
         String top_k_filter_column;
         /// From `_internal_prewhere_order`: for this table, lists of the conditions to move to PREWHERE, in this order.
-        std::vector<std::vector<String>> pinned_prewhere_orders; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- local to one call
+        VectorWithMemoryTracking<VectorWithMemoryTracking<String>> pinned_prewhere_orders;
     };
 
     struct OptimizeResult
@@ -180,8 +182,16 @@ private:
         Conditions prewhere_conditions;
     };
 
-    /// The conditions of the first pinned order whose conditions all are in `conditions`, moved to PREWHERE in that order.
+    /// The conditions of the longest pinned order whose conditions all are in `conditions`, moved to PREWHERE in that order.
     [[nodiscard]] std::optional<OptimizeResult> tryApplyPinnedPrewhereOrder(Conditions & conditions, const WhereOptimizerContext & where_optimizer_context) const;
+    /// Throws when the pinned order moves a condition where the optimizer never would: one that cannot be in PREWHERE, or
+    /// one before a condition that it must follow.
+    using ConditionIterators = VectorWithMemoryTracking<Conditions::iterator>;
+    void checkPinnedPrewhereOrder(
+        const Conditions & conditions, const ConditionIterators & moved, const WhereOptimizerContext & where_optimizer_context) const;
+    /// The conditions of the names of the order, in its order; null when a name is not a condition of the read.
+    static std::optional<ConditionIterators> findPinnedConditions(Conditions & conditions, const VectorWithMemoryTracking<String> & order);
+    static String conditionName(const Condition & condition);
 
     [[nodiscard]] std::optional<OptimizeResult> optimizeImpl(const RPNBuilderTreeNode & node, const WhereOptimizerContext & where_optimizer_context) const;
 
