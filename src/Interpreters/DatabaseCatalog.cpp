@@ -1383,10 +1383,13 @@ void DatabaseCatalog::addViewDependencyUnlocked(const StorageID & source_table_i
     view_dependencies.addDependency(StorageID{source_table_id.getQualifiedName()}, StorageID{view_id.getQualifiedName()});
 }
 
-void DatabaseCatalog::removeViewDependency(const StorageID & source_table_id, const StorageID & view_id)
+void DatabaseCatalog::removeViewDependency(const StorageID & view_id)
 {
     std::lock_guard lock{databases_mutex};
-    view_dependencies.removeDependency(StorageID{source_table_id.getQualifiedName()}, StorageID{view_id.getQualifiedName()}, /* remove_isolated_tables= */ true);
+    /// RENAME TABLE moves the edge without rewriting the source name in the view's SELECT.
+    const StorageID view_name{view_id.getQualifiedName()};
+    for (const auto & source : view_dependencies.getDependents(view_name))
+        view_dependencies.removeDependency(source, view_name, /* remove_isolated_tables= */ true);
 }
 
 std::vector<StorageID> DatabaseCatalog::getDependentViews(const StorageID & source_table_id) const
@@ -1398,22 +1401,16 @@ std::vector<StorageID> DatabaseCatalog::getDependentViews(const StorageID & sour
     return views;
 }
 
-std::vector<StorageID> DatabaseCatalog::takeSourceViewDependencies(const StorageID & source_table_id)
+void DatabaseCatalog::renameSourceViewDependencies(const StorageID & from, const StorageID & to)
 {
+    /// Move edges under one lock so a concurrent DROP VIEW cannot miss an edge in transit.
     std::lock_guard lock{databases_mutex};
-    auto views = view_dependencies.getDependencies(source_table_id);
-    for (const auto & view : views)
-        view_dependencies.removeDependency(source_table_id, view, /* remove_isolated_tables= */ true);
-    return views;
-}
-
-void DatabaseCatalog::addSourceViewDependencies(const StorageID & source_table_id, const std::vector<StorageID> & view_ids)
-{
-    if (view_ids.empty())
-        return;
-    std::lock_guard lock{databases_mutex};
-    for (const auto & view_id : view_ids)
-        addViewDependencyUnlocked(source_table_id, view_id);
+    const StorageID source{from.getQualifiedName()};
+    for (const auto & view : view_dependencies.getDependencies(source))
+    {
+        view_dependencies.removeDependency(source, view, /* remove_isolated_tables= */ true);
+        addViewDependencyUnlocked(to, view);
+    }
 }
 
 std::vector<StorageID> DatabaseCatalog::getReadyDependentViews(const StorageID & source_table_id, const ContextPtr & query_context) const
