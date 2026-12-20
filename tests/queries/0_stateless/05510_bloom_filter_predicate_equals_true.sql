@@ -84,12 +84,12 @@ FROM (SELECT groupArray(trimLeft(explain)) AS e FROM (EXPLAIN indexes = 1 SELECT
 
 SELECT 'isNotNull', groupArray(id) FROM json_paths WHERE isNotNull(j.a) SETTINGS use_skip_indexes = 1;
 SELECT 'isNotNull', groupArray(id) FROM json_paths WHERE isNotNull(j.a) SETTINGS use_skip_indexes = 0;
-SELECT 'has isNotNull', groupArray(id) FROM json_paths WHERE has(bits, isNotNull(j.a)) SETTINGS use_skip_indexes = 1;
-SELECT 'has isNotNull', groupArray(id) FROM json_paths WHERE has(bits, isNotNull(j.a)) SETTINGS use_skip_indexes = 0;
-SELECT 'has isNotNull = 1', groupArray(id) FROM json_paths WHERE has(bits, isNotNull(j.a)) = 1 SETTINGS use_skip_indexes = 1;
-SELECT 'has isNotNull = 1', groupArray(id) FROM json_paths WHERE has(bits, isNotNull(j.a)) = 1 SETTINGS use_skip_indexes = 0;
-SELECT 'has isNotNull != 0', groupArray(id) FROM json_paths WHERE has(bits, isNotNull(j.a)) != 0 SETTINGS use_skip_indexes = 1;
-SELECT 'has isNotNull != 0', groupArray(id) FROM json_paths WHERE has(bits, isNotNull(j.a)) != 0 SETTINGS use_skip_indexes = 0;
+SELECT 'has isNotNull', arraySort(groupArray(id)) FROM json_paths WHERE has(bits, isNotNull(j.a)) SETTINGS use_skip_indexes = 1;
+SELECT 'has isNotNull', arraySort(groupArray(id)) FROM json_paths WHERE has(bits, isNotNull(j.a)) SETTINGS use_skip_indexes = 0;
+SELECT 'has isNotNull = 1', arraySort(groupArray(id)) FROM json_paths WHERE has(bits, isNotNull(j.a)) = 1 SETTINGS use_skip_indexes = 1;
+SELECT 'has isNotNull = 1', arraySort(groupArray(id)) FROM json_paths WHERE has(bits, isNotNull(j.a)) = 1 SETTINGS use_skip_indexes = 0;
+SELECT 'has isNotNull != 0', arraySort(groupArray(id)) FROM json_paths WHERE has(bits, isNotNull(j.a)) != 0 SETTINGS use_skip_indexes = 1;
+SELECT 'has isNotNull != 0', arraySort(groupArray(id)) FROM json_paths WHERE has(bits, isNotNull(j.a)) != 0 SETTINGS use_skip_indexes = 0;
 SELECT 'isNotNull < 1', groupArray(id) FROM json_paths WHERE isNotNull(j.a) < 1 SETTINGS use_skip_indexes = 1;
 SELECT 'isNotNull < 1', groupArray(id) FROM json_paths WHERE isNotNull(j.a) < 1 SETTINGS use_skip_indexes = 0;
 
