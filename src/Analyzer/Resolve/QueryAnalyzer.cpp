@@ -6650,6 +6650,65 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Unknown table function {}", table_function_name);
     }
 
+    /// The key of a `key = value` argument does not resolve, so the argument stays unresolved, or a table function skips
+    /// its analysis: fold a constant value as positional arguments are, otherwise other servers re-evaluate it in their own context.
+    auto fold_key_value_argument = [&](QueryTreeNodePtr & table_function_argument)
+    {
+        auto * key_value_argument = table_function_argument->as<FunctionNode>();
+        if (!positional_arguments_already_resolved && key_value_argument && key_value_argument->getFunctionName() == "equals")
+        {
+            auto & key_and_value = key_value_argument->getArguments().getNodes();
+            const auto * value_function = key_and_value.size() == 2 && key_and_value[0]->as<IdentifierNode>()
+                ? key_and_value[1]->as<FunctionNode>() : nullptr;
+
+            auto refers_to_scope = [](const QueryTreeNodePtr & root)
+            {
+                std::vector<const IQueryTreeNode *> nodes_to_process{root.get()};
+                while (!nodes_to_process.empty())
+                {
+                    const auto * node = nodes_to_process.back();
+                    nodes_to_process.pop_back();
+                    auto node_type = node->getNodeType();
+                    if (node_type == QueryTreeNodeType::IDENTIFIER || node_type == QueryTreeNodeType::MATCHER
+                        || node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION
+                        || node_type == QueryTreeNodeType::LAMBDA)
+                        return true;
+                    for (const auto & child : node->getChildren())
+                    {
+                        if (child)
+                            nodes_to_process.push_back(child.get());
+                    }
+                }
+                return false;
+            };
+
+            if (value_function && !TableFunctionFactory::instance().isTableFunctionName(value_function->getFunctionName())
+                && !refers_to_scope(key_and_value[1]))
+            {
+                auto value = key_and_value[1]->clone();
+                resolveExpressionNode(value, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, false /*ignore_alias*/, false /*allow_niladic_functions*/);
+                if (const auto * constant = value->as<ConstantNode>())
+                {
+                    /// Other servers parse the printed value and `IN` set names hash the tree, so build it the same way.
+                    auto value_text = std::make_shared<ConstantNode>(constant->getColumn(), constant->getResultType())
+                                          ->toAST()->formatWithSecretsOneLine();
+                    ParserExpression value_parser;
+                    auto printed_value = buildQueryTree(
+                        parseQuery(value_parser, value_text, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
+                        scope.context);
+
+                    /// Keep the value as written if it prints as another constant, e.g. an aggregate state prints as a `String`.
+                    auto printed_constant = printed_value->clone();
+                    resolveExpressionNode(printed_constant, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, false /*ignore_alias*/, false /*allow_niladic_functions*/);
+                    const auto * reparsed = printed_constant->as<ConstantNode>();
+                    if (reparsed && reparsed->getResultType()->equals(*constant->getResultType())
+                        && reparsed->getValue() == constant->getValue())
+                        key_and_value[1] = std::move(printed_value);
+                }
+            }
+        }
+    };
+
     QueryTreeNodes result_table_function_arguments;
 
     auto skip_analysis_arguments_indexes = table_function_ptr->skipAnalysisForArguments(table_function_node, scope_context);
@@ -6670,6 +6729,16 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
             table_function_argument_index);
         if (skip_argument_index_it != skip_analysis_arguments_indexes.end())
         {
+            try
+            {
+                fold_key_value_argument(table_function_argument);
+            }
+            catch (const Exception & exception)
+            {
+                if (exception.code() != ErrorCodes::UNKNOWN_IDENTIFIER)
+                    throw;
+            }
+
             result_table_function_arguments.push_back(table_function_argument);
             continue;
         }
@@ -6754,62 +6823,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
           */
         try
         {
-            /// The key of a `key = value` argument does not resolve, so the argument below stays unresolved: fold a constant
-            /// value as positional arguments are, otherwise other servers re-evaluate it in their own context.
-            auto * key_value_argument = table_function_argument->as<FunctionNode>();
-            if (!positional_arguments_already_resolved && key_value_argument && key_value_argument->getFunctionName() == "equals")
-            {
-                auto & key_and_value = key_value_argument->getArguments().getNodes();
-                const auto * value_function = key_and_value.size() == 2 && key_and_value[0]->as<IdentifierNode>()
-                    ? key_and_value[1]->as<FunctionNode>() : nullptr;
-
-                auto refers_to_scope = [](const QueryTreeNodePtr & root)
-                {
-                    std::vector<const IQueryTreeNode *> nodes_to_process{root.get()};
-                    while (!nodes_to_process.empty())
-                    {
-                        const auto * node = nodes_to_process.back();
-                        nodes_to_process.pop_back();
-                        auto node_type = node->getNodeType();
-                        if (node_type == QueryTreeNodeType::IDENTIFIER || node_type == QueryTreeNodeType::MATCHER
-                            || node_type == QueryTreeNodeType::QUERY || node_type == QueryTreeNodeType::UNION
-                            || node_type == QueryTreeNodeType::LAMBDA)
-                            return true;
-                        for (const auto & child : node->getChildren())
-                        {
-                            if (child)
-                                nodes_to_process.push_back(child.get());
-                        }
-                    }
-                    return false;
-                };
-
-                if (value_function && !TableFunctionFactory::instance().isTableFunctionName(value_function->getFunctionName())
-                    && !refers_to_scope(key_and_value[1]))
-                {
-                    auto value = key_and_value[1]->clone();
-                    resolveExpressionNode(value, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, false /*ignore_alias*/, false /*allow_niladic_functions*/);
-                    if (const auto * constant = value->as<ConstantNode>())
-                    {
-                        /// Other servers parse the printed value and `IN` set names hash the tree, so build it the same way.
-                        auto value_text = std::make_shared<ConstantNode>(constant->getColumn(), constant->getResultType())
-                                              ->toAST()->formatWithSecretsOneLine();
-                        ParserExpression value_parser;
-                        auto printed_value = buildQueryTree(
-                            parseQuery(value_parser, value_text, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS),
-                            scope.context);
-
-                        /// Keep the value as written if it prints as another constant, e.g. an aggregate state prints as a `String`.
-                        auto printed_constant = printed_value->clone();
-                        resolveExpressionNode(printed_constant, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, false /*ignore_alias*/, false /*allow_niladic_functions*/);
-                        const auto * reparsed = printed_constant->as<ConstantNode>();
-                        if (reparsed && reparsed->getResultType()->equals(*constant->getResultType())
-                            && reparsed->getValue() == constant->getValue())
-                            key_and_value[1] = std::move(printed_value);
-                    }
-                }
-            }
-
+            fold_key_value_argument(table_function_argument);
             resolveExpressionNode(table_function_argument, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/, false /*ignore_alias*/, false /*allow_niladic_functions*/);
         }
         catch (const Exception & exception)

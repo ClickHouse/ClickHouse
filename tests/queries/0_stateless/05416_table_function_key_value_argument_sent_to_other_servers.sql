@@ -33,3 +33,8 @@ SELECT countIf(number IN (SELECT rid FROM s3(s3_conn,
 SELECT countIf(number IN (SELECT rid FROM s3(s3_conn, filename = currentDatabase() || '/05416/p0=*/data.jsonl',
     format = JSONEachRow, max_single_read_retries = toInt16(4), max_connections = toInt64(100)))) FROM remote('127.0.0.{1,2}', numbers(4))
 SETTINGS serialize_query_plan = 0;
+
+-- A table function that analyzes its `key = value` arguments: `remote` over the `remote1` collection reads `remote_test`.
+CREATE TABLE remote_test (rid UInt64) ENGINE = Memory;
+INSERT INTO remote_test VALUES (1), (2);
+SELECT count() FROM remote('127.0.0.2', remote(remote1, database = currentDatabase()));
