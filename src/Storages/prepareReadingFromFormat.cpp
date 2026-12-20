@@ -497,10 +497,10 @@ ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, con
 namespace
 {
 
+/// The PREWHERE inputs that only pass through it. A row policy keeps its inputs in the header, and a `DEFAULT` may read any column.
 NameSet getRemovablePrewhereInputs(const ReadFromFormatInfo & info, const FilterDAGInfoPtr & row_level_filter)
 {
     NameSet removable;
-    /// A row-level filter keeps its inputs in the header, see the comment for `ReadFromFormatInfo::prewhere_info`.
     if (!info.prewhere_info || row_level_filter || info.columns_description.hasDefaults())
         return removable;
 
@@ -512,7 +512,6 @@ NameSet getRemovablePrewhereInputs(const ReadFromFormatInfo & info, const Filter
         /// The PREWHERE column can leave the output only if the format filters by it.
         if (output->result_name == prewhere_info.prewhere_column_name && !prewhere_info.need_filter)
             continue;
-        /// Only columns the format reads from the file.
         if (!info.format_header.has(output->result_name))
             continue;
         removable.insert(output->result_name);
@@ -550,7 +549,7 @@ std::optional<VectorWithMemoryTracking<size_t>> removeUnusedPrewhereInputsFromFo
     if (to_remove.empty())
         return std::nullopt;
 
-    /// The PREWHERE actions may be shared with other users of the old `info`, so change a copy.
+    /// Other copies of `info` share the PREWHERE actions.
     auto prewhere_info = std::make_shared<PrewhereInfo>(info.prewhere_info->clone());
     const auto * filter_node = &prewhere_info->prewhere_actions.findInOutputs(prewhere_info->prewhere_column_name);
     if (to_remove.contains(prewhere_info->prewhere_column_name))
@@ -566,8 +565,7 @@ std::optional<VectorWithMemoryTracking<size_t>> removeUnusedPrewhereInputsFromFo
         if (to_remove.contains(info.source_header.getByPosition(position).name))
             dropped_output_positions.push_back(position);
 
-    /// A requested subcolumn that stays is extracted from the column the format returns, e.g. `n.null` from `n`,
-    /// so the format keeps returning that column, as in `updateFormatPrewhereInfo`.
+    /// A requested subcolumn is extracted from the column the format returns, `n.null` from `n`.
     NameSet still_read_from_format;
     for (const auto & column : info.requested_columns)
         if (!to_remove.contains(column.name))
