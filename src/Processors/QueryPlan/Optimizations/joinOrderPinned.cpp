@@ -5,6 +5,8 @@
 #include <Processors/QueryPlan/Optimizations/joinOrderAlgorithms.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderBitSet.h>
 #include <Processors/QueryPlan/Optimizations/joinOrderDP.h>
+#include <Processors/QueryPlan/Optimizations/calculateStepContentHash.h>
+#include <Common/SipHash.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/JoinOperator.h>
 #include <Common/CurrentThread.h>
@@ -192,6 +194,14 @@ String leafKey(const VectorWithMemoryTracking<String> & names)
     return fmt::format("{}", fmt::join(names, "\n"));
 }
 
+/// Whether every relation of the graph (its tables) is a subtree of the order: then the order can be built from them.
+bool hasRelationsAsSubtrees(const OrderNode & node, const UnorderedMapWithMemoryTracking<String, size_t> & relation_of_leaves)
+{
+    if (relation_of_leaves.contains(leafKey(leafNames(node))))
+        return true;
+    return node.left && hasRelationsAsSubtrees(*node.left, relation_of_leaves) && hasRelationsAsSubtrees(*node.right, relation_of_leaves);
+}
+
 /// The subtree of the order with exactly these tables, or null.
 const OrderNode * findSubtree(const OrderNode & node, const VectorWithMemoryTracking<String> & names)
 {
@@ -287,7 +297,17 @@ private:
 
 }
 
-void applyImportedRelationStatistics(QueryGraph & query_graph)
+UInt64 relationContentHash(const QueryPlan::Node & node)
+{
+    SipHash hash;
+    hash.update(QueryPlanOptimizations::calculateStepContentHash(*node.step, /*folded_constants=*/ nullptr));
+    hash.update(node.children.size());
+    for (const auto * child : node.children)
+        hash.update(relationContentHash(*child));
+    return hash.get64();
+}
+
+void applyImportedRelationStatistics(QueryGraph & query_graph, const VectorWithMemoryTracking<UInt64> & relation_hashes)
 {
     const auto context = CurrentThread::tryGetQueryContext();
     if (!context)
@@ -310,12 +330,14 @@ void applyImportedRelationStatistics(QueryGraph & query_graph)
     size_t applied = 0;
     for (const auto & relation : imported.relations)
     {
-        if (!std::ranges::includes(relation.graph, graph_leaves))
+        if (!relation.hash && !std::ranges::includes(relation.graph, graph_leaves))
             continue;
         for (size_t index = 0; index < query_graph.relation_stats.size(); ++index)
         {
             auto & stats = query_graph.relation_stats[index];
             if (stats.composite || relationName(query_graph, index) != relation.stats.table_name)
+                continue;
+            if (relation.hash && (index >= relation_hashes.size() || relation_hashes[index] != relation.hash))
                 continue;
             stats.estimated_rows = relation.stats.estimated_rows;
             stats.column_stats = relation.stats.column_stats;
@@ -367,8 +389,9 @@ DPJoinEntryPtr tryBuildPinnedJoinOrder(QueryGraph & query_graph)
 
         /// The order can name a larger join than this graph (the query split it): take its part with these tables.
         const auto order = OrderParser(order_text).parse();
+        /// Copies of a CTE make graphs with the same tables; an order of another copy can group them otherwise.
         const OrderNode * subtree = findSubtree(*order, graph_leaves);
-        if (!subtree)
+        if (!subtree || !hasRelationsAsSubtrees(*subtree, relation_of_leaves))
             continue;
 
         if (names_repeat)

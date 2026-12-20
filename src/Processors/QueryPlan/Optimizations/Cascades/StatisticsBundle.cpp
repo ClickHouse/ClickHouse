@@ -106,6 +106,8 @@ Poco::JSON::Object::Ptr relationToJSON(const RelationEstimateInfo & relation, co
     Poco::JSON::Object::Ptr object = new Poco::JSON::Object(Poco::JSON_PRESERVE_KEY_ORDER);
     object->set("order", order);
     object->set("name", relation.name);
+    if (relation.content_hash)
+        object->set("hash", fmt::format("{:016x}", relation.content_hash));
     if (relation.estimated_rows)
         object->set("rows", *relation.estimated_rows);
     object->set("source", static_cast<UInt32>(relation.source));
@@ -302,6 +304,8 @@ ImportedStatistics parseImportedStatistics(const String & json)
                     imported.graph.push_back(graph->getElement<String>(static_cast<unsigned>(j)));
                 std::ranges::sort(imported.graph);
                 imported.stats = relationFromJSON(*relation);
+                if (relation->has("hash"))
+                    imported.hash = std::stoull(relation->getValue<String>("hash"), nullptr, 16);
                 result.relations.push_back(std::move(imported));
             }
         }

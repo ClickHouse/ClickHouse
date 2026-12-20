@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Processors/QueryPlan/Optimizations/joinOrderCommon.h>
+#include <Processors/QueryPlan/QueryPlan.h>
 
 namespace DB
 {
@@ -25,6 +26,11 @@ DPJoinEntryPtr tryBuildPinnedJoinOrder(QueryGraph & query_graph);
 /// Replaces the estimates of the relations of the graph with the ones in the `relations` of the query parameter
 /// `_internal_cascades_statistics` (`StatisticsBundle.h`) for a graph with the same relation names, so the join order
 /// search and the decisions after it see the estimates of the service that exported them.
-void applyImportedRelationStatistics(QueryGraph & query_graph);
+/// `relation_hashes` are `relationContentHash` of the relations: an estimate with a hash applies to the relation with
+/// that hash, one without a hash to a relation of its name.
+void applyImportedRelationStatistics(QueryGraph & query_graph, const VectorWithMemoryTracking<UInt64> & relation_hashes);
+
+/// A hash of the content of the steps of the plan of a relation, the same in every planning of the query.
+UInt64 relationContentHash(const QueryPlan::Node & node);
 
 }

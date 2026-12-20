@@ -41,6 +41,8 @@ struct ImportedRelation
 {
     /// The sorted names of the relations of the join graph.
     VectorWithMemoryTracking<String> graph;
+    /// `relationContentHash` of the relation, 0 when the bundle has none; it then applies by its name.
+    UInt64 hash = 0;
     RelationStats stats;
 };
 

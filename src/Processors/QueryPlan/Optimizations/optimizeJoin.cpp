@@ -1220,7 +1220,10 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
 
     QueryGraph query_graph;
     query_graph.relation_stats = std::move(query_graph_builder.relation_stats);
-    applyImportedRelationStatistics(query_graph);
+    VectorWithMemoryTracking<UInt64> relation_hashes;
+    for (const auto * input : query_graph_builder.inputs)
+        relation_hashes.push_back(relationContentHash(*input));
+    applyImportedRelationStatistics(query_graph, relation_hashes);
     query_graph.edges = std::move(query_graph_builder.join_edges);
     query_graph.edge_conflict_ops = std::move(query_graph_builder.join_edge_ops);
     BitSet null_supplying_relations;
@@ -1274,7 +1277,8 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             .rows_exact = rel.rows_exact,
             .composite = rel.composite,
             .column_stats = rel.column_stats,
-            .estimate_assumes_unique_key = rel.estimate_assumes_unique_key};
+            .estimate_assumes_unique_key = rel.estimate_assumes_unique_key,
+            .content_hash = i < relation_hashes.size() ? relation_hashes[i] : 0};
 
         if (isMissingStatisticsSource(rel.source))
             relations_without_statistics.push_back(rel.table_name.empty() ? fmt::format("table{}", i) : rel.table_name);
