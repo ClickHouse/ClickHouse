@@ -38,3 +38,4 @@ for round in 1 2; do
 done
 
 $STREAMING_CLIENT -q "DROP TABLE mv_plain; DROP TABLE mv_replicated"
+$STREAMING_CLIENT -q "DROP TABLE tgt_plain; DROP TABLE tgt_replicated; DROP TABLE d_plain; DROP TABLE d_replicated; DROP TABLE t_plain; DROP TABLE t_replicated"

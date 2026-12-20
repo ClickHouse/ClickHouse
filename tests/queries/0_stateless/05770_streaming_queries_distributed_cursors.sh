@@ -127,3 +127,5 @@ for prefer_localhost_replica in 0 1; do
     $STREAMING_CLIENT -q "DROP TABLE mv_plain"
 done
 $STREAMING_CLIENT -q "SELECT 'rows appended', count() FROM tgt_plain"
+
+$STREAMING_CLIENT -q "DROP TABLE dst_d; DROP TABLE dst; DROP TABLE d_plain; DROP TABLE t_plain; DROP TABLE tgt_plain; DROP TABLE tgt_remote; DROP TABLE tgt_local; DROP TABLE d; DROP TABLE t"

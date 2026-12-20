@@ -30,3 +30,5 @@ for prefer_localhost_replica in 0 1; do
     $STREAMING_CLIENT "${opts[@]}" --max_streams_for_union_step=1 -q "
         SELECT * FROM (SELECT a FROM unbounded UNION ALL SELECT a FROM unbounded) LIMIT 6" | sort
 done
+
+$STREAMING_CLIENT -q "DROP VIEW unbounded; DROP VIEW bounded; DROP TABLE d; DROP TABLE src"

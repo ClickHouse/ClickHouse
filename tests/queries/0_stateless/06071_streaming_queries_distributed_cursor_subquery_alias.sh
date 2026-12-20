@@ -28,3 +28,5 @@ for prefer_localhost_replica in 0 1; do
         SETTINGS prefer_localhost_replica = $prefer_localhost_replica
     "
 done
+
+$STREAMING_CLIENT -q "DROP TABLE d; DROP TABLE filter; DROP TABLE t"

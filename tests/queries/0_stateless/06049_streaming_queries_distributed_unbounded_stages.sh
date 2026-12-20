@@ -48,3 +48,5 @@ for prefer_localhost_replica in 0 1; do
     echo "ORDER BY is rejected"
     $STREAMING_CLIENT "${opts[@]}" -q "SELECT a FROM d2 STREAM ORDER BY a LIMIT 1" 2>&1 | grep -o -m1 'ILLEGAL_STREAM'
 done
+
+$STREAMING_CLIENT -q "DROP TABLE d2; DROP TABLE d; DROP TABLE src"

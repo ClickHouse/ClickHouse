@@ -43,4 +43,10 @@ $CLICKHOUSE_CLIENT -q "
     DROP TABLE mv_remote;
     DROP TABLE mv_local;
     DROP ROW POLICY policy_06193 ON ${CLICKHOUSE_DATABASE}.src;
+    DROP TABLE tgt_remote;
+    DROP TABLE tgt_local;
+    DROP TABLE d_dim;
+    DROP TABLE d;
+    DROP TABLE dim;
+    DROP TABLE src;
 "
