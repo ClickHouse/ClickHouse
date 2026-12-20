@@ -2,6 +2,7 @@
 
 #include <Columns/IColumn.h>
 #include <Core/Names.h>
+#include <DataTypes/IDataType.h>
 #include <base/types.h>
 
 #include <functional>
@@ -35,5 +36,14 @@ using IsShadowingColumn = std::function<bool(const String &)>;
 /// true for such names and the shape is refused. It is asked only about names of that shape.
 std::optional<std::pair<String, String>> tryParseMapSubcolumnName(
     const String & column_name, const IsShadowingColumn & is_shadowing_column);
+
+/// Returns true if `subcolumn_name` resolves to a dynamic `Map` key-value subcolumn (`key_<k>`)
+/// of `type_in_storage` (at top level or nested inside containers such as `Tuple` / `Array`).
+bool isMapKeyValueSubcolumn(const IDataType & type_in_storage, std::string_view subcolumn_name);
+
+/// Returns true if `type_in_part` differs from `type_in_storage` and `subcolumn_name`
+/// is a dynamic `Map` key-value subcolumn (`key_<k>`) of `type_in_storage`.
+bool isAlteredMapKeyValueSubcolumn(
+    const IDataType & type_in_part, const IDataType & type_in_storage, std::string_view subcolumn_name);
 
 }

@@ -5,6 +5,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <DataTypes/Serializations/getSubcolumnsDeserializationOrder.h>
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
+#include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationArray.h>
 #include <Interpreters/Context.h>
@@ -113,9 +114,14 @@ void MergeTreeReaderCompact::fillColumnPositions()
             const bool is_quantize = custom && typeidEquals(typeid(*custom), typeid(SerializationQuantizedVector));
             /// For a Quantize column the part's serialization is the re-wrapped one that lost the companion
             /// subcolumns, so the presence is decided from the storage type and its own custom serialization.
-            const bool has_subcolumn = is_quantize
-                ? column_to_read.getTypeInStorage()->hasSubcolumn(subcolumn_name)
-                : hasSubcolumnInPart(name_in_storage, *storage_column_from_part.type, subcolumn_name);
+            /// An altered `Map` key subcolumn whose physical parent has a different type in the part is left
+            /// to `evaluateMissingDefaults` (reading the injected parent column), so mark it absent here.
+            const bool is_altered_map_key = isAlteredMapKeyValueSubcolumn(
+                *storage_column_from_part.type, *column_to_read.getTypeInStorage(), subcolumn_name);
+            const bool has_subcolumn = !is_altered_map_key
+                && (is_quantize
+                    ? column_to_read.getTypeInStorage()->hasSubcolumn(subcolumn_name)
+                    : hasSubcolumnInPart(name_in_storage, *storage_column_from_part.type, subcolumn_name));
             if (!has_subcolumn)
                 position.reset();
         }

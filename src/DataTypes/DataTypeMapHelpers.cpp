@@ -10,6 +10,8 @@
 #include <Columns/ColumnVector.h>
 #include <Columns/LowCardinalityValueIndex.h>
 #include <Core/CompareHelper.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/Serializations/SerializationMap.h>
 #include <Common/assert_cast.h>
 #include <base/memcmpSmall.h>
 
@@ -586,6 +588,21 @@ std::optional<std::pair<String, String>> tryParseMapSubcolumnName(
     auto map_column_name = column_name.substr(0, pos);
     auto serialized_key = column_name.substr(pos + map_key_marker.size());
     return std::pair{std::move(map_column_name), std::move(serialized_key)};
+}
+
+bool isMapKeyValueSubcolumn(const IDataType & type_in_storage, std::string_view subcolumn_name)
+{
+    if (!subcolumn_name.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX) && !subcolumn_name.contains(map_key_marker))
+        return false;
+
+    auto info = type_in_storage.tryGetSubcolumnInfo(subcolumn_name);
+    return info && SerializationMap::isKeyValueSubcolumn(info->substreams_path);
+}
+
+bool isAlteredMapKeyValueSubcolumn(
+    const IDataType & type_in_part, const IDataType & type_in_storage, std::string_view subcolumn_name)
+{
+    return !type_in_part.equals(type_in_storage) && isMapKeyValueSubcolumn(type_in_storage, subcolumn_name);
 }
 
 }

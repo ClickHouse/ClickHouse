@@ -3,6 +3,7 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnMap.h>
+#include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Core/Field.h>
@@ -187,14 +188,8 @@ MutableColumnPtr DataTypeMap::tryParseSubcolumnKey(std::string_view subcolumn_na
 
     auto key_column = key_type->createColumn();
     ReadBufferFromString buf(subcolumn_name.substr(KEY_SUBCOLUMN_PREFIX.size()));
-    try
-    {
-        key_type->getDefaultSerialization()->deserializeWholeText(*key_column, buf, getDefaultFormatSettings());
-    }
-    catch (...) // Ok: the name simply does not denote a key of this map
-    {
+    if (!key_type->getDefaultSerialization()->tryDeserializeWholeText(*key_column, buf, getDefaultFormatSettings()) || !buf.eof())
         return nullptr;
-    }
 
     return key_column;
 }
@@ -246,9 +241,10 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeMap::getDynamicSubcolumnInfo(s
     /// If a column is available, pre-extract the values for the requested key.
     if (data.column)
     {
-        const auto & column_map = assert_cast<const ColumnMap &>(*data.column);
+        const auto full_column = removeSpecialRepresentations(data.column->convertToFullColumnIfConst())->convertToFullColumnIfConst();
+        const auto & column_map = assert_cast<const ColumnMap &>(*full_column);
         auto value_column = value_type->createColumn();
-        extractKeyValueFromMap(*column_map.getNestedColumnPtr(), *key_column->getPtr(), *value_column, 0, data.column->size());
+        extractKeyValueFromMap(*column_map.getNestedColumnPtr(), *key_column->getPtr(), *value_column, 0, full_column->size());
         res->data.column = std::move(value_column);
     }
 

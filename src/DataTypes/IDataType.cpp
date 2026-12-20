@@ -1,6 +1,8 @@
 #include <cstddef>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnSparse.h>
 
 #include <Common/checkStackSize.h>
 #include <Common/Exception.h>
@@ -247,6 +249,18 @@ ColumnPtr IDataType::tryGetSubcolumn(std::string_view subcolumn_name, const Colu
         return ColumnConst::create(subcolumn, column_const->size());
     }
 
+    if (const auto * column_replicated = checkAndGetColumn<ColumnReplicated>(column.get()))
+    {
+        auto subcolumn = tryGetSubcolumn(subcolumn_name, column_replicated->getNestedColumn());
+        if (!subcolumn)
+            return nullptr;
+        if (const auto * sub_const = checkAndGetColumn<ColumnConst>(subcolumn.get()))
+            return ColumnConst::create(sub_const->getDataColumnPtr(), column_replicated->size());
+        /// Avoid nesting `ColumnReplicated` over another `ColumnReplicated` or `ColumnSparse`.
+        subcolumn = removeSpecialRepresentations(subcolumn);
+        return ColumnReplicated::create(subcolumn, column_replicated->getIndexesColumn());
+    }
+
     auto data = SubstreamData(getSerialization(*getSerializationInfo(*column))).withType(getPtr()).withColumn(column);
     auto subcolumn_data = getSubcolumnInfo(subcolumn_name, data, {}, false);
     return subcolumn_data ? subcolumn_data->data.column : nullptr;
@@ -256,6 +270,16 @@ ColumnPtr IDataType::getSubcolumn(std::string_view subcolumn_name, const ColumnP
 {
     if (const auto * column_const = checkAndGetColumn<ColumnConst>(column.get()))
         return ColumnConst::create(getSubcolumn(subcolumn_name, column_const->getDataColumnPtr(), initial_array_level), column_const->size());
+
+    if (const auto * column_replicated = checkAndGetColumn<ColumnReplicated>(column.get()))
+    {
+        auto subcolumn = getSubcolumn(subcolumn_name, column_replicated->getNestedColumn(), initial_array_level);
+        if (const auto * sub_const = checkAndGetColumn<ColumnConst>(subcolumn.get()))
+            return ColumnConst::create(sub_const->getDataColumnPtr(), column_replicated->size());
+        /// Avoid nesting `ColumnReplicated` over another `ColumnReplicated` or `ColumnSparse`.
+        subcolumn = removeSpecialRepresentations(subcolumn);
+        return ColumnReplicated::create(subcolumn, column_replicated->getIndexesColumn());
+    }
 
     auto data = SubstreamData(getSerialization(*getSerializationInfo(*column))).withType(getPtr()).withColumn(column);
     auto subcolumn = getSubcolumnInfo(subcolumn_name, data, initial_array_level, true)->data.column;

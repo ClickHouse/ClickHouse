@@ -4,6 +4,7 @@
 #include <Storages/KeyDescription.h>
 #include <Storages/StorageSnapshot.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/getColumnFromBlock.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
@@ -50,17 +51,29 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
         if (!range_reader.getReader()->producesFilterOnly())
             columns_cache_readers.push_back(range_reader.getReader());
     }
-    previous_steps_columns.resize(range_readers.size());
-    for (size_t i = 1; i < range_readers.size(); ++i)
-        for (const auto & column : range_readers[i - 1].getSampleBlock())
-            previous_steps_columns[i].insert(column.name);
-
     for (size_t i = range_readers.size(); i > 1; --i)
     {
         if (range_readers[i - 1].getReader()->mayEvaluateMissingDefaults())
         {
             last_reader_evaluating_defaults = i - 1;
             break;
+        }
+    }
+
+    previous_steps_columns.resize(range_readers.size());
+    for (size_t i = 1; i < range_readers.size(); ++i)
+    {
+        for (const auto & column : range_readers[i - 1].getSampleBlock())
+            previous_steps_columns[i].insert(column.name);
+
+        /// Steps before `last_reader_evaluating_defaults` preserve projected-out columns in
+        /// `ReadResult::additional_columns` so later steps can evaluate defaults / extract
+        /// subcolumns from them. Advertise those read columns to `fillMissingColumns` as well.
+        if (i <= last_reader_evaluating_defaults)
+        {
+            previous_steps_columns[i].insert(previous_steps_columns[i - 1].begin(), previous_steps_columns[i - 1].end());
+            for (const auto & column : range_readers[i - 1].getReadSampleBlock())
+                previous_steps_columns[i].insert(column.name);
         }
     }
 
@@ -691,11 +704,55 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
 
     apply_patches(ColumnForPatch::Order::AfterConversions);
 
+    /// Track subcolumns deferred to `evaluateMissingDefaults` so that if their parent column
+    /// (e.g. an added `Map` column with a `DEFAULT` expression) is patched in `AfterEvaluatingDefaults`,
+    /// those subcolumns are re-extracted from the patched parent.
+    std::vector<size_t> deferred_subcolumns;
+    if (should_evaluate_missing_defaults && !patch_readers.empty())
+    {
+        const auto & reader_columns = merge_tree_reader->getColumns();
+        size_t idx = 0;
+        for (const auto & col : reader_columns)
+        {
+            if (idx < read_columns.size() && !read_columns[idx] && col.isSubcolumn())
+                deferred_subcolumns.push_back(idx);
+            ++idx;
+        }
+    }
+
     /// If some columns absent in part, then evaluate default values
     if (should_evaluate_missing_defaults)
         evaluateMissingDefaults(range_reader, result, previous_header, read_columns);
 
     apply_patches(ColumnForPatch::Order::AfterEvaluatingDefaults);
+
+    if (!deferred_subcolumns.empty())
+    {
+        NameSet patched_after_defaults;
+        for (const auto & patch_cols : columns_for_patches)
+            for (const auto & col : patch_cols)
+                if (col.order == ColumnForPatch::Order::AfterEvaluatingDefaults)
+                    patched_after_defaults.insert(col.column_name);
+
+        if (!patched_after_defaults.empty())
+        {
+            Block block;
+            const auto & reader_columns = merge_tree_reader->getColumns();
+            auto col_it = reader_columns.begin();
+            for (size_t idx = 0; idx < read_columns.size() && col_it != reader_columns.end(); ++idx, ++col_it)
+                if (read_columns[idx])
+                    block.insert({read_columns[idx], col_it->type, col_it->name});
+
+            for (size_t idx : deferred_subcolumns)
+            {
+                const auto & col = *std::next(reader_columns.begin(), idx);
+                if (patched_after_defaults.contains(col.name) || !patched_after_defaults.contains(col.getNameInStorage()))
+                    continue;
+                if (auto extracted = tryGetSubcolumnFromBlock(block, col.getTypeInStorage(), col))
+                    read_columns[idx] = std::move(extracted);
+            }
+        }
+    }
 
     /// Every column of the step is filled here: a null is a bug of a step above, not a missing column.
     size_t pos = 0;
@@ -935,29 +992,41 @@ ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(const Block & head
                 continue;
 
             String column_name_in_patch = column.name;
+            String storage_name_in_patch = column.name;
+            std::optional<NameAndTypePair> column_in_storage;
+            if (column.name.contains('.'))
+            {
+                auto options = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns();
+                column_in_storage = patch_reader->getReader()->getStorageSnapshot()->tryGetColumn(options, column.name);
+                if (column_in_storage && column_in_storage->isSubcolumn())
+                    storage_name_in_patch = column_in_storage->getNameInStorage();
+            }
+
             if (alter_conversions && alter_conversions->isColumnRenamed(column.name))
             {
                 column_name_in_patch = alter_conversions->getColumnOldName(column.name);
+                storage_name_in_patch = column_name_in_patch;
             }
             else if (alter_conversions && !alter_conversions->getRenameMap().empty())
             {
                 /// A rename is recorded for the column, not for its subcolumns.
-                auto options = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns();
-                auto column_in_storage = patch_reader->getReader()->getStorageSnapshot()->tryGetColumn(options, column.name);
-
                 if (column_in_storage && column_in_storage->isSubcolumn()
                     && alter_conversions->isColumnRenamed(column_in_storage->getNameInStorage()))
                 {
                     auto old_name = alter_conversions->getColumnOldName(column_in_storage->getNameInStorage());
+                    storage_name_in_patch = old_name;
                     column_name_in_patch = Nested::concatenateName(old_name, column_in_storage->getSubcolumnName());
                 }
             }
 
             /// Sorting key columns are never updated.
-            if (sorting_key_columns.contains(column_name_in_patch))
+            if (sorting_key_columns.contains(column_name_in_patch) || sorting_key_columns.contains(storage_name_in_patch))
                 continue;
 
             if (!patch_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, column_name_in_patch))
+                continue;
+
+            if (!patch_reader->getReader()->getColumns().contains(column.name))
                 continue;
 
             /// Add requested column name, not the column name in patch, for correct applying patches.

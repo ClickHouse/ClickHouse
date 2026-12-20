@@ -6,6 +6,7 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <Core/Block.h>
+#include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/IDataType.h>
@@ -171,14 +172,17 @@ ColumnPtr tryGetSubcolumnFromBlock(const Block & block, const DataTypePtr & requ
         element_column && elem->type->equals(*requested_column_type))
         return castColumn({element_column, element_type, ""}, requested_subcolumn.type);
 
-    bool is_dynamic = elem->type->hasDynamicStructure() || requested_column_type->hasDynamicStructure();
+    const bool types_differ = !elem->type->equals(*requested_column_type);
+    const bool is_dynamic = elem->type->hasDynamicStructure() || requested_column_type->hasDynamicStructure();
+    const bool is_map_key_subcolumn = isAlteredMapKeyValueSubcolumn(*elem->type, *requested_column_type, subcolumn_name);
 
     /// Cast the parent to the requested type first, then extract, when the block's type lacks the subcolumn
     /// (an older type after a metadata-only `ALTER MODIFY COLUMN T -> Nullable(T)`, or a type without the
-    /// serialization of the column's codec), or when the types differ and the subcolumn is dynamic (its data
-    /// can change after cast). Otherwise extract it from the block directly, without casting the whole parent.
+    /// serialization of the column's codec), or when the types differ and the subcolumn is dynamic or a `Map`
+    /// key lookup (both key matching and missing-key defaults can change after cast). Otherwise extract it
+    /// from the block directly, without casting the whole parent.
     bool block_type_has_subcolumn = elem->type->tryGetSubcolumnType(subcolumn_name) != nullptr;
-    if (!block_type_has_subcolumn || (is_dynamic && !elem->type->equals(*requested_column_type)))
+    if (!block_type_has_subcolumn || (types_differ && (is_dynamic || is_map_key_subcolumn)))
     {
         auto source_column = elem->column->decompress()->convertToFullColumnIfConst();
         auto cast_column = castColumn({source_column, elem->type, ""}, requested_column_type);

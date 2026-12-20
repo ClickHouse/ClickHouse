@@ -3,6 +3,7 @@
 
 #include <Columns/ColumnArray.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeNested.h>
 #include <Interpreters/inplaceBlockConversions.h>
@@ -91,9 +92,15 @@ MergeTreeReaderWide::MergeTreeReaderWide(
         column_kinds.resize(columns_to_read.size());
         for (size_t i = 0; i < columns_to_read.size(); ++i)
         {
-            /// Column was dropped by a pending mutation or invalidated. Don't read stale data;
+            /// Column was dropped by a pending mutation, invalidated, or is an altered `Map` key subcolumn
+            /// whose physical parent in the part has an older type (deferred to `evaluateMissingDefaults`
+            /// over the injected parent column). Don't read stale data; let defaults / extraction handle it.
             auto & kind = column_kinds[i];
-            kind.skipped = isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i);
+            const auto & col = columns_to_read[i];
+            const bool is_altered_map_key = col.isSubcolumn()
+                && !isReadWithTypeInPart(col)
+                && isMapKeyValueSubcolumn(*col.getTypeInStorage(), col.getSubcolumnName());
+            kind.skipped = isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i) || is_altered_map_key;
             if (!kind.skipped)
                 addStreams(columns_to_read[i], serializations[i], kind);
             has_columns_read_only_from_part = has_columns_read_only_from_part || kind.read_only_from_part;
@@ -1130,8 +1137,14 @@ bool MergeTreeReaderWide::isReadWithTypeInPart(const NameAndTypePair & name_and_
 {
     const auto & name_in_part = name_and_type.getNameInStorage();
     auto column_in_part = part_columns.tryGetColumn(GetColumnsOptions::AllPhysical, name_in_part);
-    return column_in_part
-        && (!name_and_type.isSubcolumn() || hasSubcolumnInPart(name_in_part, *column_in_part->type, name_and_type.getSubcolumnName()));
+    if (!column_in_part)
+        return false;
+    if (!name_and_type.isSubcolumn())
+        return true;
+    /// An altered `Map` key subcolumn is not read directly from the part's older type.
+    if (isAlteredMapKeyValueSubcolumn(*column_in_part->type, *name_and_type.getTypeInStorage(), name_and_type.getSubcolumnName()))
+        return false;
+    return hasSubcolumnInPart(name_in_part, *column_in_part->type, name_and_type.getSubcolumnName());
 }
 
 MergeTreeReaderStream & MergeTreeReaderWide::FileStreams::getOrCreate(const String & stream_name, const StreamFactory & factory)

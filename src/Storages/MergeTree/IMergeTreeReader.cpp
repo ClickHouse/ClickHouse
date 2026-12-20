@@ -13,6 +13,7 @@
 #include <Storages/MergeTree/BorrowedMergeTreeDataPartInfoForReader.h>
 #endif
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeObject.h>
@@ -684,12 +685,13 @@ std::optional<NameAndTypePair> IMergeTreeReader::tryGetColumnInPart(
 
         is_missing = !stored_columns.hasPhysical(name_in_part);
     }
-    else if (!stored_columns.hasPhysical(name_in_part))
+    else if (!requested_as_nested || !stored_columns.hasPhysical(name_in_part))
     {
         /// For the same reason a subcolumn is read only from the column that holds it in the table: a part that does
         /// not hold a column `a.x` next to a `JSON` column `a` extracts the subcolumn `a.x.y` from the default of `a.x`,
-        /// not from the path `x.y` of `a`. For a wide part a `Nested` column is found here as the column collected from
-        /// its flattened columns.
+        /// not from the path `x.y` of `a`. Likewise, a non-`Nested` subcolumn (e.g. `m.key_x` of a `Map` column `m`)
+        /// must never bind to an unrelated physical column named `m.key_x` left behind in the part by a pending `DROP`/`RENAME`.
+        /// For a wide part a `Nested` column is found here as the column collected from its flattened columns.
         auto parent_in_part = part_columns.tryGetPhysical(name_in_storage);
         is_missing = !parent_in_part;
 
@@ -719,7 +721,7 @@ std::optional<NameAndTypePair> IMergeTreeReader::tryGetColumnInPart(
     /// column `a`, or the typed path `x.y` of a `JSON` column `a`, is another column of the table.
     auto is_read_from_other_column = [&](const NameAndTypePair & column_in_part)
     {
-        return !subcolumn_name.empty() && !requested_as_nested && !stored_columns.hasPhysical(name_in_part)
+        return !subcolumn_name.empty() && !requested_as_nested
             && column_in_part.getNameInStorage() != name_in_storage;
     };
 
@@ -782,6 +784,14 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
 
     const auto & infos = data_part_info_for_read->getSerializationInfos();
 
+    /// A `Map` key subcolumn (`key_<k>`) whose physical parent in the part has an older pre-`ALTER MODIFY COLUMN`
+    /// type cannot be read directly from disk: key matching and missing-key defaults depend on the target schema.
+    /// Treat it as missing from the part's direct streams so `injectRequiredColumns` reads the parent column and
+    /// `evaluateMissingDefaults` extracts the subcolumn after filtering, patch application, and type conversion.
+    if (column_in_part && column_in_part->isSubcolumn() && !requested_as_nested
+        && isAlteredMapKeyValueSubcolumn(*column_in_part->getTypeInStorage(), *required_column.getTypeInStorage(), required_column.getSubcolumnName()))
+        column_in_part.reset();
+
     if (!column_in_part)
     {
         /// A column `a.x` requested as the subcolumn `x` of a `Nested` column `a` is missing from a part that has another
@@ -800,9 +810,10 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
         DataTypePtr type_in_part = required_column.getTypeInStorage();
         DataTypePtr requested_type_in_part = required_column.type;
         bool frozen = false;
-        /// A subcolumn the marker type lacks is extracted from the converted parent, see `injectRequiredColumnsRecursively`.
+        /// A subcolumn the marker type lacks (or an altered `Map` key subcolumn) is extracted from the converted parent,
+        /// see `injectRequiredColumnsRecursively`.
         if (const auto * missing = infos.getMissingColumnInfo(name_pair.first); missing && !missing->type_name.empty()
-            && !isSubcolumnMissingFromMarkerType(*data_part_info_for_read, name_pair.first, name_pair.second))
+            && !isSubcolumnMissingFromMarkerType(*data_part_info_for_read, name_pair.first, name_pair.second, required_column.getTypeInStorage()))
         {
             type_in_part = DataTypeFactory::instance().get(missing->type_name);
             requested_type_in_part = name_pair.second.empty()
