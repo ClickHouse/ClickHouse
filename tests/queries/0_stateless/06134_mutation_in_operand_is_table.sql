@@ -1,8 +1,8 @@
 -- Tags: use-rocksdb
--- A mutation reads the right side of `IN` as a table, never as a column of the mutated table, even with
--- parentheses: the name is qualified with the database. The `SELECT` check of the columns that a mutation
--- reads relies on this and does not require `SELECT` on a column with this name, also for `ON CLUSTER`
--- when the initiator does not have the table.
+-- A mutation qualifies the right side of `IN` with the database, even when it is written in parentheses, and
+-- reads it as a table: `IN (hidden)` is `IN (db.hidden)`. Only when no such table exists and `db` is also the name
+-- of the mutated table, or of one of its columns, is `db.hidden` read as a column. The `SELECT` check of the
+-- columns that a mutation reads requires `SELECT` on a column of this name in that case only.
 
 DROP TABLE IF EXISTS records;
 CREATE TABLE records (id UInt64, public String, hidden String) ENGINE = MergeTree ORDER BY id

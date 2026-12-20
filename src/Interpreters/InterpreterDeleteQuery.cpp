@@ -181,8 +181,7 @@ BlockIO InterpreterDeleteQuery::execute()
         mut_command.type = MutationCommand::Type::DELETE;
         auto alter_command = make_intrusive<ASTAlterCommand>();
         alter_command->type = ASTAlterCommand::DELETE;
-        /// Qualify the right side of `IN` with the database, as the other mutation paths do, so that it is read
-        /// as a table and never as a column of this table.
+        /// Qualify the right side of `IN` with the database, as the other mutation paths do.
         ASTPtr predicate = delete_query.predicate->clone();
         AddDefaultDatabaseVisitor visitor(getContext(), table_id.getDatabaseName());
         visitor.visit(predicate);

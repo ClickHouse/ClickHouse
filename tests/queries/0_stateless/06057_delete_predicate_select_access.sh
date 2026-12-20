@@ -34,8 +34,33 @@ DELETE FROM $db.records WHERE records.secret = 'secret_1'; -- { serverError ACCE
 DELETE FROM $db.records WHERE (toString(id) AS secret) != '' AND secret = 'secret_1' SETTINGS enable_lightweight_update = 1, lightweight_delete_mode = 'lightweight_update_force', prefer_column_name_to_alias = 1; -- { serverError ACCESS_DENIED }
 EOF
 
+# `IN (hidden)` is `IN (db.hidden)` in a mutation. On a table named like its database that is read as the column
+# `hidden` of the table `db` when no table `db.hidden` exists, and `db.hidden` is also the subcolumn of a column `db`.
+same="${CLICKHOUSE_DATABASE}_same"
+echo "-- denied: the right side of IN read as a column of a table named like its database"
+${CLICKHOUSE_CLIENT} <<EOF
+DROP DATABASE IF EXISTS $same SYNC;
+CREATE DATABASE $same;
+CREATE TABLE $same.$same (id UInt64, public String, hidden String)
+ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+INSERT INTO $same.$same VALUES (1, 'public_1', 'secret_1'), (2, 'public_2', 'secret_2');
+CREATE TABLE $same.t (id UInt64, public String, $same Tuple(hidden String)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO $same.t VALUES (1, 'public_1', tuple('secret_1'));
+GRANT SELECT(id, public), ALTER UPDATE, ALTER DELETE ON $same.$same TO $user;
+GRANT SELECT(id, public), ALTER UPDATE ON $same.t TO $user;
+EOF
+${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 <<EOF
+ALTER TABLE $same.$same UPDATE public = toString('secret_1' IN (hidden)) WHERE 1; -- { serverError ACCESS_DENIED }
+ALTER TABLE $same.$same DELETE WHERE 'secret_2' IN (hidden); -- { serverError ACCESS_DENIED }
+UPDATE $same.$same SET public = toString('secret_1' IN (hidden)) WHERE 1 SETTINGS enable_lightweight_update = 1; -- { serverError ACCESS_DENIED }
+DELETE FROM $same.$same WHERE 'secret_2' IN (hidden); -- { serverError ACCESS_DENIED }
+ALTER TABLE $same.t UPDATE public = toString('secret_1' IN (hidden)) WHERE 1; -- { serverError ACCESS_DENIED }
+EOF
+
 echo "-- data unchanged"
 ${CLICKHOUSE_CLIENT} --query "SELECT id, public FROM $db.records ORDER BY id"
+${CLICKHOUSE_CLIENT} --query "SELECT id, public FROM $same.$same ORDER BY id"
 
 echo "-- allowed: a table on the right side of IN, granted columns qualified with the table"
 ${CLICKHOUSE_CLIENT} --user "$user" --mutations_sync 2 <<EOF
@@ -59,4 +84,5 @@ ${CLICKHOUSE_CLIENT} <<EOF
 DROP USER IF EXISTS $user;
 DROP TABLE IF EXISTS $db.records;
 DROP TABLE IF EXISTS $db.ids;
+DROP DATABASE IF EXISTS $same SYNC;
 EOF

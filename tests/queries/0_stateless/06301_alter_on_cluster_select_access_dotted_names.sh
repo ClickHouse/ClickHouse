@@ -25,6 +25,8 @@ CREATE TABLE $db.t (id UInt64, public String, c String, \`$db\` Tuple(t Tuple(c 
 INSERT INTO $db.t VALUES (1, 'public_1', 'column_c1', tuple(tuple('subcolumn_c1')));
 CREATE TABLE $db.r (id UInt64, public String, secret String) ENGINE = MergeTree ORDER BY id;
 INSERT INTO $db.r VALUES (1, 'public_1', 'secret_1');
+CREATE TABLE $db.$db (id UInt64, public String, hidden String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO $db.$db VALUES (1, 'public_1', 'secret_1');
 CREATE USER $user;
 GRANT CLUSTER ON *.* TO $user;
 GRANT SELECT, ALTER UPDATE, ALTER DELETE ON $db.n TO $user;
@@ -34,10 +36,13 @@ REVOKE SELECT(tt) ON $db.tt FROM $user;
 GRANT SELECT, ALTER UPDATE ON $db.t TO $user;
 REVOKE SELECT(\`$db\`) ON $db.t FROM $user;
 GRANT SELECT(secret), ALTER UPDATE ON $db.r TO $user;
+GRANT SELECT(id, public), ALTER UPDATE ON $db.$db TO $user;
 EOF
 
+# On a table named like its database the right side of `IN`, `IN (hidden)` as `IN (db.hidden)`, is read as a column.
 echo "-- denied: a revoked Nested column or subcolumn, a revoked column named like the table or the database"
 ${CLICKHOUSE_CLIENT} --user "$user" --distributed_ddl_output_mode none <<EOF
+ALTER TABLE $db.$db ON CLUSTER test_shard_localhost UPDATE public = toString('secret_1' IN (hidden)) WHERE 1; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.n ON CLUSTER test_shard_localhost UPDATE public = toString(secret.x) WHERE 1; -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.n ON CLUSTER test_shard_localhost DELETE WHERE has(secret.x, 's1'); -- { serverError ACCESS_DENIED }
 ALTER TABLE $db.n ON CLUSTER test_shard_localhost UPDATE public = tup.s WHERE 1; -- { serverError ACCESS_DENIED }
