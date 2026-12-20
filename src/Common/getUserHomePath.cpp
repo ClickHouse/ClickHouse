@@ -3,6 +3,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <base/clickhouseGetEnv.h>
+
 #if defined(OS_WINDOWS)
 #include <filesystem>
 
@@ -57,13 +59,13 @@ std::string getUserHomePath()
 
 std::string getUserHomePath()
 {
-    const char * home = getenv("HOME"); // NOLINT(concurrency-mt-unsafe)
+    const char * home = clickhouseGetEnv("HOME");
     return home ? home : "";
 }
 
 std::string getPathFromEnvironment(const char * name)
 {
-    const char * value = getenv(name); // NOLINT(concurrency-mt-unsafe)
+    const char * value = clickhouseGetEnv(name);
     return value ? value : "";
 }
 
