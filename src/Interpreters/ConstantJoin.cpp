@@ -361,22 +361,19 @@ void ConstantJoin::shrinkStoredBlocksToFit(size_t & total_bytes_in_join)
 
     Int64 current_memory_usage = JoinCommon::getCurrentQueryMemoryUsage();
     Int64 query_memory_usage_delta = current_memory_usage - memory_usage_before_adding_blocks;
-    Int64 max_total_bytes_for_query = memory_usage_before_adding_blocks ? table_join->getMaxMemoryUsage() : 0;
 
     auto max_total_bytes_in_join = table_join->sizeLimits().max_bytes;
 
-    shrink_blocks = (max_total_bytes_in_join && total_bytes_in_join > max_total_bytes_in_join / 2)
-        || (max_total_bytes_for_query && query_memory_usage_delta > max_total_bytes_for_query / 2);
+    shrink_blocks = max_total_bytes_in_join && total_bytes_in_join > max_total_bytes_in_join / 2;
     if (!shrink_blocks)
         return;
 
     LOG_DEBUG(
         log,
-        "Shrinking stored blocks, memory consumption is {} {} calculated by join, {} {} by memory tracker",
+        "Shrinking stored blocks, memory consumption is {} {} calculated by join, {} by memory tracker",
         ReadableSize(total_bytes_in_join),
         max_total_bytes_in_join ? fmt::format("/ {}", ReadableSize(max_total_bytes_in_join)) : "",
-        ReadableSize(query_memory_usage_delta),
-        max_total_bytes_for_query ? fmt::format("/ {}", ReadableSize(max_total_bytes_for_query)) : "");
+        ReadableSize(query_memory_usage_delta));
 
     for (auto & stored_block : right_blocks)
     {
@@ -537,8 +534,14 @@ protected:
             || (join.max_joined_block_bytes && bytes_added > join.max_joined_block_bytes);
     }
 
+    /// A non-empty output block takes no more rows than fit under the row cap, like `HashJoin`.
+    [[nodiscard]] bool rowsDoNotFit(size_t rows) const
+    {
+        return join.max_joined_block_rows && rows_added != 0 && rows_added + rows > join.max_joined_block_rows;
+    }
+
     /// Joins the probe row at `left_row` with the given right rows.
-    void appendRightRowsForCurrentLeftRow(const StoredBlock & right_rows, size_t rows_right)
+    ALWAYS_INLINE void appendRightRowsForCurrentLeftRow(const StoredBlock & right_rows, size_t rows_right)
     {
         replicateCurrentLeftRow(rows_right);
         insertRangeFromStoredBlock(dst_columns, src_left_columns.size(), right_rows, 0, rows_right);
@@ -725,10 +728,10 @@ public:
 
             for (; *right_block_it != join.right_blocks.end(); ++*right_block_it)
             {
-                if (outputBlockIsFull())
+                const auto & stored_block = **right_block_it;
+                if (outputBlockIsFull() || rowsDoNotFit(storedBlockRows(stored_block)))
                     break;
 
-                const auto & stored_block = **right_block_it;
                 if (!join.have_compressed)
                     appendRightRowsForCurrentLeftRow(stored_block, storedBlockRows(stored_block));
                 else
@@ -748,14 +751,22 @@ public:
                     if (outputBlockIsFull())
                         break;
 
-                    auto block_right = reader.value()->read();
-                    if (block_right.empty())
+                    if (!pending_spilled_block)
                     {
-                        reader.reset();
-                        break;
+                        auto block_right = reader.value()->read();
+                        if (block_right.empty())
+                        {
+                            reader.reset();
+                            break;
+                        }
+                        pending_spilled_block = std::move(block_right);
                     }
 
-                    appendRightRowsForCurrentLeftRow(StoredBlock(block_right.getColumns()), block_right.rows());
+                    if (rowsDoNotFit(pending_spilled_block->rows()))
+                        break;
+
+                    appendRightRowsForCurrentLeftRow(StoredBlock(pending_spilled_block->getColumns()), pending_spilled_block->rows());
+                    pending_spilled_block.reset();
                 }
             }
 
@@ -772,6 +783,8 @@ public:
 private:
     std::optional<ConstantJoin::StoredBlocks::const_iterator> right_block_it;
     std::optional<TemporaryBlockStreamReaderHolder> reader;
+    /// A block read from `reader` that did not fit into the previous output block.
+    std::optional<Block> pending_spilled_block;
 };
 
 /// The counterpart of `ConstantJoinUnmatchedLeftRowsResult` for the right side (`emit_unmatched_right_rows`):

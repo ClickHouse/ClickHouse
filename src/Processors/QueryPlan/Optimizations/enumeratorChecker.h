@@ -162,6 +162,7 @@ EnumeratorCheckerWithCosts<TDPTable, TOptimizer>::accept(const UInt result_subse
         entry.cost = plan_cost;
         entry.rows_cost = rows_cost;
         entry.sel = selectivity.reported_value;
+        entry.assumes_unique_key = selectivity.assumesUniqueKey();
         entry.kind = kind;
         entry.strictness = strictness;
         entry.estimated_rows = optimizer.estimateCardinality(dp_table[lhs_subset].estimated_rows, dp_table[rhs_subset].estimated_rows, selectivity, kind, strictness);
@@ -291,6 +292,7 @@ void EnumeratorCheckerWithCosts<TDPTable, TOptimizer>::acceptMergeJoin(
     plan.cost = cost;
     plan.rows_cost = rows_cost;
     plan.sel = selectivity.reported_value;
+    plan.assumes_unique_key = selectivity.assumesUniqueKey();
     plan.kind = kind;
     plan.strictness = strictness;
     plan.estimated_rows = optimizer.estimateCardinality(left->input.rows, right->input.rows, selectivity, kind, strictness);
