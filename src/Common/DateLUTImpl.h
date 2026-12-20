@@ -178,12 +178,28 @@ public:
     /// but they are different types in C++ and this affects function overload resolution).
     using Time = Int64;
 
-    /// The time zone names ClickHouse supports: the names of the time zone database linked into the
-    /// binary, which is what `system.time_zones` lists, and the fixed UTC offsets a time zone can
-    /// really have. `cctz` on its own resolves unboundedly many more names, and constructing a
-    /// `DateLUTImpl` for one of them costs ~4.6 MiB that is never released. Validators that want to
-    /// reject a time zone name early call this in addition to `cctz::load_time_zone`, so that they
-    /// cannot start accepting names that the lookup itself rejects. See the definition for details.
+    /// The names under which a time zone is loaded: the names of the time zone database linked into
+    /// the binary, which is what `system.time_zones` lists, and the fixed UTC offsets a time zone can
+    /// really have, spelled `Fixed/UTC±HH:MM:SS`. `cctz` on its own resolves unboundedly many more
+    /// names, and constructing a `DateLUTImpl` for one of them costs ~4.6 MiB that is never released.
+    /// See the definition for details.
+    static bool isCanonicalTimeZoneName(std::string_view time_zone_name);
+
+    /// The canonical name of the time zone that `time_zone_name` denotes, or an empty string if the
+    /// name is not supported. On top of the canonical names, which are returned as they are, a name
+    /// can be an alias of a canonical one:
+    /// - an offset from UTC in the ISO 8601 sense (positive is east of Greenwich), optionally after
+    ///   `UTC` or `GMT`: `+03:00`, `-0530`, `+3`, `UTC+3`, `GMT-05:00` - the alias of `Fixed/UTC+03:00:00`
+    ///   and so on, and of `UTC` if the offset is zero;
+    /// - a common abbreviation: `PST`, `CEST`, `MSK` - the alias of the fixed offset that the
+    ///   abbreviation stands for; `Z` and `UT` are aliases of `UTC`.
+    /// An alias never gets a `DateLUTImpl` of its own, so the aliases do not add to what the cache of
+    /// `DateLUT` can hold. See the definition for details.
+    static std::string normalizeTimeZoneName(std::string_view time_zone_name);
+
+    /// Whether `DateLUT::instance` accepts the name: a canonical name or an alias of one. Validators
+    /// that want to reject a time zone name early call this, so that they cannot start accepting
+    /// names that the lookup itself rejects.
     static bool isSupportedTimeZoneName(std::string_view time_zone_name);
 
     /// The order of fields matters for alignment and sizeof.

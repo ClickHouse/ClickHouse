@@ -40,6 +40,7 @@
 
 #include <IO/WriteBufferFromFileDescriptorDiscardOnFailure.h>
 #include <IO/ReadHelpers.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
 #include <Common/FilesystemIsolation.h>
@@ -385,7 +386,16 @@ void BaseDaemon::initializeImpl(Application & self)
     /// This must be done before any usage of DateLUT. In particular, before any logging.
     if (config().has("timezone"))
     {
-        const std::string config_timezone = config().getString("timezone");
+        std::string config_timezone = config().getString("timezone");
+
+        /// The setting can hold an alias of a time zone: an abbreviation like `PST` or an offset from UTC
+        /// like `+03:00`. The environment gets the canonical name instead. `DateLUT` reads the name of
+        /// the host's time zone from `TZ` and takes only a canonical name from there, because a text
+        /// like `UTC+3` in `TZ` is a POSIX specification, which counts the offset in the opposite
+        /// direction. A name that is not supported is left as it is, and `DateLUT` reports it.
+        if (std::string canonical_name = DateLUTImpl::normalizeTimeZoneName(config_timezone); !canonical_name.empty())
+            config_timezone = std::move(canonical_name);
+
         if (0 != setenv("TZ", config_timezone.data(), 1)) // NOLINT(concurrency-mt-unsafe) // ok if not called concurrently with other setenv/getenv
             throw Poco::Exception("Cannot setenv TZ variable");
 

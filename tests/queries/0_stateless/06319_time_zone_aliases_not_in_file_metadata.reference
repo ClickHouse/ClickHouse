@@ -1,0 +1,11 @@
+--- the writer: the name goes into the file ---
+Time zone PST is not supported
+Time zone +03:00 is not supported
+Time zone UTC+3 is not supported
+Time zone Z is not supported
+1
+--- the reader: a file whose writer names its zone PST ---
+occurrences of the name of the zone: 1
+Time zone PST is not supported
+--- the zone of the reader is named by the query, so it can be an alias ---
+1	0
