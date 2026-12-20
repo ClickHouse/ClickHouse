@@ -19,7 +19,7 @@ trap cleanup EXIT
 rm -rf "$dir"
 mkdir -p "$dir/system_parts" "$dir/own_table" "$dir/two_tables"
 
-errors="SELECT name FROM system.errors WHERE name IN ('LOGICAL_ERROR', 'ASYNC_LOAD_CYCLE') ORDER BY name"
+errors="SELECT name, value FROM system.errors WHERE name IN ('LOGICAL_ERROR', 'ASYNC_LOAD_CYCLE') ORDER BY name"
 
 echo "--- a projection subquery reads system.parts"
 $CLICKHOUSE_LOCAL --path "$dir/system_parts" -q "

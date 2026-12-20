@@ -1,10 +1,10 @@
 --- a projection subquery reads system.parts
 1
-ASYNC_LOAD_CYCLE
+ASYNC_LOAD_CYCLE	1
 --- a projection subquery reads the table itself
 1
-ASYNC_LOAD_CYCLE
+ASYNC_LOAD_CYCLE	1
 --- two tables with such a projection
 1
 1
-ASYNC_LOAD_CYCLE
+ASYNC_LOAD_CYCLE	2
