@@ -169,7 +169,7 @@ void QueryPlan::serializeSets(SerializedSetsRegistry & registry, WriteBuffer & o
             else
             {
                 writeIntBinary(SetSerializationKind::SubqueryPlan, out);
-                const auto * plan = from_subquery->getQueryPlan();
+                const auto * plan = from_subquery->getQueryPlanForShipping();
                 if (!plan)
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot serialize FutureSetFromSubquery with no query plan");
 
