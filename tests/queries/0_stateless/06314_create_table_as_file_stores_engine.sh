@@ -135,6 +135,19 @@ $CLICKHOUSE_CLIENT -q "
 
     SELECT '--- the definitions after the tables are attached again';
     ${show_tables};
+
+    DROP TABLE t_file;
+    DROP TABLE t_file_compression;
+    DROP TABLE t_file_inferred;
+    DROP TABLE t_file_auto;
+    DROP TABLE t_file_glob;
+    DROP TABLE t_file_hive;
+    DROP TABLE t_file_archive;
+    DROP TABLE t_file_settings;
+    DROP TABLE t_file_copy;
+    DROP TABLE t_file_list;
+    DROP TABLE t_file_array;
+    DROP TABLE t_file_distributed;
 " | sed "s/${CLICKHOUSE_DATABASE}/db/g"
 
 # In `clickhouse-local` a path is stored as the engine, and a file descriptor keeps the table function.
