@@ -1,0 +1,49 @@
+-- `enable_case_insensitive_identifiers`: names of ordinary, aggregate (with combinators) and window
+-- functions are matched ignoring case, in calls and where an identifier names a function. A name
+-- registered as written keeps its meaning and result name. The `untuple` construct and UDF names stay exact.
+
+SELECT '-- registered spellings, setting off: the twins of the case-insensitive lines below';
+SET enable_case_insensitive_identifiers = 0;
+SELECT toString(1), toString(1), toString(1) FORMAT TSVWithNames;
+SELECT abs(-1), if(1, 2, 3) FORMAT TSVWithNames;
+SELECT uniqExact(number), uniqExactIf(number, number > 1), sumIf(number, number > 1), sumIf(number, number > 1) FROM numbers(4);
+SELECT finalizeAggregation(sumIfState(number, number > 1)), groupBitXorIf(number, 1) FROM numbers(4);
+SELECT row_number() OVER (ORDER BY number), lagInFrame(number) OVER (ORDER BY number) FROM numbers(2);
+SELECT multiIf(0, 1, 1, 2, 3), arrayJoin([1, 2]) AS a, tuple(1, 2), 1 AS x, notIn(x, (2, 3));
+SELECT multiIf(1, 1, throwIf(1), 2, 3);
+SELECT arrayMap(x -> x + 1, [1, 2]);
+SELECT arrayMap(toString, [1, 2]), arrayFilter(isNotNull, [1, NULL]), arrayMap(lengthUTF8 | isNotNull, ['ab']);
+
+SELECT '-- the wrong-case names are unknown with the setting off';
+SELECT TOSTRING(1); -- { serverError UNKNOWN_FUNCTION }
+SELECT UNIQEXACT(1); -- { serverError UNKNOWN_FUNCTION }
+SELECT sumif(1, 1); -- { serverError UNKNOWN_FUNCTION }
+SELECT LAGINFRAME(1) OVER (); -- { serverError UNKNOWN_FUNCTION }
+
+SELECT '-- the names are matched ignoring case with the setting on';
+SET enable_case_insensitive_identifiers = 1;
+SELECT TOSTRING(1), ToString(1), tostring(1) FORMAT TSVWithNames;
+SELECT ABS(-1), IF(1, 2, 3) FORMAT TSVWithNames;
+SELECT UNIQEXACT(number), uniqexactif(number, number > 1), SUMIF(number, number > 1), sumif(number, number > 1) FROM numbers(4);
+SELECT finalizeAggregation(SUMIFSTATE(number, number > 1)), GROUPBITXORIF(number, 1) FROM numbers(4);
+SELECT ROW_NUMBER() OVER (ORDER BY number), LAGINFRAME(number) OVER (ORDER BY number) FROM numbers(2);
+SELECT MULTIIF(0, 1, 1, 2, 3), ARRAYJOIN([1, 2]) AS a, TUPLE(1, 2), 1 AS x, NOTIN(x, (2, 3));
+SELECT MULTIIF(1, 1, throwIf(1), 2, 3);
+SELECT ARRAYMAP(x -> x + 1, [1, 2]);
+
+SELECT '-- a scoped lambda wins over the function of the same name ignoring case';
+WITH x -> x + 1 AS tostring SELECT TOSTRING(1), toString(1);
+
+SELECT '-- a query sent to a shard carries the registered name';
+SELECT TOSTRING(number) FROM remote('127.0.0.2', numbers(2)) ORDER BY 1;
+
+SELECT '-- niladic functions named by an identifier';
+SELECT CURRENTDATABASE = currentDatabase();
+WITH currentDatabase AS n SELECT n = currentDatabase();
+
+SELECT '-- an identifier that names a function as an argument of a higher-order function';
+SELECT arrayMap(TOSTRING, [1, 2]), arrayFilter(ISNOTNULL, [1, NULL]), arrayMap(LENGTHUTF8 | isnotnull, ['ab']);
+
+SELECT '-- not registered in a factory, stays exact';
+SELECT NoSuchFunction(1); -- { serverError UNKNOWN_FUNCTION }
+SELECT UNTUPLE((1, 2)); -- { serverError UNKNOWN_FUNCTION }

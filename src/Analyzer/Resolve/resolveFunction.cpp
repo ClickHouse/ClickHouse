@@ -309,9 +309,10 @@ struct RegisteredFunctionArity
   * break the documented "column/alias names take priority" contract and would also be
   * disruptive for queries run with `terminate_on_any_exception` enabled.
   */
-std::optional<RegisteredFunctionArity> tryGetRegisteredFunctionArity(const String & function_name, const ContextPtr & context)
+std::optional<RegisteredFunctionArity> tryGetRegisteredFunctionArity(
+    const String & function_name, const ContextPtr & context, FunctionFactory::Case case_sensitiveness = FunctionFactory::Case::Sensitive)
 {
-    auto resolver = FunctionFactory::instance().tryGet(function_name, context);
+    auto resolver = FunctionFactory::instance().tryGet(function_name, context, case_sensitiveness);
     if (!resolver && UserDefinedExecutableFunctionFactory::has(function_name, context)) /// NOLINT(readability-static-accessed-through-instance)
     {
         /// `has` first: `tryGet` instantiates `UserDefinedFunction` with empty parameters,
@@ -1650,6 +1651,19 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         lambda_expression_untyped = function_lookup_result.resolved_identifier;
     }
 
+    /// `enable_case_insensitive_identifiers`: a call name that is not registered as written and does not
+    /// name a scoped lambda is replaced by the registered spelling matched ignoring case, so that the rest
+    /// of resolution and the result name use it.
+    if (!lambda_expression_untyped && scope.isCaseInsensitiveIdentifiersEnabled())
+    {
+        auto registered_name = getRegisteredFunctionName(function_name, function_node_ptr->isWindowCall(), scope);
+        if (registered_name != function_name)
+        {
+            function_node_ptr->setFunctionName(registered_name);
+            function_name = registered_name;
+        }
+    }
+
     /// A lambda with the name of an aggregate function is not an aggregate function: its arguments are not calculated
     /// before the aggregation, so with `group_by_use_nulls` the GROUP BY keys inside them are Nullable, as everywhere else.
     if (lambda_expression_untyped
@@ -2285,9 +2299,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
                     if (parent_resolver && parent_resolver->isHigherOrderFunction())
                     {
-                        auto identifier_name = getFunctionNameOfIdentifier(*identifier_node, scope);
+                        const auto & identifier_name = identifier.getFullName();
 
-                        if (auto inner_arity = tryGetRegisteredFunctionArity(identifier_name, scope.context))
+                        if (auto inner_arity = tryGetRegisteredFunctionArity(identifier_name, scope.context,
+                                scope.isCaseInsensitiveIdentifiersEnabled() ? FunctionFactory::Case::Insensitive : FunctionFactory::Case::Sensitive))
                         {
                             /// Determine the lambda arity:
                             /// - Inner function with fixed arity: use it directly. This handles
@@ -2393,8 +2408,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                     backQuote(operand_identifier.getFullName()),
                     scope.scope_node->formatASTForErrorMessage());
 
-            auto operand_name = getFunctionNameOfIdentifier(operand, scope);
-            auto operand_arity = tryGetRegisteredFunctionArity(operand_name, scope.context);
+            const auto & operand_name = operand_identifier.getFullName();
+            auto operand_arity = tryGetRegisteredFunctionArity(operand_name, scope.context,
+                scope.isCaseInsensitiveIdentifiersEnabled() ? FunctionFactory::Case::Insensitive : FunctionFactory::Case::Sensitive);
             if (!operand_arity)
                 return nullptr;
 

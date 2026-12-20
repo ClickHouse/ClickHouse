@@ -252,9 +252,9 @@ private:
         const IdentifierLookup & identifier_lookup,
         IdentifierResolveScope & scope);
 
-    /// The name to look up a function by: the identifier as the query spells it.
-    String getFunctionNameOfIdentifier(const IdentifierLookup & identifier_lookup, const IdentifierResolveScope & scope) const;
-    String getFunctionNameOfIdentifier(const IdentifierNode & identifier_node, const IdentifierResolveScope & scope) const;
+    /// The registered spelling of `function_name` matched ignoring case (`enable_case_insensitive_identifiers`),
+    /// or `function_name` itself when it is registered as written or nothing matches.
+    String getRegisteredFunctionName(const String & function_name, bool is_window_call, const IdentifierResolveScope & scope) const;
 
     /// The identifier to look up a lambda by the name of a called function.
     Identifier getIdentifierOfFunctionName(const String & function_name, const IdentifierResolveScope & scope) const;

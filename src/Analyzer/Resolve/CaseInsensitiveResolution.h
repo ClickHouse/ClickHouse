@@ -73,9 +73,6 @@ struct CaseInsensitiveResolution
     /// The parts of the identifier as the query spells them, if the lookup knows the identifier of the query.
     static const Strings * tryGetWrittenParts(const IdentifierLookup & identifier_lookup);
 
-    /// The identifier of the lookup as the query spells it: a function name is looked up as written.
-    static String getWrittenName(const IdentifierLookup & identifier_lookup);
-
     /// The query spells the identifier in another case than the lookup, so the result can depend on that spelling.
     static bool isSpelledDifferently(const IdentifierLookup & identifier_lookup);
 

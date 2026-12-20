@@ -63,6 +63,13 @@ public:
     /// Get function name
     [[nodiscard]] const String & getFunctionName() const { return function_name; }
 
+    /// Set the name of a function that is not resolved yet; a resolved node takes its name from the function.
+    void setFunctionName(String function_name_)
+    {
+        chassert(!isResolved());
+        function_name = std::move(function_name_);
+    }
+
     /// Get NullAction modifier
     [[nodiscard]] NullsAction getNullsAction() const { return nulls_action; }
     void setNullsAction(NullsAction action) { nulls_action = action; }

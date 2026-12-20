@@ -118,13 +118,6 @@ const Strings * CaseInsensitiveResolution::tryGetWrittenParts(const IdentifierLo
     return &written_parts;
 }
 
-String CaseInsensitiveResolution::getWrittenName(const IdentifierLookup & identifier_lookup)
-{
-    if (const auto * written_parts = tryGetWrittenParts(identifier_lookup))
-        return joinParts(*written_parts, 0, written_parts->size());
-    return identifier_lookup.identifier.getFullName();
-}
-
 std::optional<String> CaseInsensitiveResolution::respellDynamicSubcolumnPath(
     const DataTypePtr & type, std::string_view path, std::string_view written_path, size_t * dynamic_path_size)
 {

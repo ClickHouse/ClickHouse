@@ -114,8 +114,8 @@ SELECT currentDatabase = currentDatabase();
 WITH currentDatabase AS n SELECT n = currentDatabase(), (SELECT n) = currentDatabase();
 WITH x -> x + 1 AS Lam SELECT Lam(1), arrayMap(Lam, [1]);
 WITH x -> x + 1 AS Lam SELECT lam(1), LAM(1), arrayMap(lam, [1]);
-SELECT currentdatabase; -- { serverError UNKNOWN_IDENTIFIER }
-SELECT arrayMap(tostring, [1]); -- { serverError UNKNOWN_IDENTIFIER }
+SELECT currentdatabase = currentDatabase();
+SELECT arrayMap(tostring, [1]);
 
 SELECT '-- Nested prefix and matchers of a Tuple column';
 SET enable_case_insensitive_identifiers = 0;

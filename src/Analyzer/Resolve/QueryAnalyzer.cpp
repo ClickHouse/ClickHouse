@@ -74,11 +74,14 @@
 #include <DataTypes/validateGroupByKeyType.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <WindowFunctions/WindowFunctionFactory.h>
 
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedWebAssembly.h>
 #include <Formats/FormatFactory.h>
 #include <Columns/IColumn.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -333,12 +336,12 @@ bool hasNiladicFunctionSpelledAs(const std::string & name, const IQueryTreeNode 
 
         if (const auto * identifier_node = node->as<IdentifierNode>())
         {
-            IdentifierLookup lookup{identifier_node->getIdentifier(), IdentifierLookupContext::EXPRESSION};
-            if (!lookup.identifier.isShort() || lookup.identifier.getFullName() != name || !node->hasOriginalAST())
+            const auto & identifier = identifier_node->getIdentifier();
+            if (!identifier.isShort() || identifier.getFullName() != name || !node->hasOriginalAST())
                 continue;
 
-            lookup.original_ast_node = node->getOriginalAST();
-            auto function_resolver = FunctionFactory::instance().tryGet(CaseInsensitiveResolution::getWrittenName(lookup), context);
+            auto function_resolver = FunctionFactory::instance().tryGet(name, context,
+                isCaseInsensitiveIdentifiersSettingActive(context) ? FunctionFactory::Case::Insensitive : FunctionFactory::Case::Sensitive);
             if (function_resolver && function_resolver->allowsOmittingParentheses())
                 return true;
         }
@@ -401,7 +404,8 @@ bool hasToHideLambdaArgument(
     /// lambdas as well.
     if (allow_to_resolve_niladic_functions)
     {
-        auto function_resolver = FunctionFactory::instance().tryGet(name, referencing_scope.context);
+        auto function_resolver = FunctionFactory::instance().tryGet(name, referencing_scope.context,
+            referencing_scope.isCaseInsensitiveIdentifiersEnabled() ? FunctionFactory::Case::Insensitive : FunctionFactory::Case::Sensitive);
         if (function_resolver && function_resolver->allowsOmittingParentheses())
             return true;
 
@@ -1722,8 +1726,9 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
             && alias_identifier_lookup.isExpressionLookup()
             && identifier_resolve_context.allow_to_resolve_niladic_functions)
         {
-            auto function_name = getFunctionNameOfIdentifier(alias_identifier_lookup, *scope_to_resolve_alias_expression);
-            auto function_resolver = FunctionFactory::instance().tryGet(function_name, scope_to_resolve_alias_expression->context);
+            const auto & function_name = alias_identifier_lookup.identifier.getFullName();
+            auto function_resolver = FunctionFactory::instance().tryGet(function_name, scope_to_resolve_alias_expression->context,
+                scope_to_resolve_alias_expression->isCaseInsensitiveIdentifiersEnabled() ? FunctionFactory::Case::Insensitive : FunctionFactory::Case::Sensitive);
             if (function_resolver && function_resolver->allowsOmittingParentheses())
             {
                 auto function_node = std::make_shared<FunctionNode>(function_name);
@@ -1869,20 +1874,29 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
     return { .resolved_identifier = cte_node, .resolve_place = IdentifierResolvePlace::CTE };
 }
 
-String QueryAnalyzer::getFunctionNameOfIdentifier(const IdentifierLookup & identifier_lookup, const IdentifierResolveScope & scope) const
+String QueryAnalyzer::getRegisteredFunctionName(const String & function_name, bool is_window_call, const IdentifierResolveScope & scope) const
 {
-    /// Function names are case-sensitive, and the identifier is lower-cased.
-    if (scope.isCaseInsensitiveIdentifiersEnabled())
-        return CaseInsensitiveResolution::getWrittenName(identifier_lookup);
-    return identifier_lookup.identifier.getFullName();
-}
+    /// Rule 1: a name registered as written keeps its meaning and its result name.
+    if (FunctionFactory::instance().has(function_name)
+        || AggregateFunctionFactory::instance().isAggregateFunctionName(function_name)
+        || WindowFunctionFactory::instance().isWindowFunctionName(function_name)
+        || UserDefinedSQLFunctionFactory::instance().has(function_name)
+        || UserDefinedExecutableFunctionFactory::has(function_name, scope.context) /// NOLINT(readability-static-accessed-through-instance)
+        || UserDefinedWebAssemblyFunctionFactory::instance().has(function_name))
+        return function_name;
 
-String QueryAnalyzer::getFunctionNameOfIdentifier(const IdentifierNode & identifier_node, const IdentifierResolveScope & scope) const
-{
-    IdentifierLookup identifier_lookup{identifier_node.getIdentifier(), IdentifierLookupContext::FUNCTION};
-    if (identifier_node.hasOriginalAST())
-        identifier_lookup.original_ast_node = identifier_node.getOriginalAST();
-    return getFunctionNameOfIdentifier(identifier_lookup, scope);
+    /// Rule 3: otherwise the registered spelling found ignoring case, or the name unchanged.
+    if (is_window_call)
+    {
+        if (auto name = WindowFunctionFactory::instance().tryGetNameIgnoringCase(function_name))
+            return std::move(*name);
+    }
+    else if (auto resolver = FunctionFactory::instance().tryGet(function_name, scope.context, FunctionFactory::Case::Insensitive))
+        return resolver->getName();
+
+    if (auto name = AggregateFunctionFactory::instance().tryGetNameWithCombinatorsIgnoringCase(function_name))
+        return std::move(*name);
+    return function_name;
 }
 
 Identifier QueryAnalyzer::getIdentifierOfFunctionName(const String & function_name, const IdentifierResolveScope & scope) const
@@ -2201,9 +2215,10 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
         && identifier_resolve_context.allow_to_resolve_niladic_functions)
     {
         const auto & function_factory = FunctionFactory::instance();
-        auto identifier_name = getFunctionNameOfIdentifier(identifier_lookup, scope);
+        const auto & identifier_name = identifier_lookup.identifier.getFullName();
 
-        auto function_resolver = function_factory.tryGet(identifier_name, scope.context);
+        auto function_resolver = function_factory.tryGet(identifier_name, scope.context,
+            scope.isCaseInsensitiveIdentifiersEnabled() ? FunctionFactory::Case::Insensitive : FunctionFactory::Case::Sensitive);
 
         if (function_resolver && function_resolver->allowsOmittingParentheses())
         {
