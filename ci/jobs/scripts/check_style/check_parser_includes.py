@@ -20,6 +20,9 @@ PARSERS = "src/Parsers"
 # and the generated PromQL parser includes only the ANTLR runtime.
 SKIPPED_DIRECTORIES = ("tests", "examples", "fuzzers", "generated")
 
+# Everything a compiler may read: sources, headers and the fragments they include.
+SOURCE_SUFFIXES = (".h", ".hpp", ".cpp", ".cc", ".c", ".inc")
+
 # Directories (with a trailing slash) and single headers, as they are written in `#include`.
 ALLOWED = (
     # The library itself and the two libraries it links.
@@ -98,7 +101,7 @@ def library_files():
     for directory, subdirectories, names in os.walk(PARSERS):
         subdirectories[:] = sorted(d for d in subdirectories if d not in SKIPPED_DIRECTORIES)
         for name in sorted(names):
-            if name.endswith((".h", ".cpp")):
+            if name.endswith(SOURCE_SUFFIXES):
                 yield f"{directory}/{name}"
 
 
