@@ -300,13 +300,10 @@ IndexDescription IndexDescription::getIndexFromAST(
 
     if (index_type && index_type->arguments)
     {
-        auto arguments = result.definition_ast->as<ASTIndexDeclaration>()->getType()->arguments;
+        result.arguments = index_type->arguments->clone();
+
         if (result.type == TEXT_INDEX_NAME)
-        {
-            /// Persist the bound transform so later changes to `ALIAS` columns cannot reinterpret existing index files.
-            expandTextIndexTransformAliases(arguments, columns);
-        }
-        result.arguments = arguments->clone();
+            expandTextIndexTransformAliases(result.arguments, columns);
     }
 
     return result;
