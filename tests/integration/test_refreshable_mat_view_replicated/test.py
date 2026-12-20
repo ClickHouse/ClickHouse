@@ -408,9 +408,12 @@ def test_long_query_cancel(fn_setup_tables):
     if node.is_built_with_sanitizer():
         pytest.skip("Disabled for sanitizers")
 
+    # A refresh takes 5 seconds, so with this period the view stays `Scheduled` for at least 10 seconds
+    # after a cancelled refresh, which is what the checks below rely on. With a period of 5 seconds
+    # the next refresh started in less than 2 seconds, and the view was running almost all the time.
     create_sql = CREATE_RMV.render(
         table_name="test_rmv",
-        refresh_interval="EVERY 5 SECONDS",
+        refresh_interval="EVERY 15 SECONDS",
         to_clause="tgt1",
         select_query="SELECT now() a, sleep(1) b from numbers(5) settings max_block_size=1",
         with_append=False,
@@ -428,7 +431,8 @@ def test_long_query_cancel(fn_setup_tables):
                 done = True
 
         time.sleep(0.1)
-        if time.time() - start > 10:
+        # The view is created with `EMPTY`, so the first refresh starts up to 15 seconds later.
+        if time.time() - start > 60:
             raise AssertionError("Can't cancel query")
 
     rmv = get_rmv_info(node, "test_rmv", wait_status="Scheduled")
@@ -438,10 +442,17 @@ def test_long_query_cancel(fn_setup_tables):
 
     assert node.query("SELECT count() FROM tgt1") == "0\n"
 
-    get_rmv_info(node, "test_rmv", delay=0.1, max_attempts=1000, wait_status="Running")
+    # The next refresh is not cancelled. Either replica may run it, so wait for its result
+    # instead of the `Running` status of this replica.
     get_rmv_info(
-        node, "test_rmv", delay=0.1, max_attempts=1000, wait_status="Scheduled"
+        node,
+        "test_rmv",
+        delay=0.1,
+        max_attempts=600,
+        condition=lambda x: x["last_success_time"] is not None,
     )
+    node.query("SYSTEM SYNC DATABASE REPLICA default")
+    node.query("SYSTEM SYNC REPLICA tgt1")
 
     assert node.query("SELECT count() FROM tgt1") == "5\n"
 

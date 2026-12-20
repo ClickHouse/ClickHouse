@@ -1,0 +1,5 @@
+map	['a','b']	10	45
+map_with_buckets	['a','b']	10	45
+advanced wide	['a','b']	10	45
+advanced_chunked wide	['a','b']	10	45
+advanced compact	['a','b']	10	45

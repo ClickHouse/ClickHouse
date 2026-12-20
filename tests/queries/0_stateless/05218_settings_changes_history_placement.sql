@@ -80,6 +80,16 @@ SELECT name, value FROM system.settings
 WHERE name IN ('http_headers_read_timeout', 'http_max_field_name_size', 'http_max_fields', 'http_max_request_header_size')
 ORDER BY name;
 
+SELECT 'no pin turns on the Robin Hood join hash tables';
+SET compatibility = '26.11';
+SELECT value FROM system.settings WHERE name = 'enable_robin_hood_hash_for_joins';
+SET compatibility = '26.10';
+SELECT value FROM system.settings WHERE name = 'enable_robin_hood_hash_for_joins';
+SET compatibility = '26.9';
+SELECT value FROM system.settings WHERE name = 'enable_robin_hood_hash_for_joins';
+SET compatibility = '25.10';
+SELECT value FROM system.settings WHERE name = 'enable_robin_hood_hash_for_joins';
+
 SELECT 'backported to 26.3 and 26.5, not to 26.4';
 SET compatibility = '26.5';
 SELECT value FROM system.settings WHERE name = 'filesystem_cache_wait_for_concurrent_download_timeout_milliseconds';
@@ -100,4 +110,18 @@ SET compatibility = '26.9';
 SELECT name, value FROM system.settings
 WHERE name IN ('query_plan_join_order_use_interesting_orders', 'query_plan_optimize_join_order_algorithm',
                'query_plan_optimize_join_order_conflict_detector')
+ORDER BY name;
+
+SELECT 'settings backported to 26.10';
+SET compatibility = '26.10';
+SELECT name, value FROM system.settings
+WHERE name IN ('automatic_parallel_replicas_statistics_drift_ratio', 'automatic_parallel_replicas_undecided_retry_after_executions',
+               'automatic_parallel_replicas_max_counted_ranges', 'automatic_parallel_replicas_min_bytes_per_replica',
+               'min_marks_per_part_to_load_statistics')
+ORDER BY name;
+SET compatibility = '26.9';
+SELECT name, value FROM system.settings
+WHERE name IN ('automatic_parallel_replicas_statistics_drift_ratio', 'automatic_parallel_replicas_undecided_retry_after_executions',
+               'automatic_parallel_replicas_max_counted_ranges', 'automatic_parallel_replicas_min_bytes_per_replica',
+               'min_marks_per_part_to_load_statistics')
 ORDER BY name;
