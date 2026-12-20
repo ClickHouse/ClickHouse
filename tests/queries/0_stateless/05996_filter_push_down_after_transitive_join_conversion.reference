@@ -1,0 +1,9 @@
+-- filter with IN (subquery)
+1
+3	3
+-- join converted by the condition of an enclosing join
+1
+1
+-- _part_offset
+1
+3	3
