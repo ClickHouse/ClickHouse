@@ -126,8 +126,6 @@ protected:
     QuerySlotPtr query_slot;
     mutable std::mutex memory_reservation_mutex;
     MemoryReservationPtr memory_reservation TSA_GUARDED_BY(memory_reservation_mutex);
-    bool keep_memory_reservation TSA_GUARDED_BY(memory_reservation_mutex) = false;
-    bool memory_reservation_release_pending TSA_GUARDED_BY(memory_reservation_mutex) = false;
 
     /// Info about all threads involved in query execution
     ThreadGroupPtr thread_group;
@@ -371,13 +369,6 @@ public:
     /// running: pipeline threads hold raw pointers to `MemoryReservation` (see `WorkloadResources`
     /// in `PipelineExecutor`) and would race with its destruction.
     void releaseMemoryReservation();
-
-    /// For a query whose pipelines keep running after the request has ended: until `stopKeepingMemoryReservation`,
-    /// `releaseMemoryReservation` only marks the reservation to be released.
-    void keepMemoryReservation();
-
-    /// Releases the reservation now if `releaseMemoryReservation` was called while it was kept.
-    void stopKeepingMemoryReservation();
 };
 
 using QueryStatusPtr = std::shared_ptr<QueryStatus>;

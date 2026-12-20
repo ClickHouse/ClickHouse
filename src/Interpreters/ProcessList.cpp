@@ -194,6 +194,7 @@ ProcessList::EntryPtr ProcessList::insert(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Query id cannot be empty");
 
     bool is_unlimited_query = isUnlimitedQuery(ast) || is_internal || client_info.is_from_introspection_port;
+    const IAST::QueryKind query_kind = ast ? ast->getQueryKind() : IAST::QueryKind::Select;
     std::shared_ptr<QueryStatus> query;
 
     // Acquire a query slot and a memory reservation from the resource scheduler if necessary.
@@ -230,8 +231,11 @@ ProcessList::EntryPtr ProcessList::insert(
         String memory_reservation_resource_name = workload_entity_storage->getMemoryReservationResourceName();
         if (!memory_reservation_resource_name.empty())
         {
+            /// No reservation for BACKUP and RESTORE: an ASYNC one runs pipelines after its request has released the reservation.
+            const bool is_backup_or_restore = query_kind == IAST::QueryKind::Backup || query_kind == IAST::QueryKind::Restore;
             // The same for a resource being recreated: run without a reservation
-            if (ResourceLink link = query_context->getWorkloadClassifier()->get(memory_reservation_resource_name); link.unit == CostUnit::MemoryByte)
+            if (ResourceLink link = query_context->getWorkloadClassifier()->get(memory_reservation_resource_name);
+                link.unit == CostUnit::MemoryByte && !is_backup_or_restore)
             {
                 memory_reservation = std::make_unique<MemoryReservation>(
                     link, client_info.current_query_id, settings[Setting::reserve_memory], settings[Setting::min_bytes_to_spill], admission_deadline);
@@ -242,8 +246,6 @@ ProcessList::EntryPtr ProcessList::insert(
     {
         LockAndOverCommitTrackerBlocker<std::unique_lock, Mutex> locker(mutex); /// To avoid deadlock in case of OOM
         auto & lock = locker.getUnderlyingLock();
-        IAST::QueryKind query_kind = ast ? ast->getQueryKind() : IAST::QueryKind::Select;
-
         const auto queue_max_wait_ms = settings[Setting::queue_max_wait_ms].totalMilliseconds();
         if (!is_unlimited_query && max_size && non_internal_processes >= max_size)
         {
@@ -642,29 +644,7 @@ void QueryStatus::releaseMemoryReservation()
     MemoryReservationPtr delete_memory_reservation;
     {
         std::lock_guard lock(memory_reservation_mutex);
-        if (keep_memory_reservation)
-        {
-            memory_reservation_release_pending = true;
-            return;
-        }
         delete_memory_reservation = std::move(memory_reservation);
-    }
-}
-
-void QueryStatus::keepMemoryReservation()
-{
-    std::lock_guard lock(memory_reservation_mutex);
-    keep_memory_reservation = true;
-}
-
-void QueryStatus::stopKeepingMemoryReservation()
-{
-    MemoryReservationPtr delete_memory_reservation;
-    {
-        std::lock_guard lock(memory_reservation_mutex);
-        keep_memory_reservation = false;
-        if (memory_reservation_release_pending)
-            delete_memory_reservation = std::move(memory_reservation);
     }
 }
 
