@@ -1767,6 +1767,7 @@ void alter(
                 ErrorCodes::BAD_ARGUMENTS, "Data type have to be specified for column {} to add", backQuote(command.column_name));
 
         const auto previous_schema_id = metadata->getValue<Int32>(Iceberg::f_current_schema_id);
+        const auto previous_low_cardinality_field_ids = getLowCardinalityFieldIds(metadata).entries;
 
         auto metadata_json_generator = MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]);
 
@@ -1790,6 +1791,15 @@ void alter(
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown type of alter {}", params[0].type);
         }
         setFormatVersion1SchemaAndPartitionSpec(metadata);
+
+        const bool catalog_writes_metadata_file = catalog && catalog->isTransactional();
+        /// Such a catalog takes only the new schema (see `ICatalog::updateSchema`), so the table property that tells
+        /// which fields are `LowCardinality` would stay as it was.
+        if (catalog_writes_metadata_file && getLowCardinalityFieldIds(metadata).entries != previous_low_cardinality_field_ids)
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Cannot alter the Iceberg table: adding a LowCardinality column, or making a column LowCardinality or not, "
+                "is not supported for a table of a catalog that writes the table metadata itself");
 
         const auto new_schema_id = metadata->getValue<Int32>(Iceberg::f_current_schema_id);
         Poco::JSON::Object::Ptr new_schema;
@@ -1826,7 +1836,6 @@ void alter(
 
         auto hint_path = filename_generator.generateVersionHint();
 
-        const bool catalog_writes_metadata_file = catalog && catalog->isTransactional();
         if (!catalog_writes_metadata_file)
         {
             if (!writeMetadataFileAndVersionHint(
