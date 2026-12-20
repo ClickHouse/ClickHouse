@@ -2522,7 +2522,8 @@ Possible values:
 - 0 — Load statistics regardless of the size of the read.
 - Positive integer — The number of marks per data part.
 )", 0, \
-        {"26.11", 0, 64, "New setting to skip loading statistics when the primary key leaves only a small read."}) \
+        {"26.11", 64, 64, "The setting was backported to 26.10 and is recorded there."}, \
+        {"26.10", 0, 64, "New setting to skip loading statistics when the primary key leaves only a small read."}) \
     DECLARE(Bool, use_statistics_for_min_max_aggregation, true, R"(
 Answer `min`, `max` and `count` aggregations from per-part column statistics instead of reading data.
 
@@ -10676,7 +10677,8 @@ After the first such outcome for a query plan, the next execution builds the pla
 
 0 disables deferral after undecided outcomes. It is independent of `automatic_parallel_replicas_remember_boundary`, which spares the build for plans decided from statistics.
 )", 0, \
-        {"26.12", 0, 10, "New setting. Automatic parallel replicas now skips building the plan with parallel replicas for a number of executions of a query plan whose last build ended without a decision; previously every execution built it."}) \
+        {"26.12", 10, 10, "The setting was backported to 26.10 and is recorded there."}, \
+        {"26.10", 0, 10, "New setting. Automatic parallel replicas now skips building the plan with parallel replicas for a number of executions of a query plan whose last build ended without a decision; previously every execution built it."}) \
     DECLARE(Float, automatic_parallel_replicas_max_duplicated_read_ratio, 0.5, R"(
 How much of a query's read volume may be read by every replica instead of being split between them, as a
 fraction of the whole, before automatic parallel replicas declines the query.
@@ -10695,7 +10697,8 @@ The number of ranges of compressed blocks automatic parallel replicas keep to me
 collecting its statistics. When it is exceeded, the bytes of the ranges kept are counted, the ranges are freed, and the
 counting starts over, so a block read both before and after is counted twice. 0 means no limit.
 )", 0, \
-        {"26.12", 0, 1'000'000, "New setting."}) \
+        {"26.12", 1'000'000, 1'000'000, "The setting was backported to 26.10 and is recorded there."}, \
+        {"26.10", 0, 1'000'000, "New setting."}) \
     DECLARE(Float, automatic_parallel_replicas_statistics_drift_ratio, 1.5, R"(
 How much the rows a read selects may differ from the rows it selected when automatic parallel replicas collected its
 statistics, as the ratio of the larger to the smaller, before the statistics are considered stale and collected again
@@ -10705,24 +10708,28 @@ The rows are the ones the initiator's index analysis selects, so pruning that on
 example by their own query condition caches) is not seen. A lower ratio recollects the statistics sooner as the table
 changes. Should be greater than 1.
 )", 0, \
-        {"26.11", 2.0, 1.5, "New setting. The ratio was 2 and could not be changed; statistics are now recollected sooner as the data changes."}) \
+        {"26.11", 1.5, 1.5, "The setting was backported to 26.10 and is recorded there."}, \
+        {"26.10", 2.0, 1.5, "New setting. The ratio was 2 and could not be changed; statistics are now recollected sooner as the data changes."}) \
     DECLARE(UInt64Auto, automatic_parallel_replicas_min_bytes_per_replica, Field("auto"), R"(
 Threshold of bytes to read per replica to apply automatic parallel replicas optimization (applies only when `automatic_parallel_replicas_mode`=1). `auto` means that the threshold is `automatic_parallel_replicas_min_bytes_per_replica_thread` (16 MiB by default) for each of `max_threads` threads, so that it grows with the size of the replicas. 0 means no threshold.
 The total number of bytes to read is estimated based on the collected statistics.
 )", 0, \
-        {"26.12", 1_MiB, "auto", "The threshold is chosen automatically by default, in proportion to `max_threads`"}, \
+        {"26.12", "auto", "auto", "The change was backported to 26.10 and is recorded there."}, \
+        {"26.10", 1_MiB, "auto", "The threshold is chosen automatically by default, in proportion to `max_threads`"}, \
         {"26.1", 0, 1_MiB, "Better default value derived from testing results"}, \
         {"25.12", 0, 0, "New setting"}) \
     DECLARE(UInt64, automatic_parallel_replicas_min_bytes_per_replica_thread, 16_MiB, R"(
 The automatic threshold of bytes to read per replica (`automatic_parallel_replicas_min_bytes_per_replica` = `auto`) is this many bytes for each of `max_threads` threads: below about this much for each thread of a replica, distributing a read might cost more than it saves. 0 means no automatic threshold. Has no effect when `automatic_parallel_replicas_min_bytes_per_replica` is set to a numeric value.
 )", 0, \
-        {"26.12", 16_MiB, 16_MiB, "New setting"}) \
+        {"26.12", 16_MiB, 16_MiB, "The setting was backported to 26.10 and is recorded there."}, \
+        {"26.10", 16_MiB, 16_MiB, "New setting"}) \
     DECLARE(Bool, automatic_parallel_replicas_ignore_thresholds, false, R"(
 For testing of the automatic parallel replicas cost model - ignore the two thresholds that decide a small read before the two plans are compared. One is the requirement that a read has at least one task for every thread of every replica (`max_threads` times the number of replicas; a task is the fewest marks a stream reads at a time, see `merge_tree_min_read_task_size` and `merge_tree_min_rows_for_concurrent_read`). The other is the automatic value of `automatic_parallel_replicas_min_bytes_per_replica`; a value set explicitly still applies. Without it a query over a small table is never distributed, whatever the comparison of the two plans says.
 
 It does not change read task sizing, or suppress the recollection of statistics that have drifted.
 )", 0, \
-        {"26.11", false, false, "New setting: for testing, ignore the reading-thread cap of the automatic parallel replicas cost model so that small reads are decided by the comparison rather than short-circuited by the cap."}) \
+        {"26.11", false, false, "The setting was backported to 26.10 and is recorded there."}, \
+        {"26.10", false, false, "New setting: for testing, ignore the reading-thread cap of the automatic parallel replicas cost model so that small reads are decided by the comparison rather than short-circuited by the cap."}) \
     DECLARE(NonZeroUInt64, max_parallel_replicas, 1000, R"(
 The maximum number of replicas for each shard when executing a query.
 
@@ -10763,7 +10770,8 @@ This is internal setting that should not be used directly and represents an impl
     DECLARE(UInt64, distributed_group_by_top_k, 0, R"(
 This is internal setting that should not be used directly and represents an implementation detail of the 'parallel replicas' mode. The initiator sends it as `n` with a `GROUP BY ... LIMIT n` query without `ORDER BY` when it keeps the smallest `n` merged groups by all grouping keys. Then each replica keeps only its smallest `n` groups in its partial aggregation (see `enable_group_by_top_k_optimization`). It is not forwarded further.
 )", BETA, \
-        {"26.12", 0, 0, "New internal setting: the initiator of a query with parallel replicas lets the replicas apply the `GROUP BY` top-K heap to `GROUP BY ... LIMIT` without `ORDER BY`."}) \
+        {"26.12", 0, 0, "The setting was backported to 26.10 and is recorded there."}, \
+        {"26.10", 0, 0, "New internal setting: the initiator of a query with parallel replicas lets the replicas apply the `GROUP BY` top-K heap to `GROUP BY ... LIMIT` without `ORDER BY`."}) \
     DECLARE(String, parallel_replicas_custom_key, "", R"(
 An arbitrary integer expression that can be used to split work between replicas for a specific table.
 The value can be any integer expression.
