@@ -2,6 +2,8 @@ Prewhere filter column: and(greaterOrEquals(__table1.d, 0_UInt8), lessOrEquals(_
 Prewhere filter column: and(greaterOrEquals(__table1.d, 10.5_Float64), lessOrEquals(__table1.d, 30.75_Float64)) (removed)
 Prewhere filter column: or(and(greaterOrEquals(__table1.d, 0_UInt8), lessOrEquals(__table1.d, 10_UInt8)), and(greaterOrEquals(__table1.d, 20_UInt8), lessOrEquals(__table1.d, 30_UInt8))) (removed)
 Prewhere filter column: or(greater(__table1.d, 30000000_UInt32), greater(__table1.d, 0_UInt8)) (removed)
+Prewhere filter column: and(greaterOrEquals(__table1.s, \'1\'_String), lessOrEquals(__table1.s, \'4\'_String)) (removed)
+Prewhere filter column: and(greaterOrEquals(__table1.ls, \'1\'_String), lessOrEquals(__table1.ls, \'4\'_String)) (removed)
 overlap	642	50400
 overlap	642	50400
 touching closed	164	8740
@@ -58,3 +60,5 @@ float column, decimal upper bounds	6	83
 float column, decimal upper bounds	6	83
 integer out of the decimal range	4286	21431665
 integer out of the decimal range	4286	21431665
+array join	349	3190
+array join	349	3190

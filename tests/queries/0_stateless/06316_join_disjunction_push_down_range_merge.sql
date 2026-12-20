@@ -12,6 +12,7 @@ SET query_plan_optimize_join_order_randomize = 0;
 DROP TABLE IF EXISTS facts;
 DROP TABLE IF EXISTS dims;
 DROP TABLE IF EXISTS floats;
+DROP TABLE IF EXISTS arrays;
 
 CREATE TABLE facts
 (
@@ -29,6 +30,7 @@ CREATE TABLE facts
 ENGINE = MergeTree ORDER BY k;
 CREATE TABLE dims (k UInt32, c String) ENGINE = MergeTree ORDER BY k;
 CREATE TABLE floats (k UInt32, f Float64) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE arrays (k UInt32, ax Int64, arr Array(UInt8)) ENGINE = MergeTree ORDER BY k;
 
 INSERT INTO facts SELECT
     number,
@@ -44,6 +46,7 @@ INSERT INTO facts SELECT
 FROM numbers(10000);
 INSERT INTO dims SELECT number, ['a', 'b', 'c'][number % 3 + 1] FROM numbers(10000);
 INSERT INTO floats SELECT number, [0.1, 0.5, 0.05, 1, 2][number % 5 + 1] FROM numbers(30);
+INSERT INTO arrays SELECT number, toInt64(number % 40) - 5, [number % 3, number % 5] FROM numbers(1000);
 
 -- The plans: one range for overlapping ranges with integer and with float constants; the disjunction stays with a gap
 -- and with an integer constant out of the range of the decimal column.
@@ -74,6 +77,20 @@ SELECT trimLeft(explain) FROM (
     WHERE (c = 'a' AND d > 30000000) OR (c = 'b' AND d > 0)
     SETTINGS use_join_disjunctions_push_down = 1
 ) WHERE explain LIKE '%Prewhere filter column%' AND explain LIKE '%.d, %';
+
+SELECT trimLeft(explain) FROM (
+    EXPLAIN actions = 1
+    SELECT count() FROM facts JOIN dims USING (k)
+    WHERE (c = 'a' AND s BETWEEN '1' AND '3') OR (c = 'b' AND s BETWEEN '2' AND '4')
+    SETTINGS use_join_disjunctions_push_down = 1
+) WHERE explain LIKE '%Prewhere filter column%' AND explain LIKE '%.s, %';
+
+SELECT trimLeft(explain) FROM (
+    EXPLAIN actions = 1
+    SELECT count() FROM facts JOIN dims USING (k)
+    WHERE (c = 'a' AND ls BETWEEN '1' AND '3') OR (c = 'b' AND ls BETWEEN '2' AND '4')
+    SETTINGS use_join_disjunctions_push_down = 1
+) WHERE explain LIKE '%Prewhere filter column%' AND explain LIKE '%.ls, %';
 
 SELECT 'overlap', count(), sum(i) FROM facts JOIN dims USING (k)
 WHERE (c = 'a' AND d BETWEEN 0 AND 20) OR (c = 'b' AND d BETWEEN 10 AND 50) OR (c = 'c' AND d BETWEEN 40 AND 60)
@@ -279,6 +296,14 @@ SELECT 'integer out of the decimal range', count(), sum(k) FROM facts JOIN dims 
 WHERE (c = 'a' AND big > 10000000) OR (c = 'b' AND big > 1)
 SETTINGS use_join_disjunctions_push_down = 0, decimal_check_overflow = 0;
 
+SELECT 'array join', count(), sum(ax) FROM arrays ARRAY JOIN arr AS e
+WHERE (e = 1 AND ax BETWEEN 0 AND 10) OR (e = 2 AND ax BETWEEN 5 AND 20)
+SETTINGS query_plan_filter_push_down = 1;
+SELECT 'array join', count(), sum(ax) FROM arrays ARRAY JOIN arr AS e
+WHERE (e = 1 AND ax BETWEEN 0 AND 10) OR (e = 2 AND ax BETWEEN 5 AND 20)
+SETTINGS query_plan_filter_push_down = 0;
+
+DROP TABLE arrays;
 DROP TABLE floats;
 DROP TABLE facts;
 DROP TABLE dims;
