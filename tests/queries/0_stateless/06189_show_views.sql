@@ -41,3 +41,10 @@ SELECT formatQuerySingleLine('SHOW FULL MATERIALIZED VIEWS IN db LIKE \'%a%\' LI
 SELECT formatQuerySingleLine('SHOW VIEWS FROM db WHERE engine = \'View\'');
 SELECT formatQuerySingleLineOrNull('SHOW TEMPORARY VIEWS') IS NULL;
 SELECT formatQuerySingleLineOrNull('SHOW MATERIALIZED') IS NULL;
+
+DROP VIEW mv_inner;
+DROP VIEW mv_to;
+DROP VIEW v_param;
+DROP VIEW v_plain;
+DROP TABLE dst;
+DROP TABLE src;
