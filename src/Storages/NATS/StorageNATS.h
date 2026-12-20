@@ -34,6 +34,7 @@ public:
         std::unique_ptr<NATSSettings> nats_settings_,
         LoadingStrictnessLevel mode,
         bool authentication_determined_by_table_,
+        bool destination_from_server_config_,
         bool fresh_definition_);
 
     ~StorageNATS() override;

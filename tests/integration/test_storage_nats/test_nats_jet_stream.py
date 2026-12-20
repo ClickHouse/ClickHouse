@@ -219,6 +219,8 @@ def test_nats_select_empty(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -240,6 +242,8 @@ def test_nats_select(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -285,6 +289,8 @@ def test_disable_insertion_and_mutation_disables_streaming(nats_cluster):
             CREATE TABLE test.nats (key UInt64, value UInt64)
                 ENGINE = NATS
                 SETTINGS nats_url = 'nats1:4444',
+                         nats_username = 'clickhouse',
+                         nats_password = 'ClickHouse_NATS_P@ssw0rd',
                          nats_stream = 'test_stream',
                          nats_consumer_name = 'test_consumer',
                          nats_subjects = 'test_subject',
@@ -357,6 +363,8 @@ def test_nats_json_without_delimiter(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -394,6 +402,8 @@ def test_nats_csv_with_delimiter(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -425,6 +435,8 @@ def test_nats_tsv_with_delimiter(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -456,6 +468,8 @@ def test_nats_macros(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = '{nats_url}',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = '{nats_stream}',
                      nats_consumer_name = '{nats_consumer_name}',
                      nats_subjects = '{nats_subjects}',
@@ -485,6 +499,8 @@ def test_nats_materialized_view(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -521,6 +537,8 @@ def test_nats_materialized_view_with_subquery(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -551,6 +569,8 @@ def test_nats_protobuf(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value String)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -598,6 +618,8 @@ def test_nats_big_message(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value String)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -624,6 +646,8 @@ def test_nats_jet_stream_message_with_malformed_headers(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -662,6 +686,8 @@ def test_nats_mv_combo(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = '{nats_user}',
+                     nats_password = '{nats_pass}',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -742,6 +768,8 @@ def test_nats_insert(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_subjects = 'test_subject',
                      nats_format = 'TSV',
@@ -768,6 +796,8 @@ def test_nats_insert_into_missing_stream(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'missing_stream',
                      nats_subjects = 'missing_subject',
                      nats_format = 'JSONEachRow';
@@ -796,6 +826,8 @@ def test_nats_insert_message_over_max_payload(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value String)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_subjects = 'test_subject',
                      nats_format = 'JSONEachRow';
@@ -818,6 +850,8 @@ def test_nats_insert_message_over_max_payload(nats_cluster):
             CREATE TABLE test.nats_small (key UInt64, value String)
                 ENGINE = NATS
                 SETTINGS nats_url = 'nats1:4444',
+                         nats_username = 'clickhouse',
+                         nats_password = 'ClickHouse_NATS_P@ssw0rd',
                          nats_stream = 'small_stream',
                          nats_subjects = 'small_subject',
                          nats_format = 'JSONEachRow';
@@ -842,6 +876,8 @@ def test_fetching_messages_without_mv(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_subjects = 'test_subject',
                      nats_format = 'TSV',
@@ -867,6 +903,8 @@ def test_nats_many_subjects_insert_wrong(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_subjects = 'insert1,insert2.>,insert3.*.foo',
                      nats_format = 'TSV',
@@ -920,6 +958,8 @@ def test_nats_many_subjects_insert_right(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_subjects = 'right_insert1,right_insert2',
                      nats_format = 'TSV',
@@ -948,6 +988,8 @@ def test_nats_many_inserts(nats_cluster):
         CREATE TABLE test.nats_many (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_subjects = 'test_subject',
                      nats_format = 'TSV',
@@ -955,6 +997,8 @@ def test_nats_many_inserts(nats_cluster):
         CREATE TABLE test.nats_consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -1007,6 +1051,8 @@ def test_nats_overloaded_insert(nats_cluster):
         CREATE TABLE test.nats_consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -1017,6 +1063,8 @@ def test_nats_overloaded_insert(nats_cluster):
         CREATE TABLE test.nats_overload (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_subjects = 'test_subject',
                      nats_format = 'TSV',
@@ -1082,6 +1130,8 @@ def test_nats_virtual_column(nats_cluster):
         CREATE TABLE test.nats_virtuals (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -1133,6 +1183,8 @@ def test_nats_virtual_column_with_materialized_view(nats_cluster):
         CREATE TABLE test.nats_virtuals_mv (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -1181,6 +1233,8 @@ def test_nats_jet_stream_physical_column_overrides_virtual_column(nats_cluster):
         CREATE TABLE test.nats (key UInt64, _subject UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -1227,6 +1281,8 @@ def test_nats_many_consumers_to_each_queue(nats_cluster):
             CREATE TABLE test.many_consumers_{table_id} (key UInt64, value UInt64)
                 ENGINE = NATS
                 SETTINGS nats_url = 'nats1:4444',
+                         nats_username = '{nats_user}',
+                         nats_password = '{nats_pass}',
                          nats_stream = 'test_stream',
                          nats_consumer_name = 'test_consumer_{table_id}',
                          nats_subjects = 'test_subject',
@@ -1275,6 +1331,8 @@ def test_nats_restore_failed_connection_without_losses_on_write(nats_cluster):
         CREATE TABLE test.consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -1284,6 +1342,8 @@ def test_nats_restore_failed_connection_without_losses_on_write(nats_cluster):
         CREATE TABLE test.producer_reconnect (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_subjects = 'test_subject',
                      nats_format = 'JSONEachRow',
@@ -1330,6 +1390,8 @@ def _setup_restart_table(subject, consumer_name):
         CREATE TABLE test.consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = '{consumer_name}',
                      nats_subjects = '{subject}',
@@ -1437,6 +1499,8 @@ def test_nats_jet_stream_direct_select_resumes_after_broker_hard_kill(nats_clust
         CREATE TABLE test.consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -1477,6 +1541,8 @@ def test_nats_jet_stream_direct_select_resumes_after_broker_graceful_restart(nat
         CREATE TABLE test.consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -1528,6 +1594,8 @@ def test_nats_jet_stream_streaming_drains_local_backlog_after_in_source_recovery
         CREATE TABLE test.consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -1587,6 +1655,8 @@ def test_nats_jet_stream_streaming_recovers_after_a_failed_in_source_resubscribe
         CREATE TABLE test.consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -1689,6 +1759,8 @@ def test_nats_jet_stream_skipped_broken_message_is_not_redelivered_after_reconne
         CREATE TABLE test.consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -1792,6 +1864,8 @@ def test_nats_jet_stream_direct_select_resumes_after_skipped_broken_message(nats
         CREATE TABLE test.consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -1899,6 +1973,8 @@ def test_nats_jet_stream_direct_select_does_not_commit_a_skipped_message_when_ca
         CREATE TABLE test.consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -1965,6 +2041,8 @@ def test_nats_jet_stream_direct_select_does_not_consume_skipped_broken_message(n
         CREATE TABLE test.consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -2027,6 +2105,8 @@ def test_nats_jet_stream_keeps_buffered_backlog_across_broker_restart(nats_clust
         CREATE TABLE test.consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -2096,6 +2176,8 @@ def test_nats_jet_stream_returns_buffered_backlog_to_the_broker_when_unsubscribi
         CREATE TABLE test.consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -2168,6 +2250,8 @@ def test_nats_jet_stream_does_not_acknowledge_messages_discarded_by_a_view_dropp
         CREATE TABLE test.consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -2246,6 +2330,8 @@ def test_nats_jet_stream_does_not_acknowledge_messages_discarded_by_a_view_detac
         CREATE TABLE test.consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -2324,6 +2410,8 @@ def test_nats_jet_stream_streams_to_a_materialized_view_with_a_null_target(nats_
         CREATE TABLE test.consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -2357,6 +2445,8 @@ def test_nats_jet_stream_streams_to_a_fan_out_with_a_null_target(nats_cluster):
         CREATE TABLE test.consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -2399,6 +2489,8 @@ def _leave_a_subscribed_consumer_without_views(detached):
         CREATE TABLE test.consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -2522,6 +2614,8 @@ def test_nats_jet_stream_direct_select_hands_back_the_backlog_it_did_not_read(na
         CREATE TABLE test.consume (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -2693,6 +2787,8 @@ def test_nats_no_connection_at_startup_2(nats_cluster):
         CREATE TABLE test.cs (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -2750,6 +2846,8 @@ def test_nats_format_factory_settings(nats_cluster):
             id String, date DateTime
         ) ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -2781,6 +2879,8 @@ def test_nats_bad_args(nats_cluster):
         CREATE TABLE test.producer_table (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_subjects = 'test_subject',
                      nats_format = 'JSONEachRow';
@@ -2799,6 +2899,8 @@ def test_nats_bad_args(nats_cluster):
             CREATE TABLE test.drop (key UInt64, value UInt64)
                 ENGINE = NATS
                 SETTINGS nats_url = 'nats1:4444',
+                        nats_username = 'clickhouse',
+                        nats_password = 'ClickHouse_NATS_P@ssw0rd',
                         nats_consumer_name = 'test_consumer',
                         nats_subjects = 'test_subject',
                         nats_format = 'JSONEachRow';
@@ -2814,6 +2916,8 @@ def test_nats_drop_mv(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -2900,6 +3004,8 @@ def test_format_with_prefix_and_suffix(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -2928,6 +3034,8 @@ def test_max_rows_per_message(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'table_consumer',
                      nats_subjects = 'test_subject',
@@ -2993,6 +3101,8 @@ def test_row_based_formats(nats_cluster):
             CREATE TABLE test.nats (key UInt64, value UInt64)
                 ENGINE = NATS
                 SETTINGS nats_url = 'nats1:4444',
+                         nats_username = '{nats_user}',
+                         nats_password = '{nats_pass}',
                          nats_stream = 'test_stream',
                          nats_consumer_name = 'table_consumer',
                          nats_subjects = 'test_subject',
@@ -3029,6 +3139,8 @@ def test_block_based_formats_1(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -3088,6 +3200,8 @@ def test_block_based_formats_2(nats_cluster):
             CREATE TABLE test.nats (key UInt64, value UInt64)
                 ENGINE = NATS
                 SETTINGS nats_url = 'nats1:4444',
+                         nats_username = '{nats_user}',
+                         nats_password = '{nats_pass}',
                          nats_stream = 'test_stream',
                          nats_consumer_name = 'table_consumer',
                          nats_subjects = 'test_subject',

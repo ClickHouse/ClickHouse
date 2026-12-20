@@ -43,6 +43,7 @@
 #include <Common/FailPoint.h>
 #include <Common/HiddenSecret.h>
 #include <Common/Macros.h>
+#include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/StringUtils.h>
 #include <Common/ThreadPool.h>
@@ -186,6 +187,7 @@ StorageNATS::StorageNATS(
     std::unique_ptr<NATSSettings> nats_settings_,
     LoadingStrictnessLevel mode,
     bool authentication_determined_by_table_,
+    bool destination_from_server_config_,
     bool fresh_definition_)
     : IStreamingStorage(table_id_)
     , WithContext(context_->getGlobalContext())
@@ -227,14 +229,22 @@ StorageNATS::StorageNATS(
     const bool has_table_authentication = authentication_determined_by_table_ || !nats_username.empty() || !nats_password.empty()
         || !nats_token.empty() || !nats_credential_file.empty() || !nats_credentials.empty();
 
-    const String global_username = has_table_authentication ? "" : getContext()->getConfigRefSlow().getString("nats.user", "");
-    const String global_password = has_table_authentication ? "" : getContext()->getConfigRefSlow().getString("nats.password", "");
-    const String global_token = has_table_authentication ? "" : getContext()->getConfigRefSlow().getString("nats.token", "");
-    /// A path in the server configuration file is an operator-selected source, like the other
-    /// global fallbacks, so it keeps the established behavior of authenticating tables which
-    /// define no authentication of their own.
-    const String global_credential_file
-        = has_table_authentication ? "" : getContext()->getConfigRefSlow().getString("nats.credential_file", "");
+    const bool use_global_credentials = !has_table_authentication && destination_from_server_config_;
+    auto global_credential = [&](const char * key) { return getContext()->getConfigRefSlow().getString(key, ""); };
+    const String global_username = use_global_credentials ? global_credential("nats.user") : "";
+    const String global_password = use_global_credentials ? global_credential("nats.password") : "";
+    const String global_token = use_global_credentials ? global_credential("nats.token") : "";
+    const String global_credential_file = use_global_credentials ? global_credential("nats.credential_file") : "";
+
+    if (!has_table_authentication && !destination_from_server_config_
+        && std::ranges::any_of(
+            std::array{"nats.user", "nats.password", "nats.token", "nats.credential_file"},
+            [&](const char * key) { return !global_credential(key).empty(); }))
+        LOG_WARNING(
+            log,
+            "The credentials of the `<nats>` section of the server configuration are not used by this table: they are used only by "
+            "a table that takes `nats_url` or `nats_server_list` from a named collection defined in the server configuration file. "
+            "Set the credentials of the table, or take its NATS server from such a named collection");
 
     configuration
         = {.url = getContext()->getMacros()->expand((*nats_settings)[NATSSetting::nats_url]),
@@ -1303,9 +1313,7 @@ bool resolveCredentialSource(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credentials from different authentication methods cannot be combined");
 
     /// Credentials read from a named collection in the server configuration are secrets selected
-    /// by the operator. They must not be sent to an endpoint selected by the query. The global
-    /// `nats.user`, `nats.password`, and `nats.token` fallbacks intentionally retain their
-    /// established behavior: they authenticate tables whose destination is defined in SQL.
+    /// by the operator. They must not be sent to an endpoint selected by the query.
     /// Loading an existing table definition is exempt so an upgrade does not make previously valid
     /// metadata unloadable.
     if (!loading_from_existing_metadata && trusted_credentials_from_collection && destination_assigned_by_query)
@@ -1466,6 +1474,18 @@ void registerStorageNATS(StorageFactory & factory)
         if (!(*nats_settings)[NATSSetting::nats_subjects].changed)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "You must specify `nats_subjects` setting");
 
+        /// The credentials of the `<nats>` section of the server configuration authenticate only a server that the server
+        /// configuration names too: the destination of a named collection defined there, compared by value, so that no
+        /// spelling of an override changes the server unseen.
+        bool destination_from_server_config = false;
+        if (named_collection && collection_defined_in_config)
+        {
+            const auto stored = NamedCollectionFactory::instance().tryGet(named_collection->getName(), args.getLocalContext());
+            destination_from_server_config = stored && stored->getSourceId() == NamedCollection::SourceId::CONFIG
+                && stored->getOrDefault<String>("nats_url", "") == (*nats_settings)[NATSSetting::nats_url].value
+                && stored->getOrDefault<String>("nats_server_list", "") == (*nats_settings)[NATSSetting::nats_server_list].value;
+        }
+
         /// Credential validation makes decisions from the effective settings, so it must see the
         /// same macro-expanded values that `StorageNATS` passes to the client. In particular, an
         /// empty macro must not turn a non-empty query credential into an empty replacement after
@@ -1555,6 +1575,7 @@ void registerStorageNATS(StorageFactory & factory)
             std::move(nats_settings),
             args.mode,
             authentication_determined_by_table,
+            destination_from_server_config,
             isFreshDefinition(args.mode));
         if (named_collection)
             storage->setDefinerKeyFromNamedCollection(named_collection->getName(), definer_key_from_named_collection);
@@ -1705,6 +1726,13 @@ More specifically you can add your password for the NATS engine:
     <token>clickhouse</token>
 </nats>
 ```
+
+Since version 27.1, the `user`, `password`, `token` and `credential_file` of `<nats>` are used only by a table that:
+
+- takes its NATS server from a named collection defined in the server configuration file, and does not change its `nats_url` or `nats_server_list`;
+- sets no credentials of its own.
+
+A table that names its own NATS server sets its own credentials: `nats_username` and `nats_password`, `nats_token`, or `nats_credentials`.
 
 ## Description {#description}
 

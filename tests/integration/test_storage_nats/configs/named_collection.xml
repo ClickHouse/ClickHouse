@@ -19,5 +19,11 @@
             <nats_username>clickhouse</nats_username>
             <nats_password>ClickHouse_NATS_P@ssw0rd</nats_password>
         </nats_pull_consumer>
+        <!-- No credentials of its own: the table is authenticated by the `<nats>` section of configs/nats.xml. -->
+        <nats_global_credentials>
+            <nats_url>nats1:4444</nats_url>
+            <nats_subjects>global_credentials</nats_subjects>
+            <nats_format>JSONEachRow</nats_format>
+        </nats_global_credentials>
     </named_collections>
 </clickhouse>
