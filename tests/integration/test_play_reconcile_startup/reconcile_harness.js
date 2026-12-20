@@ -189,8 +189,6 @@ function makeElement(tag) {
         clearError() {},
         clearSelection() {},
         flushFragment() {},
-        async renderChart() {},
-        redrawChart() {},
         renderGraph() {},
         renderTotals() {},
         applyColumnColors() {},
