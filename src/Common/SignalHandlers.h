@@ -1,4 +1,15 @@
 #pragma once
+
+/// Whether a fatal signal has already been handled and the process is on its way down.
+/// Declared for every platform - `executeQuery` asks before starting work - although on Windows
+/// nothing sets it, since there is no handler there to set it from.
+bool isCrashed();
+
+/// Fault and termination handling built on `sigaction`. Windows reports faults through
+/// Structured Exception Handling instead - `AddVectoredExceptionHandler` and friends - which
+/// is a different mechanism, not a renamed one.
+#if !defined(OS_WINDOWS)
+
 #include <csignal>
 #include <exception>
 
@@ -73,6 +84,9 @@ bool isCrashed();
 
 void blockSignals(const std::vector<int> & signals);
 
+/// The handled signals a sender directs at the whole process. In a daemon only the signal listener thread takes them.
+const std::vector<int> & processDirectedHandledSignals();
+
 /// The handled signals that are delivered asynchronously, as opposed to the deadly signals
 /// (`SIGSEGV`, `SIGBUS`, ...) that are raised synchronously by the faulting instruction and therefore
 /// cannot be usefully blocked. Their handlers only write to the signal pipe, so blocking them in every
@@ -80,13 +94,12 @@ void blockSignals(const std::vector<int> & signals);
 /// some thread unblocks it again.
 const std::vector<int> & asynchronousHandledSignals();
 
-/// Blocks the given signals in the calling thread and restores the previous signal mask on destruction.
-/// Threads created while the scope is active inherit the mask, which is how the signal listener thread
-/// is kept out of the signal handling path.
+/// Blocks (or, with `how = SIG_UNBLOCK`, unblocks) the given signals in the calling thread and restores the previous
+/// signal mask on destruction. Threads created while the scope is active inherit the mask.
 class BlockSignalsScope
 {
 public:
-    explicit BlockSignalsScope(const std::vector<int> & signals);
+    explicit BlockSignalsScope(const std::vector<int> & signals, int how = SIG_BLOCK);
     ~BlockSignalsScope();
 
     BlockSignalsScope(const BlockSignalsScope &) = delete;
@@ -184,3 +197,5 @@ struct HandledSignals
 
     static HandledSignals & instance();
 };
+
+#endif

@@ -24,6 +24,8 @@ This means that a syntactic tree that is too deep can be created during parsing,
 but the query will fail.
 </Note>
 
+The same limit applies after the calls of SQL user-defined functions are replaced with the bodies of the functions. This happens in the queries that store an expression, such as `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`, `UPDATE` and `DELETE`. The replacement can make an expression much deeper than it is in the text of the query.
+
 ## max_ast_elements {#max_ast_elements}
 
 <SettingsInfoBlock type="UInt64" default_value="50000" />

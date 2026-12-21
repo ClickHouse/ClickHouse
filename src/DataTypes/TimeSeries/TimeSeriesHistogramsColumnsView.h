@@ -6,6 +6,7 @@
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
 
 #include <array>
+#include <optional>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -153,8 +154,8 @@ public:
 
     Ref<IColumn> timestamps;
 
-    /// The offsets of the array the view is over, one entry per row of the array; null for a view over anything but an array.
-    const ColumnArray::Offsets * const outer_offsets = nullptr;
+    /// The offsets of the array the view is over, one entry per row of the array; absent for a view over anything but an array.
+    const std::optional<ColumnArray::OffsetsView> outer_offsets;
 
     /// All the columns in the order of the stored tuple: `timestamps` first, then the payload.
     using StoredColumns = std::array<Ptr<IColumn>, Base::NUM_PAYLOAD_COLUMNS + 1>;

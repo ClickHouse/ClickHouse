@@ -2,6 +2,8 @@
 #include <DataTypes/DataTypeArray.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/Macros.h>
+#include <Common/parseGlobs.h>
+#include <Common/re2.h>
 #include <Core/UUID.h>
 #include <Databases/DatabaseReplicatedHelpers.h>
 #include <Core/LogsLevel.h>
@@ -21,6 +23,8 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Poco/UUIDGenerator.h>
+#include <Common/ObjectStorageKey.h>
+#include <base/pathToString.h>
 
 #include "config.h"
 #include <Databases/IDatabase.h>
@@ -38,6 +42,7 @@ namespace ErrorCodes
 {
     extern const int AMBIGUOUS_COLUMN_NAME;
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_COMPILE_REGEXP;
     extern const int LOGICAL_ERROR;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
@@ -152,6 +157,29 @@ void validateSupportedColumns(
     }
 }
 
+std::optional<String> tryGetHivePartitioningSamplePathOfFileNameGlobs(const StorageObjectStorageConfiguration & configuration)
+{
+    const auto path = configuration.getRawPath();
+    if (configuration.isArchive() || configuration.getType() == ObjectStorageType::Web
+        || path.hasPartitionWildcard() || path.hasSchemaHashWildcard() || containsOnlyEnumGlobs(path.path))
+        return std::nullopt;
+
+    const size_t first_glob_pos = path.path.find_first_of("*?{");
+    if (first_glob_pos == std::string::npos || path.path.find('/', first_glob_pos) != std::string::npos)
+        return std::nullopt;
+
+    /// In `makeRegexpPatternFromGlobs` a `*` that follows another `*`, with only `?` between them, matches '/'.
+    String file_name_globs = path.path.substr(first_glob_pos);
+    std::erase(file_name_globs, '?');
+    if (file_name_globs.contains("**"))
+        return std::nullopt;
+
+    re2::RE2 matcher(makeRegexpPatternFromGlobs(path.path));
+    if (!matcher.ok())
+        throw Exception(ErrorCodes::CANNOT_COMPILE_REGEXP, "Cannot compile regex from glob ({}): {}", path.path, matcher.error());
+    return path.path;
+}
+
 void validateLakeSchemaColumnNames(const NamesAndTypesList & schema, std::string_view lake_name)
 {
     size_t position = 0;
@@ -171,18 +199,31 @@ std::string joinPathUnderPrefix(const std::string & prefix, const std::string & 
     if (prefix.empty())
         return path;
 
-    std::string_view key = path;
+    std::string key = path;
     if (key.starts_with("/"))
-        key.remove_prefix(1);
-    return fs::path(prefix) / key;
+        key.erase(0, 1);
+    /// The values are object storage keys, not filesystem paths: join them in string space, so
+    /// the separator stays a forward slash and the bytes stay UTF-8 on every host.
+    return appendObjectStorageKeySegment(prefix, key);
 }
 
-std::string relativizePathUnderPrefix(const std::string & prefix, const std::string & path)
+std::optional<std::string> relativizePathUnderPrefix(const std::string & prefix, const std::string & path)
 {
     if (prefix.empty())
         return path;
 
-    return fs::relative(path, prefix).string();
+    /// The inverse of `appendObjectStorageKeySegment`, in string space for the same reason as
+    /// `joinPathUnderPrefix`: `std::filesystem` would treat `\` in a key as a separator on Windows.
+    if (!path.starts_with(prefix))
+        return std::nullopt;
+
+    if (prefix.ends_with('/'))
+        return path.substr(prefix.size());
+
+    if (path.size() > prefix.size() && path[prefix.size()] == '/')
+        return path.substr(prefix.size() + 1);
+
+    return std::nullopt;
 }
 
 std::string formatObjectPath(
@@ -205,7 +246,11 @@ std::string formatObjectPath(
 
 Strings candidateKeysUnderPrefix(const std::string & prefix, const std::string & path)
 {
-    auto relative_path = relativizePathUnderPrefix(prefix, path);
+    auto maybe_relative_path = relativizePathUnderPrefix(prefix, path);
+    if (!maybe_relative_path)
+        return {};
+
+    auto relative_path = std::move(*maybe_relative_path);
     if (prefix.empty() || relative_path.empty() || relative_path.starts_with("/"))
         return {std::move(relative_path)};
 

@@ -188,13 +188,15 @@ public:
     /// the join of a step with its clone: a join can be made anew for a shard and still not be replaceable.
     [[nodiscard]] virtual bool isCloneForShardSupported() const { return isCloneSupported(); }
 
-    /// A new empty join for one of the `num_shards` shards of this join. The joins of the shards run at
-    /// the same time, so what this join may use as a whole, such as memory, is divided between them.
+    /// A new empty join for one of the shards of this join, which `num_streams` of the `total_streams`
+    /// streams of this join build and probe. The joins of the shards run at the same time, so what this
+    /// join may use as a whole, such as memory, is divided between them in proportion to their streams.
     [[nodiscard]] virtual std::shared_ptr<IJoin> cloneForShard(
         const std::shared_ptr<TableJoin> & table_join_,
         SharedHeader left_sample_block_,
         SharedHeader right_sample_block_,
-        size_t /*num_shards*/) const
+        size_t /*num_streams*/,
+        size_t /*total_streams*/) const
     {
         return clone(table_join_, left_sample_block_, right_sample_block_);
     }
@@ -245,8 +247,8 @@ public:
     /// is true and the right side has no totals. Zero leaves the choice to the pipeline.
     [[nodiscard]] virtual size_t getMaxBuildThreads() const { return 0; }
 
-    /// Without `supportParallelJoin`: the pipeline may widen a single-stream probe side; `joinBlock` must allow concurrent calls.
-    [[nodiscard]] virtual bool resizeProbeSideToMaxStreams() const { return false; }
+    /// Without `supportParallelJoin`: the pipeline widens a probe side of fewer streams than this; `joinBlock` must allow concurrent calls.
+    [[nodiscard]] virtual size_t getProbeStreamsCutoff() const { return 0; }
 
     /// Peek next stream of delayed joined blocks.
     virtual IBlocksStreamPtr getDelayedBlocks() { return nullptr; }
@@ -301,6 +303,10 @@ public:
     /// only when `canPreserveLeftBlockOrder` is true.
     virtual void keepLeftPipelineInOrder() {}
 
+    /// Lets `joinBlock` emit left-block rows out of order. Called while the pipeline is built, for a join that
+    /// `keepLeftPipelineInOrder` did not pin.
+    virtual void allowLeftRowsReordering() { }
+
     /// Called by `FillingRightJoinSideTransform` after all data is inserted in join.
     virtual void onBuildPhaseFinish() { }
 
@@ -314,6 +320,12 @@ public:
     /// a post build optimization step.
     [[nodiscard]] virtual bool hasPostBuildPhase() const { return false; }
     virtual void runPostBuildPhase() { }
+
+    /// Takes over the Bloom filters of the build side's runtime filters, see the protocol at `leaveBloomFiltersToJoin`.
+    /// `JoinStep` calls it only for a `joinPipelinesRightLeft` pipeline, where the join sees the whole build side, not for a
+    /// sharded or `YShaped` one, after the build pipeline is wired and before its streams read a chunk. A filter the join takes
+    /// over, whose exact set overflows, passes every row unless the join replaces it.
+    virtual void takeOverJoinBloomFilters() { }
 
     /// Enables lazy columns indexing optimization on hash join variants
     virtual void setEnableLazyColumnsIndexing(bool /*value*/) { }
