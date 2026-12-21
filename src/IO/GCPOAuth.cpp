@@ -3,7 +3,6 @@
 #include "config.h"
 
 #include <chrono>
-#include <sstream>
 #include <fmt/format.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/Net/HTTPRequest.h>
@@ -13,6 +12,7 @@
 #include <Poco/URI.h>
 #include <Common/Base64.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <IO/HTTPCommon.h>
 
@@ -103,8 +103,9 @@ GCPOAuthToken postTokenRequest(
             ErrorCodes::AUTHENTICATION_FAILED,
             "Unexpected GCP token response: missing 'access_token' or 'token_type'");
 
+    /// RFC 6749, section 5.1: the value of `token_type` is case insensitive.
     auto token_type = object->getValue<String>("token_type");
-    if (token_type != "Bearer")
+    if (!equalsCaseInsensitive(token_type, "Bearer"))
         throw Exception(
             ErrorCodes::AUTHENTICATION_FAILED,
             "Unexpected GCP token type: expected 'Bearer', got '{}'",
@@ -209,14 +210,11 @@ GCPServiceAccountAssertion makeGCPServiceAccountAssertion(
     claims.set("iat", now);
     claims.set("exp", now + 3600);
 
-    std::ostringstream claims_stream;  // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    claims.stringify(claims_stream);
-
     static constexpr auto header = R"({"alg":"RS256","typ":"JWT"})";
     String to_sign = fmt::format(
         "{}.{}",
         base64Encode(header, /*url_encoding*/ true, /*no_padding*/ true),
-        base64Encode(claims_stream.str(), /*url_encoding*/ true, /*no_padding*/ true));
+        base64Encode(claims.stringify(), /*url_encoding*/ true, /*no_padding*/ true));
 
     auto key_pair = KeyPair::fromPEMString(private_key);
     String signature = rsaSHA256Sign(static_cast<EVP_PKEY *>(key_pair), to_sign);
