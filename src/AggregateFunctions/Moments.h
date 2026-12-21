@@ -1034,7 +1034,9 @@ struct AnalysisOfVarianceMoments
         if (k == n)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "There is only one observation in each group");
 
-        return 1.0 - boost::math::cdf(boost::math::fisher_f(static_cast<double>(k - 1), static_cast<double>(n - k)), f_statistic);
+        /// Subtracting a CDF close to one would round small, representable p-values to zero.
+        return boost::math::cdf(boost::math::complement(
+            boost::math::fisher_f(static_cast<double>(k - 1), static_cast<double>(n - k)), f_statistic));
     }
 };
 
