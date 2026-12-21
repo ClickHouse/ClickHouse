@@ -75,6 +75,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool allow_suspicious_indices;
     extern const MergeTreeSettingsDeduplicateMergeProjectionMode deduplicate_merge_projection_mode;
     extern const MergeTreeSettingsUInt64 index_granularity;
+    extern const MergeTreeSettingsBool leader_election;
     extern const MergeTreeSettingsBool add_minmax_index_for_numeric_columns;
     extern const MergeTreeSettingsBool add_minmax_index_for_string_columns;
     extern const MergeTreeSettingsBool add_minmax_index_for_temporal_columns;
@@ -1275,6 +1276,20 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     }
     else
     {
+        /// A definition in the old syntax has no `SETTINGS` clause: the table takes every setting from the server-wide
+        /// `merge_tree` section, and there is nowhere to state `leader_election`, as `loadFromQuery` requires of a
+        /// definition in the new syntax. A table that took the setting from there would use leader election only
+        /// until the section changes, and after that it would write to the data that another node leads. So such a
+        /// definition is refused, a new one and a stored one alike.
+        if ((*storage_settings)[MergeTreeSetting::leader_election])
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The definition of the table uses the deprecated syntax of the MergeTree engine, which has no `SETTINGS` "
+                "clause to state the `leader_election` setting, while the server-wide default (the `merge_tree` section "
+                "of the configuration) enables it. A table does not take this setting from the server-wide default "
+                "without stating it in its definition, because the ownership of its data must not change with the "
+                "configuration of the server. Remove the setting from the server-wide default, or define the table "
+                "with the `ORDER BY` syntax and state `leader_election` in its `SETTINGS`");
+
         /// Syntax: *MergeTree(..., date, [sample_key], primary_key, index_granularity, ...)
         /// Get date:
         if (!tryGetIdentifierNameInto(engine_args[arg_num], date_column_name))
@@ -2723,7 +2738,7 @@ Unsupported operations under `leader_election`:
 - `BACKUP` and `RESTORE` of the table — rejected on all nodes with `SUPPORT_IS_DISABLED`.
 - Deduplication of inserts — a non-zero `non_replicated_deduplication_window` is rejected at create/attach with `SUPPORT_IS_DISABLED`.
 - Transactions — a table with `leader_election` takes no part in a transaction (`BEGIN TRANSACTION`). What a transaction writes when it commits is not fenced by the lease, so a leader that lost its lease could finish the operation after a failover.
-- `ReplicatedMergeTree` — the `leader_election` setting is only honoured by `MergeTree`. Setting it on `ReplicatedMergeTree` is rejected at create/attach because that engine already uses ZooKeeper for active/standby coordination. The check uses the effective value of the setting, so enabling `leader_election` in the server-wide `merge_tree` section also makes every `ReplicatedMergeTree` table on that server fail to attach; enable it per table instead.
+- `ReplicatedMergeTree` — the `leader_election` setting is only honoured by `MergeTree`. Setting it on `ReplicatedMergeTree` is rejected at create/attach because that engine already uses ZooKeeper for active/standby coordination. The check uses the effective value of the setting, so enabling `leader_election` in the server-wide `merge_tree` section also makes every `ReplicatedMergeTree` table on that server fail to attach; enable it per table instead. For the same reason a table with `leader_election` is not converted to `ReplicatedMergeTree`: `ATTACH TABLE ... AS REPLICATED` is rejected, and the `convert_to_replicated` flag is ignored with an error in the log.
 
 Example: enabling leader election on an S3-backed table.
 
