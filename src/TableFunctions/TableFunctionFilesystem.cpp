@@ -29,8 +29,6 @@ void registerTableFunctionFilesystem(TableFunctionFactory & factory)
 {
     factory.registerFunction<TableFunctionFilesystem>(
         {.description = R"DOCS_MD(
-import { CloudNotSupportedBadge } from "/snippets/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
-
 <CloudNotSupportedBadge/>
 
 Recursively iterates a directory and returns a table with file metadata (paths, sizes, types, permissions, modification times) and, optionally, file contents.
@@ -155,19 +153,19 @@ ColumnsDescription TableFunctionFilesystem::getActualTableStructure(ContextPtr /
         {"socket",      8},
         {"unknown",     9},
     };
-    auto file_type_enum = std::make_shared<DataTypeEnum8>(std::move(file_type_values));
+    auto file_type_enum = make_intrusive<DataTypeEnum8>(std::move(file_type_values));
 
     ColumnsDescription structure
     {
         {
-            {"path", std::make_shared<DataTypeString>()},
-            {"name", std::make_shared<DataTypeString>()},
+            {"path", make_intrusive<DataTypeString>()},
+            {"name", make_intrusive<DataTypeString>()},
             {"type", std::move(file_type_enum)},
-            {"size", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>())},
-            {"depth", std::make_shared<DataTypeUInt16>()},
-            {"modification_time", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime64>(6))},
+            {"size", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>())},
+            {"depth", make_intrusive<DataTypeUInt16>()},
+            {"modification_time", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime64>(6))},
             {"is_symlink", bool_type},
-            {"content", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>())},
+            {"content", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>())},
             {"owner_read", bool_type},
             {"owner_write", bool_type},
             {"owner_exec", bool_type},
@@ -185,7 +183,7 @@ ColumnsDescription TableFunctionFilesystem::getActualTableStructure(ContextPtr /
 
     structure.setAliases(NamesAndAliases
     {
-        {"file", std::make_shared<DataTypeString>(), "name"},
+        {"file", make_intrusive<DataTypeString>(), "name"},
     });
 
     return structure;

@@ -1,4 +1,5 @@
 #include <Common/quoteString.h>
+#include <Parsers/HiddenSecretsCollector.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/HiddenSecret.h>
 #include <IO/Operators.h>
@@ -35,7 +36,11 @@ void ASTAlterNamedCollectionQuery::formatImpl(WriteBuffer & ostr, const IAST::Fo
             if (settings.show_secrets)
                 ostr << " = " << applyVisitor(FieldVisitorToString(), change.value);
             else
+            {
                 ostr << " = " << HIDDEN_SECRET_LITERAL;
+                if (settings.hidden_secrets)
+                    settings.hidden_secrets->add(change.value);
+            }
             auto override_value = overridability.find(change.name);
             if (override_value != overridability.end())
                 ostr << " " << (override_value->second ? "" : "NOT ") << "OVERRIDABLE";
@@ -52,7 +57,9 @@ void ASTAlterNamedCollectionQuery::formatImpl(WriteBuffer & ostr, const IAST::Fo
             else
                 first = false;
 
-            formatSettingName(key, ostr);
+            /// The parser reads each key of `DELETE` as one identifier, unlike the keys of `SET`.
+            /// Thus `formatSettingName` is not applicable: it writes `a.b` without quotes.
+            ostr << backQuoteIfNeed(key);
         }
     }
 }

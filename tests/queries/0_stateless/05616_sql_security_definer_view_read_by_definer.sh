@@ -10,6 +10,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# Disable force_primary_key_reverse_order: The test checks that the view is read in order
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
+
 db=${CLICKHOUSE_DATABASE}
 reader="reader_${db}_$RANDOM"
 definer="definer_${db}_$RANDOM"
@@ -31,7 +34,7 @@ trap cleanup EXIT
 ${CLICKHOUSE_CLIENT} <<EOF
 CREATE USER $reader;
 CREATE USER $definer IDENTIFIED WITH plaintext_password BY '$full_password',
-    plaintext_password BY '$token_password' VALID UNTIL '2077-01-01' GRANTS (SELECT ON $db.vd, SELECT ON $db.dist_vd);
+    plaintext_password BY '$token_password' VALID UNTIL '2099-01-01' GRANTS (SELECT ON $db.vd, SELECT ON $db.dist_vd);
 CREATE ROLE $role;
 GRANT $role TO $definer;
 
@@ -83,7 +86,7 @@ ${CLICKHOUSE_CLIENT} $pin --user "$reader" --log_comment "05616_reader_${db}_$ru
 ${CLICKHOUSE_CLIENT} --query "
     SYSTEM FLUSH LOGS query_log;
     SELECT if(log_comment LIKE '05616_definer_%', 'definer', 'reader'), read_rows < 5000 FROM system.query_log
-    WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND event_date >= yesterday()
+    WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND event_date >= yesterday() AND is_initial_query
       AND log_comment IN ('05616_definer_${db}_$run', '05616_reader_${db}_$run')
     ORDER BY log_comment"
 

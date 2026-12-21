@@ -2,6 +2,7 @@
 #include <Formats/FormatSettings.h>
 
 #include <Interpreters/convertFieldToType.h>
+#include <Interpreters/castColumn.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnVector.h>
 #include <Core/AccurateComparison.h>
@@ -12,9 +13,11 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnVariant.h>
 #include <Core/ColumnWithTypeAndName.h>
+#include <Core/ConstantValue.h>
 #include <Core/Field.h>
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeArray.h>
@@ -28,6 +31,7 @@
 #include <base/DayNum.h>
 #include <Common/Exception.h>
 #include <Common/FieldAccurateComparison.h>
+#include <Common/NaNUtils.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
@@ -73,7 +77,8 @@ std::optional<ColumnPtr> tryConvertNumericColumnNative(
     /// `Decimal` and `BFloat16` stay on the `Field` path (a strict `Decimal` must reject scale loss;
     /// `BFloat16` has its own rounding semantics).
     auto is_native_or_wide_number = [](const DataTypePtr & type) { return isNativeNumber(type) || isInteger(type); };
-    if (!is_native_or_wide_number(from) || !is_native_or_wide_number(to) || isBool(from) || isBool(to))
+    if (!is_native_or_wide_number(from) || !is_native_or_wide_number(to) || isBool(from) || isBool(to)
+        || isSimpleAggregateFunctionOfBool(*to))
         return std::nullopt;
 
     ColumnPtr result;
@@ -84,6 +89,15 @@ std::optional<ColumnPtr> tryConvertNumericColumnNative(
         using To = typename Types::RightType;
 
         const From source = assert_cast<const ColumnVector<From> &>(value).getData()[0];
+
+        /// A `NaN` or infinity is not representable in an integer type, and `accurate::convertNumeric` would cast a
+        /// `NaN` before noticing (undefined behavior). The same guard as in the accurate `CAST` (`convertNumericGeneral`).
+        if constexpr (is_floating_point<From> && !is_floating_point<To>)
+        {
+            if (!isFinite(source))
+                return true; /// Not representable: `result` stays null.
+        }
+
         const bool exact = strict || !convert_inexact_floats || !is_floating_point<To>;
 
         To converted{};
@@ -248,12 +262,12 @@ std::optional<ColumnPtr> tryConvertToDateColumnNative(
     /// `Date` (UInt16): accurate range-checked conversion, identical to `convertNumericType<UInt16>`.
     /// A `UInt16` result column is exactly a `Date` column.
     if (which_to.isDate())
-        return tryConvertNumericColumnNative(value, from, std::make_shared<DataTypeUInt16>(), /*strict=*/ false, convert_inexact_floats);
+        return tryConvertNumericColumnNative(value, from, make_intrusive<DataTypeUInt16>(), /*strict=*/ false, convert_inexact_floats);
 
     /// `Date32` (Int32 day number): accurate to `Int64`, then restrict to the representable window.
     if (which_to.isDate32())
     {
-        auto as_int64 = tryConvertNumericColumnNative(value, from, std::make_shared<DataTypeInt64>(), /*strict=*/ false, convert_inexact_floats);
+        auto as_int64 = tryConvertNumericColumnNative(value, from, make_intrusive<DataTypeInt64>(), /*strict=*/ false, convert_inexact_floats);
         if (!as_int64 || !*as_int64)
             return as_int64;  // std::nullopt (n/a) or null `ColumnPtr` (out of `Int64` range)
         const Int64 day_num = (*as_int64)->getInt(0);
@@ -269,7 +283,7 @@ std::optional<ColumnPtr> tryConvertToDateColumnNative(
     /// A `UInt32` result column is exactly a `DateTime` column. `Int64` sources are not handled there,
     /// so leave them on the `Field` path.
     if (which_to.isDateTime() && which_from.isNativeUInt())
-        return tryConvertNumericColumnNative(value, from, std::make_shared<DataTypeUInt32>(), /*strict=*/ false, convert_inexact_floats);
+        return tryConvertNumericColumnNative(value, from, make_intrusive<DataTypeUInt32>(), /*strict=*/ false, convert_inexact_floats);
 
     return std::nullopt;
 }
@@ -381,9 +395,10 @@ void retagBoolInField(Field & field, const DataTypePtr & type)
 /// that range, and inserting it into a `DateTime` column would truncate it modulo 2^32, so such a value is not
 /// representable. This guards the `Field` fallback whatever wraps the source (`Nullable`, `LowCardinality`, the
 /// active alternative of `Dynamic`/`Variant`) or the target; the plain types take the same check in
-/// `tryConvertBetweenDateAndDateTimeColumnNative`. Composites are not covered: inside `Array`/`Tuple`/`Map`,
-/// `convertFieldToType` does not convert `Date` -> `DateTime` at all (pre-existing; the composite step of
-/// closing B3).
+/// `tryConvertBetweenDateAndDateTimeColumnNative`. Inside `Array`/`Tuple`/`Map`, the elements are converted
+/// without a source hint, except for a materialization caller, which gets the source element type as the hint:
+/// `convertFieldToType` then rejects such an element itself under the default `ignore` mode, and gives the `CAST`
+/// result under `throw` and `saturate`.
 bool dateTimeValueFitsStorage(const Field & field, const IDataType & type)
 {
     if (field.isNull())
@@ -472,12 +487,20 @@ ColumnPtr convertColumnToTypeOrNull(
         return std::move(*decimal);
 
     /// numeric -> `Date`/`Date32`/`DateTime` column-native (same optional convention as above).
-    if (auto date = tryConvertToDateColumnNative(unwrapped, from, to, convert_inexact_floats))
-        return std::move(*date);
+    /// A materialization caller under `date_time_overflow_behavior = 'throw'` or `'saturate'` takes the `Field`
+    /// path instead: an out-of-range integer is not Null for it, see `materializeIntegerAsDateOrTime`.
+    const bool materialize_with_overflow_behavior = !strict && convert_inexact_floats
+        && format_settings.date_time_overflow_behavior != FormatSettings::DateTimeOverflowBehavior::Ignore;
+    if (!materialize_with_overflow_behavior)
+        if (auto date = tryConvertToDateColumnNative(unwrapped, from, to, convert_inexact_floats))
+            return std::move(*date);
 
     /// cross-calendar `Date`/`Date32` <-> `DateTime` (timezone-aware).
-    if (auto date = tryConvertBetweenDateAndDateTimeColumnNative(unwrapped, from, to))
-        return std::move(*date);
+    /// The same materialization caller converts a `Date` / `Date32` outside the `DateTime` range like `CAST` does,
+    /// which is not "not representable" either, so it also takes the `Field` path.
+    if (!materialize_with_overflow_behavior)
+        if (auto date = tryConvertBetweenDateAndDateTimeColumnNative(unwrapped, from, to))
+            return std::move(*date);
 
     /// Fallback: materialize a `Field`, reuse `convertFieldToType`, rebuild a column. Column-native
     /// fast paths above shrink this over time; the differential test pins equivalence.
@@ -574,17 +597,28 @@ ColumnPtr convertColumnToTypeOrThrow(
 
 ColumnPtr convertColumnToTypeOrNull(const IColumn & value, const DataTypePtr & from, const DataTypePtr & to)
 {
-    return convertColumnToTypeOrNull(value, from, to, FormatSettings{});
+    return convertColumnToTypeOrNull(value, from, to, getDefaultFormatSettings());
 }
 
 ColumnPtr tryConvertColumnToTypeOrNull(const IColumn & value, const DataTypePtr & from, const DataTypePtr & to)
 {
-    return tryConvertColumnToTypeOrNull(value, from, to, FormatSettings{});
+    return tryConvertColumnToTypeOrNull(value, from, to, getDefaultFormatSettings());
 }
 
 ColumnPtr convertColumnToTypeOrThrow(const IColumn & value, const DataTypePtr & from, const DataTypePtr & to)
 {
-    return convertColumnToTypeOrThrow(value, from, to, FormatSettings{});
+    return convertColumnToTypeOrThrow(value, from, to, getDefaultFormatSettings());
+}
+
+ConstantValue resolveActiveAlternative(const ConstantValue & value)
+{
+    const DataTypePtr active_type = resolveActiveAlternativeType(value.getColumn()->getDataColumn(), value.getType());
+    if (active_type == value.getType())
+        return value;
+
+    /// `CAST` from a `Variant`/`Dynamic` to the type of its active alternative extracts that alternative's value.
+    const ColumnPtr active = castColumn({value.getColumn()->getDataColumnPtr(), value.getType(), ""}, active_type);
+    return ConstantValue{ConstantValue::wrapToColumnConst(active), active_type};
 }
 
 }

@@ -3,11 +3,11 @@
 #include "config.h"
 #include <base/types.h>
 #include <IO/S3/getAvailabilityZone.h>
+#include <optional>
 
 #if USE_AWS_S3
 
 #    include <aws/core/auth/AWSCredentials.h>
-#    include <aws/core/utils/threading/ReaderWriterLock.h>
 #    include <aws/core/http/HttpRequest.h>
 #    include <aws/core/endpoint/AWSEndpoint.h>
 #    include <aws/core/AmazonSerializableWebServiceRequest.h>
@@ -75,14 +75,13 @@ public:
     friend String getRunningAvailabilityZone(AZFacilities az_facility);
 
 private:
-    std::pair<Aws::String, Aws::Http::HttpResponseCode> getEC2MetadataToken(const std::string & user_agent_string) const;
-    // static String getAvailabilityZoneOrException(bool is_zone_id = false);
+    std::pair<Aws::String, Aws::Http::HttpResponseCode> getEC2MetadataToken(const Aws::String & user_agent_string) const;
     static String getAWSZoneID();
     static String getAWSZoneName();
 
 
     const Aws::String endpoint;
-    mutable std::recursive_mutex token_mutex;
+    mutable Silk::FiberMutex token_mutex;
     mutable Aws::String token;
     LoggerPtr logger;
 };
@@ -116,6 +115,7 @@ public:
     explicit AWSInstanceProfileCredentialsProvider(const std::shared_ptr<AWSEC2InstanceProfileConfigLoader> & config_loader);
 
     Aws::Auth::AWSCredentials GetAWSCredentials() override;
+    void SetNeedRefresh() override;
 
     struct CacheKey
     {
@@ -132,12 +132,28 @@ protected:
 
 private:
     Aws::Auth::AWSCredentials GetAWSCredentialsImpl();
-    void refreshIfExpired();
 
     std::shared_ptr<AWSEC2InstanceProfileConfigLoader> ec2_metadata_config_loader;
     Int64 load_frequency_ms;
     LoggerPtr logger;
+    Silk::FiberMutex get_aws_credentials_mutex;
 };
+
+struct ResolvedWebIdentitySettings
+{
+    /// `AWS_ROLE_ARN`
+    Aws::String role_arn;
+    /// `AWS_WEB_IDENTITY_TOKEN_FILE`
+    Aws::String token_file;
+    /// `AWS_ROLE_SESSION_NAME`
+    Aws::String session_name;
+    /// `AWS_DEFAULT_REGION`
+    Aws::String tmp_region;
+};
+
+/// Web identity of the server, from the environment. A value that is not there comes from the AWS profile.
+/// A `role_arn_` that is not empty replaces `AWS_ROLE_ARN`.
+ResolvedWebIdentitySettings resolveWebIdentitySettingsFromEnvironmentAndProfile(std::string_view role_arn_);
 
 class AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider : public Aws::Auth::AWSCredentialsProvider
 {
@@ -145,11 +161,16 @@ class AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider : public Aws::Auth::AWS
 
 public:
     static std::shared_ptr<Aws::Auth::AWSCredentialsProvider>
-    create(DB::S3::PocoHTTPClientConfiguration & aws_client_configuration, uint64_t expiration_window_seconds_, String role_arn_ = "");
+    create(DB::S3::PocoHTTPClientConfiguration & aws_client_configuration, uint64_t expiration_window_seconds_, std::string_view role_arn_ = {});
 
     /// True when a role ARN or `web_identity_token_file` is set (environment, profile, or non-empty `role_arn_` override).
     /// Used to decide whether to add web identity to the credentials chain so partial misconfiguration still surfaces `create` warnings.
-    static bool isWebIdentityConfigured(const String & role_arn_ = {});
+    static bool isWebIdentityConfigured(std::string_view role_arn_ = {});
+
+    /// The region of the STS endpoint: the region from `AWS_DEFAULT_REGION` or from the AWS profile if it is set,
+    /// otherwise the region of the S3 client if it has the form of a region name, otherwise `us-east-1`.
+    /// `client_region` is empty if the credentials are not for an S3 client, see `CredentialsConfiguration::s3_client_region`.
+    static Aws::String resolveStsRegion(std::string_view configured_region, std::string_view client_region);
 
     explicit AwsAuthSTSAssumeRoleWebIdentityCredentialsProvider(
         DB::S3::PocoHTTPClientConfiguration & aws_client_configuration,
@@ -157,16 +178,26 @@ public:
         Aws::String role_arn_,
         Aws::String token_file_,
         Aws::String session_name_,
-        String tmp_region);
+        Aws::String tmp_region,
+        bool sts_region_is_from_s3_client);
 
     Aws::Auth::AWSCredentials GetAWSCredentials() override;
     void SetNeedRefresh() override;
+
+    /// The STS endpoint which the next request for credentials is sent to.
+    Aws::String getStsEndpoint() const;
 
     struct CacheKey
     {
         Aws::String role_arn;
         Aws::String token_file;
         Aws::String session_name;
+        Aws::String region;
+        /// A provider keeps the filter of the S3 client which it was created for: it checks the STS endpoint against it,
+        /// and so does its HTTP client with redirects. S3 clients with different filters do not share a provider,
+        /// otherwise the one with a restricted list of hosts could get a provider which checks an unrestricted one,
+        /// such as the filter of the S3 client for Keeper snapshots. Only the address is used, as the identity of the filter.
+        const RemoteHostFilter * remote_host_filter = nullptr;
 
         bool operator==(const CacheKey & rhs) const = default;
 
@@ -179,7 +210,16 @@ protected:
     void Reload() override;
 
 private:
+    /// The client to send the next request for credentials with.
+    Aws::Internal::STSCredentialsClient & getClient() const;
+
     std::unique_ptr<Aws::Internal::STSCredentialsClient> client;
+
+    /// Set if the region of the STS endpoint is taken from the S3 client. Then `client` is used only while
+    /// `remote_url_allow_hosts` allows its endpoint, and this client, which calls STS in `us-east-1`, is used otherwise.
+    std::unique_ptr<Aws::Internal::STSCredentialsClient> client_for_default_region;
+    const RemoteHostFilter * remote_host_filter = nullptr;
+
     Aws::Auth::AWSCredentials credentials;
     Aws::String role_arn;
     Aws::String token_file;
@@ -197,8 +237,16 @@ public:
     SSOCredentialsProvider(DB::S3::PocoHTTPClientConfiguration aws_client_configuration_, uint64_t expiration_window_seconds_);
 
     Aws::Auth::AWSCredentials GetAWSCredentials() override;
+    void SetNeedRefresh() override;
 
 private:
+    /// Access is serialized by the enclosing provider's `get_aws_credentials_mutex`.
+    class BearerTokenProvider : public Aws::Auth::SSOBearerTokenProvider
+    {
+    public:
+        Aws::Auth::AWSBearerToken GetAWSBearerToken() override;
+    };
+
     Aws::UniquePtr<Aws::Internal::SSOCredentialsClient> client;
     Aws::Auth::AWSCredentials credentials;
 
@@ -213,14 +261,14 @@ private:
     // The expiration time of the accessToken.
     Aws::Utils::DateTime expires_at;
     // The SSO Token Provider
-    Aws::Auth::SSOBearerTokenProvider bearer_token_provider;
+    BearerTokenProvider bearer_token_provider;
 
     DB::S3::PocoHTTPClientConfiguration aws_client_configuration;
     uint64_t expiration_window_seconds;
     LoggerPtr logger;
+    Silk::FiberMutex get_aws_credentials_mutex;
 
     void Reload() override;
-    void refreshIfExpired();
     Aws::String loadAccessTokenFile(const Aws::String & sso_access_token_path);
 };
 
@@ -245,6 +293,19 @@ struct CredentialsConfiguration
     /// be refused. Set only when loading a persistent table from existing metadata (so it becomes inaccessible
     /// rather than aborting startup); never for user-issued queries, which must still be rejected.
     bool anonymous_fallback_for_server_credentials = false;
+
+    /// Web identity of the server is `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`.
+    /// All other credential sources are ignored. Overrides `forbid_implicit_credentials`.
+    bool use_server_web_identity = false;
+
+    /// The region of the S3 client: its `region` setting, or the region from its endpoint. Only `ClientFactory::create`
+    /// sets it. If neither `AWS_DEFAULT_REGION` nor the AWS profile sets a region, the web identity credentials
+    /// provider calls STS in this region instead of `us-east-1`.
+    ///
+    /// The other users of the credentials providers (the Glue and S3 Tables catalogs, `AWS_MSK_IAM` for Kafka) leave it
+    /// empty, so STS is called in `us-east-1` for them. The `region` of their client configuration cannot be used
+    /// instead: they do not set it, and it is what the AWS SDK picks, such as `AWS_REGION` or the region of the EC2 instance.
+    std::string s3_client_region{};
 };
 
 class GeneralHTTPCredentialsProvider : public Aws::Auth::GeneralHTTPCredentialsProvider
@@ -271,44 +332,55 @@ private:
     std::shared_ptr<Aws::Auth::AWSCredentialsProvider> cached_provider;
 };
 
+/// STS `AssumeRole` or `AssumeRoleWithWebIdentity`.
 class AssumeRoleRequest : public Aws::AmazonSerializableWebServiceRequest
 {
 public:
-    /// `policy_` is an optional IAM session policy (JSON) that narrows the permissions of the assumed role.
-    AssumeRoleRequest(std::string role_arn_, std::string role_session_name_, std::string external_id_, std::string policy_);
+    AssumeRoleRequest(
+        Aws::String role_arn_,
+        Aws::String role_session_name_,
+        Aws::String external_id_,
+        Aws::String policy_,
+        std::optional<Aws::String> web_identity_token_);
 
     Aws::Http::HeaderValueCollection GetHeaders() const override;
 
-    const char * GetServiceRequestName() const override { return "AssumeRole"; }
+    const char * GetServiceRequestName() const override { return usesWebIdentity() ? "AssumeRoleWithWebIdentity" : "AssumeRole"; }
+
+    /// The token authenticates the request, so the request is sent unsigned.
+    bool usesWebIdentity() const { return web_identity_token.has_value(); }
 
     /// The parameters go into a form-encoded POST body, as the AWS SDK does. A session policy is too long for a URL.
     Aws::String SerializePayload() const override;
 
 private:
-    std::string role_arn;
-    std::string role_session_name;
-    std::string external_id;
-    std::string policy;
+    Aws::String role_arn;
+    Aws::String role_session_name;
+    Aws::String external_id;
+    Aws::String policy;
+    std::optional<Aws::String> web_identity_token;
 };
 
 class AssumeRoleResult
 {
 public:
-    /// NOLINTNEXTLINE
-    AssumeRoleResult(Aws::AmazonWebServiceResult<Aws::Utils::Xml::XmlDocument> result);
+    AssumeRoleResult() = default;
 
-    const std::string & getAccessKeyID() const { return access_key_id; }
+    /// `result_node_name` is the request name plus `Result`.
+    AssumeRoleResult(Aws::AmazonWebServiceResult<Aws::Utils::Xml::XmlDocument> result, const std::string & result_node_name);
 
-    const std::string & getSecretAccessKey() const { return secret_access_key; }
+    [[nodiscard]] const Aws::String & getAccessKeyID() const { return access_key_id; }
 
-    const std::string & getSessionToken() const { return session_token; }
+    [[nodiscard]] const Aws::String & getSecretAccessKey() const { return secret_access_key; }
 
-    const Aws::Utils::DateTime & getExpiration() const { return expiration; }
+    [[nodiscard]] const Aws::String & getSessionToken() const { return session_token; }
+
+    [[nodiscard]] const Aws::Utils::DateTime & getExpiration() const { return expiration; }
 
 private:
-    std::string access_key_id;
-    std::string secret_access_key;
-    std::string session_token;
+    Aws::String access_key_id;
+    Aws::String secret_access_key;
+    Aws::String session_token;
     Aws::Utils::DateTime expiration;
 
     LoggerPtr log{getLogger("AssumeRoleResult")};
@@ -323,12 +395,12 @@ public:
     static std::shared_ptr<AWSAssumeRoleClient> create(
         const std::shared_ptr<Aws::Auth::AWSCredentialsProvider> & credentials_provider,
         const DB::S3::PocoHTTPClientConfiguration & client_configuration,
-        const std::string & sts_endpoint_override = "");
+        std::string_view sts_endpoint_override = "");
 
     AWSAssumeRoleClient(
         const std::shared_ptr<Aws::Auth::AWSCredentialsProvider> & credentials_provider,
         const Aws::Client::ClientConfiguration & client_configuration,
-        const std::string & sts_endpoint_override = "");
+        std::string_view sts_endpoint_override = "");
 
     AssumeRoleOutcome assumeRole(const AssumeRoleRequest & request) const;
 
@@ -342,29 +414,30 @@ class AwsAuthSTSAssumeRoleCredentialsProvider : public Aws::Auth::AWSCredentials
 {
 public:
     static std::shared_ptr<Aws::Auth::AWSCredentialsProvider> create(
-            std::string role_arn_,
-            std::string session_name_,
-            std::string external_id_,
+            std::string_view role_arn_,
+            std::string_view session_name_,
+            std::string_view external_id_,
             uint64_t expiration_window_seconds_,
             std::shared_ptr<Aws::Auth::AWSCredentialsProvider> credentials_provider,
             const DB::S3::PocoHTTPClientConfiguration & client_configuration,
-            const std::string & sts_endpoint_override = "");
+            std::string_view sts_endpoint_override = {});
 
     AwsAuthSTSAssumeRoleCredentialsProvider(
-            std::string role_arn_,
-            std::string session_name_,
-            std::string external_id_,
+            Aws::String role_arn_,
+            Aws::String session_name_,
+            Aws::String external_id_,
             uint64_t expiration_window_seconds_,
             std::shared_ptr<AWSAssumeRoleClient> client_);
 
     Aws::Auth::AWSCredentials GetAWSCredentials() override;
+    void SetNeedRefresh() override;
 
     struct CacheKey
     {
-        std::string role_arn;
-        std::string session_name;
-        std::string external_id;
-        std::string endpoint;
+        Aws::String role_arn;
+        Aws::String session_name;
+        Aws::String external_id;
+        Aws::String endpoint;
         Aws::Auth::AWSCredentials credentials;
 
         bool operator==(const CacheKey & rhs) const = default;
@@ -375,13 +448,14 @@ public:
 protected:
     void Reload() override;
 private:
-    std::string role_arn;
-    std::string session_name;
-    std::string external_id;
+    Aws::String role_arn;
+    Aws::String session_name;
+    Aws::String external_id;
     uint64_t expiration_window_seconds;
     std::shared_ptr<AWSAssumeRoleClient> client;
     Aws::Auth::AWSCredentials credentials;
     LoggerPtr logger;
+    Silk::FiberMutex get_aws_credentials_mutex;
 };
 
 std::shared_ptr<Aws::Auth::AWSCredentialsProvider> getCredentialsProvider(

@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <functional>
+#include <mutex>
 
 #include <Storages/StorageProxy.h>
 #include <Common/Exception.h>
@@ -81,17 +82,22 @@ public:
 
         auto nested_storage = get_nested();
         nested_storage->startup();
-        nested_storage->renameInMemory(getStorageID());
-        nested = nested_storage;
+        {
+            /// A concurrent `renameInMemory` either runs before this block, and `getStorageID` returns the new
+            /// name, or after it, and finds the loaded table.
+            std::lock_guard rename_lock{rename_mutex};
+            nested_storage->renameInMemory(getStorageID());
+            nested = nested_storage;
+            is_loaded.store(true, std::memory_order_release);
+        }
         get_nested = {};
-        is_loaded.store(true, std::memory_order_release);
         return nested;
     }
 
     /// The loaded storage, or nullptr if the table has not been loaded yet. Unlike `tryGetNested`,
     /// never waits for a load in progress: the database calls this with its own mutex held, see
     /// `DatabaseWithOwnTablesBase::replaceLoadedLazyTableUnlocked`.
-    StoragePtr getLoadedTable() const
+    [[nodiscard]] StoragePtr getLoadedTable() const
     {
         if (!is_loaded.load(std::memory_order_acquire))
             return nullptr;
@@ -108,8 +114,8 @@ public:
 
     /// Only asked about a table that is about to be read or written inside a transaction, or written
     /// to on a read-only disk, so loading it costs nothing.
-    bool supportsTransactions() const override { return getNested()->supportsTransactions(); }
-    bool isStaticStorage() const override { return getNested()->isStaticStorage(); }
+    [[nodiscard]] bool supportsTransactions() const override { return getNested()->supportsTransactions(); }
+    [[nodiscard]] bool isStaticStorage() const override { return getNested()->isStaticStorage(); }
 
     bool storesDataOnDisk() const override { return true; }
     /// Report the restrictive answer instead of loading the nested table just to inspect its on-disk data.
@@ -120,18 +126,17 @@ public:
     /// Startup is deferred until first access via `getNested`.
     void startup() override { }
 
+    /// Not under `nested_mutex`: these can wait for work, such as `QueryRunner` jobs, that needs this proxy.
     void shutdown(bool is_drop) override
     {
-        std::lock_guard lock{nested_mutex};
-        if (nested)
-            nested->shutdown(is_drop);
+        if (auto nested_storage = tryGetNested())
+            nested_storage->shutdown(is_drop);
     }
 
     void flushAndPrepareForShutdown() override
     {
-        std::lock_guard lock{nested_mutex};
-        if (nested)
-            nested->flushAndPrepareForShutdown();
+        if (auto nested_storage = tryGetNested())
+            nested_storage->flushAndPrepareForShutdown();
     }
 
     void drop() override
@@ -194,12 +199,26 @@ public:
         return storage->write(query, nested_metadata, context, async_insert);
     }
 
+    StorageWriteSessionPtr beginWrite(
+        const ASTPtr & query,
+        const StorageMetadataPtr & /*metadata_snapshot*/,
+        ContextPtr context,
+        bool async_insert) override
+    {
+        /// The same metadata as in `write`.
+        auto storage = getNested();
+        auto nested_metadata = storage->getInMemoryMetadataPtr(context, false);
+        return storage->beginWrite(query, nested_metadata, context, async_insert);
+    }
+
+    /// Not under `nested_mutex`: `DatabaseAtomic::renameTable` calls this while holding the database mutex,
+    /// and `getNested` holds `nested_mutex` while loading the table, which may lock the database mutex.
     void renameInMemory(const StorageID & new_table_id) override
     {
-        std::lock_guard lock{nested_mutex};
+        std::lock_guard lock{rename_mutex};
         IStorage::renameInMemory(new_table_id); // NOLINT(bugprone-parent-virtual-call)
-        if (nested)
-            nested->renameInMemory(new_table_id);
+        if (auto loaded = getLoadedTable())
+            loaded->renameInMemory(new_table_id);
     }
 
     /// A table that is still a stand-in has nothing to answer with, and is deliberately not loaded to ask.
@@ -225,6 +244,15 @@ public:
         std::lock_guard lock{nested_mutex};
         if (nested)
             return nested->totalRows(query_context);
+        return std::nullopt;
+    }
+
+    std::optional<MinMaxCountStatistics>
+    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr &, ContextPtr query_context) const override
+    {
+        std::lock_guard lock{nested_mutex};
+        if (nested)
+            return nested->getMinMaxCountStatistics(columns, nullptr, query_context);
         return std::nullopt;
     }
 
@@ -257,6 +285,9 @@ private:
     mutable std::function<StoragePtr()> get_nested; /// Factory that creates the real storage. Cleared after first use.
     mutable StoragePtr nested; /// The materialized real storage, set on first access.
     mutable std::atomic<bool> is_loaded{false}; /// Set once `nested` has been assigned, see `getLoadedTable`.
+    /// Serializes `renameInMemory` with the rename of a freshly loaded table to the current name in `getNested`,
+    /// so that the loaded table cannot miss a concurrent rename. Taken after `nested_mutex` or a database mutex.
+    mutable std::mutex rename_mutex;
     LoggerPtr log;
 };
 

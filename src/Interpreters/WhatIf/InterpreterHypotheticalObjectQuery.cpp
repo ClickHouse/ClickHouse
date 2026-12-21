@@ -115,7 +115,7 @@ BlockIO createHypotheticalProjection(
 
     checkHypotheticalObjectIsAddable(merge_tree, metadata, expanded_projection_decl, context);
 
-    store.addProjection(table_id, projection_desc, HypotheticalBinding::of(projection_desc, *metadata), query.if_not_exists);
+    store.addProjection(table_id, projection_desc, HypotheticalBinding::of(projection_desc, *metadata, context), query.if_not_exists);
     return {};
 }
 
@@ -150,7 +150,8 @@ BlockIO createHypotheticalIndex(
         metadata->getColumns(),
         /* is_implicitly_created = */ false,
         /* escape_filenames = */ true,
-        context);
+        context,
+        /* validate_expressions = */ true);
 
     /// Empirical estimation reads the index's columns, so require column-level
     /// SELECT — otherwise a user with table-level access could infer a restricted
@@ -188,10 +189,7 @@ BlockIO createHypotheticalIndex(
     context->checkAccess(
         AccessType::SELECT, table_id, columns.getColumnNamesForSelectAccessCheck(referenced_columns, context, table_id));
 
-    /// validates the arguments, which get() below reads unguarded
-    checkHypotheticalObjectIsAddable(merge_tree, metadata, expanded_index_decl, context);
-
-    /// fail closed, a newly registered index type is rejected until someone checks it
+    /// fail closed before the validation, which analyzes the arguments: a new index type is rejected until someone checks it
     static constexpr std::string_view supported_types[]
         {"bloom_filter", "minmax", "ngrambf_v1", "set", "sparse_grams", "tokenbf_v1"};
     if (!std::ranges::contains(supported_types, index_desc.type))
@@ -201,11 +199,14 @@ BlockIO createHypotheticalIndex(
             index_desc.type,
             fmt::join(supported_types, ", "));
 
+    /// validates the arguments, which get() below reads unguarded
+    checkHypotheticalObjectIsAddable(merge_tree, metadata, expanded_index_decl, context);
+
     /// some argument checks live in the creator, not the validator (tokenizer bounds for
     /// sparse_grams), so construct once here instead of failing later inside EXPLAIN WHATIF
-    MergeTreeIndexFactory::instance().get(metadata, index_desc, *merge_tree.getSettings());
+    (void)MergeTreeIndexFactory::instance().get(metadata, index_desc, *merge_tree.getSettings());
 
-    store.add(table_id, index_desc, HypotheticalBinding::of(index_desc, *metadata), query.if_not_exists);
+    store.add(table_id, index_desc, HypotheticalBinding::of(index_desc, *metadata, context), query.if_not_exists);
     return {};
 }
 
@@ -228,24 +229,30 @@ BlockIO InterpreterHypotheticalObjectQuery::execute()
         return {};
     }
 
-    /// same privilege as the real ADD PROJECTION, before the table is resolved so nothing about it leaks;
+    /// Only a temporary table is looked up before the check below. Looking up an ordinary table waits for its
+    /// startup, and an unknown database or a failed startup would answer before the access is checked.
+    auto table_id = context->tryResolveStorageID(StorageID(query.getDatabase(), query.getTable()), Context::ResolveExternal);
+    const bool is_temporary = static_cast<bool>(table_id);
+    if (!is_temporary)
+        table_id = StorageID(context->resolveDatabase(query.getDatabase()), query.getTable());
+
+    /// same privilege as the real ADD PROJECTION, before the table is looked up so nothing about it leaks;
     /// dropping needs it too, otherwise the drop alone would answer what the caller may not ask
     if (is_projection)
-        context->checkAccess(
-            AccessType::ALTER_ADD_PROJECTION, context->resolveDatabase(query.getDatabase()), query.getTable());
+        context->checkAccess(AccessType::ALTER_ADD_PROJECTION, table_id);
     /// Indexes need `SELECT` on their columns, which is checked once the index is built. Before that, the table lookup
     /// and the checks of its engine would reveal the existence and the engine of a table the user cannot see, both
     /// when creating and when dropping, so require the table to be visible first (any grant on it implies this).
     else
     {
-        context->checkAccess(
-            AccessType::SHOW_TABLES, context->resolveDatabase(query.getDatabase()), query.getTable());
+        context->checkAccess(AccessType::SHOW_TABLES, table_id);
         /// the `ADD INDEX` checks validate the whole table, so their errors can name any column
         if (query.kind == ASTHypotheticalObjectQuery::Create)
-            context->checkAccess(AccessType::SHOW_COLUMNS, context->resolveDatabase(query.getDatabase()), query.getTable());
+            context->checkAccess(AccessType::SHOW_COLUMNS, table_id);
     }
 
-    auto table_id = context->resolveStorageID(StorageID(query.getDatabase(), query.getTable()));
+    if (!is_temporary)
+        table_id = context->resolveStorageID(table_id);
     auto table = DatabaseCatalog::instance().getTable(table_id, context);
     auto & store = context->getHypotheticalObjectStore();
 
