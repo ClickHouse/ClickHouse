@@ -87,10 +87,10 @@ planColumns(const Block & header, const ArrowIPC::ArrowSchema & file_schema, con
     {
         if (add_column_name(column.name))
             continue;
-        /// A subcolumn is extracted from its whole field, the shortest prefix of the name that is a field.
+        /// A subcolumn is extracted from its whole field, a prefix of the name: every such field is read, because only
+        /// the decoded type tells which one has the subcolumn.
         for (const auto & [field_name, _] : Nested::getAllColumnAndSubcolumnPairs(column.name))
-            if (add_column_name(String(field_name)))
-                break;
+            add_column_name(String(field_name));
     }
     return column_names;
 }

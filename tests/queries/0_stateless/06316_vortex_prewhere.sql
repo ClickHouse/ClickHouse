@@ -56,10 +56,10 @@ WHERE id % 2 = 1 SETTINGS max_threads = 1;
 
 -- A subcolumn of a column with a dot in its name is read from that column.
 DROP TABLE IF EXISTS t_06316_dotted;
-CREATE TABLE t_06316_dotted (`a.b` Tuple(c UInt64)) ENGINE = File(Vortex);
-INSERT INTO t_06316_dotted VALUES ((42)), ((99));
+CREATE TABLE t_06316_dotted (a UInt8, `a.b` Tuple(c UInt64)) ENGINE = File(Vortex);
+INSERT INTO t_06316_dotted VALUES (7, (42)), (8, (99));
 SELECT `a.b.c` FROM t_06316_dotted ORDER BY `a.b.c`;
-SELECT `a.b.c` FROM t_06316_dotted WHERE `a.b.c` > 50;
+SELECT a, `a.b.c` FROM t_06316_dotted WHERE `a.b.c` > 50;
 DROP TABLE t_06316_dotted;
 
 -- The rows the filter removes are removed from the marks of the omitted values too, which fill the default column.

@@ -437,7 +437,13 @@ GTEST_TEST(NestedUtils, extractSubcolumnOfColumnWithDotInName)
     auto column = tuple->createColumn();
     column->insert(Tuple{UInt64(42)});
 
+    /// `a` is a prefix of `a.b.c` too, but has no subcolumn `b.c`.
+    DataTypePtr scalar = DB::make_intrusive<DataTypeUInt8>();
+    auto scalar_column = scalar->createColumn();
+    scalar_column->insert(UInt64(7));
+
     Block block;
+    block.insert({std::move(scalar_column), scalar, "a"});
     block.insert({std::move(column), tuple, "a.b"});
 
     NestedColumnExtractHelper extractor(block, /*case_insentive_=*/false);

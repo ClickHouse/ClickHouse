@@ -1121,13 +1121,12 @@ Chunk ArrowIPC::buildChunk(
             bool read_from_nested = false;
 
             /// A subcolumn of a `Nested`/struct field: `table.a` is extracted from the Arrow field `table`, the shortest
-            /// prefix of the name that is a field.
-            std::optional<size_t> nested_index;
+            /// prefix of the name that is a field with this subcolumn.
             for (const auto & [table_name, _] : Nested::getAllColumnAndSubcolumnPairs(header_column.name))
-                if ((nested_index = find_decoded(String(table_name))))
-                    break;
-            if (nested_index)
             {
+                const auto nested_index = find_decoded(String(table_name));
+                if (!nested_index)
+                    continue;
                 auto extractor_it = nested_extractors.find(*nested_index);
                 if (extractor_it == nested_extractors.end())
                 {
@@ -1146,9 +1145,9 @@ Chunk ArrowIPC::buildChunk(
                     if (case_insensitive)
                         column.name = header_column.name;
                     read_from_nested = true;
+                    break;
                 }
             }
-
             if (!read_from_nested)
             {
                 columns.push_back(createMissingColumn(header_column, num_rows, allow_missing_columns, i, block_missing_values_ptr));
