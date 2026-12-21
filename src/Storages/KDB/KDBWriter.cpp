@@ -62,6 +62,7 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char kdb_fail_after_first_table_of_block[];
+    extern const char kdb_pause_before_first_column_is_appended[];
 }
 
 namespace KDB
@@ -1311,7 +1312,12 @@ void TableWriter::finishAppend(TableAppend & append)
     /// A reader takes the number of rows of the table from its first column, so that column is the last one to get the rows:
     /// the rows that are not in all columns yet are not seen.
     for (size_t i = append.columns.size(); i > 0; --i)
+    {
+        /// For a test: the other columns have the new rows, and the first one does not.
+        if (i == 1)
+            FailPointInjection::pauseFailPoint(FailPoints::kdb_pause_before_first_column_is_appended);
         append.columns[i - 1]->finish();
+    }
 
     if (append.is_new_table)
     {
