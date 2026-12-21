@@ -564,7 +564,7 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
             if (!available.has(hive_column.name))
                 available.insert({hive_column.type->createColumn(), hive_column.type, hive_column.name});
         if (!available.columns())
-            available.insert({DataTypeUInt8().createColumn(), std::make_shared<DataTypeUInt8>(), "_dummy"});
+            available.insert({DataTypeUInt8().createColumn(), make_intrusive<DataTypeUInt8>(), "_dummy"});
 
         auto dag = evaluateMissingDefaults(available, {{column.name, column.type}}, columns_description, context, false);
         if (dag && dag->hasNonDeterministicOrStatefulFunctions())
@@ -576,15 +576,19 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
 std::shared_ptr<const ActionsDAG> ReadFromFormatInfo::getFormatFilter(const std::shared_ptr<const ActionsDAG> & filter_actions_dag) const
 {
     if (!filter_actions_dag
-        || (hive_partition_columns_to_read_from_file_path.empty() && requested_virtual_columns.empty() && columns_added_after_format.empty()))
+        || (hive_partition_columns_to_read_from_file_path.empty() && requested_virtual_columns.empty() && columns_added_after_format.empty()
+            && !columns_description.hasDefaults()))
         return filter_actions_dag;
     if (formatReadsHivePartitionColumns())
         return nullptr;
 
+    /// The format compares its own placeholders for missing values (the type default for a `NULL`) against the filter, but
+    /// `AddingDefaultsTransform` replaces them with the `DEFAULT` expression afterwards, so the format could prune rows
+    /// that match. Same reasoning as for the top-K threshold in `ReadFromFile`.
     auto is_added_after_format = [&](const String & name)
     {
         return hive_partition_columns_to_read_from_file_path.contains(name) || requested_virtual_columns.contains(name)
-            || columns_added_after_format.contains(name);
+            || columns_added_after_format.contains(name) || hasDefaultOfColumnOrParent(name);
     };
 
     auto reads_added_column = [&](const ActionsDAG::Node * atom)
@@ -1042,7 +1046,7 @@ std::optional<ReadFromFormatInfo> splitLazilyReadColumnsFromFormatInfo(ReadFromF
     for (const auto & column : info.source_header)
         if (!lazy_names.contains(column.name))
             main_source_header.insert(column);
-    main_source_header.insert({std::make_shared<DataTypeUInt64>(), "__global_row_index"});
+    main_source_header.insert({make_intrusive<DataTypeUInt64>(), "__global_row_index"});
 
     Block main_format_header;
     for (const auto & column : info.format_header)

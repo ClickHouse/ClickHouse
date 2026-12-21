@@ -6,7 +6,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 
 #include <base/scope_guard.h>
 
@@ -30,6 +29,7 @@
 #include <Parsers/ParserUnionQueryElement.h>
 #include <Parsers/parseIntervalKind.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <Common/StringUtils.h>
 
 #include <Parsers/ParserSelectWithUnionQuery.h>
@@ -597,6 +597,12 @@ struct Operator
     std::string function_name;
 };
 
+/// The starting part of `?:`, `BETWEEN ... AND` or `NOT BETWEEN ... AND`: only its own closing part completes it.
+static bool isStartingPartOfOperator(OperatorType type)
+{
+    return type == OperatorType::StartIf || type == OperatorType::StartBetween || type == OperatorType::StartNotBetween;
+}
+
 template <typename... Args>
 static boost::intrusive_ptr<ASTFunction> makeASTFunction(Operator & op, Args &&... args)
 {
@@ -760,9 +766,7 @@ public:
             ASTPtr function;
 
             // We should not meet the starting part of the operator while finishing an element
-            if (cur_op.type == OperatorType::StartIf ||
-                cur_op.type == OperatorType::StartBetween ||
-                cur_op.type == OperatorType::StartNotBetween)
+            if (isStartingPartOfOperator(cur_op.type))
                 return false;
 
             if (cur_op.type == OperatorType::FinishIf)
@@ -1166,7 +1170,7 @@ public:
             state = 1;
 
             auto pos_after_bracket = pos;
-            auto old_expected = expected;
+            auto old_expected = expected.save();
 
             ParserKeyword all(Keyword::ALL);
             ParserKeyword distinct(Keyword::DISTINCT);
@@ -1189,7 +1193,7 @@ public:
                 if (pos->type == TokenType::Comma || pos->type == TokenType::ClosingRoundBracket)
                 {
                     pos = pos_after_bracket;
-                    expected = old_expected;
+                    expected.restore(old_expected);
                     has_all = false;
                     has_distinct = false;
                 }
@@ -1250,7 +1254,7 @@ public:
                         return false;
 
                     auto pos_after_bracket = pos;
-                    auto old_expected = expected;
+                    auto old_expected = expected.save();
 
                     ParserKeyword all(Keyword::ALL);
                     ParserKeyword distinct(Keyword::DISTINCT);
@@ -1273,7 +1277,7 @@ public:
                         if (pos->type == TokenType::Comma || pos->type == TokenType::ClosingRoundBracket)
                         {
                             pos = pos_after_bracket;
-                            expected = old_expected;
+                            expected.restore(old_expected);
                             has_distinct = false;
                         }
                     }
@@ -2062,7 +2066,7 @@ public:
 
                 state = 1;
             }
-            else if (ParserKeyword(Keyword::FROM).ignore(pos, expected))
+            else if (action == Action::OPERATOR && ParserKeyword(Keyword::FROM).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2108,7 +2112,7 @@ public:
 
                 state = 2;
             }
-            else if (ParserKeyword(Keyword::FOR).ignore(pos, expected))
+            else if (action == Action::OPERATOR && ParserKeyword(Keyword::FOR).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2190,7 +2194,7 @@ public:
 
                 state = 1;
             }
-            else if (!comma_mode && ParserKeyword(Keyword::PLACING).ignore(pos, expected))
+            else if (!comma_mode && action == Action::OPERATOR && ParserKeyword(Keyword::PLACING).ignore(pos, expected))
             {
                 keyword_mode = true;
                 action = Action::OPERAND;
@@ -2213,7 +2217,7 @@ public:
 
                 state = 2;
             }
-            else if (keyword_mode && ParserKeyword(Keyword::FROM).ignore(pos, expected))
+            else if (keyword_mode && action == Action::OPERATOR && ParserKeyword(Keyword::FROM).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2235,7 +2239,7 @@ public:
 
                 state = 3;
             }
-            else if (keyword_mode && ParserKeyword(Keyword::FOR).ignore(pos, expected))
+            else if (keyword_mode && action == Action::OPERATOR && ParserKeyword(Keyword::FOR).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2309,7 +2313,7 @@ public:
 
                 state = 1;
             }
-            else if (ParserKeyword(Keyword::IN).ignore(pos, expected))
+            else if (action == Action::OPERATOR && ParserKeyword(Keyword::IN).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2831,7 +2835,7 @@ public:
             state = 1;
 
             auto begin = pos;
-            auto init_expected = expected;
+            auto init_expected = expected.save();
             ASTPtr string_literal;
             String literal;
 
@@ -2862,7 +2866,7 @@ public:
                 if (!token_pos.isValid())
                 {
                     pos = begin;
-                    expected = init_expected;
+                    expected.restore(init_expected);
                     return true;
                 }
 
@@ -3685,7 +3689,12 @@ bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & po
                 /// so they count towards the parse depth from push to pop.
                 if (typeid_cast<ArrayLayer *>(layers.back().get()) || typeid_cast<RoundBracketsLayer *>(layers.back().get()))
                     pos.decreaseDepth();
+                const bool finished_keyword_layer
+                    = dynamic_cast<IntervalLayer *>(layers.back().get()) || dynamic_cast<CaseLayer *>(layers.back().get());
                 layers.pop_back();
+                /// A keyword reading's checkpoint is valid only until its layer finishes.
+                if (finished_keyword_layer)
+                    layers.back()->saved_checkpoint.reset();
                 layers.back()->pushOperand(res);
                 continue;
             }
@@ -3957,13 +3966,18 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                     /// General form: lambda `_a -> argument OP _a` wrapped in
                     /// `arrayExists` (for `SOME`) or `arrayAll` (for `ALL`). Walk
                     /// `argument` to find a lambda variable name that does not
-                    /// collide with any identifier it references (otherwise the
-                    /// lambda parameter would shadow that identifier).
+                    /// collide with any identifier it references or alias it defines
+                    /// (otherwise the lambda parameter would shadow the identifier
+                    /// or conflict with the alias).
                     UnorderedSetWithMemoryTracking<String> used_identifiers;
                     std::function<void(const IAST *)> collect_identifiers = [&](const IAST * node)
                     {
                         if (!node)
                             return;
+                        /// The operand can be as deep as a chain of operators in it.
+                        checkStackSize();
+                        if (auto alias = node->tryGetAlias(); !alias.empty())
+                            used_identifiers.insert(alias);
                         if (const auto * ident = node->as<ASTIdentifier>())
                         {
                             /// Record the full name and every part. A compound identifier
@@ -4063,6 +4077,20 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
         return Action::OPERAND;
     }
 
+    const bool is_array_constructor = isArrayConstructorWithKeyword(pos);
+
+    /// A qualified matcher needs a dot after the first identifier, a function name a dot or `(`. A bare word is one
+    /// identifier, so the next token decides, except in `ARRAY[...]`: only the qualified readings highlight its `ARRAY`.
+    bool maybe_qualified = true;
+    bool maybe_function = true;
+    if (pos->type == TokenType::BareWord && !is_array_constructor)
+    {
+        auto next = pos;
+        ++next;
+        maybe_qualified = next->type == TokenType::Dot;
+        maybe_function = maybe_qualified || next->type == TokenType::OpeningRoundBracket;
+    }
+
     if (ParseDateOperatorExpression(pos, tmp, expected) ||
         ParseTimestampOperatorExpression(pos, tmp, expected) ||
         tuple_literal_parser.parse(pos, tmp, expected) ||
@@ -4070,15 +4098,15 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
         number_parser.parse(pos, tmp, expected) ||
         literal_parser.parse(pos, tmp, expected) ||
         asterisk_parser.parse(pos, tmp, expected) ||
-        qualified_asterisk_parser.parse(pos, tmp, expected) ||
+        (maybe_qualified && qualified_asterisk_parser.parse(pos, tmp, expected)) ||
         columns_matcher_parser.parse(pos, tmp, expected) ||
-        qualified_columns_matcher_parser.parse(pos, tmp, expected))
+        (maybe_qualified && qualified_columns_matcher_parser.parse(pos, tmp, expected)))
     {
         layers.back()->pushOperand(std::move(tmp));
     }
     else
     {
-        if (isArrayConstructorWithKeyword(pos))
+        if (is_array_constructor)
         {
             ++pos;
             ++pos;
@@ -4088,7 +4116,7 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
         }
 
         old_pos = pos;
-        if (function_name_parser.parse(pos, tmp, expected) && pos->type == TokenType::OpeningRoundBracket)
+        if (maybe_function && function_name_parser.parse(pos, tmp, expected) && pos->type == TokenType::OpeningRoundBracket)
         {
             ++pos;
             layers.push_back(getFunctionLayer(tmp, layers.front()->is_table_function, isFirstIdentifier(layers)));
@@ -4294,6 +4322,9 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
 
     while (layers.back()->previousPriority() >= op.priority)
     {
+        if (isStartingPartOfOperator(layers.back()->previousType()))
+            return Action::NONE;
+
         ASTPtr function;
         Operator prev_op;
         layers.back()->popOperator(prev_op);

@@ -81,6 +81,8 @@ public:
     virtual void remove(const std::string & path) = 0;
     virtual bool removeIfExists(const std::string & path) = 0;
     [[nodiscard]] virtual bool isReplicated() const = 0;
+    /// Identifies the storage shared by the replicas. Empty for non-replicated storage.
+    [[nodiscard]] virtual String getReplicationID() const { return {}; }
     virtual bool waitUpdate(size_t /* timeout */) { return false; }
     /// Promote the version observed when the update watch was last armed (in `list`) to the
     /// "successfully loaded" version that `waitUpdate` compares against. The caller invokes this only
@@ -243,6 +245,8 @@ public:
     }
 
     bool isReplicated() const override { return true; }
+
+    String getReplicationID() const override { return root_path; }
 
     bool waitUpdate(size_t timeout) override
     {
@@ -572,6 +576,11 @@ bool SQLDefinedHandlersMetadataStorage::isReplicated() const
     return storage->isReplicated();
 }
 
+String SQLDefinedHandlersMetadataStorage::getReplicationID() const
+{
+    return storage->getReplicationID();
+}
+
 void SQLDefinedHandlersMetadataStorage::commitReload() const
 {
     storage->commitReload();
@@ -587,14 +596,14 @@ bool SQLDefinedHandlersMetadataStorage::waitUpdate()
     if (!storage->isReplicated())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Periodic updates are not supported for non-replicated storage");
 
-    const auto & config = Context::getGlobalContextInstance()->getConfigRef();
+    const auto & config = Context::getGlobalContextInstance()->getConfigRefSlow();
     const size_t timeout = config.getUInt(query_rules_storage_config_path + ".update_timeout_ms", 5000);
     return storage->waitUpdate(timeout);
 }
 
 std::unique_ptr<SQLDefinedHandlersMetadataStorage> SQLDefinedHandlersMetadataStorage::create(const ContextPtr & context_)
 {
-    const auto & config = context_->getConfigRef();
+    const auto & config = context_->getConfigRefSlow();
     const auto storage_type = config.getString(query_rules_storage_config_path + ".type", "local");
 
     if (storage_type == "local")

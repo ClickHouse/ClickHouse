@@ -149,16 +149,6 @@ doc_type: 'reference'
 | メタデータログと `write.metadata.previous-versions-max` |  v1 |   ✅  |   ✅  | メタデータログの長さは、テーブルプロパティまたは `iceberg_metadata_previous_versions_max` 設定 (26.12 以降) で制限されます。                                         |
 | 圧縮済みメタデータファイル                                   |  v1 |   ✅  |  ⚠️  | 圧縮済みの `metadata.json` ファイルの読み取りに対応しています。gzip 圧縮したメタデータの書き込みは実験的機能です (`iceberg_metadata_compression_method`) 。                    |
 
-## テーブルのメンテナンス {#maintenance}
-
-| 機能                      |  閲覧 | 書き込み | 注記                                                                                                                                                                                                                                                                                                                    |
-| ----------------------- | :-: | :--: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| スナップショットの期限切れ処理         |  —  |  ⚠️  | 実験的: `allow_expire_snapshots = 1` を設定したうえで `ALTER TABLE ... EXECUTE expire_snapshots(...)` を使用します。ブランチとタグの保持期間、および `history.expire.*` テーブルプロパティが考慮されます。[スナップショットの期限切れ処理](/ja/reference/functions/table-functions/iceberg#iceberg-expire-snapshots) を参照してください。                                                            |
-| 孤立ファイルの削除               |  —  |  ⚠️  | 実験的: `allow_iceberg_remove_orphan_files = 1` を設定したうえで `ALTER TABLE ... EXECUTE remove_orphan_files(...)` を使用します。[孤立ファイルの削除](/ja/reference/functions/table-functions/iceberg#iceberg-remove-orphan-files) を参照してください。                                                                                                      |
-| マニフェストの書き換え             |  —  |  ⚠️  | 実験的: `allow_experimental_iceberg_compaction = 1` を設定したうえで `OPTIMIZE TABLE ... MANIFEST` を使用します。バージョン 2 のテーブルが対象です。[マニフェストファイルのコンパクション](/ja/reference/engines/table-engines/integrations/iceberg#manifest-compaction) を参照してください。                                                                                          |
-| データファイルの書き換え (コンパクション)  |  —  |  ⚠️  | 実験的: `allow_experimental_iceberg_compaction = 1` を設定して `OPTIMIZE TABLE` を実行すると、position delete がデータファイルに適用されます。バージョン 2 のテーブルが対象で、カタログ内のテーブルでは利用できません。[コンパクション](/ja/reference/functions/table-functions/iceberg#iceberg-writes-compaction) を参照してください。                                                                     |
-| テーブルプロパティ               |  ⚠️ |   ❌  | ClickHouse は `history.expire.*`、`write.data.path`、`write.metadata.previous-versions-max`、`write.metadata.compression-codec` を考慮しますが、Icebergテーブルのプロパティを変更することはありません。`write.target-file-size-bytes`、`write.parquet.compression-codec`、`write.metadata.metrics.*`、`write.metadata.delete-after-commit.enabled` は考慮されません。 |
-
 ## 統計情報とクエリ最適化 {#statistics}
 
 | 機能                                         |  仕様 | 閲覧 | 書き込み | 備考                                                                                                                                                                                                                                         |
@@ -223,16 +213,3 @@ doc_type: 'reference'
 | 参照されているスナップショットのみの読み込み          |    ✅   | データベース設定 `snapshot_loading_mode = 'refs'` (26.11 以降) 。                     |
 | リモート署名、テーブル登録、認証情報リフレッシュエンドポイント |    ❌   |                                                                            |
 | `rest` カタログ種別での AWS SigV4       |    ❌   | SigV4 は `s3tables` カタログ種別で使用されます。                                          |
-
-### 組み込みの Iceberg REST カタログサーバー {#rest-catalog-server}
-
-ClickHouse 自体を、Spark、Trino、PyIceberg などの他のエンジン向けの Iceberg REST カタログとして機能させることができます。これは実験的機能で、サーバー設定 `enable_iceberg_rest_catalog` と、設定キー `iceberg_rest_catalog.port` または `iceberg_rest_catalog.secure_port` によって有効化します (26.10 以降)。
-
-| 機能                                | サポート済み | 注記                                                     |
-| --------------------------------- | :----: | ------------------------------------------------------ |
-| 設定、名前空間、名前空間プロパティ                 |    ✅   | 一覧表示、作成、読み込み、プロパティの更新、空の名前空間の削除 (削除は 26.12 以降)。        |
-| テーブル                              |    ✅   | 一覧表示、作成 (ステージングによる作成を含む)、読み込み、コミット、リネーム、削除 (26.11 以降)。 |
-| 複数テーブルのコミット                       |    ✅   | 26.11 以降。                                              |
-| ウェアハウス                            |    ✅   | 26.11 以降。                                              |
-| コミット時のスキーマおよびパーティション spec の進化     |    ❌   |                                                        |
-| テーブルの登録、認証情報の発行、リモート署名、スキャン計画、ビュー |    ❌   |                                                        |

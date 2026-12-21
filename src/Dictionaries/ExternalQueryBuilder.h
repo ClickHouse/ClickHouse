@@ -62,6 +62,7 @@ struct ExternalQueryBuilder
         AND_OR_CHAIN,
         IN_WITH_TUPLES,
         CASSANDRA_SEPARATE_PARTITION_KEY,
+        CLICKHOUSE_IN_WITH_TUPLES,
     };
 
     [[nodiscard]] std::string composeLoadKeysQuery(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows, LoadKeysMethod method, size_t partition_key_prefix = 0) const;
