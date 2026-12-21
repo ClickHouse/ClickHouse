@@ -1,7 +1,6 @@
 #pragma once
 
 #include <memory>
-#include <ostream>
 #include <Client/AI/AIAgentDisplay.h>
 #include <Client/AI/AIAgentTools.h>
 #include <Client/AI/AIAgentTransport.h>
@@ -23,8 +22,9 @@ public:
         std::unique_ptr<IAIAgentTransport> transport_,
         const AIAgentHooks & hooks_,
         std::shared_ptr<QueryContextBuffer> query_context_,
-        std::ostream & output_stream,
-        bool use_colors);
+        WriteBuffer & output_stream,
+        bool use_colors,
+        int terminal_fd);
 
     /// Run one turn of the conversation. `about_query_seqno` is the sequence number of the entry
     /// of the recent queries (see `QueryContextBuffer`) that the question is about, when it is
