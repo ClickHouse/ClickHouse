@@ -106,20 +106,20 @@ public:
         const String & error_message = {},
         UInt64 finish_time_us = now())
     {
-        if (openOperation() != operation) [[unlikely]]
+        if (currentOperation() != operation) [[unlikely]]
         {
             onFinalizeNotOpen(operation);
             return;
         }
 
-        const UInt64 start_time_us = openStartTimeUs();
-        open_operation_and_start_time = KeeperSpan::Count;
+        const UInt64 start_time_us = currentStartTimeUs();
+        current_operation_and_start_time = KeeperSpan::Count;
         observe(operation, start_time_us, finish_time_us);
 
-        if (!open_span)
+        if (!current_span)
             return;
 
-        finalizeSpan(open_span, make_attributes(), status, error_message, finish_time_us);
+        finalizeSpan(current_span, make_attributes(), status, error_message, finish_time_us);
     }
 
 private:
@@ -149,16 +149,16 @@ private:
 
     static_assert(KeeperSpan::Count < 256);
 
-    [[nodiscard]] KeeperSpan::Operation openOperation() const
+    [[nodiscard]] KeeperSpan::Operation currentOperation() const
     {
-        return static_cast<KeeperSpan::Operation>(open_operation_and_start_time & 0xFF);
+        return static_cast<KeeperSpan::Operation>(current_operation_and_start_time & 0xFF);
     }
 
-    [[nodiscard]] UInt64 openStartTimeUs() const { return open_operation_and_start_time >> 8; }
+    [[nodiscard]] UInt64 currentStartTimeUs() const { return current_operation_and_start_time >> 8; }
 
-    /// The open operation (`KeeperSpan::Count` if none) in the low 8 bits, its start time in microseconds in the others.
-    UInt64 open_operation_and_start_time = KeeperSpan::Count;
-    std::unique_ptr<OpenTelemetry::Span> open_span;
+    /// The current operation (`KeeperSpan::Count` if none) in the low 8 bits, its start time in microseconds in the others.
+    UInt64 current_operation_and_start_time = KeeperSpan::Count;
+    std::unique_ptr<OpenTelemetry::Span> current_span;
 };
 
 }

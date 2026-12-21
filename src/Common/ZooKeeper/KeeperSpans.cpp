@@ -43,15 +43,15 @@ void ZooKeeperOpentelemetrySpans::maybeInitialize(
     UInt64 start_time_us)
 {
     chassert(start_time_us < (1ULL << 56));
-    open_operation_and_start_time = (start_time_us << 8) | operation;
+    current_operation_and_start_time = (start_time_us << 8) | operation;
 
     if (!parent_context)
     {
-        open_span.reset();
+        current_span.reset();
         return;
     }
 
-    open_span = makeSpan(operation, *parent_context, start_time_us);
+    current_span = makeSpan(operation, *parent_context, start_time_us);
 }
 
 void ZooKeeperOpentelemetrySpans::onFinalizeNotOpen([[maybe_unused]] KeeperSpan::Operation operation)

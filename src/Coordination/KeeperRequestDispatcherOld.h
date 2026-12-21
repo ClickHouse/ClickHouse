@@ -85,6 +85,9 @@ private:
     /// Returns true if response was successfully sent to client, false if session doesn't exist on this node.
     bool setResponse(int64_t session_id, const Coordination::ZooKeeperResponsePtr & response, Coordination::ZooKeeperRequestPtr request = nullptr);
 
+    /// The session's response callback, empty if the session doesn't exist on this node. A `Close` response unregisters the session.
+    ZooKeeperResponseCallback takeResponseCallback(int64_t session_id, const Coordination::ZooKeeperResponsePtr & response);
+
     /// Add error responses for requests to responses queue.
     /// Clears requests.
     /// If may_have_dependent_reads is true, also looks at read_request_queue and adds error

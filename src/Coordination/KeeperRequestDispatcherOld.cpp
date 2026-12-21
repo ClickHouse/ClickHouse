@@ -633,29 +633,31 @@ void KeeperRequestDispatcherOld::responseThread()
 
             const UInt64 dequeue_time_us = ZooKeeperOpentelemetrySpans::now();
 
-            /// Before `setResponse`: the session callback starts the request's `SendResponse` operation and hands its spans
-            /// to the handler thread.
-            if (response_for_session.request)
-            {
-                response_for_session.request->spans.maybeFinalize(
-                    KeeperSpan::DispatcherResponsesQueue,
-                    [&]
-                    {
-                        return std::vector<OpenTelemetry::SpanAttribute>{
-                            {"keeper.operation", Coordination::opNumToString(response_for_session.request->getOpNum())},
-                            {"keeper.session_id", response_for_session.session_id},
-                            {"keeper.xid", response_for_session.request->xid},
-                            {"keeper.dispatcher.responses_queue.size", responses_queue.size()},
-                        };
-                    },
-                    OpenTelemetry::SpanStatus::OK,
-                    "",
-                    dequeue_time_us);
-            }
-
             try
             {
-                setResponse(response_for_session.session_id, response_for_session.response, response_for_session.request);
+                if (auto callback = takeResponseCallback(response_for_session.session_id, response_for_session.response))
+                {
+                    /// Before the callback: it starts the request's `SendResponse` operation and hands its spans to the handler thread.
+                    if (response_for_session.request)
+                    {
+                        response_for_session.request->spans.maybeFinalize(
+                            KeeperSpan::DispatcherResponsesQueue,
+                            [&]
+                            {
+                                return std::vector<OpenTelemetry::SpanAttribute>{
+                                    {"keeper.operation", Coordination::opNumToString(response_for_session.request->getOpNum())},
+                                    {"keeper.session_id", response_for_session.session_id},
+                                    {"keeper.xid", response_for_session.request->xid},
+                                    {"keeper.dispatcher.responses_queue.size", responses_queue.size()},
+                                };
+                            },
+                            OpenTelemetry::SpanStatus::OK,
+                            "",
+                            dequeue_time_us);
+                    }
+
+                    callback(response_for_session.response, response_for_session.request);
+                }
             }
             catch (...)
             {
@@ -666,6 +668,16 @@ void KeeperRequestDispatcherOld::responseThread()
 }
 
 bool KeeperRequestDispatcherOld::setResponse(int64_t session_id, const Coordination::ZooKeeperResponsePtr & response, Coordination::ZooKeeperRequestPtr request)
+{
+    auto callback = takeResponseCallback(session_id, response);
+    if (!callback)
+        return false;
+
+    callback(response, request);
+    return true;
+}
+
+ZooKeeperResponseCallback KeeperRequestDispatcherOld::takeResponseCallback(int64_t session_id, const Coordination::ZooKeeperResponsePtr & response)
 {
     /// Extract callback under lock, invoke outside to avoid serializing callback
     /// latency under session_to_response_callback_mutex. This is safe because:
@@ -686,7 +698,7 @@ bool KeeperRequestDispatcherOld::setResponse(int64_t session_id, const Coordinat
 
         /// Session was disconnected, just skip this response
         if (session_response_callback == session_to_response_callback.end())
-            return false;
+            return {};
 
         /// Session closed, no more writes — use move to avoid std::function copy overhead
         if (response->xid != Coordination::WATCH_XID && response->getOpNum() == Coordination::OpNum::Close)
@@ -703,8 +715,7 @@ bool KeeperRequestDispatcherOld::setResponse(int64_t session_id, const Coordinat
         }
     }
 
-    callback(response, request);
-    return true;
+    return callback;
 }
 
 bool KeeperRequestDispatcherOld::putRequest(const Coordination::ZooKeeperRequestPtr & request, int64_t session_id, bool use_xid_64)
