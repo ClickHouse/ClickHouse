@@ -57,6 +57,13 @@ ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none -q "RENAME TABLE ${db}.v
 create_view v1 2>&1 | grep -o -m1 'REPLICA_ALREADY_EXISTS'
 show_znodes
 
+echo "-- another replica name cannot join the coordination of the renamed view"
+${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none -q "
+    CREATE MATERIALIZED VIEW ${db}.v4
+    REFRESH EVERY 1 YEAR SETTINGS refresh_coordination_jitter_ms = 0, keeper_path = '${root}/${db}/v1', replica_name = 'other'
+    APPEND TO ${db}.tgt EMPTY AS SELECT 1 AS i" 2>&1 | grep -o -m1 'REPLICA_ALREADY_EXISTS'
+${CLICKHOUSE_CLIENT} -q "SELECT arrayStringConcat(groupArray(replaceAll(name, getMacro('replica'), '<replica>')), ' ') FROM (SELECT name FROM system.zookeeper WHERE path = '${root}/${db}/v1/replicas' ORDER BY name)"
+
 echo "-- MODIFY REFRESH keeps keeper_path and replica_name, and cannot change them"
 ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none -q "ALTER TABLE ${db}.v1_old MODIFY REFRESH EVERY 2 YEAR SETTINGS refresh_coordination_jitter_ms = 0, refresh_retries = 1 APPEND"
 show_refresh v1_old

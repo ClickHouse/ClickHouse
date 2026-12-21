@@ -3758,7 +3758,7 @@ The coordination is done through Keeper. The znode path is determined by [defaul
 
 Since version 27.1, if `default_replica_path` or `default_replica_name` contains `{database}` or `{table}`, `CREATE` stores the expanded value in the view definition. It is stored as the refresh setting `keeper_path` or `replica_name`, so `RENAME` does not move the view to another znode.
 
-A `CREATE` whose replica znode exists and belongs to another view fails with `REPLICA_ALREADY_EXISTS`. To reuse the name of a dropped view, drop it with `DROP ... SYNC`. To create another view from the output of `SHOW CREATE`, remove these two settings.
+A `CREATE` fails with `REPLICA_ALREADY_EXISTS` if its replica znode, or another replica znode of the same coordination znode, belongs to another view. To reuse the name of a dropped view, drop it with `DROP ... SYNC`. To create another view from the output of `SHOW CREATE`, remove these two settings.
 
 ### Refresh Dependencies {#refresh-dependencies}
 
@@ -3858,7 +3858,7 @@ Available refresh settings:
 * `all_replicas` - In a [Replicated database](/reference/engines/database-engines/replicated) with `APPEND`, controls whether all replicas refresh independently or only one replica refreshes at each scheduled time. Cannot be changed after the view is created. Default: `false`.
 * `refresh_coordination_jitter_ms` - If refreshes are coordinated across replicas, each replica waits a random delay of up to this long before starting a due refresh, so that refreshes are spread across replicas even without `RANDOMIZE FOR`. The delay is not reflected in `next_refresh_time`. 0 disables the delay. Default: 1000 ms.
 * `allow_refresh` - Whether this replica starts refreshes. If `false`, the replica does not start new refreshes, a refresh that is already running finishes, and [`system.view_refreshes`](/reference/system-tables/view_refreshes) shows the status `RefreshNotAllowed`. In ClickHouse Cloud it can be changed for one service with [`MODIFY SETTING ... ON LOCAL GROUP`](/reference/statements/alter/setting#on-local-group), for example to refresh a view only on one service of a warehouse. Default: `true`.
-* `keeper_path` - Since version 27.1. The Keeper path of the refresh coordination in a Replicated database. Empty means [default_replica_path](/reference/settings/server-settings/settings/default-replica#default_replica_path). `CREATE` sets it if `default_replica_path` contains `{database}` or `{table}`. Cannot be changed after the view is created. Default: empty.
+* `keeper_path` - Since version 27.1. The Keeper path of the refresh coordination in a Replicated database. Empty means [default_replica_path](/reference/settings/server-settings/settings/default-replica#default_replica_path). If the database has several shards, keep `{shard}` in it, so that each shard coordinates separately. `CREATE` sets it if `default_replica_path` contains `{database}` or `{table}`. Cannot be changed after the view is created. Default: empty.
 * `replica_name` - Since version 27.1. The replica name of the refresh coordination. Empty means `default_replica_name`. `CREATE` sets it if `default_replica_name` contains `{database}` or `{table}`. Keep `{replica}` in it, so that each replica has its own name. Cannot be changed after the view is created. Default: empty.
 
 ### Changing Refresh Parameters {#changing-refresh-parameters}

@@ -259,6 +259,7 @@ RefreshTask::RefreshTask(
             stored_replica_name.empty() ? server_settings[ServerSetting::default_replica_name].value : stored_replica_name, info);
         coordination.replica_owner = toString(view->getStorageID().uuid);
 
+        auto attempted = CoordinationState::CreatedZnodes::None;
         try
         {
             auto zookeeper = context->getZooKeeper();
@@ -283,7 +284,8 @@ RefreshTask::RefreshTask(
                 return;
             }
 
-            auto created = createCoordinationZnodesIfNeeded(*zookeeper, coordination.root_znode.toString(), is_restore_from_backup, attach, fresh_definition);
+            auto created = createCoordinationZnodesIfNeeded(
+                *zookeeper, coordination.root_znode.toString(), is_restore_from_backup, attach, fresh_definition, attempted);
             if (fresh_definition && !attach)
                 coordination.created_by_unstarted_view = created;
         }
@@ -291,7 +293,12 @@ RefreshTask::RefreshTask(
         {
             /// Server startup must not depend on Keeper being reachable; `doScheduling` retries.
             if (!attach || is_restore_from_backup || !Coordination::isHardwareError(e.code))
+            {
+                /// After a timeout, the multi request may have created its znodes.
+                if (fresh_definition && !attach)
+                    removeZnodesOfUnstartedView(context, attempted);
                 throw;
+            }
             LOG_WARNING(getLogger(), "Keeper is unavailable, will set up refresh coordination when it is reachable: {}", e.message());
             coordination.znodes_setup_pending = true;
         }
@@ -319,7 +326,8 @@ void RefreshTask::markCoordinationUnavailable()
 }
 
 RefreshTask::CoordinationState::CreatedZnodes RefreshTask::createCoordinationZnodesIfNeeded(
-    zkutil::ZooKeeper & zookeeper, const String & root_znode_data, bool is_restore_from_backup, bool attach, bool fresh_definition) const
+    zkutil::ZooKeeper & zookeeper, const String & root_znode_data, bool is_restore_from_backup, bool attach, bool fresh_definition,
+    CoordinationState::CreatedZnodes & attempted) const
 {
     String replica_path = coordination.path + "/replicas/" + coordination.replica_name;
     String existing_owner;
@@ -342,6 +350,23 @@ RefreshTask::CoordinationState::CreatedZnodes RefreshTask::createCoordinationZno
     /// currently both DatabaseReplicated and DatabaseShared seem to require this behavior.
     zookeeper.createAncestors(coordination.path);
     bool root_existed = zookeeper.exists(coordination.path);
+    if (fresh_definition && !attach && root_existed)
+    {
+        /// A new view never joins the coordination of another view: every replica znode of the root must be ours.
+        Strings replicas;
+        zookeeper.tryGetChildren(coordination.path + "/replicas", replicas);
+        for (const auto & replica : replicas)
+        {
+            String owner;
+            if (zookeeper.tryGet(coordination.path + "/replicas/" + replica, owner) && owner != coordination.replica_owner)
+                throw Exception(ErrorCodes::REPLICA_ALREADY_EXISTS,
+                    "Cannot create refreshable materialized view {}: its refresh coordination znode {} is used by {} (replica {}). "
+                    "Use another name or another `keeper_path` in the refresh settings, or remove the znode if no view uses it",
+                    view->getStorageID().getNameForLogs(), coordination.path,
+                    owner.empty() ? "a view created by an older version" : fmt::format("the view with UUID {}", owner), replica);
+        }
+    }
+
     Coordination::Requests ops;
     ops.emplace_back(zkutil::makeCreateRequest(coordination.path, root_znode_data, zkutil::CreateMode::Persistent, /*ignore_if_exists*/ true));
     ops.emplace_back(zkutil::makeCreateRequest(coordination.path + "/replicas", "", zkutil::CreateMode::Persistent, true));
@@ -362,8 +387,9 @@ RefreshTask::CoordinationState::CreatedZnodes RefreshTask::createCoordinationZno
     if (is_restore_from_backup)
         ops.emplace_back(zkutil::makeCreateRequest(coordination.path + "/paused", "restored from backup", zkutil::CreateMode::Persistent, /*ignore_if_exists*/ true));
 
+    attempted = root_existed ? CoordinationState::CreatedZnodes::Replica : CoordinationState::CreatedZnodes::ReplicaAndRoot;
     zookeeper.multi(ops);
-    return root_existed ? CoordinationState::CreatedZnodes::Replica : CoordinationState::CreatedZnodes::ReplicaAndRoot;
+    return attempted;
 }
 
 void RefreshTask::createLogger(const StorageID & storage_id)
@@ -394,16 +420,24 @@ OwnedRefreshTask RefreshTask::create(
 
     auto task = std::make_shared<RefreshTask>(view, context, strategy, std::move(settings_overrides), std::move(deps), attach, fresh_definition, coordinated, empty, start_paused, is_restore_from_backup);
 
-    task->scheduling_task = context->getSchedulePool()->createTask(view->getStorageID(), "RefreshSched",
-        [self = task.get()] { self->doScheduling(/*is_shutdown=*/ false); });
-    task->execution_task = context->getSchedulePool()->createTask(view->getStorageID(), "RefreshExec",
-        [self = task.get()] { self->executeRefresh(); });
-
-    task->watch_callback = std::make_shared<Coordination::WatchCallback>([w = task->coordination.watches, task_waker = task->scheduling_task->getWatchCallback()](const Coordination::WatchResponse & response)
+    try
     {
-        w->should_reread_znodes.store(true);
-        (*task_waker)(response);
-    });
+        task->scheduling_task = context->getSchedulePool()->createTask(view->getStorageID(), "RefreshSched",
+            [self = task.get()] { self->doScheduling(/*is_shutdown=*/ false); });
+        task->execution_task = context->getSchedulePool()->createTask(view->getStorageID(), "RefreshExec",
+            [self = task.get()] { self->executeRefresh(); });
+
+        task->watch_callback = std::make_shared<Coordination::WatchCallback>([w = task->coordination.watches, task_waker = task->scheduling_task->getWatchCallback()](const Coordination::WatchResponse & response)
+        {
+            w->should_reread_znodes.store(true);
+            (*task_waker)(response);
+        });
+    }
+    catch (...)
+    {
+        task->removeZnodesOfUnstartedView(context, std::exchange(task->coordination.created_by_unstarted_view, CoordinationState::CreatedZnodes::None));
+        throw;
+    }
 
     return OwnedRefreshTask(task);
 }
@@ -616,20 +650,8 @@ void RefreshTask::shutdown()
 
     /// The CREATE or RESTORE failed after the znodes were created: remove them, so that a retry neither is refused
     /// nor gets the refresh state of this attempt.
-    if (context && created_znodes != CoordinationState::CreatedZnodes::None)
-    {
-        try
-        {
-            if (created_znodes == CoordinationState::CreatedZnodes::ReplicaAndRoot)
-                drop(context, /*is_shared_db=*/ false);
-            else
-                context->getZooKeeper()->tryRemove(coordination.path + "/replicas/" + coordination.replica_name);
-        }
-        catch (...)
-        {
-            tryLogCurrentException(getLogger(), "Failed to remove the coordination znodes of a view that was not created");
-        }
-    }
+    if (context)
+        removeZnodesOfUnstartedView(context, created_znodes);
 
     /// Wake up any threads blocked in wait(), so they can see !view and throw TABLE_IS_DROPPED.
     /// Without this, wait() would block forever after deactivate() prevents the background task
@@ -656,29 +678,59 @@ void RefreshTask::drop(ContextPtr context, bool is_shared_db)
     if (is_shared_db)
         return;
 
+    removeCoordinationRootIfUnused(*zookeeper);
+}
+
+void RefreshTask::removeCoordinationRootIfUnused(zkutil::ZooKeeper & zookeeper)
+{
     /// If no replicas left, remove the coordination znode.
     Coordination::Requests ops;
     ops.emplace_back(zkutil::makeRemoveRequest(coordination.path + "/replicas", -1));
     String paused_path = coordination.path + "/paused";
-    if (zookeeper->exists(paused_path))
+    if (zookeeper.exists(paused_path))
         ops.emplace_back(zkutil::makeRemoveRequest(paused_path, -1));
     String running_path = coordination.path + "/running";
-    if (zookeeper->exists(running_path))
+    if (zookeeper.exists(running_path))
     {
         /// shutdown() was supposed to delete it.
         LOG_ERROR(getLogger(), "Unexpected 'running' znode when dropping refreshable materialized view.");
         ops.emplace_back(zkutil::makeRemoveRequest(running_path, -1));
     }
     Strings children;
-    zookeeper->tryGetChildren(coordination.path, children);
+    zookeeper.tryGetChildren(coordination.path, children);
     for (const String & child : children)
         if (child.starts_with(request_znode_prefix))
             ops.emplace_back(zkutil::makeRemoveRequest(coordination.path + "/" + child, -1));
     ops.emplace_back(zkutil::makeRemoveRequest(coordination.path, -1));
     Coordination::Responses responses;
-    auto code = zookeeper->tryMulti(ops, responses);
+    auto code = zookeeper.tryMulti(ops, responses);
     if (responses[0]->error != Coordination::Error::ZNOTEMPTY && responses[0]->error != Coordination::Error::ZNONODE)
         zkutil::KeeperMultiException::check(code, ops, responses);
+}
+
+void RefreshTask::removeZnodesOfUnstartedView(const ContextPtr & context, CoordinationState::CreatedZnodes created)
+{
+    try
+    {
+        if (created == CoordinationState::CreatedZnodes::None)
+            return;
+
+        auto component_guard = Coordination::setCurrentComponent("RefreshTask::removeZnodesOfUnstartedView");
+        /// Not the caller's session: `getZooKeeper` reconnects if the one that failed has expired.
+        auto zookeeper = context->getZooKeeper();
+        String replica_path = coordination.path + "/replicas/" + coordination.replica_name;
+        String owner;
+        Coordination::Stat stat;
+        if (zookeeper->tryGet(replica_path, owner, &stat) && owner == coordination.replica_owner)
+            zookeeper->tryRemove(replica_path, stat.version);
+
+        if (created == CoordinationState::CreatedZnodes::ReplicaAndRoot)
+            removeCoordinationRootIfUnused(*zookeeper);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(getLogger(), "Failed to remove the coordination znodes of a view that was not created");
+    }
 }
 
 void RefreshTask::rename(StorageID new_id, StorageID new_inner_table_id)
@@ -1372,7 +1424,9 @@ void RefreshTask::doScheduling(bool is_shutdown)
             {
                 String root_znode_data = coordination.root_znode.toString();
                 lock.unlock();
-                createCoordinationZnodesIfNeeded(*zookeeper, root_znode_data, /*is_restore_from_backup=*/ false, /*attach=*/ true, /*fresh_definition=*/ false);
+                auto attempted = CoordinationState::CreatedZnodes::None;
+                createCoordinationZnodesIfNeeded(
+                    *zookeeper, root_znode_data, /*is_restore_from_backup=*/ false, /*attach=*/ true, /*fresh_definition=*/ false, attempted);
                 lock.lock();
                 coordination.znodes_setup_pending = false;
             }

@@ -540,9 +540,17 @@ private:
     void markCoordinationUnavailable();
 
     /// Creates the coordination znodes of this replica unless its replica znode exists, and returns what it created.
-    /// With `fresh_definition && !attach`, an existing replica znode of another view (another owner, or none) is refused.
+    /// With `fresh_definition && !attach`, a replica znode of the root that another view created (another owner, or
+    /// none) is refused. `attempted` is set to what the final multi request creates, before it is sent.
     CoordinationState::CreatedZnodes createCoordinationZnodesIfNeeded(
-        zkutil::ZooKeeper & zookeeper, const String & root_znode_data, bool is_restore_from_backup, bool attach, bool fresh_definition) const;
+        zkutil::ZooKeeper & zookeeper, const String & root_znode_data, bool is_restore_from_backup, bool attach, bool fresh_definition,
+        CoordinationState::CreatedZnodes & attempted) const;
+
+    /// Best effort, never throws: removes the znodes `created` of a view whose CREATE or RESTORE failed. The replica
+    /// znode is removed only if it is ours.
+    void removeZnodesOfUnstartedView(const ContextPtr & context, CoordinationState::CreatedZnodes created);
+    /// Removes the coordination znode if it has no replica znodes left.
+    void removeCoordinationRootIfUnused(zkutil::ZooKeeper & zookeeper);
 
     /// Children of the coordination znode, one per replica with a pending `SYSTEM REFRESH VIEW`, see `run`.
     static constexpr std::string_view request_znode_prefix = "requested-";
