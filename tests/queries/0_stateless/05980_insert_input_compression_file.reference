@@ -1,0 +1,9 @@
+COMPRESSION 'auto'
+1,"a"
+2,"b"
+COMPRESSION 'AUTO'
+1,"a"
+2,"b"
+COMPRESSION 'gzip'
+1,"a"
+2,"b"
