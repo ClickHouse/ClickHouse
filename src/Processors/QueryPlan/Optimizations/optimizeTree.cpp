@@ -479,8 +479,10 @@ void optimizeTreeSecondPass(
     if (join_runtime_filters_were_added || predicates_were_propagated)
     {
         rerun_filter_push_down(/*rewrite_regardless_of_settings=*/join_runtime_filters_were_added);
+        if (join_runtime_filters_were_added)
+            traverseQueryPlan(stack, root, [](auto & frame_node) { markRuntimeFiltersCheckingProbedRows(frame_node); });
 
-        /// After the __applyFilter conjuncts settled, register them on the reading steps
+        /// After the `__applyFilter` conjuncts settled, register them on the reading steps
         /// (both the read-time index analysis and seal-gated reading consume them).
         if (join_runtime_filters_were_added
             && (optimization_settings.enable_join_runtime_filters_index_analysis
@@ -760,6 +762,12 @@ void optimizeTreeSecondPass(
     traverseQueryPlan(stack, root,
         [&](auto & frame_node)
         {
+            /// The steps below are visited after it, and the optimizations of the steps above do not look through `Window`.
+            /// The expressions are computed above the window sorting, which `optimizeReadInOrder` and
+            /// `optimizeWindowPerPartition` start from, so the shape of the plan they see stays the same.
+            if (optimization_settings.push_down_expressions_below_window && !make_distributed_plan)
+                tryPushDownExpressionsBelowWindow(frame_node, nodes, extra_settings);
+
             /// After the normal projections are chosen, except for parallel replicas (see `optimizeAggregationInOrder`).
             if (optimization_settings.aggregation_in_order && !optimization_settings.make_distributed_plan)
                 optimizeAggregationInOrder(frame_node, nodes, optimization_settings, /*before_projections=*/false);
