@@ -132,7 +132,7 @@ public:
     }
 
     /// Returns a symbol by a reference to it.
-    std::string_view getSymbol(UInt32 ref) const
+    [[nodiscard]] std::string_view getSymbol(UInt32 ref) const
     {
         if (ref >= static_cast<UInt32>(symbols.size()))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
