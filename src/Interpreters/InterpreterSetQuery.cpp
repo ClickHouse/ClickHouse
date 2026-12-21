@@ -404,6 +404,7 @@ void InterpreterSetQuery::applySettingsFromQuery(const ASTPtr & ast, ContextMuta
             CoreSettingsFromQuery core = (backup_query->kind == ASTBackupQuery::Kind::BACKUP)
                 ? BackupSettings::extractCoreSettingsFromQuery(*backup_query)
                 : RestoreSettings::extractCoreSettingsFromQuery(*backup_query);
+            replaceQueryParametersInSettingsChanges(core.changes, context_->getQueryParameters());
 
             /// Both carriers are checked before either is applied, so a violation leaves the statement without
             /// effect.
