@@ -930,7 +930,7 @@ CSN TransactionLog::readLogForward(const zkutil::ZooKeeperPtr & zookeeper, CSN f
     while (true)
     {
         if (stop_flag.load())
-            return next;
+            throw Exception(ErrorCodes::ABORTED, "The server is shutting down");
         CurrentThread::checkIfNotCancelled();
 
         std::vector<std::string> paths;
@@ -1237,8 +1237,6 @@ CSN TransactionLog::resolveGapCSNFromKeeper(const GetZooKeeper & get_zookeeper, 
         Strings names;
         Strings data;
         readLogForward(zk, snapshot + 1, names, data);
-        if (stop_flag.load())
-            throw Exception(ErrorCodes::ABORTED, "The server is shutting down");
         [[maybe_unused]] const auto log_synced = log_sync.get();
 
         result = Tx::UnknownCSN;

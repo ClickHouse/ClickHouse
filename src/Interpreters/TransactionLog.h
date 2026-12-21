@@ -120,7 +120,7 @@ private:
     /// Set `TransactionLogEntries` from `tid_to_csn`, without listing `/log`.
     void updateLogEntriesMetric() const;
     /// Read `csn-<from>`, `csn-<from + 1>`, ... until the first missing one, and return it. Relies on Keeper
-    /// numbering `/log` children without gaps. Returns early on shutdown.
+    /// numbering `/log` children without gaps. Throws on shutdown.
     CSN readLogForward(const zkutil::ZooKeeperPtr & zookeeper, CSN from, Strings & names, Strings & data) const;
     std::optional<CSN> loadEntries(const zkutil::ZooKeeperPtr & zookeeper, Strings::const_iterator beg, Strings::const_iterator end);
     std::optional<CSN> processCSNLogs(const Strings & names, const Strings & data);
