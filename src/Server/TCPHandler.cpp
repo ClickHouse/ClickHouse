@@ -3075,7 +3075,9 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
 
     state->query_context->addQueryParameters(passed_params);
 
-    state->allow_partial_result_on_first_cancel = state->query_context->getSettingsRef()[Setting::partial_result_on_first_cancel];
+    /// `processCancel` reads the setting from the context, which also gets the `SETTINGS` clause of the query. This only
+    /// turns it off for a phase that has no partial result.
+    state->allow_partial_result_on_first_cancel = true;
 
     /// For testing hedged requests
     if (unlikely(sleep_after_receiving_query.totalMilliseconds()))
@@ -3208,7 +3210,7 @@ bool TCPHandler::skipDataPacket(QueryState & state)
     std::shared_ptr<ReadBuffer> maybe_compressed_in;
     if (state.compression == Protocol::Compression::Enable)
     {
-        auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+        auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ !is_interserver_authenticated);
         /// For every query kind: `query_kind` is declared by the client.
         if (!state.query_context->getSettingsRef()[Setting::allow_experimental_codecs_in_received_data])
             compressed_in->refuseGatedCodecs();
@@ -3239,7 +3241,7 @@ void TCPHandler::initBlockInput(QueryState & state)
 
         if (state.compression == Protocol::Compression::Enable)
         {
-            auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
+            auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /* allow_different_codecs */ true, /* external_data */ !is_interserver_authenticated);
             /// For every query kind: `query_kind` is declared by the client. Other servers send only generally available codecs.
             if (!state.query_context->getSettingsRef()[Setting::allow_experimental_codecs_in_received_data])
                 compressed_in->refuseGatedCodecs();
@@ -3359,7 +3361,9 @@ void TCPHandler::checkIfQueryCanceled(QueryState & state)
 
 void TCPHandler::processCancel(QueryState & state)
 {
-    if (state.allow_partial_result_on_first_cancel && !state.stop_read_return_partial_result)
+    /// The context has the `SETTINGS` clause of the query once it is parsed, which is before the planning that can be canceled.
+    if (state.allow_partial_result_on_first_cancel && !state.stop_read_return_partial_result
+        && state.query_context && state.query_context->getSettingsRef()[Setting::partial_result_on_first_cancel])
     {
         state.stop_read_return_partial_result = true;
         LOG_INFO(log, "Received 'Cancel' packet from the client, returning partial result.");
