@@ -266,13 +266,14 @@ struct MatchImpl
     }
 
 #ifndef NDEBUG
-    /// Assert that a matcher used instead of RE2 (the JIT, the ordered literals of LIKE) agrees with RE2 for every row. Debug builds only.
+    /// Assert that a matcher used instead of RE2 (the JIT, the ordered literals of LIKE) agrees with RE2. Debug builds only.
     static void verifyMatchAgainstRE2(
         ColumnString::CharsView haystack_data,
         ColumnString::OffsetsView haystack_offsets,
         const String & needle,
         PaddedSpan<const UInt8> res,
-        size_t input_rows_count)
+        size_t input_rows_count,
+        bool check_invalid_utf8 = false)
     {
         const auto regexp = OptimizedRegularExpression(Regexps::createRegexp<is_like, is_similar_to, /*no_capture*/ true, case_insensitive>(needle));
         size_t prev_offset = 0;
@@ -281,7 +282,7 @@ struct MatchImpl
             const char * data = reinterpret_cast<const char *>(&haystack_data[prev_offset]);
             const size_t size = haystack_offsets[i] - prev_offset;
             /// Byte-wise matching only matches RE2 (UTF-8 mode) on valid UTF-8; invalid UTF-8 may differ.
-            if (UTF8::isValidUTF8(&haystack_data[prev_offset], size))
+            if (check_invalid_utf8 || UTF8::isValidUTF8(&haystack_data[prev_offset], size))
             {
                 const bool re2_match = regexp.match(data, size);
                 chassert(res[i] == static_cast<UInt8>(negate ^ re2_match));
@@ -610,7 +611,7 @@ struct MatchImpl
 
 #ifndef NDEBUG
             if (ordered_literals_checked_rows)
-                verifyMatchAgainstRE2(haystack_data, haystack_offsets, needle, res, input_rows_count);
+                verifyMatchAgainstRE2(haystack_data, haystack_offsets, needle, res, input_rows_count, /*check_invalid_utf8*/ true);
 #endif
         }
     }
