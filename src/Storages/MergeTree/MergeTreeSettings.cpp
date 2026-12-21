@@ -3281,7 +3281,7 @@ This setting is not supported for `ReplicatedMergeTree`.
 Enable leader election for non-replicated MergeTree tables on shared `S3` object storage.
 When enabled, the table uses conditional writes on the object storage to elect a single leader among
 multiple server instances sharing the same data. Only the leader can perform writes and merges.
-Mutations (`ALTER TABLE ... UPDATE`/`DELETE`) and lightweight updates are not supported: they are rejected on every node.
+Mutations (`ALTER TABLE ... UPDATE`/`DELETE`) run on the leader as well.
 Follower instances act as read-only replicas. Every follower keeps a small object next to the lease on the
 object storage and rewrites it at every heartbeat. It tells the leader how recent the follower's set of parts is
 and which outdated parts the queries on the follower still read. The leader removes a part replaced by a merge
@@ -3298,8 +3298,8 @@ The disks must also have the metadata snapshot disabled (`metadata_snapshot_enab
 because every node that writes to the disk publishes the snapshot of the whole disk without coordination.
 The disks need no other settings. The number of links to a blob, which such a disk keeps only in the memory of one
 server, is handled for the directory of the table, because the lease does not coordinate it between the nodes.
-With `enable_hard_links` (the default), a hard link between two files of the table is a hard link.
-The links are stored on the object storage, and only the leader changes them.
+With `enable_hard_links` (the default), a hard link between two files of the table is a hard link: a mutation links
+the files that it does not change. The links are stored on the object storage, and only the leader changes them.
 A hard link that crosses the directory of the table (for example, to a part of another table) is made as a copy of
 the file on the object storage, because the other file is not written under the lease of the table.
 Tables on disks with any other metadata layout, including the default per-replica

@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <limits>
+#include <optional>
 #include <string>
 #include <Core/Names.h>
 #include <Storages/AlterCommands.h>
@@ -310,14 +311,23 @@ private:
     /// publish, via `Transaction::setPublishFenceEpoch`.
     void assertWritableLeaderAtEpoch(UInt64 admission_epoch) const override;
 
+    /// Under `leader_election`, partition commands inside a user transaction are rejected: the
+    /// transactional branch stages removals (persisting `removal_tid` to shared part metadata)
+    /// while leader, but the final `COMMIT TRANSACTION` goes through `TransactionLog` without any
+    /// leadership or epoch re-check, so a leader that lost its lease could finalize the removal
+    /// after failover. Fail closed at admission instead. The same for the partition commands that are not a
+    /// part of a transaction at all (`DROP DETACHED`, `FREEZE`): they change the
+    /// shared storage at once, and `ROLLBACK` does not take that back (see `alterPartition`).
+    void throwIfTransactionalPartitionOpUnderLeaderElection(const MergeTreeTransactionPtr & txn, std::string_view command) const;
+
     /// Whether this node is the leader that has finished the takeover synchronization of the given leadership epoch
     /// (always true without `leader_election`). Then what the node has in memory was reconciled with the shared
-    /// storage in this epoch (the takeover reloads the parts), and only this
+    /// storage in this epoch (the takeover reloads the parts and the mutations, see `loadMutations`), and only this
     /// node has changed the storage since then.
     bool isWritableLeaderAtEpoch(UInt64 epoch) const override;
 
     /// Under `leader_election`, only the lease-holding leader may mutate shared object storage
-    /// (repair/detach/remove
+    /// (delete stale mutation files, repair/detach/remove
     /// parts, persist removal TIDs). During construction and while a follower the lease is not
     /// held, so these maintenance writes are deferred and re-run by the leadership-acquisition
     /// callback as the single writer. Keyed on the persisted setting rather than
@@ -325,17 +335,23 @@ private:
     /// read-only on a follower.
     bool mayMutateSharedStorage() const override;
 
-    /// Under `leader_election`, temporary part directories are created under the shared
+    /// Under `leader_election`, temporary part directories and files are created under the shared
     /// `relative_data_path` by every participating server process, while their names are derived
-    /// from process-local counters or deterministic part names (`tmp_insert_*`, `tmp_merge_*`).
-    /// Scope them with a stable per-node token so in-flight temporary work of two
+    /// from process-local counters or deterministic part names (`tmp_insert_*`, `tmp_empty_*`,
+    /// `tmp_mutation_*`, `tmp_merge_*`, `tmp_mut_*`,
+    /// `tmp_clone_*`). Scope them with a stable per-node token so in-flight temporary work of two
     /// processes cannot collide during failover. Empty (no postfix) when `leader_election` is
     /// disabled.
     std::string getPostfixForTempPartName() const override;
 
-    void loadMutations();
+    /// `reloading` is set on a `leader_election` leadership takeover, when mutation entries
+    /// created by the previous leader while this node was a follower must be picked up. Already
+    /// known entries are then skipped instead of triggering the "already exists" bug check.
+    void loadMutations(bool reloading = false);
     /// Reads a `mutation_*.txt` entry, reporting an entry that the owner of a shared directory removed meanwhile.
-    MergeTreeMutationEntry loadMutationEntry(const DiskPtr & disk, const String & file_name) const;
+    /// Returns `std::nullopt` when this node is a `leader_election` follower that does not hold the lease and the
+    /// leader removed the entry between the listing and the read.
+    std::optional<MergeTreeMutationEntry> loadMutationEntry(const DiskPtr & disk, const String & file_name) const;
     /// Removes the mutation entries and the deduplication log, which `dropAllData` leaves alone when the table
     /// occupies the whole disk (`table_disk`).
     void removeOwnFilesInDiskRootOnDrop(const DiskPtr & disk) override;
@@ -396,18 +412,54 @@ private:
         String mutation_id;
         String additional_info;
         std::unique_ptr<PlainCommittingBlockHolder> block_holder;
+        /// The leadership epoch under which the mutation file was published (`leader_election`).
+        UInt64 admission_epoch = 0;
     };
 
     /// Allocate a block number, build the mutation entry, and commit it to disk.
     /// Touches no state guarded by `currently_processing_in_background_mutex`, so
     /// it is safe to call without that lock. The result must subsequently be
     /// passed to `addPreparedMutationEntry` under the mutex.
-    PreparedMutationEntry prepareMutationEntry(const MutationCommands & commands, ContextPtr query_context);
+    /// `admission_epoch` is the leadership epoch the caller captured before its write gate (`assertNotReadonly`).
+    PreparedMutationEntry prepareMutationEntry(const MutationCommands & commands, ContextPtr query_context, UInt64 admission_epoch);
 
     /// Register a prepared mutation in `current_mutations_by_version` and
     /// increment `mutation_counters`. Caller must hold
     /// `currently_processing_in_background_mutex`.
     void addPreparedMutationEntry(PreparedMutationEntry prepared);
+
+    /// Put an entry that `killMutation` had already taken out of
+    /// `current_mutations_by_version` back, because the removal of its
+    /// `mutation_*.txt` was rejected by the leadership fence and the file
+    /// therefore still exists on shared storage. A no-op if the entry is
+    /// already there (a takeover reload can re-add it under the new epoch), and
+    /// skipped if the leadership was reacquired after `admission_epoch`: the
+    /// takeover reload owns the mutation then.
+    /// Takes `currently_processing_in_background_mutex` itself.
+    void restoreKilledMutationEntry(UInt64 mutation_version, MergeTreeMutationEntry entry, UInt64 admission_epoch);
+
+    /// Under `leader_election`: waits until the lease records `version` as the version of a mutation, and throws if
+    /// this node stops being the writable leader of the leadership epoch `epoch` before that. Does nothing otherwise.
+    ///
+    /// It is called before the file of a mutation is published and before it is removed. A node that acquires the
+    /// lease counts the block numbers from at least the recorded version, so the name of the file is not given to
+    /// another mutation, and a request of this node that reaches the storage after the lease was lost affects only
+    /// the file of its own mutation (see "Versions of mutations" in `MergeTreeLeaderElection`).
+    ///
+    /// The checks that compare the leadership epoch or the contents of an entry before a file is touched by its
+    /// name (`isSameMutation`, `may_remove_unregistered_file`, the ones in `loadMutations` and `clearOldMutations`)
+    /// do not rely on it, and they stay: the lease records nothing after it was replaced because it could not be
+    /// parsed.
+    void recordMutationVersionInLease(UInt64 version, UInt64 epoch);
+
+    /// Under `leader_election`, after the file of a mutation was published and before the mutation is reported as
+    /// accepted. The request that publishes the file can reach the storage after the lease of this node has expired
+    /// and the next leader has listed the mutations of the table: that leader does not have the mutation and does
+    /// not execute it, although the file is there. So the command waits for a renewal of the lease that has started
+    /// after the file was published (see `MergeTreeLeaderElection::waitForLeaseRenewalStartedAfterNow`), and fails
+    /// if there is none: this node does not know then whether the leader of the table has the mutation, and the
+    /// file is left to that leader.
+    void confirmLeaseAfterMutationFilePublished(const String & file_name, UInt64 epoch);
 
     /// Register a mutation prepared by `prepareMutationEntry` in the in-memory structures
     /// and wake up the merge-mutation task. Returns the mutation version.
@@ -474,7 +526,10 @@ private:
     /// where locking is unnecessary — see `loadMutations`).
     size_t markFinishedMutations(UInt64 first_just_completed_version = std::numeric_limits<UInt64>::max());
 
-    size_t clearOldMutations(bool truncate = false);
+    /// Removes the entries and the files of the finished mutations that are not kept (all of them with `truncate`).
+    /// `cleanup_epoch` is the leadership epoch that the cleanup belongs to: the one of the iteration of the cleanup
+    /// thread, or the one that has admitted the partition command. See the comment in the function.
+    size_t clearOldMutations(bool truncate, UInt64 cleanup_epoch);
 
     /// Delete irrelevant parts from memory and disk.
     /// If 'force' - don't wait for old_parts_lifetime.

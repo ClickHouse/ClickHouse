@@ -4624,6 +4624,19 @@ size_t MergeTreeData::retirePartsVanishedFromStorage(
     /// writes are enabled) does this: a writing leader can have just published a part that a
     /// cached listing does not show yet.
     ///
+    /// Both part kinds are reconciled, not just `DataPartKind::Regular`. A patch part lives in the
+    /// table's data directory under a regular part name (its partition id carries the `patch-`
+    /// prefix), so the scan above lists it and the add path already loads it like any other part —
+    /// and the leader deletes patch parts from the shared storage on its own schedule, through
+    /// `clearUnusedPatchParts`, without publishing any covering part. Skipping `Patch` here would
+    /// therefore keep a patch whose directory is already gone active in memory forever, leaving
+    /// `hasPatchParts`, `getPatchPartsVectorForInternalUsage` and `total_uncompressed_bytes_in_patches`
+    /// non-empty after a failover: that needlessly disables the projection, statistics and top-k
+    /// fast paths, and can reject a later lightweight `UPDATE` with `TOO_LARGE_LIGHTWEIGHT_UPDATES`
+    /// on the strength of bytes that no longer exist. `forgetRetiredParts` already inverts the
+    /// patch-byte accounting (`removePartContributionToUncompressedBytesInPatches`), exactly as the
+    /// commit path adds it, so the two converge together.
+    ///
     /// `Outdated` parts are forgotten the same way. A replica that does not write never removes them
     /// itself: on a follower the cleanup thread does not run, so once the leader has deleted their
     /// directories the in-memory record is the only thing left of them, and keeping it would grow the
@@ -4719,7 +4732,7 @@ size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover, NameSet * sta
     /// A takeover makes this check after the leadership epoch was incremented, and under the lock of the parts. So a
     /// write of an earlier epoch that puts a part into the index after the check publishes nothing: a write either
     /// checks the epoch after it has indexed the part and before each rename (`Transaction::renameParts`), or holds the
-    /// lock of the parts from its check of the epoch to the commit (`INSERT`). And a directory that such a
+    /// lock of the parts from its check of the epoch to the commit (`INSERT`, a mutation). And a directory that such a
     /// write published and gave up before the check is in the listing, which a takeover reads only after the check.
     ///
     /// Only the name of the part is read: a write renames the directory of a `PreActive` part without the lock of the parts.
@@ -4956,8 +4969,8 @@ size_t MergeTreeData::loadNewlyAppearedParts(bool strict_takeover, NameSet * sta
     /// most of `leader_election_session_timeout`, after which another node may legitimately
     /// take over. Replaying a skipped detach/remove on shared storage as a stale leader
     /// would violate the single-writer contract, so re-check lease freshness immediately
-    /// before EACH replayed detach/remove and abort the takeover once it flips false.
-    /// The exception propagates
+    /// before EACH replayed detach/remove and abort the takeover once it flips false
+    /// (mirroring the per-write lease rechecks in `loadMutations`). The exception propagates
     /// to the takeover callback, which relinquishes leadership locally and retries on a
     /// later heartbeat.
     auto assert_lease_fresh_before_cleanup = [this](const String & part_name, std::string_view action)
@@ -5285,6 +5298,10 @@ Names MergeTreeData::collectPartsToKeepOnSharedStorage(const NameSet & stale_act
     /// outdated part that nothing holds now will not be held later either.
     for (const auto & part : getDataPartsStateRange(DataPartState::Outdated))
         if (!isSharedPtrUnique(part))
+            parts_to_keep.push_back(part->name);
+
+    for (const auto & part : getDataPartsStateRange(DataPartState::Active))
+        if (part->info.isPatch() && !stale_active_parts.contains(part->name) && (!stale_active_parts.empty() || !isSharedPtrUnique(part)))
             parts_to_keep.push_back(part->name);
 
     return parts_to_keep;
@@ -6223,7 +6240,7 @@ size_t MergeTreeData::renameTemporaryDirectoriesOfEarlierLeaders()
             for (auto it = disk->iterateDirectory(relative_data_path); it->isValid(); it->next())
             {
                 /// The same names that the scan of the parts skips as temporary (see `loadNewlyAppearedParts`).
-                /// The files with such names are not what a part is published from.
+                /// The files with such names (a `tmp_mutation_*.txt`) are not what a part is published from.
                 const String name = it->name();
                 if (!name.starts_with("tmp") || !disk->existsDirectory(it->path()))
                     continue;
@@ -10198,7 +10215,7 @@ void MergeTreeData::preparePartForCommit(MutableDataPartPtr & part, Transaction 
         /// `Transaction::commit` can rename the part back (`undoPublishedRenames`). Otherwise an
         /// insert that loses the lease between this rename and its commit would return an
         /// exception to the client yet leave the part on shared storage, where the next leader
-        /// would load and activate it. The result of a merge is journaled too,
+        /// would load and activate it. The result of a merge or of a mutation is journaled too,
         /// but it is not renamed back: the journal then tells which part was left published.
         if (out_transaction.publish_fence_epoch)
             out_transaction.published_parts_pending_commit.emplace_back(part, part->getDataPartStorage().getPartDirectory());
@@ -10301,8 +10318,8 @@ bool MergeTreeData::renameTempPartAndReplaceImpl(
     if (part->hasLightweightDelete())
         has_lightweight_delete_parts.store(true);
 
-    /// Under `leader_election` the publish of a part with data that replaces other parts (the result of a merge)
-    /// is final: see `Transaction::undoPublishedRenames`.
+    /// Under `leader_election` the publish of a part with data that replaces other parts (the result of a merge
+    /// or of a mutation) is final: see `Transaction::undoPublishedRenames`.
     if (out_transaction.publish_fence_epoch && part->rows_count != 0 && !hierarchy.covered_parts.empty())
         out_transaction.publish_replaces_parts = true;
 
@@ -15725,11 +15742,11 @@ void MergeTreeData::Transaction::undoPublishedRenames()
     /// A check before a rename does not tell when the rename reaches the storage: the request can stall on its
     /// way for longer than the lease lasts, and then it renames away a part that another leader has adopted.
     /// The rows of a part that replaces nothing (a rejected `INSERT` or `ATTACH`) were never acknowledged, and an
-    /// empty part has no rows. But a part with data that replaces other parts, the result of a merge,
-    /// is the only copy of acknowledged rows once the leader that adopted it has removed the parts that
+    /// empty part has no rows. But a part with data that replaces other parts, the result of a merge or of a
+    /// mutation, is the only copy of acknowledged rows once the leader that adopted it has removed the parts that
     /// it replaces, and a late rename would take that copy away. No check on this node can exclude it, so such a
     /// part is never renamed back, whatever the state of the lease is. It holds the rows of the parts that it
-    /// replaces, so leaving it published is correct, and this node reads
+    /// replaces (with the mutation applied, if it is one), so leaving it published is correct, and this node reads
     /// it from the storage like any other leader would (see `abandonPublishedParts`).
     ///
     /// The disk keeps the same rule for the reversal that it makes on its own. When the transaction that renames
@@ -18893,7 +18910,13 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::createE
 
     /// A leftover is possible here: the covering operation (DROP/DETACH/MOVE/REPLACE PARTITION) that
     /// creates this empty part can be interrupted after the directory but before the rename.
-    String tmp_part_dir_name = EMPTY_PART_TMP_PREFIX + new_part_name;
+    /// Scope the temporary directory name to this server process: under `leader_election`,
+    /// several processes share the data path and empty covering parts for the same partition
+    /// could otherwise collide by name. See `getPostfixForTempPartName`.
+    String tmp_part_dir_name = EMPTY_PART_TMP_PREFIX;
+    if (const auto temp_postfix = getPostfixForTempPartName(); !temp_postfix.empty())
+        tmp_part_dir_name += temp_postfix + "_";
+    tmp_part_dir_name += new_part_name;
     auto tmp_dir_holder = claimTemporaryPartDirectory(data_part_volume->getDisk(), tmp_part_dir_name);
 
     auto new_data_part = getDataPartBuilder(new_part_name, data_part_volume, tmp_part_dir_name, getReadSettings(), PartDirIntent::CreateFresh)

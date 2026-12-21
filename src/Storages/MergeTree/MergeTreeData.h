@@ -429,7 +429,7 @@ public:
         /// `assertCanCommitTransaction`) and undoes the published renames when it fails, so a
         /// lease lost — or lost and reacquired — between the renames and the commit cannot leave
         /// parts of a failed operation visible to the next leader. Direct renames done outside
-        /// `renameParts` (insert/merge with `rename_in_transaction = false`) join the
+        /// `renameParts` (insert/merge/mutation with `rename_in_transaction = false`) join the
         /// same undo journal in `preparePartForCommit`. What is not renamed back, and why, is
         /// described at `undoPublishedRenames`.
         void setPublishFenceEpoch(UInt64 admission_epoch) { publish_fence_epoch = admission_epoch; }
@@ -445,7 +445,7 @@ public:
         ///
         /// Not every publish is taken back. The parts are left in place when this node no longer
         /// holds the lease of the epoch of the publish, and always when a published part with data
-        /// replaces other parts (the result of a merge): see the definition.
+        /// replaces other parts (the result of a merge or of a mutation): see the definition.
         void undoPublishedRenames();
 
         /// Whether `undoPublishedRenames` left the published part in place.
@@ -497,7 +497,7 @@ public:
         bool published_renames_abandoned = false;
 
         /// Set under `leader_election` when a part with data that replaces other parts (the result of a
-        /// merge) is added: its publish is never taken back, see `undoPublishedRenames`.
+        /// merge or of a mutation) is added: its publish is never taken back, see `undoPublishedRenames`.
         bool publish_replaces_parts = false;
 
         void abandonPublishedParts(std::string_view reason) noexcept;
@@ -890,7 +890,7 @@ public:
 
     /// Whether this server is the leader that has finished the takeover synchronization of the leadership epoch
     /// `epoch`. Then what the server has in memory was reconciled with the shared storage in this epoch (the takeover
-    /// reloads the parts), and only this server has changed the storage since then.
+    /// reloads the parts and the mutations), and only this server has changed the storage since then.
     /// Holding the lease (`holdsLeaseOfEpoch`, `mayMutateSharedStorage`) is less than that: a server holds it during
     /// the takeover as well, when it still has the parts as it had them without the lease, and only the takeover
     /// itself may change the storage. So anything else that changes the storage in the background because of what
@@ -907,7 +907,7 @@ public:
     virtual void stepDownFromLeadershipEpoch(UInt64 /*epoch*/) const noexcept {}
 
     /// Whether this table coordinates writes via `leader_election`. Write paths that publish
-    /// parts outside `Transaction::renameParts` (insert, merge) use it to decide
+    /// parts outside `Transaction::renameParts` (insert, merge, mutation) use it to decide
     /// whether to arm the transaction's publish fence (`Transaction::setPublishFenceEpoch`).
     virtual bool hasLeaderElection() const { return false; }
 
@@ -956,7 +956,10 @@ public:
     /// needed. The leader removes an outdated part once every other server has refreshed its set of parts after the
     /// part was replaced; these are the parts that are still needed here after such a refresh:
     ///  - the outdated parts that queries still hold (a query started before the refresh keeps reading them);
-    ///  - `stale_active_parts` of `loadNewlyAppearedParts`, which any new query takes.
+    ///  - `stale_active_parts` of `loadNewlyAppearedParts`, which any new query takes;
+    ///  - the patch parts that queries hold, or all of them if there are stale active parts: the leader outdates
+    ///    an unused patch part without a covering part, so it stays active here until it is removed, while the
+    ///    data parts that need it can still be read by a running query, or be stale active parts.
     Names collectPartsToKeepOnSharedStorage(const NameSet & stale_active_parts);
 
     /// Called after the set of parts was refreshed from a storage shared with other servers, if the age of the
@@ -972,9 +975,11 @@ public:
     /// Retire (forget) active parts that are no longer present on the shared storage, according to
     /// the listing collected by `loadNewlyAppearedParts`. Only for `leader_election`, and only on a
     /// replica that is not currently writing (a follower refresh, or a takeover scan that runs
-    /// before writes are enabled). Returns the number of retired parts.
-    /// See the implementation for why it is needed.
-    /// `Outdated` parts whose directories are gone are forgotten too. The active
+    /// before writes are enabled). Covers both `Regular` and `Patch` parts: the leader removes
+    /// unused patch parts (`clearUnusedPatchParts`) without publishing a covering part, so the
+    /// storage listing is the only record of that removal. Returns the number of retired parts.
+    /// See the implementation for why this is what makes coverage-based retirements converge
+    /// across replicas. `Outdated` parts whose directories are gone are forgotten too. The active
     /// parts for which `should_keep_active_part` returns true are kept; it is called with the lock
     /// of the parts held.
     /// `may_retire_parts` is `mayRetirePartsFromMemory`, which the caller reads once for the whole scan.
@@ -1437,8 +1442,8 @@ public:
     /// An earlier leader checks its lease before it publishes a part (renames its temporary directory to the name of
     /// the part), but the request can reach the object storage after this node has listed the directories: the part
     /// would then appear without this node knowing it, next to whatever this node has made of the parts that it
-    /// replaces. A merge of some of those parts with other ones on this node makes a part that neither covers that one
-    /// nor is covered by it, and the table cannot be loaded.
+    /// replaces. A mutation of those parts on this node makes parts that neither cover that one nor are covered by it,
+    /// and the table cannot be loaded.
     ///
     /// So every directory that an earlier leader could still publish is given another name here: the temporary
     /// directories of the table (to `delete_tmp_<name>_takeover<epoch>`, which the cleanup removes later), where

@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <mutex>
 #include <optional>
@@ -81,6 +82,25 @@ namespace DB
   *   in it, the file is removed only when the table is dropped, which is the last request for this key, and
   *   a node that becomes the leader leaves its file to expire. An instance removes the files that the previous
   *   instances of the table on its node have left (a restart, `DETACH` / `ATTACH`) when it starts.
+  *
+  * Versions of mutations:
+  * - The file of a mutation is in the directory of the table itself, and its name is the version of the
+  *   mutation, which is a block number: `mutation_<version>.txt`. A node counts the block numbers from what
+  *   it finds on the storage, so once the file was removed (the mutation was killed, or it has finished and
+  *   was cleaned up) and no part has such a block number, the name would be given to another mutation. A
+  *   request of a node that has lost the lease can reach the storage late, and a late removal of the file
+  *   would then remove the mutation that the next leader has accepted under the same name.
+  * - So the lease records the highest version of a mutation (`max_mutation_version`). The leader publishes
+  *   or removes the file of a mutation only after a write of the lease has recorded its version. A node
+  *   that acquires the lease keeps the number that the lease had, and counts the block numbers from at
+  *   least that number. The name of the file of a mutation is therefore not given to another mutation,
+  *   and a late request affects only the file of its own mutation.
+  * - The request that publishes the file can reach the storage late as well, after the next leader has
+  *   listed the mutations of the table: that leader does not have the mutation and does not execute it.
+  *   So the leader reports a mutation as accepted only after a write that renews the lease, and that it has
+  *   started after the file was published, has succeeded in the same leadership epoch
+  *   (`waitForLeaseRenewalStartedAfterNow`). The lease is written with a condition on what this node wrote
+  *   before, so no other node had acquired it by then, and a node that acquires it later lists the file.
   */
 class MergeTreeLeaderElection
 {
@@ -203,6 +223,28 @@ public:
     /// the caller then must not remove anything.
     ReadersSnapshot scanReaders();
 
+    /// ---- Versions of mutations. See the description of the class. ----
+
+    /// Says that a mutation has this version: the next write of the lease records it, if it is higher than
+    /// what the lease records.
+    void announceMutationVersion(UInt64 version);
+
+    /// For the leader: announces the version and waits until a write of the lease has recorded it, for as
+    /// long as this node is the writable leader of the leadership epoch `epoch`. Returns whether the lease
+    /// records the version.
+    bool waitForMutationVersionInLease(UInt64 version, UInt64 epoch);
+
+    /// For the leader: waits until a write that renews the lease, and that this node has started after this
+    /// call, has succeeded, for as long as this node is the writable leader of the leadership epoch `epoch`.
+    /// Returns whether it has, and this node is still in that epoch. Then no other node had acquired the lease
+    /// by the time of the call, so what this node has written to the storage before the call is there for
+    /// the takeover of every later leader.
+    bool waitForLeaseRenewalStartedAfterNow(UInt64 epoch);
+
+    /// The highest version recorded by the latest successful write of the lease of this instance. A write
+    /// that acquires the lease records at least what the lease had.
+    UInt64 getMaxMutationVersionInLease() const;
+
     using CallbackOnLeadershipChange = std::function<void(bool /* is_leader */)>;
 
     /// Set a callback to be invoked when leadership status changes.
@@ -238,10 +280,11 @@ private:
 
     /// Try to write the lease file with conditional headers.
     /// Returns true if the write succeeded (we are the leader).
-    bool tryWriteLease(const String & if_match, const String & if_none_match);
+    /// `is_acquisition` is false for a renewal of the lease that this node holds as the leader.
+    bool tryWriteLease(const String & if_match, const String & if_none_match, bool is_acquisition);
 
     /// Build the lease file content as JSON.
-    String buildLeaseContent();
+    String buildLeaseContent(UInt64 max_mutation_version_to_record);
 
     /// Result of parsing a lease file. The `status` field disambiguates how the caller
     /// should react to non-`Ok` outcomes — in particular, an unknown payload version
@@ -264,6 +307,8 @@ private:
         /// record them. Together they are the logical clock of the leader that the readers refer to.
         String incarnation;
         UInt64 sequence = 0;
+        /// See `max_mutation_version`, 0 if the lease does not record it.
+        UInt64 max_mutation_version = 0;
         LeaseParseStatus status = LeaseParseStatus::ParseError;
     };
 
@@ -318,7 +363,7 @@ private:
     std::atomic<std::chrono::steady_clock::time_point> last_renewal_time{std::chrono::steady_clock::time_point{}};
 
     /// The time until which `isLeader` takes the lease of this node as valid, if nothing else ends its leadership
-    /// and the lease is not renewed.
+    /// and the lease is not renewed. The waits for a write of the lease wake up at this time.
     std::chrono::steady_clock::time_point leaseValidUntil() const;
 
     /// The ETag of the lease seen by the last successful read, and the steady time at which it was
@@ -341,6 +386,27 @@ private:
     /// exact content, and thus the ETag, of a lease written by the previous instance, and a
     /// follower that observed that earlier write would wrongly consider the fresh lease expired.
     String incarnation;
+
+    /// ---- Versions of mutations. See the description of the class. ----
+
+    /// The highest version that was announced, or that the lease had when this node acquired it. It never
+    /// decreases, so neither does the number in the lease while the lease passes from one node to another.
+    std::atomic<UInt64> max_mutation_version{0};
+    /// The number recorded by the latest successful write of the lease. Guarded by `lease_records_mutex`.
+    UInt64 max_mutation_version_in_lease = 0;
+
+    /// See `waitForLeaseRenewalStartedAfterNow`: the number of its calls, and the number of them that the latest
+    /// successful write that renewed the lease has found before it started (guarded by `lease_records_mutex`).
+    std::atomic<UInt64> lease_renewal_requests{0};
+    UInt64 lease_renewal_requests_served = 0;
+
+    /// For what the latest successful write of the lease has recorded. The condition variable is notified
+    /// after every successful write of the lease.
+    mutable std::mutex lease_records_mutex;
+    std::condition_variable lease_record_written;
+    /// Called after this node has stopped being the leader, so that nothing waits for a write of the lease
+    /// that is not going to happen.
+    void wakeWaitersForLeaseRecords();
 
     CallbackOnLeadershipChange on_leadership_change;
 

@@ -104,6 +104,7 @@ void MergeTreeLeaderElection::start()
 void MergeTreeLeaderElection::stop()
 {
     stopped.store(true, std::memory_order_release);
+    wakeWaitersForLeaseRecords();
 
     if (task)
         task->deactivate();
@@ -172,6 +173,8 @@ void MergeTreeLeaderElection::demoteToFollower(std::string_view reason)
     bool was_leader = leadership_state.exchange(LeadershipState::Follower, std::memory_order_acq_rel) != LeadershipState::Follower;
     if (!was_leader)
         return;
+
+    wakeWaitersForLeaseRecords();
 
     LOG_WARNING(log, "Relinquishing leadership for lease at '{}' {}", lease_path, reason);
     ProfileEvents::increment(ProfileEvents::MergeTreeLeaderElectionLost);
@@ -304,7 +307,7 @@ void MergeTreeLeaderElection::run()
             /// Lease file does not exist. Try to create it.
             LOG_TRACE(log, "Lease file does not exist at '{}', trying to create", lease_path);
             demoteBeforeTakeover();
-            became_leader = tryWriteLease(/* if_match= */ "", /* if_none_match= */ "*");
+            became_leader = tryWriteLease(/* if_match= */ "", /* if_none_match= */ "*", /* is_acquisition= */ true);
         }
         else if (result->is_size_known && result->size_bytes > MAX_LEASE_FILE_SIZE)
         {
@@ -326,7 +329,7 @@ void MergeTreeLeaderElection::run()
                 lease_path, result->size_bytes, MAX_LEASE_FILE_SIZE);
             ProfileEvents::increment(ProfileEvents::MergeTreeLeaderElectionLeaseParseErrors);
             demoteBeforeTakeover();
-            became_leader = tryWriteLease(/* if_match= */ result->etag, /* if_none_match= */ "");
+            became_leader = tryWriteLease(/* if_match= */ result->etag, /* if_none_match= */ "", /* is_acquisition= */ true);
         }
         else
         {
@@ -405,7 +408,7 @@ void MergeTreeLeaderElection::run()
                 {
                     LOG_TRACE(log, "Renewing leader lease at '{}'", lease_path);
                     was_renewal_attempt = true;
-                    became_leader = tryWriteLease(/* if_match= */ etag, /* if_none_match= */ "");
+                    became_leader = tryWriteLease(/* if_match= */ etag, /* if_none_match= */ "", /* is_acquisition= */ false);
                 }
                 else
                 {
@@ -425,7 +428,13 @@ void MergeTreeLeaderElection::run()
                 LOG_INFO(log, "Leader lease at '{}' expired or corrupted (leader_id: {}, timestamp: {}), trying to claim",
                     lease_path, parsed.leader_id, parsed.timestamp);
                 demoteBeforeTakeover();
-                became_leader = tryWriteLease(/* if_match= */ etag, /* if_none_match= */ "");
+                /// The write below replaces exactly the lease that was read here (`if_match`), so the highest
+                /// version of a mutation that the lease records does not decrease. A lease that cannot be parsed
+                /// records nothing: the versions of the mutations that are on the storage are announced when the
+                /// takeover loads them.
+                if (parsed.status == LeaseParseStatus::Ok)
+                    announceMutationVersion(parsed.max_mutation_version);
+                became_leader = tryWriteLease(/* if_match= */ etag, /* if_none_match= */ "", /* is_acquisition= */ true);
             }
             else
             {
@@ -470,6 +479,7 @@ void MergeTreeLeaderElection::run()
         if (!became_leader)
         {
             leadership_state.store(LeadershipState::Follower, std::memory_order_release);
+            wakeWaitersForLeaseRecords();
         }
         else if (!was_leader)
         {
@@ -554,6 +564,7 @@ void MergeTreeLeaderElection::run()
         /// A single state exchange closes the user-write gate, including when the
         /// exception was raised by a takeover-sync callback.
         bool was_leader = leadership_state.exchange(LeadershipState::Follower, std::memory_order_acq_rel) != LeadershipState::Follower;
+        wakeWaitersForLeaseRecords();
         if (was_leader)
         {
             LOG_WARNING(log, "Lost leadership due to exception for lease at '{}'", lease_path);
@@ -629,7 +640,7 @@ void MergeTreeLeaderElection::demoteBeforeTakeover()
     demoteToFollower("before re-taking a lease that expired unnoticed while this node was serving as leader");
 }
 
-bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const String & if_none_match)
+bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const String & if_none_match, bool is_acquisition)
 {
     try
     {
@@ -641,7 +652,13 @@ bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const Strin
         /// the end of the write would not have that property. Capturing the monotonic anchor here
         /// can only make us fail closed slightly sooner, which is the safe direction.
         const auto renewal_anchor = std::chrono::steady_clock::now();
-        String content = buildLeaseContent();
+
+        /// See `max_mutation_version`. Read once: a version that is announced later waits for the next write.
+        const UInt64 max_mutation_version_to_record = max_mutation_version.load(std::memory_order_acquire);
+        /// See `waitForLeaseRenewalStartedAfterNow`. Read before the write starts, like the number above.
+        const UInt64 lease_renewal_requests_to_serve = lease_renewal_requests.load(std::memory_order_acquire);
+
+        String content = buildLeaseContent(max_mutation_version_to_record);
 
         auto write_settings = context->getWriteSettings();
         write_settings.object_storage_write_if_match = if_match;
@@ -668,6 +685,16 @@ bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const Strin
         /// without providing any value to subsequent renewals.
         last_renewal_time.store(renewal_anchor, std::memory_order_release);
 
+        /// The files of the mutations whose versions were announced before this write may be published or removed now.
+        {
+            std::lock_guard lock(lease_records_mutex);
+            max_mutation_version_in_lease = max_mutation_version_to_record;
+            /// A write that acquires the lease says nothing about the time before it.
+            if (!is_acquisition)
+                lease_renewal_requests_served = lease_renewal_requests_to_serve;
+        }
+        lease_record_written.notify_all();
+
         return true;
     }
     catch (const Exception & e)
@@ -684,7 +711,7 @@ bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const Strin
     }
 }
 
-String MergeTreeLeaderElection::buildLeaseContent()
+String MergeTreeLeaderElection::buildLeaseContent(UInt64 max_mutation_version_to_record)
 {
     /// `sequence` and `incarnation` make the content, and thus the ETag, of every write unique (see
     /// `lease_write_sequence` and `incarnation`). The other nodes also read them back as the logical clock
@@ -703,6 +730,10 @@ String MergeTreeLeaderElection::buildLeaseContent()
     /// than this, even if their own `session_timeout` is shorter (see `run`).
     writeString(R"(,"session_timeout_ms":)", out);
     writeIntText(session_timeout_ms, out);
+    /// What a node that acquires the lease counts the block numbers from, so that the name of the file of a
+    /// mutation is not given to another mutation (see "Versions of mutations" in the description of the class).
+    writeString(R"(,"max_mutation_version":)", out);
+    writeIntText(max_mutation_version_to_record, out);
     writeChar('}', out);
     return out.str();
 }
@@ -746,6 +777,8 @@ MergeTreeLeaderElection::ParsedLease MergeTreeLeaderElection::parseLeaseContent(
             result.sequence = json["sequence"].getUInt();
             result.incarnation = json["incarnation"].getString();
         }
+        if (json.has("max_mutation_version"))
+            result.max_mutation_version = json["max_mutation_version"].getUInt();
         result.status = LeaseParseStatus::Ok;
         return result;
     }
@@ -789,6 +822,108 @@ void MergeTreeLeaderElection::observeLeaseWrite(const ParsedLease & lease, std::
     /// the parts fails), dropping the oldest ones can only make the node name an older write than it could, or none.
     if (observed_lease_writes.size() > MAX_OBSERVED_LEASE_WRITES)
         observed_lease_writes.pop_front();
+}
+
+void MergeTreeLeaderElection::announceMutationVersion(UInt64 version)
+{
+    UInt64 announced = max_mutation_version.load(std::memory_order_acquire);
+    while (announced < version && !max_mutation_version.compare_exchange_weak(announced, version, std::memory_order_acq_rel))
+    {
+    }
+}
+
+UInt64 MergeTreeLeaderElection::getMaxMutationVersionInLease() const
+{
+    std::lock_guard lock(lease_records_mutex);
+    return max_mutation_version_in_lease;
+}
+
+bool MergeTreeLeaderElection::waitForMutationVersionInLease(UInt64 version, UInt64 epoch)
+{
+    announceMutationVersion(version);
+
+    {
+        std::lock_guard lock(lease_records_mutex);
+        if (max_mutation_version_in_lease >= version)
+            return true;
+    }
+
+    /// The lease is renewed now instead of at the next heartbeat, as in `stepDownFromEpoch`: the
+    /// caller is a query that starts or kills a mutation, and `heartbeat_interval` can be long.
+    try
+    {
+        if (task)
+            task->schedule();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Cannot schedule the heartbeat task to record the version of a mutation");
+    }
+
+    std::unique_lock lock(lease_records_mutex);
+
+    /// It waits only while this node is the writable leader of `epoch`. Such a node writes the lease again within
+    /// `heartbeat_interval`, or stops being the leader, and the heartbeat task notifies after both. It is the
+    /// heartbeat task that runs the takeover of the next leadership epoch, and the takeover takes the locks of the
+    /// table that the caller may hold: a caller that was admitted in an earlier epoch must not wait for it.
+    auto must_stop_waiting = [&]
+    {
+        return max_mutation_version_in_lease >= version
+            || stopped.load(std::memory_order_acquire)
+            || leadership_epoch.load(std::memory_order_acquire) != epoch
+            || !isLeaderAndWritable();
+    };
+
+    /// If the heartbeat task is stalled, nothing notifies. The lease of this node is then valid for two heartbeat
+    /// intervals after its last write (`isLeader`), and the wait ends when it is not: the caller fails like any
+    /// other write of a node with such a lease.
+    while (!must_stop_waiting())
+        lease_record_written.wait_until(lock, leaseValidUntil());
+
+    return max_mutation_version_in_lease >= version;
+}
+
+bool MergeTreeLeaderElection::waitForLeaseRenewalStartedAfterNow(UInt64 epoch)
+{
+    const UInt64 request = lease_renewal_requests.fetch_add(1, std::memory_order_acq_rel) + 1;
+
+    /// The lease is renewed now instead of at the next heartbeat, as in `waitForMutationVersionInLease`.
+    try
+    {
+        if (task)
+            task->schedule();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Cannot schedule the heartbeat task to renew the lease");
+    }
+
+    std::unique_lock lock(lease_records_mutex);
+
+    /// The same rules as in `waitForMutationVersionInLease`.
+    auto must_stop_waiting = [&]
+    {
+        return lease_renewal_requests_served >= request
+            || stopped.load(std::memory_order_acquire)
+            || leadership_epoch.load(std::memory_order_acquire) != epoch
+            || !isLeaderAndWritable();
+    };
+
+    while (!must_stop_waiting())
+        lease_record_written.wait_until(lock, leaseValidUntil());
+
+    /// A renewal in a later leadership epoch does not count: this node has lost the lease in between.
+    return lease_renewal_requests_served >= request && leadership_epoch.load(std::memory_order_acquire) == epoch;
+}
+
+void MergeTreeLeaderElection::wakeWaitersForLeaseRecords()
+{
+    /// The mutex is taken and released so that a waiter that has checked the state and has not started to wait yet
+    /// is not missed.
+    {
+        std::lock_guard lock(lease_records_mutex);
+    }
+    lease_record_written.notify_all();
 }
 
 void MergeTreeLeaderElection::resetReaderView()

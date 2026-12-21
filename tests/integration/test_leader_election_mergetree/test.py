@@ -786,6 +786,191 @@ def _wait_until(predicate, timeout=90):
     return False
 
 
+SHARED_UUID_VANISHED_PATCH_PARTS = "12345678-abcd-abcd-abcd-12345678ab54"
+
+VANISHED_PATCH_COLUMNS = "(x UInt64, y UInt64) ENGINE = MergeTree PARTITION BY x % 2 ORDER BY x"
+
+# Lightweight updates require the two materialized helper columns. The leader must really delete
+# the patch directory from the shared storage during the test - that is the situation under test -
+# so it cleans outdated parts up as soon as they appear.
+VANISHED_PATCH_SETTINGS = (
+    f"{TABLE_SETTINGS},"
+    " enable_block_number_column = 1,"
+    " enable_block_offset_column = 1,"
+    " old_parts_lifetime = 0,"
+    " merge_tree_clear_old_parts_interval_seconds = 1,"
+    # `max_cleanup_delay_period` is load-bearing, not a duplicate of `cleanup_delay_period`: the
+    # cleanup thread is adaptive, and an iteration that cleans nothing sleeps for the *maximum*
+    # delay (300s by default) whatever `cleanup_delay_period` says. The first iteration here runs
+    # before the table has any data, so with the default the next one - the one that would drop
+    # the unused patch part - lands long after the test has given up waiting.
+    " cleanup_delay_period = 1, max_cleanup_delay_period = 1,"
+    " cleanup_delay_period_random_add = 0"
+)
+
+
+def _active_patch_parts(node, table):
+    """The patch parts the node currently holds active, by name."""
+    return sorted(
+        node.query(
+            f"SELECT name FROM system.parts WHERE database = currentDatabase()"
+            f" AND table = '{table}' AND active AND startsWith(partition_id, 'patch-')"
+        ).split()
+    )
+
+
+def test_vanished_patch_parts_retired_on_refresh_and_takeover(started_cluster):
+    """
+    The refresh reconciliation used to look at `DataPartKind::Regular` parts only, so a patch part
+    was reported as newly appeared but never as vanished. Patch parts are the one kind the leader
+    removes from the shared storage entirely on its own schedule - `clearUnusedPatchParts` drops a
+    patch once every active part of its partition has been raised past it, publishing no covering
+    part - so the storage listing is the only record of that removal, and a follower kept the patch
+    active in memory forever. That keeps `hasPatchParts`, `getPatchPartsVectorForInternalUsage` and
+    `total_uncompressed_bytes_in_patches` non-empty after a failover: the projection, statistics and
+    top-k fast paths stay disabled, and a later lightweight `UPDATE` can be rejected with
+    `TOO_LARGE_LIGHTWEIGHT_UPDATES` on the strength of bytes that are no longer there.
+
+    Both reconciliation paths are asserted in one scenario, because they must agree: the periodic
+    follower refresh first, then the takeover scan, which is the dangerous one (the replica holding
+    the stale patch becomes the writer). The closing `DETACH` / `ATTACH` - a full reload from the
+    shared storage - is what shows the reconciliation converged to the storage rather than to a
+    lucky in-memory state.
+
+    Merges are stopped on the leader until the follower has provably loaded the patch: a background
+    merge would materialize it, and the scenario needs the follower to hold a patch that the leader
+    then deletes.
+    """
+    ensure_node_up(node1)
+    ensure_node_up(node2)
+    table = "test_vanished_patch_parts"
+
+    try:
+        node1.query(
+            f"""
+            CREATE TABLE {table} UUID '{SHARED_UUID_VANISHED_PATCH_PARTS}' {VANISHED_PATCH_COLUMNS}
+            SETTINGS {VANISHED_PATCH_SETTINGS}
+            """
+        )
+        wait_for_leader([node1], table_name=table)
+        # Stopped before the first insert, so no background merge can materialize the patch early.
+        node1.query(f"SYSTEM STOP MERGES {table}")
+        # Two parts in partition 1, so that the `OPTIMIZE` below has a real merge to perform.
+        node1.query(f"INSERT INTO {table} VALUES (1, 1)")
+        node1.query(f"INSERT INTO {table} VALUES (3, 3)")
+        node1.query(f"INSERT INTO {table} VALUES (2, 2), (4, 4)")
+
+        node1.query(
+            f"UPDATE {table} SET y = y + 100 WHERE x = 1",
+            settings={"enable_lightweight_update": 1},
+        )
+        patch_parts = _active_patch_parts(node1, table)
+        assert len(patch_parts) == 1, (
+            f"Precondition: the lightweight update must leave exactly one patch part, got {patch_parts}"
+        )
+
+        node2.query(
+            f"""
+            ATTACH TABLE {table} UUID '{SHARED_UUID_VANISHED_PATCH_PARTS}' {VANISHED_PATCH_COLUMNS}
+            SETTINGS {VANISHED_PATCH_SETTINGS}
+            """
+        )
+        leader, followers = wait_for_leader([node1, node2], table_name=table)
+        assert leader == node1, "node1 must stay the leader for this scenario"
+        follower = followers[0]
+
+        # The follower needs one periodic refresh to pick up the parts: its snapshot of the
+        # `plain_rewritable` path map predates the table.
+        assert _wait_until(
+            lambda: _active_patch_parts(follower, table) == patch_parts
+        ), (
+            "Precondition: the follower must load the patch part written by the leader, it has "
+            f"{_active_patch_parts(follower, table)}"
+        )
+        assert follower.query(f"SELECT y FROM {table} WHERE x = 1").strip() == "101", (
+            "The follower does not apply the patch part it loaded"
+        )
+
+        # The documented follower contract: a lightweight update is fenced with
+        # `TABLE_IS_READ_ONLY` (it must not build a patch part), and `OPTIMIZE ... DRY RUN` is
+        # rejected with `SUPPORT_IS_DISABLED` on every node, the follower included.
+        error = follower.query_and_get_error(
+            f"UPDATE {table} SET y = y + 1000 WHERE x = 2",
+            settings={"enable_lightweight_update": 1},
+        )
+        assert "TABLE_IS_READ_ONLY" in error, (
+            f"Follower lightweight UPDATE: expected TABLE_IS_READ_ONLY, got: {error}"
+        )
+        assert _active_patch_parts(follower, table) == patch_parts, (
+            "The rejected follower lightweight update changed the set of patch parts: "
+            f"{_active_patch_parts(follower, table)}"
+        )
+        follower_part = follower.query(
+            f"SELECT name FROM system.parts WHERE database = currentDatabase()"
+            f" AND table = '{table}' AND active AND partition_id = '1' LIMIT 1"
+        ).strip()
+        error = follower.query_and_get_error(
+            f"OPTIMIZE TABLE {table} DRY RUN PARTS '{follower_part}'"
+        )
+        assert "SUPPORT_IS_DISABLED" in error, (
+            f"Follower OPTIMIZE ... DRY RUN: expected SUPPORT_IS_DISABLED, got: {error}"
+        )
+
+        # Materialize the patch on the leader, which makes it unused, and let the leader clean it
+        # up: dropped from the active set, then deleted from the shared storage.
+        node1.query(f"SYSTEM START MERGES {table}")
+        node1.query(f"OPTIMIZE TABLE {table} PARTITION 1 FINAL")
+        assert _wait_until(lambda: _active_patch_parts(node1, table) == []), (
+            "Precondition: the leader did not remove the now-unused patch part, so the scenario "
+            f"under test was not reached (it still has {_active_patch_parts(node1, table)})"
+        )
+
+        # The whole point: the follower must forget the patch whose directory is gone. Before the
+        # fix it kept it active indefinitely, with its bytes still counted.
+        assert _wait_until(lambda: _active_patch_parts(follower, table) == []), (
+            "The follower did not retire the patch part the leader deleted from the shared "
+            f"storage, it still reports {_active_patch_parts(follower, table)}"
+        )
+        assert follower.query(f"SELECT y FROM {table} WHERE x = 1").strip() == "101", (
+            "The follower lost the update after the patch part was retired"
+        )
+
+        # And the takeover scan must agree, on the replica that held the stale patch.
+        node1.stop_clickhouse(kill=True)
+        wait_for_leader([follower], table_name=table)
+        assert _active_patch_parts(follower, table) == [], (
+            "The takeover scan re-introduced the deleted patch part: "
+            f"{_active_patch_parts(follower, table)}"
+        )
+        assert follower.query(f"SELECT y FROM {table} WHERE x = 1").strip() == "101", (
+            "The new leader lost the update the previous leader had materialized"
+        )
+
+        # A full reload from the shared storage must agree with the reconciled in-memory state - in
+        # particular, nothing deleted the merged part that carries the materialized update.
+        # `WHERE x > 0` excludes the `x = 0` probe rows inserted by `wait_for_leader`.
+        follower.query(f"DETACH TABLE {table}")
+        follower.query(f"ATTACH TABLE {table}")
+        assert _active_patch_parts(follower, table) == []
+        assert follower.query(f"SELECT y FROM {table} WHERE x > 0 ORDER BY x").split() == [
+            "101", "2", "3", "4",
+        ], "The reload from the shared storage disagrees with the reconciled state"
+    finally:
+        for node in (node1, node2):
+            try:
+                ensure_node_up(node)
+            except Exception:
+                pass
+            try:
+                node.query(f"SYSTEM START MERGES {table}")
+            except Exception:
+                pass
+            try:
+                node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+            except Exception:
+                pass
+
+
 SHARED_UUID_FOLLOWER_QUERY_KEEPS_PARTS = "12345678-abcd-abcd-abcd-12345678ab67"
 
 # A longer heartbeat than in `TABLE_SETTINGS`: the test below needs the leader to stay the leader while a
@@ -944,6 +1129,160 @@ def test_follower_query_keeps_outdated_parts(started_cluster):
             except Exception:
                 pass
             try:
+                node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+            except Exception:
+                pass
+
+
+SHARED_UUID_MUTATIONS = "12345678-abcd-abcd-abcd-12345678ab70"
+
+
+def test_mutations_run_on_leader_and_continue_after_failover(started_cluster):
+    """Mutations run on the leader, and the next leader finishes what the previous one left.
+
+    The disks of the policy have hard links enabled (the default of `plain_rewritable`), and the
+    parts of the table are wide, so a mutation links the files it does not change. The links are
+    stored on the shared storage, and only the leader adds and removes them: it removes a source
+    part without the blobs that a mutated part links, also the parts that the previous leader
+    made, because it lists the storage when it takes over. The entry of a mutation is a file on
+    the shared storage: a node that takes over loads the entries of the previous leader, finishes
+    the ones that are not done, and gives its own mutations the versions above them.
+    """
+    table = "test_mutations"
+    for node in (node1, node2):
+        ensure_node_up(node)
+        node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+
+    # The source parts are removed soon, so that the blobs they share with the mutated parts
+    # outlive them within the test.
+    settings = (
+        f"{TABLE_SETTINGS}, min_bytes_for_wide_part = 0,"
+        " min_bytes_for_full_part_storage = 0, old_parts_lifetime = 1,"
+        " cleanup_delay_period = 1, max_cleanup_delay_period = 1,"
+        " cleanup_delay_period_random_add = 0"
+    )
+
+    def rows(node):
+        return node.query(f"SELECT count(), sum(y) FROM {table} WHERE x > 0").strip()
+
+    def blob_of_column_x(node):
+        """The blob of the file of the column `x` in the active part with the rows of the test."""
+        return node.query(
+            f"SELECT remote_path FROM system.remote_data_paths"
+            f" WHERE position(local_path, '{SHARED_UUID_MUTATIONS}') > 0"
+            f" AND endsWith(local_path, '/' || (SELECT name FROM system.parts"
+            f" WHERE database = currentDatabase() AND table = '{table}' AND active"
+            f" AND partition_id = '1') || '/x.bin')"
+        ).strip()
+
+    def has_no_outdated_parts(node):
+        """Whether the only directories of parts on the storage are the ones of the active parts.
+
+        A part that is being removed is not shown in `system.parts` anymore, so this looks at
+        the directories on the disk.
+        """
+        directory = f"extract(local_path, '{SHARED_UUID_MUTATIONS}/([^/]+)/')"
+        return (
+            node.query(
+                f"SELECT count() FROM (SELECT DISTINCT {directory} AS directory"
+                f" FROM system.remote_data_paths"
+                f" WHERE position(local_path, '{SHARED_UUID_MUTATIONS}/') > 0)"
+                f" WHERE directory != '' AND directory NOT IN (SELECT name FROM system.parts"
+                f" WHERE database = currentDatabase() AND table = '{table}' AND active)"
+            ).strip()
+            == "0"
+        )
+
+    try:
+        # The rows with `x = 0` that `wait_for_leader` inserts go to another partition, so the
+        # rows of the test are in one part that is changed only by the mutations, not by a merge.
+        node1.query(
+            f"CREATE TABLE {table} UUID '{SHARED_UUID_MUTATIONS}' (x UInt64, y UInt64)"
+            f" ENGINE = MergeTree PARTITION BY x > 0 ORDER BY x SETTINGS {settings}"
+        )
+        node2.query(
+            f"ATTACH TABLE {table} UUID '{SHARED_UUID_MUTATIONS}' (x UInt64, y UInt64)"
+            f" ENGINE = MergeTree PARTITION BY x > 0 ORDER BY x SETTINGS {settings}"
+        )
+        leader, followers = wait_for_leader([node1, node2], table_name=table)
+        follower = followers[0]
+
+        leader.query(f"INSERT INTO {table} SELECT number + 1, number + 1 FROM numbers(10)")
+        blob_of_source_part = blob_of_column_x(leader)
+        assert blob_of_source_part
+        leader.query(
+            f"ALTER TABLE {table} UPDATE y = y + 100 WHERE x > 0 SETTINGS mutations_sync = 1"
+        )
+        assert rows(leader) == "10\t1055"
+        # The mutation does not change the column `x`: its file in the new part is a hard link.
+        assert blob_of_column_x(leader) == blob_of_source_part
+
+        # The leader removes the source part, and the blob stays for the part that links it.
+        assert _wait_until(lambda: has_no_outdated_parts(leader)), (
+            "The leader did not remove the source part of the mutation"
+        )
+        assert blob_of_column_x(leader) == blob_of_source_part
+        assert rows(leader) == "10\t1055"
+        assert _wait_until(lambda: rows(follower) == "10\t1055"), (
+            f"The follower does not see the result of the mutation: {rows(follower)}"
+        )
+
+        error = follower.query_and_get_error(f"ALTER TABLE {table} DELETE WHERE x = 1")
+        assert "TABLE_IS_READ_ONLY" in error, error
+
+        # The leader accepts a mutation and does not get to run it.
+        leader.query(f"SYSTEM STOP MERGES {table}")
+        leader.query(f"ALTER TABLE {table} DELETE WHERE x = 1")
+        assert (
+            leader.query(
+                f"SELECT count() FROM system.mutations"
+                f" WHERE database = currentDatabase() AND table = '{table}' AND NOT is_done"
+            ).strip()
+            == "1"
+        )
+        assert rows(leader) == "10\t1055"
+        leader.stop_clickhouse()
+
+        assert _wait_until(lambda: rows(follower) == "9\t954"), (
+            "The node that took over did not finish the mutation of the previous leader:"
+            f" {rows(follower)}"
+        )
+
+        blob_of_source_part = blob_of_column_x(follower)
+        follower.query(
+            f"ALTER TABLE {table} UPDATE y = 0 WHERE x = 2 SETTINGS mutations_sync = 1"
+        )
+        assert rows(follower) == "9\t852"
+        assert blob_of_column_x(follower) == blob_of_source_part
+        assert (
+            follower.query(
+                f"SELECT count(), countIf(is_done) FROM system.mutations"
+                f" WHERE database = currentDatabase() AND table = '{table}'"
+            ).strip()
+            == "3\t3"
+        )
+
+        # The new leader has counted the links by its own listing of the storage: it removes
+        # the parts of the previous leader and its own ones without the blob that is still linked.
+        assert _wait_until(lambda: has_no_outdated_parts(follower)), (
+            "The new leader did not remove the source parts of the mutations"
+        )
+        assert (
+            follower.query(
+                f"CHECK TABLE {table} SETTINGS check_query_single_value_result = 1"
+            ).strip()
+            == "1"
+        )
+        assert rows(follower) == "9\t852"
+
+        leader.start_clickhouse()
+        assert _wait_until(lambda: rows(leader) == "9\t852"), (
+            f"The restarted node does not see the mutations of the new leader: {rows(leader)}"
+        )
+    finally:
+        for node in (node1, node2):
+            try:
+                ensure_node_up(node)
                 node.query(f"DROP TABLE IF EXISTS {table} SYNC")
             except Exception:
                 pass

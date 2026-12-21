@@ -134,6 +134,7 @@ namespace FailPoints
     extern const char mt_alter_throw_after_mutation_registered[];
     extern const char mt_throw_after_mutation_commit[];
     extern const char mt_pause_before_register_mutation[];
+    extern const char merge_tree_leader_election_no_lease_renewal_after_mutation_published[];
     extern const char mt_alter_throw_in_durable_rollback[];
     extern const char mt_lightweight_update_pause_after_block_allocation[];
     extern const char merge_tree_leader_election_stale_epoch_before_commit[];
@@ -141,6 +142,7 @@ namespace FailPoints
     /// a batch of empty (or unused patch) parts: the first part is dropped and the per-part
     /// freshness re-check leaves the rest to the current leader.
     extern const char merge_tree_leader_election_stale_lease_mid_clear_empty_parts[];
+    extern const char merge_tree_leader_election_stale_lease_mid_clear_old_mutations[];
 }
 
 namespace Setting
@@ -487,7 +489,7 @@ StorageMergeTree::StorageMergeTree(
         /// of the disk, which may be older than a link that another node has just made. So the directory of the table
         /// is declared to the disk as written by other servers, before anything is written to it.
         ///
-        /// The links between the files of the table stay hard links:
+        /// The links between the files of the table stay hard links (a mutation links the files it does not change):
         /// they are stored on the disk, and only the leader adds and removes them and the blobs, with the counts of the
         /// listing that it made when it took over (see `loadNewlyAppearedParts`) and of its own changes since then.
         /// A hard link that crosses the directory of the table is made as a copy, because the file on the other side
@@ -696,6 +698,9 @@ void StorageMergeTree::startup()
 
                         Int64 max_block_number = getMaxBlockNumber();
                         UInt64 next_block = std::max<UInt64>(increment.value.load(), static_cast<UInt64>(std::max<Int64>(0, max_block_number)));
+                        /// The versions of the mutations of the earlier leaders are not given again, also when their
+                        /// files are not on the storage anymore: see `recordMutationVersionInLease`.
+                        next_block = std::max(next_block, leader_election_ptr->getMaxMutationVersionInLease());
                         increment.set(next_block);
                         LOG_INFO(log, "Synced from shared storage: loaded {} new parts, renamed {} temporary directories of earlier leaders, "
                             "max block {}, advanced counter to {}",
@@ -719,8 +724,8 @@ void StorageMergeTree::startup()
                     /// The takeover sync above can take longer than
                     /// `leader_election_session_timeout`, and the heartbeat task cannot renew
                     /// the lease while it is executing this callback. If the lease has gone
-                    /// stale, another node may have already claimed leadership —
-                    /// starting background write jobs below as a stale
+                    /// stale, another node may have already claimed leadership — reconciling the
+                    /// remaining shared state and starting background write jobs below as a stale
                     /// leader would violate the single-writer invariant. Re-check lease freshness
                     /// (relaxed to `session_timeout` by `TakeoverSyncScope`) and abort the
                     /// takeover: the exception propagates to the election task, which relinquishes
@@ -740,6 +745,46 @@ void StorageMergeTree::startup()
                     /// leadership loss.
                     leader_election_state->follower_merges_cancellation = {};
 
+                    /// Reconcile the rest of the shared write-order state created by the previous
+                    /// leader while this node was a follower, before any writes or background jobs:
+                    ///  - reload mutation entries so an acknowledged `ALTER ... UPDATE/DELETE` is
+                    ///    tracked in `current_mutations_by_version` and actually finishes after
+                    ///    failover (and stale `tmp_mutation_*`/uncommitted entries are now cleaned
+                    ///    up as the leader).
+                    /// These run while `writes_enabled` is still false (set by the election task
+                    /// only after this callback returns) and before the background jobs below.
+                    try
+                    {
+                        loadMutations(/* reloading = */ true);
+                    }
+                    catch (...)
+                    {
+                        /// As for a failed part refresh above: do not enable writes, keep serving follower
+                        /// reads during the retry window, and let the election task retry on the next tick.
+                        if (refresh_parts_task)
+                            refresh_parts_task->activateAndSchedule();
+                        tryLogCurrentException(log, "Failed to reload mutations on leadership acquisition, refusing to enable writes");
+                        throw;
+                    }
+
+                    /// `loadMutations` above can itself run long — it
+                    /// lists and rewrites shared metadata (mutation entries can gain `csn:` markers or
+                    /// have stale `tmp_mutation_*` entries removed) —
+                    /// and the heartbeat task still cannot renew the lease while it executes this
+                    /// callback. Re-check lease freshness once more, after the mutating reloads and
+                    /// immediately before enabling writes / starting background jobs, so a takeover
+                    /// whose reloads outlasted the session timeout fails closed instead of becoming a
+                    /// stale leader. This mirrors the freshness re-check above (after the part refresh).
+                    if (!leader_election_ptr->isLeader())
+                    {
+                        if (refresh_parts_task)
+                            refresh_parts_task->activateAndSchedule();
+                        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                            "The leader lease was not renewed within the session timeout while reloading "
+                            "mutations on leadership acquisition; refusing to "
+                            "enable writes as a possibly stale leader");
+                    }
+
                     /// Do NOT run `clearEmptyParts` / `clearOldTemporaryDirectories` synchronously
                     /// here: those can be long (they list and delete on shared object storage),
                     /// and the heartbeat task cannot renew the lease while it executes this
@@ -753,7 +798,7 @@ void StorageMergeTree::startup()
                 }
                 else
                 {
-                    /// Stop only write-side background tasks: merges and
+                    /// Stop only write-side background tasks: merges/mutations and
                     /// outdated-parts cleanup. The parts-refresh and
                     /// outdated-parts loader keep running on followers because the data
                     /// lives on shared object storage and must remain readable.
@@ -802,7 +847,7 @@ void StorageMergeTree::startup()
             leader_election_ptr->start();
         }
 
-        /// When leader_election is enabled, background write operations (merges, cleanup)
+        /// When leader_election is enabled, background write operations (merges, mutations, cleanup)
         /// are started/stopped by the leadership change callback. Only start them here if we are not
         /// doing leader election (i.e., this is a standalone writer).
         if (leader_election_ptr)
@@ -1222,6 +1267,8 @@ void StorageMergeTree::alter(
     {
         return c.type == AlterCommand::MODIFY_SETTING || c.type == AlterCommand::RESET_SETTING;
     });
+    /// Before the gate, see `prepareMutationEntry`.
+    const UInt64 admission_epoch = currentLeadershipEpoch();
     if (!only_setting_changes)
         assertNotReadonly();
 
@@ -1527,7 +1574,7 @@ void StorageMergeTree::alter(
                 checkMetadataProperties(new_metadata, old_metadata, local_context);
 
                 if (!maybe_mutation_commands.empty())
-                    prepared.emplace(prepareMutationEntry(maybe_mutation_commands, local_context));
+                    prepared.emplace(prepareMutationEntry(maybe_mutation_commands, local_context, admission_epoch));
 
                 /// Not under `currently_processing_in_background_mutex`: `alterTable` takes
                 /// `DatabaseAtomic::mutex`, which would invert lock order with the
@@ -1887,8 +1934,12 @@ MergeMutateSelectedEntry::~MergeMutateSelectedEntry()
 }
 
 StorageMergeTree::PreparedMutationEntry StorageMergeTree::prepareMutationEntry(
-    const MutationCommands & commands, ContextPtr query_context)
+    const MutationCommands & commands, ContextPtr query_context, UInt64 admission_epoch)
 {
+    /// The caller captures the leadership epoch before its write gate (`assertNotReadonly`), as `write`,
+    /// `updateLightweight` and `killMutation` do, so the fence before `entry.commit` can reject an entry whose
+    /// block number was allocated under a lease that was lost and reacquired at any moment after the gate.
+
     /// Before the entry is written: the background task would refuse it and leave it queued.
     if (hasUniqueKey())
         throwIfInsideTransaction(query_context->getCurrentTransaction(), "A mutation");
@@ -1899,6 +1950,17 @@ StorageMergeTree::PreparedMutationEntry StorageMergeTree::prepareMutationEntry(
     TransactionID current_tid = Tx::NonTransactionalTID;
     String additional_info;
     auto txn = query_context->getCurrentTransaction();
+
+    /// The entry of a mutation started inside a transaction is written twice: here, and when the transaction commits
+    /// and stores its CSN into the file (`setMutationCSN`). The second write is not fenced by the leadership lease and
+    /// cannot be: it runs in the commit callback of the transaction, which cannot fail. The file name is reused after
+    /// a failover (the next leader counts the versions from the beginning once the table is empty), so that write
+    /// would replace the file of a mutation that the next leader has accepted. So no entry is created for a
+    /// transaction. The interpreters refuse a query inside a transaction for a table with `leader_election` anyway,
+    /// because its disks do not support transactions, but a query that names another table in front of it (an `Alias`
+    /// table, a materialized view) with `throw_on_unsupported_query_inside_transaction` disabled gets here.
+    throwIfTransactionalPartitionOpUnderLeaderElection(txn, "A mutation");
+
     if (txn)
     {
         current_tid = txn->tid;
@@ -1913,17 +1975,50 @@ StorageMergeTree::PreparedMutationEntry StorageMergeTree::prepareMutationEntry(
     MutationCommands commands_with_partitions = commands;
     resolvePartitionIdsOfScopedCommands(commands_with_partitions, query_context);
 
-    MergeTreeMutationEntry entry(std::move(commands_with_partitions), disk, relative_data_path, insert_increment.get(), current_tid, getContext()->getWriteSettings());
+    MergeTreeMutationEntry entry(
+        std::move(commands_with_partitions), disk, relative_data_path, insert_increment.get(), current_tid, getContext()->getWriteSettings(),
+        getPostfixForTempPartName());
+
+    /// If the entry is destroyed after `commit` and before it is registered (an exception here, in `startMutation`,
+    /// or in `alter` in between), its destructor removes the published file. Under `leader_election` the file is on
+    /// the shared storage and its name is reused, so the destructor may do it only while this node is the writable
+    /// leader of the admission epoch. After the leadership is lost, the file belongs to the leader of the storage:
+    /// its takeover reload has loaded the file, or the name is already the one of a mutation that it has accepted
+    /// (it has removed this file, and has counted the versions from the beginning after the table was emptied).
+    if (leader_election_ptr)
+        entry.may_remove_unregistered_file = [this, admission_epoch] { return isWritableLeaderAtEpoch(admission_epoch); };
+
     auto block_holder = allocateBlockNumber(CommittingBlock::Op::Mutation);
 
     Int64 version = block_holder->block.number;
+
+    /// The name of the file is the version. The lease records it before the file is published, so that no leader
+    /// gives the name to another mutation later, see `recordMutationVersionInLease`.
+    recordMutationVersionInLease(version, admission_epoch);
+
+    /// Re-fence leadership immediately before publishing the mutation file on shared storage.
+    /// The caller (`mutate`) checks `assertNotReadonly` at entry, but leadership can be lost while
+    /// waiting in `delayMutationOrThrowIfNeeded` / `tryLockForAlter` before we get here. `entry.commit`
+    /// is a non-transactional write to shared object storage that a new leader would later load and
+    /// apply, so committing it after losing the lease would break the single-writer contract.
+    /// The check is against the epoch captured at admission, not merely the current writable state:
+    /// a lease lost and reacquired while waiting would look writable again, but the block number
+    /// above belongs to the previous epoch.
+    assertNotReadonly();
+    assertWritableLeaderAtEpoch(admission_epoch);
     entry.commit(version);
+
+    /// The request that has published the file may have reached the storage late, see
+    /// `confirmLeaseAfterMutationFilePublished`. If it throws, the destructor of the entry removes the file only
+    /// while this node is the leader that has published it (`may_remove_unregistered_file`).
+    confirmLeaseAfterMutationFilePublished(entry.file_name, admission_epoch);
 
     /// From here until `addPreparedMutationEntry` registers the entry in
     /// `current_mutations_by_version`, a throw would leave `mutation_*.txt`
     /// on disk without an in-memory counterpart. The destructor of
     /// `MergeTreeMutationEntry` removes the orphaned file because
-    /// `is_registered` is still false. See #80648.
+    /// `is_registered` is still false (under `leader_election`, only while
+    /// this node is still the leader that has published it, see above). See #80648.
     fiu_do_on(FailPoints::mt_throw_after_mutation_commit,
     {
         throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure after mutation commit");
@@ -1933,14 +2028,75 @@ StorageMergeTree::PreparedMutationEntry StorageMergeTree::prepareMutationEntry(
     if (txn)
         txn->addMutation(shared_from_this(), mutation_id);
 
-    return {std::move(entry), version, std::move(mutation_id), std::move(additional_info), std::move(block_holder)};
+    return {std::move(entry), version, std::move(mutation_id), std::move(additional_info), std::move(block_holder), admission_epoch};
+}
+
+/// Whether two entries of the same version are the same mutation: one of them is in memory, and the other one was read
+/// from the file of that version or was published by a command of this server earlier.
+/// The version of a mutation is a block number, and a node that starts with a table that has neither parts nor
+/// mutations counts the block numbers from the beginning. So for a node that has loaded or published a mutation
+/// before that, the version alone does not tell which mutation it is (see `loadMutations`, `addPreparedMutationEntry`).
+static bool isSameMutation(const MergeTreeMutationEntry & lhs, const MergeTreeMutationEntry & rhs)
+{
+    /// What the file has, see `MergeTreeMutationEntry::writeText`. The CSN is added to the file later.
+    return lhs.create_time == rhs.create_time
+        && lhs.tid == rhs.tid
+        && lhs.commands->toString(/*with_pure_metadata_commands=*/ false) == rhs.commands->toString(/*with_pure_metadata_commands=*/ false);
 }
 
 void StorageMergeTree::addPreparedMutationEntry(PreparedMutationEntry prepared)
 {
-    auto [it, inserted] = current_mutations_by_version.try_emplace(prepared.version, std::move(prepared.entry));
-    if (!inserted)
+    auto existing = current_mutations_by_version.find(prepared.version);
+    if (existing != current_mutations_by_version.end())
+    {
+        /// Under `leader_election` the published `mutation_*.txt` can already have been adopted:
+        /// foreground mutation commands are not drained on leadership loss, so if this node lost
+        /// and reacquired the lease after `prepareMutationEntry` committed the file, the takeover
+        /// reload (`loadMutations(true)`) has registered the same entry. That entry now owns the
+        /// file and the mutation runs under the new epoch. Hand ownership over instead of failing:
+        /// an exception here would let the destructor of the unregistered prepared entry remove the
+        /// file of the adopted mutation, which a later restart or takeover would then lose.
+        if ((*getSettings())[MergeTreeSetting::leader_election] && existing->second.file_name == prepared.entry.file_name)
+        {
+            /// Either way the file under this name is not the one of the prepared entry to remove.
+            prepared.entry.is_registered = true;
+
+            /// The name of the file is the version, and the versions are counted from the beginning once the table
+            /// is empty. So the entry that the reload has registered can be a mutation that another command
+            /// published under the same version, after the mutation of this command was removed (killed, or
+            /// finished and cleaned up) and the table was emptied. The command must not report the work of that
+            /// other mutation as its own, nor wait for it.
+            if (!isSameMutation(existing->second, prepared.entry))
+                throw Exception(ErrorCodes::UNFINISHED,
+                    "Mutation {}{} does not exist anymore: the leadership of the table was lost after the mutation was "
+                    "published, the mutation was removed (killed, or finished and cleaned up) while another leadership "
+                    "epoch owned it, and its version was given to another mutation after the table was emptied "
+                    "(leader_election)",
+                    prepared.mutation_id, prepared.additional_info);
+
+            LOG_INFO(log, "Mutation {}{} was already adopted by the leadership takeover reload", prepared.mutation_id, prepared.additional_info);
+            background_operations_assignee.trigger();
+            return;
+        }
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Mutation {} already exists, it's a bug", prepared.version);
+    }
+
+    /// The entry is not registered, but a leadership acquisition happened after the file was published.
+    /// The takeover reload (`loadMutations(true)`) of that acquisition adopts every `mutation_*.txt` on
+    /// shared storage, so the file has either been adopted and then removed in the new epoch (the mutation
+    /// was killed, or finished and cleaned up), or it is still to be adopted by a reload that has not
+    /// run yet. Either way the reload owns it: registering the old commands here would resurrect a
+    /// mutation whose cancellation already succeeded, and letting the destructor of the prepared entry
+    /// remove the file would lose a mutation the reload is about to adopt.
+    if (leader_election_ptr && currentLeadershipEpoch() != prepared.admission_epoch)
+    {
+        prepared.entry.is_registered = true;
+        LOG_WARNING(log, "Not registering mutation {}{}: the leadership was reacquired after its file was published, "
+            "and the takeover reload owns it", prepared.mutation_id, prepared.additional_info);
+        return;
+    }
+
+    auto it = current_mutations_by_version.try_emplace(prepared.version, std::move(prepared.entry)).first;
 
     /// Transfer ownership of `mutation_*.txt` to the registered entry so its
     /// destructor will not remove the file. See #80648.
@@ -1950,6 +2106,39 @@ void StorageMergeTree::addPreparedMutationEntry(PreparedMutationEntry prepared)
 
     LOG_INFO(log, "Added mutation: {}{}", prepared.mutation_id, prepared.additional_info);
     background_operations_assignee.trigger();
+}
+
+void StorageMergeTree::restoreKilledMutationEntry(UInt64 mutation_version, MergeTreeMutationEntry entry, UInt64 admission_epoch)
+{
+    std::lock_guard lock(currently_processing_in_background_mutex);
+
+    /// A leadership acquisition after the command was admitted makes the takeover reload
+    /// (`loadMutations(true)`) the owner of the mutation: it re-registers the entry from the file on
+    /// shared storage, and a command of the new epoch may already have killed it, removing both the
+    /// entry and the file. An absent entry is then not a permission to put the old one back: that
+    /// would resurrect a mutation whose cancellation succeeded, without a durable file. The epoch
+    /// is incremented before the reload runs, and the reload registers entries under this mutex,
+    /// so checking it here is not racy. The entry keeps `is_registered`, so dropping it does not
+    /// remove the file.
+    if (leader_election_ptr && currentLeadershipEpoch() != admission_epoch)
+    {
+        LOG_INFO(log, "Not restoring mutation {}: the leadership was reacquired after the command was admitted, "
+            "and the takeover reload owns it", mutation_version);
+        return;
+    }
+
+    auto [it, inserted] = current_mutations_by_version.try_emplace(mutation_version, std::move(entry));
+    if (!inserted)
+        return;
+
+    it->second.is_registered = true;
+    /// `killMutation` has remembered the version as removed unfinished. The mutation is back, so a query that waits
+    /// for it must not report it as killed once it finishes and `clearOldMutations` removes its entry.
+    unfinished_removed_mutation_versions.erase(mutation_version);
+    if (!it->second.is_done)
+        incrementMutationsCounters(mutation_counters, *it->second.commands);
+
+    LOG_INFO(log, "Restored mutation {} because its removal was rejected by the leadership fence", mutation_version);
 }
 
 Int64 StorageMergeTree::startMutation(PreparedMutationEntry prepared, ContextPtr query_context)
@@ -2144,6 +2333,10 @@ void StorageMergeTree::setMutationCSN(const String & mutation_id, CSN csn)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageMergeTree::setMutationCSN");
 
+    /// This write is not fenced by the leadership lease, so a table with `leader_election` has no mutations of
+    /// transactions at all, see `prepareMutationEntry`.
+    chassert(!leader_election_ptr);
+
     LOG_INFO(log, "Writing CSN {} for mutation {}", csn, mutation_id);
     UInt64 version = MergeTreeMutationEntry::parseFileName(mutation_id);
 
@@ -2168,10 +2361,8 @@ void StorageMergeTree::setMutationCSN(const String & mutation_id, CSN csn)
 
 void StorageMergeTree::mutate(const MutationCommands & commands, ContextPtr query_context)
 {
-    /// Before the read-only check, so that every node of the table answers the same.
-    if (leader_election_ptr)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Mutations are not supported under `leader_election`");
-
+    /// Before the gate, see `prepareMutationEntry`.
+    const UInt64 admission_epoch = currentLeadershipEpoch();
     assertNotReadonly();
     stopDelayingMergesAfterStartup();
 
@@ -2221,7 +2412,7 @@ void StorageMergeTree::mutate(const MutationCommands & commands, ContextPtr quer
                 "You can change this timeout with `lock_acquire_timeout` setting",
                 query_context->getSettingsRef()[Setting::lock_acquire_timeout].totalMilliseconds());
         }
-        prepared.emplace(prepareMutationEntry(commands, query_context));
+        prepared.emplace(prepareMutationEntry(commands, query_context, admission_epoch));
     }
     Int64 version = startMutation(std::move(*prepared), query_context);
 
@@ -2269,10 +2460,10 @@ std::unique_ptr<PlainLightweightUpdateLock> StorageMergeTree::getLockForLightwei
 
 QueryPipeline StorageMergeTree::updateLightweight(const MutationCommands & commands, ContextPtr query_context)
 {
-    /// Before the read-only check, so that every node of the table answers the same.
-    if (leader_election_ptr)
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Lightweight updates are not supported under `leader_election`");
-
+    /// Same ordering as `write`: capture the epoch before the admission gate so the patch sink's
+    /// commit-time epoch check covers the whole window from admission (including the block number
+    /// allocated below) to publish.
+    const UInt64 admission_epoch = currentLeadershipEpoch();
     assertNotReadonly();
     stopDelayingMergesAfterStartup();
     auto context_copy = Context::createCopy(query_context);
@@ -2319,7 +2510,8 @@ QueryPipeline StorageMergeTree::updateLightweight(const MutationCommands & comma
         *this,
         std::move(patch_metadata),
         std::move(update_holder),
-        context_copy);
+        context_copy,
+        admission_epoch);
 
     chassert(!pipeline.completed());
     pipeline.complete(std::move(sink));
@@ -2609,6 +2801,14 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageMergeTree::killMutation");
 
+    /// Capture the leadership epoch that admits this command BEFORE the admission gate (the same
+    /// pattern as `write` and `prepareMutationEntry`): if it were sampled after the gate, a command
+    /// admitted under one lease that survives a lose-and-reacquire window would inherit the new
+    /// epoch without ever passing the new epoch's gate. Everything below — the transaction
+    /// rollback, the cancellation of running part mutations and finally the removal of
+    /// `mutation_*.txt` from shared storage — belongs to this epoch; if leadership is lost (and
+    /// possibly reacquired) in between, the removal must not happen, see the fence before it.
+    const UInt64 admission_epoch = currentLeadershipEpoch();
     assertNotReadonly();
 
     LOG_TRACE(log, "Killing mutation {}", mutation_id);
@@ -2619,6 +2819,23 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
     std::optional<MergeTreeMutationEntry> to_kill;
     {
         std::lock_guard lock(currently_processing_in_background_mutex);
+
+        /// The entries of the map belong to the current leadership epoch: an acquisition increments the epoch
+        /// before its takeover reload (`loadMutations(true)`) runs, and the reload registers the entries under
+        /// this mutex. So a command that was admitted in an earlier epoch must not take an entry out of the map.
+        /// It would be an entry of the reload, possibly of another mutation, which a leader in between has
+        /// accepted under the same name, and the leadership check below would then reject the command without
+        /// putting the entry back (see `restoreKilledMutationEntry`), so the mutation would stay on the shared
+        /// storage while its leader does not know about it.
+        if (leader_election_ptr)
+        {
+            const UInt64 current_epoch = currentLeadershipEpoch();
+            if (current_epoch != admission_epoch)
+                throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                    "Leadership epoch changed ({} -> {}) after KILL MUTATION was admitted; rejecting it before "
+                    "the mutation {} is cancelled, because the mutation belongs to the new leadership epoch (leader_election)",
+                    admission_epoch, current_epoch, mutation_id);
+        }
 
         auto it = current_mutations_by_version.find(mutation_version);
         if (it != current_mutations_by_version.end())
@@ -2646,6 +2863,33 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
     }
 
     getContext()->getMergeList().cancelPartMutations(getStorageID(), {}, to_kill->block_number);
+    /// Re-fence leadership immediately before deleting the mutation file on shared storage. The
+    /// entry-level `assertNotReadonly` above can pass and the lease then be lost while we roll
+    /// back the transaction / cancel running part mutations; without this re-check a stale leader
+    /// would remove a `mutation_*.txt` that now belongs to another node's lease epoch. Freshness
+    /// alone is not enough: a lease lost and reacquired in between looks writable again, but by
+    /// then the entry belongs to the new epoch (the takeover reload may even have re-added it),
+    /// so the check is against the epoch that admitted this command.
+    try
+    {
+        /// The removal can reach the storage after the lease was lost, so the lease must record the version before
+        /// it, see `recordMutationVersionInLease`. It does since the file was published, unless the lease is newer
+        /// than the file.
+        recordMutationVersionInLease(mutation_version, admission_epoch);
+        assertNotReadonly();
+        assertWritableLeaderAtEpoch(admission_epoch);
+    }
+    catch (...)
+    {
+        /// The shared `mutation_*.txt` stays where it is, so put the in-memory entry back to keep
+        /// this node consistent with shared storage: the command had already removed it from
+        /// `current_mutations_by_version` before the leadership check could reject it. This
+        /// covers the freshness check too: if it rejects the command, the same unexpired lease
+        /// can be renewed by the next heartbeat without a takeover reload, so nothing else would
+        /// put the entry back.
+        restoreKilledMutationEntry(mutation_version, std::move(*to_kill), admission_epoch);
+        throw;
+    }
     to_kill->removeFile();
     LOG_TRACE(log, "Cancelled part mutations and removed mutation file {}", mutation_id);
     {
@@ -2682,11 +2926,11 @@ void StorageMergeTree::loadDeduplicationLog()
     }
 }
 
-MergeTreeMutationEntry StorageMergeTree::loadMutationEntry(const DiskPtr & disk, const String & file_name) const
+std::optional<MergeTreeMutationEntry> StorageMergeTree::loadMutationEntry(const DiskPtr & disk, const String & file_name) const
 {
     try
     {
-        return MergeTreeMutationEntry(disk, relative_data_path, file_name);
+        return std::make_optional<MergeTreeMutationEntry>(disk, relative_data_path, file_name);
     }
     catch (const Exception & e)
     {
@@ -2697,7 +2941,11 @@ MergeTreeMutationEntry StorageMergeTree::loadMutationEntry(const DiskPtr & disk,
         /// is transient, and the caller can retry once the metadata of the disk, which still lists the entry, is reloaded.
         /// Convert the error only when the probe proves that the metadata still lists the entry, but its object is
         /// gone. If the probe itself fails, the original read failure is the more useful one.
-        if (!disk->isReadOnly())
+        /// The same holds for a `leader_election` table that does not hold the lease (a follower, or a node that
+        /// has not acquired it yet): its disk is writable, but the leader owns the entries and removes them at any
+        /// moment. Only a writer that owns the directory treats a vanished entry as an error outright.
+        const bool owns_entries = !disk->isReadOnly() && mayMutateSharedStorage();
+        if (owns_entries)
             throw;
 
         bool object_exists = true;
@@ -2713,6 +2961,15 @@ MergeTreeMutationEntry StorageMergeTree::loadMutationEntry(const DiskPtr & disk,
         if (object_exists)
             throw;
 
+        if (!disk->isReadOnly())
+        {
+            /// A follower does not apply the mutation itself, and the leader removed the entry because the mutation
+            /// was killed or finished. The takeover reload (`loadMutations(true)`) rescans the entries under the
+            /// lease, so skipping the entry here does not lose a mutation the new leader has to run.
+            LOG_INFO(log, "The mutation entry {} was removed by the leader while this follower was loading it, skipping it", file_name);
+            return std::nullopt;
+        }
+
         throw Exception(
             ErrorCodes::FILE_DOESNT_EXIST,
             "The mutation entry {} of the readonly table {} was removed by the table that owns the directory while this "
@@ -2725,16 +2982,47 @@ MergeTreeMutationEntry StorageMergeTree::loadMutationEntry(const DiskPtr & disk,
     }
 }
 
-void StorageMergeTree::loadMutations()
+void StorageMergeTree::loadMutations(bool reloading)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageMergeTree::loadMutations");
 
-    /// Called only from the constructor, before this storage is published to any
-    /// database, so no other thread holds a reference and the lock is unnecessary.
-    /// Avoiding it also breaks a TSan lock-order edge between `DatabaseAtomic::mutex`
-    /// (held during lazy table construction via `tryCreateSymlink`) and
-    /// `currently_processing_in_background_mutex`. See STID 3367-4813.
-    chassert(current_mutations_by_version.empty());
+    std::unique_lock<std::mutex> lock;
+    if (reloading)
+    {
+        /// The leadership-takeover reload runs on a live, published table:
+        /// `current_mutations_by_version` and `mutation_counters` are concurrently read (and
+        /// written) under `currently_processing_in_background_mutex` by `system.mutations`,
+        /// `waitForMutation`, mutation snapshots, and merge/mutation selection, so the reload
+        /// must update them under the same mutex.
+        lock = std::unique_lock(currently_processing_in_background_mutex);
+    }
+    else
+    {
+        /// The constructor path is called before this storage is published to any database, so
+        /// no other thread holds a reference and the lock is unnecessary. Avoiding it also
+        /// breaks a TSan lock-order edge between `DatabaseAtomic::mutex` (held during lazy
+        /// table construction via `tryCreateSymlink`) and
+        /// `currently_processing_in_background_mutex`. See STID 3367-4813.
+        chassert(current_mutations_by_version.empty());
+    }
+
+    /// Under `leader_election` a follower (or a node that has not yet acquired the lease) must
+    /// not delete or rewrite files on shared storage; it still loads the mutation state into
+    /// memory so reads observe the correct mutated view. The leadership-acquisition callback
+    /// calls this again with `reloading = true` once the lease is held, which both performs the
+    /// deferred file maintenance and picks up entries the previous leader created meanwhile.
+    /// `mayMutateSharedStorage` is re-evaluated immediately before EVERY shared write/delete
+    /// below (it is a couple of atomic loads) rather than hoisted: the takeover reload runs on
+    /// the heartbeat task, which cannot renew the lease meanwhile, so the lease can expire
+    /// mid-reload and the remaining shared writes must then fail closed.
+
+    /// On a takeover reload the scan below must be reconciling, not merely additive: an entry
+    /// this node loaded as a follower may have been killed (or cleaned up as finished) by the
+    /// previous leader, so its `mutation_*.txt` is gone from shared storage while the stale
+    /// in-memory entry would keep feeding `selectPartsToMutate` after failover. Collect the
+    /// versions actually present on disk and prune the rest after the scan.
+    std::unordered_set<UInt64> mutation_versions_on_disk;
+    bool pruned = false;
 
     for (const auto & disk : getDisks())
     {
@@ -2747,21 +3035,66 @@ void StorageMergeTree::loadMutations()
             names.push_back(it->name());
         for (const auto & name : names)
         {
-            /// Mutations are not supported under `leader_election`, so the table has such a file only if a server
-            /// that supports them has written it. This server can neither execute that mutation nor remove the
-            /// file (it does not hold the lease here), so it does not load the table.
-            if (leader_election_ptr && (startsWith(name, "mutation_") || startsWith(name, "tmp_mutation_")))
-                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                    "Mutations are not supported under `leader_election`, but table {} has the file {} of a mutation",
-                    getStorageID().getNameForLogs(), name);
-
             const String path = pathToGenericString(fs::path(relative_data_path) / name);
             if (startsWith(name, "mutation_"))
             {
                 FailPointInjection::pauseFailPoint(FailPoints::storage_merge_tree_load_mutations_pause_before_read);
 
-                MergeTreeMutationEntry entry = loadMutationEntry(disk, name);
+                auto loaded_entry = loadMutationEntry(disk, name);
+                if (!loaded_entry)
+                    continue;
+                MergeTreeMutationEntry entry = std::move(*loaded_entry);
                 UInt64 block_number = entry.block_number;
+
+                if (reloading)
+                    mutation_versions_on_disk.insert(block_number);
+
+                /// On a leadership-takeover reload, entries created by the previous leader while
+                /// this node was a follower are already in memory. Don't re-emplace or re-count
+                /// them (avoids the "already exists" bug check and double counting), but DO
+                /// reconcile their transaction state: a follower that saw the mutation file before
+                /// the old leader appended `csn:` left the in-memory CSN unresolved (it could not
+                /// write the file). Now that we are the leader, resolve it so `selectPartsToMutate`
+                /// does not hit an `UnknownCSN` logical error for a committed mutation. Prefer the
+                /// `csn:` the old leader has meanwhile persisted in the file (just parsed into
+                /// `entry`): the transaction log entry may already be garbage-collected, so
+                /// `TransactionManager::getCSN` alone cannot be relied upon.
+                if (reloading)
+                {
+                    auto existing = current_mutations_by_version.find(block_number);
+                    if (existing != current_mutations_by_version.end() && isSameMutation(existing->second, entry))
+                    {
+                        auto & loaded = existing->second;
+                        if (!loaded.tid.isNonTransactional() && !loaded.csn)
+                        {
+                            if (entry.csn)
+                                loaded.csn = entry.csn;
+                            else if (mayMutateSharedStorage())
+                            {
+                                if (auto csn = TransactionManager::getCSN(loaded.tid))
+                                    loaded.writeCSN(csn, (*getSettings())[MergeTreeSetting::fsync_part_directory]);
+                            }
+                        }
+                        continue;
+                    }
+
+                    if (existing != current_mutations_by_version.end())
+                    {
+                        /// The file is another mutation than the one that this node has loaded under this version:
+                        /// the table was emptied, a leader started and counted the block numbers from the beginning
+                        /// (as it does with the names of the parts), and this version was given to a new mutation.
+                        /// The mutation in memory does not exist anymore, and its commands must not run instead of
+                        /// the ones in the file: the leader has accepted the mutation of the file, and the parts
+                        /// that it has to change would get its version without its changes. So the entry is loaded
+                        /// from the file, like an entry that this node has not seen.
+                        LOG_INFO(log, "Mutation {} on shared storage is not the mutation that was loaded under this version before "
+                            "(the version was reused after the table was emptied); replacing its in-memory entry", name);
+                        if (!existing->second.is_done)
+                            decrementMutationsCounters(mutation_counters, *existing->second.commands);
+                        current_mutations_by_version.erase(existing);
+                        pruned = true;
+                    }
+                }
 
                 /** Only the command text is persisted with the entry, so resolve the partition ids of the
                   * scoped commands again here - once, and not while a storage snapshot is built. An entry
@@ -2779,16 +3112,18 @@ void StorageMergeTree::loadMutations()
                     if (auto csn = TransactionManager::getCSN(entry.tid))
                     {
                         /// Transaction is committed => mutation is finished, but let's load it anyway (so it will be shown in system.mutations)
-                        entry.writeCSN(csn, (*getSettings())[MergeTreeSetting::fsync_part_directory]);
+                        if (mayMutateSharedStorage())
+                            entry.writeCSN(csn, (*getSettings())[MergeTreeSetting::fsync_part_directory]);
                     }
                     else
                     {
                         /// Transaction is not committed. The TID may be outdated if the transaction log entry
                         /// was garbage-collected (e.g. after upgrade from a version that advanced tail_ptr).
-                        /// In either case the mutation was not committed and should be removed.
+                        /// In either case the mutation was not committed and should be removed (by the leader).
                         LOG_DEBUG(log, "Mutation entry {} was created by transaction {}, but it was not committed. Removing mutation entry",
                                   name, entry.tid);
-                        disk->removeFile(path);
+                        if (mayMutateSharedStorage())
+                            disk->removeFile(path);
                         continue;
                     }
                 }
@@ -2802,17 +3137,62 @@ void StorageMergeTree::loadMutations()
             else if (startsWith(name, "tmp_mutation_"))
             {
                 /// A record repaired earlier in this pass may have consumed its temporary file.
-                disk->removeFileIfExists(path);
+                if (mayMutateSharedStorage())
+                    disk->removeFileIfExists(path);
             }
         }
     }
 
+    if (reloading)
+    {
+        /// Prune in-memory entries whose file is no longer on shared storage: the previous
+        /// leader killed the mutation (or removed a finished one via `clearOldMutations`)
+        /// while this node was a follower and could not observe the deletion. Without this,
+        /// the new leader would resurrect a killed mutation from stale in-memory state.
+        /// Background mutations are still gated at this point (writes are enabled only after
+        /// the takeover completes), so no pruned entry can be mid-execution on this node.
+        for (auto it = current_mutations_by_version.begin(); it != current_mutations_by_version.end();)
+        {
+            if (!mutation_versions_on_disk.contains(it->first))
+            {
+                LOG_INFO(log, "Mutation {} is no longer present on shared storage "
+                    "(killed or cleaned up by the previous leader); removing its in-memory entry", it->second.file_name);
+                if (!it->second.is_done)
+                    decrementMutationsCounters(mutation_counters, *it->second.commands);
+                it = current_mutations_by_version.erase(it);
+                pruned = true;
+            }
+            else
+                ++it;
+        }
+    }
+
     if (!current_mutations_by_version.empty())
+    {
         increment.value = std::max(increment.value.load(), current_mutations_by_version.rbegin()->first);
+
+        /// For a lease that does not record the versions of these files: the next write of the lease does, see
+        /// `recordMutationVersionInLease`.
+        if (leader_election_ptr)
+            leader_election_ptr->announceMutationVersion(current_mutations_by_version.rbegin()->first);
+    }
 
     /// Mutations that were completed before the table was loaded are marked as done,
     /// but their actual completion time is unknown, so `finish_time` is left zero.
     markFinishedMutations();
+
+    if (pruned)
+    {
+        /// Wake up `waitForMutation` waiters so they observe the entry's disappearance
+        /// (the same way `killMutation` notifies them after removing an entry). Release
+        /// `currently_processing_in_background_mutex` first: a waiter holds `mutation_wait_mutex`
+        /// while its predicate takes `currently_processing_in_background_mutex`
+        /// (`getIncompleteMutationsStatus`), so taking them in the opposite order deadlocks.
+        if (lock.owns_lock())
+            lock.unlock();
+        std::lock_guard wait_lock(mutation_wait_mutex);
+        mutation_wait_event.notify_all();
+    }
 }
 
 std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree::selectPartsToMerge(
@@ -3231,6 +3611,9 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
     const StorageMetadataPtr & metadata_snapshot, PreformattedMessage & /* disable_reason */, TableLockHolder & /* table_lock_holder */,
     std::unique_lock<std::mutex> & /*currently_processing_in_background_mutex_lock*/)
 {
+    /// Sampled before selecting the source part, see `selectPartsToMerge`.
+    const UInt64 leadership_epoch = currentLeadershipEpoch();
+
     current_parts_postpone_reasons.clear();
 
     if (current_mutations_by_version.empty())
@@ -3555,7 +3938,9 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
             future_part->part_format = part->getFormat();
 
             tagger = std::make_unique<CurrentlyMergingPartsTagger>(future_part, CompactionStatistics::estimateNeededDiskSpace({part}, false), *this, metadata_snapshot, true);
-            return std::make_shared<MergeMutateSelectedEntry>(future_part, std::move(tagger), commands, txn, mutation_ids);
+            auto entry = std::make_shared<MergeMutateSelectedEntry>(future_part, std::move(tagger), commands, txn, mutation_ids);
+            entry->leadership_epoch = leadership_epoch;
+            return entry;
         }
     }
 
@@ -3597,7 +3982,7 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
     if (shutdown_called)
         return false;
 
-    /// When leader election is enabled, only the leader should perform merges.
+    /// When leader election is enabled, only the leader should perform merges and mutations.
     if (leader_election_ptr && !leader_election_ptr->isLeader())
         return false;
 
@@ -3994,12 +4379,30 @@ size_t StorageMergeTree::markFinishedMutations(UInt64 first_just_completed_versi
     return done_count;
 }
 
-size_t StorageMergeTree::clearOldMutations(bool truncate)
+size_t StorageMergeTree::clearOldMutations(bool truncate, UInt64 cleanup_epoch)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageMergeTree::clearOldMutations");
 
     size_t finished_mutations_to_keep = truncate ? 0 : (*getSettings())[MergeTreeSetting::finished_mutations_to_keep];
     std::vector<MergeTreeMutationEntry> mutations_to_delete;
+    /// Under `leader_election` the mutation files are on the shared storage, and they are removed by name. A name is
+    /// reused: a leader that starts with an empty table counts the versions from the beginning (see `loadMutations`).
+    /// So the entries are selected, and their files are removed, only while this node is the leader that has finished
+    /// the takeover synchronization of `cleanup_epoch`:
+    ///  - A node that holds the lease but has not reloaded the mutations yet still has the entries of its previous
+    ///    leadership, and the files with their names may be the mutations of the leader in between. The lease alone
+    ///    is not enough for that reason, and neither is the epoch at the moment of the selection.
+    ///  - After the reload the entries are the files, and only this node changes the files while the epoch lasts.
+    /// It is checked again before every file, as in `dropPartsSelectedByCleanup`: this runs after a partition command
+    /// too, with none of its locks, so it can be suspended across a loss and a reacquisition of the leadership.
+    auto may_remove_mutation_files = [&]
+    {
+        return canRunDestructiveCleanup() && isWritableLeaderAtEpoch(cleanup_epoch);
+    };
+
+    if (!may_remove_mutation_files())
+        return 0;
+
     {
         std::lock_guard lock(currently_processing_in_background_mutex);
 
@@ -4026,13 +4429,57 @@ size_t StorageMergeTree::clearOldMutations(bool truncate)
         }
     }
 
+    size_t removed = 0;
     for (auto & mutation : mutations_to_delete)
     {
+        /// The removal can reach the storage after the lease was lost, so the lease must record the version before
+        /// it, see `recordMutationVersionInLease`. It does since the file was published, unless the lease is newer
+        /// than the file. The leadership is checked after the wait.
+        const bool version_is_in_lease = !leader_election_ptr
+            || leader_election_ptr->waitForMutationVersionInLease(mutation.block_number, cleanup_epoch);
+
+        bool lease_went_stale = !version_is_in_lease || !may_remove_mutation_files();
+        /// The test hook fires only after the first file was removed, so that the test sees the loop stop in the middle.
+        if (removed > 0)
+        {
+            fiu_do_on(FailPoints::merge_tree_leader_election_stale_lease_mid_clear_old_mutations, { lease_went_stale = true; });
+        }
+        if (lease_went_stale)
+        {
+            LOG_WARNING(log, "Stopping the removal of mutations after {} of {}: this node is no longer the leader "
+                "of the leadership epoch they were selected in (leader_election)", removed, mutations_to_delete.size());
+
+            /// The files of the remaining entries stay. While the leadership epoch is the one of the cleanup, the
+            /// entries return to the memory. The node may still be the leader of this epoch (a heartbeat was late),
+            /// and then nothing reloads the mutations: without the entries, the files would stay until the next
+            /// takeover or restart. If the node has lost the leadership, the reload of its next takeover reconciles
+            /// the entries with the files (see `loadMutations`).
+            ///
+            /// After an acquisition the entries do not return. The takeover reload of the new epoch loads what is in
+            /// the files, and it may have finished already: the file of an old entry may be gone, or the version may
+            /// belong to nothing yet, and an old entry in the memory would apply its commands to the parts that the
+            /// table has got since then (`selectPartsToMutate` takes an entry by its version). The epoch is
+            /// incremented before the reload runs, and the reload registers the entries under this mutex, so the
+            /// check is not racy (as in `restoreKilledMutationEntry`). The entries keep `is_registered`, so dropping
+            /// them does not remove the files.
+            std::lock_guard lock(currently_processing_in_background_mutex);
+            if (currentLeadershipEpoch() == cleanup_epoch)
+            {
+                for (size_t i = removed; i < mutations_to_delete.size(); ++i)
+                {
+                    const UInt64 version = mutations_to_delete[i].block_number;
+                    current_mutations_by_version.try_emplace(version, std::move(mutations_to_delete[i]));
+                }
+            }
+            break;
+        }
+
         LOG_TRACE(log, "Removing mutation: {}", mutation.file_name);
         mutation.removeFile();
+        ++removed;
     }
 
-    return mutations_to_delete.size();
+    return removed;
 }
 
 bool StorageMergeTree::stampOutdatedPartsForReaders()
@@ -5038,7 +5485,7 @@ void StorageMergeTree::truncate(const ASTPtr &, const StorageMetadataPtr &, Cont
     }
 
     /// Old parts are needed to be destroyed before clearing them from filesystem.
-    clearOldMutations(true);
+    clearOldMutations(true, currentLeadershipEpoch());
     clearOldPartsFromFilesystem();
     clearEmptyParts();
 }
@@ -6341,6 +6788,52 @@ bool StorageMergeTree::isWritableLeaderAtEpoch(UInt64 epoch) const
     return leader_election_ptr->isLeaderAndWritable() && leader_election_ptr->leadershipEpoch() == epoch;
 }
 
+void StorageMergeTree::throwIfTransactionalPartitionOpUnderLeaderElection(const MergeTreeTransactionPtr & txn, std::string_view command) const
+{
+    if (!txn || !leader_election_ptr)
+        return;
+
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+        "{} inside a transaction is not supported for tables with the leader_election setting: "
+        "the final COMMIT TRANSACTION is not fenced by the leadership lease, so a leader that "
+        "lost its lease could finalize the operation after failover, and what the operation "
+        "changes on the shared storage at once is not taken back by ROLLBACK",
+        command);
+}
+
+void StorageMergeTree::recordMutationVersionInLease(UInt64 version, UInt64 epoch)
+{
+    if (!leader_election_ptr)
+        return;
+
+    if (!leader_election_ptr->waitForMutationVersionInLease(version, epoch))
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+            "The lease does not record the version {} of a mutation: this node has stopped being the writable leader "
+            "of the leadership epoch {} before it could write the lease (leader_election)",
+            version, epoch);
+}
+
+void StorageMergeTree::confirmLeaseAfterMutationFilePublished(const String & file_name, UInt64 epoch)
+{
+    if (!leader_election_ptr)
+        return;
+
+    bool confirmed = leader_election_ptr->waitForLeaseRenewalStartedAfterNow(epoch);
+
+    /// For testing: as if this node has stopped being the leader while the file was being published.
+    fiu_do_on(FailPoints::merge_tree_leader_election_no_lease_renewal_after_mutation_published,
+    {
+        confirmed = false;
+    });
+
+    if (!confirmed)
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+            "The mutation {} is not accepted: this node has stopped being the writable leader of the leadership epoch {} "
+            "before it could renew the lease after the file of the mutation was published, so it does not know whether "
+            "the leader of the table has the mutation (leader_election)",
+            file_name, epoch);
+}
+
 void StorageMergeTree::assertWritableLeaderAtEpoch(UInt64 admission_epoch) const
 {
     if (!leader_election_ptr)
@@ -6349,7 +6842,7 @@ void StorageMergeTree::assertWritableLeaderAtEpoch(UInt64 admission_epoch) const
     /// Test hook: deterministically simulate a leadership loss+reacquire between a write's
     /// admission and its commit by presenting an older admission epoch than the current one, so
     /// the epoch comparison below rejects the write before any shared write. Placed here so every
-    /// fenced publish path (insert, merge, partition DDL, attach) is covered.
+    /// fenced publish path (insert, merge, mutation, partition DDL, attach) is covered.
     fiu_do_on(FailPoints::merge_tree_leader_election_stale_epoch_before_commit,
     {
         admission_epoch = admission_epoch >= 1 ? admission_epoch - 1 : admission_epoch + 1;
@@ -6394,9 +6887,9 @@ bool StorageMergeTree::mayMutateSharedStorage() const
 
     /// Otherwise only the lease-holding leader may write to shared storage. This is keyed on
     /// `isLeader()` (lease freshness), matching `canRunDestructiveCleanup`: during the
-    /// post-failover takeover sync writes are not enabled yet but the lease is held, and
+    /// post-failover takeover sync `writes_enabled` is still false but the lease is held, and
     /// the callback must be able to reconcile shared state. `leader_election_ptr` is not a leader
-    /// until `startup` starts it, so initial part loading runs read-only.
+    /// until `startup` starts it, so initial part/mutation loading runs read-only.
     return leader_election_ptr && leader_election_ptr->isLeader();
 }
 

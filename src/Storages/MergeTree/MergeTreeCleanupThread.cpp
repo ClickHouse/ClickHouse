@@ -98,7 +98,7 @@ Float32 MergeTreeCleanupThread::iterate()
             /// remaining destructive helpers fail closed instead of running as a stale leader.
             cleaned_parts += storage.clearOldPartsFromFilesystem(/* force */ false, /* with_pause_point */ true);
             if (storage.canRunDestructiveCleanup())
-                cleaned_other += storage.clearOldMutations();
+                cleaned_other += storage.clearOldMutations(/*truncate=*/ false, storage.currentLeadershipEpoch());
             if (storage.canRunDestructiveCleanup())
                 cleaned_part_like += storage.clearEmptyParts();
             if (storage.canRunDestructiveCleanup())
