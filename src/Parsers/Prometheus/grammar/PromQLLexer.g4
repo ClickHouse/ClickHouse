@@ -95,6 +95,8 @@ GE  : '>=';
 LE  : '<=';
 RE  : '=~';
 NRE : '!~';
+TRIM_LOWER : '>/';
+TRIM_UPPER : '</';
 
 // Aggregation modifiers
 
