@@ -1,5 +1,9 @@
-plain limit (control)
+integer limit with ties (control)
 1
+integer limit and offset with ties
+1
+0	3	1
+1	5	1
 fractional limit
 0
 fractional offset

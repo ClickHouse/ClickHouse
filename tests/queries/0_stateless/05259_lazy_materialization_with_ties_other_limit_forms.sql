@@ -24,7 +24,7 @@ SET query_plan_optimize_lazy_materialization = 1;
 SET query_plan_optimize_lazy_materialization_with_ties = 1;
 SET query_plan_max_limit_for_lazy_materialization = 10;
 
-SELECT 'plain limit (control)';
+SELECT 'integer limit with ties (control)';
 SELECT max(explain LIKE '%Lazily read columns:%')
 FROM
 (
@@ -34,6 +34,28 @@ FROM
     ORDER BY tie
     LIMIT 3 WITH TIES
 );
+
+SELECT 'integer limit and offset with ties';
+SELECT max(explain LIKE '%Lazily read columns:%')
+FROM
+(
+    EXPLAIN PLAN actions = 1
+    SELECT k, payload
+    FROM test_lazy_materialization_with_ties_forms
+    ORDER BY tie
+    LIMIT 4 OFFSET 2 WITH TIES
+);
+
+SELECT tie, count(), min(payload = repeat('payload', 16))
+FROM
+(
+    SELECT tie, payload
+    FROM test_lazy_materialization_with_ties_forms
+    ORDER BY tie
+    LIMIT 4 OFFSET 2 WITH TIES
+)
+GROUP BY tie
+ORDER BY tie;
 
 SELECT 'fractional limit';
 SELECT max(explain LIKE '%Lazily read columns:%')
