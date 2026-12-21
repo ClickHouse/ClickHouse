@@ -9,8 +9,9 @@
 #include <Interpreters/Context.h>
 #include <Common/Exception.h>
 #include <Common/ObjectStorageKeyGenerator.h>
+#include <IO/ReadHelpers.h>
+#include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromString.h>
-
 
 namespace DB
 {
@@ -33,6 +34,56 @@ ObjectMetadata ObjectMetadata::fromTableRecords(std::optional<UInt64> size, Stri
     return metadata;
 }
 
+void ObjectMetadata::deserialize(ReadBuffer & in)
+{
+    readVarUInt(size_bytes, in);
+    readStringBinary(etag, in);
+
+    size_t tags_size = 0;
+    readVarUInt(tags_size, in);
+    for (size_t i = 0; i < tags_size; ++i)
+    {
+        String key;
+        String value;
+        readStringBinary(key, in);
+        readStringBinary(value, in);
+        [[maybe_unused]] bool inserted = tags.emplace(key, value).second;
+        chassert(inserted, "Duplicate tag " + key);
+    }
+
+    size_t attributes_size = 0;
+    readVarUInt(attributes_size, in);
+    for (size_t i = 0; i < attributes_size; ++i)
+    {
+        String key;
+        String value;
+        readStringBinary(key, in);
+        readStringBinary(value, in);
+        [[maybe_unused]] bool inserted = attributes.emplace(key, value).second;
+        chassert(inserted, "Duplicate attribute " + key);
+    }
+}
+
+void ObjectMetadata::serialize(WriteBuffer & out)
+{
+    writeVarUInt(size_bytes, out);
+    writeStringBinary(etag, out);
+
+    writeVarUInt(tags.size(), out);
+    for (const auto & [key, value] : tags)
+    {
+        writeStringBinary(key, out);
+        writeStringBinary(value, out);
+    }
+
+    writeVarUInt(attributes.size(), out);
+    for (const auto & [key, value] : attributes)
+    {
+        writeStringBinary(key, out);
+        writeStringBinary(value, out);
+    }
+}
+
 bool IObjectStorage::existsOrHasAnyChild(const std::string & path) const
 {
     RelativePathsWithMetadata files;
@@ -43,6 +94,12 @@ bool IObjectStorage::existsOrHasAnyChild(const std::string & path) const
 void IObjectStorage::listObjects(const std::string &, RelativePathsWithMetadata &, size_t) const
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "listObjects() is not supported");
+}
+
+ObjectStorageIteratorPtr IObjectStorage::iterateWithDirectoryFilter(
+    const std::string &, std::function<bool(const std::string &)>) const
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "iterateWithDirectoryFilter() is not supported");
 }
 
 ObjectStorageListResult IObjectStorage::listObjectsSingleLevel(

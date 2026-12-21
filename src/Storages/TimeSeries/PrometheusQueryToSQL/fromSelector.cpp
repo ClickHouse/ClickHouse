@@ -42,8 +42,15 @@ namespace
         /// for a table of an earlier version storing one sample per row.
         const bool table_has_bucketed_samples = (context.time_series_version >= TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES);
         SQLQueryPiece res{node, ResultType::RANGE_VECTOR, table_has_bucketed_samples ? StoreMethod::SAMPLES : StoreMethod::TIMESTAMP_AND_VALUE};
-        res.single_metric_name = std::ranges::any_of(instant_selector_node->matchers, [](const PrometheusQueryTree::Matcher & matcher)
-            { return (matcher.label_name == kMetricName) && (matcher.matcher_type == PrometheusQueryTree::MatcherType::EQ); });
+        /// A matcher `__name__="m"` with a non-empty name selects the series of one metric.
+        const bool single_metric_name = std::ranges::any_of(
+            instant_selector_node->matchers,
+            [](const PrometheusQueryTree::Matcher & matcher)
+            {
+                return (matcher.label_name == kMetricName) && (matcher.matcher_type == PrometheusQueryTree::MatcherType::EQ)
+                    && !matcher.label_value.empty();
+            });
+        res.metric_name_count = single_metric_name ? MetricNameCount::ONE : MetricNameCount::UNKNOWN;
 
         /// SELECT timeSeriesIdToGroup(id) AS group, samples
         /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, <min_time>, <max_time>, 'samples')

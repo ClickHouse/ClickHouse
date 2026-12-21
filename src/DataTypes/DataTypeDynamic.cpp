@@ -99,7 +99,7 @@ static DataTypePtr create(const ASTPtr & arguments)
     auto * literal = argument->arguments->children[1]->as<ASTLiteral>();
 
     if (!literal || literal->value.getType() != Field::Types::UInt64 || literal->value.safeGet<UInt64>() > ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT)
-        throw Exception(ErrorCodes::UNEXPECTED_AST_STRUCTURE, "'max_types' argument for Dynamic type should be a positive integer between 0 and {}", ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT);
+        throw Exception(ErrorCodes::UNEXPECTED_AST_STRUCTURE, "'max_types' argument for Dynamic type should be an integer between 0 and {}", ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT);
 
     return make_intrusive<DataTypeDynamic>(literal->value.safeGet<UInt64>());
 }
@@ -890,6 +890,19 @@ std::pair<std::string_view, std::string_view> splitSubcolumnName(std::string_vie
     return {std::string_view(subcolumn_name.data(), pos), std::string_view(pos + 1, end)}; /// NOLINT(bugprone-suspicious-stringview-data-usage)
 }
 
+}
+
+DataTypeDynamic::ParsedSubcolumnName DataTypeDynamic::parseSubcolumnName(std::string_view subcolumn_name)
+{
+    auto [type_subcolumn_name, subcolumn_nested_name] = splitSubcolumnName(subcolumn_name);
+    ParsedSubcolumnName result;
+    result.type = DataTypeFactory::instance().tryGet(String(type_subcolumn_name));
+    result.nested_name = String(subcolumn_nested_name);
+    /// The first component of a name under `subcolumn_name` is the same, unless `subcolumn_name` ends inside back quotes,
+    /// where the first component of a deeper name continues past it.
+    String deeper_name = String(subcolumn_name) + ".";
+    result.first_component_may_continue = splitSubcolumnName(deeper_name).first.size() > subcolumn_name.size();
+    return result;
 }
 
 bool DataTypeDynamic::canResolveDynamicSubcolumn(std::string_view subcolumn_name) const

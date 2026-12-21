@@ -87,6 +87,7 @@ public:
     time_t getTimestamp() const override { return timestamp; }
     UUID getUUID() const override { return *uuid; }
     const String & getBackupId() const override { return backup_id; }
+    const String & getMetadataSHA256() const override { return metadata_sha256; }
     BackupPtr getBaseBackup() const override;
     size_t getNumFiles() const override;
     UInt64 getTotalSize() const override;
@@ -150,6 +151,9 @@ private:
 
     /// Returns the base backup or null if there is no base backup.
     std::shared_ptr<const IBackup> getBaseBackupUnlocked() const TSA_REQUIRES(mutex);
+
+    /// Returns the size and checksum of a file by its name without a leading slash, or null if there is no such file.
+    const SizeAndChecksum * findFileUnlocked(const String & file_name) const TSA_REQUIRES(mutex);
 
     /// Checks that a new backup doesn't exist yet.
     void checkBackupDoesntExist() const;
@@ -259,6 +263,11 @@ private:
     /// Instead of `file_infos` when the backup is opened only for lookups (`CreateParams::for_file_lookups_only`): the sizes
     /// and checksums of its files, sorted and without duplicates. Without empty files.
     std::vector<SizeAndChecksum> sizes_and_checksums TSA_GUARDED_BY(mutex);
+    /// Instead of `file_names` when the backup is opened only for lookups: the size and checksum of each file by the
+    /// 128-bit hash of its name, sorted by the hash. A backup being written only asks its base about a file with the
+    /// same name and takes data from the base only if the checksums match, so the names themselves aren't kept:
+    /// a collision of the hashes of two names never makes a wrong backup, at worst a file that grew is stored whole.
+    VectorWithMemoryTracking<std::pair<UInt128 /* hash of file_name */, SizeAndChecksum>> sizes_and_checksums_by_name_hash TSA_GUARDED_BY(mutex);
     Packs packs TSA_GUARDED_BY(mutex);
     PackDownloads pack_downloads;
     /// object_key -> file name, only used by lightweight snapshot
@@ -267,6 +276,7 @@ private:
 
     std::optional<UUID> uuid;
     String backup_id; /// Set from params on write, from the manifest on read; empty for legacy backups without the field.
+    String metadata_sha256; /// Set on read.
     time_t timestamp = 0;
     size_t num_files = 0;
     UInt64 total_size = 0;
