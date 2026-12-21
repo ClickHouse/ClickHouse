@@ -87,11 +87,6 @@ public:
         return toString(getTransformerType());
     }
 
-    [[nodiscard]] QueryTreeNodeType getNodeType() const final
-    {
-        return QueryTreeNodeType::TRANSFORMER;
-    }
-
 protected:
     /// Construct column transformer node and resize children to children size
     explicit IColumnTransformerNode(size_t children_size);
