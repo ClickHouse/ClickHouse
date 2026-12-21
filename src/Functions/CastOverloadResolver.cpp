@@ -204,7 +204,7 @@ public:
 
     String getName() const override
     {
-        return getNameImpl(cast_type, internal);
+        return name;
     }
 
     size_t getNumberOfArguments() const override { return 2; }
@@ -242,7 +242,17 @@ public:
         , keep_nullable(keep_nullable_)
         , data_type_validation_settings(data_type_validation_settings_)
         , convert_settings(createFunctionConvertSettings(context_, FormatSettings::DateTimeOverflowBehavior::Ignore))
+        , name(getNameImpl(cast_type_, internal_))
     {
+    }
+
+    /// `_CAST` with the default settings, whatever the settings of the query, like the casts of the data structures (e.g. `Set`).
+    static FunctionOverloadResolverPtr createWithDefaultSettings()
+    {
+        auto resolver = std::make_unique<CastOverloadResolverImpl>(
+            nullptr, CastType::nonAccurate, true, std::nullopt, false /*keep_nullable*/, DataTypeValidationSettings{});
+        resolver->name = "__castWithDefaultSettings";
+        return resolver;
     }
 
     static FunctionOverloadResolverPtr create(ContextPtr context_, CastType cast_type, bool internal, std::optional<CastDiagnostic> diagnostic)
@@ -289,7 +299,7 @@ protected:
     {
         return createFunctionBaseCast(
             convert_settings,
-            getNameImpl(cast_type, internal),
+            name,
             arguments,
             return_type,
             diagnostic,
@@ -361,6 +371,7 @@ private:
     /// Snapshot taken while the constructing context is alive: the cast this resolver builds may
     /// be executed after that context is gone (stored default or mutation expressions).
     FunctionConvertSettingsPtr convert_settings;
+    const char * name;
 };
 
 
@@ -380,6 +391,7 @@ FunctionBasePtr createInternalCast(
 REGISTER_FUNCTION(CastOverloadResolvers)
 {
     factory.registerFunction("_CAST", [](ContextPtr context){ return CastOverloadResolverImpl::create(context, CastType::nonAccurate, true, {}); }, FunctionDocumentation::INTERNAL_FUNCTION_DOCS, FunctionFactory::Case::Insensitive);
+    factory.registerFunction("__castWithDefaultSettings", [](ContextPtr){ return CastOverloadResolverImpl::createWithDefaultSettings(); }, FunctionDocumentation::INTERNAL_FUNCTION_DOCS);
     /// Note: "internal" (not affected by null preserving setting) versions of accurate cast functions are unneeded.
 
     /// CAST documentation

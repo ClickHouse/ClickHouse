@@ -2811,7 +2811,12 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                             DataTypePtr left_text_type = make_intrusive<DataTypeString>();
                             if (isNullableOrLowCardinalityNullable(left_type))
                                 left_text_type = makeNullable(left_text_type);
-                            left_argument = castNodeToType(left_argument, left_text_type, scope);
+                            /// As in the set, the text does not depend on the output format settings of the query.
+                            auto cast_node = std::make_shared<FunctionNode>("__castWithDefaultSettings");
+                            cast_node->getArguments().getNodes() = {
+                                left_argument, std::make_shared<ConstantNode>(left_text_type->getName(), make_intrusive<DataTypeString>())};
+                            left_argument = std::move(cast_node);
+                            resolveFunction(left_argument, scope);
                         }
                         node = buildScalarInComparison(left_argument, in_second_argument, is_not_in, compare_nulls);
                         resolveFunction(node, scope);
