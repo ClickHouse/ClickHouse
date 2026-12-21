@@ -19,6 +19,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/TypeTree.h>
 
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnArray.h>
@@ -219,16 +220,21 @@ public:
             if (limit && !filter_actions_dag)
                 transform_query_limit = limit;
 
-            /// Connection is already made to the needed database, so it should not be present in the query;
-            /// remote_table_schema is empty if it is not specified, will access only table_name.
-            ///
-            /// All physical columns are pushdown-eligible: a `MATERIALIZED` column is a column of the remote
-            /// table (its value is written there on `INSERT` and read back from there), so a predicate over it
-            /// is pushed down like one over an ordinary column.
+            const auto columns = storage_snapshot->metadata->getColumns().getAllPhysical();
+            auto non_pushdown_columns = local_only_columns;
+            for (const auto & column : columns)
+            {
+                /// PostgreSQL interprets offset-free literals using its session time zone for `timestamptz`.
+                /// A comparison can also change when ClickHouse converts the remote value to the declared precision.
+                if (anyInTypeTree(*column.type, [](const IDataType & type) { return WhichDataType(type).isDateTimeOrDateTime64(); }))
+                    non_pushdown_columns.insert(column.name);
+            }
+
+            /// The connection already selects the database. An empty schema uses PostgreSQL's search path.
             query = transformQueryForExternalDatabase(
                 query_info,
                 required_source_columns,
-                storage_snapshot->metadata->getColumns().getAllPhysical(),
+                columns,
                 IdentifierQuotingStyle::DoubleQuotesPostgreSQL,
                 LiteralEscapingStyle::PostgreSQL,
                 remote_table_schema,
@@ -237,7 +243,7 @@ public:
                 context,
                 transform_query_limit,
                 {},
-                local_only_columns);
+                non_pushdown_columns);
         }
         LOG_TRACE(logger, "Query: {}", query);
 
@@ -1106,7 +1112,9 @@ SETTINGS postgresql_connection_pool_size = 32, postgresql_connection_pool_auto_c
 
 `SELECT` queries on PostgreSQL side run as `COPY (SELECT ...) TO STDOUT` inside read-only PostgreSQL transaction with commit after each `SELECT` query.
 
-Simple `WHERE` clauses such as `=`, `!=`, `>`, `>=`, `<`, `<=`, and `IN` are executed on the PostgreSQL server.
+ClickHouse can push simple `WHERE` predicates such as `=`, `!=`, `>`, `>=`, `<`, `<=`, and `IN` to PostgreSQL.
+ClickHouse evaluates predicates on columns of type `DateTime` or `DateTime64`, including nested occurrences of these types, after reading and converting the values.
+When a predicate is otherwise eligible for pushdown, `external_table_strict_query = 1` returns an error if it requires this local filtering.
 
 All joins, aggregations, sorting, and `IN [ array ]` conditions are executed in ClickHouse after the query to PostgreSQL finishes. The `LIMIT` sampling constraint is pushed to PostgreSQL only when it is safe and [external_storage_push_down_limit](/reference/settings/session-settings/external-storage#external_storage_push_down_limit) is enabled; otherwise, it is executed in ClickHouse.
 

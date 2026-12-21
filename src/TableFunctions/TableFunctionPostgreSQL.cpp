@@ -193,7 +193,9 @@ SELECT * FROM postgresql('localhost:5432', 'test', 'test', 'postgresql_user', 'p
 
 `SELECT` queries on PostgreSQL side run as `COPY (SELECT ...) TO STDOUT` inside read-only PostgreSQL transaction with commit after each `SELECT` query.
 
-Simple `WHERE` clauses such as `=`, `!=`, `>`, `>=`, `<`, `<=`, and `IN` are executed on the PostgreSQL server.
+ClickHouse can push simple `WHERE` predicates such as `=`, `!=`, `>`, `>=`, `<`, `<=`, and `IN` to PostgreSQL.
+ClickHouse evaluates predicates on columns of type `DateTime` or `DateTime64`, including nested occurrences of these types, after reading and converting the values.
+When a predicate is otherwise eligible for pushdown, `external_table_strict_query = 1` returns an error if it requires this local filtering.
 
 All joins, aggregations, sorting, and `IN [ array ]` conditions are executed in ClickHouse after the query to PostgreSQL finishes. The `LIMIT` sampling constraint is pushed to PostgreSQL only when it is safe and [external_storage_push_down_limit](/reference/settings/session-settings/external-storage#external_storage_push_down_limit) is enabled; otherwise, it is executed in ClickHouse.
 

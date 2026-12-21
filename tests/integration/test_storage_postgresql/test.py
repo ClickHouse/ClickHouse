@@ -582,6 +582,69 @@ def test_timestamptz_explicit_offset(started_cluster, zone, database):
             admin.execute(f"DROP DATABASE {database} WITH (FORCE)")
 
 
+def test_timestamptz_timestamp_filters(started_cluster):
+    database = "test_timestamptz_timestamp_filters"
+    with started_cluster.postgres_conn.cursor() as admin:
+        admin.execute(f"CREATE DATABASE {database}")
+        try:
+            admin.execute(f"ALTER DATABASE {database} SET TimeZone TO 'UTC'")
+            with closing(
+                get_postgres_conn(
+                    started_cluster.postgres_ip,
+                    started_cluster.postgres_port,
+                    database=True,
+                    database_name=database,
+                )
+            ) as conn, conn.cursor() as cursor:
+                cursor.execute(
+                    """
+                    CREATE TABLE stamps AS
+                    SELECT id, stamp, stamp AS in_utc, stamp AS whole_seconds
+                    FROM (VALUES
+                        (1, TIMESTAMPTZ '2000-01-01 00:00:00.123456+00'),
+                        (2, TIMESTAMPTZ '2000-01-01 00:00:01+00'),
+                        (3, NULL)
+                    ) AS t(id, stamp)
+                    """
+                )
+
+            node1.query(
+                f"""
+                CREATE TABLE test.timestamp_filters
+                (
+                    id Int32,
+                    stamp Nullable(DateTime64(6, 'America/New_York')),
+                    in_utc Nullable(DateTime64(6, 'UTC')),
+                    whole_seconds Nullable(DateTime('UTC'))
+                )
+                ENGINE = PostgreSQL('postgres1:5432', '{database}', 'stamps', 'postgres', '{pg_pass}')
+                """
+            )
+            instant = "toDateTime64('1999-12-31 19:00:00.123456', 6, 'America/New_York')"
+            assert node1.query(
+                f"SELECT id FROM test.timestamp_filters WHERE in_utc = {instant}"
+            ) == "1\n"
+            condition = f"stamp = {instant}"
+            assert node1.query(
+                f"SELECT id FROM test.timestamp_filters WHERE {condition}"
+            ) == "1\n"
+            assert node1.query(
+                f"SELECT id FROM test.timestamp_filters WHERE {condition} OR id = 2 ORDER BY id"
+            ) == "1\n2\n"
+            assert node1.query(
+                "SELECT id FROM test.timestamp_filters WHERE whole_seconds = toDateTime('2000-01-01 00:00:00', 'UTC')"
+            ) == "1\n"
+            assert node1.query(
+                "SELECT id FROM test.timestamp_filters WHERE id = 2 SETTINGS external_table_strict_query = 1"
+            ) == "2\n"
+            assert "INCORRECT_QUERY" in node1.query_and_get_error(
+                f"SELECT id FROM test.timestamp_filters WHERE {condition} SETTINGS external_table_strict_query = 1"
+            )
+        finally:
+            node1.query("DROP TABLE IF EXISTS test.timestamp_filters")
+            admin.execute(f"DROP DATABASE {database} WITH (FORCE)")
+
+
 def test_postgres_ndim(started_cluster):
     cursor = started_cluster.postgres_conn.cursor()
 
