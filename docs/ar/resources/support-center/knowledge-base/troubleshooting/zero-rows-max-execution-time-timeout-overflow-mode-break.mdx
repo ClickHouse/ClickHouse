@@ -1,0 +1,136 @@
+---
+title: 'لماذا لا يُرجع الاستعلام أي صفوف دون ظهور خطأ عند ضبط max_execution_time؟'
+sidebarTitle: 'صفر صفوف مع max_execution_time و break'
+slug: /resources/support-center/knowledge-base/troubleshooting/zero-rows-max-execution-time-timeout-overflow-mode-break
+description: 'ينتهي الاستعلام الذي يوقفه max_execution_time مع timeout_overflow_mode = break دون أي خطأ، وقد يُرجع نتيجة فارغة. تعرّف على كيفية التحقق من ذلك في system.query_log وإصلاحه.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Settings', 'System Tables']
+keywords: ['max_execution_time', 'timeout_overflow_mode', 'break', 'zero rows', 'empty result', 'OverflowBreak', 'query_log']
+---
+
+عندما يتجاوز زمن تنفيذ الاستعلام قيمة [`max_execution_time`](/ar/reference/settings/session-settings/max-execution#max_execution_time) ويكون [`timeout_overflow_mode`](/ar/reference/settings/session-settings/timeout-overflow-mode#timeout_overflow_mode) مضبوطًا على `break`، يُوقف ClickHouse الاستعلام دون إظهار أي خطأ ويُرجع ما أنتجه حتى تلك اللحظة. أما الاستعلام الذي يُجري تجميعًا أو فرزًا فلا يكون قد أنتج شيئًا بعد في تلك اللحظة، ولذلك تكون النتيجة فارغة. في المقابل، يُرجع الاستعلام نفسه صفوفًا إذا اكتمل ضمن الحد المسموح، أو إذا شُغّل في session بحد أعلى أو بالوضع الافتراضي `throw`، ولهذا يبدو السلوك غير متسق.
+
+## إعادة إنتاج السلوك {#reproduce-the-behaviour}
+
+في الاستعلام التالي، تجعل الدالة `sleepEachRow(0.3)` معالجة كل صف تستغرق 0.3 ثانية، بينما يضع الإعداد `max_block_size = 1` كل صف في كتلة مستقلة، لذا يستغرق الاستعلام نحو ثلاث ثوانٍ:
+
+```sql
+SELECT count()
+FROM numbers(10)
+WHERE sleepEachRow(0.3) = 0
+SETTINGS max_block_size = 1;
+```
+
+```text
+10
+```
+
+عند ضبط حدٍّ زمني قدره ثانية واحدة مع الوضع `break`، يتوقف الاستعلام بعد ثانية واحدة تقريبًا، دون أن يُعيد أي صفوف أو يُبلغ عن أي error، رغم أن `count` بدون `GROUP BY` يُعيد عادةً صفًا واحدًا في جميع الأحوال:
+
+```sql
+SELECT count()
+FROM numbers(10)
+WHERE sleepEachRow(0.3) = 0
+SETTINGS max_block_size = 1, max_execution_time = 1, timeout_overflow_mode = 'break';
+```
+
+تحتاج عملية التجميع إلى جميع مدخلاتها قبل أن تتمكن من إرجاع الصف الأول، لذا لا يتبقى ما يُعاد عند إيقاف الاستعلام. وينطبق الأمر نفسه على الاستعلامات التي تتضمن `ORDER BY`. أما الاستعلام الذي يرسل الصفوف إلى العميل تباعًا أثناء قراءتها، فيُعيد الصفوف التي كانت جاهزة قبل بلوغ الحد:
+
+```sql
+SELECT number
+FROM numbers(10)
+WHERE sleepEachRow(0.3) = 0
+SETTINGS max_block_size = 1, max_execution_time = 1, timeout_overflow_mode = 'break';
+```
+
+```text
+0
+1
+2
+```
+
+في كلتا الحالتين تكون النتيجة غير مكتملة، دون أن تتضمن الاستجابة ما يُنبّه العميل إلى ذلك.
+
+## التحقق من ذلك في سجل الاستعلامات {#confirm-it-in-the-query-log}
+
+يسجّل [`system.query_log`](/ar/reference/system-tables/query_log) الإعدادات التي جرى تغييرها لكل استعلام، إضافةً إلى عدادٍ لعمليات التنفيذ التي أُوقفت. تُكتب الإدخالات بتأخير يبلغ بضع ثوانٍ، في حين يكتبها الأمر `SYSTEM FLUSH LOGS` فورًا.
+
+```sql
+SYSTEM FLUSH LOGS;
+
+SELECT
+    query_duration_ms,
+    result_rows,
+    exception_code,
+    Settings['max_execution_time'] AS max_execution_time,
+    Settings['timeout_overflow_mode'] AS timeout_overflow_mode,
+    ProfileEvents['OverflowBreak'] AS overflow_break
+FROM system.query_log
+WHERE event_date >= today() - 1
+    AND type = 'QueryFinish'
+    AND Settings['timeout_overflow_mode'] = 'break'
+    AND ProfileEvents['OverflowBreak'] > 0
+ORDER BY event_time;
+```
+
+يُعيد ذلك للاستعلامين أعلاه النتيجة التالية (تتفاوت المُدد والقيمة الدقيقة للعداد تفاوتًا طفيفًا من تشغيل إلى آخر):
+
+```text
+   ┌─query_duration_ms─┬─result_rows─┬─exception_code─┬─max_execution_time─┬─timeout_overflow_mode─┬─overflow_break─┐
+1. │              1212 │           0 │              0 │ 1                  │ break                 │              8 │
+2. │              1204 │           3 │              0 │ 1                  │ break                 │              8 │
+   └───────────────────┴─────────────┴────────────────┴────────────────────┴───────────────────────┴────────────────┘
+```
+
+يمكن التعرّف على الاستعلام الذي أوقفه الحد الزمني في وضع `break` من السمات التالية:
+
+* قيمة `type` هي `QueryFinish` وقيمة `exception_code` هي `0`، أي أن الاستعلام يُسجَّل على أنه ناجح.
+* قيمة `query_duration_ms` تساوي `max_execution_time` أو تزيد عليها قليلًا. فالحد لا يُفحص إلا عند نقاط معينة أثناء معالجة البيانات، ولذلك يتجاوزه الاستعلام بقدر طفيف.
+* قيمة `Settings['timeout_overflow_mode']` هي `break`. لا تحتوي الخريطة `Settings` إلا على الإعدادات التي غُيِّرت لهذا الاستعلام، لذا فإن القيمة الفارغة تعني القيمة الافتراضية `throw`.
+* قيمة `ProfileEvents['OverflowBreak']` هي `1` أو أكثر. يزداد هذا العداد في كل مرة تتوقف فيها معالجة البيانات بسبب حدٍّ وضعُ تجاوز السعة فيه هو `break`. وتستخدمه حدود أخرى أيضًا، مثل `max_rows_to_read` مع `read_overflow_mode = 'break'`، ولهذا يطبّق الاستعلام كذلك عامل تصفية على `timeout_overflow_mode`.
+
+للعثور على مرات تشغيل استعلام بعينه، أضف `event_time` و`query_id` و`user` و`query` إلى قائمة الأعمدة المحددة، وطبّق عامل تصفية على `normalized_query_hash` أو على جزء من نص الاستعلام.
+
+لكل نسخة متماثلة سجل استعلامات خاص بها. في ClickHouse Cloud، أو على عنقود مُدار ذاتيًا، اقرأ سجلات جميع النسخ المتماثلة باستخدام `clusterAllReplicas`، كما هو موضح في [الاستعلام عبر العُقد والإصدارات](/ar/products/cloud/features/monitoring/system-tables#querying-across-nodes).
+
+## كيفية إصلاح المشكلة {#how-to-fix-it}
+
+حدِّد أولًا مصدر هذين الإعدادين. نفِّذ ما يلي عبر نوع الاتصال نفسه الذي يستخدمه التطبيق أو الأداة المتأثرة:
+
+```sql
+SELECT name, value, changed
+FROM system.settings
+WHERE name IN ('max_execution_time', 'timeout_overflow_mode');
+```
+
+القيم الافتراضية هي عدم وجود حد زمني، والوضع `throw`:
+
+```text
+   ┌─name──────────────────┬─value─┬─changed─┐
+1. │ max_execution_time    │ 0     │       0 │
+2. │ timeout_overflow_mode │ throw │       0 │
+   └───────────────────────┴───────┴─────────┘
+```
+
+قد تأتي القيمة المُغيَّرة من إعدادات المستخدم أو من ملف تعريف الإعدادات، أو من عبارة `SET` في الجلسة، أو من عبارة `SETTINGS` في الاستعلام، أو من خيارات الاتصال الخاصة بعميل أو مشغّل أو أداة ذكاء أعمال. راجع [إعدادات الجلسة على مستوى الاستعلام](/ar/concepts/features/configuration/settings/settings-query-level) لمعرفة ترتيب الأولوية.
+
+ثم اختر أحد الحلول التالية:
+
+* **اجعل الاستعلام يفشل بدلاً من إرجاع نتيجة غير مكتملة.** اضبط `timeout_overflow_mode = 'throw'` للاستعلامات أو المستخدمين أو الأدوات التي تكون فيها النتيجة الفارغة أو الجزئية مضلِّلة. عندئذٍ يفشل الاستعلام بالخطأ `TIMEOUT_EXCEEDED` (الرمز 159)، ويمكن للعميل الإبلاغ عن الخطأ أو إعادة المحاولة. مثلاً، لمستخدم معيّن:
+
+  ```sql
+  ALTER USER report_user SETTINGS timeout_overflow_mode = 'throw';
+  ```
+
+* **امنح الاستعلام وقتاً أطول.** ارفع قيمة `max_execution_time` لعبء العمل هذا، في الموضع نفسه الذي تُضبط فيه القيمة الحالية.
+
+* **اجعل الاستعلام ينتهي ضمن الحد المسموح.** ضيّق النطاق الزمني، أو طبّق عامل تصفية على أعمدة المفتاح الأساسي، أو اقرأ من جدول مُجمَّع مسبقاً.
+
+* **احتفظ بـ `break` فقط حيث تكون النتيجة غير المكتملة مقبولة**، كالاستعلامات التي تبث الصفوف إلى أداة تعرض ما وصل منها في الوقت المحدد.
+
+## الإعدادات ذات الصلة {#related-settings}
+
+* يمثّل [`max_execution_time_leaf`](/ar/reference/settings/session-settings/max-execution#max_execution_time_leaf) و[`timeout_overflow_mode_leaf`](/ar/reference/settings/session-settings/timeout-overflow-mode#timeout_overflow_mode_leaf) زوجَ الإعدادات نفسه، ولكن على مستوى العقد الورقية في الاستعلامات الموزّعة.
+* تشرح صفحة [قيود على تعقيد الاستعلام](/ar/concepts/features/configuration/settings/query-complexity) الحدود الأخرى وأوضاع تجاوز السعة الخاصة بكلٍّ منها.
+* توضّح صفحة [تعيين حد أقصى لوقت تنفيذ الاستعلام](/ar/resources/support-center/knowledge-base/performance-optimization/query-max-execution-time) السلوك الافتراضي، الذي يفشل فيه الاستعلام بالخطأ `TIMEOUT_EXCEEDED`.

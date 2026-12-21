@@ -3,9 +3,11 @@
 #include <Storages/ConstraintsDescription.h>
 #include <Storages/IStorage.h>
 #include <Storages/KeyDescription.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Storages/VirtualColumnsDescription.h>
 #include <Interpreters/Context.h>
 #include <Disks/DiskFromAST.h>
+#include <Disks/IStoragePolicy.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/DDLTask.h>
@@ -20,7 +22,9 @@
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 #include <Core/Settings.h>
+#include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/StorageID.h>
 
@@ -169,7 +173,11 @@ DiskPtr StorageFactory::Arguments::getDisk(const String & name) const
     auto disk = getContext()->getDisk(name);
     /// A short `ATTACH` uses the disk of its own stored definition, so its hosts are exempt like loading at start.
     if (!isLoadingFromExistingMetadata(mode))
+    {
         DiskFromAST::ensureDiskIsAllowed(disk, getLocalContext(), /* check_remote_hosts */ !query.attach_short_syntax);
+        if (!query.attach_short_syntax)
+            DiskFromAST::checkDiskSourceAccess(disk, getLocalContext());
+    }
     return disk;
 }
 
@@ -178,7 +186,12 @@ StoragePolicyPtr StorageFactory::Arguments::getStoragePolicy(const String & name
     auto storage_policy = getContext()->getStoragePolicy(name);
     /// A short `ATTACH` uses the policy of its own stored definition, so its hosts are exempt like loading at start.
     if (!isLoadingFromExistingMetadata(mode))
+    {
         DiskFromAST::ensureStoragePolicyIsAllowed(name, getLocalContext(), /* check_remote_hosts */ !query.attach_short_syntax);
+        if (!query.attach_short_syntax)
+            for (const auto & disk : storage_policy->getDisks())
+                DiskFromAST::checkDiskSourceAccess(disk, getLocalContext());
+    }
     return storage_policy;
 }
 
@@ -267,7 +280,17 @@ void StorageFactory::checkEngineFeatures(
     if (query.sql_security)
         check_feature(
             "SQL SECURITY clause",
-            [](StorageFeatures features) { return features.supports_sql_security; });
+            [](StorageFeatures features) { return features.supports_sql_security || features.parses_background_data_as_definer; });
+
+    if (!it->second.features.supports_quantized_codec && !isReplayedTableDefinition(mode, query, local_context))
+    {
+        for (const auto & column : columns.getAll())
+        {
+            if (hasQuantizedCodec(*column.type))
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't support the Quantized codec of column {}",
+                    name, backQuote(column.name));
+        }
+    }
 }
 
 
@@ -396,6 +419,9 @@ StoragePtr StorageFactory::get(
     }
     setCurrentQueryMemoryDriftExpected();
 
+    if (storages.at(name).features.parses_background_data_as_definer)
+        StreamingSQLSecurity::initialize(*res, query.sql_security);
+
     /// A replayed definition was checked when the table was created.
     if (!isReplayedTableDefinition(mode, query, local_context))
         for (const auto & column : columns)
@@ -441,6 +467,12 @@ const StorageFactory::StorageFeatures & StorageFactory::getStorageFeatures(const
     if (it == storages.end())
         throw Exception(ErrorCodes::UNKNOWN_STORAGE, "Unknown table engine {}", storage_name);
     return it->second.features;
+}
+
+bool StorageFactory::parsesBackgroundDataAsDefiner(const String & storage_name) const
+{
+    auto it = storages.find(storage_name);
+    return it != storages.end() && it->second.features.parses_background_data_as_definer;
 }
 
 void StorageFactory::checkTemporaryTableEngine(const String & storage_name, const ContextPtr & context) const
