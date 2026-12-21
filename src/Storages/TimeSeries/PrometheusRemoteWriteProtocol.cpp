@@ -51,11 +51,6 @@ namespace Setting
     extern const SettingsSeconds wait_for_async_insert_timeout;
 }
 
-namespace TimeSeriesSetting
-{
-    extern const TimeSeriesSettingsTimeSeriesMetricFamilyNameMode metric_family_name_mode;
-}
-
 namespace ErrorCodes
 {
     extern const int ASYNC_INSERT_FLUSH_TIMEOUT;
@@ -368,25 +363,11 @@ VectorWithMemoryTracking<MetricsMetadataRow> getMetricsMetadata(
     return rows;
 }
 
-std::string_view getMetricName(const io::prometheus::write::v2::TimeSeries & time_series, const LabelsV2 & labels)
-{
-    std::string_view metric_name;
-    labels.forEachLabel(time_series, [&](std::string_view name, std::string_view value)
-    {
-        if (metric_name.empty() && isMetricName(name, value))
-            metric_name = value;
-    });
-    if (metric_name.empty())
-        throwMetricNameIsMissing();
-    return metric_name;
-}
-
 /// Prometheus puts an empty metadata into every time series by default.
 /// A row made from it would replace the real metadata of the family.
 void addMetricsMetadata(
     const io::prometheus::write::v2::TimeSeries & time_series,
     const LabelsV2 & labels,
-    TimeSeriesMetricFamilyNameMode metric_family_name_mode,
     VectorWithMemoryTracking<MetricsMetadataRow> & metrics_metadata)
 {
     if (!time_series.has_metadata())
@@ -398,10 +379,24 @@ void addMetricsMetadata(
     if ((time_series_metadata.type() == io::prometheus::write::v2::Metadata::METRIC_TYPE_UNSPECIFIED) && unit.empty() && help.empty())
         return;
 
+    std::string_view metric_name;
+    bool has_quantile = false;
+    labels.forEachLabel(time_series, [&](std::string_view name, std::string_view value)
+    {
+        if (metric_name.empty() && isMetricName(name, value))
+            metric_name = value;
+        else if (name == "quantile")
+            has_quantile = true;
+    });
+    if (metric_name.empty())
+        throwMetricNameIsMissing();
+
+    /// The request doesn't name the family. A time series with native histograms or with a quantile of a summary
+    /// is named like its family, another one of a histogram or of a summary has a suffix.
     const std::string_view type = metricTypeToString(time_series_metadata.type());
+    const bool named_like_family = time_series.histograms_size() || has_quantile;
     metrics_metadata.push_back({
-        .metric_family_name = getTimeSeriesMetricFamilyName(
-            getMetricName(time_series, labels), type, /* has_native_histograms = */ time_series.histograms_size() != 0, metric_family_name_mode),
+        .metric_family_name = named_like_family ? metric_name : removeTimeSeriesMetricFamilySuffix(metric_name, type),
         .type = type,
         .unit = unit,
         .help = help});
@@ -561,9 +556,7 @@ void PrometheusRemoteWriteProtocol::write(
 PrometheusRemoteWriteProtocol::WrittenCounts PrometheusRemoteWriteProtocol::write(const io::prometheus::write::v2::Request & request)
 {
     const LabelsV2 labels{request};
-    const auto storage_settings = time_series_storage->getStorageSettings();
-    const bool store_histograms = storage_settings->hasHistogramsInSamples();
-    const TimeSeriesMetricFamilyNameMode metric_family_name_mode = (*storage_settings)[TimeSeriesSetting::metric_family_name_mode];
+    const bool store_histograms = time_series_storage->getStorageSettings()->hasHistogramsInSamples();
 
     WrittenCounts written;
     size_t num_exemplars = 0;
@@ -586,7 +579,7 @@ PrometheusRemoteWriteProtocol::WrittenCounts PrometheusRemoteWriteProtocol::writ
         else
             labels.check(element);
 
-        addMetricsMetadata(element, labels, metric_family_name_mode, metrics_metadata);
+        addMetricsMetadata(element, labels, metrics_metadata);
     }
 
     writeTimeSeries(

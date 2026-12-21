@@ -8,7 +8,6 @@ from .prometheus_test_utils import (
     WriteV2RequestBuilder,
     assert_no_remote_write_v2_written_headers,
     assert_remote_write_v2_written_headers,
-    check_remote_write_response,
     compress_remote_write_request,
     convert_read_request_to_protobuf,
     convert_time_series_to_protobuf,
@@ -435,9 +434,10 @@ def post_write_v2(protobuf, path="/write", content_encoding="snappy"):
 
 
 # The stored rows of the metrics whose names start with `prefix`, with the prefix removed.
+# The column `type` joins the time series with the metric families, so a time series of two families comes twice.
 def read_stored(prefix):
     time_series = node.query(
-        f"SELECT replaceOne(metric_name, '{prefix}', ''), replaceAll(toString(tags), '{prefix}', ''), toString(samples) "
+        f"SELECT replaceOne(metric_name, '{prefix}', ''), replaceAll(toString(tags), '{prefix}', ''), toString(samples), type "
         f"FROM prometheus WHERE startsWith(metric_name, '{prefix}') ORDER BY ALL"
     )
     metric_families = node.query(
@@ -460,6 +460,10 @@ def test_remote_write_v2_writes_the_same_as_v1():
             ({"__name__": prefix + "duration_bucket", "le": "+Inf"}, {timestamp: 4.0}),
             ({"__name__": prefix + "duration_sum"}, {timestamp: 2.5}),
             ({"__name__": prefix + "no_metadata"}, {timestamp: 3.0}),
+            # A summary whose family name ends like a suffix.
+            ({"__name__": prefix + "calls_count", "quantile": "0.9"}, {timestamp: 0.5}),
+            ({"__name__": prefix + "calls_count_sum"}, {timestamp: 5.0}),
+            ({"__name__": prefix + "calls_count_count"}, {timestamp: 10.0}),
         ]
 
     v1_request = convert_time_series_to_protobuf(time_series(v1_prefix))
@@ -472,23 +476,28 @@ def test_remote_write_v2_writes_the_same_as_v1():
         help="Duration of requests",
         unit="seconds",
     )
+    v1_request.metadata.add(
+        type=types_pb2.MetricMetadata.SUMMARY, metric_family_name=v1_prefix + "calls_count", help="Count of calls"
+    )
     send_protobuf_to_remote_write(
         node.ip_address, 9093, "/write", v1_request, headers={"Content-Type": WRITE_V1_CONTENT_TYPE}
     )
 
     builder = WriteV2RequestBuilder()
     histogram_metadata = ("METRIC_TYPE_HISTOGRAM", "Duration of requests", "seconds")
+    summary_metadata = ("METRIC_TYPE_SUMMARY", "Count of calls", "")
     metadata = [("METRIC_TYPE_GAUGE", "Whether the target is up", ""), histogram_metadata, histogram_metadata, None]
+    metadata += [summary_metadata] * 3
     for (labels, samples), series_metadata in zip(time_series(v2_prefix), metadata):
         builder.add_series(labels, samples, metadata=series_metadata)
     for sample in builder.request.timeseries[0].samples:
         sample.start_timestamp = (timestamp - 60) * 1000
     response = post_write_v2(builder.request, content_encoding="zstd")
     assert response.status_code == requests.codes.no_content, response.text
-    assert_remote_write_v2_written_headers(response, 5)
+    assert_remote_write_v2_written_headers(response, 8)
 
     stored_v1 = read_stored(v1_prefix)
-    assert stored_v1[0].count("\n") == 4 and stored_v1[1].count("\n") == 2, stored_v1
+    assert stored_v1[0].count("\n") == 7 and stored_v1[1].count("\n") == 3, stored_v1
     assert read_stored(v2_prefix) == stored_v1
 
 
@@ -565,22 +574,6 @@ def test_remote_write_v2_rejects_invalid_requests():
         assert expected_error in response.text, (make_invalid.__name__, response.text)
         assert_remote_write_v2_written_headers(response, 0)
         assert read_stored(prefix) == ("", ""), make_invalid.__name__
-
-
-def test_remote_write_v2_metric_family_name_mode():
-    prefix = f"rw2_{uuid.uuid4().hex}_"
-    builder = WriteV2RequestBuilder()
-    builder.add_series(
-        {"__name__": prefix + "size_bucket", "le": "1"},
-        {1724118300: 1.0},
-        metadata=("METRIC_TYPE_HISTOGRAM", "Size of requests", "bytes"),
-    )
-    node.query("ALTER TABLE prometheus MODIFY SETTING metric_family_name_mode = 'metric_name'")
-    try:
-        check_remote_write_response(post_write_v2(builder.request))
-    finally:
-        node.query("ALTER TABLE prometheus RESET SETTING metric_family_name_mode")
-    assert read_stored(prefix)[1] == "size_bucket\thistogram\tbytes\tSize of requests\n"
 
 
 # A request of the other version is not an empty request.

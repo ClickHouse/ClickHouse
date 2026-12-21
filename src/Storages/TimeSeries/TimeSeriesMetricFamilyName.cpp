@@ -1,22 +1,8 @@
 #include <Storages/TimeSeries/TimeSeriesMetricFamilyName.h>
 
-#include <Common/Exception.h>
-
 
 namespace DB
 {
-
-namespace ErrorCodes
-{
-    extern const int BAD_ARGUMENTS;
-}
-
-IMPLEMENT_SETTING_ENUM(
-    TimeSeriesMetricFamilyNameMode,
-    ErrorCodes::BAD_ARGUMENTS,
-    {{"prometheus", TimeSeriesMetricFamilyNameMode::Prometheus},
-     {"metric_name", TimeSeriesMetricFamilyNameMode::MetricName}})
-
 
 std::span<const std::string_view> getTimeSeriesMetricFamilySuffixes(std::string_view type)
 {
@@ -45,20 +31,8 @@ std::span<const std::string_view> getTimeSeriesMetricFamilySuffixes(std::string_
 }
 
 
-std::string_view getTimeSeriesMetricFamilyName(
-    std::string_view metric_name, std::string_view type, bool has_native_histograms, TimeSeriesMetricFamilyNameMode mode)
+std::string_view removeTimeSeriesMetricFamilySuffix(std::string_view metric_name, std::string_view type)
 {
-    switch (mode)
-    {
-        case TimeSeriesMetricFamilyNameMode::MetricName:
-            return metric_name;
-        case TimeSeriesMetricFamilyNameMode::Prometheus:
-            break;
-    }
-
-    if (has_native_histograms)
-        return metric_name;
-
     /// The Prometheus text format keeps the suffix in the name of a counter family and of an info family.
     if ((type != "histogram") && (type != "gaugehistogram") && (type != "summary"))
         return metric_name;

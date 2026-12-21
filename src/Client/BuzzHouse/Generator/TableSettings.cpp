@@ -1285,15 +1285,6 @@ static std::unordered_map<String, CHSetting> timeSeriesTableSettings = {
          false)},
     {"metric_families_deduplication_cache_expiration_seconds", timeSeriesSecondsSetting},
     {"metric_families_deduplication_cache_size_bytes", bytesRangeSetting},
-    {"metric_family_name_mode",
-     CHSetting(
-         [](RandomGenerator & rg, FuzzConfig &)
-         {
-             static const DB::Strings choices = {"'prometheus'", "'metric_name'"};
-             return rg.pickRandomly(choices);
-         },
-         {},
-         false)},
     {"native_histogram_bucket_limit",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.thresholdGenerator<uint64_t>(0.2, 0.2, 0, 200)); }, {}, false)},
