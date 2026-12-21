@@ -7,7 +7,7 @@
 #include <Client/IConnections.h>
 #include <Common/GetPriorityForLoadBalancing.h>
 #include <Storages/IStorage_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
 #include <Core/UUID.h>
 #include <QueryPipeline/DistributedTopKCoordinator.h>
@@ -88,6 +88,8 @@ private:
     std::optional<DistributedTopKCoordinator::Settings> distributed_top_k_settings;
     DistributedTopKCoordinatorPtr distributed_top_k_coordinator;
     bool allow_reading_shard_from_several_replicas = false;
+    /// Set once the shard plans are sorted for aggregation in order: a plan can be optimized more than once (a child plan of `Merge`).
+    bool aggregation_in_order_enforced = false;
 
     /// An EXPLAIN runs extra executors of its own, whose skips are not the query's: it passes no tracker.
     Pipes addPipes(

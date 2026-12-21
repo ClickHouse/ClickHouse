@@ -562,7 +562,7 @@ Client → Server, gated by `ADDENDUM` (v54458). Sent immediately after the hand
 | 3 | proto_recv_chunked | String | universal   | CHUNKED_PROTOCOL (v54470)  | Client's negotiated inbound chunking. Computed against `proto_send_chunked_srv`. |
 | 4 | parallel_replicas_protocol_version | VarUInt | universal | VERSIONED_PARALLEL_REPLICAS_PROTOCOL (v54471) | Client's supported parallel-replicas coordination protocol version. External clients not participating in distributed queries SHOULD still send a valid version (current `8`) so the server's compatibility check succeeds. |
 | 5 | query_plan_serialization_min_version | VarUInt | universal | QUERY_PLAN_SERIALIZATION_RANGE (v54502) | The oldest query-plan serialization version that the client can read and write. Current: `21`. |
-| 6 | query_plan_serialization_max_version | VarUInt | universal | QUERY_PLAN_SERIALIZATION_RANGE (v54502) | The newest query-plan serialization version that the client can read and write. Current: `23`. |
+| 6 | query_plan_serialization_max_version | VarUInt | universal | QUERY_PLAN_SERIALIZATION_RANGE (v54502) | The newest query-plan serialization version that the client can read and write. Current: `24`. |
 | 7 | query_plan_serialization_formats | VarUInt | universal | QUERY_PLAN_SERIALIZATION_RANGE (v54502) | Bitmap of the plan formats that the client can read and write, as field 16 of ServerHello. A client that never sends a `QueryPlan` packet can send `0` for fields 5 to 7. |
 
 The chunked-framing flip applies *after* this Addendum is flushed — the Addendum itself is unframed.
@@ -661,6 +661,8 @@ If has_trace == 1:
   [String:   trace_state]       W3C trace state
   [UInt8:    trace_flags]       W3C trace flags
 ```
+
+**Byte order on big-endian platforms.** The fixed-width numbers of `ClientInfo` — `initial_time` (field 5), `trace_id` and `span_id` — are little-endian, like every fixed-width integer of the protocol. Before version 27.1, a client or server on a big-endian platform (s390x) wrote and read these three numbers in its own byte order, so it sent them reversed and misread the ones it received from a little-endian peer. No protocol revision marks the correction, because the layout and the sizes are the same: between a big-endian peer older than 27.1 and a big-endian peer of 27.1 or later, the three values arrive reversed (the start time of the initial query and the trace context are wrong on the receiving side), and the rest of the packet is not affected. Connections between little-endian peers were never affected.
 
 ### Inter-server authentication {#inter-server-authentication}
 

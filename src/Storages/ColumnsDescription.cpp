@@ -27,7 +27,7 @@
 #include <Access/AccessRights.h>
 #include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/FunctionNameNormalizer.h>
@@ -1187,6 +1187,18 @@ ColumnsDescription::ColumnTTLs ColumnsDescription::getColumnTTLs() const
     return ret;
 }
 
+ColumnsDescription ColumnsDescription::cloneNamesTypesAndDefaults() const
+{
+    ColumnsDescription res;
+    for (const auto & column : columns)
+    {
+        ColumnDescription copy(column.name, DataTypeFactory::instance().get(column.type->getName()));
+        copy.default_desc = column.default_desc;
+        res.add(std::move(copy));
+    }
+    return res;
+}
+
 void ColumnsDescription::clearColumnTTLs()
 {
     /// Deliberately not through `ColumnsDescription::modify`: that also rebuilds the column's
@@ -1194,6 +1206,16 @@ void ColumnsDescription::clearColumnTTLs()
     for (auto it = columns.begin(); it != columns.end(); ++it)
         if (it->ttl)
             columns.modify(it, [](ColumnDescription & column) { column.ttl.reset(); });
+    invalidateGetCache();
+}
+
+void ColumnsDescription::clearSubcolumnCodecs()
+{
+    for (auto it = columns.begin(); it != columns.end(); ++it)
+    {
+        if (!it->subcolumn_codecs.empty())
+            columns.modify(it, [](ColumnDescription & column) { column.subcolumn_codecs.clear(); });
+    }
     invalidateGetCache();
 }
 

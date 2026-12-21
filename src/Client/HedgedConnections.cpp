@@ -599,6 +599,9 @@ std::optional<Packet> HedgedConnections::receivePacketFromReplica(const ReplicaL
     Packet packet = std::move(last_received_packet);
     /// Take the revision before `finishProcessReplica` below releases the connection.
     server_revision_of_last_packet = replica.connection->getServerRevision(hedged_connections_factory.getConnectionTimeouts());
+    if (packet.type == Protocol::Server::Data && packet.block.columns() > 0)
+        replica.sent_columns = true;
+    columns_from_sender_of_last_packet = replica.sent_columns;
     switch (packet.type)
     {
         case Protocol::Server::Data:
