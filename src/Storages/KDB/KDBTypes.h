@@ -127,6 +127,11 @@ bool canBeOrdered(const ColumnKind & kind);
 /// or `declared` is a wider one. `Nullable` and `LowCardinality` do not matter.
 bool keepsOrder(const DataTypePtr & natural, const DataTypePtr & declared);
 
+/// True for the temporal types of kdb+. The types of ClickHouse that they are read as do not have all their values:
+/// the values out of the range of a type are read as its closest value, and a `datetime`, which is a number of days
+/// with a fraction, is read with milliseconds. So two rows that are read with one value can have different values in the file.
+bool isTemporalType(UInt8 type);
+
 /// True if such a conversion also gives different values for different values. A `DateTime64` of a smaller scale does not:
 /// many values of the file are one value of it. The values that are read with one value are then not rows with one value
 /// of the file, so they are not in the order of the next columns of a key.

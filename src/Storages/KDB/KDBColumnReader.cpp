@@ -502,6 +502,14 @@ ColumnPtr ColumnReader::readValues(UInt64 offset, UInt64 count)
     return builder.finish();
 }
 
+String ColumnReader::readRaw(UInt64 offset, UInt64 count)
+{
+    if (!hasPlainRows())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The rows of the column {} are not values of one size", path);
+    file.readTo(buffer, info.data_offset + offset * info.item_size, count * info.item_size);
+    return String(buffer.data(), count * info.item_size);
+}
+
 ColumnPtr ColumnReader::readEnum(UInt64 offset, UInt64 count)
 {
     file.readTo(buffer, info.data_offset + offset * info.item_size, count * info.item_size);

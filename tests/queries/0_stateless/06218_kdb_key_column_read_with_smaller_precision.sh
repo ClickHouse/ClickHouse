@@ -4,6 +4,7 @@
 # a `DateTime64` of a smaller precision. The rows are in the order of such a column, but the rows that are read with one
 # value of it are rows with different values in the file, so they are not in the order of the next column of the key:
 # the conditions on the next column leave only the rows that have one value of the first column in the file.
+# The same holds for the temporal types of kdb+ as they are: the types of ClickHouse do not have all their values.
 # The rows that a query finds are the same with and without the order.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -57,6 +58,71 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT count() FROM without_nulls WHERE b = 40 SETTINGS use_kdb_sort_order = 1;
     SELECT count() FROM without_nulls WHERE a = 0 AND b = 30 SETTINGS use_kdb_sort_order = 1;
     SELECT count() FROM without_nulls WHERE a = 0 AND b = 10 SETTINGS use_kdb_sort_order = 1;
+"
+
+# The types of ClickHouse do not have all values of the temporal types of kdb+ either. A `datetime` of kdb+ is a number
+# of days with a fraction, and it is read with milliseconds. A timestamp that is later than the last `DateTime64(9)` is read
+# as the last one, and so is a `timespan` that is longer than a `Time64(9)` can be. The tables below have three rows with
+# three different values of the first column, which are read as one, and the second column is in the order of the first one
+# in the files: 0, 500, 100.
+python3 - "$DIR" <<'EOF'
+import os
+import struct
+import sys
+
+root = sys.argv[1]
+
+def write(path, data):
+    path = os.path.join(root, path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'wb') as f:
+        f.write(data)
+
+def names_of_columns(names):
+    return b'\xff\x01\x0b\x00' + struct.pack('<i', len(names)) + b''.join(n.encode() + b'\0' for n in names)
+
+# A file of a column: the type, the attribute and the number of rows in 16 bytes, then the values.
+def column(type, fmt, items, attribute=0):
+    return b'\xfe\x20' + bytes([type, attribute]) + b'\0\0\0\0' + struct.pack('<q', len(items)) + struct.pack('<%d%s' % (len(items), fmt), *items)
+
+ids = column(7, 'q', [0, 500, 100])
+
+# 10000 days and two of the next numbers that a float has: they are far less than a millisecond apart.
+bits = struct.unpack('<q', struct.pack('<d', 10000.0))[0]
+days = [struct.unpack('<d', struct.pack('<q', bits + i))[0] for i in (0, 64, 127)]
+write('datetime/.d', names_of_columns(['d', 'id']))
+write('datetime/d', column(15, 'd', days, attribute=1))
+write('datetime/id', ids)
+
+# Nanoseconds since the year 2000 that are after the last value of `DateTime64(9)`.
+write('late/.d', names_of_columns(['t', 'id']))
+write('late/t', column(12, 'q', [2 ** 63 - 1000, 2 ** 63 - 900, 2 ** 63 - 800], attribute=1))
+write('late/id', ids)
+
+# 42 days in nanoseconds, and one and two nanoseconds more.
+write('long/.d', names_of_columns(['a', 'id']))
+write('long/a', column(16, 'q', [3628800000000000, 3628800000000001, 3628800000000002], attribute=1))
+write('long/id', ids)
+EOF
+
+$CLICKHOUSE_CLIENT --enable_kdb 1 -q "
+    SELECT '--- A datetime of kdb+ is read with milliseconds';
+    CREATE TABLE datetimes (d Nullable(DateTime64(3, 'UTC')), id Int64) ENGINE = KDB('$DIR/datetime') ORDER BY (d, id);
+    SELECT uniqExact(d), count() FROM datetimes;
+    SELECT count() FROM datetimes WHERE id = 500 SETTINGS use_kdb_sort_order = 1;
+    SELECT count() FROM datetimes WHERE id = 500 SETTINGS use_kdb_sort_order = 0;
+
+    SELECT '--- Timestamps that are later than the last value of the type are read as it';
+    CREATE TABLE late (t Nullable(DateTime64(9, 'UTC')), id Int64) ENGINE = KDB('$DIR/late') ORDER BY (t, id);
+    SELECT uniqExact(t), count() FROM late;
+    SELECT count() FROM late WHERE id = 500 SETTINGS use_kdb_sort_order = 1;
+    SELECT count() FROM late WHERE id = 500 SETTINGS use_kdb_sort_order = 0;
+
+    SELECT '--- So are the durations that are longer than the type has';
+    CREATE TABLE long (a Time64(9), id Int64) ENGINE = KDB('$DIR/long') ORDER BY (a, id);
+    SELECT uniqExact(a), count() FROM long;
+    SELECT count() FROM long WHERE id = 500 SETTINGS use_kdb_sort_order = 1;
+    SELECT count() FROM long WHERE id = 500 SETTINGS use_kdb_sort_order = 0;
 "
 
 rm -rf "$DIR"
