@@ -46,6 +46,7 @@ enum class Source : uint8_t
     M(ARROW_FLIGHT, "ArrowFlight") \
     M(BIGQUERY, "BigQuery") \
     M(ELASTICSEARCH, "Elasticsearch") \
+    M(SFTP, "") \
     M(DISK, "Disk") \
     M(MSSQL, "") \
     M(ORACLE, "Oracle") \
@@ -238,7 +239,7 @@ enum class AccessType : uint16_t
     M(ALTER_DATABASE, "", GROUP, ALTER) \
     \
     M(ALTER_VIEW_MODIFY_QUERY, "ALTER TABLE MODIFY QUERY", VIEW, ALTER_VIEW) \
-    M(ALTER_VIEW_MODIFY_REFRESH, "ALTER TABLE MODIFY QUERY", VIEW, ALTER_VIEW) \
+    M(ALTER_VIEW_MODIFY_REFRESH, "ALTER TABLE MODIFY REFRESH", VIEW, ALTER_VIEW) \
     M(ALTER_VIEW_MODIFY_SQL_SECURITY, "ALTER TABLE MODIFY SQL SECURITY", VIEW, ALTER_VIEW) \
     M(ALTER_VIEW, "", GROUP, ALTER) /* allows to execute ALTER VIEW REFRESH, ALTER VIEW MODIFY QUERY, ALTER VIEW MODIFY REFRESH;
                                        implicitly enabled by the grant ALTER_TABLE */\
@@ -470,6 +471,7 @@ enum class AccessType : uint16_t
     M(ARROW_FLIGHT, "", GLOBAL, ALL) \
     M(BIGQUERY, "", GLOBAL, ALL) \
     M(ELASTICSEARCH, "", GLOBAL, ALL) \
+    M(SFTP, "", GLOBAL, ALL) \
     M(DISK, "", GLOBAL, ALL) \
     M(MSSQL, "", GLOBAL, ALL) \
     M(ORACLE, "", GLOBAL, ALL) \

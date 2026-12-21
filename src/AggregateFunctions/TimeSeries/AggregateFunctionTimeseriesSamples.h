@@ -48,6 +48,7 @@ public:
     /// A sorted chunk is immutable, so states can share it.
     using Chunk = PODArray<Sample>;
     using ChunkPtr = std::shared_ptr<const Chunk>;
+    using ChunkList = VectorWithMemoryTracking<ChunkPtr>;
 
     /// The samples of one bucket of a sorted state: a range of samples with ascending timestamps going through consecutive sorted chunks.
     /// Most buckets lie in one chunk, so the samples of the bucket in its first chunk are kept as a span,
@@ -349,12 +350,12 @@ public:
 private:
     /// The most samples in a sorted chunk made straight from samples which come in order: from a run of new samples
     /// with ascending timestamps, and from a serialized state. A few big chunks are much cheaper to allocate than many small ones.
-    /// Bigger chunks can appear when overlapping sorted chunks are merged.
+    /// A merge of overlapping chunks can make bigger chunks, of less than `2 * MIN_SAMPLES_FOR_CHUNKED_MERGE` samples.
     static constexpr size_t MAX_SORTED_CHUNK_SIZE = 4096;
 
     /// New samples which can't continue the growing chunk make a sorted chunk if there are at least this many of them,
     /// and a sorted growing chunk of at least this size becomes a sorted chunk instead of becoming unsorted.
-    /// Smaller chunks appear only when the state is read, merged or deserialized.
+    /// Smaller chunks appear only when the state is read, merged or deserialized, or when overlapping chunks are merged.
     static constexpr size_t MIN_SORTED_CHUNK_SIZE = 32;
 
     /// The most samples in the growing chunk. When it reaches this size, it becomes a sorted chunk;
@@ -373,6 +374,11 @@ private:
     /// The array of sorted chunks with a smaller capacity grows without merging overlapping chunks first.
     static constexpr size_t MIN_CAPACITY_TO_MERGE_CHUNKS_BEFORE_GROWTH = 8;
 
+    /// Overlapping chunks are first merged into single chunks in batches of at least this many samples, then the batches are
+    /// merged into a list of chunks, which needs no array for all the samples. Overlapping chunks with fewer samples in total
+    /// become one chunk, because one array is faster than a list for few samples.
+    static constexpr size_t MIN_SAMPLES_FOR_CHUNKED_MERGE = 16 * MAX_SORTED_CHUNK_SIZE;
+
     /// The doubling must end exactly at the most samples the growing chunk can have, so a full growing chunk has no spare capacity.
     static_assert(std::has_single_bit(INITIAL_GROWING_CHUNK_CAPACITY) && std::has_single_bit(MAX_GROWING_CHUNK_SIZE)
         && std::has_single_bit(MAX_SORTED_CHUNK_SIZE));
@@ -390,7 +396,7 @@ private:
     /// The sorted chunks: each of them has samples with strictly ascending timestamps.
     struct SortedChunks
     {
-        VectorWithMemoryTracking<ChunkPtr> chunks;
+        ChunkList chunks;
         /// The number of samples in all the chunks.
         size_t num_samples = 0;
         /// Whether each chunk begins after the end of the previous chunk. Otherwise the chunks can go in any order and overlap.
@@ -719,14 +725,294 @@ private:
         return std::make_shared<const Chunk>(std::move(merged));
     }
 
-    /// Puts the sorted chunks in ascending order and replaces each sequence of overlapping chunks with one merged chunk.
-    /// A chunk which doesn't overlap with other chunks is kept as it is.
+    /// The class collects sorted samples into a list of chunks. Samples which are copied make chunks of at most
+    /// `MAX_SORTED_CHUNK_SIZE` samples, and a chunk which is added whole keeps its size.
+    class ChunkListWriter
+    {
+    public:
+        void append(Sample sample)
+        {
+            reserveCurrentChunk();
+            current_chunk.data()[current_chunk.size()] = sample;
+            current_chunk.resize_assume_reserved(current_chunk.size() + 1);
+            flushFullChunk();
+        }
+
+        void append(std::span<const Sample> samples)
+        {
+            while (!samples.empty())
+            {
+                reserveCurrentChunk();
+                const size_t count = std::min(samples.size(), MAX_SORTED_CHUNK_SIZE - current_chunk.size());
+                std::copy_n(samples.data(), count, current_chunk.data() + current_chunk.size());
+                current_chunk.resize_assume_reserved(current_chunk.size() + count);
+                samples = samples.subspan(count);
+                flushFullChunk();
+            }
+        }
+
+        /// Whether a whole chunk can be added without copying it. The samples collected so far become a chunk then,
+        /// so they must not be too few.
+        [[nodiscard]] bool canAppendChunk() const { return current_chunk.empty() || current_chunk.size() >= MIN_SORTED_CHUNK_SIZE; }
+
+        /// Adds a whole chunk without copying it. The samples collected so far become a chunk first.
+        void appendChunk(ChunkPtr chunk)
+        {
+            chassert(canAppendChunk());
+            flush();
+            chunks.push_back(std::move(chunk));
+        }
+
+        /// Makes a chunk of the samples collected so far, however few they are.
+        void flush()
+        {
+            if (current_chunk.empty())
+                return;
+            if (current_chunk.size() != current_chunk.capacity())
+                current_chunk.shrink_to_fit();
+            chunks.push_back(std::make_shared<const Chunk>(std::move(current_chunk)));
+            current_chunk = Chunk();
+        }
+
+        /// Returns the list of all the samples added. The writer is empty after that.
+        ChunkList finish()
+        {
+            flush();
+            return std::exchange(chunks, {});
+        }
+
+    private:
+        void reserveCurrentChunk()
+        {
+            chassert(current_chunk.size() <= MAX_SORTED_CHUNK_SIZE);
+            if (current_chunk.capacity() == 0)
+                current_chunk.reserve_exact(MAX_SORTED_CHUNK_SIZE);
+        }
+
+        void flushFullChunk()
+        {
+            if (current_chunk.size() == MAX_SORTED_CHUNK_SIZE)
+                flush();
+        }
+
+        ChunkList chunks;
+
+        /// The copied samples which are not in a chunk of the list yet.
+        Chunk current_chunk;
+    };
+
+    /// The class reads the samples of a list of sorted chunks, where each chunk begins after the end of the previous one.
+    /// A chunk is released as soon as it has been read, so the memory of the list shrinks while it is read.
+    class ChunkListReader
+    {
+    public:
+        explicit ChunkListReader(ChunkList chunks_) : chunks(std::move(chunks_)) { openChunk(); }
+
+        /// Whether all the chunks have been read. The other methods, except `remainingSamples`, need a reader which is not finished.
+        [[nodiscard]] bool isFinished() const { return chunk_index == chunks.size(); }
+
+        /// The samples of the current chunk which have not been read yet. It is empty only if the reader is finished.
+        [[nodiscard]] std::span<const Sample> remainingSamples() const { return unread_samples; }
+
+        /// Whether no sample of the current chunk has been read.
+        [[nodiscard]] bool isAtChunkBegin() const
+        {
+            chassert(!isFinished());
+            return unread_samples.size() == chunks[chunk_index]->size();
+        }
+
+        /// Marks the first `count` unread samples as read. When the current chunk ends, the reader goes to the next one.
+        void skip(size_t count)
+        {
+            chassert(!isFinished());
+            unread_samples = unread_samples.subspan(count);
+            if (unread_samples.empty())
+            {
+                /// The memory of the chunk is freed here unless another state shares the chunk.
+                chunks[chunk_index].reset();
+                ++chunk_index;
+                openChunk();
+            }
+        }
+
+        /// Returns the current chunk, which must be unread, and goes to the next one.
+        ChunkPtr takeChunk()
+        {
+            chassert(isAtChunkBegin());
+            ChunkPtr chunk = std::move(chunks[chunk_index]);
+            ++chunk_index;
+            openChunk();
+            return chunk;
+        }
+
+    private:
+        void openChunk()
+        {
+            if (chunk_index < chunks.size())
+                unread_samples = std::span<const Sample>(chunks[chunk_index]->data(), chunks[chunk_index]->size());
+            else
+                unread_samples = {};
+        }
+
+        ChunkList chunks;
+
+        /// The chunk which is being read. The chunks before it have been read and released.
+        size_t chunk_index = 0;
+
+        std::span<const Sample> unread_samples;
+    };
+
+    /// Moves the unread samples of the current chunk of the reader which go before the end timestamp to the writer.
+    static void moveSamplesBefore(ChunkListReader & reader, TimestampType end_timestamp, ChunkListWriter & writer)
+    {
+        chassert(!reader.isFinished());
+        const std::span<const Sample> remaining = reader.remainingSamples();
+        if (reader.isAtChunkBegin() && remaining.back().first < end_timestamp && writer.canAppendChunk())
+        {
+            writer.appendChunk(reader.takeChunk());
+            return;
+        }
+
+        const Sample * samples_begin = remaining.data();
+        const Sample * samples_end = gallopingLowerBound(samples_begin, samples_begin + remaining.size(), end_timestamp);
+        const size_t count = samples_end - samples_begin;
+        writer.append(remaining.first(count));
+        reader.skip(count);
+    }
+
+    /// Merges two lists of sorted chunks into one, collapsing the samples with equal timestamps.
+    /// In each of the two lists, and in the returned one, each chunk begins after the end of the previous one,
+    /// so chunks in `left_chunks` never overlap, and chunks in `right_chunks` never overlap,
+    /// but chunks in `left_chunks` and `right_chunks` can overlap.
+    /// The chunks of the two lists are released while they are read.
+    ///
+    /// Example, drawn with small chunks, as if `MIN_SORTED_CHUNK_SIZE` were 4 and `MAX_SORTED_CHUNK_SIZE` were 8:
+    ///     left:   [1 2 3]         [7 8 9]                     [20 21 22]
+    ///     right:          [4 5 6]     [9 10 11 12 25 26]                 [30 31]
+    ///
+    ///     result: [1 2 3]  [4 5 6]  [7 8 9 10 11 12]  [20 21 22]  [25 26]  [30 31]
+    ///              moved    moved    copied            moved       copied   moved
+    ///
+    /// A chunk which lies between two consecutive samples of the other list is moved to the result as it is, without copying.
+    /// Where the lists interleave, the samples are copied: `7 8` of the left list go before `9` of the right list,
+    /// the two samples `9` become one, and `10 11 12` go before `20`. When one list ends, the rest of the current chunk
+    /// of the other list is copied (`25 26`), and its following chunks are moved.
+    /// The copied samples make new chunks of at most `MAX_SORTED_CHUNK_SIZE` samples. A chunk is moved only if the copied
+    /// samples waiting before it are none or at least `MIN_SORTED_CHUNK_SIZE`, otherwise it is copied too: `[20 21 22]`
+    /// is moved because six copied samples wait before it, and with the real minimum of 32 it would be copied.
+    static ChunkList mergeOrderedChunkLists(ChunkList left_chunks, ChunkList right_chunks)
+    {
+        ChunkListReader left{std::move(left_chunks)};
+        ChunkListReader right{std::move(right_chunks)};
+        ChunkListWriter writer;
+        while (!left.isFinished() && !right.isFinished())
+        {
+            const Sample & left_sample = left.remainingSamples().front();
+            const Sample & right_sample = right.remainingSamples().front();
+            if (left_sample.first < right_sample.first)
+            {
+                moveSamplesBefore(left, right_sample.first, writer);
+            }
+            else if (right_sample.first < left_sample.first)
+            {
+                moveSamplesBefore(right, left_sample.first, writer);
+            }
+            else
+            {
+                writer.append(Sample{left_sample.first, TimeSeriesDuplicateTimestampRule::floatSampleWinner(left_sample.second, right_sample.second)});
+                left.skip(1);
+                right.skip(1);
+            }
+        }
+
+        /// The rest of the list which is left: the rest of its current chunk is copied, the following chunks are kept as they are.
+        auto drain = [&writer](ChunkListReader & reader)
+        {
+            if (reader.isFinished())
+                return;
+            if (!reader.isAtChunkBegin())
+            {
+                writer.append(reader.remainingSamples());
+                reader.skip(reader.remainingSamples().size());
+            }
+            writer.flush();
+            while (!reader.isFinished())
+                writer.appendChunk(reader.takeChunk());
+        };
+        drain(left);
+        drain(right);
+        return writer.finish();
+    }
+
+    /// Merges two or more overlapping chunks into a list of chunks which don't overlap, and releases the given chunks.
+    static ChunkList mergeOverlappingGroup(std::span<ChunkPtr> group)
+    {
+        /// The group is split into batches of consecutive chunks, and each batch is merged into one chunk.
+        /// A batch is closed when it has `MIN_SAMPLES_FOR_CHUNKED_MERGE` samples, and a chunk which has as many by itself
+        /// is a batch alone, so a merged chunk has less than twice as many samples.
+        /// A group with fewer than `MIN_SAMPLES_FOR_CHUNKED_MERGE` samples is one batch, so it becomes one chunk.
+        VectorWithMemoryTracking<ChunkList> lists;
+        for (size_t batch_begin = 0; batch_begin != group.size();)
+        {
+            size_t batch_end = batch_begin + 1;
+            size_t batch_samples = group[batch_begin]->size();
+            while (batch_end != group.size() && batch_samples < MIN_SAMPLES_FOR_CHUNKED_MERGE
+                && group[batch_end]->size() < MIN_SAMPLES_FOR_CHUNKED_MERGE)
+                batch_samples += group[batch_end++]->size();
+
+            ChunkList list;
+            if (batch_end - batch_begin > 1)
+            {
+                list.push_back(mergeChunks(group.data() + batch_begin, batch_end - batch_begin));
+                for (size_t i = batch_begin; i != batch_end; ++i)
+                    group[i].reset();
+            }
+            else
+            {
+                list.push_back(std::move(group[batch_begin]));
+            }
+            lists.push_back(std::move(list));
+            batch_begin = batch_end;
+        }
+
+        /// Each merged batch is a list of one chunk. Adjacent lists are merged pairwise until one list is left.
+        while (lists.size() > 1)
+        {
+            size_t num_lists_after_pass = 0;
+            for (size_t i = 0; i < lists.size(); i += 2)
+            {
+                if (i + 1 < lists.size())
+                {
+                    ChunkList merged = mergeOrderedChunkLists(std::move(lists[i]), std::move(lists[i + 1]));
+                    lists[num_lists_after_pass++] = std::move(merged);
+                }
+                else
+                {
+                    /// The list without a pair is the last of at least three, so it never moves to itself.
+                    lists[num_lists_after_pass++] = std::move(lists[i]);
+                }
+            }
+            lists.resize(num_lists_after_pass);
+        }
+        return std::move(lists.front());
+    }
+
+    /// Puts the sorted chunks in ascending order and replaces each sequence of overlapping chunks with merged chunks
+    /// which don't overlap. A chunk which doesn't overlap with other chunks is kept as it is.
     void mergeOverlappingChunks()
     {
-        auto & chunks = sorted_chunks.chunks;
+        /// Merging releases the chunks it has read, so the chunks are taken out of the state first. If merging throws,
+        /// the state is left without its sorted samples, and never with an empty pointer. The lost samples are not needed,
+        /// because the exception fails the query.
+        ChunkList chunks = std::exchange(sorted_chunks.chunks, {});
+        sorted_chunks.num_samples = 0;
+        sorted_chunks.num_samples_after_merge = 0;
+        sorted_chunks.are_ordered = true;
+
         ::sort(chunks.begin(), chunks.end(), [](const ChunkPtr & lhs, const ChunkPtr & rhs) { return lhs->front().first < rhs->front().first; });
 
-        size_t num_result_chunks = 0;
+        ChunkList result;
+        result.reserve(chunks.size());
         for (size_t group_begin = 0; group_begin != chunks.size();)
         {
             /// The chunks `[group_begin, group_end)` overlap: each of them begins not after the end of the previous ones.
@@ -738,22 +1024,25 @@ private:
                 ++group_end;
             }
 
-            /// No pointer in `chunks` is left empty, so the array stays valid if merging the next chunks throws.
-            if (group_end - group_begin > 1)
-                chunks[num_result_chunks] = mergeChunks(chunks.data() + group_begin, group_end - group_begin);
-            else if (num_result_chunks != group_begin)
-                std::swap(chunks[num_result_chunks], chunks[group_begin]);
-
-            ++num_result_chunks;
+            if (group_end - group_begin == 1)
+            {
+                result.push_back(std::move(chunks[group_begin]));
+            }
+            else
+            {
+                for (auto & chunk : mergeOverlappingGroup(std::span<ChunkPtr>(chunks).subspan(group_begin, group_end - group_begin)))
+                    result.push_back(std::move(chunk));
+            }
             group_begin = group_end;
         }
-        chunks.resize(num_result_chunks);
-        sorted_chunks.are_ordered = true;
 
-        sorted_chunks.num_samples = 0;
-        for (const auto & chunk : chunks)
-            sorted_chunks.num_samples += chunk->size();
-        sorted_chunks.num_samples_after_merge = sorted_chunks.num_samples;
+        size_t num_samples = 0;
+        for (const auto & chunk : result)
+            num_samples += chunk->size();
+
+        sorted_chunks.chunks = std::move(result);
+        sorted_chunks.num_samples = num_samples;
+        sorted_chunks.num_samples_after_merge = num_samples;
     }
 
     /// Makes the state sorted: the growing chunk is sorted and becomes a sorted chunk, then the sorted chunks are put in order

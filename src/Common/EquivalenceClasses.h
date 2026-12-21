@@ -4,6 +4,8 @@
 #include <list>
 #include <memory>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace DB
 {
@@ -14,6 +16,9 @@ namespace DB
 ///
 /// Implementation uses shared pointers to lists: all members of the same class
 /// point to the same list object, enabling O(1) class lookup and efficient merging.
+/// The members are kept in the order they were first added, and every walk over them
+/// (`getMembersInOrder`, `merge`) uses this order, not the order of the hash table.
+/// So the result does not change from run to run even when `Hash` hashes a pointer.
 ///
 /// T must be equality-comparable; Hash must be a hash function for T.
 template <typename T, typename Hash = std::hash<T>>
@@ -31,7 +36,8 @@ struct EquivalenceClasses
 
     EquivalenceClasses & operator=(EquivalenceClasses other)
     {
-        member_to_class = std::move(other.member_to_class);
+        members = std::move(other.members);
+        member_index = std::move(other.member_index);
         return *this;
     }
 
@@ -39,8 +45,11 @@ struct EquivalenceClasses
 
     void add(const T & a, const T & b)
     {
-        auto & class_a = member_to_class[a];
-        auto & class_b = member_to_class[b];
+        /// Both indexes first: adding `b` can reallocate `members`.
+        const size_t index_a = findOrAddMember(a);
+        const size_t index_b = findOrAddMember(b);
+        auto & class_a = members[index_a].second;
+        auto & class_b = members[index_b].second;
 
         if (!class_a && class_b)
         {
@@ -82,16 +91,16 @@ struct EquivalenceClasses
 
     [[nodiscard]] ConstClassPtr getClass(const T & name) const
     {
-        auto it = member_to_class.find(name);
-        if (it == member_to_class.end())
+        auto it = member_index.find(name);
+        if (it == member_index.end())
             return {};
-        return it->second;
+        return members[it->second].second;
     }
 
     /// Merge all equivalence classes from another instance into this one.
     void merge(const EquivalenceClasses & other)
     {
-        for (const auto & [member, class_ptr] : other.member_to_class)
+        for (const auto & [member, class_ptr] : other.members)
         {
             if (class_ptr && class_ptr->size() >= 2)
             {
@@ -102,23 +111,45 @@ struct EquivalenceClasses
         }
     }
 
-    [[nodiscard]] const std::unordered_map<T, ClassPtr, Hash> & getMemberToClassMap() const
+    /// Every member with its class, in the order the members were first added.
+    [[nodiscard]] const std::vector<std::pair<T, ClassPtr>> & getMembersInOrder() const
     {
-        return member_to_class;
+        return members;
     }
 
 private:
+    size_t findOrAddMember(const T & member)
+    {
+        if (auto it = member_index.find(member); it != member_index.end())
+            return it->second;
+
+        /// Without the rollback a failed insert into the index would leave a member that `getClass` cannot find.
+        members.emplace_back(member, nullptr);
+        try
+        {
+            member_index.emplace(member, members.size() - 1);
+        }
+        catch (...)
+        {
+            members.pop_back();
+            throw;
+        }
+        return members.size() - 1;
+    }
+
     void mergeFromTo(ClassPtr class_from, ClassPtr class_to)
     {
         /// For all existing members of class From set their class to To
         for (const auto & member_from : *class_from)
-            member_to_class[member_from] = class_to;
+            members[member_index.at(member_from)].second = class_to;
         /// Add all elements from class From to class To
         class_to->splice(class_to->end(), *class_from);
     }
 
-    /// Elements that belong to the same class will point to the same list of all elements of this class
-    std::unordered_map<T, ClassPtr, Hash> member_to_class;
+    /// Elements that belong to the same class point to the same list of all elements of this class.
+    std::vector<std::pair<T, ClassPtr>> members;
+    /// Position of each member in `members`.
+    std::unordered_map<T, size_t, Hash> member_index;
 };
 
 }

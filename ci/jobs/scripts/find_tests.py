@@ -670,6 +670,7 @@ class Targeting:
             f"Stateless tests changed on master after the PR head {pr_head[:12]} "
             f"({pr_head_time}) and after {since}: {base[:12]}..{queue_base[:12]}"
         )
+        cls.prefetch_trees(base, queue_base)
         # One record per first-parent commit, newest first: `\0<commit>`, then the
         # files it changed relative to its first parent. Deleted files count too: a
         # deleted fixture changes the test that reads it, and `tests_from_changed_files`
@@ -699,6 +700,41 @@ class Targeting:
             "base": base[: cls.MERGE_QUEUE_COMMIT_PREFIX],
             "lookback_bound": lookback_bound,
         }
+
+    # Tree objects requested per `git fetch` by `prefetch_trees`.
+    PREFETCH_TREES_BATCH = 500
+
+    @classmethod
+    def prefetch_trees(cls, base, head):
+        """Fetch the trees of the first-parent commits `base`..`head` and of `base`
+        at once, when the repository is a partial clone without them.
+
+        The `Config Workflow` unshallows the repository with `--filter=tree:0`
+        (`ci/praktika/native_jobs.py`), so it has the commits but no trees, and the
+        per-commit diff of `get_merge_queue_master_tests` would fetch every missing
+        tree from GitHub lazily, one request per tree: about 8 minutes for 4 days of
+        `master`, on the path of every job of the merge queue. One request for the
+        root trees with `--filter=blob:none` brings their subtrees too: about 20 s.
+        """
+        if Shell.get_output("git config --get remote.origin.promisor").strip() != "true":
+            return
+        trees = sorted(
+            set(
+                Shell.get_output_or_raise(f"git log -1 --format=%T {base}").split()
+                + Shell.get_output_or_raise(
+                    f"git log --first-parent --format=%T {base}..{head}"
+                ).split()
+            )
+        )
+        started = time.monotonic()
+        for i in range(0, len(trees), cls.PREFETCH_TREES_BATCH):
+            Shell.check(
+                "git -c fetch.negotiationAlgorithm=noop fetch --quiet --no-tags"
+                " --no-write-fetch-head --recurse-submodules=no --filter=blob:none origin "
+                + " ".join(trees[i : i + cls.PREFETCH_TREES_BATCH]),
+                strict=True,
+            )
+        print(f"Fetched {len(trees)} trees in {time.monotonic() - started:.0f} s")
 
     def get_master_uncovered_tests_with_info(self):
         """The tests of `get_merge_queue_master_tests`, stored by the `Config

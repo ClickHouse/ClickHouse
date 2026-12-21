@@ -7,6 +7,7 @@ import random
 import threading
 import time
 
+import confluent_kafka
 import kafka.errors
 import pytest
 
@@ -1018,6 +1019,112 @@ def test_kafka_materialized_view(kafka_cluster, create_query_generator):
 
 
 @pytest.mark.parametrize(
+    "create_query_generator",
+    [k.generate_old_create_table_query, k.generate_new_create_table_query],
+)
+def test_kafka_transactional_producer(kafka_cluster, create_query_generator):
+    """
+    A producer writes to the topic in transactions and aborts some of them. The consumer reads
+    only what is committed (`isolation.level` is `read_committed` by default): it skips the
+    records of the aborted transactions and the transaction markers, keeps the records written
+    without a transaction, and continues after an aborted transaction at the end of the partition.
+    """
+    suffix = k.random_string(6)
+    kafka_table = f"kafka_{suffix}"
+    topic_name = f"transactional_producer_{suffix}"
+    timeout = 60
+
+    with k.kafka_topic(k.get_admin_client(kafka_cluster), topic_name):
+        create_query = create_query_generator(
+            kafka_table,
+            "key UInt64, value String",
+            topic_list=topic_name,
+            consumer_group=topic_name,
+            settings={"kafka_flush_interval_ms": 1000},
+        )
+        instance.query(f"""
+            {create_query};
+            CREATE TABLE test.{kafka_table}_view (key UInt64, value String)
+                ENGINE = MergeTree()
+                ORDER BY key;
+            CREATE MATERIALIZED VIEW test.{kafka_table}_consumer TO test.{kafka_table}_view AS
+                SELECT * FROM test.{kafka_table};
+        """)
+
+        producer = confluent_kafka.Producer(
+            {
+                "bootstrap.servers": f"localhost:{kafka_cluster.kafka_port}",
+                "transactional.id": topic_name,
+            }
+        )
+        producer.init_transactions(timeout)
+
+        def messages(keys, value):
+            return [json.dumps({"key": key, "value": value}) for key in keys]
+
+        def on_delivery(error, _message):
+            assert error is None, f"Failed to deliver a message: {error}"
+
+        def begin_transaction(keys, value):
+            producer.begin_transaction()
+            for message in messages(keys, value):
+                producer.produce(topic_name, message, on_delivery=on_delivery)
+            # `abort_transaction` drops the records that are not sent yet, and the test needs
+            # the aborted records in the log: otherwise there is nothing to skip.
+            assert producer.flush(timeout) == 0
+
+        def check(expected):
+            assert_eq_with_retry(
+                instance,
+                f"SELECT key, value FROM test.{kafka_table}_view ORDER BY key",
+                "".join(f"{key}\t{value}\n" for key, value in expected),
+                retry_count=120,
+            )
+
+        # An aborted transaction at the beginning of the partition.
+        begin_transaction(range(0, 10), "aborted")
+        producer.abort_transaction(timeout)
+
+        begin_transaction(range(10, 20), "committed")
+        producer.commit_transaction(timeout)
+
+        expected = [(key, "committed") for key in range(10, 20)]
+        check(expected)
+
+        # From here on the consumer follows the end of the partition, so it can meet a transaction
+        # that is still open. Records written without a transaction while a transaction is open
+        # come after its records: they are not returned until it ends, and stay when it is aborted.
+        begin_transaction(range(20, 30), "aborted")
+        k.kafka_produce(kafka_cluster, topic_name, messages(range(30, 40), "no transaction"))
+        producer.abort_transaction(timeout)
+
+        begin_transaction(range(40, 50), "committed")
+        producer.commit_transaction(timeout)
+
+        # An aborted transaction at the end of the partition.
+        begin_transaction(range(50, 60), "aborted")
+        producer.abort_transaction(timeout)
+
+        expected += [(key, "no transaction") for key in range(30, 40)]
+        expected += [(key, "committed") for key in range(40, 50)]
+        check(expected)
+
+        # The consumer is at the end of the partition, after the records and the marker of the
+        # aborted transaction, and it has to continue from there.
+        begin_transaction(range(60, 70), "committed")
+        producer.commit_transaction(timeout)
+
+        expected += [(key, "committed") for key in range(60, 70)]
+        check(expected)
+
+        instance.query(f"""
+            DROP TABLE test.{kafka_table}_consumer;
+            DROP TABLE test.{kafka_table}_view;
+            DROP TABLE test.{kafka_table};
+        """)
+
+
+@pytest.mark.parametrize(
     "create_query_generator, log_line",
     [
         (
@@ -1508,6 +1615,30 @@ def test_kafka_insert(kafka_cluster, create_query_generator):
         messages = k.kafka_consume_with_retry(kafka_cluster, topic_name, message_count)
         result = "\n".join(messages)
         k.kafka_check_result(result, True)
+
+
+def test_kafka_buffer_flush_on_shutdown(kafka_cluster):
+    suffix = k.random_string(6)
+    topic_name = f"buffer_shutdown_{suffix}"
+    with k.kafka_topic(k.get_admin_client(kafka_cluster), topic_name):
+        instance.query(
+            f"""
+            CREATE TABLE test.kafka_{suffix} (key UInt64, value UInt64)
+                ENGINE = Kafka
+                SETTINGS kafka_broker_list = 'kafka1:19092',
+                         kafka_topic_list = '{topic_name}',
+                         kafka_group_name = '{topic_name}',
+                         kafka_format = 'JSONEachRow';
+            CREATE TABLE test.buffer_{suffix} (key UInt64, value UInt64)
+                ENGINE = Buffer(test, kafka_{suffix}, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+            """
+        )
+        instance.query(f"INSERT INTO test.buffer_{suffix} VALUES (1, 1), (2, 2), (3, 3)")
+        # No threshold is reached, so the rows wait in the buffer until the shutdown flushes them.
+        assert instance.query(f"SELECT total_rows FROM system.tables WHERE database = 'test' AND name = 'buffer_{suffix}'") == "3\n"
+        instance.restart_clickhouse()
+        messages = k.kafka_consume_with_retry(kafka_cluster, topic_name, 3)
+        assert sorted(json.loads(message)["key"] for message in messages) == [1, 2, 3]
 
 
 @pytest.mark.parametrize(
@@ -2236,6 +2367,49 @@ def test_kafka_insert_avro(kafka_cluster, create_query_generator):
 
 """
         assert result == expected_result
+
+
+@pytest.mark.parametrize(
+    "create_query_generator",
+    [k.generate_old_create_table_query, k.generate_new_create_table_query],
+)
+def test_kafka_insert_avro_table_rows_in_file(kafka_cluster, create_query_generator):
+    # `output_format_avro_rows_in_file` in the table's `SETTINGS` overrides
+    # `kafka_max_rows_per_message` on `INSERT`, like the same query setting.
+    suffix = k.random_string(6)
+    kafka_table = f"kafka_{suffix}"
+
+    admin_client = k.get_admin_client(kafka_cluster)
+    topic_name = f"avro_table_rows_in_file_{suffix}" + k.get_topic_postfix(
+        create_query_generator
+    )
+    with k.kafka_topic(admin_client, topic_name):
+        create_query = create_query_generator(
+            kafka_table,
+            "key UInt64, value UInt64",
+            topic_list=topic_name,
+            consumer_group=topic_name,
+            format="Avro",
+            settings={
+                "kafka_max_rows_per_message": 4,
+                "output_format_avro_rows_in_file": 2,
+            },
+        )
+        instance.query(create_query)
+
+        instance.query(
+            f"INSERT INTO test.{kafka_table} SELECT number * 10, number * 100 FROM numbers(4)"
+        )
+
+        messages = k.kafka_consume_with_retry(
+            kafka_cluster, topic_name, 2, need_decode=False
+        )
+        assert [k.decode_avro(message) for message in messages] == [
+            "{'key': 0, 'value': 0}\n{'key': 10, 'value': 100}\n",
+            "{'key': 20, 'value': 200}\n{'key': 30, 'value': 300}\n",
+        ]
+
+        instance.query(f"DROP TABLE test.{kafka_table}")
 
 
 @pytest.mark.parametrize(

@@ -399,6 +399,9 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
 
     const bool count_in_one_chunk = need_only_count && readsOnlyRowCount(query_info, info);
 
+    /// The sources take the files of one iterator.
+    auto readers_ahead = std::make_shared<StorageObjectStorageSource::ReadersAhead>();
+
     for (size_t i = 0; i < num_streams; ++i)
     {
         auto source = std::make_shared<StorageObjectStorageSource>(
@@ -417,7 +420,9 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
             need_only_count,
             count_in_one_chunk,
             lazy_row_index_registry,
-            top_k_query_condition_cache_key);
+            top_k_query_condition_cache_key,
+            /*shared_create_reader_pool_=*/ nullptr,
+            readers_ahead);
 
         pipes.emplace_back(std::move(source));
     }
@@ -476,6 +481,11 @@ void ReadFromObjectStorageStep::createIterator()
         context, predicate, filter_actions_dag.get(), virtual_columns, info.hive_partition_columns_to_read_from_file_path, nullptr, context->getFileProgressCallback(),
         /*ignore_archive_globs=*/ false, /*skip_object_metadata=*/ false, /*with_tags=*/ info.requested_virtual_columns.contains("_tags"),
         format_settings);
+
+    /// The sources of this step report the totals of the scan once the iterator knows them (see
+    /// `StorageObjectStorageSource::addScanTotalsFromIterator`). An iterator that cannot tell them ahead
+    /// of the read refuses, and the totals grow as the objects are opened.
+    iterator_wrapper->requestScanTotals();
 
     /// The build side registers a join runtime filter in the lookup of the thread's query context, which is not always this step's context.
     if (!join_runtime_filters_for_file_pruning.empty())

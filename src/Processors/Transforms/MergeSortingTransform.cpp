@@ -34,6 +34,7 @@ MergeSortingTransform::MergeSortingTransform(
     double remerge_lowered_memory_bytes_ratio_,
     size_t max_bytes_in_block_before_external_sort_,
     size_t max_bytes_in_query_before_external_sort_,
+    size_t min_bytes_in_block_before_external_sort_,
     TemporaryDataOnDiskScopePtr tmp_data_,
     size_t min_free_disk_space_,
     size_t max_external_merge_fan_in_,
@@ -45,6 +46,7 @@ MergeSortingTransform::MergeSortingTransform(
     , remerge_lowered_memory_bytes_ratio(remerge_lowered_memory_bytes_ratio_)
     , max_bytes_in_block_before_external_sort(max_bytes_in_block_before_external_sort_)
     , max_bytes_in_query_before_external_sort(max_bytes_in_query_before_external_sort_)
+    , min_bytes_in_block_before_external_sort(min_bytes_in_block_before_external_sort_)
     , tmp_data(std::move(tmp_data_))
     , min_free_disk_space(min_free_disk_space_)
     , max_block_bytes(max_block_bytes_)
@@ -53,7 +55,7 @@ MergeSortingTransform::MergeSortingTransform(
     , merge_mode(merge_mode_)
     , external_merge_event(external_merge_event_)
 {
-    chassert(merge_mode == MergeSorter::Mode::PreserveRows || limit_ == 0);
+    chassert(merge_mode != MergeSorter::Mode::LimitGroupRows || limit_ == 0);
     row_bytes_countable = MergeSorter::canCountRowBytes(header_without_constants);
 }
 
@@ -180,9 +182,13 @@ bool MergeSortingTransform::isSpillDue() const
 {
     /// On the full-threshold window: held less, the spill would come later, under a block costly to sort.
     const size_t held_without_lowering = full_threshold_kept_bytes + full_threshold_new_bytes;
+    if (min_bytes_in_block_before_external_sort)
+        return held_without_lowering > min_bytes_in_block_before_external_sort
+            && ((max_bytes_in_block_before_external_sort && held_without_lowering > max_bytes_in_block_before_external_sort)
+                || (max_bytes_in_query_before_external_sort && getCurrentQueryMemoryUsage() > static_cast<Int64>(max_bytes_in_query_before_external_sort)));
+
     return max_bytes_in_block_before_external_sort && held_without_lowering > max_bytes_in_block_before_external_sort
-        && (!max_bytes_in_query_before_external_sort
-            || getCurrentQueryMemoryUsage() > static_cast<Int64>(max_bytes_in_query_before_external_sort));
+        && (!max_bytes_in_query_before_external_sort || getCurrentQueryMemoryUsage() > static_cast<Int64>(max_bytes_in_query_before_external_sort));
 }
 
 ProcessorMemoryStats MergeSortingTransform::getMemoryStats() const
@@ -336,8 +342,9 @@ ProcessorPtr MergeSortingTransform::createExternalMerge()
     if (!chunks.empty())
         tail = std::make_shared<MergeSorterSource>(
             header, std::move(chunks), description, max_merged_block_size, limit, merge_mode);
-    auto merge_sorted = [header, description = description, block_size = external_merge_block_size, limit = limit](
-                            const SharedHeaders & headers)
+    /// a merge of runs cannot keep the ties, so it takes no limit then
+    auto merge_sorted = [header, description = description, block_size = external_merge_block_size,
+                         limit = merge_mode == MergeSorter::Mode::WithTies ? 0 : limit](const SharedHeaders & headers)
     {
         return std::make_shared<MergingSortedTransform>(
             header,
@@ -391,9 +398,10 @@ ProcessorPtr MergeSortingTransform::createExternalMerge()
 
 size_t MergeSortingTransform::remergeThreshold() const
 {
-    /// Nothing to lower: the partial sort did not cut the blocks since the previous re-merge, or their bytes cannot
-    /// be counted without visiting the elements of an `Array`.
-    if (rows_after_partial_sort >= sort_input_rows || !row_bytes_countable)
+    /// Nothing to lower: the sort keeps more than `limit` rows (`LIMIT WITH TIES` keeps the equal rows too), the
+    /// partial sort did not cut the blocks since the previous re-merge, or their bytes cannot be counted without
+    /// visiting the elements of an `Array`.
+    if (merge_mode != MergeSorter::Mode::PreserveRows || rows_after_partial_sort >= sort_input_rows || !row_bytes_countable)
         return max_bytes_before_remerge;
 
     /// Lowered by the share of rows that reach the merge: a re-merge copies `limit` rows either way. In `double`:
@@ -431,9 +439,10 @@ bool MergeSortingTransform::loweredThresholdRemergeDue(size_t bytes_for_remerge)
     /// The merge holds up to 3x its result: its columns grow to twice their bytes as they are filled, and a
     /// reallocation keeps the old buffer too. Without the lowering the sort then holds at least
     /// `max_bytes_before_remerge`, or the chunks and one block at a spill.
-    const double held_next = max_bytes_in_block_before_external_sort
-            && max_bytes_in_block_before_external_sort < max_bytes_before_remerge
-        ? static_cast<double>(max_bytes_in_block_before_external_sort) + spillBlockBytes()
+    /// A spill waits for the larger of the two byte limits that are set, when the query memory allows.
+    const size_t spill_bytes_limit = std::max(min_bytes_in_block_before_external_sort, max_bytes_in_block_before_external_sort);
+    const double held_next = spill_bytes_limit && spill_bytes_limit < max_bytes_before_remerge
+        ? static_cast<double>(spill_bytes_limit) + spillBlockBytes()
         : static_cast<double>(max_bytes_before_remerge);
 
     const size_t lookup_again_after = std::max<size_t>(remergeThreshold() / 4, 1024 * 1024);
@@ -501,7 +510,7 @@ void MergeSortingTransform::remerge(bool at_full_threshold)
         description,
         remerge_block_size,
         limit,
-        MergeSorter::Mode::PreserveRows,
+        at_full_threshold ? merge_mode : MergeSorter::Mode::PreserveRows,
         /*preferred_block_bytes=*/0,
         /*group_limit=*/1,
         at_full_threshold ? std::numeric_limits<size_t>::max() : 0);
