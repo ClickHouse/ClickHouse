@@ -1,5 +1,6 @@
 -- After a block in which 1/7 to 1/4 of the rows are invalid, `toValidUTF8` converts the next rows one by one only if a
--- sample of them has few non-ASCII bytes and invalid rows. Both choices must give the same result as blocks of one row.
+-- sample of them has few non-ASCII bytes and invalid rows. Both choices must give the same result as blocks of fewer
+-- than 4096 rows, which never take that sample.
 
 SELECT count(), countIf(isValidUTF8(t)), countIf(t = s), sum(cityHash64(t))
 FROM
@@ -23,4 +24,4 @@ FROM
         toValidUTF8(s) AS t
     FROM (SELECT number AS n FROM numbers(60000))
 )
-SETTINGS max_block_size = 1;
+SETTINGS max_block_size = 4095;
