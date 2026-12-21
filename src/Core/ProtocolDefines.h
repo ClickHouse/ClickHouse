@@ -76,6 +76,78 @@ static constexpr auto DBMS_MIN_REVISION_WITH_QUERY_AND_LINE_NUMBERS = 54475;
 
 static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 
+/// The query plan serialization version.
+///
+/// It is the version of everything an initiator and its stateless workers exchange: the plan, the task and the data of
+/// the tasks.
+/// - The initiator writes at `DBMS_QUERY_PLAN_SERIALIZATION_VERSION`. A worker reads every version from
+///   `DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION` up to its own, and writes the data that others read in the
+///   layout of the initiator's version.
+/// - Workers are never older than their initiator: the deployment upgrades them first, and nothing checks it. An older
+///   worker refuses the plan.
+/// - A change of any of them (a step name, a plan setting name written by `serializeSettings`, a field of the task or of
+///   the exchanged data) is written only at its gate or above. A gate is a constant
+///   `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_<name>` below. A change to the bytes a step writes in
+///   `IQueryPlanStep::serialize` is a new version of the step, with its gate as `since_plan_version`
+///   (see `QueryPlanStepRegistry::StepVersions`).
+/// - A format of the exchanged data pinned to a constant (`DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION`,
+///   `DBMS_DISTRIBUTED_PLAN_READ_BUCKET_MARKS_VERSION`) is written and read at that constant on both sides. Before raising
+///   it, make both sides take its value from the initiator's version (`ctx.version` of the step that carries the data, or a
+///   version written with the data), else a newer worker misreads the data of an older initiator.
+///   TODO: the next PR derives each pinned value from the plan version that the worker keeps with the task.
+/// - The workers of a query run one version, so a hash that they rely on (the row split between workers in
+///   `ScatterByPartitionTransform`, the two-level aggregation bucket, the hash of a runtime filter Bloom filter) may change
+///   between releases, but never on a release branch.
+/// - The task carries `compatibility` set to the initiator's release, so a newer worker resets the setting defaults changed
+///   after it. A change of behaviour needs a setting whose history record keeps the old value.
+///
+/// How the version changes:
+/// - A release without changes keeps the version of the previous release. A new change uses a gate equal to
+///   `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION`, never a number, and sets `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` to
+///   `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION` if it is not already set. The style check makes sure of both.
+/// - At the cut of a release, the release script makes the gates of `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION` literal
+///   numbers and raises `DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION` on master. A PR that is open during the cut
+///   gets the version of the next release when it merges.
+/// - On a release branch, no gate uses `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION`, and the version is
+///   `DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION`. The style check makes sure of it. A release branch changes the
+///   version only by a backport (see below), so the formats of a released version never change.
+/// - Add a line about each new version to the history after the definitions.
+///
+/// How to backport changes of the plan format. A backport gives a release branch the version of master only if the branch
+/// then writes the same bytes as master at that version. Let L be `DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION`.
+/// 1. Only the newest release branch (at version L) can get a new version. An older release branch can take only
+///    changes whose gates are not above its own version, because the versions above it are already taken.
+/// 2. Decide which changes to backport. Each of them has a gate equal to `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION`.
+///    Take the full chain: a change that another change of the set needs, and every lower version of a step whose
+///    version you take (the versions of a step are written in order). Changes with the same gate that are not
+///    backported are not in the chain.
+/// 3. Make one PR to master:
+///    - make the gates of the chain the literal number L + 1;
+///    - set `DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION` to L + 1. `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION`
+///      becomes L + 2 by itself, so the gates that are not backported move to the next version;
+///    - set `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` to `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION` if a gate still uses
+///      it, or to `DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION` if all the changes are backported;
+///    - in the history, write that version L + 1 is the release branch with the chain, and which changes moved to L + 2.
+/// 4. Make one backport PR to the release branch with the commits of all the changes of the chain and the commit of
+///    step 3, after the master PR merges. On the release branch, the gates of the chain are L + 1,
+///    `DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION` is L + 1, and `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` is
+///    `DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION`. Do not backport a part of the chain in a separate PR, so
+///    that no release of the branch is at L + 1 with other bytes.
+/// 5. Make sure that the release branch writes the same bytes as master at version L + 1: compare the `serialize`
+///    functions of the steps and the plan settings of the chain on both branches.
+/// The patch releases of the branch at version L and at L + 1 work together, because a worker reads every version up
+/// to its own.
+///
+/// The version of the newest release branch. Only the release script changes it.
+static constexpr auto DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION = 23;
+/// The version of the next release. Only the gates and `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` use it.
+static constexpr auto DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION = DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION + 1;
+/// `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION` if a gate uses it, else `DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION`.
+static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+static_assert(DBMS_QUERY_PLAN_SERIALIZATION_VERSION == DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION
+    || DBMS_QUERY_PLAN_SERIALIZATION_VERSION == DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION);
+
+/// History of `DBMS_QUERY_PLAN_SERIALIZATION_VERSION`:
 /// Version 2 serializes a bucketed `ReadFromMergeTree` leaf read as just its bucket count; the per-bucket
 /// marks travel in the `read_bucket` task parameter. The deserializer rejects a version-1 bucketed step (its
 /// trailing part-name payload would desync the plan), so all `make_distributed_plan` nodes need one version.
@@ -188,49 +260,7 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 24 also adds the `enable_amac_in_hash_join` and `min_bytes_before_external_sort` plan settings, and version 1
 /// of `Filter`, which may carry the query condition cache key. Release 26.12 has none of them, so they moved from
 /// version 23 to version 24 after the backport.
-///
-/// Rules for this version:
-/// - A release without changes keeps the version of the previous release. A new change uses a gate equal to
-///   `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION`, never a number, and sets `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` to
-///   `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION` if it is not already set. The style check makes sure of both.
-/// - At the cut of a release, the release script makes the gates of `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION` literal
-///   numbers and raises `DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION` on master. A PR that is open during the cut
-///   gets the version of the next release when it merges. On a release branch, no gate uses
-///   `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION`, and the version is `DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION`.
-///   The style check makes sure of it. A release branch never changes the version, so the formats of a released version
-///   never change.
-/// - A backport of a change to a release branch gives the branch the version of master only if the branch then writes
-///   the same bytes as master at that version. The gates on master that the backport does not take then move to the
-///   next version.
-/// - It is the version of everything an initiator and its stateless workers exchange: the plan, the task and the data of
-///   the tasks. The initiator writes at this constant. A worker reads every version from
-///   `DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION` up to its own, and writes the data that others read in the
-///   layout of the initiator's version.
-/// - Workers are never older than their initiator: the deployment upgrades them first, and nothing checks it. An older
-///   worker refuses the plan.
-/// - A change of any of them (a step name, a plan setting name written by `serializeSettings`, a field of the task or of
-///   the exchanged data) is written only at its gate or above. A change to the bytes a step writes in
-///   `IQueryPlanStep::serialize` is a new version of the step, with its gate as `since_plan_version`
-///   (see `QueryPlanStepRegistry::StepVersions`).
-/// - A format of the exchanged data pinned to a constant (`DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION`,
-///   `DBMS_DISTRIBUTED_PLAN_READ_BUCKET_MARKS_VERSION`) is written and read at that constant on both sides. Before raising
-///   it, make both sides take its value from the initiator's version (`ctx.version` of the step that carries the data, or a
-///   version written with the data), else a newer worker misreads the data of an older initiator.
-///   TODO: the next PR derives each pinned value from the plan version that the worker keeps with the task.
-/// - The workers of a query run one version, so a hash that they rely on (the row split between workers in
-///   `ScatterByPartitionTransform`, the two-level aggregation bucket, the hash of a runtime filter Bloom filter) may change
-///   between releases, but never on a release branch.
-/// - The task carries `compatibility` set to the initiator's release, so a newer worker resets the setting defaults changed
-///   after it. A change of behaviour needs a setting whose history record keeps the old value.
-///
-/// The version of the newest release branch. Only the release script changes it.
-static constexpr auto DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION = 23;
-/// The version of the next release. Only the gates and `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` use it.
-static constexpr auto DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION = DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION + 1;
-/// `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION` if a gate uses it, else `DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION`.
-static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
-static_assert(DBMS_QUERY_PLAN_SERIALIZATION_VERSION == DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION
-    || DBMS_QUERY_PLAN_SERIALIZATION_VERSION == DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION);
+
 /// The oldest query-plan serialization version that can be written or read. Below it, the step settings were
 /// encoded in a binary form that is not supported anymore. A plan is not serialized for such a peer, and a plan
 /// from such a peer is not deserialized. Raise it only when the releases that write a lower version are end of life,
