@@ -11466,8 +11466,13 @@ void StorageReplicatedMergeTree::dropAllPartsInPartitions(
         /// Delimiting block numbers prevent merges that intersect the drop ranges. Allocating them for all partitions in one request
         /// orders this query the same way in every partition relative to other multi-partition holders, e.g. lightweight updates.
         EphemeralLocksInPartitions delimiting_block_locks(
-            fs::path(zookeeper_path) / "block_numbers", "block-", fs::path(zookeeper_path) / "temp", /*znode_data=*/ std::nullopt,
-            zookeeper, std::set<String>(partition_ids.begin(), partition_ids.end()), fs::path(replica_path) / "host");
+            zkutil::joinZooKeeperPath(zookeeper_path, "block_numbers"),
+            "block-",
+            zkutil::joinZooKeeperPath(zookeeper_path, "temp"),
+            /*znode_data=*/ std::nullopt,
+            zookeeper,
+            std::set<String>(partition_ids.begin(), partition_ids.end()),
+            zkutil::joinZooKeeperPath(replica_path, "host"));
 
         for (const auto & lock : delimiting_block_locks.getLocks())
             addOpsToDropAllPartsInPartition(zookeeper, lock.partition_id, lock.number, detach, ops, entries, log_entry_ops_idx);
