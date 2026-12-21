@@ -53,4 +53,7 @@ echo "-- a user without any grant on the table cannot read the index either"
 sum_of "$user_without_grants" "_part_offset"
 run_as "$user_without_grants" "SELECT count() FROM mergeTreeIndex('$CLICKHOUSE_DATABASE', 'mt_virtual_key')"
 
-$CLICKHOUSE_CLIENT -q "DROP USER $user, $user_without_grants"
+$CLICKHOUSE_CLIENT -q "
+DROP TABLE IF EXISTS mt_virtual_key;
+DROP USER IF EXISTS $user, $user_without_grants;
+"

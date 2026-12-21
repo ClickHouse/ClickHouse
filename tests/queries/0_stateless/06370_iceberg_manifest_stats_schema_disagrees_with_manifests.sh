@@ -30,61 +30,73 @@ PINS="--query_plan_optimize_join_order_randomize=0 --query_plan_optimize_join_or
     --use_hash_table_stats_for_join_reordering=0 --enable_join_runtime_filters=0 --enable_parallel_replicas=0
     --use_datalake_metadata_statistics=1 --use_statistics=1 --use_iceberg_metadata_files_cache=0"
 
-# Prints `<column>: <distinct values>[ [null <fraction>]]` of the Iceberg side of a join, sorted by column name.
-# The table function is read anew by every query: a table keeps the schemas of the metadata version it was read
-# with, and rejects an edited one with `Iceberg schema with schema-id 0 is bound to two different schemas`.
-estimates()
+# Prints `<column>: <distinct values>[ [null <fraction>]]` of the relation whose alias is $2 in the trace $1,
+# sorted by column name. $3 is the return code of the client call that produced the trace.
+one_table()
 {
-    local trace rc rows
-    trace=$(${CLICKHOUSE_CLIENT_TRACE} ${PINS} --query "
-        EXPLAIN SELECT $2 FROM icebergLocal('${LAKE}/$1') AS t JOIN dim ON t.k = dim.k" 2>&1 >/dev/null)
-    rc=$?
-    rows=$(echo "${trace}" | grep -oE "Estimated statistics for [A-Za-z]+ t: .*" | head -n 1 \
+    local rows
+    rows=$(echo "$1" | grep -oE "Estimated statistics for [A-Za-z]+ $2: .*" | head -n 1 \
         | grep -oE '__table1\.[a-z_]+: [0-9]+( \[[^]]*\])?' | sort)
     # Without this the query errors are swallowed by the two greps and the run ends with no sign of why.
-    if [ "${rc}" -ne 0 ] || [ -z "${rows}" ]; then
-        echo "no estimates for $1: rc=${rc}"
-        echo "${trace}" | grep -oE '^Code: [0-9]+' | head -n 1
+    if [ "$3" -ne 0 ] || [ -z "${rows}" ]; then
+        echo "no estimates for alias $2: rc=$3"
+        echo "$1" | grep -oE '^Code: [0-9]+' | head -n 1
         return 1
     fi
     echo "${rows}"
 }
 
+# Both reads of one round go through a single client call: on the instrumented build of the coverage job every
+# client start costs more than the queries, and nothing between the two reads touches the lake. The reads use the
+# table function because a table keeps the schemas of the metadata version it was read with and rejects an edited
+# one with `Iceberg schema with schema-id 0 is bound to two different schemas`.
+round()
+{
+    local trace rc
+    trace=$(${CLICKHOUSE_CLIENT_TRACE} ${PINS} --query "
+        EXPLAIN SELECT t.big, t.mixed, t.lo FROM icebergLocal('${LAKE}/narrowed') AS t
+            JOIN (SELECT toInt32(number) AS k FROM numbers(10)) AS d ON t.k = d.k;
+        EXPLAIN SELECT s.p, s.q FROM icebergLocal('${LAKE}/unreadable') AS s
+            JOIN (SELECT toInt32(number) AS k FROM numbers(10)) AS d ON s.k = d.k" 2>&1 >/dev/null)
+    rc=$?
+    local ok=0
+    echo "--- T1 $1"
+    one_table "${trace}" t "${rc}" || ok=1
+    echo "--- T2 $2"
+    one_table "${trace}" s "${rc}" || ok=1
+    return ${ok}
+}
+
+# A test that a pull request adds must leave no table in its database, and it must be re-runnable in the same
+# database. The join side is a `numbers` subquery rather than a table, and both Iceberg tables are dropped right
+# after their `INSERT`, which removes their definitions as well. `iceberg_delete_data_on_drop` is off by default,
+# so the drop keeps the lake; the lake directory is removed in a trap, which cannot mask the exit status.
 LAKE="${CLICKHOUSE_USER_FILES_UNIQUE}"
 rm -rf "${LAKE}"
 mkdir -p "${LAKE}"
-trap 'rm -rf "${LAKE}"' EXIT   # cleanup as a trap, so it cannot mask the exit status of the test
+trap 'rm -rf "${LAKE}"' EXIT
 
-${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --query "
-    CREATE TABLE dim (k Int32) ENGINE = MergeTree ORDER BY k;
-    INSERT INTO dim SELECT number FROM numbers(10);
-
+${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --iceberg_delete_data_on_drop=0 --query "
     CREATE TABLE narrowed (big Int64, mixed Int64, lo Int64, k Int32)
         ENGINE = IcebergLocal('${LAKE}/narrowed') PARTITION BY big;
     INSERT INTO narrowed SELECT 10000000000 + intDiv(number, 50), 2147483640 + number % 20, number % 5,
         number % 10 FROM numbers(100);
-    DETACH TABLE narrowed;
+    DROP TABLE narrowed SYNC;
 
     CREATE TABLE unreadable (p Nullable(Int32), q Int32, k Int32)
         ENGINE = IcebergLocal('${LAKE}/unreadable') PARTITION BY p;
     INSERT INTO unreadable SELECT if(number % 4 = 3, NULL, 5 + number % 4), number % 5, number % 10 FROM numbers(40);
-    DETACH TABLE unreadable;"
+    DROP TABLE unreadable SYNC;"
 
-echo '--- T1 as written: 2 identity partition values of big, the 20 values of mixed, the 5 of lo'
-estimates narrowed 't.big, t.mixed, t.lo'
+round 'as written: 2 identity partition values of big, the 20 values of mixed, the 5 of lo' \
+      'as written: 3 non-NULL identity partition values of p, the 5 values of q' || exit 1
 
 iceberg_edit_metadata "${LAKE}/narrowed/metadata" \
     '.schemas += [(.schemas[0] | .["schema-id"] = 1 | .fields |= map(if .type == "long" then .type = "int" else . end))]
      | .["current-schema-id"] = 1' > /dev/null
 
-echo '--- T1 narrowed to int: big and mixed fall back to the guess of 10, lo keeps its 5'
-estimates narrowed 't.big, t.mixed, t.lo'
-
-echo '--- T2 as written: 3 non-NULL identity partition values of p, the 5 values of q'
-estimates unreadable 't.p, t.q'
-
 iceberg_edit_metadata "${LAKE}/unreadable/metadata" \
     '.schemas |= map(.fields |= map(if .name == "p" or .name == "q" then .type = "long" else . end))' > /dev/null
 
-echo '--- T2 widened to long: q falls back to the guess of 4, p keeps its 3 values and its NULL quarter'
-estimates unreadable 't.p, t.q'
+round 'narrowed to int: big and mixed fall back to the guess of 10, lo keeps its 5' \
+      'widened to long: q falls back to the guess of 4, p keeps its 3 values and its NULL quarter' || exit 1
