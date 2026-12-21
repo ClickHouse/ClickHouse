@@ -16,6 +16,7 @@ namespace DB
 
 class WriteBuffer;
 class IDataType;
+class IAggregateFunction;
 class ActionsDAG;
 
 struct ExpressionStatistics
@@ -105,6 +106,16 @@ Float64 estimateRowWidth(const Block & header, const UnorderedMapWithMemoryTrack
 /// the input row.
 Float64 estimateOutputRowWidth(
     const Block & header, const UnorderedMapWithMemoryTracking<String, ColumnStats> & column_statistics, Float64 input_row_width);
+
+/// The average bytes of a state of `function` that holds `distinct_values` values: the fixed part of the state
+/// and the bytes of the values. Zero if the function does not give the bytes of a value
+/// (`IAggregateFunction::getStateBytesPerDistinctInput`).
+Float64 estimateAggregateStateBytes(const IAggregateFunction & function, Float64 distinct_values);
+
+/// The distinct values that the aggregate states in the rows of `header` hold. The column statistics have the
+/// size of a state, and the function of the state converts it to the count of the values. An exchange and a
+/// merge of such states work for each value.
+Float64 estimateDistinctValuesInStates(const Block & header, const ExpressionStatistics & statistics);
 
 /// Changes the column statistics of the input of a step that runs `actions` into those of its output, which has
 /// `output_header`. The outputs of `actions` get their statistics as in `remapColumnStats`. The step also emits

@@ -142,8 +142,7 @@ public:
             if (sets.findTuple(set_key, set_element_types))
                 return;
 
-            auto ast = in_second_argument->toAST();
-            sets.addFromTuple(set_key, std::move(ast), std::move(set), settings);
+            sets.addFromTuple(set_key, /*ast=*/ nullptr, std::move(set), settings, /*source_node=*/ in_second_argument->clone());
         }
         else if (in_second_argument_node_type == QueryTreeNodeType::QUERY ||
             in_second_argument_node_type == QueryTreeNodeType::UNION ||

@@ -77,6 +77,8 @@
 #include <Common/FailPoint.h>
 #include <Common/CPUID.h>
 #include <Common/HTTPConnectionPool.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Server/DistributedQuery/StreamingExchangeProtocol.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/SQLDefinedHandlers/SQLDefinedHandlersFactory.h>
@@ -105,6 +107,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/QueryMetricLog.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/loadMetadata.h>
 #include <Interpreters/registerInterpreters.h>
@@ -1266,8 +1269,7 @@ try
         /// through Server::main is logged by a fully running logger (a stopped channel falls back to
         /// synchronous delivery, but anything already queued waits until the threads run again).
         /// The remap exception is stashed rather than rethrown directly, so the restart happens outside the
-        /// signal-blocking scope: the mask is restored first, and the logging threads get the same mask as
-        /// during a normal startup.
+        /// signal-blocking scope: the mask is restored first, and the logging threads inherit this thread's mask.
         std::exception_ptr remap_exception;
         size_t remapped_size = 0;
 #if USE_JEMALLOC
@@ -1276,8 +1278,7 @@ try
         {
             /// `BaseDaemon::initializeTerminationAndSignalProcessing` has already installed the signal handlers
             /// and started the signal listener thread. Block the asynchronously delivered handled signals in this
-            /// thread first, so that no new record can be queued into the signal pipe from here on. Nothing is
-            /// lost: the signal stays pending for the process and is delivered once the mask is restored below.
+            /// thread first. Once the listener is stopped below, they stay pending for the process: nothing is lost.
             BlockSignalsScope block_signals(asynchronousHandledSignals());
 
 #if USE_JEMALLOC
@@ -1334,8 +1335,8 @@ try
         startAsyncLoggingThreads();
 
         /// Restarted after the logging threads, so that if this throws, the exception is still logged normally.
-        /// A pending signal delivered when the mask was restored above only writes a record into the signal
-        /// pipe; the record waits there until the restarted listener thread picks it up, so it is not lost.
+        /// A pending process-directed signal waits for the restarted listener thread to take it, and a `SIGTSTP`
+        /// delivered when the mask was restored above only queues a record for it, so nothing is lost.
         startSignalListener();
 
         if (remap_exception)
@@ -1806,10 +1807,10 @@ try
                 LOG_INFO(log, "Closed Keeper TCP connections.");
         }
 
-        global_context->shutdownKeeperDispatcherAfterConnectionsFinish(keeper_tcp_connections == 0);
-
-        /// Wait server pool to avoid use-after-free of destroyed context in the handlers
+        /// The handlers can read the RAFT state and the context, so wait for them before the dispatcher stops RAFT.
         server_pool.wait();
+
+        global_context->shutdownKeeperDispatcherAfterConnectionsFinish(keeper_tcp_connections == 0);
 
         /** Explicitly destroy Context. It is more convenient than in destructor of Server, because logger is still available.
           * At this moment, no one could own shared part of Context.
@@ -2402,6 +2403,7 @@ try
             }
             if (exchange_servers.empty())
                 throw Exception(ErrorCodes::NETWORK_ERROR, "Failed to start ExchangeServer on port {}", streaming_exchange_port);
+            global_context->setStreamingExchangeListenerPort(static_cast<UInt16>(streaming_exchange_port));
         }
     }
 
@@ -2869,7 +2871,16 @@ try
                     reload_server_settings[ServerSetting::streaming_exchange_rcvbuf]);
             }
 
+            /// Parsed BEFORE config().replace below, for the same reason as above.
+            auto new_connection_config = Context::parseServerConnectionConfig(*reload_config);
+            const UInt64 new_query_metric_log_collect_interval = QueryMetricLog::parseCollectIntervalMilliseconds(*reload_config);
+
             config().replace("default", loaded_config, PRIO_DEFAULT, true);
+
+            /// Right after the replacement, so that they never disagree with the live config if a later step throws.
+            global_context->setServerConnectionConfig(std::move(new_connection_config));
+            if (auto query_metric_log = global_context->getQueryMetricLog())
+                query_metric_log->setCollectIntervalMilliseconds(new_query_metric_log_collect_interval);
 
             ServerSettings new_server_settings;
             new_server_settings.loadSettingsFromConfig(config());
@@ -2920,7 +2931,7 @@ try
                     formatReadableSizeWithBinarySuffix(current_physical_server_memory),
                     max_server_memory_usage_to_ram_ratio);
             }
-            else if (max_server_memory_usage > default_max_server_memory_usage)
+            else if (max_server_memory_usage_to_ram_ratio > 0 && max_server_memory_usage > default_max_server_memory_usage)
             {
                 max_server_memory_usage = default_max_server_memory_usage;
                 LOG_INFO(log, "Lowered setting 'max_server_memory_usage' to {}"
@@ -3425,7 +3436,7 @@ try
 
         auto config_getter = [this] () -> const Poco::Util::AbstractConfiguration &
         {
-            return global_context->getConfigRef();
+            return global_context->getConfigRefSlow();
         };
 
         /// `updateServers` does not recreate Keeper listeners, so a config reload must not stop them.
@@ -4388,7 +4399,7 @@ try
         for (const auto & graphite_key : DB::getMultipleKeysFromConfig(config(), "", "graphite"))
         {
             metrics_transmitters.emplace_back(std::make_unique<MetricsTransmitter>(
-                global_context->getConfigRef(), graphite_key, *async_metrics));
+                global_context->getConfigRefSlow(), graphite_key, *async_metrics));
         }
 
         waitForTerminationRequest();
@@ -4482,6 +4493,32 @@ std::optional<String> resolveHTTPHandlersKey(const Poco::Util::AbstractConfigura
         /// A malformed loop is rejected when the stack is built; here we just stop to avoid spinning.
         if (!pset.insert(conf_name).second)
             return {};
+    }
+}
+
+/// The layers `buildProtocolStackFromConfig` builds for an endpoint, in order: the module and the `type` of every
+/// module of the `impl` chain that has a `type`.
+VectorWithMemoryTracking<std::pair<String, String>> resolveProtocolStackLayers(
+    const Poco::Util::AbstractConfiguration & config, const std::string & protocol)
+{
+    VectorWithMemoryTracking<std::pair<String, String>> layers;
+    std::string conf_name = protocol;
+    std::string prefix = protocol + ".";
+    UnorderedSetWithMemoryTracking<std::string> pset {conf_name};
+    while (true)
+    {
+        if (config.has(prefix + "type"))
+            layers.emplace_back(conf_name, config.getString(prefix + "type"));
+
+        if (!config.has(prefix + "impl"))
+            return layers;
+
+        conf_name = "protocols." + config.getString(prefix + "impl");
+        prefix = conf_name + ".";
+
+        /// A malformed loop is rejected when the stack is built; here we just stop to avoid spinning.
+        if (!pset.insert(conf_name).second)
+            return layers;
     }
 }
 
@@ -5376,6 +5413,7 @@ void Server::updateServers(
             bool is_non_keeper_prometheus = false;
             bool is_prometheus = false;
             bool default_session_user_changed = false;
+            bool protocol_stack_changed = false;
             String handlers_key = "http_handlers";
             String previous_handlers_key = handlers_key;
             if (port_name.starts_with("protocols."))
@@ -5460,6 +5498,10 @@ void Server::updateServers(
                 default_session_user_changed = consumes_default_session_user
                     && getEffectiveDefaultSessionUser(previous_config, protocol)
                         != getEffectiveDefaultSessionUser(config, protocol);
+
+                /// The protocol stack is built once, when the listener is created.
+                protocol_stack_changed
+                    = resolveProtocolStackLayers(previous_config, protocol) != resolveProtocolStackLayers(config, protocol);
             }
             else
             {
@@ -5553,6 +5595,11 @@ void Server::updateServers(
             {
                 force_restart = true;
                 LOG_TRACE(log, "<default_session_user> had been changed, will reload {}", server->getDescription());
+            }
+            if (protocol_stack_changed)
+            {
+                force_restart = true;
+                LOG_TRACE(log, "The protocol stack had been changed, will reload {}", server->getDescription());
             }
 
             if (!has_host || !has_port || config.getInt(server->getPortName()) != server->portNumber() || force_restart)
