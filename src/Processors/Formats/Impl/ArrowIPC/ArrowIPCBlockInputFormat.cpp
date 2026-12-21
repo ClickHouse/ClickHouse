@@ -1540,6 +1540,8 @@ DataTypePtr typeConvertedByHint(const DataTypePtr & type, const DataTypePtr & hi
 /// The path is resolved as `IDataType::getSubcolumnInfo` resolves it: a key lookup takes the whole rest of the
 /// name as the serialized key (`key_a.b` looks up `a.b`), and `keys` / `values` of a map are arrays of its keys
 /// and values, below which a lookup applies to each element (`t.values.key_1` for a map of maps).
+/// `subcolumn_type` is null when the type of the looked-up values is not known from the request (a lookup below
+/// an array requested as `String`).
 /// `requested` (may be null) is the type requested for the column at this level, when it is requested too
 /// (otherwise it is looked up by its dotted name `path` with `find_requested`, which has an `Array` for each of
 /// the `array_depth` arrays above): the keys of a map are converted to the key type of the map or of its `keys`
@@ -1570,11 +1572,14 @@ DataTypePtr keyLookupSourceHint(
 
     if (const auto * array = typeid_cast<const DataTypeArray *>(stripped.get()))
     {
-        const auto * subcolumn_array = typeid_cast<const DataTypeArray *>(removeNullable(subcolumn_type).get());
-        if (!subcolumn_array)
-            return nullptr;
+        /// The requested type of a lookup below an array is normally an `Array` of the looked-up values, but it
+        /// can be any type the extracted array is cast to (`String`). The keys are still converted then, as the
+        /// lookup parses its key in the type of the keys, and only the type of the looked-up values is unknown.
+        const auto * subcolumn_array = subcolumn_type
+            ? typeid_cast<const DataTypeArray *>(removeNullable(subcolumn_type).get()) : nullptr;
         DataTypePtr element_hint = keyLookupSourceHint(
-            array->getNestedType(), subcolumn, subcolumn_array->getNestedType(), ArrowIPC::arrayElementHint(requested_stripped),
+            array->getNestedType(), subcolumn, subcolumn_array ? subcolumn_array->getNestedType() : nullptr,
+            ArrowIPC::arrayElementHint(requested_stripped),
             path, array_depth + 1, find_requested, case_insensitive, format_settings, lookup_name_size);
         if (!element_hint)
             return nullptr;
@@ -1657,7 +1662,16 @@ DataTypePtr keyLookupSourceHint(
             if (lookup_name_size)
                 *lookup_name_size = subcolumn.size();
             /// The whole rest of the name is the serialized key, so the looked-up value has the requested type.
-            return make_intrusive<DataTypeMap>(mapKeyHint(key_hint), subcolumn_type);
+            /// When it is not known (see the case of an array above), the values get the type requested for them,
+            /// or keep the decoded one.
+            DataTypePtr value_hint = subcolumn_type;
+            if (!value_hint)
+                value_hint = requestedTypeOrSubcolumns(
+                    map->getValueType(), child_path("values"), array_depth + 1, find_requested, case_insensitive,
+                    requested_map ? requested_map->getValueType() : nullptr);
+            if (!value_hint)
+                value_hint = map->getValueType();
+            return make_intrusive<DataTypeMap>(mapKeyHint(key_hint), value_hint);
         }
         if ((component == "keys" || component == "values") && !rest.empty())
         {
