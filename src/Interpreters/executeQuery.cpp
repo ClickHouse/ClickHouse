@@ -4290,8 +4290,8 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
 
 /// Nothing else drops the databases and tables the fuzzer creates, so each one gets a UUID chosen here, to be found and dropped
 /// right after its statement. The statements of `PARALLEL WITH` and `EXECUTE AS` run as internal queries, which are not fuzzed
-/// on their own. A temporary table goes with the fuzzed query's session, and an `ATTACH` of a table brings back an existing
-/// object with its own UUID, so it gets none.
+/// on their own. A temporary table goes with the fuzzed query's session. A table `ATTACH` gets no UUID: without a definition it
+/// brings back an existing table with its own UUID, and with one a database that has a UUID (`Atomic`, `Replicated`) rejects it.
 static VectorWithMemoryTracking<UUID> assignUUIDsToFuzzedCreates(const ASTPtr & ast)
 {
     VectorWithMemoryTracking<UUID> uuids;
