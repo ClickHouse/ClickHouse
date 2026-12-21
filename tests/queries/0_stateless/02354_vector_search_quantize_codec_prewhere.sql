@@ -1,6 +1,4 @@
 -- Tags: no-parallel-replicas
--- (the two-stage codes rewrite is deliberately disabled under parallel replicas, so the plan-shape assertion below
---  cannot hold there; the query still returns exact results in that case.)
 -- Regression test: the quantized-vector-search rewrite pulls the `<column>.quantized` companion subcolumn into the read
 -- after query analysis. When the query also has a PREWHERE, the added subcolumn must be passed through the PREWHERE
 -- ActionsDAG (which otherwise only outputs the columns it was built with), otherwise it would be dropped after PREWHERE
