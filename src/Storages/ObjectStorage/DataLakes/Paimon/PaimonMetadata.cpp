@@ -492,9 +492,10 @@ void PaimonMetadata::update(const ContextPtr & /*local_context*/)
         return;
     }
 
-    /// 2. Quick check if update is needed
+    /// 2. Quick check if update is needed. A rollback makes the writer reuse snapshot ids, so the
+    /// ids alone do not tell two snapshots apart.
     auto old_state = getCurrentState();
-    if (old_state && *old_state == *new_state)
+    if (old_state && *old_state == *new_state && getSnapshotIdentity(*old_state) == getSnapshotIdentity(*new_state))
     {
         LOG_TRACE(log, "Paimon table state unchanged, snapshot_id={}", new_state->snapshot_id);
         return;
