@@ -107,7 +107,8 @@ organization, in the Prometheus [HTTP service
 discovery](https://prometheus.io/docs/prometheus/latest/http_sd/) format. Each
 target is the instance endpoint of one service, so Prometheus scrapes every
 service separately, picks up new services on the next discovery poll, and drops
-deleted ones.
+deleted ones. Only services your API key is authorized to view are included;
+services that are being deleted are omitted.
 
 ```yaml
 scrape_configs:
@@ -129,11 +130,11 @@ Set `basic_auth` in both places: the block under `http_sd_configs`
 authenticates the discovery polls, and the block on the scrape job
 authenticates the per-service scrapes.
 
-Without `service_type`, the endpoint returns only ClickHouse services. Use
-`?service_type=all` to discover ClickHouse and ClickHouse Managed Postgres
-services in one job. Every target carries a `__meta_clickhouse_service_type`
-label (`clickhouse` or `postgres`) and the region and cloud provider labels
-described in the [ClickHouse
+`service_type` defaults to `clickhouse`, which returns only ClickHouse
+services. Use `?service_type=all` to discover both ClickHouse and Managed
+Postgres services in one job. Every target carries a
+`__meta_clickhouse_service_type` label (`clickhouse` or `postgres`) and the
+region, cloud provider, and tag labels described in the [ClickHouse
 guide](/products/cloud/features/monitoring/prometheus#automatic-service-discovery),
 which you can use in `relabel_configs`.
 
