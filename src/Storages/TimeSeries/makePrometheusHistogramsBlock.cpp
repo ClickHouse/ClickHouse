@@ -330,7 +330,6 @@ namespace
 namespace
 {
 
-/// The time series of both versions of the remote-write protocol have histogram samples with the same fields.
 template <typename TimeSeriesProto>
 Block makeHistogramsBlock(
     std::span<const TimeSeriesProto * const> time_series,

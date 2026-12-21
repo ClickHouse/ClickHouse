@@ -395,15 +395,11 @@ def test_fields_of_the_other_flavour_are_ignored():
     )
 
 
-# Sends a remote-write 2.0 request and returns the response without checking it.
 def post_write_v2(write_request):
     return get_response_to_remote_write_v2(node.ip_address, 9093, "/write", write_request)
 
 
-# The histograms of a remote-write 2.0 request go the same way as the ones of a remote-write 1.0 request
-# (see makePrometheusHistogramsBlock.cpp), so a histogram of each kind is stored the same.
 def test_remote_write_v2_stores_the_same_histograms_as_v1():
-    # `pb2` is the module of the messages of one version of the protocol.
     def histograms(pb2):
         return [
             pb2.Histogram(
@@ -440,8 +436,7 @@ def test_remote_write_v2_stores_the_same_histograms_as_v1():
     assert read_histograms() == stored_from_v1
 
 
-# The checks of a histogram are the ones of remote-write 1.0 (see `test_invalid_histograms_are_rejected`), so one histogram is enough.
-# Nothing of the request is written, the valid time series before the invalid one included.
+# The checks are the ones of remote-write 1.0, see `test_invalid_histograms_are_rejected`.
 def test_remote_write_v2_invalid_histogram_is_rejected():
     bad_histogram = write_v2_pb2.Histogram(
         count_int=1, sum=1, positive_spans=[write_v2_pb2.BucketSpan(offset=0, length=2)], positive_deltas=[1], timestamp=TIMESTAMP_MS
@@ -457,9 +452,7 @@ def test_remote_write_v2_invalid_histogram_is_rejected():
         assert node.query(f"SELECT count() FROM {table_function}(prometheus)") == "0\n"
 
 
-# A table of an older version stores no histograms (see `test_table_of_an_older_version_drops_histograms`). A remote-write 2.0
-# request tells the sender how much of it is written, so here the float samples are written, the response says that
-# the histograms are not, and the status is 400: a request with a part which is not written fails.
+# A partial write gets the status 400, and the headers tell what is written.
 def test_remote_write_v2_table_of_an_older_version_drops_histograms():
     node.query("DROP TABLE prometheus SYNC")
     node.query("CREATE TABLE prometheus ENGINE=TimeSeries SETTINGS version = 11")

@@ -2474,7 +2474,6 @@ class ClickHouseCluster:
         self.prometheus_writer_native_histograms = True
         env_variables["PROMETHEUS_WRITER_SCRAPE_NATIVE_HISTOGRAMS"] = "true"
 
-    # `protobuf_message` is the message Prometheus sends: `prometheus.WriteRequest` (remote-write 1.0) unless set.
     def setup_prometheus_remote_write_handler(self, instance, env_variables, handler_port, handler_path, protobuf_message=None):
         self.prometheus_remote_write_handlers.append((instance.hostname, handler_port, handler_path, protobuf_message))
         handlers = []

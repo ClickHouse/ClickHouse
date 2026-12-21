@@ -90,16 +90,12 @@ namespace
 {
 
 #if USE_PROMETHEUS_PROTOBUFS
-/// A version of the remote-write protocol.
 enum class RemoteWriteVersion
 {
-    V1, /// The request is a message `prometheus.WriteRequest`.
-    V2, /// The request is a message `io.prometheus.write.v2.Request`.
+    V1,
+    V2,
 };
 
-/// Returns the version of the remote-write protocol a request is sent with: the parameter `proto` of its header `Content-Type`
-/// names the message, and a request without this parameter is a remote-write 1.0 one.
-/// Unsupported content types get 415 Unsupported Media Type.
 RemoteWriteVersion getRemoteWriteVersion(const HTTPServerRequest & request)
 {
     const String content_type = request.get("Content-Type", "");
@@ -124,16 +120,14 @@ RemoteWriteVersion getRemoteWriteVersion(const HTTPServerRequest & request)
         "'application/x-protobuf;proto=io.prometheus.write.v2.Request')", content_type);
 }
 
-/// Sets the headers of the response to a remote-write 2.0 request which tell the sender how much of the request is written.
-/// Exemplars are never written: a `TimeSeries` table doesn't store them.
 void setWrittenCounts(HTTPServerResponse & response, const PrometheusRemoteWriteProtocol::WrittenCounts & written)
 {
     response.set("X-Prometheus-Remote-Write-Samples-Written", toString(written.samples));
     response.set("X-Prometheus-Remote-Write-Histograms-Written", toString(written.histograms));
+    /// A `TimeSeries` table stores no exemplars.
     response.set("X-Prometheus-Remote-Write-Exemplars-Written", "0");
 }
 
-/// Removes those headers.
 void eraseWrittenCounts(HTTPServerResponse & response)
 {
     response.erase("X-Prometheus-Remote-Write-Samples-Written");
@@ -141,7 +135,6 @@ void eraseWrittenCounts(HTTPServerResponse & response)
     response.erase("X-Prometheus-Remote-Write-Exemplars-Written");
 }
 
-/// Parses the body of a remote-write request as a protobuf message `message_name` of type `Message` allocated in `arena`.
 template <typename Message>
 const Message & parseWriteRequest(std::unique_ptr<ReadBuffer> body, google::protobuf::Arena & arena, std::string_view message_name)
 {
@@ -165,9 +158,7 @@ const Message & parseWriteRequest(std::unique_ptr<ReadBuffer> body, google::prot
     return *write_request;
 }
 
-/// A message with nothing but unknown fields is a message of another type: the messages of the two versions of the protocol
-/// have no field in common, so each of them is such a message for the other one. Writing nothing from it would lose
-/// its samples silently.
+/// The two messages have no field in common, so a message of the other version parses as unknown fields only.
 [[noreturn]] void throwNotMessage(std::string_view message_name)
 {
     throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -175,7 +166,6 @@ const Message & parseWriteRequest(std::unique_ptr<ReadBuffer> body, google::prot
         "The parameter `proto` of the HTTP header Content-Type must name the message of the request", message_name);
 }
 
-/// Handles a remote-write 1.0 request.
 void writeV1(PrometheusRemoteWriteProtocol & protocol, std::unique_ptr<ReadBuffer> body, google::protobuf::Arena & arena)
 {
     const auto & write_request = parseWriteRequest<prometheus::WriteRequest>(std::move(body), arena, "prometheus.WriteRequest");
@@ -185,10 +175,10 @@ void writeV1(PrometheusRemoteWriteProtocol & protocol, std::unique_ptr<ReadBuffe
     protocol.write(write_request.timeseries(), write_request.metadata());
 }
 
-/// Handles a remote-write 2.0 request: the response tells the sender how much of the request is written, also when the request fails.
 void writeV2(
     PrometheusRemoteWriteProtocol & protocol, std::unique_ptr<ReadBuffer> body, google::protobuf::Arena & arena, HTTPServerResponse & response)
 {
+    /// A failed request reports zeros.
     setWrittenCounts(response, {});
 
     const auto & write_request
@@ -203,15 +193,14 @@ void writeV2(
     }
     catch (const Exception & e)
     {
-        /// A request which timed out can still be written later, so nothing is known about it.
+        /// A timed-out request can still be written later.
         if (e.code() == ErrorCodes::ASYNC_INSERT_FLUSH_TIMEOUT || e.code() == ErrorCodes::TIMEOUT_EXCEEDED)
             eraseWrittenCounts(response);
         throw;
     }
     setWrittenCounts(response, written);
 
-    /// A remote-write 2.0 request fails if a part of it is not written. The float samples of the request are written,
-    /// and the headers tell it to the sender.
+    /// A partial write must not get a 2xx status.
     if (written.dropped_histograms)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,

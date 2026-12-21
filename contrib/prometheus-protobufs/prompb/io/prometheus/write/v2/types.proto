@@ -50,8 +50,7 @@ message Request {
   // need to lookup the actual string by index from symbols array. The order of
   // strings is up to the sender. The receiver should not assume any particular encoding.
   //
-  // ClickHouse: the field is `bytes` instead of `string`, because protobuf rejects the whole message
-  // if a `string` field isn't valid UTF-8, and "prompb/types.proto" accepts such text.
+  // ClickHouse: `bytes` instead of `string`, see "prompb/types.proto".
   repeated bytes symbols = 4;
   // timeseries represents an array of distinct series with 0 or more samples.
   repeated TimeSeries timeseries = 5 [(gogoproto.nullable) = false];

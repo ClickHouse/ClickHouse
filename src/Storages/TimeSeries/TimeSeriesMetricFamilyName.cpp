@@ -20,6 +20,10 @@ IMPLEMENT_SETTING_ENUM(
 
 std::span<const std::string_view> getTimeSeriesMetricFamilySuffixes(std::string_view type)
 {
+    /// The empty suffix for `counter` and `info` supports the classic exposition format, where the family name
+    /// already includes the type suffix (e.g. a counter family `http_requests_total` with a series of the same
+    /// name), while the OpenMetrics format appends the suffix to the family name (`http_requests` + `_total`).
+    /// The empty suffix for the histogram types is a native histogram, which is one series named like its family.
     static constexpr std::string_view counter[] = {"", "_total"};
     static constexpr std::string_view histogram[] = {"", "_bucket", "_count", "_sum"};
     static constexpr std::string_view gauge_histogram[] = {"", "_bucket", "_gcount", "_gsum"};
@@ -55,8 +59,7 @@ std::string_view getTimeSeriesMetricFamilyName(
     if (has_native_histograms)
         return metric_name;
 
-    /// The Prometheus text format names a family of counters and an info family with their suffix (`http_requests_total`),
-    /// only the OpenMetrics format names them without it.
+    /// The Prometheus text format keeps the suffix in the name of a counter family and of an info family.
     if ((type != "histogram") && (type != "gaugehistogram") && (type != "summary"))
         return metric_name;
 

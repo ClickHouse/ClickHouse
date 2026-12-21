@@ -86,7 +86,6 @@ std::string_view metricTypeToString(prometheus::MetricMetadata::MetricType metri
     return "";
 }
 
-/// The metric types of remote-write 2.0 have the same values as the ones of remote-write 1.0.
 std::string_view metricTypeToString(io::prometheus::write::v2::Metadata::MetricType metric_type)
 {
     using V1 = prometheus::MetricMetadata;
@@ -102,14 +101,11 @@ std::string_view metricTypeToString(io::prometheus::write::v2::Metadata::MetricT
     return metricTypeToString(static_cast<V1::MetricType>(metric_type));
 }
 
-/// The time series of a request selected for writing (see `hasSamplesToWrite`).
 template <typename TimeSeriesProto>
 using SelectedTimeSeries = VectorWithMemoryTracking<const TimeSeriesProto *>;
 
-/// The labels of the time series of a remote-write 1.0 request: each time series has the names and the values of its labels.
 struct LabelsV1
 {
-    /// Calls `func(name, value)` for each label of a time series.
     template <typename Func>
     void forEachLabel(const prometheus::TimeSeries & time_series, Func && func) const
     {
@@ -118,20 +114,17 @@ struct LabelsV1
     }
 };
 
-/// The labels of the time series of a remote-write 2.0 request: the request has its strings once, as symbols,
-/// and `labels_refs` of a time series are the indexes of the name and the value of each label among the symbols.
-/// Throws `BAD_ARGUMENTS`, which a sender doesn't retry, if the request breaks these rules.
+/// `labels_refs` of a time series are pairs of indexes into the symbols of the request.
 class LabelsV2
 {
 public:
     explicit LabelsV2(const io::prometheus::write::v2::Request & request) : symbols(request.symbols())
     {
-        /// A reference which a message leaves unset is 0, so the first symbol is an empty string.
+        /// An unset reference is 0, so the first symbol must be empty.
         if (!symbols.empty() && !symbols[0].empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The symbols of a remote-write 2.0 request must start with an empty string");
     }
 
-    /// Returns a symbol by a reference to it.
     [[nodiscard]] std::string_view getSymbol(UInt32 ref) const
     {
         if (ref >= static_cast<UInt32>(symbols.size()))
@@ -140,7 +133,6 @@ public:
         return symbols[static_cast<int>(ref)];
     }
 
-    /// Calls `func(name, value)` for each label of a time series.
     template <typename Func>
     void forEachLabel(const io::prometheus::write::v2::TimeSeries & time_series, Func && func) const
     {
@@ -152,7 +144,7 @@ public:
             func(getSymbol(refs[i]), getSymbol(refs[i + 1]));
     }
 
-    /// Checks the labels of a time series which is not written. The labels of the other ones are checked when they are read.
+    /// Checks the references of a time series which is not written.
     void check(const io::prometheus::write::v2::TimeSeries & time_series) const
     {
         forEachLabel(time_series, [](std::string_view, std::string_view) {});
@@ -162,7 +154,6 @@ private:
     const google::protobuf::RepeatedPtrField<std::string> & symbols;
 };
 
-/// Whether a label of a time series is its metric name: the first label `__name__` with a non-empty value is.
 bool isMetricName(std::string_view label_name, std::string_view label_value)
 {
     return (label_name == TimeSeriesTagNames::MetricName) && !label_value.empty();
@@ -264,7 +255,6 @@ Block makeTimeSeriesBlock(
     return block;
 }
 
-/// The metadata of a metric family as a request of either version of the protocol tells it.
 struct MetricsMetadataRow
 {
     std::string_view metric_family_name;
@@ -320,8 +310,6 @@ void appendBlock(Block & block, Block block_to_append)
         block.insert(std::move(column));
 }
 
-/// Makes the block to insert from the time series of a request selected for writing and from its metrics metadata:
-/// a row per time series, then a row per metric family.
 template <typename TimeSeriesProto, typename Labels>
 Block makeBlock(
     const SelectedTimeSeries<TimeSeriesProto> & time_series,
@@ -351,7 +339,6 @@ bool hasSamplesToWrite(const TimeSeriesProto & time_series, bool store_histogram
     return time_series.samples_size() || (store_histograms && time_series.histograms_size());
 }
 
-/// The time series of a remote-write 1.0 request to write, one row each.
 SelectedTimeSeries<prometheus::TimeSeries> selectTimeSeriesToWrite(
     const google::protobuf::RepeatedPtrField<prometheus::TimeSeries> & time_series, bool store_histograms)
 {
@@ -365,7 +352,6 @@ SelectedTimeSeries<prometheus::TimeSeries> selectTimeSeriesToWrite(
     return selected;
 }
 
-/// The metrics metadata of a remote-write 1.0 request.
 VectorWithMemoryTracking<MetricsMetadataRow> getMetricsMetadata(
     const google::protobuf::RepeatedPtrField<prometheus::MetricMetadata> & metrics_metadata)
 {
@@ -382,7 +368,6 @@ VectorWithMemoryTracking<MetricsMetadataRow> getMetricsMetadata(
     return rows;
 }
 
-/// Returns the metric name of a time series of a remote-write 2.0 request.
 std::string_view getMetricName(const io::prometheus::write::v2::TimeSeries & time_series, const LabelsV2 & labels)
 {
     std::string_view metric_name;
@@ -396,10 +381,8 @@ std::string_view getMetricName(const io::prometheus::write::v2::TimeSeries & tim
     return metric_name;
 }
 
-/// Adds the metadata of a metric family which a time series of a remote-write 2.0 request carries, if it carries any.
-/// A sender puts an empty metadata into each time series it knows no metadata of (Prometheus does, unless it stores
-/// the metadata in its WAL): a row made from it would replace the metadata which the family got from another request.
-/// The time series doesn't need samples for that: a remote-write 1.0 request sends the metadata apart from the samples too.
+/// Prometheus puts an empty metadata into every time series by default.
+/// A row made from it would replace the real metadata of the family.
 void addMetricsMetadata(
     const io::prometheus::write::v2::TimeSeries & time_series,
     const LabelsV2 & labels,
@@ -491,9 +474,6 @@ void insertBlock(Block block, StorageTimeSeries & storage, const ContextMutableP
     finishExecutedQuery(io, {});
 }
 
-/// Writes the time series of a request selected for writing and the metadata of its metrics, and counts what
-/// a `TimeSeries` table doesn't store: `num_dropped_histograms` histogram samples (see `dropPrometheusHistograms`)
-/// and `num_exemplars` exemplars.
 template <typename TimeSeriesProto, typename Labels>
 void writeTimeSeries(
     const SelectedTimeSeries<TimeSeriesProto> & time_series,
@@ -591,9 +571,7 @@ PrometheusRemoteWriteProtocol::WrittenCounts PrometheusRemoteWriteProtocol::writ
     selected_time_series.reserve(request.timeseries_size());
     VectorWithMemoryTracking<MetricsMetadataRow> metrics_metadata;
 
-    /// A time series gives rows for what it has, as a time series of a remote-write 1.0 request does, and no combination
-    /// of samples, histograms and exemplars is an error: a sender puts an exemplar into a time series with nothing else.
-    /// Start timestamps are not read: a `TimeSeries` table stores neither them nor exemplars.
+    /// Start timestamps and exemplars are not stored, as with remote-write 1.0.
     for (const auto & element : request.timeseries())
     {
         written.samples += element.samples_size();
@@ -611,7 +589,6 @@ PrometheusRemoteWriteProtocol::WrittenCounts PrometheusRemoteWriteProtocol::writ
         addMetricsMetadata(element, labels, metric_family_name_mode, metrics_metadata);
     }
 
-    /// The whole request is checked before anything is written, so an invalid time series leaves no partial data behind.
     writeTimeSeries(
         selected_time_series,
         labels,

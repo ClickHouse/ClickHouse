@@ -428,15 +428,13 @@ def test_remote_read_undecodable_body():
     assert "Cannot decode the request body" in response.text
 
 
-# Sends a RemoteWrite 2.0 request and returns the response without checking it.
 def post_write_v2(protobuf, path="/write", content_encoding="snappy"):
     return get_response_to_remote_write_v2(
         node.ip_address, 9093, path, protobuf, content_encoding=content_encoding
     )
 
 
-# Returns what the table `prometheus` stores of the metrics whose names start with `prefix`, with the prefix removed:
-# the rows of the time series and the rows of the metric families.
+# The stored rows of the metrics whose names start with `prefix`, with the prefix removed.
 def read_stored(prefix):
     time_series = node.query(
         f"SELECT replaceOne(metric_name, '{prefix}', ''), replaceAll(toString(tags), '{prefix}', ''), toString(samples) "
@@ -449,19 +447,16 @@ def read_stored(prefix):
     return time_series, metric_families
 
 
-# A remote-write 2.0 request is written like a remote-write 1.0 request with the same time series and metadata.
-# What a remote-write 1.0 request has no place for changes nothing: the start timestamps of the samples,
-# and the empty metadata of a time series without metadata.
+# Start timestamps and an empty metadata change nothing.
 def test_remote_write_v2_writes_the_same_as_v1():
     timestamp = 1724118000
-    # Unique metric names keep repeated runs from seeing each other's samples.
     v1_prefix = f"rw1_{uuid.uuid4().hex}_"
     v2_prefix = f"rw2_{uuid.uuid4().hex}_"
 
     def time_series(prefix):
         return [
             ({"__name__": prefix + "up", "job": "test"}, {timestamp: 1.0, timestamp + 1: 2.0}),
-            # A classic histogram: its time series are named after their metric family with a suffix.
+            # A classic histogram of the family `duration`.
             ({"__name__": prefix + "duration_bucket", "le": "+Inf"}, {timestamp: 4.0}),
             ({"__name__": prefix + "duration_sum"}, {timestamp: 2.5}),
             ({"__name__": prefix + "no_metadata"}, {timestamp: 3.0}),
@@ -497,9 +492,7 @@ def test_remote_write_v2_writes_the_same_as_v1():
     assert read_stored(v2_prefix) == stored_v1
 
 
-# A time series gives rows for what it has, and nothing is wrong about what it has: a sender puts an exemplar
-# into a time series without samples. Exemplars are not stored, as with remote-write 1.0, and the metadata
-# of a time series is written without its samples, as the metadata of a remote-write 1.0 request is.
+# Prometheus sends an exemplar in a time series without samples.
 def test_remote_write_v2_time_series_without_samples():
     timestamp = 1724118100
     prefix = f"rw2_{uuid.uuid4().hex}_"
@@ -524,8 +517,7 @@ def test_remote_write_v2_time_series_without_samples():
     assert read_stored(prefix)[1] == "requests\thistogram\t\tNumber of requests\n"
 
 
-# An invalid remote-write 2.0 request gets HTTP status 400, which a sender doesn't retry, and nothing of it is written,
-# the valid time series before the invalid one included.
+# Nothing of an invalid request is written.
 def test_remote_write_v2_rejects_invalid_requests():
     timestamp = 1724118200
 
@@ -567,8 +559,7 @@ def test_remote_write_v2_rejects_invalid_requests():
             {"__name__": prefix + "valid"}, {timestamp: 1.0}, metadata=("METRIC_TYPE_GAUGE", "Valid help", "")
         )
         make_invalid(builder, builder.add_series({"__name__": prefix + "invalid"}, {timestamp: 2.0}))
-        # The labels are checked when a block is written, and an asynchronous insert writes the blocks of several requests
-        # together: the real Prometheus writes to this table at the same time and must not get the error of this request.
+        # An asynchronous insert would fail the requests of the real Prometheus which are flushed with this one.
         response = post_write_v2(builder.request, path="/write?async_insert=0")
         assert response.status_code == requests.codes.bad_request, (make_invalid.__name__, response.text)
         assert expected_error in response.text, (make_invalid.__name__, response.text)
@@ -576,7 +567,6 @@ def test_remote_write_v2_rejects_invalid_requests():
         assert read_stored(prefix) == ("", ""), make_invalid.__name__
 
 
-# With `metric_family_name_mode = 'metric_name'` a metric family is named like the time series which carries its metadata.
 def test_remote_write_v2_metric_family_name_mode():
     prefix = f"rw2_{uuid.uuid4().hex}_"
     builder = WriteV2RequestBuilder()
@@ -593,8 +583,7 @@ def test_remote_write_v2_metric_family_name_mode():
     assert read_stored(prefix)[1] == "size_bucket\thistogram\tbytes\tSize of requests\n"
 
 
-# A request of one version of the protocol sent as the other one must not pass for an empty request.
-# An empty request is not such a request.
+# A request of the other version is not an empty request.
 def test_remote_write_wrong_schema():
     v1_request = convert_time_series_to_protobuf(
         [({"__name__": "rw1_as_rw2"}, {1724118380: 1.0})]
@@ -620,7 +609,7 @@ def test_remote_write_wrong_schema():
     assert_remote_write_v2_written_headers(response, 0)
 
 
-# A request which timed out can still be written later, so the response doesn't tell how much is written.
+# A timed-out request can still be written later.
 def test_remote_write_v2_async_insert_timeout_omits_written_headers():
     start_time = 1724118850
     metric_name = "rw2_async_timeout"
@@ -744,7 +733,6 @@ def test_remote_read_matches_prometheus():
     assert num_floats > 0 and num_histograms > 0
 
 
-# Prometheus sends everything it scrapes over remote-write 2.0 too: both tables get the same time series.
 def test_remote_write_v2_from_prometheus():
     assert_eq_with_retry(
         node, "SELECT sum(length(histograms)) > 0 FROM timeSeriesSamples(prometheus_v2)", "1", retry_count=120
@@ -758,8 +746,7 @@ def test_remote_write_v2_from_prometheus():
             "0",
             retry_count=60,
         )
-    # Prometheus knows no metadata of its time series unless it stores the metadata in its WAL, and it sends an empty
-    # metadata with each of them then.
+    # Prometheus sends an empty metadata by default.
     assert node.query("SELECT count() FROM timeSeriesMetricFamilies(prometheus_v2)") == "0\n"
 
 

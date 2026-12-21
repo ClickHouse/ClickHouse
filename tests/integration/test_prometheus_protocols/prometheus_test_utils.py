@@ -43,15 +43,12 @@ def convert_time_series_to_protobuf(time_series):
     return write_request
 
 
-# Builds a protobuf message of type write_v2_pb2.Request. Such a request has its strings once, as symbols,
-# and its time series refer to them by index.
 class WriteV2RequestBuilder:
     def __init__(self):
         self.request = write_v2_pb2.Request()
         self.request.symbols.append("")
         self._refs = {"": 0}
 
-    # Returns the reference to a symbol, which is added to the request if it isn't there yet.
     def ref(self, text):
         ref = self._refs.get(text)
         if ref is None:
@@ -60,11 +57,7 @@ class WriteV2RequestBuilder:
             self.request.symbols.append(text)
         return ref
 
-    # Adds a time series and returns it. `labels` is {'label_name1': 'label_value1', ...}, `samples` is {timestamp1: value1, ...}
-    # with the timestamps in seconds, `histograms` are messages of type write_v2_pb2.Histogram,
-    # `metadata` is (metric_type, help, unit), for example ("METRIC_TYPE_GAUGE", "Help text", "seconds").
-    # A time series always gets a metadata, an empty one without `metadata`: a sender written in Go, such as Prometheus,
-    # serializes it this way.
+    # `metadata` is (metric_type, help, unit). The message is always set, as a Go sender such as Prometheus sets it.
     def add_series(self, labels, samples=None, histograms=(), metadata=None):
         series = self.request.timeseries.add()
         for name, value in labels.items():
@@ -81,9 +74,6 @@ class WriteV2RequestBuilder:
         return series
 
 
-# Converts time series data
-# [ ({'label_name1': 'label_value1', ...}, {timestamp1: value1, ...} ), ... ]
-# to a protobuf message of type write_v2_pb2.Request.
 def convert_time_series_to_write_v2_protobuf(time_series):
     builder = WriteV2RequestBuilder()
     for labels, samples in time_series:
@@ -206,8 +196,6 @@ def get_response_to_remote_write(
     return response
 
 
-# Sends a protobuf message of type write_v2_pb2.Request to specified host and port via the RemoteWrite 2.0 protocol
-# and returns the response without checking it.
 def get_response_to_remote_write_v2(
     host, port, path, write_request_proto, content_encoding="snappy"
 ):
@@ -229,7 +217,6 @@ def check_remote_write_response(response):
         raise Exception(f"Got unexpected status code {response.status_code}")
 
 
-# Checks the headers of a response to a RemoteWrite 2.0 request which tell how much of the request was written.
 def assert_remote_write_v2_written_headers(
     response, samples_written, histograms_written=0
 ):
@@ -242,7 +229,6 @@ def assert_remote_write_v2_written_headers(
     assert response.headers.get("X-Prometheus-Remote-Write-Exemplars-Written") == "0"
 
 
-# Checks that a response has none of those headers.
 def assert_no_remote_write_v2_written_headers(response):
     for kind in ("Samples", "Histograms", "Exemplars"):
         assert f"X-Prometheus-Remote-Write-{kind}-Written" not in response.headers
