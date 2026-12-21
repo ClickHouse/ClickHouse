@@ -26,6 +26,7 @@
 #include <base/scope_guard.h>
 #include <base/sort.h>
 #include <Common/JSONBuilder.h>
+#include <Common/maskURIPassword.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Storages/ColumnSize.h>
 
@@ -832,13 +833,21 @@ std::string ExpressionActions::Action::toString() const
 {
     WriteBufferFromOwnString out;
 
-    auto display_preview = [&](auto && name)
+    auto display_preview = [&](std::string_view name)
     {
         static constexpr size_t max_length_to_display = 100;
         if (name.size() <= max_length_to_display)
+        {
             out << name;
+            return;
+        }
+        /// Masked before it is cut: the masking of the whole message does not find a cut secret.
+        auto masked = maskSecretsInText(name);
+        std::string_view shown = masked ? std::string_view(*masked) : name;
+        if (shown.size() <= max_length_to_display)
+            out << shown;
         else
-            out << std::string_view(name).substr(0, max_length_to_display) << "...";
+            out << shown.substr(0, max_length_to_display) << "...";
         /// Note: it will cut UTF-8 strings incorrectly, but it's acceptable here.
     };
 
