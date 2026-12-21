@@ -174,6 +174,16 @@ AggregateFunctionPtr AggregateFunctionFactory::get(
     if (name.size() > MAX_AGGREGATE_FUNCTION_NAME_LENGTH)
         throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too long name of aggregate function, maximum: {}", MAX_AGGREGATE_FUNCTION_NAME_LENGTH);
 
+    /// No aggregate function supports the experimental type `Nullable(Array)` yet: throw rather than let the `Null`
+    /// combinator or a function's own handling of arrays decide what a `NULL` array means.
+    for (const auto & type : argument_types)
+    {
+        if (hasNullableArray(*type))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Aggregate function {} doesn't support the experimental type Nullable(Array) yet, but its argument has type {}",
+                name, type->getName());
+    }
+
     auto types_without_low_cardinality = convertLowCardinalityTypesToNested(argument_types);
 
     if (std::any_of(types_without_low_cardinality.begin(), types_without_low_cardinality.end(),

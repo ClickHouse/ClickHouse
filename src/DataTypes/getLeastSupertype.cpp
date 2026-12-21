@@ -437,6 +437,38 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
             return getLeastSupertype<on_error>(non_nothing_types);
     }
 
+    /// The experimental `Nullable(Array)` among arrays and `NULL`s: the common type is a `Nullable(Array)` too. It takes a
+    /// `Nullable(Array)` among the types: an `Array` with a `NULL` keeps having no nullable common type, as
+    /// `canBeInsideNullable` of `Array` says.
+    if (std::ranges::any_of(types, [](const DataTypePtr & type) { return isNullableArray(*type); }))
+    {
+        DataTypes array_types;
+        array_types.reserve(types.size());
+        bool only_arrays_and_nulls = true;
+        for (const auto & type : types)
+        {
+            if (isNullableArray(*type))
+                array_types.emplace_back(removeNullable(type));
+            else if (isArray(type))
+                array_types.emplace_back(type);
+            else if (!type->onlyNull())
+            {
+                only_arrays_and_nulls = false;
+                break;
+            }
+        }
+
+        if (only_arrays_and_nulls)
+        {
+            auto array_type = getLeastSupertype<on_error>(array_types);
+            /// When on_error == LeastSupertypeOnError::Null and we cannot get least supertype,
+            /// array_type will be nullptr, we should return nullptr in this case.
+            if (!array_type)
+                return nullptr;
+            return makeNullableAllowingArray(array_type);
+        }
+    }
+
     /// For Arrays
     {
         bool have_array = false;

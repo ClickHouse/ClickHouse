@@ -72,6 +72,7 @@ public:
     bool supportsParallelInsert() const override { return true; }
     bool supportsSubcolumns() const override { return true; }
     bool supportsColumnsWithDynamicStructure() const override { return true; }
+    bool supportsNullableArray() const override { return true; }
     bool supportsPinnedSnapshot() const override { return true; }
 
     /// `PREWHERE` (and the row-level security filter) are applied inside the reading source:

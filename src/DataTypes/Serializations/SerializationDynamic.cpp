@@ -412,6 +412,8 @@ ISerialization::DeserializeBinaryBulkStatePtr SerializationDynamic::deserializeD
                     data_type = getDataTypesCache().getType(data_type_name);
                 }
 
+                ColumnDynamic::checkTypeIsSupported(*data_type);
+
                 /// Nothing is not stored as a variant, so such a type would have no discriminator to unflatten into.
                 if (isNothing(data_type))
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Type Nothing is not allowed in the list of types of a flattened Dynamic column");
@@ -458,6 +460,9 @@ ISerialization::DeserializeBinaryBulkStatePtr SerializationDynamic::deserializeD
                     variants.push_back(getDataTypesCache().getType(data_type_name));
                 }
             }
+            for (const auto & variant : variants)
+                ColumnDynamic::checkTypeIsSupported(*variant);
+
             /// Add shared variant, Dynamic column should always have it.
             variants.push_back(ColumnDynamic::getSharedVariantDataType());
             auto variant_type = make_intrusive<DataTypeVariant>(variants);
@@ -631,6 +636,8 @@ void SerializationDynamic::serializeBinaryBulkWithMultipleStreamsAndCountTotalSi
                     auto value = shared_variant.getDataAt(offsets[i]);
                     ReadBufferFromMemory buf(value);
                     auto type = decodeDataType(buf);
+                    /// See `ColumnDynamic::getOrCalculateStatistics`.
+                    ColumnDynamic::checkTypeIsSupported(*type);
                     auto type_name = type->getName();
                     if (auto it = dynamic_state->statistics.shared_variants_statistics.find(type_name); it != dynamic_state->statistics.shared_variants_statistics.end())
                         ++it->second;
@@ -741,6 +748,7 @@ void SerializationDynamic::deserializeBinary(Field & field, ReadBuffer & istr, c
     checkStackSize();
 
     auto field_type = decodeDataType(istr, settings.binary.max_binary_type_complexity);
+    ColumnDynamic::checkTypeIsSupported(*field_type);
     if (isNothing(field_type))
     {
         field = Null();
@@ -889,6 +897,7 @@ void SerializationDynamic::deserializeBinary(ColumnDynamic & dynamic_column, Rea
     checkStackSize();
 
     auto variant_type = decodeDataType(istr, settings.binary.max_binary_type_complexity);
+    ColumnDynamic::checkTypeIsSupported(*variant_type);
     if (isNothing(variant_type))
     {
         dynamic_column.insertDefault();

@@ -4,6 +4,7 @@
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNothing.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
@@ -33,6 +34,7 @@ namespace ErrorCodes
     extern const int ATTEMPT_TO_READ_AFTER_EOF;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
+    extern const int NOT_IMPLEMENTED;
     extern const int PARAMETER_OUT_OF_BOUND;
 }
 
@@ -69,6 +71,18 @@ const DataTypePtr & ColumnDynamic::getSharedVariantDataType()
 {
     static thread_local DataTypePtr type = DataTypeFactory::instance().getCustom("String", std::make_unique<DataTypeCustomDesc>(std::make_unique<DataTypeCustomFixedName>(getSharedVariantTypeName())));
     return type;
+}
+
+void ColumnDynamic::checkTypeIsSupported(const IDataType & type)
+{
+    /// In `MergeTree`, where nothing else checks the types of the values of `Dynamic`, the substreams of such a type collide.
+    /// `CAST` to `Dynamic` rejects it, and so do the readers of the types that come with the data, whether
+    /// `allow_experimental_nullable_array_type` is set or not.
+    if (hasNullableArray(type))
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Type {} holds the experimental type Nullable(Array), which is not supported in Dynamic yet",
+            type.getName());
 }
 
 ColumnDynamic::ColumnDynamic(size_t max_dynamic_types_) : max_dynamic_types(max_dynamic_types_), global_max_dynamic_types(max_dynamic_types)
@@ -153,6 +167,9 @@ bool ColumnDynamic::addNewVariant(const DataTypePtr & new_variant, const String 
     /// Check if we already have such variant.
     if (variant_info.variant_name_to_discriminator.contains(new_variant_name))
         return true;
+
+    /// A value of the shared variant, whose type is not checked on `Native` input, can become a variant here.
+    checkTypeIsSupported(*new_variant);
 
     /// Check if we reached maximum number of variants.
     if (!canAddNewVariant())
@@ -1830,6 +1847,9 @@ ColumnDynamic::StatisticsPtr ColumnDynamic::getOrCalculateStatistics() const
         auto value = shared_variant.getDataAt(i);
         ReadBufferFromMemory buf(value);
         auto type = decodeDataType(buf);
+        /// `Native` input does not decode the values of the shared variant, so their types are checked where they are decoded,
+        /// as here for the statistics of a part.
+        checkTypeIsSupported(*type);
         auto type_name = type->getName();
         if (auto it = calculated_statistics->shared_variants_statistics.find(type_name); it != calculated_statistics->shared_variants_statistics.end())
             ++it->second;

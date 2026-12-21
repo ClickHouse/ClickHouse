@@ -321,8 +321,17 @@ checkAndGetNestedArrayOffset(const IColumn ** columns, size_t num_arguments)
     return {nested_columns, offsets->data()};  /// NOLINT(clang-analyzer-core.CallAndMessage)
 }
 
-ColumnPtr
-wrapInNullable(const ColumnPtr & src, const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count)
+namespace
+{
+
+/// `ColumnNullable::create`, or with `allow_array`, `ColumnNullable::createAllowingArray`.
+ColumnPtr createNullableColumn(const ColumnPtr & nested, const ColumnPtr & null_map, bool allow_array)
+{
+    return allow_array ? ColumnNullable::createAllowingArray(nested, null_map) : ColumnNullable::create(nested, null_map);
+}
+
+ColumnPtr wrapInNullableImpl(
+    const ColumnPtr & src, const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count, bool allow_array)
 {
     ColumnPtr result_null_map_column;
 
@@ -379,12 +388,12 @@ wrapInNullable(const ColumnPtr & src, const ColumnsWithTypeAndName & args, const
     }
 
     if (!result_null_map_column)
-        return makeNullable(src);
+        return allow_array ? makeNullableAllowingArray(src) : makeNullable(src);
 
-    return ColumnNullable::create(src_not_nullable->convertToFullColumnIfConst(), result_null_map_column);
+    return createNullableColumn(src_not_nullable->convertToFullColumnIfConst(), result_null_map_column, allow_array);
 }
 
-ColumnPtr wrapInNullable(const ColumnPtr & src, ColumnPtr null_map)
+ColumnPtr wrapInNullableImpl(const ColumnPtr & src, ColumnPtr null_map, bool allow_array)
 {
     if (src->onlyNull())
         return src;
@@ -414,7 +423,7 @@ ColumnPtr wrapInNullable(const ColumnPtr & src, ColumnPtr null_map)
             null_map = nullable->tryGetNullMapColumnPtr();
         }
 
-        return ColumnNullable::create(src_not_nullable->convertToFullColumnIfConst(), null_map);
+        return createNullableColumn(src_not_nullable->convertToFullColumnIfConst(), null_map, allow_array);
     }
     if (const auto * const_src = checkAndGetColumn<ColumnConst>(src.get()))
     {
@@ -442,7 +451,7 @@ ColumnPtr wrapInNullable(const ColumnPtr & src, ColumnPtr null_map)
             ColumnPtr result_null_map_column = ColumnUInt8::create(1, is_null || const_src->isNullAt(0));
             const auto * nullable_data = checkAndGetColumn<ColumnNullable>(&const_src->getDataColumn());
             auto data_not_nullable = nullable_data ? nullable_data->getNestedColumnPtr() : const_src->getDataColumnPtr();
-            return ColumnConst::create(ColumnNullable::create(data_not_nullable, result_null_map_column), const_src->size());
+            return ColumnConst::create(createNullableColumn(data_not_nullable, result_null_map_column, allow_array), const_src->size());
         }
 
         /// Heterogeneous null map: expand the constant and merge the inner null map (if any)
@@ -458,14 +467,38 @@ ColumnPtr wrapInNullable(const ColumnPtr & src, ColumnPtr null_map)
         ColumnPtr inner = nullable_data
             ? ColumnConst::create(nullable_data->getNestedColumnPtr(), const_src->size())
             : src;
-        return ColumnNullable::create(inner->convertToFullColumnIfConst(), null_map);
+        return createNullableColumn(inner->convertToFullColumnIfConst(), null_map, allow_array);
     }
     /// Past the `Nullable` and `Const` branches, `src` is guaranteed to be neither, so
     /// `convertToFullColumnIfConst` would be a no-op that only adds a ref to the underlying
     /// column. Pass `src` directly so that `ColumnNullable::create(const ColumnPtr &, ...)`
     /// sees `use_count() == 1` when the caller is the unique owner.
     /// If `null_map` is nullptr, the result has no null map.
-    return ColumnNullable::create(src, null_map);
+    return createNullableColumn(src, null_map, allow_array);
+}
+
+}
+
+ColumnPtr
+wrapInNullable(const ColumnPtr & src, const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count)
+{
+    return wrapInNullableImpl(src, args, result_type, input_rows_count, /*allow_array=*/ false);
+}
+
+ColumnPtr wrapInNullable(const ColumnPtr & src, ColumnPtr null_map)
+{
+    return wrapInNullableImpl(src, std::move(null_map), /*allow_array=*/ false);
+}
+
+ColumnPtr wrapArrayInNullable(
+    const ColumnPtr & src, const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count)
+{
+    return wrapInNullableImpl(src, args, result_type, input_rows_count, /*allow_array=*/ true);
+}
+
+ColumnPtr wrapArrayInNullable(const ColumnPtr & src, ColumnPtr null_map)
+{
+    return wrapInNullableImpl(src, std::move(null_map), /*allow_array=*/ true);
 }
 
 NullPresence getNullPresense(const ColumnsWithTypeAndName & args)

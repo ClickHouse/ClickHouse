@@ -899,6 +899,18 @@ A `Nullable(String)` with three rows `["hello", NULL, "world"]` (15 bytes total)
 05 'w' 'o' 'r' 'l' 'd'   row 2: "world"
 ```
 
+`Nullable(Array(T))` — an array that can itself be NULL, distinct from an empty array — is an experimental type, which a server accepts in a query only with the setting `allow_experimental_nullable_array_type`. It has no encoding of its own: the values stream is the [`Array(T)`](#array) encoding, and a NULL row holds the `Array(T)` placeholder, an empty array whose offset does not advance. It nests like any other `Nullable`, as in `Array(Nullable(Array(T)))` or `Tuple(Nullable(Array(T)), U)`, so a decoder that follows the rules above reads it without knowing the type.
+
+A `Nullable(Array(UInt8))` with three rows `[[1, 2], NULL, []]` (29 bytes total):
+
+```text
+00 01 00                     null-map: present, null, present
+02 00 00 00 00 00 00 00      offsets[0] = 2
+02 00 00 00 00 00 00 00      offsets[1] = 2 (NULL row: placeholder, an empty array)
+02 00 00 00 00 00 00 00      offsets[2] = 2 (empty row)
+01 02                        values
+```
+
 #### Array(T) {#array}
 
 Type string: `Array(InnerType)`. Examples: `Array(UInt32)`, `Array(String)`, `Array(Nullable(UInt32))`, `Array(Array(UInt8))`.

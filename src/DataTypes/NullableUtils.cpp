@@ -1,3 +1,4 @@
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
@@ -191,6 +192,9 @@ void applyParentNullMapToExtractedSubcolumn(
 
 DataTypePtr NullableSubcolumnCreator::create(const DataTypePtr & prev) const
 {
+    if (allow_array && isArray(prev))
+        return makeNullableAllowingArray(prev);
+
     /// Wrap into `Nullable(...)` when possible, or `LowCardinality(Nullable(T))` for a non-nullable
     /// `LowCardinality(T)` element (which cannot be wrapped in plain `Nullable`) so it can still
     /// represent the outer column's NULLs. Returns `prev` unchanged for types that can do neither.
@@ -199,6 +203,9 @@ DataTypePtr NullableSubcolumnCreator::create(const DataTypePtr & prev) const
 
 SerializationPtr NullableSubcolumnCreator::create(const SerializationPtr & prev_serialization, const DataTypePtr & prev_type) const
 {
+    if (allow_array && prev_type && isArray(prev_type))
+        return SerializationNullable::create(prev_serialization);
+
     if (prev_type && !canExtractedSubcolumnsBeInsideNullable(prev_type))
     {
         /// The extracted subcolumn cannot be wrapped into Nullable, but some types can represent NULL
@@ -226,6 +233,9 @@ SerializationPtr NullableSubcolumnCreator::create(const SerializationPtr & prev_
 
 ColumnPtr NullableSubcolumnCreator::create(const ColumnPtr & prev, const DataTypePtr &) const
 {
+    if (allow_array && checkAndGetColumn<ColumnArray>(prev.get()))
+        return ColumnNullable::createAllowingArray(prev, null_map);
+
     if (canExtractedSubcolumnsBeInsideNullable(prev))
         return ColumnNullable::create(prev, null_map);
 
