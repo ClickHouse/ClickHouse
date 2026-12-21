@@ -2394,10 +2394,21 @@ If true, lightweight delete is optimized on vertical merge.
 )", 0, \
         {"25.9", false, true, "New setting"}) \
     DECLARE(Bool, vertical_merge_optimize_ttl_delete, true, R"(
-If true, a rows-TTL merge can use the vertical merge algorithm instead of falling back to a
-horizontal merge. Applies only in `MergeTree`, `Replacing`, `Collapsing` or `VersionedCollapsing`
-merging mode, to a table with a rows TTL and no column or `GROUP BY` TTL. Any other TTL merge stays
-horizontal.
+If true, a TTL merge can use the vertical merge algorithm instead of falling back to a horizontal
+merge. Applies only in `MergeTree`, `Replacing`, `Collapsing` or `VersionedCollapsing` merging mode,
+to a table with a rows TTL. Since version 27.1, it also applies to a table with a column TTL.
+
+A TTL merge stays horizontal when:
+
+- the table has a `GROUP BY` TTL;
+- a rows TTL or a rows `WHERE` TTL reads a column that no source part stores and that has no default.
+
+On a table with a column TTL, it also stays horizontal when:
+
+- a column TTL is on an array of a `Nested` structure, or on a column whose default is not a literal;
+- a column TTL is on a column that no source part stores and that has no default, or reads such a column;
+- a column that no source part stores and that has no default is an array of a `Nested` structure, or the only column of a skip index that is not a `text` index;
+- a `MATERIALIZED` column reads a column with a TTL, or a column that no source part stores and that has no default.
 )", 0, \
         {"26.3", false, true, "Allow vertical merge algorithm for merges that need to remove rows expired by TTL"}) \
     DECLARE(UInt64, max_postpone_time_for_failed_mutations_ms, 5ULL * 60 * 1000, R"(
