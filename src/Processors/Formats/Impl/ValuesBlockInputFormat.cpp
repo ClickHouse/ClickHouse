@@ -426,9 +426,9 @@ namespace
             size_t src_tuple_size = tuple_value.size();
             size_t dst_tuple_size = type_tuple.getElements().size();
 
+            /// `convertFieldToType` reports the size mismatch.
             if (src_tuple_size != dst_tuple_size)
-                throw Exception(
-                    ErrorCodes::TYPE_MISMATCH, "Bad size of tuple. Expected size: {}, actual size: {}.", dst_tuple_size, src_tuple_size);
+                return;
 
             for (size_t i = 0; i < src_tuple_size; ++i)
             {
