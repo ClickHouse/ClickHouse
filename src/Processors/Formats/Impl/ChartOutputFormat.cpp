@@ -337,6 +337,10 @@ The representation is set by `chart_output`:
   so at least the lines of the plot keep their shape there. For a web page, use the `svg` representation.
 - `svg`: a standalone SVG document without scripts and external resources. It has a light and a dark theme,
   chosen by the preferences of the viewer, and shows the values under the mouse pointer.
+  Every mark of a series (a bar, a point, a line, a value next to a bar) has the class `m<N>`, and the key and the name
+  of its legend item have the class `k<N>`, where `N` is the number of the series from zero, so a page that embeds
+  the picture can find the marks of a series, for example, to hide them when its legend item is clicked,
+  as the Web UI does.
 - `auto` (the default): `unicode` if the output is a terminal, and `svg` otherwise.
   So a query in `clickhouse-client` shows the chart in the terminal, and the same query with `INTO OUTFILE 'chart.svg'`
   or over the HTTP interface gives an image. Over HTTP, the `Content-Type` is `image/svg+xml`.
