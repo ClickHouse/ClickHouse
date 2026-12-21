@@ -42,21 +42,21 @@ std::string_view normalizeZero(std::string_view data, const DataTypePtr & type)
     const WhichDataType which(type);
     if (which.isFloat32())
     {
-        Float32 value;
+        Float32 value = 0;
         memcpy(&value, data.data(), sizeof(value));
         if (value == 0)
             return {reinterpret_cast<const char *>(&zero32), sizeof(zero32)};
     }
     else if (which.isBFloat16())
     {
-        UInt16 bits;
+        UInt16 bits = 0;
         memcpy(&bits, data.data(), sizeof(bits));
         if ((bits & 0x7FFF) == 0)
             return {reinterpret_cast<const char *>(&zero16), sizeof(zero16)};
     }
     else if (which.isFloat64())
     {
-        Float64 value;
+        Float64 value = 0;
         memcpy(&value, data.data(), sizeof(value));
         if (value == 0)
             return {reinterpret_cast<const char *>(&zero64), sizeof(zero64)};
