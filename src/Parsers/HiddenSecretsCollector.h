@@ -26,6 +26,9 @@ public:
     void add(const IAST & original, std::string_view masked);
     /// A text of the query that is hidden whole, as it is written.
     void addText(std::string_view text) { addValue(text); }
+    /// The values of the literals of `ast` and of the settings and query parameters of its `SET` / `SETTINGS`, which a
+    /// query can hide in its messages like its secrets.
+    void addLiterals(const IAST & ast);
 
     Strings extractValues() &&;
 

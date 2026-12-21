@@ -2955,34 +2955,42 @@ Possible values:
 - 1 — Formatted queries are logged in the system table.
 )", 0) \
     DECLARE(Bool, normalize_queries_in_logs, false, R"(
-Replaces the literals in the text of a query written to the logs with `?`, as the [`normalizeQueryKeepNames`](/reference/functions/regular-functions/other-functions#normalizeQueryKeepNames) function does. The values written in a query and the values of its query parameters are then not stored in these texts, and no query plan is stored in the `query_plan` column of `system.query_log` ([`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans)), since a plan holds the constants of the query.
+Replaces the literals in the texts of a query that the logs store with `?`, as the [`normalizeQueryKeepNames`](/reference/functions/regular-functions/other-functions#normalizeQueryKeepNames) function does. The text is the query formatted from its parsed form, so this covers numbers and strings, the values of settings and query parameters, secrets, and strings such as the pattern of `SHOW TABLES LIKE`. `NULL`, `true` and `false` are kept.
+
+The messages that the query makes after it is parsed hide the values of its literals, settings and query parameters, as they hide the secrets of a query. These are its exceptions, including the error that the client receives, and its lines in the server log. A value shorter than 8 bytes is not hidden in the messages.
+
+No query plan is stored in the `query_plan` column of `system.query_log` ([`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans)), since a plan holds the constants of the query.
 
 It takes effect when the server setting [`normalize_queries_in_logs_mode`](/reference/settings/server-settings/settings/other#normalize_queries_in_logs_mode) is `per_query`. With `true`, the texts of all queries are normalized. With `false`, the default, this setting is ignored.
 
 It applies to:
 
 - the `query` and `formatted_query` columns of [`system.query_log`](/reference/system-tables/query_log);
-- the `query` column of [`system.processes`](/reference/system-tables/processes) and [`system.query_thread_log`](/reference/system-tables/query_thread_log);
+- the `query` column of [`system.processes`](/reference/system-tables/processes), [`system.query_thread_log`](/reference/system-tables/query_thread_log) and [`system.asynchronous_insert_log`](/reference/system-tables/asynchronous_insert_log);
 - the text of a query in the server log when the query starts or fails.
 
-Identifiers are kept, also the names that query parameters of type `Identifier` substitute, except an identifier after `param_<name> =`, which can be the value of a query parameter, as in `SET param_x = abc`. The literals inside a quoted identifier are replaced too, as in the names that the analyzer gives to the expressions of a remote query. Comments are removed. The value of `normalized_query_hash` does not change.
+Names are kept. These include the names that query parameters of type `Identifier` substitute, and the names that the analyzer gives to the expressions of a remote query, which are their text and can contain a literal. Comments are removed. The value of `normalized_query_hash` does not change.
 
-A query that fails before its text is ready, for example with a syntax error or an unknown query parameter, is logged with an empty text. So is a query in a [`dialect`](#dialect) other than `clickhouse`, and a remote query that a server receives as a serialized query plan ([`serialize_query_plan`](/reference/settings/session-settings/serialize#serialize_query_plan)).
+A query that does not parse, for example with a syntax error, is logged with an empty text. So is a remote query that a server receives as a serialized query plan ([`serialize_query_plan`](/reference/settings/session-settings/serialize#serialize_query_plan)).
 
-The value is the one the query starts with on the server: set it with `SET`, in a settings profile, or as a setting of the request, such as an HTTP URL parameter. A `SETTINGS` clause that the server applies, as over the HTTP interface, does not change it for the texts of that query on that server. `clickhouse-client` applies the `SETTINGS` clause itself and sends it with the query, so there the clause takes effect.
+The value is the one the query starts with on the server: set it with `SET`, in a settings profile, or as a setting of the request, such as an HTTP URL parameter. A `SETTINGS` clause that the server applies, as over the HTTP interface, does not change it for that query on that server. `clickhouse-client` applies the `SETTINGS` clause itself and sends it with the query, so there the clause takes effect.
 
 The remote queries of a distributed query follow the settings they run with, after their own `SETTINGS` clause: a remote query is sent with the value of the query or subquery that sends it. The row of the body of a view with `SQL SECURITY DEFINER` or `NONE` follows the settings the body starts with. For `DEFINER`, these are the definer's settings and the invoker's changed settings, within the definer's settings constraints. As for a query, a `SETTINGS` clause of the body itself does not change its row. When the texts of a body are normalized, no plan is stored for the query that reads the view either, since the plan can contain the body. Each server applies the setting to its own logs, within the settings constraints of the user that the query runs as there.
 
-To enable it for all queries of a user, set it in the user's settings profile. A `const` [constraint](/concepts/features/configuration/settings/constraints-on-settings) keeps the user from changing it. Background queries, such as the refreshes of materialized views, take it from the settings they run with.
+To enable it for all queries of a user, set it in the user's settings profile. A `const` [constraint](/concepts/features/configuration/settings/constraints-on-settings) keeps the user from changing it.
 
-Error messages and other messages of the server log can still contain the values.
+Background queries, such as the refreshes of materialized views and the flushes of asynchronous inserts, take it from the settings they run with. Their messages do not hide their values, and the messages of a query do not hide the literals of the view bodies that it reads.
+
+Hiding the values in the messages costs time and memory that grow with the total size of the literals, such as a long `IN` list.
+
+Other messages of the server log and error messages can still contain values.
 
 Available since version 27.1.
 
 Possible values:
 
 - 0 - The text of a query is logged as it is.
-- 1 - The literals in the text of a query are replaced with `?`.
+- 1 - The literals in the texts of a query are replaced with `?`, and their values are hidden in its messages.
 )", 0, \
         {"27.1", false, false, "New setting."}) \
     DECLARE(LogQueriesType, log_queries_min_type, QueryLogElementType::QUERY_START, R"(

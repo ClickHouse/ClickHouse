@@ -1047,7 +1047,7 @@ void StorageMaterializedView::dropTempTable(StorageID table_id, ContextMutablePt
     {
         const bool normalize_queries_in_logs = refresh_context->shouldNormalizeQueriesInLogs();
         auto query_for_logging = prepareQueryTextForLogging(
-            drop_query->formatForLogging(), refresh_context->getSettingsRef()[Setting::log_queries_cut_to_length], normalize_queries_in_logs);
+            *drop_query, refresh_context->getSettingsRef()[Setting::log_queries_cut_to_length], normalize_queries_in_logs);
         logExceptionBeforeStart(
             query_for_logging.text, query_for_logging.normalized_query_hash, normalize_queries_in_logs, refresh_context, drop_query, nullptr,
             stopwatch.elapsedMilliseconds(), /*internal*/ true, /*log_as_internal*/ true);

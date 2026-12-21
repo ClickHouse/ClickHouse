@@ -1321,7 +1321,7 @@ Possible values:
 - `1` — Enabled.
 )", 0) \
     DECLARE(NormalizeQueriesInLogsMode, normalize_queries_in_logs_mode, NormalizeQueriesInLogsMode::Disabled, R"(
-Whether the literals in the text of queries written to the logs are replaced with `?`, as the setting [`normalize_queries_in_logs`](/reference/settings/session-settings/other#normalize_queries_in_logs) describes.
+Whether the literals of queries are replaced with `?` in the texts that the logs store and hidden in the messages of the queries, as the setting [`normalize_queries_in_logs`](/reference/settings/session-settings/other#normalize_queries_in_logs) describes.
 
 Possible values:
 

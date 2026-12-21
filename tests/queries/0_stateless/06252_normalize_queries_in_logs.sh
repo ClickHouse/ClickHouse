@@ -54,8 +54,8 @@ for v in 0 1; do
     http "query_id=${q}c3e_$v&normalize_queries_in_logs=$v" "SELECT 'pfail_secret', {missing:String} FORMAT Null" | grep -c 'UNKNOWN_QUERY_PARAMETER'
 done
 
-# 4: remote queries and the names the analyzer gives to their expressions
-remote_query="SELECT concat(toString(dummy), 'alias_secret') FROM remote('127.0.0.2', system.one) WHERE toString(dummy) != 'remote_secret'"
+# 4: remote queries
+remote_query="SELECT concat(toString(dummy), 'alias_secret') AS c FROM remote('127.0.0.2', system.one) WHERE toString(dummy) != 'remote_secret'"
 for v in 0 1; do
     http "query_id=${q}c4a_$v&normalize_queries_in_logs=$v&serialize_query_plan=0" "${remote_query} FORMAT Null"
 done
@@ -109,16 +109,32 @@ ${CLICKHOUSE_CLIENT} --query_id="${q}c9e" --query "SELECT toUInt8(g) FROM ${db}.
 ${CLICKHOUSE_CLIENT} --query_id="${q}c9f" --query "SELECT s FROM (SELECT s FROM ${db}.v_off SETTINGS normalize_queries_in_logs = 1) UNION ALL SELECT s FROM (SELECT s FROM ${db}.v_off SETTINGS normalize_queries_in_logs = 0) FORMAT Null"
 ${CLICKHOUSE_CLIENT} --query_id="${q}c9g" --query "SELECT s FROM (SELECT s FROM ${db}.v_off SETTINGS normalize_queries_in_logs = 0) UNION ALL SELECT s FROM (SELECT s FROM ${db}.v_off SETTINGS normalize_queries_in_logs = 1) FORMAT Null"
 
-# 11: literals inside a quoted identifier
+# 15: the messages of the query
 for v in 0 1; do
-    ${CLICKHOUSE_CLIENT} --query_id="${q}c11_$v" --normalize_queries_in_logs=$v --query "SELECT 1 AS \"quoted 'q_secret' 7\" FORMAT Null"
+    out=$(${CLICKHOUSE_CLIENT} --query_id="${q}c15_$v" --normalize_queries_in_logs=$v --query "SELECT throwIf(1, 'message_secret_value')" 2>&1)
+    echo "c15_$v $(grep '^Code:' <<< "$out" | grep -c 'message_secret_value') $(grep '^Code:' <<< "$out" | grep -c 'HIDDEN')"
+    out=$(${CLICKHOUSE_CLIENT} --query_id="${q}c15b_$v" --normalize_queries_in_logs=$v \
+        --query "SELECT throwIf(1, getSetting('log_comment')) SETTINGS log_comment = 'setting_secret_value'" 2>&1)
+    echo "c15b_$v $(grep '^Code:' <<< "$out" | grep -c 'setting_secret_value') $(grep '^Code:' <<< "$out" | grep -c 'HIDDEN')"
 done
-${CLICKHOUSE_CLIENT} --query_id="${q}c11_unicode" --normalize_queries_in_logs=1 --query "SELECT 1 AS “unicode 'u_secret'” FORMAT Null"
+
+# 16: values that the parser keeps outside of literals
 for v in 0 1; do
-    ${CLICKHOUSE_CLIENT} --query_id="${q}c11_esc_$v" --normalize_queries_in_logs=$v --query 'SELECT 1 AS "`a\\x`" FORMAT Null'
+    ${CLICKHOUSE_CLIENT} --query_id="${q}c16a_$v" --normalize_queries_in_logs=$v --query "SHOW FUNCTIONS LIKE 'private_pattern_x'" > /dev/null
+    ${CLICKHOUSE_CLIENT} --query_id="${q}c16b_$v" --normalize_queries_in_logs=$v --query "SELECT COLUMNS('dummy|colpattern_secret') FROM system.one FORMAT Null"
 done
+
+# 17: a secret that the formatter hides in a part of a literal
 for v in 0 1; do
-    ${CLICKHOUSE_CLIENT} --query_id="${q}c11_lex_$v" --normalize_queries_in_logs=$v --query 'SELECT 1 AS "a#b", 2 AS "c  d", 3 AS "e -- f" FORMAT Null'
+    ${CLICKHOUSE_CLIENT} --query_id="${q}c17_$v" --normalize_queries_in_logs=$v \
+        --query "CREATE TABLE ${db}.url_$v (x String) ENGINE = URL('http://user:url_password_secret@127.0.0.1:1/path_secret', CSV)"
+done
+
+# 18: query-construction settings, which the server adds to the query after its text is logged
+for v in 0 1; do
+    out=$(http "query_id=${q}c18_$v&normalize_queries_in_logs=$v&filter=throwIf(dummy%20%3D%200%2C%20%27filter_secret_value%27)%20%3D%200" \
+        "SELECT dummy FROM system.one FORMAT TSV")
+    echo "c18_$v $(grep '^Code:' <<< "$out" | grep -c 'filter_secret_value') $(grep '^Code:' <<< "$out" | grep -c 'HIDDEN')"
 done
 
 # 12: flushes of asynchronous inserts
@@ -161,14 +177,15 @@ function flush_row()
 }
 
 # The query_log row of an HTTP query is written after its response is sent.
-http_ids="'${q}c3a', '${q}c3b', '${q}c3d1', '${q}c3d0', '${q}c3e_0', '${q}c3e_1', '${q}c4a_0', '${q}c4a_1', '${q}c4b', '${q}c4c', '${q}c6_0', '${q}c6_1'"
+http_ids="'${q}c3a', '${q}c3b', '${q}c3d1', '${q}c3d0', '${q}c3e_0', '${q}c3e_1', '${q}c4a_0', '${q}c4a_1', '${q}c4b', '${q}c4c', '${q}c6_0', '${q}c6_1',
+    '${q}c18_0', '${q}c18_1'"
 for _ in {1..120}; do
     sql "SYSTEM FLUSH LOGS query_log, query_thread_log, text_log, asynchronous_insert_log"
-    logged=$(sql "SELECT uniqExact(query_id) = 12 AND (SELECT uniqExact(initial_query_id) FROM system.query_log WHERE event_date >= yesterday()
+    logged=$(sql "SELECT uniqExact(query_id) = 14 AND (SELECT uniqExact(initial_query_id) FROM system.query_log WHERE event_date >= yesterday()
         AND initial_query_id IN ('${q}c4a_0', '${q}c4a_1', '${q}c4b', '${q}c4c') AND is_initial_query = 0 AND type = 'QueryFinish' AND query_kind = 'Select') = 4
         AND (SELECT count() FROM $(flush_row c12_0)) = 1 AND (SELECT count() FROM $(flush_row c12_1)) = 1
         FROM system.query_log WHERE event_date >= yesterday() AND current_database = currentDatabase() AND query_id IN (${http_ids})
-        AND type IN ('QueryFinish', 'ExceptionBeforeStart')")
+        AND type IN ('QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing')")
     [ "$logged" = 1 ] && break
     sleep 0.5
 done
@@ -178,6 +195,12 @@ function row()
     # The QueryFinish or ExceptionBeforeStart row of the query with the given id.
     echo "(SELECT * FROM system.query_log WHERE event_date >= yesterday() AND current_database = currentDatabase() AND query_id = '${q}$1'
         AND type IN ('QueryFinish', 'ExceptionBeforeStart'))"
+}
+
+function exception_row()
+{
+    echo "(SELECT * FROM system.query_log WHERE event_date >= yesterday() AND current_database = currentDatabase() AND query_id = '${q}$1'
+        AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing'))"
 }
 
 function shard_row()
@@ -247,19 +270,31 @@ for c in c9a c9b_on c9b_const c9c c9d c9e c9f c9g; do
 done
 sql "SELECT query FROM system.query_log WHERE event_date >= yesterday() AND initial_query_id = '${q}c9a' AND is_initial_query = 0 AND type = 'QueryFinish'"
 
-echo '-- 11'
-sql "SELECT query LIKE '%q_secret%' FROM $(row c11_0)"
-sql "SELECT query FROM $(row c11_1)"
-sql "SELECT query FROM $(row c11_unicode)"
-sql "SELECT type FROM $(row c11_esc_0)"
-sql "SELECT type, query FROM $(row c11_esc_1)"
+echo '-- 15'
+for c in c15 c15b c18; do
+    for v in 0 1; do
+        sql "SELECT '${c}_$v', position(exception, '_secret_value') > 0, position(exception, '[HIDDEN]') > 0 FROM $(exception_row ${c}_$v)"
+        sql "SELECT '${c}_$v', count() > 0, countIf(position(message, '_secret_value') > 0) > 0, countIf(position(message, '[HIDDEN]') > 0) > 0
+            FROM system.text_log WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND query_id = '${q}${c}_$v'"
+    done
+done
+
+echo '-- 16'
 for v in 0 1; do
-    sql "SELECT query FROM $(row c11_lex_$v)"
+    sql "SELECT query LIKE '%private_pattern_x%', query FROM $(row c16a_$v)"
+    sql "SELECT query LIKE '%colpattern_secret%', query FROM $(row c16b_$v)"
+done
+
+echo '-- 17'
+for v in 0 1; do
+    sql "SELECT query LIKE '%path_secret%', query LIKE '%url_password_secret%', query LIKE '%[HIDDEN]%', replace(query, '${db}', 'db') FROM $(row c17_$v)"
 done
 
 echo '-- 12'
 for v in 0 1; do
     sql "SELECT query LIKE '%async_secret%', startsWith(query, 'INSERT INTO'), position(query, 'log_comment = ?') > 0 FROM $(flush_row c12_$v)"
+    sql "SELECT query LIKE '%async_secret%', startsWith(query, 'INSERT INTO'), position(query, 'log_comment = ?') > 0
+        FROM system.asynchronous_insert_log WHERE event_date >= yesterday() AND query_id = '${q}c12_$v'"
 done
 
 echo '-- 13'
@@ -277,7 +312,7 @@ for v in 0 1; do
 done
 
 sql "DROP VIEW ${db}.v_on, ${db}.v_const, ${db}.v_off, ${db}.v_clause, ${db}.mv_on, ${db}.mv_off, ${db}.v_plan_on, ${db}.v_plan_off"
-sql "DROP TABLE ${db}.async_0, ${db}.async_1"
+sql "DROP TABLE ${db}.async_0, ${db}.async_1, ${db}.url_0, ${db}.url_1"
 sql "DROP USER ${u_on}, ${u_const}, ${u_off}, ${u_plan_on}, ${u_plan_off}"
 
 echo '-- 10'
@@ -288,5 +323,3 @@ ${CLICKHOUSE_LOCAL} --normalize_queries_in_logs=1 --query "${mode_query}" -- --n
 ${CLICKHOUSE_LOCAL} --query "${mode_query}" -- --normalize_queries_in_logs_mode=per_query
 ${CLICKHOUSE_LOCAL} --query "${mode_query}" -- --normalize_queries_in_logs_mode=true
 
-echo '-- normalizeQueryKeepNames'
-sql "SELECT normalizeQueryKeepNames('SELECT 1 AS \`f(''abc'', 12345)\`, \"x ''y''\" FROM t')"

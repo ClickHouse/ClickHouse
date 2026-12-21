@@ -1757,7 +1757,7 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
             /// Add the query to system.processes and allow it to be killed with KILL QUERY.
             normalize_queries_in_logs = refresh_context->shouldNormalizeQueriesInLogs();
             auto prepared_query_for_logging = prepareQueryTextForLogging(
-                refresh_query->formatForLogging(), refresh_context->getSettingsRef()[Setting::log_queries_cut_to_length], normalize_queries_in_logs);
+                *refresh_query, refresh_context->getSettingsRef()[Setting::log_queries_cut_to_length], normalize_queries_in_logs);
             query_for_logging = std::move(prepared_query_for_logging.text);
             normalized_query_hash = prepared_query_for_logging.normalized_query_hash;
 

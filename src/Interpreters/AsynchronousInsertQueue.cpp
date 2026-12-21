@@ -9,7 +9,6 @@
 #include <Access/EnabledQuota.h>
 #include <Access/User.h>
 #include <Columns/IColumn.h>
-#include <Common/maskURIPassword.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ThreadStatus.h>
@@ -51,7 +50,6 @@
 #include <Common/DateLUT.h>
 #include <Common/FailPoint.h>
 #include <Common/FieldVisitorHash.h>
-#include <Common/SensitiveDataMasker.h>
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Common/saturatedDuration.h>
@@ -1349,14 +1347,6 @@ void convertBlockToHeader(Block & block, const Block & header, const ContextPtr 
     converting_actions->execute(block);
 }
 
-String serializeQuery(const IAST & query, size_t max_length)
-{
-    /// As `executeQuery` logs it: credentials anywhere in the text are hidden before it is cut.
-    String text = query.formatForLogging();
-    maskCredentialsInText(text);
-    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
-}
-
 }
 
 void AsynchronousInsertQueue::processData(
@@ -1499,9 +1489,7 @@ try
 
     const bool normalize_queries_in_logs = insert_context->shouldNormalizeQueriesInLogs();
     auto prepared_query_for_logging = prepareQueryTextForLogging(
-        serializeQuery(*key.query, /*max_length=*/ 0),
-        insert_context->getSettingsRef()[Setting::log_queries_cut_to_length],
-        normalize_queries_in_logs);
+        *key.query, insert_context->getSettingsRef()[Setting::log_queries_cut_to_length], normalize_queries_in_logs);
     String query_for_logging = std::move(prepared_query_for_logging.text);
     UInt64 normalized_query_hash = prepared_query_for_logging.normalized_query_hash;
 
@@ -1588,7 +1576,8 @@ try
 
             auto query = key.query->clone();
             assert_cast<ASTInsertQuery &>(*query).format = format;
-            it->second = serializeQuery(*query, insert_context->getSettingsRef()[Setting::log_queries_cut_to_length]);
+            it->second = prepareQueryTextForLogging(
+                *query, insert_context->getSettingsRef()[Setting::log_queries_cut_to_length], normalize_queries_in_logs).text;
             return it->second;
         };
 

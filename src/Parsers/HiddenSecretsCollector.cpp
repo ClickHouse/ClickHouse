@@ -171,6 +171,28 @@ void HiddenSecretsCollector::add(const IAST & hidden)
     }
 }
 
+void HiddenSecretsCollector::addLiterals(const IAST & ast)
+{
+    VectorWithMemoryTracking<const IAST *> nodes{&ast};
+    while (!nodes.empty())
+    {
+        const IAST * node = nodes.back();
+        nodes.pop_back();
+        if (const auto * literal = node->as<ASTLiteral>())
+            add(literal->value);
+        else if (const auto * set_query = node->as<ASTSetQuery>())
+        {
+            /// Kept outside of the children.
+            for (const auto & change : set_query->changes)
+                add(change.value);
+            for (const auto & [_, value] : set_query->query_parameters)
+                add(Field(value));
+        }
+        for (const auto & child : node->children)
+            nodes.push_back(child.get());
+    }
+}
+
 Strings HiddenSecretsCollector::extractValues() &&
 {
     /// A statement can repeat a value many times, like one password per authentication method.
