@@ -4,7 +4,9 @@
 #include <base/defines.h>
 
 #include <mutex>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/QueueWithMemoryTracking.h>
+#include <Core/UUID.h>
 
 namespace DB
 {
@@ -65,5 +67,25 @@ private:
 };
 
 using ChunkBufferPtr = std::shared_ptr<ChunkBuffer>;
+
+/// The buffers of the pipeline of one query plan, by id. The step that saves rows to a buffer and the step that
+/// reads them have the id of the buffer, and each of them takes the buffer from here when the pipeline is built.
+/// The step that asks first makes the buffer. One thread builds a pipeline, so there is no lock.
+class ChunkBufferLookup
+{
+public:
+    ChunkBufferPtr getOrCreate(const UUID & id)
+    {
+        auto & buffer = buffers[id];
+        if (!buffer)
+            buffer = std::make_shared<ChunkBuffer>();
+        return buffer;
+    }
+
+private:
+    MapWithMemoryTracking<UUID, ChunkBufferPtr> buffers;
+};
+
+using ChunkBufferLookupPtr = std::shared_ptr<ChunkBufferLookup>;
 
 }

@@ -27,6 +27,9 @@ using QuerySnapshotParticipantPtr = std::shared_ptr<IQuerySnapshotParticipant>;
 class IQueryConditionCacheSink;
 using QueryConditionCacheSinkPtr = std::shared_ptr<IQueryConditionCacheSink>;
 
+class ChunkBufferLookup;
+using ChunkBufferLookupPtr = std::shared_ptr<ChunkBufferLookup>;
+
 struct BuildQueryPipelineSettings
 {
     explicit BuildQueryPipelineSettings(ContextPtr from);
@@ -45,6 +48,8 @@ struct BuildQueryPipelineSettings
     ParameterLookupPtr parameter_lookup;
     ExchangeLookupPtr exchange_lookup;
     QueryConditionCacheSinkPtr query_condition_cache_sink; /// Set on stateless workers (a delta).
+    /// The buffers that one step of the plan fills and another step of the plan reads.
+    ChunkBufferLookupPtr chunk_buffer_lookup;
 
     size_t max_threads;
     size_t aggregation_memory_efficient_merge_threads;
