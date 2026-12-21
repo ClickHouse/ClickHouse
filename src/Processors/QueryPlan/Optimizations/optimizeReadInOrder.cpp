@@ -2062,11 +2062,6 @@ InputOrderInfoPtr getInputOrderIfReadInOrderIsUseful(
     return order_info.input_order;
 }
 
-namespace
-{
-
-/// A read of the probe plan of automatic parallel replicas has no index conditions, and reads by the analysis of
-/// its single-node read if that plan is chosen. Decide by that analysis: one made here would select every part.
 bool readsThroughSlicedPool(const ReadFromMergeTree & reader, const QueryPlanOptimizationSettings & optimization_settings)
 {
     if (!optimization_settings.find_single_node_read)
@@ -2075,8 +2070,6 @@ bool readsThroughSlicedPool(const ReadFromMergeTree & reader, const QueryPlanOpt
     const auto * single_node_read = optimization_settings.find_single_node_read(reader);
     const auto analyzed = single_node_read ? single_node_read->getAnalyzedResult() : nullptr;
     return analyzed && reader.usesSlicedPool(*analyzed);
-}
-
 }
 
 void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)

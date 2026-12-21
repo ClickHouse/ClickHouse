@@ -39,3 +39,33 @@ FROM (EXPLAIN PIPELINE SELECT p.k FROM t_sliced_seal_probe AS p JOIN t_sliced_se
 
 DROP TABLE t_sliced_seal_probe;
 DROP TABLE t_sliced_seal_build;
+
+-- A read of the probe plan of automatic parallel replicas has no index conditions.
+-- The seal gating must not analyze it to learn about the pool: `force_data_skipping_indices` fails on such an analysis.
+DROP TABLE IF EXISTS t_sliced_seal_a;
+DROP TABLE IF EXISTS t_sliced_seal_b;
+DROP TABLE IF EXISTS t_sliced_seal_c;
+
+CREATE TABLE t_sliced_seal_a (k UInt64, v UInt64, INDEX idx v TYPE minmax GRANULARITY 1)
+    ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128;
+CREATE TABLE t_sliced_seal_b AS t_sliced_seal_a;
+CREATE TABLE t_sliced_seal_c AS t_sliced_seal_a;
+INSERT INTO t_sliced_seal_a SELECT number, number FROM numbers(1000);
+INSERT INTO t_sliced_seal_b SELECT number, number FROM numbers(1000);
+INSERT INTO t_sliced_seal_c SELECT number, number FROM numbers(1000);
+
+SELECT sum(l.k) FROM t_sliced_seal_a AS l INNER JOIN
+(
+    SELECT b.k AS k FROM t_sliced_seal_b AS b INNER JOIN t_sliced_seal_c AS c ON b.k = c.k
+    WHERE b.v = 123 AND c.v = 123 ORDER BY b.k LIMIT 10
+) AS r ON l.k = r.k
+WHERE l.v = 123
+SETTINGS force_data_skipping_indices = 'idx', join_algorithm = 'hash', join_runtime_filter_min_probe_rows = 0,
+    query_plan_read_in_order_through_join = 'force', enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 2,
+    parallel_replicas_local_plan = 1, parallel_replicas_for_non_replicated_merge_tree = 1, max_parallel_replicas = 2,
+    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    automatic_parallel_replicas_min_bytes_per_replica = 0;
+
+DROP TABLE t_sliced_seal_a;
+DROP TABLE t_sliced_seal_b;
+DROP TABLE t_sliced_seal_c;
