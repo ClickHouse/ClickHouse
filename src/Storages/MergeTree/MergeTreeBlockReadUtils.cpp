@@ -590,44 +590,6 @@ void addPatchPartsColumns(
     NameSet required_key_columns;
     result.patch_columns.resize(patch_parts.size());
 
-    /// If any patch part holds an older physical type for a requested `Map` key subcolumn,
-    /// we must read the full parent column from patches (and inject it into the step reading
-    /// that subcolumn if the base part did not already inject it, e.g. when the column was
-    /// added after the base part was created).
-    Names effective_columns_to_read = all_columns_to_read;
-    NameSet effective_columns_set(effective_columns_to_read.begin(), effective_columns_to_read.end());
-    std::vector<String> injected_parent_columns;
-
-    for (const auto & patch_part : patch_parts)
-    {
-        const auto & patch_part_columns = patch_part.part->getColumnsDescription();
-        const auto & alter_conversions = patch_part.part->getAlterConversions();
-
-        for (const auto & column_name : all_columns_to_read)
-        {
-            auto column_in_storage = storage_snapshot->getColumn(options, column_name);
-            if (!column_in_storage.isSubcolumn())
-                continue;
-
-            auto column_name_in_patch = column_in_storage.getNameInStorage();
-            if (alter_conversions && alter_conversions->isColumnRenamed(column_name_in_patch))
-                column_name_in_patch = alter_conversions->getColumnOldName(column_name_in_patch);
-
-            const auto patch_col = patch_part_columns.tryGetPhysical(column_name_in_patch);
-            if (patch_col
-                && isAlteredMapKeyValueSubcolumn(
-                    *patch_col->type, *column_in_storage.getTypeInStorage(), column_in_storage.getSubcolumnName()))
-            {
-                auto parent_name = getColumnToInjectForAlteredMapKey(column_in_storage, *patch_col->type);
-                if (effective_columns_set.insert(parent_name).second)
-                {
-                    effective_columns_to_read.push_back(parent_name);
-                    injected_parent_columns.push_back(std::move(parent_name));
-                }
-            }
-        }
-    }
-
     for (size_t i = 0; i < patch_parts.size(); ++i)
     {
         NameSet patch_columns_to_read_set;
@@ -635,7 +597,7 @@ void addPatchPartsColumns(
         const auto & patch_part_columns = patch_parts[i].part->getColumnsDescription();
         const auto & alter_conversions = patch_parts[i].part->getAlterConversions();
 
-        for (const auto & column_name : effective_columns_to_read)
+        for (const auto & column_name : all_columns_to_read)
         {
             auto column_in_storage = storage_snapshot->getColumn(options, column_name);
             auto column_name_in_patch = column_in_storage.getNameInStorage();
@@ -647,15 +609,15 @@ void addPatchPartsColumns(
                 continue;
 
             /// If the patch part holds an older physical type for an altered `Map` key subcolumn,
-            /// read the full parent column from the patch so it patches the injected parent column
-            /// before conversion and subcolumn extraction.
+            /// also read the narrowest enclosing `Map` owner column from the patch so
+            /// `MergeTreePatchReader::readPatchRanges` can extract `column_name` directly from the
+            /// physical owner without converting unrequested map entries or sibling tuple members.
             const auto patch_col = patch_part_columns.tryGetPhysical(column_name_in_patch);
             if (column_in_storage.isSubcolumn() && patch_col
                 && isAlteredMapKeyValueSubcolumn(
                     *patch_col->type, *column_in_storage.getTypeInStorage(), column_in_storage.getSubcolumnName()))
             {
                 patch_columns_to_read_set.insert(getColumnToInjectForAlteredMapKey(column_in_storage, *patch_col->type));
-                continue;
             }
 
             /// Add requested column name, not the column name in patch, for correct query analysis and applying patches.
@@ -685,39 +647,6 @@ void addPatchPartsColumns(
         });
 
         result.patch_columns[i] = storage_snapshot->getColumnsByNames(options, patch_columns_to_read_names);
-    }
-
-    for (const auto & parent_name : injected_parent_columns)
-    {
-        auto inject_into_step = [&](NamesAndTypesList & step_columns) -> bool
-        {
-            const bool has_child_subcolumn = std::ranges::any_of(step_columns, [&](const NameAndTypePair & col)
-            {
-                if (!col.isSubcolumn())
-                    return false;
-                if (col.getNameInStorage() == parent_name)
-                    return true;
-                auto owner = tryGetMapOwnerColumnName(col.getNameInStorage(), *col.getTypeInStorage(), col.getSubcolumnName());
-                return owner && *owner == parent_name;
-            });
-            if (!has_child_subcolumn)
-                return false;
-            if (!step_columns.contains(parent_name))
-                step_columns.push_back(storage_snapshot->getColumn(options, parent_name));
-            return true;
-        };
-
-        bool injected = false;
-        for (auto & pre_step : result.pre_columns)
-        {
-            if (inject_into_step(pre_step))
-            {
-                injected = true;
-                break;
-            }
-        }
-        if (!injected)
-            inject_into_step(result.columns);
     }
 
     auto & first_step_columns = result.pre_columns.empty() ? result.columns : result.pre_columns.front();

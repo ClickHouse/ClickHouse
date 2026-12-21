@@ -841,67 +841,11 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
 
     apply_patches(ColumnForPatch::Order::AfterConversions);
 
-    /// Track subcolumns deferred to `evaluateMissingDefaults` so that if their parent column
-    /// (e.g. an added `Map` column with a `DEFAULT` expression) is patched in `AfterEvaluatingDefaults`,
-    /// those subcolumns are re-extracted from the patched parent.
-    /// Use `getOriginalColumns` (unconverted storage descriptors) so flattened `Nested` columns such as
-    /// `n.m` keep their physical storage name rather than the collected `Nested` parent `n`.
-    std::vector<size_t> deferred_subcolumns;
-    if (should_evaluate_missing_defaults && !patch_readers.empty())
-    {
-        const auto & original_columns = merge_tree_reader->getOriginalColumns();
-        size_t idx = 0;
-        for (const auto & col : original_columns)
-        {
-            if (idx < read_columns.size() && !read_columns[idx] && col.isSubcolumn())
-                deferred_subcolumns.push_back(idx);
-            ++idx;
-        }
-    }
-
     /// If some columns absent in part, then evaluate default values
     if (should_evaluate_missing_defaults)
         evaluateMissingDefaults(range_reader, result, previous_header, read_columns);
 
     apply_patches(ColumnForPatch::Order::AfterEvaluatingDefaults);
-
-    if (!deferred_subcolumns.empty())
-    {
-        NameSet patched_after_defaults;
-        for (const auto & patch_cols : columns_for_patches)
-            for (const auto & col : patch_cols)
-                if (col.order == ColumnForPatch::Order::AfterEvaluatingDefaults)
-                    patched_after_defaults.insert(col.column_name);
-
-        if (!patched_after_defaults.empty())
-        {
-            Block block;
-            const auto & original_columns = merge_tree_reader->getOriginalColumns();
-            auto col_it = original_columns.begin();
-            for (size_t idx = 0; idx < read_columns.size() && col_it != original_columns.end(); ++idx, ++col_it)
-                if (read_columns[idx])
-                    block.insert({read_columns[idx], col_it->type, col_it->name});
-
-            for (size_t idx : deferred_subcolumns)
-            {
-                const auto & col = *std::next(original_columns.begin(), idx);
-                /// Always re-extract from the patched parent (or enclosing `Map` owner subcolumn)
-                /// when it was updated in `AfterEvaluatingDefaults`, even if a newer-schema patch
-                /// also touched `col.name`: older-schema patches update only the parent, so the
-                /// parent holds the complete merged state across all patches.
-                bool parent_patched = patched_after_defaults.contains(col.getNameInStorage());
-                if (!parent_patched)
-                {
-                    if (auto owner = tryGetMapOwnerColumnName(col.getNameInStorage(), *col.getTypeInStorage(), col.getSubcolumnName()))
-                        parent_patched = patched_after_defaults.contains(*owner);
-                }
-                if (!parent_patched)
-                    continue;
-                if (auto extracted = tryGetSubcolumnFromBlock(block, col.getTypeInStorage(), col))
-                    read_columns[idx] = std::move(extracted);
-            }
-        }
-    }
 
     /// Every column of the step is filled here: a null is a bug of a step above, not a missing column.
     size_t pos = 0;

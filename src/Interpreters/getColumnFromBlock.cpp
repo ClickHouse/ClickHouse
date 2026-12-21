@@ -271,7 +271,7 @@ ColumnPtr tryExtractAlteredMapKeySubcolumn(
 
     ColumnPtr wrapped = std::move(result_col);
     for (auto it = outer_array_offsets.rbegin(); it != outer_array_offsets.rend(); ++it)
-        wrapped = ColumnArray::create(std::move(wrapped), *it);
+        wrapped = ColumnArray::create(wrapped, *it);
 
     return wrapped;
 }
@@ -324,7 +324,7 @@ ColumnPtr tryGetSubcolumnFromBlock(const Block & block, const DataTypePtr & requ
                     auto elem_type = split->owner_type->tryGetSubcolumnType(split->key_subcolumn_name);
                     if (!elem_type)
                         return nullptr;
-                    return castColumn({std::move(extracted), elem_type, ""}, requested_subcolumn.type);
+                    return castColumn({extracted, elem_type, ""}, requested_subcolumn.type);
                 }
             }
             else if (auto owner_type_in_block = elem->type->tryGetSubcolumnType(split->owner_subcolumn_name))
@@ -341,7 +341,7 @@ ColumnPtr tryGetSubcolumnFromBlock(const Block & block, const DataTypePtr & requ
 
                     if (auto extracted = tryExtractAlteredMapKeySubcolumn(
                             owner_col, owner_type_in_block, split->owner_type, split->key_subcolumn_name))
-                        return castColumn({std::move(extracted), elem_type, ""}, requested_subcolumn.type);
+                        return castColumn({extracted, elem_type, ""}, requested_subcolumn.type);
 
                     auto cast_owner = castColumn({owner_col->convertToFullColumnIfConst(), owner_type_in_block, ""}, split->owner_type);
                     auto elem_column = split->owner_type->tryGetSubcolumn(split->key_subcolumn_name, cast_owner);

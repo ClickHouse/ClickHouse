@@ -194,3 +194,13 @@
 1	20
 1	10	0	0
 2	0	0	0
+=== 17. Added Map/Tuple supplied by pre-ALTER lightweight UPDATE patch with unconvertible unread entries ===
+1	10	0
+2	1	0
+3	300	0
+1	10	0
+2	1	0
+1	10	\N
+2	1	\N
+1	10	\N
+2	1	\N

@@ -913,3 +913,71 @@ ALTER TABLE t_unconv_basic_wide MODIFY COLUMN m Map(String, UInt64) SETTINGS alt
 
 SELECT id, m.key_1, m.key_01, m.key_abc FROM t_unconv_basic_wide ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
 DROP TABLE t_unconv_basic_wide;
+
+SELECT '=== 17. Added Map/Tuple supplied by pre-ALTER lightweight UPDATE patch with unconvertible unread entries ===';
+
+DROP TABLE IF EXISTS t_added_unconv_patch;
+CREATE TABLE t_added_unconv_patch (id UInt64)
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0,
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1;
+
+SYSTEM STOP MERGES t_added_unconv_patch;
+INSERT INTO t_added_unconv_patch VALUES (1), (2), (3);
+ALTER TABLE t_added_unconv_patch ADD COLUMN m Map(String, String) DEFAULT map('a', '1');
+UPDATE t_added_unconv_patch SET m = map('a', '10', 'b', 'bad') WHERE id = 1;
+ALTER TABLE t_added_unconv_patch MODIFY COLUMN m Map(String, UInt64) SETTINGS alter_sync = 0;
+UPDATE t_added_unconv_patch SET m = map('a', 300) WHERE id = 3;
+
+SELECT id, m.key_a, m.key_absent FROM t_added_unconv_patch ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id, m FROM t_added_unconv_patch ORDER BY id; -- { serverError CANNOT_PARSE_TEXT }
+DROP TABLE t_added_unconv_patch;
+
+DROP TABLE IF EXISTS t_added_tuple_unconv_patch;
+CREATE TABLE t_added_tuple_unconv_patch (id UInt64)
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0,
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1;
+
+SYSTEM STOP MERGES t_added_tuple_unconv_patch;
+INSERT INTO t_added_tuple_unconv_patch VALUES (1), (2);
+ALTER TABLE t_added_tuple_unconv_patch ADD COLUMN t Tuple(m Map(String, String), bad String) DEFAULT (map('a', '1'), '0');
+UPDATE t_added_tuple_unconv_patch SET t = (map('a', '10', 'b', 'bad'), 'bad2') WHERE id = 1;
+ALTER TABLE t_added_tuple_unconv_patch MODIFY COLUMN t Tuple(m Map(String, UInt64), bad UInt64) SETTINGS alter_sync = 0;
+
+SELECT id, t.m.key_a, t.m.key_absent FROM t_added_tuple_unconv_patch ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+DROP TABLE t_added_tuple_unconv_patch;
+
+DROP TABLE IF EXISTS t_added_nullable_patch;
+CREATE TABLE t_added_nullable_patch (id UInt64)
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0,
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1;
+
+SYSTEM STOP MERGES t_added_nullable_patch;
+INSERT INTO t_added_nullable_patch VALUES (1), (2);
+ALTER TABLE t_added_nullable_patch ADD COLUMN m Map(String, Int32) DEFAULT map('a', 1);
+UPDATE t_added_nullable_patch SET m = map('a', 10) WHERE id = 1;
+ALTER TABLE t_added_nullable_patch MODIFY COLUMN m Map(String, Nullable(Int32)) SETTINGS alter_sync = 0;
+
+SELECT id, m.key_a, m.key_absent FROM t_added_nullable_patch ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id, m['a'], m['absent'] FROM t_added_nullable_patch ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+DROP TABLE t_added_nullable_patch;
