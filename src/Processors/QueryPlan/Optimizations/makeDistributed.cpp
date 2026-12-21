@@ -280,6 +280,11 @@ std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFr
                 "make_distributed_plan does not support a distributed read with a pinned block-number "
                 "boundary (for example select_sequential_consistency)"));
 
+    /// The transaction is not shipped with the tasks, so a worker would read the parts its snapshot does not see.
+    if (read->getContext()->getCurrentTransaction())
+        return std::make_optional(
+            PreformattedMessage::create("make_distributed_plan does not support a distributed read inside a transaction"));
+
     /// TODO(unique-key): support distributed plans.
     if (read->getStorageMetadata()->hasUniqueKey())
         return std::make_optional(
