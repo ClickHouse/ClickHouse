@@ -1,0 +1,8 @@
+-- no cost-based optimizer: the planner has no estimate, so no exchange is labelled
+0	1
+-- with the cost-based optimizer every exchange carries the estimate of its producer
+1	1
+-- the label is the number of rows the producer sends: the 1000 groups of the pinned statistics
+[1000]
+-- estimates = 0 drops the label from the same plan
+0	1

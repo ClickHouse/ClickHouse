@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QueryPipeline/SizeLimits.h>
 #include <optional>
 #include <Columns/ColumnsNumber.h>
 #include <Interpreters/Context_fwd.h>
@@ -14,6 +15,7 @@ namespace DB
 {
 
 struct FormatSettings;
+struct Map;
 class Block;
 class Chunk;
 class NamesAndTypesList;
@@ -46,14 +48,19 @@ void filterBlockWithPredicate(const ActionsDAG::Node * predicate, Block & block,
 
 
 /// Just filters block. Block should contain all the required columns.
-ExpressionActionsPtr buildFilterExpression(ActionsDAG dag, ContextPtr context);
+/// See `buildSetsForDAG` for `keep_set_elements_within_limits`.
+ExpressionActionsPtr
+buildFilterExpression(ActionsDAG dag, ContextPtr context, const std::optional<SizeLimits> & keep_set_elements_within_limits = {});
 void filterBlockWithExpression(const ExpressionActionsPtr & actions, Block & block);
 
 /// Builds sets used by ActionsDAG inplace.
 /// Returns false if some set could not be built and is still not ready. Executing the DAG then throws
 /// "Not-ready Set is passed as the second argument", so a caller that executes the DAG right away must
 /// check the result.
-bool buildSetsForDAG(const ActionsDAG & dag, const ContextPtr & context);
+/// `keep_set_elements_within_limits`: a set built from a subquery keeps its elements, up to these limits, see
+/// `FutureSetFromSubquery::buildSetInplace`.
+bool buildSetsForDAG(
+    const ActionsDAG & dag, const ContextPtr & context, const std::optional<SizeLimits> & keep_set_elements_within_limits = {});
 
 /// The same, but a set built from a subquery keeps its explicit elements when
 /// `use_index_for_in_with_subqueries` allows it (the way `buildOrderedSetsForDAG` builds it), so a
@@ -218,6 +225,8 @@ struct VirtualsForFileLikeStorage
     std::optional<UInt64> first_row_id = std::nullopt;
     ColumnPtr materialized_row_ids = {};
     ColumnPtr materialized_last_updated_sequence_numbers = {};
+    /// The HTTP response headers of the read: the value of the `_headers` virtual column of the storages which read over HTTP.
+    const Map * http_response_headers { nullptr };
 };
 
 void addRequestedFileLikeStorageVirtualsToChunk(

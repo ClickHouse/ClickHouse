@@ -39,9 +39,20 @@ public:
     void resetReadBuffer() override;
     void setBucketsToRead(const FileBucketInfoPtr & buckets_to_read) override { underlying->setBucketsToRead(buckets_to_read); }
     const BlockMissingValues * getMissingValues() const override { return underlying->getMissingValues(); }
+    const BlockMissingValues * getOmittedValues() const override { return underlying->getOmittedValues(); }
     void setRowsReadBefore(size_t rows) override { underlying->setRowsReadBefore(rows); }
     void setSerializationHints(const SerializationInfoByName & hints) override { underlying->setSerializationHints(hints); }
+    void setMapColumnsReadByOneSide(const NameSet & by_keys, const NameSet & by_values) override
+    {
+        underlying->setMapColumnsReadByOneSide(by_keys, by_values);
+    }
+    void setBytesPerRowAddedAfterReading(size_t bytes) override { underlying->setBytesPerRowAddedAfterReading(bytes); }
     size_t getApproxBytesReadForChunk() const override { return underlying->getApproxBytesReadForChunk(); }
+    size_t getApproxRowsReadForChunk() const override { return underlying->getApproxRowsReadForChunk(); }
+    std::pair<size_t, size_t> getApproxRowsAndBytesReadAfterLastChunk() const override
+    {
+        return underlying->getApproxRowsAndBytesReadAfterLastChunk();
+    }
     void needOnlyCount() override { underlying->needOnlyCount(); }
     void setQueryParameters(const NameToNameMap & parameters) override { underlying->setQueryParameters(parameters); }
     std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> getMatchedBuckets() const override { return underlying->getMatchedBuckets(); }
