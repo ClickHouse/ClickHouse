@@ -800,6 +800,44 @@ def test_static_table_function_keeps_outer_column_uuid(started_cluster):
         node_1.query("DROP DATABASE IF EXISTS uuid_tf_memory_db")
 
 
+def test_table_function_structure_nil_column_uuid_rejected(started_cluster):
+    """
+    A table-function structure string is user-written declarations: an explicit nil `COLUMN_UUID`
+    is rejected with the feature enabled, with and without an outer column list.
+    """
+    nil_uuid = "00000000-0000-0000-0000-000000000000"
+
+    node_1.query("DROP TABLE IF EXISTS uuid_tf_nil_structure")
+    with pytest.raises(QueryRuntimeException) as exc:
+        node_1.query(
+            "CREATE TABLE uuid_tf_nil_structure "
+            f"AS generateRandom('x UInt8 COLUMN_UUID ''{nil_uuid}''')"
+        )
+    assert "nil UUID" in str(exc.value)
+    assert (
+        node_1.query(
+            "SELECT count() FROM system.tables WHERE database = currentDatabase() "
+            "AND name = 'uuid_tf_nil_structure'"
+        ).strip()
+        == "0"
+    )
+
+    node_1.query("DROP TABLE IF EXISTS uuid_tf_nil_structure_outer")
+    with pytest.raises(QueryRuntimeException) as exc:
+        node_1.query(
+            "CREATE TABLE uuid_tf_nil_structure_outer (x UInt8) "
+            f"AS generateRandom('x UInt8 COLUMN_UUID ''{nil_uuid}''')"
+        )
+    assert "nil UUID" in str(exc.value)
+    assert (
+        node_1.query(
+            "SELECT count() FROM system.tables WHERE database = currentDatabase() "
+            "AND name = 'uuid_tf_nil_structure_outer'"
+        ).strip()
+        == "0"
+    )
+
+
 def test_on_cluster_alter_from_host_without_database(started_cluster):
     """
     `ALTER ... ON CLUSTER ADD COLUMN` is generated on the submitting host, which may not have the
@@ -1695,6 +1733,21 @@ def test_table_function_structure_column_uuid_disabled(started_cluster):
             == "1"
         )
 
+        # Schema inference from an existing source table is not a user-written `COLUMN_UUID` clause:
+        # copying it while the feature is disabled succeeds and does not inherit source identities.
+        node_1.query("DROP TABLE IF EXISTS uuid_tf_structure_remote_copy")
+        node_1.query(
+            "CREATE TABLE uuid_tf_structure_remote_copy "
+            "AS remote('127.0.0.1', currentDatabase(), 'uuid_tf_structure_stored')"
+        )
+        assert (
+            node_1.query(
+                "SELECT create_table_query NOT LIKE '%COLUMN_UUID%' FROM system.tables "
+                "WHERE database = currentDatabase() AND table = 'uuid_tf_structure_remote_copy'"
+            ).strip()
+            == "1"
+        )
+
         node_1.query("DROP TABLE IF EXISTS uuid_tf_structure_disabled")
         with pytest.raises(QueryRuntimeException) as exc:
             node_1.query(
@@ -1744,4 +1797,6 @@ def test_table_function_structure_column_uuid_disabled(started_cluster):
         node_1.restart_clickhouse()
 
     assert column_uuid(node_1, "uuid_tf_structure_stored", "x") == stored_uuid
+    zero_uuids(node_1.query("SELECT uuid FROM system.columns WHERE table = 'uuid_tf_structure_remote_copy'"))
+    node_1.query("DROP TABLE IF EXISTS uuid_tf_structure_remote_copy SYNC")
     node_1.query("DROP TABLE IF EXISTS uuid_tf_structure_stored SYNC")
