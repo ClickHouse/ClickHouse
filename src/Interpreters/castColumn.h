@@ -43,10 +43,17 @@ ColumnPtr castColumnAccurate(const ColumnWithTypeAndName & arg, const DataTypePt
 ColumnPtr castColumnAccurateOrNull(const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache = nullptr);
 
 /// Accurately cast the non-NULL rows of a materialized column to a non-nullable type. The NULL rows are those
-/// of `getOuterNullMap`, and a column without them converts as a whole. Preserve row positions and leave
-/// unspecified values at the skipped rows. The caller must retain the source null map to distinguish those
-/// values from the converted non-NULL values.
+/// of `getOuterNullMap`, and a column without them converts as a whole. The rows set in `skipped_rows` are
+/// skipped as well. Preserve row positions and leave unspecified values at the skipped rows. The caller must
+/// retain the source null map to distinguish those values from the converted non-NULL values.
 ColumnPtr castColumnAccurateSkipNulls(
+    const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache = nullptr,
+    const ColumnPtr & skipped_rows = nullptr);
+
+/// Mark the non-NULL rows that the accurate cast to `type` rejects because a value inside an `Array`, a `Map`
+/// or a `Tuple` does not fit its element type, including a NULL in an element type that cannot hold it. The
+/// values that `accurateCastOrNull` cannot report are not checked. No column means that no row is marked.
+ColumnPtr getAccurateCastFailureMap(
     const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache = nullptr);
 
 /// The same with `castColumnAccurateOrNull`: return a `Nullable(type)` column whose NULLs are the non-NULL

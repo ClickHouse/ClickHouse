@@ -1,12 +1,21 @@
 #include <Interpreters/castColumn.h>
 #include <Functions/CastOverloadResolver.h>
 #include <Functions/IFunction.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/NullableUtils.h>
+#include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnVariant.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/IColumn.h>
 #include <Core/ColumnsWithTypeAndName.h>
@@ -84,11 +93,11 @@ ColumnPtr castColumnAccurateOrNull(const ColumnWithTypeAndName & arg, const Data
 }
 
 ColumnPtr castColumnAccurateSkipNulls(
-    const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache)
+    const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache, const ColumnPtr & skipped_rows)
 {
     chassert(!type->isNullable());
 
-    const ColumnPtr null_map_column = getOuterNullMap(*arg.column);
+    const ColumnPtr null_map_column = mergeNullMaps(getOuterNullMap(*arg.column), skipped_rows);
     if (!null_map_column)
         return castColumnAccurate(arg, type, cache);
 
@@ -119,6 +128,145 @@ ColumnPtr castColumnAccurateSkipNulls(
         {values.column->filter(not_null, not_null_rows), values.type, arg.name}, type, cache));
     result->expand(not_null, false);
     return result;
+}
+
+static ColumnPtr getAccurateCastFailureMapImpl(
+    const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache, bool inside_composite)
+{
+    const DataTypePtr from_type = removeLowCardinality(arg.type);
+    const DataTypePtr to_type = removeLowCardinality(type);
+    if (from_type->equals(*to_type))
+        return {};
+
+    const ColumnPtr column = arg.column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality();
+
+    /// A nullable composite value, like a `Nullable(Tuple)`, converts through its nested value. A NULL inside an
+    /// array, a map or a tuple fails the cast to an element type that cannot hold it.
+    const bool null_fails = inside_composite && !canContainNull(*to_type);
+    if ((from_type->isNullable() || to_type->isNullable()) && !canBeAccurateCastOrNullTarget(to_type))
+    {
+        if (!from_type->isNullable())
+            return getAccurateCastFailureMapImpl({column, from_type, arg.name}, removeNullable(to_type), cache, inside_composite);
+
+        const auto & nullable = assert_cast<const ColumnNullable &>(*column);
+        ColumnPtr failures = getAccurateCastFailureMapImpl(
+            {nullable.getNestedColumnPtr(), removeNullable(from_type), arg.name}, removeNullable(to_type), cache, inside_composite);
+        const ColumnPtr null_map = nullable.tryGetNullMapColumnPtr();
+        if (!null_map)
+            return failures;
+        if (null_fails)
+            return mergeNullMaps(std::move(failures), null_map);
+        if (!failures)
+            return {};
+
+        auto result = IColumn::mutate(std::move(failures));
+        auto & rows = assert_cast<ColumnUInt8 &>(*result).getData();
+        const auto & nulls = assert_cast<const ColumnUInt8 &>(*null_map).getData();
+        for (size_t row = 0; row < rows.size(); ++row)
+            rows[row] &= !nulls[row];
+        return result;
+    }
+
+    /// A `Variant` converts each alternative on its own, and each row takes the result of its active alternative.
+    const auto * from_variant = typeid_cast<const DataTypeVariant *>(from_type.get());
+    if (from_variant && !canBeAccurateCastOrNullTarget(to_type) && !typeid_cast<const DataTypeVariant *>(to_type.get()))
+    {
+        const auto & column_variant = assert_cast<const ColumnVariant &>(*column);
+        const auto & variant_types = from_variant->getVariants();
+        Columns variant_failures(variant_types.size());
+        for (size_t global_discriminator = 0; global_discriminator < variant_types.size(); ++global_discriminator)
+        {
+            const auto & variant = column_variant.getVariantPtrByGlobalDiscriminator(global_discriminator);
+            if (!variant->empty())
+                variant_failures[global_discriminator] = getAccurateCastFailureMapImpl(
+                    {variant, variant_types[global_discriminator], arg.name}, to_type, cache, inside_composite);
+        }
+
+        auto result = ColumnUInt8::create(column_variant.size(), UInt8(0));
+        auto & rows = result->getData();
+        for (size_t row = 0; row < rows.size(); ++row)
+        {
+            const auto global_discriminator = column_variant.globalDiscriminatorAt(row);
+            if (global_discriminator == ColumnVariant::NULL_DISCRIMINATOR)
+                rows[row] = null_fails;
+            else if (const auto & failures = variant_failures[global_discriminator])
+                rows[row] = assert_cast<const ColumnUInt8 &>(*failures).getData()[column_variant.offsetAt(row)];
+        }
+        return result;
+    }
+
+    if (const auto * from_map = typeid_cast<const DataTypeMap *>(from_type.get()))
+        return getAccurateCastFailureMapImpl(
+            {assert_cast<const ColumnMap &>(*column).getNestedColumnPtr(), from_map->getNestedTypeWithUnnamedTuple(), arg.name},
+            to_type, cache, true);
+
+    const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from_type.get());
+    if (const auto * to_map = typeid_cast<const DataTypeMap *>(to_type.get()))
+    {
+        /// A map is cast from an array of key-value tuples, or from a tuple of a key array and a value array.
+        if (!from_tuple)
+            return getAccurateCastFailureMapImpl({column, from_type, arg.name}, to_map->getNestedTypeWithUnnamedTuple(), cache, true);
+        if (from_tuple->getElements().size() != 2)
+            return {};
+
+        const auto & elements = assert_cast<const ColumnTuple &>(*column).getColumns();
+        const auto key_value_types = to_map->getKeyValueTypes();
+        ColumnPtr result;
+        for (size_t i = 0; i < 2; ++i)
+            result = mergeNullMaps(std::move(result), getAccurateCastFailureMapImpl(
+                {elements[i], from_tuple->getElements()[i], arg.name}, make_intrusive<DataTypeArray>(key_value_types[i]), cache, true));
+        return result;
+    }
+
+    const auto * from_array = typeid_cast<const DataTypeArray *>(from_type.get());
+    const auto * to_array = typeid_cast<const DataTypeArray *>(to_type.get());
+    if (from_array && to_array)
+    {
+        const auto & array = assert_cast<const ColumnArray &>(*column);
+        const ColumnPtr element_failures = getAccurateCastFailureMapImpl(
+            {array.getDataPtr(), from_array->getNestedType(), arg.name}, to_array->getNestedType(), cache, true);
+        if (!element_failures)
+            return {};
+
+        const auto & elements = assert_cast<const ColumnUInt8 &>(*element_failures).getData();
+        const auto & offsets = array.getOffsets();
+        auto result = ColumnUInt8::create(array.size(), UInt8(0));
+        auto & rows = result->getData();
+        for (size_t row = 0; row < rows.size(); ++row)
+            for (size_t element = offsets[static_cast<ssize_t>(row) - 1]; element < offsets[row]; ++element)
+                rows[row] |= elements[element];
+        return result;
+    }
+
+    const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to_type.get());
+    if (from_tuple && to_tuple)
+    {
+        const auto positions = tryGetTupleCastElementPositions(*from_tuple, *to_tuple);
+        if (!positions)
+            return {};
+
+        const auto & elements = assert_cast<const ColumnTuple &>(*column).getColumns();
+        ColumnPtr result;
+        for (size_t i = 0; i < positions->size(); ++i)
+            if (const auto & position = (*positions)[i])
+                result = mergeNullMaps(std::move(result), getAccurateCastFailureMapImpl(
+                    {elements[*position], from_tuple->getElements()[*position], arg.name}, to_tuple->getElements()[i], cache, true));
+        return result;
+    }
+
+    if (!canBeAccurateCastOrNullTarget(to_type))
+        return {};
+
+    const ColumnPtr converted = castColumnAccurateOrNullSkipNulls({column, from_type, arg.name}, removeNullable(to_type), cache);
+    ColumnPtr failures = assert_cast<const ColumnNullable &>(*converted).tryGetNullMapColumnPtr();
+    if (null_fails)
+        failures = mergeNullMaps(std::move(failures), getOuterNullMap(*column));
+    return failures;
+}
+
+ColumnPtr getAccurateCastFailureMap(const ColumnWithTypeAndName & arg, const DataTypePtr & type, InternalCastFunctionCache * cache)
+{
+    return getAccurateCastFailureMapImpl(arg, type, cache, false);
 }
 
 ColumnPtr castColumnAccurateOrNullSkipNulls(

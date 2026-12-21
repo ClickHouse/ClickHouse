@@ -810,7 +810,12 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
         }
         else
         {
-            values = castColumnAccurateSkipNulls(probe, key_type_without_nullable, cast_cache.get());
+            /// A key type that `accurateCastOrNull` cannot produce, like an `Array` or a `Map`, converts strictly, so
+            /// the rows holding a value that it cannot represent are left out of the conversion and are not members.
+            const ColumnPtr misfit_rows
+                = cast_is_no_op ? nullptr : getAccurateCastFailureMap(probe, key_type_without_nullable, cast_cache.get());
+            values = castColumnAccurateSkipNulls(probe, key_type_without_nullable, cast_cache.get(), misfit_rows);
+            non_member_rows = mergeNullMaps(std::move(non_member_rows), misfit_rows);
         }
 
         /// The NULLs of the probe, kept in the null map of a `Nullable` or the discriminators of a `Variant`,

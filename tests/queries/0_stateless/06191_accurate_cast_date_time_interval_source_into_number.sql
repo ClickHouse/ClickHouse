@@ -32,3 +32,26 @@ SELECT accurateCastOrNull(materialize(toDate('2025-01-01')), 'UInt8');
 SELECT toDate('2025-01-01') IN (SELECT toUInt8(121)), toDate('1970-01-02') IN (SELECT toUInt8(1));
 SELECT toIntervalSecond(300) IN (SELECT toUInt8(44));
 SELECT toUInt8(121) IN [toDate('2025-01-01')];
+
+-- A key type that cannot be Nullable: a row holding a value that does not fit is not a member, and the query does not fail.
+SELECT [toDate('2025-01-01')] IN (SELECT [toUInt8(1)]), [toDate('2025-01-01')] IN (SELECT [toUInt8(121)]), [toDate('1970-01-02')] IN (SELECT [toUInt8(1)]);
+SELECT [toUInt16(20089)] IN (SELECT [toUInt8(1)]), map(toUInt16(20089), 1) IN (SELECT map(toUInt8(1), 1)), map(toDate('2025-01-01'), 1) IN (SELECT map(toUInt8(121), 1));
+SELECT arr, arr IN (SELECT [toUInt8(1)]), arr NOT IN (SELECT [toUInt8(1)]) FROM (SELECT [toDate(1)] AS arr UNION ALL SELECT [toDate('2025-01-01')] UNION ALL SELECT [toDate(1), toDate('2025-01-01')]) ORDER BY arr;
+SELECT [CAST(NULL, 'Nullable(Date)'), toDate('2025-01-01')] IN (SELECT [CAST(NULL, 'Nullable(UInt8)'), 121]), [CAST(NULL, 'Nullable(Date)'), toDate(5)] IN (SELECT [CAST(NULL, 'Nullable(UInt8)'), 5]) SETTINGS transform_null_in = 1;
+SELECT [[toDate(1)], [toDate('2025-01-01')]] IN (SELECT [[toUInt8(1)], [toUInt8(121)]]), [(toDate('2025-01-01'), 1)] IN (SELECT [(toUInt8(121), 1)]);
+SELECT ['abc'] IN (SELECT [toUInt8(1)]), ['1'] IN (SELECT [toUInt8(1)]);
+SELECT count() FROM numbers(1000) WHERE [toUInt16(number)] IN (SELECT [toUInt8(number)] FROM numbers(256));
+SELECT materialize([(toUInt16(257), toUInt8(1))]) IN (SELECT map(toUInt8(1), toUInt8(1))), materialize(([toUInt16(257)], [toUInt8(1)])) IN (SELECT map(toUInt8(1), toUInt8(1))), materialize([(toUInt16(1), toUInt8(1))]) IN (SELECT map(toUInt8(1), toUInt8(1)));
+SELECT materialize([CAST(NULL, 'Nullable(Date)')]) IN (SELECT [toUInt8(0)]), materialize(map(1, CAST(NULL, 'Nullable(UInt8)'))) IN (SELECT map(1, toUInt8(0))), materialize([CAST(NULL, 'Nullable(UInt16)'), 1]) IN (SELECT [CAST(NULL, 'Nullable(UInt8)'), 1]);
+SELECT materialize(CAST(tuple([toUInt16(257)]), 'Nullable(Tuple(Array(UInt16)))')) IN (SELECT CAST(tuple([toUInt8(1)]), 'Nullable(Tuple(Array(UInt8)))')), materialize(CAST(tuple([toUInt16(1)]), 'Nullable(Tuple(Array(UInt16)))')) IN (SELECT CAST(tuple([toUInt8(1)]), 'Nullable(Tuple(Array(UInt8)))')) SETTINGS transform_null_in = 1;
+SELECT materialize([CAST(tuple(toUInt16(257)), 'Nullable(Tuple(UInt16))')]) IN (SELECT [CAST(tuple(toUInt8(1)), 'Nullable(Tuple(UInt8))')]), materialize([CAST(NULL, 'Nullable(Tuple(UInt16))')]) IN (SELECT [tuple(toUInt8(1))]), materialize([CAST(NULL, 'Nullable(Tuple(UInt16))')]) IN (SELECT [CAST(NULL, 'Nullable(Tuple(UInt8))')]);
+SELECT materialize([tuple([toUInt16(257)])]) IN (SELECT [CAST(tuple([toUInt8(1)]), 'Nullable(Tuple(Array(UInt8)))')]), materialize([tuple([toUInt16(1)])]) IN (SELECT [CAST(tuple([toUInt8(1)]), 'Nullable(Tuple(Array(UInt8)))')]);
+SELECT materialize(map('k', CAST([toUInt16(257)], 'Variant(Array(UInt16), String)'))) IN (SELECT map('k', [toUInt8(1)])), materialize(map('k', CAST([toUInt16(1)], 'Variant(Array(UInt16), String)'))) IN (SELECT map('k', [toUInt8(1)]));
+
+-- Float targets keep the plain conversion, so the index keeps the granule that `IN` matches.
+DROP TABLE IF EXISTS t_float_key;
+CREATE TABLE t_float_key (k Float32) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_float_key VALUES (36000.1);
+SELECT count() FROM t_float_key WHERE k IN (SELECT toTime64('10:00:00.1', 3)) SETTINGS use_index_for_in_with_subqueries = 0;
+SELECT count() FROM t_float_key WHERE k IN (SELECT toTime64('10:00:00.1', 3));
+DROP TABLE t_float_key;

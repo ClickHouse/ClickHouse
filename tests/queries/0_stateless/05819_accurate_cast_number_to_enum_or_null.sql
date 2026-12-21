@@ -44,13 +44,13 @@ SELECT materialize(toUInt16(257)) IN (SELECT CAST('a', 'Enum8(\'a\' = 1)')), mat
 SELECT tuple(materialize(toUInt16(257))) IN (SELECT tuple(CAST('a', 'Enum8(\'a\' = 1)'))), tuple(materialize(toUInt16(1))) IN (SELECT tuple(CAST('a', 'Enum8(\'a\' = 1)')));
 SELECT materialize(toFloat64(1.5)) IN (SELECT CAST('a', 'Enum8(\'a\' = 1)')), materialize(nan) IN (SELECT CAST('a', 'Enum16(\'a\' = 1)'));
 
--- Array and map keys of a set convert with `accurateCast`, so a number that does not fit throws like it does for numeric keys.
+-- In array and map keys of a set, a number that does not fit is not a member, like it is for numeric keys.
 SELECT materialize([toUInt16(2)]) IN (SELECT [CAST('a', 'Enum8(\'a\' = 1)')]), materialize([toUInt16(1)]) IN (SELECT [CAST('a', 'Enum8(\'a\' = 1)')]);
 SELECT materialize(map('k', toUInt16(2))) IN (SELECT map('k', CAST('a', 'Enum8(\'a\' = 1)'))), materialize(map('k', toUInt16(1))) IN (SELECT map('k', CAST('a', 'Enum8(\'a\' = 1)')));
-SELECT materialize([toUInt16(257)]) IN (SELECT [CAST('a', 'Enum8(\'a\' = 1)')]); -- { serverError CANNOT_CONVERT_TYPE }
-SELECT materialize([1.5]) IN (SELECT [CAST('a', 'Enum8(\'a\' = 1)')]); -- { serverError CANNOT_CONVERT_TYPE }
-SELECT materialize(map('k', toUInt16(257))) IN (SELECT map('k', CAST('a', 'Enum8(\'a\' = 1)'))); -- { serverError CANNOT_CONVERT_TYPE }
-SELECT tuple(materialize([toUInt16(257)])) IN (SELECT tuple([CAST('a', 'Enum8(\'a\' = 1)')])); -- { serverError CANNOT_CONVERT_TYPE }
+SELECT materialize([toUInt16(257)]) IN (SELECT [CAST('a', 'Enum8(\'a\' = 1)')]);
+SELECT materialize([1.5]) IN (SELECT [CAST('a', 'Enum8(\'a\' = 1)')]);
+SELECT materialize(map('k', toUInt16(257))) IN (SELECT map('k', CAST('a', 'Enum8(\'a\' = 1)')));
+SELECT tuple(materialize([toUInt16(257)])) IN (SELECT tuple([CAST('a', 'Enum8(\'a\' = 1)')]));
 SELECT accurateCast(materialize(toUInt16(257)), 'Enum8(\'a\' = 1)') SETTINGS check_conversion_from_numbers_to_enum = 0; -- { serverError CANNOT_CONVERT_TYPE }
 
 -- With `check_conversion_from_numbers_to_enum = 0`, a set key can hold a value that is not in the `Enum`, and a number with that value is a member.
@@ -74,7 +74,7 @@ SELECT toInt8(accurateCast(materialize(CAST('b', 'Enum8(\'a\' = 1, \'b\' = 2)'))
 SELECT materialize(CAST('c', 'Enum16(\'x\' = 44, \'c\' = 300)')) IN (SELECT CAST('x', 'Enum8(\'x\' = 44)')), materialize(CAST('x', 'Enum16(\'x\' = 44, \'c\' = 300)')) IN (SELECT CAST('x', 'Enum8(\'x\' = 44)'));
 SELECT tuple(materialize(CAST('c', 'Enum16(\'x\' = 44, \'c\' = 300)'))) IN (SELECT tuple(CAST('x', 'Enum8(\'x\' = 44)'))), materialize(CAST('c', 'Nullable(Enum16(\'x\' = 44, \'c\' = 300))')) IN (SELECT CAST('x', 'Enum8(\'x\' = 44)'));
 SELECT [materialize(CAST('x', 'Enum16(\'x\' = 44, \'c\' = 300)'))] IN (SELECT [CAST('x', 'Enum8(\'x\' = 44)')]);
-SELECT [materialize(CAST('c', 'Enum16(\'x\' = 44, \'c\' = 300)'))] IN (SELECT [CAST('x', 'Enum8(\'x\' = 44)')]); -- { serverError CANNOT_CONVERT_TYPE }
+SELECT [materialize(CAST('c', 'Enum16(\'x\' = 44, \'c\' = 300)'))] IN (SELECT [CAST('x', 'Enum8(\'x\' = 44)')]);
 DROP TABLE IF EXISTS t_enum16_in_enum8;
 CREATE TABLE t_enum16_in_enum8 (e Enum16('x' = 44, 'c' = 300)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_enum16_in_enum8 VALUES ('x'), ('c');
