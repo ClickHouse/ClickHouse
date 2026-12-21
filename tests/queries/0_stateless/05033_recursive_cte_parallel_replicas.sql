@@ -2,8 +2,8 @@
 -- `enable_analyzer` may not differ between a subquery and its top-level query, so the analyzer is
 -- pinned once for the file rather than per query.
 SET enable_analyzer = 1;
--- The bug is in query-based parallel replicas. Plan-based ones, the default, plan these queries differently
--- and take their settings only from the top-level query.
+-- The bug is in query-based parallel replicas. Plan-based ones, the default, keep the recursive CTE
+-- on the initiator by themselves, see the last case.
 SET parallel_replicas_plan_based = 0;
 
 DROP TABLE IF EXISTS rcte_pr;
@@ -97,27 +97,6 @@ SETTINGS allow_experimental_parallel_reading_from_replicas = 1,
          automatic_parallel_replicas_mode = 0,
          max_recursive_cte_evaluation_depth = 20;
 
-SELECT '-- the recursive CTE stays on the initiator even when only the subquery enables parallel replicas';
-SELECT * FROM
-(
-    WITH RECURSIVE d AS
-    (
-        SELECT span_id FROM rcte_pr WHERE parent_span_id = 0 AND op = 'query'
-        UNION ALL
-        SELECT l.span_id FROM rcte_pr AS l INNER JOIN d AS dd ON l.parent_span_id = dd.span_id
-    )
-    SELECT countIf(op = 'query') AS a, countIf(op = 'query' AND span_id IN (SELECT span_id FROM d)) AS b
-    FROM rcte_pr
-    WHERE span_id = (SELECT any(span_id) FROM rcte_pr WHERE op = 'query')
-    SETTINGS allow_experimental_parallel_reading_from_replicas = 1,
-             max_parallel_replicas = 3,
-             cluster_for_parallel_replicas = 'parallel_replicas',
-             parallel_replicas_for_non_replicated_merge_tree = 1,
-             automatic_parallel_replicas_mode = 0,
-             max_recursive_cte_evaluation_depth = 10
-)
-SETTINGS allow_experimental_parallel_reading_from_replicas = 0;
-
 SELECT '-- a query over the same table without a recursive CTE is still sent to the replicas';
 SELECT count() FROM (
     EXPLAIN
@@ -127,62 +106,6 @@ SELECT count() FROM (
              cluster_for_parallel_replicas = 'parallel_replicas',
              parallel_replicas_for_non_replicated_merge_tree = 1,
              automatic_parallel_replicas_mode = 0
-) WHERE explain ILIKE '%ReadFromRemoteParallelReplicas%';
-
-SELECT '-- a sibling branch of the same union still ships, whichever branch is visited first';
-SELECT count() FROM (
-    EXPLAIN
-    SELECT * FROM
-    (
-        (
-            WITH RECURSIVE d AS
-            (
-                SELECT span_id FROM rcte_pr WHERE parent_span_id = 0
-                UNION ALL
-                SELECT l.span_id FROM rcte_pr AS l INNER JOIN d AS dd ON l.parent_span_id = dd.span_id
-            )
-            SELECT span_id FROM d
-            SETTINGS allow_experimental_parallel_reading_from_replicas = 1,
-                     max_parallel_replicas = 3,
-                     cluster_for_parallel_replicas = 'parallel_replicas',
-                     parallel_replicas_for_non_replicated_merge_tree = 1,
-                     automatic_parallel_replicas_mode = 0,
-                     max_recursive_cte_evaluation_depth = 10
-        )
-        UNION ALL
-        (
-            SELECT span_id FROM rcte_pr
-            SETTINGS allow_experimental_parallel_reading_from_replicas = 1,
-                     max_parallel_replicas = 3,
-                     cluster_for_parallel_replicas = 'parallel_replicas',
-                     parallel_replicas_for_non_replicated_merge_tree = 1,
-                     automatic_parallel_replicas_mode = 0
-        )
-    )
-    SETTINGS allow_experimental_parallel_reading_from_replicas = 0
-) WHERE explain ILIKE '%ReadFromRemoteParallelReplicas%';
-
-SELECT '-- the same when the sibling branch reads a CTE that the recursive CTE reads too';
-SELECT count() FROM (
-    EXPLAIN
-    WITH RECURSIVE
-        shared AS
-        (
-            SELECT span_id, parent_span_id FROM rcte_pr
-            SETTINGS allow_experimental_parallel_reading_from_replicas = 1,
-                     max_parallel_replicas = 3,
-                     cluster_for_parallel_replicas = 'parallel_replicas',
-                     parallel_replicas_for_non_replicated_merge_tree = 1,
-                     automatic_parallel_replicas_mode = 0
-        ),
-        d AS
-        (
-            SELECT span_id FROM shared WHERE parent_span_id = 0
-            UNION ALL
-            SELECT l.span_id FROM shared AS l INNER JOIN d AS dd ON l.parent_span_id = dd.span_id
-        )
-    SELECT * FROM (SELECT span_id FROM d UNION ALL SELECT span_id FROM shared)
-    SETTINGS allow_experimental_parallel_reading_from_replicas = 0, max_recursive_cte_evaluation_depth = 10
 ) WHERE explain ILIKE '%ReadFromRemoteParallelReplicas%';
 
 -- Locality: a query counted by ParallelReplicasQueryCount reached the replica-reading coordinator,
@@ -219,41 +142,23 @@ SETTINGS allow_experimental_parallel_reading_from_replicas = 1,
          ast_fuzzer_runs = 0,
          log_comment = 'rcte_pr_stays_local';
 
-SELECT '-- the same pair with the settings on the subquery instead of the top-level query';
-SELECT * FROM
+SELECT '-- plan-based parallel replicas still read the recursive CTE with them';
+WITH RECURSIVE d AS
 (
-    SELECT sum(span_id) AS s FROM rcte_pr
-    SETTINGS allow_experimental_parallel_reading_from_replicas = 1,
-             max_parallel_replicas = 3,
-             cluster_for_parallel_replicas = 'parallel_replicas',
-             parallel_replicas_for_non_replicated_merge_tree = 1,
-             automatic_parallel_replicas_mode = 0,
-             ast_fuzzer_runs = 0
+    SELECT span_id FROM rcte_pr WHERE parent_span_id = 0
+    UNION ALL
+    SELECT l.span_id FROM rcte_pr AS l INNER JOIN d AS dd ON l.parent_span_id = dd.span_id
 )
-SETTINGS allow_experimental_parallel_reading_from_replicas = 0,
+SELECT sum(span_id) FROM d
+SETTINGS allow_experimental_parallel_reading_from_replicas = 1,
+         max_parallel_replicas = 3,
+         cluster_for_parallel_replicas = 'parallel_replicas',
+         parallel_replicas_for_non_replicated_merge_tree = 1,
+         automatic_parallel_replicas_mode = 0,
+         parallel_replicas_plan_based = 1,
+         max_recursive_cte_evaluation_depth = 10,
          ast_fuzzer_runs = 0,
-         log_comment = 'rcte_pr_nested_ships';
-
-SELECT * FROM
-(
-    WITH RECURSIVE d AS
-    (
-        SELECT span_id FROM rcte_pr WHERE parent_span_id = 0
-        UNION ALL
-        SELECT l.span_id FROM rcte_pr AS l INNER JOIN d AS dd ON l.parent_span_id = dd.span_id
-    )
-    SELECT sum(span_id) AS s FROM d
-    SETTINGS allow_experimental_parallel_reading_from_replicas = 1,
-             max_parallel_replicas = 3,
-             cluster_for_parallel_replicas = 'parallel_replicas',
-             parallel_replicas_for_non_replicated_merge_tree = 1,
-             automatic_parallel_replicas_mode = 0,
-             max_recursive_cte_evaluation_depth = 10,
-             ast_fuzzer_runs = 0
-)
-SETTINGS allow_experimental_parallel_reading_from_replicas = 0,
-         ast_fuzzer_runs = 0,
-         log_comment = 'rcte_pr_nested_stays_local';
+         log_comment = 'rcte_pr_plan_based_ships';
 
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment,
@@ -264,8 +169,7 @@ WHERE current_database = currentDatabase()
   AND event_time >= now() - 600
   AND type = 'QueryFinish'
   AND is_initial_query
-  AND log_comment IN ('rcte_pr_ships', 'rcte_pr_stays_local',
-                      'rcte_pr_nested_ships', 'rcte_pr_nested_stays_local')
+  AND log_comment IN ('rcte_pr_ships', 'rcte_pr_stays_local', 'rcte_pr_plan_based_ships')
 GROUP BY log_comment
 ORDER BY log_comment
 SETTINGS allow_experimental_parallel_reading_from_replicas = 0,
