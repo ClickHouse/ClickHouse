@@ -12,6 +12,7 @@
     "limit.test",
     "literals.test",
     "name_label_dropping.test",
+    "native_histograms.test",
     "operators.test",
     "range_queries.test",
     "selectors.test",
@@ -21,7 +22,6 @@
     "trig_functions.test"
   ],
   "excluded_files": [
-    "native_histograms.test",
     "info.test",
     "type_and_unit.test",
     "fill-modifier.test",
@@ -69,6 +69,11 @@
       "name": "name_label_dropping.test",
       "sha256": "8149d92f071f057c7484a8e8409d52bf639a79cb1bfba3ecb7a6a0006e6095c2",
       "bytes": 5230
+    },
+    {
+      "name": "native_histograms.test",
+      "sha256": "569c05e6c22394654ab3f75238225d37ca5efd2be96557a4fec65dba166f95fb",
+      "bytes": 117929
     },
     {
       "name": "operators.test",

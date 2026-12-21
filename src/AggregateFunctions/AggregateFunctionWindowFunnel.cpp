@@ -439,14 +439,37 @@ private:
             }
             else if (strict_deduplication && !event_sequences[event_idx].empty())
             {
-                /// Same fix as in getEventLevelNonStrictOnce — return actual max level,
-                /// not the previous event's type. See #37177.
-                for (size_t event = event_sequences.size(); event > 0; --event)
+                /// Under strict_once, an event from a row that was already used in an active chain
+                /// cannot match subsequent steps in that chain and does not constitute a duplicate
+                /// occurrence of this condition for that chain.
+                bool is_duplicate = false;
+                for (const auto & seq : event_sequences[event_idx])
                 {
-                    if (!event_sequences[event - 1].empty())
-                        return static_cast<UInt8>(event);
+                    bool already_in_chain = false;
+                    for (size_t j = 0; j <= static_cast<size_t>(event_idx); ++j)
+                    {
+                        if (seq.event_path[j] == unique_id)
+                        {
+                            already_in_chain = true;
+                            break;
+                        }
+                    }
+                    if (!already_in_chain)
+                    {
+                        is_duplicate = true;
+                        break;
+                    }
                 }
-                return 0;
+
+                if (is_duplicate)
+                {
+                    for (size_t event = event_sequences.size(); event > 0; --event)
+                    {
+                        if (!event_sequences[event - 1].empty())
+                            return static_cast<UInt8>(event);
+                    }
+                    return 0;
+                }
             }
             else if (strict_order && has_first_event && event_sequences[event_idx - 1].empty())
             {
@@ -533,7 +556,7 @@ public:
     }
 
     AggregateFunctionWindowFunnel(const DataTypes & arguments, const Array & params)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionWindowFunnel<T, Data>>(arguments, params, std::make_shared<DataTypeUInt8>())
+        : IAggregateFunctionDataHelper<Data, AggregateFunctionWindowFunnel<T, Data>>(arguments, params, make_intrusive<DataTypeUInt8>())
     {
         events_size = static_cast<UInt8>(arguments.size() - 1);
         window = params.at(0).safeGet<UInt64>();
@@ -654,7 +677,7 @@ createAggregateFunctionWindowFunnel(const std::string & name, const DataTypes & 
     for (const auto i : collections::range(1, arguments.size()))
     {
         const auto * cond_arg = arguments[i].get();
-        if (!isUInt8(cond_arg))
+        if (!isUInt8(*cond_arg))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                             "Illegal type {} of argument {} of aggregate function {}, must be UInt8",
                             cond_arg->getName(), toString(i + 1), name);

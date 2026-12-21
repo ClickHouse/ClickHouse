@@ -36,6 +36,15 @@ inline size_t readDigits(char * res, size_t max_chars, ReadBuffer & in)
     return num_chars;
 }
 
+/// Reads the digits of a fractional part: the first `max_chars` into `res`, the ones out of precision are skipped.
+inline size_t readFractionalDigits(char * res, size_t max_chars, ReadBuffer & in)
+{
+    size_t num_chars = readDigits(res, max_chars, in);
+    while (!in.eof() && isNumericASCII(*in.position()))
+        ++in.position();
+    return num_chars;
+}
+
 inline size_t readAlpha(char * res, size_t max_chars, ReadBuffer & in)
 {
     size_t num_chars = 0;
@@ -395,7 +404,7 @@ ReturnType parseDateTimeBestEffortImpl(
                     using FractionalType = typename std::decay_t<decltype(fractional->value)>;
                     fractional->digits = static_cast<UInt8>(std::min(
                         static_cast<size_t>(std::numeric_limits<FractionalType>::digits10),
-                        readDigits(digits, sizeof(digits), in)));
+                        readFractionalDigits(digits, sizeof(digits), in)));
                     readDecimalNumber(fractional->value, fractional->digits, digits);
                 }
                 return checkParsedDateTimeRange<ReturnType, is_64>(res, overflow == DateTimeOverflow::Saturate);
@@ -414,7 +423,7 @@ ReturnType parseDateTimeBestEffortImpl(
                     using FractionalType = typename std::decay_t<decltype(fractional->value)>;
                     fractional->digits = static_cast<UInt8>(std::min(
                         static_cast<size_t>(std::numeric_limits<FractionalType>::digits10),
-                        readDigits(digits, sizeof(digits), in)));
+                        readFractionalDigits(digits, sizeof(digits), in)));
                     readDecimalNumber(fractional->value, fractional->digits, digits);
                 }
                 return checkParsedDateTimeRange<ReturnType, is_64>(res, overflow == DateTimeOverflow::Saturate);
@@ -731,7 +740,7 @@ ReturnType parseDateTimeBestEffortImpl(
                 has_fractional = true;
 
                 ++in.position();
-                num_digits = readDigits(digits, sizeof(digits), in);
+                num_digits = readFractionalDigits(digits, sizeof(digits), in);
                 if (fractional)
                 {
                     using FractionalType = typename std::decay_t<decltype(fractional->value)>;
@@ -914,15 +923,24 @@ ReturnType parseDateTimeBestEffortImpl(
                     if (has_day_of_week)
                         checkChar(',', in);
 
-                    /// Mmm-DD-YYYY, Mmm/DD/YYYY, Mmm-YYYY: read the date here, otherwise "-DD" is taken for a time zone offset.
-                    if (is_month_name && !day_of_month && !in.eof() && (*in.position() == '-' || *in.position() == '/')
+                    /// Mmm-DD-YYYY, Mmm/DD/YYYY, Mmm-YYYY, DD Mmm-YYYY: read the date here, otherwise the dash means a time zone offset.
+                    if (is_month_name && !(day_of_month && year) && !in.eof() && (*in.position() == '-' || *in.position() == '/')
                         && isSymbolIn(*in.position(), allowed_date_delimiters))
                     {
                         const char delimiter_after_month = *in.position();
                         ++in.position();
 
                         num_digits = readDigits(digits, sizeof(digits), in);
-                        if (num_digits == 4)
+                        if (day_of_month)
+                        {
+                            /// DD Mmm-YYYY, DD Mmm-YY: the year, as in 'DD-Mmm-YYYY'.
+                            if (!read_year_after_date_delimiter(digits, num_digits))
+                                return on_error(
+                                    ErrorCodes::CANNOT_PARSE_DATETIME,
+                                    "Cannot read DateTime: unexpected number of decimal digits after day of month and month: {}",
+                                    num_digits);
+                        }
+                        else if (num_digits == 4)
                         {
                             /// Mmm-YYYY, like 'Mmm YYYY': the day of month is not specified.
                             if (year)

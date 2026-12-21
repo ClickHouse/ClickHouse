@@ -25,6 +25,7 @@ INCLUDED = [
     "limit.test",
     "literals.test",
     "name_label_dropping.test",
+    "native_histograms.test",
     "operators.test",
     "range_queries.test",
     "selectors.test",
@@ -34,7 +35,6 @@ INCLUDED = [
     "trig_functions.test",
 ]
 EXCLUDED = [
-    "native_histograms.test",
     "info.test",
     "type_and_unit.test",
     "fill-modifier.test",
