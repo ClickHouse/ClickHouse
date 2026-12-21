@@ -604,7 +604,7 @@ void MySQLSource::initPositionMappingFromQueryResultStructure()
 
         size_t fields_size = connection->result.getNumFields();
 
-        for (const size_t & idx : collections::range(0, fields_size))
+        for (size_t idx : collections::range(0, fields_size))
         {
             const auto & field_name = connection->result.getFieldName(idx);
             if (description.sample_block.has(field_name))
