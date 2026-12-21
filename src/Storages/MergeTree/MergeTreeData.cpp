@@ -7916,16 +7916,28 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             const auto & new_projection = new_metadata.projections.get(old_projection.name);
             const auto & old_key = old_projection.metadata->getSortingKey();
             const auto & new_key = new_projection.metadata->getSortingKey();
-            if (old_key.column_names != new_key.column_names)
+            const auto & old_where = old_projection.where_clause_ast;
+            const auto & new_where = new_projection.where_clause_ast;
+            const bool key_changed = old_key.column_names != new_key.column_names;
+            const bool where_changed = old_where && new_where
+                && old_where->getTreeHash(/*ignore_aliases=*/ true) != new_where->getTreeHash(/*ignore_aliases=*/ true);
+            if (!key_changed && !where_changed)
+                continue;
+
+            /// The description built again from the same definition and columns can differ too (a scalar subquery, `now`),
+            /// and such a difference does not come from the ALTER.
+            const auto rebuilt = ProjectionDescription::getProjectionFromAST(
+                old_projection.definition_ast, old_metadata.columns, &old_metadata.partition_key, apply_context);
+
+            if (key_changed && rebuilt.metadata->getSortingKey().column_names == old_key.column_names)
                 throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                     "Cannot ALTER table {}: it changes the sorting key of projection {} from ({}) to ({}), "
                     "while the existing parts of the projection are sorted by the old key. Drop the projection first",
                     getStorageID().getNameForLogs(), backQuoteIfNeed(old_projection.name),
                     old_key.expression_list_ast->formatForErrorMessage(), new_key.expression_list_ast->formatForErrorMessage());
 
-            const auto & old_where = old_projection.where_clause_ast;
-            const auto & new_where = new_projection.where_clause_ast;
-            if (old_where && new_where && old_where->getTreeHash(/*ignore_aliases=*/ true) != new_where->getTreeHash(/*ignore_aliases=*/ true))
+            if (where_changed && rebuilt.where_clause_ast
+                && rebuilt.where_clause_ast->getTreeHash(/*ignore_aliases=*/ true) == old_where->getTreeHash(/*ignore_aliases=*/ true))
                 throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                     "Cannot ALTER table {}: it changes the WHERE of projection {} from ({}) to ({}), "
                     "while the existing parts of the projection hold only the rows of the old WHERE. Drop the projection first",

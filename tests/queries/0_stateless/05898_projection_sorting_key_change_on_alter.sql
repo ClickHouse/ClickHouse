@@ -104,3 +104,37 @@ DROP TABLE t_projection_alias_key;
 DROP TABLE t_projection_alias_index;
 DROP TABLE t_projection_alias_chain;
 DROP TABLE t_projection_alias_group;
+
+-- The description of a projection built again from the same definition and columns can differ by itself, which is not a
+-- change made by the ALTER: a scalar subquery is replaced with its current value, and `now64` with the current time.
+DROP TABLE IF EXISTS t_projection_scalar_source;
+DROP TABLE IF EXISTS t_projection_scalar_where;
+DROP TABLE IF EXISTS t_projection_scalar_key;
+DROP TABLE IF EXISTS t_projection_scalar_alias;
+DROP TABLE IF EXISTS t_projection_now_where;
+CREATE TABLE t_projection_scalar_source (k UInt64) ENGINE = Memory;
+INSERT INTO t_projection_scalar_source VALUES (1);
+CREATE TABLE t_projection_scalar_where (k UInt64, v UInt64,
+    PROJECTION p (SELECT k, v WHERE k = (SELECT max(k) FROM t_projection_scalar_source) ORDER BY v)) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t_projection_scalar_key (k UInt64, v UInt64,
+    PROJECTION p (SELECT k, v ORDER BY v + (SELECT max(k) FROM t_projection_scalar_source))) ENGINE = MergeTree ORDER BY k;
+CREATE TABLE t_projection_now_where (k UInt64, v UInt64,
+    PROJECTION p (SELECT k, v WHERE toDateTime64(v, 3) < now64() ORDER BY v)) ENGINE = MergeTree ORDER BY k;
+TRUNCATE TABLE t_projection_scalar_source;
+INSERT INTO t_projection_scalar_source VALUES (2);
+ALTER TABLE t_projection_scalar_where ADD COLUMN z UInt64;
+ALTER TABLE t_projection_scalar_where MODIFY COMMENT 'c';
+ALTER TABLE t_projection_scalar_key ADD COLUMN z UInt64;
+ALTER TABLE t_projection_now_where ADD COLUMN z UInt64;
+
+-- A change made by the ALTER is still rejected when the WHERE also has a scalar subquery.
+CREATE TABLE t_projection_scalar_alias (a UInt64, b UInt64, d UInt64, c UInt64 ALIAS b,
+    PROJECTION p (SELECT a, count() WHERE c = 1 AND a < (SELECT max(k) + 10 FROM t_projection_scalar_source) GROUP BY a))
+ENGINE = MergeTree ORDER BY tuple();
+ALTER TABLE t_projection_scalar_alias MODIFY COLUMN c UInt64 ALIAS d; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+
+DROP TABLE t_projection_scalar_where;
+DROP TABLE t_projection_scalar_key;
+DROP TABLE t_projection_scalar_alias;
+DROP TABLE t_projection_now_where;
+DROP TABLE t_projection_scalar_source;
