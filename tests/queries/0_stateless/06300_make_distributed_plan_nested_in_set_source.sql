@@ -23,12 +23,15 @@ SELECT count() FROM t_outer WHERE k IN (SELECT val FROM t_mid WHERE id IN (SELEC
 SYSTEM FLUSH LOGS query_log;
 
 -- With a local build of the set, the initiator reads all 1000 rows of `t_mid` itself.
+-- The parts of the log table are merged in the background, and a merge during a read through a distributed plan
+-- fails the query, so the log table is read without it.
 SELECT '-- the initiator does not read the set source table';
 SELECT read_rows < 1000
 FROM system.query_log
 WHERE event_date >= yesterday() AND type = 'QueryFinish' AND current_database = currentDatabase()
     AND log_comment = '06300_nested_in' AND is_initial_query
-ORDER BY event_time_microseconds DESC LIMIT 1;
+ORDER BY event_time_microseconds DESC LIMIT 1
+SETTINGS make_distributed_plan = 0;
 
 -- `WITH TOTALS` in the set source cannot run as a distributed plan: the set builds locally, or the query
 -- throws when the fallback to local execution is disabled, as for an `IN` that is not used by the index analysis.
