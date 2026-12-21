@@ -2,6 +2,7 @@
 
 #include <Core/Block.h>
 #include <Core/QueryPlanProtocolDefines.h>
+#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
@@ -155,6 +156,25 @@ TEST_F(JoinStepLogicalInputSides, SideThatContradictsTheHeaderIsRefused)
     {
         (void)deserializeStep(bytes, swapped_headers, *step, current_version);
         FAIL() << "a join input was read with a side that does not have it";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::INCORRECT_DATA);
+    }
+}
+
+TEST_F(JoinStepLogicalInputSides, InputOfAnotherTypeThanItsColumnIsRefused)
+{
+    const auto step = makeStep("l", "r");
+    const auto bytes = serializeStep(*step, current_version);
+    auto string_type = make_intrusive<DataTypeString>();
+    const SharedHeaders headers{
+        step->getInputHeaders().front(),
+        std::make_shared<const Block>(Block{ColumnWithTypeAndName(string_type->createColumn(), string_type, "r")})};
+    try
+    {
+        (void)deserializeStep(bytes, headers, *step, current_version);
+        FAIL() << "a join input was read against a column of another type";
     }
     catch (const Exception & e)
     {

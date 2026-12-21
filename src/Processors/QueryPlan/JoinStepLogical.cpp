@@ -3279,7 +3279,7 @@ static constexpr UInt8 JOIN_LOGICAL_FLAG_DISJUNCTIONS_OPTIMIZATION_APPLIED = 1 <
 
 void JoinStepLogical::serialize(Serialization & ctx) const
 {
-    /// Everything that can refuse the step runs before the first byte.
+    /// The checks of the input bindings run before the first byte.
     expression_actions.checkInputSlots(input_headers);
     checkReaderRecoversInputSlots(expression_actions, input_headers);
     if (ctx.step_version < 2 && headersShareColumnName(*input_headers.front(), *input_headers.back()))
@@ -3422,6 +3422,15 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
                 "Deserializing a join whose two inputs share a column name requires query plan serialization version >= {}",
                 DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES);
         expression_actions = JoinExpressionActions(*left_header, *right_header, std::move(actions_dag));
+    }
+
+    /// The DAG and the headers arrive separately, so nothing else compares the types of an input and of its column.
+    for (const auto & [input, slot] : expression_actions.getInputSlots())
+    {
+        const auto & column = (slot.relation == 0 ? left_header : right_header)->getByPosition(slot.position);
+        if (!input->result_type->equals(*column.type))
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Input {} of a join has type {}, and its column has type {}",
+                input->result_name, input->result_type->getName(), column.type->getName());
     }
 
     auto join_operator = JoinOperator::deserialize(ctx.in, expression_actions, ctx.step_version);

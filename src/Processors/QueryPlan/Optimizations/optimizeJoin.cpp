@@ -844,7 +844,8 @@ void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, Qu
             {
                 bool merge_expression_into_join = query_graph.context->optimization_settings.merge_expression_into_join;
                 auto * expr = typeid_cast<ExpressionStep *>(check->step.get());
-                if (expr && canFlattenThroughExpression(expr->getExpression(), merge_expression_into_join, below_null_supplying))
+                if (expr && readsOnlyHeaderColumns(*expr)
+                    && canFlattenThroughExpression(expr->getExpression(), merge_expression_into_join, below_null_supplying))
                 {
                     check = check->children[0];
                 }
@@ -2078,7 +2079,7 @@ void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node
         query_graph_size_limit = 2;
 
     /// Skip join order optimization when the join graph contains relations with overlapping column
-    /// names, which the `JoinExpressionActions`-based reconstruction does not support. See the comment
+    /// names, which the readers by name of a reconstructed join do not support. See the comment
     /// on `joinGraphHasOverlappingColumnNames`. This generalizes a check over the immediate children to
     /// the whole flattened relation set, so it also covers overlaps that only appear after flattening.
     if (joinGraphHasOverlappingColumnNames(
