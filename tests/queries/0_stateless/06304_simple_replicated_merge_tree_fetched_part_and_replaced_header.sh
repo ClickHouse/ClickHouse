@@ -55,8 +55,11 @@ $CLICKHOUSE_CLIENT -q "
     SYSTEM SYNC REPLICA r3;
 
     SYSTEM DISABLE FAILPOINT $PAUSE;
-    SYSTEM SYNC REPLICA r2;
 "
+
+# The replica finds out that its part is not the part of the common set, and writes an error message about it to the log.
+# It can be done by the query, so the messages of the server are not sent to the client.
+$CLICKHOUSE_CLIENT --send_logs_level fatal -q "SYSTEM SYNC REPLICA r2"
 
 # The second replica registers itself for the part when it has the part of the common set.
 for _ in {1..600}; do

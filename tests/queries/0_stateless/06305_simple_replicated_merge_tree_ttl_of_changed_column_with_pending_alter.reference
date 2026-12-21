@@ -1,0 +1,8 @@
+table TTL	2
+table TTL	2
+table TTL, parts	1
+column TTL	1	100
+column TTL	2	200
+column TTL	1	100
+column TTL	2	200
+column TTL, parts	1

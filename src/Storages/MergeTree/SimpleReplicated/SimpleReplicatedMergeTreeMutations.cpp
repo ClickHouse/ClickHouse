@@ -1502,38 +1502,6 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
     auto metadata_as_of_data_version
         = buildMetadataFromKeeper(metadata_str, columns_str, static_cast<Int32>(alter_version - 1), current_metadata, getContext());
 
-    /// The previous metadata defines how the data of the source parts is read, but not what is removed from the data.
-    /// An `ALTER` that changes a `TTL` (for example, `REMOVE TTL`) can create no mutation, so the previous `TTL` is not
-    /// replaced by anything when the previous metadata is used, and the merge would remove rows by the rule that the table
-    /// does not have anymore. A `TTL` is kept only if the table has the same one now, otherwise it is not applied until
-    /// the mutations are applied to the part and it is merged with the current metadata.
-    auto format_ttl = [](const ASTPtr & ast) { return ast ? ast->formatIgnoringRedundantParentheses() : String{}; };
-
-    if (format_ttl(metadata_as_of_data_version.table_ttl.definition_ast) != format_ttl(current_metadata->table_ttl.definition_ast))
-        metadata_as_of_data_version.table_ttl = TTLTableDescription{};
-
-    const auto current_column_ttls = current_metadata->columns.getColumnTTLs();
-    for (const auto & [column_name, ttl_ast] : metadata_as_of_data_version.columns.getColumnTTLs())
-    {
-        auto current_ttl = current_column_ttls.find(column_name);
-        if (current_ttl != current_column_ttls.end() && format_ttl(current_ttl->second) == format_ttl(ttl_ast))
-            continue;
-
-        metadata_as_of_data_version.columns.modify(column_name, [](ColumnDescription & column) { column.ttl.reset(); });
-        metadata_as_of_data_version.column_ttls_by_name.erase(column_name);
-    }
-
-    /// A merge writes the columns that some of the source parts do not have with their defaults (only a column that no source part has
-    /// and that has no default is not written). An `ALTER` that changes or removes a default creates no mutation, so the previous default
-    /// would be written instead of what the queries read from the parts that do not have the column, and the values that the queries see
-    /// would change. So such a column gets the current default (or no default, if the column does not have it anymore).
-    ///
-    /// It is correct only if the current default gives the same values with the previous metadata: the column and the columns
-    /// of the expression have the same types and (if their values are calculated) the same expressions as now,
-    /// and the expression does not refer to a column that was added later, see `gives_same_values`.
-    /// Otherwise the merge cannot write what the queries read now (for example, the type of the column was widened and the new default
-    /// does not fit into the previous type), and the name of the column is returned in `unfillable_column`: a merge of such parts
-    /// is not assigned until the mutations are applied to them, see `selectAndAssignMerge`.
     auto get_current_name = [&](String name)
     {
         for (const auto & [from, to] : renames_since_previous_metadata)
@@ -1556,8 +1524,9 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
 
     auto format_expression = [](const ASTPtr & ast) { return ast ? ast->formatIgnoringRedundantParentheses() : String{}; };
 
-    /// Whether the expression (with the previous names of the columns) gives the same values with the previous metadata
-    /// as with the current one. Every column that it refers to must be in both of them with the same type: otherwise the column
+    /// Whether an expression of the previous metadata (or an expression of the current one with the previous names of the columns)
+    /// gives the same values with the previous metadata, which the merge uses, as with the current one, which the queries use.
+    /// Every column that it refers to must be in both of them with the same type: otherwise the column
     /// was added later, or its values are read with another type than the queries read them now. And if the values of the column
     /// are calculated (it is an `ALIAS`, or some of the source parts do not have the column), they must be calculated
     /// by the same expression, whose columns are checked in the same way.
@@ -1620,6 +1589,40 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
         return std::ranges::all_of(ast->children, gives_same_values);
     };
 
+    /// The previous metadata defines how the data of the source parts is read, but not what is removed from the data.
+    /// An `ALTER` that changes a `TTL` (for example, `REMOVE TTL`) can create no mutation, so the previous `TTL` is not
+    /// replaced by anything when the previous metadata is used, and the merge would remove rows by the rule that the table
+    /// does not have anymore. And a `TTL` that is the same can give other values with the previous metadata: for example,
+    /// if the type of a column that it refers to was changed, see `gives_same_values`. A `TTL` is kept only if the table has
+    /// the same one now and it gives the same values, otherwise it is not applied until the mutations are applied to the part
+    /// and it is merged with the current metadata.
+    if (format_expression(metadata_as_of_data_version.table_ttl.definition_ast) != format_expression(current_metadata->table_ttl.definition_ast)
+        || (metadata_as_of_data_version.table_ttl.definition_ast && !gives_same_values(metadata_as_of_data_version.table_ttl.definition_ast)))
+        metadata_as_of_data_version.table_ttl = TTLTableDescription{};
+
+    const auto current_column_ttls = current_metadata->columns.getColumnTTLs();
+    for (const auto & [column_name, ttl_ast] : metadata_as_of_data_version.columns.getColumnTTLs())
+    {
+        auto current_ttl = current_column_ttls.find(column_name);
+        if (current_ttl != current_column_ttls.end() && format_expression(current_ttl->second) == format_expression(ttl_ast)
+            && gives_same_values(ttl_ast))
+            continue;
+
+        metadata_as_of_data_version.columns.modify(column_name, [](ColumnDescription & column) { column.ttl.reset(); });
+        metadata_as_of_data_version.column_ttls_by_name.erase(column_name);
+    }
+
+    /// A merge writes the columns that some of the source parts do not have with their defaults (only a column that no source part has
+    /// and that has no default is not written). An `ALTER` that changes or removes a default creates no mutation, so the previous default
+    /// would be written instead of what the queries read from the parts that do not have the column, and the values that the queries see
+    /// would change. So such a column gets the current default (or no default, if the column does not have it anymore).
+    ///
+    /// It is correct only if the current default gives the same values with the previous metadata: the column and the columns
+    /// of the expression have the same types and (if their values are calculated) the same expressions as now,
+    /// and the expression does not refer to a column that was added later, see `gives_same_values`.
+    /// Otherwise the merge cannot write what the queries read now (for example, the type of the column was widened and the new default
+    /// does not fit into the previous type), and the name of the column is returned in `unfillable_column`: a merge of such parts
+    /// is not assigned until the mutations are applied to them, see `selectAndAssignMerge`.
     for (const auto & column : metadata_as_of_data_version.columns.getAllPhysical())
     {
         const size_t num_parts_with_column = static_cast<size_t>(
