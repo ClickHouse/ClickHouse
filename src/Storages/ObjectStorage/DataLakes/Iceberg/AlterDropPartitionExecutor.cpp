@@ -203,29 +203,21 @@ Row parsePartitionTuple(const IAST & value_ast, const DataTypes & partition_type
 }
 
 std::pair<DataTypes, std::vector<UInt64>> resolvePartitionTypes(
-    const Poco::JSON::Object & partition_spec,
-    const Poco::JSON::Object & current_schema,
-    ContextPtr context)
+    const Poco::JSON::Object & partition_spec, const IcebergSchemaProcessor & schema_processor, Int32 schema_id, ContextPtr context)
 {
-    auto partition_fields = partition_spec.getArray(f_fields);
-
+    const auto partition_fields = partition_spec.getArray(f_fields);
+    DataTypes types;
     std::vector<UInt64> truncate_widths;
     for (size_t i = 0; i < partition_fields->size(); ++i)
     {
-        auto field_object = partition_fields->getObject(static_cast<UInt32>(i));
-        auto transform = parseTransformAndArgument(field_object->getValue<String>("transform"));
-        UInt64 width = transform && transform->transform_name == "icebergTruncate" ? transform->argument.value_or(0) : 0;
+        const auto field = partition_fields->getObject(static_cast<UInt32>(i));
+        const auto source = schema_processor.getPartitionSource(schema_id, field->getValue<Int32>(f_source_id));
+        const PartitionTransform transform(field->getValue<String>(f_transform), source, context);
+        types.push_back(transform.transform_type);
+        const UInt64 width = transform.is_truncate ? transform.argument.value_or(0) : 0;
         truncate_widths.push_back(width <= (1ULL << 30) ? width : 0);
     }
-
-    auto schema_fields = current_schema.getArray(f_fields);
-
-    if (!schema_fields || schema_fields->size() == 0)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS, "Could not find key '{}' in schema {} or fields is empty", f_fields, current_schema.getValue<Int32>(f_schema_id));
-
-    ChunkPartitioner partitioner(partition_fields, schema_fields, context);
-    return {partitioner.getTransformResultTypes(), std::move(truncate_widths)};
+    return {std::move(types), std::move(truncate_widths)};
 }
 
 }
@@ -379,7 +371,8 @@ std::optional<AlterDropPartitionExecutor::SnapshotState> AlterDropPartitionExecu
             state.schema_id,
             state.table_state.metadata_file_path);
 
-    std::tie(state.partition_types, state.truncate_widths) = resolvePartitionTypes(*state.partition_spec, *current_schema, context);
+    std::tie(state.partition_types, state.truncate_widths)
+        = resolvePartitionTypes(*state.partition_spec, *components.schema_processor, state.schema_id, context);
 
     if (state.partition_types.size() != state.partition_columns.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Partitions types count doesn't match with number of partition columns");

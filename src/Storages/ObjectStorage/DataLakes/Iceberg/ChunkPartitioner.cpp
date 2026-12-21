@@ -29,65 +29,47 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
-    extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
 }
 
-namespace
+Iceberg::PartitionTransform::PartitionTransform(
+    const String & transform, const IcebergSchemaProcessor::PartitionSource & source, ContextPtr context)
 {
+    const auto parsed = parseTransformAndArgument(transform);
+    if (!parsed)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown transform {}", transform);
 
-bool isTruncateOfInt(const String & transform_function_name, const String & source_iceberg_type)
-{
-    return transform_function_name == "icebergTruncate" && source_iceberg_type == "int";
-}
+    function = FunctionFactory::instance().get(parsed->transform_name, context);
+    argument = parsed->argument;
+    is_truncate = parsed->transform_name == "icebergTruncate";
 
-/// `truncate[W]` keeps the Iceberg type of its source, while `icebergTruncate` widens `Int32` to `Int64`.
-DataTypePtr icebergPartitionFieldType(
-    const String & transform_function_name, const DataTypePtr & transform_result_type, const String & source_iceberg_type)
-{
-    if (!isTruncateOfInt(transform_function_name, source_iceberg_type))
-        return transform_result_type;
+    ColumnsWithTypeAndName arguments;
+    if (argument)
+        arguments.emplace_back(nullptr, make_intrusive<DataTypeUInt64>(), "");
+    arguments.emplace_back(nullptr, source.type, "");
+    transform_type = function->getReturnType(arguments);
+    result_type = transform_type;
 
-    DataTypePtr field_type = make_intrusive<DataTypeInt32>();
-    return transform_result_type->isNullable() ? makeNullable(field_type) : field_type;
-}
-
+    /// `truncate[W]` keeps the Iceberg type of its source, while `icebergTruncate` widens `Int32` to `Int64`.
+    if (is_truncate && source.iceberg_type == "int")
+    {
+        result_type = make_intrusive<DataTypeInt32>();
+        if (transform_type->isNullable())
+            result_type = makeNullable(result_type);
+    }
 }
 
 ChunkPartitioner::ChunkPartitioner(
     Poco::JSON::Array::Ptr partition_specification, Poco::JSON::Array::Ptr schema_fields, ContextPtr context, SharedHeader sample_block)
-    : sources(Iceberg::IcebergSchemaProcessor::resolvePartitionSources(schema_fields, partition_specification, sample_block.get()))
+    : sources(Iceberg::IcebergSchemaProcessor::resolvePartitionColumns(schema_fields, partition_specification, *sample_block))
     , max_partitions_count(context->getSettingsRef()[Setting::iceberg_insert_max_partitions])
 {
-    for (size_t i = 0; i != partition_specification->size(); ++i)
+    for (UInt32 i = 0; i < partition_specification->size(); ++i)
     {
-        auto partition_specification_field = partition_specification->getObject(static_cast<UInt32>(i));
-
-        auto transform_name = partition_specification_field->getValue<String>("transform");
-        transform_name = Poco::toLower(transform_name);
-
-        auto & factory = FunctionFactory::instance();
-
-        auto transform_and_argument = Iceberg::parseTransformAndArgument(transform_name);
-        if (!transform_and_argument)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown transform {}", transform_name);
-
-        auto function = factory.get(transform_and_argument->transform_name, context);
-
-        ColumnsWithTypeAndName columns_for_function;
-        if (transform_and_argument->argument)
-            columns_for_function.push_back(ColumnWithTypeAndName(nullptr, make_intrusive<DataTypeUInt64>(), ""));
-
-        columns_for_function.emplace_back(nullptr, sources[i].type, "");
-        const auto & source_iceberg_type = sources[i].iceberg_type;
-
-        auto transform_result_type = function->getReturnType(columns_for_function);
-        transform_result_data_types.push_back(transform_result_type);
-        result_data_types.push_back(icebergPartitionFieldType(transform_and_argument->transform_name, transform_result_type, source_iceberg_type));
-        is_truncate_of_int.push_back(isTruncateOfInt(transform_and_argument->transform_name, source_iceberg_type));
-        functions.push_back(function);
-        function_params.push_back(transform_and_argument->argument);
-        partition_field_names.push_back(partition_specification_field->getValue<String>(Iceberg::f_name));
+        const auto field = partition_specification->getObject(i);
+        const auto & transform = transforms.emplace_back(field->getValue<String>(Iceberg::f_transform), sources[i], context);
+        result_data_types.push_back(transform.result_type);
+        partition_field_names.push_back(field->getValue<String>(Iceberg::f_name));
     }
 }
 
@@ -109,37 +91,33 @@ ChunkPartitioner::partitionChunk(const Chunk & chunk)
 
     ColumnRawPtrs raw_columns;
     Columns functions_columns;
-    for (size_t transform_ind = 0; transform_ind < functions.size(); ++transform_ind)
+    for (size_t transform_ind = 0; transform_ind < transforms.size(); ++transform_ind)
     {
+        const auto & transform = transforms[transform_ind];
+        const auto & source = sources[transform_ind];
         /// The final cast equals Java's 32-bit `v - (((v % W) + W) % W)` only while `2W - 1` fits in `int`.
-        if (is_truncate_of_int[transform_ind] && function_params[transform_ind].value_or(0) > (1ULL << 30))
+        if (transform.is_truncate && source.iceberg_type == "int" && transform.argument.value_or(0) > (1ULL << 30))
             throw Exception(
                 ErrorCodes::NOT_IMPLEMENTED,
                 "Writing an Iceberg `truncate[{}]` partition of the `int` column {} is not supported for widths above 2^30: "
                 "Iceberg implementations compute different values for them",
-                *function_params[transform_ind],
+                *transform.argument,
                 partition_field_names[transform_ind]);
 
         ColumnsWithTypeAndName arguments;
-        if (function_params[transform_ind].has_value())
+        if (transform.argument.has_value())
         {
             auto type = make_intrusive<DataTypeUInt64>();
             auto column_value = ColumnUInt64::create();
-            column_value->insert(*function_params[transform_ind]);
+            column_value->insert(*transform.argument);
             auto const_column = ColumnConst::create(std::move(column_value), chunk.getNumRows());
             arguments.push_back(ColumnWithTypeAndName(const_column->clone(), type, "#"));
         }
-        const auto & source = sources[transform_ind];
-        if (!source.column_position)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot partition an Iceberg chunk without a physical header");
-        arguments.emplace_back(chunk.getColumns().at(*source.column_position), source.type, partition_field_names[transform_ind]);
-        const auto & transform_result_type = transform_result_data_types[transform_ind];
-        const auto & partition_field_type = result_data_types[transform_ind];
-        auto result
-            = functions[transform_ind]->build(arguments)->execute(arguments, transform_result_type, chunk.getNumRows(), false);
+        arguments.emplace_back(chunk.getColumns().at(source.column_position), source.type, partition_field_names[transform_ind]);
+        auto result = transform.function->build(arguments)->execute(arguments, transform.transform_type, chunk.getNumRows(), false);
         /// A wrapping cast: it stores the 32-bit value Iceberg Java and iceberg-rust compute for an `int` near -2147483648.
-        if (!transform_result_type->equals(*partition_field_type))
-            result = castColumn(ColumnWithTypeAndName(result, transform_result_type, ""), partition_field_type);
+        if (!transform.transform_type->equals(*transform.result_type))
+            result = castColumn(ColumnWithTypeAndName(result, transform.transform_type, ""), transform.result_type);
         functions_columns.push_back(result);
         raw_columns.push_back(result.get());
     }

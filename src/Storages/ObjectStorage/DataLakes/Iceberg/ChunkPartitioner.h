@@ -17,15 +17,32 @@ namespace DB
 
 #if USE_AVRO
 
+namespace Iceberg
+{
+
+/// The SQL transform and its Iceberg result type can be resolved without a physical chunk.
+struct PartitionTransform
+{
+    PartitionTransform(const String & transform, const IcebergSchemaProcessor::PartitionSource & source, ContextPtr context);
+
+    FunctionOverloadResolverPtr function;
+    std::optional<size_t> argument;
+    bool is_truncate;
+    /// Older ClickHouse versions stored the SQL result of `truncate` on an `int` as a `long`.
+    DataTypePtr transform_type;
+    DataTypePtr result_type;
+};
+
+}
+
 class ChunkPartitioner
 {
 public:
-    /// Without a physical header only the partition transform types are resolved.
     explicit ChunkPartitioner(
         Poco::JSON::Array::Ptr partition_specification,
         Poco::JSON::Array::Ptr schema_fields,
         ContextPtr context,
-        SharedHeader sample_block = nullptr);
+        SharedHeader sample_block);
 
     using PartitionKey = Row;
     struct PartitionKeyHasher
@@ -43,17 +60,11 @@ public:
     /// Types of the keys `partitionChunk` returns: Iceberg `int` for `truncate[W]` of an `int` column, else the transform function's type.
     [[nodiscard]] const DataTypes & getResultTypes() const { return result_data_types; }
 
-    /// Types of the transform functions. They also hold the `long` keys older ClickHouse versions recorded for `int` columns.
-    [[nodiscard]] const DataTypes & getTransformResultTypes() const { return transform_result_data_types; }
-
 private:
-    VectorWithMemoryTracking<Iceberg::IcebergSchemaProcessor::PartitionSource> sources;
-    std::vector<FunctionOverloadResolverPtr> functions;
-    std::vector<std::optional<size_t>> function_params;
+    VectorWithMemoryTracking<Iceberg::IcebergSchemaProcessor::PartitionColumn> sources;
+    VectorWithMemoryTracking<Iceberg::PartitionTransform> transforms;
     std::vector<String> partition_field_names;
     DataTypes result_data_types;
-    DataTypes transform_result_data_types;
-    std::vector<bool> is_truncate_of_int;
 
     size_t max_partitions_count;
 };

@@ -20,6 +20,7 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/ObjectStorage/DataLakes/Common/AvroForIcebergDeserializer.h>
 #include <Storages/ObjectStorage/DataLakes/Common/Common.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ChunkPartitioner.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Compaction.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/DataManifestsRewriter.h>
@@ -914,6 +915,7 @@ void checkIfIcebergHistorySupported(const IcebergHistory & history)
 
 static bool writeMetadataFiles(
     Plan & plan,
+    const ManifestPartitioning & partitioning,
     const IcebergPathResolver & path_resolver,
     ObjectStoragePtr object_storage,
     ContextPtr context,
@@ -934,18 +936,6 @@ static bool writeMetadataFiles(
         if (plan.initial_metadata_object->has(key))
             metadata_object->set(key, plan.initial_metadata_object->get(key));
     metadata_object->set(Iceberg::f_last_column_id, getLastAssignedFieldId(metadata_object));
-
-    auto current_schema_id = metadata_object->getValue<Int64>(Iceberg::f_current_schema_id);
-    Poco::JSON::Object::Ptr current_schema;
-    auto schemas = metadata_object->getArray(Iceberg::f_schemas);
-    for (size_t i = 0; i < schemas->size(); ++i)
-    {
-        if (schemas->getObject(static_cast<UInt32>(i))->getValue<Int32>(Iceberg::f_schema_id) == current_schema_id)
-        {
-            current_schema = schemas->getObject(static_cast<UInt32>(i));
-            break;
-        }
-    }
 
     MetadataGenerator metadata_generator(metadata_object, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]);
     std::vector<MetadataGenerator::NextMetadataResult> new_snapshots;
@@ -999,36 +989,12 @@ static bool writeMetadataFiles(
         snapshot_id_to_snapshot[history_record.snapshot_id] = new_snapshot.snapshot;
     }
 
-    Poco::JSON::Object::Ptr initial_metadata_object = plan.initial_metadata_object;
     std::unordered_map<Iceberg::IcebergPathFromMetadata, Iceberg::IcebergPathFromMetadata> manifest_file_renamings;
     /// Per rewritten manifest: its manifest-list entry in the snapshot that added it, with the actual file/row counts of its
     /// content so that metadata row counts stay exact after compaction.
     std::unordered_map<Iceberg::IcebergPathFromMetadata, Iceberg::ManifestListEntry> rewritten_manifests;
 
     {
-        auto partition_spec_id = initial_metadata_object->getValue<Int32>(f_default_spec_id);
-        auto partitions_specs = initial_metadata_object->getArray(f_partition_specs);
-        Poco::JSON::Object::Ptr partititon_spec;
-
-        for (size_t i = 0; i < partitions_specs->size(); ++i)
-        {
-            auto current_partition_spec = partitions_specs->getObject(static_cast<UInt32>(i));
-            if (current_partition_spec->getValue<Int64>(Iceberg::f_spec_id) == partition_spec_id)
-            {
-                partititon_spec = current_partition_spec;
-                break;
-            }
-        }
-
-        std::vector<String> partition_columns;
-        auto fields_from_partition_spec = partititon_spec->getArray(f_fields);
-        for (UInt32 i = 0; i < fields_from_partition_spec->size(); ++i)
-        {
-            partition_columns.push_back(fields_from_partition_spec->getObject(i)->getValue<String>(f_name));
-        }
-        const auto partition_types
-            = ChunkPartitioner(fields_from_partition_spec, current_schema->getArray(Iceberg::f_fields), context).getResultTypes();
-
         for (const auto & data_manifest : plan.data_manifests)
         {
             if (data_manifest.entries.empty())
@@ -1058,11 +1024,10 @@ static bool writeMetadataFiles(
             Iceberg::Manifest manifest(
                 patched_path,
                 Iceberg::FileContentType::DATA,
-                Iceberg::ManifestPartitioning{
-                    .spec_id = partition_spec_id, .spec = partititon_spec, .columns = partition_columns, .types = partition_types},
+                partitioning,
                 write_format,
                 sample_block_,
-                /*with_partition_summary=*/ !partition_types.empty());
+                /*with_partition_summary=*/ !partitioning.types.empty());
 
             /// The manifest's original lineage, taken from the source manifest-list entry: the
             /// snapshot that actually added the manifest may already be expired from table
@@ -1374,17 +1339,9 @@ void compactIcebergTable(
     if (plan.need_optimize)
     {
         /// Every data file is rewritten under the default partition spec, so its partition tuple must have that spec's arity.
-        const auto default_spec_id = plan.initial_metadata_object->getValue<Int32>(Iceberg::f_default_spec_id);
-        Poco::JSON::Array::Ptr default_spec_fields;
-        if (const auto partition_specs = plan.initial_metadata_object->getArray(Iceberg::f_partition_specs))
-            for (UInt32 i = 0; i < partition_specs->size(); ++i)
-                if (partition_specs->getObject(i)->getValue<Int32>(Iceberg::f_spec_id) == default_spec_id)
-                    default_spec_fields = partition_specs->getObject(i)->getArray(Iceberg::f_fields);
-        if (!default_spec_fields)
-            throw Exception(
-                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-                "Iceberg table metadata has no partition spec with the default spec id {}",
-                default_spec_id);
+        const auto default_spec = getDefaultPartitionSpec(plan.initial_metadata_object);
+        const auto default_spec_id = default_spec->getValue<Int32>(f_spec_id);
+        const auto default_spec_fields = default_spec->getArray(f_fields);
         for (size_t i = 0; i < plan.partitions.size(); ++i)
         {
             const auto tuple_size = plan.partition_encoder.getPartitionValue(i).size();
@@ -1425,6 +1382,12 @@ void compactIcebergTable(
                         default_spec_id);
             }
         }
+        /// Bind the latest partition sources before rewriting any files. Another table may have
+        /// renamed a source since this table's physical header was loaded.
+        const ChunkPartitioner partitioner(default_spec_fields, plan.current_schema_fields, context_, sample_block_);
+        const ManifestPartitioning partitioning{
+            .spec_id = default_spec_id, .spec = default_spec, .columns = partitioner.getPartitionFieldNames(), .types = partitioner.getResultTypes()};
+
         std::optional<IcebergColumnSketches> column_sketches;
         if (shouldWriteIcebergTableStatisticsNdv(context_, /*catalog=*/ nullptr))
             column_sketches.emplace(*sample_block_, plan.current_schema_fields);
@@ -1441,6 +1404,7 @@ void compactIcebergTable(
             column_sketches ? &*column_sketches : nullptr);
         if (writeMetadataFiles(
                 plan,
+                partitioning,
                 persistent_table_components.path_resolver,
                 object_storage_,
                 context_,

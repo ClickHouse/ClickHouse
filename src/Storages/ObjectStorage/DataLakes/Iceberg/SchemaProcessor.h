@@ -147,18 +147,28 @@ public:
     NameAndTypePair getFieldCharacteristics(Int32 schema_version, Int32 source_id) const;
     std::optional<NameAndTypePair> tryGetFieldCharacteristics(Int32 schema_version, Int32 source_id) const;
 
-    /// A partition source in spec order. Physical positions are only needed when partitioning chunks.
     struct PartitionSource
     {
         DataTypePtr type;
+        /// Registered complex fields have no primitive type name for manifest rewriting.
         String iceberg_type;
-        std::optional<size_t> column_position;
     };
-    static VectorWithMemoryTracking<PartitionSource> resolvePartitionSources(
-        const Poco::JSON::Array::Ptr & schema_fields, const Poco::JSON::Array::Ptr & spec_fields, const Block * header);
+
+    /// Metadata uses the registered ClickHouse type, including the table's time zone for `timestamptz`.
+    std::optional<PartitionSource> tryGetPartitionSource(Int32 schema_id, Int32 source_id) const;
+    PartitionSource getPartitionSource(Int32 schema_id, Int32 source_id) const;
+
+    struct PartitionColumn : PartitionSource
+    {
+        size_t column_position;
+    };
+
+    /// Bind the spec to the physical columns of an incoming chunk.
+    static VectorWithMemoryTracking<PartitionColumn> resolvePartitionColumns(
+        const Poco::JSON::Array::Ptr & schema_fields, const Poco::JSON::Array::Ptr & spec_fields, const Block & header);
 
     /// Prefer the data file schema, then the current schema, then any schema defining all source IDs.
-    Poco::JSON::Object::Ptr findSchemaForPartitionSpec(
+    std::optional<Int32> findSchemaForPartitionSpec(
         const Poco::JSON::Array::Ptr & schemas, Int32 files_schema_id, Int32 current_id, const std::vector<Int32> & source_ids) const;
 
     std::optional<Int32> tryGetColumnIDByName(Int32 schema_id, const std::string & name) const;

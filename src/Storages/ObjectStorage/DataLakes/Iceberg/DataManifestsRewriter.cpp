@@ -593,55 +593,18 @@ const DataManifestsRewriter::ResolvedPartitionSpec & DataManifestsRewriter::reso
             ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "No Iceberg schema defines all source columns referenced by partition spec {}", spec_id);
     }
 
-    auto schema_fields = schema_for_spec->getArray(f_fields);
-
-    /// Only rewrite manifests for supported top-level primitive sources.
-    std::vector<String> source_types;
-    for (Int32 source_id : source_ids)
+    /// Check every source before instantiating any transform. Unsupported manifests stay unchanged.
+    const auto & schema_processor = *persistent_table_components.schema_processor;
+    VectorWithMemoryTracking<IcebergSchemaProcessor::PartitionSource> sources;
+    for (size_t i = 0; i < source_ids.size(); ++i)
     {
-        Poco::JSON::Object::Ptr source_field;
-        for (UInt32 j = 0; j < schema_fields->size(); ++j)
-        {
-            if (schema_fields->getObject(j)->getValue<Int32>(f_id) == source_id)
-            {
-                source_field = schema_fields->getObject(j);
-                break;
-            }
-        }
-        if (!source_field || source_field->isObject(f_type))
+        auto source = schema_processor.tryGetPartitionSource(*schema_for_spec, source_ids[i]);
+        if (!source || source->iceberg_type.empty() || !canInstantiatePartitionTransform(transforms[i], source->iceberg_type))
         {
             resolved.is_supported = false;
             return resolved_specs.emplace(std::make_pair(spec_id, files_schema_id), std::move(resolved)).first->second;
         }
-        source_types.push_back(source_field->getValue<String>(f_type));
-    }
-
-    /// `ChunkPartitioner` instantiates the transform functions too.
-    for (size_t i = 0; i < source_types.size(); ++i)
-    {
-        if (!canInstantiatePartitionTransform(transforms[i], source_types[i]))
-        {
-            resolved.is_supported = false;
-            return resolved_specs.emplace(std::make_pair(spec_id, files_schema_id), std::move(resolved)).first->second;
-        }
-    }
-
-    ChunkPartitioner partitioner(spec_fields, schema_fields, context);
-    DataTypes partitioner_types = partitioner.getResultTypes();
-
-    /// `truncate` of a column promoted from `int` to `long` is a `long`, the type in the current schema, as in
-    /// `PartitionSpecResolver`: its keys recorded by older ClickHouse versions may not fit an `int`.
-    for (size_t i = 0; i < partitioner_types.size(); ++i)
-    {
-        if (source_types[i] != "int" || !Poco::toLower(transforms[i]).starts_with("truncate"))
-            continue;
-        const auto current_source
-            = persistent_table_components.schema_processor->tryGetFieldCharacteristics(current_schema_id, source_ids[i]);
-        if (current_source && WhichDataType(removeNullable(current_source->type)).isInt64())
-        {
-            partitioner_types[i] = partitioner.getTransformResultTypes()[i];
-            source_types[i] = "long";
-        }
+        sources.push_back(std::move(*source));
     }
 
     /// The return types of the transform functions are not the Iceberg partition types: e.g. `icebergBucket` returns
@@ -649,9 +612,23 @@ const DataManifestsRewriter::ResolvedPartitionSpec & DataManifestsRewriter::reso
     /// which `getAvroType` declares as `string`. The manifest schema and the bounds of the manifest-list partition
     /// summary must keep the physical types the Iceberg spec defines for the partition type, so the partition types are
     /// derived from the Iceberg types, and a spec whose partition values cannot be written that way is not rewritten.
-    for (size_t i = 0; i < partitioner_types.size(); ++i)
+    for (size_t i = 0; i < sources.size(); ++i)
     {
-        auto partition_type = getManifestPartitionType(partitioner_types[i], transforms[i], source_types[i]);
+        const PartitionTransform transform(transforms[i], sources[i], context);
+        auto & source_type = sources[i].iceberg_type;
+        auto result_type = transform.result_type;
+        /// Older ClickHouse versions may have stored keys outside the `int` range before promotion to `long`.
+        if (source_type == "int" && transform.is_truncate)
+        {
+            const auto current_source = schema_processor.tryGetFieldCharacteristics(current_schema_id, source_ids[i]);
+            if (current_source && WhichDataType(removeNullable(current_source->type)).isInt64())
+            {
+                result_type = transform.transform_type;
+                source_type = "long";
+            }
+        }
+
+        auto partition_type = getManifestPartitionType(result_type, transforms[i], source_type);
         if (!partition_type)
         {
             LOG_DEBUG(
@@ -660,8 +637,8 @@ const DataManifestsRewriter::ResolvedPartitionSpec & DataManifestsRewriter::reso
                 spec_id,
                 resolved.partition_columns[i],
                 transforms[i],
-                source_types[i],
-                partitioner_types[i]->getName());
+                source_type,
+                result_type->getName());
             resolved.is_supported = false;
             resolved.partition_types.clear();
             break;
@@ -705,23 +682,20 @@ bool DataManifestsRewriter::canInstantiatePartitionSpec(Int32 spec_id) const
         bool source_found = false;
         for (UInt32 j = 0; j < schemas->size(); ++j)
         {
-            auto schema_fields = schemas->getObject(j)->getArray(f_fields);
-            for (UInt32 k = 0; k < schema_fields->size(); ++k)
+            const auto schema_id = schemas->getObject(j)->getValue<Int32>(f_schema_id);
+            const auto source = persistent_table_components.schema_processor->tryGetPartitionSource(schema_id, source_id);
+            if (!source || source->iceberg_type.empty())
+                continue;
+            source_found = true;
+            if (!canInstantiatePartitionTransform(transform, source->iceberg_type))
             {
-                auto schema_field = schema_fields->getObject(k);
-                if (schema_field->getValue<Int32>(f_id) != source_id || schema_field->isObject(f_type))
-                    continue;
-                source_found = true;
-                if (!canInstantiatePartitionTransform(transform, schema_field->getValue<String>(f_type)))
-                {
-                    LOG_DEBUG(
-                        log,
-                        "Iceberg data manifests of partition spec {} are not rewritten: transform {} of a source column of type {} is not supported",
-                        spec_id,
-                        transform,
-                        schema_field->getValue<String>(f_type));
-                    return false;
-                }
+                LOG_DEBUG(
+                    log,
+                    "Iceberg data manifests of partition spec {} are not rewritten: transform {} of a source column of type {} is not supported",
+                    spec_id,
+                    transform,
+                    source->iceberg_type);
+                return false;
             }
         }
         if (!source_found)
