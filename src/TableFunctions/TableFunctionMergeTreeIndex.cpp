@@ -17,8 +17,7 @@
 #include <Common/escapeForFileName.h>
 
 #include <algorithm>
-
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 
 namespace DB
 {
@@ -130,7 +129,7 @@ void TableFunctionMergeTreeIndex::parseArguments(const ASTPtr & ast_function, Co
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Unexpected arguments '{}' for table function '{}'",
-                fmt::join(params | boost::adaptors::map_keys, ","), getName());
+                fmt::join(params | std::views::keys, ","), getName());
         }
     }
 
