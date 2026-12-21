@@ -31,7 +31,6 @@
 #include <algorithm>
 #include <cstring>
 #include <random>
-#include <sstream>
 
 
 namespace DB
@@ -102,13 +101,14 @@ UInt64 parseNumber(std::string_view token, std::string_view what)
 /// buffered messages, so a long one, e.g. of a header-only message from a hostile server, is cut.
 constexpr size_t MAX_STATUS_DESCRIPTION_SIZE = 256;
 
-/// `NATS/1.0 408 Request Timeout` is the first line of the headers of a status message.
+/// `NATS/1.0 408 Request Timeout` is the first line of the headers of a status message. The server forwards the headers
+/// of a published message as they are, so headers in another format are not an error: such a message has no status.
 void parseStatus(std::string_view headers, Message & message)
 {
     const auto end_of_line = headers.find("\r\n");
     std::string_view line = headers.substr(0, end_of_line);
     if (!line.starts_with("NATS/1.0"))
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid headers of a NATS message");
+        return;
     line.remove_prefix(8);
     auto tokens = splitTokens(line);
     if (tokens.empty())
@@ -566,9 +566,7 @@ void Connection::handshake(const ServerAddress & server)
         connect.set("pass", String(std::string_view(authentication.password)));
     }
 
-    std::ostringstream connect_json; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    connect.stringify(connect_json);
-    writeLine("CONNECT " + connect_json.str());
+    writeLine("CONNECT " + connect.stringify());
     writeLine("PING");
     flushOutput();
 
@@ -726,10 +724,10 @@ void Connection::flushOutput()
             continue;
         }
 
-        /// Would block. TLS may need to read before it can write (renegotiation).
+        /// Would block. TLS may need to read before it can write (renegotiation); a plain socket returns -1 for `EAGAIN`.
         int mode = Poco::Net::Socket::SELECT_WRITE;
 #if USE_SSL
-        if (rc == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_READ)
+        if (socket->secure() && rc == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_READ)
             mode = Poco::Net::Socket::SELECT_READ;
 #endif
         const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now()).count();
