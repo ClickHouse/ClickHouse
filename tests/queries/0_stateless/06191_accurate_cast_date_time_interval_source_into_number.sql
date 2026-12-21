@@ -47,6 +47,15 @@ SELECT materialize(CAST(tuple([toUInt16(257)]), 'Nullable(Tuple(Array(UInt16)))'
 SELECT materialize([CAST(tuple(toUInt16(257)), 'Nullable(Tuple(UInt16))')]) IN (SELECT [CAST(tuple(toUInt8(1)), 'Nullable(Tuple(UInt8))')]), materialize([CAST(NULL, 'Nullable(Tuple(UInt16))')]) IN (SELECT [tuple(toUInt8(1))]), materialize([CAST(NULL, 'Nullable(Tuple(UInt16))')]) IN (SELECT [CAST(NULL, 'Nullable(Tuple(UInt8))')]);
 SELECT materialize([tuple([toUInt16(257)])]) IN (SELECT [CAST(tuple([toUInt8(1)]), 'Nullable(Tuple(Array(UInt8)))')]), materialize([tuple([toUInt16(1)])]) IN (SELECT [CAST(tuple([toUInt8(1)]), 'Nullable(Tuple(Array(UInt8)))')]);
 SELECT materialize(map('k', CAST([toUInt16(257)], 'Variant(Array(UInt16), String)'))) IN (SELECT map('k', [toUInt8(1)])), materialize(map('k', CAST([toUInt16(1)], 'Variant(Array(UInt16), String)'))) IN (SELECT map('k', [toUInt8(1)]));
+-- A NULL of a `Variant` fits a `Nullable` element, and the nested value of a NULL row is not converted.
+SELECT materialize([CAST(NULL, 'Variant(Tuple(Array(UInt8)), String)')]) IN (SELECT [CAST(NULL, 'Nullable(Tuple(Array(UInt8)))')]), materialize([CAST(NULL, 'Variant(Tuple(Array(UInt8)), String)')]) NOT IN (SELECT [CAST(NULL, 'Nullable(Tuple(Array(UInt8)))')]), materialize(map('k', CAST(NULL, 'Variant(Tuple(Array(UInt8)), String)'))) IN (SELECT map('k', CAST(NULL, 'Nullable(Tuple(Array(UInt8)))')));
+DROP TABLE IF EXISTS t_nullable_enum;
+CREATE TABLE t_nullable_enum (a Array(Nullable(Tuple(Enum8('a' = 1), Array(UInt16)))), m Map(String, Nullable(Tuple(Enum8('a' = 1), Array(UInt16)))), n Nullable(Tuple(Enum8('a' = 1), Array(UInt16)))) ENGINE = Memory;
+INSERT INTO t_nullable_enum VALUES ([NULL], map('k', NULL), NULL), ([NULL, ('a', [1])], map('k', ('a', [1])), ('a', [1])), ([NULL, ('a', [257])], map('k', ('a', [257])), ('a', [257]));
+SELECT a, a IN (SELECT CAST([NULL], 'Array(Nullable(Tuple(String, Array(UInt8))))') UNION ALL SELECT CAST([NULL, ('a', [1])], 'Array(Nullable(Tuple(String, Array(UInt8))))')), a NOT IN (SELECT CAST([NULL], 'Array(Nullable(Tuple(String, Array(UInt8))))')) FROM t_nullable_enum ORDER BY length(a), toString(a);
+SELECT m, m IN (SELECT map('k', CAST(NULL, 'Nullable(Tuple(String, Array(UInt8)))')) UNION ALL SELECT map('k', CAST(('a', [1]), 'Nullable(Tuple(String, Array(UInt8)))'))) FROM t_nullable_enum ORDER BY toString(m);
+SELECT n, n IN (SELECT CAST(NULL, 'Nullable(Tuple(String, Array(UInt8)))') UNION ALL SELECT CAST(('a', [1]), 'Nullable(Tuple(String, Array(UInt8)))')) FROM t_nullable_enum ORDER BY toString(n) SETTINGS transform_null_in = 1;
+DROP TABLE t_nullable_enum;
 
 -- Float targets keep the plain conversion, so the index keeps the granule that `IN` matches.
 DROP TABLE IF EXISTS t_float_key;

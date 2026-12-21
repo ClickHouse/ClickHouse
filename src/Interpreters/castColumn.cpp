@@ -145,26 +145,39 @@ static ColumnPtr getAccurateCastFailureMapImpl(
     const bool null_fails = inside_composite && !canContainNull(*to_type);
     if ((from_type->isNullable() || to_type->isNullable()) && !canBeAccurateCastOrNullTarget(to_type))
     {
+        /// The NULLs of a source that is not `Nullable`, like those of a `Variant`, fit the nullable target.
         if (!from_type->isNullable())
-            return getAccurateCastFailureMapImpl({column, from_type, arg.name}, removeNullable(to_type), cache, inside_composite);
+            return getAccurateCastFailureMapImpl({column, from_type, arg.name}, removeNullable(to_type), cache, false);
 
         const auto & nullable = assert_cast<const ColumnNullable &>(*column);
-        ColumnPtr failures = getAccurateCastFailureMapImpl(
-            {nullable.getNestedColumnPtr(), removeNullable(from_type), arg.name}, removeNullable(to_type), cache, inside_composite);
+        const DataTypePtr nested_type = removeNullable(from_type);
         const ColumnPtr null_map = nullable.tryGetNullMapColumnPtr();
-        if (!null_map)
-            return failures;
-        if (null_fails)
-            return mergeNullMaps(std::move(failures), null_map);
-        if (!failures)
-            return {};
+        const size_t rows = column->size();
+        const size_t null_rows = null_map ? countBytesInFilter(assert_cast<const ColumnUInt8 &>(*null_map).getData()) : 0;
+        if (null_rows == 0)
+            return getAccurateCastFailureMapImpl(
+                {nullable.getNestedColumnPtr(), nested_type, arg.name}, removeNullable(to_type), cache, inside_composite);
 
-        auto result = IColumn::mutate(std::move(failures));
-        auto & rows = assert_cast<ColumnUInt8 &>(*result).getData();
-        const auto & nulls = assert_cast<const ColumnUInt8 &>(*null_map).getData();
-        for (size_t row = 0; row < rows.size(); ++row)
-            rows[row] &= !nulls[row];
-        return result;
+        /// The nested value of a NULL row may be no value of its type, like the element 0 of an `Enum`, so it is not converted.
+        ColumnPtr failures;
+        if (null_rows != rows)
+        {
+            const auto & nulls = assert_cast<const ColumnUInt8 &>(*null_map).getData();
+            IColumn::Filter not_null(rows);
+            for (size_t row = 0; row < rows; ++row)
+                not_null[row] = !nulls[row];
+
+            const ColumnPtr not_null_values = nullable.getNestedColumn().filter(not_null, rows - null_rows);
+            failures = getAccurateCastFailureMapImpl(
+                {not_null_values, nested_type, arg.name}, removeNullable(to_type), cache, inside_composite);
+            if (failures)
+            {
+                auto expanded = IColumn::mutate(std::move(failures));
+                expanded->expand(not_null, false);
+                failures = std::move(expanded);
+            }
+        }
+        return null_fails ? mergeNullMaps(std::move(failures), null_map) : failures;
     }
 
     /// A `Variant` converts each alternative on its own, and each row takes the result of its active alternative.
