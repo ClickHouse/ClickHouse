@@ -192,10 +192,10 @@ protected:
     UInt32 scale;
 };
 
-/// Specialization of enable_endian_serialize for ColumnDecimal
+/// Specialization of HasEndianSerialization for ColumnDecimal
 /// Only multi-byte types require endian conversion
 template <is_decimal T>
-struct enable_endian_serialize<ColumnDecimal<T>> : std::bool_constant<(sizeof(T) > 1)> {};
+struct HasEndianSerialization<ColumnDecimal<T>> : std::bool_constant<(sizeof(T) > 1)> {};
 
 template <class TCol>
 concept is_col_over_big_decimal = std::is_same_v<TCol, ColumnDecimal<typename TCol::ValueType>>
