@@ -96,10 +96,12 @@ protected:
     void tryCreateMetadataSymlink();
     void tryRemoveMetadataSymlink();
 
-    /// Checks that the tables can get `new_name` as the database name and returns their names.
-    /// `exchanged_database` is the database that takes the old name, if any. Its mutex must be held too.
-    Strings checkTablesCanBeRenamedUnlocked(
-        ContextPtr query_context, const String & new_name, const DatabaseAtomic * exchanged_database) const TSA_REQUIRES(mutex);
+    /// Checks that the tables can get `new_database_name` as the database name. `exchanged_table_names` are
+    /// the sorted names of the tables that take the old database name in `EXCHANGE DATABASES`.
+    void checkTablesBeforeRenamingDatabaseUnlocked(
+        ContextPtr query_context, const String & new_database_name, const Strings & exchanged_table_names = {}) const TSA_REQUIRES(mutex);
+    /// The names of the tables in sorted order.
+    Strings getTableNamesUnlocked() const TSA_REQUIRES(mutex);
     void renameInMemoryUnlocked(const String & new_name) TSA_REQUIRES(mutex);
 
     virtual bool allowMoveTableToOtherDatabaseEngine(IDatabase & /*to_database*/) const { return false; }

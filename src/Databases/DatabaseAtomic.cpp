@@ -755,32 +755,35 @@ void DatabaseAtomic::tryCreateMetadataSymlink()
     }
 }
 
-Strings DatabaseAtomic::checkTablesCanBeRenamedUnlocked(
-    ContextPtr query_context, const String & new_name, const DatabaseAtomic * exchanged_database) const
+void DatabaseAtomic::checkTablesBeforeRenamingDatabaseUnlocked(
+    ContextPtr query_context, const String & new_database_name, const Strings & exchanged_table_names) const
 {
     /// A longer database name leaves less room for the table name in the dropped-metadata file
     /// name metadata_dropped/{db}.{table}.{uuid}.sql, so a rename can leave a table that cannot
     /// be dropped. Detached tables are checked too, because ATTACH does not re-check the length.
     for (const auto & table : tables)
-        checkTableNameLengthUnlocked(new_name, table.first, getContext());
+        checkTableNameLengthUnlocked(new_database_name, table.first, getContext());
     for (const auto & detached_table : snapshot_detached_tables)
-        checkTableNameLengthUnlocked(new_name, detached_table.first, getContext());
+        checkTableNameLengthUnlocked(new_database_name, detached_table.first, getContext());
 
     /// The `renameInMemory` loop only notifies the storages, it does not ask them whether the new
     /// database name is acceptable. Detached tables are not asked: no storage object exists for them here.
     for (const auto & table : tables)
-        table.second->checkTableCanBeRenamedByDatabaseRename(new_name);
+        table.second->checkTableCanBeRenamedByDatabaseRename(new_database_name);
 
     bool check_ref_deps = query_context->getSettingsRef()[Setting::check_referential_table_dependencies];
     bool check_loading_deps = !check_ref_deps && query_context->getSettingsRef()[Setting::check_table_dependencies];
     if (check_ref_deps || check_loading_deps)
     {
-        /// A name that the exchanged database has too stays occupied, as in `EXCHANGE TABLES`. Its mutex is locked by the caller.
+        /// A name that a table of the exchanged database takes stays occupied, as in `EXCHANGE TABLES`.
         for (const auto & table : tables)
-            if (!exchanged_database || !TSA_SUPPRESS_WARNING_FOR_READ(exchanged_database->tables).contains(table.first))
+            if (!std::ranges::binary_search(exchanged_table_names, table.first))
                 DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed({database_name, table.first}, check_ref_deps, check_loading_deps);
     }
+}
 
+Strings DatabaseAtomic::getTableNamesUnlocked() const
+{
     Strings table_names;
     table_names.reserve(tables.size());
     for (const auto & table : tables)
@@ -831,7 +834,8 @@ void DatabaseAtomic::renameDatabase(ContextPtr query_context, const String & new
     createDirectories();
     waitDatabaseStarted();
     std::lock_guard lock(mutex);
-    Strings table_names = checkTablesCanBeRenamedUnlocked(query_context, new_name, nullptr);
+    checkTablesBeforeRenamingDatabaseUnlocked(query_context, new_name);
+    Strings table_names = getTableNamesUnlocked();
 
     /// The rename re-keys every table of the database under the new name in the server-wide dependency
     /// graph, which can close a cycle - the simplest case being a table `db.t = Alias(<new name>, t)`,
@@ -912,9 +916,12 @@ void DatabaseAtomic::exchangeDatabase(ContextPtr query_context, IDatabase & othe
     /// The same checks as in `renameDatabase`, with the same locks held by the caller for both databases.
     String name = database_name;
     String other_name = other.database_name;
+    Strings table_names = getTableNamesUnlocked();
+    Strings other_table_names = other.getTableNamesUnlocked();
+    checkTablesBeforeRenamingDatabaseUnlocked(query_context, other_name, other_table_names);
+    other.checkTablesBeforeRenamingDatabaseUnlocked(query_context, name, table_names);
     DatabaseCatalog::DatabaseRenames renames{
-        {name, other_name, checkTablesCanBeRenamedUnlocked(query_context, other_name, &other)},
-        {other_name, name, other.checkTablesCanBeRenamedUnlocked(query_context, name, this)}};
+        {name, other_name, std::move(table_names)}, {other_name, name, std::move(other_table_names)}};
     DatabaseCatalog::instance().checkDatabasesCanBeRenamedWithNoCyclicDependencies(renames);
 
     /// The metadata files do not contain the database names, so exchanging them is the whole persistent change.
