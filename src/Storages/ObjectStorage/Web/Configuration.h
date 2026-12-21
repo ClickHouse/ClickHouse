@@ -62,6 +62,7 @@ public:
     [[nodiscard]] ObjectStorageType getType() const override { return type; }
     [[nodiscard]] std::string getTypeName() const override { return type_name; }
     [[nodiscard]] std::string getEngineName() const override { return engine_name; }
+    [[nodiscard]] SecretArgumentsSpec getSecretArgumentsSpec() const override;
     [[nodiscard]] std::string getNamespaceType() const override { return "host"; }
 
     [[nodiscard]] Path getRawPath() const override { return path; }
@@ -71,7 +72,7 @@ public:
         setPaths({path});
         setPathForRead(path);
     }
-    [[nodiscard]] std::string_view getRawURI() const override { return raw_url; }
+    [[nodiscard]] String getRawURI() const override { return raw_url; }
 
     [[nodiscard]] bool supportsPartialPathPrefix() const override { return false; }
 

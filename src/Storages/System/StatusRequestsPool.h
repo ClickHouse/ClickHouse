@@ -12,7 +12,7 @@
 #include <Databases/IDatabase.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ProcessList.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <base/defines.h>
 #include <Common/CurrentMetrics.h>
