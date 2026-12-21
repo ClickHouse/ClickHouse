@@ -449,32 +449,32 @@ bool hasLightweightDeletedRows(const RangesInDataParts & parts)
         { return part.data_part->hasLightweightDelete() || (part.parent_part && part.parent_part->hasLightweightDelete()); });
 }
 
-/// The share of the selected rows of `parts` that lightweight deletes have left. The deleted rows of a part are known
-/// from its `existing_rows_count`, which a `DELETE FROM` mutation counts as it writes `_row_exists`; the row count and
-/// the statistics of a part still cover them. A part without the count, or a projection part, whose rows do not map to
-/// the rows of its parent, is counted whole. The deleted rows are assumed to be spread evenly over the ranges of a part,
-/// unless `upper_bound` is set: then a part keeps the smaller of its selected rows and its existing rows.
+/// Returns the fraction of selected rows in `parts` which are not removed by a lightweight delete.
+/// The deleted rows are assumed to be spread evenly over the ranges of a part, unless `upper_bound` is set: then a part keeps the smaller
+/// of its selected rows and its existing rows.
 Float64 getLiveRowsShare(const RangesInDataParts & parts, bool upper_bound)
 {
-    Float64 selected_rows = 0;
-    Float64 live_rows = 0;
+    Float64 rows = 0;
+    Float64 not_deleted_rows = 0;
     for (const auto & part : parts)
     {
-        const auto part_selected_rows = static_cast<Float64>(part.getRowsCount());
-        selected_rows += part_selected_rows;
+        const auto rows_in_part = static_cast<Float64>(part.getRowsCount());
+        rows += rows_in_part;
 
         const auto & data_part = *part.data_part;
         if (!part.parent_part && data_part.rows_count && data_part.existing_rows_count
             && *data_part.existing_rows_count < data_part.rows_count && data_part.hasLightweightDelete())
         {
-            const auto existing_rows = static_cast<Float64>(*data_part.existing_rows_count);
-            live_rows += upper_bound ? std::min(part_selected_rows, existing_rows)
-                                     : part_selected_rows * existing_rows / static_cast<Float64>(data_part.rows_count);
+            const auto existing_rows_in_part = static_cast<Float64>(*data_part.existing_rows_count);
+            not_deleted_rows += upper_bound ? std::min(rows_in_part, existing_rows_in_part)
+                                            : rows_in_part * existing_rows_in_part / static_cast<Float64>(data_part.rows_count);
         }
         else
-            live_rows += part_selected_rows;
+        {
+            not_deleted_rows += rows_in_part;
+        }
     }
-    return selected_rows > 0 ? live_rows / selected_rows : 1.0;
+    return rows > 0 ? not_deleted_rows / rows : 1.0;
 }
 
 /// Scales `rows` by `live_rows_share`, rounding up so that a relation with any live row keeps at least one.
