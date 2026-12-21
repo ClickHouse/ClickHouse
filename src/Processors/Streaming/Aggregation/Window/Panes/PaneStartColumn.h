@@ -10,11 +10,13 @@ namespace DB
 struct PaneStartColumn
 {
     static constexpr const char * name = "__pane_start";
-    static constexpr size_t position_in_panes_header = 0;
 };
 
+Block makeHeaderWithPaneStart(Block header);
 void validateHeaderHasPaneStartColumn(const Block & header);
+
 void addPaneStartColumn(Chunk & chunk, Int64 pane);
+ColumnPtr extractPaneStartColumn(Chunk & chunk);
 Int64 extractPaneStart(Chunk & chunk);
 
 }

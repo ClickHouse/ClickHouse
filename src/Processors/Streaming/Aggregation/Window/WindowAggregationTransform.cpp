@@ -45,7 +45,7 @@ void addStatesToWindows(Chunk chunk, WindowStates & window_states)
     window_states.addPaneStates(pane, chunk.getColumns(), chunk.getNumRows());
 }
 
-void finalizeWindow(
+void finalizeWindowChunk(
     const StreamingAggregationParams & params,
     const PaneGrid & grid,
     const DataTypePtr & time_attribute_type,
@@ -61,10 +61,11 @@ void finalizeWindow(
     finalizeChunk(chunk, aggregates_mask, params.finalized_header);
     const auto finalized_columns = chunk.detachColumns();
 
-    auto columns = makeStreamColumns(time_attribute_type, time_attribute, window_start, window_end, rows);
+    Columns columns;
     for (const size_t position : finalized_positions)
         columns.push_back(finalized_columns[position]);
 
+    columns.append_range(makeStreamColumns(time_attribute_type, time_attribute, window_start, window_end, rows));
     chunk.setColumns(std::move(columns), rows);
 }
 
@@ -130,7 +131,7 @@ void WindowAggregationTransform::work()
         if (auto closed_window = window_states.tryCloseOldestWindow(watermark))
         {
             for (auto & chunk : closed_window->chunks)
-                finalizeWindow(params, grid, time_attribute_type, aggregates_mask, finalized_positions, closed_window->window_start, chunk);
+                finalizeWindowChunk(params, grid, time_attribute_type, aggregates_mask, finalized_positions, closed_window->window_start, chunk);
 
             pending_outputs.append_range(closed_window->chunks | std::views::as_rvalue);
         }
@@ -168,12 +169,12 @@ Block WindowAggregationTransform::transformHeader(const StreamingAggregationPara
 {
     Block header;
 
-    for (const auto column : {StreamColumn::TimeAttribute, StreamColumn::WindowStart, StreamColumn::WindowEnd})
-        header.insert({time_attribute_type->createColumn(), time_attribute_type, getStreamColumnName(column)});
-
     for (const auto & column : params.finalized_header)
         if (!isStreamColumnName(column.name))
             header.insert(column);
+
+    for (const auto column : {StreamColumn::TimeAttribute, StreamColumn::WindowStart, StreamColumn::WindowEnd})
+        header.insert({time_attribute_type->createColumn(), time_attribute_type, getStreamColumnName(column)});
 
     return header;
 }

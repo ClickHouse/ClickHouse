@@ -26,7 +26,6 @@ public:
 
 private:
     const DataTypePtr time_attribute_type;
-    const size_t pane_start_position;
     const UInt64 max_buffered_keys;
 
     std::optional<Chunk> pending_input;

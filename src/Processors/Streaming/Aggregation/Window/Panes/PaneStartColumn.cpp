@@ -1,5 +1,7 @@
 #include <Processors/Streaming/Aggregation/Window/Panes/PaneStartColumn.h>
 
+#include <DataTypes/DataTypesNumber.h>
+
 #include <Columns/ColumnsNumber.h>
 
 #include <Common/Exception.h>
@@ -13,31 +15,41 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+Block makeHeaderWithPaneStart(Block header)
+{
+    const DataTypePtr type = make_intrusive<DataTypeInt64>();
+    header.insert({type->createColumn(), type, PaneStartColumn::name});
+    return header;
+}
+
 void validateHeaderHasPaneStartColumn(const Block & header)
 {
-    const bool has_pane_start = header.columns() > PaneStartColumn::position_in_panes_header
-                             && header.getByPosition(PaneStartColumn::position_in_panes_header).name == PaneStartColumn::name;
+    const bool has_pane_start = header.columns() > 0
+                             && header.getByPosition(header.columns() - 1).name == PaneStartColumn::name;
     if (!has_pane_start)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "A header of panes must have the column {} at position {}: {}",
+            "A header of panes must have the column {} at the end: {}",
             PaneStartColumn::name,
-            PaneStartColumn::position_in_panes_header,
             header.dumpStructure());
 }
 
 void addPaneStartColumn(Chunk & chunk, Int64 pane)
 {
-    chunk.addColumn(PaneStartColumn::position_in_panes_header, ColumnInt64::create(chunk.getNumRows(), pane));
+    chunk.addColumn(ColumnInt64::create(chunk.getNumRows(), pane));
+}
+
+ColumnPtr extractPaneStartColumn(Chunk & chunk)
+{
+    const size_t position = chunk.getNumColumns() - 1;
+    auto pane_starts = chunk.getColumns()[position];
+    chunk.erase(position);
+    return pane_starts;
 }
 
 Int64 extractPaneStart(Chunk & chunk)
 {
     chassert(chunk.hasRows());
-
-    const Int64 pane = assert_cast<const ColumnInt64 &>(*chunk.getColumns()[PaneStartColumn::position_in_panes_header]).getElement(0);
-    chunk.erase(PaneStartColumn::position_in_panes_header);
-
-    return pane;
+    return assert_cast<const ColumnInt64 &>(*extractPaneStartColumn(chunk)).getElement(0);
 }
 
 }

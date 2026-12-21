@@ -4,8 +4,6 @@
 
 #include <Core/Streaming/StreamColumns.h>
 
-#include <DataTypes/DataTypesNumber.h>
-
 #include <Columns/ColumnsNumber.h>
 
 #include <Common/MapWithMemoryTracking.h>
@@ -61,16 +59,13 @@ VectorWithMemoryTracking<PaneRows> splitRowsByPane(const Columns & columns, Colu
     return panes;
 }
 
-void addRowsToPanes(size_t pane_start_position, Chunk chunk, PaneStates & pane_states)
+void addRowsToPanes(Chunk chunk, PaneStates & pane_states)
 {
     if (!chunk.hasRows())
         return;
 
-    auto columns = chunk.detachColumns();
-    const auto pane_start_column = std::move(columns[pane_start_position]);
-    columns.erase(columns.begin() + pane_start_position);
-
-    for (const auto & pane : splitRowsByPane(columns, assert_cast<const ColumnInt64 &>(*pane_start_column).getData()))
+    const auto pane_start_column = extractPaneStartColumn(chunk);
+    for (const auto & pane : splitRowsByPane(chunk.getColumns(), assert_cast<const ColumnInt64 &>(*pane_start_column).getData()))
         pane_states.getOrCreatePane(pane.pane_start).addRows(pane.columns, pane.num_rows);
 }
 
@@ -161,7 +156,7 @@ void PartialWindowAggregationTransform::work()
     }
     else
     {
-        addRowsToPanes(pane_start_position, std::move(*pending_input), pane_states);
+        addRowsToPanes(std::move(*pending_input), pane_states);
         if (pane_states.getNumKeys() > max_buffered_keys)
             flushAllPanes(pane_states, pending_outputs);
 
@@ -172,7 +167,6 @@ void PartialWindowAggregationTransform::work()
 PartialWindowAggregationTransform::PartialWindowAggregationTransform(SharedHeader input_header_, SharedHeader output_header_, const StreamingAggregationParams & params_, const PaneGrid & grid_)
     : IProcessor({input_header_}, {output_header_})
     , time_attribute_type(input_header_->getByName(getStreamColumnName(StreamColumn::TimeAttribute)).type)
-    , pane_start_position(input_header_->getPositionByName(PaneStartColumn::name))
     , max_buffered_keys(params_.max_block_size)
     , pane_states(params_, grid_)
 {
@@ -180,12 +174,7 @@ PartialWindowAggregationTransform::PartialWindowAggregationTransform(SharedHeade
 
 Block PartialWindowAggregationTransform::transformHeader(const StreamingAggregationParams & params)
 {
-    const DataTypePtr type = make_intrusive<DataTypeInt64>();
-
-    Block header = params.states_header;
-    header.insert(PaneStartColumn::position_in_panes_header, {type->createColumn(), type, PaneStartColumn::name});
-
-    return header;
+    return makeHeaderWithPaneStart(params.states_header);
 }
 
 }

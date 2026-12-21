@@ -1,7 +1,7 @@
 #include <Processors/Streaming/Aggregation/Window/AssignPanesTransform.h>
 #include <Processors/Streaming/Aggregation/Window/Panes/PaneStartColumn.h>
 
-#include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/IDataType.h>
 
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnsNumber.h>
@@ -73,9 +73,7 @@ AssignPanesTransform::AssignPanesTransform(SharedHeader input_header_, SharedHea
 
 Block AssignPanesTransform::transformHeader(Block input_header)
 {
-    const DataTypePtr type = make_intrusive<DataTypeInt64>();
-    input_header.insert({type->createColumn(), type, PaneStartColumn::name});
-    return input_header;
+    return makeHeaderWithPaneStart(std::move(input_header));
 }
 
 }
