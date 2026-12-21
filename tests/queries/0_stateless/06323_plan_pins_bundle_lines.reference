@@ -11,6 +11,10 @@ Join: {pins_dim} ⋈ pins_other
 a PREWHERE order with a runtime filter of another join:
 1
 the export with the reversed order pinned has the reversed order
+two reads of a table with runtime filters on the same column, from different joins:
+2
+2
+each read has its own order
 a PREWHERE order that reorders the conditions on the same columns:
 3
 refused: the conditions on the same columns are one step of PREWHERE

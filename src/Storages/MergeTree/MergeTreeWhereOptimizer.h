@@ -172,7 +172,7 @@ private:
         const NameSet * columns_read_before_filter = nullptr;
         String top_k_filter_column;
         /// From `_internal_prewhere_order`: for this table, lists of the conditions to move to PREWHERE, in this order,
-        /// named by `pinnedConditionName`.
+        /// named by their column names.
         VectorWithMemoryTracking<VectorWithMemoryTracking<String>> pinned_prewhere_orders;
     };
 
@@ -190,9 +190,12 @@ private:
     using ConditionIterators = VectorWithMemoryTracking<Conditions::iterator>;
     void checkPinnedPrewhereOrder(
         const Conditions & conditions, const ConditionIterators & moved, const VectorWithMemoryTracking<String> & order,
-        const WhereOptimizerContext & where_optimizer_context) const;
+        bool ignore_runtime_filter_ids, const WhereOptimizerContext & where_optimizer_context) const;
     /// The conditions of the names of the order, in its order; null when a name is not a condition of the read.
-    static std::optional<ConditionIterators> findPinnedConditions(Conditions & conditions, const VectorWithMemoryTracking<String> & order);
+    static std::optional<ConditionIterators> findPinnedConditions(
+        Conditions & conditions, const VectorWithMemoryTracking<String> & order, bool ignore_runtime_filter_ids);
+    /// Whether a name of a pinned order names the condition with this column name.
+    static bool isPinnedName(const String & pinned, const String & column_name, bool ignore_runtime_filter_ids);
     static String conditionName(const Condition & condition);
 
     [[nodiscard]] std::optional<OptimizeResult> optimizeImpl(const RPNBuilderTreeNode & node, const WhereOptimizerContext & where_optimizer_context) const;

@@ -80,6 +80,19 @@ PINNED=$(reversed_with_other_ids "$ORDERS")
 [ "$(fact_conditions "$(exported_orders "$RF_QUERY" --param__internal_prewhere_order="$PINNED")")" == "$(fact_conditions "$PINNED")" ] \
     && echo "the export with the reversed order pinned has the reversed order" || echo "the pin is not applied"
 
+echo "two reads of a table with runtime filters on the same column, from different joins:"
+TWO_READS_QUERY="SELECT count() FROM pins_fact AS f1 JOIN pins_dim AS d1 ON f1.k = d1.k WHERE f1.b LIKE '%7%' AND d1.v = 3
+    UNION ALL SELECT count() FROM pins_fact AS f2 JOIN pins_other AS o ON f2.k = o.v WHERE f2.b LIKE '%7%'"
+TWO_READS_ORDERS=$(exported_orders "$TWO_READS_QUERY")
+# The order of the first read reversed, the order of the second read as it is: the runtime filters tell the reads apart.
+TWO_READS_PINNED=$($CLICKHOUSE_LOCAL --param_orders="$TWO_READS_ORDERS" -q "
+    SELECT toJSONString(arrayMap((o, i) -> CAST((o.1, if(i = 1, arrayReverse(o.2), o.2)), 'Tuple(table String, prewhere Array(String))'),
+        orders, arrayEnumerate(orders)))
+    FROM (SELECT arrayFilter(o -> o.1 LIKE '%.pins_fact', JSONExtract({orders:String}, 'Array(Tuple(table String, prewhere Array(String)))')) AS orders)" --format TSVRaw)
+fact_conditions "$TWO_READS_PINNED" length
+[ "$(fact_conditions "$(exported_orders "$TWO_READS_QUERY" --param__internal_prewhere_order="$TWO_READS_PINNED")" | sort)" \
+    == "$(fact_conditions "$TWO_READS_PINNED" | sort)" ] && echo "each read has its own order" || echo "the orders are not applied"
+
 echo "a PREWHERE order that reorders the conditions on the same columns:"
 GROUP_QUERY="SELECT count() FROM pins_fact WHERE a > 1 AND a < 8 AND b LIKE '%7%'"
 GROUP_ORDERS=$(exported_orders "$GROUP_QUERY")
@@ -110,3 +123,5 @@ DEEP=$(printf '(%.0s' $(seq 1 2000))pins_fact$(printf ')%.0s' $(seq 1 2000))
 # shellcheck disable=SC2086
 $CLICKHOUSE_CLIENT $EXPORT_SETTINGS -q "$JOIN_QUERY" --param__internal_join_order="$DEEP" 2>&1 \
     | grep -q "Code: 36.*more than 1000 nested parentheses" && echo "refused: more than 1000 nested parentheses"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE pins_fact; DROP TABLE pins_dim; DROP TABLE pins_other;"

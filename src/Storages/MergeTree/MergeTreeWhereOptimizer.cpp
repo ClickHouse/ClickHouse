@@ -179,10 +179,10 @@ bool isReadByTopKFilterOnly(const RPNBuilderTreeNode & conjunct, const NameSet &
 
 }
 
-/// The name of a condition in `_internal_prewhere_order`: its column name with the ids of the runtime filters removed,
-/// `__applyFilter(_runtime_filter_, l_suppkey)`. The id is a hash of the join that builds the filter, so it changes when a
-/// pinned join order changes the joins, while the filter of the read still filters the same column.
-static String pinnedConditionName(String name)
+/// The column name of a condition with the ids of the runtime filters removed, `__applyFilter(_runtime_filter_, l_suppkey)`.
+/// The id is a hash of the join that builds the filter, so it changes when a pinned join order changes the joins, while
+/// the filter of the read still filters the same column.
+static String withoutRuntimeFilterIds(String name)
 {
     static constexpr std::string_view runtime_filter_prefix = "_runtime_filter_";
     for (size_t pos = name.find(runtime_filter_prefix); pos != String::npos; pos = name.find(runtime_filter_prefix, pos + 1))
@@ -212,7 +212,7 @@ static VectorWithMemoryTracking<VectorWithMemoryTracking<String>> parsePinnedPre
             auto conditions = entry->getArray("prewhere");
             auto & order = result.emplace_back();
             for (size_t j = 0; conditions && j < conditions->size(); ++j)
-                order.push_back(pinnedConditionName(conditions->getElement<String>(static_cast<unsigned>(j))));
+                order.push_back(conditions->getElement<String>(static_cast<unsigned>(j)));
         }
     };
     try
@@ -1040,21 +1040,31 @@ String MergeTreeWhereOptimizer::conditionName(const Condition & condition)
     return condition.nodes.front().getColumnName();
 }
 
-std::optional<MergeTreeWhereOptimizer::ConditionIterators> MergeTreeWhereOptimizer::findPinnedConditions(
-    Conditions & conditions, const VectorWithMemoryTracking<String> & order)
+bool MergeTreeWhereOptimizer::isPinnedName(const String & pinned, const String & column_name, bool ignore_runtime_filter_ids)
 {
-    /// Two runtime filters of a read can filter the same column, so a name can repeat: its k-th use is the k-th condition
-    /// with this name.
+    return ignore_runtime_filter_ids ? withoutRuntimeFilterIds(pinned) == withoutRuntimeFilterIds(column_name) : pinned == column_name;
+}
+
+std::optional<MergeTreeWhereOptimizer::ConditionIterators> MergeTreeWhereOptimizer::findPinnedConditions(
+    Conditions & conditions, const VectorWithMemoryTracking<String> & order, bool ignore_runtime_filter_ids)
+{
+    /// Without the ids, two runtime filters of a read on the same column have the same name: the k-th use of a name is
+    /// the k-th condition with this name.
     UnorderedMapWithMemoryTracking<String, size_t> uses_of_name;
     ConditionIterators result;
     for (const auto & name : order)
     {
-        size_t skip = uses_of_name[name]++;
+        size_t skip = uses_of_name[ignore_runtime_filter_ids ? withoutRuntimeFilterIds(name) : name]++;
         auto it = std::ranges::find_if(conditions, [&](const Condition & condition)
         {
             for (const auto & node : condition.nodes)
-                if (pinnedConditionName(node.getColumnName()) == name && skip-- == 0)
+            {
+                if (!isPinnedName(name, node.getColumnName(), ignore_runtime_filter_ids))
+                    continue;
+                if (skip == 0)
                     return true;
+                --skip;
+            }
             return false;
         });
         if (it == conditions.end())
@@ -1068,7 +1078,7 @@ std::optional<MergeTreeWhereOptimizer::ConditionIterators> MergeTreeWhereOptimiz
 
 void MergeTreeWhereOptimizer::checkPinnedPrewhereOrder(
     const Conditions & conditions, const ConditionIterators & moved, const VectorWithMemoryTracking<String> & order,
-    const WhereOptimizerContext & where_optimizer_context) const
+    bool ignore_runtime_filter_ids, const WhereOptimizerContext & where_optimizer_context) const
 {
     size_t name_index = 0;
     for (size_t position = 0; position < moved.size(); ++position)
@@ -1083,7 +1093,7 @@ void MergeTreeWhereOptimizer::checkPinnedPrewhereOrder(
         /// each of them, together and in this order; otherwise PREWHERE would not have the order of the pin.
         for (const auto & node : condition.nodes)
         {
-            if (name_index >= order.size() || order[name_index] != pinnedConditionName(node.getColumnName()))
+            if (name_index >= order.size() || !isPinnedName(order[name_index], node.getColumnName(), ignore_runtime_filter_ids))
                 fail(fmt::format("the conditions on the same columns are one step of PREWHERE; name all of them together, in this "
                     "order: {}", fmt::join(condition.nodes | std::views::transform([](const auto & group_node) { return group_node.getColumnName(); }), ", ")));
             ++name_index;
@@ -1107,18 +1117,29 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
         return {};
 
     /// Two reads of a table can have orders: a read takes the longest order whose conditions all are its conditions.
+    /// The names are compared as they are first. Only when no order matches, they are compared without the ids of the
+    /// runtime filters, as after a change of the join order. Otherwise the filters of two reads on the same column would
+    /// look the same, and a read could take the order of the other read.
     VectorWithMemoryTracking<std::pair<ConditionIterators, const VectorWithMemoryTracking<String> *>> candidates;
-    for (const auto & order : where_optimizer_context.pinned_prewhere_orders)
-        if (auto candidate = findPinnedConditions(conditions, order); candidate && !candidate->empty())
-            candidates.emplace_back(std::move(*candidate), &order);
+    bool ignore_runtime_filter_ids = false;
+    for (bool ignore_ids : {false, true})
+    {
+        ignore_runtime_filter_ids = ignore_ids;
+        for (const auto & order : where_optimizer_context.pinned_prewhere_orders)
+            if (auto candidate = findPinnedConditions(conditions, order, ignore_ids); candidate && !candidate->empty())
+                candidates.emplace_back(std::move(*candidate), &order);
+        if (!candidates.empty())
+            break;
+    }
     std::optional<ConditionIterators> moved;
     const VectorWithMemoryTracking<String> * moved_order = nullptr;
+    /// In names, not in conditions: several names can be one condition on the same columns.
     size_t longest = 0;
     for (const auto & candidate : candidates)
-        longest = std::max(longest, candidate.first.size());
+        longest = std::max(longest, candidate.second->size());
     for (auto & [candidate, candidate_order] : candidates)
     {
-        if (candidate.size() != longest)
+        if (candidate_order->size() != longest)
             continue;
         if (moved && candidate != *moved)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -1134,7 +1155,7 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
             CascadesParams::PREWHERE_ORDER, table_name);
         return {};
     }
-    checkPinnedPrewhereOrder(conditions, *moved, *moved_order, where_optimizer_context);
+    checkPinnedPrewhereOrder(conditions, *moved, *moved_order, ignore_runtime_filter_ids, where_optimizer_context);
 
     OptimizeResult result;
     for (auto it : *moved)
