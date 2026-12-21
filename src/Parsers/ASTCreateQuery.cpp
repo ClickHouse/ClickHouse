@@ -117,6 +117,16 @@ void ASTColumns::readJSON(const Poco::JSON::Object & json)
 
     readDeclarationList.operator()<ASTCodecDeclaration>("codec_declarations", codec_declarations);
     readDeclarationList.operator()<ASTIndexDeclaration>("indices", indices);
+
+    /// Only `ParserCreateIndexQuery` sets `part_of_create_index_query`, for the index of a standalone `CREATE INDEX`,
+    /// which prints the index name itself. An index of a `Columns` node with the flag is formatted without its name,
+    /// so `CREATE TABLE` would store a definition that does not parse.
+    if (indices)
+        for (const auto & element : indices->children)
+            if (element->as<ASTIndexDeclaration &>().part_of_create_index_query)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "'part_of_create_index_query' is not allowed for an index in `Columns` during AST JSON deserialization");
+
     readDeclarationList.operator()<ASTConstraintDeclaration>("constraints", constraints);
     readDeclarationList.operator()<ASTProjectionDeclaration>("projections", projections);
 
@@ -595,7 +605,7 @@ void ASTCreateQuery::writeJSON(WriteBuffer & out) const
     {
         std::optional<UInt64> time_series_version;
         if (is_time_series_table)
-            time_series_version = getTimeSeriesVersion(*this);
+            time_series_version = getTimeSeriesVersionForFormatting(*this);
         w.writeKey("targets");
         targets->writeJSON(out, time_series_version);
     }
@@ -1226,7 +1236,7 @@ void ASTCreateQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings & 
     {
         std::optional<UInt64> time_series_version;
         if (is_time_series_table)
-            time_series_version = getTimeSeriesVersion(*this);
+            time_series_version = getTimeSeriesVersionForFormatting(*this);
         for (const auto & target : targets->targets)
         {
             /// `To` and `Inner` are formatted separately above (for materialized views).

@@ -1762,7 +1762,7 @@ public:
     SystemLogs(ContextPtr global_context, const Poco::Util::AbstractConfiguration & config);
     SystemLogs(const SystemLogs & other) = default;
 
-    void flush(const std::vector<std::pair<String, String>> & names);
+    void flush(const VectorWithMemoryTracking<std::pair<String, String>> & names);
     void flushAndShutdown();
     void shutdown();
     void handleCrash();
@@ -1779,7 +1779,7 @@ public:
 private:
     [[nodiscard]] std::vector<ISystemLog *> getAllLogs() const;
 
-    void flushImpl(const std::vector<std::pair<String, String>>  & names, bool should_prepare_tables_anyway, bool ignore_errors);
+    void flushImpl(const VectorWithMemoryTracking<std::pair<String, String>> & names, bool should_prepare_tables_anyway, bool ignore_errors);
 };
 
 #if CLICKHOUSE_CLOUD
@@ -1823,6 +1823,8 @@ struct SystemLogElementInfo
     bool alias_columns_are_required = false;
     /// The element of the `bucketed` schema of `system.metric_log`: its union table has other columns.
     bool is_bucketed_metric_log = false;
+    /// The element of `system.trace_log`: its saving thread must not generate `MemorySample` traces.
+    bool is_trace_log = false;
 };
 
 /// A system log without the type of the log element: see `SystemLog` below.

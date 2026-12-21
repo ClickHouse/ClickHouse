@@ -314,7 +314,7 @@ public:
         auto make_leaf_filter = [&](const std::shared_ptr<TableNode> & centroids_table_expression)
         {
             auto level_node = std::make_shared<ColumnNode>(*centroid_level, centroids_table_expression);
-            auto zero_node = std::make_shared<ConstantNode>(Field(UInt64(0)), std::make_shared<DataTypeUInt8>());
+            auto zero_node = std::make_shared<ConstantNode>(Field(UInt64(0)), make_intrusive<DataTypeUInt8>());
             auto equals_function = std::make_shared<FunctionNode>("equals");
             equals_function->getArguments().getNodes() = {level_node, zero_node};
             resolveOrdinaryFunctionNodeByName(*equals_function, "equals", context);
@@ -337,7 +337,7 @@ public:
         subquery_node->getProjection().getNodes() = {centroid_cid_node, sub_dist_function};
         subquery_node->resolveProjectionColumns({*centroid_cid, NameAndTypePair{"distance", sub_dist_function->getResultType()}});
         subquery_node->getOrderBy().getNodes().push_back(sub_sort_node);
-        subquery_node->getLimit() = std::make_shared<ConstantNode>(Field(nprobe), std::make_shared<DataTypeUInt64>());
+        subquery_node->getLimit() = std::make_shared<ConstantNode>(Field(nprobe), make_intrusive<DataTypeUInt64>());
         subquery_node->getWhere() = make_leaf_filter(centroids_table_node);
 
         /// Find the nearest clusters now and filter by them as a constant. The centroids table is read with the grants of the user,
@@ -386,7 +386,7 @@ public:
         auto in_function_node = std::make_shared<FunctionNode>(*in_function_name);
         in_function_node->markAsOperator();
         QueryTreeNodePtr cluster_ids_node = std::make_shared<ConstantNode>(
-            Field(std::move(cluster_ids)), std::make_shared<DataTypeArray>(data_cid->type));
+            Field(std::move(cluster_ids)), make_intrusive<DataTypeArray>(data_cid->type));
         in_function_node->getArguments().getNodes() = {data_cid_node, cluster_ids_node};
         resolveOrdinaryFunctionNodeByName(*in_function_node, *in_function_name, context);
 

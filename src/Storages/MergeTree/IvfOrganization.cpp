@@ -452,8 +452,8 @@ struct IvfClusteringResult
 
 IvfClusteringResult checkClusteringResultType(const DataTypePtr & type, const String & clustering_function)
 {
-    const auto float32 = std::make_shared<DataTypeFloat32>();
-    const auto vector = std::make_shared<DataTypeArray>(float32);
+    const auto float32 = make_intrusive<DataTypeFloat32>();
+    const auto vector = make_intrusive<DataTypeArray>(float32);
     auto throw_unexpected = [&]
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -473,8 +473,8 @@ IvfClusteringResult checkClusteringResultType(const DataTypePtr & type, const St
         throw_unexpected();
 
     const std::map<String, DataTypePtr> expected_elements = {
-        {"vec", vector}, {"level", std::make_shared<DataTypeUInt8>()}, {"cid", std::make_shared<DataTypeUInt32>()},
-        {"parent", std::make_shared<DataTypeUInt32>()}};
+        {"vec", vector}, {"level", make_intrusive<DataTypeUInt8>()}, {"cid", make_intrusive<DataTypeUInt32>()},
+        {"parent", make_intrusive<DataTypeUInt32>()}};
     IvfClusteringResult result{.is_tree = true};
     std::set<String> seen;
     for (size_t i = 0; i < tuple->getElements().size(); ++i)
@@ -982,11 +982,11 @@ void normalizeTrainedCentroids(IvfTrainedCentroids & centroids)
 /// assignCentroid.
 ColumnPtr assignNearest(const ColumnPtr & vectors, const ColumnPtr & candidates, ContextPtr context)
 {
-    const auto vector_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat32>());
+    const auto vector_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat32>());
     auto candidates_offsets = ColumnArray::ColumnOffsets::create(1, candidates->size());
     ColumnWithTypeAndName candidates_argument{
         ColumnConst::create(ColumnArray::create(candidates, std::move(candidates_offsets)), vectors->size()),
-        std::make_shared<DataTypeArray>(vector_type), "centroids"};
+        make_intrusive<DataTypeArray>(vector_type), "centroids"};
     ColumnsWithTypeAndName arguments{{vectors, vector_type, "vec"}, std::move(candidates_argument)};
     const auto function = FunctionFactory::instance().get("assignCentroid", context)->build(arguments);
     return function->execute(arguments, function->getResultType(), vectors->size(), /*dry_run=*/ false);
@@ -1000,7 +1000,7 @@ void deriveCoarseLevel(IvfTrainedCentroids & centroids, bool cosine, UInt64 seed
 {
     const UInt64 num_leaves = centroids.nodes.size();
     const UInt64 num_coarse = static_cast<UInt64>(std::llround(std::sqrt(static_cast<double>(num_leaves))));
-    const auto vector_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat32>());
+    const auto vector_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat32>());
     AggregateFunctionProperties properties;
     const auto kmeans = AggregateFunctionFactory::instance().get("hierarchicalKMeans", NullsAction::EMPTY, {vector_type},
         Array{num_coarse, UInt64(16), UInt64(20), num_leaves, seed, UInt64(cosine)}, properties);
@@ -1078,14 +1078,14 @@ Block buildCentroidsBlock(const IvfTrainedCentroids & centroids, UInt64 num_clus
 
     /// The columns of the INSERT of IvfTraining.
     return Block{
-        {std::move(levels), std::make_shared<DataTypeUInt8>(), "level"},
-        {std::move(ids), std::make_shared<DataTypeUInt64>(), "cid"},
-        {std::move(ends), std::make_shared<DataTypeUInt64>(), "cid_end"},
-        {std::move(parents), std::make_shared<DataTypeUInt64>(), "parent"},
-        {std::move(vectors), std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat32>()), "vec"},
-        {ColumnUInt8::create(rows, static_cast<UInt8>(1)), std::make_shared<DataTypeUInt8>(), "active"},
-        {ColumnUInt32::create(rows, 0), std::make_shared<DataTypeUInt32>(), "generation"},
-        {ColumnUInt32::create(rows, static_cast<UInt32>(rows)), std::make_shared<DataTypeUInt32>(), "generation_size"}};
+        {std::move(levels), make_intrusive<DataTypeUInt8>(), "level"},
+        {std::move(ids), make_intrusive<DataTypeUInt64>(), "cid"},
+        {std::move(ends), make_intrusive<DataTypeUInt64>(), "cid_end"},
+        {std::move(parents), make_intrusive<DataTypeUInt64>(), "parent"},
+        {std::move(vectors), make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat32>()), "vec"},
+        {ColumnUInt8::create(rows, static_cast<UInt8>(1)), make_intrusive<DataTypeUInt8>(), "active"},
+        {ColumnUInt32::create(rows, 0), make_intrusive<DataTypeUInt32>(), "generation"},
+        {ColumnUInt32::create(rows, static_cast<UInt32>(rows)), make_intrusive<DataTypeUInt32>(), "generation_size"}};
 }
 
 }
@@ -1211,9 +1211,9 @@ public:
     static Block getHeader()
     {
         return Block{
-            {ColumnString::create(), std::make_shared<DataTypeString>(), "phase"},
-            {ColumnFloat64::create(), std::make_shared<DataTypeFloat64>(), "elapsed_seconds"},
-            {ColumnString::create(), std::make_shared<DataTypeString>(), "details"}};
+            {ColumnString::create(), make_intrusive<DataTypeString>(), "phase"},
+            {ColumnFloat64::create(), make_intrusive<DataTypeFloat64>(), "elapsed_seconds"},
+            {ColumnString::create(), make_intrusive<DataTypeString>(), "details"}};
     }
 
 protected:
