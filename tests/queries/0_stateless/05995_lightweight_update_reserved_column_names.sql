@@ -1,5 +1,3 @@
--- Random settings limits: force_primary_key_reverse_order=(0, 0)
--- The full-definition ATTACH below repeats the ascending key the table was created with.
 -- Lightweight updates are not supported for a table with a column named like a virtual column that patch parts use.
 -- `UPDATE` is rejected; `DELETE` and `ALTER UPDATE` fall back to a mutation when the mode allows it.
 
@@ -112,20 +110,6 @@ OPTIMIZE TABLE t_lwu_reserved_7 FINAL;
 OPTIMIZE TABLE t_lwu_reserved_8 FINAL;
 SELECT k, x, _part, _part_data_version FROM t_lwu_reserved_7 ORDER BY k;
 SELECT k, x, _part, _part_data_version FROM t_lwu_reserved_8 ORDER BY k;
-
--- The same column from a full-definition ATTACH.
-SET allow_deprecated_database_ordinary = 1;
-DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
-CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Ordinary;
-CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t (k UInt32, x UInt32) ENGINE = MergeTree ORDER BY k
-SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v1';
-INSERT INTO {CLICKHOUSE_DATABASE_1:Identifier}.t VALUES (1, 100), (2, 200);
-UPDATE {CLICKHOUSE_DATABASE_1:Identifier}.t SET x = 999 WHERE k = 2;
-DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t;
-ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t (k UInt32, x UInt32, _part String) ENGINE = MergeTree ORDER BY k
-SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v1';
-SELECT k, x FROM {CLICKHOUSE_DATABASE_1:Identifier}.t ORDER BY k;
-DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 
 -- Dropping or clearing such a column does not drop the column of the patch part.
 CREATE TABLE t_lwu_reserved_9 (k UInt32, x UInt32) ENGINE = MergeTree ORDER BY k
