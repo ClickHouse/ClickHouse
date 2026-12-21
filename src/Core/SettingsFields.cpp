@@ -47,7 +47,7 @@ namespace
 
         /// The type and its serialization do not depend on the value, and every query parses the settings
         /// it was sent, so building them per call showed up in profiles.
-        static const DataTypeMap type_map(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>());
+        static const DataTypeMap type_map(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>());
         static const auto serialization = type_map.getDefaultSerialization();
 
         auto column = type_map.createColumn();
@@ -411,6 +411,18 @@ void SettingFieldMap::parseFromString(const String & str)
     *this = stringToMap(str);
 }
 
+void SettingFieldMap::writeBinary(WriteBuffer & out) const
+{
+    writeStringBinary(toString(), out);
+}
+
+void SettingFieldMap::readBinary(ReadBuffer & in)
+{
+    String str;
+    readStringBinaryGrowing(str, in);
+    parseFromString(str);
+}
+
 namespace
 {
     char stringToChar(const String & str)
@@ -540,17 +552,20 @@ void SettingFieldTimezone::readBinary(ReadBuffer & in)
 {
     String str;
     readStringBinaryGrowing(str, in);
-    *this = std::move(str);
+    *this = str;
 }
 
-void SettingFieldTimezone::validateTimezone(const std::string & tz_str)
+String SettingFieldTimezone::validatedTimezone(std::string_view tz_str)
 {
     if (tz_str.empty())
-        return;
+        return {};
 
+    /// The name can be an alias - an abbreviation or an offset - and `cctz` knows only canonical names.
+    String canonical_name = DateLUTImpl::normalizeTimeZoneName(tz_str);
     cctz::time_zone validated_tz;
-    if (!DateLUTImpl::isSupportedTimeZoneName(tz_str) || !cctz::load_time_zone(tz_str, &validated_tz))
+    if (canonical_name.empty() || !cctz::load_time_zone(canonical_name, &validated_tz))
         throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Invalid time zone: {}", tz_str);
+    return canonical_name;
 }
 
 String SettingFieldCustom::toString(bool show_secrets) const
@@ -663,6 +678,48 @@ void SettingFieldNonZeroUInt32::checkValueNonZero() const
 {
     if (value == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "A setting's value has to be greater than 0");
+}
+
+SettingFieldUInt64ZeroOrAtLeastTwo::SettingFieldUInt64ZeroOrAtLeastTwo(UInt64 x) : SettingFieldUInt64(x)
+{
+    checkValue();
+}
+
+SettingFieldUInt64ZeroOrAtLeastTwo::SettingFieldUInt64ZeroOrAtLeastTwo(const DB::Field & f) : SettingFieldUInt64(f)
+{
+    checkValue();
+}
+
+SettingFieldUInt64ZeroOrAtLeastTwo & SettingFieldUInt64ZeroOrAtLeastTwo::operator=(UInt64 x)
+{
+    SettingFieldUInt64::operator=(x);
+    checkValue();
+    return *this;
+}
+
+SettingFieldUInt64ZeroOrAtLeastTwo & SettingFieldUInt64ZeroOrAtLeastTwo::operator=(const DB::Field & f)
+{
+    SettingFieldUInt64::operator=(f);
+    checkValue();
+    return *this;
+}
+
+void SettingFieldUInt64ZeroOrAtLeastTwo::parseFromString(const String & str)
+{
+    SettingFieldUInt64::parseFromString(str);
+    checkValue();
+}
+
+void SettingFieldUInt64ZeroOrAtLeastTwo::readBinary(ReadBuffer & in)
+{
+    SettingFieldUInt64::readBinary(in);
+    checkValue();
+}
+
+void SettingFieldUInt64ZeroOrAtLeastTwo::checkValue() const
+{
+    if (value == 1)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "A setting's value has to be 0 or at least 2");
 }
 
 }
