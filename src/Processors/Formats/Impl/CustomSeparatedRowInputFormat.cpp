@@ -470,6 +470,19 @@ void CustomSeparatedSchemaReader::transformTypesIfNeeded(DataTypePtr & type, Dat
     transformInferredTypesByEscapingRuleIfNeeded(type, new_type, format_settings, reader.getEscapingRule(), &json_inference_info);
 }
 
+void CustomSeparatedSchemaReader::transformTypesFromDifferentFilesIfNeeded(DataTypePtr & type, DataTypePtr & new_type)
+{
+    if (reader.getEscapingRule() == FormatSettings::EscapingRule::JSON)
+        transformInferredJSONTypesFromDifferentFilesIfNeeded(type, new_type, format_settings);
+    else
+        transformTypesIfNeeded(type, new_type);
+}
+
+void CustomSeparatedSchemaReader::transformFinalTypeIfNeeded(DataTypePtr & type)
+{
+    transformFinalInferredTypeByEscapingRuleIfNeeded(type, format_settings, reader.getEscapingRule(), &json_inference_info);
+}
+
 void registerInputFormatCustomSeparated(FormatFactory & factory);
 void registerInputFormatCustomSeparated(FormatFactory & factory)
 {
