@@ -1825,8 +1825,7 @@ bool allowParallelReplicasForJoinTree(
             return false;
 
         const auto right_storage = right_table ? right_table->getStorage() : right_table_function->getStorage();
-        /// The right side is the one the replicas read with parallel replicas.
-        if (parallelReplicasEnabledForStorage(right_storage, context, query_settings) && isTableExpressionNameStillBound(*right_table_expr, context))
+        if (parallelReplicasEnabledForStorage(right_storage, context, query_settings))
         {
             const auto * left_table_function = left_table_expr->as<TableFunctionNode>();
             const auto left_storage = (left_table ? left_table->getStorage() : left_table_function->getStorage());
@@ -2922,7 +2921,7 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                 /// so skip the parallel-replicas construction here.
                 if (query_plan.isInitialized() && !select_query_options.build_logical_plan
                     && parallelReplicasEnabledForStorage(storage, query_context, settings)
-                    && isTableExpressionNameStillBound(*table_expression, query_context))
+                    && areTableNamesStillBound(*table_expression_query_info.query_tree, query_context))
                 {
                     /// The custom-key read below replaces the plan with a remote read at the fixed stage
                     /// `WithMergeableStateAfterAggregationAndLimit`, so it is only allowed when the requested

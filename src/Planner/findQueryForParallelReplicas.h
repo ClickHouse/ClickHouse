@@ -54,9 +54,10 @@ bool tableFunctionCanDriveParallelReplicasRead(const TableFunctionNode & table_f
 /// Check whether a resolved storage is eligible for parallel replicas (MergeTree, replication, no FINAL).
 bool isTableNodeEligibleForParallelReplicas(const TableNode & table_node, const StoragePtr & storage, const ContextPtr & context);
 
-/// Whether the name a table or table function was resolved by still names the table it holds. The replicas look the table
-/// up by name, so after a rename, an `EXCHANGE TABLES` or a `DROP` they would read another table or none.
-bool isTableExpressionNameStillBound(const IQueryTreeNode & table_expression, const ContextPtr & context);
+/// Whether every table and table function in `node`, itself included, is still named by the name it was resolved by. The
+/// replicas look up the tables of the query they get by name, so after a rename, an `EXCHANGE TABLES` or a `DROP` they
+/// would read another table or none.
+bool areTableNamesStillBound(const IQueryTreeNode & node, const ContextPtr & context);
 
 /// Same, resolving a View / MaterializedView storage to the table that would actually be read.
 bool canUseTableForParallelReplicas(const TableNode & table_node, const ContextPtr & context);

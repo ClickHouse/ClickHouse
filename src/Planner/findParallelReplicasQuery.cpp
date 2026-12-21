@@ -69,7 +69,7 @@ static bool isStorageEligibleForParallelReplicas(const StoragePtr & storage, boo
     return true;
 }
 
-bool isTableExpressionNameStillBound(const IQueryTreeNode & table_expression, const ContextPtr & context)
+static bool isTableExpressionNameStillBound(const IQueryTreeNode & table_expression, const ContextPtr & context)
 {
     StorageID storage_id = StorageID::createEmpty();
     StoragePtr storage;
@@ -91,6 +91,26 @@ bool isTableExpressionNameStillBound(const IQueryTreeNode & table_expression, co
         return true;
 
     return ClusterProxy::isTableNameBoundToStorage(storage_id, *storage, context);
+}
+
+bool areTableNamesStillBound(const IQueryTreeNode & node, const ContextPtr & context)
+{
+    std::vector<const IQueryTreeNode *> nodes{&node};
+    while (!nodes.empty())
+    {
+        const auto * current = nodes.back();
+        nodes.pop_back();
+
+        if (!isTableExpressionNameStillBound(*current, context))
+            return false;
+
+        for (const auto & child : current->getChildren())
+        {
+            if (child)
+                nodes.push_back(child.get());
+        }
+    }
+    return true;
 }
 
 /// Not checked on a follower, which would then read the whole table outside of the coordination.
@@ -641,6 +661,10 @@ const QueryNode * findQueryForParallelReplicas(const QueryTreeNodePtr & query_tr
             new_stack.pop_back();
         }
     }
+
+    if (res && !areTableNamesStillBound(*res, context))
+        return nullptr;
+
     return res;
 }
 

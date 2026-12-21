@@ -1536,6 +1536,9 @@ bool isTableNameBoundToStorage(const StorageID & table_id, const IStorage & stor
 {
     /// Not through the query's storage cache, which keeps a name bound to the table this query resolved first.
     auto database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
+    /// An external database does not rename its tables, and it may build a new storage, even with a remote request, per lookup.
+    if (database && database->isExternal())
+        return true;
     auto table = database ? database->tryGetTable(table_id.table_name, context) : nullptr;
     if (!table)
         return false;
