@@ -689,6 +689,8 @@ protected:
     /// single-node plan. It is a context field rather than a setting, because it must reach every planning of that
     /// plan, including views analyzed later by their own interpreters, and no `SETTINGS` clause there may undo it.
     bool is_automatic_parallel_replicas_probe = false;
+    /// Set for the query that `EXPLAIN` describes: its plan is shown to the user, see `StorageView::readImpl`.
+    bool is_explain = false;
     /// False in the context a streaming table engine (`Kafka`, `RabbitMQ`, `NATS`, `FileLog`, `S3Queue`, ...)
     /// consumes data with on its own, to push it to the materialized views, and in the context the source of a dictionary
     /// is read with. Such a context is a copy of the global one: it has no user, so nothing in it is checked against
@@ -2072,6 +2074,9 @@ public:
 
     bool isAutomaticParallelReplicasProbe() const { return is_automatic_parallel_replicas_probe; }
     void setIsAutomaticParallelReplicasProbe(bool value) { is_automatic_parallel_replicas_probe = value; }
+
+    [[nodiscard]] bool isExplain() const { return is_explain; }
+    void setIsExplain(bool value) { is_explain = value; }
 
     /// See `allow_expressions_in_input_data`. It can only be turned off, and the copies of the context inherit it.
     [[nodiscard]] bool areExpressionsInInputDataAllowed() const { return allow_expressions_in_input_data; }
