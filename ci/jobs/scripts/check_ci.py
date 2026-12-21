@@ -104,6 +104,16 @@ class CreateIssue:
         ).create_on_gh(repo_name=repo_name)
 
     @classmethod
+    def ask_failure_reason(cls, result, question, default=None) -> Optional[str]:
+        """The output text that identifies the failure, or None if there is no output."""
+        if not result.info.strip():
+            print("Cannot create the issue: the failure has no output to identify it by")
+            return None
+        return UserPrompt.get_string(
+            question, validator=lambda x: x.strip() and x in result.info, default=default
+        )
+
+    @classmethod
     def create_gh_issue_on_flaky_or_broken_test(
         cls, result, job_name, *, repo, report_url
     ):
@@ -120,13 +130,15 @@ class CreateIssue:
                 failure_reason_default = pattern
                 break
 
-        failure_reason = UserPrompt.get_string(
+        failure_reason = cls.ask_failure_reason(
+            result,
             "\nEnter the exact error text from the test output above that identifies the failure.\n"
             "This must be a substring from the output (e.g., 'result differs with reference', 'Client failed! Return code: 210').\n"
             "It will be used to match and group similar failures",
-            validator=lambda x: x in result.info,
             default=failure_reason_default,
         )
+        if failure_reason is None:
+            return None
         if result.name.startswith("test_"):
             # pytest case
             test_name = UserPrompt.get_string(
@@ -154,32 +166,36 @@ Test output:
         return cls.create_and_link_gh_issue(title, body, labels, repo_name=repo)
 
     @classmethod
-    def extract_unit_test_title(cls, result):
-        """Issue title: the sanitizer summary or the failed gtest, else the result name."""
+    def extract_unit_test_failure(cls, result):
+        """(title, output line) of the sanitizer report or the failed gtest, else (result.name, "")."""
         info = result.info or ""
         # SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /path/File.h:229:25
-        m = re.search(
-            r"SUMMARY:\s+(\w+):\s+\S+\s+\S*/([^/\s]+:\d+)", info
-        )
+        m = re.search(r"SUMMARY:[ \t]+(\w+):[ \t]+\S+[ \t]+\S*/([^/\s]+:\d+)", info)
         if m:
-            return f"{m.group(1)} in {m.group(2)}"
+            return f"{m.group(1)} in {m.group(2)}", m.group(0)
         # [  FAILED  ] TestSuite.TestName (123 ms)
-        m = re.search(r"\[\s+FAILED\s+\]\s+(\S+)", info)
+        m = re.search(r"\[[ \t]+FAILED[ \t]+\][ \t]+(\S+)", info)
         if m:
-            return m.group(1)
-        return result.name
+            return m.group(1), m.group(0)
+        return result.name, ""
 
     @classmethod
     def create_gh_issue_on_fuzzer_or_stress_finding(
         cls, result, job_name, *, repo, report_url
     ):
+        title, failure_reason = result.name, ""
+        if "Unit tests" in job_name and result.name == job_name:
+            # The job failed as a whole: match by the job name and the output line
+            title, failure_reason = cls.extract_unit_test_failure(result)
         ci_report_line = (
             f"CI report: [{job_name}]({report_url})\n" if report_url else ""
         )
-        title = result.name
+        failure_reason_line = (
+            f"Failure reason: {failure_reason}\n" if failure_reason else ""
+        )
         body = f"""\
 Test name: {result.name}
-{ci_report_line}Failing test history: [cidb]({result.get_label_link(Result.Label.CIDB)})
+{failure_reason_line}{ci_report_line}Failing test history: [cidb]({result.get_label_link(Result.Label.CIDB)})
 
 Test output:
 ```
@@ -187,14 +203,14 @@ Test output:
 ```
 """
         labels = [IssueLabels.CI_ISSUE, IssueLabels.FUZZ]
-        if "sanitizer" in result.name.lower():
+        if "sanitizer" in title.lower():
             labels.append(IssueLabels.SANITIZER)
 
         return cls.create_and_link_gh_issue(title, body, labels, repo_name=repo)
 
     @classmethod
     def get_skip_reason(cls, job_result, test_result) -> str:
-        """Why no issue can be created for the failure, or an empty string if it can."""
+        """Why only an infrastructure issue fits the failure, or an empty string."""
         if "Unit" in job_result.name:
             return ""
         if job_result.is_error() or test_result.is_error() or job_result.is_dropped():
@@ -247,8 +263,6 @@ Test output:
             # Logical errors, sanitizer reports, segfaults
             return cls.create_gh_issue_on_fuzzer_or_stress_finding(result, job_name, **kw)
         if any(key in job_name for key in ("Buzz", "AST", "La Casa", "Stress", "Unit tests")):
-            if "Unit tests" in job_name and result.name == job_name:
-                result.name = cls.extract_unit_test_title(result)
             return cls.create_gh_issue_on_fuzzer_or_stress_finding(result, job_name, **kw)
         raise Exception(f"Unsupported job type: {job_name}")
 
@@ -258,13 +272,14 @@ Test output:
     ):
         """Like create_issue, but the issue matches failures by job and test patterns."""
         print(CreateIssue.repr_result(result))
-
-        failure_reason = UserPrompt.get_string(
+        failure_reason = cls.ask_failure_reason(
+            result,
             "Enter the exact error text from the test output above that identifies the failure.\n"
             "This must be a substring that appears in the output (e.g., 'Timeout', 'Connection refused').\n"
             "This text will be used to automatically detect and categorize similar failures in the future",
-            validator=lambda x: x in result.info,
         )
+        if failure_reason is None:
+            return None
         ci_failure_flags = UserPrompt.get_string(
             "Enter the CI failure flag associated with this failure type.\n"
             "Available options: 'retry_ok' (for transient failures that may succeed on retry) or leave empty for none",
@@ -274,41 +289,33 @@ Test output:
         )
         # Only one flag is supported for now
         ci_failure_flags = [ci_failure_flags] if ci_failure_flags else []
-        menu = []
-        menu.append(("Block: Block merge until issue is resolved", "block"))
-        menu.append(
+        menu = [
+            ("Block: Block merge until issue is resolved", "block"),
             (
-                "Rerun: Automatically retry failed job once, block merge if retry also fails",
+                "Rerun: Retry failed job once, block merge if retry also fails "
+                "(CI does not retry yet, so it works as Ignore)",
                 "rerun",
-            )
-        )
-        menu.append(
+            ),
             (
                 "Ignore: Allow merge regardless of this failure (use for known non-critical issues)",
                 "ignore",
-            )
-        )
+            ),
+        ]
         required_ci_action = UserPrompt.select_from_menu(
             menu, question="Select the CI action to take when this failure is detected"
         )
-        job_pattern = (
-            UserPrompt.get_string(
-                f"Enter SQL LIKE pattern to match job names affected by this failure.\n"
-                f"Current job: '{job_name}'\n"
-                f"Use '%' as wildcard (e.g., '%Stateless%' matches any job containing 'Stateless')",
-                validator=lambda x: x
-                and all(part in job_name for part in x.split("%") if part),
-            )
-            or "%"
+        job_pattern = UserPrompt.get_string(
+            f"Enter SQL LIKE pattern to match job names affected by this failure.\n"
+            f"Current job: '{job_name}'\n"
+            f"Use '%' as wildcard (e.g., '%Stateless%' matches any job containing 'Stateless')",
+            validator=lambda x: x and Issue.matches_like_pattern(x, job_name),
         )
         test_pattern = (
             UserPrompt.get_string(
                 f"Enter SQL LIKE pattern to match test names affected by this failure.\n"
                 f"Current test: '{result.name}'\n"
                 f"Use '%' as wildcard (e.g., '%timeout%' matches any test containing 'timeout')",
-                validator=lambda x: all(
-                    part in result.name for part in x.split("%") if part
-                ),
+                validator=lambda x: Issue.matches_like_pattern(x, result.name),
             )
             or "%"
         )
@@ -570,11 +577,9 @@ def process_workflow_failures(workflow_result, repo):
         # For non-public repos, also use public repo issues since the same flaky
         # tests may already have issues filed in the public repo
         if repo != PUBLIC_REPO:
-            public_catalog = load_issue_catalog(PUBLIC_REPO)
-            existing_numbers = {i.number for i in issue_catalog.active_test_issues}
-            for issue in public_catalog.active_test_issues:
-                if issue.number not in existing_numbers:
-                    issue_catalog.active_test_issues.append(issue)
+            issue_catalog.add_issues(
+                load_issue_catalog(PUBLIC_REPO).active_test_issues
+            )
 
         print("Checking failures against open issues...\n")
         for issue in issue_catalog.active_test_issues:
@@ -633,64 +638,74 @@ def create_issues(
         skip_reason = CreateIssue.get_skip_reason(
             workflow_result.get_sub_result_by_name(job_name), failure_result
         )
-        if skip_reason:
+        # An infrastructure issue fits any failure
+        if skip_reason and not allow_infra_issues:
             print(f"Skip [{failure_result.name}] in [{job_name}]: {skip_reason}")
         else:
-            failures_to_process.append((job_name, failure_result))
+            failures_to_process.append((job_name, failure_result, skip_reason))
 
     if not failures_to_process:
         print(f"\nNo failures to create an issue for in {repo}")
         return known_failures, unknown_failures
 
-    issue_catalog = None
+    # Loaded first, to record a new issue at once
+    issue_catalog = load_issue_catalog(repo)
     print(f"\nStart processing unknown failures in {repo} one by one:")
-    for failure_cnt, (job_name, failure_result) in enumerate(
+    for failure_cnt, (job_name, failure_result, skip_reason) in enumerate(
         failures_to_process, start=1
     ):
+        if failure_result.has_label(Result.Label.ISSUE):
+            # Matched by an issue created above
+            continue
+
         print("")
         print(f"{failure_cnt}. [ {failure_result.status} ] {failure_result.name}")
         if job_name != failure_result.name:
             print(f"  in {job_name}")
             print(f"cidb: {failure_result.get_label_link(Result.Label.CIDB)}")
 
-        if not UserPrompt.confirm("Create GitHub issue for this failure?"):
+        question = "Create GitHub issue for this failure?"
+        if skip_reason:
+            print(f"Only an infrastructure issue is possible: {skip_reason}")
+            question = "Create infrastructure issue for this failure?"
+        if not UserPrompt.confirm(question):
             continue
 
-        kw = dict(
+        create = CreateIssue.create_issue
+        if skip_reason or (
+            allow_infra_issues and UserPrompt.confirm("Create infrastructure issue?")
+        ):
+            print("Creating infrastructure issue [--create-infrastructure-issue]")
+            create = CreateIssue.create_infrastructure_issue
+        ci_issue = create(
+            failure_result,
+            job_name,
             repo=repo,
             report_url=(
                 get_job_report_url(pr_number, head_sha, job_name) if head_sha else None
             ),
         )
-        if allow_infra_issues and UserPrompt.confirm("Create infrastructure issue?"):
-            print("Creating infrastructure issue [--create-infrastructure-issue]")
-            ci_issue = CreateIssue.create_infrastructure_issue(
-                failure_result, job_name, **kw
-            )
-        else:
-            ci_issue = CreateIssue.create_issue(failure_result, job_name, **kw)
         if not ci_issue:
             print("WARNING: Issue has not been created - skipping this failure")
             continue
 
         print(f"Issue created: {ci_issue.url}")
         # So that a rerun matches the new issue
-        if issue_catalog is None:
-            issue_catalog = load_issue_catalog(repo)
-        if all(
-            issue.number != ci_issue.number
-            for issue in issue_catalog.active_test_issues
-        ):
-            issue_catalog.active_test_issues.append(ci_issue)
-            issue_catalog.dump()
-        failure_result.set_comment("ISSUE CREATED")
+        issue_catalog.active_test_issues.append(ci_issue)
+        issue_catalog.dump()
+        # Explicit: a typed test name may not match the failure
         failure_result.set_label(Result.Label.ISSUE, link=ci_issue.url)
+        # The issue may match other failures too
+        ci_issue.check_result(workflow_result)
 
     def has_issue(failure):
         return failure[1].has_label(Result.Label.ISSUE)
 
+    new_known_failures = [f for f in unknown_failures if has_issue(f)]
+    for _, failure_result in new_known_failures:
+        failure_result.set_comment("ISSUE CREATED")
     return (
-        known_failures + [f for f in unknown_failures if has_issue(f)],
+        known_failures + new_known_failures,
         [f for f in unknown_failures if not has_issue(f)],
     )
 

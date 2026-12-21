@@ -285,6 +285,14 @@ class Issue:
         result.set_label(Result.Label.ISSUE, link=self.url)
         return True
 
+    @staticmethod
+    def matches_like_pattern(pattern: str, name: str) -> bool:
+        """SQL `LIKE` with `%` only. An empty pattern matches any name."""
+        if not pattern:
+            return True
+        regex = ".*".join(re.escape(part) for part in pattern.split("%"))
+        return re.fullmatch(regex, name, re.DOTALL) is not None
+
     def _check_infrastructure_match(
         self, result: Result, top_level_result_name: str
     ) -> bool:
@@ -298,22 +306,18 @@ class Issue:
             if any(not result.has_label(flag) for flag in self.failure_flags):
                 return False
 
-        # Check test_pattern (SQL style %name%) with result.name
-        if self.test_pattern and self.test_pattern != "%":
-            pattern_parts = [p for p in self.test_pattern.split("%") if p]
-            if not any(part in result.name for part in pattern_parts):
-                return False
-
-        # Check job_pattern (SQL style %name%) with top level result name
-        if self.job_pattern and self.job_pattern != "%":
-            job_pattern_parts = [p for p in self.job_pattern.split("%") if p]
-            if not any(part in top_level_result_name for part in job_pattern_parts):
-                return False
+        if not self.matches_like_pattern(self.test_pattern, result.name):
+            return False
+        if not self.matches_like_pattern(self.job_pattern, top_level_result_name):
+            return False
 
         print(
             f"  Marking '{result.name}' as infrastructure issue (issue: #{self.number})"
         )
         result.set_label(Result.Label.ISSUE, link=self.url)
+        if self.ci_action.lower() == "block":
+            # Known, but must block the merge
+            result.set_label(Result.Label.BLOCKER)
         return True
 
     @classmethod
@@ -415,6 +419,19 @@ class TestCaseIssueCatalog(MetaClasses.Serializable):
                 res.append(issue)
         return res
 
+    def add_issues(self, issues: List[Issue]) -> int:
+        """
+        Append the missing issues and return their count. By URL: issue numbers repeat across repositories.
+        """
+        existing_urls = {issue.url for issue in self.active_test_issues}
+        added = 0
+        for issue in issues:
+            if issue.url not in existing_urls:
+                self.active_test_issues.append(issue)
+                existing_urls.add(issue.url)
+                added += 1
+        return added
+
     @classmethod
     def from_gh(cls, verbose=True, repo=""):
         """
@@ -449,13 +466,7 @@ class TestCaseIssueCatalog(MetaClasses.Serializable):
         closed_testing_processed = cls.process_issue(
             closed_testing_issues, verbose=verbose
         )
-        added_closed_testing = 0
-        existing_issue_numbers = {issue.number for issue in catalog.active_test_issues}
-        for issue in closed_testing_processed:
-            if issue.number not in existing_issue_numbers:
-                catalog.active_test_issues.append(issue)
-                existing_issue_numbers.add(issue.number)
-                added_closed_testing += 1
+        added_closed_testing = catalog.add_issues(closed_testing_processed)
         if verbose:
             print(
                 f"Added {added_closed_testing} closed testing issues (total: {len(catalog.active_test_issues)})"
@@ -538,14 +549,7 @@ class TestCaseIssueCatalog(MetaClasses.Serializable):
                 if catalog is None:
                     catalog = upstream
                 else:
-                    existing = {
-                        issue.number for issue in catalog.active_test_issues
-                    }
-                    added = 0
-                    for issue in upstream.active_test_issues:
-                        if issue.number not in existing:
-                            catalog.active_test_issues.append(issue)
-                            added += 1
+                    added = catalog.add_issues(upstream.active_test_issues)
                     print(
                         f"  Merged {added} issues from upstream catalog "
                         f"(total: {len(catalog.active_test_issues)})"
