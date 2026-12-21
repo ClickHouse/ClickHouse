@@ -176,3 +176,13 @@ CREATE TABLE t_variant (x UInt64) ENGINE = MergeTree PARTITION BY toJSONString(t
 INSERT INTO t_variant VALUES (7);
 SELECT 'Variant of other types in an array', count() FROM t_variant WHERE toJSONString(tuple(x, [CAST(toUInt32(0), 'Variant(DateTime(\'UTC\'), UInt32)')])) = toJSONString(tuple(toUInt64(7), [CAST(toUInt32(0), 'Variant(DateTime(\'UTC\'), UInt32)')]));
 DROP TABLE t_variant;
+
+-- Each leaf without `ifNull` is in a temporary DAG, and the next one can have the same node addresses.
+DROP TABLE IF EXISTS t_temporary_dag;
+CREATE TABLE t_temporary_dag (p UInt8, q UInt8) ENGINE = MergeTree PARTITION BY toString(sipHash64(p)) ORDER BY tuple();
+INSERT INTO t_temporary_dag VALUES (1, 2), (2, 1);
+SELECT 'leaves in temporary DAGs', count() FROM t_temporary_dag
+WHERE toString(sipHash64(ifNull(p, 0))) = toString(sipHash64(toUInt8(1)))
+   OR toString(sipHash64(ifNull(q, 0))) = toString(sipHash64(toUInt8(1)))
+SETTINGS allow_key_condition_coalesce_rewrite = 1;
+DROP TABLE t_temporary_dag;

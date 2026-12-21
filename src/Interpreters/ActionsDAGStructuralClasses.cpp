@@ -79,13 +79,14 @@ ActionsDAGStructuralClasses::ActionsDAGStructuralClasses(Options options_)
 
 void ActionsDAGStructuralClasses::addNodes(const ActionsDAG & dag)
 {
+    Scope scope{.node_classes = node_classes};
     for (const auto & node : dag.getNodes())
-        addSubtree(&node);
+        addSubtree(&node, scope);
 }
 
 ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::addSubtree(const Node * root)
 {
-    Scope scope{.node_classes = node_classes};
+    Scope scope{.node_classes = temporary_node_classes, .kept_node_classes = &node_classes};
     return addSubtree(root, scope);
 }
 
@@ -99,7 +100,7 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::addSubtree(con
         auto [node, children_done] = stack.top();
         stack.pop();
 
-        if (scope.node_classes.contains(node))
+        if (scope.tryGet(node))
             continue;
 
         if (children_done)
@@ -111,27 +112,36 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::addSubtree(con
 
         stack.emplace(node, true);
         for (const auto * child : node->children)
-            if (!scope.node_classes.contains(child))
+            if (!scope.tryGet(child))
                 stack.emplace(child, false);
     }
 
-    return scope.node_classes.at(root).main;
+    return scope.get(root).main;
+}
+
+const ActionsDAGStructuralClasses::NodeClasses * ActionsDAGStructuralClasses::tryGetNodeClasses(const Node * node) const
+{
+    if (auto it = node_classes.find(node); it != node_classes.end())
+        return &it->second;
+    if (auto it = temporary_node_classes.find(node); it != temporary_node_classes.end())
+        return &it->second;
+    return nullptr;
 }
 
 std::optional<ActionsDAGStructuralClasses::ClassId> ActionsDAGStructuralClasses::tryGetClass(const Node * node) const
 {
-    auto it = node_classes.find(node);
-    if (it == node_classes.end())
+    const auto * classes = tryGetNodeClasses(node);
+    if (!classes)
         return {};
-    return it->second.main;
+    return classes->main;
 }
 
 std::optional<ActionsDAGStructuralClasses::ClassId> ActionsDAGStructuralClasses::tryGetSubstituteClass(const Node * node) const
 {
-    auto it = node_classes.find(node);
-    if (it == node_classes.end())
+    const auto * classes = tryGetNodeClasses(node);
+    if (!classes)
         return {};
-    return it->second.substitute;
+    return classes->substitute;
 }
 
 ActionsDAGStructuralClasses::NodeClasses ActionsDAGStructuralClasses::classify(const Node & node, Scope & scope)
@@ -139,7 +149,7 @@ ActionsDAGStructuralClasses::NodeClasses ActionsDAGStructuralClasses::classify(c
     using ActionType = ActionsDAG::ActionType;
 
     if (node.type == ActionType::ALIAS)
-        return scope.node_classes.at(node.children.front());
+        return scope.get(node.children.front());
 
     /// These nodes give another value for the same input.
     if (node.type == ActionType::ARRAY_JOIN || node.type == ActionType::PLACEHOLDER || !node.isDeterministic())
@@ -182,7 +192,7 @@ ActionsDAGStructuralClasses::NodeClasses ActionsDAGStructuralClasses::classify(c
     {
         std::vector<ClassId> captured_classes;
         for (const auto * child : node.children)
-            captured_classes.push_back(scope.node_classes.at(child).main);
+            captured_classes.push_back(scope.get(child).main);
 
         return {
             .main = getLambdaClass(
@@ -195,7 +205,7 @@ ActionsDAGStructuralClasses::NodeClasses ActionsDAGStructuralClasses::classify(c
     const auto function_name = node.function_base->getName();
     bool has_substitute = std::ranges::any_of(options.function_substitutions, [&](const auto & substitution) { return substitution.first == function_name; });
     for (const auto * child : node.children)
-        has_substitute = has_substitute || scope.node_classes.at(child).substitute.has_value();
+        has_substitute = has_substitute || scope.get(child).substitute.has_value();
 
     if (has_substitute)
         result.substitute = getFunctionClass(node, scope, /*substitute=*/true);
@@ -277,7 +287,7 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getFunctionCla
         const bool is_constant = isValueConstant(*argument);
         call.arguments.push_back({is_constant ? argument->column : nullptr, argument->result_type, argument->result_name});
 
-        const auto & classes = scope.node_classes.at(child);
+        const auto & classes = scope.get(child);
         call.argument_classes.push_back(substitute && classes.substitute ? *classes.substitute : classes.main);
 
         if (with_names)

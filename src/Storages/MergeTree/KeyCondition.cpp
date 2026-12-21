@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/KeyCondition.h>
+#include <base/scope_guard.h>
 #include <Storages/KeyDescription.h>
 #include <Storages/MergeTree/BoolMask.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -5915,6 +5916,12 @@ const ActionsDAG::Node & copyWithoutRedundantIfNullOrCoalesce(
 
 bool KeyCondition::extractAtomFromTree(const RPNBuilderTreeNode & node, const BuildInfo & info, RPNElement & out)
 {
+    /// The structural classes of the nodes of the leaf are not kept, because the leaf can be in a temporary DAG (see below).
+    SCOPE_EXIT({
+        if (info.key_structure)
+            info.key_structure->classes->clearTemporaryNodes();
+    });
+
     AtomGroup group;
     extractAtomsFromTree(node, info, group);
 

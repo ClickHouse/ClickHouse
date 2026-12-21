@@ -62,11 +62,17 @@ public:
 
     explicit ActionsDAGStructuralClasses(Options options_);
 
-    /// Gives a class to every node of `dag`.
+    /// Gives a class to every node of `dag` and keeps it. The nodes must live as long as this object.
     void addNodes(const ActionsDAG & dag);
 
-    /// Gives a class to `root` and to the nodes it reads, and returns the class of `root`.
+    /// Gives a class to `root` and to the nodes it reads, and returns the class of `root`. The classes of the nodes that
+    /// `addNodes` did not add are kept only until `clearTemporaryNodes`, because the nodes can be in a temporary DAG, and
+    /// another node can later have the same address.
     ClassId addSubtree(const Node * root);
+
+    /// Forgets the nodes that `addSubtree` added. Call it before the nodes can be destroyed. The classes stay the same: a node
+    /// of the same structure gets the same class again.
+    void clearTemporaryNodes() { temporary_node_classes.clear(); }
 
     /// The class of a node that was added.
     [[nodiscard]] std::optional<ClassId> tryGetClass(const Node * node) const;
@@ -86,10 +92,24 @@ private:
     /// The nodes of a DAG, or of the body of a lambda. In a body, the inputs are the captured columns and the lambda arguments.
     struct Scope
     {
+        /// The classes of the new nodes go here.
         NodeClassMap & node_classes;
+        /// The classes of the kept nodes, if `node_classes` has the temporary nodes.
+        const NodeClassMap * kept_node_classes = nullptr;
         const UnorderedMapWithMemoryTracking<String, ClassId> * input_classes = nullptr;
         /// The number of lambdas around the nodes: the arguments of an inner lambda are other values than of an outer one.
         size_t lambda_depth = 0;
+
+        const NodeClasses * tryGet(const Node * node) const
+        {
+            if (kept_node_classes)
+                if (auto it = kept_node_classes->find(node); it != kept_node_classes->end())
+                    return &it->second;
+            auto it = node_classes.find(node);
+            return it == node_classes.end() ? nullptr : &it->second;
+        }
+
+        const NodeClasses & get(const Node * node) const { return *tryGet(node); }
     };
 
     struct Input
@@ -124,6 +144,7 @@ private:
         ClassId class_id;
     };
 
+    const NodeClasses * tryGetNodeClasses(const Node * node) const;
     ClassId addSubtree(const Node * root, Scope & scope);
     NodeClasses classify(const Node & node, Scope & scope);
     ClassId getInputClass(const Node & node, const Scope & scope);
@@ -140,7 +161,10 @@ private:
     ClassId createClass();
 
     Options options;
+    /// The nodes of `addNodes`.
     NodeClassMap node_classes;
+    /// The other nodes of `addSubtree`.
+    NodeClassMap temporary_node_classes;
     UnorderedMapWithMemoryTracking<String, std::vector<Input>> inputs_by_name;
     /// The constants by the hash of their type and value.
     UnorderedMapWithMemoryTracking<UInt64, std::vector<Constant>> constants_by_hash;
