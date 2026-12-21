@@ -120,5 +120,11 @@ SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 
 ATTACH TABLE t_attach_full UUID '06134000-0000-4000-8000-000000000001' (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(getSetting('max_threads'))), CSV); -- { serverError BAD_ARGUMENTS }
 ATTACH DATABASE {CLICKHOUSE_DATABASE_2:Identifier} ENGINE = S3(concat('http://127.0.0.1:1/', toString(today()))); -- { serverError BAD_ARGUMENTS }
 
+DROP TABLE t_merge, t_distributed, t_remote, t_remote_quoted, t_remote_nc_key, t_executable, t_mysql, t_in_literal,
+    t_join, t_summing, t_remote_nc_user, t_lambda, t_lambda_body, t_in_lambda, t_in_lambda_member, t_alias_in_member,
+    t_alias, t_alias_in, t_alias_in_root, t_alias_in_chain, t_alias_in_lambda, t_alias_chain, t_alias_lambda_argument,
+    t_alias_lambda, t_alias_outer, t_tf_view, t_tf_remote, t_tf_remote_view, t_tf_executable_input, t_deprecated_syntax,
+    t_compatibility, t_kv_allowed, t_tf_allowed, t_local, t_set;
+DROP DICTIONARY d_06134;
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_2:Identifier};
