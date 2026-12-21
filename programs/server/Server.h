@@ -6,7 +6,7 @@
 #include <Daemon/BaseDaemon.h>
 #include <Server/HTTP/HTTPContext.h>
 #include <Server/TCPProtocolStackFactory.h>
-#include <Server/ServerType.h>
+#include <Common/ServerType.h>
 #include <Poco/Net/HTTPServerParams.h>
 
 /** Server provides three interfaces:
@@ -78,8 +78,6 @@ private:
     ContextMutablePtr global_context;
     /// Updated/recent config, to compare http_handlers
     ConfigurationPtr latest_config;
-    /// The `application.*` properties that `Poco::Util::Application` sets before any file or command-line layer is added.
-    ConfigurationPtr application_properties;
 
     HTTPContextPtr httpContext() const;
 

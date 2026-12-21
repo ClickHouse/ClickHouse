@@ -176,16 +176,11 @@ static const IndexReadTask * getIndexReadTaskForReadStep(const IndexReadTasks & 
     if (index_for_step.empty())
         return nullptr;
 
-    /// The index may be not materialized in this part. There is no index file to read, so let
-    /// the main reader handle the step and evaluate the virtual column's default expression instead.
+    /// The index may be not materialized in this part or cannot be read in it (e.g. pending patches).
+    /// Then there is nothing for the index reader to do, so let the main reader handle the step
+    /// and evaluate the virtual column's default expression instead.
     const auto & index_task = index_read_tasks.at(index_for_step);
-    const auto & index = index_task.index.index;
-
-    if (!index->getDeserializedFormat(*part_info.getDataPart(), index->getFileName()))
-        return nullptr;
-
-    /// Or if the index cannot be read in this part (e.g. pending patches).
-    if (!canReadTextIndexInPart(part_info.isProjectionPart() ? nullptr : part_info.getAlterConversions()))
+    if (!canReadTextIndexInPart(*index_task.index.index, part_info))
         return nullptr;
 
     return &index_task;
@@ -434,7 +429,17 @@ UInt64 MergeTreeReadTask::estimateNumRows() const
     if (!rows_to_read)
         return rows_to_read;
 
-    auto total_row_in_current_granule = readers_chain.numRowsInCurrentGranule();
+    const auto & index_granularity = info->data_part_info->getIndexGranularity();
+
+    /// The first read of a range starts at `mark_ranges.front().begin`, but the readers chain is still at its previous
+    /// position (mark 0, or the end of the previous range). Size the read by the new range's first granule.
+    const bool starting_new_range = readers_chain.isCurrentRangeFinished() && !mark_ranges.empty();
+    chassert(!starting_new_range || mark_ranges.front().begin < mark_ranges.front().end);
+
+    const size_t current_mark = starting_new_range ? mark_ranges.front().begin : readers_chain.currentMark();
+    const size_t read_rows_in_current_granule = starting_new_range ? 0 : readers_chain.numReadRowsInCurrentGranule();
+    const size_t total_row_in_current_granule
+        = starting_new_range ? index_granularity.getMarkRows(current_mark) : readers_chain.numRowsInCurrentGranule();
     rows_to_read = std::max(total_row_in_current_granule, rows_to_read);
 
     if (block_size_params.preferred_max_column_in_block_size_bytes)
@@ -451,12 +456,12 @@ UInt64 MergeTreeReadTask::estimateNumRows() const
         rows_to_read = std::min(rows_to_read, rows_to_read_for_max_size_column_with_filtration);
     }
 
-    auto unread_rows_in_current_granule = readers_chain.numPendingRowsInCurrentGranule();
+    const size_t unread_rows_in_current_granule
+        = starting_new_range ? total_row_in_current_granule : readers_chain.numPendingRowsInCurrentGranule();
     if (unread_rows_in_current_granule >= rows_to_read)
         return rows_to_read;
 
-    const auto & index_granularity = info->data_part_info->getIndexGranularity();
-    return index_granularity.countRowsForRows(readers_chain.currentMark(), rows_to_read, readers_chain.numReadRowsInCurrentGranule());
+    return index_granularity.countRowsForRows(current_mark, rows_to_read, read_rows_in_current_granule);
 }
 
 MergeTreeReadTask::BlockAndProgress MergeTreeReadTask::read()
@@ -516,8 +521,10 @@ MergeTreeReadTask::BlockAndProgress MergeTreeReadTask::read()
             /// (that will not be const here anymore, i.e. after materialize()). The contract is - not to shrink if column is shared.
             /// But if some subcolumns are shared, we'll clone them via IColumn::mutate() and then safely shrink.
             /// Shrinking reallocates the column, so don't do it if only a little memory would be freed (e.g. for small blocks).
+            /// A constant is skipped: `shrinkToFit` does nothing for it, and `mutate` would copy its value if it is shared.
             static constexpr size_t min_bytes_to_free_by_shrinking = 4096;
-            if (column->use_count() == 1 && column->allocatedBytes() >= column->byteSize() + min_bytes_to_free_by_shrinking)
+            if (!isColumnConst(*column) && column->use_count() == 1
+                && column->allocatedBytes() >= column->byteSize() + min_bytes_to_free_by_shrinking)
             {
                 auto mutable_column = IColumn::mutate(std::move(column));
                 mutable_column->shrinkToFit();
@@ -527,12 +534,12 @@ MergeTreeReadTask::BlockAndProgress MergeTreeReadTask::read()
         block = sample_block.cloneWithColumns(read_result.columns);
     }
 
+    const bool use_query_condition_cache = readers.main->getMergeTreeReaderSettings().use_query_condition_cache;
     BlockAndProgress res = {
         .block = std::move(block),
         .read_mark_ranges = read_result.read_mark_ranges,
-        .unmatched_mark_ranges = readers.main->getMergeTreeReaderSettings().use_query_condition_cache
-            ? read_result.computeUnmatchedMarkRanges()
-            : MarkRanges{},
+        .unmatched_mark_ranges = use_query_condition_cache ? read_result.computeUnmatchedMarkRanges() : MarkRanges{},
+        .prewhere_dropped_mark_ranges = use_query_condition_cache ? readers_chain.takePrewhereDroppedMarks() : MarkRanges{},
         .row_count = read_result.num_rows,
         .num_read_rows = num_read_rows,
         .num_read_bytes = num_read_bytes };

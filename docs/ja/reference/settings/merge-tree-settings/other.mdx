@@ -17,11 +17,9 @@ import { VersionHistory } from "/snippets/ja/components/VersionHistory/VersionHi
 
 ## adaptive_codec_selection_period {#adaptive_codec_selection_period}
 
-<BetaBadge />
-
 <SettingsInfoBlock type="NonZeroUInt64" default_value="8" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "8"},{"label": "新しい設定"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8"},{"label": "適応型コーデック選択が本番環境で利用可能になりました。デフォルト値に変更はありません。"}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "8"},{"label": "新しい設定"}]}]} />
 
 ブロックの評価とは、そのブロックをすべての候補コーデックで圧縮し、出力が最も小さいものを採用することを指します。`enable_adaptive_codec_selection` を有効にすると、カラムのストリームはこの設定値で指定した数のブロックからなるウィンドウに分割されます。各ウィンドウ内の 1 つのブロックがサンプルとして評価され、残りのブロックはそこで選ばれた勝者を再利用します。
 勝者を再利用するブロックは、そのブロックで勝者が元データ 1 バイトあたりに書き込む量が、評価済みブロックでの次点の書き込み量を上回った場合に再評価されます。評価済みブロックをどのコーデックでも縮小できなかった場合は勝者が存在しないため、次のブロックが評価されます。
@@ -89,7 +87,7 @@ true の場合、マージ時にパッチパーツが適用されます
 
 <SettingsInfoBlock type="String" default_value="basic, uniq_v2" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "basic, uniq_v2"},{"label": "デフォルトの自動統計で、`minmax` 統計タイプを非推奨とし、`basic`（`minmax` の上位互換）に置き換えました。また、INSERT 時およびメモリのオーバーヘッドを減らすため、`uniq` も `uniq_v2` に置き換えました"}]}, {"id": "row-2","items": [{"label": "26.4"},{"label": "minmax, uniq"},{"label": "デフォルトで自動統計を有効化"}]}, {"id": "row-3","items": [{"label": "25.10"},{"label": ""},{"label": "新しい設定"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "basic, uniq_v2"},{"label": "26.7 では `minmax, uniq` を `basic, uniq_v2` に置き換えました（`basic` は非推奨の `minmax` の上位集合であり、`uniq_v2` は挿入処理、マージ、メモリのオーバーヘッドが少なくなっています）。`compatibility` を 26.4 から 26.6 のいずれかに設定しても `minmax, uniq` に戻らないよう、この変更は 26.4 の変更として記録されています。"}]}, {"id": "row-2","items": [{"label": "26.4"},{"label": "basic, uniq_v2"},{"label": "デフォルトで自動統計を有効化。26.4 から 26.6 では `minmax, uniq` がデフォルトでしたが、`compatibility` をこれらのバージョンに設定すると `basic, uniq_v2` が使用されます。これは、統計がクエリプランの作成にのみ影響し、結果には影響しないことに加え、新しいバージョンでは、すべてのデータパーツの大きな `uniq` 状態をマージすると、クエリプランの作成が何倍も遅くなるためです。"}]}, {"id": "row-3","items": [{"label": "25.10"},{"label": ""},{"label": "新しい設定"}]}]} />
 
 適切なすべてのカラムに対して自動的に計算する統計タイプのカンマ区切りリストです。
 サポートされている統計タイプ: basic, tdigest, countmin, uniq, uniq&#95;v2。
@@ -152,6 +150,17 @@ insert および
 無効のままにしておけば inserts/マージ の速度は従来どおり維持されますが、有効にすると
 スパース化の対象となり得る各カラムごとに O(rows) の追加パスが発生します。
 
+## count_affected_rows_in_mutations {#count_affected_rows_in_mutations}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "新しい設定"}]}]} />
+
+各 `ALTER TABLE ... DELETE` および `ALTER TABLE ... UPDATE` コマンドの影響を受けた行数をカウントし、
+[system.mutations](/ja/reference/system-tables/mutations) の `affected_rows` カラムに表示します。この設定が無効な間にミューテーションが適用されたパーツは、`affected_rows` に加算されません。
+
+カウントを行うと、ミューテーションが適用されたパーツの各ブロックに、コマンドのインデックスを保持する一時カラムが追加されます。また、複数の `DELETE` コマンドによってすべての行が削除されるパーツについては、読み取りが 1 回余分に発生します。行数のカウントよりもこのコストを重視する場合は、この設定を無効化してください。
+
 ## deduplicate_merge_projection_mode {#deduplicate_merge_projection_mode}
 
 <SettingsInfoBlock type="DeduplicateMergeProjectionMode" default_value="throw" />
@@ -198,6 +207,24 @@ Keeper との往復変換なしで重複を検出できます。
 たとえば `FirstApplicable(PCO, ZSTD(3))` は、数値を `PCO` で、その他のデータを `ZSTD(3)` で圧縮します。候補のうち少なくとも 1 つは
 あらゆるデータ型に適用可能でなければならず、また非可逆コーデックを候補に含めることはできません。
 デフォルト値: 空文字列 (未定義) 。
+
+## delay_merges_after_startup_seconds {#delay_merges_after_startup_seconds}
+
+<SettingsInfoBlock type="UInt64" default_value="60" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "60"},{"label": "サーバー起動後のバックグラウンドマージを遅延させる新しい設定"}]}]} />
+
+サーバーが起動時に読み込むテーブルのバックグラウンドマージは、
+テーブルの起動からこの秒数が経過するまで開始されません。これにより、再起動直後のクエリが
+バックグラウンドマージとリソースを奪い合うことを防ぎます。このサーバー上でテーブルに対して最初の `INSERT`、`OPTIMIZE`、
+ミューテーション、または論理更新が実行された時点で、遅延は終了します。
+`ReplicatedMergeTree` テーブルのレプリカは、レプリケーションキュー内のマージ
+(マージ済みパーツとしてフェッチするものも含む) を延期します。そのため、
+`SYSTEM SYNC REPLICA` や別のレプリカで開始されたミューテーションは、
+遅延が終了するまで待たされる場合があります。`CREATE TABLE` で作成されたテーブル、
+`ATTACH TABLE` でアタッチされたテーブル、`UNDROP TABLE` で復元されたテーブルは遅延の対象外です。
+また、パーティション内のアクティブなデータパーツが `parts_to_delay_insert` 個以上ある間は、マージは遅延されません。
+0 を指定すると遅延は無効になります。
 
 ## ディスク {#disk}
 
@@ -255,7 +282,9 @@ Dynamic データ型のシリアル化バージョンです。互換性のため
 <SettingsInfoBlock type="UInt64" default_value="100" />
 
 完了したミューテーションに関するレコードを保持する件数です。ゼロの場合は、
-そのすべてを保持します。
+完了したミューテーションのエントリは一切保持されず、ミューテーションが完了すると、
+そのエントリはバックグラウンドのクリーンアップによって削除されます。すべてのエントリを保持するには、
+代わりに大きな値を設定してください (以前のバージョンでは、ゼロはすべてを保持することを意味していました) 。
 
 ## force_read_through_cache_for_merges {#force_read_through_cache_for_merges}
 
@@ -605,13 +634,32 @@ below the threshold)` に比例します。
 
 ディスク上の旧形式のパッチは、この設定にかかわらず引き続き読み取れます。
 
+## persist_ttl_merge_times {#persist_ttl_merge_times}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "最後の TTL マージの時刻をパーツに保存し、再起動後も `merge_with_ttl_timeout` が維持されるようにする新しい設定です。"}]}]} />
+
+削除 TTL による最後のマージの時刻と、再圧縮 TTL による最後のマージの時刻をパーツの
+`ttl.txt` ファイルに保存し、`merge_with_ttl_timeout` と `merge_with_recompression_ttl_timeout`
+をその時刻を起点として計算します。この設定を使用しない場合、時刻はメモリ上にのみ保持されます。そのため、サーバーの再起動後には期限切れの行を含むすべてのパーティションで一斉に TTL マージが実行され、`ReplicatedMergeTree` テーブルの各レプリカは、自身が割り当てた TTL マージを起点としてタイムアウトを計算します。
+
+無効の場合、保存済みの時刻は無視されます。また、`ttl.txt` を再度書き込むマージやミューテーションでも、その時刻は新しいパーツに引き継がれません。
+
+この設定は、すべてのレプリカをこの設定に対応したバージョンへアップグレードした後にのみ有効化してください。古いバージョンは時刻を含まない `ttl.txt` を書き込むため、古いバージョンで実行された TTL マージは、この設定を有効にして実行した同じマージとバイト単位で同一になりません。その結果、後からそのマージをコミットするレプリカは、マージ済みパーツをフェッチする必要が生じます。
+
+すべてのレプリカで同じ値を使用してください。`ALTER TABLE ... MODIFY SETTING` はレプリケーションされないため、`ON CLUSTER` を使用してください。
+値が異なると、マージ済みまたはミューテーション適用済みのパーツのチェックサムが一致しなくなる可能性があり、その場合レプリカはそのパーツをフェッチする必要があります。
+
 ## propagate_types_serialization_versions_to_nested_types {#propagate_types_serialization_versions_to_nested_types}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.3"},{"label": "1"},{"label": "デフォルトでデータ型のシリアライゼーションバージョンをネスト型に伝播する"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.3"},{"label": "1"},{"label": "デフォルトでデータ型のシリアル化バージョンを Nested 型に伝播する"}]}]} />
 
-true の場合、`string_serialization_version` のようなシリアライゼーションバージョンは、Array/Map/Nullable/JSON/etc. のようなネスト型の内部にも伝播されます。無効にすると、シリアライゼーションバージョンはこの型のトップレベルのカラムと Tuple el にのみ適用されます
+`string_serialization_version` などのシリアル化バージョンを、`Array`、`Map`、`Nullable`、`Variant`、`JSON` の内部の Nested 型にも適用するかどうかを制御します。
+
+無効にすると、シリアル化バージョンはトップレベルのカラムと `Tuple` の要素にのみ適用されます。
 
 ## ratio_of_defaults_for_sparse_serialization {#ratio_of_defaults_for_sparse_serialization}
 
@@ -792,6 +840,16 @@ ATTACH または CREATE table のたびに、孤立したパーツがないか�
 古いサーバーと互換性のあるデータパーツを生成するようにします。アップグレード完了後は、
 対応する機能を有効にするため、`with_types` (または `with_missing_columns`) に切り替えます。
 
+## serialize_statistics_bounds_with_column_type {#serialize_statistics_bounds_with_column_type}
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新しい設定"}]}]} />
+
+有効にすると、`minmax` および `basic` 統計の最小値と最大値は、`V4` の汎用的な `Field` エンコーディングではなく、列の型のシリアライゼーションを用いて統計ファイルフォーマット `V5` で書き込まれます。
+古いバージョンでは `V5` の統計ファイルを読み取れないため、すべてのレプリカのアップグレードが完了するまでは有効にしないでください。
+ダウングレードした場合、この設定を有効にした状態で書き込まれたパーツの統計は、再度マテリアライズする必要があります。
+
 ## share_nested_offsets {#share_nested_offsets}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -847,20 +905,27 @@ INSERT 時には配列サイズが同一であることが検証されます。
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.11"},{"label": "with_size_stream"},{"label": "サイズを別に持つ新しいフォーマットに変更"}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "single_stream"},{"label": "新しい設定"}]}]} />
 
-トップレベルの `String` カラムのシリアライゼーション フォーマットを制御します。
+`String` カラムのシリアライゼーション フォーマットを制御します。
 
 この設定は、`serialization_info_version` が &quot;with&#95;types&quot; 以降に設定されている場合にのみ有効です。
-`with_size_stream` に設定すると、トップレベルの `String` カラムは、サイズをインラインで格納するのではなく、
-文字列長を格納する独立した `.size` サブカラムを使ってシリアライズされます。これにより実際の `.size`
+`with_size_stream` に設定すると、`String` カラムは、サイズをインラインで格納するのではなく、
+文字列長を格納する独立した `.size` サブカラムを使ってシリアル化されます。これにより実際の `.size`
 サブカラムを利用できるようになり、圧縮効率が向上する場合があります。
 
-ネストされた `String` 型 (たとえば `Nullable`、`LowCardinality`、`Array`、`Map` の内部にあるもの)
-は、`Tuple` 内に現れる場合を除き、影響を受けません。
+デフォルトでは、この設定は `Array`、`Map`、`Nullable`、`Variant`、`JSON` などの
+Nested 型の内部にある `String` 型にも適用されます。
+`propagate_types_serialization_versions_to_nested_types` を `false` に設定すると、適用対象を
+トップレベルのカラムと `Tuple` の要素に限定できます。
+
+独立した `.size` ストリームは、その圧縮コーデックが文字列長の分布に対して効果的でない場合、
+長さをインラインで格納するよりも多くのディスク容量を使用することがあります。これは特に、低レベルの `ZSTD` コーデックを使用する
+`Map` カラム内の `String` 値で顕著になる場合があります。お使いのデータにおいて、ストレージ使用量を抑えられる利点が
+`.size` サブカラムの利点を上回る場合は、`single_stream` を使用してください。
 
 設定可能な値:
 
 * `single_stream` — サイズをインラインで格納する標準のシリアライゼーション フォーマットを使用します。
-* `with_size_stream` — トップレベルの `String` カラムに対して、独立したサイズストリームを使用します。
+* `with_size_stream` — `String` カラムに対して、独立したサイズストリームを使用します。
 
 ## temporary_directories_lifetime {#temporary_directories_lifetime}
 

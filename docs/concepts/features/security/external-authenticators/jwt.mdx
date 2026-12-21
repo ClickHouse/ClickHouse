@@ -124,8 +124,10 @@ Because the UUID is stable, you can assign settings profiles, quotas, row polici
 Reference the user by their current username:
 
 ```sql
-ALTER SETTINGS PROFILE my_profile ADD TO 'JWT::jane.doe::<claims_hash>';
+ALTER SETTINGS PROFILE my_profile TO 'JWT::jane.doe::<claims_hash>';
 ```
+
+The assignment is stored by UUID and keeps applying under a new `<claims_hash>`. The user must have authenticated first.
 
 <Note>
 The username and UUID for a given identity can be found in the `name` and `id` columns of `system.users` while the user is active.

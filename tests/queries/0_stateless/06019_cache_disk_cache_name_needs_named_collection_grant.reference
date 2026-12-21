@@ -1,0 +1,16 @@
+without NAMED COLLECTION
+local: the grant NAMED COLLECTION ON nc
+on cluster: the grant NAMED COLLECTION ON nc
+create or replace, on cluster: the grant NAMED COLLECTION ON nc
+identifier, on cluster: the grant NAMED COLLECTION ON nc
+a disk defined by another table: the grant NAMED COLLECTION ON nc
+the storage policy of a disk defined by another table: the grant NAMED COLLECTION ON nc
+a disk that wraps a disk defined by another table: the grant NAMED COLLECTION ON nc
+with NAMED COLLECTION
+local: 1
+on cluster: 1
+create or replace, on cluster: 1
+identifier, on cluster: 1
+a disk defined by another table: 1
+the storage policy of a disk defined by another table: 1
+a disk that wraps a disk defined by another table: 1
