@@ -103,9 +103,7 @@ std::string makeServiceAccountKey(const std::string & token_uri)
     key.set("client_email", "fiber-test@example.com");
     key.set("private_key", private_key.str());
     key.set("token_uri", token_uri);
-    std::ostringstream key_json;
-    key.stringify(key_json);
-    return key_json.str();
+    return key.stringify();
 }
 
 }
