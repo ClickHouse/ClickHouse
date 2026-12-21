@@ -356,6 +356,9 @@ void renameLambdaParameterReferences(
         renameLambdaParameterReferences(child, old_name, new_name, sibling_parameters, rename_calls, callable_names, nested_parameters, rename_identifiers);
 }
 
+/// The calls `getSubcolumn(column_name, ...)` that replaced the names of subcolumns, with their `column_name`.
+using SubcolumnExtractions = std::vector<std::pair<ASTPtr, String>>;
+
 /// Replace the identifiers `name` with `getSubcolumn(column_name, 'subcolumn_name')`.
 /// Only the free references are replaced: a parameter of a lambda stays an identifier, and the body of a lambda
 /// that binds `name` (`arrayMap(`a.x` -> `a.x` + 1, arr)`) refers to the parameter, not to the subcolumn.
@@ -369,7 +372,8 @@ void replaceIdentifierWithSubcolumnExtraction(
     const String & column_name,
     const String & subcolumn_name,
     const NameSet & lambda_parameters,
-    const NameSet & callable_names)
+    const NameSet & callable_names,
+    SubcolumnExtractions & extractions)
 {
     checkStackSize();
 
@@ -381,6 +385,7 @@ void replaceIdentifierWithSubcolumnExtraction(
             ast = makeASTFunction("getSubcolumn", make_intrusive<ASTIdentifier>(column_name), make_intrusive<ASTLiteral>(subcolumn_name));
             if (!alias.empty())
                 ast->setAlias(alias);
+            extractions.emplace_back(ast, column_name);
         }
         return;
     }
@@ -444,12 +449,12 @@ void replaceIdentifierWithSubcolumnExtraction(
         if (lambda_aliases.contains("getSubcolumn"))
             rename_binding("getSubcolumn");
 
-        replaceIdentifierWithSubcolumnExtraction(body, name, column_name, subcolumn_name, parameters, body_callable_names);
+        replaceIdentifierWithSubcolumnExtraction(body, name, column_name, subcolumn_name, parameters, body_callable_names, extractions);
         return;
     }
 
     for (auto & child : ast->children)
-        replaceIdentifierWithSubcolumnExtraction(child, name, column_name, subcolumn_name, lambda_parameters, callable_names);
+        replaceIdentifierWithSubcolumnExtraction(child, name, column_name, subcolumn_name, lambda_parameters, callable_names, extractions);
 }
 
 /// Add all required expressions for missing columns calculation
@@ -460,6 +465,7 @@ void addDefaultRequiredExpressionsRecursively(
     const ColumnsDescription & columns,
     ASTPtr default_expr_list_accum,
     NameSet & added_columns,
+    SubcolumnExtractions & extractions,
     bool null_as_default)
 {
     checkStackSize();
@@ -529,7 +535,8 @@ void addDefaultRequiredExpressionsRecursively(
 
             NameSet callable_names;
             collectLambdaBodyLambdaAliases(column_default_expr, callable_names);
-            replaceIdentifierWithSubcolumnExtraction(column_default_expr, name, column_name, subcolumn->getSubcolumnName(), {}, callable_names);
+            replaceIdentifierWithSubcolumnExtraction(
+                column_default_expr, name, column_name, subcolumn->getSubcolumnName(), {}, callable_names, extractions);
             required_columns_names.erase(name);
             required_columns_names.insert(column_name);
         }
@@ -566,7 +573,7 @@ void addDefaultRequiredExpressionsRecursively(
             bool recursive_null_as_default = false;
             addDefaultRequiredExpressionsRecursively(block,
                 next_required_column_name, required_column_type,
-                columns, default_expr_list_accum, added_columns,
+                columns, default_expr_list_accum, added_columns, extractions,
                 recursive_null_as_default);
         }
     }
@@ -591,18 +598,68 @@ void addDefaultRequiredExpressionsRecursively(
 }
 
 
-ASTPtr defaultRequiredExpressions(const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default)
+struct DefaultRequiredExpressions
+{
+    ASTPtr expression_list;
+    /// The alias of the table of the block columns, see `resolveExpressionList`.
+    String table_alias;
+};
+
+DefaultRequiredExpressions defaultRequiredExpressions(
+    const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default)
 {
     ASTPtr default_expr_list = make_intrusive<ASTExpressionList>();
 
     NameSet added_columns;
+    SubcolumnExtractions extractions;
     for (const auto & column : required_columns)
-        addDefaultRequiredExpressionsRecursively(block, column.name, column.type, columns, default_expr_list, added_columns, null_as_default);
+        addDefaultRequiredExpressionsRecursively(
+            block, column.name, column.type, columns, default_expr_list, added_columns, extractions, null_as_default);
 
     if (default_expr_list->children.empty())
-        return nullptr;
+        return {};
 
-    return default_expr_list;
+    /// The expressions are analyzed together, so a callable alias `getSubcolumn` in one of them would be called by
+    /// the replacements in the others as well.
+    NameSet callable_aliases;
+    collectLambdaBodyLambdaAliases(default_expr_list, callable_aliases);
+    if (!extractions.empty() && callable_aliases.contains("getSubcolumn"))
+    {
+        NameSet used_names;
+        collectIdentifierNames(default_expr_list, used_names);
+        String new_name = "__alias_getSubcolumn";
+        while (used_names.contains(new_name))
+            new_name += "_";
+        renameLambdaParameterReferences(default_expr_list, "getSubcolumn", new_name, {}, /*rename_calls=*/ true, callable_aliases);
+        renameLambdaBodyAliases(default_expr_list, "getSubcolumn", new_name);
+        for (auto & [extraction, column_name] : extractions)
+            extraction->as<ASTFunction &>().name = "getSubcolumn";
+    }
+
+    /// A column of the block that is not calculated here is read by its name qualified with the alias of the table,
+    /// so that an alias or a lambda parameter with the name of the column does not take it (`length([1] AS p) + p.size0`).
+    /// The alias is not the first part of a name in the expressions or in the block.
+    DefaultRequiredExpressions res{.expression_list = default_expr_list, .table_alias = {}};
+    for (auto & [extraction, column_name] : extractions)
+    {
+        if (!block.has(column_name) || added_columns.contains(column_name))
+            continue;
+
+        if (res.table_alias.empty())
+        {
+            NameSet used_names;
+            collectIdentifierNames(default_expr_list, used_names);
+            for (const auto & column : block)
+                used_names.insert(column.name.substr(0, column.name.find('.')));
+            res.table_alias = "__columns";
+            while (used_names.contains(res.table_alias))
+                res.table_alias += "_";
+        }
+
+        extraction->as<ASTFunction &>().arguments->children[0] = make_intrusive<ASTIdentifier>(Strings{res.table_alias, column_name});
+    }
+
+    return res;
 }
 
 ASTPtr convertRequiredExpressions(Block & block, const NamesAndTypesList & required_columns, const ColumnDefaults & column_defaults, bool forbid_default_defaults)
@@ -665,7 +722,7 @@ struct ResolvedExpressionList
     std::shared_ptr<TableNode> table;
 };
 
-ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr & expr_list, ContextPtr context)
+ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr & expr_list, ContextPtr context, const String & table_alias = {})
 {
     auto execution_context = Context::createCopy(context);
     /// Column defaults are stored SQL: read table names in them as written.
@@ -678,9 +735,14 @@ ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr 
         fake_column_descriptions.add(ColumnDescription(column.first, header.getByPosition(column.second).type), /*after_column=*/ "", /*first=*/false, /*add_subcolumns=*/false);
     auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, fake_column_descriptions);
     auto fake_table_expression = std::make_shared<TableNode>(storage, execution_context);
+    if (!table_alias.empty())
+        fake_table_expression->setAlias(table_alias);
 
     QueryAnalyzer analyzer(false);
     analyzer.resolve(expression, fake_table_expression, execution_context);
+
+    /// The planner names a column by the alias of its table, while the inputs are named by the columns of `header`.
+    fake_table_expression->removeAlias();
 
     return {std::move(expression), std::move(execution_context), std::move(fake_table_expression)};
 }
@@ -689,12 +751,13 @@ std::optional<ActionsDAG> createExpressionsAnalyzer(
     const Block & header,
     ASTPtr expr_list,
     bool save_unneeded_columns,
-    ContextPtr context)
+    ContextPtr context,
+    const String & table_alias = {})
 {
     if (!expr_list)
         return {};
 
-    auto resolved = resolveExpressionList(header, expr_list, context);
+    auto resolved = resolveExpressionList(header, expr_list, context, table_alias);
     auto & expression = resolved.expression;
     auto & execution_context = resolved.context;
 
@@ -759,10 +822,10 @@ QueryTreeNodePtr resolveMissingDefaults(
     ContextPtr context,
     bool null_as_default)
 {
-    ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default);
-    if (!expr_list)
+    auto defaults = defaultRequiredExpressions(header, required_columns, columns, null_as_default);
+    if (!defaults.expression_list)
         return nullptr;
-    return resolveExpressionList(header, expr_list, context).expression;
+    return resolveExpressionList(header, defaults.expression_list, context, defaults.table_alias).expression;
 }
 
 std::optional<ActionsDAG> evaluateMissingDefaults(
@@ -776,8 +839,8 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     if (!columns.hasDefaults() && (!null_as_default || !needConvertAnyNullToDefault(header, required_columns, columns)))
         return {};
 
-    ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default);
-    return createExpressionsAnalyzer(header, expr_list, save_unneeded_columns, context);
+    auto defaults = defaultRequiredExpressions(header, required_columns, columns, null_as_default);
+    return createExpressionsAnalyzer(header, defaults.expression_list, save_unneeded_columns, context, defaults.table_alias);
 }
 
 /// Checks that a type-directed `enumerateStreams` walk over `column` cannot meet a column class

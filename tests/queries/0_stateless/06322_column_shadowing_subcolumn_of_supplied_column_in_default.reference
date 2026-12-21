@@ -12,3 +12,9 @@
 -- the value of an expired column TTL
 1	{'x.y':11}	44
 2	{'x.y':12}	200
+-- an alias with the name of the supplied column
+1	13	81
+-- an alias with the name of the supplied column in another default
+1	3	1
+-- a lambda with the alias getSubcolumn in another default
+1	42	44

@@ -79,3 +79,47 @@ INSERT INTO t_shadow_ttl VALUES (1, map('x.y', 11), tuple(44), 100), (2, map('x.
 OPTIMIZE TABLE t_shadow_ttl FINAL;
 SELECT id, a, d FROM t_shadow_ttl ORDER BY id;
 DROP TABLE t_shadow_ttl;
+
+SELECT '-- an alias with the name of the supplied column';
+DROP TABLE IF EXISTS t_shadow_alias;
+CREATE TABLE t_shadow_alias
+(
+    id UInt64,
+    p Array(UInt64),
+    t Tuple(x UInt64),
+    d UInt64 DEFAULT length([1, 2, 3] AS p) + `p.size0` * 10,
+    m UInt64 MATERIALIZED tupleElement((1, 2) AS t, 1) + `t.x` * 10
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_shadow_alias (id, p, t) VALUES (1, [7], tuple(8));
+SELECT id, d, m FROM t_shadow_alias ORDER BY id;
+DROP TABLE t_shadow_alias;
+
+SELECT '-- an alias with the name of the supplied column in another default';
+DROP TABLE IF EXISTS t_shadow_alias_sibling;
+CREATE TABLE t_shadow_alias_sibling
+(
+    id UInt64,
+    p Array(UInt64),
+    d1 UInt64 DEFAULT length([1, 2, 3] AS p),
+    d2 UInt64 DEFAULT `p.size0`
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_shadow_alias_sibling (id, p) VALUES (1, [7]);
+SELECT id, d1, d2 FROM t_shadow_alias_sibling ORDER BY id;
+DROP TABLE t_shadow_alias_sibling;
+
+SELECT '-- a lambda with the alias getSubcolumn in another default';
+DROP TABLE IF EXISTS t_shadow_alias_function;
+CREATE TABLE t_shadow_alias_function
+(
+    id UInt64,
+    a Map(String, UInt64),
+    `a.key_x` Tuple(y UInt64),
+    d1 UInt64 DEFAULT arrayMap(((x, y) -> 42) AS getSubcolumn, [1], [2])[1],
+    d2 UInt64 DEFAULT `a.key_x.y`
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_shadow_alias_function (id, a, `a.key_x`) VALUES (1, map('x.y', 11), tuple(44));
+SELECT id, d1, d2 FROM t_shadow_alias_function ORDER BY id;
+DROP TABLE t_shadow_alias_function;
