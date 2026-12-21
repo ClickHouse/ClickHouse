@@ -161,3 +161,24 @@ TEST_F(JoinStepLogicalInputSides, SideThatContradictsTheHeaderIsRefused)
         EXPECT_EQ(e.code(), ErrorCodes::INCORRECT_DATA);
     }
 }
+
+TEST(JoinExpressionActionsSources, AssignmentReachesNodesAfterRepeatedOne)
+{
+    JoinExpressionActions actions(*makeHeader("l"), *makeHeader("r"));
+    auto & dag = *actions.getActionsDAG();
+    auto type = make_intrusive<DataTypeUInt8>();
+    const auto * u = &dag.addColumn(type->createColumnConst(1, 1), type, "u");
+    const auto * v = &dag.addColumn(type->createColumnConst(1, 1), type, "v");
+    const auto * v_alias = &dag.addAlias(*v, "v_alias");
+    const auto root = JoinActionRef::transform(
+        {JoinActionRef(u, actions), JoinActionRef(v, actions), JoinActionRef(v_alias, actions)},
+        JoinActionRef::AddFunction(JoinConditionOperator::And));
+
+    /// The planner reads the sources before the assignment, so every node has a cached empty set.
+    ASSERT_TRUE(root.fromNone());
+    root.setSourceRelations(BitSet().set(0));
+
+    /// The walk reaches `v` a second time through the root, after `v_alias`. It must still visit `u`.
+    for (const auto * node : {u, v, v_alias})
+        EXPECT_TRUE(JoinActionRef(node, actions).fromLeft()) << node->result_name;
+}

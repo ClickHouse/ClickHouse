@@ -403,7 +403,7 @@ void JoinActionRef::setSourceRelations(const BitSet & source_relations) const
         const auto * current = stack.top();
         stack.pop();
         if (expression_sources[current] == source_relations)
-            break;
+            continue;
         expression_sources[current] = source_relations;
         for (const auto * child : current->children)
             stack.push(child);
