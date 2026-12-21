@@ -1220,12 +1220,14 @@ public:
     /// path may take it. The overload taking a lock is for a caller that already holds one.
     bool isPinnedByDeleteBitmap(const IMergeTreeDataPart & part) const;
     bool isPinnedByDeleteBitmap(const IMergeTreeDataPart & part, const DataPartsAnyLock & lock) const;
+    bool isVisibleToAnyReader(const MergeTreePartInfo & info, const DataPartsAnyLock & lock) const;
 
     /// Announce a part's directory to the bitmap store, which indexes the sidecars in it.
     void loadUniqueKeyBitmaps(const DataPartPtr & part);
 
     /// Forget the bitmap-store bookkeeping of parts that have left the part set.
     void dropUniqueKeyBitmaps(const DataPartsVector & parts);
+    void dropUniqueKeyBitmaps(const DataPartPtr & part, const DataPartsAnyLock & lock);
 
     /// Moves to outdated state patch parts that do not need to be applied to regular parts.
     virtual size_t clearUnusedPatchParts();
@@ -1895,7 +1897,15 @@ public:
 
     bool initializeDiskOnConfigChange(const std::set<String> & /*new_added_disks*/) override;
 
-    static VirtualColumnsDescription createVirtuals(const KeyDescription * partition_key);
+    /// `produced_partition_key`, when given, is the key that computes and persists the stored partition
+    /// values, which can differ from the declared `PARTITION BY` (@sa
+    /// `MergeTreePartition::adjustPartitionKey`); `_partition_value` is then typed so it can hold them.
+    static VirtualColumnsDescription createVirtuals(
+        const KeyDescription * partition_key, const KeyDescription * produced_partition_key = nullptr);
+
+    /// Same, deriving the produced key. Use wherever `_partition_value` is materialized from a part.
+    static VirtualColumnsDescription createVirtuals(
+        const KeyDescription * partition_key, const ColumnsDescription & columns, const ContextPtr & local_context);
 
     /// Load/unload primary keys of all data parts
     void loadPrimaryKeys() const;
@@ -2655,7 +2665,8 @@ private:
     /// Returns default settings for storage with possible changes from global config.
     virtual std::unique_ptr<MergeTreeSettings> getDefaultSettings() const = 0;
 
-    /// @param is_last_attempt - if false, an I/O error is rethrown instead of marking the part broken, so that the load is retried.
+    /// @param is_last_attempt - if false, an I/O error, or an object store not-found of an Active part, is rethrown
+    /// instead of marking the part broken, so that the load is retried.
     LoadPartResult loadDataPart(
         const MergeTreePartInfo & part_info,
         const String & part_name,
