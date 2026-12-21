@@ -1701,7 +1701,13 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
     const auto & parent = path.parent(1);
     const auto & current = path.current();
 
-    auto storage = current == init_table_id ? init_storage : resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(current, init_context));
+    /// The target of a view is resolved by the same identity as the `INSERT` check on it below: the definer
+    /// of a `SQL SECURITY DEFINER` view, and nobody (no check) for `NONE` and for a view without `SQL SECURITY`.
+    ContextPtr resolve_context = init_context;
+    if (current != init_table_id && isView(parent))
+        resolve_context = metadata_snapshots.at(parent)->sql_security_type ? insert_contexts.at(parent) : init_context->getGlobalContext();
+
+    auto storage = current == init_table_id ? init_storage : resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(current, resolve_context));
     auto lock = storage ? storage->tryLockForShare(init_context->getInitialQueryId(), init_context->getSettingsRef()[Setting::lock_acquire_timeout]) : nullptr;
     if (!lock)
     {
@@ -1740,8 +1746,9 @@ bool InsertDependenciesBuilder::observePath(const DependencyPath & path)
     if (current != init_table_id && !storage->isView() && !metadata_snapshots.contains(current))
         storage->updateExternalDynamicMetadataIfExists(insert_contexts.at(parent));
 
-    auto metadata = storage->getInMemoryMetadataPtr(init_context, false);
     auto * materialized_view = dynamic_cast<StorageMaterializedView *>(storage.get());
+    /// The override of a materialized view also looks up its target, with no access check, only to copy its virtual columns.
+    auto metadata = materialized_view ? storage->IStorage::getInMemoryMetadataPtr(init_context, false) : storage->getInMemoryMetadataPtr(init_context, false);
 
     if (materialized_view && current != init_table_id)
     {

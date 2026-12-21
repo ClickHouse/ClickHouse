@@ -667,7 +667,11 @@ std::shared_ptr<QueryIdHolder> ReadFromMergeTree::AnalysisResult::checkLimits(
         && data_settings_[MergeTreeSetting::min_marks_to_honor_max_concurrent_queries] > 0
         && selected_marks >= data_settings_[MergeTreeSetting::min_marks_to_honor_max_concurrent_queries])
     {
-        auto query_id = context_.getCurrentQueryId();
+        /// The limit counts whole queries: `initial_query_id` is shared by every fragment and secondary
+        /// query of one client query, and is empty only when the client itself sent a secondary query.
+        auto query_id = context_.getInitialQueryId();
+        if (query_id.empty())
+            query_id = context_.getCurrentQueryId();
         if (!query_id.empty())
             return data_.getQueryIdHolder(query_id, data_settings_[MergeTreeSetting::max_concurrent_queries]);
     }
@@ -3900,6 +3904,24 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
 
     UsefulSkipIndexes skip_indexes;
 
+    /// Unset when there is no filter or it has `indexHint`, whose arguments live in a DAG of their own.
+    std::optional<NameSet> filter_leaf_names;
+    if (filter.dag->dag)
+    {
+        filter_leaf_names.emplace();
+        for (const auto & node : filter.dag->dag->getNodes())
+        {
+            if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->getName() == "indexHint")
+            {
+                filter_leaf_names.reset();
+                break;
+            }
+            if (node.type == ActionsDAG::ActionType::INPUT || node.type == ActionsDAG::ActionType::COLUMN
+                || node.type == ActionsDAG::ActionType::PLACEHOLDER)
+                filter_leaf_names->insert(node.result_name);
+        }
+    }
+
     for (const auto & index : all_indexes)
     {
         if (ignored_index_names.contains(index.name))
@@ -3933,11 +3955,14 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
             };
         }
 
-        auto condition_template = std::make_shared<ConditionTemplate<MergeTreeIndexConditionPtr>>(filter.dag, std::move(factory), metadata_snapshot, query_context, filter.skip_constant_folding);
+        if (!filter_leaf_names || index_helper->mayBeUsefulForFilter(*filter_leaf_names))
+        {
+            auto condition_template = std::make_shared<ConditionTemplate<MergeTreeIndexConditionPtr>>(filter.dag, std::move(factory), metadata_snapshot, query_context, filter.skip_constant_folding);
 
-        const auto & unsubstituted = condition_template->generateUnsubstituted();
-        if (unsubstituted && !unsubstituted->alwaysUnknownOrTrue())
-            skip_indexes.useful_indices.emplace_back(index_helper, std::move(condition_template));
+            const auto & unsubstituted = condition_template->generateUnsubstituted();
+            if (unsubstituted && !unsubstituted->alwaysUnknownOrTrue())
+                skip_indexes.useful_indices.emplace_back(index_helper, std::move(condition_template));
+        }
 
         if (settings[Setting::use_skip_indexes_for_top_k] && top_k_filter_info
             && canSkipIndexBeUsedForTopKFiltering(index_helper->index, *top_k_filter_info))

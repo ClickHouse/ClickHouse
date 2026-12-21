@@ -304,6 +304,10 @@ void StorageMemoryProfiler::initializeContext()
     APPLY_FOR_STATIC_THREAD_POOLS(INITIALIZE_STATIC_THREAD_POOL)
 #undef INITIALIZE_STATIC_THREAD_POOL
 
+    /// `setQueueSize` reserves the job queue, which otherwise grows whenever a backlog is longer than any before.
+    auto & global_thread_pool = GlobalThreadPool::instance();
+    global_thread_pool.setQueueSize(global_thread_pool.getQueueSize());
+
     /// Set up path
     if (!data_path.empty())
     {
