@@ -557,7 +557,7 @@ TEST(RuntimeFilterLookup, LookupMergesExactContainsFilters)
 TEST(RuntimeFilterLookup, FindCountsTheRowsOfCompactColumns)
 {
     const auto type = makeUInt64Type();
-    const auto low_cardinality_type = std::make_shared<DataTypeLowCardinality>(type);
+    const auto low_cardinality_type = make_intrusive<DataTypeLowCardinality>(type);
     auto make_low_cardinality_column = [&](std::initializer_list<UInt64> values)
     {
         auto column = low_cardinality_type->createColumn();
@@ -615,8 +615,8 @@ TEST(RuntimeFilterLookup, ApplyFilterCountsTheRowsOfLowCardinalityKeys)
     auto thread_group = std::make_shared<ThreadGroup>(query_context, 0);
     ThreadGroupSwitcher thread_group_switcher(thread_group, ThreadName::UNKNOWN, /*allow_existing_group=*/true);
 
-    const auto string_type = std::make_shared<DataTypeString>();
-    const auto type = std::make_shared<DataTypeLowCardinality>(string_type);
+    const auto string_type = make_intrusive<DataTypeString>();
+    const auto type = make_intrusive<DataTypeLowCardinality>(string_type);
     auto make_key = [&](std::initializer_list<const char *> values)
     {
         auto column = type->createColumn();
