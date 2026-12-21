@@ -313,12 +313,14 @@ class SelectionSmoke(unittest.TestCase):
             return "\n".join(map(json.dumps, rows))
 
         snapshots = load_snapshots(query, "2026-09-11 00:00:00")
-        self.assertEqual(len(snapshots), 3 * 8)
+        # Only the newest healthy export of each shard (`coverage_run_count`).
+        self.assertEqual(len(snapshots), 8)
         by_shard = {}
         for row in snapshots:
             by_shard.setdefault(row["check_name"], []).append(row["check_start_time"])
-        self.assertEqual(by_shard[shards[0]], days[-4:-1][::-1])
-        self.assertEqual(by_shard[shards[1]], days[-3:][::-1])
+        # Shard 1 falls back to the previous day: its newest export is unhealthy.
+        self.assertEqual(by_shard[shards[0]], [days[-2]])
+        self.assertEqual(by_shard[shards[1]], [days[-1]])
         # The oldest days are never read.
         self.assertTrue(all(f"'{days[0]}'" not in sql for sql in queries[1:]))
         self.assertTrue(all("use_query_cache = 1" in sql for sql in queries))
