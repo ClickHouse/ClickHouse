@@ -161,6 +161,9 @@ FUNCTIONS_CONTEXT_PTR_EXCEPTIONS=(
     -e /FunctionBaseAI.h
     -e /aiEmbed.cpp
     -e /aiSimilarity.cpp
+    # `__ivfAssign` is the expression of the cluster id column of `ClusteredVectorMergeTree` tables, which runs when rows are
+    # inserted, after the context which built it may have expired (as the dictionary functions in default expressions).
+    -e /assignCentroid.cpp
     # `KQLPlanBuilder` is an analysis-time helper, not a function: it is created inside
     # `buildImpl`, uses the context only to look up the delegates it composes, and is
     # destroyed before the resulting `FunctionKQLPlan` (which holds no context) executes.

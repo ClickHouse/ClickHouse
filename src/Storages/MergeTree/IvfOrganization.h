@@ -207,7 +207,7 @@ public:
 struct IvfCentroidsCache
 {
     std::mutex mutex;
-    UInt128 version;
+    UInt128 version = 0;
     std::shared_ptr<const IIvfCentroids> centroids;
 };
 

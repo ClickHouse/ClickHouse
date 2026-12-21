@@ -63,6 +63,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageMergeTree.h>
 #include <Common/SipHash.h>
+#include <Common/iota.h>
 #include <Access/ContextAccess.h>
 
 #include <cmath>
@@ -1021,7 +1022,7 @@ Block buildCentroidsBlock(const IvfTrainedCentroids & centroids, UInt64 num_clus
     const UInt64 leaf_range = (end_cluster_id - first_leaf_id) / num_clusters;
 
     VectorWithMemoryTracking<size_t> order(centroids.nodes.size());
-    std::iota(order.begin(), order.end(), 0);
+    iota(order.data(), order.size(), size_t{0});
     std::stable_sort(order.begin(), order.end(), [&](size_t lhs, size_t rhs)
     {
         const auto & a = centroids.nodes[lhs];
