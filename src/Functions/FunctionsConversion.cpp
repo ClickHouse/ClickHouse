@@ -476,7 +476,7 @@ FunctionCast::WrapperType FunctionCast::createWrapper(const DataTypePtr & from_t
     can_apply_accurate_cast |= (cast_type == CastType::accurate || cast_type == CastType::accurateOrNull)
         && which.isStringOrFixedString() && to.isInteger();
     can_apply_accurate_cast |= (cast_type == CastType::accurate || cast_type == CastType::accurateOrNull)
-        && (which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64() || which.isInterval()) && (to.isInteger() || to.isFloat());
+        && (which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64() || which.isInterval()) && to.isInteger();
 
     if (requested_result_is_nullable && (which.isString() || (cast_type == CastType::accurateOrNull && which.isFixedString())))
     {
