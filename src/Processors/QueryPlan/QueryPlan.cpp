@@ -275,7 +275,6 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
     PrettyNamesPerPlan pretty_names;
     if (log_capture)
     {
-        LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
         try
         {
             pretty_names = QueryPlanFormat::buildPrettyNamesPerPlan(*this, /*only_built_child_plans=*/ true);
