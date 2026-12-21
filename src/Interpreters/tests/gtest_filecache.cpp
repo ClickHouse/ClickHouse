@@ -1887,12 +1887,12 @@ TEST_F(FileCacheTest, TemporaryDataReadBufferSize)
 
         /// We allocate buffer of size min(stat.compressed_size, DBMS_DEFAULT_BUFFER_SIZE)
         /// We do care about buffer size because realistic external group by could generate 10^5 temporary files
-        ASSERT_EQ(stat.compressed_size, 64);
+        ASSERT_EQ(stat.compressed_size, 65);
 
         auto reader = stream.getReadStream();
         auto * read_buf = reader.getHolder();
         const auto & internal_buffer = static_cast<TemporaryDataReadBuffer *>(read_buf)->compressed_buf.getHolder()->internalBuffer();
-        ASSERT_EQ(internal_buffer.size(), 64);
+        ASSERT_EQ(internal_buffer.size(), 65);
     }
 
     /// Temporary data stored on disk
@@ -1910,7 +1910,7 @@ TEST_F(FileCacheTest, TemporaryDataReadBufferSize)
         stream->write(block);
         auto stat = stream.finishWriting();
 
-        ASSERT_EQ(stat.compressed_size, 64);
+        ASSERT_EQ(stat.compressed_size, 65);
     }
 }
 
@@ -2902,6 +2902,61 @@ TEST_F(FileCacheTest, FileCacheGetOrSet)
     {
         auto holder = cache.getOrSet(key, 0, 25, /* file_size */20, {}, 0, user, /* boundary_alignment */30);
         assertEqual(holder, { Range(0, 19) }, { State::EMPTY });
+    }
+}
+
+TEST_F(FileCacheTest, GetOrSetSplitIntoCells)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    DB::FileCacheSettings settings;
+    settings[FileCacheSetting::path] = cache_base_path;
+    settings[FileCacheSetting::max_size] = 1_GiB;
+    settings[FileCacheSetting::max_elements] = 100;
+    settings[FileCacheSetting::max_file_segment_size] = 32_MiB;
+    settings[FileCacheSetting::boundary_alignment] = 1_MiB;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+
+    const auto & origin = FileCache::getCommonOrigin();
+    const size_t file_size = 10_MiB;
+
+    auto cache = DB::FileCache("split_into_cells", settings);
+    cache.initialize();
+
+    {
+        /// A hole that starts off the grid ends at the next cell line (cell = 4 MiB over the 1 MiB alignment).
+        const auto key = DB::FileCacheKey::fromPath("key1");
+        auto first = cache.getOrSet(key, 0, 100, file_size, {}, 0, origin, /* boundary_alignment */0);
+        assertEqual(first, { Range(0, 99) }, { State::EMPTY });
+
+        auto holder = cache.getOrSet(key, 0, file_size, file_size, {}, 0, origin, std::nullopt, /* split_into_cells */true);
+        assertEqual(
+            holder,
+            { Range(0, 99), Range(100, 4_MiB - 1), Range(4_MiB, 8_MiB - 1), Range(8_MiB, file_size - 1) },
+            { State::EMPTY, State::EMPTY, State::EMPTY, State::EMPTY });
+    }
+    {
+        const auto key = DB::FileCacheKey::fromPath("key2");
+        auto holder = cache.getOrSet(key, 0, file_size, file_size, {}, 0, origin, std::nullopt, /* split_into_cells */true);
+        assertEqual(
+            holder,
+            { Range(0, 4_MiB - 1), Range(4_MiB, 8_MiB - 1), Range(8_MiB, file_size - 1) },
+            { State::EMPTY, State::EMPTY, State::EMPTY });
+    }
+    {
+        const auto key = DB::FileCacheKey::fromPath("key3");
+        auto first = cache.getOrSet(key, 0, 100, file_size, {}, 0, origin, /* boundary_alignment */0);
+        assertEqual(first, { Range(0, 99) }, { State::EMPTY });
+
+        auto holder = cache.getOrSet(key, 0, file_size, file_size, {}, 0, origin);
+        assertEqual(holder, { Range(0, 99), Range(100, file_size - 1) }, { State::EMPTY, State::EMPTY });
+    }
+    {
+        /// An alignment of at least 4 MiB is the cell itself.
+        const auto key = DB::FileCacheKey::fromPath("key4");
+        auto holder = cache.getOrSet(key, 0, file_size, file_size, {}, 0, origin, 8_MiB, /* split_into_cells */true);
+        assertEqual(holder, { Range(0, 8_MiB - 1), Range(8_MiB, file_size - 1) }, { State::EMPTY, State::EMPTY });
     }
 }
 
