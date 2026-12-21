@@ -17,19 +17,18 @@ doc_type: 'guide'
 docker pull clickhouse/clickhouse-server
 ```
 
-<div id="versions">
-  ## Версии
-</div>
+## Версии {#versions}
 
 * Тег `latest` указывает на последний релиз последней стабильной ветки.
 * Теги веток, такие как `22.2`, указывают на последний релиз соответствующей ветки.
 * Теги полной версии, такие как `22.2.3` и `22.2.3.5`, указывают на соответствующий релиз.
 * Тег `head` собирается из последнего коммита в ветке по умолчанию.
+* Теги без суффикса указывают на образ, собранный `FROM scratch`: он содержит только ClickHouse и несколько необходимых ему системных файлов, без командной оболочки, менеджера пакетов и coreutils. См. раздел [Образ без командной оболочки](#image-without-a-shell) ниже.
+* У каждого тега может быть необязательный суффикс `-ubuntu` для образа, собранного на основе `ubuntu`, с командной оболочкой и стандартными утилитами; такой образ запускает скрипт командной оболочки `entrypoint.sh`.
 * У каждого тега может быть необязательный суффикс `-alpine`, который указывает, что он собран на основе `alpine`.
+* У каждого тега может быть необязательный суффикс `-distroless` для образа, собранного на основе базового образа distroless; такой образ с самого начала работает от имени пользователя `clickhouse` (uid 101).
 
-<div id="compatibility">
-  ### Совместимость
-</div>
+### Совместимость {#compatibility}
 
 * Для образа amd64 требуется поддержка [уровня микроархитектуры x86-64-v3](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels) (AVX2, BMI1, BMI2, F16C, FMA, LZCNT, MOVBE, XSAVE). Практически все CPU x86, выпущенные после 2015 года, поддерживают x86-64-v3.
 * Для образа arm64 требуется поддержка [архитектуры ARMv8.2-A](https://en.wikipedia.org/wiki/AArch64#ARMv8.2-A) и
@@ -40,13 +39,9 @@ docker pull clickhouse/clickhouse-server
   включающей [патч](https://github.com/moby/moby/commit/977283509f75303bc6612665a04abf76ff1d2468). В качестве обходного пути можно
   использовать `docker run --security-opt seccomp=unconfined`, однако это имеет последствия для безопасности.
 
-<div id="how-to-use-image">
-  ## Как использовать этот образ
-</div>
+## Как использовать этот образ {#how-to-use-image}
 
-<div id="start-server-instance">
-  ### Запустите экземпляр сервера
-</div>
+### Запустите экземпляр сервера {#start-server-instance}
 
 ```bash
 docker run -d --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
@@ -56,9 +51,7 @@ docker run -d --name some-clickhouse-server --ulimit nofile=262144:262144 clickh
 
 По умолчанию указанный выше экземпляр сервера будет запускаться от имени пользователя `default` без пароля.
 
-<div id="connect-to-it-from-native-client">
-  ### Подключитесь к нему через нативный клиент
-</div>
+### Подключитесь к нему через нативный клиент {#connect-to-it-from-native-client}
 
 ```bash
 docker run -it --rm --network=container:some-clickhouse-server --entrypoint clickhouse-client clickhouse/clickhouse-server
@@ -68,9 +61,7 @@ docker exec -it some-clickhouse-server clickhouse-client
 
 См. [клиент ClickHouse](/ru/concepts/features/interfaces/client), чтобы узнать больше о клиенте ClickHouse.
 
-<div id="connect-to-it-using-curl">
-  ### Подключитесь к нему с помощью curl
-</div>
+### Подключитесь к нему с помощью curl {#connect-to-it-using-curl}
 
 ```bash
 echo "SELECT 'Hello, ClickHouse!'" | docker run -i --rm --network=container:some-clickhouse-server buildpack-deps:curl curl 'http://localhost:8123/?query=' -s --data-binary @-
@@ -78,18 +69,14 @@ echo "SELECT 'Hello, ClickHouse!'" | docker run -i --rm --network=container:some
 
 См. [HTTP-интерфейс ClickHouse](/ru/concepts/features/interfaces/http), чтобы узнать больше об HTTP-интерфейсе.
 
-<div id="stopping-removing-container">
-  ### Остановка и удаление контейнера
-</div>
+### Остановка и удаление контейнера {#stopping-removing-container}
 
 ```bash
 docker stop some-clickhouse-server
 docker rm some-clickhouse-server
 ```
 
-<div id="networking">
-  ### Сеть
-</div>
+### Сеть {#networking}
 
 <Note>
   предопределённый пользователь `default` не имеет доступа по сети, если для него не задан пароль,
@@ -116,9 +103,7 @@ echo 'SELECT version()' | curl 'http://localhost:8123/' --data-binary @-
   Пользователь default в приведённом выше примере доступен только для запросов с localhost
 </Note>
 
-<div id="volumes">
-  ### Тома
-</div>
+### Тома {#volumes}
 
 Обычно, чтобы обеспечить сохранность данных, в контейнер монтируют следующие папки:
 
@@ -138,9 +123,7 @@ docker run -d \
 * `/etc/clickhouse-server/users.d/*.xml` - файлы с изменениями пользовательских настроек
 * `/docker-entrypoint-initdb.d/` - каталог со script инициализации базы данных (см. ниже).
 
-<div id="linear-capabilities">
-  ## Привилегии Linux
-</div>
+## Привилегии Linux {#linear-capabilities}
 
 В ClickHouse есть некоторые расширенные возможности, для работы которых требуется включить несколько [привилегий Linux](https://man7.org/linux/man-pages/man7/capabilities.7.html)
 
@@ -154,25 +137,44 @@ docker run -d \
 
 Подробнее см. в [&quot;Настройка привилегий CAP&#95;IPC&#95;LOCK и CAP&#95;SYS&#95;NICE в Docker&quot;](/ru/resources/support-center/knowledge-base/troubleshooting/configure-cap-ipc-lock-and-cap-sys-nice-in-docker)
 
-<div id="configuration">
-  ## Конфигурация
-</div>
+## Ограничения ресурсов {#resource-limits}
+
+При запуске сервер изменяет ряд своих ограничений ресурсов (`ulimit`). Он работает от имени непривилегированного пользователя `clickhouse`, поэтому может повышать их только до жёстких лимитов контейнера:
+
+* Сигналы в ожидании (`ulimit -i`). [Выборочный профилировщик запросов](/ru/concepts/features/performance/troubleshoot/sampling-query-profiler) использует по паре таймеров на каждый поток сервера, и каждый таймер учитывается в этом ограничении. При его достижении сервер записывает в журнал предупреждения с `CANNOT_CREATE_TIMER` и не профилирует затронутые потоки.
+* Потоки (`ulimit -u`). Сервер выводит предупреждение, если ограничение ниже 30000.
+* Открытые файлы (`ulimit -n`). Сервер использует значение `max_open_files` из своей конфигурации, а если оно не задано — жёсткий лимит.
+* Размер дампа памяти (`ulimit -c`). Сервер использует значение `core_dump.size_limit` из своей конфигурации.
+
+Ограничения на сигналы в ожидании и на потоки распространяются на все процессы одного и того же пользователя на хосте, включая процессы в других контейнерах.
+
+Если жёсткий лимит контейнера слишком низкий, есть два варианта. Можно задать ограничения для контейнера:
+
+```bash
+docker run -d --ulimit sigpending=-1 --ulimit nproc=-1 --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+либо добавьте привилегию `SYS_RESOURCE` — тогда точка входа сама повысит жёсткие лимиты, прежде чем переключиться на непривилегированного пользователя `clickhouse`:
+
+```bash
+docker run -d --cap-add=SYS_RESOURCE --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+Даже без этой привилегии точка входа всё равно повышает мягкое ограничение на число ожидающих сигналов до значения жёсткого ограничения.
+
+## Конфигурация {#configuration}
 
 Контейнер использует порт 8123 для [HTTP-интерфейса](/ru/concepts/features/interfaces/http) и порт 9000 для [нативного клиента](/ru/concepts/features/interfaces/tcp).
 
 Конфигурация ClickHouse задается файлом &quot;config.xml&quot; ([документация](/ru/concepts/features/configuration/server-config/configuration-files))
 
-<div id="start-server-instance-with-custom-config">
-  ### Запустите экземпляр сервера с пользовательской конфигурацией
-</div>
+### Запустите экземпляр сервера с пользовательской конфигурацией {#start-server-instance-with-custom-config}
 
 ```bash
 docker run -d --name some-clickhouse-server --ulimit nofile=262144:262144 -v /path/to/your/config.xml:/etc/clickhouse-server/config.xml clickhouse/clickhouse-server
 ```
 
-<div id="start-server-custom-user">
-  ### Запуск сервера от имени другого пользователя
-</div>
+### Запуск сервера от имени другого пользователя {#start-server-custom-user}
 
 ```bash
 # $PWD/data/clickhouse should exist and be owned by current user
@@ -181,9 +183,7 @@ docker run --rm --user "${UID}:${GID}" --name some-clickhouse-server --ulimit no
 
 Когда вы используете образ со смонтированными локальными каталогами, скорее всего, вам стоит указать пользователя, чтобы сохранить корректные права владения файлами. Используйте аргумент `--user` и смонтируйте `/var/lib/clickhouse` и `/var/log/clickhouse-server` внутри контейнера. В противном случае образ выдаст ошибку и не запустится.
 
-<div id="start-server-from-root">
-  ### Запуск сервера из-под root
-</div>
+### Запуск сервера из-под root {#start-server-from-root}
 
 Запуск сервера из-под root полезен в случаях, когда включено пространство имен пользователя.
 Для этого выполните:
@@ -192,33 +192,29 @@ docker run --rm --user "${UID}:${GID}" --name some-clickhouse-server --ulimit no
 docker run --rm -e CLICKHOUSE_RUN_AS_ROOT=1 --name clickhouse-server-userns -v "$PWD/logs/clickhouse:/var/log/clickhouse-server" -v "$PWD/data/clickhouse:/var/lib/clickhouse" clickhouse/clickhouse-server
 ```
 
-<div id="how-to-create-default-db-and-user">
-  ### Как при запуске создать базу данных и пользователя по умолчанию
-</div>
+### Как при запуске создать базу данных и пользователя по умолчанию {#how-to-create-default-db-and-user}
 
-Иногда при запуске контейнера требуется создать пользователя (по умолчанию используется пользователь с именем `default`) и базу данных. Это можно сделать с помощью переменных окружения `CLICKHOUSE_DB`, `CLICKHOUSE_USER`, `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT` и `CLICKHOUSE_PASSWORD`:
+Задайте `CLICKHOUSE_DB`, чтобы база данных создавалась при первой инициализации каталога данных контейнером. Чтобы настроить пользователя, задайте `CLICKHOUSE_USER` и `CLICKHOUSE_PASSWORD`. Если `CLICKHOUSE_USER` не указан, образ использует пользователя `default`.
+
+`CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1` позволяет настроенному пользователю создавать пользователей и выдавать привилегии. В примере ниже это `username`. Если вы задаёте имя пользователя, отличное от используемого по умолчанию, или пароль, а эта переменная не указана или равна `0`, управление доступом через SQL будет отключено.
 
 ```bash
 docker run --rm -e CLICKHOUSE_DB=my_database -e CLICKHOUSE_USER=username -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 -e CLICKHOUSE_PASSWORD=password -p 9000:9000/tcp clickhouse/clickhouse-server
 ```
 
-<div id="managing-default-user">
-  #### Управление пользователем `default`
-</div>
+#### Управление пользователем `default` {#managing-default-user}
 
-Для пользователя `default` сетевой доступ по умолчанию отключён, если не заданы `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` или `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT`.
+Если при стандартной конфигурации вы используете пользователя `default` без пароля, а переменную `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT` не задаёте или устанавливаете в `0`, пользователь сохраняет возможность управлять доступом через SQL и может подключаться только с localhost.
 
-Пользователя `default` можно сделать небезопасно доступным, установив переменную окружения `CLICKHOUSE_SKIP_USER_SETUP` в значение 1:
+`CLICKHOUSE_SKIP_USER_SETUP=1` отключает настройку пользователей, даже если вы задали имя пользователя, пароль или флаг управления доступом. При стандартной конфигурации это разрешает сетевые подключения от имени пользователя `default` без пароля.
 
 ```bash
 docker run --rm -e CLICKHOUSE_SKIP_USER_SETUP=1 -p 9000:9000/tcp clickhouse/clickhouse-server
 ```
 
-<div id="how-to-extend-image">
-  ## Как расширить этот образ
-</div>
+## Как расширить этот образ {#how-to-extend-image}
 
-Чтобы выполнить дополнительную инициализацию в образе, производном от этого, добавьте один или несколько скриптов `*.sql`, `*.sql.gz` или `*.sh` в `/docker-entrypoint-initdb.d`. После того как entrypoint вызовет `initdb`, он выполнит все файлы `*.sql`, запустит все исполняемые скрипты `*.sh` и подключит все неисполняемые скрипты `*.sh`, найденные в этом каталоге, чтобы завершить инициализацию перед запуском сервиса.
+Чтобы выполнить дополнительную инициализацию в образе, производном от этого, добавьте один или несколько скриптов `*.sql`, `*.sql.gz` или `*.sh` в `/docker-entrypoint-initdb.d`. После того как точка входа вызовет `initdb`, она выполнит все файлы `*.sql`, запустит все исполняемые скрипты `*.sh` и подключит все неисполняемые скрипты `*.sh`, найденные в этом каталоге, чтобы завершить инициализацию перед запуском сервиса.
 
 <Note>
   Скрипты в `/docker-entrypoint-initdb.d` выполняются в **алфавитном порядке** по имени файла. Если ваши скрипты зависят друг от друга (например, скрипт, создающий представления, должен выполняться после скрипта, создающего таблицы, на которые они ссылаются), убедитесь, что имена файлов сортируются в правильном порядке.
@@ -238,3 +234,45 @@ clickhouse client -n <<-EOSQL
     ORDER BY ();
 EOSQL
 ```
+
+## Образ без командной оболочки {#image-without-a-shell}
+
+Образ по умолчанию (теги без суффикса) собирается `FROM scratch`. Он содержит статически скомпонованный бинарный файл `clickhouse`, его конфигурацию и несколько необходимых ему системных файлов: CA‑сертификаты и `/etc/passwd`. В нём нет командной оболочки, менеджера пакетов, библиотеки C и других программ, поэтому единственное ПО, которое нужно своевременно обновлять патчами, — это ClickHouse.
+
+Логика точки входа (подготовка каталогов, создание пользователя из `CLICKHOUSE_USER` и `CLICKHOUSE_PASSWORD`, создание `CLICKHOUSE_DB`, выполнение скриптов из `/docker-entrypoint-initdb.d`) встроена в бинарный файл в виде `clickhouse docker-init` и настраивается теми же переменными окружения. Отличия от образа `-ubuntu`:
+
+* Скрипты инициализации `*.sql` и `*.sql.gz` работают как обычно. Скрипту `*.sh` нужна командная оболочка: исполняемый скрипт запускается напрямую, а неисполняемый — через `sh -e` (а не подключается через `source`), поэтому выполнение прерывается на первой завершившейся с ошибкой команде, как при `set -e` в `entrypoint.sh`. Если командной оболочки нет, контейнер останавливается с ошибкой, а не запускается без инициализации.
+* `docker run clickhouse/clickhouse-server <command>` и `docker exec` могут запускать только инструменты ClickHouse, например `clickhouse-client` или `clickhouse-local`.
+
+Если вам нужна командная оболочка, например для устранения неполадок, смонтируйте её в контейнер. Она должна быть статически скомпонована — подойдёт, например, `busybox` из пакета `busybox-static` для Debian и Ubuntu:
+
+```bash
+docker run --rm -it -v /bin/busybox:/bin/sh:ro --entrypoint /bin/sh clickhouse/clickhouse-server
+# Or, to add a shell to a running server, for `docker exec` and the `*.sh` init scripts:
+docker run -d -v /bin/busybox:/bin/sh:ro --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+docker exec -it some-clickhouse-server /bin/sh
+```
+
+Либо используйте образ с суффиксом `-ubuntu`.
+
+### Пользовательские функции и исполняемые скрипты {#user-defined-functions-and-executable-scripts}
+
+[Исполняемые пользовательские функции](/ru/reference/functions/regular-functions/udf#executable-user-defined-functions), табличная функция [`executable`](/ru/reference/functions/table-functions/executable), движок таблицы [`Executable`](/ru/reference/engines/table-engines/special/executable) и исполняемые словари запускают программы из `user_scripts_path` (`/var/lib/clickhouse/user_scripts/`). Образ без командной оболочки может запускать только статически скомпонованные программы: в нём нет ни командной оболочки, ни интерпретатора (например, Python), ни библиотеки C. Смонтируйте в контейнер программы и конфигурацию функций (файл, соответствующий шаблону `*_function.*ml`):
+
+```bash
+docker run -d \
+    -v "$PWD/user_scripts:/var/lib/clickhouse/user_scripts:ro" \
+    -v "$PWD/my_function.xml:/etc/clickhouse-server/my_function.xml:ro" \
+    --name some-clickhouse-server --ulimit nofile=262144:262144 clickhouse/clickhouse-server
+```
+
+Для запуска скриптов соберите собственный образ на основе образа с суффиксом `-ubuntu` и установите в него интерпретатор:
+
+```dockerfile
+FROM clickhouse/clickhouse-server:latest-ubuntu
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/*
+```
+
+В конфигурации сервера параметр [`filesystem_isolation`](/ru/reference/settings/server-settings/settings/other#filesystem_isolation) имеет значение `best_effort`. Docker не позволяет серверу создавать нужные ему пространства имён, если у контейнера нет `CAP_SYS_ADMIN`, поэтому по умолчанию сервер работает без изоляции и записывает предупреждение в журнал. Если у контейнера есть `CAP_SYS_ADMIN`, а его профиль безопасности разрешает монтировать файловые системы, сервер включает изоляцию, и тогда интерпретаторы, библиотеки и данные скриптов необходимо перечислить в `filesystem_isolation_paths`. [Пользовательским функциям на основе драйвера](/ru/reference/functions/regular-functions/udf#driver-based-executable-user-defined-functions) при включённой изоляции требуется, чтобы `dynamic_user_defined_executable_functions_path` был объявлен как `<read_write_executable>`, а также нужны инструменты, которые запускают драйверы. См. [Исполняемые UDF с изоляцией файловой системы](/ru/reference/functions/regular-functions/udf#filesystem-isolation).

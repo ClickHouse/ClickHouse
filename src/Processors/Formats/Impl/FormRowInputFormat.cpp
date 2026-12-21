@@ -182,7 +182,7 @@ static NamesAndTypesList readRowAndGetNamesAndDataTypesForFormRow(ReadBuffer & i
             auto column = type->createColumn();
             ReadBufferFromString value_buf(decoded_value);
             if (!type->getDefaultSerialization()->tryDeserializeWholeText(*column, value_buf, settings) || !value_buf.eof())
-                type = std::make_shared<DataTypeString>();
+                type = make_intrusive<DataTypeString>();
         }
         names_and_types.emplace_back(name, type);
     }

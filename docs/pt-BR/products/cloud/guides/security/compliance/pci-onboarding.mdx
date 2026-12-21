@@ -57,8 +57,9 @@ Esta página descreve o processo para habilitar a implantação de serviços em 
   </Step>
 
   <Step title="Implante serviços em regiões em conformidade com PCI" id="deploy-pci-regions">
-    1. Selecione **New service** no canto superior esquerdo da tela inicial do console
-    2. Altere o **Tipo de região** para **HIPAA compliant**
+    1. Selecione **New service** no canto superior esquerdo da tela inicial do console.
+    2. Selecione um provedor de nuvem e uma região compatível com PCI. A lista de regiões mostra, em **Disponibilidade de conformidade**, os tipos de conformidade compatíveis com cada região.
+    3. Em **Conformidade**, selecione **PCI**.
 
     <br />
 
@@ -70,15 +71,13 @@ Esta página descreve o processo para habilitar a implantação de serviços em 
 
     <br />
 
-    3. Insira um nome para o serviço e preencha as demais informações
+    4. Insira um nome para o serviço e preencha as demais informações.
 
     Para ver uma lista completa de provedores de nuvem e serviços em conformidade com PCI, consulte nossa página [Supported cloud regions](/pt-BR/products/cloud/reference/supported-regions).
   </Step>
 </Steps>
 
-<div id="migrate-to-hipaa">
-  ## Migrar serviços existentes {#migrate-to-hipaa}
-</div>
+## Migrar serviços existentes {#migrate-to-hipaa}
 
 É altamente recomendável que os clientes implantem serviços em ambientes em conformidade, quando necessário. O processo de migração de serviços de uma região padrão para uma região em conformidade com PCI envolve a restauração de um backup e pode exigir algum tempo de inatividade.
 
@@ -86,8 +85,8 @@ Se for necessário migrar de regiões padrão para regiões em conformidade com 
 
 1. Selecione o serviço que será migrado.
 2. Clique em **Backups** à esquerda.
-3. Selecione os três pontos à esquerda do backup que será restaurado.
-4. Selecione o **Tipo de região** para restaurar o backup em uma região em conformidade com PCI.
+3. Clique em **Restaurar** ao lado do backup que será restaurado.
+4. Em **Conformidade**, selecione **PCI** para restaurar o backup em um serviço em conformidade com PCI.
 5. Quando a restauração for concluída, execute algumas consultas para verificar se os esquemas e as contagens de registros estão conforme o esperado.
 6. Exclua o serviço antigo.
 

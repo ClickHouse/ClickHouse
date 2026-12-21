@@ -71,6 +71,7 @@ ReplacingSortedAlgorithm::ReplacingSortedAlgorithm(
 
 void ReplacingSortedAlgorithm::initialize(Inputs inputs)
 {
+    merged_data->setMayHaveReplicatedColumns(MergedData::hasReplicatedColumns(inputs));
     IMergingAlgorithmWithSharedChunks::initialize(std::move(inputs));
 
     /// Skipping runs needs the queue to actually detect batches. A batch longer than one row is
@@ -88,6 +89,11 @@ void ReplacingSortedAlgorithm::initialize(Inputs inputs)
 
 void ReplacingSortedAlgorithm::consume(Input & input, size_t source_num)
 {
+    /// The deferred rows of the merged data can refer to the chunk that is replaced.
+    merged_data->flushRows();
+    if (!merged_data->mayHaveReplicatedColumns() && MergedData::hasReplicatedColumns(input.chunk))
+        merged_data->setMayHaveReplicatedColumns(true);
+
     source_key_runs[source_num].end = 0;
     selection_max_wait[source_num] = 0;
     IMergingAlgorithmWithSharedChunks::consume(input, source_num);
@@ -140,7 +146,7 @@ void ReplacingSortedAlgorithm::insertRowImpl()
             chunk.replace_final_selection = ColumnUInt64::create();
             chunk.replace_final_selection_start = num_selected_rows;
         }
-        chunk.replace_final_selection->insert(selected_row.row_num);
+        assert_cast<ColumnUInt64 &>(*chunk.replace_final_selection).getData().push_back(selected_row.row_num);
         ++num_selected_rows;
 
         /// This is the last row we can select from `selected_row.owned_chunk`, keep it to emit later
@@ -149,7 +155,7 @@ void ReplacingSortedAlgorithm::insertRowImpl()
     }
     else
     {
-        merged_data->insertRow(*selected_row.all_columns, selected_row.row_num, selected_row.owned_chunk->getNumRows());
+        merged_data->insertRowsDeferred(*selected_row.all_columns, selected_row.row_num, 1, selected_row.owned_chunk->getNumRows());
     }
 
     selected_row.clear();
@@ -197,10 +203,7 @@ IMergingAlgorithm::Status ReplacingSortedAlgorithm::merge()
             return Status(current.impl->order);
         }
 
-        RowRef current_row;
-        setRowRef(current_row, current);
-
-        bool key_differs = selected_row.empty() || rowsHaveDifferentSortColumns(selected_row, current_row);
+        bool key_differs = selected_row.empty() || rowsHaveDifferentSortColumns(selected_row, current);
         if (key_differs)
         {
             /// If there are enough rows and the last one is calculated completely
@@ -302,8 +305,8 @@ IMergingAlgorithm::Status ReplacingSortedAlgorithm::merge()
                 /// (a non-strict comparison in terms of the version). In the reverse reading order rows within
                 /// one source arrive backwards, so the current row replaces the selected one only when
                 /// it comes from a newer data part.
-                chassert(current_row.source_stream_index >= selected_row.source_stream_index);
-                replace_with_current_row = !read_in_reverse || current_row.source_stream_index > selected_row.source_stream_index;
+                chassert(current->order >= selected_row.source_stream_index);
+                replace_with_current_row = !read_in_reverse || current->order > selected_row.source_stream_index;
             }
         }
 
