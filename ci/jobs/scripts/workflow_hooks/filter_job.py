@@ -1001,9 +1001,12 @@ def should_skip_job(job_name):
     if job_name == JobNames.BUILD_PROFILE_DIFF and only_docs(changed_files):
         return True, "Skipped, only documentation changed"
 
-    # The checks of the fields of AST classes report only the findings on the
+    # The checks of `utils/clang-tidy-plugin` report only the findings on the
     # lines of the change, so they have nothing to analyze without a C or C++ file.
-    if job_name == JobNames.AST_OWNERSHIP_CHANGED_LINES and not any(
+    if job_name in (
+        JobNames.AST_OWNERSHIP_CHANGED_LINES,
+        JobNames.NESTING_CHANGED_LINES,
+    ) and not any(
         is_analyzed_by_clang_tidy(normalize_tidy_path(f)) for f in changed_files
     ):
         return True, "Skipped, the change touches no C or C++ file that clang-tidy analyzes"

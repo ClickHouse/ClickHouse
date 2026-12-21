@@ -52,9 +52,44 @@ The check cannot tell whether the node of a field is in `children`. A field that
 
 Not seen by the check: a child replaced by an assignment to `children[i]` without a call of `updatePointerToChild`; a field set to null while its node stays in `children`; a child replaced by a node of another class; an index into `children` that is out of date; a derived class whose method does not call the method of its base. An anonymous struct or union is one field without a name for the check: the method cannot name it, so with `FollowRecords` it is reported when its members point to a node.
 
-## The CI job
+## `clickhouse-early-exit-else`, `clickhouse-early-exit-tail`, `clickhouse-early-exit-trailing`
 
-The tree has hundreds of fields that these checks report, so they are not enabled in `.clang-tidy`: they are requirements for new code. The CI job `AST ownership (changed lines)` (`ci/jobs/scripts/clang_tidy_ast_ownership.py`) runs them with `FollowRecords` on the translation units a pull request touches and reports a finding only when the change touches the lines of the declaration. A finding is silenced as any clang-tidy finding, with `// NOLINT(<name of the check>)` on the first line of the declaration.
+Report an `if` with a braced block of at least `LineThreshold` lines (10, braces included) that an early exit would un-nest. The three shapes:
+
+```cpp
+if (part)                                 /// clickhouse-early-exit-else: the `else` always leaves
+{
+    ...
+}
+else
+    return false;
+
+for (const auto & part : parts)
+{
+    if (part->isActive())                 /// clickhouse-early-exit-tail: the `if` ends the body of a loop
+    {                                     /// or of a function that returns nothing
+        ...
+    }
+}
+
+if (storage)                              /// clickhouse-early-exit-trailing: only a plain exit follows the `if`
+{
+    ...
+}
+return false;
+```
+
+The rewrite is to invert the condition, leave first (with `return` or `continue`, or with the exit that follows) and keep the block one level up. A plain exit costs nothing to repeat before the block: `break`, `continue`, `return` without a value or with `{}`, `true`, `false`, `nullptr` or an integer in decimal digits. The checks are locators: a finding names a place where the shape is present and the rewrite is mechanical, not a verdict that the code is bad.
+
+Not reported: a link or the head of an `else if` chain; `if constexpr` and `if consteval`; a block that is nothing but an exit, which is an early exit already; a block that ends with `throw` or with a call of a function that does not return, which is the error path; an `if` that comes from the body of a macro. The checks also stay silent where the rewrite would change the behavior or could not be done in place: for `else`, the condition declares a variable or the block declares an object with a destructor while code follows the `if`; for `else` and `trailing`, a `case` or a label later in the same block would jump over a declaration; a preprocessor directive stands between the `if` and its block or between the block and the `else`; for `tail` and `trailing`, an `#if` opens between the block and the end of the shape. The exact rules and their limits are in the comment at the top of `NestingChecks.cpp`.
+
+## `clickhouse-nesting-depth`
+
+Reports every `if`, loop, `switch` and `try` that is nested deeper than `Threshold` levels (3) within its function or lambda. An `else if` continues the level of its `if`. Not a level: an `if` without `else` whose block is nothing but an exit, a function-try-block, a statement that comes from the body of a macro. Each statement over the threshold is reported on its own line, so a change that adds one under statements it does not touch has the finding on a line it changes.
+
+## The CI jobs
+
+The tree has hundreds of fields and thousands of statements that these checks report, so they are not enabled in `.clang-tidy`. Two CI jobs run them on the translation units a pull request touches and report a finding only when the change touches its lines. `AST ownership (changed lines)` (`ci/jobs/scripts/clang_tidy_ast_ownership.py`) runs the checks of the fields, with `FollowRecords`: they are requirements for new code. `Nesting (changed lines)` (`ci/jobs/scripts/clang_tidy_nesting.py`) runs the four checks of `NestingChecks.cpp`: they point at a rewrite in the code a change touches. Each check states the lines of a finding in a note, `this finding spans <N> lines`: a declaration of a field up to the line of its name, an `if` up to the last line of its shape (the end of the `else`, the closing brace of the body, the exit that follows), a statement that is nested too deep its own line. So a change that adds, modifies or deletes a line inside a block which is reported, or which now reaches the threshold, gets the finding even when the line of the `if` is not changed. A finding in a changed fragment (`.inc`, `.ipp`, `.txx` and the like) is not shown: a job shows the findings in the sources and in the changed `.h` and `.hpp` files. A finding is silenced as any clang-tidy finding, with `// NOLINT(<name of the check>)` on its first line.
 
 ## Build and run
 
@@ -74,4 +109,4 @@ clang-tidy-23 --load=build_clang_tidy_plugin/libclickhouse_clang_tidy_plugin.so 
 
 ## Tests
 
-`tests/<name of the check>/*.cpp` are the fixtures of a check: each declaration that the check is expected to report has a marker, `// EXPECT: field <lines>` or, for a finding that needs `FollowRecords`, `// EXPECT(FollowRecords): field <lines>`, where `<lines>` is the number of lines the finding spans. `undecided` in place of `field` marks a field that the translation unit cannot judge. The CI job runs every check on its fixtures with and without the option before it analyzes anything, and fails when the findings differ from the markers.
+`tests/<name of the check>/*.cpp` are the fixtures of a check of the fields: each declaration that the check is expected to report has a marker, `// EXPECT: field <lines>` or, for a finding that needs `FollowRecords`, `// EXPECT(FollowRecords): field <lines>`, where `<lines>` is the number of lines the finding spans. `undecided` in place of `field` marks a field that the translation unit cannot judge. `tests/nesting/*.cpp` are the fixtures of the four checks of `NestingChecks.cpp`, which run on them together: the marker is `// EXPECT: <check> <lines>` with `else`, `tail`, `trailing` or `depth` for the check. Each CI job runs its checks on their fixtures, those of the fields with and without the option, before it analyzes anything, and fails when the findings differ from the markers.

@@ -552,6 +552,19 @@ class JobConfigs:
         timeout=3600 * 2,
         needs_submodules=True,
     )
+    # The checks of nesting (`utils/clang-tidy-plugin`) on the lines a pull
+    # request changes. The tree has thousands of statements they report, so
+    # they are for the code a change touches. The job is configured like the one
+    # above, and is a job of its own because its findings advise a rewrite, and
+    # those of the job above are requirements.
+    nesting_job = Job.Config(
+        name=JobNames.NESTING_CHANGED_LINES,
+        runs_on=RunnerLabels.ARM_LARGE,
+        command=f'python3 ./ci/jobs/build_clickhouse.py --build-type "{BuildTypes.ARM_TIDY_NESTING}"',
+        run_in_docker=BINARY_DOCKER_COMMAND,
+        timeout=3600 * 2,
+        needs_submodules=True,
+    )
     build_jobs = common_build_job_config.set_post_hooks(
         post_hooks=[
             "python3 ./ci/jobs/scripts/job_hooks/build_master_head_hook.py",

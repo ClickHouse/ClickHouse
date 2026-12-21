@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ci.defs.defs import ArtifactNames, BuildTypes, ToolSet
 from ci.jobs.scripts import clang_tidy_ast_ownership
 from ci.jobs.scripts import clang_tidy_changed_files
+from ci.jobs.scripts import clang_tidy_nesting
 from ci.jobs.scripts.clickhouse_version import CHVersion
 from ci.jobs.scripts import qemu_smoke
 from ci.jobs.scripts import relocation_headroom
@@ -96,11 +97,20 @@ BUILD_TYPE_TO_CMAKE[BuildTypes.ARM_TIDY_CHANGED_FILES] = BUILD_TYPE_TO_CMAKE[
     BuildTypes.ARM_TIDY
 ]
 # So do the checks of the fields of AST classes: they analyze the translation
-# units as the tidy build compiles them. See the `ARM_TIDY_AST_OWNERSHIP` branch
+# units as the tidy build compiles them. See the `PLUGIN_CHECKS` branch
 # below and ci/jobs/scripts/clang_tidy_ast_ownership.py.
 BUILD_TYPE_TO_CMAKE[BuildTypes.ARM_TIDY_AST_OWNERSHIP] = BUILD_TYPE_TO_CMAKE[
     BuildTypes.ARM_TIDY
 ]
+# And the checks of nesting. See ci/jobs/scripts/clang_tidy_nesting.py.
+BUILD_TYPE_TO_CMAKE[BuildTypes.ARM_TIDY_NESTING] = BUILD_TYPE_TO_CMAKE[
+    BuildTypes.ARM_TIDY
+]
+# The checks of `utils/clang-tidy-plugin` that each of these two build types runs.
+PLUGIN_CHECKS = {
+    BuildTypes.ARM_TIDY_AST_OWNERSHIP: clang_tidy_ast_ownership.AST_OWNERSHIP,
+    BuildTypes.ARM_TIDY_NESTING: clang_tidy_nesting.NESTING,
+}
 
 # Only the release builds are packaged: their packages are what gets published, and what
 # the `Install packages` and `Compatibility check` jobs install. The debug, sanitizer and
@@ -753,12 +763,13 @@ def main():
         Result.create_from(results=results).complete_job(do_not_cache=True)
         return
 
-    # The checks of the fields of AST classes have no build of their own either,
+    # The checks of `utils/clang-tidy-plugin` have no build of their own either,
     # and their verdict depends on the lines of the change, so it is not cached.
-    if build_type == BuildTypes.ARM_TIDY_AST_OWNERSHIP:
+    if build_type in PLUGIN_CHECKS:
         if res and JobStages.BUILD in stages:
             results.append(
                 clang_tidy_ast_ownership.run(
+                    PLUGIN_CHECKS[build_type],
                     changes=clang_tidy_ast_ownership.changed_lines_from_ci(
                         info, repo_path_normalized
                     ),
