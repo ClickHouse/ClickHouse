@@ -116,7 +116,8 @@ struct OrderedColumn
     bool null_is_null = false;
     bool null_is_least = false;
     bool null_is_elsewhere = false;
-    /// The type of the column in the table has one value for several values of the file (see `keepsDifferentValues`).
+    /// The column can be read with one value for several values of the file: its type in the table has fewer values
+    /// (see `keepsDifferentValues`), or it is of a temporal type of kdb+ (see `isTemporalType`).
     /// The rows are in the order of the values that they are read with, but rows with one such value can have different
     /// values in the file, and then they are not in the order of the next columns.
     bool merges_values = false;
@@ -186,8 +187,15 @@ public:
     }
 
 private:
-    /// A row of the columns as it is read from the files: a column of one row for every column of the order.
-    using Row = Columns;
+    /// A row of the columns of the order.
+    struct Row
+    {
+        /// As it is read from the files: a column of one row for every column.
+        Columns values;
+        /// As the files have it: the bytes of the value of every column. Two rows with the same bytes have one value
+        /// in the file, which two rows that are read with one value do not always have.
+        VectorWithMemoryTracking<String> raw;
+    };
 
     struct Segment
     {
@@ -203,8 +211,13 @@ private:
         for (const auto & column : columns)
         {
             ColumnPtr values = column.reader->read(offset, count, 0);
+            String raw = column.reader->readRaw(offset, count);
+            size_t raw_size = raw.size() / count;
             for (UInt64 i = 0; i < count; ++i)
-                res[i].push_back(values->cut(i, 1));
+            {
+                res[i].values.push_back(values->cut(i, 1));
+                res[i].raw.emplace_back(raw, i * raw_size, raw_size);
+            }
         }
         return res;
     }
@@ -213,7 +226,7 @@ private:
     static int compare(const Row & left, const Row & right, size_t size)
     {
         for (size_t i = 0; i < size; ++i)
-            if (int res = left[i]->compareAt(0, 0, *right[i], -1))
+            if (int res = left.values[i]->compareAt(0, 0, *right.values[i], -1))
                 return res;
         return 0;
     }
@@ -253,10 +266,10 @@ private:
         for (size_t i = 0; i < size && (exact_left == size || exact_right == size); ++i)
         {
             const auto & column = columns[i];
-            bool first_is_null = isNull(*first[i], 0);
-            bool last_is_null = isNull(*last[i], 0);
+            bool first_is_null = isNull(*first.values[i], 0);
+            bool last_is_null = isNull(*last.values[i], 0);
 
-            if (exact_left == size && !setBound(left_bound[i], column, first[i], first_is_null))
+            if (exact_left == size && !setBound(left_bound[i], column, first.values[i], first_is_null))
             {
                 exact_left = i;
                 for (size_t j = i; j < size; ++j)
@@ -267,17 +280,18 @@ private:
             /// as a value from elsewhere in the order, the last row tells where the values of the column end only if no row
             /// before it is such a null: the rows start where the last row has its values in the columns before, and not with a null.
             bool nulls_are_among_values = column.null_is_elsewhere && (!same_before || first_is_null);
-            if (exact_right == size && (nulls_are_among_values || !setBound(right_bound[i], column, last[i], last_is_null)))
+            if (exact_right == size && (nulls_are_among_values || !setBound(right_bound[i], column, last.values[i], last_is_null)))
             {
                 exact_right = i;
                 for (size_t j = i; j < size; ++j)
                     right_bound[j] = POSITIVE_INFINITY;
             }
 
-            bool same = first[i]->compareAt(0, 0, *last[i], -1) == 0;
+            /// One value in the file: the values that the rows are read with can be the same for different values of the file.
+            bool same = first.raw[i] == last.raw[i];
 
             /// The rows between two rows with different values of this column in the file are in the order of this column.
-            /// If the column is read with one value for several values of the file, the rows that are read with the value
+            /// If the column can be read with one value for several values of the file, the rows that are read with the value
             /// of the first row, or of the last one, are not only the rows with its value of the file: among them the next
             /// columns are in no order. So the first and the last row tell nothing about the next columns.
             if (!same && column.merges_values)
@@ -320,7 +334,7 @@ OrderedColumn makeOrderedColumn(const String & name, ColumnReader * reader, cons
     res.null_is_null = has_null && (type->isNullable() || type->isLowCardinalityNullable());
     res.null_is_least = has_null && !res.null_is_null && kdb_type == TypeCode::Symbol;
     res.null_is_elsewhere = has_null && !res.null_is_null && !res.null_is_least;
-    res.merges_values = !keepsDifferentValues(reader->getType(), type);
+    res.merges_values = isTemporalType(kdb_type) || !keepsDifferentValues(reader->getType(), type);
     return res;
 }
 

@@ -559,6 +559,24 @@ bool keepsOrder(const DataTypePtr & natural, const DataTypePtr & declared)
     return false;
 }
 
+bool isTemporalType(UInt8 type)
+{
+    switch (type)
+    {
+        case TypeCode::Timestamp:
+        case TypeCode::Month:
+        case TypeCode::Date:
+        case TypeCode::DateTime:
+        case TypeCode::Timespan:
+        case TypeCode::Minute:
+        case TypeCode::Second:
+        case TypeCode::Time:
+            return true;
+        default:
+            return false;
+    }
+}
+
 bool keepsDifferentValues(const DataTypePtr & natural, const DataTypePtr & declared)
 {
     if (!keepsOrder(natural, declared))

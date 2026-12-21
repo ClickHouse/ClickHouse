@@ -115,6 +115,11 @@ public:
     /// of the objects: by `max_repeated_objects_size` bytes at most, if it is not zero.
     ColumnPtr read(UInt64 offset, UInt64 count, UInt64 max_repeated_objects_size);
 
+    /// The rows of a column with plain rows as the file has them: `count` values of the same size, one after another.
+    /// Two rows with the same bytes have one value in the file. The rows that `read` returns with one value can have different
+    /// values there: the types of ClickHouse do not have all values of the temporal types of kdb+.
+    String readRaw(UInt64 offset, UInt64 count);
+
     /// True if the rows are values of a fixed-width type or symbols, one after another in the file.
     /// Only such a column has an attribute and an order of its rows.
     [[nodiscard]] bool hasPlainRows() const { return info.layout == ColumnLayout::Values || info.layout == ColumnLayout::Enum; }
