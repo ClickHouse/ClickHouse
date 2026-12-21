@@ -34,6 +34,19 @@ SELECT count() FROM (EXPLAIN actions = 1 SELECT k, v FROM t_collapsing FINAL WHE
 WHERE explain ILIKE '%Prewhere filter column:%k > 1%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT k, v FROM t_collapsing FINAL WHERE k > 1 SETTINGS allow_reorder_prewhere_conditions = 0)
 WHERE explain ILIKE '%Prewhere filter column:%k > 1%';
+-- so is `or`, `and` or `not` of conditions that cannot throw
+SELECT k, v FROM t_collapsing FINAL WHERE k < 1 OR k >= 2;
+SELECT count() FROM (EXPLAIN actions = 1 SELECT k, v FROM t_collapsing FINAL WHERE k < 1 OR k >= 2)
+WHERE explain ILIKE '%Prewhere filter column:%k < 1 OR k >= 2%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT k, v FROM t_collapsing FINAL WHERE k < 1 OR k >= 2 SETTINGS allow_reorder_prewhere_conditions = 0)
+WHERE explain ILIKE '%Prewhere filter column:%k < 1 OR k >= 2%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT k, v FROM t_collapsing FINAL WHERE (k > 1 AND k < 5) OR NOT (k < 100))
+WHERE explain ILIKE '%Prewhere filter column:%k > 1 AND k < 5 OR NOT k < 100%';
+-- but not if one of its operands can throw
+SELECT k, v FROM t_collapsing FINAL WHERE k = 4 OR intDiv(10, k) > 1;
+SELECT k, v FROM t_collapsing FINAL WHERE k = 4 OR intDiv(10, k) > 1 SETTINGS allow_reorder_prewhere_conditions = 0;
+SELECT count() FROM (EXPLAIN actions = 1 SELECT k, v FROM t_collapsing FINAL WHERE k = 4 OR intDiv(10, k) > 1)
+WHERE explain ILIKE '%Prewhere filter column%';
 
 CREATE TABLE t_collapsing_str (k String, v UInt64, sign Int8) ENGINE = CollapsingMergeTree(sign) ORDER BY k;
 SYSTEM STOP MERGES t_collapsing_str;
@@ -62,6 +75,9 @@ INSERT INTO t_replacing_deleted VALUES (0, 1, 1, 0), (2, 1, 1, 0);
 INSERT INTO t_replacing_deleted VALUES (0, 1, 2, 1);
 
 SELECT k, v FROM t_replacing_deleted FINAL WHERE intDiv(10, k) > 1;
+SELECT k, v FROM t_replacing_deleted FINAL WHERE k < 1 OR k >= 2;
+SELECT count() FROM (EXPLAIN actions = 1 SELECT k, v FROM t_replacing_deleted FINAL WHERE k < 1 OR k >= 2)
+WHERE explain ILIKE '%Prewhere filter column:%k < 1 OR k >= 2%';
 
 -- FINAL keeps a row of every key here, so the condition is moved
 CREATE TABLE t_replacing (k UInt64, v UInt64) ENGINE = ReplacingMergeTree ORDER BY k;

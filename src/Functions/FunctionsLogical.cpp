@@ -13,6 +13,7 @@
 #include <Columns/MaskOperations.h>
 #include <Common/typeid_cast.h>
 #include <Columns/IColumn.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -916,6 +917,24 @@ ColumnPtr FunctionAnyArityLogical<Impl, Name>::executeImpl(
     return basicExecuteImpl<Impl>(std::move(args_in), input_rows_count);
 }
 
+/// Native numbers are only converted to `UInt8`, which cannot throw.
+/// Other arguments (`Dynamic`) are dispatched on the type of each value, which can.
+static bool areNativeNumbers(const DataTypesWithConstInfo & arguments)
+{
+    return std::ranges::all_of(arguments, [](const auto & argument)
+    {
+        return isNativeNumber(removeNullable(removeLowCardinality(argument.type)));
+    });
+}
+
+template <typename Impl, typename Name>
+std::optional<bool> FunctionAnyArityLogical<Impl, Name>::canThrowIfKnown(const DataTypesWithConstInfo & arguments) const
+{
+    if (areNativeNumbers(arguments))
+        return false;
+    return {};
+}
+
 template <typename Impl, typename Name>
 ColumnPtr FunctionAnyArityLogical<Impl, Name>::getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const
 {
@@ -1026,6 +1045,14 @@ ColumnPtr FunctionUnaryLogical<Impl, Name>::executeImpl(const ColumnsWithTypeAnd
             getName());
 
     return res;
+}
+
+template <template <typename> class Impl, typename Name>
+std::optional<bool> FunctionUnaryLogical<Impl, Name>::canThrowIfKnown(const DataTypesWithConstInfo & arguments) const
+{
+    if (areNativeNumbers(arguments))
+        return false;
+    return {};
 }
 
 FunctionOverloadResolverPtr createInternalFunctionOrOverloadResolver()
