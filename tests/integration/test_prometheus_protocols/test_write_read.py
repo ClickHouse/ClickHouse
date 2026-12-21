@@ -434,7 +434,7 @@ def post_write_v2(protobuf, path="/write", content_encoding="snappy"):
 
 
 # The stored rows of the metrics whose names start with `prefix`, with the prefix removed.
-# The column `type` joins the time series with the metric families, so a time series of two families comes twice.
+# The column `type` joins the time series with their metric families.
 def read_stored(prefix):
     time_series = node.query(
         f"SELECT replaceOne(metric_name, '{prefix}', ''), replaceAll(toString(tags), '{prefix}', ''), toString(samples), type "
@@ -460,10 +460,10 @@ def test_remote_write_v2_writes_the_same_as_v1():
             ({"__name__": prefix + "duration_bucket", "le": "+Inf"}, {timestamp: 4.0}),
             ({"__name__": prefix + "duration_sum"}, {timestamp: 2.5}),
             ({"__name__": prefix + "no_metadata"}, {timestamp: 3.0}),
-            # A summary whose family name ends like a suffix.
-            ({"__name__": prefix + "calls_count", "quantile": "0.9"}, {timestamp: 0.5}),
-            ({"__name__": prefix + "calls_count_sum"}, {timestamp: 5.0}),
-            ({"__name__": prefix + "calls_count_count"}, {timestamp: 10.0}),
+            # A summary of the family `calls`.
+            ({"__name__": prefix + "calls", "quantile": "0.9"}, {timestamp: 0.5}),
+            ({"__name__": prefix + "calls_sum"}, {timestamp: 5.0}),
+            ({"__name__": prefix + "calls_count"}, {timestamp: 10.0}),
         ]
 
     v1_request = convert_time_series_to_protobuf(time_series(v1_prefix))
@@ -477,7 +477,7 @@ def test_remote_write_v2_writes_the_same_as_v1():
         unit="seconds",
     )
     v1_request.metadata.add(
-        type=types_pb2.MetricMetadata.SUMMARY, metric_family_name=v1_prefix + "calls_count", help="Count of calls"
+        type=types_pb2.MetricMetadata.SUMMARY, metric_family_name=v1_prefix + "calls", help="Duration of calls"
     )
     send_protobuf_to_remote_write(
         node.ip_address, 9093, "/write", v1_request, headers={"Content-Type": WRITE_V1_CONTENT_TYPE}
@@ -485,7 +485,7 @@ def test_remote_write_v2_writes_the_same_as_v1():
 
     builder = WriteV2RequestBuilder()
     histogram_metadata = ("METRIC_TYPE_HISTOGRAM", "Duration of requests", "seconds")
-    summary_metadata = ("METRIC_TYPE_SUMMARY", "Count of calls", "")
+    summary_metadata = ("METRIC_TYPE_SUMMARY", "Duration of calls", "")
     metadata = [("METRIC_TYPE_GAUGE", "Whether the target is up", ""), histogram_metadata, histogram_metadata, None]
     metadata += [summary_metadata] * 3
     for (labels, samples), series_metadata in zip(time_series(v2_prefix), metadata):

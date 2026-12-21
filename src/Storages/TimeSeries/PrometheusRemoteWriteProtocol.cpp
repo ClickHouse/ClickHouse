@@ -380,23 +380,19 @@ void addMetricsMetadata(
         return;
 
     std::string_view metric_name;
-    bool has_quantile = false;
     labels.forEachLabel(time_series, [&](std::string_view name, std::string_view value)
     {
         if (metric_name.empty() && isMetricName(name, value))
             metric_name = value;
-        else if (name == "quantile")
-            has_quantile = true;
     });
     if (metric_name.empty())
         throwMetricNameIsMissing();
 
-    /// The request doesn't name the family. A time series with native histograms or with a quantile of a summary
-    /// is named like its family, another one of a histogram or of a summary has a suffix.
+    /// The request doesn't name the family. Its name depends only on the name and the type of the time series,
+    /// so every request names the family of a time series the same.
     const std::string_view type = metricTypeToString(time_series_metadata.type());
-    const bool named_like_family = time_series.histograms_size() || has_quantile;
     metrics_metadata.push_back({
-        .metric_family_name = named_like_family ? metric_name : removeTimeSeriesMetricFamilySuffix(metric_name, type),
+        .metric_family_name = removeTimeSeriesMetricFamilySuffix(metric_name, type),
         .type = type,
         .unit = unit,
         .help = help});
