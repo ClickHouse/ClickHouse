@@ -33,3 +33,4 @@ EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT id, secret_tag FROM t ORDER B
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT secret_head FROM t SETTINGS parallel_replicas_plan_based = 0; -- { serverError ACCESS_DENIED }
 DROP ROW POLICY pa ON t;
 DROP USER {CLICKHOUSE_DATABASE:Identifier};
+DROP TABLE t;
