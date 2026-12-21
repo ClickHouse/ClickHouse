@@ -435,21 +435,78 @@ public:
         void setPublishFenceEpoch(UInt64 admission_epoch) { publish_fence_epoch = admission_epoch; }
 
         /// Run the commit-time leadership checks (the armed publish fence, or the plain
-        /// `assertCanCommitTransaction` otherwise).
-        void validateCommitPreconditions();
+        /// `assertCanCommitTransaction` otherwise) ahead of `commit`, and remember that they
+        /// passed so that `commit` does not repeat them. Needed by two-table operations
+        /// (`MOVE PARTITION TO TABLE`): they commit two transactions in a row, and a check that
+        /// fails inside the SECOND `commit` only undoes that transaction's own publish, leaving
+        /// the first one committed — the moved partition would stay visible in both tables even
+        /// though the command returned an exception. Validating both sides first makes the two
+        /// commits unable to fail independently on the leadership fence, and a failure here is
+        /// still undone for the whole command (each transaction undoes its own published
+        /// renames, and the caller rolls both of them back).
+        ///
+        /// A two-table operation passes `undo_published_renames_on_failure = false` and undoes
+        /// both publishes itself: the order matters there. The side that retires rows (the empty
+        /// covering parts of the source) has to be undone first, and the side that holds the copy
+        /// of the rows keeps it if the first one could not retract. A transaction that undid its
+        /// own copy right here, before the outcome of the other side is known, could leave the
+        /// rows in neither table.
+        void validateCommitPreconditions(bool undo_published_renames_on_failure = true);
+
+        /// Run every step of `commit` that can throw, and stop right before the `noexcept`
+        /// bookkeeping that makes the parts active. After this returns, `commit` cannot fail.
+        /// Needed by two-table operations (`MOVE PARTITION TO TABLE`): validating the leadership
+        /// fence of both sides is not enough, because the rest of `commit` is throw-capable too
+        /// (`IDataPartStorage::commitTransaction`, `getActivePartsToReplace`,
+        /// `MergeTreeTransaction::addNewPartAndRemoveCovered`, `NonTransactionalRemovalLocks::store`).
+        /// A source side that threw from any of those after the destination had already committed
+        /// would leave the moved partition visible in the destination while it is still present in
+        /// the source, even though the command returns an exception. Preparing both sides first and
+        /// only then committing them removes that window entirely. Calling it twice is a no-op, and
+        /// `commit` calls it itself when the caller did not.
+        ///
+        /// One step of it cannot be undone: `NonTransactionalRemovalLocks::store` writes the removal
+        /// of the covered parts one by one, and a part whose removal is written stays removed. If
+        /// that step throws, see `removalOfCoveredPartsMayBePartiallyStored`.
+        void prepareCommit(DataPartsLock & acquired_parts_lock, bool is_refresh = false);
+
+        /// True if `prepareCommit` threw while it was writing the removal of the covered parts
+        /// without a `MergeTreeTransaction`: the removal of some of them may be stored, on a storage
+        /// that persists it, and nothing takes it back. A two-table operation whose other side
+        /// holds the copy of the rows of these parts must then keep that copy.
+        [[nodiscard]] bool removalOfCoveredPartsMayBePartiallyStored() const { return removal_of_covered_parts_may_be_partially_stored; }
 
         /// Rename the parts already published by `renameParts` back to the temporary directories
-        /// they came from. Only does anything when the publish fence is armed (`leader_election`);
-        /// a no-op otherwise. Best effort: failures are logged, not thrown, so the original
-        /// rejection reaches the client.
+        /// they came from. For two-table operations (`MOVE PARTITION TO TABLE`) that publish
+        /// through two transactions: when one side's batch has fully published and the other
+        /// side's publish then fails, the whole command is aborted and the completed batch must
+        /// not stay visible under persistent names on shared storage either. Only does anything
+        /// when the publish fence is armed (`leader_election`); a no-op otherwise. Best effort:
+        /// failures are logged, not thrown, so the original rejection reaches the client.
         ///
         /// Not every publish is taken back. The parts are left in place when this node no longer
         /// holds the lease of the epoch of the publish, and always when a published part with data
         /// replaces other parts (the result of a merge or of a mutation): see the definition.
         void undoPublishedRenames();
 
-        /// Whether `undoPublishedRenames` left the published part in place.
-        /// Valid until the transaction is cleared (by a rollback or commit).
+        /// Leave every part still published by `renameParts` in place, as `undoPublishedRenames` does
+        /// when this node no longer owns the shared storage. Used by two-table operations when the
+        /// other side's publish can no longer be retracted, so that the data survives in at least one
+        /// of the tables. It cannot fail: if it could, the rollback of this transaction would then
+        /// rename the parts back, which is the opposite of what was decided.
+        void abandonPublishedRenames() noexcept;
+
+        /// Whether `undoPublishedRenames` or `abandonPublishedRenames` left some published parts in
+        /// place. Valid until the transaction is cleared (by a rollback or commit).
+        [[nodiscard]] bool hasAbandonedPublishedParts() const { return published_renames_abandoned && !published_parts_pending_commit.empty(); }
+        /// Whether another leader may have adopted a part that this transaction published: some published
+        /// parts were left in place, or a part was renamed back by a request that returned only after this
+        /// node had lost the lease of the epoch of the publish, so the request may have reached the storage
+        /// after the adoption. The other side of a two-table operation must then keep its publish.
+        /// Valid until the transaction is cleared.
+        [[nodiscard]] bool publishMayHaveBeenAdopted() const { return hasAbandonedPublishedParts() || retraction_outlived_lease; }
+        [[nodiscard]] MutableDataPartsVector getAbandonedPublishedParts() const;
+        /// Whether the part is one of them. Unlike building the list, it allocates nothing.
         [[nodiscard]] bool isAbandonedPublishedPart(const MutableDataPartPtr & part) const;
 
         void addPart(MutableDataPartPtr & part, bool need_rename);
@@ -458,7 +515,7 @@ public:
 
         /// Immediately remove parts from table's data_parts set and change part
         /// state to temporary. Useful for new parts which not present in table.
-        void rollbackPartsToTemporaryState();
+        void rollbackPartsToTemporaryState(DataPartsLock * acquired_lock = nullptr);
 
         [[nodiscard]] size_t size() const { return precommitted_parts.size(); }
         [[nodiscard]] bool isEmpty() const { return precommitted_parts.empty(); }
@@ -482,6 +539,21 @@ public:
         /// Set by `setPublishFenceEpoch` under `leader_election`; empty otherwise.
         std::optional<UInt64> publish_fence_epoch;
 
+        /// Set by `validateCommitPreconditions`: the commit-time leadership checks have already
+        /// been made by the caller, so `commit` must not repeat them.
+        bool commit_preconditions_validated = false;
+
+        /// Set by `prepareCommit`: every throw-capable step of the commit has already run, so
+        /// `commit` only has to perform its `noexcept` part. `covered_parts_for_commit` and
+        /// `covering_parts` carry the results of that work; they stay valid because the caller
+        /// holds the parts lock across both calls.
+        bool commit_prepared = false;
+        /// Set by `prepareCommit` for the time it writes the removal of the covered parts, so it
+        /// stays set if that has thrown. See `removalOfCoveredPartsMayBePartiallyStored`.
+        bool removal_of_covered_parts_may_be_partially_stored = false;
+        std::vector<DataPartsVector> covered_parts_for_commit;
+        std::vector<DataPartPtr> covering_parts;
+
         /// Parts published by `renameParts`, with the temporary directory each of them came
         /// from, kept until `commit` so that an abort after a fully-published batch (see
         /// `undoPublishedRenames`) can still rename them back. Only tracked when the publish
@@ -490,7 +562,8 @@ public:
 
         /// Set when the parts that are still in `published_parts_pending_commit` have to stay under
         /// their persistent names: this node no longer owned the shared storage in the epoch of the
-        /// publish, so another leader may have adopted them (`undoPublishedRenames`).
+        /// publish, so another leader may have adopted them (`undoPublishedRenames`), or the other
+        /// side of a two-table operation could not retract its publish (`abandonPublishedRenames`).
         /// From then on the journal is the list of the abandoned parts: nothing is renamed back, and
         /// the rollback removes them from the working set without touching their directories.
         /// It is a flag and not a second list, so that recording the decision cannot fail.
@@ -499,6 +572,10 @@ public:
         /// Set under `leader_election` when a part with data that replaces other parts (the result of a
         /// merge or of a mutation) is added: its publish is never taken back, see `undoPublishedRenames`.
         bool publish_replaces_parts = false;
+
+        /// Set by `undoPublishedRenames` when a rename back returned after this node had lost the lease of
+        /// the epoch of the publish, see `publishMayHaveBeenAdopted`.
+        bool retraction_outlived_lease = false;
 
         void abandonPublishedParts(std::string_view reason) noexcept;
 
@@ -526,8 +603,19 @@ public:
         /// Adds part to rename. Both names are relative to relative_data_path.
         void addPart(const String & part_name, const String & old_dir, const String & new_dir, const DiskPtr & disk);
 
-        /// Renames part from old_name to new_name
-        void tryRenameAll();
+        /// Renames part from old_name to new_name.
+        /// `before_each_rename`, when set, is called immediately before each rename; an exception
+        /// thrown from it stops the batch, and only the directories renamed so far are rolled back.
+        void tryRenameAll(const std::function<void(size_t index, const String & old_dir)> & before_each_rename = {});
+
+        /// Under `leader_election` the directories are on a storage shared with other servers, and the rollback
+        /// finds a directory by the temporary name that this server gave it. Once this server has lost the lease
+        /// of the leadership epoch that admitted the command, the next leader may have removed that directory or
+        /// created another one under the old name, while this server still sees the names as it left them until
+        /// its view of the disk is refreshed. So the rollback renames a directory back only while this server holds
+        /// the lease in that epoch (`MergeTreeData::holdsLeaseOfEpoch`), and otherwise leaves it under the temporary
+        /// name, as a server that stopped in the middle of the command does.
+        void fenceRollbackByEpoch(UInt64 admission_epoch) { rollback_fence_epoch = admission_epoch; }
 
         void rollBackAll();
 
@@ -547,6 +635,70 @@ public:
         const String source_dir;
         std::vector<RenameInfo> old_and_new_names;
         bool renamed = false;
+        /// See `fenceRollbackByEpoch`.
+        std::optional<UInt64> rollback_fence_epoch;
+    };
+
+    /// Journal of the permanent changes an `ATTACH PARTITION` makes to the shared `detached/`
+    /// namespace before its parts are published: the `ignored_` / `inactive_` renames and the
+    /// stripped `txn_version.txt*` files. Those changes are not staged in `PartsTemporaryRename`
+    /// and used to survive a command that was rejected afterwards — in particular by the publish
+    /// fence, which can reject the command only after the first parts of the batch were already
+    /// prepared. The journal replays them in reverse in the destructor unless `commit` was called,
+    /// so a rejected command leaves the shared `detached/` contents byte-identical.
+    ///
+    /// That holds while this server is still the leader in the leadership epoch that admitted the
+    /// command (`admission_epoch`). If it has lost the lease of that epoch, the undo is not done and
+    /// the changes stay: the undo finds a directory by the name that this server gave it, and the next
+    /// leader may have attached that directory (`ATTACH PART ... FROM 'inactive_...'`) or removed it
+    /// meanwhile, which this server does not see until its view of the disk is refreshed. Renaming the
+    /// directory "back" would then move the data of a command that the next leader has acknowledged.
+    ///
+    /// Only armed under `leader_election`: with the journal disarmed the methods below are plain
+    /// pass-throughs to the disk, so the behaviour of every other engine is unchanged.
+    struct DetachedNamespaceRollback : private boost::noncopyable
+    {
+        DetachedNamespaceRollback(const MergeTreeData & storage_, bool armed_, UInt64 admission_epoch_)
+            : storage(storage_)
+            , armed(armed_)
+            , admission_epoch(admission_epoch_)
+        {
+        }
+
+        /// Moves a directory inside `detached/`, remembering how to move it back.
+        void renameDirectory(const DiskPtr & disk, const String & from_relative, const String & to_relative);
+
+        /// Removes a file if it exists, remembering its contents so that it can be recreated.
+        void removeFileIfExists(const DiskPtr & disk, const String & relative_path);
+
+        /// How many permanent changes were recorded so far. Zero when the journal is disarmed.
+        [[nodiscard]] size_t recordedChanges() const { return changes.size(); }
+
+        /// Makes room in the journal for one more record, so that appending it after the storage was changed
+        /// cannot throw. Called after the record itself is built and before the change is made.
+        void reserveSlotForChange();
+
+        /// The command succeeded: its changes to `detached/` are final.
+        void commit() { changes.clear(); }
+
+        ~DetachedNamespaceRollback();
+
+        struct Change
+        {
+            DiskPtr disk;
+            /// A rename: `renamed_to` has to be moved back to `renamed_from`.
+            String renamed_from;
+            String renamed_to;
+            /// A removed file: `removed_path` has to be recreated with `removed_content`.
+            String removed_path;
+            String removed_content;
+        };
+
+        const MergeTreeData & storage;
+        const bool armed;
+        /// The leadership epoch (see `currentLeadershipEpoch`) that admitted the command.
+        const UInt64 admission_epoch;
+        std::vector<Change> changes;
     };
 
     /// Parameters for various modes.
@@ -881,6 +1033,21 @@ public:
     /// Empty without `leader_election`.
     virtual String getLeadershipEpochName(UInt64 /*epoch*/) const { return {}; }
 
+    /// A copy of a part made by `IDataPartStorage::freeze` or `freezeRemote` (the copy of a part in `detached/`,
+    /// the temporary copy of a part that is taken from another table or cloned by a mutation, a frozen part)
+    /// removes its destination if it fails. The destination is removed by its name, and under `leader_election`
+    /// it is on a storage shared with other servers. If this server stalls in the middle of the copy for longer
+    /// than its lease, the next leader may remove that directory, create its own one under the same name and
+    /// rename it to its final name, and this server still finds that directory by the old name while its view
+    /// of the disk is not refreshed. The removal would delete what the next leader has written and acknowledged.
+    ///
+    /// The predicate returned here allows the removal only while this server holds the lease in the leadership
+    /// epoch of this call, so it must be called before the copy creates its destination. Otherwise the
+    /// destination is left as is. The lease may also be lost between the check and the removal, so the removal
+    /// itself is refused if the name refers to another directory by then (see `removeDirectoryOfFailedCopy`).
+    /// Without `leader_election` there is no predicate (an empty function): the removal is always allowed.
+    std::function<bool()> getRemovalGuardOfFailedCopy() const;
+
     /// Whether this server holds the lease, and holds it in the leadership epoch `epoch` (see
     /// `currentLeadershipEpoch`). Only then may it take back a change that it made to the shared storage in that
     /// epoch: the directories of the change are found by their names, and after the lease was lost, even if it was
@@ -1169,7 +1336,28 @@ public:
 
     static void validateDetachedPartName(const String & name);
 
-    void dropDetached(const ASTPtr & partition, bool part, bool part_like, ContextPtr context);
+    void dropDetached(const ASTPtr & partition, bool part, bool part_like, ContextPtr context, std::optional<UInt64> admission_epoch = {});
+
+    /// Under `leader_election`, throws `TABLE_IS_READ_ONLY` if the leader lease is no longer
+    /// fresh (`mayMutateSharedStorage`). `DROP DETACHED` and `ATTACH` mutate the shared
+    /// `detached/` namespace (prefix renames, `txn_version.txt*` removals, directory deletion)
+    /// before the commit-time epoch fence, so each such side effect is re-fenced individually:
+    /// a node that loses the lease mid-command must not keep mutating directories the new
+    /// leader now owns. No-op for tables without `leader_election`.
+    /// When `admission_epoch` is set, the side effect is additionally fenced by
+    /// `assertWritableLeaderAtEpoch`: lease freshness alone is not enough, because a node that
+    /// lost leadership and reacquired it as a NEW epoch has a fresh lease again, while the
+    /// detached-namespace changes it is about to make belong to a command admitted under the
+    /// previous epoch — and the command's own publish fence will reject it afterwards, leaving
+    /// those permanent changes behind.
+    /// `rollback`, when set, is the journal of the permanent changes this command already made to
+    /// the shared `detached/` namespace; it only gates the test hook that simulates a lease going
+    /// stale in the middle of such a sequence.
+    void assertLeaseFreshForDetachedOperation(
+        std::string_view action,
+        const String & dir_name,
+        std::optional<UInt64> admission_epoch = {},
+        const DetachedNamespaceRollback * rollback = nullptr) const;
 
     /// Execute a merge of the specified parts to a temporary directory without committing.
     /// Used by OPTIMIZE ... DRY RUN PARTS.
@@ -1183,7 +1371,29 @@ public:
 
     virtual void removeTemporaryPart(const MutableDataPartPtr & part) const;
 
-    MutableDataPartsVector tryLoadPartsToAttach(const PartitionCommand & command, ContextPtr context, PartsTemporaryRename & renamed_parts);
+    /// `admission_epoch`, when set, fences every permanent change of the shared `detached/`
+    /// namespace made here (`ignored_` / `inactive_` renames, `attaching_` renames, stripping
+    /// `txn_version.txt*`) against the leadership epoch that admitted the `ATTACH` command, not
+    /// merely against lease freshness. See `assertLeaseFreshForDetachedOperation`.
+    /// `detached_rollback`, when set, records those permanent changes so that a command rejected
+    /// later (by the publish fence in the caller) undoes them. See `DetachedNamespaceRollback`.
+    MutableDataPartsVector tryLoadPartsToAttach(
+        const PartitionCommand & command,
+        ContextPtr context,
+        PartsTemporaryRename & renamed_parts,
+        std::optional<UInt64> admission_epoch = {},
+        DetachedNamespaceRollback * detached_rollback = nullptr);
+
+    /// The name that `ATTACH` gives to the directory of a detached part while it works with it: `attaching_<part>`.
+    ///
+    /// For a table with `leader_election` it is `attaching_epoch<name>_<part>`, where the name is the one of the
+    /// leadership epoch that admitted the command (see `getLeadershipEpochName`). The part is published from this
+    /// directory, and the object storage refuses the request if the directory has got another name meanwhile (see
+    /// `renameTemporaryDirectoriesOfEarlierLeaders`), but it compares the contents of the object that keeps the
+    /// name, not its history. A name that depended only on the part would come back when the next leader repeats
+    /// the `ATTACH`, and the request of the former leader that arrives late would be accepted then. Nobody gives a
+    /// name of a leadership epoch after its leader has lost the lease, so a name with it does not come back.
+    String getDetachedDirectoryNameForAttach(const String & part_name, std::optional<UInt64> admission_epoch) const;
 
     /// Throws if the parts that `CLEAR COLUMN` of `_block_number` / `_block_offset` (see `isClearOfBlockColumns`) affects
     /// have unapplied patch parts.
@@ -1446,9 +1656,11 @@ public:
     /// and the table cannot be loaded.
     ///
     /// So every directory that an earlier leader could still publish is given another name here: the temporary
-    /// directories of the table (to `delete_tmp_<name>_takeover<epoch>`, which the cleanup removes later), where
-    /// `<epoch>` is the name of a leadership epoch (see `getLeadershipEpochName`), so the new names are not taken.
-    /// None of these directories gets its former name again: they are never renamed back. That
+    /// directories of the table (to `delete_tmp_<name>_takeover<epoch>`, which the cleanup removes later) and
+    /// `detached/attaching_epoch<epoch>_<part>` of an unfinished `ATTACH` (back to `detached/<part>`), where `<epoch>`
+    /// is the name of a leadership epoch (see `getLeadershipEpochName`), so the new names are not taken. None of
+    /// these directories gets its former name again: the temporary ones are never renamed back, and the name
+    /// that `ATTACH` gives has the leadership epoch of the command (see `getDetachedDirectoryNameForAttach`). That
     /// matters, because the object storage compares the contents of the object that keeps the name of the
     /// directory, so a name that came back would make a request of an earlier leader acceptable again. A rename
     /// under a path shared

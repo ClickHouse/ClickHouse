@@ -19,7 +19,8 @@ disk="disk(name = '${disk_name}', type = s3_plain_rewritable, metadata_snapshot_
 
 # The parts are wide and are not packed into one file, so that a mutation links the files that it does not change.
 # The files keep the names of their columns (`replace_long_file_name_to_hash`): the test finds the file of a column
-# by its name, and with the randomized `max_file_name_length = 0` every name is a hash.
+# by its name, and with the randomized `max_file_name_length = 0` every name is a hash. Both tables have it, because
+# parts are attached from one to the other.
 # The old parts of the `leader_election` table are removed soon, so that the blobs outlive the parts they were written
 # for; the ones of the other table are kept, so that the files of a mutated part and of its source exist at the same time.
 # The parts are not merged (`max_bytes_to_merge_at_max_space_in_pool`), so that only the mutations of the test replace
@@ -113,13 +114,19 @@ DELETE FROM elected WHERE key = 6;
 SELECT count(), sum(key), countIf(endsWith(value, '!')), sum(extra) FROM elected;
 "
 
-echo '-- the rows of a partition of another table inserted, then mutated and cloned by a mutation of another partition'
+echo '-- a part attached from another table, then mutated and cloned by a mutation of another partition'
 $CLICKHOUSE_CLIENT -m -q "
-INSERT INTO elected SELECT * FROM plain WHERE key % 2 = 0;
+ALTER TABLE elected ATTACH PARTITION 0 FROM plain;
 ALTER TABLE elected UPDATE extra = extra + 1 WHERE key >= 100 SETTINGS mutations_sync = 1;
 ALTER TABLE elected UPDATE extra = 0 IN PARTITION 1 WHERE 1 SETTINGS mutations_sync = 1;
 SELECT count(), sum(key), countIf(endsWith(value, '!')), sum(extra) FROM elected;
 SELECT count() FROM elected WHERE NOT ignore(_block_number, _block_offset);
+"
+
+echo '-- a part of the table attached to another table'
+$CLICKHOUSE_CLIENT -m -q "
+ALTER TABLE plain ATTACH PARTITION 1 FROM elected;
+SELECT count(), sum(key), sum(extra) FROM plain;
 "
 
 echo '-- the files of the table are intact'

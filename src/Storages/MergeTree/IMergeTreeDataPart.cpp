@@ -2409,7 +2409,7 @@ namespace
 {
 
 template <typename Storage>
-void writeInvalidatedSystemColumnsFileImpl(Storage & storage, const std::filesystem::path & part_dir, const NameSet & columns, const WriteSettings & settings)
+void writeInvalidatedSystemColumnsFileImpl(Storage & storage, bool is_plain_disk, const std::filesystem::path & part_dir, const NameSet & columns, const WriteSettings & settings)
 {
     /// An empty set means the caller has nothing new to invalidate. Keep the file inherited from
     /// the source part (it is hardlinked/copied by the clone): removing it would resurrect stale
@@ -2418,7 +2418,25 @@ void writeInvalidatedSystemColumnsFileImpl(Storage & storage, const std::filesys
         return;
 
     const std::string path = pathToGenericString(part_dir / IMergeTreeDataPart::INVALIDATED_SYSTEM_COLUMNS_FILE_NAME);
-    storage.removeFileIfExists(path);
+
+    /// Whether an existing file must be unlinked before it is rewritten depends on the storage.
+    ///
+    /// A part cloned with hardlinks (`REPLACE PARTITION FROM`, `MOVE PARTITION TO TABLE`, `FREEZE`)
+    /// shares the blobs of this file with the source part, and `WriteMode::Rewrite` retires the blobs
+    /// of the file it replaces without regard to other links to them - it would delete the source
+    /// part's copy. Unlinking first lets the hardlink accounting keep the shared blobs alive; on a local
+    /// disk it likewise keeps the rewrite from going into the shared inode.
+    ///
+    /// On the `plain` and `plain_rewritable` metadata types the removal must NOT be issued, whether the
+    /// disk makes hard links (`enable_hard_links` of `plain_rewritable`) or not. A file that is not a hard
+    /// link is rewritten there under the object key it already has, so the removal addresses the very same
+    /// object as the write. When both are queued in one transaction - as they are under a part-storage
+    /// transaction - the write uploads the object first, and the removal deletes it at the commit, leaving
+    /// the part with metadata that points at a missing object. `WriteMode::Rewrite` alone is right there:
+    /// it replaces the object in place, and `plain_rewritable` writes a file that shares its blob through
+    /// a hard link under a new key, so the blob of the source part stays.
+    if (!is_plain_disk)
+        storage.removeFileIfExists(path);
 
     auto out = storage.writeFile(path, 4096, WriteMode::Rewrite, settings);
     IMergeTreeDataPart::writeInvalidatedSystemColumns(*out, columns);
@@ -2429,17 +2447,17 @@ void writeInvalidatedSystemColumnsFileImpl(Storage & storage, const std::filesys
 
 void IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(IDataPartStorage & storage, const std::filesystem::path & part_dir, const NameSet & columns, const WriteSettings & settings)
 {
-    writeInvalidatedSystemColumnsFileImpl(storage, part_dir, columns, settings);
+    writeInvalidatedSystemColumnsFileImpl(storage, storage.isStoredOnPlainDisk(), part_dir, columns, settings);
 }
 
 void IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(IDisk & disk, const std::filesystem::path & part_dir, const NameSet & columns, const WriteSettings & settings)
 {
-    writeInvalidatedSystemColumnsFileImpl(disk, part_dir, columns, settings);
+    writeInvalidatedSystemColumnsFileImpl(disk, disk.isPlain(), part_dir, columns, settings);
 }
 
-void IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(IDiskTransaction & transaction, const std::filesystem::path & part_dir, const NameSet & columns, const WriteSettings & settings)
+void IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(IDiskTransaction & transaction, const IDisk & disk, const std::filesystem::path & part_dir, const NameSet & columns, const WriteSettings & settings)
 {
-    writeInvalidatedSystemColumnsFileImpl(transaction, part_dir, columns, settings);
+    writeInvalidatedSystemColumnsFileImpl(transaction, disk.isPlain(), part_dir, columns, settings);
 }
 
 std::optional<String> IMergeTreeDataPart::getDenseIndexBackingPath() const
@@ -3775,6 +3793,11 @@ DataPartStoragePtr IMergeTreeDataPart::makeCloneInDetached(const String & prefix
     if (!maybe_path_in_detached)
         return nullptr;
 
+    return makeCloneAt(*maybe_path_in_detached, disk_transaction);
+}
+
+DataPartStoragePtr IMergeTreeDataPart::makeCloneAt(const String & relative_dir_name, const DiskTransactionPtr & disk_transaction) const
+{
     /// In case of zero-copy replication we copy directory instead of hardlinks
     /// because hardlinks tracking doesn't work for detached parts.
     auto storage_settings = storage.getSettings();
@@ -3786,10 +3809,11 @@ DataPartStoragePtr IMergeTreeDataPart::makeCloneInDetached(const String & prefix
         .external_transaction = disk_transaction,
         /// Make the detached/ clone durable so an acknowledged DETACH is not lost on power loss (#111382).
         .fsync_part_directory = (*storage_settings)[MergeTreeSetting::fsync_part_directory],
+        .may_remove_after_failure = storage.getRemovalGuardOfFailedCopy(),
     };
     return getDataPartStorage().freeze(
         storage.relative_data_path,
-        *maybe_path_in_detached,
+        relative_dir_name,
         Context::getGlobalContextInstance()->getReadSettings(),
         Context::getGlobalContextInstance()->getWriteSettings(),
         /* save_metadata_callback= */ {},

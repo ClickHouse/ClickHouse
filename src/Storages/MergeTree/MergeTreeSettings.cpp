@@ -3284,8 +3284,8 @@ multiple server instances sharing the same data. Only the leader can perform wri
 Mutations (`ALTER TABLE ... UPDATE`/`DELETE`) run on the leader as well.
 Follower instances act as read-only replicas. Every follower keeps a small object next to the lease on the
 object storage and rewrites it at every heartbeat. It tells the leader how recent the follower's set of parts is
-and which outdated parts the queries on the follower still read. The leader removes a part replaced by a merge
-from storage only after `old_parts_lifetime` has passed, every follower has refreshed its set
+and which outdated parts the queries on the follower still read. The leader removes a part replaced by a merge or
+a partition operation from storage only after `old_parts_lifetime` has passed, every follower has refreshed its set
 of parts past the replacement, and no follower reports a query that still reads the part, so a query on a follower
 can run longer than `old_parts_lifetime`. A follower that has not rewritten its object for
 `leader_election_session_timeout` (it was stopped, or it stalled) is ignored: a query that is still running on

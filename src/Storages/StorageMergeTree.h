@@ -152,6 +152,11 @@ public:
     /// running the ALTER in the first place).
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
 
+    Pipe alterPartition(
+        const StorageMetadataPtr & metadata_snapshot,
+        const PartitionCommands & commands,
+        ContextPtr query_context) override;
+
     ActionLock getActionLock(StorageActionBlockType action_type) override;
 
     void onActionLockRemove(StorageActionBlockType action_type) override;
@@ -320,6 +325,21 @@ private:
     /// shared storage at once, and `ROLLBACK` does not take that back (see `alterPartition`).
     void throwIfTransactionalPartitionOpUnderLeaderElection(const MergeTreeTransactionPtr & txn, std::string_view command) const;
 
+    /// Synchronous destructive cleanup run at the end of `truncate` / `dropPart` / `dropPartition`.
+    /// Under `leader_election` the lease freshness is re-checked before EACH destructive helper,
+    /// not just once: the lease may go stale inside `clearOldMutations` / `clearOldPartsFromFilesystem`
+    /// (which fails closed by itself, rolling the covered parts back to `Outdated`), and running
+    /// `clearEmptyParts` after that would still outdate the just-committed covering empty parts.
+    /// If this node later reacquired the lease (or crashed mid-cleanup), the covering empty parts
+    /// could be deleted from shared storage while the covered parts remain, letting the dropped
+    /// data reappear and effectively undo the DDL. The committed empty parts already make the DDL
+    /// effective, so on a stale lease the cleanup is simply left to the current leader.
+    ///
+    /// `admission_epoch` is the leadership epoch that has admitted the command. If the epoch is another one, the node
+    /// has lost the leadership and acquired it again while the command was between its commit and this cleanup:
+    /// the cleanup is left to the cleanup thread, which works with the state of the current epoch.
+    void clearDataAfterPartitionDDL(std::string_view ddl_kind, bool with_mutations, UInt64 admission_epoch);
+
     /// Whether this node is the leader that has finished the takeover synchronization of the given leadership epoch
     /// (always true without `leader_election`). Then what the node has in memory was reconciled with the shared
     /// storage in this epoch (the takeover reloads the parts and the mutations, see `loadMutations`), and only this
@@ -338,7 +358,7 @@ private:
     /// Under `leader_election`, temporary part directories and files are created under the shared
     /// `relative_data_path` by every participating server process, while their names are derived
     /// from process-local counters or deterministic part names (`tmp_insert_*`, `tmp_empty_*`,
-    /// `tmp_mutation_*`, `tmp_merge_*`, `tmp_mut_*`,
+    /// `tmp_move_from_*`, `tmp_replace_from_*`, `tmp_mutation_*`, `tmp_merge_*`, `tmp_mut_*`,
     /// `tmp_clone_*`). Scope them with a stable per-node token so in-flight temporary work of two
     /// processes cannot collide during failover. Empty (no postfix) when `leader_election` is
     /// disabled.
@@ -380,7 +400,10 @@ private:
             bool optimize_skip_merged_partitions = false);
 
     /// Returns the parts that the new empty parts covered, i.e. the parts this call removed.
-    DataPartsVector renameAndCommitEmptyParts(MutableDataPartsVector & new_parts, Transaction & transaction, bool remove_covered_parts_immediately);
+    /// `admission_epoch` is the leadership epoch captured by the caller at the DDL's admission
+    /// gate; it is re-checked immediately before the covering empty parts are published (see
+    /// `assertWritableLeaderAtEpoch`).
+    DataPartsVector renameAndCommitEmptyParts(MutableDataPartsVector & new_parts, Transaction & transaction, UInt64 admission_epoch, bool remove_covered_parts_immediately);
 
     /// Must be called from a `catch` block after renaming the empty parts of `transaction` failed or committing them failed.
     /// Without a `MergeTreeTransaction`, removes the rolled back empty parts from disk right away. Rethrows the current exception.
@@ -388,8 +411,15 @@ private:
 
     /// Copy the parts to `detached/`. Must run after the removal is committed: cloning first would
     /// leave an orphan copy behind whenever the removal is still refused, and every retry of the
-    /// statement would add another `_tryN` directory next to it.
-    void clonePartsToDetached(const DataPartsVector & parts, ContextPtr query_context);
+    /// statement would add another `_tryN` directory next to it. Under `leader_election` that
+    /// ordering is what keeps the shared `detached/` namespace free of copies of a `DETACH` that
+    /// was rejected: another server's `ATTACH PARTITION` only consults its OWN `temporary_parts`
+    /// set, so a copy visible there before the commit could be attached by a new leader after a
+    /// failover, duplicating rows that are still live.
+    /// `admission_epoch` is the leadership epoch captured at the DDL's admission gate; it is
+    /// re-checked before each clone, so a node that lost leadership after the commit does not keep
+    /// writing into the shared `detached/` namespace as a follower.
+    void clonePartsToDetached(const DataPartsVector & parts, ContextPtr query_context, UInt64 admission_epoch);
 
     /// A fast path for `clonePartsToDetached`, like `checkPartsCanBeRemovedNonTransactionally` is for the
     /// removal: since the clone runs after the removal is committed, a clone that cannot pick a free name
@@ -549,7 +579,7 @@ private:
     size_t dropPartsSelectedByCleanup(DataPartsVector && parts, UInt64 cleanup_epoch, bool only_empty) override;
     void dropPart(const String & part_name, bool detach, ContextPtr context) override;
     void dropPartition(const ASTPtr & partition, bool detach, ContextPtr context) override;
-    void dropPartsImpl(DataPartsVector && parts_to_remove, bool detach, ContextPtr context);
+    void dropPartsImpl(DataPartsVector && parts_to_remove, bool detach, ContextPtr context, UInt64 admission_epoch);
     PartitionCommandsResultInfo attachPartition(const PartitionCommand & command, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context) override;
 
     void replacePartitionFrom(const StoragePtr & source_table, const ASTPtr & partition, bool replace, ContextPtr context) override;

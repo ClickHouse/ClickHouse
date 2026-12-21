@@ -356,6 +356,11 @@ bool DataPartStorageOnDiskBase::supportZeroCopyReplication() const
     return volume->getDisk()->supportZeroCopyReplication();
 }
 
+bool DataPartStorageOnDiskBase::isStoredOnPlainDisk() const
+{
+    return volume->getDisk()->isPlain();
+}
+
 bool DataPartStorageOnDiskBase::supportParallelWrite() const
 {
     return volume->getDisk()->supportParallelWrite();
@@ -605,7 +610,8 @@ MutableDataPartStoragePtr DataPartStorageOnDiskBase::freeze(
         /* max_level= */ {},
         params.copy_instead_of_hardlink,
         params.files_to_copy_instead_of_hardlinks,
-        params.external_transaction);
+        params.external_transaction,
+        params.may_remove_after_failure);
 
     if (save_metadata_callback)
         save_metadata_callback(disk);
@@ -622,7 +628,7 @@ MutableDataPartStoragePtr DataPartStorageOnDiskBase::freeze(
         params.external_transaction->removeFileIfExists(pathToGenericString(fs::path(to) / dir_path / VersionMetadata::TXN_VERSION_METADATA_FILE_NAME));
         if (!params.keep_metadata_version)
             params.external_transaction->removeFileIfExists(pathToGenericString(fs::path(to) / dir_path / IMergeTreeDataPart::METADATA_VERSION_FILE_NAME));
-        IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(*params.external_transaction, fs::path(to) / dir_path, params.invalidated_columns_to_write, write_settings);
+        IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(*params.external_transaction, *disk, fs::path(to) / dir_path, params.invalidated_columns_to_write, write_settings);
     }
     else
     {
@@ -682,7 +688,8 @@ MutableDataPartStoragePtr DataPartStorageOnDiskBase::freezeRemote(
         /* max_level= */ {},
         true,
         /* files_to_copy_intead_of_hardlinks= */ {},
-        params.external_transaction);
+        params.external_transaction,
+        params.may_remove_after_failure);
 
     /// The save_metadata_callback function acts on the target dist.
     if (save_metadata_callback)
@@ -700,7 +707,7 @@ MutableDataPartStoragePtr DataPartStorageOnDiskBase::freezeRemote(
         params.external_transaction->removeFileIfExists(pathToGenericString(fs::path(to) / dir_path / VersionMetadata::TXN_VERSION_METADATA_FILE_NAME));
         if (!params.keep_metadata_version)
             params.external_transaction->removeFileIfExists(pathToGenericString(fs::path(to) / dir_path / IMergeTreeDataPart::METADATA_VERSION_FILE_NAME));
-        IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(*params.external_transaction, fs::path(to) / dir_path, params.invalidated_columns_to_write, write_settings);
+        IMergeTreeDataPart::writeInvalidatedSystemColumnsFile(*params.external_transaction, *dst_disk, fs::path(to) / dir_path, params.invalidated_columns_to_write, write_settings);
     }
     else
     {

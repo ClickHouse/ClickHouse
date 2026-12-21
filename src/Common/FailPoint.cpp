@@ -95,11 +95,22 @@ namespace DB
     PAUSEABLE_ONCE(mt_lightweight_update_pause_after_block_allocation) \
     ONCE(smt_merge_task_sleep_in_prepare) \
     REGULAR(merge_tree_leader_election_stale_epoch_before_commit) \
+    REGULAR(merge_tree_leader_election_stale_epoch_before_detached_clone) \
+    REGULAR(merge_tree_leader_election_stale_lease_cleanup) \
+    REGULAR(merge_tree_leader_election_stale_lease_before_clear_empty) \
+    REGULAR(merge_tree_leader_election_stale_lease_detached_ddl) \
+    REGULAR(merge_tree_leader_election_stale_lease_mid_batch_rename) \
     REGULAR(merge_tree_leader_election_stale_lease_before_commit) \
+    REGULAR(merge_tree_leader_election_stale_lease_between_move_publishes) \
+    REGULAR(merge_tree_leader_election_stale_lease_between_move_commits) \
     REGULAR(merge_tree_leader_election_stale_lease_mid_cleanup) \
     REGULAR(merge_tree_leader_election_stale_lease_mid_clear_empty_parts) \
     REGULAR(merge_tree_leader_election_stale_lease_mid_clear_old_mutations) \
     REGULAR(merge_tree_grab_old_parts_skip) \
+    REGULAR(merge_tree_create_empty_part_inject_failure) \
+    REGULAR(merge_tree_leader_election_stale_lease_mid_detached_mutation) \
+    REGULAR(merge_tree_leader_election_stale_lease_mid_detached_rename) \
+    ONCE(merge_tree_leader_election_fail_recording_detached_change) \
     ONCE(merge_tree_leader_election_no_lease_renewal_after_mutation_published) \
     ONCE(rmt_lightweight_update_sleep_after_block_allocation) \
     ONCE(rmt_merge_task_sleep_in_prepare) \
@@ -448,6 +459,7 @@ namespace DB
     ONCE(mt_alter_throw_in_start_mutation) \
     ONCE(mt_alter_settings_throw_before_metadata_commit) \
     ONCE(mt_throw_after_renaming_empty_parts) \
+    ONCE(mt_throw_in_the_middle_of_storing_removal_of_parts) \
     PAUSEABLE_ONCE(mt_alter_settings_pause_before_metadata_commit) \
     PAUSEABLE_ONCE(mt_alter_readonly_pause_after_metadata_commit) \
     PAUSEABLE_ONCE(mt_move_partition_pause_before_commit) \

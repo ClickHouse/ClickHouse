@@ -210,6 +210,9 @@ public:
     [[nodiscard]] virtual std::optional<String> getCacheName() const { return std::nullopt; }
     [[nodiscard]] virtual bool supportZeroCopyReplication() const { return false; }
     [[nodiscard]] virtual bool supportParallelWrite() const = 0;
+    /// Whether the files are stored on a disk with the `plain` or `plain_rewritable` metadata type
+    /// (see `IDisk::isPlain`), where a file that is not a hard link is rewritten under the object key it has.
+    [[nodiscard]] virtual bool isStoredOnPlainDisk() const = 0;
     [[nodiscard]] virtual bool isBroken() const = 0;
     [[nodiscard]] virtual bool isReadonly() const = 0;
 
@@ -312,6 +315,9 @@ public:
         /// It is not moved if `max_bytes_to_buffer_for_packed_part` is 0.
         TemporaryDataOnDiskScopePtr temporary_data = nullptr;
         size_t max_bytes_to_buffer_for_packed_part = 0;
+        /// If the copy fails, the directory it was written to is removed, unless this is set and returns false:
+        /// see `MergeTreeData::getRemovalGuardOfFailedCopy`.
+        std::function<bool()> may_remove_after_failure = {};
     };
 
     /// For packed storage the whole data.packed archive is rewritten (copied) during a clone whenever

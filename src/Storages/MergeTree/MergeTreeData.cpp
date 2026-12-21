@@ -79,6 +79,7 @@
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <IO/ReadSettings.h>
 #include <IO/S3Common.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/WriteBufferFromString.h>
@@ -552,6 +553,13 @@ namespace FailPoints
     extern const char merge_tree_refresh_parts_commit_throw_once[];
     /// Pauses a commit after the covering parts are durable and before the covered parts get their removal TID.
     extern const char merge_tree_commit_pause_before_removing_covered_parts[];
+    extern const char merge_tree_leader_election_stale_lease_detached_ddl[];
+
+    /// Deterministically simulates a leadership lease that goes stale in the MIDDLE of publishing
+    /// a batch of parts (`Transaction::renameParts`): the first part is renamed to its persistent
+    /// name and the fence rejects the rest, so the undo of the already published renames is
+    /// exercised.
+    extern const char merge_tree_leader_election_stale_lease_mid_batch_rename[];
     extern const char merge_tree_leader_election_stale_lease_before_commit[];
 
     /// Deterministically simulates a leadership lease that goes stale in the MIDDLE of removing
@@ -560,6 +568,22 @@ namespace FailPoints
     extern const char merge_tree_leader_election_stale_lease_mid_cleanup[];
 
     extern const char merge_tree_grab_old_parts_skip[];
+
+    /// Deterministically fails `createEmptyPart`, i.e. after a `DROP` / `DETACH` has started
+    /// building the empty parts that will cover the dropped ones and before any of them is
+    /// published: the command must be rejected with nothing of it left on the shared storage,
+    /// neither an empty part nor a copy in `detached/`.
+    extern const char merge_tree_create_empty_part_inject_failure[];
+
+    /// Deterministically simulates a leadership lease that goes stale in the MIDDLE of a sequence
+    /// of permanent changes to the shared `detached/` namespace (`ATTACH PARTITION`): the first
+    /// change succeeds and the next fence rejects the command, so the rollback journal is
+    /// exercised.
+    extern const char merge_tree_leader_election_stale_lease_mid_detached_mutation[];
+    extern const char merge_tree_leader_election_stale_lease_mid_detached_rename[];
+    /// Fails the recording of a change of the detached namespace in `DetachedNamespaceRollback` once, like an
+    /// allocation that fails while the undo record is prepared. The change itself must not have been made.
+    extern const char merge_tree_leader_election_fail_recording_detached_change[];
     /// Throws a retryable error (`MEMORY_LIMIT_EXCEEDED`) while loading every outdated part in the
     /// background. Used to test that the loading is retried later instead of terminating the server.
     extern const char merge_tree_load_outdated_parts_retryable_error[];
@@ -4612,11 +4636,14 @@ size_t MergeTreeData::retirePartsVanishedFromStorage(
     const std::function<bool(const DataPartPtr &)> & should_keep_active_part)
 {
     /// Under `leader_election` the refresh scan is the only channel through which a replica learns
-    /// about changes made by the current leader. A part that the leader has removed from the shared
-    /// storage without a part that covers it (an empty part, a broken part that was detached) would
-    /// otherwise stay active here forever, also after this replica takes over. So the active set is
-    /// diffed against the storage listing: whatever is no longer on the shared storage is no longer
-    /// part of the table.
+    /// about changes made by the current leader, and it used to be additive-only: a part that the
+    /// leader retired and then deleted from the shared storage stayed active here forever unless
+    /// the covering empty part (the "tombstone" published by TRUNCATE / DROP PARTITION /
+    /// REPLACE PARTITION / MOVE PARTITION) happened to still be there at the next refresh. That
+    /// made the tombstone the only cross-replica retirement record, so a replica that refreshed
+    /// after the leader had cleaned it up kept serving the old partition — and kept it active when
+    /// it later took over. Diffing the active set against the storage listing removes that
+    /// dependency: whatever is no longer on the shared storage is no longer part of the table.
     ///
     /// This is not a destructive operation: the parts are only forgotten in memory (their data is
     /// already gone from the storage), and if a listing was somehow incomplete, the very next
@@ -6212,6 +6239,43 @@ size_t MergeTreeData::clearOldTemporaryDirectories(const String & root_path, siz
     return cleared_count;
 }
 
+namespace
+{
+
+/// See `MergeTreeData::getDetachedDirectoryNameForAttach`.
+constexpr std::string_view ATTACHING_PREFIX = "attaching_";
+constexpr std::string_view ATTACHING_EPOCH_PREFIX = "attaching_epoch";
+
+/// The name of the part in the name that `ATTACH` has given to its directory in `detached/`:
+/// `attaching_epoch<N>_<32 hexadecimal digits>_<part>` (a table with `leader_election`, see
+/// `MergeTreeData::getLeadershipEpochName`) or `attaching_<part>`.
+/// The name of a part does not start with `epoch`, so the two forms are told apart.
+std::string_view getPartNameFromDetachedDirectoryNameForAttach(std::string_view name)
+{
+    chassert(name.starts_with(ATTACHING_PREFIX));
+
+    if (name.starts_with(ATTACHING_EPOCH_PREFIX))
+    {
+        static constexpr size_t instance_size = 32;
+
+        size_t pos = ATTACHING_EPOCH_PREFIX.size();
+        while (pos < name.size() && isNumericASCII(name[pos]))
+            ++pos;
+
+        /// `_<instance>_` and at least one character of the name of the part.
+        if (pos > ATTACHING_EPOCH_PREFIX.size()
+            && name.size() > pos + instance_size + 2
+            && name[pos] == '_'
+            && std::all_of(name.begin() + pos + 1, name.begin() + pos + 1 + instance_size, isHexDigit)
+            && name[pos + 1 + instance_size] == '_')
+            return name.substr(pos + instance_size + 2);
+    }
+
+    return name.substr(ATTACHING_PREFIX.size());
+}
+
+}
+
 size_t MergeTreeData::renameTemporaryDirectoriesOfEarlierLeaders()
 {
     static constexpr std::string_view takeover_suffix = "_takeover";
@@ -6265,6 +6329,26 @@ size_t MergeTreeData::renameTemporaryDirectoriesOfEarlierLeaders()
             }
         }
 
+        const String detached_path = pathToGenericString(fs::path(relative_data_path) / DETACHED_DIR_NAME);
+        if (disk->existsDirectory(detached_path))
+        {
+            for (auto it = disk->iterateDirectory(detached_path); it->isValid(); it->next())
+            {
+                const String name = it->name();
+                if (!name.starts_with(ATTACHING_PREFIX) || !disk->existsDirectory(it->path()))
+                    continue;
+
+                /// The name of the part, so that the command can be repeated. The directory does not get the name
+                /// that it has now again: the repeated command gives a name with its own leadership epoch
+                /// (see `getDetachedDirectoryNameForAttach`).
+                String new_path = pathToGenericString(fs::path(detached_path) / getPartNameFromDetachedDirectoryNameForAttach(name));
+                if (disk->existsDirectory(new_path))
+                    new_path += fmt::format("{}{}", DetachedPartInfo::TRY_N_SUFFIX, thread_local_rng());
+
+                renames.emplace_back(it->path(), std::move(new_path));
+            }
+        }
+
         for (const auto & [path_from, path_to] : renames)
         {
             /// As for the detach of a broken part in `loadNewlyAppearedParts`: this runs on the thread that renews the
@@ -6296,6 +6380,17 @@ bool MergeTreeData::holdsLeaseOfEpoch(UInt64 epoch) const
 {
     /// The state first, the epoch second: a lease that was lost and taken again gives another epoch.
     return mayMutateSharedStorage() && currentLeadershipEpoch() == epoch;
+}
+
+std::function<bool()> MergeTreeData::getRemovalGuardOfFailedCopy() const
+{
+    if (!hasLeaderElection())
+        return {};
+
+    return [this, epoch = currentLeadershipEpoch()]
+    {
+        return holdsLeaseOfEpoch(epoch);
+    };
 }
 
 void MergeTreeData::removeSharedTemporaryDirectory(const DiskPtr & disk, const String & relative_path) const
@@ -9972,7 +10067,7 @@ void MergeTreeData::PartsTemporaryRename::addPart(const String & part_name, cons
     old_and_new_names.push_back({part_name, old_dir, new_dir, disk});
 }
 
-void MergeTreeData::PartsTemporaryRename::tryRenameAll()
+void MergeTreeData::PartsTemporaryRename::tryRenameAll(const std::function<void(size_t index, const String & old_dir)> & before_each_rename)
 {
     renamed = true;
     for (size_t i = 0; i < old_and_new_names.size(); ++i)
@@ -9982,6 +10077,8 @@ void MergeTreeData::PartsTemporaryRename::tryRenameAll()
             const auto & [_, old_dir, new_dir, disk] = old_and_new_names[i];
             if (old_dir.empty() || new_dir.empty())
                 throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "Empty part name. Most likely it's a bug.");
+            if (before_each_rename)
+                before_each_rename(i, old_dir);
             const auto full_path = fs::path(storage.relative_data_path) / source_dir;
             disk->moveDirectory(pathToGenericString(fs::path(full_path) / old_dir), pathToGenericString(fs::path(full_path) / new_dir));
         }
@@ -10009,8 +10106,21 @@ void MergeTreeData::PartsTemporaryRename::rollBackAll()
 
         try
         {
+            /// See `fenceRollbackByEpoch`. Checked before every rename: the lease can be lost in the middle.
+            if (rollback_fence_epoch && !storage.holdsLeaseOfEpoch(*rollback_fence_epoch))
+            {
+                LOG_WARNING(storage.log,
+                    "Leaving directory {} in {} under this name instead of renaming it back to {}: "
+                    "this node no longer holds the leader lease in the epoch of the command (leader_election)",
+                    new_dir, source_dir, old_dir);
+                continue;
+            }
+
             const String full_path = pathToGenericString(fs::path(storage.relative_data_path) / source_dir);
-            disk->moveFile(pathToGenericString(fs::path(full_path) / new_dir), pathToGenericString(fs::path(full_path) / old_dir));
+            /// The renamed entries are part directories; `moveDirectory` (symmetric with
+            /// `tryRenameAll`) is required for disks where a directory is not a file,
+            /// e.g. plain-rewritable object storage.
+            disk->moveDirectory(pathToGenericString(fs::path(full_path) / new_dir), pathToGenericString(fs::path(full_path) / old_dir));
         }
         catch (...)
         {
@@ -10037,6 +10147,115 @@ MergeTreeData::PartsTemporaryRename::~PartsTemporaryRename()
     catch (...)
     {
         tryLogCurrentException(__PRETTY_FUNCTION__);
+    }
+}
+
+void MergeTreeData::DetachedNamespaceRollback::reserveSlotForChange()
+{
+    fiu_do_on(FailPoints::merge_tree_leader_election_fail_recording_detached_change,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED,
+            "Injected failure while recording a change of the detached namespace (leader_election)");
+    });
+
+    if (changes.size() == changes.capacity())
+        changes.reserve(std::max<size_t>(8, changes.capacity() * 2));
+
+    /// With a free slot, appending a record moves it and cannot throw.
+    static_assert(std::is_nothrow_move_constructible_v<Change>);
+}
+
+void MergeTreeData::DetachedNamespaceRollback::renameDirectory(
+    const DiskPtr & disk, const String & from_relative, const String & to_relative)
+{
+    if (!armed)
+    {
+        disk->moveDirectory(from_relative, to_relative);
+        return;
+    }
+
+    /// The whole undo record and its slot in the journal are prepared before the storage is changed: copying
+    /// the paths and growing the journal allocate memory, and an allocation that failed after the move (e.g.
+    /// with `MEMORY_LIMIT_EXCEEDED`) would leave the move without a record, so it would not be undone. After
+    /// the move, only the prepared record is moved into the reserved slot, which cannot throw.
+    Change change{disk, from_relative, to_relative, {}, {}};
+    reserveSlotForChange();
+
+    disk->moveDirectory(from_relative, to_relative);
+    changes.push_back(std::move(change));
+}
+
+void MergeTreeData::DetachedNamespaceRollback::removeFileIfExists(const DiskPtr & disk, const String & relative_path)
+{
+    if (!armed || !disk->existsFile(relative_path))
+    {
+        disk->removeFileIfExists(relative_path);
+        return;
+    }
+
+    /// Read the contents before the removal so that the file can be recreated verbatim. These
+    /// files (`txn_version.txt` and its temporary counterpart) are a few dozen bytes.
+    /// As in `renameDirectory`, the record and its slot are ready before the file is removed.
+    Change change{disk, {}, {}, relative_path, {}};
+    {
+        auto in = disk->readFile(relative_path, getReadSettingsForMetadata());
+        readStringUntilEOF(change.removed_content, *in);
+    }
+    reserveSlotForChange();
+
+    disk->removeFileIfExists(relative_path);
+    changes.push_back(std::move(change));
+}
+
+MergeTreeData::DetachedNamespaceRollback::~DetachedNamespaceRollback()
+{
+    /// Replay in reverse: the last change is the one closest to the failure. Best effort — this
+    /// runs while an exception is propagating to the client, and a failure to undo one change must
+    /// not hide the original rejection nor prevent the remaining changes from being undone.
+    for (auto it = changes.rbegin(); it != changes.rend(); ++it)
+    {
+        try
+        {
+            /// The undo is a write to the shared storage like any other, made through the names that this server
+            /// gave to the directories. After this server has lost the lease of the epoch that admitted the command,
+            /// the next leader may have attached such a directory or removed it, and this server still sees it under
+            /// the old name until its view of the disk is refreshed: the rename would move the data of a command
+            /// that the next leader has acknowledged, and the restored file would be written into it. So the
+            /// changes stay, as after a server that stopped in the middle of the command. Checked before every
+            /// change: the lease can be lost in the middle of the undo.
+            if (!storage.holdsLeaseOfEpoch(admission_epoch))
+            {
+                if (!it->removed_path.empty())
+                    LOG_WARNING(storage.log,
+                        "Not restoring detached file {} removed by a rejected command: "
+                        "this node no longer holds the leader lease in the epoch of the command (leader_election)",
+                        it->removed_path);
+                else
+                    LOG_WARNING(storage.log,
+                        "Leaving detached directory {} under this name instead of renaming it back to {}: "
+                        "this node no longer holds the leader lease in the epoch of the command (leader_election)",
+                        it->renamed_to, it->renamed_from);
+                continue;
+            }
+
+            if (!it->removed_path.empty())
+            {
+                LOG_INFO(storage.log, "Restoring detached file {} removed by a rejected command (leader_election)", it->removed_path);
+                auto out = it->disk->writeFile(it->removed_path);
+                writeString(it->removed_content, *out);
+                out->finalize();
+            }
+            else
+            {
+                LOG_INFO(storage.log, "Renaming detached directory {} back to {} after a rejected command (leader_election)",
+                    it->renamed_to, it->renamed_from);
+                it->disk->moveDirectory(it->renamed_to, it->renamed_from);
+            }
+        }
+        catch (...)
+        {
+            tryLogCurrentException(storage.log, "Cannot undo a change of the detached namespace made by a rejected command");
+        }
     }
 }
 
@@ -12202,10 +12421,6 @@ void MergeTreeData::checkAlterPartitionIsPossible(
     const auto disks = getDisks();
     for (const auto & command : commands)
     {
-        if (hasLeaderElection())
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "Partition operation ALTER TABLE {} is not supported under `leader_election`", command.typeToString());
-
         if (command.type == PartitionCommand::DROP_DETACHED_PARTITION && !settings[Setting::allow_drop_detached])
             throw DB::Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                                 "Cannot execute query: DROP DETACHED PART "
@@ -12616,7 +12831,11 @@ Pipe MergeTreeData::alterPartition(
             break;
 
             case PartitionCommand::DROP_DETACHED_PARTITION:
-                dropDetached(command.partition, command.part, command.part_like, query_context);
+                /// Capture the leadership epoch before resolving the partition and scanning
+                /// `detached/` (both take arbitrary time), so that every permanent change of the
+                /// shared detached namespace below is fenced against the epoch that admitted this
+                /// command, not merely against the current lease freshness.
+                dropDetached(command.partition, command.part, command.part_like, query_context, currentLeadershipEpoch());
                 break;
 
             case PartitionCommand::FORGET_PARTITION:
@@ -14653,9 +14872,47 @@ void MergeTreeData::validateDetachedPartName(const String & name)
                             "most likely it is used by another DROP or ATTACH query.", name);
 }
 
-void MergeTreeData::dropDetached(const ASTPtr & partition, bool part, bool part_like, ContextPtr local_context)
+void MergeTreeData::assertLeaseFreshForDetachedOperation(
+    std::string_view action,
+    const String & dir_name,
+    std::optional<UInt64> admission_epoch,
+    const DetachedNamespaceRollback * rollback) const
+{
+    bool lease_is_fresh = mayMutateSharedStorage();
+    fiu_do_on(FailPoints::merge_tree_leader_election_stale_lease_detached_ddl, { lease_is_fresh = false; });
+
+    /// Test hook: fail only after this command already made at least one permanent change to the
+    /// shared `detached/` namespace, which is exactly the window the rollback journal closes.
+    if (rollback && rollback->recordedChanges() > 0)
+    {
+        fiu_do_on(FailPoints::merge_tree_leader_election_stale_lease_mid_detached_mutation,
+        {
+            throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                "Simulated leadership loss in the middle of changing the detached namespace (leader_election)");
+        });
+    }
+
+    if (!lease_is_fresh)
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+            "The leader lease was not renewed within the session timeout; refusing to {} detached part "
+            "directory {} as a possibly stale leader",
+            action, dir_name);
+
+    /// A fresh lease is not sufficient: leadership may have been lost and reacquired since this
+    /// command was admitted, in which case the detached namespace now belongs to a newer epoch
+    /// (see the header). The command would be rejected by its own publish fence anyway, so refuse
+    /// before making the permanent change instead of after.
+    if (admission_epoch.has_value())
+        assertWritableLeaderAtEpoch(*admission_epoch);
+}
+
+void MergeTreeData::dropDetached(
+    const ASTPtr & partition, bool part, bool part_like, ContextPtr local_context, std::optional<UInt64> admission_epoch)
 {
     PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
+    /// The `deleting_` renames are taken back only while this node holds the lease in the epoch of the command.
+    if (admission_epoch)
+        renamed_parts.fenceRollbackByEpoch(*admission_epoch);
 
     if (part_like)
     {
@@ -14696,12 +14953,52 @@ void MergeTreeData::dropDetached(const ASTPtr & partition, bool part, bool part_
 
     LOG_DEBUG(log, "Will drop {} detached parts.", renamed_parts.old_and_new_names.size());
 
-    renamed_parts.tryRenameAll();
+    /// Re-fence right before each shared-storage side effect: the admission-level check in
+    /// `alterPartition` may have passed long ago (partition resolution and the detached-parts scan
+    /// above take arbitrary time), and the lease can go stale in the middle of the batch. A stale
+    /// leader must not keep moving shared `detached/` directories under the `deleting_` prefix,
+    /// which the detached-part scans skip. A failure here (or below) leaves the temporary
+    /// `deleting_` renames done so far to be rolled back by the `PartsTemporaryRename` destructor,
+    /// which does that only while this node still holds the lease in the epoch of the command: a node
+    /// that has lost it leaves the directories under the `deleting_` names (see `fenceRollbackByEpoch`).
+    renamed_parts.tryRenameAll([&](size_t index, const String & old_dir)
+    {
+        /// Test hook: the lease goes stale after the batch already renamed a directory.
+        if (index > 0)
+            fiu_do_on(FailPoints::merge_tree_leader_election_stale_lease_mid_detached_rename,
+            {
+                throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                    "Simulated leadership loss in the middle of renaming detached part directories (leader_election)");
+            });
+        assertLeaseFreshForDetachedOperation("rename for deletion", old_dir, admission_epoch);
+    });
 
+    Names dropped_so_far;
     for (auto & [_, old_dir, new_dir, disk] : renamed_parts.old_and_new_names)
     {
+        /// The deletion is irreversible, so re-check the lease before EACH removed directory:
+        /// once the lease goes stale mid-sequence, the remaining (still renamed) directories are
+        /// not deleted by a possibly stale leader. They are renamed back if the command fails for
+        /// another reason, and left under the `deleting_` names if the lease is lost.
+        ///
+        /// Unlike `ATTACH PARTITION`, a partially executed `DROP DETACHED` cannot be undone: the
+        /// directories already deleted are gone. Name them in the exception so that the operator
+        /// is not left guessing which half of the command took effect.
+        try
+        {
+            assertLeaseFreshForDetachedOperation("drop", old_dir, admission_epoch);
+        }
+        catch (Exception & e)
+        {
+            if (!dropped_so_far.empty())
+                e.addMessage("{} detached part directories were already dropped and cannot be restored: {}",
+                    dropped_so_far.size(), fmt::join(dropped_so_far, ", "));
+            throw;
+        }
+
         bool keep_shared = removeDetachedPart(disk, pathToGenericString(fs::path(relative_data_path) / DETACHED_DIR_NAME / new_dir / ""), old_dir);
         LOG_DEBUG(log, "Dropped detached part {}, keep shared data: {}", old_dir, keep_shared);
+        dropped_so_far.push_back(old_dir);
         old_dir.clear();
     }
 }
@@ -14894,9 +15191,29 @@ void MergeTreeData::removeTemporaryPart(const MutableDataPartPtr & part) const
     part->remove();
 }
 
-MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(const PartitionCommand & command, ContextPtr local_context, PartsTemporaryRename & renamed_parts)
+String MergeTreeData::getDetachedDirectoryNameForAttach(const String & part_name, std::optional<UInt64> admission_epoch) const
+{
+    if (hasLeaderElection() && admission_epoch)
+        return fmt::format("{}{}_{}", ATTACHING_EPOCH_PREFIX, getLeadershipEpochName(*admission_epoch), part_name);
+
+    return fmt::format("{}{}", ATTACHING_PREFIX, part_name);
+}
+
+MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(
+    const PartitionCommand & command,
+    ContextPtr local_context,
+    PartsTemporaryRename & renamed_parts,
+    std::optional<UInt64> admission_epoch,
+    DetachedNamespaceRollback * detached_rollback)
 {
     const fs::path source_dir = DETACHED_DIR_NAME;
+
+    /// Every permanent change of the shared `detached/` namespace below goes through the caller's
+    /// rollback journal when there is one, so that a command rejected afterwards — including by
+    /// the publish fence, which can only reject after some of these changes succeeded — leaves the
+    /// namespace exactly as it found it. Without a journal the helpers are plain disk calls.
+    DetachedNamespaceRollback unrecorded_changes(*this, /*armed*/ false, /*admission_epoch*/ 0);
+    DetachedNamespaceRollback & detached_changes = detached_rollback ? *detached_rollback : unrecorded_changes;
 
     /// Let's compose a list of parts that should be added.
     if (command.part)
@@ -14914,7 +15231,7 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(const 
         }
 
         auto disk = getDiskForDetachedPart(part_directory);
-        renamed_parts.addPart(part_name, part_directory, "attaching_" + part_name, disk);
+        renamed_parts.addPart(part_name, part_directory, getDetachedDirectoryNameForAttach(part_name, admission_epoch), disk);
     }
     else
     {
@@ -14957,8 +15274,14 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(const 
             if (outcome == ActiveDataPartSet::AddPartOutcome::HasIntersectingPart)
             {
                 LOG_WARNING(log, "Ignoring detached part {} because it intersects another detached part: {}", part_info.dir_name, reason);
+                /// The `ignored_` rename permanently mutates the shared `detached/` namespace and
+                /// happens before the commit-time epoch fence in `attachPartition`, so re-check
+                /// the lease — and the admitting leadership epoch — before each one, and record it
+                /// so that a rejection later undoes it.
+                assertLeaseFreshForDetachedOperation("rename to ignored_", part_info.dir_name, admission_epoch, detached_rollback);
                 ignored_parts.emplace(part_info.disk->getName(), part_info.dir_name);
-                part_info.disk->moveDirectory(pathToGenericString(fs::path(relative_data_path) / source_dir / part_info.dir_name),
+                detached_changes.renameDirectory(part_info.disk,
+                    pathToGenericString(fs::path(relative_data_path) / source_dir / part_info.dir_name),
                     pathToGenericString(fs::path(relative_data_path) / source_dir / ("ignored_" + part_info.dir_name)));
             }
         }
@@ -14991,15 +15314,36 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(const 
             LOG_DEBUG(log, "Found containing part {} for part {}", containing_part, part_info.dir_name);
 
             if (containing_part != part_info.dir_name)
-                part_info.disk->moveDirectory(pathToGenericString(fs::path(relative_data_path) / source_dir / part_info.dir_name),
+            {
+                /// Same as the `ignored_` rename above: permanent, pre-fence, shared-namespace.
+                assertLeaseFreshForDetachedOperation("rename to inactive_", part_info.dir_name, admission_epoch, detached_rollback);
+                detached_changes.renameDirectory(part_info.disk,
+                    pathToGenericString(fs::path(relative_data_path) / source_dir / part_info.dir_name),
                     pathToGenericString(fs::path(relative_data_path) / source_dir / ("inactive_" + part_info.dir_name)));
+            }
             else
-                renamed_parts.addPart(part_info.dir_name, part_info.dir_name, "attaching_" + part_info.dir_name, part_info.disk);
+                renamed_parts.addPart(
+                    part_info.dir_name, part_info.dir_name, getDetachedDirectoryNameForAttach(part_info.dir_name, admission_epoch), part_info.disk);
         }
     }
 
     /// Try to rename all parts before attaching to prevent race with DROP DETACHED and another ATTACH.
-    renamed_parts.tryRenameAll();
+    /// Re-fence before each rename: a stale leader must not take `attaching_` ownership of
+    /// directories the new leader may be operating on, also when the lease goes stale in the middle
+    /// of the batch. A failure here or below rolls the temporary renames done so far back via the
+    /// caller's `PartsTemporaryRename` destructor, unless the lease of the admission epoch is lost
+    /// by then (see `fenceRollbackByEpoch`).
+    renamed_parts.tryRenameAll([&](size_t index, const String & old_dir)
+    {
+        /// Test hook: the lease goes stale after the batch already renamed a directory.
+        if (index > 0)
+            fiu_do_on(FailPoints::merge_tree_leader_election_stale_lease_mid_detached_rename,
+            {
+                throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                    "Simulated leadership loss in the middle of renaming detached part directories (leader_election)");
+            });
+        assertLeaseFreshForDetachedOperation("rename to attaching_", old_dir, admission_epoch, detached_rollback);
+    });
 
     /// Synchronously check that added parts exist and are not broken. We will write checksums.txt if it does not exist.
     LOG_DEBUG(log, "Checking {} parts", renamed_parts.old_and_new_names.size());
@@ -15014,8 +15358,17 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(const 
         /// transaction (see `VersionMetadataOnDisk::loadMetadata`) and get discarded as `Outdated`.
         /// Remove the temporary file first so the cleanup is fail-closed: a failure between the two
         /// removals leaves a valid `txn_version.txt` rather than the dangerous tmp-only state.
-        disk->removeFileIfExists(pathToGenericString(fs::path(relative_data_path) / source_dir / new_dir / VersionMetadata::TMP_TXN_VERSION_METADATA_FILE_NAME));
-        disk->removeFileIfExists(pathToGenericString(fs::path(relative_data_path) / source_dir / new_dir / VersionMetadata::TXN_VERSION_METADATA_FILE_NAME));
+        /// The removals are irreversible shared-storage side effects, so re-check the lease before
+        /// EACH of them: the lease may go stale between the two removals, and stripping only the
+        /// main `txn_version.txt` of a part whose attach is then rolled back would silently turn
+        /// detached transactional data into non-transactional data for the next leader. Both
+        /// removals are recorded, so a rejection later restores the files verbatim.
+        assertLeaseFreshForDetachedOperation("strip transaction metadata from", new_dir, admission_epoch, detached_rollback);
+        detached_changes.removeFileIfExists(
+            disk, pathToGenericString(fs::path(relative_data_path) / source_dir / new_dir / VersionMetadata::TMP_TXN_VERSION_METADATA_FILE_NAME));
+        assertLeaseFreshForDetachedOperation("strip transaction metadata from", new_dir, admission_epoch, detached_rollback);
+        detached_changes.removeFileIfExists(
+            disk, pathToGenericString(fs::path(relative_data_path) / source_dir / new_dir / VersionMetadata::TXN_VERSION_METADATA_FILE_NAME));
 
         /// The per-part `SingleDiskVolume` lives for the part's lifetime, so create it in the dedicated
         /// arena; `build()` and `loadPartAndFixMetadataImpl` below run outside it (the metadata load's
@@ -15490,8 +15843,26 @@ MergeTreeData::Transaction::Transaction(MergeTreeData & data_, MergeTreeTransact
         data.transactions_enabled.store(true);
 }
 
-void MergeTreeData::Transaction::rollbackPartsToTemporaryState()
+void MergeTreeData::Transaction::rollbackPartsToTemporaryState(DataPartsLock * acquired_lock)
 {
+    /// A publish that is not followed by a commit must not survive (with the exceptions described in
+    /// `undoPublishedRenames`, which leaves some parts published). By the time a transaction with
+    /// `publish_fence_epoch` set can be rolled back, `renameParts` may already have made its parts
+    /// visible under their persistent names on the (possibly shared) storage, and the storage
+    /// listing is all the next leader has to go by: it would load the parts of a statement that
+    /// returned an exception. `validateCommitPreconditions` undoes the renames when its own fence
+    /// rejects the commit, but that is not the only throw point after the publish -- `commit` can
+    /// still fail in `commitTransaction`, in `getActivePartsToReplace`, or with the
+    /// `SERIALIZATION_ERROR` of `NonTransactionalRemovalLocks::lock`, and a caller can fail between
+    /// its own `renameParts` and `commit`. Undoing here covers all of them: the journal stays armed
+    /// until `commit` clears it, so this is a no-op for a transaction that went through, and for
+    /// one that did not it also restores the directories (`detached/attaching_...` for
+    /// `ATTACH PARTITION`) that the state fixups below expect. Runs before the parts lock is taken.
+    /// If a rename back fails, the rest of the journal is abandoned and the exception is rethrown at
+    /// the end, after the parts are taken out of the working set: otherwise they would stay
+    /// `PreActive` until the restart, because nothing retries the rollback.
+    const auto undo_exception = undoPublishedRenamesForRollback();
+
     if (!isEmpty())
     {
         WriteBufferFromOwnString buf;
@@ -15501,11 +15872,17 @@ void MergeTreeData::Transaction::rollbackPartsToTemporaryState()
         buf << ".";
         LOG_DEBUG(data.log, "Undoing transaction.{}", buf.str());
 
+        std::optional<DataPartsLock> own_lock;
+        auto & lock = acquired_lock ? *acquired_lock : own_lock.emplace(data.lockParts());
+
         data.removePartsFromWorkingSetImmediatelyAndSetTemporaryState(
-            DataPartsVector(precommitted_parts.begin(), precommitted_parts.end()));
+            DataPartsVector(precommitted_parts.begin(), precommitted_parts.end()), lock);
     }
 
     clear();
+
+    if (undo_exception)
+        std::rethrow_exception(undo_exception);
 }
 
 TransactionID MergeTreeData::Transaction::getTID() const
@@ -15520,6 +15897,13 @@ void MergeTreeData::Transaction::addPart(MutableDataPartPtr & part, bool need_re
     precommitted_parts.insert(part);
     if (need_rename)
         precommitted_parts_need_rename.insert(part);
+
+    /// A part added after `prepareCommit` invalidates what it computed, so let `commit` redo it
+    /// instead of indexing the stale vectors. Re-preparing is harmless: the storage transactions
+    /// it already committed are no longer active.
+    commit_prepared = false;
+    covered_parts_for_commit.clear();
+    covering_parts.clear();
 }
 
 MergeTreeData::Transaction::~Transaction()
@@ -15536,22 +15920,9 @@ MergeTreeData::Transaction::~Transaction()
 
 void MergeTreeData::Transaction::rollback(DataPartsLock * acquired_lock)
 {
-    /// A publish that is not followed by a commit must not survive (with the exceptions described in
-    /// `undoPublishedRenames`, which leaves some parts published). By the time a transaction with
-    /// `publish_fence_epoch` set can be rolled back, `renameParts` may already have made its parts
-    /// visible under their persistent names on the (possibly shared) storage, and the storage
-    /// listing is all the next leader has to go by: it would load the parts of a statement that
-    /// returned an exception. `validateCommitPreconditions` undoes the renames when its own fence
-    /// rejects the commit, but that is not the only throw point after the publish -- `commit` can
-    /// still fail in `commitTransaction`, in `getActivePartsToReplace`, or with the
-    /// `SERIALIZATION_ERROR` of `NonTransactionalRemovalLocks::lock`, and a caller can fail between
-    /// its own `renameParts` and `commit`. Undoing here covers all of them: the journal stays armed
-    /// until `commit` clears it, so this is a no-op for a transaction that went through. Runs before
-    /// the parts lock is taken.
-    /// If a rename back fails, the rest of the journal is abandoned and the exception is rethrown at
-    /// the end, after the parts are taken out of the working set: otherwise they would stay
-    /// `PreActive` until the restart, because nothing retries the rollback. The abandoned parts are
-    /// taken out of the working set below without removing their directories (`isAbandonedPublishedPart`).
+    /// See `rollbackPartsToTemporaryState` for why the publish is taken back before anything else, and
+    /// why a failure of it is rethrown only at the end. The abandoned parts are taken out of the working
+    /// set below without removing their directories (`isAbandonedPublishedPart`).
     const auto undo_exception = undoPublishedRenamesForRollback();
 
     if (!isEmpty())
@@ -15644,11 +16015,26 @@ void MergeTreeData::Transaction::clear()
     published_parts_pending_commit.clear();
     published_renames_abandoned = false;
     publish_replaces_parts = false;
+    retraction_outlived_lease = false;
+    commit_prepared = false;
+    covered_parts_for_commit.clear();
+    covering_parts.clear();
 }
 
 void MergeTreeData::Transaction::renameParts()
 {
-    for (const auto & part_need_rename : precommitted_parts_need_rename)
+    /// Publish the parts with data before the empty ones. An empty part in the same batch is a
+    /// retirement marker (e.g. the covering parts of `REPLACE PARTITION` under `leader_election`), and
+    /// it sorts before the new parts because it covers the older block ranges. If the publish is
+    /// interrupted and cannot be undone (the lease was lost, see `undoPublishedRenames`), a published
+    /// marker without the published replacement would let the next leader delete the old rows while
+    /// the new ones are lost with the temporary directories. In this order, an interrupted batch leaves
+    /// the new parts next to the old ones instead, which keeps the data.
+    std::vector<MutableDataPartPtr> parts_in_publish_order(precommitted_parts_need_rename.begin(), precommitted_parts_need_rename.end());
+    std::stable_partition(parts_in_publish_order.begin(), parts_in_publish_order.end(),
+        [](const MutableDataPartPtr & part) { return part->rows_count != 0; });
+
+    for (const auto & part_need_rename : parts_in_publish_order)
     {
         if (publish_fence_epoch)
         {
@@ -15657,6 +16043,17 @@ void MergeTreeData::Transaction::renameParts()
             /// the fence before each rename, and undo the renames already done if it fails.
             try
             {
+                /// Test hook: fail only after the first part of the batch has been published,
+                /// which is exactly the window this fence closes.
+                if (!published_parts_pending_commit.empty())
+                {
+                    fiu_do_on(FailPoints::merge_tree_leader_election_stale_lease_mid_batch_rename,
+                    {
+                        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                            "Simulated leadership loss in the middle of publishing a batch of parts (leader_election)");
+                    });
+                }
+
                 data.assertWritableLeaderAtEpoch(*publish_fence_epoch);
             }
             catch (...)
@@ -15756,6 +16153,11 @@ void MergeTreeData::Transaction::undoPublishedRenames()
     /// `LeaseHolderAsSharedPathWriter` in `StorageMergeTree.cpp`). So a publish that has failed may still be on the
     /// storage, like a publish that was abandoned here.
     ///
+    /// For the other parts the lease is checked once more after the rename back has returned. If it was lost in
+    /// the meantime, the rename may have reached the storage after an adoption, so the caller is told
+    /// (`publishMayHaveBeenAdopted`): the other side of a two-table operation must then keep its publish,
+    /// because the rows that it moved may be nowhere else.
+    ///
     /// An abandoned journal is never undone, whoever abandoned it and whatever the state of the lease is now.
     if (published_renames_abandoned)
         return;
@@ -15821,6 +16223,17 @@ void MergeTreeData::Transaction::undoPublishedRenames()
                 --num_unvisited;
                 continue;
             }
+
+            /// The rename was sent with the lease held. Whether it also reached the storage with the lease held
+            /// is known only if the lease is still held now. The next iteration leaves the rest in place.
+            if (!owns_publish_epoch())
+            {
+                retraction_outlived_lease = true;
+                LOG_WARNING(data.log,
+                    "Part {} is renamed back to {}, but this node lost the leader lease of the epoch of the publish "
+                    "in the meantime: another leader may have adopted the part before the rename",
+                    entry.first->name, entry.second);
+            }
         }
 
         /// The part is at its recorded source. Erasing moves the entries after this one, which does not throw.
@@ -15847,13 +16260,30 @@ std::exception_ptr MergeTreeData::Transaction::undoPublishedRenamesForRollback()
     }
 }
 
+void MergeTreeData::Transaction::abandonPublishedRenames() noexcept
+{
+    abandonPublishedParts("the other side of the operation cannot retract its publish");
+}
+
 bool MergeTreeData::Transaction::isAbandonedPublishedPart(const MutableDataPartPtr & part) const
 {
     return published_renames_abandoned
         && std::ranges::any_of(published_parts_pending_commit, [&](const auto & entry) { return entry.first == part; });
 }
 
-void MergeTreeData::Transaction::validateCommitPreconditions()
+MergeTreeData::MutableDataPartsVector MergeTreeData::Transaction::getAbandonedPublishedParts() const
+{
+    MutableDataPartsVector res;
+    if (published_renames_abandoned)
+    {
+        res.reserve(published_parts_pending_commit.size());
+        for (const auto & entry : published_parts_pending_commit)
+            res.push_back(entry.first);
+    }
+    return res;
+}
+
+void MergeTreeData::Transaction::validateCommitPreconditions(bool undo_published_renames_on_failure)
 {
     if (publish_fence_epoch)
     {
@@ -15878,12 +16308,15 @@ void MergeTreeData::Transaction::validateCommitPreconditions()
         }
         catch (...)
         {
-            undoPublishedRenames();
+            if (undo_published_renames_on_failure)
+                undoPublishedRenames();
             throw;
         }
     }
     else
         data.assertCanCommitTransaction();
+
+    commit_preconditions_validated = true;
 }
 
 MergeTreeData::DataPartsVector MergeTreeData::Transaction::commit(bool is_refresh)
@@ -15892,23 +16325,22 @@ MergeTreeData::DataPartsVector MergeTreeData::Transaction::commit(bool is_refres
     return commit(lock, is_refresh);
 }
 
-MergeTreeData::DataPartsVector MergeTreeData::Transaction::commit(DataPartsLock & acquired_parts_lock, bool is_refresh)
+void MergeTreeData::Transaction::prepareCommit(DataPartsLock & acquired_parts_lock, bool is_refresh)
 {
+    if (commit_prepared)
+        return;
+
     /// Refresh-path commits (`loadNewlyAppearedParts`) only add parts that already exist on
     /// shared storage to the local in-memory index; they do not produce new data. Followers
     /// under `leader_election` must be able to run this path to keep their part view fresh,
     /// so the leadership assertion is skipped in that case.
-    if (!is_refresh)
+    if (!is_refresh && !commit_preconditions_validated)
         validateCommitPreconditions();
-
-    DataPartsVector total_covered_parts;
 
     if (!isEmpty())
     {
         if (!precommitted_parts_need_rename.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Parts had not been renamed");
-
-        auto settings = data.getSettings();
 
         for (const auto & part : precommitted_parts)
             if (part->getDataPartStorage().hasActiveTransaction())
@@ -15916,10 +16348,10 @@ MergeTreeData::DataPartsVector MergeTreeData::Transaction::commit(DataPartsLock 
 
         /// Collect covered parts and call addNewPartAndRemoveCovered before NOEXCEPT_SCOPE,
         /// because lockRemovalTID inside addNewPartAndRemoveCovered can throw SERIALIZATION_ERROR.
-        std::vector<DataPartsVector> covered_parts_for_commit;
+        covered_parts_for_commit.clear();
         covered_parts_for_commit.reserve(precommitted_parts.size());
 
-        std::vector<DataPartPtr> covering_parts;
+        covering_parts.clear();
         covering_parts.reserve(precommitted_parts.size());
 
         for (const auto & part : precommitted_parts)
@@ -15973,10 +16405,27 @@ MergeTreeData::DataPartsVector MergeTreeData::Transaction::commit(DataPartsLock 
                         data.shared_from_this(), part, covered_parts_for_commit[idx], txn, LockKind::REMOVAL, &removal_locks);
                 ++idx;
             }
+
+            /// Everything above leaves the covered parts intact if it throws. This does not: it
+            /// writes the removal of the parts one by one. Tell the caller if it stopped in the middle.
+            removal_of_covered_parts_may_be_partially_stored = !removal_locks.empty();
             removal_locks.store();
+            removal_of_covered_parts_may_be_partially_stored = false;
         }
+    }
 
+    commit_prepared = true;
+}
 
+MergeTreeData::DataPartsVector MergeTreeData::Transaction::commit(DataPartsLock & acquired_parts_lock, bool is_refresh)
+{
+    /// Everything that can throw happens here; after it returns, this function cannot fail.
+    prepareCommit(acquired_parts_lock, is_refresh);
+
+    DataPartsVector total_covered_parts;
+
+    if (!isEmpty())
+    {
         NOEXCEPT_SCOPE({
             auto current_time = time(nullptr);
 
@@ -16692,10 +17141,6 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
                         "Table {} supports attachPartitionFrom only for MergeTree family of table engines. Got {}",
                         source_table.getStorageID().getNameForLogs(), source_table.getName());
 
-    if (src_data->hasLeaderElection())
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "REPLACE/ATTACH PARTITION FROM a source table with `leader_election` is not supported");
-
     if (my_snapshot->getColumns().getAllPhysical().sizeOfDifference(src_snapshot->getColumns().getAllPhysical()))
         throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS, "Tables have different structure");
 
@@ -16815,6 +17260,10 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::cloneAn
     params_with_invalidated_columns.invalidated_columns_to_write.insert(
         src_part->invalidated_system_columns.begin(), src_part->invalidated_system_columns.end());
 
+    /// The temporary directory of the clone has a name that the next leader would use too.
+    if (!params_with_invalidated_columns.may_remove_after_failure)
+        params_with_invalidated_columns.may_remove_after_failure = getRemovalGuardOfFailedCopy();
+
     /// A clone that rewrites the archive of a packed part buffers the whole part, the same as writing a new part.
     params_with_invalidated_columns.max_bytes_to_buffer_for_packed_part = (*getSettings())[MergeTreeSetting::max_bytes_to_buffer_for_packed_part];
 
@@ -16859,6 +17308,17 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::cloneAn
             /* save_metadata_callback= */ {},
             params_with_invalidated_columns);
     }
+
+    /// Both ways above take the files of the source part by the name of its directory, each of them when its turn
+    /// comes, and not through the readers of the part. The source may be a part of a `leader_election` table that
+    /// this server only reads: its leader may remove the part and reuse the name for other data while the files
+    /// are being copied, and the copy would then mix the files of two parts and still load, because loading a part
+    /// compares the sizes of the files, not their contents. The storage of such a part is bound to its directory
+    /// (see `IDataPartStorage::pinSharedStorageIdentity`), and an identity never comes back to a name: if the name
+    /// still refers to the directory of the source part now, every file was taken from it. Otherwise the command
+    /// fails here, before the copy becomes a part, and the temporary directory is handled like after any other
+    /// failure below. For every other storage this does nothing.
+    src_part_storage->assertSharedStorageIdentityUnchanged();
 
     if (params.metadata_version_to_write.has_value())
     {
@@ -18890,6 +19350,11 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::createE
     const MergeTreeTransactionPtr & txn,
     std::optional<PatchPartIndex> patch_part_index) const
 {
+    fiu_do_on(FailPoints::merge_tree_create_empty_part_inject_failure,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure into MergeTreeData::createEmptyPart");
+    });
+
     auto settings = getSettings();
 
     auto block = metadata_snapshot->getSampleBlock();

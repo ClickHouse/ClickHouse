@@ -49,7 +49,11 @@ public:
         LockKind kind);
 
     /// Writes `removal_tid` to every locked part and releases the locks.
+    /// If it throws, the parts it has already written stay removed: see the class comment.
     void store();
+
+    /// No part is locked: `store` has nothing to write.
+    [[nodiscard]] bool empty() const { return locked_parts.empty(); }
 
 private:
     struct LockedPart
