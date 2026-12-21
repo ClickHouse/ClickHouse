@@ -518,7 +518,8 @@ def collect_instance_results(index, exit_code):
         tail = Shell.get_output(f"tail -n 30 {instance / 'runner.log'}")
         return [], [Result(name, Result.Status.FAIL, info=f"The tests did not start:\n{tail}")], files
 
-    tests = FTResultsProcessor(wd=str(instance)).run(runner_exit_code=exit_code)
+    processor = FTResultsProcessor(wd=str(instance))
+    tests = processor.run(runner_exit_code=exit_code)
     test_results = tests.results
     timed_out = [r for r in test_results if r.is_failure() and TIMEOUT_SIGN in (r.info or "")]
     for r in timed_out:
@@ -542,9 +543,10 @@ def collect_instance_results(index, exit_code):
             )
         )
     failed = [r for r in test_results if not r.is_ok()]
-    if not failed and not instance_results and not tests.is_ok():
-        # A failure of the run itself: the tests did not all run, or queries hung.
-        instance_results.append(Result(name, Result.Status.FAIL, info=tests.info or "The test run failed"))
+    # The status of `tests` counts the timed out tests as failed, so it is not what tells whether the run itself
+    # failed: that is a run that did not go through all its tests (aborted, stopped early, or with hung queries).
+    if not failed and not instance_results and not processor.run_completed:
+        instance_results.append(Result(name, Result.Status.FAIL, info=tests.info or "The test run did not complete"))
     if not failed and not instance_results:
         files = []
     return test_results, instance_results, files

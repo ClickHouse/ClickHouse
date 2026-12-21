@@ -3683,7 +3683,8 @@ class TestCase:
         if args.skip and any(s in self.name for s in args.skip):
             return FailureReason.SKIP
 
-        if self.name in args.skip_list:
+        # A test made from a template (`.sql.j2`) runs under its name with `.gen` at the end.
+        if removesuffix(self.name, ".gen") in args.skip_list:
             return FailureReason.SKIP
 
         if not USE_JINJA and self.ext.endswith("j2"):
@@ -7795,9 +7796,10 @@ ORDER BY (test_name, callee_offset)
     # Tests that fail on big-endian s390x, where only the `Fast test (s390x, qemu)` CI job of master runs them.
     # No pull request can see that a test of this list began to pass, so they are not required to fail.
     if "cpu-s390x" in args.build_flags:
-        blacklist_tolerate_only.extend(
-            try_get_skip_list(base_dir, "../s390x_blacklist.txt")
-        )
+        s390x_blacklist = try_get_skip_list(base_dir, "../s390x_blacklist.txt")
+        blacklist_tolerate_only.extend(s390x_blacklist)
+        # A test made from a template (`.sql.j2`) runs under its name with `.gen` at the end.
+        blacklist_tolerate_only.extend(name + ".gen" for name in s390x_blacklist)
 
     if os.getenv("CLOUD_ENABLE_PARALLEL_REPLICAS", "0") == "1":
         private_skip_list_parallel_replicas = try_get_skip_list(
