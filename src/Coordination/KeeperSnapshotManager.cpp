@@ -32,6 +32,7 @@
 #include <base/unit.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SharedLockGuard.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/Stopwatch.h>
 #include <Common/ThreadPool.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -1042,7 +1043,7 @@ namespace
             const DiskSnapshotSource & source;
             std::unique_ptr<ReadBufferFromFileBase> in;
             bool read_at = false;
-            std::string bytes;
+            StringWithMemoryTracking bytes;
         };
 
         DiskPtr disk;
@@ -1843,11 +1844,8 @@ bool KeeperSnapshotReader::detectChunks(std::shared_ptr<const SnapshotSource> so
         return reject("index size does not match a whole number of chunks");
 
     /// Parsed in the order in which `writeChunkedSnapshotIndex` writes it.
-    std::unique_ptr<SnapshotSource::RangeReader> frame_reader;
-    if (frame_size > end_size)
-        frame_reader = source_->makeRangeReader();
     const std::string_view frame_bytes
-        = frame_size <= end_size ? end_bytes.substr(end_size - frame_size) : frame_reader->read(index_offset, frame_size);
+        = frame_size <= end_size ? end_bytes.substr(end_size - frame_size) : end_reader->read(index_offset, frame_size);
     ReadBufferFromMemory frame(frame_bytes);
     const auto read_uint64 = [&]
     {
@@ -1968,48 +1966,48 @@ std::vector<std::unique_ptr<KeeperSnapshotReader::Stream>> KeeperSnapshotReader:
 
 KeeperSnapshotReader::Stream::~Stream()
 {
-    for (auto & slot : ahead)
-        if (slot->thread)
-            slot->thread->join();
+    for (auto & pending : pending_chunks)
+        if (pending->thread)
+            pending->thread->join();
 }
 
 void KeeperSnapshotReader::Stream::startReadAhead()
 {
-    while (!read_ahead_off && ahead.size() < parent.read_ahead_chunks)
+    while (!read_ahead_off && pending_chunks.size() < parent.read_ahead_chunks)
     {
         /// Hold k chunks ahead only while k chunks per stream are not taken yet, so that near the end no
         /// chunk waits behind a busy stream while another stream has nothing to read.
         const size_t taken = parent.next_chunk.load(std::memory_order_relaxed);
         const size_t untaken = taken < parent.chunks.size() ? parent.chunks.size() - taken : 0;
-        if ((ahead.size() + 1) * parent.num_chunked_streams > untaken)
+        if ((pending_chunks.size() + 1) * parent.num_chunked_streams > untaken)
             return;
         const size_t chunk_idx = parent.next_chunk.fetch_add(1, std::memory_order_relaxed);
         if (chunk_idx >= parent.chunks.size())
             return;
 
-        auto & slot = *ahead.emplace_back(std::make_unique<ReadAhead>());
-        slot.chunk = chunk_idx;
+        auto & pending = *pending_chunks.emplace_back(std::make_unique<PendingChunk>());
+        pending.chunk = chunk_idx;
         if (spare_readers.empty())
-            slot.reader = parent.source->makeRangeReader();
+            pending.reader = parent.source->makeRangeReader();
         else
         {
-            slot.reader = std::move(spare_readers.back());
+            pending.reader = std::move(spare_readers.back());
             spare_readers.pop_back();
         }
-        const auto read = [&slot, offset = parent.chunks[chunk_idx].offset, size = parent.chunks[chunk_idx].compressed_size]
+        const auto read = [&pending, offset = parent.chunks[chunk_idx].offset, size = parent.chunks[chunk_idx].compressed_size]
         {
             try
             {
-                slot.bytes = slot.reader->read(offset, size);
+                pending.bytes = pending.reader->read(offset, size);
             }
             catch (...)
             {
-                slot.exception = std::current_exception();
+                pending.exception = std::current_exception();
             }
         };
         try
         {
-            slot.thread = std::make_unique<ThreadFromGlobalPool>(read);
+            pending.thread = std::make_unique<ThreadFromGlobalPool>(read);
         }
         catch (...)
         {
@@ -2020,7 +2018,7 @@ void KeeperSnapshotReader::Stream::startReadAhead()
         }
         parent.prefetched_chunks.fetch_add(1, std::memory_order_relaxed);
         size_t max_ahead = parent.max_chunks_ahead.load(std::memory_order_relaxed);
-        while (ahead.size() > max_ahead && !parent.max_chunks_ahead.compare_exchange_weak(max_ahead, ahead.size(), std::memory_order_relaxed))
+        while (pending_chunks.size() > max_ahead && !parent.max_chunks_ahead.compare_exchange_weak(max_ahead, pending_chunks.size(), std::memory_order_relaxed))
         {
         }
     }
@@ -2041,19 +2039,19 @@ bool KeeperSnapshotReader::Stream::readNodePathSize(size_t & out_path_size)
 
             size_t chunk_idx = 0;
             std::string_view bytes;
-            if (chunk_reader && !ahead.empty())
+            if (chunk_reader && !pending_chunks.empty())
                 spare_readers.push_back(std::move(chunk_reader));
-            if (!ahead.empty())
+            if (!pending_chunks.empty())
             {
-                const std::unique_ptr<ReadAhead> slot = std::move(ahead.front());
-                ahead.pop_front();
-                if (slot->thread)
-                    slot->thread->join();
-                if (slot->exception)
-                    std::rethrow_exception(slot->exception);
-                chunk_idx = slot->chunk;
-                bytes = slot->bytes;
-                chunk_reader = std::move(slot->reader);
+                const std::unique_ptr<PendingChunk> pending = std::move(pending_chunks.front());
+                pending_chunks.pop_front();
+                if (pending->thread)
+                    pending->thread->join();
+                if (pending->exception)
+                    std::rethrow_exception(pending->exception);
+                chunk_idx = pending->chunk;
+                bytes = pending->bytes;
+                chunk_reader = std::move(pending->reader);
             }
             else
             {
@@ -2265,8 +2263,7 @@ void KeeperSnapshotReader::finishStreams(std::vector<std::unique_ptr<Stream>> st
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Chunked snapshot streams read {} nodes, the snapshot has {}", nodes_read, node_count);
 
         /// The tail follows the last chunk.
-        if (!tail_reader)
-            tail_reader = source->makeRangeReader();
+        chassert(tail_reader);
         const std::string_view bytes = tail_reader->read(tail_offset, tail_compressed_size);
         if (!source->inMemory())
             checkReadFrame(bytes, "tail");

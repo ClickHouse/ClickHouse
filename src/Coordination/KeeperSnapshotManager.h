@@ -99,7 +99,7 @@ struct KeeperSnapshotReader
 
         /// A chunked stream takes the next chunk that no stream has taken yet (`parent.next_chunk`)
         /// when its current chunk ends, and stops when there are no chunks left. It decompresses
-        /// the chunk directly from the snapshot buffer.
+        /// the chunk from the bytes that `chunk_reader` (or an entry of `pending_chunks`) read.
         const bool chunked = false;
         std::unique_ptr<ReadBuffer> chunk_in;
         std::unique_ptr<SnapshotSource::RangeReader> chunk_reader;
@@ -109,8 +109,8 @@ struct KeeperSnapshotReader
         /// `finishStreams`, so that the streams do not contend for the map.
         UnorderedMapWithMemoryTracking<ACLId, uint64_t> acl_usage;
 
-        /// A chunk taken ahead of the one that the stream decompresses, read on a thread of its own.
-        struct ReadAhead
+        /// A chunk that the stream took ahead of the one that it decompresses, read on a thread of its own.
+        struct PendingChunk
         {
             size_t chunk = 0;
             std::unique_ptr<SnapshotSource::RangeReader> reader;
@@ -121,7 +121,7 @@ struct KeeperSnapshotReader
             std::exception_ptr exception;
         };
         void startReadAhead();
-        std::deque<std::unique_ptr<ReadAhead>> ahead;
+        std::deque<std::unique_ptr<PendingChunk>> pending_chunks;
         bool read_ahead_off = false;
         std::vector<std::unique_ptr<SnapshotSource::RangeReader>> spare_readers;
 
