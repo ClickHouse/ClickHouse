@@ -1715,6 +1715,14 @@ def test_create_as_table_after_disabling(started_cluster):
             settings={"enable_time_series_table": 1},
         )
 
+        node_1.query("DROP TABLE IF EXISTS uuid_tf_function_source")
+        node_1.query(
+            "CREATE TABLE uuid_tf_function_source "
+            "AS generateRandom('x UInt8 COLUMN_UUID ''11111111-1111-4111-8111-111111111111''')"
+        )
+        tf_source_uuid = column_uuid(node_1, "uuid_tf_function_source", "x")
+        assert tf_source_uuid == "11111111-1111-4111-8111-111111111111"
+
         node_1.exec_in_container(
             ["bash", "-c", f"sed -i 's|true|false|' {config}"]
         )
@@ -1737,6 +1745,9 @@ def test_create_as_table_after_disabling(started_cluster):
             ).strip()
             == "1"
         )
+
+        node_1.query("DROP TABLE IF EXISTS uuid_tf_function_copy")
+        node_1.query("CREATE TABLE uuid_tf_function_copy AS uuid_tf_function_source")
 
         node_1.query("DROP TABLE IF EXISTS uuid_timeseries_copy")
         node_1.query(
@@ -1761,6 +1772,8 @@ def test_create_as_table_after_disabling(started_cluster):
     # re-enabling the feature its columns still have the nil UUID. The source keeps its identities.
     assert column_uuid(node_1, "uuid_source", "x") == source_uuid
     zero_uuids(node_1.query("SELECT uuid FROM system.columns WHERE table = 'uuid_copy'"))
+    assert column_uuid(node_1, "uuid_tf_function_source", "x") == tf_source_uuid
+    zero_uuids(node_1.query("SELECT uuid FROM system.columns WHERE table = 'uuid_tf_function_copy'"))
     copy_table_uuid = node_1.query(
         "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND table = 'uuid_timeseries_copy'"
     ).strip()
