@@ -11,9 +11,9 @@ SET session_timezone = 'UTC';
 
 DROP TABLE IF EXISTS ts;
 
--- Hourly buckets in the samples table, one-minute buckets in the recent samples table. Its TTL is 50 years, so the samples of
--- 2024 stay in it and the test doesn't depend on now().
-CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_bucket_step_seconds = 3600, recent_samples_bucket_step_seconds = 60, recent_samples_ttl_seconds = 1576800000;
+-- Hourly buckets in the samples table, one-minute buckets in the recent samples table. Its TTL is 70 years, so the samples of
+-- 2024 stay in it (until 2094) at any current time the tests run with.
+CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_bucket_step_seconds = 3600, recent_samples_bucket_step_seconds = 60, recent_samples_ttl_seconds = 2207520000;
 
 -- Unsorted; sorted, the counts go 1, 3, 2: the third sample is a counter reset.
 INSERT INTO ts (metric_name, tags, samples, histograms)

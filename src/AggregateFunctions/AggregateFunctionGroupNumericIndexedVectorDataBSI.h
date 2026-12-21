@@ -1307,11 +1307,11 @@ public:
         }
 
         /// Check if the value has significant bits beyond what BSI stores.
-        /// For signed two's complement, the remaining upper bits must all match the sign bit.
+        /// For signed two's complement, the remaining upper bits must all match the sign bit, for unsigned they must be zero.
         if (total_bit_num < 64)
         {
             UInt64 remaining = bit_pattern >> total_bit_num;
-            bool sign_bit = (bit_pattern >> (total_bit_num - 1)) & 1;
+            bool sign_bit = lhs.isValueTypeSigned() && ((bit_pattern >> (total_bit_num - 1)) & 1);
             UInt64 expected = sign_bit ? (UINT64_MAX >> total_bit_num) : 0;
             if (remaining != expected)
             {
@@ -1656,7 +1656,7 @@ public:
             Roaring cin;
             cin.rb_or(negative_indexes);
 
-            for (size_t i = 0; i < total_bit_num - 1; ++i)
+            for (size_t i = 0; i < total_bit_num; ++i)
             {
                 Float64 bit_contribution = std::pow(2.0, int(i) - int(fraction_bit_num));
                 Roaring augend;
@@ -1695,13 +1695,10 @@ public:
 
     /** The first half of `toIndexValueMap` of `BSINumericIndexedVector`: the fixed-point value of every index, ordered by the index.
      * The values of a signed type are extended with the sign to 64 bits.
-     * Returns false if the vector has no bit slices, and so no indexes.
      */
-    [[nodiscard]] bool toIndexScaledValueMap(MapWithMemoryTracking<IndexType, UInt64> & index2value) const
+    void toIndexScaledValueMap(MapWithMemoryTracking<IndexType, UInt64> & index2value) const
     {
         const UInt32 total_bit_num = getTotalBitNum();
-        if (total_bit_num == 0)
-            return false;
         WhichDataType which(value_type_id);
         if ((which.isUInt() or which.isInt()) and fraction_bit_num > 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "fraction_bit_num should be zero when value type is Int/UInt");
@@ -1744,7 +1741,6 @@ public:
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported value type for toIndexValueMap()");
         }
-        return true;
     }
 
     void read(DB::ReadBuffer & in)
@@ -2194,8 +2190,7 @@ public:
     UInt64 toIndexValueMap(PaddedPODArray<IndexType> & indexes_pod, PaddedPODArray<ValueType> & values_pod) const
     {
         MapWithMemoryTracking<IndexType, UInt64> index2value;
-        if (!this->toIndexScaledValueMap(index2value))
-            return 0;
+        this->toIndexScaledValueMap(index2value);
 
         if (this->isValueTypeSigned())
         {
