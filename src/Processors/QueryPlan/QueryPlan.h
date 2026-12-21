@@ -317,7 +317,15 @@ public:
     /// Same as above, preserving the execution limits and resources from the plan that owns the subtree.
     static QueryPlan cloneSubtree(Node * subplan_root, const QueryPlan & source_plan);
 
-    static void cloneSubplanAndReplace(Node * node_to_replace, Node * subplan_root, Nodes & nodes);
+    /// A copy of the subtree that is only serialized, never optimized or executed: a plan of an `IN` subquery that
+    /// a parallel replicas fragment ships after the plan itself was consumed to build the set. It leaves out the
+    /// steps that serialization skips, `DelayedCreatingSetsStep` and `DelayedMaterializingCTEsStep`: their sets
+    /// and CTEs can be built only once, by the plan that owns them.
+    static QueryPlan cloneSubtreeForShipping(Node * subplan_root, const QueryPlan & source_plan);
+
+    /// `skip_node_predicate`: the clone leaves out a node with one child for which it returns true, and takes its child instead.
+    static void cloneSubplanAndReplace(
+        Node * node_to_replace, Node * subplan_root, Nodes & nodes, const std::function<bool(const Node &)> & skip_node_predicate = {});
 
 private:
     struct SerializationFlags
