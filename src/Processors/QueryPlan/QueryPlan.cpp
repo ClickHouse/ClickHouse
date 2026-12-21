@@ -1555,60 +1555,6 @@ QueryPlan QueryPlan::cloneSubtreeForShipping(Node * subplan_root, const QueryPla
     return result;
 }
 
-/// The `DelayedCreatingSetsStep`s of the subtree, in the same order for a subtree and its clone.
-static VectorWithMemoryTracking<QueryPlan::Node *> collectDelayedCreatingSets(QueryPlan::Node * root)
-{
-    VectorWithMemoryTracking<QueryPlan::Node *> result;
-    VectorWithMemoryTracking<QueryPlan::Node *> stack{root};
-    while (!stack.empty())
-    {
-        auto * node = stack.back();
-        stack.pop_back();
-        if (typeid_cast<const DelayedCreatingSetsStep *>(node->step.get()))
-            result.push_back(node);
-        stack.insert(stack.end(), node->children.rbegin(), node->children.rend());
-    }
-    return result;
-}
-
-QueryPlan QueryPlan::cloneSubtreeTakingSets(Node * subplan_root, const QueryPlan & source_plan)
-{
-    /// `cloneSubplanAndReplace` rejects a step with sets, so they are taken out first, and moved to the clone after.
-    auto originals = collectDelayedCreatingSets(subplan_root);
-    VectorWithMemoryTracking<QueryPlanStepPtr> steps_with_sets;
-    steps_with_sets.reserve(originals.size());
-    for (auto * node : originals)
-    {
-        auto & delayed = typeid_cast<DelayedCreatingSetsStep &>(*node->step);
-        steps_with_sets.push_back(std::make_unique<DelayedCreatingSetsStep>(
-            delayed.getInputHeaders().front(), delayed.detachSets(), delayed.getNetworkTransferLimits(), delayed.getPreparedSetsCache()));
-    }
-
-    auto result = cloneSubtree(subplan_root, source_plan);
-
-    auto clones = collectDelayedCreatingSets(result.getRootNode());
-    if (clones.size() != steps_with_sets.size())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "A clone of a plan has {} steps that build sets, but the plan has {}",
-            clones.size(), steps_with_sets.size());
-    for (size_t i = 0; i < clones.size(); ++i)
-        clones[i]->step = std::move(steps_with_sets[i]);
-    return result;
-}
-
-void QueryPlan::moveSetsOfDelayedSteps(Node * from, Node * to)
-{
-    auto sources = collectDelayedCreatingSets(from);
-    auto targets = collectDelayedCreatingSets(to);
-    if (sources.size() != targets.size())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot move the sets of {} steps to {} steps", sources.size(), targets.size());
-    for (size_t i = 0; i < sources.size(); ++i)
-    {
-        auto & source = typeid_cast<DelayedCreatingSetsStep &>(*sources[i]->step);
-        targets[i]->step = std::make_unique<DelayedCreatingSetsStep>(
-            targets[i]->step->getInputHeaders().front(), source.detachSets(), source.getNetworkTransferLimits(), source.getPreparedSetsCache());
-    }
-}
-
 void QueryPlan::cloneSubplanAndReplace(
     Node * node_to_replace, Node * subplan_root, Nodes & nodes, const std::function<bool(const Node &)> & skip_node_predicate)
 {

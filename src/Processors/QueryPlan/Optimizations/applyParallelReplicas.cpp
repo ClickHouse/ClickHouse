@@ -829,11 +829,13 @@ private:
 class ConvertToDistributedVisitor : public QueryPlanVisitor<ConvertToDistributedVisitor>
 {
     QueryPlan & query_plan;
+    QueryPlan::Nodes & nodes;
 
 public:
-    explicit ConvertToDistributedVisitor(QueryPlan & query_plan_)
+    ConvertToDistributedVisitor(QueryPlan & query_plan_, QueryPlan::Nodes & nodes_)
         : QueryPlanVisitor<ConvertToDistributedVisitor>(query_plan_.getRootNode())
         , query_plan(query_plan_)
+        , nodes(nodes_)
     {
     }
 
@@ -859,17 +861,20 @@ public:
         const SizeLimits transfer_limits(
             settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], OverflowMode::BREAK);
         if (fragmentHasUnshippableSubquerySet(plan_fragment->getRootNode(), transfer_limits))
-        {
-            QueryPlan::moveSetsOfDelayedSteps(plan_fragment->getRootNode(), current_node->children.front());
             return;
-        }
 
-        auto parallel_replicas_plan = ClusterProxy::createParallelReplicasPlan(*plan_fragment, context);
-        if (!parallel_replicas_plan)
+        /// The local replica executes the original subtree, which holds the steps that build the sets of the subqueries in it.
+        const auto make_local_plan_fragment = [&]
         {
-            QueryPlan::moveSetsOfDelayedSteps(plan_fragment->getRootNode(), current_node->children.front());
+            auto local_plan_fragment
+                = std::make_unique<QueryPlan>(QueryPlan::extractSubplan(current_node->children.front(), nodes, query_plan));
+            prepareFragment(*local_plan_fragment);
+            return local_plan_fragment;
+        };
+
+        auto parallel_replicas_plan = ClusterProxy::createParallelReplicasPlan(std::move(plan_fragment), context, make_local_plan_fragment);
+        if (!parallel_replicas_plan)
             return;
-        }
 
         query_plan.replaceNodeWithPlan(current_node, std::move(*parallel_replicas_plan));
     }
@@ -879,34 +884,40 @@ private:
     {
         /// The split marker is a unary pass-through; the fragment to distribute is the subtree below
         /// it. Clone it structurally: `QueryPlan::addStep` can only replay a linear chain and would
-        /// throw on a branching fragment (e.g. a view expanding to UNION ALL, or a JOIN). The clone takes the sets of the
-        /// subqueries in it, and gives them back if the fragment stays local.
-        auto plan_fragment
-            = std::make_unique<QueryPlan>(QueryPlan::cloneSubtreeTakingSets(split_node->children.front(), query_plan));
+        /// throw on a branching fragment (e.g. a view expanding to UNION ALL, or a JOIN). The fragment is only serialized, so the
+        /// copy leaves out the steps that build the sets of subqueries: every replica builds them from the plans that the
+        /// fragment carries, see `QueryPlan::serializeSets`.
+        auto plan_fragment = std::make_unique<QueryPlan>(QueryPlan::cloneSubtreeForShipping(split_node->children.front(), query_plan));
+        auto context = prepareFragment(*plan_fragment);
+        return {std::move(plan_fragment), context};
+    }
 
+    /// Returns the context of the coordinated reads.
+    static ContextPtr prepareFragment(QueryPlan & plan_fragment)
+    {
         /// A fragment's result travels back from the replicas as a Block, whose row count is the size of
         /// its first column, so a fragment with no output columns cannot report how many rows it produced.
         /// Keep one materialized column so that count is always representable.
-        if (plan_fragment->getCurrentHeader()->columns() == 0)
+        if (plan_fragment.getCurrentHeader()->columns() == 0)
         {
             auto adding_dummy = ActionsDAG::makeAddingConstantColumnActions(
                 String(fragment_dummy_result_name), make_intrusive<DataTypeUInt8>(), Field(0));
-            auto dummy_step = std::make_unique<ExpressionStep>(plan_fragment->getCurrentHeader(), std::move(adding_dummy));
+            auto dummy_step = std::make_unique<ExpressionStep>(plan_fragment.getCurrentHeader(), std::move(adding_dummy));
             dummy_step->setStepDescription("Materialize dummy column of a distributed plan fragment");
-            plan_fragment->addStep(std::move(dummy_step));
+            plan_fragment.addStep(std::move(dummy_step));
         }
 
         ContextPtr context;
         /// Mark only the coordinated reads (collectReadsToDistribute follows a join's coordinated side) so they
         /// are deserialized in parallel-reading mode; the other side stays unmarked and is broadcast.
-        for (const auto & read : collectReadsToDistribute(plan_fragment->getRootNode()))
+        for (const auto & read : collectReadsToDistribute(plan_fragment.getRootNode()))
         {
             auto * read_step = typeid_cast<ReadFromMergeTree *>(read.node->step.get());
             read_step->enableParallelReadingFromReplicasForSerialization();
             context = read_step->getContext();
         }
 
-        return {std::move(plan_fragment), context};
+        return context;
     }
 };
 
@@ -1128,7 +1139,7 @@ void applyParallelReplicas(
 
     ApplyParallelReplicasVisitor(query_plan.getRootNode(), nodes, settings, extra_settings).visit();
 
-    ConvertToDistributedVisitor(query_plan).visit();
+    ConvertToDistributedVisitor(query_plan, nodes).visit();
 }
 
 }

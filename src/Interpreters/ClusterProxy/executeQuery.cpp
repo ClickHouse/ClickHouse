@@ -1359,9 +1359,10 @@ void executeQueryWithParallelReplicas(
     }
 }
 
-QueryPlanPtr createParallelReplicasPlan(QueryPlan & plan_fragment, ContextPtr context)
+QueryPlanPtr createParallelReplicasPlan(
+    QueryPlanPtr plan_fragment, ContextPtr context, const std::function<QueryPlanPtr()> & make_local_plan_fragment)
 {
-    if (!plan_fragment.isInitialized())
+    if (!plan_fragment->isInitialized())
         return nullptr;
 
     if (!canUseParallelReplicasOnInitiator(context))
@@ -1385,15 +1386,11 @@ QueryPlanPtr createParallelReplicasPlan(QueryPlan & plan_fragment, ContextPtr co
         /// is sent (either locally from here or from remote replicas over the network).
         coordinator->setSnapshotReplicaNum(local_replica_index);
 
-        /// The local replica builds the sets of the subqueries in the fragment. The remote fragment is only serialized, and
-        /// serialization leaves out the steps that build them: every replica builds its own.
-        auto plan_fragment_clone
-            = std::make_unique<QueryPlan>(QueryPlan::cloneSubtreeTakingSets(plan_fragment.getRootNode(), plan_fragment));
         auto local_plan
-            = createLocalPlanFragmentForParallelReplicas(new_context, std::move(plan_fragment_clone), coordinator, local_replica_index);
+            = createLocalPlanFragmentForParallelReplicas(new_context, make_local_plan_fragment(), coordinator, local_replica_index);
 
         auto remote_plan = createRemotePlanFragmentForParallelReplicas(
-            new_context, std::make_unique<QueryPlan>(std::move(plan_fragment)), coordinator, cluster, connection_pools, local_replica_index);
+            new_context, std::move(plan_fragment), coordinator, cluster, connection_pools, local_replica_index);
 
         SharedHeaders input_headers;
         input_headers.reserve(2);
@@ -1414,7 +1411,7 @@ QueryPlanPtr createParallelReplicasPlan(QueryPlan & plan_fragment, ContextPtr co
         chassert(max_replicas_to_use <= connection_pools.size());
         connection_pools.resize(max_replicas_to_use);
         return createRemotePlanFragmentForParallelReplicas(
-            new_context, std::make_unique<QueryPlan>(std::move(plan_fragment)), coordinator, cluster, connection_pools, std::nullopt);
+            new_context, std::move(plan_fragment), coordinator, cluster, connection_pools, std::nullopt);
     }
 }
 

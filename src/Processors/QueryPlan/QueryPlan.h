@@ -323,13 +323,6 @@ public:
     /// and CTEs can be built only once, by the plan that owns them.
     static QueryPlan cloneSubtreeForShipping(Node * subplan_root, const QueryPlan & source_plan);
 
-    /// Same as `cloneSubtree`, but the sets of the `DelayedCreatingSetsStep`s of the subtree go to the clone, which builds them:
-    /// a set can be built only once. The steps of the subtree are left without sets. See `moveSetsOfDelayedSteps`.
-    static QueryPlan cloneSubtreeTakingSets(Node * subplan_root, const QueryPlan & source_plan);
-
-    /// Moves the sets of the `DelayedCreatingSetsStep`s of the subtree `from` to the same steps of `to`, a clone of it.
-    static void moveSetsOfDelayedSteps(Node * from, Node * to);
-
     /// `skip_node_predicate`: the clone leaves out a node with one child for which it returns true, and takes its child instead.
     static void cloneSubplanAndReplace(
         Node * node_to_replace, Node * subplan_root, Nodes & nodes, const std::function<bool(const Node &)> & skip_node_predicate = {});
