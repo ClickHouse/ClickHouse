@@ -152,14 +152,17 @@ MergedPlanDAG startDAGFromSource(QueryPlan::Node & node)
 
 /// For each input of `step_dag`, the position of the column of `header` that it reads, by the rule of
 /// `ActionsDAG::updateHeader`: the n-th input of a name reads the n-th column of that name.
-VectorWithMemoryTracking<size_t> getInputPositions(const ActionsDAG & step_dag, const Block & header)
+/// Nothing when an input has no column: the step is a source then.
+std::optional<VectorWithMemoryTracking<size_t>> getInputPositions(const ActionsDAG & step_dag, const Block & header)
 {
-    const auto header_columns = mapHeaderColumnsToInputs(step_dag.getInputs(), header);
+    const auto header_columns = tryMapHeaderColumnsToInputs(step_dag.getInputs(), header);
+    if (!header_columns)
+        return {};
 
     VectorWithMemoryTracking<size_t> positions(step_dag.getInputs().size());
-    for (size_t position = 0; position < header_columns.size(); ++position)
-        if (!header_columns.passesThrough(position))
-            positions[header_columns.read_by[position]] = position;
+    for (size_t position = 0; position < header_columns->size(); ++position)
+        if (!header_columns->passesThrough(position))
+            positions[header_columns->read_by[position]] = position;
 
     return positions;
 }
@@ -447,7 +450,8 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
         auto built = std::move(children.front());
 
         ActionsDAG::NodeMapping clone_mapping;
-        if (!mergeAndTrack(built, step_dag, getInputPositions(step_dag, *step->getInputHeaders().front()), clone_mapping))
+        const auto input_positions = getInputPositions(step_dag, *step->getInputHeaders().front());
+        if (!input_positions || !mergeAndTrack(built, step_dag, *input_positions, clone_mapping))
             return {};
 
         return finish(built, built.dag.getOutputs());
@@ -471,7 +475,8 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
         built.last_node_below_top_join = lastNodeBefore(dag);
 
         ActionsDAG::NodeMapping clone_mapping;
-        if (!mergeAndTrack(built, *step_dag, getInputPositions(*step_dag, *step->getInputHeaders().front()), clone_mapping))
+        const auto input_positions = getInputPositions(*step_dag, *step->getInputHeaders().front());
+        if (!input_positions || !mergeAndTrack(built, *step_dag, *input_positions, clone_mapping))
             return {};
 
         return finish(built, built.dag.getOutputs());
@@ -513,7 +518,8 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
         auto built = std::move(children.front());
 
         ActionsDAG::NodeMapping clone_mapping;
-        if (!mergeAndTrack(built, step_dag, getInputPositions(step_dag, *step->getInputHeaders().front()), clone_mapping))
+        const auto input_positions = getInputPositions(step_dag, *step->getInputHeaders().front());
+        if (!input_positions || !mergeAndTrack(built, step_dag, *input_positions, clone_mapping))
             return {};
 
         /// FilterStep erases the first output of that name from its header, so find it the same way.

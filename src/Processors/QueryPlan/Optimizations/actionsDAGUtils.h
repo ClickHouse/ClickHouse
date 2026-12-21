@@ -5,6 +5,7 @@
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 
 #include <limits>
+#include <optional>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -189,6 +190,8 @@ struct HeaderColumnsToInputs
 };
 
 HeaderColumnsToInputs mapHeaderColumnsToInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header);
+/// Returns nothing when the header has no column for one of the inputs.
+std::optional<HeaderColumnsToInputs> tryMapHeaderColumnsToInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header);
 
 bool isInjectiveFunction(const ActionsDAG::Node * node);
 

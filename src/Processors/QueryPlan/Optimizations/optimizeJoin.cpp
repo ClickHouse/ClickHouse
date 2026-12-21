@@ -513,6 +513,13 @@ static bool canFlattenThroughExpression(const ActionsDAG & dag, bool merge_expre
     return canMergeExpressionIntoJoinGraph(dag, merge_expression_into_join);
 }
 
+/// A legacy DAG can declare an input that its header does not have. The graph cannot connect such an input,
+/// so the expression stays a relation of the graph.
+static bool readsOnlyHeaderColumns(const ExpressionStep & expression_step)
+{
+    return tryMapHeaderColumnsToInputs(expression_step.getExpression().getInputs(), *expression_step.getInputHeaders().front()).has_value();
+}
+
 /// Throws unless `outputs` has one node for each column of `header`, with the name of the column.
 static void checkGraphOutputsMatchHeader(std::span<const ActionsDAG::Node * const> outputs, const Block & header)
 {
@@ -561,7 +568,8 @@ static size_t addChildQueryGraph(
     /// The expression between a flattened join and the join above it.
     ExpressionStep * expression_above_join = nullptr;
     auto * expression_step = typeid_cast<ExpressionStep *>(node->step.get());
-    if (expression_step && node->children.size() == 1  && !expression_step->getExpression().hasArrayJoin())
+    if (expression_step && node->children.size() == 1  && !expression_step->getExpression().hasArrayJoin()
+        && readsOnlyHeaderColumns(*expression_step))
     {
         if (isPassthroughActions(expression_step->getExpression()))
         {
@@ -1854,7 +1862,7 @@ static void collectJoinGraphRelationHeaders(
     const auto * effective = node;
     const ExpressionStep * peeled_expression = nullptr;
     if (const auto * expression_step = typeid_cast<const ExpressionStep *>(effective->step.get());
-        expression_step && effective->children.size() == 1
+        expression_step && effective->children.size() == 1 && readsOnlyHeaderColumns(*expression_step)
         && canFlattenThroughExpression(expression_step->getExpression(), merge_expression_into_join, below_null_supplying))
     {
         effective = effective->children[0];
