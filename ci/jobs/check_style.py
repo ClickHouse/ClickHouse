@@ -943,52 +943,54 @@ def check_server_settings_reloadability():
     # is diff-aware: it only requires classification for settings this change adds on top of the
     # merge base.
     #
-    # The Style container has no .git history (see `fetch_file_at` in store_data.py), so the base
+    # The Style container has no .git history (see `fetch_file_at` in store_data.py) and its checkout
+    # is the synthetic PR merge commit (which also contains master's changes), so the added set
     # cannot be computed here. Instead the store_data.py workflow hook records, in the kv data:
     #   - `changed_files`: whether ServerSettings.cpp changed at all, and
-    #   - `server_settings_base_names` / `server_settings_base_fetch_error`: the base revision's
-    #     setting names, fetched through the GitHub API (fail-close: exactly one is present when the
-    #     file changed).
+    #   - `server_settings_added_names` / `server_settings_base_fetch_error`: the settings this PR
+    #     adds (head vs merge base, through the GitHub API) or the reason it could not be computed
+    #     (fail-close: exactly one is present when the file changed).
     # When ServerSettings.cpp did not change (or there is no PR diff, e.g. push/master runs) there
     # are no added settings, so only the lists are validated (`--lists-only`). On a local run the kv
-    # data is absent; then the script falls back to resolving the base from git itself.
+    # data is absent; then the script derives the added set from the working tree and git itself.
     kv = Info().get_kv_data() or {}
     changed_files = kv.get("changed_files")
     extra = ""
-    tmp_base_file = None
+    tmp_added_file = None
     if not kv:
-        # Local run outside CI: no recorded data. Let the script resolve the base from git itself
-        # (a local checkout has history) and fail closed if it cannot.
+        # Local run outside CI: no recorded data. Let the script derive the added set from the
+        # working tree and the git merge base (a local checkout has history), failing closed if it
+        # cannot.
         extra = ""
     elif not changed_files or "src/Core/ServerSettings.cpp" not in changed_files:
         # In CI: ServerSettings.cpp did not change, or there is no PR diff at all (push/master runs
         # record `changed_files` as None), so there are no settings added by a PR - only validate
-        # the lists and do not touch the (unavailable) git base.
+        # the lists and do not touch the (unavailable) git history.
         extra = " --lists-only"
     else:
-        base_names = kv.get("server_settings_base_names")
-        if not base_names:
-            # ServerSettings.cpp changed but the hook could not record the base - fail closed.
+        added_names = kv.get("server_settings_added_names")
+        if added_names is None:
+            # ServerSettings.cpp changed but the hook could not compute the added set - fail closed.
             return (
-                "ServerSettings.cpp changed but the base server settings could not be "
-                "determined, so the change cannot be checked for newly added, unclassified "
-                "settings. Error: "
+                "ServerSettings.cpp changed but the settings added by this change could not be "
+                "determined, so it cannot be checked for newly added, unclassified settings. "
+                "Error: "
                 + (
                     kv.get("server_settings_base_fetch_error")
-                    or "no base names recorded by the store_data.py workflow hook."
+                    or "no added names recorded by the store_data.py workflow hook."
                 )
             )
-        fd, tmp_base_file = tempfile.mkstemp(prefix="server_settings_base_", suffix=".txt")
+        fd, tmp_added_file = tempfile.mkstemp(prefix="server_settings_added_", suffix=".txt")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write("\n".join(base_names) + "\n")
-        extra = f" --base-names-file {tmp_base_file}"
+            f.write("\n".join(added_names) + "\n")
+        extra = f" --added-names-file {tmp_added_file}"
     try:
         res, out, err = Shell.get_res_stdout_stderr(
             "python3 ./ci/jobs/scripts/check_style/check_server_settings_reloadability.py" + extra
         )
     finally:
-        if tmp_base_file:
-            os.remove(tmp_base_file)
+        if tmp_added_file:
+            os.remove(tmp_added_file)
     if err:
         out += err
     # A truthy return marks the check failed; make sure a nonzero exit is reported even if the

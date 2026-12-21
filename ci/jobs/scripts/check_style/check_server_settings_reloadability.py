@@ -22,9 +22,12 @@ that landed on master before this gate did) never fails an unrelated PR. The aut
 must either make it changeable without a restart (wire it into the reload path and add it to the
 without-restart list) or add it to the restart-required list with a reason.
 
-This is a source-only, build-free check so it runs in the earliest (Style) CI stage. It needs the
-base revision (origin/master) to compute the diff; the CI checkout has it, and locally it uses the
-merge base with origin/master (fetch it, or set BASE_SHA, if missing).
+This is a source-only, build-free check so it runs in the earliest (Style) CI stage. The set of
+settings this change adds is computed by diffing the change against its merge base. In CI the
+checkout is the synthetic PR merge commit and the container has no git history, so the added set is
+precomputed by the `store_data.py` workflow hook (from the PR head and merge base, through the
+GitHub API) and passed in via `--added-names-file`. Locally it is derived from the working tree and
+the git merge base with origin/master (fetch it, or set BASE_SHA, if missing).
 """
 
 import os
@@ -101,32 +104,55 @@ FLAG_VALUES = {
 }
 TIER_MASK = 0x1C
 OBSOLETE_TIER = FLAG_VALUES["OBSOLETE"]
+# A flag/tier constant, optionally qualified by its own enum. Only these qualifiers are accepted;
+# an unknown one (e.g. `Other::OBSOLETE`) is a different constant and must not be read as a flag.
+FLAG_TERM_RE = re.compile(r"(?:(?:SettingsTierType|Flags)::)?(\w+)\Z")
+
+
+def _cpp_int_literal(token):
+    """The integer value of a C++ integer literal `token` (decimal, hex, binary, or leading-zero
+    octal, with an optional integer suffix), or None if it is not one. `int(token, 0)` is not used
+    because Python rejects C++ octal like `010`."""
+    t = re.sub(r"[uUlL]+\Z", "", token)
+    if re.fullmatch(r"0[xX][0-9a-fA-F]+", t):
+        return int(t, 16)
+    if re.fullmatch(r"0[bB][01]+", t):
+        return int(t, 2)
+    if re.fullmatch(r"0[0-7]+", t):
+        return int(t, 8)
+    if re.fullmatch(r"\d+", t):
+        return int(t, 10)
+    return None
+
+
+def _term_value(term):
+    """The numeric value of a single flags '|'-term, or None if it is not a recognized flag constant
+    or integer literal (so the caller must treat the whole expression conservatively)."""
+    m = FLAG_TERM_RE.fullmatch(term)
+    if m and m.group(1) in FLAG_VALUES:
+        return FLAG_VALUES[m.group(1)]
+    return _cpp_int_literal(term)
 
 
 def _is_obsolete(chunk):
     """True iff the DECLARE's flags argument selects the OBSOLETE tier, computed exactly as the
     runtime does: evaluate the '|'-fold of flag terms and test `(value & TIER) == OBSOLETE`. Looks
     only at the flags argument (not the description/comments, already blanked). Any expression that
-    is not a plain bitwise-OR of recognized flag tokens or integer literals - a logical-OR (`||`), a
-    conditional (`?:`), a comparison, or an unknown token - is treated conservatively as NON-obsolete
-    so the setting must be classified, rather than granting an exemption off a stray `OBSOLETE`
-    token. This matters because e.g. `EXPERIMENTAL | OBSOLETE` evaluates to the BETA tier, not
-    OBSOLETE."""
+    is not a plain bitwise-OR of recognized flag constants or integer literals - a logical-OR (`||`),
+    a conditional (`?:`), a comparison, an unknown qualifier or token - yields an unrecognized term
+    and is treated conservatively as NON-obsolete, so the setting must be classified rather than be
+    exempted off a stray `OBSOLETE` token. This matters because e.g. `EXPERIMENTAL | OBSOLETE`
+    evaluates to the BETA tier, not OBSOLETE."""
     args = _split_top_level_args(chunk)
     if len(args) <= FLAGS_ARG_INDEX:
         return False
     flags = re.sub(r"\s+", "", args[FLAGS_ARG_INDEX])  # tolerate whitespace, e.g. `A :: OBSOLETE`
-    # Reject anything that is not a bitwise-OR fold: a '|'-fold has no other operators. (`::` is
-    # namespace separation, not a conditional colon, so strip the namespace qualifier first.)
     value = 0
     for term in flags.split("|"):
-        token = re.sub(r"^\w+::", "", term)  # drop a `SettingsTierType::`/`Flags::` qualifier
-        if token in FLAG_VALUES:
-            value |= FLAG_VALUES[token]
-        elif re.fullmatch(r"0[xX][0-9a-fA-F]+|\d+", token):
-            value |= int(token, 0)
-        else:
+        v = _term_value(term)
+        if v is None:
             return False  # unknown token or a non-OR expression -> require classification
+        value |= v
     return (value & TIER_MASK) == OBSOLETE_TIER
 
 
@@ -188,7 +214,10 @@ def _normalize_code(text):
             i += 2  # skip '*/'
             out.append(" ")
             continue
-        # Raw string: R" <delim> ( ... ) <delim> "
+        # Raw string: R" <delim> ( ... ) <delim> ". Replace the WHOLE literal - delimiters included -
+        # with an empty-string placeholder, so a delimiter that itself contains commas or parentheses
+        # (e.g. R",4,(...),4,") cannot leak into the macro-argument splitting. Preserve the newline
+        # count so later line-based region extraction is unaffected.
         if two == 'R"':
             j = i + 2
             delim = ""
@@ -197,13 +226,11 @@ def _normalize_code(text):
                 j += 1
             close = ")" + delim + '"'
             end = text.find(close, j)
-            out.append('R"' + delim + "(")
+            out.append('""')
             if end == -1:
                 i = n  # unterminated; stop
             else:
-                # Preserve newlines inside the raw string to keep line structure.
-                out.append("\n" * text.count("\n", j, end))
-                out.append(close)
+                out.append("\n" * text.count("\n", i, end + len(close)))
                 i = end + len(close)
             continue
         if c == '"':
@@ -325,31 +352,15 @@ def _resolve_base_ref():
     return None
 
 
-def base_declared_names(explicit_file=None):
-    """All setting names declared in `ServerSettings.cpp` at the base revision.
+def base_declared_names():
+    """All setting names declared in `ServerSettings.cpp` at the base revision, computed from git.
+
+    This is the LOCAL path only. In CI the Style container has no `.git` history (see `fetch_file_at`
+    in the `store_data.py` workflow hook) and the checkout is the synthetic PR merge commit, so the
+    added set is computed in the hook instead and supplied via `--added-names-file`.
 
     Returns (names:set, None) on success, or (None, error_message). The gate fails closed on an
-    error, because without a reliable base it cannot tell which settings this change adds.
-
-    `explicit_file` is the CI path: the Style container has no `.git` history (see
-    `fetch_file_at` in the `store_data.py` workflow hook), so the hook resolves the merge base
-    through the GitHub API and records the base setting names; the caller passes them here, one per
-    line. When it is None (local runs), the base is computed from git via the merge base."""
-    if explicit_file is not None:
-        try:
-            with open(explicit_file, encoding="utf-8") as f:
-                names = {line.strip() for line in f if line.strip()}
-        except OSError as e:
-            return None, f"Could not read the supplied base-names file {explicit_file}: {e}"
-        if not names:
-            # ServerSettings.cpp declares hundreds of settings at any real base, so an empty file
-            # means the hook failed to record them - fail closed rather than treat every current
-            # setting as newly added.
-            return None, (
-                f"The supplied base-names file {explicit_file} is empty; the workflow hook did not "
-                "record the base server settings. Cannot compute which settings this change adds."
-            )
-        return names, None
+    error, because without a reliable base it cannot tell which settings this change adds."""
     base = _resolve_base_ref()
     if base is None:
         return None, (
@@ -409,64 +420,82 @@ def _report(errors):
     return 0
 
 
-def main(lists_only=False, base_names_file=None):
+def _unclassified_added_message(added_unclassified):
+    joined = "\n  ".join(added_unclassified)
+    return (
+        "This change adds the following server setting(s) without classifying their "
+        "config-reload behaviour:\n  " + joined
+        + "\n\nFor each one, decide and record it:\n"
+        "  - If it can be changed without a restart: wire it into the config-reload path\n"
+        "    (register it in `collectChangeableServerSettings` in src/Core/ServerSettings.cpp)\n"
+        f"    and add its name to {os.path.relpath(WITHOUT_RESTART_FILE, REPO_ROOT)}.\n"
+        "  - If it needs a restart: add a 'name<TAB>reason' line to\n"
+        f"    {os.path.relpath(RESTART_REQUIRED_FILE, REPO_ROOT)} explaining why."
+    )
+
+
+def _added_names_from_workspace():
+    """The LOCAL path: the names this working tree adds over its git merge base. Returns
+    (added:set, None) or (None, error_message)."""
+    if not os.path.exists(SERVER_SETTINGS_CPP):
+        return None, f"Cannot find {SERVER_SETTINGS_CPP}"
+    try:
+        non_obsolete, _obsolete = parse_declared_settings(SERVER_SETTINGS_CPP)
+    except ValueError as e:
+        return None, f"Failed to parse server settings: {e}"
+    if not non_obsolete:
+        return None, (
+            "Parsed zero server settings - the parser or the file layout changed; refusing to pass."
+        )
+    base_names, base_err = base_declared_names()
+    if base_err is not None:
+        return None, base_err
+    return non_obsolete - base_names, None
+
+
+def main(lists_only=False, added_names_file=None):
     # `lists_only` is set by the caller when it knows (from authoritative changed-file data) that
     # ServerSettings.cpp did not change in this PR: then there are no added settings to classify, so
-    # only the list well-formedness is checked and no base revision is needed.
-    # `base_names_file`, when set, holds the base revision's setting names (one per line), supplied
-    # by the caller because the CI checkout has no git history to compute them from.
+    # only the list well-formedness is checked and no diff is needed.
+    # `added_names_file`, when set, holds the names this change ADDS to ServerSettings.cpp (one per
+    # line, possibly empty), precomputed by the workflow hook from the PR head and merge base. It is
+    # used in CI, where the checkout is the synthetic merge commit and has no git history, so the
+    # added set cannot be derived from the working tree here. When it is None (local runs), the added
+    # set is derived from the working tree and the git merge base instead.
     errors, classified = _list_wellformedness_errors()
     if lists_only:
         return _report(errors)
 
-    if not os.path.exists(SERVER_SETTINGS_CPP):
-        print(f"Cannot find {SERVER_SETTINGS_CPP}", file=sys.stderr)
-        return 1
-    try:
-        non_obsolete, _obsolete = parse_declared_settings(SERVER_SETTINGS_CPP)
-    except ValueError as e:
-        print(f"Failed to parse server settings: {e}", file=sys.stderr)
-        return 1
-    if not non_obsolete:
-        print(
-            "Parsed zero server settings - the parser or the file layout changed; refusing to pass.",
-            file=sys.stderr,
-        )
-        return 1
-
-    # --- the diff-aware gate: only settings ADDED by this change must be classified ---
-    base_names, base_err = base_declared_names(base_names_file)
-    if base_err is not None:
-        errors.append(base_err)
+    if added_names_file is not None:
+        try:
+            with open(added_names_file, encoding="utf-8") as f:
+                added = {line.strip() for line in f if line.strip()}
+        except OSError as e:
+            errors.append(f"Could not read the supplied added-names file {added_names_file}: {e}")
+            return _report(errors)
     else:
-        added_unclassified = sorted(n for n in (non_obsolete - base_names) if n not in classified)
-        if added_unclassified:
-            joined = "\n  ".join(added_unclassified)
-            errors.append(
-                "This change adds the following server setting(s) without classifying their "
-                "config-reload behaviour:\n  " + joined
-                + "\n\nFor each one, decide and record it:\n"
-                "  - If it can be changed without a restart: wire it into the config-reload path\n"
-                "    (register it in `collectChangeableServerSettings` in src/Core/ServerSettings.cpp)\n"
-                f"    and add its name to {os.path.relpath(WITHOUT_RESTART_FILE, REPO_ROOT)}.\n"
-                "  - If it needs a restart: add a 'name<TAB>reason' line to\n"
-                f"    {os.path.relpath(RESTART_REQUIRED_FILE, REPO_ROOT)} explaining why."
-            )
+        added, err = _added_names_from_workspace()
+        if err is not None:
+            errors.append(err)
+            return _report(errors)
 
+    added_unclassified = sorted(n for n in added if n not in classified)
+    if added_unclassified:
+        errors.append(_unclassified_added_message(added_unclassified))
     return _report(errors)
 
 
 def _parse_argv(argv):
     lists_only = "--lists-only" in argv
-    base_names_file = None
+    added_names_file = None
     for i, arg in enumerate(argv):
-        if arg == "--base-names-file" and i + 1 < len(argv):
-            base_names_file = argv[i + 1]
-        elif arg.startswith("--base-names-file="):
-            base_names_file = arg.split("=", 1)[1]
-    return lists_only, base_names_file
+        if arg == "--added-names-file" and i + 1 < len(argv):
+            added_names_file = argv[i + 1]
+        elif arg.startswith("--added-names-file="):
+            added_names_file = arg.split("=", 1)[1]
+    return lists_only, added_names_file
 
 
 if __name__ == "__main__":
-    _lists_only, _base_names_file = _parse_argv(sys.argv[1:])
-    sys.exit(main(lists_only=_lists_only, base_names_file=_base_names_file))
+    _lists_only, _added_names_file = _parse_argv(sys.argv[1:])
+    sys.exit(main(lists_only=_lists_only, added_names_file=_added_names_file))
