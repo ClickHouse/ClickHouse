@@ -638,8 +638,12 @@ int mainEntryClickHouseServer(int argc, char ** argv)
 
             /// Other values disable watchdog explicitly.
         }
+#if !defined(OS_WINDOWS)
+        /// The watchdog is a process that forks the server and waits for it. Windows has no `fork`, so there it is
+        /// not set up by default, and asking for it explicitly is an error (see `BaseDaemon::setupWatchdog`).
         else if (!isatty(STDIN_FILENO) && !isatty(STDOUT_FILENO) && !isatty(STDERR_FILENO))
             app.shouldSetupWatchdog(argv[0]);
+#endif
     }
 
     try
@@ -688,8 +692,8 @@ std::string getCanonicalPath(std::string && path, const std::string & base = {})
     Poco::trimInPlace(path);
     if (path.empty())
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "path configuration parameter is empty");
-    if (!base.empty() && fs::path(path).is_relative())
-        path = pathToGenericString(fs::weakly_canonical(fs::path(base) / path));
+    if (!base.empty() && pathFromString(path).is_relative())
+        path = pathToGenericString(fs::weakly_canonical(pathFromString(base) / pathFromString(path)));
     if (path.back() != '/')
         path += '/';
     return std::move(path);
@@ -933,7 +937,7 @@ void Server::beforeStartingThreads()
     /// right after this, starts them again.
     Jemalloc::setBackgroundThreads(false);
 #endif
-    const std::string startup_directory = fs::current_path().string();
+    const std::string startup_directory = pathToString(fs::current_path());
     isolateFilesystem(
         mode,
         [&](bool with_supervisor)
@@ -1918,7 +1922,7 @@ try
         server_settings[ServerSetting::ai_function_thread_pool_queue_size]);
 
     std::string path_str = getCanonicalPath(String(server_settings[ServerSetting::path]), original_working_directory);
-    fs::path path = path_str;
+    fs::path path = pathFromString(path_str);
 
     /// Check that the process user id matches the owner of the data.
     assertProcessUserMatchesDataOwner(
@@ -2265,7 +2269,7 @@ try
         std::string user_files_path = user_files_path_setting.changed
             ? getCanonicalPath(String(user_files_path_setting.value), path_str) : pathToGenericString(path / "user_files/");
         global_context->setUserFilesPath(user_files_path);
-        fs::create_directories(user_files_path);
+        fs::create_directories(pathFromString(user_files_path));
     }
 
     {
@@ -2280,7 +2284,7 @@ try
         std::string dynamic_udf_path = dynamic_udf_path_setting.changed
             ? getCanonicalPath(String(dynamic_udf_path_setting.value), path_str) : pathToGenericString(path / "dynamic_user_defined_executable_functions/");
         global_context->setDynamicUserDefinedExecutableFunctionsPath(dynamic_udf_path);
-        fs::create_directories(dynamic_udf_path);
+        fs::create_directories(pathFromString(dynamic_udf_path));
     }
 
     /// top_level_domains_lists
@@ -2288,7 +2292,7 @@ try
         const auto & top_level_domains_path_setting = server_settings[ServerSetting::top_level_domains_path];
         std::string top_level_domains_path = top_level_domains_path_setting.changed
             ? getCanonicalPath(String(top_level_domains_path_setting.value), path_str) : pathToGenericString(path / "top_level_domains/");
-        TLDListsHolder::getInstance().parseConfig(pathToGenericString(fs::path(top_level_domains_path) / ""), config());
+        TLDListsHolder::getInstance().parseConfig(pathToGenericString(pathFromString(top_level_domains_path) / ""), config());
     }
 
     {
@@ -3770,14 +3774,14 @@ try
     /// Set path for format schema files
     const auto & format_schema_path_setting = server_settings[ServerSetting::format_schema_path];
     fs::path format_schema_path(format_schema_path_setting.changed
-        ? fs::path(getCanonicalPath(String(format_schema_path_setting.value), path_str)) : path / "format_schemas/");
+        ? pathFromString(getCanonicalPath(String(format_schema_path_setting.value), path_str)) : path / "format_schemas/");
     global_context->setFormatSchemaPath(pathToGenericString(format_schema_path));
     fs::create_directories(format_schema_path);
     FormatSchemaInfo::setCacheMaxEntries(server_settings[ServerSetting::format_schema_cache_max_entries]);
 
     /// Set the path for google proto files
     if (server_settings[ServerSetting::google_protos_path].changed)
-        global_context->setGoogleProtosPath(pathToGenericString(fs::weakly_canonical(server_settings[ServerSetting::google_protos_path].value)));
+        global_context->setGoogleProtosPath(pathToGenericString(fs::weakly_canonical(pathFromString(server_settings[ServerSetting::google_protos_path].value))));
 
     /// Set path for filesystem caches
     {
