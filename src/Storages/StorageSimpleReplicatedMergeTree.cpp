@@ -161,6 +161,13 @@ constexpr UInt64 MAX_POSTPONE_MS = 60 * 1000;
 /// How many requests to send to Keeper at once.
 constexpr size_t KEEPER_BATCH_SIZE = 100;
 
+/// For how long the `block_number` node is read before every allocation of a block number after the replica has found out
+/// that another replica allocates block numbers as well, see `commitWithBlockNumbers`.
+constexpr UInt64 READ_BLOCK_NUMBER_BEFORE_COMMIT_MS = 10 * 1000;
+
+/// The longest random pause before a transaction that allocates block numbers, see `commitWithBlockNumbers`.
+constexpr UInt64 MAX_COMMIT_PAUSE_WINDOW_MS = 1000;
+
 /// A read-only disk can cache the list of its files (an object storage). When a part is looked for on such a disk,
 /// the list is updated, but not more frequently than that.
 constexpr UInt64 READ_ONLY_DISK_REFRESH_PERIOD_MS = 1000;
@@ -2854,6 +2861,38 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
     /// The block number that could not be used, because the replica already has parts with it.
     std::optional<Int64> unusable_block_number;
 
+    /// The allocation is a compare-and-swap of one node, so the allocations of all replicas take turns: a transaction that was prepared
+    /// with an obsolete block number fails, and it is prepared again. Such a transaction is not free for Keeper (it is written to its log
+    /// as every other one), and if the replicas repeated their transactions at once, there would be as many failed transactions
+    /// for every committed one as there are replicas that insert at the same time.
+    /// Two things keep their number low while other replicas allocate block numbers:
+    /// - The node is read before a transaction is prepared, instead of using the value that was cached by the previous transaction
+    ///   of this replica.
+    /// - A transaction is sent after a random pause. The window of the pause is doubled when a transaction fails more than once,
+    ///   and it is halved when a transaction is committed at the first attempt, so it follows the number of the replicas
+    ///   that insert at the same time: there are one or two failed transactions for every committed one, however many replicas insert.
+    ///   The pause is not made longer than that: while several replicas try, the transaction of one of them is committed,
+    ///   so with longer pauses fewer transactions would fail, but the table would commit fewer transactions in a second.
+    const std::optional<Int32> version_of_last_own_allocation = cached_block_number ? std::optional<Int32>(cached_block_number->second) : std::nullopt;
+    if (nowMilliseconds() < read_block_number_before_commit_until_ms)
+        cached_block_number.reset();
+    else
+        commit_pause_window_ms = 0;
+
+    auto other_replicas_allocate_block_numbers = [&]
+    {
+        read_block_number_before_commit_until_ms = nowMilliseconds() + READ_BLOCK_NUMBER_BEFORE_COMMIT_MS;
+    };
+
+    auto pause_before_transaction = [&]
+    {
+        if (commit_pause_window_ms)
+            sleepForMilliseconds(std::uniform_int_distribution<UInt64>(0, commit_pause_window_ms)(thread_local_rng));
+    };
+
+    size_t num_failed_transactions = 0;
+    pause_before_transaction();
+
     while (true)
     {
         /// The same error as `ReplicatedMergeTree` has for a query that modifies a table that is being shut down
@@ -2869,6 +2908,9 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
             Coordination::Stat stat;
             String value = zookeeper->get(block_number_path, &stat);
             cached_block_number.emplace(parse<Int64>(value), stat.version);
+
+            if (version_of_last_own_allocation && *version_of_last_own_allocation != stat.version)
+                other_replicas_allocate_block_numbers();
         }
 
         if (!cached_last_commit_version)
@@ -2900,6 +2942,7 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
 
             unusable_block_number = first_block_number;
             cached_block_number.reset();
+            other_replicas_allocate_block_numbers();
             continue;
         }
 
@@ -3023,6 +3066,10 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
             const auto & last_commit_response = dynamic_cast<const Coordination::SetResponse &>(*responses[1]);
             cached_last_commit_version = last_commit_response.stat.version;
             is_transaction_committed = true;
+
+            if (!num_failed_transactions)
+                commit_pause_window_ms /= 2;
+
             return code;
         }
 
@@ -3034,6 +3081,17 @@ Coordination::Error StorageSimpleReplicatedMergeTree::commitWithBlockNumbers(
                 throw Coordination::Exception::fromPath(code, block_number_path);
 
             cached_block_number.reset();
+            other_replicas_allocate_block_numbers();
+
+            ++num_failed_transactions;
+            if (num_failed_transactions > 1)
+                commit_pause_window_ms = std::clamp<UInt64>(commit_pause_window_ms * 2, 1, MAX_COMMIT_PAUSE_WINDOW_MS);
+
+            /// The parts of an `INSERT` do not keep the names with the block numbers of another replica during the pause.
+            if (undo_requests)
+                undo_requests();
+
+            pause_before_transaction();
             continue;
         }
 

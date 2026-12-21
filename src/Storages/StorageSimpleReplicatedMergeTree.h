@@ -511,6 +511,15 @@ private:
     /// The value and the version of the `block_number` node as of the last successful allocation from this replica,
     /// to do the next allocation without reading the node. Protected by `commit_mutex`.
     std::optional<std::pair<Int64, Int32>> cached_block_number;
+    /// While other replicas allocate block numbers as well, the cached value is obsolete most of the time, and a transaction
+    /// that uses it fails and is repeated. So after such a failure the node is read before every allocation until this time:
+    /// a read is cheaper for Keeper than a transaction that fails. Protected by `commit_mutex`.
+    UInt64 read_block_number_before_commit_until_ms = 0;
+    /// The window of the random pause before a transaction that allocates block numbers, while other replicas allocate them as well:
+    /// it grows when a transaction of this replica fails more than once and shrinks when a transaction is committed
+    /// at the first attempt, see `commitWithBlockNumbers`.
+    /// Protected by `commit_mutex`.
+    UInt64 commit_pause_window_ms = 0;
     /// The version of the `replicas/{replica}/last_commit` node, which is written only by this replica. Protected by `commit_mutex`.
     std::optional<Int32> cached_last_commit_version;
 
