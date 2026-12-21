@@ -61,14 +61,16 @@ $CLICKHOUSE_CLIENT -q "
 # It can be done by the query, so the messages of the server are not sent to the client.
 $CLICKHOUSE_CLIENT --send_logs_level fatal -q "SYSTEM SYNC REPLICA r2"
 
-# The second replica registers itself for the part when it has the part of the common set.
+# The second replica registers itself for the part when it has the part of the common set: then two replicas are registered for it
+# (the value of the node of the part has the number of the replicas, and then their names).
+REPLICAS_OF_PART="SELECT extract(value, 'replicas: ([0-9]+)') FROM system.zookeeper WHERE path = '$TABLE_PATH/parts/all' AND name = 'all_0_1_1'"
 for _ in {1..600}; do
-    [ "$($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.zookeeper WHERE path = '$TABLE_PATH/part_replicas/all/all_0_1_1' AND name = 'r2'")" == "1" ] && break
+    [ "$($CLICKHOUSE_CLIENT -q "$REPLICAS_OF_PART")" == "2" ] && break
     sleep 0.1
 done
 
 $CLICKHOUSE_CLIENT -q "
-    SELECT 'registrations', groupArray(name) FROM (SELECT name FROM system.zookeeper WHERE path = '$TABLE_PATH/part_replicas/all/all_0_1_1' ORDER BY name);
+    SELECT 'replicas registered for the part', ($REPLICAS_OF_PART);
     SELECT 'parts', (SELECT groupArray(name) FROM system.parts WHERE database = currentDatabase() AND table = 'r2' AND active),
         (SELECT groupArray(name) FROM system.parts WHERE database = currentDatabase() AND table = 'r3' AND active);
     SELECT 'the replicas have the same data',
