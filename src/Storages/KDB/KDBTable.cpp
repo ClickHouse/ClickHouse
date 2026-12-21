@@ -13,6 +13,7 @@
 #include <base/find_symbols.h>
 #include <base/pathToString.h>
 
+#include <algorithm>
 #include <filesystem>
 
 #include <sys/stat.h>
@@ -473,10 +474,13 @@ void prefetchColumnFiles(const IFiles & files, const String & table_path, const 
 }
 
 TableColumns readSplayedTableColumns(
-    const FilesPtr & files, const String & table_path, const String & root, SymbolDomainCache & domains, const String & column_of_partitions)
+    const FilesPtr & files, const String & table_path, const String & root, SymbolDomainCache & domains, const String & column_of_partitions,
+    const Names * only)
 {
     TableColumns res;
     Names names = readColumnNames(*files, table_path, column_of_partitions);
+    if (only)
+        std::erase_if(names, [&](const String & name) { return std::ranges::find(*only, name) == only->end(); });
     prefetchColumnFiles(*files, table_path, names, {});
     for (const auto & name : names)
     {

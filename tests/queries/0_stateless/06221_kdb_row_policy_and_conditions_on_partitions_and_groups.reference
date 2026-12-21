@@ -1,0 +1,23 @@
+--- Partitions
+20000
+20000
+20000
+20000
+0
+20000	199990000
+10
+0
+--- Groups of p#
+20000
+20000
+20000
+20000
+20000
+20000
+0
+20000	199990000
+10
+0
+--- Without a row policy the conditions are calculated for the values of the groups
+20000	199990000
+20000

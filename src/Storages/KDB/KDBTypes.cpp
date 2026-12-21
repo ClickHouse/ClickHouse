@@ -584,6 +584,10 @@ bool keepsDifferentValues(const DataTypePtr & natural, const DataTypePtr & decla
 
     DataTypePtr from = removeLowCardinalityAndNullable(natural);
     DataTypePtr to = removeLowCardinalityAndNullable(declared);
+    /// `Bool` is the same type as `UInt8` for `equals`, and a number that is read as `Bool` is true or false:
+    /// all its values but zero are one value.
+    if (isBool(to) && !isBool(from))
+        return false;
     /// The other types that keep the order have all values of the type that is read: see `keepsOrder`.
     if (WhichDataType(from).isDateTime64() && WhichDataType(to).isDateTime64())
         return assert_cast<const DataTypeDateTime64 &>(*to).getScale() == assert_cast<const DataTypeDateTime64 &>(*from).getScale();

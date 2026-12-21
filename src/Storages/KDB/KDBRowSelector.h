@@ -52,12 +52,17 @@ class RowSelector
 public:
     /// `filter` has the condition of the query as its first output. `sorting_key` is the columns of the key of the table.
     /// `partition_column` is the name of the column of the partitions, if the table has it: it is not in the files.
+    /// With `calculate_conditions`, the conditions on a column with `p#` are calculated for the values of its groups.
+    /// Without it they are only analysed, as the conditions on the key of a `MergeTree` table are. This is for a query
+    /// with a row policy: its conditions are not calculated for the rows that the policy hides, and a group can have
+    /// only such rows, so a condition that fails for the value of a group would tell that there is such a value.
     RowSelector(
         const ActionsDAG & filter,
         const ColumnsDescription & columns,
         const Names & sorting_key,
         const String & partition_column,
-        const ContextPtr & context);
+        const ContextPtr & context,
+        bool calculate_conditions);
     ~RowSelector();
 
     /// False if the conditions tell nothing about the rows, whatever the files have.
@@ -81,8 +86,10 @@ private:
         String name;
         DataTypePtr type;
         /// For `s#`: nothing, if the conditions do not tell ranges of the values of the column.
+        /// For `p#` as well, if there is no `parted`: it tells the groups by their values.
         std::shared_ptr<const KeyCondition> sorted;
-        /// For `p#`: the conditions that need this column and nothing else.
+        /// For `p#`: the conditions that need this column and nothing else, to calculate them for the values of the groups.
+        /// Nothing, if the conditions are not to be calculated: see `calculate_conditions`.
         ExpressionActionsPtr parted;
     };
 
@@ -96,5 +103,12 @@ private:
 
     VectorWithMemoryTracking<ColumnCondition> column_conditions;
 };
+
+/// The positions of the values of a column that the conditions of `filter` on this column can hold for, in their order.
+/// It is told by the analysis of the conditions (`KeyCondition`), as the partitions of a `MergeTree` table are chosen:
+/// the conditions are not calculated for the values. `values` are what a query reads from the column `name`
+/// of the type `type`. All positions, if the analysis tells nothing.
+VectorWithMemoryTracking<size_t> selectValuesByAnalysis(
+    const ActionsDAG & filter, const String & name, const DataTypePtr & type, const IColumn & values, const ContextPtr & context);
 
 }

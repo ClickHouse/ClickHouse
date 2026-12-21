@@ -1052,10 +1052,39 @@ ColumnPtr replaceNullsWithDefault(const ColumnPtr & column, NullMapView null_map
 }
 
 /// `strings_are_symbols` tells what the strings are, if `from` has strings. A string that is not a symbol is never a null.
+/// True if a column of the type `from` is a column of the type `to` as it is. `Bool` is the same type as `UInt8`
+/// for `equals`, but its values are only true and false: a number is converted to it, and a column of numbers
+/// under the name of `Bool` would have values that are neither.
+bool isSameAsItIs(const DataTypePtr & from, const DataTypePtr & to)
+{
+    if (!from->equals(*to))
+        return false;
+
+    DataTypePtr from_nested = removeLowCardinalityAndNullable(from);
+    DataTypePtr to_nested = removeLowCardinalityAndNullable(to);
+    const auto * from_array = typeid_cast<const DataTypeArray *>(from_nested.get());
+    const auto * to_array = typeid_cast<const DataTypeArray *>(to_nested.get());
+    if (from_array && to_array)
+        return isSameAsItIs(from_array->getNestedType(), to_array->getNestedType());
+    return isBool(from_nested) == isBool(to_nested);
+}
+
 ColumnPtr convertColumnImpl(const ColumnPtr & column, const DataTypePtr & from, const DataTypePtr & to, bool strings_are_symbols)
 {
-    if (from->equals(*to))
+    if (isSameAsItIs(from, to))
         return column;
+
+    /// Bytes that become `Bool`: `castColumn` returns a column as it is if the types are equal for `equals`,
+    /// and these two are. Inside of `Nullable` and of `Array` the bytes get here as well.
+    if (from->equals(*to) && isBool(to))
+    {
+        const auto & bytes = assert_cast<const ColumnUInt8 &>(*column).getData();
+        auto res = ColumnUInt8::create(bytes.size());
+        auto & values = res->getData();
+        for (size_t i = 0; i < bytes.size(); ++i)
+            values[i] = bytes[i] != 0;
+        return res;
+    }
 
     bool can_have_ordinary_nulls = strings_are_symbols || !isString(removeLowCardinality(from));
     if (can_have_ordinary_nulls && (to->isNullable() || to->isLowCardinalityNullable()))
