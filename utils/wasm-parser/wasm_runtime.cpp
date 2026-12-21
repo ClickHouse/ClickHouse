@@ -16,6 +16,7 @@
 #include <Common/logger_useful.h>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/maskURIPassword.h>
 #include <Core/Settings.h>
 #include <Core/SettingsSecrets.h>
 
@@ -162,6 +163,12 @@ bool SensitiveDataMasker::hasSensitiveData(std::string_view) const
 size_t SensitiveDataMasker::wipeSensitiveData(std::string &) const
 {
     return 0;
+}
+
+/// `Common/maskURIPassword.cpp` is not built: the module formats with secrets shown, so no hidden value is collected.
+Strings collectHiddenValues(std::string_view, std::string_view)
+{
+    return {};
 }
 
 /// Logging is not wired up: nothing consumes it in a browser.
@@ -380,8 +387,9 @@ const AccessControl & Context::getAccessControl() const
 ContextPtr ContextData::global_context_instance;
 ContextPtr ContextData::background_context_instance;
 
-/// No timezone database is linked in (see `getTimeZone` above), so nothing validates.
-void SettingFieldTimezone::validateTimezone(const std::string &) {}
+/// No timezone database is linked in (see `getTimeZone` above), so nothing validates, and no alias
+/// of a time zone is resolved to its canonical name: the name stays as it is.
+String SettingFieldTimezone::validatedTimezone(std::string_view tz_str) { return String(tz_str); }
 
 /// `DateLUT` reads the session timezone out of the settings; without a server context it never
 /// gets that far, but the reference still has to resolve.
