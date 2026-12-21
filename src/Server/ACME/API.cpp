@@ -70,14 +70,7 @@ namespace
         LOG_TEST(log, "Requesting URL: {}", url.toString());
 
         std::string result;
-        ReadSettings read_settings;
-        auto reader = std::make_unique<ReadBufferFromWebServer>(
-            url.toString(),
-            Context::getGlobalContextInstance(),
-            DBMS_DEFAULT_BUFFER_SIZE,
-            read_settings,
-            /* use_external_buffer */ false,
-            /* read_until_position */ 0);
+        auto reader = std::make_unique<ReadBufferFromWebServer>(url.toString(), Context::getGlobalContextInstance());
         readStringUntilEOF(result, *reader);
 
         LOG_TEST(log, "Response from URL {}: {}", url.toString(), result);
@@ -250,11 +243,7 @@ std::string API::order(const Domains & domains, OrderCallback callback) const
 
         payload_json_object.set("identifiers", payload_identifiers);
 
-        std::ostringstream payload; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        payload.exceptions(std::ios::failbit);
-        Poco::JSON::Stringifier::stringify(payload_json_object, payload);
-
-        payload_from_domains = payload.str();
+        payload_from_domains = Poco::JSON::Stringifier::stringify(payload_json_object);
     }
 
     auto http_response = std::make_shared<Poco::Net::HTTPResponse>();
