@@ -226,8 +226,8 @@ protected:
     static void appendNamedArgumentIndexes(
         const QueryTreeNodePtr & query_node_table_function, VectorWithMemoryTracking<size_t> & result, const Strings & wrapper_names = {});
 
-    /// The same for the trailing `key = value` arguments only, and only after a named collection (the first argument is an
-    /// identifier): without one, such an argument may be a positional expression, e.g. the `random_seed` of `fuzzJSON`.
+    /// The same, only for the trailing `key = value` arguments after a named collection (an identifier first argument):
+    /// without one, such an argument may be a positional expression, e.g. the `random_seed` of `fuzzJSON`.
     static void appendNamedCollectionOverrideIndexes(const QueryTreeNodePtr & query_node_table_function, VectorWithMemoryTracking<size_t> & result);
 
     /// Like `appendNamedArgumentIndexes`, for a parser that reads every `key = value` argument as a named one, wherever it stands.

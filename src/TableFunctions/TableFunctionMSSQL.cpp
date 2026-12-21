@@ -41,7 +41,7 @@ public:
     std::string getName() const override { return name; }
 
     /// The third argument may be `query('...')`, a query that is sent to SQL Server as it is.
-    /// Such an argument must not be analyzed as an ordinary expression. Nor the overrides of a named collection.
+    /// Such an argument must not be analyzed as an ordinary expression.
     VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr) const override
     {
         VectorWithMemoryTracking<size_t> result = {2};

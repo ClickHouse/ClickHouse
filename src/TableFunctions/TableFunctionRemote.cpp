@@ -105,7 +105,7 @@ ColumnsDescription TableFunctionRemote::getActualTableStructure(ContextPtr conte
 VectorWithMemoryTracking<size_t> TableFunctionRemote::skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr) const
 {
     /// As in `parseRemoteFunctionArguments`, only a `key = value` second argument marks a named collection: the first
-    /// argument can be the name of a cluster, and a positional sharding key a comparison.
+    /// argument can be a cluster name, and a positional sharding key a comparison.
     VectorWithMemoryTracking<size_t> result;
     const auto & arguments = query_node_table_function->as<TableFunctionNode &>().getArguments().getNodes();
     const auto * second_argument = arguments.size() >= 2 ? arguments[1]->as<FunctionNode>() : nullptr;

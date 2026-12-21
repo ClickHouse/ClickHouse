@@ -6663,8 +6663,6 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
     auto & table_function_arguments = table_function_node_typed.getArguments().getNodes();
     size_t table_function_arguments_size = table_function_arguments.size();
 
-    /// An identifier argument is replaced by the constant it is an alias of, else left as it is: a name the table function
-    /// reads itself, such as the name of a named collection.
     auto resolve_identifier_argument = [&](const IdentifierNode & identifier_node) -> QueryTreeNodePtr
     {
         auto resolved = tryResolveIdentifier({identifier_node.getIdentifier(), IdentifierLookupContext::EXPRESSION}, scope,
@@ -6674,8 +6672,7 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         return nullptr;
     };
 
-    /// A table function tells a named collection from a positional call by an identifier in its first argument
-    /// (`ITableFunction::appendNamedCollectionOverrideIndexes`), so it is asked again if that identifier is an alias of a constant.
+    /// A table function detects a named collection by an identifier first argument, so an alias of a constant is resolved first.
     if (table_function_arguments_size > 0 && !std::ranges::contains(skip_analysis_arguments_indexes, size_t{0}))
     {
         if (const auto * first_identifier = table_function_arguments.front()->as<IdentifierNode>())
