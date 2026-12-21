@@ -80,6 +80,8 @@ Enables or disables skipping the repeated occurrences of a field within one row 
 
 When enabled, a field that appears more than once in a row keeps its first value and its other occurrences are skipped, instead of throwing the `Duplicate field found` exception. Schema inference then infers the type of such a field from its first value.
 
+While `input_format_json_ignore_unnecessary_fields` and `input_format_skip_unknown_fields` are enabled (the default), `JSONEachRow` does not check the fields that follow once all columns of a row were read, so a field repeated there is skipped even when this setting is disabled.
+
 Supported formats:
 
 - `JSONEachRow` and the formats that read JSON objects the same way (`JSONStringsEachRow`, `JSONObjectEachRow`, the rows of `JSON`), including the nested fields read with `input_format_import_nested_json`
@@ -675,7 +677,7 @@ Enabled by default.
 )", 0, \
         {"24.4", true, true, "Allow to save JSON strings with bad escape sequences"}) \
     DECLARE(Bool, input_format_json_ignore_unnecessary_fields, true, R"(
-Ignore unnecessary fields and not parse them. Enabling this may not throw exceptions on json strings of invalid format or with duplicated fields
+Ignore unnecessary fields and not parse them. Enabling this may not throw exceptions on json strings of invalid format or with duplicated fields. It has no effect when `input_format_skip_unknown_fields` is disabled.
 )", 0, \
         {"24.4", false, true, "Ignore unnecessary fields and not parse them. Enabling this may not throw exceptions on json strings of invalid format or with duplicated fields"}) \
     DECLARE(Bool, input_format_try_infer_variants, false, R"(
@@ -1555,6 +1557,20 @@ On the server, the file must be inside the `user_files` directory, and a relativ
 
 Since version 26.12, a query that writes the file requires the `WRITE ON FILE` grant and is refused in readonly mode
 (`readonly` above 0, which every HTTP GET request implies), as for `rename_files_after_processing`.
+
+The server also refuses it where the data is read without a user, for example:
+
+- streaming engines (`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`) consuming in the background;
+- the sources of dictionaries;
+- queries replayed by `ON CLUSTER`.
+
+To keep the records a streaming engine cannot parse, remove this setting and set the engine's error handling mode to `stream`:
+
+- `kafka_handle_error_mode` for `Kafka`;
+- `rabbitmq_handle_error_mode` for `RabbitMQ`;
+- `nats_handle_error_mode` for `NATS`;
+- `pulsar_handle_error_mode` for `Pulsar`;
+- `handle_error_mode` for `FileLog`.
 )", 0) \
     DECLARE(GeoJSONUnsupportedGeometryHandling, input_format_geojson_unsupported_geometry_handling, FormatSettings::UnsupportedGeometryHandling::Throw, R"(
 Controls what happens when a valid `GeoJSON` geometry type that cannot be represented in ClickHouse's `Geometry` type (such as `GeometryCollection`) must be stored in the `geometry` column while reading `GeoJSON` input.
