@@ -181,3 +181,16 @@ SELECT count() FROM system.mutations WHERE database = currentDatabase() AND tabl
 SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 'enum_rmt2' AND name = 'x';
 DROP TABLE enum_rmt1 SYNC;
 DROP TABLE enum_rmt2 SYNC;
+
+-- `ADD ENUM VALUES` would build a plain `Nullable(Enum8)` without the `SimpleAggregateFunction` inside `Nullable`.
+SELECT '======= NULLABLE SIMPLEAGGREGATEFUNCTION ===============';
+DROP TABLE IF EXISTS enum_nullable_saf;
+CREATE TABLE enum_nullable_saf (k UInt8, v Nullable(SimpleAggregateFunction(min, Enum8('a' = 1, 'b' = 2))))
+ENGINE = AggregatingMergeTree ORDER BY k;
+ALTER TABLE enum_nullable_saf MODIFY COLUMN v ADD ENUM VALUES ('c' = 3); -- { serverError CANNOT_CONVERT_TYPE }
+ALTER TABLE enum_nullable_saf MODIFY COLUMN v ADD ENUM VALUES ('c' = 3), MODIFY COLUMN v ADD ENUM VALUES ('d' = 4); -- { serverError CANNOT_CONVERT_TYPE }
+SELECT type FROM system.columns WHERE database = currentDatabase() AND table = 'enum_nullable_saf' AND name = 'v';
+-- The full type keeps the wrapper.
+ALTER TABLE enum_nullable_saf MODIFY COLUMN v Nullable(SimpleAggregateFunction(min, Enum8('a' = 1, 'b' = 2, 'c' = 3)));
+SELECT type FROM system.columns WHERE database = currentDatabase() AND table = 'enum_nullable_saf' AND name = 'v';
+DROP TABLE enum_nullable_saf;
