@@ -1,3 +1,4 @@
+#include <Common/StringUtils.h>
 #include <Access/ExternalAuthenticators.h>
 #include <Access/LDAPClient.h>
 #include <Access/SettingsAuthResponseParser.h>
@@ -9,7 +10,6 @@
 #include <Common/typeid_cast.h>
 #include <Interpreters/ClientInfo.h>
 
-#include <boost/algorithm/string/case_conv.hpp>
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <optional>
@@ -45,7 +45,7 @@ void parseLDAPSearchParams(LDAPClient::SearchParams & params, const Poco::Util::
     if (has_scope)
     {
         auto scope = config.getString(prefix + ".scope");
-        boost::algorithm::to_lower(scope);
+        toLowerASCII(scope);
 
         if (scope == "base")           params.scope = LDAPClient::SearchParams::Scope::BASE;
         else if (scope == "one_level") params.scope = LDAPClient::SearchParams::Scope::ONE_LEVEL;
@@ -122,7 +122,7 @@ void parseLDAPServer(LDAPClient::Params & params, const Poco::Util::AbstractConf
     if (has_enable_tls)
     {
         String enable_tls_lc_str = config.getString(ldap_server_config + ".enable_tls");
-        boost::to_lower(enable_tls_lc_str);
+        toLowerASCII(enable_tls_lc_str);
 
         if (enable_tls_lc_str == "starttls")
             params.enable_tls = LDAPClient::Params::TLSEnable::YES_STARTTLS;
@@ -135,7 +135,7 @@ void parseLDAPServer(LDAPClient::Params & params, const Poco::Util::AbstractConf
     if (has_tls_minimum_protocol_version)
     {
         String tls_minimum_protocol_version_lc_str = config.getString(ldap_server_config + ".tls_minimum_protocol_version");
-        boost::to_lower(tls_minimum_protocol_version_lc_str);
+        toLowerASCII(tls_minimum_protocol_version_lc_str);
 
         if (tls_minimum_protocol_version_lc_str == "ssl2")
             params.tls_minimum_protocol_version = LDAPClient::Params::TLSProtocolVersion::SSL2;
@@ -156,7 +156,7 @@ void parseLDAPServer(LDAPClient::Params & params, const Poco::Util::AbstractConf
     if (has_tls_require_cert)
     {
         String tls_require_cert_lc_str = config.getString(ldap_server_config + ".tls_require_cert");
-        boost::to_lower(tls_require_cert_lc_str);
+        toLowerASCII(tls_require_cert_lc_str);
 
         if (tls_require_cert_lc_str == "never")
             params.tls_require_cert = LDAPClient::Params::TLSRequireCert::NEVER;
@@ -219,7 +219,7 @@ void parseKerberosParams(GSSAcceptorContext::Params & params, const Poco::Util::
         if (bracket_pos != std::string::npos)
             key.resize(bracket_pos);
 
-        boost::algorithm::to_lower(key);
+        toLowerASCII(key);
 
         reealm_key_count += (key == "realm");
         principal_keys_count += (key == "principal");
@@ -313,7 +313,7 @@ void ExternalAuthenticators::setConfiguration(const Poco::Util::AbstractConfigur
         if (bracket_pos != std::string::npos)
             key.resize(bracket_pos);
 
-        boost::algorithm::to_lower(key);
+        toLowerASCII(key);
 
         ldap_servers_key_count += (key == "ldap_servers");
         kerberos_keys_count += (key == "kerberos");
@@ -564,10 +564,19 @@ HTTPAuthClientParams ExternalAuthenticators::getHTTPAuthenticationParams(const S
 bool ExternalAuthenticators::checkHTTPBasicCredentials(
     const String & server, const BasicCredentials & credentials, const ClientInfo & client_info, SettingsChanges & settings) const
 {
+    /// The server splits Basic credentials at the first colon (RFC 7617), so it would check a user name
+    /// with a colon as another user.
+    if (credentials.getUserName().contains(':'))
+        return false;
+
     auto params = getHTTPAuthenticationParams(server);
     HTTPBasicAuthClient<SettingsAuthResponseParser> client(params);
 
-    auto [is_ok, settings_from_auth_server] = client.authenticate(credentials.getUserName(), credentials.getPassword(), client_info.http_headers);
+    auto [is_ok, settings_from_auth_server, settings_error]
+        = client.authenticate(credentials.getUserName(), credentials.getPassword(), client_info.http_headers);
+
+    if (settings_error)
+        std::rethrow_exception(settings_error);
 
     if (is_ok)
         std::ranges::move(settings_from_auth_server, std::back_inserter(settings));
