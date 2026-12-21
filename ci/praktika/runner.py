@@ -33,6 +33,7 @@ from .hook_cache import CacheRunnerHooks
 from .hook_html import HtmlRunnerHooks
 from .host_metrics import HostMetricsCollector
 from .info import Info
+from .merge_queue import MergeQueue
 from .native_jobs import _check_and_link_open_issues, _is_praktika_job
 from .result import Result, ResultInfo
 from .runtime import RunConfig
@@ -110,6 +111,26 @@ def _staged_praktika_package_dir() -> str:
 
 def _should_post_commit_status(workflow):
     return workflow.engine != Workflow.Engine.PRAKTIKA
+
+
+def _fails_merge_group(workflow, job, result) -> bool:
+    """Whether the result of this job alone decides that its merge group cannot be merged.
+
+    The verdict belongs to the final job (`_finish_workflow`), and this must never be
+    stricter than it: a group reported as failed is thrown away by the merge queue, and
+    the final job cannot take that back.
+    """
+    if not workflow.enable_merge_ready_status:
+        return False
+    if not result.is_completed() or result.is_ok() or result.is_dropped():
+        return False
+    if job.allow_failure:
+        return False
+    # The final job checks the open issues once more and forgives the failures that
+    # have one by then.
+    if workflow.enable_open_issues_check:
+        return False
+    return True
 
 
 class _TimestampedStream:
@@ -1189,6 +1210,11 @@ class Runner:
         info = Info()
         report_url = info.get_job_report_url(latest=False)
 
+        if not is_final_job:
+            # Before the report is generated, so that an error of the removal gets
+            # into the report.
+            self._remove_merge_queue_culprit(workflow, job, result, report_url)
+
         if _should_post_commit_status(workflow) and (
             workflow.enable_commit_status_on_failure
             and not result.is_ok()
@@ -1205,6 +1231,34 @@ class Runner:
                         "Failed to post GH commit status for the job"
                     )
                     print("ERROR: Failed to post commit status for the job")
+
+        # The merge queue reads the merge-ready status, which the final job posts when
+        # every other job has finished. A merge group is lost with its first failed job,
+        # though, and while the queue does not know it, the pull request stays in the
+        # queue and the groups behind it keep building on top of it. Say so at once.
+        # The final job posts the status again, with all the failed jobs.
+        if (
+            info.is_merge_queue_event
+            and not is_final_job
+            and _should_post_commit_status(workflow)
+            and _fails_merge_group(workflow, job, result)
+        ):
+            print(
+                f"Merge group cannot be merged: [{job.name}] is [{result.status}] - "
+                f"report it without waiting for the other jobs"
+            )
+            if not (
+                GHAuth.auth(workflow, no_strict=True)
+                and GH.post_commit_status(
+                    name=Settings.READY_FOR_MERGE_CUSTOM_STATUS_NAME
+                    or f"Ready For Merge [{workflow.name}]",
+                    status=Result.Status.FAIL,
+                    description=f"Failed: {job.name}",
+                    url="",
+                )
+            ):
+                print("ERROR: failed to set ReadyForMerge status")
+                env.add_workflow_error(ResultInfo.GH_STATUS_ERROR)
 
         # Always run report generation at the end to finalize workflow status with latest job result
         if workflow.enable_report:
@@ -1336,7 +1390,65 @@ class Runner:
         else:
             print("NOTE: Repo state is clean after job")
 
+        if is_final_job:
+            # The last thing the workflow does: it can wait for the group below, and
+            # the statuses, the report and the usage data must not wait with it.
+            self._remove_merge_queue_culprit(
+                workflow,
+                job,
+                result,
+                info.get_report_url(latest=False),
+                wait_s=MergeQueue.BASE_WAIT_S,
+            )
+
         return is_ok
+
+    @staticmethod
+    def _merge_group_failed_jobs(workflow, job, result):
+        """The jobs whose failure fails the merge group: this job, or, in the final
+        job, all the jobs of the workflow."""
+
+        def fails_merge_group(job_config, job_result):
+            return (
+                job_config is not None
+                and not job_config.allow_failure
+                and job_result.is_completed()
+                and not job_result.is_ok()
+                and not job_result.is_dropped()
+            )
+
+        if job.name != Settings.FINISH_WORKFLOW_JOB_NAME:
+            return [job.name] if fails_merge_group(job, result) else []
+        return [
+            r.name
+            for r in Result.from_fs(workflow.name).results
+            if r.name != job.name
+            and fails_merge_group(next(iter(workflow.find_jobs(r.name)), None), r)
+        ]
+
+    def _remove_merge_queue_culprit(self, workflow, job, result, report_url, wait_s=0):
+        """Remove the pull request of a failed merge group from the merge queue if the
+        failure came with it, see `MergeQueue`.
+
+        A failed job looks at the group below at once. The final job looks again, for
+        all the failed jobs, and gives the group below the time to finish them.
+        """
+        if not (
+            workflow.enable_merge_queue_culprit_removal
+            and Info().is_merge_queue_event
+        ):
+            return
+        failed_job_names = self._merge_group_failed_jobs(workflow, job, result)
+        if not failed_job_names:
+            return
+        if not GHAuth.auth(workflow, no_strict=True):
+            error = "Failed to authenticate to GitHub to look at the merge queue"
+            print(f"ERROR: {error}")
+            _Environment.get().add_workflow_error(error)
+            return
+        MergeQueue.try_remove_culprit(
+            workflow.name, failed_job_names, report_url=report_url, wait_s=wait_s
+        )
 
     LOCAL_ENV_FILE = "ci/local.env"
 
