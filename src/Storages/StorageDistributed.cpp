@@ -4,6 +4,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 
+#include <Databases/DatabaseBackup.h>
 #include <Databases/IDatabase.h>
 #include <Databases/LoadingStrictnessLevel.h>
 
@@ -613,7 +614,6 @@ bool isTableExpressionOnOuterJoinNullSide(const QueryTreeNodePtr & node, const Q
     return false;
 }
 
-
 }
 
 /// For destruction of std::unique_ptr of type that is incomplete in class definition.
@@ -735,6 +735,7 @@ StorageDistributed::StorageDistributed(
     if (!relative_data_path.empty())
     {
         storage_policy = getContext()->getStoragePolicy(storage_policy_name_);
+        DatabaseBackup::checkStoragePolicyOwner(*storage_policy, id_);
         data_volume = storage_policy->getVolume(0);
         if (storage_policy->getVolumes().size() > 1)
             LOG_WARNING(log, "Storage policy for Distributed table has multiple volumes. "

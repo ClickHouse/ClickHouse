@@ -3619,6 +3619,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
                     auto lambda_expression_to_resolve = expression_node->clone();
                     auto & lambda_scope = createIdentifierResolveScope(lambda_expression_to_resolve, /*parent_scope=*/&scope);
+                    lambda_scope.sql_udf_calls_not_substituted = true;
                     node_projection_names = resolveLambda(expression_node, lambda_expression_to_resolve, {node}, lambda_scope);
                     auto & lambda_expression_to_resolve_typed = lambda_expression_to_resolve->as<LambdaNode &>();
                     node = lambda_expression_to_resolve_typed.getExpression();
@@ -3645,6 +3646,9 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     {
                         scope.pushExpressionNode(function_to_resolve_untyped);
                         SCOPE_EXIT({ scope.popExpressionNode(); });
+                        const bool previous_sql_udf_calls_not_substituted = scope.sql_udf_calls_not_substituted;
+                        scope.sql_udf_calls_not_substituted = true;
+                        SCOPE_EXIT({ scope.sql_udf_calls_not_substituted = previous_sql_udf_calls_not_substituted; });
                         node_projection_names = resolveFunction(function_to_resolve_untyped, scope);
                     }
                     node = function_to_resolve_untyped;
@@ -4680,6 +4684,7 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                 }
 
                 auto hints = TypoCorrection::collectIdentifierTypoHints(unresolved_identifier, valid_identifiers);
+                hints.append_range(TypoCorrection::collectFunctionCallHints(unresolved_identifier, scope.context));
 
                 /// The caller may accept only a part of the columns the expression is resolved over,
                 /// in which case suggesting any other one sends the user down a dead end: the name
@@ -7896,9 +7901,7 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
     if (view_metadata.sql_security_type == SQLSecurityType::DEFINER || view_metadata.sql_security_type == SQLSecurityType::NONE)
         return;
 
-    /// Do not inline views that read through a table function with stored credentials: the caller's
-    /// `additional_table_filters` would then apply inside the credential-bearing body, and a filter
-    /// keyed by the view itself would be lost when its TableNode disappears.
+    /// Such a body is read without the invoker's filters and custom key, which then apply to the columns of the view.
     if (StorageView::readsTableFunctionWithStoredCredentials(view_metadata))
         return;
 
