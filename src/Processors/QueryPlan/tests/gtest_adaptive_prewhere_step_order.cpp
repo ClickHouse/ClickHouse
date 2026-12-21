@@ -165,7 +165,7 @@ struct Read
     Read(const ActionsDAG & dag, const ActionsDAG::NodeRawConstPtrs & conditions)
     {
         Settings settings;
-        settings.set("adaptive_prewhere_step_order", true);
+        settings.set("parquet_adaptive_prewhere_step_order", true);
         order = AdaptivePrewhereStepOrder::create(prewhereOf(dag, conditions), settings);
         store = &order->getStore();
         planned = order->getPlannedPlan({"a", "b", "c"});
@@ -358,7 +358,7 @@ TEST(AdaptivePrewhereStepOrder, PrewhereWithAnAliasOfAnAndGetsNoStepOrder)
     const auto * c_below = conditions.compare("less", conditions.c, 10);
     const auto * b_above = conditions.compare("greater", conditions.b, 5);
     Settings settings;
-    settings.set("adaptive_prewhere_step_order", true);
+    settings.set("parquet_adaptive_prewhere_step_order", true);
     EXPECT_TRUE(AdaptivePrewhereStepOrder::create(prewhereOf(conditions.dag, {a_and_b_below, c_below, b_above}), settings));
     const auto * cond_ab = &conditions.dag.addAlias(*a_and_b_below, "cond_ab");
     EXPECT_FALSE(AdaptivePrewhereStepOrder::create(prewhereOf(conditions.dag, {cond_ab, c_below, b_above}), settings));

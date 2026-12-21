@@ -68,7 +68,7 @@ public:
     };
     using PlanPtr = std::shared_ptr<const Plan>;
 
-    /// Null if `adaptive_prewhere_step_order` or `allow_reorder_prewhere_conditions` is off, there is no PREWHERE, it doesn't filter,
+    /// Null if `parquet_adaptive_prewhere_step_order` or `allow_reorder_prewhere_conditions` is off, there is no PREWHERE, it doesn't filter,
     /// it holds an alias of an `and`, or it doesn't split into steps.
     static std::shared_ptr<AdaptivePrewhereStepOrder> create(const PrewhereInfoPtr & prewhere_info, const Settings & settings);
 

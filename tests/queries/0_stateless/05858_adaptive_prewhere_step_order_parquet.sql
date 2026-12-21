@@ -44,9 +44,9 @@ INSERT INTO FUNCTION file(currentDatabase() || '_05858/f{_partition_id}.parquet'
 PARTITION BY k SELECT intDiv(number, 32768), number % 100, intHash32(number) % 1000, number * 7 % 1000 FROM numbers(6 * 32768);
 SELECT 'pair';
 SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858/f*.parquet') WHERE a < 90 AND b < 10 AND c != b
-SETTINGS adaptive_prewhere_step_order = 0, log_comment = '05858_off';
+SETTINGS parquet_adaptive_prewhere_step_order = 0, log_comment = '05858_off';
 SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858/f*.parquet') WHERE a < 90 AND b < 10 AND c != b
-SETTINGS adaptive_prewhere_step_order = 1, log_comment = '05858_pair';
+SETTINGS parquet_adaptive_prewhere_step_order = 1, log_comment = '05858_pair';
 
 -- One file of one row group, read as 32 row subgroups: the first 16 measure the planned order.
 INSERT INTO FUNCTION file(currentDatabase() || '_05858_row_subgroups/f.parquet', Parquet, 'a UInt8, b UInt64, c UInt64')
@@ -54,35 +54,35 @@ SELECT number % 100, intHash32(number) % 1000, number * 7 % 1000 FROM numbers(8 
 SETTINGS output_format_parquet_row_group_size = 262144;
 SELECT 'row_subgroups';
 SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858_row_subgroups/f.parquet') WHERE a < 90 AND b < 10 AND c != b
-SETTINGS adaptive_prewhere_step_order = 0, input_format_parquet_max_block_size = 8192;
+SETTINGS parquet_adaptive_prewhere_step_order = 0, input_format_parquet_max_block_size = 8192;
 SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858_row_subgroups/f.parquet') WHERE a < 90 AND b < 10 AND c != b
-SETTINGS adaptive_prewhere_step_order = 1, input_format_parquet_max_block_size = 8192, log_comment = '05858_row_subgroups';
+SETTINGS parquet_adaptive_prewhere_step_order = 1, input_format_parquet_max_block_size = 8192, log_comment = '05858_row_subgroups';
 
 SELECT 'written';
 SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858/f*.parquet') PREWHERE a < 90 AND b < 10 WHERE c != b
-SETTINGS adaptive_prewhere_step_order = 1, log_comment = '05858_written';
+SETTINGS parquet_adaptive_prewhere_step_order = 1, log_comment = '05858_written';
 SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858/f*.parquet') PREWHERE a < 90 AND b < 10 WHERE c != b
-SETTINGS adaptive_prewhere_step_order = 1, allow_reorder_prewhere_conditions = 0, log_comment = '05858_written_kept';
+SETTINGS parquet_adaptive_prewhere_step_order = 1, allow_reorder_prewhere_conditions = 0, log_comment = '05858_written_kept';
 
 SELECT 'same_columns';
 SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858/f*.parquet') PREWHERE a < 90 AND b < 10 AND a >= 5
-SETTINGS adaptive_prewhere_step_order = 0;
+SETTINGS parquet_adaptive_prewhere_step_order = 0;
 SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858/f*.parquet') PREWHERE a < 90 AND b < 10 AND a >= 5
-SETTINGS adaptive_prewhere_step_order = 1, log_comment = '05858_same_columns';
+SETTINGS parquet_adaptive_prewhere_step_order = 1, log_comment = '05858_same_columns';
 
 -- `a` is Nullable, so the PREWHERE's result is Nullable too.
 INSERT INTO FUNCTION file(currentDatabase() || '_05858_nullable/f{_partition_id}.parquet', Parquet, 'k UInt8, a Nullable(UInt8), b UInt64')
 PARTITION BY k SELECT intDiv(number, 32768), number % 100, intHash32(number) % 1000 FROM numbers(6 * 32768);
 SELECT 'nullable';
 SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858_nullable/f*.parquet') WHERE a < 90 AND b < 10
-SETTINGS adaptive_prewhere_step_order = 1, log_comment = '05858_nullable';
+SETTINGS parquet_adaptive_prewhere_step_order = 1, log_comment = '05858_nullable';
 
 -- The six files at once, each as 8 row subgroups: the row subgroups of a trial are read while those of the other files choose.
 SELECT 'threads';
 SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858/f*.parquet') WHERE a < 90 AND b < 10 AND c != b
-SETTINGS adaptive_prewhere_step_order = 0, max_threads = 8, input_format_parquet_max_block_size = 4096;
+SETTINGS parquet_adaptive_prewhere_step_order = 0, max_threads = 8, input_format_parquet_max_block_size = 4096;
 SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858/f*.parquet') WHERE a < 90 AND b < 10 AND c != b
-SETTINGS adaptive_prewhere_step_order = 1, max_threads = 8, input_format_parquet_max_block_size = 4096, log_comment = '05858_threads';
+SETTINGS parquet_adaptive_prewhere_step_order = 1, max_threads = 8, input_format_parquet_max_block_size = 4096, log_comment = '05858_threads';
 
 -- `addDays(s, 1)` throws on the rows `s != 'bad'` removes. The three conditions ahead of it move.
 INSERT INTO FUNCTION file(currentDatabase() || '_05858_throw_last/f{_partition_id}.parquet', Parquet, 'k UInt8, s String, a UInt8, c UInt64')
@@ -91,17 +91,17 @@ PARTITION BY k SELECT intDiv(number, 32768), if(number % 101 = 0, 'bad', toStrin
 SELECT 'throw_last';
 SELECT count() FROM file(currentDatabase() || '_05858_throw_last/f*.parquet')
 PREWHERE s != 'bad' AND a < 80 AND c < 10 AND addDays(s, 1) > '2020-02-01'
-SETTINGS adaptive_prewhere_step_order = 0;
+SETTINGS parquet_adaptive_prewhere_step_order = 0;
 SELECT count() FROM file(currentDatabase() || '_05858_throw_last/f*.parquet')
 PREWHERE s != 'bad' AND a < 80 AND c < 10 AND addDays(s, 1) > '2020-02-01'
-SETTINGS adaptive_prewhere_step_order = 1, log_comment = '05858_throw_last';
+SETTINGS parquet_adaptive_prewhere_step_order = 1, log_comment = '05858_throw_last';
 
 -- Files store `b` as String and the query reads it as UInt64: the cast fails on the rows `a < 90` removes.
 INSERT INTO FUNCTION file(currentDatabase() || '_05858_cast/f{_partition_id}.parquet', Parquet, 'k UInt8, a UInt8, b String')
 PARTITION BY k SELECT intDiv(number, 32768), number % 100 AS a, if(a >= 90, 'x', toString(intHash32(number) % 1000)) FROM numbers(6 * 32768);
 SELECT 'cast';
 SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858_cast/f*.parquet', Parquet, 'a UInt8, b UInt64') WHERE a < 90 AND b < 10
-SETTINGS adaptive_prewhere_step_order = 1, log_comment = '05858_cast';
+SETTINGS parquet_adaptive_prewhere_step_order = 1, log_comment = '05858_cast';
 
 -- Files store `b` as Nullable, read as UInt64 with `input_format_null_as_default = 0`: a NULL throws, and the rows `a < 90`
 -- removes hold the NULLs.
@@ -109,14 +109,14 @@ INSERT INTO FUNCTION file(currentDatabase() || '_05858_null/f{_partition_id}.par
 PARTITION BY k SELECT intDiv(number, 32768), number % 100 AS a, if(a >= 90, NULL, intHash32(number) % 1000) FROM numbers(6 * 32768);
 SELECT 'null';
 SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858_null/f*.parquet', Parquet, 'a UInt8, b UInt64') WHERE a < 90 AND b < 10
-SETTINGS input_format_null_as_default = 0, adaptive_prewhere_step_order = 1, log_comment = '05858_null';
+SETTINGS input_format_null_as_default = 0, parquet_adaptive_prewhere_step_order = 1, log_comment = '05858_null';
 
 -- The first step computes `a + 1` and passes it to the last. `same_columns`, which shares no such column, moves on the same files.
 SELECT 'intermediate';
 SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858/f*.parquet') PREWHERE a + 1 < 91 AND b < 10 AND a + 1 >= 6
-SETTINGS adaptive_prewhere_step_order = 0;
+SETTINGS parquet_adaptive_prewhere_step_order = 0;
 SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858/f*.parquet') PREWHERE a + 1 < 91 AND b < 10 AND a + 1 >= 6
-SETTINGS adaptive_prewhere_step_order = 1, log_comment = '05858_intermediate';
+SETTINGS parquet_adaptive_prewhere_step_order = 1, log_comment = '05858_intermediate';
 
 -- Two join runtime filters: the weak one on `a` is planned first, the selective one on `b` second.
 CREATE TABLE build_a (k UInt32) ENGINE = MergeTree ORDER BY k;
@@ -135,7 +135,7 @@ PARTITION BY k SELECT intDiv(number, 32768), number % 1000, intHash32(number) % 
 SELECT 'rf';
 SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858_rf/f*.parquet') AS p
 JOIN build_a AS w ON p.a = w.k JOIN build_b AS s ON p.b = s.k
-SETTINGS adaptive_prewhere_step_order = 1, log_comment = '05858_rf';
+SETTINGS parquet_adaptive_prewhere_step_order = 1, log_comment = '05858_rf';
 
 -- Files store `b` as UInt32 and the query reads it as UInt64: a cast that can't fail.
 INSERT INTO FUNCTION file(currentDatabase() || '_05858_rf_safe_cast/f{_partition_id}.parquet', Parquet, 'k UInt8, a UInt32, b UInt32')
@@ -143,7 +143,7 @@ PARTITION BY k SELECT intDiv(number, 32768), number % 1000, intHash32(number) % 
 SELECT 'rf_safe_cast';
 SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858_rf_safe_cast/f*.parquet', Parquet, 'a UInt32, b UInt64') AS p
 JOIN build_a AS w ON p.a = w.k JOIN build_b AS s ON p.b = s.k
-SETTINGS adaptive_prewhere_step_order = 1, log_comment = '05858_rf_safe_cast';
+SETTINGS parquet_adaptive_prewhere_step_order = 1, log_comment = '05858_rf_safe_cast';
 
 -- Files store `b` as String and the query reads it as UInt64: the cast fails on the rows the filter on `a` removes.
 INSERT INTO FUNCTION file(currentDatabase() || '_05858_rf_cast/f{_partition_id}.parquet', Parquet, 'k UInt8, a UInt32, b String')
@@ -151,7 +151,7 @@ PARTITION BY k SELECT intDiv(number, 32768), number % 1000 AS a, if(a >= 500, 'x
 SELECT 'rf_cast';
 SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858_rf_cast/f*.parquet', Parquet, 'a UInt32, b UInt64') AS p
 JOIN build_a AS w ON p.a = w.k JOIN build_b AS s ON p.b = s.k
-SETTINGS adaptive_prewhere_step_order = 1, log_comment = '05858_rf_cast';
+SETTINGS parquet_adaptive_prewhere_step_order = 1, log_comment = '05858_rf_cast';
 
 -- Files don't store `b`: the reader fills it with 0, which `build_b_nonzero` doesn't hold, so the filter on `b` rejects every row.
 CREATE TABLE build_b_nonzero (k UInt64) ENGINE = MergeTree ORDER BY k;
@@ -161,7 +161,7 @@ PARTITION BY k SELECT intDiv(number, 32768), number % 1000 FROM numbers(6 * 3276
 SELECT 'rf_missing';
 SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858_rf_missing/f*.parquet', Parquet, 'a UInt32, b UInt64') AS p
 JOIN build_a AS w ON p.a = w.k JOIN build_b_nonzero AS s ON p.b = s.k
-SETTINGS adaptive_prewhere_step_order = 1, log_comment = '05858_rf_missing';
+SETTINGS parquet_adaptive_prewhere_step_order = 1, log_comment = '05858_rf_missing';
 
 -- A variant column read as JSON: decoding throws on the values that are not objects, which `a < 90` removes. The filter on `v`
 -- passes 1%.
@@ -171,7 +171,7 @@ PARTITION BY k SELECT intDiv(number, 32768), number % 100 AS a,
 SELECT 'variant';
 SELECT count() FROM file(currentDatabase() || '_05858_variant/f*.parquet', Parquet, 'a UInt8, v JSON') AS l
 JOIN (SELECT '{"x":1}'::JSON AS v) AS r ON l.v = r.v WHERE l.a < 90
-SETTINGS adaptive_prewhere_step_order = 1, log_comment = '05858_variant';
+SETTINGS parquet_adaptive_prewhere_step_order = 1, log_comment = '05858_variant';
 
 SYSTEM FLUSH LOGS query_log;
 SELECT 'reordered files';

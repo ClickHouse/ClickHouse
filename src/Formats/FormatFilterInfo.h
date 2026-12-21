@@ -347,7 +347,7 @@ public:
 
     /// The step order shared by the formats that share this struct, or that of the struct given to
     /// `sharePrewhereStepOrder`, see `AdaptivePrewhereStepOrder`. Null if the context has expired or `create`
-    /// makes none, as when `adaptive_prewhere_step_order` is off. Only Parquet uses it.
+    /// makes none, as when `parquet_adaptive_prewhere_step_order` is off. Only Parquet uses it.
     std::shared_ptr<AdaptivePrewhereStepOrder> getPrewhereStepOrder();
 
     /// Makes this struct, a copy of `other` with the same `prewhere_info`, return the step order of `other`.

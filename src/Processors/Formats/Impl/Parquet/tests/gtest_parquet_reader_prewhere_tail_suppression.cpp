@@ -146,11 +146,11 @@ PrewhereInfoPtr twoConditions()
     return prewhere_info;
 }
 
-/// A context with `adaptive_prewhere_step_order` on.
+/// A context with `parquet_adaptive_prewhere_step_order` on.
 ContextPtr contextWithAdaptiveStepOrder()
 {
     auto context = Context::createCopy(getContext().context);
-    context->setSetting("adaptive_prewhere_step_order", true);
+    context->setSetting("parquet_adaptive_prewhere_step_order", true);
     return context;
 }
 

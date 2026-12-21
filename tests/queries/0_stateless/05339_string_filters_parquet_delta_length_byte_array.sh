@@ -42,7 +42,7 @@ for query in \
     "PREWHERE s LIKE '%needle%'" \
     "PREWHERE id % 3 = 0 AND s LIKE '%needle%'" \
     "PREWHERE id % 3 = 0 AND s LIKE '%needle%' SETTINGS input_format_parquet_max_block_size = 1000"; do
-    $CLICKHOUSE_LOCAL --apply_string_filters_during_scan=1 --adaptive_prewhere_step_order=0 --print-profile-events --profile-events-delay-ms=-1 \
+    $CLICKHOUSE_LOCAL --apply_string_filters_during_scan=1 --parquet_adaptive_prewhere_step_order=0 --print-profile-events --profile-events-delay-ms=-1 \
         -q "SELECT count() FROM file('$DATA_FILE', Parquet) $query" 2>&1 >/dev/null \
         | grep -oE 'StringValueFilterValues(Checked|Replaced): [0-9]+'
 done

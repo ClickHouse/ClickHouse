@@ -19,7 +19,7 @@ namespace DB
 
 namespace Setting
 {
-    extern const SettingsBool adaptive_prewhere_step_order;
+    extern const SettingsBool parquet_adaptive_prewhere_step_order;
     extern const SettingsBool allow_reorder_prewhere_conditions;
 }
 
@@ -177,7 +177,7 @@ AdaptivePrewhereStepOrder::PlanPtr AdaptivePrewhereStepOrder::makePlan(PrewhereE
 std::shared_ptr<AdaptivePrewhereStepOrder>
 AdaptivePrewhereStepOrder::create(const PrewhereInfoPtr & prewhere_info, const Settings & settings)
 {
-    if (!settings[Setting::adaptive_prewhere_step_order] || !settings[Setting::allow_reorder_prewhere_conditions])
+    if (!settings[Setting::parquet_adaptive_prewhere_step_order] || !settings[Setting::allow_reorder_prewhere_conditions])
         return nullptr;
     /// Split the way `Parquet::Reader::addSteps` does: only a PREWHERE that filters, on a copy.
     if (!prewhere_info || !prewhere_info->need_filter)
