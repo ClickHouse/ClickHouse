@@ -152,7 +152,11 @@ void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & setti
             print_identifier(getDatabase());
         }
 
-        if (with_tables)
+        /// This function also formats `SYSTEM DROP REPLICA` and `SYSTEM DROP CATALOG REPLICA`, but the parser
+        /// accepts `WITH TABLES` only for `SYSTEM DROP DATABASE REPLICA` (in each of its forms), and only
+        /// `DropReplicaCommands::dropDatabaseReplica` reads the flag. Printing it for the other two queries
+        /// would produce a text that cannot be parsed back and that promises more than the query does.
+        if (with_tables && type == Type::DROP_DATABASE_REPLICA)
             print_keyword(" WITH TABLES");
     };
 
@@ -971,6 +975,13 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
             "'is_drop_whole_replica' cannot be combined with a database, table, or ZooKeeper-path target "
             "during AST JSON deserialization");
     with_tables = r.getBool("with_tables");
+    /// The parser sets `with_tables` only for `SYSTEM DROP DATABASE REPLICA`, and only
+    /// `DropReplicaCommands::dropDatabaseReplica` reads it. For any other query type `formatImpl`
+    /// does not print it and nothing executes it, so a `clickhouse_json` payload carrying it there
+    /// asks for something that will not happen. Reject the parser-impossible combination.
+    if (with_tables && type != Type::DROP_DATABASE_REPLICA)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "'with_tables' is only allowed for `SYSTEM DROP DATABASE REPLICA` during AST JSON deserialization");
     storage_policy = r.getString("storage_policy");
     volume = r.getString("volume");
     disk = r.getString("disk");
