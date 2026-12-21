@@ -211,6 +211,7 @@ done
 RF_ROOT="${USER_FILES_PATH}/${PREFIX}_rf"
 rm -rf "${RF_ROOT}"
 ${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --use_iceberg_metadata_files_cache=0 --max_insert_threads=1 --query "
+    DROP TABLE IF EXISTS rf_nan, rf_finite, rf_dim;
     CREATE TABLE rf_nan (x Float64) ENGINE = IcebergLocal('${RF_ROOT}/nan/', 'Parquet')
     SETTINGS allow_experimental_iceberg_compaction = 0;
     INSERT INTO rf_nan SELECT arrayJoin([0., 0., nan]);
@@ -244,7 +245,8 @@ ${CLICKHOUSE_CLIENT} --query "
     WHERE current_database = currentDatabase() AND type = 'QueryFinish'
         AND startsWith(log_comment, '${CLICKHOUSE_DATABASE}_rf_')
     ORDER BY log_comment
-    SETTINGS enable_parallel_replicas = 0"
+    SETTINGS enable_parallel_replicas = 0;
+    DROP TABLE rf_nan, rf_finite, rf_dim;"
 rm -rf "${RF_ROOT}"
 
 # rows_read is the pruning oracle: a pruned row group or page is never read, so a file that is
