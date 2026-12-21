@@ -3729,9 +3729,8 @@ template <typename LeftColumnType, typename A, typename B>
                     || (!(is_signed_v<T0> && is_signed_v<T1>) && !(sizeof(T0) == sizeof(T1) && is_signed_v<T1>)));
 
             /// `positiveModulo` additionally branches on the sign of the original divisor type when
-            /// adjusting a negative remainder (and throws for the minimal signed divisor value), so
-            /// it is only pruned for a strictly narrower unsigned divisor, where the adjustment
-            /// arithmetic provably coincides.
+            /// adjusting a negative remainder, so it is only pruned for a strictly narrower unsigned
+            /// divisor, where the adjustment arithmetic provably coincides.
             constexpr bool op_is_prunable_positive_modulo = (IsOperation<Op>::positive_modulo || IsOperation<Op>::positive_modulo_or_null)
                 && is_integer<T0> && is_integer<T1> && sizeof(T0) > sizeof(T1) && is_unsigned_v<T1>;
 

@@ -47,13 +47,11 @@
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
 #include <Common/setThreadName.h>
-#include <Common/threadPoolCallbackRunner.h>
 
 #include <boost/algorithm/string/join.hpp>
 #include <boost/range/adaptor/map.hpp>
 #include <Poco/String.h>
 
-#include <future>
 #include <ranges>
 
 #include <boost/algorithm/string.hpp>
@@ -313,28 +311,15 @@ void RestorerFromBackup::setStage(const String & new_stage, const String & messa
 
 void RestorerFromBackup::schedule(std::function<void()> && task_, ThreadName thread_name_)
 {
-    if (exception_caught)
-        return;
-
-    checkIsQueryCancelled();
-
-    auto future = scheduleFromThreadPoolUnsafe<void>(
+    BackupMetadataFinder::schedule(
         [this, task = std::move(task_)]() mutable
         {
-            if (exception_caught)
-                return;
-            checkIsQueryCancelled();
-
             std::move(task)();
 
             if (after_task_callback)
                 after_task_callback();
         },
-        thread_pool,
         thread_name_);
-
-    std::lock_guard lock{mutex};
-    futures.push_back(std::move(future));
 }
 
 void RestorerFromBackup::findDatabasesAndTablesInBackup()
@@ -1531,6 +1516,9 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
                     existing_table_def->formatForErrorMessage(),
                     table_def_from_backup->formatForErrorMessage());
             }
+
+            std::lock_guard lock{mutex};
+            tables_with_same_definition.insert(storage.get());
         }
     }
     catch (Exception & e)
@@ -1538,6 +1526,12 @@ void RestorerFromBackup::checkTable(const QualifiedTableName & table_name)
         e.addMessage("While checking {}", tableNameWithTypeToString(table_name.database, table_name.table, false));
         throw;
     }
+}
+
+bool RestorerFromBackup::isTableDefinitionSameAsInBackup(const IStorage & storage) const
+{
+    std::lock_guard lock{mutex};
+    return tables_with_same_definition.contains(&storage);
 }
 
 void RestorerFromBackup::insertDataToTables()
