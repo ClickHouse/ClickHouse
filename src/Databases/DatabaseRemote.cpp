@@ -21,6 +21,7 @@
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDistributed.h>
+#include <Storages/Distributed/parseRemoteFunctionArguments.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/getStructureOfRemoteTable.h>
 #include <Common/NetException.h>
@@ -786,7 +787,7 @@ StoragePtr DatabaseRemote::fetchTable(
         /* is_fresh_definition = */ false,
         table_cluster,
         /* remote_table_function_ptr_ = */ nullptr,
-        /* is_remote_function_ = */ true,
+        /* is_remote_function_ = */ hasOwnCredentials(),
         /* is_remote_database_proxy_ = */ true);
 }
 
@@ -1028,12 +1029,11 @@ ASTPtr DatabaseRemote::getCreateTableQueryImpl(const String & table_name, Contex
                 /// replayed. Emit the positional form instead, carrying the stored credentials
                 /// explicitly; the password is masked by the usual secret hiding of
                 /// `SHOW CREATE TABLE`, exactly as in a positional definition.
-                engine_arguments = {
-                    make_intrusive<ASTLiteral>(effective_addresses),
-                    make_intrusive<ASTLiteral>(remote_database),
-                    make_intrusive<ASTLiteral>(table_name),
-                    make_intrusive<ASTLiteral>(username),
-                    make_intrusive<ASTLiteral>(String(password))};
+                auto remote_table_arguments = formatRemoteTableArguments(remote_database, table_name);
+                engine_arguments = {make_intrusive<ASTLiteral>(effective_addresses)};
+                engine_arguments.insert(engine_arguments.end(), remote_table_arguments.begin(), remote_table_arguments.end());
+                engine_arguments.push_back(make_intrusive<ASTLiteral>(username));
+                engine_arguments.push_back(make_intrusive<ASTLiteral>(String(password)));
                 if (has_implicit_sharding_key)
                     engine_arguments.push_back(makeASTFunction("rand"));
             }
@@ -1049,10 +1049,13 @@ ASTPtr DatabaseRemote::getCreateTableQueryImpl(const String & table_name, Contex
         }
         else
         {
-            /// Positional arguments: `addresses, remote_db[, user[, password]]` -> insert the table name at index 2.
+            /// Positional arguments: `addresses, remote_db[, user[, password]]` -> replace `remote_db` with the remote
+            /// table, which is `remote_db, table`, or one `` `remote_db`.`table` `` argument for a database name with a dot.
             if (!effective_addresses.empty())
                 engine_arguments[0] = make_intrusive<ASTLiteral>(effective_addresses);
-            engine_arguments.insert(engine_arguments.begin() + 2, make_intrusive<ASTLiteral>(table_name));
+            auto remote_table_arguments = formatRemoteTableArguments(remote_database, table_name);
+            engine_arguments.erase(engine_arguments.begin() + 1);
+            engine_arguments.insert(engine_arguments.begin() + 1, remote_table_arguments.begin(), remote_table_arguments.end());
             if (has_implicit_sharding_key)
                 engine_arguments.push_back(makeASTFunction("rand"));
         }
@@ -1313,9 +1316,13 @@ void registerDatabaseRemote(DatabaseFactory & factory)
     const String common_description = R"DOCS_MD(
 The `Remote` and `RemoteSecure` database engines provide real-time access to the tables of a database on a remote ClickHouse server over the native TCP protocol. They are the ClickHouse-to-ClickHouse counterparts of the [`MySQL`](/reference/engines/database-engines/mysql) and [`PostgreSQL`](/reference/engines/database-engines/postgresql) database engines.
 
-The list of tables and their structure are fetched from the remote server on demand (using `SHOW TABLES` and `DESCRIBE TABLE` under the hood), so the database always reflects the current state of the remote server. Each table is exposed as a [`Distributed`](/reference/engines/table-engines/special/distributed) storage over an ad-hoc cluster built from the supplied addresses, which forwards `SELECT` and `INSERT` queries to the remote server.
+The list of tables and their structure are fetched from the remote server on demand (using `SHOW TABLES` and `DESCRIBE TABLE` under the hood), so the database always reflects the current state of the remote server. Each table is exposed as a [`Distributed`](/reference/engines/table-engines/special/distributed) storage over an ad-hoc cluster built from the supplied addresses, which forwards read (`SELECT`) and write (`INSERT`) queries to the remote server.
+
+A single `CREATE DATABASE ... ENGINE = Remote(...)` (or `RemoteSecure(...)`) statement exposes the tables of a whole remote database on demand, without a `CREATE TABLE` per table. To expose a single remote table as a persistent local table instead, use the [`Remote` and `RemoteSecure` table engines](/reference/engines/table-engines/special/remote).
 
 This is handy for federating several ClickHouse clusters or for plugging a larger ClickHouse cluster into `clickhouse-local` or a smaller cluster.
+
+The `Remote` and `RemoteSecure` database engines are available from ClickHouse 26.8. In ClickHouse Cloud, use `RemoteSecure` to reach another service over its secure native endpoint; the plaintext `Remote` engine is not usable against a ClickHouse Cloud service, which exposes only a secure native endpoint.
 
 To access a cluster defined in the server configuration by its name instead of by explicit addresses, use the [`Cluster`](/reference/engines/database-engines/cluster) database engine.
 
@@ -1355,16 +1362,18 @@ The addresses and credentials are stored in the database definition, so the pass
 
 When the address expression describes several shards, each proxy table reads from all of them, but the metadata — the list of the tables and their structure — is taken from an arbitrary shard (a local one is preferred), just like the [`remote`](/reference/functions/table-functions/remote) table function does, so that a listing costs a single query instead of one per shard. The shards of a cluster are therefore expected to serve the same set of tables; a table that only some of them have is served by a proxy whose queries then fail on the shards that do not have it. An `INSERT` into a table of a multi-shard database sends each row to a random shard (the proxy `Distributed` tables carry an implicit `rand()` sharding key); to pin the shard for a query, set [`insert_shard_id`](/reference/settings/session-settings/insert#insert_shard_id). The implicit key only distributes the inserted rows: for reading, the table behaves like a `Distributed` table without a sharding key (in particular, [`optimize_skip_unused_shards`](/reference/settings/session-settings/optimize-skip#optimize_skip_unused_shards) and [`force_optimize_skip_unused_shards`](/reference/settings/session-settings/force-optimize#force_optimize_skip_unused_shards) do not treat it as a shard-pruning key). `SHOW CREATE TABLE` includes the key in the emitted `Remote(...)` table definition, so a table recreated from it accepts multi-shard `INSERT` queries as well.
 
-Named collections are supported as well:
+Named collections are the recommended way to supply the connection parameters. The collection holds `host`, `port`, `database`, `user` and `password`:
 
 ```sql
 CREATE DATABASE remote_db
 ENGINE = Remote(my_named_collection, database = 'default');
 ```
 
+The collection parser rejects table-specific keys such as `table` and `sharding_key`, so the same collection can be shared with the [`Remote` and `RemoteSecure` table engines](/reference/engines/table-engines/special/remote), which take `table` (and an optional `sharding_key`) in the engine definition — see [Example of using named collections with the Remote/RemoteSecure table engines](/concepts/features/configuration/server-config/named-collections#example-of-using-named-collections-with-the-remoteremotesecure-table-engines).
+
 ## Notes {#notes}
 
-- The engine is a read-through view of the remote server: `CREATE TABLE`, `DROP TABLE`, `ALTER` and similar DDL statements against the `Remote` database are not supported. Manage the schema on the remote server directly.
+- The engine is a read-through view of the remote server: like a `Distributed` table, it forwards only `SELECT` and `INSERT`. Data mutations (`ALTER ... UPDATE`/`DELETE`, lightweight `DELETE`) and DDL (`CREATE TABLE`, `DROP TABLE`, `ALTER`, and similar) against the `Remote` database are not supported. Manage the schema and run mutations on the remote server directly.
 - Access rights are enforced on the remote server for the configured remote user, and locally by the usual privileges on the database and its tables.
 - A table of a local shard that the user is not allowed to see is reported as missing rather than as forbidden, so a `Remote` database cannot be used to probe the table names of a local database the user has no privileges on. This applies to listing (`SHOW TABLES`, `EXISTS TABLE`) as well as to resolution (`DESCRIBE TABLE`, `SHOW CREATE TABLE`, `SELECT`), and such a table is not served through the remote replicas of its shard either: the fallback described above engages only when the local replica genuinely does not have the table.
 - Listing the tables of a database that exists on the local replica of a shard also includes the tables that only the remote replicas of that shard have, so that `SHOW TABLES` and `system.tables` agree with `EXISTS TABLE`, `DESCRIBE TABLE` and `SELECT`, which fall back to those replicas. When none of the remote replicas answers, the list of the local replica is returned as it is, because it is already the answer of an available replica.
