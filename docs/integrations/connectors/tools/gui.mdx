@@ -595,6 +595,21 @@ Features:
 
 </Accordion>
 
+<Accordion title="QoreDB">
+
+[QoreDB](https://github.com/QoreDB/QoreDB) is an open-core desktop database client built with Rust and Tauri, with native ClickHouse support.
+
+Features:
+
+- Connects over the HTTP (8123) and HTTPS (8443) interfaces.
+- SQL editor with syntax highlighting, autocompletion and a virtualized result grid.
+- Classifies statements before execution and asks for confirmation before destructive queries on production connections.
+- Cancels running queries with `KILL QUERY`.
+- Read-only mode per connection.
+- Runs on macOS, Windows and Linux. The core is licensed under Apache 2.0.
+
+</Accordion>
+
 ## Commercial {#commercial}
 
 <Accordion title="ADQM Notebook">
@@ -824,5 +839,22 @@ Features:
 - MCP server and plugin for coding agents such as Claude Code, Codex, and Cursor, with read-only reads and production changes staged for review.
 
 A free 7-day trial is available, followed by a one-time license.
+
+</Accordion>
+
+<Accordion title="Termalin">
+
+[Termalin](https://termal.in/database-client/) is an SSH client for Windows, macOS, and Linux with a built-in database client; ClickHouse is one of the thirteen engines it supports, alongside PostgreSQL, MySQL, MongoDB, Redis, and others.
+
+Features:
+
+- Connects over the HTTP interface (port `8123` by default), with HTTPS when TLS is required.
+- Lists databases, tables with their engine and row count from `system.tables`, and columns from `system.columns`.
+- SQL editor with results in a grid.
+- Pre-1.0 software (version 0.1.x).
+- A ClickHouse server bound to localhost on a remote machine is reached through an SSH tunnel that the app opens itself, or through Termalin's Connector agent with no inbound port.
+- Optional MCP server for AI assistants such as Claude Code, Codex, and Cursor. By default their queries run with `readonly=2`, and only `SELECT`, `WITH`, `SHOW`, `DESCRIBE`, `EXISTS`, and `EXPLAIN` statements are passed; writes are possible only where the owner has given the assistant full access to that server.
+
+The desktop app, database client included, is free. Opening the same connections in a browser through Termalin's web cabinet needs a paid plan.
 
 </Accordion>

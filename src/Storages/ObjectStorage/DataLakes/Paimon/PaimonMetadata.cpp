@@ -492,9 +492,10 @@ void PaimonMetadata::update(const ContextPtr & /*local_context*/)
         return;
     }
 
-    /// 2. Quick check if update is needed
+    /// 2. Quick check if update is needed. A rollback makes the writer reuse snapshot ids, so the
+    /// ids alone do not tell two snapshots apart.
     auto old_state = getCurrentState();
-    if (old_state && *old_state == *new_state)
+    if (old_state && *old_state == *new_state && getSnapshotIdentity(*old_state) == getSnapshotIdentity(*new_state))
     {
         LOG_TRACE(log, "Paimon table state unchanged, snapshot_id={}", new_state->snapshot_id);
         return;
@@ -518,10 +519,21 @@ void PaimonMetadata::update(const ContextPtr & /*local_context*/)
 NamesAndTypesList PaimonMetadata::getTableSchema(ContextPtr /*local_context*/) const
 {
     auto state = getCurrentState();
-    if (!state)
-        return {};
+    Int64 schema_id = 0;
+    if (state)
+    {
+        schema_id = state->schema_id;
+    }
+    else
+    {
+        /// A table without snapshots is empty, but its columns are still in the latest schema file.
+        const auto latest_schema_info = table_client->getLatestTableSchemaInfo();
+        schema_id = latest_schema_info.first;
+        if (!persistent_components.schema_processor->hasSchema(schema_id))
+            persistent_components.schema_processor->addSchema(table_client->getTableSchemaJSON(latest_schema_info));
+    }
 
-    auto schema = persistent_components.schema_processor->getClickHouseSchema(state->schema_id);
+    auto schema = persistent_components.schema_processor->getClickHouseSchema(schema_id);
     return schema ? *schema : NamesAndTypesList{};
 }
 

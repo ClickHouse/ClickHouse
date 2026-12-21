@@ -3,6 +3,7 @@
 #include <Common/Exception.h>
 #include <Core/Block.h>
 #include <Core/CaseAwareBlockNameMap.h>
+#include <DataTypes/IDataType.h>
 #include <Formats/ColumnMapping.h>
 #include <Formats/FormatSettings.h>
 #include <optional>
@@ -19,15 +20,15 @@ namespace
 {
 template <typename TSearchFunc>
 void addColumnsInternal(
-    std::vector<String> & names_of_columns,
+    Names & names_of_columns,
     ColumnMapping::OptionalIndexes & column_indexes_for_input_fields,
-    std::vector<size_t> & not_presented_columns,
+    VectorWithMemoryTracking<size_t> & not_presented_columns,
     std::span<const String> column_names,
     const FormatSettings & settings,
     size_t size,
     TSearchFunc find)
 {
-    std::vector<bool> read_columns(size, false);
+    VectorWithMemoryTracking<bool> read_columns(size, false);
 
     for (const auto & name : column_names)
     {
@@ -118,11 +119,11 @@ void ColumnMapping::addColumns(std::span<const String> column_names, const Block
         });
 }
 
-void ColumnMapping::insertDefaultsForNotSeenColumns(MutableColumns & columns, std::span<UInt8> read_columns)
+void ColumnMapping::insertDefaultsForNotSeenColumnsImpl(MutableColumns & columns, const DataTypes & data_types, std::span<UInt8> read_columns)
 {
     for (auto index : not_presented_columns)
     {
-        columns[index]->insertDefault();
+        data_types[index]->insertDefaultInto(*columns[index]);
         read_columns[index] = false;
     }
 }
