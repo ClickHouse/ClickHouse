@@ -22,8 +22,6 @@ DROP USER IF EXISTS $USER;
 CREATE USER $USER IDENTIFIED WITH no_password;
 GRANT SELECT(id, vec) ON $DB.tab TO $USER;
 "
-UUID=$($CLICKHOUSE_CLIENT -q "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'tab'")
-$CLICKHOUSE_CLIENT -q "GRANT SELECT ON $DB.\`_ivf_quantizer_$UUID\` TO $USER"
 
 SEARCH="SELECT groupArray(id) FROM (SELECT id FROM $DB.tab ORDER BY L2Distance(vec, [0., 0.]) LIMIT 3 SETTINGS ivf_nprobe = 1)"
 

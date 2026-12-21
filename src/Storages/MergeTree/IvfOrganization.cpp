@@ -61,6 +61,9 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/StorageMergeTree.h>
+#include <Common/SipHash.h>
+#include <Access/ContextAccess.h>
 
 #include <cmath>
 #include <numeric>
@@ -406,8 +409,8 @@ void addIvfClusterIdColumn(ASTCreateQuery & create)
     if (const auto type = vector_declaration->getType())
         checkVectorColumnType(arguments.vector_column, DataTypeFactory::instance().get(type));
 
-    /// cid UInt64 MATERIALIZED __ivfAssign(vec, 'table'). The reference to the table is replaced by the name of its centroids
-    /// dictionary when the table is created (see rewriteIvfSelfReferences). Precomputed cluster ids can be inserted with the setting
+    /// cid UInt64 MATERIALIZED __ivfAssign(vec, 'table'). The reference to the table is replaced by its UUID when the table is
+    /// created (see rewriteIvfSelfReferences). Precomputed cluster ids can be inserted with the setting
     /// insert_allow_materialized_columns.
     auto declaration = make_intrusive<ASTColumnDeclaration>();
     declaration->name = cluster_id_column;
@@ -523,7 +526,7 @@ namespace
 {
 
 /// Whether the expression of the cluster id column is the one the engine generates: __ivfAssign over the vector column with this
-/// table, by its name or by the name of its centroids dictionary (rewriteIvfSelfReferences replaces the first by the second).
+/// table, by its name or by its UUID (rewriteIvfSelfReferences replaces the first by the second).
 bool isIvfClusterIdExpression(const ASTPtr & expression, const String & vector_column, const StorageID & table_id)
 {
     const auto * function = expression ? expression->as<ASTFunction>() : nullptr;
@@ -534,7 +537,7 @@ bool isIvfClusterIdExpression(const ASTPtr & expression, const String & vector_c
     if (!vector || vector->name() != vector_column || !literal || literal->value.getType() != Field::Types::String)
         return false;
     const String & reference = literal->value.safeGet<String>();
-    if (table_id.uuid != UUIDHelpers::Nil && reference == getIvfCentroidsDictionaryID(table_id).getFullNameNotQuoted())
+    if (table_id.uuid != UUIDHelpers::Nil && reference == toString(table_id.uuid))
         return true;
     const auto name = QualifiedTableName::tryParseFromString(reference);
     return name && name->table == table_id.getTableName() && (name->database.empty() || name->database == table_id.getDatabaseName());
@@ -635,12 +638,10 @@ namespace
 
 String getInnerObjectName(const String & kind, const StorageID & table_id)
 {
-    /// No dots: names with several dots can not be passed as strings, e.g. the dictionary name to __ivfAssign.
     return fmt::format("_{}_{}", kind, toString(table_id.uuid));
 }
 
-/// Like InterpreterDropQuery::executeDropQuery, which can not drop dictionaries: DROP TABLE refuses them.
-void dropInnerObject(const StorageID & inner_id, bool is_dictionary, ContextPtr context)
+void dropInnerObject(const StorageID & inner_id, ContextPtr context)
 {
     if (!DatabaseCatalog::instance().tryGetTable(inner_id, context))
         return;
@@ -649,18 +650,17 @@ void dropInnerObject(const StorageID & inner_id, bool is_dictionary, ContextPtr 
     drop_query->setDatabase(inner_id.getDatabaseName());
     drop_query->setTable(inner_id.getTableName());
     drop_query->kind = ASTDropQuery::Kind::Drop;
-    drop_query->is_dictionary = is_dictionary;
     drop_query->if_exists = true;
     drop_query->sync = false;
 
-    /// The hidden objects are dropped together with the table even if the user has no grants on them,
-    /// as for the inner table of a materialized view.
+    /// The centroids table is dropped together with the table even if the user has no grants on it, as the inner table of a
+    /// materialized view.
     auto drop_context = Context::createCopy(context->getGlobalContext());
     drop_context->setSettings(context->getSettingsRef());
     drop_context->setSetting("database_atomic_wait_for_drop_and_detach_synchronously", false);
 
-    /// The objects depend on each other and the table depends on them (see getLoadingDependenciesFromCreateQuery); the
-    /// dependencies only protect them from being dropped on their own and must not stop dropping them with the table.
+    /// The table depends on the centroids table (see getLoadingDependenciesFromCreateQuery); the dependency only protects it from
+    /// being dropped on its own and must not stop dropping it with the table.
     drop_context->setSetting("check_table_dependencies", false);
     drop_context->setSetting("check_referential_table_dependencies", false);
     drop_context->setDDLOrOnClusterInternal(true);
@@ -755,11 +755,6 @@ StorageID getIvfCentroidsTableID(const StorageID & table_id)
     return StorageID(table_id.getDatabaseName(), getInnerObjectName("ivf_quantizer", table_id));
 }
 
-StorageID getIvfCentroidsDictionaryID(const StorageID & table_id)
-{
-    return StorageID(table_id.getDatabaseName(), getInnerObjectName("ivf_centroids_dict", table_id));
-}
-
 bool isSharedCatalogReplay([[maybe_unused]] const ContextPtr & context)
 {
 #if CLICKHOUSE_CLOUD
@@ -778,77 +773,26 @@ void createIvfInnerObjects(const StorageID & table_id, const StorageInMemoryMeta
     if (table_id.uuid == UUIDHelpers::Nil)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ClusteredVectorMergeTree is only supported in databases with table UUIDs (e.g. Atomic)");
 
-    /// Like the inner table of a materialized view, the hidden objects belong to the table: they are created without checking
-    /// the grants of the user on them, and are used through the grants on the table.
+    /// Like the inner table of a materialized view, the centroids table belongs to the table: it is created without checking
+    /// the grants of the user on it, and is used through the grants on the table.
     auto internal_context = Context::createCopy(context->getGlobalContext());
     internal_context->applySettingsChanges(context->getSettingsRef().changes());
 
     const IvfOrganization arguments = parseIvfOrganization(metadata.ivf_organization);
     const StorageID centroids_table_id = getIvfCentroidsTableID(table_id);
-    const StorageID centroids_dictionary_id = getIvfCentroidsDictionaryID(table_id);
 
     /// The training reads the samples as the user who creates the table (see runIvfTraining), who must be allowed to read the
     /// samples it uses.
     const auto samples_table = resolveSamplesTable(arguments, table_id.getDatabaseName());
     context->checkAccess(AccessType::SELECT, samples_table.database, samples_table.table, arguments.vector_column);
 
-    /// The HNSW index speeds up the search over many centroids. Without USearch, the centroids are scanned.
-#if USE_USEARCH
-    const String hnsw_index = fmt::format(
-        ", INDEX vec_hnsw vec TYPE vector_similarity('hnsw', {}, {}, 'f32', 64, 256)",
-        quoteString(arguments.distance_function), arguments.dimensions);
-#else
-    const String hnsw_index;
-#endif
-
-    /// One partition per level, since HNSW is built per part. HNSW is built in the order of the rows of a part, and
-    /// neighbouring cluster ids are neighbouring centroids (siblings of the tree, or a cluster and its split children):
-    /// inserted one after another they form islands that the search does not reach. Hence the order by a hash of the
-    /// cluster id. Centroids are wide, hence the small granularity.
+    /// One partition per level. Centroids are wide, hence the small granularity.
     executeInternalQuery(fmt::format(
         "CREATE TABLE {} "
         "(level UInt8, cid UInt64, cid_end UInt64, parent UInt64, vec Array(Float32), active Bool, "
-        "generation UInt32, generation_size UInt32, split_from UInt64, created_at DateTime DEFAULT now(){}) "
-        "ENGINE = MergeTree PARTITION BY level ORDER BY (level, cityHash64(cid)) SETTINGS index_granularity = 256",
-        centroids_table_id.getFullTableName(), hnsw_index), internal_context);
-
-    /// Writes of the centroids reload the dictionary explicitly. In addition, every minute or two the dictionary checks a
-    /// cheap summary of the table and reloads only if it changed: this catches up after a failed reload and on other replicas.
-    /// An invalidate query must return a single value, hence one tuple.
-    const String invalidate_query = fmt::format(
-        "SELECT tuple(max(generation), count(), countIf(active)) FROM {}", centroids_table_id.getFullTableName());
-    /// The dictionary holds the clusters to which new rows are assigned (by __ivfAssign in the cluster id column): the leaves
-    /// (level 0) of complete generations which are neither inactive nor split. A generation is complete when it has as many rows
-    /// as its generation_size, so a partially written generation is ignored (a cluster is retired only by a complete split),
-    /// and before training completes the dictionary is empty, which makes inserts fail. With many clusters, training writes a
-    /// coarse level (level 1) as well, and the dictionary also holds it, with the level and parent of every centroid, so that
-    /// __ivfAssign compares a vector with the coarse centroids first and then only with the leaves under the nearest ones.
-    const String centroids = centroids_table_id.getFullTableName();
-    const String complete_generations = fmt::format(
-        "(SELECT generation FROM {} GROUP BY generation HAVING count() = any(generation_size))", centroids);
-    const String active_leaves = fmt::format(
-        "level = 0 AND active AND cid NOT IN (SELECT split_from FROM {0} WHERE split_from != 0 AND generation IN {1})",
-        centroids, complete_generations);
-    const bool two_levels = arguments.clustering_parameters[0].safeGet<UInt64>() >= IVF_COARSE_LEVEL_MIN_LEAVES;
-    const String dictionary_query = two_levels
-        ? fmt::format("SELECT cid, vec, level, parent FROM {0} WHERE generation IN {1} AND (({2}) OR level = 1)",
-            centroids, complete_generations, active_leaves)
-        : fmt::format("SELECT cid, vec FROM {0} WHERE generation IN {1} AND {2}", centroids, complete_generations, active_leaves);
-    try
-    {
-        executeInternalQuery(fmt::format(
-            "CREATE DICTIONARY {} (cid UInt64, vec Array(Float32){}) PRIMARY KEY cid "
-            "SOURCE(CLICKHOUSE(QUERY {} INVALIDATE_QUERY {})) LAYOUT(HASHED()) LIFETIME(MIN 60 MAX 120)",
-            centroids_dictionary_id.getFullTableName(), two_levels ? ", level UInt8, parent UInt64" : "",
-            quoteString(dictionary_query), quoteString(invalidate_query)), internal_context);
-    }
-    catch (...)
-    {
-        /// E.g. the limit on the number of tables of the database: the centroids table created above is dropped again. Only the
-        /// objects created here are dropped, never existing ones.
-        dropInnerObject(centroids_table_id, /*is_dictionary=*/ false, internal_context);
-        throw;
-    }
+        "generation UInt32, generation_size UInt32, split_from UInt64, created_at DateTime DEFAULT now()) "
+        "ENGINE = MergeTree PARTITION BY level ORDER BY (level, cid) SETTINGS index_granularity = 256",
+        centroids_table_id.getFullTableName()), internal_context);
 }
 
 void dropIvfInnerObjects(const StorageID & table_id, ContextPtr context)
@@ -856,10 +800,9 @@ void dropIvfInnerObjects(const StorageID & table_id, ContextPtr context)
     if (table_id.uuid == UUIDHelpers::Nil || isSharedCatalogReplay(context))
         return;
 
-    /// The dictionary reads from the table, so it goes first. Like the inner table of a materialized view: no DDL guards
-    /// (they must be taken in name order) and no synchronous drop (it may deadlock in the background drop task).
-    dropInnerObject(getIvfCentroidsDictionaryID(table_id), /*is_dictionary=*/ true, context);
-    dropInnerObject(getIvfCentroidsTableID(table_id), /*is_dictionary=*/ false, context);
+    /// Like the inner table of a materialized view: no DDL guards (they must be taken in name order) and no synchronous drop (it may
+    /// deadlock in the background drop task).
+    dropInnerObject(getIvfCentroidsTableID(table_id), context);
 }
 
 namespace
@@ -919,6 +862,16 @@ IvfTrainedCentroids readClusteringResult(const ColumnWithTypeAndName & result)
 void checkTrainedCentroids(const IvfTrainedCentroids & centroids, UInt64 dimensions, UInt64 num_clusters, bool require_level_1)
 {
     const auto & vectors = assert_cast<const ColumnArray &>(*centroids.vectors);
+
+    /// The centroids are compared with vectors in Float32 (see assignCentroid.cpp), where a sum of squares must stay finite: a
+    /// centroid out of this range would fail every insert into the table rather than its CREATE.
+    const Float32 limit = static_cast<Float32>(
+        std::sqrt(static_cast<double>(std::numeric_limits<Float32>::max()) / (4.0 * static_cast<double>(dimensions))));
+    for (const Float32 value : assert_cast<const ColumnFloat32 &>(vectors.getData()).getData())
+        if (!std::isfinite(value) || std::abs(value) > limit)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "The clustering function must return centroids with finite coordinates of magnitude at most {}, got {}", limit, value);
+
     UInt8 top = 0;
     size_t num_leaves = 0;
     SetWithMemoryTracking<std::pair<UInt8, UInt64>> keys;
@@ -1095,7 +1048,6 @@ IvfTraining prepareIvfTraining(const StorageID & table_id, const StorageInMemory
     const IvfOrganization arguments = parseIvfOrganization(metadata.ivf_organization);
     const auto samples_table = resolveSamplesTable(arguments, table_id.getDatabaseName());
     const StorageID centroids_table_id = getIvfCentroidsTableID(table_id);
-    const StorageID centroids_dictionary_id = getIvfCentroidsDictionaryID(table_id);
 
     Strings clustering_parameters;
     for (const auto & parameter : arguments.clustering_parameters)
@@ -1113,7 +1065,6 @@ IvfTraining prepareIvfTraining(const StorageID & table_id, const StorageInMemory
     const String insert_query = fmt::format(
         "INSERT INTO {} (level, cid, cid_end, parent, vec, active, generation, generation_size) VALUES",
         centroids_table_id.getFullTableName());
-    const String reload_query = fmt::format("SYSTEM RELOAD DICTIONARY {}", centroids_dictionary_id.getFullTableName());
 
     /// The coarse level is trained with the seed of hierarchicalKMeans if the user gave one.
     UInt64 coarse_seed = 42;
@@ -1124,12 +1075,11 @@ IvfTraining prepareIvfTraining(const StorageID & table_id, const StorageInMemory
         .table_id = table_id,
         .select_query = select_query,
         .insert_query = insert_query,
-        .reload_query = reload_query,
         .num_clusters = num_clusters,
         .dimensions = arguments.dimensions,
         .cosine = arguments.distance_function == "cosineDistance",
-        /// A tree returned by the clustering function is kept as it is, and must have a level 1 then, since the dictionary of the
-        /// table has two levels.
+        /// A tree returned by the clustering function is kept as it is, and must have a level 1 then, since the centroids of the
+        /// table have two levels.
         .is_tree = result_form.is_tree,
         .with_coarse_level = num_clusters >= IVF_COARSE_LEVEL_MIN_LEAVES,
         .coarse_seed = coarse_seed};
@@ -1160,25 +1110,7 @@ UInt64 runIvfTraining(const IvfTraining & training, ContextPtr query_context)
     const Block result = executeInternalSelect(training.select_query, query_context, /*use_current_thread_group=*/ true);
     if (result.rows() != 1 || result.columns() != 1)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The clustering query returned {} rows and {} columns", result.rows(), result.columns());
-    const UInt64 rows = executeInternalInsert(training.insert_query, insert_context, buildIvfCentroids(training, result.getByPosition(0), insert_context));
-    executeInternalQuery(training.reload_query, insert_context);
-
-    /// Assigns one vector with the new dictionary, which builds the structures every insert uses and checks the centroids (e.g. their
-    /// range of values): a problem fails the CREATE instead of every insert into the created table.
-    auto check_context = Context::createCopy(insert_context);
-    check_context->makeQueryContext();
-    check_context->setCurrentQueryId({});
-    removeResultSettingsForIvfInternalQuery(check_context);
-    const String check_query = fmt::format("SELECT __ivfAssign(arrayWithConstant({}, toFloat32(0)), {})",
-        training.dimensions, quoteString(getIvfCentroidsDictionaryID(training.table_id).getFullNameNotQuoted()));
-    auto check_io = executeQuery(check_query, check_context, QueryFlags{.internal = true}).second;
-    PullingPipelineExecutor check_executor(check_io.pipeline);
-    Block block;
-    while (check_executor.pull(block))
-    {
-    }
-    check_io.onFinish();
-    return rows;
+    return executeInternalInsert(training.insert_query, insert_context, buildIvfCentroids(training, result.getByPosition(0), insert_context));
 }
 
 namespace
@@ -1318,11 +1250,9 @@ bool rewriteIvfSelfReferences(const StorageID & table_id, ColumnsDescription & c
 {
     if (table_id.uuid == UUIDHelpers::Nil)
         return false;
-    /// Qualified with the database, so that the expression does not depend on the current database of the query which evaluates it;
-    /// the table can not be moved to another database.
-    const String dictionary_name = getIvfCentroidsDictionaryID(table_id).getFullNameNotQuoted();
+    const String table_uuid = toString(table_id.uuid);
 
-    /// Replaces the name of this table in __ivfAssign(..., 'table') by the name of its centroids dictionary.
+    /// Replaces the name of this table in __ivfAssign(..., 'table') by its UUID.
     std::function<bool(const ASTPtr &)> rewrite = [&](const ASTPtr & ast)
     {
         bool changed = false;
@@ -1334,7 +1264,7 @@ bool rewriteIvfSelfReferences(const StorageID & table_id, ColumnsDescription & c
                 auto name = QualifiedTableName::tryParseFromString(literal->value.safeGet<String>());
                 if (name && name->table == table_id.getTableName() && (name->database.empty() || name->database == table_id.getDatabaseName()))
                 {
-                    literal->value = dictionary_name;
+                    literal->value = table_uuid;
                     changed = true;
                 }
             }
@@ -1423,13 +1353,9 @@ void IvfMergeObserver::finish()
 
 bool isIvfInnerObject(const StorageID & table_id)
 {
-    for (const String prefix : {"_ivf_quantizer_", "_ivf_centroids_dict_"})
-    {
-        UUID owner_uuid;
-        if (table_id.table_name.starts_with(prefix) && tryParse(owner_uuid, table_id.table_name.substr(prefix.size())))
-            return true;
-    }
-    return false;
+    static constexpr std::string_view prefix = "_ivf_quantizer_";
+    UUID owner_uuid;
+    return table_id.table_name.starts_with(prefix) && tryParse(owner_uuid, table_id.table_name.substr(prefix.size()));
 }
 
 void removeResultSettingsForIvfInternalQuery(ContextMutablePtr context)
@@ -1445,6 +1371,73 @@ void removeResultSettingsForIvfInternalQuery(ContextMutablePtr context)
         context->setSetting(setting, Field(String()));
     /// The filters of the HTTP interface (the `filter` parameter, URL paths) are kept apart from the `filter` setting.
     context->setHTTPCombinedFilter({});
+}
+
+
+std::shared_ptr<const IIvfCentroids> getIvfCentroids(
+    const String & table_uuid, const ContextPtr & context, bool for_insert, const IvfCentroidsBuilder & build)
+{
+    UUID uuid;
+    if (!tryParse(uuid, table_uuid) || uuid == UUIDHelpers::Nil)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected the UUID of a ClusteredVectorMergeTree table, got '{}'", table_uuid);
+
+    const auto [database, storage] = DatabaseCatalog::instance().tryGetByUUID(uuid);
+    const auto table = storage ? castStorage<StorageMergeTree>(storage, DeferredTable::Load) : nullptr;
+    const auto metadata = table ? table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false) : nullptr;
+    if (!metadata || !metadata->hasIvfOrganization())
+        throw Exception(ErrorCodes::UNKNOWN_TABLE, "There is no ClusteredVectorMergeTree table with UUID {}", table_uuid);
+
+    const StorageID table_id = table->getStorageID();
+    const IvfOrganization organization = parseIvfOrganization(metadata->ivf_organization);
+    if (!for_insert || !context->getAccess()->isGranted(AccessType::INSERT, table_id.getDatabaseName(), table_id.getTableName()))
+        context->checkAccess(AccessType::SELECT, table_id.getDatabaseName(), table_id.getTableName(), organization.vector_column);
+
+    const StorageID centroids_table_id = getIvfCentroidsTableID(table_id);
+    const auto centroids_table = castStorage<MergeTreeData>(
+        DatabaseCatalog::instance().getTable(centroids_table_id, context->getGlobalContext()), DeferredTable::Load);
+    if (!centroids_table)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Centroids table {} is not a MergeTree table", centroids_table_id.getNameForLogs());
+
+    /// The parts change with every write of the centroids table (and with its merges, which only rebuild the same centroids).
+    SipHash hash;
+    for (const auto & parts : {centroids_table->getDataPartsVectorForInternalUsage(), centroids_table->getPatchPartsVectorForInternalUsage()})
+    {
+        hash.update(parts.size());
+        for (const auto & part : parts)
+            hash.update(part->name);
+    }
+    const UInt128 version = hash.get128();
+
+    /// Held while the centroids are built: the queries which need them would only build them as well.
+    auto & cache = table->getIvfCentroidsCache();
+    std::lock_guard lock(cache.mutex);
+    if (cache.centroids && cache.version == version)
+        return cache.centroids;
+
+    /// The leaves of complete generations which are neither inactive nor split. A generation is complete when it has as many rows as
+    /// its generation_size, so a partially written generation is ignored (a cluster is retired only by a complete split). With many
+    /// clusters, training writes a coarse level (level 1) as well, which is read with the level and parent of every centroid, so that
+    /// a vector is compared with the coarse centroids first and then only with the leaves under the nearest ones.
+    const String centroids = centroids_table_id.getFullTableName();
+    const String complete_generations = fmt::format(
+        "(SELECT generation FROM {} GROUP BY generation HAVING count() = any(generation_size))", centroids);
+    const String active_leaves = fmt::format(
+        "level = 0 AND active AND cid NOT IN (SELECT split_from FROM {0} WHERE split_from != 0 AND generation IN {1})",
+        centroids, complete_generations);
+    const bool two_levels = organization.clustering_parameters[0].safeGet<UInt64>() >= IVF_COARSE_LEVEL_MIN_LEAVES;
+    const String query = two_levels
+        ? fmt::format("SELECT cid, vec, level, parent FROM {0} WHERE generation IN {1} AND (({2}) OR level = 1)",
+            centroids, complete_generations, active_leaves)
+        : fmt::format("SELECT cid, vec FROM {0} WHERE generation IN {1} AND {2}", centroids, complete_generations, active_leaves);
+
+    /// Read internally: the centroids are shared by all users of the table, and belong to the table like the inner table of a
+    /// materialized view.
+    auto read_context = Context::createCopy(context->getGlobalContext());
+    const Block rows = executeInternalSelect(query, read_context, /*use_current_thread_group=*/ false);
+
+    cache.centroids = build(rows, organization, centroids_table_id.getNameForLogs());
+    cache.version = version;
+    return cache.centroids;
 }
 
 }

@@ -638,8 +638,8 @@ void StorageMergeTree::alter(
     auto settings_defaults = getDefaultSettings();
     commands.apply(
         new_metadata, local_context, (*old_storage_settings)[MergeTreeSetting::share_nested_offsets], settings_defaults.get());
-    /// As at CREATE TABLE, a reference to the table itself in assignCentroid(..., 'table') becomes the name of the centroids
-    /// dictionary of its IVF organization, which stays valid after RENAME and EXCHANGE.
+    /// As at CREATE TABLE, a reference to the table itself in __ivfAssign(..., 'table') becomes the UUID of the table, which stays
+    /// valid after RENAME and EXCHANGE.
     if (new_metadata.hasIvfOrganization())
         rewriteIvfSelfReferences(table_id, new_metadata.columns);
 

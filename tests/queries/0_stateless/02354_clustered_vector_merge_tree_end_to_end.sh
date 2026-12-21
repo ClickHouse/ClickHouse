@@ -33,13 +33,21 @@ echo "Insert"
 $CLICKHOUSE_CLIENT -q "INSERT INTO tab (id, vec) SELECT n, $POINT FROM (SELECT number AS n, n % 256 AS c FROM numbers(200000)) SETTINGS max_insert_threads = 4"
 $CLICKHOUSE_CLIENT -q "SELECT count(), uniqExact(cid) <= 256 FROM tab"
 
-# The query vector of row ID, computed from the same formula as the data, so that the query does not read the table.
-function query_vector() { local p=${POINT//c,/($1 % 256),}; echo "${p//n,/$1,}"; }
+# The query vector of row ID, computed from the same formula as the data, so that the query does not read the table. It is passed as a
+# literal: the nearest clusters are found before the query runs, from a constant reference vector.
+function query_vector_expression() { local p=${POINT//c,/($1 % 256),}; echo "${p//n,/$1,}"; }
+function query_vector() { $CLICKHOUSE_CLIENT -q "SELECT $(query_vector_expression "$1")"; }
 function search() { echo "SELECT groupArray(id) FROM (SELECT id FROM tab ORDER BY L2Distance(vec, $(query_vector "$1")), id LIMIT 10)"; }
 
 echo "Only the probed clusters are read"
 $CLICKHOUSE_CLIENT -q "EXPLAIN indexes = 1 $(search 123) SETTINGS ivf_nprobe = 4" | grep -o "cid in [0-9]*-element set"
 $CLICKHOUSE_CLIENT -q "$(search 123) SETTINGS ivf_nprobe = 4, max_rows_to_read = 20000, read_overflow_mode = 'throw'" > /dev/null && echo "read less than 20000 rows"
+
+# A reference vector computed by a function with a lambda (arrayMap here) is not folded into a constant by the analyzer, so the search is
+# not restricted to the nearest clusters and reads every row. Finding the nearest clusters for such a vector is left for a follow-up.
+echo "A reference vector built with a lambda is not optimized yet"
+$CLICKHOUSE_CLIENT -q "EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, $(query_vector_expression 123)), id LIMIT 10 SETTINGS ivf_nprobe = 4" \
+    | grep -c "cid in [0-9]*-element set"
 
 echo "ivf_epsilon probes only the clusters close to the nearest one"
 $CLICKHOUSE_CLIENT -q "EXPLAIN indexes = 1 $(search 123) SETTINGS ivf_nprobe = 256, ivf_epsilon = 0.5" | grep -o "cid in [0-9]*-element set"

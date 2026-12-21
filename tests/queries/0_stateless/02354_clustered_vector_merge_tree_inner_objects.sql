@@ -1,7 +1,7 @@
 -- Tags: no-replicated-database, no-ordinary-database, no-shared-catalog
 -- The engine is supported in Atomic databases only.
 
--- Tests the hidden centroids table and dictionary created for a ClusteredVectorMergeTree table
+-- Tests the hidden centroids table created for a ClusteredVectorMergeTree table
 
 DROP TABLE IF EXISTS tab;
 DROP TABLE IF EXISTS tab_renamed;
@@ -26,15 +26,11 @@ SELECT name, type FROM system.columns
 WHERE database = currentDatabase() AND startsWith(table, '_ivf_quantizer_')
 ORDER BY position;
 
-SELECT 'Centroids dictionary';
-SELECT key.names, key.types, attribute.names, attribute.types FROM system.dictionaries
-WHERE database = currentDatabase() AND startsWith(name, '_ivf_centroids_dict_');
-
-SELECT 'Objects keep their names after RENAME';
+SELECT 'The centroids table keeps its name after RENAME';
 RENAME TABLE tab TO tab_renamed;
 SELECT count() FROM system.tables WHERE database = currentDatabase() AND startsWith(name, '_ivf_');
 
-SELECT 'Objects are dropped with the table';
+SELECT 'The centroids table is dropped with the table';
 DROP TABLE tab_renamed;
 SELECT count() FROM system.tables WHERE database = currentDatabase() AND startsWith(name, '_ivf_');
 

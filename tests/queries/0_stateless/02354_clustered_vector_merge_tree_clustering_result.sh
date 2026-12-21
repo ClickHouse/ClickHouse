@@ -51,7 +51,7 @@ $CLICKHOUSE_CLIENT -q "SELECT id, dense_rank() OVER (ORDER BY cid) FROM tab ORDE
 echo "Malformed trees fail CREATE TABLE"
 create_table_error tab_duplicate_cid samples_duplicate_cid "The clustering function must return [^:]*"
 create_table_error tab_top_parent samples_top_parent "The clustering function must return [^:]*"
-# Only the hidden centroids table and dictionary of tab remain.
+# Only the hidden centroids table of tab remains.
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND (name IN ('tab_duplicate_cid', 'tab_top_parent') OR startsWith(name, '_ivf_'))"
 
 echo "Other result types are rejected"

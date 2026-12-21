@@ -16143,9 +16143,8 @@ void MergeTreeData::checkTableCanBeRenamed(const StorageID & new_name) const
 
 void MergeTreeData::checkTableCanBeRenamedByDatabaseRename(const String & /*new_database_name*/) const
 {
-    /// The cluster id column refers to the centroids dictionary by a name qualified with the database (see __ivfAssign). The check is
-    /// also made by the hidden centroids table, which stays attached when its table is detached (RENAME DATABASE does not check
-    /// detached tables).
+    /// The centroids table is found in the database of its table by name (see getIvfCentroidsTableID). The check is also made by the
+    /// hidden centroids table, which stays attached when its table is detached (RENAME DATABASE does not check detached tables).
     const auto metadata = getInMemoryMetadataPtr(nullptr, /*bypass_metadata_cache=*/ false);
     if (metadata->hasIvfOrganization() || isIvfInnerObject(getStorageID()))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,

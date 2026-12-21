@@ -878,7 +878,7 @@ In ClickHouse, an IVF table is a table with the `ClusteredVectorMergeTree` engin
 - **No index to build or hold in memory.** Only the centroids are kept in memory; the vectors stay on disk (or object storage) and parts merge as usual.
 - **Combines with the rest of ClickHouse.** Filters in the `WHERE` clause, the [Quantized codec](#vector-search-with-quantized-codecs) for scanning compact codes, parallel and distributed execution all apply to the probed clusters.
 
-ClickHouse trains the centroids from a sample table, keeps them in an internal table and dictionary owned by the IVF table, and rewrites vector search queries to probe the nearest clusters.
+ClickHouse trains the centroids from a sample table, keeps them in an internal table owned by the IVF table and in memory, and rewrites vector search queries to probe the nearest clusters.
 
 #### Preparing a sample table {#ivf-sample-table}
 
@@ -959,10 +959,11 @@ user who runs `CREATE TABLE`.
 
 #### Inserting data {#ivf-inserting}
 
-Each row needs a cluster id. The `MATERIALIZED` expression of the `cid` column assigns the nearest cluster with the internal function
-`__ivfAssign` and the centroids dictionary of the table (see [Internal objects](#ivf-internal-objects)). `__ivfAssign` works like the dictionary form of `assignCentroid`, with cluster ids of the whole `UInt64` range.
-With 8192 or more clusters, the dictionary also holds the coarse level, and a vector is compared with the coarse centroids first and then
-only with the clusters under the 16 nearest ones. The dictionary is named after the table UUID, so the expression stays valid after `RENAME TABLE` and `EXCHANGE TABLES`.
+Each row needs a cluster id. The `MATERIALIZED` expression of the `cid` column, `__ivfAssign(vec, '<table UUID>')`, assigns the nearest
+cluster with the centroids of the table, which are loaded into memory from its quantizer table (see [Internal objects](#ivf-internal-objects))
+on first use and again after the quantizer table changes. `__ivfAssign` works like `assignCentroid`, with cluster ids of the whole `UInt64` range.
+With 8192 or more clusters, the centroids also have a coarse level, and a vector is compared with the coarse centroids first and then
+only with the clusters under the 16 nearest ones. The table is referred to by its UUID, so the expression stays valid after `RENAME TABLE` and `EXCHANGE TABLES`.
 
 Usually the `MATERIALIZED` expression computes the cluster id, using several threads:
 
@@ -996,8 +997,10 @@ LIMIT 10
 SETTINGS ivf_nprobe = 64;
 ```
 
-Internally, the query is rewritten to `WHERE cid IN (SELECT cid FROM <centroids> ORDER BY cosineDistance(vec, q) LIMIT 64)`, so only the 64 clusters nearest to the reference vector are read.
-The nearest clusters are found with the HNSW index of the centroids table. The coarse level is used only to assign clusters to inserted rows.
+Internally, the 64 clusters nearest to the reference vector are found with the centroids in memory, and the query is rewritten to
+`WHERE cid IN (<their ids>)`, so only these clusters are read.
+With a coarse level, the nearest clusters are searched under the nearest coarse centroids: at least 16, and enough to hold 4 times
+`ivf_nprobe` clusters on average. The nearest clusters found are therefore approximate.
 Other filters of the query, also filters on `cid` and those of row policies, apply to the rows of these clusters: a filter which selects rows of other clusters can return fewer rows than `LIMIT`. To search chosen clusters, filter on `cid` with `ivf_nprobe = 0`.
 
 | Setting | Default | Description |
@@ -1005,23 +1008,21 @@ Other filters of the query, also filters on `cid` and those of row policies, app
 | `ivf_nprobe` | 64 | The number of nearest clusters to probe. `0` disables the restriction to the probed clusters. |
 | `ivf_epsilon` | 0 | If greater than 0, probe every cluster whose centroid is within `(1 + ivf_epsilon)` times the distance of the nearest centroid, but at most `ivf_nprobe` clusters. |
 
-The rewrite applies to queries on a single IVF table which order by the distance function of the engine on the vector column in ascending order and have a positive `LIMIT`. Queries with aggregation, window functions, `DISTINCT`, `LIMIT BY`, `LIMIT ... WITH TIES`, a negative or fractional `LIMIT` or `OFFSET` depend on rows outside the nearest clusters and are not rewritten.
+The rewrite applies to queries on a single IVF table which order by the distance function of the engine on the vector column in ascending order, with a constant reference vector (a literal, a query parameter or the result of a scalar subquery), and have a positive `LIMIT`. Queries with aggregation, window functions, `DISTINCT`, `LIMIT BY`, `LIMIT ... WITH TIES`, a negative or fractional `LIMIT` or `OFFSET` depend on rows outside the nearest clusters and are not rewritten.
 
 #### Internal objects {#ivf-internal-objects}
 
-Each IVF table owns a quantizer table, which holds the centroids, and a dictionary, named `_ivf_quantizer_<uuid>` and `_ivf_centroids_dict_<uuid>` after the table UUID.
-They are dropped together with the table. The dependencies of the table on them refuse dropping or renaming them on their own, but
-like the inner tables of materialized views, they are not protected otherwise: with `check_table_dependencies = 0`, they can be dropped
-and renamed. Do not drop, detach, rename, exchange, truncate, alter or insert into them, because the IVF table relies on their names
+Each IVF table owns a quantizer table, which holds the centroids, named `_ivf_quantizer_<uuid>` after the table UUID.
+It is dropped together with the table. The dependency of the table on it refuses dropping or renaming it on its own, but
+like the inner tables of materialized views, it is not protected otherwise: with `check_table_dependencies = 0`, it can be dropped
+and renamed. Do not drop, detach, rename, exchange, truncate, alter or insert into it, because the IVF table relies on its name
 and contents.
-They are accessed with the grants of the user: inserting into an IVF table also requires `dictGet` on its dictionary, and searching
-also requires `SELECT` on its quantizer table. A user with grants on the whole database (e.g. the user who created the table) has
-them already; other users must be granted them explicitly, for example
-``GRANT dictGet ON db.`_ivf_centroids_dict_<uuid>`, SELECT ON db.`_ivf_quantizer_<uuid>` TO user``.
+Like the inner table of a materialized view, it is used through the grants on the IVF table: inserting requires `INSERT` on the
+IVF table (or `SELECT` on its vector column), and searching requires `SELECT` on the vector column, as the query itself does.
 The search reads only the nearest clusters if the user may also read the cluster id column `cid`; a user who is granted only some
 columns of the table, without `cid`, gets the same results, but every cluster is read.
-The dictionary holds the clusters to which new rows are assigned; the quantizer table holds all centroids, including retired clusters
-and the coarse level.
+The quantizer table holds all centroids, including retired clusters and the coarse level. The centroids in memory are the clusters to
+which new rows are assigned, and the coarse level.
 
 #### Limitations {#ivf-limitations}
 

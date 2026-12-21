@@ -17,6 +17,7 @@
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/Pipe.h>
 #include <Storages/StorageDictionary.h>
+#include <Storages/MergeTree/IvfOrganization.h>
 #include <Common/assert_cast.h>
 #include <Common/TargetSpecific.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -485,21 +486,181 @@ struct HierarchicalCentroids
 
 using Centroids = std::variant<std::shared_ptr<const CentroidMatrix>, std::shared_ptr<const HierarchicalCentroids>>;
 
-/// The cluster ids of a dictionary for `__ivfAssign`, by the position of the centroid in the matrices: there the kernels
+/// The cluster ids for `__ivfAssign`, by the position of the centroid in the matrices: there the kernels
 /// return positions, which are mapped to the `UInt64` ids.
 using ClusterIds = std::shared_ptr<const VectorWithMemoryTracking<UInt64>>;
 
-/// `assignCentroid` (`ivf = false`), and `__ivfAssign` (`ivf = true`), the dictionary form of `assignCentroid` with `UInt64`
-/// cluster ids, which a `ClusteredVectorMergeTree` table uses to assign its rows. Both share the kernels and the reading of the
-/// dictionary; `assignCentroid` is unchanged by the second one.
-template <bool ivf>
-class FunctionAssignCentroidImpl : public IFunction
+/// Builds the centroids from the rows returned by `pull` (cid, vec, and level, parent with `two_level`), described by `source` in
+/// messages. For `__ivfAssign` (`ivf`), the ids in the matrices are the positions of the centroids, and the cluster ids are returned
+/// separately.
+template <bool ivf, typename Pull>
+std::pair<Centroids, ClusterIds> buildCentroids(Pull && pull, bool two_level, const String & source)
 {
-public:
     static constexpr auto name = ivf ? "__ivfAssign" : "assignCentroid";
 
-    explicit FunctionAssignCentroidImpl(ContextPtr context_) : dict_helper(std::move(context_)) {}
-    static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionAssignCentroidImpl>(context_); }
+    /// One entry per row, pointing into the `vec` column of its block, so each vector is copied
+    /// only once, from the block straight into the tiles. `parent` is 0 except for leaves.
+    struct IndexEntry
+    {
+        UInt64 level;
+        UInt64 parent;
+        UInt64 cid;
+        const Float32 * vec;
+        size_t size;
+    };
+    VectorWithMemoryTracking<IndexEntry> entries;
+    VectorWithMemoryTracking<ColumnPtr> vec_columns; /// keeps the data `entries` points at alive
+    Block block;
+    while (pull(block))
+    {
+        /// `getUInt` accepts any arithmetic column, so a `Float64` or `Int64` key would be silently cast
+        /// and we would hand back an id the source never stored. Check the type, not just the range.
+        auto get_uint_column = [&](const String & column) -> const IColumn &
+        {
+            const auto & with_type = block.getByName(column);
+            if (!WhichDataType(with_type.type).isNativeUInt())
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                    "{}: attribute `{}` of {} must be an unsigned integer, got {}",
+                    name, column, source, with_type.type->getName());
+            return *with_type.column;
+        };
+        const IColumn & cid_col = get_uint_column("cid");
+        const IColumn * level_col = two_level ? &get_uint_column("level") : nullptr;
+        const IColumn * parent_col = two_level ? &get_uint_column("parent") : nullptr;
+        const auto & vec_col = block.getByName("vec");
+
+        /// The type is only known here (the source is named at runtime), and the kernel below reads
+        /// the nested column as ColumnFloat32, so reject anything else instead of reinterpreting the payload.
+        const auto * vec_type = typeid_cast<const DataTypeArray *>(vec_col.type.get());
+        if (!vec_type || !WhichDataType(vec_type->getNestedType()).isFloat32())
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "{}: attribute `vec` of {} must be Array(Float32), got {}",
+                name, source, vec_col.type->getName());
+
+        const auto & vec_arr = assert_cast<const ColumnArray &>(*vec_col.column);
+        const auto & vec_vals = assert_cast<const ColumnFloat32 &>(vec_arr.getData()).getData();
+        const auto & vec_off = vec_arr.getOffsets();
+        vec_columns.push_back(vec_col.column);
+        for (size_t row = 0; row < cid_col.size(); ++row)
+        {
+            size_t start = row ? vec_off[row - 1] : 0;
+            const UInt64 level = level_col ? level_col->getUInt(row) : 0;
+            entries.push_back({
+                level,
+                (level == 0 && parent_col) ? parent_col->getUInt(row) : 0,
+                cid_col.getUInt(row),
+                vec_vals.data() + start,
+                vec_off[row] - start});
+        }
+    }
+
+    if (entries.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}: {} produced no centroids", name, source);
+
+    /// Leaves first, ordered by (parent, cid), so each cluster is one run; then the coarse centroids, ordered by cid.
+    std::ranges::sort(entries, {}, [](const IndexEntry & entry) { return std::tie(entry.level, entry.parent, entry.cid); });
+
+    const size_t dim = entries[0].size;
+    if (dim == 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}: {} has zero-dimension centroids", name, source);
+
+    VectorWithMemoryTracking<const Float32 *> vecs(entries.size());
+    VectorWithMemoryTracking<UInt32> ids(entries.size());
+    std::shared_ptr<VectorWithMemoryTracking<UInt64>> cluster_ids;
+    if constexpr (ivf)
+    {
+        if (entries.size() > std::numeric_limits<UInt32>::max())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}: {} has more than {} centroids",
+                name, source, std::numeric_limits<UInt32>::max());
+        cluster_ids = std::make_shared<VectorWithMemoryTracking<UInt64>>(entries.size());
+    }
+    for (size_t i = 0; i < entries.size(); ++i)
+    {
+        const auto & entry = entries[i];
+        if (entry.size != dim)
+            throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
+                "{}: {} centroid {} has {} dimensions, expected {}",
+                name, source, entry.cid, entry.size, dim);
+
+        /// The result type is exactly UInt32 - reject anything greater
+        if (!ivf && entry.cid > std::numeric_limits<UInt32>::max())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "{}: {} has cid {} which exceeds the UInt32 range of the result",
+                name, source, entry.cid);
+
+        if (entry.level > 1)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "{}: {} centroid {} has level {}, only levels 0 (leaf) and 1 (coarse) are supported",
+                name, source, entry.cid, entry.level);
+
+        vecs[i] = entry.vec;
+        if constexpr (ivf)
+        {
+            ids[i] = static_cast<UInt32>(i);
+            (*cluster_ids)[i] = entry.cid;
+        }
+        else
+            ids[i] = static_cast<UInt32>(entry.cid);
+    }
+
+    auto build_matrix = [&](size_t begin, size_t end)
+    {
+        CentroidMatrix matrix;
+        matrix.build(std::span<const Float32 * const>(vecs.data() + begin, end - begin), dim, ids.data() + begin);
+        return matrix;
+    };
+
+    Centroids result;
+    if (!two_level)
+    {
+        result = std::make_shared<const CentroidMatrix>(build_matrix(0, entries.size()));
+    }
+    else
+    {
+        const auto num_leaves = static_cast<size_t>(
+            std::ranges::partition_point(entries, [](const IndexEntry & entry) { return entry.level == 0; }) - entries.begin());
+        if (num_leaves == 0)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}: {} has no level 0 (leaf) centroids", name, source);
+        for (size_t i = num_leaves + 1; i < entries.size(); ++i)
+            if (entries[i].cid == entries[i - 1].cid)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "{}: {} has more than one level 1 centroid with cid {}", name, source, entries[i].cid);
+
+        /// A coarse centroid without leaves (k-means can leave one) is dropped, so every probe opens a cluster.
+        auto hierarchical = std::make_shared<HierarchicalCentroids>();
+        hierarchical->dim = dim;
+        VectorWithMemoryTracking<const Float32 *> coarse_vecs;
+        VectorWithMemoryTracking<UInt32> coarse_ids;
+        size_t coarse_pos = num_leaves;
+        for (size_t begin = 0, end = 0; begin < num_leaves; begin = end)
+        {
+            const UInt64 parent = entries[begin].parent;
+            while (end < num_leaves && entries[end].parent == parent)
+                ++end;
+            while (coarse_pos < entries.size() && entries[coarse_pos].cid < parent)
+                ++coarse_pos;
+            if (coarse_pos == entries.size() || entries[coarse_pos].cid != parent)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "{}: {} leaf centroid {} has parent {}, which is not the cid of a level 1 centroid",
+                    name, source, entries[begin].cid, parent);
+            coarse_vecs.push_back(vecs[coarse_pos]);
+            coarse_ids.push_back(ids[coarse_pos]);
+            hierarchical->clusters.push_back(build_matrix(begin, end));
+        }
+        hierarchical->coarse.build(coarse_vecs, dim, coarse_ids.data());
+        result = std::move(hierarchical);
+    }
+
+    return {result, cluster_ids};
+}
+
+class FunctionAssignCentroid : public IFunction
+{
+public:
+    static constexpr auto name = "assignCentroid";
+
+    explicit FunctionAssignCentroid(ContextPtr context_) : dict_helper(std::move(context_)) {}
+    static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionAssignCentroid>(context_); }
 
     String getName() const override { return name; }
     size_t getNumberOfArguments() const override { return 2; }
@@ -535,13 +696,7 @@ public:
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "First argument of {} must be an array of Float32, Float64, BFloat16, Int8 or UInt8", name);
 
-        if constexpr (ivf)
-        {
-            if (!isString(arguments[1].type))
-                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                    "Second argument of {} must be a constant String (a dictionary name)", name);
-        }
-        else if (!isCentroidsArray(arguments[1].type) && !isString(arguments[1].type))
+        if (!isCentroidsArray(arguments[1].type) && !isString(arguments[1].type))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "Second argument of {} must be a constant array of arrays of Float32, Float64, BFloat16, Int8 or UInt8 "
                 "(the centroids) or a constant String (a dictionary name)", name);
@@ -554,16 +709,11 @@ public:
             [[maybe_unused]] const auto qualified_table_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(dict_name_col->getValue<String>(), context);
         }
 
-        if constexpr (ivf)
-            return make_intrusive<DataTypeUInt64>();
         return make_intrusive<DataTypeUInt32>();
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
-        if constexpr (ivf)
-            return executeIvf(arguments, input_rows_count);
-
         /// A distributed initiator can see zero rows with no local copy of the dictionary, so resolving one
         /// here would throw where an empty column is the answer.
         if (input_rows_count == 0)
@@ -575,7 +725,7 @@ public:
         if (isString(arguments[1].type))
         {
             /// Constness is enforced by the framework, see `getArgumentsThatAreAlwaysConstant`.
-            centroids = getDictionaryCentroids(assert_cast<const ColumnConst &>(*arguments[1].column).getValue<String>()).first;
+            centroids = getDictionaryCentroids(assert_cast<const ColumnConst &>(*arguments[1].column).getValue<String>());
         }
         else
         {
@@ -594,28 +744,6 @@ public:
     }
 
 private:
-    /// `__ivfAssign`: the kernels return the positions of the nearest centroids, mapped here to their cluster ids.
-    ColumnPtr executeIvf(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
-    {
-        if (input_rows_count == 0)
-            return ColumnUInt64::create();
-
-        const auto [centroids, cluster_ids] = getDictionaryCentroids(assert_cast<const ColumnConst &>(*arguments[1].column).getValue<String>());
-
-        ColumnPtr vec_full = toFloat32Array(arguments[0]);
-        const auto & vec = assert_cast<const ColumnArray &>(*vec_full);
-        const auto & vec_data = assert_cast<const ColumnFloat32 &>(vec.getData()).getData();
-
-        PaddedPODArray<UInt32> positions(input_rows_count);
-        std::visit([&](const auto & impl) { impl->assignBlock(vec_data.data(), vec.getOffsets(), input_rows_count, positions); }, centroids);
-
-        auto result = ColumnUInt64::create(input_rows_count);
-        auto & res = result->getData();
-        for (size_t row = 0; row < input_rows_count; ++row)
-            res[row] = (*cluster_ids)[positions[row]];
-        return result;
-    }
-
     /// The kernels read Float32. Any other accepted element type is converted once here rather than rejected, so
     /// `assignCentroid([1.0, 2.0], ...)` works with plain array literals, which are Array(Float64).
     static ColumnPtr toFloat32Array(const ColumnWithTypeAndName & arg)
@@ -636,7 +764,6 @@ private:
     /// dictionary alive, which a `shared_ptr` here would.
     mutable std::weak_ptr<const IDictionary> cached_dict;
     mutable Centroids cached_centroids;
-    mutable ClusterIds cached_cluster_ids;
 
     static bool isVectorElementType(const DataTypePtr & type) { return isFloat(type) || isInt8(type) || isUInt8(type); }
 
@@ -690,9 +817,8 @@ private:
         return matrix;
     }
 
-    /// Read the named dictionary once (cid, vec, and level, parent when present), cached until the dictionary reloads. For
-    /// `__ivfAssign`, the ids in the matrices are the positions of the centroids, and the cluster ids are returned separately.
-    std::pair<Centroids, ClusterIds> getDictionaryCentroids(const String & dict_name) const
+    /// Read the named dictionary once (cid, vec, and level, parent when present), cached until the dictionary reloads.
+    Centroids getDictionaryCentroids(const String & dict_name) const
     {
         auto dictionary = dict_helper.getDictionary(dict_name);
 
@@ -700,7 +826,7 @@ private:
         std::lock_guard lock(cache_mutex);
 
         if (cached_dict.lock() == dictionary)
-            return {cached_centroids, cached_cluster_ids};
+            return cached_centroids;
 
         const auto dictionary_columns = StorageDictionary::getNamesAndTypes(dictionary->getStructure(), /*validate_id_type=*/false);
         const bool has_level = dictionary_columns.contains("level");
@@ -719,168 +845,273 @@ private:
         QueryPipeline pipeline(dictionary->read(columns, /*max_block_size=*/65536, /*num_streams=*/1));
         PullingPipelineExecutor executor(pipeline);
 
-        /// One entry per dictionary row, pointing into the `vec` column of its block, so each vector is copied
-        /// only once, from the block straight into the tiles. `parent` is 0 except for leaves.
-        struct IndexEntry
-        {
-            UInt64 level;
-            UInt64 parent;
-            UInt64 cid;
-            const Float32 * vec;
-            size_t size;
-        };
-        VectorWithMemoryTracking<IndexEntry> entries;
-        VectorWithMemoryTracking<ColumnPtr> vec_columns; /// keeps the data `entries` points at alive
-        Block block;
-        while (executor.pull(block))
-        {
-            /// `getUInt` accepts any arithmetic column, so a `Float64` or `Int64` key would be silently cast
-            /// and we would hand back an id the dictionary never stored. Check the type, not just the range.
-            auto get_uint_column = [&](const String & column) -> const IColumn &
-            {
-                const auto & with_type = block.getByName(column);
-                if (!WhichDataType(with_type.type).isNativeUInt())
-                    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                        "assignCentroid: attribute `{}` of dictionary {} must be an unsigned integer, got {}",
-                        column, dict_name, with_type.type->getName());
-                return *with_type.column;
-            };
-            const IColumn & cid_col = get_uint_column("cid");
-            const IColumn * level_col = two_level ? &get_uint_column("level") : nullptr;
-            const IColumn * parent_col = two_level ? &get_uint_column("parent") : nullptr;
-            const auto & vec_col = block.getByName("vec");
-
-            /// The dictionary type is only known here (the name is a runtime string), and the kernel below reads
-            /// the nested column as ColumnFloat32, so reject anything else instead of reinterpreting the payload.
-            const auto * vec_type = typeid_cast<const DataTypeArray *>(vec_col.type.get());
-            if (!vec_type || !WhichDataType(vec_type->getNestedType()).isFloat32())
-                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-                    "assignCentroid: attribute `vec` of dictionary {} must be Array(Float32), got {}",
-                    dict_name, vec_col.type->getName());
-
-            const auto & vec_arr = assert_cast<const ColumnArray &>(*vec_col.column);
-            const auto & vec_vals = assert_cast<const ColumnFloat32 &>(vec_arr.getData()).getData();
-            const auto & vec_off = vec_arr.getOffsets();
-            vec_columns.push_back(vec_col.column);
-            for (size_t row = 0; row < cid_col.size(); ++row)
-            {
-                size_t start = row ? vec_off[row - 1] : 0;
-                const UInt64 level = level_col ? level_col->getUInt(row) : 0;
-                entries.push_back({
-                    level,
-                    (level == 0 && parent_col) ? parent_col->getUInt(row) : 0,
-                    cid_col.getUInt(row),
-                    vec_vals.data() + start,
-                    vec_off[row] - start});
-            }
-        }
-
-        if (entries.empty())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "assignCentroid: dictionary {} produced no centroids", dict_name);
-
-        /// Leaves first, ordered by (parent, cid), so each cluster is one run; then the coarse centroids, ordered by cid.
-        std::ranges::sort(entries, {}, [](const IndexEntry & entry) { return std::tie(entry.level, entry.parent, entry.cid); });
-
-        const size_t dim = entries[0].size;
-        if (dim == 0)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "assignCentroid: dictionary {} has zero-dimension centroids", dict_name);
-
-        VectorWithMemoryTracking<const Float32 *> vecs(entries.size());
-        VectorWithMemoryTracking<UInt32> ids(entries.size());
-        std::shared_ptr<VectorWithMemoryTracking<UInt64>> cluster_ids;
-        if constexpr (ivf)
-        {
-            if (entries.size() > std::numeric_limits<UInt32>::max())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}: dictionary {} has more than {} centroids",
-                    name, dict_name, std::numeric_limits<UInt32>::max());
-            cluster_ids = std::make_shared<VectorWithMemoryTracking<UInt64>>(entries.size());
-        }
-        for (size_t i = 0; i < entries.size(); ++i)
-        {
-            const auto & entry = entries[i];
-            if (entry.size != dim)
-                throw Exception(ErrorCodes::SIZES_OF_ARRAYS_DONT_MATCH,
-                    "assignCentroid: dictionary {} centroid {} has {} dimensions, expected {}",
-                    dict_name, entry.cid, entry.size, dim);
-
-            /// The result type is exactly UInt32 - reject anything greater
-            if (!ivf && entry.cid > std::numeric_limits<UInt32>::max())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "assignCentroid: dictionary {} has cid {} which exceeds the UInt32 range of the result",
-                    dict_name, entry.cid);
-
-            if (entry.level > 1)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "assignCentroid: dictionary {} centroid {} has level {}, only levels 0 (leaf) and 1 (coarse) are supported",
-                    dict_name, entry.cid, entry.level);
-
-            vecs[i] = entry.vec;
-            if constexpr (ivf)
-            {
-                ids[i] = static_cast<UInt32>(i);
-                (*cluster_ids)[i] = entry.cid;
-            }
-            else
-                ids[i] = static_cast<UInt32>(entry.cid);
-        }
-
-        auto build_matrix = [&](size_t begin, size_t end)
-        {
-            CentroidMatrix matrix;
-            matrix.build(std::span<const Float32 * const>(vecs.data() + begin, end - begin), dim, ids.data() + begin);
-            return matrix;
-        };
-
-        Centroids result;
-        if (!two_level)
-        {
-            result = std::make_shared<const CentroidMatrix>(build_matrix(0, entries.size()));
-        }
-        else
-        {
-            const auto num_leaves = static_cast<size_t>(
-                std::ranges::partition_point(entries, [](const IndexEntry & entry) { return entry.level == 0; }) - entries.begin());
-            if (num_leaves == 0)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "assignCentroid: dictionary {} has no level 0 (leaf) centroids", dict_name);
-            for (size_t i = num_leaves + 1; i < entries.size(); ++i)
-                if (entries[i].cid == entries[i - 1].cid)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "assignCentroid: dictionary {} has more than one level 1 centroid with cid {}", dict_name, entries[i].cid);
-
-            /// A coarse centroid without leaves (k-means can leave one) is dropped, so every probe opens a cluster.
-            auto hierarchical = std::make_shared<HierarchicalCentroids>();
-            hierarchical->dim = dim;
-            VectorWithMemoryTracking<const Float32 *> coarse_vecs;
-            VectorWithMemoryTracking<UInt32> coarse_ids;
-            size_t coarse_pos = num_leaves;
-            for (size_t begin = 0, end = 0; begin < num_leaves; begin = end)
-            {
-                const UInt64 parent = entries[begin].parent;
-                while (end < num_leaves && entries[end].parent == parent)
-                    ++end;
-                while (coarse_pos < entries.size() && entries[coarse_pos].cid < parent)
-                    ++coarse_pos;
-                if (coarse_pos == entries.size() || entries[coarse_pos].cid != parent)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "assignCentroid: dictionary {} leaf centroid {} has parent {}, which is not the cid of a level 1 centroid",
-                        dict_name, entries[begin].cid, parent);
-                coarse_vecs.push_back(vecs[coarse_pos]);
-                coarse_ids.push_back(ids[coarse_pos]);
-                hierarchical->clusters.push_back(build_matrix(begin, end));
-            }
-            hierarchical->coarse.build(coarse_vecs, dim, coarse_ids.data());
-            result = std::move(hierarchical);
-        }
+        auto result = buildCentroids</*ivf=*/ false>(
+            [&](Block & block) { return executor.pull(block); }, two_level, "dictionary " + dict_name).first;
 
         cached_centroids = result;
-        cached_cluster_ids = cluster_ids;
         cached_dict = dictionary;
-        return {result, cluster_ids};
+        return result;
     }
 };
 
-using FunctionAssignCentroid = FunctionAssignCentroidImpl<false>;
-using FunctionIvfAssign = FunctionAssignCentroidImpl<true>;
+/// The centroids of a `ClusteredVectorMergeTree` table in memory (see `getIvfCentroids`).
+struct IvfCentroids : public IIvfCentroids
+{
+    Centroids centroids;
+    /// The cluster id of each centroid, by its position in the matrices of `centroids`.
+    ClusterIds cluster_ids;
+    bool cosine = false;
+};
+
+std::shared_ptr<const IvfCentroids> getIvfCentroidsOfTable(const String & table_uuid, const ContextPtr & context, bool for_insert)
+{
+    const auto centroids = getIvfCentroids(table_uuid, context, for_insert,
+        [](const Block & rows, const IvfOrganization & organization, const String & source) -> std::shared_ptr<const IIvfCentroids>
+        {
+            auto result = std::make_shared<IvfCentroids>();
+            bool pulled = false;
+            auto pull = [&](Block & block)
+            {
+                if (pulled || rows.rows() == 0)
+                    return false;
+                block = rows;
+                pulled = true;
+                return true;
+            };
+            std::tie(result->centroids, result->cluster_ids)
+                = buildCentroids</*ivf=*/ true>(pull, rows.has("level"), "centroids table " + source);
+            result->cosine = organization.distance_function == "cosineDistance";
+            return result;
+        });
+    return std::static_pointer_cast<const IvfCentroids>(centroids);
+}
+
+/// The vectors of a column `Array(Float32|Float64|BFloat16|Int8|UInt8)`, converted to `Array(Float32)` for the kernels.
+ColumnPtr toFloat32Array(const ColumnWithTypeAndName & arg)
+{
+    static const DataTypePtr target = make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat32>());
+    ColumnWithTypeAndName full{arg.column->convertToFullColumnIfConst(), arg.type, arg.name};
+    if (target->equals(*arg.type))
+        return full.column;
+    return castColumn(full, target);
+}
+
+bool isVectorType(const DataTypePtr & type)
+{
+    const auto * array = typeid_cast<const DataTypeArray *>(type.get());
+    if (!array)
+        return false;
+    const auto & nested = array->getNestedType();
+    return isFloat(nested) || isInt8(nested) || isUInt8(nested);
+}
+
+/// `__ivfAssign(vec, table_uuid)`: the cluster of each vector in the `ClusteredVectorMergeTree` table with this UUID, i.e. its
+/// nearest centroid, as `assignCentroid` (including the two-level search) with cluster ids of the whole `UInt64` range.
+class FunctionIvfAssign : public IFunction
+{
+public:
+    static constexpr auto name = "__ivfAssign";
+
+    explicit FunctionIvfAssign(ContextPtr context_) : context(std::move(context_)) {}
+    static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionIvfAssign>(context_); }
+
+    String getName() const override { return name; }
+    size_t getNumberOfArguments() const override { return 2; }
+    bool isDeterministic() const override { return false; } /// the centroids of the table change
+    bool isSuitableForConstantFolding() const override { return false; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
+    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (!isVectorType(arguments[0].type))
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "First argument of {} must be an array of Float32, Float64, BFloat16, Int8 or UInt8", name);
+        if (!isString(arguments[1].type))
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Second argument of {} must be a constant String (the UUID of a ClusteredVectorMergeTree table)", name);
+        return make_intrusive<DataTypeUInt64>();
+    }
+
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    {
+        if (input_rows_count == 0)
+            return ColumnUInt64::create();
+
+        const auto table = getIvfCentroidsOfTable(
+            assert_cast<const ColumnConst &>(*arguments[1].column).getValue<String>(), context, /*for_insert=*/ true);
+
+        ColumnPtr vec_full = toFloat32Array(arguments[0]);
+        const auto & vec = assert_cast<const ColumnArray &>(*vec_full);
+        const auto & vec_data = assert_cast<const ColumnFloat32 &>(vec.getData()).getData();
+
+        PaddedPODArray<UInt32> positions(input_rows_count);
+        std::visit([&](const auto & impl) { impl->assignBlock(vec_data.data(), vec.getOffsets(), input_rows_count, positions); },
+            table->centroids);
+
+        auto result = ColumnUInt64::create(input_rows_count);
+        auto & res = result->getData();
+        for (size_t row = 0; row < input_rows_count; ++row)
+            res[row] = (*table->cluster_ids)[positions[row]];
+        return result;
+    }
+
+private:
+    /// Held, not weak: the expressions of an INSERT (the cluster id column) outlive the context which built them.
+    const ContextPtr context;
+};
+
+/// `__ivfProbe(vec, table_uuid, nprobe, epsilon)`: the clusters of the `ClusteredVectorMergeTree` table with this UUID which a
+/// vector search with the reference vector `vec` reads, nearest first: the `nprobe` clusters whose centroids are nearest to `vec` by
+/// the distance function of the table, and with `epsilon` > 0 only those within `(1 + epsilon)` times the distance of the nearest.
+/// With a coarse level, the nearest centroids are searched under the coarse centroids nearest to `vec`, so they are approximate.
+class FunctionIvfProbe : public IFunction
+{
+public:
+    static constexpr auto name = "__ivfProbe";
+
+    /// The coarse centroids searched: at least HierarchicalCentroids::COARSE_PROBES (as for the assignment of a row), and enough to
+    /// hold this many times nprobe leaves on average.
+    static constexpr size_t COARSE_LEAVES_PER_PROBE = 4;
+
+    explicit FunctionIvfProbe(ContextPtr context_) : context(std::move(context_)) {}
+    static FunctionPtr create(ContextPtr context_) { return std::make_shared<FunctionIvfProbe>(context_); }
+
+    String getName() const override { return name; }
+    size_t getNumberOfArguments() const override { return 4; }
+    bool isDeterministic() const override { return false; } /// the centroids of the table change
+    bool isSuitableForConstantFolding() const override { return false; }
+    bool useDefaultImplementationForConstants() const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
+    ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1, 2, 3}; }
+
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (!isVectorType(arguments[0].type))
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "First argument of {} must be an array of Float32, Float64, BFloat16, Int8 or UInt8", name);
+        if (!isString(arguments[1].type))
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
+                "Second argument of {} must be a constant String (the UUID of a ClusteredVectorMergeTree table)", name);
+        if (!isUInt(arguments[2].type))
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Third argument of {} (nprobe) must be a constant unsigned integer", name);
+        if (!isFloat(arguments[3].type))
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Fourth argument of {} (epsilon) must be a constant Float", name);
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
+    }
+
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    {
+        auto result_ids = ColumnUInt64::create();
+        auto result_offsets = ColumnArray::ColumnOffsets::create();
+        if (input_rows_count != 0)
+        {
+            const auto table = getIvfCentroidsOfTable(
+                assert_cast<const ColumnConst &>(*arguments[1].column).getValue<String>(), context, /*for_insert=*/ false);
+            const UInt64 nprobe = arguments[2].column->getUInt(0);
+            const Float64 epsilon = arguments[3].column->getFloat64(0);
+            if (!std::isfinite(epsilon) || epsilon < 0)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Fourth argument of {} (epsilon) must be a non-negative number", name);
+
+            ColumnPtr vec_full = toFloat32Array(arguments[0]);
+            const auto & vec = assert_cast<const ColumnArray &>(*vec_full);
+            const auto & vec_data = assert_cast<const ColumnFloat32 &>(vec.getData()).getData();
+            const auto & offsets = vec.getOffsets();
+            const size_t dim = std::visit([](const auto & impl) { return impl->dim; }, table->centroids);
+            CentroidMatrix::checkInput(vec_data.data(), offsets, input_rows_count, dim);
+
+            auto & ids = result_ids->getData();
+            auto & result_offsets_data = result_offsets->getData();
+            for (size_t row = 0; row < input_rows_count; ++row)
+            {
+                probe(*table, vec_data.data() + row * dim, dim, nprobe, epsilon, ids);
+                result_offsets_data.push_back(ids.size());
+            }
+        }
+        return ColumnArray::create(std::move(result_ids), std::move(result_offsets));
+    }
+
+private:
+    /// A centroid by its distance to the reference vector, and its position in the matrices.
+    using Candidate = std::pair<Float64, UInt32>;
+
+    /// The distance of the vector with squared norm `vec_sq_norm` to a centroid with squared norm `centroid_sq_norm`, by the distance
+    /// function of the table, from their squared L2 distance.
+    static Float64 distance(bool cosine, Float64 sq_l2, Float64 vec_sq_norm, Float64 centroid_sq_norm)
+    {
+        sq_l2 = std::max(sq_l2, 0.0);
+        if (!cosine)
+            return std::sqrt(sq_l2);
+        const Float64 norms = std::sqrt(vec_sq_norm * centroid_sq_norm);
+        if (norms == 0)
+            return 1;
+        return 1 - (vec_sq_norm + centroid_sq_norm - sq_l2) / (2 * norms);
+    }
+
+    /// Appends the distances of `vec` to every centroid of `matrix`, with `position` (the index into the matrix) or the ids of the
+    /// matrix.
+    static void appendCandidates(
+        const CentroidMatrix & matrix, const Float32 * vec, Float64 vec_sq_norm, bool cosine, bool by_position,
+        VectorWithMemoryTracking<Float32> & scores, VectorWithMemoryTracking<Candidate> & candidates)
+    {
+        scores.resize(matrix.paddedSize());
+        matrix.scoreAll(vec, 1, scores.data(), matrix.paddedSize());
+        for (size_t i = 0; i < matrix.num_centroids; ++i)
+            candidates.emplace_back(
+                distance(cosine, static_cast<Float64>(scores[i]), vec_sq_norm, static_cast<Float64>(matrix.centroid_sq_norms[i])), by_position ? static_cast<UInt32>(i) : matrix.ids[i]);
+    }
+
+    static void probe(const IvfCentroids & table, const Float32 * vec, size_t dim, UInt64 nprobe, Float64 epsilon, PaddedPODArray<UInt64> & ids)
+    {
+        Float64 vec_sq_norm = 0;
+        for (size_t i = 0; i < dim; ++i)
+            vec_sq_norm += static_cast<Float64>(vec[i]) * static_cast<Float64>(vec[i]);
+
+        VectorWithMemoryTracking<Float32> scores;
+        VectorWithMemoryTracking<Candidate> candidates;
+        const auto & cluster_ids = *table.cluster_ids;
+        /// Ties go to the lower cluster id.
+        auto nearer = [&](const Candidate & a, const Candidate & b)
+        {
+            return a.first < b.first || (a.first == b.first && cluster_ids[a.second] < cluster_ids[b.second]);
+        };
+
+        if (const auto * matrix = std::get_if<std::shared_ptr<const CentroidMatrix>>(&table.centroids))
+        {
+            appendCandidates(**matrix, vec, vec_sq_norm, table.cosine, /*by_position=*/ false, scores, candidates);
+        }
+        else
+        {
+            const auto & hierarchical = *std::get<std::shared_ptr<const HierarchicalCentroids>>(table.centroids);
+            VectorWithMemoryTracking<Candidate> coarse;
+            appendCandidates(hierarchical.coarse, vec, vec_sq_norm, table.cosine, /*by_position=*/ true, scores, coarse);
+
+            const size_t num_clusters = hierarchical.clusters.size();
+            size_t num_leaves = 0;
+            for (const auto & cluster : hierarchical.clusters)
+                num_leaves += cluster.num_centroids;
+            const Float64 wanted_leaves = static_cast<Float64>(COARSE_LEAVES_PER_PROBE) * static_cast<Float64>(nprobe);
+            const auto probes = std::min<size_t>(num_clusters, std::max<size_t>(HierarchicalCentroids::COARSE_PROBES,
+                static_cast<size_t>(std::ceil(wanted_leaves * static_cast<Float64>(num_clusters) / static_cast<Float64>(num_leaves)))));
+
+            /// The coarse centroids are compared by position, which orders them by cluster id.
+            auto nearer_coarse = [](const Candidate & a, const Candidate & b) { return a < b; };
+            std::partial_sort(coarse.begin(), coarse.begin() + probes, coarse.end(), nearer_coarse);
+            for (size_t i = 0; i < probes; ++i)
+                appendCandidates(hierarchical.clusters[coarse[i].second], vec, vec_sq_norm, table.cosine, /*by_position=*/ false, scores, candidates);
+        }
+
+        const auto count = static_cast<size_t>(std::min<UInt64>(nprobe, candidates.size()));
+        std::partial_sort(candidates.begin(), candidates.begin() + count, candidates.end(), nearer);
+        const Float64 max_distance = epsilon > 0 && count != 0 ? (1 + epsilon) * candidates[0].first : std::numeric_limits<Float64>::infinity();
+        for (size_t i = 0; i < count && candidates[i].first <= max_distance; ++i)
+            ids.push_back(cluster_ids[candidates[i].second]);
+    }
+
+    /// Held, not weak, as in FunctionIvfAssign.
+    const ContextPtr context;
+};
 
 }
 
@@ -926,17 +1157,32 @@ REGISTER_FUNCTION(AssignCentroid)
     factory.registerFunction<FunctionAssignCentroid>(documentation);
 
     FunctionDocumentation::Description ivf_description =
-        "Internal function used by the `ClusteredVectorMergeTree` engine to assign rows to their clusters. Like the dictionary "
-        "form of `assignCentroid`, including the two-level search, with cluster ids of the whole `UInt64` range.";
-    FunctionDocumentation::Syntax ivf_syntax = "__ivfAssign(vec, dict_name)";
+        "Internal function used by the `ClusteredVectorMergeTree` engine to assign rows to their clusters. Like `assignCentroid` with "
+        "the centroids of the table, including the two-level search, with cluster ids of the whole `UInt64` range.";
+    FunctionDocumentation::Syntax ivf_syntax = "__ivfAssign(vec, table_uuid)";
     FunctionDocumentation::Arguments ivf_arguments = {
         {"vec", "Vector to assign.", {"Array(Float32)", "Array(Float64)", "Array(BFloat16)", "Array(Int8)", "Array(UInt8)"}},
-        {"dict_name", "Name of the centroids dictionary of the table, as for `assignCentroid`.", {"String"}}};
+        {"table_uuid", "UUID of the `ClusteredVectorMergeTree` table.", {"String"}}};
     FunctionDocumentation::ReturnedValue ivf_returned_value = {"The id of the nearest cluster.", {"UInt64"}};
     FunctionDocumentation::IntroducedIn ivf_introduced_in = {26, 12};
     FunctionDocumentation ivf_documentation = {ivf_description, ivf_syntax, ivf_arguments, {}, ivf_returned_value, {}, ivf_introduced_in,
         FunctionDocumentation::Category::Internal};
     factory.registerFunction<FunctionIvfAssign>(ivf_documentation);
+
+    FunctionDocumentation::Description probe_description =
+        "Internal function used by the `ClusteredVectorMergeTree` engine to find the clusters which a vector search reads: the "
+        "clusters whose centroids are nearest to the reference vector by the distance function of the table, nearest first. With a "
+        "coarse level, they are searched under the nearest coarse centroids.";
+    FunctionDocumentation::Syntax probe_syntax = "__ivfProbe(vec, table_uuid, nprobe, epsilon)";
+    FunctionDocumentation::Arguments probe_arguments = {
+        {"vec", "Reference vector.", {"Array(Float32)", "Array(Float64)", "Array(BFloat16)", "Array(Int8)", "Array(UInt8)"}},
+        {"table_uuid", "UUID of the `ClusteredVectorMergeTree` table.", {"String"}},
+        {"nprobe", "Number of clusters.", {"UInt*"}},
+        {"epsilon", "If > 0, only the clusters within `(1 + epsilon)` times the distance of the nearest one.", {"Float*"}}};
+    FunctionDocumentation::ReturnedValue probe_returned_value = {"The ids of the nearest clusters.", {"Array(UInt64)"}};
+    FunctionDocumentation probe_documentation = {probe_description, probe_syntax, probe_arguments, {}, probe_returned_value, {},
+        ivf_introduced_in, FunctionDocumentation::Category::Internal};
+    factory.registerFunction<FunctionIvfProbe>(probe_documentation);
 }
 
 }

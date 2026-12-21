@@ -2882,8 +2882,8 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         if (create.uuid != UUIDHelpers::Nil || create.hasInnerUUIDs())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "An explicit UUID is not supported for ClusteredVectorMergeTree tables");
-        /// The cluster id column refers to the table and to its dictionary by names passed as strings ('db.table'),
-        /// which can not contain more dots.
+        /// The cluster id column refers to the table by a name passed as a string ('db.table'), which can not contain more
+        /// dots.
         const String table_database = create.database ? create.getDatabase() : getContext()->getCurrentDatabase();
         if (create.getTable().contains('.') || table_database.contains('.'))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -3768,8 +3768,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     bool has_explicit_uuid = create.uuid != UUIDHelpers::Nil || create.hasInnerUUIDs();
     assertOrSetUUID(create, database);
 
-    /// References of the table to itself in __ivfAssign are replaced by its IVF centroids dictionary, which needs the
-    /// UUID.
+    /// References of the table to itself in __ivfAssign are replaced by its UUID.
     ColumnsDescription columns = properties.columns;
     if (!create.attach && isIvfOrganizedCreateQuery(create) && create.columns_list && create.columns_list->columns
         && rewriteIvfSelfReferences(StorageID(create.getDatabase(), create.getTable(), create.uuid), columns))

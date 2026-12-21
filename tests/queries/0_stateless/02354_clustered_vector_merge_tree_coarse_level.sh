@@ -3,7 +3,8 @@
 # The engine is supported in Atomic databases only.
 
 # Tests that training derives a coarse level (level 1) from the leaves when there are at least 8192 of them, written together with
-# the leaves as one generation, and none below that. Inserts and vector search keep working with the coarse level present.
+# the leaves as one generation, and none below that. Inserts and vector search keep working with the coarse level present, and the
+# nearest clusters found under the coarse level are the nearest leaves.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -58,6 +59,16 @@ SELECT countIf(parent != previous) = uniqExact(parent)
 FROM (SELECT parent, lagInFrame(parent, 1, 0) OVER (ORDER BY cid ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS previous
       FROM $(centroids_of tab_large) WHERE level = 0)"
 
-echo "The dictionary holds both levels"
+echo "Probing under the coarse level finds the nearest leaves"
+# The 8 leaves nearest to 50 vectors, by __ivfProbe and by a scan of all leaves: they agree for at least 90% of the leaves.
 uuid=$($CLICKHOUSE_CLIENT -q "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 'tab_large'")
-$CLICKHOUSE_CLIENT -q "SELECT element_count FROM system.dictionaries WHERE database = currentDatabase() AND name = '_ivf_centroids_dict_$uuid'"
+$CLICKHOUSE_CLIENT -q "
+SELECT sum(length(arrayIntersect(probed, exact))) >= 0.9 * 50 * 8
+FROM
+(
+    SELECT
+        __ivfProbe(q, '$uuid', 8, 0.) AS probed,
+        arraySlice(arrayMap(x -> x.2, arraySort(arrayMap(c -> (L2Distance(c.2, q), c.1), leaves))), 1, 8) AS exact
+    FROM (SELECT $POINT AS q FROM numbers(50000, 50))
+    CROSS JOIN (SELECT groupArray((cid, vec)) AS leaves FROM $(centroids_of tab_large) WHERE level = 0)
+)"

@@ -663,7 +663,7 @@ bool DatabaseOrdinary::shouldLazyLoad(const ASTCreateQuery & query, const Qualif
         return false;
 
     /// A lazy proxy would hide the organization of a ClusteredVectorMergeTree table from the guards of DETACH, RENAME DATABASE and
-    /// cross-database RENAME TABLE: the cluster id column refers to the centroids dictionary by a name qualified with the database.
+    /// cross-database RENAME TABLE: the centroids table of the table is in the same database.
     /// Load it eagerly, as for TimeSeries.
     if (isIvfOrganizedCreateQuery(query))
         return false;

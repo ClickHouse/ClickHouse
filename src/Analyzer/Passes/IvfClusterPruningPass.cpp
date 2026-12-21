@@ -14,24 +14,23 @@
 #include <Analyzer/WindowFunctionsUtils.h>
 
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
+
+#include <Functions/FunctionFactory.h>
+#include <Functions/IFunction.h>
 
 #include <Core/Settings.h>
 
 #include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/executeQuery.h>
-#include <Processors/Executors/PullingPipelineExecutor.h>
-#include <QueryPipeline/BlockIO.h>
 
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/IvfOrganization.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageProxy.h>
 
-#include <Common/ThreadGroupSwitcher.h>
-#include <Common/ThreadStatus.h>
 #include <Common/typeid_cast.h>
 
 
@@ -52,41 +51,9 @@ namespace ErrorCodes
 namespace
 {
 
-/// True if the subtree of node reads a column of any table expression, including one of an outer query (a correlated reference).
-/// Constants (including folded expressions, whose source expression is kept as a child) read nothing, and only columns whose source is
-/// a table expression are read from a table (the arguments of a lambda, for example, are not). Uncorrelated subqueries are self-contained and are not looked into.
-bool readsColumns(const QueryTreeNodePtr & node)
-{
-    if (node->as<ConstantNode>())
-        return false;
-    if (const auto * column = node->as<ColumnNode>())
-    {
-        const auto source = column->getColumnSourceOrNull();
-        if (!source)
-            return true;
-        const auto source_type = source->getNodeType();
-        return source_type == QueryTreeNodeType::TABLE || source_type == QueryTreeNodeType::TABLE_FUNCTION
-            || source_type == QueryTreeNodeType::QUERY || source_type == QueryTreeNodeType::UNION
-            || source_type == QueryTreeNodeType::JOIN || source_type == QueryTreeNodeType::CROSS_JOIN
-            || source_type == QueryTreeNodeType::ARRAY_JOIN;
-    }
-    if (const auto * subquery = node->as<QueryNode>())
-        return subquery->isCorrelated();
-    if (const auto * union_node = node->as<UnionNode>())
-        return union_node->isCorrelated();
-
-    for (const auto & child : node->getChildren())
-    {
-        if (child && readsColumns(child))
-            return true;
-    }
-
-    return false;
-}
-
-/// Replaces the constants in the subtree of node by their values, so that it can be executed in another query. A constant keeps the
-/// expression it was computed from, and the result of a scalar subquery of a type which is not turned into a constant (e.g. an array)
-/// is a reference to the scalars of this query, __getScalar('<hash>'): both are replaced by the value.
+/// Replaces the constants in the subtree of node by their values. A constant keeps the expression it was computed from, and the result
+/// of a scalar subquery of a type which is not turned into a constant (e.g. an array) is a reference to the scalars of this query,
+/// __getScalar('<hash>'): both are replaced by the value.
 void replaceConstantsByValues(QueryTreeNodePtr & node, const ContextPtr & context)
 {
     if (const auto * constant = node->as<ConstantNode>())
@@ -115,36 +82,6 @@ void replaceConstantsByValues(QueryTreeNodePtr & node, const ContextPtr & contex
     for (auto & child : node->getChildren())
         if (child)
             replaceConstantsByValues(child, context);
-}
-
-/// True if the subtree of node calls a function which can not be executed in another query.
-bool callsQueryLocalFunction(const QueryTreeNodePtr & node)
-{
-    if (const auto * function = node->as<FunctionNode>(); function && function->getFunctionName() == "__getScalar")
-        return true;
-    for (const auto & child : node->getChildren())
-        if (child && callsQueryLocalFunction(child))
-            return true;
-    return false;
-}
-
-/// True if every function in the subtree of node returns the same result in any query (unlike rand or queryID, for example): the
-/// reference vector is evaluated again by the query which finds the nearest clusters.
-bool isDeterministic(const QueryTreeNodePtr & node)
-{
-    if (const auto * function_node = node->as<FunctionNode>())
-    {
-        if (!function_node->isOrdinaryCall() || !function_node->getFunctionOrThrow()->isDeterministic())
-            return false;
-    }
-
-    for (const auto & child : node->getChildren())
-    {
-        if (child && !isDeterministic(child))
-            return false;
-    }
-
-    return true;
 }
 
 std::optional<NameAndTypePair> findColumn(const NamesAndTypesList & columns, const String & name)
@@ -258,10 +195,8 @@ public:
         if (dist_arguments.size() != 2)
             return;
 
-        /// arg0 = the data table's vector column; arg1 = the query vector. The query vector is copied into the centroids
-        /// subquery, so it must not read columns (neither of the table nor of an outer query, which the centroids subquery can not
-        /// see), and must be deterministic across queries: otherwise the clusters would be chosen for another vector than the one of
-        /// the ORDER BY.
+        /// arg0 = the data table's vector column; arg1 = the query vector, which must be a constant (a literal, a query parameter, the
+        /// result of a scalar subquery or a constant expression), since the nearest clusters are found before the query runs.
         auto data_table_expression = query_node->getJoinTreeNodeTyped();
         const auto * vec_column = dist_arguments[0]->as<ColumnNode>();
         if (!vec_column || vec_column->getColumnName() != vec_column_name
@@ -270,7 +205,8 @@ public:
 
         QueryTreeNodePtr query_vector = dist_arguments[1]->clone();
         replaceConstantsByValues(query_vector, context);
-        if (readsColumns(query_vector) || !isDeterministic(query_vector) || callsQueryLocalFunction(query_vector))
+        const auto * query_vector_constant = query_vector->as<ConstantNode>();
+        if (!query_vector_constant)
             return;
 
         /// Filters of the query (in WHERE or PREWHERE, from row policies or additional_table_filters, also on the cluster id
@@ -289,91 +225,29 @@ public:
         if (!context->getAccess()->isGranted(AccessType::SELECT, data_table_id.database_name, data_table_id.table_name, cid_column_name))
             return;
 
-        /// The centroids are in the hidden table owned by the table.
-        const StorageID centroids_id = getIvfCentroidsTableID(table_node->getStorageID());
+        /// Until the centroids are trained there are no clusters to prune by, and every row must be read.
+        const StorageID centroids_id = getIvfCentroidsTableID(data_table_id);
         auto centroids_storage = DatabaseCatalog::instance().tryGetTable(centroids_id, context);
         if (!centroids_storage)
             throw Exception(ErrorCodes::UNKNOWN_TABLE,
-                "Centroids table {} of IVF table {} does not exist", centroids_id.getNameForLogs(), table_node->getStorageID().getNameForLogs());
-
-        /// Until the centroids are trained there are no clusters to prune by, and every row must be read.
+                "Centroids table {} of IVF table {} does not exist", centroids_id.getNameForLogs(), data_table_id.getNameForLogs());
         const auto centroids_rows = centroids_storage->totalRows(context);
         if (!centroids_rows || *centroids_rows == 0)
             return;
 
-        auto centroids_table_node = std::make_shared<TableNode>(centroids_storage, context);
-        auto centroids_columns = centroids_table_node->getStorageSnapshot()->metadata->getColumns().getAllPhysical();
-
-        /// Structure of the centroids table: see getIvfCentroidsTableID.
-        auto centroid_cid = findColumn(centroids_columns, "cid");
-        auto centroid_vec = findColumn(centroids_columns, "vec");
-        auto centroid_level = findColumn(centroids_columns, "level");
-        chassert(centroid_cid && centroid_vec && centroid_level);
-
-        /// Only the leaves (level 0) are clusters of the table. Upper levels are not used for search yet.
-        auto make_leaf_filter = [&](const std::shared_ptr<TableNode> & centroids_table_expression)
-        {
-            auto level_node = std::make_shared<ColumnNode>(*centroid_level, centroids_table_expression);
-            auto zero_node = std::make_shared<ConstantNode>(Field(UInt64(0)), make_intrusive<DataTypeUInt8>());
-            auto equals_function = std::make_shared<FunctionNode>("equals");
-            equals_function->getArguments().getNodes() = {level_node, zero_node};
-            resolveOrdinaryFunctionNodeByName(*equals_function, "equals", context);
-            return equals_function;
-        };
-
-        /// Build: SELECT cid, metric(vec, q) FROM centroids WHERE level = 0 ORDER BY metric(vec, q) ASC LIMIT nprobe
-        /// A plain ORDER BY ... LIMIT over the centroids, so that the search can use the HNSW index of the centroids table.
-        auto centroid_cid_node = std::make_shared<ColumnNode>(*centroid_cid, centroids_table_node);
-        auto centroid_vec_node = std::make_shared<ColumnNode>(*centroid_vec, centroids_table_node);
-
-        auto sub_dist_function = std::make_shared<FunctionNode>(metric_name);
-        sub_dist_function->getArguments().getNodes() = {centroid_vec_node, query_vector->clone()};
-        resolveOrdinaryFunctionNodeByName(*sub_dist_function, metric_name, context);
-
-        auto sub_sort_node = std::make_shared<SortNode>(sub_dist_function->clone(), SortDirection::ASCENDING);
-
-        auto subquery_node = std::make_shared<QueryNode>(Context::createCopy(context));
-        subquery_node->getJoinTreeNode() = centroids_table_node;
-        subquery_node->getProjection().getNodes() = {centroid_cid_node, sub_dist_function};
-        subquery_node->resolveProjectionColumns({*centroid_cid, NameAndTypePair{"distance", sub_dist_function->getResultType()}});
-        subquery_node->getOrderBy().getNodes().push_back(sub_sort_node);
-        subquery_node->getLimit() = std::make_shared<ConstantNode>(Field(nprobe), make_intrusive<DataTypeUInt64>());
-        subquery_node->getWhere() = make_leaf_filter(centroids_table_node);
-
-        /// Find the nearest clusters now and filter by them as a constant. The centroids table is read with the grants of the user,
-        /// who needs SELECT on it.
-        auto internal_context = Context::createCopy(context);
-        internal_context->makeQueryContext();
-        internal_context->setCurrentQueryId({});
-        /// The cluster ids are not the result of the user's query, whose limits must not cut them short or reject them.
-        removeResultSettingsForIvfInternalQuery(internal_context);
-        Array cluster_ids;
-        {
-            /// Executed in a thread group of its own query context, which parts of the execution find through the thread.
-            auto thread_group = ThreadGroup::createForQuery(internal_context);
-            ThreadGroupSwitcher switcher(thread_group, ThreadName::BACKGROUND_QUERY, /*allow_existing_group=*/ true);
-            auto io = executeQuery(subquery_node->toAST()->formatWithSecretsOneLine(), internal_context, QueryFlags{.internal = true}).second;
-            PullingPipelineExecutor executor(io.pipeline);
-            /// The rows come nearest first. With epsilon > 0 only the centroids within (1 + epsilon) times the distance of the
-            /// nearest one are kept.
-            std::optional<Float64> max_distance;
-            Block block;
-            while (executor.pull(block))
-            {
-                const auto & cids = block.getByPosition(0).column;
-                const auto & distances = block.getByPosition(1).column;
-                for (size_t row = 0; row < cids->size(); ++row)
-                {
-                    const Float64 distance = distances->getFloat64(row);
-                    if (!max_distance)
-                        max_distance = epsilon > 0 ? (1 + epsilon) * distance : std::numeric_limits<Float64>::infinity();
-                    if (distance > *max_distance)
-                        break;
-                    cluster_ids.push_back(cids->getUInt(row));
-                }
-            }
-            io.onFinish();
-        }
+        /// Find the nearest clusters now with the centroids of the table in memory, and filter by them as a constant.
+        const DataTypePtr string_type = make_intrusive<DataTypeString>();
+        const DataTypePtr uint64_type = make_intrusive<DataTypeUInt64>();
+        const DataTypePtr float64_type = make_intrusive<DataTypeFloat64>();
+        const auto & vector_type = query_vector_constant->getResultType();
+        ColumnsWithTypeAndName arguments{
+            {vector_type->createColumnConst(1, query_vector_constant->getValue()), vector_type, "vec"},
+            {string_type->createColumnConst(1, toString(data_table_id.uuid)), string_type, "table_uuid"},
+            {uint64_type->createColumnConst(1, nprobe), uint64_type, "nprobe"},
+            {float64_type->createColumnConst(1, epsilon), float64_type, "epsilon"}};
+        const auto probe = FunctionFactory::instance().get("__ivfProbe", context)->build(arguments);
+        const ColumnPtr probed = probe->execute(arguments, probe->getResultType(), 1, /*dry_run=*/ false);
+        Array cluster_ids = (*probed)[0].safeGet<Array>();
         if (cluster_ids.empty())
             return;
 

@@ -37,13 +37,13 @@ TableNamesSet getLoadingDependenciesFromCreateQuery(ContextPtr global_context, c
     visitor.visit(ast);
     data.dependencies.erase(table);
 
-    /// The table depends on the hidden objects of its IVF organization, which also prevents dropping or renaming them on their own.
+    /// The table depends on the hidden centroids table of its IVF organization, which also prevents dropping or renaming it on its own.
     const auto * create = ast->as<ASTCreateQuery>();
     if (create && create->uuid != UUIDHelpers::Nil && isIvfOrganizedCreateQuery(*create))
     {
         const StorageID table_id(table.database, table.table, create->uuid);
-        for (const auto & inner_id : {getIvfCentroidsTableID(table_id), getIvfCentroidsDictionaryID(table_id)})
-            data.dependencies.emplace(inner_id.getDatabaseName(), inner_id.getTableName());
+        const StorageID centroids_table_id = getIvfCentroidsTableID(table_id);
+        data.dependencies.emplace(centroids_table_id.getDatabaseName(), centroids_table_id.getTableName());
     }
 
     return data.dependencies;
