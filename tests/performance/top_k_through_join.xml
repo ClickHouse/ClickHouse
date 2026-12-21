@@ -32,6 +32,14 @@
         FORMAT Null
     </query>
 
+    <!-- the sort key ends on the other side, its leading part goes below the join with ties -->
+    <query>
+        SELECT l.id, l.k, r.value
+        FROM topk_join_l AS l LEFT JOIN topk_join_r AS r ON r.id = l.id
+        ORDER BY l.k DESC, r.id LIMIT 10
+        FORMAT Null
+    </query>
+
     <!-- 4-table LEFT-join chain anchored on the same preserved side - mirrors
          the Stack Overflow Q3 pattern (`ORDER BY q.col DESC LIMIT 10` over a
          join chain) where the optimization had its largest measured win. -->
