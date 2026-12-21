@@ -104,8 +104,7 @@ public:
     /// because its default depends on the CPU cores on the server);
     /// - if not `strict` or from a named collection, a table is loaded even if its source differs from keeper;
     /// - if keeper has no `source` (metadata written by an older version), save the table's `source` there;
-    /// - move the pointers of an Ordered queue that a version before 24.6 kept per processing id to the buckets
-    ///   (with one bucket to `processed`);
+    /// - move the pointers of an Ordered queue that a version before 24.6 kept per processing id to the buckets;
     ///   `shards_num_from_definition` is the `s3queue_total_shards_num` of a table that such a version created.
     static ObjectStorageQueueTableMetadata syncWithKeeper(
         const String & zookeeper_name,

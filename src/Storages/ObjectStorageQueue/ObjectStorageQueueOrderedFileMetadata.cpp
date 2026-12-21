@@ -1149,7 +1149,6 @@ bool ObjectStorageQueueOrderedFileMetadata::migrateFromProcessingIds(
     if (use_buckets && zk_client->exists(zkutil::joinZooKeeperPath(zk_path, "buckets")))
         return true;
 
-    /// `processed` holds the pointer of the whole queue, or nothing and the pointers of the processing ids as children.
     const std::string processed_path = getProcessedPathWithoutBucket(zk_path);
     std::string processed_data;
     Coordination::Stat processed_stat;
@@ -1174,14 +1173,12 @@ bool ObjectStorageQueueOrderedFileMetadata::migrateFromProcessingIds(
 
     if (ids.empty())
     {
-        /// One pointer of the whole queue, the same for every bucket.
         if (!processed_data.empty())
         {
             migrateToBuckets(zk_path, buckets_num, /* prev_value */ 0, zookeeper_name_);
             return true;
         }
-        /// Nothing is processed yet. With buckets the bucket nodes are created and the empty `processed` stays: a
-        /// server of a version before 24.6 creates the pointers of its processing ids in it. With one bucket see below.
+        /// Nothing is processed yet; `processed` stays, a server of a version before 24.6 creates its id pointers in it.
     }
 
     Coordination::Requests requests;
@@ -1191,7 +1188,6 @@ bool ObjectStorageQueueOrderedFileMetadata::migrateFromProcessingIds(
         for (const auto & path : getMetadataPaths(buckets_num))
         {
             const auto node_path = zkutil::joinZooKeeperPath(zk_path, path);
-            /// `buckets` does not exist, so neither do its children.
             if (path.starts_with("buckets") || !zk_client->exists(node_path))
                 requests.push_back(zkutil::makeCreateRequest(node_path, "", zkutil::CreateMode::Persistent));
         }
@@ -1201,10 +1197,9 @@ bool ObjectStorageQueueOrderedFileMetadata::migrateFromProcessingIds(
     size_t pointers_num = 0;
     if (!ids.empty())
     {
-        /// There are `s3queue_total_shards_num * s3queue_processing_threads_num` ids. A `processed/<id>` is created
-        /// only when the id processes a file, so the count is known only from what those versions stored: the metadata
-        /// they wrote (every later version writes `buckets` and drops `s3queue_total_shards_num`), else the table they
-        /// created (they refused a table with another count than the metadata).
+        /// A version before 24.6 had `s3queue_total_shards_num * s3queue_processing_threads_num` ids and created a
+        /// `processed/<id>` only once the id processed a file, so the shard count comes from the metadata it wrote (no
+        /// `buckets` key), else from the table it created.
         Poco::JSON::Parser parser;
         const auto json = parser.parse(table_metadata_str).extract<Poco::JSON::Object::Ptr>();
         std::optional<size_t> shards_num_from_keeper;
