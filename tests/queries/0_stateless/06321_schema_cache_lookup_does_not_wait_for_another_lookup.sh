@@ -109,7 +109,8 @@ done
 echo "the query with the cache hit waits for the source: $(curl -sS "$SOURCE/held")"
 
 # Another source: a cache miss.
-if ! timeout 60 $CLICKHOUSE_CLIENT --schema_inference_use_cache_for_url 1 \
+OTHER_QUERY_ID="${CLICKHOUSE_DATABASE}_other"
+if ! timeout 60 $CLICKHOUSE_CLIENT --query_id "$OTHER_QUERY_ID" --schema_inference_use_cache_for_url 1 \
     --query "SELECT * FROM url('$SOURCE/other', 'CSV')"; then
     echo "FAIL: the query waited for the cache lookup of another query"
 fi
@@ -118,3 +119,13 @@ echo "the query with the cache hit still waits: $(curl -sS "$SOURCE/held") $($CL
 
 curl -sS "$SOURCE/release" -o /dev/null
 wait $QUERY_PID
+
+# The held query used the schema from the cache, and the other query looked up the cache.
+$CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
+echo "the query with the cache hit used the cached schema: $($CLICKHOUSE_CLIENT --query "
+    SELECT ProfileEvents['SchemaInferenceCacheSchemaHits'] > 0 FROM system.query_log
+    WHERE current_database = currentDatabase() AND query_id = '$QUERY_ID' AND type = 'QueryFinish'")"
+echo "the other query looked up the schema cache: $($CLICKHOUSE_CLIENT --query "
+    SELECT ProfileEvents['SchemaInferenceCacheHits'] + ProfileEvents['SchemaInferenceCacheMisses'] > 0
+    FROM system.query_log
+    WHERE current_database = currentDatabase() AND query_id = '$OTHER_QUERY_ID' AND type = 'QueryFinish'")"
