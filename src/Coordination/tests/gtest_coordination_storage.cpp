@@ -24,6 +24,7 @@ namespace HistogramMetrics
 
 namespace DB::CoordinationSetting
 {
+    extern const CoordinationSettingsBool list_watch_on_child_data_change;
     extern const CoordinationSettingsUInt64 parallel_read_threads;
     extern const CoordinationSettingsUInt64 parallel_read_min_batch;
 }
@@ -2062,12 +2063,16 @@ TEST_P(CoordinationTest, TestGetChildrenWithStatsAndData)
     }
 }
 
-/// A watch set by a list request that returns children stats or data also fires when the data or ACL of a direct child
-/// changes. A plain list watch does not.
+/// With `list_watch_on_child_data_change`, a watch set by a list request that returns children stats or data also fires
+/// when the data or ACL of a direct child changes. A plain list watch does not.
 TEST_P(CoordinationTest, TestListWithStatOrDataWatches)
 {
     using namespace DB;
     using namespace Coordination;
+
+    auto settings = std::make_shared<CoordinationSettings>();
+    (*settings)[CoordinationSetting::list_watch_on_child_data_change] = true;
+    this->keeper_context->updateSettings(settings);
 
     const auto storage_ptr = DB::KeeperStorage::create(500, "", this->keeper_context);
     DB::KeeperStorage & storage = *storage_ptr;
@@ -2360,6 +2365,162 @@ TEST_P(CoordinationTest, TestListWithStatOrDataWatches)
         EXPECT_TRUE(run(std::make_shared<ZooKeeperCloseRequest>(), watcher).empty());
         EXPECT_EQ(storage.getTotalWatchesCount(), 0);
         EXPECT_TRUE(set("/dir/child").empty());
+    }
+}
+
+/// By default, a watch set by a list request that returns children stats or data is a plain children watch: it fires
+/// when a child is created or removed, not when the data or ACL of a child changes.
+TEST_P(CoordinationTest, TestListWithStatOrDataWatchesByDefault)
+{
+    using namespace DB;
+    using namespace Coordination;
+
+    ASSERT_FALSE(this->keeper_context->getCoordinationSettings()[CoordinationSetting::list_watch_on_child_data_change].value);
+
+    const auto storage_ptr = DB::KeeperStorage::create(500, "", this->keeper_context);
+    DB::KeeperStorage & storage = *storage_ptr;
+    int64_t zxid = 0;
+
+    const int64_t watcher = 1;
+    const int64_t writer = 2;
+
+    using Events = std::vector<std::tuple<int64_t, String, Event>>;
+
+    /// Returns the watch notifications the request produced.
+    const auto run = [&](const ZooKeeperRequestPtr & request, int64_t session_id)
+    {
+        storage.preprocessRequest(request, session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
+        Events events;
+        for (const auto & response_for_session : storage.processRequest(request, session_id, zxid))
+        {
+            if (const auto * watch_response = dynamic_cast<const ZooKeeperWatchResponse *>(response_for_session.response.get()))
+                events.emplace_back(response_for_session.session_id, watch_response->path, static_cast<Event>(watch_response->type));
+            else
+                EXPECT_EQ(response_for_session.response->error, Error::ZOK);
+        }
+        return events;
+    };
+
+    const auto create = [&](const String & path)
+    {
+        auto request = std::make_shared<ZooKeeperCreateRequest>();
+        request->path = path;
+        return run(request, writer);
+    };
+
+    const auto remove = [&](const String & path)
+    {
+        auto request = std::make_shared<ZooKeeperRemoveRequest>();
+        request->path = path;
+        return run(request, writer);
+    };
+
+    const auto set = [&](const String & path)
+    {
+        auto request = std::make_shared<ZooKeeperSetRequest>();
+        request->path = path;
+        request->data = "new data";
+        return run(request, writer);
+    };
+
+    const auto set_acl = [&](const String & path)
+    {
+        auto request = std::make_shared<ZooKeeperSetACLRequest>();
+        request->path = path;
+        request->acls = {ACL{.permissions = ACL::All, .scheme = "world", .id = "anyone"}};
+        return run(request, writer);
+    };
+
+    /// `FilteredListWithStatsAndData` with a watch.
+    const auto list_with = [&](const String & path, bool with_stat, bool with_data)
+    {
+        auto request = std::make_shared<ZooKeeperListRequest>();
+        request->path = path;
+        request->has_watch = true;
+        request->list_request_type = ListRequestType::ALL;
+        request->with_stat = with_stat;
+        request->with_data = with_data;
+        EXPECT_TRUE(run(request, watcher).empty());
+    };
+
+    /// `ListWithOptions` with a watch, through the local read path.
+    const auto list_with_options = [&](const String & path, bool with_stat, bool with_data)
+    {
+        auto request = std::make_shared<ZooKeeperListWithOptionsRequest>();
+        request->path = path;
+        request->has_watch = true;
+        request->options.with_stat = with_stat;
+        request->options.with_data = with_data;
+        KeeperRequestsForSessions requests{KeeperRequestForSession{.session_id = watcher, .request = request}};
+        const auto responses = storage.processLocalRequests(requests, /*check_acl=*/true);
+        ASSERT_EQ(responses.size(), 1);
+        EXPECT_EQ(responses[0].response->error, Error::ZOK);
+    };
+
+    /// One of the two list requests with a watch on `/dir`.
+    const auto watch_dir = [&](bool use_list_with_options, bool with_stat, bool with_data)
+    {
+        if (use_list_with_options)
+            list_with_options("/dir", with_stat, with_data);
+        else
+            list_with("/dir", with_stat, with_data);
+    };
+
+    const Events children_changed{{watcher, "/dir", Event::CHILD}};
+
+    create("/dir");
+    create("/dir/child");
+
+    for (const auto [with_stat, with_data] : {std::pair{true, false}, std::pair{false, true}, std::pair{true, true}})
+    {
+        SCOPED_TRACE(std::string("with_stat = ") + (with_stat ? "true" : "false") + ", with_data = " + (with_data ? "true" : "false"));
+
+        for (const bool use_list_with_options : {false, true})
+        {
+            SCOPED_TRACE(use_list_with_options ? "ListWithOptions" : "FilteredListWithStatsAndData");
+
+            watch_dir(use_list_with_options, with_stat, with_data);
+            EXPECT_TRUE(set("/dir/child").empty());
+            EXPECT_TRUE(set_acl("/dir/child").empty());
+            /// The watch is still there and fires on a change of the children set.
+            EXPECT_EQ(storage.getTotalWatchesCount(), 1);
+            EXPECT_EQ(create("/dir/child2"), children_changed);
+            EXPECT_EQ(storage.getTotalWatchesCount(), 0);
+
+            watch_dir(use_list_with_options, with_stat, with_data);
+            EXPECT_TRUE(set("/dir/child2").empty());
+            EXPECT_EQ(remove("/dir/child2"), children_changed);
+            EXPECT_EQ(storage.getTotalWatchesCount(), 0);
+        }
+    }
+
+    {
+        SCOPED_TRACE("Turning the setting on applies to watches set after it");
+        list_with("/dir", /*with_stat=*/true, /*with_data=*/true);
+
+        auto settings = std::make_shared<CoordinationSettings>();
+        (*settings)[CoordinationSetting::list_watch_on_child_data_change] = true;
+        this->keeper_context->updateSettings(settings);
+
+        /// The watch set before the change is still a plain one.
+        EXPECT_TRUE(set("/dir/child").empty());
+        EXPECT_EQ(create("/dir/child3"), children_changed);
+
+        list_with("/dir", /*with_stat=*/true, /*with_data=*/true);
+        EXPECT_EQ(set("/dir/child"), children_changed);
+        list_with_options("/dir", /*with_stat=*/false, /*with_data=*/true);
+        EXPECT_EQ(set_acl("/dir/child"), children_changed);
+
+        SCOPED_TRACE("Turning it off again keeps a watch set before until it fires");
+        list_with("/dir", /*with_stat=*/true, /*with_data=*/true);
+        this->keeper_context->updateSettings(std::make_shared<CoordinationSettings>());
+        /// A session has one children watch per path, so a new request does not make it a plain one.
+        list_with("/dir", /*with_stat=*/true, /*with_data=*/true);
+        EXPECT_EQ(storage.getTotalWatchesCount(), 1);
+        EXPECT_EQ(set("/dir/child"), children_changed);
+        list_with("/dir", /*with_stat=*/true, /*with_data=*/true);
+        EXPECT_TRUE(set("/dir/child").empty());
+        EXPECT_EQ(remove("/dir/child3"), children_changed);
     }
 }
 

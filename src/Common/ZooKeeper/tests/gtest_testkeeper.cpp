@@ -25,6 +25,16 @@ Coordination::TestKeeper makeKeeper(int32_t operation_timeout_ms = DEFAULT_OPERA
     return Coordination::TestKeeper(args);
 }
 
+/// With `list_watch_on_child_data_change`, the watch of a list request with children stats or data also fires on a set
+/// of a child, as in Keeper with the coordination setting of that name.
+Coordination::TestKeeper makeKeeperForListWatches(bool list_watch_on_child_data_change)
+{
+    zkutil::ZooKeeperArgs args;
+    args.operation_timeout_ms = DEFAULT_OPERATION_TIMEOUT_MS;
+
+    return Coordination::TestKeeper(args, list_watch_on_child_data_change);
+}
+
 void create(TestKeeper & keeper, const String & path, const String & data, bool is_ephemeral)
 {
     std::promise<CreateResponse> sink;
@@ -289,7 +299,7 @@ TEST(TestKeeperTest, ListSubtreeWithSiblingSortedBeforeChildren)
 
 TEST(TestKeeperTest, ListWatchFiresOnChildSetOnlyWithStatOrData)
 {
-    TestKeeper keeper = makeKeeper();
+    TestKeeper keeper = makeKeeperForListWatches(/* list_watch_on_child_data_change */ true);
 
     const std::vector<String> dirs{"/plain", "/stat", "/data", "/options"};
     for (const auto & dir : dirs)
@@ -341,7 +351,7 @@ TEST(TestKeeperTest, ListWatchFiresOnChildSetOnlyWithStatOrData)
 
 TEST(TestKeeperTest, ListWatchFiresOnSetOfChildOnlyIfFilterPassesIt)
 {
-    TestKeeper keeper = makeKeeper();
+    TestKeeper keeper = makeKeeperForListWatches(/* list_watch_on_child_data_change */ true);
 
     create(keeper, "/dir", "", /* is_ephemeral */ false);
     create(keeper, "/dir/persistent", "", /* is_ephemeral */ false);
@@ -394,9 +404,10 @@ TEST(TestKeeperTest, ListWatchFiresOnSetOfChildOnlyIfFilterPassesIt)
     events.expect({1, 1, 1, 1, 1, 1, 1, 1});
 }
 
-TEST(TestKeeperTest, ListWatchFiresOnRemoval)
+static void checkListWatchFiresOnRemoval(bool list_watch_on_child_data_change)
 {
-    TestKeeper keeper = makeKeeper();
+    SCOPED_TRACE(list_watch_on_child_data_change ? "list_watch_on_child_data_change" : "default");
+    TestKeeper keeper = makeKeeperForListWatches(list_watch_on_child_data_change);
 
     for (const auto * path : {"/gone", "/dir", "/dir/sub", "/dir/sub/leaf"})
         create(keeper, path, "", /* is_ephemeral */ false);
@@ -422,9 +433,16 @@ TEST(TestKeeperTest, ListWatchFiresOnRemoval)
     events.expect({1, 1, 1, 1, 1, 1});
 }
 
-TEST(TestKeeperTest, FinalizeExpiresListWatches)
+TEST(TestKeeperTest, ListWatchFiresOnRemoval)
 {
-    TestKeeper keeper = makeKeeper();
+    checkListWatchFiresOnRemoval(/* list_watch_on_child_data_change */ false);
+    checkListWatchFiresOnRemoval(/* list_watch_on_child_data_change */ true);
+}
+
+static void checkFinalizeExpiresListWatches(bool list_watch_on_child_data_change)
+{
+    SCOPED_TRACE(list_watch_on_child_data_change ? "list_watch_on_child_data_change" : "default");
+    TestKeeper keeper = makeKeeperForListWatches(list_watch_on_child_data_change);
 
     create(keeper, "/dir", "", /* is_ephemeral */ false);
 
@@ -453,9 +471,16 @@ TEST(TestKeeperTest, FinalizeExpiresListWatches)
         EXPECT_EQ(counters[i]->load(), 1u) << "watch " << i;
 }
 
-TEST(TestKeeperTest, NoOpWritesTriggerNoWatches)
+TEST(TestKeeperTest, FinalizeExpiresListWatches)
 {
-    TestKeeper keeper = makeKeeper();
+    checkFinalizeExpiresListWatches(/* list_watch_on_child_data_change */ false);
+    checkFinalizeExpiresListWatches(/* list_watch_on_child_data_change */ true);
+}
+
+static void checkNoOpWritesTriggerNoWatches(bool list_watch_on_child_data_change)
+{
+    SCOPED_TRACE(list_watch_on_child_data_change ? "list_watch_on_child_data_change" : "default");
+    TestKeeper keeper = makeKeeperForListWatches(list_watch_on_child_data_change);
 
     create(keeper, "/dir", "", /* is_ephemeral */ false);
     create(keeper, "/dir/child", "", /* is_ephemeral */ false);
@@ -479,4 +504,48 @@ TEST(TestKeeperTest, NoOpWritesTriggerNoWatches)
     set(keeper, "/dir/child", "new");
     create(keeper, "/dir/missing", "", /* is_ephemeral */ false);
     events.expect({1, 1, 1, 1});
+}
+
+TEST(TestKeeperTest, NoOpWritesTriggerNoWatches)
+{
+    checkNoOpWritesTriggerNoWatches(/* list_watch_on_child_data_change */ false);
+    checkNoOpWritesTriggerNoWatches(/* list_watch_on_child_data_change */ true);
+}
+
+/// By default, as in Keeper, the watch of a list request with children stats or data is a plain children watch.
+TEST(TestKeeperTest, ListWatchWithStatOrDataIgnoresChildSetByDefault)
+{
+    TestKeeper keeper = makeKeeper();
+
+    const std::vector<String> dirs{"/stat", "/data", "/options"};
+    for (const auto & dir : dirs)
+    {
+        create(keeper, dir, "", /* is_ephemeral */ false);
+        create(keeper, dir + "/child", "", /* is_ephemeral */ false);
+    }
+
+    WatchEvents events;
+    ListOptions with_data_options;
+    with_data_options.with_data = true;
+    const auto watch_all = [&]
+    {
+        ASSERT_EQ(list(keeper, "/stat", ListRequestType::ALL, /* with_stat */ true, false, events.make("/stat")).error, Error::ZOK);
+        ASSERT_EQ(list(keeper, "/data", ListRequestType::ALL, false, /* with_data */ true, events.make("/data")).error, Error::ZOK);
+        ASSERT_EQ(listWithOptions(keeper, "/options", with_data_options, events.make("/options")).error, Error::ZOK);
+    };
+
+    /// 0, 1, 2: a set of a child fires nothing, creating a child fires them.
+    watch_all();
+    for (const auto & dir : dirs)
+        set(keeper, dir + "/child", "new");
+    events.expect({0, 0, 0});
+    for (const auto & dir : dirs)
+        create(keeper, dir + "/child2", "", /* is_ephemeral */ false);
+    events.expect({1, 1, 1});
+
+    /// 3, 4, 5: removing a child fires them.
+    watch_all();
+    for (const auto & dir : dirs)
+        ASSERT_EQ(removeRecursive(keeper, dir + "/child2", /* remove_nodes_limit */ 1).error, Error::ZOK);
+    events.expect({1, 1, 1, 1, 1, 1});
 }

@@ -2867,6 +2867,7 @@ keeper_settings = {
         "leadership_expiry_ms": threshold_generator(
             0.2, 0.2, 0, 1999, allow_unlimited=False
         ),
+        "list_watch_on_child_data_change": true_false_lambda,
         "log_file_overallocate_size": threshold_generator(
             0.2, 0.2, 0, 100 * 1024 * 1024
         ),
