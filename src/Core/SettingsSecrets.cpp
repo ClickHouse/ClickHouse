@@ -31,6 +31,12 @@ bool maskURLCredentials(String & value)
     return maskURICredentials(value);
 }
 
+/// `maskCredentialsInText` for a setting that holds free text, as the query text that sets it is masked.
+bool maskCredentialsInFreeText(String & value)
+{
+    return maskCredentialsInText(value);
+}
+
 /// The settings of the query-level `Settings` collection whose value can carry a credential, and how
 /// each one is masked.
 ///
@@ -38,11 +44,12 @@ bool maskURLCredentials(String & value)
 /// for table engine settings.
 ///
 /// A `constexpr` array rather than a map, which would be constructed by a static initializer.
-constexpr std::array<std::pair<std::string_view, ValueMaskingFunc>, 3> SETTINGS_TO_HIDE
+constexpr std::array<std::pair<std::string_view, ValueMaskingFunc>, 4> SETTINGS_TO_HIDE
 {{
     {"format_avro_schema_registry_url", maskURLCredentials},
     {"url_base", maskURLCredentials},
     {"s3_base", maskURLCredentials},
+    {"log_comment", maskCredentialsInFreeText},
 }};
 
 }

@@ -340,8 +340,7 @@ static void checkASTSizeLimits(const IAST & ast, const Settings & settings)
 }
 
 
-/// `log_comment` for logging, masked as the query text that sets it, before it is cut to `max_query_size`.
-static String logCommentForLogging(const Settings & settings)
+String logCommentForLogging(const Settings & settings)
 {
     String comment = settings[Setting::log_comment];
     if (comment.empty())
