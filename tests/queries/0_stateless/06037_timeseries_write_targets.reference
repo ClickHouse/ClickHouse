@@ -1,0 +1,11 @@
+-- the targets a write of the three written columns reaches, in the order the INSERT writes them
+default	.inner_id.recentsamples.<uuid>	['id','samples','histograms','bucket','min_time','max_time']	1
+default	.inner_id.samples.<uuid>	['id','samples','histograms','bucket','min_time','max_time']	1
+default	.inner_id.tags.<uuid>	['id','metric_name','tags']	1
+default	.inner_id.timeranges.<uuid>	['id','min_time','max_time']	1
+-- a write naming no column assumes every column of the table, and reaches the metric families target too
+default	.inner_id.metricfamilies.<uuid>	['metric_family','type','unit','help']	1
+default	.inner_id.recentsamples.<uuid>	['id','samples','histograms','bucket','min_time','max_time']	1
+default	.inner_id.samples.<uuid>	['id','samples','histograms','bucket','min_time','max_time']	1
+default	.inner_id.tags.<uuid>	['id','metric_name','tags']	1
+default	.inner_id.timeranges.<uuid>	['id','min_time','max_time']	1

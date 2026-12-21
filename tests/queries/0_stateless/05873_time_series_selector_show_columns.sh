@@ -61,6 +61,11 @@ as_user "DESCRIBE TABLE timeSeriesSelector(no_such_table, 'up', 0, 1, 'histogram
 
 echo "--- SHOW COLUMNS"
 ${CLICKHOUSE_CLIENT} --query "GRANT SHOW COLUMNS ON ${CLICKHOUSE_DATABASE}.ts TO ${username}"
+# The selector reads the table, so it also asks for `SELECT`, which carries `SHOW COLUMNS`.
+as_user "DESCRIBE TABLE timeSeriesSelector(ts, 'up', 0, 1, 'histograms')"
+
+echo "--- SELECT"
+${CLICKHOUSE_CLIENT} --query "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.ts TO ${username}"
 same_as_owner "DESCRIBE TABLE timeSeriesSelector(ts, 'up', 0, 1, 'histograms')"
 
 ${CLICKHOUSE_CLIENT} -m --query "
