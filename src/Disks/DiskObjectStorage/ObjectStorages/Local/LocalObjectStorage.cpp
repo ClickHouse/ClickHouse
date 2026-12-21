@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/Local/LocalObjectStorage.h>
 
 #include <array>
@@ -11,6 +12,7 @@
 #include <Disks/IO/AsynchronousBoundedReadBuffer.h>
 #include <Disks/IO/ReadBufferFromRemoteFSGather.h>
 #include <Disks/IO/createReadBufferFromFileBase.h>
+#include <IO/PlatformFileIO.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadBufferFromFileDecorator.h>
 #include <IO/WriteBufferFromFile.h>
@@ -20,12 +22,13 @@
 #include <Interpreters/BlobStorageLog.h>
 #include <Interpreters/Context.h>
 #include <base/scope_guard.h>
+#include <base/sleep.h>
 #include <Common/BlobStorageLogWriter.h>
 #include <Common/ObjectStorageKeyGenerator.h>
 #include <Common/StackTrace.h>
 #include <Common/Stopwatch.h>
 #include <Common/filesystemHelpers.h>
-#include <Common/getRandomASCIIString.h>
+#include <Common/randomSeed.h>
 #include <Common/logger_useful.h>
 #include <Common/FailPoint.h>
 #include <Common/ErrnoException.h>
@@ -38,6 +41,8 @@ namespace DB
 namespace FailPoints
 {
     extern const char local_object_storage_network_error_during_remove[];
+    extern const char local_object_storage_network_error_during_every_remove[];
+    extern const char local_object_storage_slow_response[];
 }
 
 namespace ErrorCodes
@@ -48,29 +53,33 @@ namespace ErrorCodes
     extern const int READONLY;
     extern const int FAULT_INJECTED;
     extern const int FILE_ALREADY_EXISTS;
+    extern const int FILE_DOESNT_EXIST;
     extern const int CANNOT_OPEN_FILE;
     extern const int CANNOT_LINK;
     extern const int CANNOT_STAT;
     extern const int STALE_VERSION;
     extern const int SYSTEM_ERROR;
     extern const int PATH_ACCESS_DENIED;
+    extern const int NOT_IMPLEMENTED;
 }
 
 namespace
 {
 
+/// Delay each enabled local object-storage operation in the synthetic-IO performance tests.
+/// Unused without `libfiu` (e.g. on Windows), where `fiu_do_on` expands to nothing.
+[[maybe_unused]] constexpr UInt64 simulated_io_latency_ms = 20;
+
 struct timespec getMTime(const struct stat & file_stat)
 {
 #if defined(OS_DARWIN)
     return file_stat.st_mtimespec;
+#elif defined(OS_WINDOWS)
+    /// `struct stat` there keeps whole seconds only.
+    return timespec{.tv_sec = file_stat.st_mtime, .tv_nsec = 0};
 #else
     return file_stat.st_mtim;
 #endif
-}
-
-bool isLaterThan(const struct timespec & left, const struct timespec & right)
-{
-    return std::tie(left.tv_sec, left.tv_nsec) > std::tie(right.tv_sec, right.tv_nsec);
 }
 
 String makeETag(const struct stat & file_stat)
@@ -89,6 +98,11 @@ ObjectMetadata makeObjectMetadata(const struct stat & file_stat)
     ObjectMetadata object_metadata;
     object_metadata.size_bytes = file_stat.st_size;
     object_metadata.etag = makeETag(file_stat);
+#if defined(OS_WINDOWS)
+    /// The token has whole-second `mtime` and a zero `st_ino` there (see `getMTime`), so a same-size
+    /// rewrite within one second keeps it unchanged: it must not identify the content to the caches.
+    object_metadata.etag_is_strong = false;
+#endif
     object_metadata.last_modified = Poco::Timestamp::fromEpochTime(file_stat.st_mtime);
     return object_metadata;
 }
@@ -109,7 +123,7 @@ bool isVanishedEntryError(const std::error_code & error)
 std::optional<ObjectMetadata> tryStatResolvedPath(const std::string & resolved_path)
 {
     struct stat file_stat{};
-    if (0 != ::stat(resolved_path.c_str(), &file_stat))
+    if (0 != platformStat(resolved_path, file_stat))
     {
         std::error_code error(errno, std::generic_category());
         if (isVanishedEntryError(error))
@@ -133,42 +147,58 @@ LocalObjectStorage::LocalObjectStorage(LocalObjectStorageSettings settings_)
         description = "/";
 
     if (!settings.read_only)
-        fs::create_directories(settings.key_prefix);
+        fs::create_directories(pathFromString(settings.key_prefix));
 }
 
-String resolvePathRelativelyToBase(const String & path, const String & base_path)
+/// Returns an `fs::path`, and the two incoming strings become one through `pathFromString`: these
+/// are UTF-8 paths, and every step here - normalization, the containment checks, the join - is a
+/// `std::filesystem` step, so a `String` in the middle would be decoded again through the narrow
+/// constructor, which on Windows reads it through the active code page. The callers convert back
+/// with `pathToString` where a syscall wrapper or a log line wants a string.
+fs::path resolvePathRelativelyToBase(const String & path, const String & base_path)
 {
-    auto configured_base = fs::path(base_path).lexically_normal();
+    /// A path with an embedded NUL cannot be validated: `std::string` and `fs::path` compare the whole
+    /// value, while every syscall the resolved path is later passed to (`open`, `mkdir`, `stat`) stops at
+    /// the NUL. A path shaped as `<target>\0/<traversal back into the base directory>` would therefore
+    /// pass the containment check below and still make the kernel operate on `<target>`, anywhere on the
+    /// filesystem. `listObjects` rejects such a path for its own reason - keep both checks.
+    if (path.contains('\0'))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Path contains an embedded NUL byte");
 
-    auto is_inside = [&](const String & candidate)
+    const auto configured_base = pathFromString(base_path).lexically_normal();
+    auto candidate = pathFromString(path); /// Not `const`: it is returned below, and constness would block the move.
+
+    auto is_inside = [&](const fs::path & to_check)
     {
-        return fileOrSymlinkPathStartsWith(candidate, configured_base.string())
-            && pathStartsWith(candidate, configured_base.string());
+        return fileOrSymlinkPathStartsWith(to_check, configured_base)
+            && pathStartsWith(to_check, configured_base);
     };
 
-    if (is_inside(path))
-        return path;
+    if (is_inside(candidate))
+        return candidate;
 
-    auto combined = (configured_base / path).lexically_normal().string();
+    auto combined = (configured_base / candidate).lexically_normal();
     if (is_inside(combined))
         return combined;
 
-    auto path_canonical = fs::weakly_canonical(fs::path(path).lexically_normal());
+    auto path_canonical = fs::weakly_canonical(candidate.lexically_normal());
     throw Exception(
         ErrorCodes::PATH_ACCESS_DENIED,
         "Path `{}` which was canonicalized to `{}` is outside the table path directory : `{}`",
         path,
-        path_canonical.string(),
-        configured_base.string());
+        pathToString(path_canonical),
+        pathToString(configured_base));
 }
 
-String LocalObjectStorage::resolvePathRelativelyToKeyPrefix(const String & path) const
+fs::path LocalObjectStorage::resolvePathRelativelyToKeyPrefix(const String & path) const
 {
     return resolvePathRelativelyToBase(path, settings.key_prefix);
 }
 
 bool LocalObjectStorage::exists(const StoredObject & object) const
 {
+    std::shared_lock lock(directories_mutex);
+    fiu_do_on(FailPoints::local_object_storage_slow_response, { sleepForMilliseconds(simulated_io_latency_ms); });
     auto resolved_path = resolvePathRelativelyToKeyPrefix(object.remote_path);
     return fs::exists(resolved_path);
 }
@@ -336,6 +366,13 @@ private:
     BlobStorageLogWriterPtr blob_log;
 };
 
+#if !defined(OS_WINDOWS)
+
+bool isLaterThan(const struct timespec & left, const struct timespec & right)
+{
+    return std::tie(left.tv_sec, left.tv_nsec) > std::tie(right.tv_sec, right.tv_nsec);
+}
+
 /// Give the version about to be published a modification time strictly later than
 /// the version it replaces, so that no two versions of a path can ever share an etag.
 ///
@@ -414,9 +451,20 @@ void stampMTimeAfterReplacedVersion(const String & temp_path, const struct stat 
         static_cast<Int64>(replaced_mtime.tv_nsec));
 }
 
-void publishConditionally(const String & temp_path, const String & target_path, const std::optional<String> & if_match_etag)
+/// How a fully written temporary file is published under the target name.
+enum class PublishMode : uint8_t
 {
-    if (!if_match_etag.has_value())
+    /// If-None-Match: `*`.
+    CreateIfAbsent,
+    /// If-Match: the etag of the current version.
+    ReplaceIfMatch,
+    /// Replace whatever is there, but at once, so that a reader sees either the previous version or the new one.
+    Replace,
+};
+
+void publishConditionally(const String & temp_path, const String & target_path, PublishMode mode, const std::optional<String> & if_match_etag)
+{
+    if (mode == PublishMode::CreateIfAbsent)
     {
         if (0 == ::link(temp_path.c_str(), target_path.c_str()))
             return;
@@ -430,7 +478,7 @@ void publishConditionally(const String & temp_path, const String & target_path, 
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_LINK, target_path, "Cannot link {} to {}", temp_path, target_path);
     }
 
-    const String parent_path = fs::path(target_path).parent_path();
+    const String parent_path = pathToString(fs::path(target_path).parent_path());
     int dir_fd = ::open(parent_path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dir_fd < 0)
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, parent_path, "Cannot open directory {}", parent_path);
@@ -443,6 +491,13 @@ void publishConditionally(const String & temp_path, const String & target_path, 
     struct stat file_stat{};
     if (0 != ::stat(target_path.c_str(), &file_stat))
     {
+        if (errno == ENOENT && mode == PublishMode::Replace)
+        {
+            if (0 != ::rename(temp_path.c_str(), target_path.c_str()))
+                ErrnoException::throwFromPath(ErrorCodes::SYSTEM_ERROR, target_path, "Cannot rename {} to {}", temp_path, target_path);
+            return;
+        }
+
         if (errno == ENOENT)
             throw Exception(
                 ErrorCodes::STALE_VERSION,
@@ -452,7 +507,7 @@ void publishConditionally(const String & temp_path, const String & target_path, 
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_STAT, target_path, "Cannot stat file {}", target_path);
     }
 
-    if (auto etag = makeETag(file_stat); etag != *if_match_etag)
+    if (auto etag = makeETag(file_stat); mode == PublishMode::ReplaceIfMatch && etag != *if_match_etag)
         throw Exception(
             ErrorCodes::STALE_VERSION,
             "Object {} was modified concurrently (etag {}, expected {}), PreconditionFailed for If-Match",
@@ -471,12 +526,14 @@ public:
         const String & target_path_,
         const String & temp_path_,
         size_t buf_size,
+        PublishMode mode_,
         std::optional<String> if_match_etag_,
         const String & bucket_,
         BlobStorageLogWriterPtr blob_log_)
         : WriteBufferFromFileDecorator(std::make_unique<WriteBufferFromFile>(temp_path_, buf_size, O_WRONLY | O_CREAT | O_EXCL))
         , target_path(target_path_)
         , temp_path(temp_path_)
+        , mode(mode_)
         , if_match_etag(std::move(if_match_etag_))
         , bucket(bucket_)
         , blob_log(std::move(blob_log_))
@@ -496,7 +553,7 @@ private:
         WriteBufferFromFileDecorator::finalizeImpl();
 
         const size_t data_size = count();
-        publishConditionally(temp_path, target_path, if_match_etag);
+        publishConditionally(temp_path, target_path, mode, if_match_etag);
         removeTemporaryFile();
 
         if (blob_log)
@@ -528,11 +585,14 @@ private:
 
     const String target_path;
     const String temp_path;
+    const PublishMode mode;
     const std::optional<String> if_match_etag;
     const String bucket;
     BlobStorageLogWriterPtr blob_log;
     bool temporary_file_removed = false;
 };
+
+#endif
 
 }
 
@@ -543,7 +603,11 @@ std::unique_ptr<ReadBufferFromFileBase> LocalObjectStorage::readObject( /// NOLI
     bool /* use_external_buffer */,
     bool /* restrict_seek */) const
 {
-    auto resolved_path = resolvePathRelativelyToKeyPrefix(object.remote_path);
+    std::shared_lock lock(directories_mutex);
+    /// Simulated per-request latency of a slow store, the GET analogue.
+    fiu_do_on(FailPoints::local_object_storage_slow_response, { sleepForMilliseconds(simulated_io_latency_ms); });
+
+    const String resolved_path = pathToString(resolvePathRelativelyToKeyPrefix(object.remote_path));
     LOG_TEST(log, "Read object: {}", resolved_path);
     auto buf = createReadBufferFromFileBase(resolved_path, patchSettings(read_settings), read_hint);
 
@@ -573,12 +637,18 @@ std::unique_ptr<WriteBufferFromFileBase> LocalObjectStorage::writeObject( /// NO
     if (mode != WriteMode::Rewrite)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "LocalObjectStorage doesn't support append to files");
 
-    auto resolved_path = resolvePathRelativelyToKeyPrefix(object.remote_path);
+    /// Held until the file is created below, so that `removeObject` cannot prune the directory in the meantime.
+    std::shared_lock lock(directories_mutex);
+    /// Simulated per-request latency of a slow store, the PUT analogue (once at buffer creation = one upload).
+    fiu_do_on(FailPoints::local_object_storage_slow_response, { sleepForMilliseconds(simulated_io_latency_ms); });
+
+    const auto resolved = resolvePathRelativelyToKeyPrefix(object.remote_path);
+    const String resolved_path = pathToString(resolved);
     LOG_TEST(log, "Write object: {}", resolved_path);
 
     /// Unlike real blob storage, in local fs we cannot create a file with non-existing prefix.
     /// So let's create it.
-    fs::create_directories(fs::path(resolved_path).parent_path());
+    fs::create_directories(resolved.parent_path());
 
     auto blob_storage_log = BlobStorageLogWriter::create(settings.disk_name);
     if (blob_storage_log)
@@ -590,33 +660,56 @@ std::unique_ptr<WriteBufferFromFileBase> LocalObjectStorage::writeObject( /// NO
     if (!if_none_match.empty() && !if_match.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "If-None-Match and If-Match cannot be used together for object {}", object.remote_path);
 
-    if (!if_none_match.empty() || !if_match.empty())
+    if (!if_none_match.empty() || !if_match.empty() || write_settings.object_storage_write_atomically)
     {
+#if defined(OS_WINDOWS)
+        /// The compare-and-swap below is built out of `flock` on the parent directory, `link`
+        /// and `utimensat`. Windows has no equivalent of any of the three that keeps the same
+        /// guarantees: its advisory locks are over byte ranges of a file rather than over a
+        /// directory, and its `struct stat` keeps modification times to the second, which is
+        /// far too coarse to tell two versions of an object apart. Emulating it needs a design
+        /// of its own, so refuse the write rather than perform it without the exclusion that a
+        /// conditional write promises.
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Conditional and atomic writes to the local object storage are not implemented on Windows, cannot write object {}",
+            object.remote_path);
+#else
         if (!if_none_match.empty() && if_none_match != "*")
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Local object storage supports only `*` for If-None-Match, got `{}`",
                 if_none_match);
 
+        PublishMode publish_mode = PublishMode::Replace;
         std::optional<String> if_match_etag;
         if (!if_match.empty())
+        {
+            publish_mode = PublishMode::ReplaceIfMatch;
             if_match_etag = if_match;
+        }
+        else if (!if_none_match.empty())
+            publish_mode = PublishMode::CreateIfAbsent;
 
         /// Both filenames have to come out of `resolved_path`, exactly like the
         /// unconditional write below: a key relative to `settings.key_prefix` would
         /// otherwise be staged and published under the server's working directory,
         /// giving conditional writes a different notion of a key than every other
         /// method of this storage.
-        auto target_path = fs::path(resolved_path);
-        auto temp_path = target_path.parent_path() / fmt::format(".tmp_{}_{}", target_path.filename().string(), getRandomASCIIString(8));
+        const auto & target_path = resolved;
+        /// Not from `thread_local_rng`: an atomic write may happen inside an operation whose other random names are
+        /// expected to be reproducible from a seed.
+        auto temp_path = target_path.parent_path() / fmt::format(".tmp_{}_{:016x}", pathToString(target_path.filename()), randomSeed());
 
         return std::make_unique<WriteBufferToConditionallyPublishedFile>(
             resolved_path,
-            temp_path,
+            pathToString(temp_path),
             buf_size,
+            publish_mode,
             std::move(if_match_etag),
             settings.key_prefix,
             std::move(blob_storage_log));
+#endif
     }
 
     return std::make_unique<WriteBufferFromFileWithLogging>(
@@ -629,10 +722,17 @@ std::unique_ptr<WriteBufferFromFileBase> LocalObjectStorage::writeObject( /// NO
 void LocalObjectStorage::removeObject(const StoredObject & object) const
 {
     throwIfReadonly();
-    auto resolved_path = resolvePathRelativelyToKeyPrefix(object.remote_path);
+
+    /// Simulated per-request latency of a slow store, the DELETE analogue (one per object, before the exclusive lock).
+    fiu_do_on(FailPoints::local_object_storage_slow_response, { sleepForMilliseconds(simulated_io_latency_ms); });
+
+    /// Exclusive: see `directories_mutex`.
+    std::unique_lock lock(directories_mutex);
+    const auto resolved = resolvePathRelativelyToKeyPrefix(object.remote_path);
+    const String resolved_path = pathToString(resolved);
 
     /// For local object storage files are actually removed when "metadata" is removed.
-    if (!exists(object))
+    if (!fs::exists(resolved))
         return;
 
     auto blob_storage_log = BlobStorageLogWriter::create(settings.disk_name);
@@ -641,7 +741,7 @@ void LocalObjectStorage::removeObject(const StoredObject & object) const
     Int32 error_code = 0;
     String error_message;
 
-    if (0 != unlink(resolved_path.data()))
+    if (0 != platformUnlink(resolved_path))
     {
         error_code = errno;
         error_message = errnoToString();
@@ -674,17 +774,22 @@ void LocalObjectStorage::removeObject(const StoredObject & object) const
             error_code,
             error_message);
 
-    fs::path dir = fs::path(resolved_path).parent_path();
-    fs::path root = fs::weakly_canonical(settings.key_prefix);
+    /// Both paths have to be brought into the same form before they are compared: `resolved` is
+    /// relative or otherwise not canonical when the `path` of the disk is (e.g. contains `..`), and then `dir`
+    /// never compares equal to the canonicalized `root`, so the loop below would remove the root directory
+    /// of the object storage itself.
+    fs::path root = fs::weakly_canonical(pathFromString(settings.key_prefix));
+    fs::path dir = fs::weakly_canonical(resolved.parent_path());
     while (dir.has_parent_path() && dir.has_relative_path() && dir != root && pathStartsWith(dir, root))
     {
         LOG_TEST(log, "Removing empty directory {}, has_parent_path: {}, has_relative_path: {}, root: {}, starts with root: {}",
-            std::string(dir), dir.has_parent_path(), dir.has_relative_path(), std::string(root), pathStartsWith(dir, root));
+            pathToGenericString(dir), dir.has_parent_path(), dir.has_relative_path(), pathToGenericString(root), pathStartsWith(dir, root));
 
-        std::string dir_str = dir;
-        if (0 != rmdir(dir_str.data()))
+        std::string dir_str = pathToString(dir);
+        if (0 != platformRmdir(dir_str))
         {
-            if (errno == ENOTDIR || errno == ENOTEMPTY)
+            /// ENOENT: the directory was already removed together with its last object by another remover.
+            if (errno == ENOTDIR || errno == ENOTEMPTY || errno == ENOENT)
                 break;
             ErrnoException::throwFromPath(ErrorCodes::CANNOT_RMDIR, dir_str, "Cannot remove directory {}", dir_str);
         }
@@ -707,22 +812,37 @@ void LocalObjectStorage::removeObjectIfExists(const StoredObject & object)
     fiu_do_on(FailPoints::local_object_storage_network_error_during_remove, {
         throw Exception(ErrorCodes::FAULT_INJECTED, "Injected error after remove object {}", object.remote_path);
     });
+
+    fiu_do_on(FailPoints::local_object_storage_network_error_during_every_remove, {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected error after remove object {}", object.remote_path);
+    });
 }
 
-void LocalObjectStorage::removeObjectsIfExist(const StoredObjects & objects)
+void LocalObjectStorage::removeObjectsIfExist( /// NOLINT
+    const StoredObjects & objects,
+    StoredObjects * successful_objects)
 {
     throwIfReadonly();
     for (const auto & object : objects)
+    {
         removeObjectIfExists(object);
+
+        if (successful_objects)
+            successful_objects->emplace_back(object);
+    }
 }
 
 std::optional<ObjectMetadata> LocalObjectStorage::tryGetObjectMetadata(const std::string & path, bool) const
 {
+    /// Simulated per-request latency of a slow store, the HEAD analogue (not in `tryStatResolvedPath`, so `listObjects` pays LIST once, not per entry).
+    fiu_do_on(FailPoints::local_object_storage_slow_response, { sleepForMilliseconds(simulated_io_latency_ms); });
+
     /// The same path resolution and the same metadata builder as `getObjectMetadata`:
     /// this method only differs from it in tolerating an object that does not exist,
     /// so a caller must not be able to observe a different file or a differently
     /// shaped etag depending on which of the two it called.
-    auto resolved_path = resolvePathRelativelyToKeyPrefix(path);
+    std::shared_lock lock(directories_mutex);
+    const String resolved_path = pathToString(resolvePathRelativelyToKeyPrefix(path));
     LOG_TEST(log, "Getting metadata for path: {}", resolved_path);
 
     return tryStatResolvedPath(resolved_path);
@@ -734,7 +854,11 @@ SmallObjectDataWithMetadata LocalObjectStorage::readSmallObjectAndGetObjectMetad
     size_t max_size_bytes,
     std::optional<size_t>) const
 {
-    auto resolved_path = resolvePathRelativelyToKeyPrefix(object.remote_path);
+    std::shared_lock lock(directories_mutex);
+    /// Simulated per-request latency of a slow store, a GET (the version-hint CAS read), same class as `readObject`.
+    fiu_do_on(FailPoints::local_object_storage_slow_response, { sleepForMilliseconds(simulated_io_latency_ms); });
+
+    const String resolved_path = pathToString(resolvePathRelativelyToKeyPrefix(object.remote_path));
     LOG_TEST(log, "Read small object: {}", resolved_path);
 
     /// Opening the file here instead of delegating to `readObject`: the etag must come
@@ -776,7 +900,11 @@ SmallObjectDataWithMetadata LocalObjectStorage::readSmallObjectAndGetObjectMetad
 
 ObjectMetadata LocalObjectStorage::getObjectMetadata(const std::string & path, bool) const
 {
-    auto resolved_path = resolvePathRelativelyToKeyPrefix(path);
+    std::shared_lock lock(directories_mutex);
+    /// Simulated per-request latency of a slow store, the HEAD analogue.
+    fiu_do_on(FailPoints::local_object_storage_slow_response, { sleepForMilliseconds(simulated_io_latency_ms); });
+
+    const String resolved_path = pathToString(resolvePathRelativelyToKeyPrefix(path));
     LOG_TEST(log, "Getting metadata for path: {}", resolved_path);
 
     /// Every etag of this storage has to come out of `makeETag`: a caller feeds the
@@ -784,15 +912,26 @@ ObjectMetadata LocalObjectStorage::getObjectMetadata(const std::string & path, b
     /// ever compare unequal there, turning a conditional write into an unconditional
     /// `PreconditionFailed`.
     struct stat file_stat{};
-    if (0 != ::stat(resolved_path.c_str(), &file_stat))
-        throw fs::filesystem_error(
-            "Got unexpected error while getting file metadata", resolved_path, std::error_code(errno, std::generic_category()));
+    if (0 != platformStat(resolved_path, file_stat))
+    {
+        const int stat_errno = errno;
+        const bool does_not_exist = isVanishedEntryError(std::error_code(stat_errno, std::generic_category()));
+        ErrnoException::throwFromPathWithErrno(
+            does_not_exist ? ErrorCodes::FILE_DOESNT_EXIST : ErrorCodes::CANNOT_STAT,
+            resolved_path,
+            stat_errno,
+            "Cannot get metadata of file {}",
+            resolved_path);
+    }
 
     return makeObjectMetadata(file_stat);
 }
 
 void LocalObjectStorage::listObjects(const std::string & path, RelativePathsWithMetadata & children, size_t/* max_keys */) const
 {
+    /// Simulated per-request latency of a slow store, the LIST analogue (one sleep per call, not per listed entry).
+    fiu_do_on(FailPoints::local_object_storage_slow_response, { sleepForMilliseconds(simulated_io_latency_ms); });
+
     /// A path with an embedded NUL is malformed: libc truncates every syscall
     /// argument at the NUL while our `std::string`/`fs::path` keep the full
     /// value, so the traversal below would re-open the same truncated directory
@@ -805,9 +944,12 @@ void LocalObjectStorage::listObjects(const std::string & path, RelativePathsWith
             "Path contains an embedded NUL byte", path,
             std::make_error_code(std::errc::invalid_argument));
 
+    std::shared_lock lock(directories_mutex);
     auto resolved_path = resolvePathRelativelyToKeyPrefix(path);
     if (!fs::exists(resolved_path) || !fs::is_directory(resolved_path))
         return;
+    /// The traversal below tolerates entries vanishing, so removals may proceed during it.
+    lock.unlock();
 
     /// Listing is a best-effort snapshot driven with the non-throwing
     /// `error_code` overloads. Tolerate ONLY the concurrent-disappearance class
@@ -884,8 +1026,8 @@ void LocalObjectStorage::listObjects(const std::string & path, RelativePathsWith
                 /// re-resolution (`fs::relative` / `fs::weakly_canonical`) uses
                 /// throwing filesystem primitives that abort the whole listing
                 /// when a churned entry vanishes mid-resolution.
-                if (auto metadata = tryStatResolvedPath(entry_path))
-                    children.emplace_back(std::make_shared<RelativePathWithMetadata>(entry_path, std::move(*metadata)));
+                if (auto metadata = tryStatResolvedPath(pathToGenericString(entry_path)))
+                    children.emplace_back(std::make_shared<RelativePathWithMetadata>(pathToGenericString(entry_path), std::move(*metadata)));
             }
 
             it.increment(ec);
@@ -902,10 +1044,10 @@ void LocalObjectStorage::listObjects(const std::string & path, RelativePathsWith
 
 bool LocalObjectStorage::existsOrHasAnyChild(const std::string & path) const
 {
-    auto resolved_path = resolvePathRelativelyToKeyPrefix(path);
+    std::shared_lock lock(directories_mutex);
     /// Unlike real object storage, existence of a prefix path can be checked by
     /// just checking existence of this prefix directly, so simple exists is enough here.
-    return exists(StoredObject(resolved_path));
+    return fs::exists(resolvePathRelativelyToKeyPrefix(path));
 }
 
 void LocalObjectStorage::copyObject( // NOLINT
@@ -939,6 +1081,11 @@ void LocalObjectStorage::throwIfReadonly() const
 ObjectStorageKeyGeneratorPtr LocalObjectStorage::createKeyGenerator() const
 {
     return createObjectStorageKeyGeneratorByPrefix(settings.key_prefix);
+}
+
+ObjectStoragePtr LocalObjectStorage::cloneImpl() const
+{
+    return std::make_shared<LocalObjectStorage>(settings);
 }
 
 }
