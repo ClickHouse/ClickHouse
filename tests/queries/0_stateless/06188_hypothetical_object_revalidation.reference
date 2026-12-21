@@ -47,3 +47,23 @@ ACCESS_DENIED
 SHOW COLUMNS
 --- without SELECT on a column of a hypothetical index the error does not say to drop the index ---
 ACCESS_DENIED
+--- a scalar subquery of a projection runs EXPLAIN WHATIF that validates the projection again, directly or through another table ---
+EXPLAIN WHATIF: hypothetical projection `p` of table t -> hypothetical projection `p` of table t
+INFINITE_LOOP
+EXPLAIN WHATIF: hypothetical projection `p` of table t -> hypothetical projection `p2` of table t2 -> hypothetical projection `p` of table t
+INFINITE_LOOP
+--- without a cycle the same EXPLAIN WHATIF in a scalar subquery is valid, also twice in a session ---
+With p (normal projection, hypothetical):
+status:       applicable
+With p (normal projection, hypothetical):
+status:       applicable
+--- force_data_skipping_indices of the statement does not apply to the scalar subqueries of a projection ---
+With i (minmax, hypothetical):
+status:       applicable
+With p (normal projection, hypothetical):
+status:       applicable
+--- a scalar subquery of a projection hits a read limit or a missing grant: the error names the projection and does not say to drop it ---
+TOO_MANY_ROWS
+hypothetical projection `p`
+ACCESS_DENIED
+hypothetical projection `p`

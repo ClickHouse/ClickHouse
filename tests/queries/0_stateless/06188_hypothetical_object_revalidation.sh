@@ -170,3 +170,67 @@ ${CLICKHOUSE_CURL} -sS "${url}" --data-binary "EXPLAIN WHATIF SELECT a FROM ${CL
     | grep -oE 'ACCESS_DENIED|Drop it|status: +applicable' | LC_ALL=C sort -u
 
 $CLICKHOUSE_CLIENT -q "DROP USER ${user}; DROP TABLE t; DROP TABLE IF EXISTS t_twin;"
+
+echo "--- a scalar subquery of a projection runs EXPLAIN WHATIF that validates the projection again, directly or through another table ---"
+cycle()
+{
+    $CLICKHOUSE_CLIENT -n -q "
+        SET enable_parallel_replicas = 0;
+        DROP TABLE IF EXISTS t; DROP TABLE IF EXISTS t2;
+        CREATE TABLE t (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a SETTINGS ${table_settings};
+        CREATE TABLE t2 AS t;
+        $1;
+        $(status b);
+    " 2>&1 | grep -oE 'INFINITE_LOOP|EXPLAIN WHATIF: [^:]+' | sed "s/${CLICKHOUSE_DATABASE}\.//g" | LC_ALL=C sort -u
+}
+cycle "CREATE HYPOTHETICAL PROJECTION p ON t (SELECT a, b + (SELECT count() FROM (EXPLAIN WHATIF SELECT a FROM t)) AS c ORDER BY c)"
+cycle "CREATE HYPOTHETICAL PROJECTION p2 ON t2 (SELECT a, b + (SELECT count() FROM (EXPLAIN WHATIF SELECT a FROM t)) AS c ORDER BY c);
+    CREATE HYPOTHETICAL PROJECTION p ON t (SELECT a, b + (SELECT count() FROM (EXPLAIN WHATIF SELECT a FROM t2)) AS c ORDER BY c)"
+
+echo "--- without a cycle the same EXPLAIN WHATIF in a scalar subquery is valid, also twice in a session ---"
+$CLICKHOUSE_CLIENT -n -q "
+    SET enable_parallel_replicas = 0;
+    DROP TABLE IF EXISTS t; DROP TABLE IF EXISTS t2;
+    CREATE TABLE t (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a SETTINGS ${table_settings};
+    CREATE TABLE t2 AS t;
+    INSERT INTO t SELECT number, number FROM numbers(1000);
+    CREATE HYPOTHETICAL INDEX i2 ON t2 (b) TYPE minmax;
+    CREATE HYPOTHETICAL PROJECTION p ON t (SELECT a, b + (SELECT count() FROM (EXPLAIN WHATIF SELECT a FROM t2)) AS c ORDER BY c);
+    $(status b);
+    $(status b);
+"
+
+echo "--- force_data_skipping_indices of the statement does not apply to the scalar subqueries of a projection ---"
+$CLICKHOUSE_CLIENT -n -q "
+    SET enable_parallel_replicas = 0;
+    DROP TABLE IF EXISTS t; DROP TABLE IF EXISTS t2; DROP TABLE IF EXISTS lookup;
+    CREATE TABLE t (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a SETTINGS ${table_settings};
+    INSERT INTO t SELECT number, number FROM numbers(1000);
+    CREATE TABLE lookup (x UInt64) ENGINE = MergeTree ORDER BY tuple();
+    INSERT INTO lookup VALUES (9);
+    CREATE HYPOTHETICAL INDEX i ON t (b) TYPE minmax;
+    CREATE HYPOTHETICAL PROJECTION p ON t (SELECT a, b + (SELECT sum(x) FROM lookup) AS c ORDER BY c);
+    SELECT trim(explain) FROM (EXPLAIN WHATIF SELECT a FROM t WHERE b = 42 SETTINGS force_data_skipping_indices = 'i')
+    WHERE explain LIKE 'With %' OR explain LIKE '  status:%';
+"
+
+echo "--- a scalar subquery of a projection hits a read limit or a missing grant: the error names the projection and does not say to drop it ---"
+$CLICKHOUSE_CLIENT -n -q "
+    INSERT INTO lookup SELECT number FROM numbers(1000);
+    CREATE HYPOTHETICAL PROJECTION p ON t (SELECT a, b + (SELECT max(x) FROM lookup) AS c ORDER BY c);
+    EXPLAIN WHATIF SELECT a FROM t WHERE a = 42 SETTINGS max_rows_to_read = 200;
+" 2>&1 | grep -oE 'TOO_MANY_ROWS|hypothetical projection `p`|Drop it|status: +applicable' | LC_ALL=C sort -u
+user="u_06188_lookup_${CLICKHOUSE_DATABASE}"
+url="${CLICKHOUSE_URL}&user=${user}&session_id=sess_06188_lookup_${CLICKHOUSE_DATABASE}&session_timeout=60&enable_parallel_replicas=0"
+$CLICKHOUSE_CLIENT -n -q "
+    DROP USER IF EXISTS ${user};
+    CREATE USER ${user} NOT IDENTIFIED;
+    GRANT SELECT, ALTER ADD PROJECTION ON ${CLICKHOUSE_DATABASE}.t TO ${user};
+    GRANT SELECT ON ${CLICKHOUSE_DATABASE}.lookup TO ${user};
+"
+${CLICKHOUSE_CURL} -sS "${url}" --data-binary "CREATE HYPOTHETICAL PROJECTION p ON ${CLICKHOUSE_DATABASE}.t (SELECT a, b + (SELECT max(x) FROM lookup) AS c ORDER BY c)"
+$CLICKHOUSE_CLIENT -q "REVOKE SELECT ON ${CLICKHOUSE_DATABASE}.lookup FROM ${user}"
+${CLICKHOUSE_CURL} -sS "${url}" --data-binary "EXPLAIN WHATIF SELECT a FROM ${CLICKHOUSE_DATABASE}.t WHERE b = 42" \
+    | grep -oE 'ACCESS_DENIED|hypothetical projection `p`|Drop it|status: +applicable' | LC_ALL=C sort -u
+
+$CLICKHOUSE_CLIENT -q "DROP USER ${user}; DROP TABLE t; DROP TABLE lookup;"

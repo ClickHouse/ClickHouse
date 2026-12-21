@@ -41,6 +41,9 @@
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <Core/Settings.h>
+#include <base/scope_guard.h>
+
+#include <fmt/ranges.h>
 
 namespace DB
 {
@@ -59,7 +62,11 @@ namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int INDEX_NOT_USED;
+    extern const int INFINITE_LOOP;
     extern const int NOT_IMPLEMENTED;
+    extern const int TOO_MANY_BYTES;
+    extern const int TOO_MANY_ROWS;
+    extern const int TOO_MANY_ROWS_OR_BYTES;
 }
 
 namespace
@@ -188,6 +195,14 @@ String getTableNameForUser(const StorageID & table_id, const ContextPtr & contex
     return table_id.getFullTableName();
 }
 
+/// The rights, the read limits and the outer guards of the statement do not depend on the declaration,
+/// for example in its scalar subqueries, so dropping the object does not help.
+bool isDefinitionError(int code)
+{
+    return !isQueryOuterGuardError(code) && code != ErrorCodes::ACCESS_DENIED && code != ErrorCodes::TOO_MANY_ROWS
+        && code != ErrorCodes::TOO_MANY_BYTES && code != ErrorCodes::TOO_MANY_ROWS_OR_BYTES;
+}
+
 HypotheticalObjects validateHypotheticalObjects(
     const HypotheticalObjectStore & store, const MergeTreeData & data, const StorageMetadataPtr & metadata, const ContextPtr & context)
 {
@@ -199,43 +214,53 @@ HypotheticalObjects validateHypotheticalObjects(
     if (!objects.projections.empty())
         checkHypotheticalObjectTableAccess(/* is_projection = */ true, table_id.getDatabaseName(), table_id.getTableName(), context);
 
-    for (auto & entry : objects.indexes)
+    const auto query_context = context->hasQueryContext() ? context->getQueryContext() : nullptr;
+    auto validate = [&](bool is_projection, const String name, auto && step)
     {
-        const ASTPtr declaration = entry.index.definition_ast;
-        auto validate = [&](auto && step)
+        const String object
+            = fmt::format("hypothetical {} {} of table {}", is_projection ? "projection" : "index", backQuote(name), table_name);
+        if (query_context && !query_context->tryAddHypotheticalObjectInValidation(object))
         {
-            try
-            {
-                step();
-            }
-            catch (Exception & e)
-            {
-                e.addMessage(
-                    "While validating hypothetical index {} of table {} against the table as it is now. "
-                    "Drop it with DROP HYPOTHETICAL INDEX {} ON {}",
-                    backQuote(entry.name()), table_name, backQuote(entry.name()), table_name);
-                throw;
-            }
-        };
-        validate([&] { entry.index = describeHypotheticalIndex(declaration, metadata, context); });
-        /// a missing grant does not make the definition wrong
-        checkHypotheticalIndexColumnsAccess(entry.index, declaration, table_id, metadata, context);
-        validate([&] { validateHypotheticalIndex(entry.index, declaration, data, metadata, context); });
-    }
-    for (auto & entry : objects.projections)
-    {
+            const auto in_validation = query_context->getHypotheticalObjectsInValidation();
+            throw Exception(
+                ErrorCodes::INFINITE_LOOP,
+                "Circular dependency between hypothetical objects through EXPLAIN WHATIF: {} -> {}",
+                fmt::join(std::ranges::find(in_validation, object), in_validation.end(), " -> "),
+                object);
+        }
+        SCOPE_EXIT({
+            if (query_context)
+                query_context->removeHypotheticalObjectInValidation(object);
+        });
         try
         {
-            entry.projection = buildHypotheticalProjection(entry.projection.definition_ast, data, metadata, context);
+            step();
         }
         catch (Exception & e)
         {
-            e.addMessage(
-                "While validating hypothetical projection {} of table {} against the table as it is now. "
-                "Drop it with DROP HYPOTHETICAL PROJECTION {} ON {}",
-                backQuote(entry.name()), table_name, backQuote(entry.name()), table_name);
+            String advice;
+            if (isDefinitionError(e.code()))
+                advice = fmt::format(
+                    ". Drop it with DROP HYPOTHETICAL {} {} ON {}", is_projection ? "PROJECTION" : "INDEX", backQuote(name), table_name);
+            e.addMessage("While validating {} against the table as it is now{}", object, advice);
             throw;
         }
+    };
+
+    for (auto & entry : objects.indexes)
+    {
+        const ASTPtr declaration = entry.index.definition_ast;
+        validate(false, entry.name(), [&] { entry.index = describeHypotheticalIndex(declaration, metadata, context); });
+        /// a missing grant does not make the definition wrong
+        checkHypotheticalIndexColumnsAccess(entry.index, declaration, table_id, metadata, context);
+        validate(false, entry.name(), [&] { validateHypotheticalIndex(entry.index, declaration, data, metadata, context); });
+    }
+    for (auto & entry : objects.projections)
+    {
+        validate(true, entry.name(), [&]
+        {
+            entry.projection = buildHypotheticalProjection(entry.projection.definition_ast, data, metadata, context);
+        });
         /// the estimate reads the projection's columns
         if (!entry.projection.required_columns.empty())
             context->checkAccess(
@@ -503,8 +528,8 @@ WhatIfResult estimateHypotheticalObjects(
 
         if (const auto mt = tryResolveSingleMergeTree(analyzed_query))
         {
-            const auto objects
-                = validateHypotheticalObjects(context->getHypotheticalObjectStore(), *mt, getCurrentMetadata(*mt, context), context);
+            const auto objects = validateHypotheticalObjects(
+                context->getHypotheticalObjectStore(), *mt, getCurrentMetadata(*mt, context), local_context);
 
             /// Empty table -> ReadNothing, report a zero baseline
             if (mt->getActivePartsCount() == 0)
@@ -581,7 +606,7 @@ WhatIfResult estimateHypotheticalObjects(
         context->getHypotheticalObjectStore(),
         data,
         analysis.readFromProjection() ? getCurrentMetadata(data, context) : read_step->getStorageMetadata(),
-        context);
+        local_context);
 
     const RangesInDataParts & baseline_parts = analysis.parts_with_ranges;
 

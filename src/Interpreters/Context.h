@@ -705,6 +705,8 @@ protected:
     bool is_analyzing_background_expressions = false;
     /// `EXPLAIN WHATIF` plans the query without the projections that it weighs, so its plans skip the forced projection check
     bool skip_forced_projection_check = false;
+    /// The hypothetical objects that `EXPLAIN WHATIF` validates in this query, outermost first. Used in the query context only
+    mutable std::vector<String> hypothetical_objects_in_validation;
     /// True when this context belongs to the inner query of an expanded view.
     bool is_view_inner_query = false;
 
@@ -2270,6 +2272,11 @@ public:
 
     bool skipsForcedProjectionCheck() const { return skip_forced_projection_check; }
     void setSkipForcedProjectionCheck() { skip_forced_projection_check = true; }
+    /// A scalar subquery of a hypothetical object can run `EXPLAIN WHATIF`, whose table function runs with the query context.
+    /// Returns false when the object is in validation already.
+    bool tryAddHypotheticalObjectInValidation(const String & object) const;
+    void removeHypotheticalObjectInValidation(const String & object) const;
+    std::vector<String> getHypotheticalObjectsInValidation() const;
     void setRecoveryFromStoredMetadata(bool value) { is_recovery_from_stored_metadata = value; }
 
     bool isAnalyzingBackgroundExpressions() const { return is_analyzing_background_expressions; }
