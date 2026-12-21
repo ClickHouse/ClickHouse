@@ -93,6 +93,20 @@ INSERT INTO t_named_lambda_same_columns VALUES ([1], 99);
 SELECT 'lambda, the same columns', count() FROM t_named_lambda_same_columns WHERE arraySum(arrayMap(x -> (x + 1) + `plus(x, 1)`, arr)) = 101;
 DROP TABLE t_named_lambda_same_columns;
 
+-- a lambda that captures no columns is a constant in the filter, and the key is that same expression
+DROP TABLE IF EXISTS t_named_constant_lambda;
+CREATE TABLE t_named_constant_lambda (`arr(x)` Array(UInt64)) ENGINE = MergeTree ORDER BY arraySum(arrayMap(x -> x + 1, `arr(x)`)) SETTINGS index_granularity = 1;
+INSERT INTO t_named_constant_lambda VALUES ([1]), ([2]);
+SELECT 'constant lambda, primary key', count() FROM t_named_constant_lambda WHERE arraySum(arrayMap(x -> x + 1, `arr(x)`)) = 2 SETTINGS force_primary_key = 1;
+DROP TABLE t_named_constant_lambda;
+
+-- the same for a text index: without the index the function uses its default tokenizer, not the one of the index
+DROP TABLE IF EXISTS t_named_constant_lambda_text;
+CREATE TABLE t_named_constant_lambda_text (`arr()` Array(String), INDEX i_text arrayMap(x -> x, `arr()`) TYPE text(tokenizer = 'array')) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_named_constant_lambda_text VALUES (['Hello World']);
+SELECT 'constant lambda, text', count() FROM t_named_constant_lambda_text WHERE hasAnyTokens(arrayMap(x -> x, `arr()`), ['Hello']);
+DROP TABLE t_named_constant_lambda_text;
+
 -- a name that the condition of a token or text index makes from a node of the filter
 DROP TABLE IF EXISTS t_named_map_keys;
 CREATE TABLE t_named_map_keys

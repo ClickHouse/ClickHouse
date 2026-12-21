@@ -7,6 +7,7 @@
 #include <DataTypes/DataTypeArray.h>
 
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnFunction.h>
 #include <Columns/ColumnSet.h>
 
 #include <Functions/indexHint.h>
@@ -219,6 +220,12 @@ static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> getNodes(const A
                 stack.append_range(index_hint->getActions().getOutputs());
         if (const auto * lambda = typeid_cast<const ExecutableFunctionCapture *>(node->function.get()))
             stack.append_range(lambda->getActions()->getActionsDAG().getOutputs());
+
+        /// a lambda that captures no columns is folded to a constant
+        const auto * column_const = typeid_cast<const ColumnConst *>(node->column.get());
+        if (const auto * column = typeid_cast<const ColumnFunction *>(column_const ? column_const->getDataColumnPtr().get() : node->column.get()))
+            if (const auto * lambda = typeid_cast<const FunctionExpression *>(column->getFunction().get()))
+                stack.append_range(lambda->getAcionsDAG().getOutputs());
     }
     return nodes;
 }
