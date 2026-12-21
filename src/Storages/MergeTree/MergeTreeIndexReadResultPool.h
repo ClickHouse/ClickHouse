@@ -41,6 +41,11 @@ struct SkipIndexReadResult
     /// Whether granules may be dropped by something other than the primary-key top-K check above: skip indexes
     /// (the `minmax` top-K one included) or JOIN runtime filters.
     bool may_skip_granules_besides_top_k_primary_key = true;
+    /// Built while some JOIN runtime filter was not ready yet, so it does not prune by it.
+    bool built_before_runtime_filters = false;
+    /// Whether `RuntimeFilterGranulesConsidered` counts the granules of the part already: a build without any ready
+    /// filter does not.
+    bool runtime_filter_granules_considered = false;
     /// Pre-computed index granules for indexes created for the whole part.
     IndexGranulesMap index_granules;
 };
@@ -55,6 +60,9 @@ public:
 
     /// Whether a dynamic skip index should be applied at read time.
     using DynamicSkipIndexFilter = std::function<bool(const IMergeTreeIndex &)>;
+
+    /// Whether all JOIN runtime filters the dynamic predicates are built from are ready.
+    using RuntimeFiltersReadyCheck = std::function<bool()>;
 
     MergeTreeSkipIndexReader(
         UsefulSkipIndexes skip_indexes_,
@@ -72,15 +80,20 @@ public:
         ContextPtr context_,
         LoggerPtr log_);
 
+    /// With `result_before_runtime_filters`, a result of the part built before the JOIN runtime filters were ready, builds
+    /// it again: prunes its selected granules by the filters and keeps the rest of it, without reading the skip indexes
+    /// of the query condition again.
     SkipIndexReadResultPtr read(
         const MergeTreeDataPartInfoForReaderPtr & part_info,
         const SkipIndexReadInput & input,
         const StorageMetadataPtr & metadata_snapshot,
         const NameSet & all_updated_columns,
-        const NameSet & value_updated_columns);
+        const NameSet & value_updated_columns,
+        const SkipIndexReadResult * result_before_runtime_filters = nullptr);
 
-    /// Whether `read` prunes by JOIN runtime filters. It snapshots them once per part, fail-open,
-    /// so its result must not be built before the build side has published the filters.
+    /// Whether `read` prunes by JOIN runtime filters. It takes the filters published when it runs, fail-open: a filter
+    /// that is not ready yet prunes nothing. Unless the result is built again (see `setRuntimeFiltersReadyCheck`), it
+    /// must not be built before the build side has published the filters.
     bool hasRuntimeFilters() const;
 
     /// Lets `canSkipMark` skip granules by the primary key against a top-K threshold that becomes known
@@ -90,6 +103,15 @@ public:
 
     /// Prunes by the global row index `_part_starting_offset + _part_offset` with the predicate the builder makes on it.
     void setGlobalRowIndexPruning(DynamicPredicateBuilder predicate_builder);
+
+    /// Lets the pool rebuild a result built before the JOIN runtime filters were ready, once they are. Without it a result
+    /// is never rebuilt. Only the tasks of the part that start after the filters are ready see the rebuilt result: the
+    /// ranges of the tasks that already started are not narrowed, and a part whose last task started before is not
+    /// pruned by the filters at all.
+    void setRuntimeFiltersReadyCheck(RuntimeFiltersReadyCheck check) { runtime_filters_ready = std::move(check); }
+
+    /// Whether `result` was built before the JOIN runtime filters were ready, and they are ready now.
+    bool needsRebuildWithRuntimeFilters(const SkipIndexReadResult & result) const;
 
     void cancel() noexcept { is_cancelled = true; }
 
@@ -112,6 +134,7 @@ private:
     ExpressionActionsPtr global_row_index_key_expression;
     MergeTreeIndices dynamic_skip_indexes;
     DynamicSkipIndexFilter dynamic_skip_index_filter;
+    RuntimeFiltersReadyCheck runtime_filters_ready;
 
     std::optional<size_t> top_k_primary_key_column_position;
     TopKThresholdTrackerPtr top_k_threshold_tracker;
@@ -347,7 +370,8 @@ public:
     };
 
     /// Lazily constructs and caches the MergeTreeIndexReadResult for a given data part. If it is already being built by
-    /// another thread, waits for its result. Throws if the builder fails.
+    /// another thread, waits for its result. Throws if the builder fails. A result built before the JOIN runtime filters
+    /// were ready is built again once they are, for the tasks of the part that start after that.
     ///
     /// This map is keyed by `part_index_in_query`, which is unique and stable for the query.
     MergeTreeIndexReadResultPtr getOrBuildIndexReadResult(
@@ -366,7 +390,7 @@ public:
     /// Whether index read results may include a skip index part (for any part of the query).
     bool hasSkipIndexReader() const { return skip_index_reader != nullptr; }
 
-    /// Whether index read results depend on JOIN runtime filters (see MergeTreeSkipIndexReader::hasRuntimeFilters).
+    /// Whether index read results depend on JOIN runtime filters (see `MergeTreeSkipIndexReader::hasRuntimeFilters`).
     bool hasRuntimeFilters() const { return skip_index_reader && skip_index_reader->hasRuntimeFilters(); }
 
     void cancel() noexcept;
@@ -378,6 +402,8 @@ private:
     /// Stores MergeTreeIndexReadResult instances per part to avoid redundant construction.
     std::unordered_map<size_t, IndexReadResultEntry> index_read_result_registry;
     SharedMutex index_read_result_registry_mutex;
+
+    LoggerPtr log;
 };
 
 using MergeTreeIndexReadResultPoolPtr = std::shared_ptr<MergeTreeIndexReadResultPool>;
