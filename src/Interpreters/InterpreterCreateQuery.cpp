@@ -3582,7 +3582,7 @@ BlockIO InterpreterCreateQuery::createIvfTableWithTraining(
         DDLGuardPtr ddl_guard;
         if (!doCreateTable(create, properties, ddl_guard, mode, &table))
         {
-            dropIvfInnerObjects(table_id, getContext());
+            dropIvfInnerObjects(table_id, getContext(), /*sync=*/ false);
             return {};
         }
         ddl_guard.reset();
@@ -3593,7 +3593,7 @@ BlockIO InterpreterCreateQuery::createIvfTableWithTraining(
     catch (...)
     {
         table.reset();
-        dropIvfInnerObjects(table_id, getContext());
+        dropIvfInnerObjects(table_id, getContext(), /*sync=*/ false);
         throw;
     }
 

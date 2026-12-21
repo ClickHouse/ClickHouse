@@ -1046,7 +1046,9 @@ private:
         const Float64 norms = std::sqrt(vec_sq_norm * centroid_sq_norm);
         if (norms == 0)
             return 1;
-        return 1 - (vec_sq_norm + centroid_sq_norm - sq_l2) / (2 * norms);
+        /// Rounding of the squared L2 distance in `Float32` can make it slightly negative for a centroid equal to the vector: the
+        /// nearest distance must not be negative, or the bound `(1 + epsilon)` times it excludes the nearest centroid itself.
+        return std::max(0.0, 1 - (vec_sq_norm + centroid_sq_norm - sq_l2) / (2 * norms));
     }
 
     /// Appends the distances of `vec` to every centroid of `matrix`, with `position` (the index into the matrix) or the ids of the

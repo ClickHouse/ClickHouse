@@ -641,7 +641,7 @@ String getInnerObjectName(const String & kind, const StorageID & table_id)
     return fmt::format("_{}_{}", kind, toString(table_id.uuid));
 }
 
-void dropInnerObject(const StorageID & inner_id, ContextPtr context)
+void dropInnerObject(const StorageID & inner_id, ContextPtr context, bool sync)
 {
     if (!DatabaseCatalog::instance().tryGetTable(inner_id, context))
         return;
@@ -651,7 +651,7 @@ void dropInnerObject(const StorageID & inner_id, ContextPtr context)
     drop_query->setTable(inner_id.getTableName());
     drop_query->kind = ASTDropQuery::Kind::Drop;
     drop_query->if_exists = true;
-    drop_query->sync = false;
+    drop_query->sync = sync;
 
     /// The centroids table is dropped together with the table even if the user has no grants on it, as the inner table of a
     /// materialized view.
@@ -798,14 +798,14 @@ void createIvfInnerObjects(const StorageID & table_id, const StorageInMemoryMeta
         centroids_table_id.getFullTableName()), internal_context);
 }
 
-void dropIvfInnerObjects(const StorageID & table_id, ContextPtr context)
+void dropIvfInnerObjects(const StorageID & table_id, ContextPtr context, bool sync)
 {
     if (table_id.uuid == UUIDHelpers::Nil || isSharedCatalogReplay(context))
         return;
 
-    /// Like the inner table of a materialized view: no DDL guards (they must be taken in name order) and no synchronous drop (it may
-    /// deadlock in the background drop task).
-    dropInnerObject(getIvfCentroidsTableID(table_id), context);
+    /// Like the inner table of a materialized view: no DDL guards (they must be taken in name order), and synchronous as the drop of
+    /// the table (only the query waits, not a background drop task).
+    dropInnerObject(getIvfCentroidsTableID(table_id), context, sync);
 }
 
 namespace
@@ -1220,7 +1220,7 @@ private:
         dropped = true;
         try
         {
-            dropIvfInnerObjects(training.table_id, context);
+            dropIvfInnerObjects(training.table_id, context, /*sync=*/ false);
         }
         catch (...)
         {
@@ -1390,13 +1390,22 @@ std::shared_ptr<const IIvfCentroids> getIvfCentroids(
     if (!tryParse(uuid, table_uuid) || uuid == UUIDHelpers::Nil)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected the UUID of a ClusteredVectorMergeTree table, got '{}'", table_uuid);
 
+    auto throw_unknown = [&]
+    { throw Exception(ErrorCodes::UNKNOWN_TABLE, "There is no ClusteredVectorMergeTree table with UUID {}", table_uuid); };
+
     const auto [database, storage] = DatabaseCatalog::instance().tryGetByUUID(uuid);
-    const auto table = storage ? castStorage<StorageMergeTree>(storage, DeferredTable::Load) : nullptr;
+    if (!storage)
+        throw_unknown();
+    /// A table which the user may not see (as in `system.tables`) is reported as unknown, so that its UUID does not tell its name or
+    /// engine.
+    const StorageID table_id = storage->getStorageID();
+    if (!context->getAccess()->isGranted(AccessType::SHOW_TABLES, table_id.getDatabaseName(), table_id.getTableName()))
+        throw_unknown();
+    const auto table = castStorage<StorageMergeTree>(storage, DeferredTable::Load);
     const auto metadata = table ? table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false) : nullptr;
     if (!metadata || !metadata->hasIvfOrganization())
-        throw Exception(ErrorCodes::UNKNOWN_TABLE, "There is no ClusteredVectorMergeTree table with UUID {}", table_uuid);
+        throw_unknown();
 
-    const StorageID table_id = table->getStorageID();
     const IvfOrganization organization = parseIvfOrganization(metadata->ivf_organization);
     /// A writer inserts the vector column (the cluster id is computed from it), so `INSERT` on that column is enough.
     if (!for_insert

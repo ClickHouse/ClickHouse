@@ -527,7 +527,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
 
             /// Drop the hidden objects owned by the IVF organization of the table.
             if (has_ivf_organization)
-                dropIvfInnerObjects(table_id, context_);
+                dropIvfInnerObjects(table_id, context_, query.sync);
         }
 
         db = database;

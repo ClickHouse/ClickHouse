@@ -192,8 +192,8 @@ UInt64 runIvfTraining(const IvfTraining & training, ContextPtr query_context);
 QueryPipeline makeIvfCreatePipeline(
     IvfTraining training, std::function<bool()> add_table, std::function<void()> start_table, ContextPtr context);
 
-/// Drops the hidden objects of an IVF table.
-void dropIvfInnerObjects(const StorageID & table_id, ContextPtr context);
+/// Drops the hidden objects of an IVF table; with `sync`, waits until they are dropped, as `DROP TABLE ... SYNC`.
+void dropIvfInnerObjects(const StorageID & table_id, ContextPtr context, bool sync);
 
 /// The centroids of an IVF table in memory, in the form the functions __ivfAssign and __ivfProbe search (see assignCentroid.cpp),
 /// which build them.

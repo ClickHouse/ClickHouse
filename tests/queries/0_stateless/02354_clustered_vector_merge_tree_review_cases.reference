@@ -1,9 +1,16 @@
 -- The cosine distance does not depend on the norm of the reference vector
 2
 2
+-- The centroid equal to the reference vector is within ivf_epsilon of the nearest
+1
 -- INSERT on the columns is enough to insert
 3
+-- A table the user may not see is unknown, whatever its engine
+UNKNOWN_TABLE
+ACCESS_DENIED
 -- The clusters are pruned in a database with lazy loading after it is attached again
 1
 -- DROP TABLE drops the centroids table regardless of max_table_size_to_drop, which applies to the table
-1
+0
+-- DROP TABLE SYNC drops the centroids table synchronously
+0
