@@ -54,12 +54,16 @@ std::unordered_map<String, String> parseHTTPResponseHeaders(const std::string & 
     return {{{Poco::Net::HTTPMessage::CONTENT_TYPE, default_content_type}}};
 }
 
+bool isHTTPFramingHeader(const String & name)
+{
+    return Poco::icompare(name, Poco::Net::HTTPMessage::CONTENT_LENGTH) == 0
+        || Poco::icompare(name, Poco::Net::HTTPMessage::TRANSFER_ENCODING) == 0;
+}
+
 void setConfiguredHTTPResponseHeader(Poco::Net::HTTPResponse & response, const String & name, const String & value)
 {
-    if (Poco::icompare(name, Poco::Net::HTTPMessage::CONTENT_LENGTH) == 0
-        || Poco::icompare(name, Poco::Net::HTTPMessage::TRANSFER_ENCODING) == 0)
-        return;
-    response.set(name, value);
+    if (!isHTTPFramingHeader(name))
+        response.set(name, value);
 }
 
 void applyHTTPResponseHeaders(Poco::Net::HTTPResponse & response, const HTTPResponseHeaderSetup & setup)
