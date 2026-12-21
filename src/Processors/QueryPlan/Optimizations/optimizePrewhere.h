@@ -10,6 +10,7 @@ namespace DB
 struct PrewhereInfo;
 using PrewhereInfoPtr = std::shared_ptr<PrewhereInfo>;
 class ReadFromMergeTree;
+class SourceStepWithFilterBase;
 struct RangesInDataParts;
 
 namespace QueryPlanOptimizations
@@ -39,6 +40,9 @@ bool hasRowDependentFunctions(const ActionsDAG & dag);
 
 /// Whether the reader fills a stateful default after PREWHERE for one of the columns, because it is missing in some part.
 bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const RangesInDataParts & parts, const Names & columns);
+
+/// Whether the row-level filter or PREWHERE of the read calculates a stateful function, so no index may skip rows of the read.
+bool hasRowDependentFilters(const SourceStepWithFilterBase & read);
 
 }
 
