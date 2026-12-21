@@ -18,6 +18,9 @@ SELECT arraySort(groupArray(ifNull(toString(x), 'NULL'))) FROM (SELECT if(number
 SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE number IN (SELECT true) SETTINGS max_bytes_before_external_set = 1;
 SELECT arraySort(groupArray(number)) FROM remote('127.0.0.2', numbers(4)) WHERE number GLOBAL IN (SELECT true);
 SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE number IN (SELECT anySimpleState(true));
+SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE number IN (SELECT true) SETTINGS rewrite_in_to_join = 1;
+SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE number NOT IN (SELECT true) SETTINGS rewrite_in_to_join = 1;
+SELECT arraySort(groupArray(number)) FROM numbers(4) WHERE (number, 1) IN (SELECT anySimpleState(true), 1) SETTINGS rewrite_in_to_join = 1;
 
 DROP TABLE IF EXISTS t_bool_set;
 CREATE TABLE t_bool_set (b Bool) ENGINE = Set;

@@ -99,13 +99,13 @@ FROM
 )
 SETTINGS rewrite_in_to_join = 1;
 
--- Keys of the same type as their columns that the set still compares unlike `equals`: it converts a key of a
--- `Bool` column, so the byte 2 is `true`, and it compares floating-point values by their bits, so a NaN matches
--- itself. Negative zeros are replaced by positive zeros in the keys, so `-0.0` matches `0.0` as in `equals`, also
--- inside an `Array`.
+-- Keys of the same type as their columns that the set still compares unlike `equals`: it compares floating-point
+-- values by their bits, so a NaN matches itself. Negative zeros are replaced by positive zeros in the keys, so `-0.0`
+-- matches `0.0` as in `equals`, also inside an `Array`. A number key of a `Bool` column is compared by its value,
+-- as in `equals`.
 SELECT (b, 1) IN (SELECT true, 1), (b, 1) NOT IN (SELECT true, 1), f IN (SELECT nan), [z] IN (SELECT [0.])
-FROM (SELECT reinterpret(materialize(toUInt8(2)), 'Bool') AS b, materialize(nan) AS f, materialize(-0.) AS z)
+FROM (SELECT materialize(toUInt8(2)) AS b, materialize(nan) AS f, materialize(-0.) AS z)
 SETTINGS rewrite_in_to_join = 0;
 SELECT (b, 1) IN (SELECT true, 1), (b, 1) NOT IN (SELECT true, 1), f IN (SELECT nan), [z] IN (SELECT [0.])
-FROM (SELECT reinterpret(materialize(toUInt8(2)), 'Bool') AS b, materialize(nan) AS f, materialize(-0.) AS z)
+FROM (SELECT materialize(toUInt8(2)) AS b, materialize(nan) AS f, materialize(-0.) AS z)
 SETTINGS rewrite_in_to_join = 1;

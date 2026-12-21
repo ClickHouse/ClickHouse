@@ -790,7 +790,7 @@ static ColumnPtr convertNumberAlternativesForBoolKey(
         if (alternative->empty() || !isNumberForBoolKey(key_type, alternative_type))
             continue;
 
-        alternatives[global] = castColumnAccurateOrNull({alternative, alternative_type, ""}, std::make_shared<DataTypeUInt8>(), cache);
+        alternatives[global] = castColumnAccurateOrNull({alternative, alternative_type, ""}, make_intrusive<DataTypeUInt8>(), cache);
         const auto & alternative_nullable = assert_cast<const ColumnNullable &>(*alternatives[global]);
         alternative_values[global] = assert_cast<const ColumnUInt8 &>(alternative_nullable.getNestedColumn()).getData().data();
         alternative_null_maps[global] = alternative_nullable.getNullMapRawDataOrZeros();
@@ -839,7 +839,7 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
     {
         const DataTypePtr key_type_without_nullable = removeNullable(key_type);
         const DataTypePtr target_type
-            = isNumberForBoolKey(key_type, probe.type) ? std::make_shared<DataTypeUInt8>() : key_type_without_nullable;
+            = isNumberForBoolKey(key_type, probe.type) ? DataTypePtr(make_intrusive<DataTypeUInt8>()) : key_type_without_nullable;
         ColumnPtr values;
 
         /// A value the key type cannot represent is simply not a member - which is what the literal `IN` list
