@@ -582,6 +582,12 @@ void ColumnNullable::insertRangesFrom(std::span<const SourceRange> ranges)
 
 void ColumnNullable::insertFromNotNullable(const IColumn & src, size_t n)
 {
+    if (onlyNull())
+    {
+        insertDefault();
+        return;
+    }
+
     nested_column->insertFrom(src, n);
     if (hasNullMap())
         getNullMapData().push_back(false);
@@ -589,6 +595,12 @@ void ColumnNullable::insertFromNotNullable(const IColumn & src, size_t n)
 
 void ColumnNullable::insertRangeFromNotNullable(const IColumn & src, size_t start, size_t length)
 {
+    if (onlyNull())
+    {
+        insertManyDefaults(length);
+        return;
+    }
+
     nested_column->insertRangeFrom(src, start, length);
     if (hasNullMap())
         getNullMapData().resize_fill(getNullMapData().size() + length);

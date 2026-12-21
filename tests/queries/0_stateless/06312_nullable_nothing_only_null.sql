@@ -20,6 +20,8 @@ SELECT [NULL, materialize([])[1]];
 SELECT tuple(toNullable(materialize([])[1]));
 SELECT arrayMap(x -> toNullable(x), arrayResize(materialize([]), 1));
 SELECT CAST(arrayResize(materialize([]), 1), 'Array(Nullable(Nothing))');
+SELECT tupleToNameValuePairs(toNullable(tuple([][1])));
+SELECT tupleToNameValuePairs(toNullable(tuple(materialize([])[1]))) FROM numbers(2);
 -- Repro 2 of the issue: the distributed plan ships the constant, to in-process tasks and to the workers.
 SELECT if(arraySort(x -> x, [])[toNullable(1)], throwIf(1), 2)
 SETTINGS short_circuit_function_evaluation = 'enable', make_distributed_plan = 1, distributed_plan_fallback_to_local_execution = 0, distributed_plan_execute_locally = 1;
