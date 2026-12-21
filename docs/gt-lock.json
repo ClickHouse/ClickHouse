@@ -152783,47 +152783,47 @@
     },
     {
       "fileId": "58692cb99cf1ad8cca54c0200f416522abf2d3b76fa46de53dff079866e7b175",
-      "versionId": "74234b30785dc0e8fc0359b616731429f3832d37aeca062c0bf1a4dc4d7cc027",
+      "versionId": "297576c6be00270e51821fc1942b3a6cc10fbba0cde76028ca40581f183f79ba",
       "translations": {
-        "pt-BR": {
-          "updatedAt": "2026-11-30T18:52:47.427Z",
-          "fileName": "pt-BR/concepts/features/connect-to-clickhouse/prometheus/index.mdx",
-          "postProcessHash": "db7ba1bc3914c53b47fa9328ac3187ea4fd8d01e9c4f16cd970988869dd4f6eb"
-        },
         "ar": {
-          "updatedAt": "2026-11-30T18:52:47.431Z",
+          "updatedAt": "2026-12-21T18:49:56.786Z",
           "fileName": "ar/concepts/features/connect-to-clickhouse/prometheus/index.mdx",
-          "postProcessHash": "66b0e2918c2f1dbeb934cbf448c179b6fac65f02e02d476e8499faddbc3af81a"
-        },
-        "zh": {
-          "updatedAt": "2026-11-30T18:52:47.433Z",
-          "fileName": "zh/concepts/features/connect-to-clickhouse/prometheus/index.mdx",
-          "postProcessHash": "d7b29c5d846525ef8b0a0929f757fba6fcb1866291b021e993170ec33c74c9d2"
-        },
-        "ru": {
-          "updatedAt": "2026-11-30T18:52:47.434Z",
-          "fileName": "ru/concepts/features/connect-to-clickhouse/prometheus/index.mdx",
-          "postProcessHash": "4069e1d288e62df57a87eab4d292800527fa4ea62a0ae89318c8d34a1de4c2ca"
-        },
-        "ko": {
-          "updatedAt": "2026-11-30T18:52:47.434Z",
-          "fileName": "ko/concepts/features/connect-to-clickhouse/prometheus/index.mdx",
-          "postProcessHash": "02053ddf296514bb371a4e51f7cadae1ffdb98ca2a1e6c0cf4fe8f8cef3e138e"
-        },
-        "ja": {
-          "updatedAt": "2026-11-30T18:52:47.435Z",
-          "fileName": "ja/concepts/features/connect-to-clickhouse/prometheus/index.mdx",
-          "postProcessHash": "dd3ed2e66380335e0bee61089758d5cc6cc81c40165cedcb220805ec73f1c621"
-        },
-        "es": {
-          "updatedAt": "2026-11-30T18:52:47.435Z",
-          "fileName": "es/concepts/features/connect-to-clickhouse/prometheus/index.mdx",
-          "postProcessHash": "58c320703db8bb7caff0b8e1457534a956a502b5aeb9a175b253772d57bd3cc6"
+          "postProcessHash": "6cb6bedaf827ecfad3df09a46836106411f94949f84d13d935bd1e120dcae3a8"
         },
         "fr": {
-          "updatedAt": "2026-11-30T18:52:47.436Z",
+          "updatedAt": "2026-12-21T18:49:56.786Z",
           "fileName": "fr/concepts/features/connect-to-clickhouse/prometheus/index.mdx",
-          "postProcessHash": "5866b1d43b9e8badb71f112241887711f19f9a77b576430e3c7d1ab978c9b282"
+          "postProcessHash": "78a26e2dd4ea26e1a498601a2eced7c5ee0c954b740598caf4c671705539f0c5"
+        },
+        "zh": {
+          "updatedAt": "2026-12-21T18:49:56.786Z",
+          "fileName": "zh/concepts/features/connect-to-clickhouse/prometheus/index.mdx",
+          "postProcessHash": "3e1e82890c92ed49b865169464fbf73ba9bb90eae01db7511530ccc37ae606c0"
+        },
+        "ru": {
+          "updatedAt": "2026-12-21T18:49:56.787Z",
+          "fileName": "ru/concepts/features/connect-to-clickhouse/prometheus/index.mdx",
+          "postProcessHash": "4fe154c869784fb2ff43a0d2d4f59115f0b5b5bff6f40a9b28c06eb8d1f06ec3"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-21T18:49:56.787Z",
+          "fileName": "pt-BR/concepts/features/connect-to-clickhouse/prometheus/index.mdx",
+          "postProcessHash": "0779f840d52f12e1177adcf5760b276c1ce38dc6f5de9b40d4a42ec2e16ea9e1"
+        },
+        "es": {
+          "updatedAt": "2026-12-21T18:49:56.788Z",
+          "fileName": "es/concepts/features/connect-to-clickhouse/prometheus/index.mdx",
+          "postProcessHash": "cedec37a3287b5606a874d4c668082bbbedffd47d40a5b785edbd7877520385f"
+        },
+        "ko": {
+          "updatedAt": "2026-12-21T18:49:56.789Z",
+          "fileName": "ko/concepts/features/connect-to-clickhouse/prometheus/index.mdx",
+          "postProcessHash": "7435acc1f62d617b15674d7fe1ec297784bef7aa6d1b63344f95be91b75af450"
+        },
+        "ja": {
+          "updatedAt": "2026-12-21T18:49:56.789Z",
+          "fileName": "ja/concepts/features/connect-to-clickhouse/prometheus/index.mdx",
+          "postProcessHash": "b79cf542d2808f59f8627dd7e186b75cf8fa6be000125d83059be3b227dcec4e"
         }
       },
       "fileName": "concepts/features/connect-to-clickhouse/prometheus/index.mdx"
