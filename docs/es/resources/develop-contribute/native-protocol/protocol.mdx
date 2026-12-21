@@ -639,19 +639,19 @@ Client → Server, incrustado en el cuerpo de Query (field 2). Condicionado por 
 | 28 | tls&#95;sni                           | String                    | entre servidores | HTTP&#95;HOST&#95;AND&#95;TLS&#95;SNI&#95;IN&#95;CLIENT&#95;INFO (v54499) | Campo final. Nombre de servidor que el cliente de la consulta inicial solicitó en la extensión Server Name Indication (SNI) de su handshake TLS; vacío si esa conexión no era segura o no incluía SNI. Solo se usa para una `SecondaryQuery`: para una `InitialQuery`, el servidor ignora el valor y utiliza el SNI que observó en la conexión. Los clientes externos envían una cadena vacía. Presente a partir de la versión negociada ≥ 54499 (se envía en todas las interfaces, no solo en TCP).                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 <Info>
-  **Disposición dependiente de la interfaz (campos 7–12)**
+  **Disposición dependiente de la interfaz (Campos 7–12)**
 
-  Los campos 7–12 anteriores corresponden a la rama **TCP**. Cuando `query_interface` (campo 6) **no** es TCP, estos campos se *sustituyen* por una disposición en formato wire diferente; no se trata simplemente de omisiones opcionales, por lo que un decodificador debe bifurcarse en función del campo 6.
+  Los Campos 7–12 anteriores corresponden a la rama **TCP**. Cuando `query_interface` (Campo 6) **no** es TCP, estos Campos se *sustituyen* por una disposición en formato wire diferente; no se trata simplemente de omisiones opcionales, por lo que un decodificador debe bifurcarse en función del Campo 6.
 
-  * `query_interface = 2` (**HTTP**): en su lugar se escribe la información de la solicitud HTTP redirigida por el servidor: `http_method` (`UInt8`), `http_user_agent` (`String`), luego `forwarded_for` (`String`, condicionado por `X_FORWARDED_FOR_IN_CLIENT_INFO` v54443), `http_referer` (`String`, condicionado por `REFERER_IN_CLIENT_INFO` v54447) y, por último, `http_handler_name` (`String`) y `http_request_url` (`String`) (ambos condicionados por `HTTP_HANDLER_IN_CLIENT_INFO` v54490, en ese orden). No se incluyen los campos `os_user`/`client_hostname`/`client_name`/`version_*`/`protocol_version`. Los dos últimos contienen el nombre del handler HTTP definido en SQL que se ha asociado a la solicitud y la URL de esta, para que lleguen hasta los segmentos remotos (quedan vacíos en una consulta HTTP que no pase por un handler).
-  * Cualquier otra interfaz: no se escribe ninguno de los campos TCP (7–12) ni de los campos HTTP; el stream continúa directamente con `quota_key`.
+  * `query_interface = 2` (**HTTP**): en su lugar se escribe la información de la solicitud HTTP redirigida por el servidor: `http_method` (`UInt8`), `http_user_agent` (`String`), luego `forwarded_for` (`String`, condicionado por `X_FORWARDED_FOR_IN_CLIENT_INFO` v54443), `http_referer` (`String`, condicionado por `REFERER_IN_CLIENT_INFO` v54447) y, por último, `http_handler_name` (`String`) y `http_request_url` (`String`) (ambos condicionados por `HTTP_HANDLER_IN_CLIENT_INFO` v54490, en ese orden). No se incluyen los Campos `os_user`/`client_hostname`/`client_name`/`version_*`/`protocol_version`. Los dos últimos contienen el nombre del handler HTTP definido en SQL que se ha asociado a la solicitud y la URL de esta, para que lleguen hasta los segmentos remotos (quedan vacíos en una consulta HTTP que no pase por un handler).
+  * Cualquier otra interfaz: no se escribe ninguno de los Campos TCP (7–12) ni de los Campos HTTP; el stream continúa directamente con `quota_key`.
 
-  Tras esta rama, la disposición vuelve a ser común: `quota_key` (campo 13) y `distributed_depth` (campo 14) aparecen a continuación en todas las interfaces, y después `version_patch` (campo 15) se escribe solo para TCP.
+  Tras esta rama, la disposición vuelve a ser común: `quota_key` (Campo 13) y `distributed_depth` (Campo 14) aparecen a continuación en todas las interfaces, y después `version_patch` (Campo 15) se escribe solo para TCP.
 
-  Esta rama es relevante sobre todo para el tráfico entre servidores, cuando el servidor iniciador redirige una consulta que llegó originalmente por HTTP. Un decodificador que lea siempre los campos TCP interpretará mal estos paquetes y tratará `http_method` o `http_user_agent` como `quota_key`.
+  Esta rama es relevante sobre todo para el tráfico entre servidores, cuando el servidor iniciador redirige una consulta que llegó originalmente por HTTP. Un decodificador que lea siempre los Campos TCP interpretará mal estos paquetes y tratará `http_method` o `http_user_agent` como `quota_key`.
 </Info>
 
-Codificación de OpenTelemetry (campo 16):
+Codificación de OpenTelemetry (Campo 16):
 
 ```text
 [UInt8: has_trace]              0 = no trace data follows, 1 = trace data follows
@@ -661,6 +661,8 @@ If has_trace == 1:
   [String:   trace_state]       W3C trace state
   [UInt8:    trace_flags]       W3C trace flags
 ```
+
+**Orden de bytes en plataformas big-endian.** Los números de ancho fijo de `ClientInfo` —`initial_time` (Campo 5), `trace_id` y `span_id`— son little-endian, como todos los valores integer de ancho fijo del protocolo. Antes de la versión 27.1, un Client o servidor en una plataforma big-endian (s390x) escribía y leía estos tres números en su propio orden de bytes, por lo que los enviaba invertidos e interpretaba mal los que recibía de una réplica little-endian. Ninguna revisión del protocolo refleja la corrección, ya que la disposición y los tamaños no cambian: entre una réplica big-endian anterior a la 27.1 y otra big-endian de la 27.1 o posterior, los tres valores llegan invertidos (la hora de inicio de la consulta inicial y el contexto de traza son incorrectos en el extremo receptor), mientras que el resto del paquete no se ve afectado. Las conexiones entre réplicas little-endian nunca se vieron afectadas.
 
 ### Autenticación entre servidores {#inter-server-authentication}
 

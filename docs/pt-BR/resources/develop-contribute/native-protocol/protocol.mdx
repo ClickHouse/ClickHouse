@@ -662,6 +662,8 @@ If has_trace == 1:
   [UInt8:    trace_flags]       W3C trace flags
 ```
 
+**Ordem dos bytes em plataformas big-endian.** Os números de largura fixa de `ClientInfo` — `initial_time` (campo 5), `trace_id` e `span_id` — são little-endian, assim como todos os inteiros de largura fixa do protocolo. Antes da versão 27.1, um cliente ou servidor em uma plataforma big-endian (s390x) gravava e lia esses três números na sua própria ordem dos bytes; com isso, enviava-os invertidos e interpretava incorretamente os que recebia de um par little-endian. Nenhuma revisão do protocolo sinaliza a correção, pois o layout e os tamanhos continuam os mesmos: entre um par big-endian anterior à 27.1 e um par big-endian da 27.1 ou posterior, os três valores chegam invertidos (o horário de início da consulta inicial e o contexto de rastreamento ficam incorretos no lado receptor), e o restante do pacote não é afetado. As conexões entre pares little-endian nunca foram afetadas.
+
 ### Autenticação entre servidores {#inter-server-authentication}
 
 O campo 4 do Query (`auth_hash`) **não** é o segredo compartilhado do cluster transmitido no formato de transmissão. Enviar o segredo bruto faria a autenticação falhar e, além disso, o exporia. Em vez disso, um servidor que atua como cliente entre servidores prova que conhece o segredo por meio de um hash SHA-256 com salt:
