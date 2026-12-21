@@ -454,6 +454,11 @@ ln -sf $SRC_PATH/users.d/limits.yaml $DEST_SERVER_PATH/users.d/
 if check_clickhouse_version 26.11; then
     ln -sf $SRC_PATH/users.d/automatic_parallel_replicas_ignore_thresholds.xml $DEST_SERVER_PATH/users.d/
 fi
+# The `host` and `host_regexp` handler options appeared in 27.1, and the previous-release server
+# of the upgrade check must stay bootable.
+if check_clickhouse_version 27.1; then
+    ln -sf $SRC_PATH/config.d/http_host_handlers.xml $DEST_SERVER_PATH/config.d/
+fi
 # The `url_prefix` handler option is introduced by this feature and is not present in any
 # released version before 26.8, so gate on 26.8 (the first version that can contain it) to
 # keep the previous-release server of the upgrade check bootable.
