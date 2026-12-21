@@ -81,22 +81,29 @@ namespace
         /// Give the selector bounds in that type, widened by one unit on both sides, so a sample finer than the bound
         /// that converts into the range is not dropped before the conversion: the conversion truncates towards zero,
         /// so the preimage of a bound extends below it for negative values and above it for positive ones.
-        const UInt32 distributed_scale = tryGetDecimalScale(*context.distributed->timestamp_type).value_or(0);
+        const auto & timestamp_type = context.distributed->timestamp_type;
+        const UInt32 distributed_scale = tryGetDecimalScale(*timestamp_type).value_or(0);
         DateTime64 distributed_min_time = convertTimestampToScale(min_time, context.result_timestamp_scale, distributed_scale);
         DateTime64 distributed_max_time = convertTimestampToScale(max_time, context.result_timestamp_scale, distributed_scale);
         /// Clip both bounds to what the `Distributed` type can hold, so an unsigned type does not wrap a bound outside its range.
-        const DateTime64 min_representable = timeSeriesMinRepresentableTime(context.distributed->timestamp_type);
-        const DateTime64 max_representable = timeSeriesMaxRepresentableTime(context.distributed->timestamp_type);
+        const DateTime64 min_representable = timeSeriesMinRepresentableTime(timestamp_type);
+        const DateTime64 max_representable = timeSeriesMaxRepresentableTime(timestamp_type);
         distributed_min_time.value = std::clamp(distributed_min_time.value, min_representable.value, max_representable.value);
         distributed_max_time.value = std::clamp(distributed_max_time.value, min_representable.value, max_representable.value);
         if (distributed_min_time.value > min_representable.value)
             --distributed_min_time.value;
         if (distributed_max_time.value < max_representable.value)
             ++distributed_max_time.value;
-        selector_function->arguments->children.push_back(timeSeriesTimestampToAST(distributed_min_time, context.distributed->timestamp_type));
-        selector_function->arguments->children.push_back(timeSeriesTimestampToAST(distributed_max_time, context.distributed->timestamp_type));
+        selector_function->arguments->children.push_back(makeASTFunction(
+            "equals", make_intrusive<ASTIdentifier>("min_time"), timeSeriesTimestampToAST(distributed_min_time, timestamp_type)));
+        selector_function->arguments->children.push_back(makeASTFunction(
+            "equals", make_intrusive<ASTIdentifier>("max_time"), timeSeriesTimestampToAST(distributed_max_time, timestamp_type)));
         /// One sample per row, whatever a shard's table stores. An older shard refuses this value, instead of skipping the source policy.
-        selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(String{"timestamp_and_value_checked"}));
+        selector_function->arguments->children.push_back(makeASTFunction(
+            "equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{"timestamp_and_value_checked"})));
+        /// Each shard needs the tags for `timeSeriesIdToTags`.
+        selector_function->arguments->children.push_back(makeASTFunction(
+            "equals", make_intrusive<ASTIdentifier>("store_tags_in_context"), make_intrusive<ASTLiteral>(Field{true})));
         shard_builder.from_table_function = std::move(selector_function);
 
         /// Filtered on each shard, as on the local path, see fromRangeSelector().
@@ -111,7 +118,7 @@ namespace
         typed_builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Tags));
 
         typed_builder.select_list.push_back(makeASTFunction("CAST", make_intrusive<ASTIdentifier>(ColumnNames::Timestamp),
-                                                            make_intrusive<ASTLiteral>(context.distributed->timestamp_type->getName())));
+                                                            make_intrusive<ASTLiteral>(timestamp_type->getName())));
         typed_builder.select_list.back()->setAlias(ColumnNames::Timestamp);
 
         typed_builder.select_list.push_back(makeASTFunction("CAST", make_intrusive<ASTIdentifier>(ColumnNames::Value),
@@ -205,10 +212,12 @@ namespace
         }
 
         /// SELECT timeSeriesIdToGroup(id) AS group, samples
-        /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, <min_time>, <max_time>, 'samples')
+        /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
+        ///                         return_columns = 'samples', store_tags_in_context = true)
         /// or
         /// SELECT timeSeriesIdToGroup(id) AS group, timestamp, value
-        /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, <min_time>, <max_time>, 'timestamp_and_value')
+        /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, min_time = <min_time>, max_time = <max_time>,
+        ///                         return_columns = 'timestamp_and_value', store_tags_in_context = true)
         ///
         /// The PromQL functions evaluate the float samples only, so a table storing native histogram samples (version
         /// MIN_WITH_NATIVE_HISTOGRAMS or later) is read with 'samples' too: the table function doesn't read its histograms. For a
@@ -251,14 +260,16 @@ namespace
                 builder.where = makeASTFunction("not", isStaleMarker(make_intrusive<ASTIdentifier>(ColumnNames::Value)));
         }
 
+        /// The selector registers the tags for `timeSeriesIdToGroup`.
         builder.from_table_function = makeASTFunction(
             "timeSeriesSelector",
             make_intrusive<ASTLiteral>(context.time_series_storage_id.getDatabaseName()),
             make_intrusive<ASTLiteral>(context.time_series_storage_id.getTableName()),
             make_intrusive<ASTLiteral>(instant_selector_node->toString(*context.promql_tree)),
-            timeSeriesTimestampToAST(min_time, context.result_timestamp_type),
-            timeSeriesTimestampToAST(max_time, context.result_timestamp_type),
-            make_intrusive<ASTLiteral>(String{table_has_bucketed_samples ? "samples" : "timestamp_and_value"}));
+            makeASTFunction("equals", make_intrusive<ASTIdentifier>("min_time"), timeSeriesTimestampToAST(min_time, context.result_timestamp_type)),
+            makeASTFunction("equals", make_intrusive<ASTIdentifier>("max_time"), timeSeriesTimestampToAST(max_time, context.result_timestamp_type)),
+            makeASTFunction("equals", make_intrusive<ASTIdentifier>("return_columns"), make_intrusive<ASTLiteral>(String{table_has_bucketed_samples ? "samples" : "timestamp_and_value"})),
+            makeASTFunction("equals", make_intrusive<ASTIdentifier>("store_tags_in_context"), make_intrusive<ASTLiteral>(Field{true})));
 
         res.select_query = builder.getSelectQuery();
         return res;

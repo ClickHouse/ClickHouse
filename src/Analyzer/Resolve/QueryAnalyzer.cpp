@@ -6729,19 +6729,25 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                     /// For example: SELECT count() FROM remote('host', merge(currentDatabase(), '^test'))
                     if (table_function_argument_function_name == "timeSeriesSelector")
                     {
-                        /// Bind aliases before forwarding the selector without its outer `WITH` clause. Leave source
-                        /// expressions without identifiers, such as `currentDatabase()`, for the shard.
-                        /// `[database, ] table, selector, min_time, max_time, return_columns`.
-                        auto & selector_arguments = table_function_argument_function->getArguments().getNodes();
-                        const size_t table_arguments = selector_arguments.size() >= 6 ? 2 : 1;
-                        for (size_t i = 0; i < selector_arguments.size(); ++i)
+                        /// The shard does not see the outer `WITH` clause. Bind its constants without resolving
+                        /// shard table names or evaluating expressions such as `currentDatabase()` on the initiator.
+                        auto resolve_selector_argument = [&](QueryTreeNodePtr & argument)
                         {
-                            auto & argument = selector_arguments[i];
-                            if (i < table_arguments && argument->as<IdentifierNode>())
+                            if (argument->as<IdentifierNode>())
                                 argument = resolve_identifier_argument(argument);
-                            else if (i >= table_arguments || !collectIdentifiersFullNames(argument).empty())
+                            else if (!collectIdentifiersFullNames(argument).empty())
                                 resolveExpressionNode(argument, scope, false /*allow_lambda_expression*/,
                                     false /*allow_table_expression*/, false /*ignore_alias*/, false /*allow_niladic_functions*/);
+                        };
+
+                        for (auto & argument : table_function_argument_function->getArguments().getNodes())
+                        {
+                            /// In `name = value`, only the value can refer to an alias.
+                            if (auto * function = argument->as<FunctionNode>(); function && function->getFunctionName() == "equals"
+                                && function->getArguments().getNodes().size() == 2 && function->getArguments().getNodes()[0]->as<IdentifierNode>())
+                                resolve_selector_argument(function->getArguments().getNodes()[1]);
+                            else
+                                resolve_selector_argument(argument);
                         }
                     }
                     skip_analysis_arguments_indexes.push_back(table_function_argument_index);

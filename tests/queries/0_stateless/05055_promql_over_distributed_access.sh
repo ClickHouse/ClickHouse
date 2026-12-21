@@ -35,8 +35,8 @@ function all()
     echo "other engine: $(run "DESCRIBE TABLE prometheusQuery(${CLICKHOUSE_DATABASE}.mt, 'm', 140)")"
     echo "describe local: $(run "DESCRIBE TABLE prometheusQuery(${CLICKHOUSE_DATABASE}.ts_local, 'm', 140)")"
     echo "describe range local: $(run "DESCRIBE TABLE prometheusQueryRange(${CLICKHOUSE_DATABASE}.ts_local, 'm', 100, 140, 10)")"
-    echo "describe selector: $(run "DESCRIBE TABLE timeSeriesSelector(${CLICKHOUSE_DATABASE}.ts_local, 'm', 0, 140, 'timestamp_and_value')")"
-    echo "select selector: $(run "SELECT count() FROM timeSeriesSelector(${CLICKHOUSE_DATABASE}.ts_local, 'm', 0, 140, 'timestamp_and_value') FORMAT Null")"
+    echo "describe selector: $(run "DESCRIBE TABLE timeSeriesSelector(${CLICKHOUSE_DATABASE}.ts_local, 'm', min_time = 0, max_time = 140, return_columns = 'timestamp_and_value')")"
+    echo "select selector: $(run "SELECT count() FROM timeSeriesSelector(${CLICKHOUSE_DATABASE}.ts_local, 'm', min_time = 0, max_time = 140, return_columns = 'timestamp_and_value') FORMAT Null")"
 }
 
 echo '--- no grants'
