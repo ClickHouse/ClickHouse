@@ -1,6 +1,7 @@
 #include <Client/BuzzHouse/Generator/FuzzConfig.h>
 #include <Client/BuzzHouse/Generator/RandomGenerator.h>
 
+#include <charconv>
 #include <ranges>
 #include <Core/Settings.h>
 #include <IO/copyData.h>
@@ -522,6 +523,7 @@ FuzzConfig::FuzzConfig(DB::ClientBase * c, const String & path)
         {"allow_client_restarts", [&](const JSONValue & v) { allow_client_restarts = v.getBool(); }},
         {"set_smt_disk", [&](const JSONValue & v) { set_smt_disk = v.getBool(); }},
         {"has_distributed_cache", [&](const JSONValue & v) { has_distributed_cache = v.getBool(); }},
+        {"emit_restore_plans", [&](const JSONValue & v) { emit_restore_plans = v.getBool(); }},
         {"allow_query_oracles", [&](const JSONValue & v) { allow_query_oracles = v.getBool(); }},
         {"allow_health_check", [&](const JSONValue & v) { allow_health_check = v.getBool(); }},
         {"enable_compatibility_settings", [&](const JSONValue & v) { enable_compatibility_settings = v.getBool(); }},
@@ -621,6 +623,12 @@ FuzzConfig::FuzzConfig(DB::ClientBase * c, const String & path)
     if (!read_log)
     {
         outf = std::ofstream(log_path, std::ios::out | std::ios::trunc);
+        if (emit_restore_plans)
+        {
+            restore_plan_log.open(log_path.string() + ".restore.jsonl", std::ios::out | std::ios::trunc);
+            if (!restore_plan_log)
+                throw DB::Exception(DB::ErrorCodes::BUZZHOUSE, "Cannot open the restore plan log next to {}", log_path.string());
+        }
     }
 }
 
