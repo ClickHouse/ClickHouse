@@ -15,6 +15,8 @@
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/logger_useful.h>
 #include <Common/CurrentMemoryTracker.h>
+#include <Common/SensitiveDataMasker.h>
+#include <Common/maskURIPassword.h>
 #include <Core/Settings.h>
 #include <Core/SettingsSecrets.h>
 
@@ -142,6 +144,29 @@ Field Settings::castValueUtil(std::string_view, const Field & value)
 /// `Core/SettingsSecrets.cpp` is not built: the module formats with secrets shown, so no setting
 /// value is masked, and the URL masking it reaches stays out of the bundle.
 std::optional<String> CoreSettings::renderSecretSettingValue(const String &, const Field &)
+{
+    return {};
+}
+
+/// `Common/SensitiveDataMasker.cpp` is not built: it needs `re2` and the server configuration. No `query_masking_rules`
+/// exist in a browser, so there is no masker, and the parser that asks for it to mask a syntax error message gets none.
+SensitiveDataMasker::MaskerMultiVersion::Version SensitiveDataMasker::getInstance()
+{
+    return {};
+}
+
+bool SensitiveDataMasker::hasSensitiveData(std::string_view) const
+{
+    return false;
+}
+
+size_t SensitiveDataMasker::wipeSensitiveData(std::string &) const
+{
+    return 0;
+}
+
+/// `Common/maskURIPassword.cpp` is not built: the module formats with secrets shown, so no hidden value is collected.
+Strings collectHiddenValues(std::string_view, std::string_view)
 {
     return {};
 }

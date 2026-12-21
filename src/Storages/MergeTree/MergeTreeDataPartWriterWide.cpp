@@ -1,5 +1,8 @@
 #include <algorithm>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnString.h>
 #include <Compression/CompressedReadBufferFromFile.h>
 #include <Compression/CompressionFactory.h>
 #include <DataTypes/Serializations/ISerialization.h>
@@ -31,6 +34,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_FILE_NAME;
     extern const int FAULT_INJECTED;
+    extern const int BAD_ARGUMENTS;
 }
 
 namespace FailPoints
@@ -241,6 +245,8 @@ void MergeTreeDataPartWriterWide::addStreams(const NameAndTypePair & name_and_ty
     column_max_compress_block_size = std::min<UInt64>(column_max_compress_block_size, MergeTreeWriterSettings::MAX_COMPRESS_BLOCK_SIZE);
     const UInt64 table_max_compress_block_size = std::min<UInt64>(settings.max_compress_block_size, MergeTreeWriterSettings::MAX_COMPRESS_BLOCK_SIZE);
 
+    NameSet column_stream_names;
+
     ISerialization::StreamCallback callback = [&](const auto & substream_path)
     {
         chassert(!substream_path.empty());
@@ -250,6 +256,13 @@ void MergeTreeDataPartWriterWide::addStreams(const NameAndTypePair & name_and_ty
             return;
 
         auto full_stream_name = ISerialization::getFileNameForStream(name_and_type, substream_path, ISerialization::StreamFileNameSettings(*storage_settings));
+
+        /// Types that are known only from the data, like the variants of `Dynamic`, are not checked for collisions
+        /// at `CREATE`, and two streams of one column with the same file name would be written into one file.
+        if (!column_stream_names.insert(full_stream_name).second)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Column '{} {}' has two streams with collision in file name {}",
+                name_and_type.name, name_and_type.type->getName(), full_stream_name);
 
         String stream_name = replaceFileNameToHashIfNeeded(full_stream_name, *storage_settings, data_part_storage.get());
 
@@ -445,6 +458,24 @@ void MergeTreeDataPartWriterWide::shiftCurrentMark(const Granules & granules_wri
     }
 }
 
+namespace
+{
+
+/// Every row holds the default of its type, so any permutation of the rows gives the same column.
+/// For Nullable, the values under the NULLs must be defaults too.
+bool isColumnOfTypeDefaults(const IColumn & column)
+{
+    if (column.isConst() || column.isSparse())
+        return false;
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+        return nullable->hasOnlyTypeDefaults() && isColumnOfTypeDefaults(nullable->getNestedColumn());
+    if (typeid_cast<const ColumnLowCardinality *>(&column) || typeid_cast<const ColumnString *>(&column) || column.isFixedAndContiguous())
+        return column.hasOnlyTypeDefaults();
+    return false;
+}
+
+}
+
 void MergeTreeDataPartWriterWide::write(const Block & block, const IColumnPermutation * permutation, Block * permuted_columns_cache)
 {
     Block block_to_write = block;
@@ -509,8 +540,19 @@ void MergeTreeDataPartWriterWide::write(const Block & block, const IColumnPermut
     {
         auto & column = block_to_write.getByName(it->name);
 
-        if (!ISerialization::hasKind(getSerialization(it->name)->getKindStack(), ISerialization::Kind::SPARSE))
+        const auto kind_stack = getSerialization(it->name)->getKindStack();
+        if (!ISerialization::hasKind(kind_stack, ISerialization::Kind::SPARSE))
             column.column = recursiveRemoveSparse(column.column);
+
+        const bool sparse = kind_stack.back() == ISerialization::Kind::SPARSE;
+        const bool only_type_defaults = (permutation || sparse) && isColumnOfTypeDefaults(*column.column);
+        if (only_type_defaults && sparse)
+        {
+            /// Sparse serialization writes no value for this column: do not search every granule for one.
+            auto all_defaults = ColumnSparse::create(column.column->cloneEmpty());
+            all_defaults->insertManyDefaults(column.column->size());
+            column.column = std::move(all_defaults);
+        }
 
         if (permutation)
         {
@@ -523,6 +565,10 @@ void MergeTreeDataPartWriterWide::write(const Block & block, const IColumnPermut
             {
                 const auto & index_column = *skip_indexes_block.getByName(it->name).column;
                 writeColumn(*it, index_column, offset_substreams, granules_to_write);
+            }
+            else if (only_type_defaults)
+            {
+                writeColumn(*it, *column.column, offset_substreams, granules_to_write);
             }
             else
             {
@@ -641,6 +687,9 @@ ISerialization::SerializeBinaryBulkSettings MergeTreeDataPartWriterWide::getSeri
     serialize_settings.object_shared_data_buckets = settings.object_shared_data_buckets;
     serialize_settings.object_shared_data_target_chunk_rows = settings.object_shared_data_target_chunk_rows;
     serialize_settings.object_typed_shared_data_serialization_version = settings.object_typed_shared_data_serialization_version;
+    /// For the typed shared data nested in values, which is laid out like in Compact parts.
+    serialize_settings.max_shared_typed_paths_to_store_separately_in_compact_parts
+        = settings.max_shared_typed_paths_to_store_separately_in_compact_parts;
     serialize_settings.max_buckets_in_map = settings.max_buckets_in_map;
     serialize_settings.map_buckets_strategy = settings.map_buckets_strategy;
     serialize_settings.map_buckets_coefficient = settings.map_buckets_coefficient;

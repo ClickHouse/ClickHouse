@@ -339,6 +339,11 @@ public:
     /// A `runBuildStep` of the open step can still start after it and must then return at once, and some streams of that
     /// step never call `runBuildStep`. It is not called on executor cancellation.
     virtual void cancelBuildSteps() { }
+    /// Takes over the Bloom filters of the build side's runtime filters, see the protocol at `leaveBloomFiltersToJoin`.
+    /// `JoinStep` calls it only for a `joinPipelinesRightLeft` pipeline, where the join sees the whole build side, not for a
+    /// sharded or `YShaped` one, after the build pipeline is wired and before its streams read a chunk. A filter the join takes
+    /// over, whose exact set overflows, passes every row unless the join replaces it.
+    virtual void takeOverJoinBloomFilters() { }
 
     /// Enables lazy columns indexing optimization on hash join variants
     virtual void setEnableLazyColumnsIndexing(bool /*value*/) { }
