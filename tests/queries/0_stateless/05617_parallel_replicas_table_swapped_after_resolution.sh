@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database, no-ordinary-database
+# Tags: no-replicated-database, no-ordinary-database, no-fasttest
 # Tag no-replicated-database: a Replicated database refuses a non-APPEND refreshable materialized view over a plain MergeTree table.
+# Tag no-fasttest: each of the five swap cases holds a read for 3 seconds, too slow for the fast test (~17s).
 
 # A query reads the table it resolved. When that table is exchanged or dropped before the query is planned, the replicas
 # would look up another table or none by its name, so the query reads it without parallel replicas.
