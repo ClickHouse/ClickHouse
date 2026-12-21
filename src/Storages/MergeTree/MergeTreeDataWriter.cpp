@@ -87,6 +87,7 @@ namespace Setting
     extern const SettingsBool materialize_skip_indexes_on_insert;
     extern const SettingsString exclude_materialize_skip_indexes_on_insert;
     extern const SettingsBool materialize_statistics_on_insert;
+    extern const SettingsString exclude_materialize_statistics_on_insert;
     extern const SettingsUInt64 materialize_statistics_on_insert_max_table_size;
     extern const SettingsBool optimize_on_insert;
     extern const SettingsBool throw_on_max_partitions_per_insert_block;
@@ -828,6 +829,17 @@ static void skipEmptyColumnsOnInsert(
     infos.setMissingColumns(std::move(mc));
 }
 
+/// The part writers expect a column to be sparse only if its serialization is sparse.
+static void removeSparseColumnsNotSerializedAsSparse(Block & block, const NamesAndTypesList & columns, const SerializationInfoByName & infos)
+{
+    for (const auto & [column_name, _] : columns)
+    {
+        auto & column = block.getByName(column_name);
+        if (!ISerialization::hasKind(infos.getKindStack(column_name), ISerialization::Kind::SPARSE))
+            column.column = recursiveRemoveSparse(column.column);
+    }
+}
+
 
 MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPart(
     BlockWithPartition & block,
@@ -987,17 +999,22 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     }
 
     ColumnsStatistics statistics;
-    if (context->getSettingsRef()[Setting::materialize_statistics_on_insert])
+    if (global_settings[Setting::materialize_statistics_on_insert] && metadata_snapshot->hasStatistics())
     {
-        const UInt64 max_table_size = context->getSettingsRef()[Setting::materialize_statistics_on_insert_max_table_size];
+        const UInt64 max_table_size = global_settings[Setting::materialize_statistics_on_insert_max_table_size];
         /// Skip building statistics on INSERT for large tables (e.g. fact tables): they materialize
         /// statistics during merges instead, avoiding per-insert overhead.
         /// Setting value = 0 disables the limit.
         if (max_table_size == 0 || data.getTotalActiveSizeInBytes() + block.bytes() <= max_table_size)
         {
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterStatisticsCalculationMicroseconds);
+            NameSet exclude_column_names;
+            const auto & exclude_columns_string = global_settings[Setting::exclude_materialize_statistics_on_insert].value;
+            if (!exclude_columns_string.empty())
+                exclude_column_names = parseIdentifiersOrStringLiteralsToSet(exclude_columns_string, global_settings);
+
             const auto & all_columns = metadata_snapshot->getColumns();
-            statistics = ColumnsStatistics(all_columns);
+            statistics = ColumnsStatistics(all_columns, exclude_column_names);
             /// A non-physical column is never present in a written block, so `build` below would
             /// reject it. Every other absence stays an error.
             std::erase_if(statistics, [&](const auto & entry) { return !all_columns.hasPhysical(entry.first); });
@@ -1136,13 +1153,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     infos.add(block);
 
     skipEmptyColumnsOnInsert(columns, block, infos, metadata_snapshot, data_settings, new_data_part->info.isPatch());
-
-    for (const auto & [column_name, _] : columns)
-    {
-        auto & column = block.getByName(column_name);
-        if (!ISerialization::hasKind(infos.getKindStack(column_name), ISerialization::Kind::SPARSE))
-            column.column = recursiveRemoveSparse(column.column);
-    }
+    removeSparseColumnsNotSerializedAsSparse(block, columns, infos);
 
     new_data_part->setColumns(columns, infos, metadata_snapshot->getMetadataVersion());
 
@@ -1264,7 +1275,13 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
             Block projection_block;
             {
                 ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterProjectionsCalculationMicroseconds);
-                projection_block = projection.calculate(block, 0, *metadata_snapshot, context, perm_ptr);
+                Block projection_input;
+                for (const auto & name : projection.required_columns)
+                    ProjectionDescription::insertRequiredColumn(projection_input, block, name, metadata_snapshot->getColumns());
+                /// Preserve the row count so `calculateByQuery` checks missing inputs even when none of them are in the block.
+                if (projection_input.columns() == 0)
+                    projection_input.setRowsWithoutColumns(block.rows());
+                projection_block = projection.calculate(projection_input, 0, *metadata_snapshot, context, perm_ptr);
                 LOG_DEBUG(
                     log, "Spent {} ms calculating projection {} for the part {}", watch.elapsed() / 1000, projection.name, new_data_part->name);
             }
@@ -1380,6 +1397,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeProjectionPartImpl(
     };
     SerializationInfoByName infos(columns, settings);
     infos.add(block);
+    removeSparseColumnsNotSerializedAsSparse(block, columns, infos);
 
     new_data_part->setColumns(columns, infos, metadata_snapshot->getMetadataVersion());
 

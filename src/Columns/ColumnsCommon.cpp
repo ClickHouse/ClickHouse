@@ -14,28 +14,12 @@ namespace DB
 
 namespace
 {
-    /// One counter per byte of a 64-byte block, so the loops below keep four accumulators in
-    /// registers and touch no scalar code per block: `vpcmpeqb` plus `vpaddb` on x86, `cmtst`
-    /// plus `sub` on NEON.
-    using ByteCounters = UInt8 __attribute__((ext_vector_type(64)));
-    using WideCounters = UInt16 __attribute__((ext_vector_type(64)));
-    using LaneMask = bool __attribute__((ext_vector_type(64)));
-
     /// Converting to `bool` lanes is `!= 0`; a comparison would depend on `-faltivec-src-compat` on PowerPC.
-    /// Both helpers take the vector by reference, because by value it changes the ABI without AVX-512 (clang 21 `-Wpsabi`),
+    /// The helpers take vectors by reference, because by value they change the ABI without AVX-512 (clang 21 `-Wpsabi`),
     /// and `min_vector_width` keeps their callers in 512-bit registers with AVX-512.
-    ALWAYS_INLINE __attribute__((min_vector_width(512))) LaneMask isNonZero(const ByteCounters & bytes)
+    ALWAYS_INLINE __attribute__((min_vector_width(512))) BoolVectorType<64> isNonZero(const UInt8x64 & bytes)
     {
-        return __builtin_convertvector(bytes, LaneMask);
-    }
-
-    /// A counter is one byte, so it has to be widened before it can overflow.
-    constexpr size_t max_blocks_before_widening = 255;
-
-    /// At most 64 * 255 = 16320, so the 16-bit sum cannot overflow either.
-    ALWAYS_INLINE __attribute__((min_vector_width(512))) size_t sumCounters(const ByteCounters & counters)
-    {
-        return __builtin_reduce_add(__builtin_convertvector(counters, WideCounters));
+        return SIMD::nonZero(bytes);
     }
 }
 
@@ -47,28 +31,18 @@ size_t countBytesInFilter(const UInt8 * filt, size_t start, size_t end)
     chassert(start <= end);
     chassert(filt != nullptr);
 
-    size_t count = 0;
-
     /// In theory, `filt` should only contain zeros and ones, but every byte that is not zero
     /// counts as set, so a filter holding other values is still counted consistently.
 
     const UInt8 * pos = filt + start;
     const UInt8 * end_pos = filt + end;
 
-    while (static_cast<size_t>(end_pos - pos) >= 64)
+    size_t count = SIMD::countLanesInBlocks(pos, end_pos, [](const UInt8 * block)
     {
-        const size_t blocks = std::min(max_blocks_before_widening, static_cast<size_t>(end_pos - pos) / 64);
-
-        ByteCounters counters = {};
-        for (size_t i = 0; i < blocks; ++i, pos += 64)
-        {
-            ByteCounters bytes;
-            memcpy(&bytes, pos, sizeof(bytes));
-            counters += __builtin_convertvector(isNonZero(bytes), ByteCounters);
-        }
-
-        count += sumCounters(counters);
-    }
+        UInt8x64 bytes;
+        SIMD::load(bytes, block);
+        return isNonZero(bytes);
+    });
 
     for (; pos < end_pos; ++pos)
         count += *pos != 0;
@@ -90,30 +64,21 @@ size_t countBytesInFilterWithNull(IColumn::FilterView filt, const UInt8 * null_m
     chassert(filt.data() != nullptr);
     chassert(null_map != nullptr);
 
-    size_t count = 0;
-
     /// As above, any byte of `filt` that is not zero counts as set.
 
     const UInt8 * pos = filt.data() + start;
     const UInt8 * null_pos = null_map + start;
     const UInt8 * end_pos = filt.data() + end;
 
-    while (static_cast<size_t>(end_pos - pos) >= 64)
+    size_t count = SIMD::countLanesInBlocks(pos, end_pos, [&](const UInt8 * block)
     {
-        const size_t blocks = std::min(max_blocks_before_widening, static_cast<size_t>(end_pos - pos) / 64);
-
-        ByteCounters counters = {};
-        for (size_t i = 0; i < blocks; ++i, pos += 64, null_pos += 64)
-        {
-            ByteCounters bytes;
-            ByteCounters nulls;
-            memcpy(&bytes, pos, sizeof(bytes));
-            memcpy(&nulls, null_pos, sizeof(nulls));
-            counters += __builtin_convertvector(isNonZero(bytes) & ~isNonZero(nulls), ByteCounters);
-        }
-
-        count += sumCounters(counters);
-    }
+        UInt8x64 bytes;
+        UInt8x64 nulls;
+        SIMD::load(bytes, block);
+        SIMD::load(nulls, null_pos);
+        null_pos += 64;
+        return isNonZero(bytes) & ~isNonZero(nulls);
+    });
 
     for (; pos < end_pos; ++pos, ++null_pos)
         count += (*pos != 0 && *null_pos == 0);

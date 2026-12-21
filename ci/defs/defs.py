@@ -436,6 +436,7 @@ class JobNames:
     DOCKER_BUILDS_AMD = "Dockers build (amd)"
     STYLE_CHECK = "Style check"
     CODE_REVIEW = "Code Review"
+    SET_SYNC_STATUS = "Set sync status"
     FAST_TEST = "Fast test"
     CLANG_TIDY_CHANGED_FILES = "Clang-tidy (changed files)"
     BUILD = "Build"

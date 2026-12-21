@@ -39,6 +39,8 @@ namespace DB
 namespace Setting
 {
     extern const SettingsUInt64 distributed_plan_worker_query_lease_ms;
+    extern const SettingsBool use_query_condition_cache;
+    extern const SettingsBool allow_experimental_analyzer;
 }
 
 namespace ErrorCodes
@@ -217,6 +219,8 @@ void RemoteTaskDispatcher::sendQueuedBatches(Worker & worker)
 {
     TaskCollectors collectors;
     collectors.logs = running_tasks.receivesWorkerLogs();
+    const auto & settings = context->getSettingsRef();
+    collectors.query_condition_cache = settings[Setting::use_query_condition_cache] && settings[Setting::allow_experimental_analyzer];
     while (auto batch = takeNextBatch(worker))
     {
         const auto token = openOnWorker(worker);

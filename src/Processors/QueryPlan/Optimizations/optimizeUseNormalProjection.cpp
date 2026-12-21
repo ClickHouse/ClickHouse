@@ -691,8 +691,7 @@ UseProjectionsResult optimizeUseNormalProjections(
         {
             const size_t parent_reading_marks = parent_reading_select_result->selected_marks;
             const bool sort_order_helps = projection_sort_order_useful(projection);
-            const bool worse_by_cost = candidate.sum_marks > parent_reading_marks
-                || (candidate.sum_marks == parent_reading_marks && parent_reading_marks > 0 && !sort_order_helps);
+            const bool worse_by_cost = !projectionBeatsParent(candidate.sum_marks, parent_reading_marks, sort_order_helps);
             hypothetical->outcome.forced = relax_projection_checks && (helps_nothing || worse_by_cost);
             hypothetical->outcome.serves_order = sort_order_helps;
         }
@@ -764,8 +763,7 @@ UseProjectionsResult optimizeUseNormalProjections(
     /// Whether phase 4 accepts a candidate against the parent estimate, see the criteria there.
     auto beats_parent = [&](const NormalProjectionCandidate & candidate)
     {
-        return candidate.sum_marks < parent_reading_marks
-            || (candidate.sum_marks == parent_reading_marks && (parent_reading_marks == 0 || projection_sort_order_useful(candidate.projection)));
+        return projectionBeatsParent(candidate.sum_marks, parent_reading_marks, projection_sort_order_useful(candidate.projection));
     };
 
     /// The pass is driven only by the base table's deferred skip indexes and the ratio: a projection
@@ -887,31 +885,33 @@ UseProjectionsResult optimizeUseNormalProjections(
 
     bool best_sort_order_helps = projection_sort_order_useful(best_candidate->projection);
 
+    /// A parent read still over the row limits after the projections pruned its parts throws,
+    /// so it cannot beat the projection whatever its mark count. The rows are checked instead of `isUsable`,
+    /// because the exact count optimization clears `exceeded_row_limits` for the remaining read.
+    const auto [limits, leaf_limits] = MergeTreeDataSelectExecutor::getRowLimits(*context, query_info);
+    const size_t parent_reading_rows = parent_reading_select_result->selected_rows;
+    const bool parent_exceeds_row_limits = (limits.max_rows && parent_reading_rows > limits.max_rows)
+        || (leaf_limits.max_rows && parent_reading_rows > leaf_limits.max_rows);
+    const bool compare_with_parent = !relax_projection_checks && !parent_exceeds_row_limits;
+
     /// Phase 4: apply the rejection criteria with the (possibly refined) parent mark count.
     /// Consider projections with equal read cost only if:
     /// - `force_optimize_projection` or `prefer_optimize_projection` is enabled, or
     /// - the parent reading's `selected_marks` becomes zero, or
     /// - the projection's sort order matches the query's ORDER BY,
     bool best_rejected = false;
-    if (!relax_projection_checks && best_candidate->sum_marks > parent_reading_marks)
+    if (compare_with_parent && !projectionBeatsParent(best_candidate->sum_marks, parent_reading_marks, best_sort_order_helps))
     {
-        auto message = PreformattedMessage::create(
-            "Projection {} is usable but requires reading {} marks, which is not better than the original table with {} marks",
-            best_candidate->projection->name,
-            best_candidate->sum_marks,
-            parent_reading_marks);
-        best_candidate->stat->description = message.text;
-        result.projection_reject_reasons.try_emplace(best_candidate->projection->name, best_candidate->stat->description);
-        LOG_DEBUG(logger, message);
-        best_rejected = true;
-    }
-    else if (best_candidate->sum_marks == parent_reading_marks && parent_reading_marks > 0
-        && !relax_projection_checks && !best_sort_order_helps)
-    {
-        auto message = PreformattedMessage::create(
-            "Projection {} is usable but requires reading {} marks and does not help with sorting, which is not better than the original table",
-            best_candidate->projection->name,
-            best_candidate->sum_marks);
+        auto message = best_candidate->sum_marks > parent_reading_marks
+            ? PreformattedMessage::create(
+                "Projection {} is usable but requires reading {} marks, which is not better than the original table with {} marks",
+                best_candidate->projection->name,
+                best_candidate->sum_marks,
+                parent_reading_marks)
+            : PreformattedMessage::create(
+                "Projection {} is usable but requires reading {} marks and does not help with sorting, which is not better than the original table",
+                best_candidate->projection->name,
+                best_candidate->sum_marks);
         best_candidate->stat->description = message.text;
         result.projection_reject_reasons.try_emplace(best_candidate->projection->name, best_candidate->stat->description);
         LOG_DEBUG(logger, message);

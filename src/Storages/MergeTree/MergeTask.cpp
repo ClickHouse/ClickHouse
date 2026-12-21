@@ -180,6 +180,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsMergeTreeStringSerializationVersion string_serialization_version;
     extern const MergeTreeSettingsMergeTreeNullableSerializationVersion nullable_serialization_version;
     extern const MergeTreeSettingsBool materialize_statistics_on_merge;
+    extern const MergeTreeSettingsString exclude_materialize_statistics_on_merge;
     extern const MergeTreeSettingsBool propagate_types_serialization_versions_to_nested_types;
     extern const MergeTreeSettingsMergeTreeMapSerializationVersion map_serialization_version;
     extern const MergeTreeSettingsBool merge_text_indexes_and_projections_on_delete_only_merges;
@@ -698,6 +699,8 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
                 getReadSettings(),
                 PartDirIntent::OpenExisting);
             builder->withPartStorageType(global_ctx->future_part->part_format.storage_type);
+            /// The checkpoint directory has no `tmp_` prefix, but the part is not committed yet.
+            builder->withoutPersistedVersionMetadata();
         }
         else
         {
@@ -1023,17 +1026,19 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     /// Skip creating the read pipeline to avoid opening source parts
     /// and allocating read/prefetch buffers.
     ///
-    /// We restrict this to tables that have only an unconditional rows TTL
-    /// (no column TTL, moves, recompression, GROUP BY, or WHERE-clause TTL).
-    /// When other TTL families are present, TTLTransform::finalize rebuilds
-    /// their maps from scratch, and replicating that logic here would be
-    /// fragile. hasOnlyRowsTTL already excludes WHERE-clause TTLs.
+    /// Move and recompression TTLs only record the bounds of the rows they see. Column, GROUP BY and WHERE-clause TTLs
+    /// do more than that, so such tables take the pipeline. The pipeline also writes empty projection parts, which this
+    /// path does not, so with projections only a table with just a rows TTL skips it, as older versions do.
     ///
     /// A merge cancelled after selection has `need_remove_expired_values` cleared above and must
     /// not drop rows, so it falls through to the normal pipeline, which runs no TTL algorithm.
     const bool can_short_circuit_ttl_drop =
         global_ctx->future_part->merge_type == MergeType::TTLDrop
-        && global_ctx->metadata_snapshot->hasOnlyRowsTTL()
+        && global_ctx->metadata_snapshot->hasRowsTTL()
+        && !global_ctx->metadata_snapshot->hasAnyRowsWhereTTL()
+        && !global_ctx->metadata_snapshot->hasAnyGroupByTTL()
+        && !global_ctx->metadata_snapshot->hasAnyColumnTTL()
+        && (global_ctx->metadata_snapshot->hasOnlyRowsTTL() || !global_ctx->metadata_snapshot->hasProjections())
         && ctx->need_remove_expired_values
         && std::ranges::all_of(global_ctx->future_part->parts, [&](const auto & part) { return isRowsTTLExpired(*part, global_ctx->time_of_merge); });
 
@@ -1111,9 +1116,14 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             addGatheringColumn(global_ctx, BlockOffsetColumn::name, BlockOffsetColumn::type);
     }
 
-    if ((*merge_tree_settings)[MergeTreeSetting::materialize_statistics_on_merge])
+    if ((*merge_tree_settings)[MergeTreeSetting::materialize_statistics_on_merge] && global_ctx->metadata_snapshot->hasStatistics())
     {
-        global_ctx->gathered_data.statistics = ColumnsStatistics(global_ctx->metadata_snapshot->getColumns());
+        NameSet exclude_column_names;
+        const auto & exclude_columns_string = (*merge_tree_settings)[MergeTreeSetting::exclude_materialize_statistics_on_merge].value;
+        if (!exclude_columns_string.empty())
+            exclude_column_names = parseIdentifiersOrStringLiteralsToSet(exclude_columns_string, global_ctx->context->getSettingsRef());
+
+        global_ctx->gathered_data.statistics = ColumnsStatistics(global_ctx->metadata_snapshot->getColumns(), exclude_column_names);
     }
 
     if (global_ctx->rows_reduction != RowsReduction::None)
@@ -1124,8 +1134,14 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     }
     else
     {
-        for (const auto & part : global_ctx->future_part->parts)
+        NameSet statistics_to_load;
+        for (const auto & [column_name, _] : global_ctx->gathered_data.statistics)
+            statistics_to_load.insert(column_name);
+
+        for (size_t part_num = 0; part_num < global_ctx->future_part->parts.size(); ++part_num)
         {
+            const auto & part = global_ctx->future_part->parts[part_num];
+
             /// Skip empty parts,
             /// (that can be created in StorageReplicatedMergeTree::createEmptyPartInsteadOfLost())
             /// since they can incorrectly set min,
@@ -1154,14 +1170,20 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             if (result_statistics.empty())
                 continue;
 
-            auto part_statistics = part->loadStatistics();
+            auto part_statistics = part->loadStatistics(statistics_to_load);
+            /// A pending DROP or RENAME COLUMN can give a name of the part to another column.
+            const auto & part_alter_conversions = global_ctx->alter_conversions[part_num];
+            const auto columns_with_replaced_data = part_alter_conversions->getColumnsInvalidatingIndexes();
+            const bool share_nested = (*merge_tree_settings)[MergeTreeSetting::share_nested_offsets];
 
             for (const auto & [column_name, column_stats] : result_statistics)
             {
                 auto it = part_statistics.find(column_name);
 
                 if (it == part_statistics.end() || !column_stats->structureEquals(*it->second)
-                    || (column_stats->hasSum() && !it->second->hasSum()))
+                    || (column_stats->hasSum() && !it->second->hasSum())
+                    || columns_with_replaced_data.contains(column_name)
+                    || part_alter_conversions->isColumnDropped(column_name, share_nested))
                     global_ctx->statistics_to_build_by_part[part->name].emplace(column_name, column_stats->cloneEmpty());
                 else
                     column_stats->merge(it->second);
@@ -1451,12 +1473,18 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
 
         global_ctx->ttl_drop_short_circuit = true;
 
-        /// Reset all ttl_infos and mark table TTL as finished, matching what
-        /// TTLTransform::finalize produces in the normal all_data_dropped path:
-        /// it clears the bounds with `data_part->ttl_infos.resetBounds()`, then
-        /// TTLDeleteAlgorithm::finalize sets table_ttl = {0, 0, finished}.
-        global_ctx->new_data_part->ttl_infos.resetBounds();
-        global_ctx->new_data_part->ttl_infos.table_ttl = {0, 0, true};
+        /// The TTL infos of the empty part are what `TTLTransform` writes when it drops every row.
+        TTLTransform(
+            global_ctx->context,
+            std::make_shared<const Block>(),
+            *global_ctx->data,
+            global_ctx->metadata_snapshot,
+            global_ctx->new_data_part,
+            /*expired_columns_=*/ {},
+            global_ctx->time_of_merge,
+            /*apply_ttl_=*/ true,
+            ctx->force_ttl)
+            .finalize();
 
         /// No rows means no projection data to merge or rebuild, and the bookkeeping that would
         /// have announced some was skipped above, so there is nothing to undo here.
@@ -1743,7 +1771,8 @@ static bool readsAliasColumn(const IAST & ast, const ColumnsDescription & column
 }
 
 /// Whether the source part's copy of the text index exists and contains every substream the merged index writes.
-/// An older copy (e.g. no `.pos` while the index now has `support_phrase_search = 1`) is rebuilt from the rows instead.
+/// An older copy (e.g. no `.pos` while the index now has `support_phrase_search = 1`, or no `.dl` while it has
+/// `scoring = 'bm25'`) is rebuilt from the rows instead.
 static bool canMergeTextIndexFromIndexFiles(const IMergeTreeIndex & index, const IMergeTreeDataPart & part)
 {
     auto format = index.getDeserializedFormat(part, index.getFileName());
@@ -1752,7 +1781,7 @@ static bool canMergeTextIndexFromIndexFiles(const IMergeTreeIndex & index, const
 
     for (const auto & substream : index.getSubstreams())
     {
-        if (!std::ranges::contains(format.substreams, substream.type, &MergeTreeIndexSubstream::type))
+        if (!format.hasSubstream(substream.type))
             return false;
     }
 
@@ -1780,6 +1809,10 @@ bool MergeTask::needRebuildTextIndexes(const GlobalRuntimeContext & global_ctx)
             return true;
 
         auto index_ptr = MergeTreeIndexFactory::instance().get(global_ctx.metadata_snapshot, index, *global_ctx.data_settings);
+
+        /// The merge of a scoring index cannot derive the sum of document lengths of the surviving rows.
+        if (typeid_cast<const MergeTreeIndexText &>(*index_ptr).getParams().hasScoring())
+            return true;
 
         /// A part without a compatible index would build it from all of its rows, dropped ones included.
         for (const auto & part : global_ctx.future_part->parts)
@@ -2064,9 +2097,9 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::calculateProjections(const Blo
     /// projection. This avoids retaining unrelated wide source columns in the
     /// pre-calculate squash buffer.
     Block slim_block;
+    const auto & storage_columns = global_ctx->metadata_snapshot->getColumns();
     for (const auto & name : ctx->pre_calculate_required_columns)
-        if (block.has(name))
-            slim_block.insert(block.getByName(name));
+        ProjectionDescription::insertRequiredColumn(slim_block, block, name, storage_columns);
 
     auto & pre_squash = *ctx->pre_calculate_squash;
     pre_squash.setHeader(slim_block.cloneEmpty());
@@ -3353,6 +3386,7 @@ bool MergeTask::MergeTextIndexStage::prepare() const
         auto task = std::make_unique<MergeTextIndexesTask>(
             std::move(segments),
             global_ctx->new_data_part,
+            global_ctx->to->getIndexGranularity(),
             global_ctx->rows_written,
             index_ptr,
             built_for_result ? nullptr : global_ctx->merged_part_offsets,
