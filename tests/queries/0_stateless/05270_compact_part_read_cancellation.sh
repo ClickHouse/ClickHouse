@@ -243,10 +243,12 @@ WHERE explain ILIKE '%Name: idx_s%'"
 # on a loaded runner the work before the read can outlast a fixed limit, so a deadline can expire
 # before the read starts.
 #
-# The handshake below cannot prove the read has begun: SelectedMarks is incremented once index
-# analysis is over but before the pipeline runs, and no counter advances while the reader walks
-# marks, so every available signal either precedes the read or appears only after it ends. A cancel
-# sent on the earlier one lands before the reader is entered whenever the gap between them
+# The handshake below cannot prove the read has begun: QueryPipelineBuildMicroseconds is added once
+# the pipeline is built but before it runs, and no counter advances while the reader walks marks,
+# so every available signal either precedes the read or appears only after it ends. An earlier
+# signal does not do: a cancel that arrives before the pipeline is built stops the query before it
+# runs, and with this many predicates the build alone takes seconds on a sanitizer build. A cancel
+# sent on this one still lands before the reader is entered whenever the gap after the build
 # stretches, which is what a loaded runner does. So retry, growing the pause before the cancel,
 # until the killed query has entered the text reader (the event described below). Every pause stays
 # below how long the read lasts on an idle machine, and load only slows the walk; a query that a
@@ -261,12 +263,12 @@ for text_settle in 0 0.25 0.5 1 2; do
         -q "$text_query" >/dev/null 2>&1 &
     text_pid=$!
 
-    # Every mark has been selected, so analysis is over, while no row has reached the pipeline yet
+    # The pipeline is built, so planning is over, while no row has reached the pipeline yet
     # (read_rows = 0), so the query has not delivered a block.
     text_reading=0
     for _ in $(seq 1 600); do
         text_reading=$(${CLICKHOUSE_CLIENT} -q "
-            SELECT ProfileEvents['SelectedMarks'] > 0 AND read_rows = 0
+            SELECT ProfileEvents['QueryPipelineBuildMicroseconds'] > 0 AND read_rows = 0
             FROM system.processes WHERE query_id = '$text_query_id'")
         [ "$text_reading" = "1" ] && break
         sleep 0.1
