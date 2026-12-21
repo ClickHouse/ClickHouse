@@ -7,7 +7,6 @@
 #include <Common/re2.h>
 #include <DataTypes/NullableUtils.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
-#include <DataTypes/TypeTree.h>
 #include <DataTypes/Utils.h>
 #include <Interpreters/castColumn.h>
 #include <IO/WriteBufferFromString.h>
@@ -484,18 +483,17 @@ ExecutableFunctionPtr FunctionCast::prepare(const ColumnsWithTypeAndName & /*sam
     }
 }
 
-/// A cast that every value of the argument's type passes (`canBeSafelyCast`) can't throw, except from a type with:
-/// - an `Enum`, whose column may hold a value missing in the enum, e.g. the 0 that `arrayElement` returns out of bounds;
-/// - `Dynamic` or `JSON`, whose values have types of their own, such an `Enum` among them;
-/// - a named `Tuple`, whose elements the cast matches by name, while `canBeSafelyCast` pairs them by position.
+/// A plain cast can't throw when:
+/// - its argument and its result, without `LowCardinality` and `Nullable`, are integers, floats or `String`;
+/// - every value of the argument's type passes it (`canBeSafelyCast`).
 bool FunctionCast::canThrow(const DataTypesWithConstInfo & /*arguments*/) const
 {
+    if (cast_type != CastType::nonAccurate)
+        return true;
+
     const auto & from_type = getArgumentTypes()[0];
-    return !canBeSafelyCast(from_type, getResultType()) || anyInTypeTree(*from_type, [](const IDataType & type)
-    {
-        const auto * tuple = typeid_cast<const DataTypeTuple *>(&type);
-        return isEnum(type) || isDynamic(type) || isObject(type) || (tuple && tuple->hasExplicitNames());
-    });
+    const auto is_simple = [](const DataTypePtr & type) { return WhichDataType(removeLowCardinalityAndNullable(type)).isSimple(); };
+    return !is_simple(from_type) || !is_simple(getResultType()) || !canBeSafelyCast(from_type, getResultType());
 }
 
 /// `adaptor` of `function`, which converts the nested column of a `Nullable` source with its null map when `skips_source_nulls`:

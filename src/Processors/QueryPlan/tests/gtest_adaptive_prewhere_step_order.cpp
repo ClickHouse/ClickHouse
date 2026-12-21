@@ -288,8 +288,9 @@ TEST(AdaptivePrewhereStepOrder, ConditionThatMayThrowStaysInPlace)
     EXPECT_EQ(movableSteps(conditions.dag, all), (std::vector<bool>{true, true, true, false}));
 }
 
-/// A runtime filter lookup says it can't throw, and so does a cast that every value of the column passes. A cast that narrows or
-/// parses says it can, and so does one of an `Enum`, whose column may hold a value missing in the enum.
+/// A runtime filter lookup says it can't throw, and so does a plain cast between integers, floats and `String` that every value of
+/// the column passes. A cast that narrows or parses says it can, and so does one of another type, e.g. an `Enum`, a `QBit` or an
+/// `Array` of integers, and any accurate cast.
 TEST(AdaptivePrewhereStepOrder, LookupAndCastThatCannotFailSayTheyCannotThrow)
 {
     Conditions conditions;
@@ -306,6 +307,12 @@ TEST(AdaptivePrewhereStepOrder, LookupAndCastThatCannotFailSayTheyCannotThrow)
     EXPECT_TRUE(saysItCanThrow(conditions.cast(nullable, "UInt8")));
     const auto & enumeration = conditions.dag.addInput("e", DataTypeFactory::instance().get("Enum8('x' = 1)"));
     EXPECT_TRUE(saysItCanThrow(conditions.cast(enumeration, "String")));
+    const auto & qbit = conditions.dag.addInput("q", DataTypeFactory::instance().get("QBit(Float64, 1)"));
+    EXPECT_TRUE(saysItCanThrow(conditions.cast(qbit, "QBit(Int8, 1)")));
+    const auto & array = conditions.dag.addInput("r", DataTypeFactory::instance().get("Array(UInt8)"));
+    EXPECT_TRUE(saysItCanThrow(conditions.cast(array, "Array(UInt64)")));
+    const auto & to_type = conditions.dag.addColumn(string.result_type->createColumnConst(1, "UInt64"), string.result_type, "UInt64");
+    EXPECT_TRUE(saysItCanThrow(*conditions.function("accurateCast", {&conditions.a, &to_type})));
 }
 
 /// `_CAST(a, 'UInt64') < 90 AND c < 10`: the cast can't fail, so both steps move. With `_CAST(b, 'UInt8') < 90`, whose cast can,
