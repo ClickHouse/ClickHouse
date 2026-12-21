@@ -301,12 +301,15 @@ class ElOraculoDeTablas:
     )
     # `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected.
     # So does the refresh of a view without APPEND into a replicated table whose Keeper path has no `{uuid}`: it creates a copy
-    # of the target at the same path. `SYSTEM WAIT VIEW` repeats that error as `REFRESH_FAILED`
+    # of the target at the same path. `SYSTEM WAIT VIEW` repeats that error as `REFRESH_FAILED`.
+    # So does a `RESTORE` that creates a replicated database or table at the Keeper path stored in its backup while the
+    # original still holds it, e.g. after a `RENAME`
     EXPECTED_REPLICA_ALREADY_EXISTS = (
         "msg NOT ILIKE '%/digest%already exists and contains unexpected value%' "
         "AND NOT (msg ILIKE '%Replica /%/replicas/% already exists.%' AND ("
         "(msg ILIKE '%(comment: refresh of %' AND message ILIKE '%(in query: (create target table))%') "
-        "OR (msg ILIKE '%Refresh failed%' AND msg ILIKE '%(REFRESH_FAILED)%')))"
+        "OR (msg ILIKE '%Refresh failed%' AND msg ILIKE '%(REFRESH_FAILED)%'))) "
+        "AND NOT (msg ILIKE '%already exists%: While creating database %' OR msg ILIKE '%already exists: While creating table %')"
     )
 
     HEALTH_CHECKS = [
