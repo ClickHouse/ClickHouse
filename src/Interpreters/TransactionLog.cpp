@@ -59,6 +59,7 @@ static constexpr bool hold_watermark_for_affected_tables = CLICKHOUSE_CLOUD;
 
 namespace ErrorCodes
 {
+    extern const int ABORTED;
     extern const int LOGICAL_ERROR;
 }
 
@@ -928,6 +929,10 @@ CSN TransactionLog::readLogForward(const zkutil::ZooKeeperPtr & zookeeper, CSN f
     CSN next = from;
     while (true)
     {
+        if (stop_flag.load())
+            return next;
+        CurrentThread::checkIfNotCancelled();
+
         std::vector<std::string> paths;
         paths.reserve(load_batch_size);
         for (size_t i = 0; i < load_batch_size; ++i)
@@ -1232,6 +1237,8 @@ CSN TransactionLog::resolveGapCSNFromKeeper(const GetZooKeeper & get_zookeeper, 
         Strings names;
         Strings data;
         readLogForward(zk, snapshot + 1, names, data);
+        if (stop_flag.load())
+            throw Exception(ErrorCodes::ABORTED, "The server is shutting down");
         [[maybe_unused]] const auto log_synced = log_sync.get();
 
         result = Tx::UnknownCSN;
