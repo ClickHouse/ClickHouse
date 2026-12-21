@@ -715,6 +715,10 @@ void RemoteQueryExecutor::sendQueryUnlocked(ClientInfo::QueryKind query_kind, As
     ClientInfo modified_client_info = context->getClientInfo();
     modified_client_info.query_kind = query_kind;
 
+    /// A secondary query sent by a client has no initial query id: give every query it sends this query's id.
+    if (modified_client_info.initial_query_id.empty())
+        modified_client_info.initial_query_id = modified_client_info.current_query_id;
+
     /// A distributed query must carry a known initiator version: the receiving server uses it for
     /// version-gated compatibility decisions.
     /// A zero version means the initiating query context was not populated as an initial query
@@ -1016,10 +1020,13 @@ void RemoteQueryExecutor::throwIfColumnLessResultFromOldServer() const
     /// block of each replica and of each `EndOfStream` packet refuses such a query. Only the sender
     /// matters: with hedged requests, a losing replica is cancelled and sends nothing more, so an old one
     /// must not fail the query that a newer replica answers.
+    /// An older server's result can also have no columns where this server expects one, such as a
+    /// marker column it does not plan; such a replica then sends no block with columns.
     ///
     /// Only an intermediate result can have rows and no columns: at `Complete` a result always has columns,
     /// and a statement without a result, such as an `INSERT SELECT` sent to the shards, has no rows to lose.
-    if (header && header->columns() == 0 && stage != QueryProcessingStage::Complete
+    if (header && (header->columns() == 0 || !connections->hasColumnsFromSenderOfLastPacket())
+        && stage != QueryProcessingStage::Complete
         && connections->getServerRevisionOfLastPacket() < DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT)
         throw Exception(
             ErrorCodes::NOT_IMPLEMENTED,

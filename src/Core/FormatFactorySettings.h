@@ -1557,6 +1557,20 @@ On the server, the file must be inside the `user_files` directory, and a relativ
 
 Since version 26.12, a query that writes the file requires the `WRITE ON FILE` grant and is refused in readonly mode
 (`readonly` above 0, which every HTTP GET request implies), as for `rename_files_after_processing`.
+
+The server also refuses it where the data is read without a user, for example:
+
+- streaming engines (`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`) consuming in the background;
+- the sources of dictionaries;
+- queries replayed by `ON CLUSTER`.
+
+To keep the records a streaming engine cannot parse, remove this setting and set the engine's error handling mode to `stream`:
+
+- `kafka_handle_error_mode` for `Kafka`;
+- `rabbitmq_handle_error_mode` for `RabbitMQ`;
+- `nats_handle_error_mode` for `NATS`;
+- `pulsar_handle_error_mode` for `Pulsar`;
+- `handle_error_mode` for `FileLog`.
 )", 0) \
     DECLARE(GeoJSONUnsupportedGeometryHandling, input_format_geojson_unsupported_geometry_handling, FormatSettings::UnsupportedGeometryHandling::Throw, R"(
 Controls what happens when a valid `GeoJSON` geometry type that cannot be represented in ClickHouse's `Geometry` type (such as `GeometryCollection`) must be stored in the `geometry` column while reading `GeoJSON` input.
@@ -2031,7 +2045,7 @@ Possible values:
 
 The accurate casts (`accurateCast`, `accurateCastOrNull`, `accurateCastOrDefault`) do not depend on this setting: an unrepresentable value is always rejected, reported as `NULL` or replaced with the default value, respectively.
 
-The setting applies to conversions done by `CAST` and the conversion functions, including those an `INSERT ... VALUES` expression template or an `INSERT ... SELECT` performs. A constant expression that the `Values` format evaluates without a template (the fallback enabled by `input_format_values_interpret_expressions`) and the `values` table function follow it only for `DateTime64` and `Time64`: an out-of-range number put into a `Date`, `Date32`, `DateTime` or `Time` column there does not follow this setting. The `values` table function rejects it, and the `Values` format rejects it too, unless `input_format_null_as_default` is enabled, in which case it inserts the default value of the column.
+The setting applies to conversions done by `CAST` and the conversion functions, including those an `INSERT ... VALUES` expression template or an `INSERT ... SELECT` performs. A constant expression that the `Values` format evaluates without a template (the fallback enabled by `input_format_values_interpret_expressions`) and the `values` table function follow it for `DateTime64` and `Time64` in every mode. For an integer put into a `Date`, `Date32`, `DateTime` or `Time` column there, `throw` and `saturate` take effect as for `CAST` of that integer, while under the default `ignore` an out-of-range integer is rejected rather than wrapped. So is an out-of-range integer of a `Dynamic` value under any mode, because it is not known whether it is a plain number or, for example, the day number of a `Date32`; a floating-point number, and a wide integer outside the range of the type, is rejected for these types regardless of the setting. The `values` table function rejects such a value, and the `Values` format rejects it too, unless `input_format_null_as_default` is enabled, in which case it inserts the default value of the column.
 
 Default value: `ignore`.
 )", 0) \
