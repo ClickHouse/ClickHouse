@@ -55,9 +55,11 @@ cannot retrieve and score a precise source region.
 
 CIDB still has the legacy eight-column `checks_coverage_lines` schema. Until an
 external migration adds durable workflow/shard identity to coverage rows, the
-selector uses the latest three usable `(check_start_time, check_name)` snapshots
+selector uses the latest usable `(check_start_time, check_name)` snapshot
 per shard, searching 14 days and requiring a snapshot within 72 hours for every
-shard. At least 100 exported tests are required for a usable shard snapshot.
+shard. Only the latest one: the exports run nightly, each on another revision of
+`master`, and a region is keyed by its line numbers in that revision, so an older
+export matches the changed lines against code that has moved since. At least 100 exported tests are required for a usable shard snapshot.
 These temporary keys are **not** workflow-run IDs; shards can start in different
 hours. New exports retain second-resolution timestamps. Selecting complete
 workflow runs directly in CIDB remains dependent on that schema migration.
