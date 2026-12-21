@@ -169,7 +169,7 @@ public:
     /// The largest field id in `schema`, nested ids included.
     static Int64 getMaxFieldId(Poco::JSON::Array::Ptr schema);
 
-    /// Whether the Iceberg spec allows to promote the primitive type `old_type` to `new_type` (or they are the same).
+    /// Whether writes accept the promotion of the primitive type `old_type` to `new_type` (or they are the same).
     static bool allowPrimitiveTypeConversion(const String & old_type, const String & new_type);
 
     /// Paths whose Iceberg logical type is `string` (not `binary`); both read as DataTypeString.

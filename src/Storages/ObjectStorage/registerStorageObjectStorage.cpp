@@ -1497,8 +1497,7 @@ ClickHouse supports reading Iceberg tables whose schema has evolved over time. T
 * float -> double
 * decimal(P, S) -> decimal(P', S) where P' > P.
 * unknown -> any primitive type (since Iceberg v3 only)
-
-Currently, it is not possible to change nested structures or the types of elements within arrays and maps.
+* date -> timestamp (since Iceberg v3 only)
 
 To read a table where the schema has changed after its creation with dynamic schema inference, set allow_dynamic_metadata_for_data_lakes = true when creating the table.
 

@@ -1990,8 +1990,8 @@ At the moment, with the help of CH, you can read iceberg tables, the schema of w
 * int -> long
 * float -> double
 * decimal(P, S) -> decimal(P', S) where P' > P.
-
-Currently, it is not possible to change nested structures or the types of elements within arrays and maps.
+* unknown -> any primitive type (since Iceberg v3 only)
+* date -> timestamp (since Iceberg v3 only)
 
 ## Partition Pruning {#partition-pruning}
 
