@@ -1029,6 +1029,18 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
         });
     };
 
+    /// A column with a default expression is computed from other columns in the parts written before it was added,
+    /// and that expression can throw for rows the lazily evaluated condition would have dropped.
+    auto has_no_default_expression = [&](const Condition & condition)
+    {
+        const auto & columns_description = storage_metadata->getColumns();
+        return std::ranges::all_of(condition.table_columns, [&](const String & column)
+        {
+            auto resolved = columns_description.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
+            return resolved && !columns_description.hasDefault(resolved->getNameInStorage());
+        });
+    };
+
     /// Move conditions unless the ratio of total_size_of_moved_conditions to the total_size_of_queried_columns is less than some threshold.
     while (!where_conditions.empty())
     {
@@ -1066,7 +1078,7 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
             {
                 if (candidate->is_runtime_filter && candidate->viable && !candidate->must_follow_preceding_conditions
                     && !candidate->must_be_first_in_prewhere && candidate->tupleBeforeRuntimeFilter() == it->tupleBeforeRuntimeFilter()
-                    && has_measured_size(*candidate) && candidate->columns_size <= it->columns_size
+                    && has_measured_size(*candidate) && has_no_default_expression(*candidate) && candidate->columns_size <= it->columns_size
                     && (runtime_filter == where_conditions.end() || *candidate < *runtime_filter))
                     runtime_filter = candidate;
             }

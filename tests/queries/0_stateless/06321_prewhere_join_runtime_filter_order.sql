@@ -22,6 +22,8 @@ DROP TABLE IF EXISTS t_rf_small;
 DROP TABLE IF EXISTS t_rf_small_build;
 DROP TABLE IF EXISTS t_rf_group;
 DROP TABLE IF EXISTS t_rf_group_build;
+DROP TABLE IF EXISTS t_rf_default;
+DROP TABLE IF EXISTS t_rf_default_build;
 DROP TABLE IF EXISTS t_rf_key;
 DROP TABLE IF EXISTS t_rf_key_build;
 
@@ -227,6 +229,27 @@ FROM (
 WHERE explain LIKE '%Prewhere filter column%' AND explain LIKE '%\\_\\_applyFilter%';
 SELECT count() FROM t_rf_group AS t INNER JOIN t_rf_group_build AS b ON t.id = b.id WHERE t.v = 'keep' AND match(t.v, '^keep$');
 
+-- `id` is added after the first part was written, so that part computes it from `s`, which fails for 'bad'.
+CREATE TABLE t_rf_default (s String, pad String) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '', default_compression_codec = 'LZ4';
+SYSTEM STOP MERGES t_rf_default;
+INSERT INTO t_rf_default SELECT if(number % 100 = 0, '0', 'bad'), 'x' FROM numbers(100000);
+ALTER TABLE t_rf_default ADD COLUMN id UInt64 DEFAULT toUInt64(s);
+INSERT INTO t_rf_default (s, pad, id) SELECT concat(lower(hex(sipHash128(number))), lower(hex(sipHash128(number + 1)))), 'x', number
+FROM numbers(100000);
+CREATE TABLE t_rf_default_build (id UInt64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_rf_default_build VALUES (0);
+
+SELECT '-- The runtime filter stays after a condition when its column is computed from a default expression in an older part';
+WITH replaceRegexpAll(explain, '__table[0-9]+\\.', '') AS e
+SELECT position(e, 'match(s') > 0 AND position(e, '__applyFilter(') > position(e, 'match(s')
+FROM (
+    EXPLAIN actions = 1 SELECT count() FROM t_rf_default AS t INNER JOIN t_rf_default_build AS b ON t.id = b.id
+    WHERE match(t.s, '^[0-9]+$') SETTINGS join_runtime_filter_min_probe_rows = 0)
+WHERE explain LIKE '%Prewhere filter column%' AND explain LIKE '%\\_\\_applyFilter%';
+SELECT count() FROM t_rf_default AS t INNER JOIN t_rf_default_build AS b ON t.id = b.id WHERE match(t.s, '^[0-9]+$')
+SETTINGS join_runtime_filter_min_probe_rows = 0;
+
 -- The key column `k` is long, the runtime filter is on the small `id`.
 CREATE TABLE t_rf_key (k String, id UInt32) ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '', default_compression_codec = 'LZ4';
@@ -255,5 +278,7 @@ DROP TABLE t_rf_small;
 DROP TABLE t_rf_small_build;
 DROP TABLE t_rf_group;
 DROP TABLE t_rf_group_build;
+DROP TABLE t_rf_default;
+DROP TABLE t_rf_default_build;
 DROP TABLE t_rf_key;
 DROP TABLE t_rf_key_build;
