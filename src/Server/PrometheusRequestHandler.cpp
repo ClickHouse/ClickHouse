@@ -128,13 +128,6 @@ void setWrittenCounts(HTTPServerResponse & response, const PrometheusRemoteWrite
     response.set("X-Prometheus-Remote-Write-Exemplars-Written", "0");
 }
 
-void eraseWrittenCounts(HTTPServerResponse & response)
-{
-    response.erase("X-Prometheus-Remote-Write-Samples-Written");
-    response.erase("X-Prometheus-Remote-Write-Histograms-Written");
-    response.erase("X-Prometheus-Remote-Write-Exemplars-Written");
-}
-
 template <typename Message>
 const Message & parseWriteRequest(std::unique_ptr<ReadBuffer> body, google::protobuf::Arena & arena, std::string_view message_name)
 {
@@ -175,38 +168,30 @@ void writeV1(PrometheusRemoteWriteProtocol & protocol, std::unique_ptr<ReadBuffe
     protocol.write(write_request.timeseries(), write_request.metadata());
 }
 
-void writeV2(
+PrometheusRemoteWriteProtocol::WrittenCounts writeV2(
     PrometheusRemoteWriteProtocol & protocol, std::unique_ptr<ReadBuffer> body, google::protobuf::Arena & arena, HTTPServerResponse & response)
 {
-    /// A failed request reports zeros.
-    setWrittenCounts(response, {});
-
-    const auto & write_request
-        = parseWriteRequest<io::prometheus::write::v2::Request>(std::move(body), arena, "io.prometheus.write.v2.Request");
-    if (write_request.symbols().empty() && write_request.timeseries().empty() && write_request.unknown_fields().field_count())
-        throwNotMessage("io.prometheus.write.v2.Request");
-
     PrometheusRemoteWriteProtocol::WrittenCounts written;
     try
     {
+        const auto & write_request
+            = parseWriteRequest<io::prometheus::write::v2::Request>(std::move(body), arena, "io.prometheus.write.v2.Request");
+        if (write_request.symbols().empty() && write_request.timeseries().empty() && write_request.unknown_fields().field_count())
+            throwNotMessage("io.prometheus.write.v2.Request");
+
         written = protocol.write(write_request);
     }
-    catch (const Exception & e)
+    catch (...)
     {
-        /// A timed-out request can still be written later.
-        if (e.code() == ErrorCodes::ASYNC_INSERT_FLUSH_TIMEOUT || e.code() == ErrorCodes::TIMEOUT_EXCEEDED)
-            eraseWrittenCounts(response);
+        /// A failed request reports zeros. A timed-out request can still be written later, so it reports nothing.
+        const int code = getCurrentExceptionCode();
+        if (code != ErrorCodes::ASYNC_INSERT_FLUSH_TIMEOUT && code != ErrorCodes::TIMEOUT_EXCEEDED)
+            setWrittenCounts(response, {});
         throw;
     }
-    setWrittenCounts(response, written);
 
-    /// A partial write must not get a 2xx status.
-    if (written.dropped_histograms)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Dropped {} native histogram samples: the `TimeSeries` table stores no histograms because its version is older than {}",
-            written.dropped_histograms,
-            TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS);
+    setWrittenCounts(response, written);
+    return written;
 }
 #endif
 
@@ -513,6 +498,7 @@ public:
         PrometheusRemoteWriteProtocol protocol{table, context};
         google::protobuf::Arena arena;
 
+        size_t num_dropped_histograms = 0;
         try
         {
             switch (version)
@@ -521,7 +507,7 @@ public:
                     writeV1(protocol, std::move(decompressing_buf), arena);
                     break;
                 case RemoteWriteVersion::V2:
-                    writeV2(protocol, std::move(decompressing_buf), arena, response);
+                    num_dropped_histograms = writeV2(protocol, std::move(decompressing_buf), arena, response).dropped_histograms;
                     break;
             }
         }
@@ -531,6 +517,19 @@ public:
             if (e.code() == ErrorCodes::TIMEOUT_EXCEEDED)
                 throw Exception(ErrorCodes::PROMETHEUS_REMOTE_WRITE_TIMEOUT, "{}", e.message());
             throw;
+        }
+
+        /// A partial write must not get a 2xx status. The table has logged the dropped histograms, so no exception is thrown.
+        if (num_dropped_histograms)
+        {
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTPStatus::HTTP_BAD_REQUEST);
+            writeString(
+                fmt::format(
+                    "Dropped {} native histogram samples: the `TimeSeries` table stores no histograms because its version is older than {}\n",
+                    num_dropped_histograms,
+                    TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS),
+                getOutputStream(response));
+            return;
         }
 
         response.setStatusAndReason(Poco::Net::HTTPResponse::HTTPStatus::HTTP_NO_CONTENT, Poco::Net::HTTPResponse::HTTP_REASON_NO_CONTENT);
