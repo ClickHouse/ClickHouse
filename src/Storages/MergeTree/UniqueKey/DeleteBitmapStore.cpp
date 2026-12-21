@@ -172,7 +172,7 @@ DeleteBitmapStore::PartEntryPtr DeleteBitmapStore::findEntry(const MergeTreePart
     return it == entries.end() ? nullptr : it->second;
 }
 
-void DeleteBitmapStore::dropPart(const IMergeTreeDataPart & part)
+void DeleteBitmapStore::dropPart(const IMergeTreeDataPart & part, const DataPartsAnyLock & parts_lock)
 {
     PartEntryPtr dropped;
     {
@@ -205,15 +205,15 @@ void DeleteBitmapStore::dropPart(const IMergeTreeDataPart & part)
             if (link.target == part.info)
                 continue;
 
-            /// A version is a delta, so no holder is redundant: a target left with no holder has
-            /// lost real kills. Index-only, not a part lookup:
-            /// `forcefullyMovePartToDetachedAndRemoveFromMemory` calls this under the parts lock.
+            /// A version is a delta, so no holder is redundant: an Active target left with no holder
+            /// has lost real kills.
             const auto target_entry = findEntry(link.target);
             if (!target_entry)
                 continue;
 
             std::lock_guard target_lock(target_entry->mutex);
-            if (target_entry->inward.empty())
+            if (target_entry->inward.empty()
+                && data.getPartIfExistsUnlocked(link.target, {MergeTreeData::DataPartState::Active}, parts_lock))
                 orphaned.push_back(link.target.getPartNameV1());
         }
 
@@ -450,10 +450,9 @@ DeleteBitmapStore::selectCarriedBitmaps(const std::vector<MergeTreePartInfo> & s
             if (merged.contains(link.target))
                 continue;
 
-            /// A dead entry, derived rather than stored: the target has left the part set, so
+            /// A dead entry, derived rather than stored: no reader can see the target any more, so
             /// nothing can observe what this bitmap kills.
-            const auto target = findPart(link.target);
-            if (!target)
+            if (!data.isVisibleToAnyReader(link.target, data.readLockParts()))
                 continue;
 
             const auto version = link.csn != Tx::UnknownCSN
@@ -530,8 +529,8 @@ bool DeleteBitmapStore::isPinned(const IMergeTreeDataPart & part, const DataPart
         if (hasPublishedInwardLink(link.target, part.info, csn, lock))
             continue;
 
-        /// Still readable, and nowhere else: this part is the only place the kills exist.
-        if (data.getPartIfExistsUnlocked(link.target, RESOLVABLE_STATES, lock))
+        /// Still visible, and nowhere else: this part is the only place the kills exist.
+        if (data.isVisibleToAnyReader(link.target, lock))
             return true;
     }
     return false;
