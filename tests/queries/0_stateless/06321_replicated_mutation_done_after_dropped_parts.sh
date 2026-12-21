@@ -54,11 +54,23 @@ $CLICKHOUSE_CLIENT -q "
     DROP TABLE IF EXISTS r2;
     DROP TABLE IF EXISTS r3;
     DROP TABLE IF EXISTS r4;
+    DROP TABLE IF EXISTS r5;
+    DROP TABLE IF EXISTS r6;
+    DROP TABLE IF EXISTS r7;
+    DROP TABLE IF EXISTS r8;
+    DROP TABLE IF EXISTS r9;
+    DROP TABLE IF EXISTS r10;
 
     CREATE TABLE r1 (key Int) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t1', 'r1') ORDER BY tuple() SETTINGS $SETTINGS;
     CREATE TABLE r2 (key Int) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t1', 'r2') ORDER BY tuple() SETTINGS $SETTINGS;
     CREATE TABLE r3 (key Int) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t2', 'r3') ORDER BY tuple() SETTINGS $SETTINGS;
     CREATE TABLE r4 (key Int) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t2', 'r4') ORDER BY tuple() SETTINGS $SETTINGS;
+    CREATE TABLE r5 (key Int) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t3', 'r5') ORDER BY tuple() SETTINGS $SETTINGS;
+    CREATE TABLE r6 (key Int) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t3', 'r6') ORDER BY tuple() SETTINGS $SETTINGS;
+    CREATE TABLE r7 (key Int) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t4', 'r7') ORDER BY tuple() SETTINGS $SETTINGS, sleep_before_commit_local_part_in_replicated_table_ms = 8000;
+    CREATE TABLE r8 (key Int) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t4', 'r8') ORDER BY tuple() SETTINGS $SETTINGS;
+    CREATE TABLE r9 (key Int) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t5', 'r9') ORDER BY tuple() SETTINGS $SETTINGS, max_replicated_fetches_network_bandwidth = 100;
+    CREATE TABLE r10 (key Int) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t5', 'r10') ORDER BY tuple() SETTINGS $SETTINGS;
 "
 
 # The mutation leaves the part empty on r2, and the cleanup thread of r2 drops the empty part with DROP_PART.
@@ -99,9 +111,71 @@ wait_for "SELECT is_done FROM system.mutations WHERE database = currentDatabase(
 echo "drop_range: is_done after the drop $(is_done r3)"
 echo "drop_range: rows after the drop $($CLICKHOUSE_CLIENT -q "SELECT count() FROM r3")"
 
+# Same as the first case, but the queue of r5 is stopped before the insert into r5,
+# so r5 has not executed the GET_PART of its own part yet when it pulls the DROP_PART.
+$CLICKHOUSE_CLIENT -q "
+    SYSTEM STOP REPLICATION QUEUES r5;
+    INSERT INTO r5 VALUES (1);
+    SYSTEM SYNC REPLICA r6;
+    ALTER TABLE r6 DELETE WHERE 1 SETTINGS mutations_sync = 1;
+"
+wait_for "SELECT count() > 0 FROM system.replication_queue WHERE database = currentDatabase() AND table = 'r5' AND type = 'DROP_PART'"
+echo "local_insert: is_done before the drop $(is_done_before_the_drop r5)"
+echo "local_insert: rows before the drop $($CLICKHOUSE_CLIENT -q "SELECT count() FROM r5")"
+$CLICKHOUSE_CLIENT -q "
+    SYSTEM START REPLICATION QUEUES r5;
+    SYSTEM SYNC REPLICA r5;
+"
+wait_for "SELECT is_done FROM system.mutations WHERE database = currentDatabase() AND table = 'r5'"
+echo "local_insert: is_done after the drop $(is_done r5)"
+echo "local_insert: rows after the drop $($CLICKHOUSE_CLIENT -q "SELECT count() FROM r5")"
+
+# The insert into r7 has committed its part in Keeper, but the part is not active on r7 yet,
+# while r8 fetches it, mutates it to an empty part and drops it.
+$CLICKHOUSE_CLIENT -q "SYSTEM STOP REPLICATION QUEUES r7"
+$CLICKHOUSE_CLIENT -q "INSERT INTO r7 VALUES (1)" &
+wait_for "SELECT count() = 1 FROM r8"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE r8 DELETE WHERE 1 SETTINGS mutations_sync = 1"
+wait_for "SELECT count() > 0 FROM system.replication_queue WHERE database = currentDatabase() AND table = 'r7' AND type = 'DROP_PART'"
+wait
+echo "commit: is_done before the drop $(is_done_before_the_drop r7)"
+echo "commit: rows before the drop $($CLICKHOUSE_CLIENT -q "SELECT count() FROM r7")"
+$CLICKHOUSE_CLIENT -q "
+    SYSTEM START REPLICATION QUEUES r7;
+    SYSTEM SYNC REPLICA r7;
+"
+wait_for "SELECT is_done FROM system.mutations WHERE database = currentDatabase() AND table = 'r7'"
+echo "commit: is_done after the drop $(is_done r7)"
+echo "commit: rows after the drop $($CLICKHOUSE_CLIENT -q "SELECT count() FROM r7")"
+
+# r9 pulls the DROP_PART while it fetches the part slowly: the drop waits for the fetch,
+# and the fetched part is active until the drop removes it.
+FETCHING="SELECT count() FROM system.replicated_fetches WHERE database = currentDatabase() AND table = 'r9'"
+$CLICKHOUSE_CLIENT -q "INSERT INTO r10 VALUES (1)"
+wait_for "$FETCHING"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE r10 DELETE WHERE 1 SETTINGS mutations_sync = 1"
+wait_for "SELECT count() > 0 OR ($FETCHING) = 0 FROM system.replication_queue WHERE database = currentDatabase() AND table = 'r9' AND type = 'DROP_PART'"
+result=$(is_done_before_the_drop r9)
+# Once the fetch is finished, the drop removes the part and the mutation is done.
+if [[ $($CLICKHOUSE_CLIENT -q "$FETCHING") == "0" ]]
+then
+    result=0
+fi
+echo "fetch: is_done while the part is fetched $result"
+$CLICKHOUSE_CLIENT -q "SYSTEM SYNC REPLICA r9"
+wait_for "SELECT is_done FROM system.mutations WHERE database = currentDatabase() AND table = 'r9'"
+echo "fetch: is_done after the drop $(is_done r9)"
+echo "fetch: rows after the drop $($CLICKHOUSE_CLIENT -q "SELECT count() FROM r9")"
+
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE r1 SYNC;
     DROP TABLE r2 SYNC;
     DROP TABLE r3 SYNC;
     DROP TABLE r4 SYNC;
+    DROP TABLE r5 SYNC;
+    DROP TABLE r6 SYNC;
+    DROP TABLE r7 SYNC;
+    DROP TABLE r8 SYNC;
+    DROP TABLE r9 SYNC;
+    DROP TABLE r10 SYNC;
 "

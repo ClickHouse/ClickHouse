@@ -6,3 +6,14 @@ drop_range: is_done before the drop 0
 drop_range: rows before the drop 1
 drop_range: is_done after the drop 1
 drop_range: rows after the drop 0
+local_insert: is_done before the drop 0
+local_insert: rows before the drop 1
+local_insert: is_done after the drop 1
+local_insert: rows after the drop 0
+commit: is_done before the drop 0
+commit: rows before the drop 1
+commit: is_done after the drop 1
+commit: rows after the drop 0
+fetch: is_done while the part is fetched 0
+fetch: is_done after the drop 1
+fetch: rows after the drop 0

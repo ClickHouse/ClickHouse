@@ -324,7 +324,7 @@ bool ReplicatedMergeTreeZooKeeperMergePredicate::isMutationFinished(
             return false;
         }
 
-        /// `parts_to_do` does not have the parts that a queued entry drops, but they are still active until it is executed.
+        /// `parts_to_do` does not have the parts that a queued entry drops, but this replica has them until the entry is executed.
         for (const auto & entry : queue.queue)
         {
             auto drop_range = entry->getDropRange(queue.format_version);
@@ -334,13 +334,29 @@ bool ReplicatedMergeTreeZooKeeperMergePredicate::isMutationFinished(
             auto block_number = block_numbers.find(drop_range_info.getPartitionId());
             if (block_number == block_numbers.end())
                 continue;
-            for (const auto & part_name : queue.current_parts.getPartsCoveredBy(drop_range_info))
+
+            auto has_old_data = [&](const MergeTreePartInfo & part_info, const String & part_name)
             {
-                if (MergeTreePartInfo::fromPartName(part_name, queue.format_version).getDataVersion() < block_number->second)
-                {
-                    LOG_TRACE(queue.log, "Mutation {} is not done because part {} is not dropped by {} yet", znode_name, part_name, entry->znode_name);
+                if (!drop_range_info.contains(part_info) || part_info.getDataVersion() >= block_number->second)
                     return false;
-                }
+                LOG_TRACE(queue.log, "Mutation {} is not done because part {} is not dropped by {} yet", znode_name, part_name, entry->znode_name);
+                return true;
+            };
+
+            /// A part that is being fetched or merged now becomes active before the drop removes it.
+            for (const auto & [part_name, _] : queue.future_parts)
+            {
+                auto part_info = MergeTreePartInfo::fromPartName(part_name, queue.format_version);
+                if (!part_info.isFakeDropRangePart() && has_old_data(part_info, part_name))
+                    return false;
+            }
+
+            auto parts_lock = queue.storage.readLockParts();
+            for (const auto & part : queue.storage.getDataPartsVectorInPartitionForInternalUsage(
+                     {MergeTreeDataPartState::PreActive, MergeTreeDataPartState::Active}, block_number->first, parts_lock))
+            {
+                if (has_old_data(part->info, part->name))
+                    return false;
             }
         }
 
