@@ -294,7 +294,8 @@ private:
     /// Format an AST to a one-line SQL string.
     static String formatAST(const ASTPtr & ast);
 
-    /// Records the active parts of the tables `query` reads, before it is executed.
+    /// Records the active parts of the tables `query` reads, before it is executed. The tables of a live
+    /// fixture are not recorded but remembered in `fixture_tables`: the oracle changes them itself.
     void recordReadParts(const String & query, const ContextPtr & context);
 
     /// Whether the parts recorded for a query of the current oracle have changed since.
@@ -302,6 +303,10 @@ private:
 
     /// Each query the current oracle executed, with the parts recorded before it.
     std::vector<std::pair<ASTPtr, Strings>> read_parts;
+
+    /// The tables of its fixtures the current oracle read (`database.table`). It mutates them on purpose (ALTER,
+    /// lightweight update, OPTIMIZE), so their parts are not compared; the fixture is gone by the time they would be.
+    NameSet fixture_tables;
 
     LoggerPtr logger = getLogger("QueryOracleChecker");
 };

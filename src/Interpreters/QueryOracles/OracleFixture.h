@@ -60,7 +60,9 @@ public:
     /// (a row policy, dictionary, view, etc.): `create_sql` runs now and, only if it succeeds,
     /// `drop_sql` is queued for teardown. All teardown (tables and auxiliaries) runs in reverse
     /// creation order on destruction, so an auxiliary created after its backing table is dropped
-    /// first. Fail-close: returns false and queues nothing if the create fails.
+    /// first. Fail-close: returns false and queues nothing if the create fails, and creates nothing
+    /// unless the caller may run `drop_sql`, which must be a DROP of a view, a dictionary or a row
+    /// policy: an object the teardown could not drop would outlive the fixture.
     bool createAuxiliary(const std::string & create_sql, const std::string & drop_sql);
 
     /// Disarm all drops so the created tables survive for reproduction after a mismatch.
@@ -84,7 +86,13 @@ private:
     /// False if `sql` is a CREATE naming an allocated table that already resolves to a table or that
     /// the caller is not allowed to drop.
     [[nodiscard]] bool canCreateTables(const std::string & sql) const;
+
+    /// Whether the caller is allowed to run `drop_sql`, the teardown of an auxiliary object.
+    [[nodiscard]] bool canRunTeardown(const std::string & drop_sql) const;
 };
+
+/// Whether `table_name` is a name a live fixture of this server holds (see `OracleFixture::allocName`).
+bool isLiveFixtureTableName(const std::string & table_name);
 
 /// Names the fixtures created on this thread during its lifetime after `query_id`, the id of the
 /// query whose fuzzed variants the oracles check (see `OracleFixture::allocName`). Without one, a

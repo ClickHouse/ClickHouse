@@ -1323,7 +1323,11 @@ NameSet getTableExpressionAliases(const ASTTablesInSelectQuery & tables)
 /// each committed write of rows: the active part names of a `MergeTree` table (immutable, never reused), the generation, first
 /// block number and row count of a `Memory` one, the file sizes of a `Log`, `TinyLog` or `StripeLog` one.
 /// Not recorded: other engines, `APPLY` members (not reached by the `WITH` expansion) and a name as an `IN` operand (may be a column).
-void collectReadParts(const ASTPtr & ast, const ContextPtr & context, Strings & parts, size_t depth = 0, const NameSet & from_aliases = {})
+/// Nor the tables of `skipped` (`database.table`), nor, with `fixture_tables` set, a table a live fixture holds in the current
+/// database, which is added to `fixture_tables` instead.
+void collectReadParts(
+    const ASTPtr & ast, const ContextPtr & context, Strings & parts, const NameSet & skipped, NameSet * fixture_tables,
+    size_t depth = 0, const NameSet & from_aliases = {})
 {
     if (!ast || depth > MAX_DEFINITION_SCREEN_DEPTH)
         return;
@@ -1332,7 +1336,14 @@ void collectReadParts(const ASTPtr & ast, const ContextPtr & context, Strings & 
         table_id && (table_id->compound() || !from_aliases.contains(table_id->shortName())))
     {
         const StorageID resolved = context->tryResolveStorageID(StorageID{table_id->getDatabaseName(), table_id->getTableName()});
-        if (auto storage = resolved ? DatabaseCatalog::instance().tryGetTable(resolved, context) : nullptr)
+        const String full_name = resolved ? resolved.getFullTableName() : String{};
+        const bool is_fixture_table = resolved
+            && (skipped.contains(full_name)
+                || (fixture_tables && resolved.database_name == context->getCurrentDatabase()
+                    && isLiveFixtureTableName(resolved.table_name)));
+        if (is_fixture_table && fixture_tables)
+            fixture_tables->insert(full_name);
+        if (auto storage = resolved && !is_fixture_table ? DatabaseCatalog::instance().tryGetTable(resolved, context) : nullptr)
         {
             if (const auto merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load))
             {
@@ -1363,7 +1374,8 @@ void collectReadParts(const ASTPtr & ast, const ContextPtr & context, Strings & 
             else if (storage->getName() == "View")
             {
                 const auto metadata = storage->getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
-                collectReadParts(expandWithElements(metadata->getSelectQuery().inner_query, context), context, parts, depth + 1);
+                collectReadParts(
+                    expandWithElements(metadata->getSelectQuery().inner_query, context), context, parts, skipped, fixture_tables, depth + 1);
             }
         }
     }
@@ -1372,12 +1384,12 @@ void collectReadParts(const ASTPtr & ast, const ContextPtr & context, Strings & 
     {
         const NameSet aliases = getTableExpressionAliases(*tables);
         for (const auto & child : ast->children)
-            collectReadParts(child, context, parts, depth, aliases);
+            collectReadParts(child, context, parts, skipped, fixture_tables, depth, aliases);
         return;
     }
 
     for (const auto & child : ast->children)
-        collectReadParts(child, context, parts, depth, from_aliases);
+        collectReadParts(child, context, parts, skipped, fixture_tables, depth, from_aliases);
 }
 
 /// Errors with which a broken codec fails a write or a read of its data. Any other error (a missing
@@ -1662,7 +1674,7 @@ void QueryOracleChecker::recordReadParts(const String & query, const ContextPtr 
 
     ASTPtr read_ast = expandWithElements(ast, context);
     Strings parts;
-    collectReadParts(read_ast, context, parts);
+    collectReadParts(read_ast, context, parts, fixture_tables, &fixture_tables);
     read_parts.emplace_back(std::move(read_ast), std::move(parts));
 }
 
@@ -1672,7 +1684,7 @@ bool QueryOracleChecker::readPartsChanged(const ContextPtr & context) const
     for (const auto & [read_ast, parts_before] : read_parts)
     {
         Strings parts;
-        collectReadParts(read_ast, context, parts);
+        collectReadParts(read_ast, context, parts, fixture_tables, nullptr);
         if (parts != parts_before)
             return true;
     }
@@ -3419,8 +3431,8 @@ bool QueryOracleChecker::checkEngineEquivalence(const ASTSelectQuery &, const Co
     ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
     LOG_TRACE(logger, "engine-equivalence oracle: {} (MergeTree) vs {} ({})", mt, other, other_engine);
 
-    auto mt_rows_opt = OracleExec::executeRows("SELECT * FROM " + mt, context, ResultShape::SortedBag);
-    auto other_rows_opt = OracleExec::executeRows("SELECT * FROM " + other, context, ResultShape::SortedBag);
+    auto mt_rows_opt = OracleExec::executeRows("SELECT * FROM " + mt, fixture.context(), ResultShape::SortedBag);
+    auto other_rows_opt = OracleExec::executeRows("SELECT * FROM " + other, fixture.context(), ResultShape::SortedBag);
     if (!mt_rows_opt || !other_rows_opt)
         return false;
 
@@ -3477,8 +3489,8 @@ bool QueryOracleChecker::checkPartitionEquivalence(const ASTSelectQuery &, const
     {
         const String qp = String(prefix) + part + String(suffix);
         const String qn = String(prefix) + nopart + String(suffix);
-        auto part_rows_opt = OracleExec::executeRows(qp, context, ResultShape::SortedBag);
-        auto nopart_rows_opt = OracleExec::executeRows(qn, context, ResultShape::SortedBag);
+        auto part_rows_opt = OracleExec::executeRows(qp, fixture.context(), ResultShape::SortedBag);
+        auto nopart_rows_opt = OracleExec::executeRows(qn, fixture.context(), ResultShape::SortedBag);
         if (!part_rows_opt || !nopart_rows_opt)
             return false;
 
@@ -3534,8 +3546,8 @@ bool QueryOracleChecker::checkLowCardinalityEquivalence(const ASTSelectQuery &, 
     {
         const String qlc = String(prefix) + lc + String(suffix);
         const String qpl = String(prefix) + plain + String(suffix);
-        auto lc_rows_opt = OracleExec::executeRows(qlc, context, ResultShape::SortedBag);
-        auto plain_rows_opt = OracleExec::executeRows(qpl, context, ResultShape::SortedBag);
+        auto lc_rows_opt = OracleExec::executeRows(qlc, fixture.context(), ResultShape::SortedBag);
+        auto plain_rows_opt = OracleExec::executeRows(qpl, fixture.context(), ResultShape::SortedBag);
         if (!lc_rows_opt || !plain_rows_opt)
             return false;
 
@@ -3589,8 +3601,8 @@ bool QueryOracleChecker::checkSampleEquivalence(const ASTSelectQuery &, const Co
     {
         const String q_full = String(prefix) + tbl + String(suffix);
         const String q_sample = String(prefix) + tbl + " SAMPLE 1.0" + String(suffix);
-        auto full_rows_opt = OracleExec::executeRows(q_full, context, ResultShape::SortedBag);
-        auto sample_rows_opt = OracleExec::executeRows(q_sample, context, ResultShape::SortedBag);
+        auto full_rows_opt = OracleExec::executeRows(q_full, fixture.context(), ResultShape::SortedBag);
+        auto sample_rows_opt = OracleExec::executeRows(q_sample, fixture.context(), ResultShape::SortedBag);
         if (!full_rows_opt || !sample_rows_opt)
             return false;
 
@@ -3647,8 +3659,8 @@ bool QueryOracleChecker::checkProjectionEquivalence(const ASTSelectQuery &, cons
     for (const std::string_view q_prefix : queries)
     {
         const String sql = String(q_prefix) + tbl + " GROUP BY g";
-        auto off_rows_opt = OracleExec::executeRows(sql, context, ResultShape::SortedBag, proj_off);
-        auto on_rows_opt = OracleExec::executeRows(sql, context, ResultShape::SortedBag, proj_on);
+        auto off_rows_opt = OracleExec::executeRows(sql, fixture.context(), ResultShape::SortedBag, proj_off);
+        auto on_rows_opt = OracleExec::executeRows(sql, fixture.context(), ResultShape::SortedBag, proj_on);
         if (!off_rows_opt || !on_rows_opt)
             return false;
 
@@ -3703,7 +3715,7 @@ bool QueryOracleChecker::checkAggregateIfIdentity(const ASTSelectQuery &, const 
         " AND (uniqExactIf(v, c = 1) IS NOT DISTINCT FROM uniqExact(if(c = 1, v, NULL)))"
         " FROM " + tbl;
 
-    auto value = OracleExec::executeScalar(probe, context);
+    auto value = OracleExec::executeScalar(probe, fixture.context());
     if (!value || value->isNull())
         return false; /// could not evaluate the identity — skip rather than risk a false positive
 
@@ -3769,7 +3781,7 @@ bool QueryOracleChecker::checkNullIdentity(const ASTSelectQuery &, const Context
         " + countIf(isNotNull(a) != (a IS NOT NULL))"
         " FROM " + tbl;
 
-    auto value = OracleExec::executeScalar(probe, context);
+    auto value = OracleExec::executeScalar(probe, fixture.context());
     if (!value || value->isNull())
         return false;
 
@@ -3828,7 +3840,7 @@ bool QueryOracleChecker::checkCastRoundtrip(const ASTSelectQuery &, const Contex
         " + countIf(CAST(i AS Int64) != i)"
         " FROM " + tbl;
 
-    auto value = OracleExec::executeScalar(probe, context);
+    auto value = OracleExec::executeScalar(probe, fixture.context());
     if (!value || value->isNull())
         return false;
 
@@ -3889,9 +3901,9 @@ bool QueryOracleChecker::checkAggregateStateColumn(const ASTSelectQuery &, const
     LOG_TRACE(logger, "aggregate-state-column oracle: {} (states) vs {} (raw)", amt, raw);
 
     auto merge_rows_opt = OracleExec::executeRows(
-        "SELECT key, sumMerge(cs), countMerge(cc) FROM " + amt + " GROUP BY key", context, ResultShape::SortedBag);
+        "SELECT key, sumMerge(cs), countMerge(cc) FROM " + amt + " GROUP BY key", fixture.context(), ResultShape::SortedBag);
     auto direct_rows_opt = OracleExec::executeRows(
-        "SELECT key, sum(x), count() FROM " + raw + " GROUP BY key", context, ResultShape::SortedBag);
+        "SELECT key, sum(x), count() FROM " + raw + " GROUP BY key", fixture.context(), ResultShape::SortedBag);
     if (!merge_rows_opt || !direct_rows_opt)
         return false;
 
@@ -3950,9 +3962,9 @@ bool QueryOracleChecker::checkTupleSumming(const ASTSelectQuery &, const Context
     LOG_TRACE(logger, "tuple-summing oracle: {} FINAL vs recomputed from {}", smt, raw);
 
     auto smt_rows_opt = OracleExec::executeRows(
-        "SELECT k, t.a, t.b, v FROM " + smt + " FINAL", context, ResultShape::SortedBag);
+        "SELECT k, t.a, t.b, v FROM " + smt + " FINAL", fixture.context(), ResultShape::SortedBag);
     auto raw_rows_opt = OracleExec::executeRows(
-        "SELECT k, sum(t1), sum(t2), sum(v) FROM " + raw + " GROUP BY k", context, ResultShape::SortedBag);
+        "SELECT k, sum(t1), sum(t2), sum(v) FROM " + raw + " GROUP BY k", fixture.context(), ResultShape::SortedBag);
     if (!smt_rows_opt || !raw_rows_opt)
         return false;
 
@@ -3996,7 +4008,7 @@ bool QueryOracleChecker::checkSchemaRoundtrip(const ASTSelectQuery &, const Cont
     const std::vector<std::pair<String, Field>> no_uuid{
         {"show_table_uuid_in_table_create_query_if_not_nil", Field(UInt64(0))}};
 
-    auto ddl1_opt = OracleExec::executeScalar("SHOW CREATE TABLE " + t1, context, no_uuid);
+    auto ddl1_opt = OracleExec::executeScalar("SHOW CREATE TABLE " + t1, fixture.context(), no_uuid);
     if (!ddl1_opt || ddl1_opt->isNull())
         return false;
     String ddl1;
@@ -4009,7 +4021,7 @@ bool QueryOracleChecker::checkSchemaRoundtrip(const ASTSelectQuery &, const Cont
     if (!fixture.execute(create2))
         return false;
 
-    auto ddl2_opt = OracleExec::executeScalar("SHOW CREATE TABLE " + t2, context, no_uuid);
+    auto ddl2_opt = OracleExec::executeScalar("SHOW CREATE TABLE " + t2, fixture.context(), no_uuid);
     if (!ddl2_opt || ddl2_opt->isNull())
         return false;
     String ddl2;
@@ -4073,8 +4085,8 @@ bool QueryOracleChecker::checkDeleteMutation(const ASTSelectQuery &, const Conte
     ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
     LOG_TRACE(logger, "DELETE-mutation oracle: {} vs snapshot {}", t, snap);
 
-    auto actual_opt = OracleExec::executeRows("SELECT k, g, v FROM " + t, context, ResultShape::SortedBag);
-    auto expected_opt = OracleExec::executeRows("SELECT k, g, v FROM " + snap + " WHERE v <= 100", context, ResultShape::SortedBag);
+    auto actual_opt = OracleExec::executeRows("SELECT k, g, v FROM " + t, fixture.context(), ResultShape::SortedBag);
+    auto expected_opt = OracleExec::executeRows("SELECT k, g, v FROM " + snap + " WHERE v <= 100", fixture.context(), ResultShape::SortedBag);
     if (!actual_opt || !expected_opt)
         return false;
 
@@ -4122,9 +4134,9 @@ bool QueryOracleChecker::checkUpdateMutation(const ASTSelectQuery &, const Conte
     ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
     LOG_TRACE(logger, "UPDATE-mutation oracle: {} vs transformed snapshot {}", t, snap);
 
-    auto actual_opt = OracleExec::executeRows("SELECT k, g, v FROM " + t, context, ResultShape::SortedBag);
+    auto actual_opt = OracleExec::executeRows("SELECT k, g, v FROM " + t, fixture.context(), ResultShape::SortedBag);
     auto expected_opt = OracleExec::executeRows(
-        "SELECT k, g, if(g = 1, v + 10, v) FROM " + snap, context, ResultShape::SortedBag);
+        "SELECT k, g, if(g = 1, v + 10, v) FROM " + snap, fixture.context(), ResultShape::SortedBag);
     if (!actual_opt || !expected_opt)
         return false;
 
@@ -4173,8 +4185,8 @@ bool QueryOracleChecker::checkMaterializeIndexInvariance(const ASTSelectQuery &,
     ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
     LOG_TRACE(logger, "MATERIALIZE-INDEX invariance oracle: {} vs snapshot {}", t, snap);
 
-    auto actual_opt = OracleExec::executeRows("SELECT k, g, v, s FROM " + t, context, ResultShape::SortedBag);
-    auto expected_opt = OracleExec::executeRows("SELECT k, g, v, s FROM " + snap, context, ResultShape::SortedBag);
+    auto actual_opt = OracleExec::executeRows("SELECT k, g, v, s FROM " + t, fixture.context(), ResultShape::SortedBag);
+    auto expected_opt = OracleExec::executeRows("SELECT k, g, v, s FROM " + snap, fixture.context(), ResultShape::SortedBag);
     if (!actual_opt || !expected_opt)
         return false;
 
@@ -4226,7 +4238,7 @@ bool QueryOracleChecker::checkPredicateDeMorgan(const ASTSelectQuery &, const Co
         " + countIf(NOT ((a = b) IS NOT DISTINCT FROM (b = a)))"
         " FROM " + tbl;
 
-    auto value = OracleExec::executeScalar(probe, context);
+    auto value = OracleExec::executeScalar(probe, fixture.context());
     if (!value || value->isNull())
         return false;
     UInt64 violations = 0;
@@ -4276,7 +4288,7 @@ bool QueryOracleChecker::checkArrayJoinIdentity(const ASTSelectQuery &, const Co
         "SELECT ((SELECT count() FROM " + tbl + " ARRAY JOIN arr) IS NOT DISTINCT FROM (SELECT sum(length(arr)) FROM " + tbl + "))"
         " AND ((SELECT sum(e) FROM " + tbl + " ARRAY JOIN arr AS e) IS NOT DISTINCT FROM (SELECT sum(arraySum(arr)) FROM " + tbl + "))";
 
-    auto value = OracleExec::executeScalar(probe, context);
+    auto value = OracleExec::executeScalar(probe, fixture.context());
     if (!value || value->isNull())
         return false;
     UInt64 ok = 0;
@@ -4325,8 +4337,8 @@ bool QueryOracleChecker::checkGroupingSetsEquivalence(const ASTSelectQuery &, co
     }};
     for (const auto & p : pairs)
     {
-        auto mod_opt = OracleExec::executeRows(proj + String(p.modifier), context, ResultShape::SortedBag);
-        auto sets_opt = OracleExec::executeRows(proj + String(p.sets), context, ResultShape::SortedBag);
+        auto mod_opt = OracleExec::executeRows(proj + String(p.modifier), fixture.context(), ResultShape::SortedBag);
+        auto sets_opt = OracleExec::executeRows(proj + String(p.sets), fixture.context(), ResultShape::SortedBag);
         if (!mod_opt || !sets_opt)
             return false;
         if (!OracleCompare::equal(*mod_opt, *sets_opt))
@@ -4367,8 +4379,8 @@ bool QueryOracleChecker::checkRowPolicyEquivalence(const ASTSelectQuery &, const
     const String projection = "id, k, v";
 
     /// Reference (no policy yet) and the full unfiltered read.
-    auto ref_opt = OracleExec::executeRows("SELECT " + projection + " FROM " + tbl + " WHERE " + predicate, context, ResultShape::SortedBag);
-    auto full_opt = OracleExec::executeRows("SELECT " + projection + " FROM " + tbl, context, ResultShape::SortedBag);
+    auto ref_opt = OracleExec::executeRows("SELECT " + projection + " FROM " + tbl + " WHERE " + predicate, fixture.context(), ResultShape::SortedBag);
+    auto full_opt = OracleExec::executeRows("SELECT " + projection + " FROM " + tbl, fixture.context(), ResultShape::SortedBag);
     if (!ref_opt || !full_opt)
         return false;
 
@@ -4378,7 +4390,7 @@ bool QueryOracleChecker::checkRowPolicyEquivalence(const ASTSelectQuery &, const
             "DROP ROW POLICY IF EXISTS " + policy + " ON " + tbl))
         return false;
 
-    auto filtered_opt = OracleExec::executeRows("SELECT " + projection + " FROM " + tbl, context, ResultShape::SortedBag);
+    auto filtered_opt = OracleExec::executeRows("SELECT " + projection + " FROM " + tbl, fixture.context(), ResultShape::SortedBag);
     if (!filtered_opt)
         return false;
 
@@ -4431,8 +4443,8 @@ bool QueryOracleChecker::checkFinalMergeReplacing(const ASTSelectQuery &, const 
     ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
     LOG_TRACE(logger, "FINAL-merge dedup oracle: {}", tbl);
 
-    auto final_opt = OracleExec::executeRows("SELECT k, v FROM " + tbl + " FINAL", context, ResultShape::SortedBag);
-    auto ref_opt = OracleExec::executeRows("SELECT k, argMax(v, ver) FROM " + tbl + " GROUP BY k", context, ResultShape::SortedBag);
+    auto final_opt = OracleExec::executeRows("SELECT k, v FROM " + tbl + " FINAL", fixture.context(), ResultShape::SortedBag);
+    auto ref_opt = OracleExec::executeRows("SELECT k, argMax(v, ver) FROM " + tbl + " GROUP BY k", fixture.context(), ResultShape::SortedBag);
     if (!final_opt || !ref_opt)
         return false;
 
@@ -4474,9 +4486,9 @@ bool QueryOracleChecker::checkWithFillGrid(const ASTSelectQuery &, const Context
 
     /// Grid {0, 3, ..., 57} = 20 points; TO (60) is exclusive.
     auto actual_opt = OracleExec::executeRows(
-        "SELECT x FROM " + tbl + " ORDER BY x WITH FILL FROM 0 TO 60 STEP 3", context, ResultShape::Ordered);
+        "SELECT x FROM " + tbl + " ORDER BY x WITH FILL FROM 0 TO 60 STEP 3", fixture.context(), ResultShape::Ordered);
     auto grid_opt = OracleExec::executeRows(
-        "SELECT toInt64(number) * 3 FROM numbers(20) ORDER BY number", context, ResultShape::Ordered);
+        "SELECT toInt64(number) * 3 FROM numbers(20) ORDER BY number", fixture.context(), ResultShape::Ordered);
     if (!actual_opt || !grid_opt)
         return false;
 
@@ -4515,9 +4527,9 @@ bool QueryOracleChecker::checkPipeEquivalence(const ASTSelectQuery &, const Cont
     LOG_TRACE(logger, "pipe equivalence oracle: {}", tbl);
 
     auto classic_opt = OracleExec::executeRows(
-        "SELECT a, b FROM " + tbl + " WHERE a < 5", context, ResultShape::SortedBag);
+        "SELECT a, b FROM " + tbl + " WHERE a < 5", fixture.context(), ResultShape::SortedBag);
     auto pipe_opt = OracleExec::executeRows(
-        "FROM " + tbl + " |> WHERE a < 5 |> SELECT a, b", context, ResultShape::SortedBag);
+        "FROM " + tbl + " |> WHERE a < 5 |> SELECT a, b", fixture.context(), ResultShape::SortedBag);
     if (!classic_opt || !pipe_opt)
         return false;
 
@@ -4567,14 +4579,14 @@ bool QueryOracleChecker::checkDictGetVsJoin(const ASTSelectQuery &, const Contex
     auto dict_opt = OracleExec::executeRows(
         "SELECT k, dictGet(" + dict + ", 'val', k), dictHas(" + dict + ", k) "
         "FROM (SELECT number AS k FROM numbers(100))",
-        context, ResultShape::SortedBag);
+        fixture.context(), ResultShape::SortedBag);
     /// join_use_nulls=1 makes unmatched LEFT JOIN rows yield NULL (not the type default), so ifNull
     /// falls back to the declared dictionary default and IS NOT NULL reflects real presence.
     auto join_opt = OracleExec::executeRows(
         "SELECT k, ifNull(any(s.val), -1), toUInt8(any(s.id) IS NOT NULL) "
         "FROM (SELECT number AS k FROM numbers(100)) AS n "
         "LEFT JOIN " + src + " AS s ON n.k = s.id GROUP BY k",
-        context, ResultShape::SortedBag, {{"join_use_nulls", Field(UInt64(1))}});
+        fixture.context(), ResultShape::SortedBag, {{"join_use_nulls", Field(UInt64(1))}});
     if (!dict_opt || !join_opt)
         return false;
 
@@ -4617,7 +4629,7 @@ bool QueryOracleChecker::checkMaterializedColumn(const ASTSelectQuery &, const C
     /// Count rows where the stored / aliased value disagrees with a fresh recomputation.
     auto viol_opt = OracleExec::executeRows(
         "SELECT countIf(m != a * 2 + b) + countIf(al != a + b) FROM " + tbl,
-        context, ResultShape::SortedBag);
+        fixture.context(), ResultShape::SortedBag);
     if (!viol_opt)
         return false;
 
@@ -4653,7 +4665,7 @@ bool QueryOracleChecker::checkAlterModifyWiden(const ASTSelectQuery &, const Con
         return false;
 
     /// Reference: the element-wise CAST to the widened type, computed on the pre-ALTER snapshot.
-    auto ref_opt = OracleExec::executeRows("SELECT id, toInt64(c) FROM " + tbl, context, ResultShape::SortedBag);
+    auto ref_opt = OracleExec::executeRows("SELECT id, toInt64(c) FROM " + tbl, fixture.context(), ResultShape::SortedBag);
     if (!ref_opt)
         return false;
 
@@ -4666,7 +4678,7 @@ bool QueryOracleChecker::checkAlterModifyWiden(const ASTSelectQuery &, const Con
     ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
     LOG_TRACE(logger, "ALTER MODIFY widen oracle: {}", tbl);
 
-    auto after_opt = OracleExec::executeRows("SELECT id, c FROM " + tbl, context, ResultShape::SortedBag);
+    auto after_opt = OracleExec::executeRows("SELECT id, c FROM " + tbl, fixture.context(), ResultShape::SortedBag);
     if (!after_opt)
         return false;
 
@@ -4713,7 +4725,7 @@ bool QueryOracleChecker::checkLightweightUpdate(const ASTSelectQuery &, const Co
         return false;
 
     /// Snapshot the original seed before any update.
-    auto seed_opt = OracleExec::executeRows("SELECT id, v FROM " + a, context, ResultShape::SortedBag);
+    auto seed_opt = OracleExec::executeRows("SELECT id, v FROM " + a, fixture.context(), ResultShape::SortedBag);
     if (!seed_opt)
         return false;
 
@@ -4733,8 +4745,8 @@ bool QueryOracleChecker::checkLightweightUpdate(const ASTSelectQuery &, const Co
     const std::vector<std::pair<String, Field>> apply0{{"apply_patch_parts", Field(UInt64(0))}};
 
     /// Arm 1: lightweight (patch applied) == heavy mutation.
-    auto lw1_opt = OracleExec::executeRows("SELECT id, v FROM " + a, context, ResultShape::SortedBag, apply1);
-    auto heavy_opt = OracleExec::executeRows("SELECT id, v FROM " + b, context, ResultShape::SortedBag);
+    auto lw1_opt = OracleExec::executeRows("SELECT id, v FROM " + a, fixture.context(), ResultShape::SortedBag, apply1);
+    auto heavy_opt = OracleExec::executeRows("SELECT id, v FROM " + b, fixture.context(), ResultShape::SortedBag);
     if (!lw1_opt || !heavy_opt)
         return false;
     if (!OracleCompare::equal(*lw1_opt, *heavy_opt))
@@ -4747,7 +4759,7 @@ bool QueryOracleChecker::checkLightweightUpdate(const ASTSelectQuery &, const Co
             context, &fixture);
 
     /// Arm 2: patch not applied == the original seed.
-    auto lw0_opt = OracleExec::executeRows("SELECT id, v FROM " + a, context, ResultShape::SortedBag, apply0);
+    auto lw0_opt = OracleExec::executeRows("SELECT id, v FROM " + a, fixture.context(), ResultShape::SortedBag, apply0);
     if (!lw0_opt)
         return false;
     if (!OracleCompare::equal(*lw0_opt, *seed_opt))
@@ -4762,7 +4774,7 @@ bool QueryOracleChecker::checkLightweightUpdate(const ASTSelectQuery &, const Co
     /// Arm 3: materialization is a no-op on the applied result.
     if (!fixture.execute("OPTIMIZE TABLE " + a + " FINAL"))
         return false;
-    auto lw1_post_opt = OracleExec::executeRows("SELECT id, v FROM " + a, context, ResultShape::SortedBag, apply1);
+    auto lw1_post_opt = OracleExec::executeRows("SELECT id, v FROM " + a, fixture.context(), ResultShape::SortedBag, apply1);
     if (!lw1_post_opt)
         return false;
     if (!OracleCompare::equal(*lw1_opt, *lw1_post_opt))
@@ -4806,10 +4818,10 @@ bool QueryOracleChecker::checkWindowEquivalence(const ASTSelectQuery &, const Co
 
     /// Relation A: default frame == explicit RANGE UNBOUNDED PRECEDING .. CURRENT ROW (id is unique).
     auto def_opt = OracleExec::executeRows(
-        "SELECT id, sum(x) OVER (PARTITION BY k ORDER BY id) FROM " + tbl, context, ResultShape::SortedBag);
+        "SELECT id, sum(x) OVER (PARTITION BY k ORDER BY id) FROM " + tbl, fixture.context(), ResultShape::SortedBag);
     auto exp_opt = OracleExec::executeRows(
         "SELECT id, sum(x) OVER (PARTITION BY k ORDER BY id RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM " + tbl,
-        context, ResultShape::SortedBag);
+        fixture.context(), ResultShape::SortedBag);
     if (!def_opt || !exp_opt)
         return false;
     if (!OracleCompare::equal(*def_opt, *exp_opt))
@@ -4828,7 +4840,7 @@ bool QueryOracleChecker::checkWindowEquivalence(const ASTSelectQuery &, const Co
         String q = "SELECT id, sum(x)" + whole;
         const std::string tok = "%MODE%";
         q.replace(q.find(tok), tok.size(), mode);
-        return OracleExec::executeRows(q, context, ResultShape::SortedBag);
+        return OracleExec::executeRows(q, fixture.context(), ResultShape::SortedBag);
     };
     auto rows_opt = make("ROWS");
     auto range_opt = make("RANGE");
@@ -4895,9 +4907,9 @@ bool QueryOracleChecker::checkJoinOrderSweep(const ASTSelectQuery &, const Conte
     const UInt64 jo_limit = (thread_local_rng() % 2) ? 0 : 100;
     LOG_TRACE(logger, "join-order sweep oracle ({}, join_order_limit={}): {}", algo, jo_limit, sql);
 
-    auto ref_opt = OracleExec::executeRows(sql, context, ResultShape::SortedBag);
+    auto ref_opt = OracleExec::executeRows(sql, fixture.context(), ResultShape::SortedBag);
     auto var_opt = OracleExec::executeRows(
-        sql, context, ResultShape::SortedBag,
+        sql, fixture.context(), ResultShape::SortedBag,
         {{"join_algorithm", Field(String(algo))}, {"query_plan_optimize_join_order_limit", Field(jo_limit)}});
     if (!ref_opt || !var_opt)
         return false;
@@ -4963,7 +4975,7 @@ bool QueryOracleChecker::checkSequenceFunnel(const ASTSelectQuery &, const Conte
 
     for (const auto & probe : probes)
     {
-        auto viol_opt = OracleExec::executeRows(probe.sql, context, ResultShape::SortedBag);
+        auto viol_opt = OracleExec::executeRows(probe.sql, fixture.context(), ResultShape::SortedBag);
         if (!viol_opt)
             return false;
         if (viol_opt->size() != 1 || (*viol_opt)[0] != "0")
@@ -5012,7 +5024,7 @@ bool QueryOracleChecker::checkDynamicSubcolumn(const ASTSelectQuery &, const Con
         "SELECT countIf(tup.a != tupleElement(tup, 'a')) + countIf(tup.b != tupleElement(tup, 'b')) "
         "+ countIf(arr.size0 != length(arr)) + countIf(mapKeys(m) != m.keys) "
         "+ countIf(mapValues(m) != m.values) + countIf(n.null != isNull(n)) FROM " + tbl,
-        context, ResultShape::SortedBag);
+        fixture.context(), ResultShape::SortedBag);
     if (!viol_opt)
         return false;
 
@@ -5065,8 +5077,8 @@ bool QueryOracleChecker::checkViewTtlConsistency(const ASTSelectQuery &, const C
     ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
     LOG_TRACE(logger, "view/TTL consistency oracle: {} / {} / {}", base, tgt, mv);
 
-    auto mv_opt = OracleExec::executeRows("SELECT k, sum(s), sum(c) FROM " + tgt + " GROUP BY k", context, ResultShape::SortedBag);
-    auto gt_opt = OracleExec::executeRows("SELECT k, sum(v), count() FROM " + base + " GROUP BY k", context, ResultShape::SortedBag);
+    auto mv_opt = OracleExec::executeRows("SELECT k, sum(s), sum(c) FROM " + tgt + " GROUP BY k", fixture.context(), ResultShape::SortedBag);
+    auto gt_opt = OracleExec::executeRows("SELECT k, sum(v), count() FROM " + base + " GROUP BY k", fixture.context(), ResultShape::SortedBag);
     if (!mv_opt || !gt_opt)
         return false;
     if (!OracleCompare::equal(*mv_opt, *gt_opt))
@@ -5087,12 +5099,12 @@ bool QueryOracleChecker::checkViewTtlConsistency(const ASTSelectQuery &, const C
     if (!fixture.execute("INSERT INTO " + rc + " SELECT number, today() - 10, toInt64(number) FROM numbers(500)"))
         return false;
 
-    auto pre_opt = OracleExec::executeRows("SELECT id, v FROM " + rc, context, ResultShape::SortedBag);
+    auto pre_opt = OracleExec::executeRows("SELECT id, v FROM " + rc, fixture.context(), ResultShape::SortedBag);
     if (!pre_opt)
         return false;
     if (!fixture.execute("OPTIMIZE TABLE " + rc + " FINAL"))
         return false;
-    auto post_opt = OracleExec::executeRows("SELECT id, v FROM " + rc, context, ResultShape::SortedBag);
+    auto post_opt = OracleExec::executeRows("SELECT id, v FROM " + rc, fixture.context(), ResultShape::SortedBag);
     if (!post_opt)
         return false;
     if (!OracleCompare::equal(*pre_opt, *post_opt))
@@ -5142,12 +5154,12 @@ bool QueryOracleChecker::checkCorrelatedSubquery(const ASTSelectQuery &, const C
 
     auto corr_opt = OracleExec::executeRows(
         "SELECT id, (SELECT count() FROM " + u + " WHERE " + u + ".k = " + t + ".k) AS c FROM " + t,
-        context, ResultShape::SortedBag,
+        fixture.context(), ResultShape::SortedBag,
         {{"allow_experimental_correlated_subqueries", Field(UInt64(1))}});
     auto deco_opt = OracleExec::executeRows(
         "SELECT " + t + ".id, cnt.c FROM " + t
         + " INNER JOIN (SELECT k, count() AS c FROM " + u + " GROUP BY k) AS cnt ON cnt.k = " + t + ".k",
-        context, ResultShape::SortedBag);
+        fixture.context(), ResultShape::SortedBag);
     if (!corr_opt || !deco_opt)
         return false;
 
@@ -5198,7 +5210,7 @@ bool QueryOracleChecker::checkCardinalityMonotonicity(const ASTSelectQuery &, co
 
     for (const auto & probe : probes)
     {
-        auto ok_opt = OracleExec::executeRows("SELECT " + probe.sql, context, ResultShape::SortedBag);
+        auto ok_opt = OracleExec::executeRows("SELECT " + probe.sql, fixture.context(), ResultShape::SortedBag);
         if (!ok_opt)
             return false;
         if (ok_opt->size() != 1 || (*ok_opt)[0] != "1")
@@ -5254,7 +5266,7 @@ bool QueryOracleChecker::checkPivotedContainment(const ASTSelectQuery &, const C
 
     auto hit_opt = OracleExec::executeRows(
         "SELECT count() FROM (SELECT id FROM " + t + " WHERE " + where + ") WHERE id = " + p,
-        context, ResultShape::SortedBag);
+        fixture.context(), ResultShape::SortedBag);
     if (!hit_opt)
         return false;
 
@@ -5445,6 +5457,7 @@ bool QueryOracleChecker::check(const ASTPtr & query_ast, const ContextMutablePtr
     {
         const auto & name = oracle->traits().name;
         read_parts.clear();
+        fixture_tables.clear();
         ScopedOracleReadObserver read_observer(
             [this](const std::string & sql, const ContextPtr & read_context) { recordReadParts(sql, read_context); });
         try

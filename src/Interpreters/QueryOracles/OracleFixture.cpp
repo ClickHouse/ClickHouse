@@ -7,6 +7,12 @@
 #include <Poco/String.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Databases/IDatabase.h>
+#include <Access/Common/AccessEntityType.h>
+#include <Parsers/ASTDropQuery.h>
+#include <Parsers/Access/ASTDropAccessEntityQuery.h>
+#include <Parsers/Access/ASTRowPolicyName.h>
+#include <Parsers/ParserQuery.h>
+#include <Parsers/parseQuery.h>
 #include <Common/Hex.h>
 #include <Common/SipHash.h>
 
@@ -21,6 +27,8 @@ namespace Setting
     extern const SettingsBool allow_ddl;
     extern const SettingsUInt64 max_table_size_to_drop;
     extern const SettingsUInt64 max_partition_size_to_drop;
+    extern const SettingsBool apply_deleted_mask;
+    extern const SettingsBool apply_patch_parts;
 }
 
 namespace
@@ -109,9 +117,19 @@ ContextMutablePtr makeFixtureContext(const ContextMutablePtr & caller)
     /// The fixture drops the tables it made, whatever their size.
     settings[Setting::max_table_size_to_drop] = 0;
     settings[Setting::max_partition_size_to_drop] = 0;
+    /// The reads of a fixture see every write it made: a profile must not hide deleted rows or the
+    /// patch parts of lightweight updates from them.
+    settings[Setting::apply_deleted_mask] = true;
+    settings[Setting::apply_patch_parts] = true;
     context->setSettings(settings);
     return context;
 }
+}
+
+bool isLiveFixtureTableName(const std::string & table_name)
+{
+    std::lock_guard lock(live_names_mutex);
+    return live_names.contains(table_name);
 }
 
 ScopedOracleFixtureNaming::ScopedOracleFixtureNaming(const std::string & query_id)
@@ -267,8 +285,51 @@ std::vector<std::string> OracleFixture::armDropsForCreate(const std::string & sq
     return armed_now;
 }
 
+bool OracleFixture::canRunTeardown(const std::string & drop_sql) const
+{
+    try
+    {
+        const char * begin = drop_sql.data();
+        const char * end = begin + drop_sql.size();
+        ParserQuery parser(end, /*allow_settings_after_format_in_insert=*/ false, /*implicit_select=*/ false);
+        const ASTPtr ast = parseQuery(
+            parser, begin, end, "", DBMS_DEFAULT_MAX_QUERY_SIZE, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+        const String current_database = base_context->getCurrentDatabase();
+        const auto access = base_context->getAccess();
+
+        if (const auto * drop = ast->as<ASTDropQuery>())
+        {
+            /// The access `InterpreterDropQuery` checks: a materialized view is a view.
+            if (drop->kind != ASTDropQuery::Kind::Drop || !drop->table || !(drop->is_view || drop->is_dictionary))
+                return false;
+            const String database = drop->getDatabase().empty() ? current_database : drop->getDatabase();
+            return access->isGranted(drop->is_dictionary ? AccessType::DROP_DICTIONARY : AccessType::DROP_VIEW, database, drop->getTable());
+        }
+
+        if (const auto * drop = ast->as<ASTDropAccessEntityQuery>();
+            drop && drop->type == AccessEntityType::ROW_POLICY && drop->row_policy_names)
+        {
+            /// The access `InterpreterDropAccessEntityQuery` checks for a row policy: on its table.
+            for (const auto & name : drop->row_policy_names->full_names)
+            {
+                const String database = name.database.empty() ? current_database : name.database;
+                if (!access->isGranted(AccessType::DROP_ROW_POLICY, database, name.table_name))
+                    return false;
+            }
+            return !drop->row_policy_names->full_names.empty();
+        }
+    }
+    catch (...)
+    {
+        /// Ok: fail-close: an unverifiable teardown means the object is not created.
+    }
+    return false;
+}
+
 bool OracleFixture::createAuxiliary(const std::string & create_sql, const std::string & drop_sql)
 {
+    if (!canRunTeardown(drop_sql))
+        return false;
     if (!OracleExec::executeStatement(create_sql, base_context))
         return false;
     teardown.push_back(drop_sql);
