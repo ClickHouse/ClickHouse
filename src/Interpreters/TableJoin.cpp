@@ -76,12 +76,6 @@ namespace ErrorCodes
     extern const int NOT_FOUND_COLUMN_IN_BLOCK;
 }
 
-namespace
-{
-
-
-}
-
 std::string TableJoin::formatClauses(const TableJoin::Clauses & clauses, bool short_format)
 {
     std::vector<std::string> res;
