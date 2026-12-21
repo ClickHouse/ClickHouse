@@ -4,7 +4,7 @@ mv	Scheduling	1
 FILE_DOESNT_EXIST
 mv	Disabled
 0
-TableProxy
+MergeTree	0
 mv	Scheduling	1
 mv	1	1
 0

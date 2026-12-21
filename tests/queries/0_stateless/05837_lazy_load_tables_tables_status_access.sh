@@ -38,5 +38,6 @@ $CLICKHOUSE_CLIENT -q "GRANT SELECT ON \`$DB\`.r TO \`$USER\`"
 $CLICKHOUSE_CLIENT --prefer_localhost_replica 0 --serialize_query_plan 0 -q "SELECT 'granted', count() FROM ${CLICKHOUSE_DATABASE}.rt"
 $CLICKHOUSE_CLIENT -q "SELECT 'granted', is_loaded FROM system.tables WHERE database = '$DB' AND name = 'r'"
 
+$CLICKHOUSE_CLIENT -q "DROP TABLE ${CLICKHOUSE_DATABASE}.rt"
 $CLICKHOUSE_CLIENT -q "DROP DATABASE \`$DB\` SYNC"
 $CLICKHOUSE_CLIENT -q "DROP USER \`$USER\`"
