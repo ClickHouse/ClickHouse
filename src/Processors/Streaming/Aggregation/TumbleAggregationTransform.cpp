@@ -1,13 +1,11 @@
 #include <Processors/Streaming/Aggregation/TumbleAggregationTransform.h>
-#include <Processors/Streaming/Aggregation/Panes/AssignPanesTransform.h>
+#include <Processors/Streaming/Aggregation/Panes/PaneStartColumn.h>
 
 #include <Core/Streaming/StreamColumns.h>
 
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnsNumber.h>
 
 #include <Common/Exception.h>
-#include <Common/assert_cast.h>
 
 #include <ranges>
 
@@ -22,17 +20,15 @@ namespace ErrorCodes
 namespace
 {
 
-constexpr size_t pane_start_position = 0;
-
 void validateInputHeader(const Block & input_header)
 {
-    const bool has_pane_start = input_header.columns() > pane_start_position
-                             && input_header.getByPosition(pane_start_position).name == PaneStartColumn::name;
+    const bool has_pane_start = input_header.columns() > PaneStartColumn::position_in_panes_header
+                             && input_header.getByPosition(PaneStartColumn::position_in_panes_header).name == PaneStartColumn::name;
     if (!has_pane_start)
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "The input of TumbleAggregationTransform must have the column {} at position {}: {}",
             PaneStartColumn::name,
-            pane_start_position,
+            PaneStartColumn::position_in_panes_header,
             input_header.dumpStructure());
 }
 
@@ -42,11 +38,6 @@ VectorWithMemoryTracking<size_t> findFinalizedPositions(const Block & finalized_
         | std::views::filter([](const String & name) { return !isStreamColumnName(name); })
         | std::views::transform([&](const String & name) { return finalized_header.getPositionByName(name); })
         | std::ranges::to<VectorWithMemoryTracking<size_t>>();
-}
-
-Int64 getWindowStart(const IColumn & window_starts)
-{
-    return assert_cast<const ColumnInt64 &>(window_starts).getData()[0];
 }
 
 ColumnPtr makeTimeColumn(Int64 units, const DataTypePtr & type, size_t rows)
@@ -68,10 +59,9 @@ Columns makeStreamColumns(const DataTypePtr & time_attribute_type, Int64 time_at
 void TumbleAggregationTransform::transform(Chunk & chunk)
 {
     const size_t rows = chunk.getNumRows();
-    const Int64 window_start = getWindowStart(*chunk.getColumns()[pane_start_position]);
+    const Int64 window_start = extractPaneStart(chunk);
     const Int64 window_end = addTimeUnits(window_start, grid.size);
     const Int64 time_attribute = addTimeUnits(window_end, -1);
-    chunk.erase(pane_start_position);
 
     finalizeChunk(chunk, aggregates_mask, params.finalized_header);
     const auto finalized_columns = chunk.detachColumns();
