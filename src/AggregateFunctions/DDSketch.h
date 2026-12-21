@@ -9,7 +9,9 @@
 #include <AggregateFunctions/DDSketch/Mapping.h>
 #include <AggregateFunctions/DDSketch/Store.h>
 #include <IO/ReadBuffer.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteBuffer.h>
+#include <IO/WriteHelpers.h>
 #include <Common/Exception.h>
 
 namespace DB
@@ -69,7 +71,7 @@ public:
         count += weight;
     }
 
-    [[nodiscard]] Float64 get(Float64 quantile) const
+    Float64 get(Float64 quantile) const
     {
         if (quantile < 0 || quantile > 1 || count == 0)
         {
@@ -80,7 +82,7 @@ public:
         /// do not add up exactly or lost a part of the count. A negative rank would select the negative store,
         /// even an empty one
         Float64 rank = quantile * std::max(count - 1, 0.0);
-        Float64 quantile_value = 0;
+        Float64 quantile_value;
         if (rank < negative_store->count)
         {
             Float64 reversed_rank = negative_store->count - rank - 1;
@@ -99,13 +101,14 @@ public:
         return quantile_value;
     }
 
-    [[nodiscard]] Float64 getGamma() const { return mapping->getGamma(); }
+    Float64 getGamma() const { return mapping->getGamma(); }
 
-    [[nodiscard]] Float64 getCount() const { return count; }
+    Float64 getCount() const { return count; }
 
     void copy(const DDSketchDenseLogarithmic & other)
     {
-        mapping = std::make_unique<DDSketchLogarithmicMapping>(*other.mapping);
+        Float64 rel_acc = (other.mapping->getGamma() - 1) / (other.mapping->getGamma() + 1);
+        mapping = std::make_unique<DDSketchLogarithmicMapping>(rel_acc);
         store = std::make_unique<DDSketchDenseStore>();
         negative_store = std::make_unique<DDSketchDenseStore>();
         store->copy(other.store.get());
@@ -116,9 +119,19 @@ public:
 
     void merge(const DDSketchDenseLogarithmic & other)
     {
-        /// An empty sketch holds no values, so its mapping must not affect the result. Check it before comparing the
-        /// mappings, otherwise an empty sketch of a lower accuracy coarsens a non-empty one, and an empty accumulator
-        /// coarsens the sketch merged into it, only to be replaced by the remapped copy
+        if (*mapping != *other.mapping)
+        {
+            // modify the one with higher precision to match the one with lower precision
+            if (mapping->getGamma() > other.mapping->getGamma())
+            {
+                DDSketchDenseLogarithmic new_sketch = other.changeMapping(mapping->getGamma());
+                this->merge(new_sketch);
+                return;
+            }
+
+            DDSketchDenseLogarithmic new_sketch = changeMapping(other.mapping->getGamma());
+            copy(new_sketch);
+        }
 
         // If the other sketch is empty, do nothing
         if (other.count == 0)
@@ -126,25 +139,11 @@ public:
             return;
         }
 
-        // If this sketch is empty, copy the other sketch together with its mapping
+        // If this sketch is empty, copy the other sketch
         if (count == 0)
         {
             copy(other);
             return;
-        }
-
-        if (*mapping != *other.mapping)
-        {
-            // modify the one with higher precision to match the one with lower precision
-            if (mapping->getGamma() > other.mapping->getGamma())
-            {
-                DDSketchDenseLogarithmic new_sketch = other.changeMapping(*mapping);
-                this->merge(new_sketch);
-                return;
-            }
-
-            DDSketchDenseLogarithmic new_sketch = changeMapping(*other.mapping);
-            copy(new_sketch);
         }
 
         count += other.count;
@@ -185,23 +184,20 @@ public:
         }
         mapping->deserialize(buf);
 
-        /// reject bins with impossible keys now, otherwise they only blow up later during a merge
-        const auto [min_valid_key, max_valid_key] = mapping->validKeyRange();
-
         // Read the positive and negative stores
         readBinary(flag, buf);
         if (flag != enc.FlagTypePositiveStore)
         {
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid flag for positive store");
         }
-        store->deserialize(buf, min_valid_key, max_valid_key);
+        store->deserialize(buf);
 
         readBinary(flag, buf);
         if (flag != enc.FlagTypeNegativeStore)
         {
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid flag for negative store");
         }
-        negative_store->deserialize(buf, min_valid_key, max_valid_key);
+        negative_store->deserialize(buf);
 
         // Read the zero count
         readBinary(flag, buf);
@@ -230,9 +226,9 @@ private:
 
 
     /// Only remaps onto a coarser mapping (`merge` remaps the finer sketch), so an old bin overlaps at most two new bins
-    [[nodiscard]] DDSketchDenseLogarithmic changeMapping(const DDSketchLogarithmicMapping & target_mapping) const
+    DDSketchDenseLogarithmic changeMapping(Float64 new_gamma) const
     {
-        auto new_mapping = std::make_unique<DDSketchLogarithmicMapping>(target_mapping);
+        auto new_mapping = std::make_unique<DDSketchLogarithmicMapping>((new_gamma - 1) / (new_gamma + 1));
 
         auto new_positive_store = std::make_unique<DDSketchDenseStore>();
         auto new_negative_store = std::make_unique<DDSketchDenseStore>();

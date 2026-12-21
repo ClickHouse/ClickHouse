@@ -7,7 +7,8 @@
 #include <IO/WriteSettings.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <Common/BlobStorageLogWriter.h>
-#include <Storages/ObjectStorage/HDFS/Client/Client.h>
+#include <Poco/Util/AbstractConfiguration.h>
+#include <fcntl.h>
 #include <string>
 #include <memory>
 
@@ -21,15 +22,14 @@ class WriteBufferFromHDFS final : public WriteBufferFromFileBase
 {
 
 public:
-    /// Creates or replaces the file, or appends to it if `append`.
     WriteBufferFromHDFS(
-        HDFS::ClientPtr client_,
         const String & hdfs_uri_,
         const String & hdfs_file_path_,
+        const Poco::Util::AbstractConfiguration & config_,
         int replication_,
         const WriteSettings & write_settings_ = {},
         size_t buf_size_ = DBMS_DEFAULT_BUFFER_SIZE,
-        bool append = false,
+        int flags = O_WRONLY,
         BlobStorageLogWriterPtr blob_log_ = {});
 
     ~WriteBufferFromHDFS() override;
@@ -42,7 +42,6 @@ public:
 
 private:
     void finalizeImpl() override;
-    void cancelImpl() noexcept override;
 
     struct WriteBufferFromHDFSImpl;
     std::unique_ptr<WriteBufferFromHDFSImpl> impl;

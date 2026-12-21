@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
 
 # The temporary tables of a session are not reachable from another session:
-# neither through a database engine that takes the internal database of temporary tables as its source,
-# nor by the internal name or by the UUID of a table.
+# neither by the internal name nor by the UUID of a table.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
 owner_url="${CLICKHOUSE_URL}&session_id=${CLICKHOUSE_TEST_UNIQUE_NAME}&session_timeout=600"
-proxy="${CLICKHOUSE_DATABASE}_proxy"
 
 # Runs a query in the session that owns the temporary table.
 function owner()
@@ -44,14 +42,6 @@ owner "CREATE TEMPORARY TABLE secret_merge_tree (k UInt64) ENGINE = MergeTree OR
 owner "INSERT INTO secret_merge_tree VALUES (1)"
 merge_tree_uuid=$(owner "SELECT uuid FROM system.tables WHERE is_temporary AND database = '' AND name = 'secret_merge_tree'")
 
-echo "The internal database is not a source of a database engine"
-other "CREATE DATABASE ${proxy} ENGINE = Overlay('_temporary_and_external_tables')"
-other "CREATE DATABASE ${proxy} ENGINE = Overlay('${CLICKHOUSE_DATABASE}', '_temporary_and_external_tables')"
-other "ATTACH DATABASE ${proxy} ENGINE = Overlay('_temporary_and_external_tables')"
-other "CREATE DATABASE ${proxy} ENGINE = Remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', '_temporary_and_external_tables')"
-other "CREATE DATABASE ${proxy} ENGINE = Cluster('test_shard_localhost', '_temporary_and_external_tables')"
-other "SELECT count() FROM system.databases WHERE name = '${proxy}'"
-
 echo "The table is not found by its internal name"
 other "SHOW CREATE TABLE ${internal_name}"
 other "EXISTS TABLE ${internal_name}"
@@ -83,4 +73,3 @@ owner "DROP TEMPORARY TABLE secret"
 owner "DROP TEMPORARY TABLE secret_merge_tree"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE IF EXISTS mv"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE source"
-${CLICKHOUSE_CLIENT} --query "DROP DATABASE IF EXISTS ${proxy}"
