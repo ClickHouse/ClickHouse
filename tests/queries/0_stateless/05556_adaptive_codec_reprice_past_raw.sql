@@ -15,7 +15,9 @@ FROM numbers(384);
 
 OPTIMIZE TABLE t_reprice_past_raw FINAL;
 
-SELECT codec_block_counts FROM mergeTreeCodecBlockCounts(currentDatabase(), t_reprice_past_raw);
+-- Which `ZSTD` chain wins block 1 depends on the version of the compression library, so only that one does is checked.
+SELECT codec_block_counts['T64'], arraySum(mapValues(mapFilter((codec, blocks) -> codec LIKE '%ZSTD%', codec_block_counts)))
+FROM mergeTreeCodecBlockCounts(currentDatabase(), t_reprice_past_raw);
 SELECT count(), sum(x) FROM t_reprice_past_raw;
 
 SYSTEM FLUSH LOGS part_log;
