@@ -1,0 +1,44 @@
+-- `x % C` over a 64-bit column takes a 32-bit path for chunks of 1024 values that fit in 32 bits.
+-- Each query compares it with the generic loop `x % materialize(C)`: every count after `count()` must be 0.
+-- `max_block_size = 65536` aligns the blocks with the chunks.
+
+{% set u_divisors = ['toUInt8(3)', 'toUInt8(7)', 'toUInt8(255)', 'toUInt16(1000)', 'toUInt16(65535)', 'toUInt32(65537)', 'toUInt32(34908756)', 'toUInt32(2147483647)', 'toUInt32(4294967291)', 'toUInt32(4294967295)', 'toUInt64(10)', 'toUInt64(4294967291)', 'toUInt64(4294967297)'] %}
+{% set u_data = [
+    ('u_small', 'number', 200000),
+    ('u_late_p0', 'if(number % 1024 = 0, number + 4294967296, number)', 140000),
+    ('u_late_p15', 'if(number % 1024 = 15, number + 4294967296, number)', 140000),
+    ('u_late_p16', 'if(number % 1024 = 16, number + 4294967296, number)', 140000),
+    ('u_late_p1023', 'if(number % 1024 = 1023, number + 4294967296, number)', 140000),
+    ('u_half', 'if(number % 2048 = 2047, number + 4294967296, number)', 140000),
+    ('u_runs', 'if(intDiv(number, 1024) % 100 < 70, number + 4294967296, number)', 300000),
+    ('u_top', 'toUInt64(4294967295 - number)', 6000),
+    ('u_cross', 'toUInt64(4294967296 - 3000 + number)', 6000),
+    ('u_max', 'toUInt64(18446744073709551615 - number)', 3000)] %}
+{% set s_divisors = ['toInt8(7)', 'toInt8(-7)', 'toInt8(127)', 'toInt16(-1000)', 'toInt32(65537)', 'toInt32(2147483647)', 'toInt32(-2147483647)', 'toInt64(10)', 'toInt64(-34908756)', 'toInt64(2147483649)'] %}
+{% set s_data = [
+    ('s_small', 'toInt64(number) - 100000', 200000),
+    ('s_top', 'toInt64(2147483647) - number', 6000),
+    ('s_bottom', 'toInt64(-2147483648) + number', 6000),
+    ('s_cross_high', 'toInt64(number) + 2147483647 - 3000', 6000),
+    ('s_cross_low', 'toInt64(-2147483648) - 3000 + number', 6000),
+    ('s_late_p0', "if(number % 1024 = 0, toInt64('-9223372036854775808'), toInt64(number) - 500)", 140000),
+    ('s_late_p1023', "if(number % 1024 = 1023, toInt64('-9223372036854775808'), toInt64(number) - 500)", 140000),
+    ('s_runs', 'if(intDiv(number, 1024) % 100 < 70, toInt64(number) * -3000000, toInt64(number) - 150000)', 300000)] %}
+
+{% for divisors, data in [(u_divisors, u_data), (s_divisors, s_data)] %}
+{% for name, expr, n in data %}
+SELECT '{{ name }}', any(toTypeName(x)), count(){% for d in divisors %}, countIf(x % {{ d }} != x % materialize({{ d }})){% endfor %}
+FROM (SELECT {{ expr }} AS x FROM numbers({{ n }}))
+SETTINGS max_block_size = 65536;
+{% endfor %}
+{% endfor %}
+
+{% for d in ['toUInt8(7)', 'toUInt32(34908756)'] %}
+SELECT 'nullable', any(toTypeName(x)), count(), countIf(x IS NULL), countIf(NOT isNotDistinctFrom(x % {{ d }}, x % materialize({{ d }})))
+FROM (SELECT if(number % 3 = 0, NULL, number + if(number % 1024 = 1000, 4294967296, 0)) AS x FROM numbers(140000))
+SETTINGS max_block_size = 65536;
+
+SELECT 'low_cardinality', any(toTypeName(x)), count(), countIf(x % {{ d }} != x % materialize({{ d }}))
+FROM (SELECT toLowCardinality(toUInt64(4294967290) + number % 5000) AS x FROM numbers(140000))
+SETTINGS max_block_size = 65536, allow_suspicious_low_cardinality_types = 1;
+{% endfor %}

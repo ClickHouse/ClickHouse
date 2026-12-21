@@ -8,7 +8,8 @@ tested commit: the next unrelated change moves the functions again.
 The verdict is `placement` only when all of these hold, and `not placement` or `undetermined` otherwise:
 
 1. The same work. The retired instructions and the retired branches of the query are the same on both
-   servers, in runs where these counters are the only thing enabled, so that they are exact.
+   servers, in runs that each count one of them and nothing else, so that it is exact: a machine can have
+   fewer free counters than there are counters here.
 2. The slowdown is CPU cycles: the extra cycles are at least half of the extra time. (The cycles of all
    threads against the time of the client: when the slower code runs in several threads at once, the time
    grows by less than the cycles do, and never by more.)
@@ -56,7 +57,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import elf_code_compare  # noqa: E402  pylint: disable=wrong-import-position
 
-# Keep in sync with `CODE_PLACEMENT_RUN_KINDS` in tests/performance/scripts/perf.py.
+# Keep in sync with `CODE_PLACEMENT_COUNTERS` in tests/performance/scripts/perf.py.
 COUNTERS = [
     "PerfInstructions",
     "PerfCPUCycles",
@@ -65,7 +66,7 @@ COUNTERS = [
     "PerfStalledCyclesFrontend",
     "PerfStalledCyclesBackend",
 ]
-RUN_ID = re.compile(r"^([A-Za-z0-9_-]+)\.query(\d+)\.(counters|cpu)(\d+)\.[0-9a-f]+$")
+RUN_ID = re.compile(r"^([A-Za-z0-9_-]+)\.query(\d+)\.(Perf[A-Za-z]+|cpu)(\d+)\.[0-9a-f]+$")
 SIDES = ("left", "right")
 
 # Instructions and branches of the two servers may differ by this much. The counts of a query repeat within
@@ -119,7 +120,7 @@ def collect(args):
                     continue
                 _, query_index, run_id, server = fields[:4]
                 match = RUN_ID.match(run_id)
-                if not match or match[1] != test or match[2] != query_index or server not in ("0", "1"):
+                if not match or match[1] != test or match[2] != query_index or server not in ("0", "1") or (match[3] != "cpu" and match[3] not in COUNTERS):
                     raise RuntimeError(f"Unexpected row in {raw_file}: {line!r}")
                 wanted[int(server)][run_id] = (test, int(query_index), match[3])
     if not wanted[0] and not wanted[1]:
@@ -306,19 +307,19 @@ def judge(executables, left_seconds, right_seconds, runs, samples):
     of `code-placement-runs.tsv` and `code-placement-samples.tsv`.
     Returns (verdict, summary, lines of the details)."""
     # 1. The counters.
-    counter_rows = [row for row in runs if row.get("kind", "counters") == "counters"]
+    counter_rows = [row for row in runs if row.get("kind") in COUNTERS]
     counters = {}
     for counter in COUNTERS:
         medians = []
         for side in SIDES:
-            values = [float(row[counter]) for row in counter_rows if row["side"] == side]
+            values = [float(row[counter]) for row in counter_rows if row["kind"] == counter and row["side"] == side]
             medians.append(statistics.median(values) if values else 0)
         counters[counter] = (medians[0], medians[1], medians[1] / medians[0] if medians[0] and medians[1] else None)
-    counter_runs = [sum(1 for row in counter_rows if row["side"] == side) for side in SIDES]
+    counter_runs = [min(sum(1 for row in counter_rows if row["kind"] == counter and row["side"] == side) for counter in COUNTERS) for side in SIDES]
     multiplexed = any(float(row["running_fraction"]) < 0.99 for row in counter_rows)
     instructions, branches, cycles = (counters[c][2] for c in ("PerfInstructions", "PerfBranchInstructions", "PerfCPUCycles"))
     # The extra cycles as seconds of CPU time, by the cycles that a second of CPU time has on the left server.
-    left_cpu_seconds = statistics.median([float(row["cpu_us"]) for row in counter_rows if row["side"] == "left"] or [0]) / 1e6
+    left_cpu_seconds = statistics.median([float(row["cpu_us"]) for row in counter_rows if row["kind"] == "PerfCPUCycles" and row["side"] == "left"] or [0]) / 1e6
     extra_cpu_seconds = (cycles - 1) * left_cpu_seconds if cycles else 0
     extra_seconds = right_seconds - left_seconds
     front_end = back_end = None
