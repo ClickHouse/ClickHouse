@@ -643,6 +643,9 @@ void StoragePolicySelector::addOrReplaceTemporary(StoragePolicyPtr storage_polic
             "StoragePolicy {} is not temporary, it cannot be replaced (temporary names start with {})",
             backQuote(name),
             backQuote(TMP_STORAGE_POLICY_PREFIX));
+    /// Tables resolve their policy by name, so a replacement must keep the disks they use, as an ALTER to it must.
+    if (auto it = policies.find(name); it != policies.end())
+        it->second->checkCompatibleWith(storage_policy);
     policies[name] = std::move(storage_policy);
 }
 

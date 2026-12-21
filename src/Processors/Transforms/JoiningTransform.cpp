@@ -43,6 +43,11 @@ Block JoiningTransform::transformHeader(Block header, const JoinPtr & join)
     return header;
 }
 
+bool JoiningTransform::readsProbeRowFirst(const IJoin & join)
+{
+    return join.getTableJoin().setOperation() != JoinSetOperation::None && !isRight(join.getTableJoin().kind());
+}
+
 JoiningTransform::JoiningTransform(
     SharedHeader input_header,
     SharedHeader output_header,
@@ -126,8 +131,7 @@ IProcessor::Status JoiningTransform::prepare()
         /// A set-operation join reads a row of its left side before it asks for the right side. INNER and LEFT output
         /// nothing for an empty left side, so then the right side, which may be unbounded, is not read. RIGHT ANTI
         /// outputs the right rows, so it always reads them.
-        const bool probe_first = join->getTableJoin().setOperation() != JoinSetOperation::None && !isRight(join->getTableJoin().kind())
-            && !on_totals;
+        const bool probe_first = readsProbeRowFirst(*join) && !on_totals;
         if (probe_first && !has_input)
         {
             auto & probe = inputs.front();
@@ -228,6 +232,15 @@ IProcessor::Status JoiningTransform::prepare()
 
     has_virtual_row = isVirtualRow(input_chunk);
     has_input = input_chunk.hasRows() || on_totals || has_virtual_row;
+
+    /// A chunk without rows is not the end of the left side, but `work` without input takes it as the end and clears
+    /// `process_non_joined`, so the next chunk is asked for.
+    if (!has_input)
+    {
+        input.setNeeded();
+        return Status::NeedData;
+    }
+
     return Status::Ready;
 }
 
