@@ -176,7 +176,7 @@ Poco::JSON::Object::Ptr statisticsToJSON(const ExpressionStatistics & statistics
 
     VectorWithMemoryTracking<VectorWithMemoryTracking<String>> classes;
     UnorderedSetWithMemoryTracking<const void *> seen_classes;
-    for (const auto & [member, equivalence_class] : statistics.equivalences.getMemberToClassMap())
+    for (const auto & [member, equivalence_class] : statistics.equivalences.getMembersInOrder())
     {
         if (!equivalence_class || equivalence_class->size() < 2 || !seen_classes.insert(equivalence_class.get()).second)
             continue;
