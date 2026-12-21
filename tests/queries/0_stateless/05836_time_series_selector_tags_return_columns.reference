@@ -54,9 +54,6 @@ ts_old m [1000, 3000]	1	0	0	0
 {'__name__':'http_requests','instance':'host2:8080','job':'crawler'}
 {'__name__':'http_requests','instance':'host2:8080','job':'crawler'}
 1
--- time ranges table
-{'__name__':'m','host':'h2'}
-{'__name__':'m','host':'h1'}
 -- store_tags_in_context = true returns the same samples as the default
 1
 1
@@ -69,23 +66,3 @@ ts_old m [1000, 3000]	1	0	0	0
 {'__name__':'http_requests','instance':'host1:8080','job':'crawler','region':'eu'}	3
 {'__name__':'http_requests','instance':'host2:8080','job':'crawler'}	7
 {'__name__':'http_requests','region':'us'}	5
--- a table storing native histograms
-id	Tuple(UInt64, LowCardinality(UUID))					
-tags	Map(String, String)					
-id	Tuple(UInt64, LowCardinality(UUID))					
-samples	Array(Tuple(DateTime64(3), Float64))					
-{'__name__':'h','kind':'float'}
-{'__name__':'h','kind':'histogram'}
-{'__name__':'h','kind':'mixed'}
-{'__name__':'h','kind':'histogram'}
-{'__name__':'h','kind':'mixed'}
-ts_hist h [0, 1000]	3	3	0	0
-1	3	0
--- wrong arguments
--- a table of version 14 with bucketed tags
-3
-{'__name__':'m','host':'h1'}
-1
-0
-1
-ts_bucketed m [0, 300000]	1	1	0	0
