@@ -35,3 +35,20 @@ SELECT 'f = -0:', countIf(explain LIKE '%Filter%(rows: ~10000.0,%') FROM (
 ) SETTINGS make_distributed_plan = 0, enable_cascades_optimizer = 0;
 
 DROP TABLE t_signed_zero_countmin;
+
+CREATE TABLE t_signed_zero_countmin (f BFloat16)
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS auto_statistics_types = 'countmin';
+INSERT INTO t_signed_zero_countmin SELECT toBFloat16('-0') FROM numbers(10000);
+
+SELECT 'BFloat16 f = 0:', countIf(explain LIKE '%Filter%(rows: ~10000.0,%') FROM (
+    EXPLAIN estimates = 1 SELECT f FROM t_signed_zero_countmin WHERE f = 0
+    SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1
+) SETTINGS make_distributed_plan = 0, enable_cascades_optimizer = 0;
+
+SELECT 'BFloat16 f = -0:', countIf(explain LIKE '%Filter%(rows: ~10000.0,%') FROM (
+    EXPLAIN estimates = 1 SELECT f FROM t_signed_zero_countmin WHERE f = toBFloat16('-0')
+    SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1
+) SETTINGS make_distributed_plan = 0, enable_cascades_optimizer = 0;
+
+DROP TABLE t_signed_zero_countmin;
