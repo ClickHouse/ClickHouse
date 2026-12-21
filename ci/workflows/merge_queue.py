@@ -72,6 +72,7 @@ workflow = Workflow.Config(
         "python3 ./ci/jobs/scripts/workflow_hooks/store_data.py",
         "python3 ./ci/jobs/scripts/workflow_hooks/set_dummy_sync_commit_status.py",
         "python3 ./ci/jobs/scripts/workflow_hooks/check_sync_pr_mergeable.py",
+        "python3 ./ci/jobs/scripts/workflow_hooks/check_pr_ci_age.py",
     ],
     # check_sync_pr_mergeable.py needs a token with a broader permission scope -
     # mint it from the dedicated lambda.
