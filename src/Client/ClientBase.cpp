@@ -2232,6 +2232,9 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
         {
             query_interrupt_handler.start(signals_before_stop);
             SCOPE_EXIT({ query_interrupt_handler.stop(); });
+            /// A Ctrl+C of a `/watch` that came before the counter was armed cancels this statement too.
+            if (watch_in_progress && watch_interrupted)
+                query_interrupt_handler.stop();
 
             /// Allow cancellation during query analysis (e.g. scalar subqueries).
             /// For TCP connections this is handled by receivePacketsExpectCancel;
@@ -3032,6 +3035,9 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query)
 
     query_interrupt_handler.start();
     SCOPE_EXIT({ query_interrupt_handler.stop(); });
+    /// A Ctrl+C of a `/watch` that came before the counter was armed cancels this statement too.
+    if (watch_in_progress && watch_interrupted)
+        query_interrupt_handler.stop();
 
     /// `query` may have been rewritten from JSON to SQL above; pin the transport dialect to match
     /// before sending so the server parses it the same way the client did.

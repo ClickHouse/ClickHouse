@@ -73,6 +73,20 @@ expect "psqlalias"
 send -- "\003"
 expect ":) "
 
+# Ctrl+C in the wait between runs ends the watch, not the client: no query runs then, so nothing is cancelled.
+send -- "/watch 10 SELECT 'wait' || 'path'\r"
+expect "waitpath"
+after 1000
+send -- "\003"
+expect {
+    "waitpath" { exit 1 }
+    "Cancelling query" { exit 1 }
+    ":) " {}
+}
+send -- "SELECT 'alive' || 'after' || 'wait'\r"
+expect "aliveafterwait"
+expect ":) "
+
 # Ctrl+C during a run cancels the running statement and ends the watch: no later statement of the run starts.
 send -- "/watch 0.2 SELECT 'sleep' || 'starts'; SELECT sleep(3); SELECT 'second' || 'statement'\r"
 expect "sleepstarts"
