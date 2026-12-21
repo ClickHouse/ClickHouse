@@ -22,11 +22,11 @@ public:
         size_t cpu_share = 0; /// See `ConcurrencyControl::getFairShare`.
     };
 
-    /// The current values.
-    static Values take();
+    /// The current values for the query of `context`.
+    static Values take(const Context & context);
 
     /// The values at the first call.
-    const Values & get();
+    const Values & get(const Context & context);
 
 private:
     std::once_flag once;

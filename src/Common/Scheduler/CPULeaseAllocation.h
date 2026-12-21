@@ -17,6 +17,7 @@
 #include <mutex>
 #include <chrono>
 #include <functional>
+#include <unordered_map>
 
 namespace DB
 {
@@ -44,7 +45,7 @@ struct CPULeaseSettings
     /// Callback to be invoked when a thread is resumed
     std::function<void(size_t slot_id)> on_resume;
 
-    /// For debugging purposes, not used in production
+    /// Workload of the query, for tracing and for `CPULeaseAllocation::getMultiThreadCount`
     String workload;
 
     /// Park the lease during non-CPU waits (`cpu_slot_parking` server setting)
@@ -193,8 +194,8 @@ public:
     /// For tracing purposes, returns unique identifier for this lease allocation.
     size_t getLeaseId() const { return lease_id; }
 
-    /// Number of live allocations with `max_threads > 1`.
-    static size_t getMultiThreadCount() { return multi_thread_count.load(std::memory_order_relaxed); }
+    /// Number of live allocations with max_threads > 1 of the given workload (CPULeaseSettings::workload).
+    static size_t getMultiThreadCount(const String & workload);
 
 private:
     /// Helper to make a lease
@@ -261,18 +262,19 @@ private:
 
     /// Configuration
     const SlotCount max_threads; /// Max number of threads (and allocated slots)
+    const CPULeaseSettings settings;
 
-    /// Keeps the allocation in `multi_thread_count` while it lives, if `counted`
+    /// Keeps the allocation in `multi_thread_counts` of its workload while it lives, if `counted`
     struct MultiThreadCounter
     {
-        explicit MultiThreadCounter(bool counted_);
+        MultiThreadCounter(bool counted_, String workload_);
         ~MultiThreadCounter();
         MultiThreadCounter(const MultiThreadCounter &) = delete;
         MultiThreadCounter & operator=(const MultiThreadCounter &) = delete;
         const bool counted;
+        const String workload;
     } multi_thread_counter;
 
-    const CPULeaseSettings settings;
     /// Parking gives back the oldest request, which may be a master or a worker one,
     /// so it requires the master and worker threads to use the same resource
     const bool parking_supported;
@@ -435,7 +437,8 @@ private:
     std::optional<ProfileEvents::Timer> wait_timer;
     const size_t lease_id; /// Unique identifier for this lease allocation, used for tracing
     static std::atomic<size_t> lease_counter;
-    static std::atomic<size_t> multi_thread_count;
+    static std::mutex multi_thread_mutex;
+    static std::unordered_map<String, size_t> multi_thread_counts TSA_GUARDED_BY(multi_thread_mutex);
 };
 
 }

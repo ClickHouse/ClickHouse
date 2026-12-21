@@ -487,7 +487,7 @@ This way, when many queries run concurrently, each of them is planned with fewer
 
 The fair share is taken once per query, when its plan is built, so that all parts of the query (subqueries, sets, joined tables) are planned with the same number of streams.
 
-Since version 27.1, this also works when CPU is scheduled by the workload scheduler (a resource for `MASTER THREAD` or `WORKER THREAD` exists): the running queries with CPU leases for more than one thread count as running pipelines. Merges and queries with one thread do not count.
+Since version 27.1, this also works when CPU is scheduled by the workload scheduler (a resource for `MASTER THREAD` or `WORKER THREAD` exists): the running queries of the same workload with CPU leases for more than one thread count as running pipelines. Merges, queries with one thread and the queries of other workloads do not count. The slot limit is still the one set by `concurrent_threads_soft_limit_num` and `concurrent_threads_soft_limit_ratio_to_cores`.
 
 It only applies if `max_threads` is `auto` (not set explicitly) and `use_concurrency_control` is enabled.
 )", 0, \

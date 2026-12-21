@@ -17,17 +17,19 @@ namespace Setting
     extern const SettingsUInt64 max_threads_min_free_memory_per_thread;
     extern const SettingsBool use_concurrency_control;
     extern const SettingsBool use_concurrency_control_for_max_threads;
+    extern const SettingsString workload;
 }
 
-QueryMaxThreadsSnapshot::Values QueryMaxThreadsSnapshot::take()
+QueryMaxThreadsSnapshot::Values QueryMaxThreadsSnapshot::take(const Context & context)
 {
-    /// A query planned for one thread (e.g. a merge) does not compete for the slots of other queries.
-    return {getServerFreeMemory(), ConcurrencyControl::instance().getFairShare(CPULeaseAllocation::getMultiThreadCount())};
+    /// Only the queries of the same workload planned for more than one thread compete for its slots.
+    const String & workload = context.getSettingsRef()[Setting::workload];
+    return {getServerFreeMemory(), ConcurrencyControl::instance().getFairShare(CPULeaseAllocation::getMultiThreadCount(workload))};
 }
 
-const QueryMaxThreadsSnapshot::Values & QueryMaxThreadsSnapshot::get()
+const QueryMaxThreadsSnapshot::Values & QueryMaxThreadsSnapshot::get(const Context & context)
 {
-    std::call_once(once, [this] { values = take(); });
+    std::call_once(once, [&] { values = take(context); });
     return values;
 }
 
@@ -38,8 +40,8 @@ namespace
 QueryMaxThreadsSnapshot::Values getValues(const Context & context)
 {
     if (const auto & snapshot = context.getQueryMaxThreadsSnapshot())
-        return snapshot->get();
-    return QueryMaxThreadsSnapshot::take();
+        return snapshot->get(context);
+    return QueryMaxThreadsSnapshot::take(context);
 }
 
 }

@@ -63,19 +63,38 @@ namespace ErrorCodes
 }
 
 std::atomic<size_t> CPULeaseAllocation::lease_counter{0};
-std::atomic<size_t> CPULeaseAllocation::multi_thread_count{0};
+std::mutex CPULeaseAllocation::multi_thread_mutex;
+std::unordered_map<String, size_t> CPULeaseAllocation::multi_thread_counts;
 
-CPULeaseAllocation::MultiThreadCounter::MultiThreadCounter(bool counted_)
+CPULeaseAllocation::MultiThreadCounter::MultiThreadCounter(bool counted_, String workload_)
     : counted(counted_)
+    , workload(std::move(workload_))
 {
     if (counted)
-        multi_thread_count.fetch_add(1, std::memory_order_relaxed);
+    {
+        std::lock_guard lock(multi_thread_mutex);
+        multi_thread_counts[workload] += 1;
+    }
 }
 
 CPULeaseAllocation::MultiThreadCounter::~MultiThreadCounter()
 {
     if (counted)
-        multi_thread_count.fetch_sub(1, std::memory_order_relaxed);
+    {
+        std::lock_guard lock(multi_thread_mutex);
+        auto it = multi_thread_counts.find(workload);
+        chassert(it != multi_thread_counts.end() && it->second > 0);
+        it->second -= 1;
+        if (it->second == 0)
+            multi_thread_counts.erase(it);
+    }
+}
+
+size_t CPULeaseAllocation::getMultiThreadCount(const String & workload)
+{
+    std::lock_guard lock(multi_thread_mutex);
+    auto it = multi_thread_counts.find(workload);
+    return it == multi_thread_counts.end() ? 0 : it->second;
 }
 
 CPULeaseAllocation::Lease::Lease(CPULeaseAllocationPtr && parent_, size_t slot_id_)
@@ -240,8 +259,8 @@ void CPULeaseAllocation::RequestChain::scheduled()
 
 CPULeaseAllocation::CPULeaseAllocation(SlotCount max_threads_, ResourceLink master_link_, ResourceLink worker_link_, CPULeaseSettings settings_, SlotCount initial_max_slots_)
     : max_threads(max_threads_)
-    , multi_thread_counter(max_threads > 1)
     , settings(std::move(settings_))
+    , multi_thread_counter(max_threads > 1, settings.workload)
     , parking_supported(master_link_ && worker_link_ && master_link_ == worker_link_)
     , log(getLogger("CPULeaseAllocation"))
     , threads(max_threads)

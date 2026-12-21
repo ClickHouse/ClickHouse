@@ -312,7 +312,7 @@ TEST(SchedulerCPULeaseAllocation, UnparkAfterShutdown)
 }
 
 /// The fair share of CPU slots that chooses an automatic `max_threads` counts the live allocations with more than one
-/// thread (see `getEffectiveMaxThreads`). A lazy allocation counts from its start, by the threads it may use.
+/// thread of the same workload (see `getEffectiveMaxThreads`). A lazy allocation counts from its start, by the threads it may use.
 TEST(SchedulerCPULeaseAllocation, MultiThreadCount)
 {
     TimeSharedScheduler scheduler;
@@ -325,21 +325,33 @@ TEST(SchedulerCPULeaseAllocation, MultiThreadCount)
 
     ResourceLink link;
     link.queue = queue.get();
-    const size_t initial = CPULeaseAllocation::getMultiThreadCount();
+    const String a = "gtest_mtc_a";
+    const String b = "gtest_mtc_b";
+    const size_t initial_a = CPULeaseAllocation::getMultiThreadCount(a);
+    const size_t initial_b = CPULeaseAllocation::getMultiThreadCount(b);
+    auto settings_of = [](const String & workload)
+    {
+        CPULeaseSettings settings;
+        settings.workload = workload;
+        return settings;
+    };
 
-    auto one_thread = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 1, link, link);
-    EXPECT_EQ(CPULeaseAllocation::getMultiThreadCount(), initial);
+    auto one_thread = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 1, link, link, settings_of(a));
+    EXPECT_EQ(CPULeaseAllocation::getMultiThreadCount(a), initial_a);
 
-    auto two_threads = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, link, link);
-    EXPECT_EQ(CPULeaseAllocation::getMultiThreadCount(), initial + 1);
+    auto two_threads = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 2, link, link, settings_of(a));
+    EXPECT_EQ(CPULeaseAllocation::getMultiThreadCount(a), initial_a + 1);
+    EXPECT_EQ(CPULeaseAllocation::getMultiThreadCount(b), initial_b);
 
-    auto lazy = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 4, link, link, CPULeaseSettings{}, /*initial_max_slots_=*/ 1);
-    EXPECT_EQ(CPULeaseAllocation::getMultiThreadCount(), initial + 2);
+    auto lazy = std::make_shared<CPULeaseAllocation>(/*max_threads=*/ 4, link, link, settings_of(b), /*initial_max_slots_=*/ 1);
+    EXPECT_EQ(CPULeaseAllocation::getMultiThreadCount(b), initial_b + 1);
+    EXPECT_EQ(CPULeaseAllocation::getMultiThreadCount(a), initial_a + 1);
 
     two_threads.reset();
-    EXPECT_EQ(CPULeaseAllocation::getMultiThreadCount(), initial + 1);
+    EXPECT_EQ(CPULeaseAllocation::getMultiThreadCount(a), initial_a);
     lazy.reset();
     one_thread.reset();
-    EXPECT_EQ(CPULeaseAllocation::getMultiThreadCount(), initial);
+    EXPECT_EQ(CPULeaseAllocation::getMultiThreadCount(a), initial_a);
+    EXPECT_EQ(CPULeaseAllocation::getMultiThreadCount(b), initial_b);
     scheduler.stop();
 }
