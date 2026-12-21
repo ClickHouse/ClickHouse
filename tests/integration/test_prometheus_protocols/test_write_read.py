@@ -385,6 +385,85 @@ def test_remote_write_invalid_utf8():
     )
 
 
+def test_remote_write_zstd_label_longer_than_buffer():
+    """A label value longer than the server's buffer (1 MiB) is read across several zstd buffers.
+    It must be stored verbatim, not truncated at the first buffer."""
+    long_value = "x" * 2500000
+    write_request = convert_time_series_to_protobuf(
+        [({"__name__": "split_label", "job": long_value}, {1724117000: 1.0})]
+    )
+    response = get_response_to_remote_write(
+        node.ip_address, 9093, "/write", write_request, content_encoding="zstd"
+    )
+    assert response.status_code == requests.codes.no_content, response.text
+    assert (
+        node.query(
+            "SELECT tags['job'] = repeat('x', 2500000) FROM timeSeriesTags(prometheus) "
+            "WHERE metric_name = 'split_label'"
+        )
+        == "1\n"
+    )
+    assert (
+        node.query(
+            "SELECT count() FROM timeSeriesData(prometheus) WHERE id IN "
+            "(SELECT id FROM timeSeriesTags(prometheus) WHERE metric_name = 'split_label')"
+        )
+        == "1\n"
+    )
+
+
+def _varint(value):
+    out = bytearray()
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        if value:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            return bytes(out)
+
+
+def _length_delimited(field, payload):
+    return _varint((field << 3) | 2) + _varint(len(payload)) + payload
+
+
+def _sample(timestamp_ms, value):
+    return _varint((1 << 3) | 1) + struct.pack("<d", value) + _varint((2 << 3) | 0) + _varint(timestamp_ms)
+
+
+def test_remote_write_child_longer_than_series():
+    """A label claiming more bytes than its enclosing series holds must be rejected, and no series
+    of the request is written, even though valid series follow it in the body."""
+    good_label = _length_delimited(1, b"__name__") + _length_delimited(2, b"child_longer_than_series")
+    # The label field declares 50 bytes more than the label that follows it.
+    lying_label = _varint((1 << 3) | 2) + _varint(len(good_label) + 50) + good_label
+    lying_series = lying_label + _length_delimited(2, _sample(1724117000000, 1.0))
+    follower = _length_delimited(
+        1, _length_delimited(1, b"__name__") + _length_delimited(2, b"child_longer_follower")
+    ) + _length_delimited(2, _sample(1724117000000, 2.0))
+    serialized = _length_delimited(1, lying_series) + _length_delimited(1, follower)
+    response = requests.post(
+        f"http://{node.ip_address}:9093/write",
+        data=compress_remote_write_request(serialized, "snappy"),
+        headers={
+            "Content-Encoding": "snappy",
+            "Content-Type": "application/x-protobuf",
+            "User-Agent": requests.utils.default_user_agent(),
+            "X-Prometheus-Remote-Write-Version": "0.1.0",
+        },
+    )
+    assert response.status_code == requests.codes.bad_request, response.text
+    assert "Cannot parse WriteRequest" in response.text
+    assert (
+        node.query(
+            "SELECT count() FROM timeSeriesTags(prometheus) "
+            "WHERE metric_name IN ('child_longer_than_series', 'child_longer_follower')"
+        )
+        == "0\n"
+    )
+
+
 def test_remote_read_undecodable_body():
     response = requests.get(
         f"http://{node.ip_address}:9093/read_auth_ok",
