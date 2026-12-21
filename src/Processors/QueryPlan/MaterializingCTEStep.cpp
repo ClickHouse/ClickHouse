@@ -107,6 +107,21 @@ QueryPipelineBuilderPtr MaterializingCTEsStep::updatePipeline(QueryPipelineBuild
     return main_pipeline;
 }
 
+MaterializedCTEClaim::MaterializedCTEClaim(MaterializedCTEPtr cte_)
+    : cte(std::move(cte_))
+    , is_taken(!cte->is_materialization_planned.exchange(true))
+{
+}
+
+MaterializedCTEClaim::~MaterializedCTEClaim()
+{
+    if (!is_taken || cte->isBuilt())
+        return;
+
+    cte->is_plan_optimized.store(false);
+    cte->is_materialization_planned.store(false);
+}
+
 DelayedMaterializingCTEsStep::DelayedMaterializingCTEsStep(
     SharedHeader input_header,
     VectorWithMemoryTracking<MaterializedCTEPtr> ctes_
@@ -164,7 +179,9 @@ VectorWithMemoryTracking<DelayedMaterializingCTEsStep::ClaimedCTE> DelayedMateri
         if (!materialized_cte->plan)
             continue;
 
-        if (materialized_cte->is_materialization_planned.exchange(true))
+        /// Allocated before the constructor takes the claim, so a failed allocation cannot leave it taken.
+        auto claim = std::make_shared<MaterializedCTEClaim>(materialized_cte);
+        if (!claim->is_taken)
             continue;
 
         /// The plan was already optimized in the first traversal of
@@ -178,7 +195,7 @@ VectorWithMemoryTracking<DelayedMaterializingCTEsStep::ClaimedCTE> DelayedMateri
         /// attaches the plan also becomes the CTE's owner: the plan holds
         /// only a weak back-reference (`MaterializingCTEStep`), and CTEs
         /// claimed elsewhere must stay out of this list.
-        claimed.push_back({materialized_cte, std::move(materialized_cte->plan)});
+        claimed.push_back({materialized_cte, std::move(materialized_cte->plan), std::move(claim)});
     }
     return claimed;
 }

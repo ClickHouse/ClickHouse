@@ -32,12 +32,14 @@ void addPlansForMaterializingCTEs(
     VectorWithMemoryTracking<MaterializedCTEPtr> ctes;
     ctes.reserve(claimed_ctes.size());
 
-    for (auto & [cte, plan] : claimed_ctes)
+    for (auto & [cte, plan, claim] : claimed_ctes)
     {
         input_headers.push_back(plan->getCurrentHeader());
         node.children.push_back(plan->getRootNode());
         auto [add_nodes, add_resources] = QueryPlan::detachNodesAndResources(std::move(*plan));
         nodes.splice(nodes.end(), std::move(add_nodes));
+        /// The claim lives as long as the plan, then the pipeline, that writes the CTE.
+        add_resources.custom_resources.push_back(std::move(claim));
         root_plan.addResources(std::move(add_resources));
         ctes.push_back(std::move(cte));
     }

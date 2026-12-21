@@ -83,6 +83,7 @@ struct MaterializedCTE
     /// Query Plan for the CTE
     std::unique_ptr<QueryPlan> plan = {};
     /// If true, query plan is built for the CTE (i.e. the table is being populated, but is not ready for reads yet).
+    /// Reset by `MaterializedCTEClaim` when the claimed plan is dropped before the CTE is built.
     std::atomic_bool is_materialization_planned{false};
     /// If true, the CTE's pre-built plan has already been passed through
     /// `QueryPlan::optimize`. Multiple `DelayedMaterializingCTEsStep`
@@ -92,7 +93,8 @@ struct MaterializedCTE
     /// `DelayedMaterializingCTEsStep::optimizePlans` skip redundant
     /// optimize calls in pass 1 of `resolveMaterializingCTEs`. Logically
     /// parallel to `is_materialization_planned`, but for the optimize
-    /// stage rather than the claim/move stage.
+    /// stage rather than the claim/move stage. Reset together with
+    /// `is_materialization_planned` by `MaterializedCTEClaim`.
     std::atomic_bool is_plan_optimized{false};
     /// True once `MaterializingCTETransform::generate` has finished writing
     /// to `storage` and called `MemorySink::onFinish`. Set with
