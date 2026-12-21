@@ -964,7 +964,13 @@ static void splitAndModifyMutationCommands(
     {
         NameSet mutated_columns;
         NameSet dropped_columns;
-        NameSet extra_columns_for_indices_and_projections;
+        NameSet extra_columns_for_rebuild;
+        auto addColumnIfMissingInPart = [&](const String & column)
+        {
+            auto column_in_storage = getColumnNameInStorage(column);
+            if (column_in_storage && !part_columns.has(*column_in_storage))
+                extra_columns_for_rebuild.emplace(*column_in_storage);
+        };
 
         if (clears_block_columns)
         {
@@ -1049,13 +1055,8 @@ static void splitAndModifyMutationCommands(
                     {
                         if (index.name == command.index_name)
                         {
-                            auto required_columns = index.expression->getRequiredColumns();
-                            for (const auto & column : required_columns)
-                            {
-                                auto column_in_storage = getColumnNameInStorage(column);
-                                if (column_in_storage && !part_columns.has(*column_in_storage))
-                                    extra_columns_for_indices_and_projections.emplace(*column_in_storage);
-                            }
+                            for (const auto & column : index.expression->getRequiredColumns())
+                                addColumnIfMissingInPart(column);
                             break;
                         }
                     }
@@ -1079,9 +1080,7 @@ static void splitAndModifyMutationCommands(
                                 if (projection.with_block_offset && column == BlockOffsetColumn::name)
                                     continue;
 
-                                auto column_in_storage = getColumnNameInStorage(column);
-                                if (column_in_storage && !part_columns.has(*column_in_storage))
-                                    extra_columns_for_indices_and_projections.emplace(*column_in_storage);
+                                addColumnIfMissingInPart(column);
                             }
                             break;
                         }
@@ -1182,15 +1181,10 @@ static void splitAndModifyMutationCommands(
 
         /// Packed parts rebuild the primary index, the partition min-max index and stored indices/projections,
         /// and must read absent dependencies.
-        for (const auto & key_columns : {metadata_snapshot->getColumnsRequiredForPrimaryKey(), metadata_snapshot->getColumnsRequiredForPartitionKey()})
-        {
-            for (const auto & column : key_columns)
-            {
-                auto column_in_storage = getColumnNameInStorage(column);
-                if (column_in_storage && !part_columns.has(*column_in_storage))
-                    extra_columns_for_indices_and_projections.emplace(*column_in_storage);
-            }
-        }
+        for (const auto & column : metadata_snapshot->getColumnsRequiredForPrimaryKey())
+            addColumnIfMissingInPart(column);
+        for (const auto & column : metadata_snapshot->getColumnsRequiredForPartitionKey())
+            addColumnIfMissingInPart(column);
 
         NameSet indices_being_dropped;
         for (const auto & command : commands)
@@ -1205,11 +1199,7 @@ static void splitAndModifyMutationCommands(
                 continue;
 
             for (const auto & column : index.expression->getRequiredColumns())
-            {
-                auto column_in_storage = getColumnNameInStorage(column);
-                if (column_in_storage && !part_columns.has(*column_in_storage))
-                    extra_columns_for_indices_and_projections.emplace(*column_in_storage);
-            }
+                addColumnIfMissingInPart(column);
         }
 
         NameSet projections_being_dropped;
@@ -1235,9 +1225,7 @@ static void splitAndModifyMutationCommands(
                 if (projection.with_block_offset && column == BlockOffsetColumn::name)
                     continue;
 
-                auto column_in_storage = getColumnNameInStorage(column);
-                if (column_in_storage && !part_columns.has(*column_in_storage))
-                    extra_columns_for_indices_and_projections.emplace(*column_in_storage);
+                addColumnIfMissingInPart(column);
             }
         }
 
@@ -1301,7 +1289,7 @@ static void splitAndModifyMutationCommands(
             }
         }
 
-        for (const auto & column_name : extra_columns_for_indices_and_projections)
+        for (const auto & column_name : extra_columns_for_rebuild)
         {
             if (mutated_columns.contains(column_name))
                 continue;
