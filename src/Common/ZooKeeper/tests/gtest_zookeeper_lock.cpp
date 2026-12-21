@@ -30,23 +30,6 @@ zkutil::ZooKeeperPtr makeTestKeeperClient()
 
 #ifdef DEBUG_OR_SANITIZER_BUILD
 
-TEST(ZooKeeperLockDeathTest, ForeignOwnerIsFatalEvenWhenLostIsTolerated)
-{
-    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
-
-    /// A foreign owner is a bug regardless of `throw_if_lost`: the caller only tolerates the node
-    /// being gone, not somebody else holding the lock it believes it holds.
-    auto zookeeper = makeTestKeeperClient();
-    auto lock = zkutil::createSimpleZooKeeperLock(zookeeper, "/zk_lock_foreign_tolerant", "lock", "msg", /*throw_if_lost=*/false);
-    ASSERT_TRUE(lock->tryLock());
-
-    EXPECT_DEATH(lock->unlock(), "Lock is lost, it has another owner");
-
-    /// Only the forked child died, so this process still believes it holds the lock and
-    /// `~ZooKeeperLock` would reach the same branch. Expire the session so `unlock` early-returns.
-    zookeeper->finalize("test finished");
-}
-
 TEST(ZooKeeperLockDeathTest, ForeignOwnerIsFatalForTheDefaultStrictCaller)
 {
     ::testing::FLAGS_gtest_death_test_style = "threadsafe";
@@ -72,6 +55,17 @@ TEST(ZooKeeperLockTest, MissingNodeIsToleratedWhenLostIsTolerated)
     ASSERT_TRUE(lock->tryLock());
 
     zookeeper->remove(lock->getLockPath(), -1);
+
+    EXPECT_NO_THROW(lock->unlock());
+}
+
+TEST(ZooKeeperLockTest, ForeignOwnerIsToleratedWhenLostIsTolerated)
+{
+    /// A caller that tolerates a lost lock may have its node removed and re-created by another
+    /// session, as a leader election that steals locks does, so a foreign owner is only logged.
+    auto zookeeper = makeTestKeeperClient();
+    auto lock = zkutil::createSimpleZooKeeperLock(zookeeper, "/zk_lock_foreign_tolerant", "lock", "msg", /*throw_if_lost=*/false);
+    ASSERT_TRUE(lock->tryLock());
 
     EXPECT_NO_THROW(lock->unlock());
 }
