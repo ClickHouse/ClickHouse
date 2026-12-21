@@ -256,7 +256,9 @@ private:
 
     std::shared_ptr<IBackupCoordination> coordination;
 
-    /// Shared: what this guards is written while the backup is opened and only read afterwards.
+    /// Shared: the file maps it guards are filled in `open` and only read afterwards, so lookups take it shared.
+    /// Code that takes it after `open` to write takes it exclusively, as in `getBaseBackup`, `writeFilePack`,
+    /// `finalizeWriting`, `setIsCorrupted` and `close`.
     mutable SharedMutex mutex;
 
     using SizeAndChecksum = std::pair<UInt64, UInt128>;
