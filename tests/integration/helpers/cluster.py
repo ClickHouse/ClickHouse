@@ -482,6 +482,24 @@ def subprocess_check_call(
     return run_and_check(args, detach=detach, nothrow=nothrow, **kwargs)
 
 
+# dockerd fails a `stop` or `kill` with one of these when the container has not exited 10 s after
+# its SIGKILL; the signal was delivered.
+DOCKER_EXIT_TIMEOUT_ERRORS = (
+    "is zombie and can not be killed",
+    "tried to kill container, but did not receive an exit event",
+)
+
+
+def run_compose_stop_or_kill(args) -> None:
+    # The caller waits with `wait_integration_nodes_stopped`, which decides whether such a container stopped.
+    try:
+        subprocess_check_call(args)
+    except Exception as e:
+        if not any(error in str(e) for error in DOCKER_EXIT_TIMEOUT_ERRORS):
+            raise
+        logging.warning("A container has not exited yet, waiting for it: %s", e)
+
+
 def get_docker_compose_path():
     return LOCAL_DOCKER_COMPOSE_DIR
 
@@ -5622,7 +5640,7 @@ class ClickHouseCluster:
     def stop_zookeeper_nodes(self, zk_nodes):
         for n in zk_nodes:
             logging.info("Stopping zookeeper node: %s", n)
-            subprocess_check_call(self.base_zookeeper_cmd + ["stop", n])
+            run_compose_stop_or_kill(self.base_zookeeper_cmd + ["stop", n])
         self.wait_integration_nodes_stopped(zk_nodes)
 
     def process_integration_nodes(self, integration: str, nodes: list, action: str):
@@ -5631,9 +5649,11 @@ class ClickHouseCluster:
         # the same project race on shared project state and can silently drop a node's
         # action. compose parallelizes the services internally.
         logging.info("%sing %s nodes: %s", action.capitalize(), integration, nodes)
-        subprocess_check_call(base_cmd + [action] + list(nodes))
         if action in ("stop", "kill"):
+            run_compose_stop_or_kill(base_cmd + [action] + list(nodes))
             self.wait_integration_nodes_stopped(nodes)
+        else:
+            subprocess_check_call(base_cmd + [action] + list(nodes))
         logging.info("%sed %s nodes: %s", action.capitalize(), integration, nodes)
 
     # Faster than waiting for clean stop
