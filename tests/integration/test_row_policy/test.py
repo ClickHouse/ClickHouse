@@ -965,7 +965,4 @@ def test_unparsable_filter():
         )
         assert "unparsable_filter_secret" not in error
 
-    # an alter of the table does not quote the filter either
-    node.query("ALTER TABLE mydb.filtered_table1 ADD COLUMN probe UInt8")
-    node.query("ALTER TABLE mydb.filtered_table1 DROP COLUMN probe")
     assert not node.contains_in_log("unparsable_filter_secret")

@@ -6,11 +6,8 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
-#include <optional>
 #include <type_traits>
 #include <unordered_map>
-#include <Common/LoggingFormatStringHelpers.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -79,13 +76,6 @@ enum class FilterResult
 
 [[nodiscard]] FilterResult getFilterResult(const ColumnWithTypeAndName & column);
 
-/// True if the subtree can produce totals, also through a remote server, the query result cache or a nested plan.
-[[nodiscard]] bool canProduceTotals(QueryPlan::Node & root);
-
-/// The reason `make_distributed_plan` cannot distribute the plan, or nullopt.
-[[nodiscard]] std::optional<PreformattedMessage>
-getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings);
-
 [[nodiscard]] bool dagContainsNonReadySet(const ActionsDAG & dag);
 
 [[nodiscard]] bool dagContainsNonDeterministicFunction(const ActionsDAG & dag);
@@ -104,7 +94,7 @@ getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimiza
 [[nodiscard]] bool canHoistGatherThroughStep(const IQueryPlanStep & step);
 
 /// Columns of each node's output that are a constant there, or below it where a filter pushed down from above can read them.
-using ConstantColumns = UnorderedMapWithMemoryTracking<const QueryPlan::Node *, NameSet>;
+using ConstantColumns = std::unordered_map<const QueryPlan::Node *, NameSet>;
 
 [[nodiscard]] ConstantColumns collectConstantColumns(const QueryPlan::Node & root);
 
@@ -120,20 +110,6 @@ using ConstantColumns = UnorderedMapWithMemoryTracking<const QueryPlan::Node *, 
     ActionsDAG pre_actions_dag,
     const ActionsDAG & filter_dag,
     const String & filter_column_name);
-
-/// Whether the side of a join is a `Join` or key-value storage that the join looks rows up in. Such a storage
-/// is validated against the kind and strictness of the join when the join is built.
-[[nodiscard]] bool isPreparedJoinStorage(const QueryPlan::Node & side_node);
-
-/// Whether no two rows that `node` outputs agree on all of `columns`; with no columns, whether it outputs at most one row.
-/// Once no columns are left, the walk stops at a node of `at_most_one_row`, whose answer it holds.
-[[nodiscard]] bool isUniqueByColumns(
-    const QueryPlan::Node & node, NameSet columns,
-    const UnorderedMapWithMemoryTracking<const QueryPlan::Node *, bool> * at_most_one_row = nullptr);
-
-/// Whether a row of the other side matches at most one row of `side`, whose input is `side_node`: the key
-/// equalities of the join determine columns that this input is unique by.
-[[nodiscard]] bool matchesAtMostOneRow(const JoinStepLogical & join, const QueryPlan::Node & side_node, JoinTableSide side);
 
 /// move `node` below the `ExpressionStep`s that only pass the sort keys through and rename the keys to the inputs,
 /// false if a step computes a key, has `arrayJoin` or depends on the number of evaluated rows

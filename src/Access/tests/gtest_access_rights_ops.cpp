@@ -608,12 +608,12 @@ TEST(AccessRights, FilterDoesNotMutate)
 
     /// A parameter that is absent from the tree: "URL" shares no first character with
     /// "S3", so the lookup misses and a mutating find-or-create would insert nodes.
-    (void)root.getFilters("URL");
+    root.getFilters("URL");
     ASSERT_EQ(root, before);
     ASSERT_EQ(root.dumpNodes(), nodes_before);
 
     /// A parameter that is present must likewise leave the tree untouched.
-    (void)root.getFilters("S3");
+    root.getFilters("S3");
     ASSERT_EQ(root, before);
     ASSERT_EQ(root.dumpNodes(), nodes_before);
 }
@@ -629,166 +629,9 @@ TEST(AccessRights, FilterDoesNotMutateOnPrefixSplit)
     /// "SQLITE" shares its first character with the existing "S3" node but mismatches
     /// after it, so a mutating find-or-create would rename "S3" in place and splice it
     /// into a new "S" parent. Both are real source names.
-    (void)root.getFilters("SQLITE");
+    root.getFilters("SQLITE");
     ASSERT_EQ(root, before);
     ASSERT_EQ(root.dumpNodes(), nodes_before);
-}
-
-TEST(AccessRights, RevokeFilter)
-{
-    AccessRights root;
-    root.grant(AccessType::READ, "S3", "s3://foo/.*");
-    root.grant(AccessType::READ, "S3", "s3://bar/.*");
-
-    // Revoke exact filter leaves the rest
-    root.revoke(AccessType::READ, "S3", "s3://foo/.*");
-    auto filters = root.getFilters("S3");
-    ASSERT_EQ(filters.size(), 1);
-    ASSERT_EQ(filters[0].path, "s3://bar/.*");
-
-    // Revoke non-existent filter while another filter is granted throws
-    const AccessRights before = root;
-    ASSERT_THROW(root.revoke(AccessType::READ, "S3", "s3://baz/.*"), Exception);
-    ASSERT_EQ(root, before);
-
-    // Revoke non-existent filter of flags not granted with any filter does nothing
-    root.revoke(AccessType::WRITE, "S3", "s3://baz/.*");
-    ASSERT_EQ(root, before);
-
-    // Revoke the remaining filter leaves the tree empty
-    root.revoke(AccessType::READ, "S3", "s3://bar/.*");
-    ASSERT_TRUE(root.isEmpty());
-
-    // Revoke non-existent filter without other filters does nothing
-    root.revoke(AccessType::READ, "S3", "s3://baz/.*");
-    ASSERT_TRUE(root.isEmpty());
-
-    // Revoke flags granted only with other filters throws
-    root.grant(AccessType::READ, "S3", "s3://foo/.*");
-    root.grant(AccessType::WRITE, "S3", "s3://bar/.*");
-    ASSERT_THROW(root.revoke(AccessType::READ | AccessType::WRITE, "S3", "s3://foo/.*"), Exception);
-
-    // Revoke a prefix of a granted filter throws
-    root = {};
-    root.grant(AccessType::READ, "S3", "s3://foo/.*bar");
-    ASSERT_THROW(root.revoke(AccessType::READ, "S3", "s3://foo/.*"), Exception);
-    root = {};
-
-    // Revoke without filter removes whole subtree
-    root.grant(AccessType::READ, "S3", "s3://foo/.*");
-    root.grant(AccessType::READ, "S3", "s3://bar/.*");
-    root.revoke(AccessRightsElement{AccessType::READ, "S3"});
-    ASSERT_TRUE(root.isEmpty());
-
-    // Revoke one of multiple overlapping filters leaves the others intact
-    root.grant(AccessType::READ, "S3", "s3://foo/.*");
-    root.grant(AccessType::READ, "S3", "s3://foo/.*bar");
-    root.revoke(AccessType::READ, "S3", "s3://foo/.*");
-    filters = root.getFilters("S3");
-    ASSERT_EQ(filters.size(), 1);
-    ASSERT_EQ(filters[0].path, "s3://foo/.*bar");
-
-    // Revoke a filter with the grant option
-    root = {};
-    root.grantWithGrantOption(AccessType::READ, "S3", "s3://foo/.*");
-    root.revoke(AccessType::READ, "S3", "s3://foo/.*");
-    ASSERT_TRUE(root.isEmpty());
-}
-
-TEST(AccessRights, RevokeFilterUnderUnfilteredGrant)
-{
-    AccessRights root;
-
-    // Revoke filter from global grant throws
-    root.grant(AccessType::READ, "S3");
-    const AccessRights before = root;
-    ASSERT_THROW(root.revoke(AccessType::READ, "S3", "s3://foo/.*"), Exception);
-    ASSERT_EQ(root, before);
-
-    // Revoke filter from global parent grant throws
-    root = {};
-    root.grant(AccessType::READ);
-    ASSERT_THROW(root.revoke(AccessType::READ, "S3", "s3://foo/.*"), Exception);
-
-    // Revoke filter from global grants children throws
-    root = {};
-    root.grant(AccessType::READ, "S3");
-    auto read_write = AccessRightsElement{AccessType::READ|AccessType::WRITE, "S3"};
-    read_write.filter = "s3://foo/.*";
-    root.grant(read_write);
-    ASSERT_THROW(root.revoke(read_write), Exception);
-
-    // Revoke filter from sibling grant leaves the other grants intact
-    root = {};
-    root.grant(AccessType::WRITE, "S3");
-    root.grant(AccessType::READ, "S3", "s3://foo/.*");
-    root.revoke(AccessType::READ, "S3", "s3://foo/.*");
-    ASSERT_TRUE(root.getFilters("S3").empty());
-    ASSERT_TRUE(root.isGranted(AccessType::WRITE, "S3"));
-
-    // Revoke filter from unrelated grant leaves the other grants intact
-    root = {};
-    root.grant(AccessType::READ, "SQLITE");
-    root.grant(AccessType::READ, "S3", "s3://foo/.*");
-    root.revoke(AccessType::READ, "S3", "s3://foo/.*");
-    ASSERT_TRUE(root.getFilters("S3").empty());
-    ASSERT_TRUE(root.isGranted(AccessType::READ, "SQLITE"));
-
-    // Revoke filter from partially revoked grant leaves the other grants intact
-    root = {};
-    root.grant(AccessType::READ);
-    root.revoke(AccessType::READ, "S3");
-    const AccessRights with_partial_revoke = root;
-    root.revoke(AccessType::READ, "S3", "s3://foo/.*");
-    ASSERT_EQ(root, with_partial_revoke);
-}
-
-TEST(AccessRights, RevokeFilterGrantOption)
-{
-    AccessRights root;
-
-    // Revoke grant option from a specific filter
-    root.grantWithGrantOption(AccessType::READ, "S3", "s3://foo/.*");
-    root.grantWithGrantOption(AccessType::READ, "S3", "s3://bar/.*");
-    root.revokeGrantOption(AccessType::READ, "S3", "s3://foo/.*");
-    ASSERT_EQ(root.getFilters("S3").size(), 2);
-    auto grantable = root.getGrantableRights().getFilters("S3");
-    ASSERT_EQ(grantable.size(), 1);
-    ASSERT_EQ(grantable[0].path, "s3://bar/.*");
-
-    // Revoke grant option from a filter when there is also a global grant
-    root = {};
-    root.grant(AccessType::READ, "S3");
-    root.grantWithGrantOption(AccessType::READ, "S3", "s3://foo/.*");
-    root.revokeGrantOption(AccessType::READ, "S3", "s3://foo/.*");
-    ASSERT_TRUE(root.isGranted(AccessType::READ, "S3"));
-    ASSERT_TRUE(root.getGrantableRights().isEmpty());
-
-    // Partial revoke of filtered grant option is not allowed
-    root = {};
-    root.grantWithGrantOption(AccessType::READ, "S3");
-    ASSERT_THROW(root.revokeGrantOption(AccessType::READ, "S3", "s3://foo/.*"), Exception);
-
-    // Revoke grant option of a filter without it while another filter has it throws
-    root = {};
-    root.grantWithGrantOption(AccessType::READ, "S3", "s3://foo/.*");
-    root.grant(AccessType::READ, "S3", "s3://bar/.*");
-    ASSERT_THROW(root.revokeGrantOption(AccessType::READ, "S3", "s3://bar/.*"), Exception);
-}
-
-TEST(AccessRights, ElementWithNotGrantableFlags)
-{
-    AccessRights root;
-
-    // Grant on a table doesn't grant source filters
-    root.grant(AccessRightsElement{AccessType::ALL, "db", "tbl"});
-    ASSERT_FALSE(root.isGranted(AccessType::READ, "db", "tbl"));
-
-    // Revoke on a table doesn't produce partial revokes of source filters
-    root = {};
-    root.grantWithGrantOption(AccessType::ALL);
-    root.revoke(AccessRightsElement{AccessType::ALL, "db", "tbl"});
-    ASSERT_EQ(root.getGrantableRights(), root);
 }
 
 TEST(AccessRights, RevokeWithParameters)
@@ -827,7 +670,7 @@ TEST(AccessRights, RevokeWithParametersWithGrantOption)
     ASSERT_EQ(root.toString(), "GRANT SELECT, INTROSPECTION ON *.* WITH GRANT OPTION, GRANT CREATE USER ON * WITH GRANT OPTION, REVOKE CREATE USER ON system*");
 }
 
-TEST(AccessRights, PartialRevokeWithGrantOption)
+TEST(AccessRights, ParialRevokeWithGrantOption)
 {
     AccessRights root;
     root.grant(AccessType::SELECT);
@@ -1562,41 +1405,4 @@ TEST(AccessRightsElementsSerialization, PreciseAvoidsBackwardCompatibleWidening)
     AccessRightsElements deny_all;
     ASSERT_EQ(deny_all.toStringPrecise(), "USAGE ON *.*");
     ASSERT_NE(deny_all.toStringPrecise(), read_file.toStringPrecise());
-}
-
-TEST(AccessRights, OperationsOnDeepTrees)
-{
-    /// Each column name is a prefix of the next one, so the tree is as deep as the longest name.
-    Strings all_columns;
-    Strings even_columns;
-    for (size_t i = 1; i <= 32; ++i)
-    {
-        all_columns.push_back(String(i, 'a'));
-        if (i % 2 == 0)
-            even_columns.push_back(all_columns.back());
-    }
-
-    AccessRights lhs;
-    lhs.grant(AccessType::SELECT, "db", "tb", all_columns);
-    AccessRights rhs;
-    rhs.grant(AccessType::SELECT, "db", "tb", even_columns);
-    rhs.grant(AccessType::INSERT, "db", "tb", all_columns);
-
-    AccessRights union_rights = lhs;
-    union_rights.makeUnion(rhs);
-    AccessRights intersection = lhs;
-    intersection.makeIntersection(rhs);
-    AccessRights difference = lhs;
-    difference.makeDifference(rhs);
-
-    for (size_t i = 1; i <= 32; ++i)
-    {
-        String column(i, 'a');
-        ASSERT_TRUE(union_rights.isGranted(AccessType::SELECT, "db", "tb", column));
-        ASSERT_TRUE(union_rights.isGranted(AccessType::INSERT, "db", "tb", column));
-        ASSERT_EQ(intersection.isGranted(AccessType::SELECT, "db", "tb", column), i % 2 == 0);
-        ASSERT_FALSE(intersection.isGranted(AccessType::INSERT, "db", "tb", column));
-        ASSERT_EQ(difference.isGranted(AccessType::SELECT, "db", "tb", column), i % 2 == 1);
-        ASSERT_FALSE(difference.isGranted(AccessType::INSERT, "db", "tb", column));
-    }
 }

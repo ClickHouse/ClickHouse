@@ -182,9 +182,13 @@ bool SplitByNonAlphaTokenizer::nextInStringLike(const char * data, size_t length
         }
         else
         {
-            /// One byte at a time, as `separator_chars` splits stored values: an invalid UTF-8 sequence can hold a separator or a wildcard.
-            token += data[pos];
-            ++pos;
+            const size_t sz = UTF8::seqLength(static_cast<UInt8>(data[pos]));
+            /// The sequence length is determined by the first character, but we should always check it does not go beyond the buffer length.
+            for (size_t j = 0; j < sz && pos < length; ++j)
+            {
+                token += data[pos];
+                ++pos;
+            }
             escaped = false;
         }
     }
@@ -258,16 +262,6 @@ SplitByStringTokenizer::SplitByStringTokenizer(const std::vector<String> & separ
     }
 
     all_separators_single_byte = std::ranges::all_of(separators, [](const auto & separator) { return separator.size() == 1; });
-
-    if (!all_separators_single_byte && std::ranges::all_of(separators, [](const auto & separator) { return separator.size() <= sizeof(UInt64); }))
-    {
-        short_separators.reserve(separators.size());
-        for (const auto & separator : separators)
-            short_separators.push_back({
-                .bytes = unalignedLoadLittleEndian<UInt64>(separator.data(), separator.size()),
-                .mask = maskLowBits<UInt64>(static_cast<unsigned char>(8 * separator.size())),
-                .length = separator.size()});
-    }
 }
 
 bool SplitByStringTokenizer::nextInString(const char * data, size_t length, size_t & pos, size_t & token_start, size_t & token_length) const
@@ -542,11 +536,8 @@ void encodeTokenImpl(std::string_view key, std::string_view value, bool is_dupli
 
     char buf[10];
     const size_t num_bytes = writeVarUInt(packed, buf) - buf;
-    for (size_t i = num_bytes; i > 0;)
-    {
-        --i;
+    for (size_t i = num_bytes; i-- > 0;)
         appendToToken(out, static_cast<UInt8>(buf[i]));
-    }
 }
 
 }
@@ -779,8 +770,7 @@ void forEachTokenToBloomFilter(const ITokenizer & tokenizer, const char * data, 
         });
 }
 
-ColumnPtr tokenizeToArray(
-    const ITokenizer & tokenizer, const IColumn & input, size_t from, size_t rows, PaddedPODArray<UInt64> * element_token_offsets)
+ColumnPtr tokenizeToArray(const ITokenizer & tokenizer, const IColumn & input, size_t from, size_t rows)
 {
     chassert(from + rows <= input.size());
 
@@ -792,7 +782,7 @@ ColumnPtr tokenizeToArray(
     if (const auto * col_string = typeid_cast<const ColumnString *>(&input))
     {
         const auto & str_offsets = col_string->getOffsets();
-        tokens_data->getChars().reserve(str_offsets[static_cast<ssize_t>(from + rows) - 1] - str_offsets[static_cast<ssize_t>(from) - 1]);
+        tokens_data->getChars().reserve(str_offsets[from + rows - 1] - str_offsets[from - 1]);
     }
 
     auto tokenize = [&](std::string_view doc)
@@ -808,20 +798,16 @@ ColumnPtr tokenizeToArray(
     if (const auto * col_array = typeid_cast<const ColumnArray *>(&input))
     {
         const IColumn & data = col_array->getData();
-        IColumn::OffsetsView src_offsets = col_array->getOffsets();
+        const IColumn::Offsets & src_offsets = col_array->getOffsets();
         const bool data_is_nullable = isColumnNullableOrLowCardinalityNullable(data);
 
         for (size_t i = from; i < from + rows; ++i)
         {
-            for (size_t j = src_offsets[static_cast<ssize_t>(i) - 1]; j < src_offsets[i]; ++j)
+            for (size_t j = src_offsets[i - 1]; j < src_offsets[i]; ++j)
             {
                 if (data_is_nullable && data.isNullAt(j))
                     continue;
-
                 tokenize(data.getDataAt(j));
-
-                if (element_token_offsets)
-                    element_token_offsets->push_back(tokens_data->size());
             }
             tokens_offsets->getData().push_back(tokens_data->size());
         }

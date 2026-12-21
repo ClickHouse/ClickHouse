@@ -26,6 +26,7 @@ namespace DB
  *   > CacheStateGuard                 (makes growth atomic: `canFit` + `entryAdd`; decrements are lock-free, so
  *                                      `entrySub` is callable under KeyGuard, and `getSize(Lock)` is exact only
  *                                      with respect to concurrent growth - its sole difference from `getSizeApprox`)
+ *   > FileCacheQueryLimit::mutex      (`doTryReserve` calls `tryGetQueryContext` under the state lock)
  *   > CachePriorityGuard              (one per queue; taken by the priority itself, or by `EvictionCandidates`
  *                                      through `Iterator::getPriorityGuard`;
  *                                      SLRU: both sub-queues share one guard, entries move between them;
@@ -134,12 +135,11 @@ struct KeyGuard : private boost::noncopyable
 {
     struct Lock : public ProfiledExclusiveLock<std::mutex>
     {
-        using Base = ProfiledExclusiveLock<std::mutex>;
-        using Base::Base;
+        explicit Lock(std::mutex & mutex_)
+            : ProfiledExclusiveLock<std::mutex>(mutex_, ProfileEvents::FilesystemCacheLockKeyMicroseconds) {}
     };
 
-    Lock lock() TSA_NO_THREAD_SAFETY_ANALYSIS { return Lock(mutex, ProfileEvents::FilesystemCacheLockKeyMicroseconds); }
-    Lock tryLock() TSA_NO_THREAD_SAFETY_ANALYSIS { return Lock(mutex, ProfileEvents::FilesystemCacheLockKeyMicroseconds, std::try_to_lock); }
+    Lock lock() { return Lock(mutex); }
     std::mutex mutex;
 };
 

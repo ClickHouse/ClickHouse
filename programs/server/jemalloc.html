@@ -4,12 +4,8 @@
     <meta charset="UTF-8">
     <title>ClickHouse Jemalloc Stats</title>
     <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI1NCIgaGVpZ2h0PSI0OCIgdmlld0JveD0iMCAwIDExIDEwIj48c3R5bGU+LmJne2ZpbGw6IzAwMH0ub3tmaWxsOiNmZjB9PC9zdHlsZT48cmVjdCBjbGFzcz0iYmciIHg9IjAiIHk9IjAiIHdpZHRoPSIxMDAlIiBoZWlnaHQ9IjEwMCUiLz48cGF0aCBkPSJNMSwxIGgxIHY4IGgtMSB6IiBjbGFzcz0ibyIvPjxwYXRoIGQ9Ik0zLDEgaDEgdjggaC0xIHoiIGNsYXNzPSJvIi8+PHBhdGggZD0iTTUsMSBoMSB2OCBoLTEgeiIgY2xhc3M9Im8iLz48cGF0aCBkPSJNNywxIGgxIHY4IGgtMSB6IiBjbGFzcz0ibyIvPjxwYXRoIGQ9Ik05LDQuMjUgaDEgdjEuNSBoLTEgeiIgY2xhc3M9Im8iLz48L3N2Zz4">
-    <!-- When this page is served by ClickHouse, these CDN links are rewritten to embedded,
-         same-origin copies under "/js/" (see JemallocWebUIRequestHandler), so no third-party code
-         runs in the ClickHouse HTTP origin. The CDN links are kept here so the page still works
-         when opened as a local file (file://); the integrity hashes protect that case. -->
-    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/uplot@1.6.21/dist/uPlot.min.css" integrity="sha384-4MQaEqb46em5Tirg3on4yaYQ5ORcm1d+YcDWrD2pvuxCVbNm2R+QKKLRCTZKpuJj" crossorigin="anonymous">
-    <script src="https://cdn.jsdelivr.net/npm/uplot@1.6.21/dist/uPlot.iife.min.js" integrity="sha384-TwdJPnTsKP6pnvFZZKda0WJCXpjcHCa7MYHmjrYDu6rsEsb/UnFdoL0phS5ODqTA" crossorigin="anonymous"></script>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/uplot@1.6.21/dist/uPlot.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/uplot@1.6.21/dist/uPlot.iife.min.js"></script>
     <style>
         :root {
             --color: black;
@@ -539,20 +535,6 @@
         </div>
     </div>
     <script>
-        /// The Web UI (`play.html`) saves the login of an empty `user` field in the browser's password
-        /// manager under this placeholder name, and the browser offers a saved login to every page of the
-        /// server. So the `user` field reads as empty here as well while it holds the placeholder: `value`
-        /// is redefined on the element, as in `play.html`.
-        const IMPLICIT_USER_LOGIN = '(default)';
-        {
-            const user_elem = document.getElementById('user');
-            const text = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(user_elem), 'value');
-            Object.defineProperty(user_elem, 'value', {
-                get() { const user = text.get.call(this); return user === IMPLICIT_USER_LOGIN ? '' : user; },
-                set(user) { text.set.call(this, user); },
-            });
-        }
-
         const isKeeper = (window.JEMALLOC_CONFIG || {}).mode === 'keeper';
 
         if (isKeeper) {
@@ -590,7 +572,7 @@
         }
 
         /// Build a query URL with authentication and CORS parameters
-        function buildUrl(query, format = 'TabSeparated', params = {}) {
+        function buildUrl(query, format = 'TabSeparated') {
             let url = `${host}?default_format=${format}&enable_http_compression=1&query=${encodeURIComponent(query)}`;
             if (add_http_cors_header) {
                 url += '&add_http_cors_header=1';
@@ -600,12 +582,6 @@
             }
             if (password) {
                 url += `&password=${encodeURIComponent(password)}`;
-            }
-            for (const name of Object.keys(params)) {
-                /// The server reads a query parameter value in the escaped (`TabSeparated`) form.
-                const value = String(params[name]).replace(/[\\\n\t\r]/g,
-                    (c) => ({ '\\': '\\\\', '\n': '\\n', '\t': '\\t', '\r': '\\r' })[c]);
-                url += `&param_${encodeURIComponent(name)}=${encodeURIComponent(value)}`;
             }
             return url;
         }
@@ -1047,7 +1023,7 @@
             }
         }
 
-        function saveProfileOutput(resultDivId) {
+        function saveProfileOutput(resultDivId, filenamePrefix) {
             const resultDiv = document.getElementById(resultDivId);
             const pre = resultDiv ? resultDiv.querySelector('pre') : null;
             const text = getFullProfileText(resultDivId);
@@ -1072,7 +1048,7 @@
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
             a.href = url;
-            a.download = `${resultDiv.dataset.filenamePrefix}-${new Date().toISOString().replace(/[:.]/g, '-')}${extension}`;
+            a.download = `${filenamePrefix}-${new Date().toISOString().replace(/[:.]/g, '-')}${extension}`;
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
@@ -1161,7 +1137,7 @@
                         <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
                             ${visualizeButton}
                             <button class="btn btn-secondary" onclick="copyProfileOutput('${resultDivId}')" style="padding: 0.4rem 1rem; font-size: 0.85rem;">Copy All</button>
-                            <button class="btn btn-secondary" onclick="saveProfileOutput('${resultDivId}')" style="padding: 0.4rem 1rem; font-size: 0.85rem;">💾 Save</button>
+                            <button class="btn btn-secondary" onclick="saveProfileOutput('${resultDivId}', '${filenamePrefix}')" style="padding: 0.4rem 1rem; font-size: 0.85rem;">💾 Save</button>
                             <button class="btn btn-secondary" onclick="closeProfileOutput('${resultDivId}')" style="padding: 0.4rem 1rem; font-size: 0.85rem;">✕ Close</button>
                         </div>
                     </div>
@@ -1189,7 +1165,6 @@
             preElement.textContent = displayText || 'No profile data';
 
             resultDiv.dataset.allLines = JSON.stringify(lines);
-            resultDiv.dataset.filenamePrefix = filenamePrefix;
             if (hasMore) {
                 resultDiv.dataset.currentLine = initialLines.toString();
             }
@@ -2465,9 +2440,9 @@ SETTINGS jemalloc_enable_profiler = 1,
                 }
 
                 // Query to get min and max event_time_microseconds for JemallocSample events
-                const query = `SELECT toUnixTimestamp64Micro(min(event_time_microseconds)) AS min_time, toUnixTimestamp64Micro(max(event_time_microseconds)) AS max_time FROM system.trace_log WHERE query_id = {query_id:String} AND trace_type = 'JemallocSample'`;
+                const query = `SELECT toUnixTimestamp64Micro(min(event_time_microseconds)) AS min_time, toUnixTimestamp64Micro(max(event_time_microseconds)) AS max_time FROM system.trace_log WHERE query_id = '${queryId}' AND trace_type = 'JemallocSample'`;
 
-                const response = await fetch(buildUrl(query, 'TabSeparated', { query_id: queryId }), fetchOptions);
+                const response = await fetch(buildUrl(query), fetchOptions);
                 if (!response.ok) {
                     throw new Error(`HTTP ${response.status}: ${response.statusText}`);
                 }
@@ -2491,9 +2466,9 @@ SETTINGS jemalloc_enable_profiler = 1,
                 // Use Math.ceil to round up, ensuring we don't exceed maxPoints
                 const bucketSize = timeRange > BigInt(0) ? Math.max(1, Math.ceil(Number(timeRange) / maxPoints)) : 1;
 
-                const cumulativeQuery = `WITH per_bucket AS (SELECT intDiv(toUnixTimestamp64Micro(event_time_microseconds) - ${minTime}, ${bucketSize}) * ${bucketSize} + ${minTime} AS bucket_time, sum(size) AS bucket_sum FROM system.trace_log WHERE trace_type = 'JemallocSample' AND query_id = {query_id:String} GROUP BY bucket_time) SELECT bucket_time, sum(bucket_sum) OVER (ORDER BY bucket_time ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cumulative_size FROM per_bucket ORDER BY bucket_time`;
+                const cumulativeQuery = `WITH per_bucket AS (SELECT intDiv(toUnixTimestamp64Micro(event_time_microseconds) - ${minTime}, ${bucketSize}) * ${bucketSize} + ${minTime} AS bucket_time, sum(size) AS bucket_sum FROM system.trace_log WHERE trace_type = 'JemallocSample' AND query_id = '${queryId}' GROUP BY bucket_time) SELECT bucket_time, sum(bucket_sum) OVER (ORDER BY bucket_time ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cumulative_size FROM per_bucket ORDER BY bucket_time`;
 
-                const cumulativeResponse = await fetch(buildUrl(cumulativeQuery, 'TabSeparated', { query_id: queryId }), fetchOptions);
+                const cumulativeResponse = await fetch(buildUrl(cumulativeQuery), fetchOptions);
                 if (!cumulativeResponse.ok) {
                     throw new Error(`HTTP ${cumulativeResponse.status}: ${cumulativeResponse.statusText}`);
                 }
@@ -2508,9 +2483,9 @@ SETTINGS jemalloc_enable_profiler = 1,
                 });
 
                 // Get max memory usage and its timepoint
-                const maxMemQuery = `SELECT argMax(bucket_time, cumulative_size), max(cumulative_size) FROM (WITH per_bucket AS (SELECT event_time_microseconds AS bucket_time, sum(size) AS bucket_sum FROM system.trace_log WHERE trace_type = 'JemallocSample' AND query_id = {query_id:String} GROUP BY bucket_time) SELECT bucket_time, sum(bucket_sum) OVER (ORDER BY bucket_time ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cumulative_size, formatReadableSize(cumulative_size) AS cumulative_size_readable FROM per_bucket ORDER BY bucket_time)`;
+                const maxMemQuery = `SELECT argMax(bucket_time, cumulative_size), max(cumulative_size) FROM (WITH per_bucket AS (SELECT event_time_microseconds AS bucket_time, sum(size) AS bucket_sum FROM system.trace_log WHERE trace_type = 'JemallocSample' AND query_id = '${queryId}' GROUP BY bucket_time) SELECT bucket_time, sum(bucket_sum) OVER (ORDER BY bucket_time ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cumulative_size, formatReadableSize(cumulative_size) AS cumulative_size_readable FROM per_bucket ORDER BY bucket_time)`;
 
-                const maxMemResponse = await fetch(buildUrl(maxMemQuery, 'TabSeparated', { query_id: queryId }), fetchOptions);
+                const maxMemResponse = await fetch(buildUrl(maxMemQuery), fetchOptions);
                 if (!maxMemResponse.ok) {
                     throw new Error(`HTTP ${maxMemResponse.status}: ${maxMemResponse.statusText}`);
                 }
@@ -2658,9 +2633,9 @@ SETTINGS jemalloc_enable_profiler = 1,
 
             try {
                 // Query to get collapsed flame graph data
-                const query = `SELECT arrayJoin(flameGraph(arrayReverse(trace), size, ptr)) FROM system.trace_log WHERE trace_type = 'JemallocSample' AND query_id = {query_id:String} AND event_time_microseconds <= {time:String} SETTINGS allow_introspection_functions = 1`;
+                const query = `SELECT arrayJoin(flameGraph(arrayReverse(trace), size, ptr)) FROM system.trace_log WHERE trace_type = 'JemallocSample' AND query_id = '${queryId}' AND event_time_microseconds <= '${time}' SETTINGS allow_introspection_functions = 1`;
 
-                const response = await fetch(buildUrl(query, 'TabSeparated', { query_id: queryId, time }), fetchOptions);
+                const response = await fetch(buildUrl(query), fetchOptions);
                 if (!response.ok) {
                     throw new Error(`HTTP ${response.status}: ${response.statusText}`);
                 }

@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Databases/DatabaseBackup.h>
 
 #include <filesystem>
@@ -16,9 +15,9 @@
 #include <Common/ThreadPool.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/setThreadName.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <IO/ReadBufferFromFileBase.h>
-#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
 #include <Core/Settings.h>
@@ -45,13 +44,10 @@
 #include <Interpreters/SecretArgumentsRegistry.h>
 
 #include <Storages/ObjectStorage/S3/S3SecretArguments.h>
-#include <Common/maskURIPassword.h>
 
 #include <Access/ContextAccess.h>
 
 #include <Backups/BackupFactory.h>
-#include <Backups/BackupUtils.h>
-#include <Backups/BackupInfo.h>
 
 #include <Disks/DiskBackup.h>
 #include <Disks/SingleDiskVolume.h>
@@ -92,6 +88,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_GET_CREATE_TABLE_QUERY;
     extern const int BACKUP_METADATA_MISMATCH;
+    extern const int BACKUP_DAMAGED;
     extern const int ACCESS_DENIED;
     extern const int UNKNOWN_SETTING;
     extern const int ENGINE_REQUIRED;
@@ -149,30 +146,45 @@ constexpr std::string_view backup_metadata_sha256_setting = "backup_metadata_sha
     return chain;
 }
 
-/// The SHA-256 of the metadata of `backup` and of its base backups, `backup` first.
-[[nodiscard]] VectorWithMemoryTracking<String> getBackupChain(const IBackup & backup)
+/// A backup and its base backups, the backup first.
+struct BackupChain
 {
-    BackupUtils::openBaseBackups(backup);
-    VectorWithMemoryTracking<String> chain{backup.getMetadataSHA256()};
-    for (auto base_backup = backup.getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
-        chain.push_back(base_backup->getMetadataSHA256());
+    /// The SHA-256 of their metadata.
+    VectorWithMemoryTracking<String> metadata_sha256;
+    /// For messages.
+    VectorWithMemoryTracking<String> uuids;
+};
+
+/// Opens `backup` and its base backups, at most `max_length` of them. Nothing else on this server stops at a cycle of base
+/// backups, so the walk refuses a base backup with the UUID of a backup it has already opened, and the length bounds it
+/// for a destination that names new base backups without end.
+[[nodiscard]] BackupChain getBackupChain(BackupPtr backup, size_t max_length)
+{
+    BackupChain chain;
+    UnorderedSetWithMemoryTracking<UUID> opened;
+    for (BackupPtr current = backup; current; current = current->getBaseBackup())
+    {
+        if (!opened.insert(current->getUUID()).second)
+            throw Exception(ErrorCodes::BACKUP_DAMAGED, "Backup {}: Its base backups form a cycle", backup->getNameForLogging());
+        chain.metadata_sha256.push_back(current->getMetadataSHA256());
+        chain.uuids.push_back(toString(current->getUUID()));
+        if (chain.uuids.size() == max_length)
+            break;
+    }
     return chain;
 }
 
-/// `chain` is `getBackupChain(backup)`. The locator is not named in the message: it can carry credentials.
-void checkPinnedBackupChain(const VectorWithMemoryTracking<String> & pinned, const VectorWithMemoryTracking<String> & chain, const IBackup & backup)
+/// The locator is not named in the message: it can carry credentials.
+void checkPinnedBackupChain(const VectorWithMemoryTracking<String> & pinned, const BackupChain & chain)
 {
-    if (pinned == chain)
+    if (pinned == chain.metadata_sha256)
         return;
 
-    VectorWithMemoryTracking<String> uuids{toString(backup.getUUID())};
-    for (auto base_backup = backup.getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
-        uuids.push_back(toString(base_backup->getUUID()));
     throw Exception(ErrorCodes::BACKUP_METADATA_MISMATCH,
         "The destination of the `Backup` database holds the backups {} (the backup first, then its base backups) with metadata "
         "of SHA-256 {}, but its definition pins {} (setting `{}`): the backups or their metadata were changed. To read the "
         "backups the destination holds now, create the database again without this setting",
-        fmt::join(uuids, ","), formatBackupChain(chain), formatBackupChain(pinned), backup_metadata_sha256_setting);
+        fmt::join(chain.uuids, ","), formatBackupChain(chain.metadata_sha256), formatBackupChain(pinned), backup_metadata_sha256_setting);
 }
 
 /// Every open replaces the policy with this name (see `beforeLoadingMetadata`), so a policy left by an earlier database
@@ -181,7 +193,7 @@ void checkPinnedBackupChain(const VectorWithMemoryTracking<String> & pinned, con
 /// length-prefixed to keep their boundaries unambiguous.
 String buildStoragePolicyName(const String & local_database_name, const DatabaseBackup::Configuration & config)
 {
-    const std::string_view backup_info_string = config.backup_info;
+    const auto backup_info_string = config.backup_info.toString();
 
     SipHash hash;
     hash.update(local_database_name.size());
@@ -277,7 +289,7 @@ DatabaseBackup::DatabaseBackup(const String & name_, const String & metadata_pat
     : DatabaseOrdinary(
         name_,
         metadata_path_,
-        pathToGenericString(DatabaseCatalog::getDataDirPath(name_) / ""),
+        DatabaseCatalog::getDataDirPath(name_) / "",
         "DatabaseBackup(" + name_ + ")",
         context_)
     , config(config_)
@@ -334,21 +346,21 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
     BackupFactory::CreateParams backup_open_params;
     backup_open_params.open_mode = IBackup::OpenMode::READ;
     backup_open_params.context = getContext();
-    backup_open_params.backup_info = BackupInfo::fromString(config.backup_info);
-    backup_open_params.download_packs = false;
+    backup_open_params.backup_info = config.backup_info;
 
     try
     {
         auto opened_backup = BackupFactory::instance().createBackup(backup_open_params);
         /// The locator is resolved again here, with no user, so it can name other backups than the authorized ones:
         /// a re-pointed named collection, a backup created again at the same path, or a `.backup` written over.
+        /// A chain longer than the pinned one does not match it, so the walk stops one backup after its length.
         if (!config.pinned_backup_chain.empty())
-            checkPinnedBackupChain(config.pinned_backup_chain, getBackupChain(*opened_backup), *opened_backup);
+            checkPinnedBackupChain(config.pinned_backup_chain, getBackupChain(opened_backup, config.pinned_backup_chain.size() + 1));
         backup = std::move(opened_backup);
     }
     catch (...)
     {
-        if (!isLoadingFromExistingMetadata(mode))
+        if (mode < LoadingStrictnessLevel::FORCE_ATTACH)
             throw;
 
         /// It's server startup: do not prevent the server from starting if the backup is
@@ -366,7 +378,7 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
 
     DiskBackup::PathPrefixReplacement path_prefix_replacement;
     path_prefix_replacement.from = data_path;
-    path_prefix_replacement.to = pathToGenericString(DatabaseCatalog::getDataDirPath(config.database_name) / "");
+    path_prefix_replacement.to = DatabaseCatalog::getDataDirPath(config.database_name) / "";
 
     DiskBackupConfiguration disk_backup_config;
 
@@ -590,7 +602,7 @@ ASTPtr DatabaseBackup::getCreateDatabaseQueryImpl() const
     /// definition is what `ALTER DATABASE ... MODIFY COMMENT` writes back into the metadata file, and
     /// the load path parses the second argument with `BackupInfo::fromAST`, which takes a function.
     String query = fmt::format("CREATE DATABASE {} ENGINE = Backup({}, {})",
-        backQuoteIfNeed(database_name), quoteString(config.database_name), config.backup_info);
+        backQuoteIfNeed(database_name), quoteString(config.database_name), config.backup_info.toString());
     if (!config.pinned_backup_chain.empty())
         query += fmt::format(" SETTINGS {} = {}", backup_metadata_sha256_setting, quoteString(formatBackupChain(config.pinned_backup_chain)));
 
@@ -651,7 +663,7 @@ DatabaseBackup::Configuration parseArguments(ASTs engine_args, ContextPtr, bool 
     {
         if (const auto * locator = engine_args[1]->as<ASTLiteral>(); locator && locator->value.getType() == Field::Types::String)
         {
-            result.backup_info = locator->value.safeGet<String>();
+            result.backup_info = BackupInfo::fromString(locator->value.safeGet<String>());
             return result;
         }
     }
@@ -665,7 +677,7 @@ DatabaseBackup::Configuration parseArguments(ASTs engine_args, ContextPtr, bool 
             "function it is, such as `File('backup')` or `S3(...)`. The text given is not shown, because a "
             "destination held in a string literal cannot be redacted and may carry credentials");
 
-    result.backup_info = BackupInfo::fromAST(*engine_args[1]).toString();
+    result.backup_info = BackupInfo::fromAST(*engine_args[1]);
 
     return result;
 }
@@ -701,12 +713,13 @@ VectorWithMemoryTracking<String> DatabaseBackup::authorizeBackup(const Configura
     BackupFactory::CreateParams backup_open_params;
     backup_open_params.open_mode = IBackup::OpenMode::READ;
     backup_open_params.context = query_context;
-    backup_open_params.backup_info = BackupInfo::fromString(config.backup_info);
+    backup_open_params.backup_info = config.backup_info;
     auto opened_backup = BackupFactory::instance().createBackup(backup_open_params);
-    auto chain = getBackupChain(*opened_backup);
+    /// Every base backup is opened, whatever the pin, so the rights on the locators of all of them are checked.
+    auto chain = getBackupChain(opened_backup, std::numeric_limits<size_t>::max());
     if (!config.pinned_backup_chain.empty())
-        checkPinnedBackupChain(config.pinned_backup_chain, chain, *opened_backup);
-    return chain;
+        checkPinnedBackupChain(config.pinned_backup_chain, chain);
+    return std::move(chain.metadata_sha256);
 }
 
 void DatabaseBackup::pinBackupChain(ASTStorage & storage, const VectorWithMemoryTracking<String> & chain)
@@ -808,12 +821,9 @@ void findBackupDatabaseSecretArguments(FunctionSecretArgumentsFinder & finder)
     /// the visibility rule below depends on the total, mirroring `BackupInfo::fromAST`, which collects
     /// positionals independently of named overrides.
     size_t total_positionals = 0;
-    bool has_headers = false;
     for (size_t i = 0; i < nested_args.size(); ++i)
     {
         const auto f = nested_args.at(i)->getFunction();
-        if (f && boost::iequals(f->name(), "headers"))
-            has_headers = true;
         if (f && (f->name() == "extra_credentials"
                   || (f->name() == "equals" && f->hasArguments() && f->arguments->size() == 2)))
             continue;
@@ -824,8 +834,7 @@ void findBackupDatabaseSecretArguments(FunctionSecretArgumentsFinder & finder)
     /// Explicit-url locator: valid signatures have one positional (the url) or three (url,
     /// access_key_id, secret_access_key) with the secret at slot 2; any other count is invalid and
     /// the intended slots are unknowable, so everything after the url is hidden (fail closed).
-    /// A `headers(...)` map makes it invalid as well: the engine accepts only `extra_credentials(...)`.
-    const size_t first_hidden_slot = (is_named_collection || (total_positionals == 3 && !has_headers)) ? 2 : 1;
+    const size_t first_hidden_slot = (is_named_collection || total_positionals == 3) ? 2 : 1;
 
     std::string replacement = "S3(";
     bool has_secret = false;
@@ -856,7 +865,7 @@ void findBackupDatabaseSecretArguments(FunctionSecretArgumentsFinder & finder)
                 else if (key_value->arguments->at(1)->tryGetString(&value, /* allow_identifier= */ true))
                 {
                     /// A `url` override can itself carry credentials (userinfo, presign parameters).
-                    has_secret |= maskURICredentials(value);
+                    has_secret |= maskS3URICredentials(value);
                     replacement += quoteString(value);
                 }
                 else if (String literal_text; key_value->arguments->at(1)->tryGetLiteralText(&literal_text))
@@ -943,7 +952,7 @@ void findBackupDatabaseSecretArguments(FunctionSecretArgumentsFinder & finder)
         else if (arg->tryGetString(&arg_value, /* allow_identifier= */ true))
         {
             /// The url positional can itself carry credentials (userinfo, presign parameters).
-            has_secret |= maskURICredentials(arg_value);
+            has_secret |= maskS3URICredentials(arg_value);
             replacement += quoteString(arg_value);
         }
         else
@@ -991,7 +1000,7 @@ void registerDatabaseBackup(DatabaseFactory & factory)
         /// statements as internal ones, and a user's `ATTACH DATABASE ... ENGINE = Backup(...)` must neither
         /// skip the source authorization nor get its locator accepted in the form the secret masker cannot redact.
         const bool has_real_user = args.context->getAccess()->getUserID().has_value();
-        const bool is_internal_metadata_replay = args.is_metadata_replay && expectsExistingState(args.mode);
+        const bool is_internal_metadata_replay = args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH;
         const bool from_existing_metadata
             = isLoadingFromExistingMetadata(args.mode) || args.create_query.attach_short_syntax || is_internal_metadata_replay;
 

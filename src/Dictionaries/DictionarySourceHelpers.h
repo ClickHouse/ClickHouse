@@ -56,10 +56,6 @@ void checkExternalDictionaryLoadQueryIsSelect(const String & load_all_query, con
 /// `checkExternalDictionaryLoadQueryIsSelect`, which rejects comments and heredocs, where `{condition}` would be quoted too.
 void checkExternalDictionaryQueryConditionPlaceholder(const String & query, const String & source_name);
 
-/// Throws `PATH_ACCESS_DENIED` unless `path` is inside `user_files_path`. A symlink inside `user_files_path`
-/// that leaves it is followed, but a `..` after such a symlink cannot be used to step out.
-void checkDictionarySourcePathIsInsideUserFiles(const String & path, const String & user_files_path);
-
 /** A stream, adds additional columns to each block that it will read from inner stream.
      *
      *  block_to_add rows size must be equal to final sum rows size of all inner stream blocks.

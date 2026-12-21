@@ -1,5 +1,4 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
-#include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <AggregateFunctions/Helpers.h>
 #include <AggregateFunctions/FactoryHelpers.h>
@@ -18,11 +17,9 @@
 
 #include <Common/SpaceSaving.h>
 #include <Common/assert_cast.h>
-#include <Common/typeid_cast.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/KeyHolderHelpers.h>
-#include <base/arithmeticOverflow.h>
 
 
 namespace DB
@@ -97,7 +94,7 @@ public:
         , is_approx_top_k(is_approx_top_k_)
     {}
 
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         if (is_approx_top_k)
             return  is_weighted ? "approx_top_sum" : "approx_top_k";
@@ -111,8 +108,8 @@ public:
             DataTypes types
             {
                 argument_types_[0],
-                make_intrusive<DataTypeUInt64>(),
-                make_intrusive<DataTypeUInt64>(),
+                std::make_shared<DataTypeUInt64>(),
+                std::make_shared<DataTypeUInt64>(),
             };
 
             Strings names
@@ -122,15 +119,15 @@ public:
                 "error",
             };
 
-            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(
+            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
                 std::move(types),
                 std::move(names)
             ));
         }
-        return make_intrusive<DataTypeArray>(argument_types_[0]);
+        return std::make_shared<DataTypeArray>(argument_types_[0]);
     }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
+    bool allocatesMemoryInArena() const override { return false; }
 
     void ensureCapacity(AggregateFunctionTopKData<T>::Set & set) const
     {
@@ -144,9 +141,8 @@ public:
     {
         auto & set = this->data(place).value;
         ensureCapacity(set);
-        set.reserveForBatch(row_end - row_begin);
 
-        const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
+        auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
 
         if (if_argument_pos >= 0)
         {
@@ -185,9 +181,8 @@ public:
     {
         auto & set = this->data(place).value;
         ensureCapacity(set);
-        set.reserveForBatch(row_end - row_begin);
 
-        const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
+        auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
 
         if (if_argument_pos >= 0)
         {
@@ -223,7 +218,7 @@ public:
         auto & set = this->data(place).value;
         ensureCapacity(set);
 
-        const auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
+        auto & data = assert_cast<const ColumnVector<T> &>(*columns[0]).getData();
         if constexpr (is_weighted)
             set.insert(data[0], length * columns[1]->getUInt(0));
         else
@@ -329,7 +324,6 @@ class AggregateFunctionTopKGeneric final
 {
 private:
     using State = AggregateFunctionTopKGenericData;
-    using Base = IAggregateFunctionDataHelper<State, AggregateFunctionTopKGeneric>;
 
     UInt64 threshold;
     UInt64 reserved;
@@ -339,10 +333,10 @@ private:
 public:
     AggregateFunctionTopKGeneric(
         UInt64 threshold_, UInt64 reserved_, bool include_counts_, bool is_approx_top_k_, const DataTypes & argument_types_, const Array & params)
-        : Base(argument_types_, params, createResultType(argument_types_, include_counts_))
+        : IAggregateFunctionDataHelper<AggregateFunctionTopKGenericData, AggregateFunctionTopKGeneric<is_plain_column, is_weighted>>(argument_types_, params, createResultType(argument_types_, include_counts_))
         , threshold(threshold_), reserved(reserved_), include_counts(include_counts_), is_approx_top_k(is_approx_top_k_) {}
 
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         if (is_approx_top_k)
             return  is_weighted ? "approx_top_sum" : "approx_top_k";
@@ -362,8 +356,8 @@ public:
             DataTypes types
             {
                 argument_types_[0],
-                make_intrusive<DataTypeUInt64>(),
-                make_intrusive<DataTypeUInt64>(),
+                std::make_shared<DataTypeUInt64>(),
+                std::make_shared<DataTypeUInt64>(),
             };
 
             Strings names
@@ -373,16 +367,16 @@ public:
                 "error",
             };
 
-            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(
+            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
                 std::move(types),
                 std::move(names)
             ));
 
         }
-        return make_intrusive<DataTypeArray>(argument_types_[0]);
+        return std::make_shared<DataTypeArray>(argument_types_[0]);
     }
 
-    [[nodiscard]] bool allocatesMemoryInArena() const override
+    bool allocatesMemoryInArena() const override
     {
         return true;
     }
@@ -396,48 +390,6 @@ public:
     {
         auto & set = this->data(place).value;
         set.read(buf, reserved);
-    }
-
-    void addBatchSinglePlace(
-        size_t row_begin, size_t row_end, AggregateDataPtr __restrict place, const IColumn ** columns, Arena * arena, ssize_t if_argument_pos)
-        const override
-    {
-        auto & set = this->data(place).value;
-        set.reserveForBatch(row_end - row_begin);
-
-        if constexpr (is_plain_column)
-        {
-            if (if_argument_pos < 0 && row_begin < row_end)
-            {
-                if (const auto * strings = typeid_cast<const ColumnString *>(columns[0]))
-                {
-                    ensureCapacity(set);
-                    for (size_t row = row_begin; row < row_end; ++row)
-                    {
-                        if constexpr (is_weighted)
-                            set.insert(strings->getDataAt(row), columns[1]->getUInt(row));
-                        else
-                            set.insert(strings->getDataAt(row));
-                    }
-                    return;
-                }
-            }
-        }
-
-        Base::addBatchSinglePlace(row_begin, row_end, place, columns, arena, if_argument_pos);
-    }
-
-    void addBatchSinglePlaceNotNull(
-        size_t row_begin,
-        size_t row_end,
-        AggregateDataPtr __restrict place,
-        const IColumn ** columns,
-        const UInt8 * null_map,
-        Arena * arena,
-        ssize_t if_argument_pos) const override
-    {
-        this->data(place).value.reserveForBatch(row_end - row_begin);
-        Base::addBatchSinglePlaceNotNull(row_begin, row_end, place, columns, null_map, arena, if_argument_pos);
     }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
@@ -647,8 +599,7 @@ AggregateFunctionPtr createAggregateFunctionTopK(const std::string & name, const
 
         if (!is_approx_top_k || params.size() == 1)
         {
-            /// Bounded right below; the product only wraps once an operand is already out of range.
-            reserved = common::mulIgnoreOverflow(threshold, load_factor);
+            reserved = threshold * load_factor;
         }
 
         if (reserved > DB::TOP_K_MAX_SIZE || load_factor > DB::TOP_K_MAX_SIZE || threshold > DB::TOP_K_MAX_SIZE)
@@ -677,7 +628,6 @@ void registerAggregateFunctionTopK(AggregateFunctionFactory & factory);
 void registerAggregateFunctionTopK(AggregateFunctionFactory & factory)
 {
     AggregateFunctionProperties properties = { .returns_default_when_only_null = false, .is_order_dependent = true };
-    AggregateFunctionProperties weighted_properties = { .returns_default_when_only_null = false, .is_order_dependent = true, .variant_arguments_conversion = VariantArgumentsConversion::AllExceptFirst };
 
     FunctionDocumentation::Description description_topK = R"(
 Returns an array of the approximately most frequent values in the specified column. The resulting array is sorted in descending order of approximate frequency of values (not by the values themselves).
@@ -698,7 +648,7 @@ topK(N, load_factor)(column)
 topK(N, load_factor, 'counts')(column)
     )";
     FunctionDocumentation::Parameters parameters_topK = {
-        {"N", "The number of elements to return. Default value: 10. Maximum value: 16777215. `N * load_factor` must not be greater than 16777215 either, so with the default `load_factor` the maximum `N` is 5592405.", {"UInt64"}},
+        {"N", "The number of elements to return. Default value: 10. Maximum value of `N = 65536`.", {"UInt64"}},
         {"load_factor", "Optional. Defines, how many cells reserved for values. If `uniq(column) > N * load_factor`, result of topK function will be approximate. Default value: 3.", {"UInt64"}},
         {"counts", "Optional. Defines whether the result should contain an approximate count and error value.", {"Bool"}}
     };
@@ -743,7 +693,7 @@ topKWeighted(N, load_factor)(column, weight)
 topKWeighted(N, load_factor, 'counts')(column, weight)
     )";
     FunctionDocumentation::Parameters parameters_topKWeighted = {
-        {"N", "The number of elements to return. Default value: 10. Maximum value: 16777215. `N * load_factor` must not be greater than 16777215 either, so with the default `load_factor` the maximum `N` is 5592405.", {"UInt64"}},
+        {"N", "The number of elements to return. Default value: 10.", {"UInt64"}},
         {"load_factor", "Optional. Defines, how many cells reserved for values. If `uniq(column) > N * load_factor`, result of topK function will be approximate. Default value: 3.", {"UInt64"}},
         {"counts", "Optional. Defines whether the result should contain an approximate count and error value.", {"Bool"}}
     };
@@ -782,7 +732,7 @@ FROM VALUES('k Char, w UInt64', ('y', 1), ('y', 1), ('x', 5), ('y', 1), ('z', 10
     FunctionDocumentation::Category category_topKWeighted = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation_topKWeighted = {description_topKWeighted, syntax_topKWeighted, arguments_topKWeighted, parameters_topKWeighted, returned_value_topKWeighted, examples_topKWeighted, introduced_in_topKWeighted, category_topKWeighted};
 
-    factory.registerFunction("topKWeighted", { createAggregateFunctionTopK<true, false>, documentation_topKWeighted, weighted_properties });
+    factory.registerFunction("topKWeighted", { createAggregateFunctionTopK<true, false>, documentation_topKWeighted, properties });
 
     FunctionDocumentation::Description description_approx_top_k = R"(
 Returns an array of the approximately most frequent values and their counts in the specified column.
@@ -798,8 +748,8 @@ approx_top_k(N[, reserved])(column)
         {"column", "The name of the column for which to find the most frequent values.", {"String"}}
     };
     FunctionDocumentation::Parameters parameters_approx_top_k = {
-        {"N", "The number of elements to return. Default value: `10`. Maximum value: `16777215`. Without `reserved`, `N * 3` must not be greater than `16777215` either, so the maximum `N` is `5592405`.", {"UInt64"}},
-        {"reserved", "Optional. Defines how many cells reserved for values. If `uniq(column) > reserved`, the result will be approximate. Default value: `N * 3`. Maximum value: `16777215`.", {"UInt64"}},
+        {"N", "The number of elements to return. Default value: `10`. Maximum value of `N = 65536`.", {"UInt64"}},
+        {"reserved", "Optional. Defines how many cells reserved for values. If `uniq(column) > reserved`, the result will be approximate. Default value: `N * 3`.", {"UInt64"}},
     };
     FunctionDocumentation::ReturnedValue returned_value_approx_top_k = {"Returns an array of the approximately most frequent values and their counts, sorted in descending order of approximate frequency.", {"Array"}};
     FunctionDocumentation::Examples examples_approx_top_k = {
@@ -840,8 +790,8 @@ In certain situations, errors might occur and it might return frequent values th
 approx_top_sum(N[, reserved])(column, weight)
     )";
     FunctionDocumentation::Parameters parameters_approx_top_sum = {
-        {"N", "The number of elements to return. Optional. Default value: 10. Maximum value: 16777215. Without `reserved`, `N * 3` must not be greater than 16777215 either, so the maximum `N` is 5592405.", {"UInt64"}},
-        {"reserved", "Optional. Defines, how many cells reserved for values. If `uniq(column) > reserved`, result of topK function will be approximate. Default value: `N * 3`. Maximum value: `16777215`.", {"UInt64"}}
+        {"N", "The number of elements to return. Optional. Default value: 10.", {"UInt64"}},
+        {"reserved", "Optional. Defines, how many cells reserved for values. If `uniq(column) > reserved`, result of topK function will be approximate. Default value: `N * 3`. Maximum value of `N = 65536`.", {"UInt64"}}
     };
     FunctionDocumentation::Arguments arguments_approx_top_sum = {
         {"column", "The name of the column for which to find the most frequent values.", {"String"}},
@@ -866,7 +816,7 @@ FROM VALUES('k Char, w UInt64', ('y', 1), ('y', 1), ('x', 5), ('y', 1), ('z', 10
     FunctionDocumentation::Category category_approx_top_sum = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation_approx_top_sum = {description_approx_top_sum, syntax_approx_top_sum, arguments_approx_top_sum, parameters_approx_top_sum, returned_value_approx_top_sum, examples_approx_top_sum, introduced_in_approx_top_sum, category_approx_top_sum};
 
-    factory.registerFunction("approx_top_sum", { createAggregateFunctionTopK<true, true>, documentation_approx_top_sum, weighted_properties }, AggregateFunctionFactory::Case::Insensitive);
+    factory.registerFunction("approx_top_sum", { createAggregateFunctionTopK<true, true>, documentation_approx_top_sum, properties }, AggregateFunctionFactory::Case::Insensitive);
     factory.registerAlias("approx_top_count", "approx_top_k", AggregateFunctionFactory::Case::Insensitive);
 }
 
