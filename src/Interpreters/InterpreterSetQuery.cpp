@@ -105,7 +105,7 @@ BlockIO InterpreterSetQuery::execute()
         fillHTTPResponseHeaders(scratch_context->getSettingsRef()[Setting::http_response_headers].value, result_details);
     }
     session_context->applySettingsChanges(changes);
-    session_context->addQueryParameters(NameToNameMap{ast.query_parameters.begin(), ast.query_parameters.end()});
+    session_context->addQueryParameters(ast.getQueryParametersMap());
     session_context->resetSettingsToDefaultValue(ast.default_settings);
     session_context->reportObsoleteSettingsReset(ast.default_settings);
     return {};
@@ -375,9 +375,9 @@ void InterpreterSetQuery::applySettingsFromQuery(const ASTPtr & ast, ContextMuta
         {
             InterpreterSetQuery(insert_query->settings_ast, context_).executeForCurrentContext(/* ignore_setting_constraints= */ false);
             /// The inline `VALUES` data is parsed with the parameters of the context, so it sees the `param_x` of the `INSERT` too.
-            const auto & query_parameters = insert_query->settings_ast->as<const ASTSetQuery &>().query_parameters;
-            if (!query_parameters.empty())
-                context_->addQueryParameters(NameToNameMap{query_parameters.begin(), query_parameters.end()});
+            const auto & settings = insert_query->settings_ast->as<const ASTSetQuery &>();
+            if (!settings.query_parameters.empty())
+                context_->addQueryParameters(settings.getQueryParametersMap());
         }
         /// Let `input_format` / `format` override the FORMAT used for `input()` schema inference too
         /// (mirrors `getSourceFromASTInsertQuery`, which resolves the reader format the same way).

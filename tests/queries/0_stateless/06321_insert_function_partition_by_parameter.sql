@@ -15,9 +15,9 @@ INSERT INTO FUNCTION file(currentDatabase() || '/06321_{_partition_id}.csv', 'CS
 PARTITION BY 7 VALUES (5);
 
 -- A `param_` binding in the `SETTINGS` of the `INSERT` overrides the session one, and works alone,
--- for `PARTITION BY` and the `VALUES` data alike.
+-- for `PARTITION BY` and the `VALUES` data alike; the last of repeated bindings wins for both.
 INSERT INTO FUNCTION file(currentDatabase() || '/06321_{_partition_id}.csv', 'CSV', 'a UInt8')
-PARTITION BY {p:UInt8} SETTINGS param_p = 9 VALUES ({p:UInt8});
+PARTITION BY {p:UInt8} SETTINGS param_p = 7, param_p = 9 VALUES ({p:UInt8});
 
 INSERT INTO FUNCTION file(currentDatabase() || '/06321_{_partition_id}.csv', 'CSV', 'a UInt8')
 PARTITION BY {q:UInt8} SETTINGS param_q = 8 VALUES ({q:UInt8});

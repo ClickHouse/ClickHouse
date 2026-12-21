@@ -1637,8 +1637,6 @@ void ClientBase::initClientContext(ContextMutablePtr context)
 void ClientBase::resetClientContextAfterQuery(const Settings & settings_before_query)
 {
     client_context->setSettings(settings_before_query);
-    /// Drop the `param_x` of an `INSERT ... SETTINGS` clause, which `applySettingsFromQuery` added for this query only.
-    client_context->setQueryParameters(query_parameters);
 }
 
 bool ClientBase::isFileDescriptorSuitableForInput(int fd)
@@ -3613,6 +3611,11 @@ void ClientBase::processParsedSingleQuery(
         Settings old_settings = client_context->getSettingsRef();
         /// The timeouts are overridden by the query settings below, restore them together with the settings.
         const ConnectionTimeouts old_timeouts = connection_parameters.timeouts;
+        /// `applySettingsFromQuery` adds the `param_x` of `INSERT ... SETTINGS` for this query only.
+        std::optional<NameToNameMap> old_query_parameters;
+        if (const auto * insert = parsed_query->as<ASTInsertQuery>();
+            insert && insert->settings_ast && !insert->settings_ast->as<const ASTSetQuery &>().query_parameters.empty())
+            old_query_parameters = client_context->getQueryParameters();
         SCOPE_EXIT_SAFE({
             connection_parameters.timeouts = old_timeouts;
             try
@@ -3631,6 +3634,8 @@ void ClientBase::processParsedSingleQuery(
                 }
             }
             resetClientContextAfterQuery(old_settings);
+            if (old_query_parameters)
+                client_context->setQueryParameters(*old_query_parameters);
             connection->setFormatSettings(getNativeWireFormatSettings(client_context));
         });
         /// Capture the dialect this query was parsed with, and whether it is a SQL `SET` escape, *before*
@@ -3852,7 +3857,7 @@ void ClientBase::processParsedSingleQuery(
             for (const auto & [name, value] : set_query->query_parameters)
                 query_parameters.insert_or_assign(name, value);
 
-            client_context->addQueryParameters(NameToNameMap{set_query->query_parameters.begin(), set_query->query_parameters.end()});
+            client_context->addQueryParameters(set_query->getQueryParametersMap());
         }
         if (parsed_query->as<ASTUseQuery>())
         {
