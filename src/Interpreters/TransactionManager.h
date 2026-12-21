@@ -487,6 +487,8 @@ private:
     const UInt64 update_interval_ms = 1000;
     /// Updating thread only.
     std::chrono::steady_clock::time_point last_housekeeping_time{};
+    /// Cleared only after `reloadCSNLogs` succeeds. Updating thread only.
+    bool csn_log_reload_pending = false;
 };
 
 template <typename Derived>

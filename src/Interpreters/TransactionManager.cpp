@@ -315,7 +315,10 @@ std::optional<ZooKeeperNodeVersion> TransactionManager::handleReconnection()
 
     /// No `/log` fence: `reloadCSNLogs` is the only reader that can move the snapshot backwards,
     /// and it fences itself.
-    return session.renewSession(zookeeper);
+    auto new_session_version = session.renewSession(zookeeper);
+    if (new_session_version)
+        csn_log_reload_pending = true;
+    return new_session_version;
 }
 
 void TransactionManager::publishLoadedSnapshot(std::optional<CSN> new_snapshot)
@@ -399,12 +402,14 @@ void TransactionManager::runUpdatingThread()
             {
                 auto new_session_ver = handleReconnection();
                 if (new_session_ver.has_value())
-                {
                     advanceSessionVersionAndRollbackStaleTxns(*new_session_ver);
-                    /// Log cleanup may have advanced past our `_tail_ptr` while dead.
-                    publishLoadedSnapshot(txn_log.reloadCSNLogs(TSA_READ_ONE_THREAD(zookeeper)));
-                    last_housekeeping_time = {};
-                }
+            }
+            /// Log cleanup may have advanced past our `_tail_ptr` while dead.
+            if (csn_log_reload_pending)
+            {
+                publishLoadedSnapshot(txn_log.reloadCSNLogs(TSA_READ_ONE_THREAD(zookeeper)));
+                csn_log_reload_pending = false;
+                last_housekeeping_time = {};
             }
 
             publishLoadedSnapshot(txn_log.loadNewEntries(TSA_READ_ONE_THREAD(zookeeper)));
