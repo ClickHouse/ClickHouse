@@ -5,6 +5,7 @@
 #include <Common/RadixSort.h>
 #include <Common/PODArray.h>
 #include <Core/AccurateComparison.h>
+#include <IO/ArraysLittleEndian.h>
 #include <IO/WriteBuffer.h>
 #include <IO/ReadBuffer.h>
 #include <IO/VarInt.h>
@@ -300,6 +301,24 @@ public:
             addCentroid(c);
     }
 
+    /// The numbers are little-endian in the state.
+    template <typename Centroids>
+    static void writeCentroids(const Centroids & centroids_to_write, WriteBuffer & buf)
+    {
+        if constexpr (std::endian::native == std::endian::little)
+        {
+            buf.write(reinterpret_cast<const char *>(centroids_to_write.data()), centroids_to_write.size() * sizeof(centroids_to_write[0]));
+        }
+        else
+        {
+            for (const auto & c : centroids_to_write)
+            {
+                writeBinaryLittleEndian(c.mean, buf);
+                writeBinaryLittleEndian(c.count, buf);
+            }
+        }
+    }
+
     void serialize(WriteBuffer & buf) const
     {
         /// serialize() must not mutate the state: IAggregateFunction::serialize takes a
@@ -311,7 +330,7 @@ public:
         if (unmerged == 0 && centroids.size() <= params.max_centroids)
         {
             writeVarUInt(centroids.size(), buf);
-            buf.write(reinterpret_cast<const char *>(centroids.data()), centroids.size() * sizeof(centroids[0]));
+            writeCentroids(centroids, buf);
             return;
         }
 
@@ -321,7 +340,7 @@ public:
         tmp.unmerged = unmerged;
         tmp.compress();
         writeVarUInt(tmp.centroids.size(), buf);
-        buf.write(reinterpret_cast<const char *>(tmp.centroids.data()), tmp.centroids.size() * sizeof(tmp.centroids[0]));
+        writeCentroids(tmp.centroids, buf);
     }
 
     void deserialize(ReadBuffer & buf)
@@ -338,6 +357,16 @@ public:
         centroids.resize(size);
         // From now, TDigest will be in invalid state if exception is thrown.
         buf.readStrict(reinterpret_cast<char *>(centroids.data()), size * sizeof(centroids[0]));
+
+        /// The numbers are little-endian in the state.
+        if constexpr (std::endian::native != std::endian::little)
+        {
+            for (auto & c : centroids)
+            {
+                transformEndianness<std::endian::native, std::endian::little>(c.mean);
+                transformEndianness<std::endian::native, std::endian::little>(c.count);
+            }
+        }
 
         for (const auto & c : centroids)
         {

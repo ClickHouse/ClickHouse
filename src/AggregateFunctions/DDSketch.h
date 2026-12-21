@@ -167,7 +167,7 @@ public:
 
         // Write the zero count
         writeBinary(enc.FlagZeroCountVarFloat.byte, buf);
-        writeBinary(zero_count, buf);
+        writeBinaryLittleEndian(zero_count, buf);
     }
 
     void deserialize(ReadBuffer & buf)
@@ -205,7 +205,7 @@ public:
         {
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid flag for zero count");
         }
-        readBinary(zero_count, buf);
+        readBinaryLittleEndian(zero_count, buf);
         if (!std::isfinite(zero_count) || zero_count < 0)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid zero_count in DDSketch: {}", zero_count);
 

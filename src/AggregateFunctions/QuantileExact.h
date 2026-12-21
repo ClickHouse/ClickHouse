@@ -1,5 +1,6 @@
 #pragma once
 
+#include <IO/ArraysLittleEndian.h>
 #include <IO/ReadBuffer.h>
 #include <IO/VarInt.h>
 #include <IO/WriteBuffer.h>
@@ -105,7 +106,7 @@ struct QuantileExactBase
     {
         size_t size = array.size();
         writeVarUInt(size, buf);
-        buf.write(reinterpret_cast<const char *>(array.data()), size * sizeof(array[0]));
+        writeArrayLittleEndian(array.data(), size, buf);
     }
 
     void deserialize(ReadBuffer & buf)
@@ -116,7 +117,7 @@ struct QuantileExactBase
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
                             "Too large array size (maximum: {})", QUANTILE_EXACT_MAX_ARRAY_SIZE);
         array.resize_exact(size);
-        buf.readStrict(reinterpret_cast<char *>(array.data()), size * sizeof(array[0]));
+        readArrayLittleEndian(array.data(), size, buf);
     }
 
     Value get(Float64 level)

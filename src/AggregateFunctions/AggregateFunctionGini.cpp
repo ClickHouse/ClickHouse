@@ -1,4 +1,5 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <IO/ArraysLittleEndian.h>
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <AggregateFunctions/Helpers.h>
 
@@ -107,7 +108,7 @@ struct AggregateFunctionGiniData
     {
         checkArraySize(array.size());
         writeVarUInt(array.size(), buf);
-        buf.write(reinterpret_cast<const char *>(array.data()), array.size() * sizeof(array[0]));
+        writeArrayLittleEndian(array.data(), array.size(), buf);
     }
 
     void deserialize(ReadBuffer & buf)
@@ -116,7 +117,7 @@ struct AggregateFunctionGiniData
         readVarUInt(size, buf);
         checkArraySize(size);
         array.resize(size);
-        buf.readStrict(reinterpret_cast<char *>(array.data()), size * sizeof(array[0]));
+        readArrayLittleEndian(array.data(), size, buf);
 
         for (const auto & value : array)
         {

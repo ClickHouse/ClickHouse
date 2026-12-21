@@ -132,7 +132,7 @@ public:
             writeVarInt(1, buf); // indexDelta in dense encoding
             for (int index = min_key; index <= max_key; ++index)
             {
-                writeFloatBinary(bins[index - offset], buf);
+                writeBinaryLittleEndian(bins[index - offset], buf);
             }
         }
         else
@@ -147,7 +147,7 @@ public:
                 if (bin_count != 0)
                 {
                     writeVarInt(index - previous_index, buf);
-                    writeFloatBinary(bin_count, buf);
+                    writeBinaryLittleEndian(bin_count, buf);
                     previous_index = index;
                 }
             }
@@ -190,7 +190,7 @@ public:
             for (UInt64 i = 0; i < num_bins; ++i)
             {
                 Float64 bin_count = 0;
-                readFloatBinary(bin_count, buf);
+                readBinaryLittleEndian(bin_count, buf);
                 if (!std::isfinite(bin_count) || bin_count < 0)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid bin count in DDSketch dense store: {}", bin_count);
                 if (bin_count > 0)
@@ -216,7 +216,7 @@ public:
                 Int64 index_delta = 0;
                 readVarInt(index_delta, buf);
                 Float64 bin_count = 0;
-                readFloatBinary(bin_count, buf);
+                readBinaryLittleEndian(bin_count, buf);
                 if (!std::isfinite(bin_count) || bin_count < 0)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid bin count in DDSketch sparse store: {}", bin_count);
                 advance(key, index_delta);

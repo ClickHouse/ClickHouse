@@ -28,6 +28,20 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
 }
 
+/// The moments are little-endian in the state of an aggregate function, on every platform:
+/// the state is stored in tables and sent to other servers.
+template <typename... Ts>
+void writeMoments(WriteBuffer & buf, const Ts &... moments)
+{
+    (writeBinaryLittleEndian(moments, buf), ...);
+}
+
+template <typename... Ts>
+void readMoments(ReadBuffer & buf, Ts &... moments)
+{
+    (readBinaryLittleEndian(moments, buf), ...);
+}
+
 /// Zeroes the value's bit pattern when the flag is not set. Unlike multiplying by the
 /// flag, this keeps NaN/Inf values in discarded rows from poisoning the accumulators.
 /// Unlike a branch or a ternary select, it is if-converted and vectorized.
@@ -171,12 +185,14 @@ struct VarMoments
 
     void write(WriteBuffer & buf) const
     {
-        writePODBinary(*this, buf);
+        for (const T & moment : m)
+            writeMoments(buf, moment);
     }
 
     void read(ReadBuffer & buf)
     {
-        readPODBinary(*this, buf);
+        for (T & moment : m)
+            readMoments(buf, moment);
     }
 
     [[nodiscard]] T get() const
@@ -385,12 +401,12 @@ struct CovarMoments
 
     void write(WriteBuffer & buf) const
     {
-        writePODBinary(*this, buf);
+        writeMoments(buf, m0, x1, y1, xy);
     }
 
     void read(ReadBuffer & buf)
     {
-        readPODBinary(*this, buf);
+        readMoments(buf, m0, x1, y1, xy);
     }
 
     [[nodiscard]] T get() const
@@ -565,12 +581,12 @@ struct CorrMoments
 
     void write(WriteBuffer & buf) const
     {
-        writePODBinary(*this, buf);
+        writeMoments(buf, m0, x1, y1, xy, x2, y2);
     }
 
     void read(ReadBuffer & buf)
     {
-        readPODBinary(*this, buf);
+        readMoments(buf, m0, x1, y1, xy, x2, y2);
     }
 
     [[nodiscard]] T NO_SANITIZE_UNDEFINED get() const
@@ -636,12 +652,12 @@ struct TTestMoments
 
     void write(WriteBuffer & buf) const
     {
-        writePODBinary(*this, buf);
+        writeMoments(buf, nx, ny, x1, y1, x2, y2);
     }
 
     void read(ReadBuffer & buf)
     {
-        readPODBinary(*this, buf);
+        readMoments(buf, nx, ny, x1, y1, x2, y2);
     }
 
     [[nodiscard]] Float64 getMeanX() const
@@ -726,12 +742,12 @@ struct OneSampleTTestMoments
 
     void write(WriteBuffer & buf) const
     {
-        writePODBinary(*this, buf);
+        writeMoments(buf, n, x1, x2, population_mean);
     }
 
     void read(ReadBuffer & buf)
     {
-        readPODBinary(*this, buf);
+        readMoments(buf, n, x1, x2, population_mean);
     }
 
     [[nodiscard]] Float64 getMean() const
@@ -822,12 +838,12 @@ struct ZTestMoments
 
     void write(WriteBuffer & buf) const
     {
-        writePODBinary(*this, buf);
+        writeMoments(buf, nx, ny, x1, y1);
     }
 
     void read(ReadBuffer & buf)
     {
-        readPODBinary(*this, buf);
+        readMoments(buf, nx, ny, x1, y1);
     }
 
     [[nodiscard]] Float64 getMeanX() const
