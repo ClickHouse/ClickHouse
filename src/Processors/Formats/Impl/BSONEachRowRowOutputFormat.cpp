@@ -4,6 +4,8 @@
 #include <Formats/BSONTypes.h>
 
 #include <Common/StringUtils.h>
+#include <Common/checkStackSize.h>
+#include <Common/isValidUTF8.h>
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnNullable.h>
@@ -19,9 +21,12 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypesDecimal.h>
 
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferValidUTF8.h>
+#include <DataTypes/Serializations/ISerialization.h>
 
 #include <Processors/Port.h>
 
@@ -62,6 +67,35 @@ static String toValidUTF8String(const String & name)
         validating_buf.finalize();
     }
     return buf.str();
+}
+
+/// The text of a `Map` key, which becomes a BSON element name. A `FixedString` key is written without its zero
+/// padding, which the input format restores, only if the rest is a name that `toValidUTF8String` keeps as is and
+/// never makes from other bytes: valid UTF-8 without `\u0000` and U+FFFD. Any other key is written in full.
+static void serializeMapKeyText(
+    const IColumn & key_column,
+    bool is_fixed_string_key,
+    const ISerialization & key_serialization,
+    size_t row_num,
+    WriteBuffer & buf,
+    const FormatSettings & settings)
+{
+    if (is_fixed_string_key)
+    {
+        std::string_view key = key_column.getDataAt(row_num);
+        size_t first_zero = key.find('\0');
+        if (first_zero != std::string_view::npos && key.find_first_not_of('\0', first_zero) == std::string_view::npos)
+        {
+            std::string_view name = key.substr(0, first_zero);
+            if (UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(name.data()), name.size()) && !name.contains("\\u0000")
+                && !name.contains("\xEF\xBF\xBD"))
+            {
+                writeString(name, buf);
+                return;
+            }
+        }
+    }
+    key_serialization.serializeText(key_column, row_num, buf, settings);
 }
 
 BSONEachRowRowOutputFormat::BSONEachRowRowOutputFormat(
@@ -131,6 +165,14 @@ static void writeBSONBigInteger(const IColumn & column, size_t row_num, const St
     writeBSONSize(sizeof(typename ColumnType::ValueType), buf);
     writeBSONType(BSONBinarySubtype::BINARY, buf);
     writeBinaryLittleEndian(assert_cast<const ColumnType &>(column).getElement(row_num), buf);
+}
+
+const ISerialization & BSONEachRowRowOutputFormat::getMapKeySerialization(const DataTypePtr & key_type)
+{
+    auto & serialization = map_key_serializations[key_type];
+    if (!serialization)
+        serialization = key_type->getDefaultSerialization();
+    return *serialization;
 }
 
 size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, const DataTypePtr & data_type, size_t row_num, const String & name)
@@ -224,6 +266,7 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
         }
         case TypeIndex::Array:
         {
+            checkStackSize();
             size_t document_size = sizeof(BSONSizeT); // Size of a document
 
             const auto & nested_type = assert_cast<const DataTypeArray *>(data_type.get())->getNestedType();
@@ -244,6 +287,7 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
         }
         case TypeIndex::Tuple:
         {
+            checkStackSize();
             size_t document_size = sizeof(BSONSizeT); // Size of a document
 
             const auto * tuple_type = assert_cast<const DataTypeTuple *>(data_type.get());
@@ -266,6 +310,7 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
         }
         case TypeIndex::Map:
         {
+            checkStackSize();
             size_t document_size = sizeof(BSONSizeT); // Size of a document
 
             const auto & map_type = assert_cast<const DataTypeMap &>(*data_type);
@@ -284,12 +329,17 @@ size_t BSONEachRowRowOutputFormat::countBSONFieldSize(const IColumn & column, co
             WriteBufferFromOwnString buf;
             size_t document_index = nested_document_sizes.size();
             nested_document_sizes.push_back(0);
-            for (size_t i = 0; i < map_size; ++i)
+            if (map_size)
             {
-                key_type->getDefaultSerialization()->serializeText(*key_column, offset + i, buf, settings);
-                auto s = countBSONFieldSize(*value_column, value_type, offset + i, toValidUTF8String(buf.str()));
-                document_size += s;
-                buf.restart();
+                const auto & key_serialization = getMapKeySerialization(key_type);
+                bool is_fixed_string_key = isFixedString(removeLowCardinality(*key_type));
+                for (size_t i = 0; i < map_size; ++i)
+                {
+                    serializeMapKeyText(*key_column, is_fixed_string_key, key_serialization, offset + i, buf, settings);
+                    auto s = countBSONFieldSize(*value_column, value_type, offset + i, toValidUTF8String(buf.str()));
+                    document_size += s;
+                    buf.restart();
+                }
             }
 
             document_size += sizeof(BSON_DOCUMENT_END); // Add final \0
@@ -400,7 +450,11 @@ void BSONEachRowRowOutputFormat::serializeField(const IColumn & column, const Da
         }
         case TypeIndex::DateTime64:
         {
-            writeBSONNumber<ColumnDecimal<DateTime64>, Decimal64>(BSONType::DATETIME, column, row_num, name, out);
+            const auto & datetime_column = assert_cast<const ColumnDecimal<DateTime64> &>(column);
+            auto milliseconds = convertDecimals<DataTypeDateTime64, DataTypeDateTime64>(
+                datetime_column.getElement(row_num), datetime_column.getScale(), BSON_DATETIME_SCALE);
+            writeBSONTypeAndKeyName(BSONType::DATETIME, name, out);
+            writeBinaryLittleEndian(milliseconds.value, out);
             break;
         }
         case TypeIndex::Decimal64:
@@ -528,11 +582,16 @@ void BSONEachRowRowOutputFormat::serializeField(const IColumn & column, const Da
             writeBSONSize(nested_document_sizes[next_nested_document++], out);
 
             WriteBufferFromOwnString buf;
-            for (size_t i = 0; i < map_size; ++i)
+            if (map_size)
             {
-                key_type->getDefaultSerialization()->serializeText(*key_column, offset + i, buf, settings);
-                serializeField(*value_column, value_type, offset + i, toValidUTF8String(buf.str()));
-                buf.restart();
+                const auto & key_serialization = getMapKeySerialization(key_type);
+                bool is_fixed_string_key = isFixedString(removeLowCardinality(*key_type));
+                for (size_t i = 0; i < map_size; ++i)
+                {
+                    serializeMapKeyText(*key_column, is_fixed_string_key, key_serialization, offset + i, buf, settings);
+                    serializeField(*value_column, value_type, offset + i, toValidUTF8String(buf.str()));
+                    buf.restart();
+                }
             }
 
             writeChar(BSON_DOCUMENT_END, out);
