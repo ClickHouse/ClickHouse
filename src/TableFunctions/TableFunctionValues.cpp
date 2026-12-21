@@ -151,26 +151,22 @@ void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(
     if (args.empty())
         throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION, "Table function '{}' requires at least 1 argument", getName());
 
-    /// A stored definition was validated on creation, do not apply the settings of the attaching query to it: neither to the types
-    /// in its structure nor to the expressions in it (the defaults of the structure, the values that the types are inferred from).
-    ContextPtr types_context = arguments_from_stored_definition ? createContextForStoredDefinition(context) : context;
-
     if constexpr (interpret_first_argument_as_structure)
     {
         const auto & literal = args[0]->as<const ASTLiteral>();
         String value;
         String error;
-        if (args.size() > 1 && literal && literal->value.tryGet(value) && tryParseColumnsListFromString(value, structure, types_context, error))
+        if (args.size() > 1 && literal && literal->value.tryGet(value) && tryParseColumnsListFromString(value, structure, context, error))
         {
-            data = evaluateRows(structure, args, 1, types_context);
+            data = evaluateRows(structure, args, 1, context);
             return;
         }
     }
 
-    DataTypes data_types = getTypesFromArgument(args[0], types_context);
+    DataTypes data_types = getTypesFromArgument(args[0], context);
     for (size_t i = 1; i < args.size(); ++i)
     {
-        auto arg_types = getTypesFromArgument(args[i], types_context);
+        auto arg_types = getTypesFromArgument(args[i], context);
         if (data_types.size() != arg_types.size())
             throw Exception(
                 ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
@@ -184,7 +180,7 @@ void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(
     for (size_t i = 0; i != data_types.size(); ++i)
         names_and_types.emplace_back("c" + std::to_string(i + 1), data_types[i]);
     structure = ColumnsDescription(names_and_types);
-    data = evaluateRows(structure, args, 0, types_context);
+    data = evaluateRows(structure, args, 0, context);
 }
 
 template <bool interpret_first_argument_as_structure>

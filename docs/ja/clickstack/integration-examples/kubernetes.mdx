@@ -19,13 +19,17 @@ ClickStack は OpenTelemetry (OTel) collector を使用して Kubernetes クラ�
 
 このガイドでは、[ゲートウェイとして ClickStack OTel collector をデプロイ](/ja/clickstack/ingesting-data/collector) し、インジェスト API key で保護していることを前提としています。
 
-## OTel Helm チャートの設定ファイルの作成 {#creating-the-otel-helm-chart-config-files}
+<div id="creating-the-otel-helm-chart-config-files">
+  ## OTel Helm チャートの設定ファイルの作成
+</div>
 
 各ノードとクラスター自体の両方からログとメトリクスを収集するには、2 つの別個の OpenTelemetry Collector をデプロイする必要があります。1 つは各ノードからログとメトリクスを収集するためにデーモンセットとしてデプロイし、もう 1 つはクラスター自体からログとメトリクスを収集するためにデプロイメントとしてデプロイします。
 
-### API key 用の Secret の作成 {#create-api-key-secret}
+<div id="create-api-key-secret">
+  ### API key 用の Secret の作成
+</div>
 
-ClickStack UI の [インジェスト API key](/ja/clickstack/ingesting-data/opentelemetry#sending-otel-data) を使って、新しい Kubernetes Secret を作成します。これは、以下でインストールするコンポーネントが ClickStack OTel collector へ安全にデータを取り込むために使用されます。
+HyperDX の [インジェスト API key](/ja/clickstack/ingesting-data/opentelemetry#sending-otel-data) を使って、新しい Kubernetes Secret を作成します。これは、以下でインストールするコンポーネントが ClickStack OTel collector へ安全にデータを取り込むために使用されます。
 
 ```shell
 kubectl create secret generic hyperdx-secret \
@@ -36,121 +40,224 @@ kubectl create secret generic hyperdx-secret \
 
 ```shell
 kubectl create configmap -n=otel-demo otel-config-vars --from-literal=YOUR_OTEL_COLLECTOR_ENDPOINT=<OTEL_COLLECTOR_ENDPOINT>
-# e.g. kubectl create configmap -n=otel-demo otel-config-vars --from-literal=YOUR_OTEL_COLLECTOR_ENDPOINT=http://my-hyperdx-hdx-oss-v2-otel-collector:4318
+# 例: kubectl create configmap -n=otel-demo otel-config-vars --from-literal=YOUR_OTEL_COLLECTOR_ENDPOINT=http://my-hyperdx-hdx-oss-v2-otel-collector:4318
 ```
 
-### デーモンセットの設定を作成する {#creating-the-daemonset-configuration}
+<div id="creating-the-daemonset-configuration">
+  ### デーモンセット設定の作成
+</div>
 
-デーモンセットはクラスター内の各ノードからログとメトリクスを収集しますが、Kubernetes イベントやクラスター全体のメトリクスは収集しません。
+このデーモンセットは、クラスター内の各ノードからログとメトリクスを収集しますが、Kubernetes イベントやクラスター全体のメトリクスは収集しません。
 
-デーモンセットのマニフェストをダウンロードします。
+デーモンセットのマニフェストをダウンロードします:
 
 ```shell
 curl -O https://raw.githubusercontent.com/ClickHouse/clickhouse-docs/refs/heads/main/docs/use-cases/observability/clickstack/example-datasets/_snippets/k8s_daemonset.yaml
 ```
 
-<Accordion title="k8s_daemonset.yaml">
-  ```yaml
-  # daemonset.yaml
-  mode: daemonset
+<Tabs>
+  <Tab title="Managed ClickStack">
+    <Accordion title="k8s_daemonset.yaml">
+      ```yaml
+      # daemonset.yaml
+      mode: daemonset
 
-  # kubeletstats の CPU/メモリ使用率メトリクスを使用するために必要
-  clusterRole:
-    create: true
-    rules:
-      - apiGroups:
-          - ''
-        resources:
-          - nodes/proxy
-        verbs:
-          - get
+      # kubeletstats の CPU/メモリ使用率メトリクスを使用するために必要
+      clusterRole:
+        create: true
+        rules:
+          - apiGroups:
+              - ''
+            resources:
+              - nodes/proxy
+            verbs:
+              - get
 
-  presets:
-    logsCollection:
-      enabled: true
-    hostMetrics:
-      enabled: true
-    # Kubernetes Processor が Kubernetes メタデータを追加するよう設定します。
-    # すべてのパイプラインに k8sattributes processor を追加し、クラスター ロールに必要なルールも追加します。
-    # 詳細: https://opentelemetry.io/docs/kubernetes/collector/components/#kubernetes-attributes-processor
-    kubernetesAttributes:
-      enabled: true
-      # 有効にすると、processor は関連付けられたポッドのすべてのラベルを抽出し、resource attributes として追加します。
-      # ラベルの名前そのものがキーになります。
-      extractAllPodLabels: true
-      # 有効にすると、processor は関連付けられたポッドのすべての annotations を抽出し、resource attributes として追加します。
-      # annotation の名前そのものがキーになります。
-      extractAllPodAnnotations: true
-    # collector がキューブレット上の API サーバーからノード、ポッド、コンテナーのメトリクスを収集するよう設定します。
-    # メトリクス パイプラインに kubeletstats receiver を追加し、クラスター ロールに必要なルールも追加します。
-    # 詳細: https://opentelemetry.io/docs/kubernetes/collector/components/#kubeletstats-receiver
-    kubeletMetrics:
-      enabled: true
+      presets:
+        logsCollection:
+          enabled: true
+        hostMetrics:
+          enabled: true
+        # Kubernetes Processor が Kubernetes メタデータを追加するように設定します。
+        # すべてのパイプラインに k8sattributes processor を追加し、ClusterRole に必要なルールも追加します。
+        # 詳細: https://opentelemetry.io/docs/kubernetes/collector/components/#kubernetes-attributes-processor
+        kubernetesAttributes:
+          enabled: true
+          # 有効にすると、processor は関連付けられたポッドのすべてのラベルを抽出し、resource 属性として追加します。
+          # ラベルの正確な名前がキーになります。
+          extractAllPodLabels: true
+          # 有効にすると、processor は関連付けられたポッドのすべての annotation を抽出し、resource 属性として追加します。
+          # annotation の正確な名前がキーになります。
+          extractAllPodAnnotations: true
+        # collector がキューブレット上の API サーバーからノード、ポッド、コンテナーのメトリクスを収集するように設定します。
+        # メトリクス パイプラインに kubeletstats receiver を追加し、ClusterRole に必要なルールも追加します。
+        # 詳細: https://opentelemetry.io/docs/kubernetes/collector/components/#kubeletstats-receiver
+        kubeletMetrics:
+          enabled: true
 
-  extraEnvs:
-    - name: HYPERDX_API_KEY
-      valueFrom:
-        secretKeyRef:
-          name: hyperdx-secret
-          key: HYPERDX_API_KEY
-          optional: true
-    - name: YOUR_OTEL_COLLECTOR_ENDPOINT
-      valueFrom:
-        configMapKeyRef:
-          name: otel-config-vars
-          key: YOUR_OTEL_COLLECTOR_ENDPOINT
+      extraEnvs:
+        - name: YOUR_OTEL_COLLECTOR_ENDPOINT
+          valueFrom:
+            configMapKeyRef:
+              name: otel-config-vars
+              key: YOUR_OTEL_COLLECTOR_ENDPOINT
 
-  config:
-    receivers:
-      # 追加のキューブレット メトリクスを設定します
-      kubeletstats:
-        collection_interval: 20s
-        auth_type: 'serviceAccount'
-        endpoint: '${env:K8S_NODE_NAME}:10250'
-        insecure_skip_verify: true
-        metrics:
-          k8s.pod.cpu_limit_utilization:
-            enabled: true
-          k8s.pod.cpu_request_utilization:
-            enabled: true
-          k8s.pod.memory_limit_utilization:
-            enabled: true
-          k8s.pod.memory_request_utilization:
-            enabled: true
-          k8s.pod.uptime:
-            enabled: true
-          k8s.node.uptime:
-            enabled: true
-          k8s.container.cpu_limit_utilization:
-            enabled: true
-          k8s.container.cpu_request_utilization:
-            enabled: true
-          k8s.container.memory_limit_utilization:
-            enabled: true
-          k8s.container.memory_request_utilization:
-            enabled: true
-          container.uptime:
-            enabled: true
+      config:
+        receivers:
+          # 追加の kubelet メトリクスを設定します
+          kubeletstats:
+            collection_interval: 20s
+            auth_type: 'serviceAccount'
+            endpoint: '${env:K8S_NODE_NAME}:10250'
+            insecure_skip_verify: true
+            metrics:
+              k8s.pod.cpu_limit_utilization:
+                enabled: true
+              k8s.pod.cpu_request_utilization:
+                enabled: true
+              k8s.pod.memory_limit_utilization:
+                enabled: true
+              k8s.pod.memory_request_utilization:
+                enabled: true
+              k8s.pod.uptime:
+                enabled: true
+              k8s.node.uptime:
+                enabled: true
+              k8s.container.cpu_limit_utilization:
+                enabled: true
+              k8s.container.cpu_request_utilization:
+                enabled: true
+              k8s.container.memory_limit_utilization:
+                enabled: true
+              k8s.container.memory_request_utilization:
+                enabled: true
+              container.uptime:
+                enabled: true
 
-    exporters:
-      otlphttp:
-        endpoint: "${env:YOUR_OTEL_COLLECTOR_ENDPOINT}"
-        headers:
-          authorization: "${env:HYPERDX_API_KEY}"
-        compression: gzip
+        exporters:
+          otlphttp:
+            endpoint: "${env:YOUR_OTEL_COLLECTOR_ENDPOINT}"
+            compression: gzip
 
-    service:
-      pipelines:
-        logs:
-          exporters:
-            - otlphttp
-        metrics:
-          exporters:
-            - otlphttp
-  ```
-</Accordion>
+        service:
+          pipelines:
+            logs:
+              exporters:
+                - otlphttp
+            metrics:
+              exporters:
+                - otlphttp
+      ```
+    </Accordion>
+  </Tab>
 
-### デプロイメント設定の作成 {#creating-the-deployment-configuration}
+  <Tab title="ClickStack Open Source">
+    <Accordion title="k8s_daemonset.yaml">
+      ```yaml
+      # daemonset.yaml
+      mode: daemonset
+
+      # kubeletstats の CPU/メモリ使用率メトリクスを使用するために必要
+      clusterRole:
+        create: true
+        rules:
+          - apiGroups:
+              - ''
+            resources:
+              - nodes/proxy
+            verbs:
+              - get
+
+      presets:
+        logsCollection:
+          enabled: true
+        hostMetrics:
+          enabled: true
+        # Kubernetes Processor が Kubernetes メタデータを追加するよう設定します。
+        # すべてのパイプラインに k8sattributes processor を追加し、クラスター ロールに必要なルールも追加します。
+        # 詳細: https://opentelemetry.io/docs/kubernetes/collector/components/#kubernetes-attributes-processor
+        kubernetesAttributes:
+          enabled: true
+          # 有効にすると、processor は関連付けられたポッドのすべてのラベルを抽出し、resource attributes として追加します。
+          # ラベルの名前そのものがキーになります。
+          extractAllPodLabels: true
+          # 有効にすると、processor は関連付けられたポッドのすべての annotations を抽出し、resource attributes として追加します。
+          # annotation の名前そのものがキーになります。
+          extractAllPodAnnotations: true
+        # collector がキューブレット上の API サーバーからノード、ポッド、コンテナーのメトリクスを収集するよう設定します。
+        # メトリクス パイプラインに kubeletstats receiver を追加し、クラスター ロールに必要なルールも追加します。
+        # 詳細: https://opentelemetry.io/docs/kubernetes/collector/components/#kubeletstats-receiver
+        kubeletMetrics:
+          enabled: true
+
+      extraEnvs:
+        - name: HYPERDX_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: hyperdx-secret
+              key: HYPERDX_API_KEY
+              optional: true
+        - name: YOUR_OTEL_COLLECTOR_ENDPOINT
+          valueFrom:
+            configMapKeyRef:
+              name: otel-config-vars
+              key: YOUR_OTEL_COLLECTOR_ENDPOINT
+
+      config:
+        receivers:
+          # 追加のキューブレット メトリクスを設定します
+          kubeletstats:
+            collection_interval: 20s
+            auth_type: 'serviceAccount'
+            endpoint: '${env:K8S_NODE_NAME}:10250'
+            insecure_skip_verify: true
+            metrics:
+              k8s.pod.cpu_limit_utilization:
+                enabled: true
+              k8s.pod.cpu_request_utilization:
+                enabled: true
+              k8s.pod.memory_limit_utilization:
+                enabled: true
+              k8s.pod.memory_request_utilization:
+                enabled: true
+              k8s.pod.uptime:
+                enabled: true
+              k8s.node.uptime:
+                enabled: true
+              k8s.container.cpu_limit_utilization:
+                enabled: true
+              k8s.container.cpu_request_utilization:
+                enabled: true
+              k8s.container.memory_limit_utilization:
+                enabled: true
+              k8s.container.memory_request_utilization:
+                enabled: true
+              container.uptime:
+                enabled: true
+
+        exporters:
+          otlphttp:
+            endpoint: "${env:YOUR_OTEL_COLLECTOR_ENDPOINT}"
+            headers:
+              authorization: "${env:HYPERDX_API_KEY}"
+            compression: gzip
+
+        service:
+          pipelines:
+            logs:
+              exporters:
+                - otlphttp
+            metrics:
+              exporters:
+                - otlphttp
+      ```
+    </Accordion>
+  </Tab>
+</Tabs>
+
+<div id="creating-the-deployment-configuration">
+  ### デプロイメント構成の作成
+</div>
 
 Kubernetes イベントとクラスター全体のメトリクスを収集するには、別途 OpenTelemetry collector をデプロイメントとしてデプロイする必要があります。
 
@@ -160,77 +267,140 @@ Kubernetes イベントとクラスター全体のメトリクスを収集する
 curl -O https://raw.githubusercontent.com/ClickHouse/clickhouse-docs/refs/heads/main/docs/use-cases/observability/clickstack/example-datasets/_snippets/k8s_deployment.yaml
 ```
 
-<Accordion title="k8s_deployment.yaml">
-  ```yaml
-  # deployment.yaml
-  mode: deployment
+<Tabs>
+  <Tab title="Managed ClickStack">
+    <Accordion title="k8s_deployment.yaml">
+      ```yaml
+      # deployment.yaml
+      mode: deployment
 
-  image:
-    repository: otel/opentelemetry-collector-contrib
-    tag: 0.123.0
+      image:
+        repository: otel/opentelemetry-collector-contrib
+        tag: 0.123.0
+       
+      # collector は 1 つだけ必要です。これ以上あると重複データが生成されます
+      replicaCount: 1
+       
+      presets:
+        kubernetesAttributes:
+          enabled: true
+          # 有効にすると、この processor は関連付けられたポッドのすべてのラベルを抽出し、resource 属性として追加します。
+          # ラベルの正確な名前がキーになります。
+          extractAllPodLabels: true
+          # 有効にすると、この processor は関連付けられたポッドのすべての annotations を抽出し、resource 属性として追加します。
+          # annotation の正確な名前がキーになります。
+          extractAllPodAnnotations: true
+        # collector が Kubernetes イベントを収集するように設定します。
+        # logs パイプラインに k8sobject receiver を追加し、デフォルトで Kubernetes イベントを収集します。
+        # 詳細: https://opentelemetry.io/docs/kubernetes/collector/components/#kubernetes-objects-receiver
+        kubernetesEvents:
+          enabled: true
+        # Kubernetes Cluster Receiver がクラスター レベルのメトリクスを収集するように設定します。
+        # metrics パイプラインに k8s_cluster receiver を追加し、ClusterRole に必要なルールを追加します。
+        # 詳細: https://opentelemetry.io/docs/kubernetes/collector/components/#kubernetes-cluster-receiver
+        clusterMetrics:
+          enabled: true
 
-  # collector は 1 つだけ必要です。これ以上あると重複データが生成されます
-  replicaCount: 1
+      extraEnvs:
+        - name: YOUR_OTEL_COLLECTOR_ENDPOINT
+          valueFrom:
+            configMapKeyRef:
+              name: otel-config-vars
+              key: YOUR_OTEL_COLLECTOR_ENDPOINT
 
-  presets:
-    kubernetesAttributes:
-      enabled: true
-      # 有効にすると、この processor は関連付けられたポッドのすべてのラベルを抽出し、resource 属性として追加します。
-      # ラベルの正確な名前がキーになります。
-      extractAllPodLabels: true
-      # 有効にすると、この processor は関連付けられたポッドのすべての annotations を抽出し、resource 属性として追加します。
-      # annotation の正確な名前がキーになります。
-      extractAllPodAnnotations: true
-    # collector が Kubernetes イベントを収集するように設定します。
-    # logs パイプラインに k8sobject receiver を追加し、デフォルトで Kubernetes イベントを収集します。
-    # 詳細: https://opentelemetry.io/docs/kubernetes/collector/components/#kubernetes-objects-receiver
-    kubernetesEvents:
-      enabled: true
-    # Kubernetes Cluster Receiver がクラスター レベルのメトリクスを収集するように設定します。
-    # metrics パイプラインに k8s_cluster receiver を追加し、ClusterRole に必要なルールを追加します。
-    # 詳細: https://opentelemetry.io/docs/kubernetes/collector/components/#kubernetes-cluster-receiver
-    clusterMetrics:
-      enabled: true
+      config:
+        exporters:
+          otlphttp:
+            endpoint: "${env:YOUR_OTEL_COLLECTOR_ENDPOINT}"
+            compression: gzip
+        service:
+          pipelines:
+            logs:
+              exporters:
+                - otlphttp
+            metrics:
+              exporters:
+                - otlphttp
+      ```
+    </Accordion>
+  </Tab>
 
-  extraEnvs:
-    - name: HYPERDX_API_KEY
-      valueFrom:
-        secretKeyRef:
-          name: hyperdx-secret
-          key: HYPERDX_API_KEY
-          optional: true
-    - name: YOUR_OTEL_COLLECTOR_ENDPOINT
-      valueFrom:
-        configMapKeyRef:
-          name: otel-config-vars
-          key: YOUR_OTEL_COLLECTOR_ENDPOINT
+  <Tab title="ClickStack Open Source">
+    <Accordion title="k8s_deployment.yaml">
+      ```yaml
+      # deployment.yaml
+      mode: deployment
 
-  config:
-    exporters:
-      otlphttp:
-        endpoint: "${env:YOUR_OTEL_COLLECTOR_ENDPOINT}"
-        compression: gzip
-        headers:
-          authorization: "${env:HYPERDX_API_KEY}"
-    service:
-      pipelines:
-        logs:
-          exporters:
-            - otlphttp
-        metrics:
-          exporters:
-            - otlphttp
-  ```
-</Accordion>
+      image:
+        repository: otel/opentelemetry-collector-contrib
+        tag: 0.123.0
+       
+      # collector は 1 つだけ必要です。これ以上あると重複データが生成されます
+      replicaCount: 1
+       
+      presets:
+        kubernetesAttributes:
+          enabled: true
+          # 有効にすると、この processor は関連付けられたポッドのすべてのラベルを抽出し、resource 属性として追加します。
+          # ラベルの正確な名前がキーになります。
+          extractAllPodLabels: true
+          # 有効にすると、この processor は関連付けられたポッドのすべての annotations を抽出し、resource 属性として追加します。
+          # annotation の正確な名前がキーになります。
+          extractAllPodAnnotations: true
+        # collector が Kubernetes イベントを収集するように設定します。
+        # logs パイプラインに k8sobject receiver を追加し、デフォルトで Kubernetes イベントを収集します。
+        # 詳細: https://opentelemetry.io/docs/kubernetes/collector/components/#kubernetes-objects-receiver
+        kubernetesEvents:
+          enabled: true
+        # Kubernetes Cluster Receiver がクラスター レベルのメトリクスを収集するように設定します。
+        # metrics パイプラインに k8s_cluster receiver を追加し、ClusterRole に必要なルールを追加します。
+        # 詳細: https://opentelemetry.io/docs/kubernetes/collector/components/#kubernetes-cluster-receiver
+        clusterMetrics:
+          enabled: true
 
-## OpenTelemetry collector のデプロイ {#deploying-the-otel-collector}
+      extraEnvs:
+        - name: HYPERDX_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: hyperdx-secret
+              key: HYPERDX_API_KEY
+              optional: true
+        - name: YOUR_OTEL_COLLECTOR_ENDPOINT
+          valueFrom:
+            configMapKeyRef:
+              name: otel-config-vars
+              key: YOUR_OTEL_COLLECTOR_ENDPOINT
+
+      config:
+        exporters:
+          otlphttp:
+            endpoint: "${env:YOUR_OTEL_COLLECTOR_ENDPOINT}"
+            compression: gzip
+            headers:
+              authorization: "${env:HYPERDX_API_KEY}"
+        service:
+          pipelines:
+            logs:
+              exporters:
+                - otlphttp
+            metrics:
+              exporters:
+                - otlphttp
+      ```
+    </Accordion>
+  </Tab>
+</Tabs>
+
+<div id="deploying-the-otel-collector">
+  ## OpenTelemetry collector のデプロイ
+</div>
 
 [OpenTelemetry Helm チャート](https://github.com/open-telemetry/opentelemetry-helm-charts/tree/main/charts/opentelemetry-collector) を使用すると、Kubernetes クラスターに OpenTelemetry collector をデプロイできます。
 
 OpenTelemetry Helm リポジトリを追加します:
 
 ```shell
-helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts # Add OTel Helm repo
+helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts # OTel Helm リポジトリを追加
 ```
 
 上記の設定を使ってチャートをインストールします:
@@ -241,9 +411,11 @@ helm install my-opentelemetry-collector-daemonset open-telemetry/opentelemetry-c
 ```
 
 これで、Kubernetes クラスターのメトリクス、ログ、Kubernetes イベントが
-ClickStack UI に表示されるようになります。
+HyperDX に表示されるようになります。
 
-## リソースタグをポッドに転送する (推奨) {#forwarding-resouce-tags-to-pods}
+<div id="forwarding-resouce-tags-to-pods">
+  ## リソースタグをポッドに転送する (推奨)
+</div>
 
 アプリケーションレベルのログ、メトリクス、トレースを Kubernetes メタデータ
 (例: ポッド名、ネームスペースなど) と相関付けるには、`OTEL_RESOURCE_ATTRIBUTES`

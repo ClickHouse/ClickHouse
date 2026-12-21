@@ -1,0 +1,4 @@
+-- Delta Lake through a cluster whose nodes run as the cluster user, and through one whose nodes run as the user
+ACCESS_DENIED
+1
+2

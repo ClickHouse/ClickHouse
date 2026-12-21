@@ -15,11 +15,15 @@ doc_type: 'reference'
 | -- | -- | ----- |
 | ✔  | ✔  |       |
 
-## 説明 {#description}
+<div id="description">
+  ## 説明
+</div>
 
 ClickHouse は、[MessagePack](https://msgpack.org/) のデータファイルの読み書きをサポートしています。
 
-## データ型の対応 {#data-types-matching}
+<div id="data-types-matching">
+  ## データ型の対応
+</div>
 
 | MessagePack データ型 (`INSERT`)                                        | ClickHouse データ型                                                               | MessagePack データ型 (`SELECT`)        |
 | ------------------------------------------------------------------ | ----------------------------------------------------------------------------- | ---------------------------------- |
@@ -39,12 +43,14 @@ ClickHouse は、[MessagePack](https://msgpack.org/) のデータファイルの
 | `uint 32`                                                          | [`IPv4`](/ja/reference/data-types/ipv4)                                          | `uint 32`                          |
 | `bin 8`                                                            | [`String`](/ja/reference/data-types/string)                                      | `bin 8`                            |
 | `int 8`                                                            | [`Enum8`](/ja/reference/data-types/enum)                                         | `int 8`                            |
-| `bin 8`                                                            | [`(U)Int128`/`(U)Int256`/`(U)Int512`](/ja/reference/data-types/int-uint)         | `bin 8`                            |
+| `bin 8`                                                            | [`(U)Int128`/`(U)Int256`](/ja/reference/data-types/int-uint)                     | `bin 8`                            |
 | `int 32`                                                           | [`Decimal32`](/ja/reference/data-types/decimal)                                  | `int 32`                           |
 | `int 64`                                                           | [`Decimal64`](/ja/reference/data-types/decimal)                                  | `int 64`                           |
-| `bin 8`                                                            | [`Decimal128`/`Decimal256`/`Decimal512`](/ja/reference/data-types/decimal)       | `bin 8 `                           |
+| `bin 8`                                                            | [`Decimal128`/`Decimal256`](/ja/reference/data-types/decimal)                    | `bin 8 `                           |
 
-## 使用例 {#example-usage}
+<div id="example-usage">
+  ## 使用例
+</div>
 
 &quot;.msgpk&quot; ファイルへの書き込み:
 
@@ -54,7 +60,9 @@ $ clickhouse-client --query="INSERT INTO msgpack VALUES ([0, 1, 2, 3, 42, 253, 2
 $ clickhouse-client --query="SELECT * FROM msgpack FORMAT MsgPack" > tmp_msgpack.msgpk;
 ```
 
-## フォーマット設定 {#format-settings}
+<div id="format-settings">
+  ## フォーマット設定
+</div>
 
 | 設定                                                                                                                                 | 説明                                              | デフォルト |
 | ---------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- | ----- |
