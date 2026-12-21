@@ -1,6 +1,8 @@
 #pragma once
 
+#include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <Core/Defines.h>
 #if __has_include(<sanitizer/asan_interface.h>) && defined(ADDRESS_SANITIZER)
 #   include <sanitizer/asan_interface.h>
@@ -49,40 +51,14 @@ private:
     /// The first two elements are not used, but are intended to simplify arithmetic.
     Block * free_lists[16] {};
 
-    /// Blocks larger than `max_fixed_block_size` bypass `pool`, so they are linked here to be freed with the arena.
-    struct alignas(MALLOC_MIN_ALIGNMENT) LargeBlock
+    /// Blocks larger than `max_fixed_block_size` bypass `pool`, so they are owned here to be freed with the arena.
+    struct LargeBlockDeleter
     {
-        LargeBlock * prev;
-        LargeBlock * next;
         size_t size;
+        void operator()(char * ptr) const { Allocator<false>().free(ptr, size); }
     };
 
-    static_assert(sizeof(LargeBlock) % MALLOC_MIN_ALIGNMENT == 0);
-
-    LargeBlock * large_blocks = nullptr;
-
-    char * allocLarge(size_t size)
-    {
-        /// `Allocator` rejects a size of `MAX_ALLOCATION_SIZE` or more, so adding the header cannot wrap it around.
-        const size_t total_size = size < MAX_ALLOCATION_SIZE ? size + sizeof(LargeBlock) : size;
-        auto * block = new (Allocator<false>::alloc(total_size)) LargeBlock{nullptr, large_blocks, total_size};
-        if (large_blocks)
-            large_blocks->prev = block;
-        large_blocks = block;
-        return reinterpret_cast<char *>(block + 1);
-    }
-
-    void freeLarge(char * ptr)
-    {
-        auto * block = reinterpret_cast<LargeBlock *>(ptr) - 1;
-        if (block->prev)
-            block->prev->next = block->next;
-        else
-            large_blocks = block->next;
-        if (block->next)
-            block->next->prev = block->prev;
-        Allocator<false>::free(block, block->size);
-    }
+    std::unordered_map<char *, std::unique_ptr<char, LargeBlockDeleter>> large_blocks;
 
 public:
     explicit ArenaWithFreeLists(
@@ -92,20 +68,15 @@ public:
     {
     }
 
-    ~ArenaWithFreeLists()
-    {
-        while (large_blocks)
-        {
-            LargeBlock * next = large_blocks->next;
-            Allocator<false>::free(large_blocks, large_blocks->size);
-            large_blocks = next;
-        }
-    }
-
     char * alloc(const size_t size)
     {
         if (size > max_fixed_block_size)
-            return allocLarge(size);
+        {
+            std::unique_ptr<char, LargeBlockDeleter> block(static_cast<char *>(Allocator<false>::alloc(size)), LargeBlockDeleter{size});
+            char * res = block.get();
+            large_blocks.emplace(res, std::move(block));
+            return res;
+        }
 
         /// find list of required size
         const auto list_idx = findFreeListIndex(size);
@@ -133,7 +104,7 @@ public:
     {
         if (size > max_fixed_block_size)
         {
-            freeLarge(ptr);
+            large_blocks.erase(ptr);
             return;
         }
 
