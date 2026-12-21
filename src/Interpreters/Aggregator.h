@@ -1336,11 +1336,12 @@ private:
         AggregateFunctionInstruction * aggregate_instructions,
         AdaptiveAggregationProducer & adaptive) const;
 
-    template <typename LocalMethod, typename SharedMethod>
+    template <typename LocalMethod, typename SharedMethod, typename FindState>
     requires MapAggregationMethod<LocalMethod>
     void executeFrozenImpl(
         LocalMethod & local_method,
         std::type_identity<SharedMethod>,
+        std::type_identity<FindState>,
         Arena * aggregates_pool,
         const Columns & columns,
         size_t row_begin,
@@ -1353,11 +1354,12 @@ private:
 
     /// The set counterpart: with no aggregate functions there are no places to record and no states to
     /// advance, so a hit is just the probe and a miss stages the key alone.
-    template <typename LocalMethod, typename SharedMethod>
+    template <typename LocalMethod, typename SharedMethod, typename FindState>
     requires SetAggregationMethod<LocalMethod>
     void executeFrozenImpl(
         LocalMethod & local_method,
         std::type_identity<SharedMethod>,
+        std::type_identity<FindState>,
         Arena * aggregates_pool,
         const Columns & columns,
         size_t row_begin,
@@ -2311,8 +2313,8 @@ private:
         Columns & key_columns, size_t key_row,
         MutableColumns & final_key_columns) const;
 
-    /// Additionally creates a state in `data_variants.without_key`. The caller must transfer its
-    /// ownership with `addSingleKeyToAggregateColumns`, or the state is leaked.
+    /// Additionally creates a state in `data_variants.without_key`, owned by `data_variants` until
+    /// `addSingleKeyToAggregateColumns` transfers it to the result columns.
     void createStatesAndFillKeyColumnsWithSingleKey(
         AggregatedDataVariants & data_variants,
         Columns & key_columns, size_t key_row,
