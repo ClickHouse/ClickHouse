@@ -566,8 +566,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::extractMergingAndGatheringColu
         for (const auto & recompression_ttl : global_ctx->metadata_snapshot->getRecompressionTTLs())
             add_ttl_expression_columns(recompression_ttl);
 
-        /// A column TTL rewrites its column in the TTL step: `TTLColumnAlgorithm` skips a column missing from the
-        /// block, and its `finalize` would then remove the column from the part as fully expired.
+        /// `TTLColumnAlgorithm` skips a column missing from the block, and its `finalize` then drops it as fully expired.
         for (const auto & [column_name, column_ttl] : global_ctx->metadata_snapshot->getColumnTTLs())
         {
             key_columns.insert(getColumnNameInStorage(column_name, storage_columns, virtual_columns, global_ctx->metadata_snapshot->getColumns()));
@@ -1844,10 +1843,7 @@ bool MergeTask::canVerticalTTLDelete(const GlobalRuntimeContext & global_ctx)
     if (!metadata.hasRowsTTL() && !metadata.hasAnyRowsWhereTTL() && !metadata.hasAnyColumnTTL())
         return false;
 
-    /// The TTL step applies column TTLs to the merging columns, where `extractMergingAndGatheringColumns` places every
-    /// column with a TTL and the inputs of its TTL expression. Stay horizontal when `TTLTransform` would also read or
-    /// rewrite other columns for them: the sizes a `Nested` array shares with its siblings, or the inputs of a default
-    /// that is not a literal.
+    /// For a column TTL, `TTLTransform` also reads the sizes of a `Nested` array's siblings and a non-literal default's inputs.
     const auto & columns = metadata.getColumns();
     for (const auto & [column_name, _] : metadata.getColumnTTLs())
     {
@@ -1890,9 +1886,8 @@ bool MergeTask::canVerticalTTLDelete(const GlobalRuntimeContext & global_ctx)
 
     if (metadata.hasAnyColumnTTL())
     {
-        /// A column that no source part stores is only in the TTL step's block: an array of a `Nested` structure is
-        /// filled there without the sizes of a gathered sibling, and the gather stage never builds a one-column skip
-        /// index on it.
+        /// An unstored column is only in the TTL step's block: a `Nested` array there lacks a gathered sibling's sizes,
+        /// and the gather stage never builds a one-column skip index on it.
         for (const auto & name : expired_columns)
         {
             auto column = columns.tryGetPhysical(name);
@@ -4456,7 +4451,6 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::recordsTTLSkipFlags() const
     /// `TTLTransform` drops after the merge. `TTLAggregationAlgorithm` rebuilds the block without the row positions,
     /// so a table with a `GROUP BY` TTL records no skip flags. Without `need_remove_expired_values`, `TTLTransform` runs
     /// no TTL algorithm and drops no row.
-    /// Column TTLs rewrite values and drop no row, so only a rows TTL needs the flags.
     return global_ctx->chosen_merge_algorithm == MergeAlgorithm::Vertical
         && ctx->need_remove_expired_values
         && !global_ctx->metadata_snapshot->hasAnyGroupByTTL()
@@ -4554,7 +4548,6 @@ MergeAlgorithm MergeTask::ExecuteAndFinalizeHorizontalPart::chooseMergeAlgorithm
         if (!canVerticalTTLDelete(*global_ctx))
             return MergeAlgorithm::Horizontal;
 
-        /// A column with a TTL that is missing from the merged block would be dropped as fully expired.
         chassert(std::ranges::all_of(global_ctx->metadata_snapshot->getColumnTTLs(),
             [&](const auto & column_ttl) { return global_ctx->merging_columns.contains(column_ttl.first); }));
     }
