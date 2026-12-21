@@ -2911,13 +2911,9 @@ void writeFileFooter(FileWriteState & file,
             geo->set("columns", columns);
             geo->set("primary_column", geo_columns_metadata[0].first);
 
-            std::ostringstream // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-                oss;
-            Poco::JSON::Stringifier::stringify(geo, oss, 4);
-
             parq::KeyValue key_value;
             key_value.__set_key("geo");
-            key_value.__set_value(oss.str());
+            key_value.__set_value(Poco::JSON::Stringifier::stringify(geo, 4));
 
             meta.key_value_metadata.push_back(std::move(key_value));
             meta.__isset.key_value_metadata = true;

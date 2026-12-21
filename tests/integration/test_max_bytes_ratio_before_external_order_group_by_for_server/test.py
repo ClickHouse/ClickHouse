@@ -97,6 +97,8 @@ def test_max_bytes_ratio_before_external_sort(node):
         "max_memory_usage": "0",
         "max_bytes_before_external_sort": "1Gi",
         "max_bytes_ratio_before_external_sort": 0.3,
+        # The spills are not compressed: LZ4 in sanitizer builds takes most of the query timeout on this much data.
+        "temporary_files_codec": "NONE",
     }
     node.query(query, settings=settings)
 

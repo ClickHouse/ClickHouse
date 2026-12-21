@@ -149,6 +149,18 @@ void SchemaConverter::prepareForReading()
     checkHasColumns();
     assignFieldIdsFromNameMapping();
 
+    /// With a data lake column mapper, names that differ only by case are different fields.
+    if (options.format.parquet.case_insensitive_column_matching && !column_mapper)
+    {
+        VectorWithMemoryTracking<std::string_view> names;
+        for (const auto & column : *sample_block)
+            names.push_back(column.name);
+        std::sort(names.begin(), names.end(), [](std::string_view a, std::string_view b) { return boost::ilexicographical_compare(a, b); });
+        requested_case_variants
+            = std::adjacent_find(names.begin(), names.end(), [](std::string_view a, std::string_view b) { return boost::iequals(a, b); })
+            != names.end();
+    }
+
     /// DFS the schema tree.
     size_t top_level_columns = size_t(file_metadata.schema.at(0).num_children);
     top_level_field_ids.emplace();
@@ -506,6 +518,33 @@ static void validateFileLogicalTypeGroup(const parq::FileMetaData & file_metadat
 
 void SchemaConverter::processSubtree(TraversalNode & node)
 {
+    if (!requested_case_variants)
+    {
+        processSubtreeImpl(node);
+        return;
+    }
+
+    /// Columns whose names differ only by case can match one element: it is read for each, with its own type.
+    const TraversalNode unbound = node;
+    const size_t schema_idx_before = schema_idx;
+    const size_t primitive_column_idx_before = primitive_column_idx;
+    processSubtreeImpl(node);
+    for (size_t match = 1; match < node.matches; ++match)
+    {
+        const size_t leaves_in_arrays_size = leaves_in_arrays.size();
+        const size_t tuples_in_arrays_size = tuples_in_arrays.size();
+        schema_idx = schema_idx_before;
+        primitive_column_idx = primitive_column_idx_before;
+        TraversalNode again = unbound;
+        again.match = match;
+        processSubtreeImpl(again);
+        leaves_in_arrays.resize(leaves_in_arrays_size);
+        tuples_in_arrays.resize(tuples_in_arrays_size);
+    }
+}
+
+void SchemaConverter::processSubtreeImpl(TraversalNode & node)
+{
     /// Reject deeply nested schemas before recursing. The def-level guard below (def == UINT8_MAX)
     /// only counts OPTIONAL/REPEATED nodes, so a chain of REQUIRED groups would bypass it and
     /// overflow the native stack. Track the real recursion depth unconditionally and reject early;
@@ -544,7 +583,20 @@ void SchemaConverter::processSubtree(TraversalNode & node)
             /// E.g.:
             ///   insert into function file('t.parquet') select [(10,20,30)] as x;
             ///   select * from file('t.parquet', Parquet, '`x.2` Array(UInt8)'); -- outputs [20]
-            std::optional<size_t> pos = sample_block->findPositionByName(node.name, matchesCaseInsensitively(*node.element));
+            std::optional<size_t> pos;
+            if (!requested_case_variants)
+                pos = sample_block->findPositionByName(node.name, matchesCaseInsensitively(*node.element));
+            else
+            {
+                for (size_t i = 0; i < sample_block->columns(); ++i)
+                {
+                    if (!boost::iequals(sample_block->getByPosition(i).name, node.name))
+                        continue;
+                    if (node.matches == node.match)
+                        pos = i;
+                    ++node.matches;
+                }
+            }
             if (pos.has_value())
             {
                 if (node.requested || node.inside_skipped_map_element)
@@ -1487,6 +1539,67 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
     if (!lookup_by_name && node.requested)
         elements.resize(size_t(node.element->num_children), UINT64_MAX);
 
+    /// The requested element each element of the file is read as, paired as `CAST` pairs tuple elements.
+    VectorWithMemoryTracking<std::optional<size_t>> element_of_child;
+    if (lookup_by_name)
+    {
+        struct Children
+        {
+            Strings names;
+            VectorWithMemoryTracking<size_t> positions;
+        };
+        /// Each name once; the names that matchesCaseInsensitively excludes are paired first, only with the elements spelled the same.
+        Children exact_children;
+        Children other_children;
+        UnorderedSetWithMemoryTracking<std::string_view> seen_names;
+        UnorderedSetWithMemoryTracking<std::string_view> duplicate_names;
+        for (size_t i = 0, child_idx = schema_idx; i < size_t(node.element->num_children); ++i)
+        {
+            const parq::SchemaElement & child = file_metadata.schema.at(child_idx);
+            bool not_in_schema = false;
+            const std::string_view child_name = useColumnMapperIfNeeded(child, node.getColumnMapperPath(), not_in_schema);
+            /// A struct that is not in the data lake schema is read only as the key or the value of a requested map, which
+            /// are taken by position. None of its fields is a field of the requested type, as in processSubtree.
+            if (!not_in_schema && !node.not_in_datalake_schema)
+            {
+                if (seen_names.insert(child_name).second)
+                {
+                    Children & children = matchesCaseInsensitively(child) ? other_children : exact_children;
+                    children.names.emplace_back(child_name);
+                    children.positions.push_back(i);
+                }
+                else
+                    duplicate_names.insert(child_name);
+            }
+            child_idx = subtreeEnd(file_metadata.schema, child_idx).value();
+        }
+        element_of_child.resize(size_t(node.element->num_children));
+        auto pair_child = [&](const Children & children, size_t child, size_t element)
+        {
+            if (duplicate_names.contains(children.names[child]))
+                throw Exception(ErrorCodes::DUPLICATE_COLUMN, "Parquet tuple {} has multiple elements with name `{}`", node.getNameForLogging(), children.names[child]);
+            element_of_child[children.positions[child]] = element;
+        };
+        const Strings & element_names = tuple_type_hint->getElementNames();
+        const auto exact_positions = DataTypeTuple::matchElementsByName(exact_children.names, element_names, false);
+        Strings other_element_names;
+        VectorWithMemoryTracking<size_t> other_elements;
+        for (size_t i = 0; i < element_names.size(); ++i)
+        {
+            if (exact_positions[i])
+                pair_child(exact_children, *exact_positions[i], i);
+            else
+            {
+                other_element_names.push_back(element_names[i]);
+                other_elements.push_back(i);
+            }
+        }
+        const auto other_positions = DataTypeTuple::matchElementsByName(other_children.names, other_element_names, true);
+        for (size_t i = 0; i < other_positions.size(); ++i)
+            if (other_positions[i])
+                pair_child(other_children, *other_positions[i], other_elements[i]);
+    }
+
     Strings names;
     DataTypes types;
     if (!tuple_type_hint && node.requested)
@@ -1512,16 +1625,7 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node)
             useColumnMapperIfNeeded(element, node.getColumnMapperPath(), not_in_schema));
         std::optional<size_t> idx_in_output_tuple = i - skipped_unsupported_columns;
         if (lookup_by_name)
-        {
-            idx_in_output_tuple = std::nullopt;
-            /// A struct that is not in the data lake schema is read only as the key or the value of a requested map, which
-            /// are taken by position. None of its fields is a field of the requested type, as in processSubtree.
-            if (!not_in_schema && !node.not_in_datalake_schema)
-                idx_in_output_tuple = tuple_type_hint->tryGetPositionByName(element_name, matchesCaseInsensitively(element));
-
-            if (idx_in_output_tuple.has_value() && elements.at(idx_in_output_tuple.value()) != UINT64_MAX)
-                throw Exception(ErrorCodes::DUPLICATE_COLUMN, "Parquet tuple {} has multiple elements with name `{}`", node.getNameForLogging(), element_name);
-        }
+            idx_in_output_tuple = element_of_child[i];
 
         /// The key and the value of an Iceberg map are fields with their own ids, like the fields of a struct, so they are not
         /// taken by position if the file has other fields in their places. The value is then missing, as an element of a tuple is.

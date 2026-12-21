@@ -112,8 +112,8 @@ void ReadManager::init(
     if (row_group_ids && other_row_groups_are_read_by_other_readers)
     {
         row_groups_to_consider = 0;
-        for (size_t i = 0; i < reader.file_metadata().row_groups.size(); ++i)
-            row_groups_to_consider += row_group_ids->contains(i);
+        for (UInt64 row_group_idx : *row_group_ids)
+            row_groups_to_consider += row_group_idx < reader.file_metadata().row_groups.size();
     }
     ProfileEvents::increment(ProfileEvents::ParquetReadRowGroups, reader.row_groups.size());
     ProfileEvents::increment(ProfileEvents::ParquetPrunedRowGroups, row_groups_to_consider - reader.row_groups.size());
