@@ -1,93 +1,129 @@
-"""Fault runner with start/stop interface (similar to MetricsSampler)."""
+"""Run background faults and reconcile mandatory disk evidence on the pytest thread."""
+
 import copy
 import random
 import threading
 import time
+from contextlib import nullcontext
 
 from keeper.faults.base import apply_step
+from keeper.faults.disk import DiskAttempt
+from keeper.framework.core.preflight import _fault_kinds
 from keeper.framework.core.settings import DEFAULT_FAULT_DURATION_S
+
+_WARMUP_S = 10
 
 
 class FaultRunner:
-    """Runs faults one by one from a list with start/stop interface.
-
-    Fault recovery is signalled via ctx["_fault_recovered"]: apply_step uses a
-    ref-count (ctx["_fault_active"]) so that parallel faults (kind: parallel)
-    only set _fault_recovered=True when the last concurrent sub-step finishes.
-    When apply_step returns for a sequential fault, the fault has recovered. If
-    you need to wait for recovery (e.g. before state gates or the next fault),
-    use wait_until(lambda: ctx.get("_fault_recovered") is True, ...) instead of
-    inferring from cluster state (e.g. count_leaders).
-    """
-    
     def __init__(self, nodes, leader, ctx, faults, duration_s, seed=None):
         self.nodes = nodes
         self.leader = leader
         self.ctx = ctx
         self.faults = faults or []
-        self.duration_s = int(duration_s or 120)
+        self.duration_s = 120 if duration_s is None else int(duration_s)
         self.seed = seed
-        
         self._th = None
         self._stop = False
-    
-    def _loop(self):
-        """Process faults one by one until duration expires or stopped."""
-        if not self.faults:
-            return
-        
-        rnd = random.Random(self.seed) if self.seed is not None else random
-        deadline = time.time() + self.duration_s
-        
-        while not self._stop and time.time() < deadline:
-            remaining = deadline - time.time()
+        self._cancel = threading.Event()
+        self._error = None
+        self._result = None
+        self._attempt = None
+        self._disk = "dm_delay" in _fault_kinds(self.faults)
 
+    def _plan_disk(self):
+        # The disk scenario declares one mandatory attempt. Do not select
+        # randomly or silently skip a target in a mixed or nested schedule.
+        step = self.faults[0]
+        if len(self.faults) != 1 or step.get("kind") != "dm_delay":
+            raise AssertionError("dm_delay requires its own scenario")
+        if step.get("on", "leader") != "leader" or not self.leader or self.leader not in self.nodes:
+            raise AssertionError("dm_delay requires one elected leader")
+        if type(step.get("ms", 3)) is not int or step.get("ms", 3) != 3:
+            raise AssertionError("expected 3 ms dm_delay")
+        # KeeperBench ends 10 s early. Leave another 10 s for measurement.
+        budget_s = min(int(step.get("duration_s", DEFAULT_FAULT_DURATION_S)), self.duration_s - _WARMUP_S - 20)
+        if budget_s < 4:
+            raise AssertionError("dm_delay observation window too short")
+        return DiskAttempt(self.ctx, self.leader, step, budget_s)
+
+    def run(self, bench):
+        """Reserve disk resources before the workload and join even on failure."""
+        if self._disk:
+            self._attempt = self._plan_disk()
+            self.ctx["require_original_bench"] = True
+        with self._attempt.preflight() if self._disk else nullcontext():
+            bench.start()
+            errors = []
+            try:
+                if self.faults:
+                    time.sleep(_WARMUP_S)
+                    self.start()
+            finally:
+                try:
+                    bench.stop()
+                except Exception as exc:
+                    errors.append(exc)
+                finally:
+                    try:
+                        self.stop()
+                    except Exception as exc:
+                        errors.append(exc)
+                if len(errors) == 1:
+                    raise errors[0]
+                if errors:
+                    raise ExceptionGroup("workload and fault execution failed", errors)
+        if self._disk:
+            self._attempt.verify(self.ctx.get("bench_summary") or {})
+            return self._attempt.events
+        return []
+
+    def _loop(self):
+        if self._disk:
+            try:
+                step = {**self.faults[0], "_attempt": self._attempt, "_cancel": self._cancel}
+                self._result = apply_step(step, self.nodes, self.leader, self.ctx)
+            except Exception as exc:
+                self._error = exc
+                if self._attempt:
+                    self._attempt.emit("execution_failed", error=str(exc))
+            return
+
+        rnd = random.Random(self.seed) if self.seed is not None else random
+        deadline = time.monotonic() + self.duration_s
+        while self.faults and not self._stop and time.monotonic() < deadline:
+            remaining = deadline - time.monotonic()
             fault = rnd.choice(self.faults)
             if not isinstance(fault, dict):
                 continue
-
-            budget = int(max(1, min(float(DEFAULT_FAULT_DURATION_S), float(remaining))))
-            fault_step = copy.deepcopy(fault)
-            if isinstance(fault_step, dict):
-                fault_step.pop("duration_s", None)
-                fault_step.pop("seconds", None)
-                fault_step["duration_s"] = budget
-                fault_step["seconds"] = budget
-            
-            # Execute fault; when apply_step returns, ctx["_fault_recovered"] is True
-            t0 = time.time()
+            budget = int(max(1, min(DEFAULT_FAULT_DURATION_S, remaining)))
+            step = copy.deepcopy(fault)
+            step.update(duration_s=budget, seconds=budget)
+            started = time.monotonic()
             try:
-                apply_step(fault_step, self.nodes, self.leader, self.ctx)
-            except Exception as e:
-                print(f"[keeper][fault-runner] error executing fault {fault_step.get('kind', 'unknown')}: {e}")
-            elapsed = time.time() - t0
-            
-            # If fault completed quickly (e.g. kill), sleep to fill the budget
-            # This ensures total fault time ~= scenario duration
-            slack = float(budget) - float(elapsed)
-            if slack > 0 and not self._stop:
-                time.sleep(min(slack, max(0.0, deadline - time.time())))
-    
+                apply_step(step, self.nodes, self.leader, self.ctx)
+            except Exception as exc:
+                print(f"[keeper][fault-runner] error executing fault {step.get('kind', 'unknown')}: {exc}")
+            self._cancel.wait(max(0, min(started + budget, deadline) - time.monotonic()))
+
     def start(self):
-        """Start fault execution in background thread."""
         if self._th:
             return
         self._stop = False
+        self._cancel.clear()
         self._th = threading.Thread(target=self._loop, daemon=True, name="faults")
         self._th.start()
-    
+
     def stop(self):
-        """Stop fault execution and wait for completion."""
         self._stop = True
+        self._cancel.set()
         if self._th:
-            # By the time stop() is called the fault loop should already be finishing.
-            # Use a fixed ceiling rather than duration_s+30 to avoid silently blocking
-            # for several extra minutes when a fault step hangs.
             self._th.join(timeout=90)
             if self._th.is_alive():
-                # Log but do not raise: stop() is called during teardown, so turning a
-                # slow-to-terminate fault thread into a hard AssertionError would mask
-                # the actual test outcome.  The thread will exit on its own once the
-                # in-flight fault step finishes (it checks _stop on every iteration).
-                print("[keeper][fault-runner] WARNING: fault thread did not terminate within 90s after stop()")
+                if self._attempt:
+                    self._attempt.unjoined = True
+                raise AssertionError("fault thread did not terminate within 90s after stop()")
             self._th = None
+        if self._error:
+            raise AssertionError(f"dm_delay execution failed: {self._error}") from self._error
+        if self._disk and (not self._result or self._result is not self._attempt):
+            raise AssertionError("missing dm_delay attempt")

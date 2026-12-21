@@ -788,7 +788,8 @@ def test_scenario(scenario, cluster_factory, request, run_meta):
     
     try:
         # Setup environment and pre-flight checks
-        ensure_environment(nodes, scenario)
+        ctx.update(run_id=run_id, revision=run_meta.get("commit_sha", "local"))
+        ensure_environment(nodes, {**scenario, "faults": fs_effective})
         single_leader(nodes)
         leader = _get_current_leader(nodes)
         
@@ -830,35 +831,16 @@ def test_scenario(scenario, cluster_factory, request, run_meta):
             replay_path=wl.get("replay"),
         )
         
-        fault_runner = None
-        if fs_effective:
-            fault_runner = FaultRunner(
-                nodes=nodes,
-                leader=leader,
-                ctx=ctx,
-                faults=fs_effective,
-                duration_s=scenario.get("duration"),
-                seed=seed_val,
-            )
-        
-        # Start bench first so it can establish sessions under normal conditions,
-        # then activate faults after a short warmup.  Starting faults before the
-        # bench is ready can cause initial session-establishment failures under
-        # high-latency or follower-delay scenarios (e.g. latency-wan-client-fault,
-        # latency-slow-follower-fault) where keeper-bench exhausts retries before
-        # the first op is executed.
-        bench_runner.start()
-        if fault_runner:
-            time.sleep(10)
-            fault_runner.start()
-        
-        # Wait for both to complete (both should finish around scenario duration)
-        # Bench may take slightly longer (duration_s + 60s hard cap) due to cleanup
-        # Faults complete at exactly duration_s
-        bench_runner.stop()
-        if fault_runner:
-            fault_runner.stop()
-        
+        fault_runner = FaultRunner(
+            nodes=nodes,
+            leader=leader,
+            ctx=ctx,
+            faults=fs_effective,
+            duration_s=scenario.get("duration"),
+            seed=seed_val,
+        )
+        fault_runner.run(bench_runner)
+
         # Run post-steps
         leader = _get_current_leader(nodes)
         for step in scenario.get("post", []) or []:

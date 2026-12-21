@@ -171,6 +171,8 @@ class KeeperBench:
             summary["write_bps"] = summary.get("write_bytes_per_second", 0)
             summary["errors"] = int(data.get("errors", 0))
         except Exception as e:
+            if self.ctx.get("require_original_bench"):
+                raise AssertionError(f"invalid original keeper-bench JSON: {e}") from e
             print(f"[keeper][bench] Failed to parse JSON output: {e}")
         return summary
 
@@ -304,6 +306,12 @@ class KeeperBench:
         self.patched_config_path = patched_cfg_path
         
         out_text, stdout_path, stderr_path = self._run_bench_subprocess(bench_cfg, patched_cfg_path)
+
+        # Recovery runs cannot supply latency for an earlier disk fault.
+        if self.ctx.get("require_original_bench"):
+            if not out_text or not out_text.strip().startswith("{"):
+                raise AssertionError("original keeper-bench result unavailable during dm_delay")
+            return self._parse_output_json(out_text)
 
         # Retry loop: bench fails with a startup exception ("All connection tries failed",
         # "Failed to get feature flags", etc.) when dm_delay kills all nodes simultaneously
