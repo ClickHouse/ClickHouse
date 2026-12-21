@@ -167,16 +167,13 @@ StoragePtr createQueueStorage(const StorageFactory::Arguments & args)
     {
         queue_settings->loadFromQuery(*args.storage_def, is_attach, args.table_id);
 
+        /// The legacy `s3queue_` prefix is stripped first, so prefixed format settings reach the parser
+        /// (`loadFromQuery` strips it only on a local copy of the changes).
+        SettingsChanges format_changes = ObjectStorageQueueSettings::normalizeChanges(args.storage_def->settings->changes);
         /// `Settings` cannot check the valueless form of a queue setting it does not have.
-        /// The name is checked without the legacy prefix, so a format setting is never left out.
-        SettingsChanges format_changes = args.storage_def->settings->changes;
         std::erase_if(format_changes, [](const SettingChange & change)
         {
-            constexpr std::string_view legacy_prefix = "s3queue_";
-            std::string_view name = change.name;
-            if (name.starts_with(legacy_prefix))
-                name.remove_prefix(legacy_prefix.size());
-            return ObjectStorageQueueSettings::hasBuiltin(name) && !Settings::hasBuiltin(name);
+            return ObjectStorageQueueSettings::hasBuiltin(change.name) && !Settings::hasBuiltin(change.name);
         });
         Settings settings = args.getContext()->getSettingsCopy();
         settings.applyChanges(format_changes);
@@ -563,6 +560,7 @@ Default value: Number of CPUs or 16.
 
 By default `processing_threads_num` will produce one `INSERT`, so it will only download files and parse in multiple threads.
 But this limits the parallelism, so for better throughput use `parallel_inserts=true`, this will allow to insert data in parallel (but keep in mind that it will result in higher number of generated data parts for MergeTree family).
+In `ordered` mode with `buckets = 1` all files share one processed position, so the files are inserted by one `INSERT`.
 
 <Note>
 `INSERT`s will be spawned with respect to `max_process*_before_commit` settings.

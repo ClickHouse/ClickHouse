@@ -2673,6 +2673,12 @@ at a query / session / profile level.
 Max number of concurrently executed queries related to the MergeTree table.
 Queries will still be limited by other `max_concurrent_queries` settings.
 
+All readers of one query on a server count as one query, for example the secondary queries
+and the distributed plan tasks of one distributed query. They are matched by the initial query ID.
+
+Queries that run at the same time with the same `query_id` also count as one query.
+Do not reuse a `query_id` for queries that can run at the same time.
+
 Possible values:
 - Positive integer.
 - `0` — No limit.
@@ -3046,7 +3052,8 @@ When enabled, merges and mutations choose a codec per block for columns that use
 The candidates are the table's default codec (see the `default_compression_codec` setting), `NONE`, and specialized codecs suited to the column type, each on its own and, when the default codec is a general-purpose compression such as `LZ4` or `ZSTD`, followed by it.
 The smallest output wins and incompressible blocks are stored raw. The choice is made on one block in every `adaptive_codec_selection_period` blocks and reused for the blocks in between.
 A column whose default codec includes encryption (e.g. `AES_128_GCM_SIV`) is never selected adaptively, so encryption is always applied.
-Per-block codecs are reported by the [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/index) table function.
+Per-block codecs are reported by the [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/mergeTreeCodecBlockCounts) table function.
+The [adaptive codec selection guide](/guides/clickhouse/data-modelling/compression/adaptive-codec-selection) has examples.
 )", 0, \
         {"26.12", false, true, "Adaptive codec selection is production-ready and enabled by default."}, \
         {"26.11", false, false, "Adaptive codec selection was moved to Beta."}, \

@@ -14,12 +14,13 @@
 #include <Parsers/parseQuery.h>
 #include <base/insertAtEnd.h>
 #include <Common/escapeForFileName.h>
+#include <Common/FailPoint.h>
 #include <Common/quoteString.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
 
-#include <boost/algorithm/string/join.hpp>
-#include <boost/range/adaptor/map.hpp>
+#include <fmt/ranges.h>
+#include <ranges>
 
 #include <IO/ReadHelpers.h>
 
@@ -32,6 +33,12 @@ namespace ErrorCodes
 extern const int BACKUP_ENTRY_NOT_FOUND;
 extern const int CANNOT_RESTORE_TABLE;
 extern const int CANNOT_RESTORE_DATABASE;
+extern const int FAULT_INJECTED;
+}
+
+namespace FailPoints
+{
+extern const char backup_metadata_finder_fail_to_track_task[];
 }
 
 BackupMetadataFinder::BackupMetadataFinder(
@@ -67,7 +74,7 @@ void BackupMetadataFinder::waitFutures(bool throw_if_error)
 
     for (;;)
     {
-        std::vector<std::future<void>> futures_to_wait;
+        ListWithMemoryTracking<std::future<void>> futures_to_wait;
         {
             std::lock_guard lock{mutex};
             std::swap(futures_to_wait, futures);
@@ -114,6 +121,13 @@ void BackupMetadataFinder::schedule(std::function<void()> && task_, ThreadName t
 
     checkIsQueryCancelled();
 
+    /// Allocate the place for the future before scheduling: a task the pool accepted has to be tracked, so that it is waited for.
+    ListWithMemoryTracking<std::future<void>> new_future(1);
+    fiu_do_on(FailPoints::backup_metadata_finder_fail_to_track_task,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint backup_metadata_finder_fail_to_track_task is triggered");
+    });
+
     auto future = scheduleFromThreadPoolUnsafe<void>(
         [this, task = std::move(task_)]() mutable
         {
@@ -126,8 +140,9 @@ void BackupMetadataFinder::schedule(std::function<void()> && task_, ThreadName t
         thread_pool,
         thread_name_);
 
+    new_future.front() = std::move(future);
     std::lock_guard lock{mutex};
-    futures.push_back(std::move(future));
+    futures.splice(futures.end(), new_future);
 }
 
 void BackupMetadataFinder::checkIsQueryCancelled() const
@@ -214,9 +229,9 @@ void BackupMetadataFinder::findRootPathsInBackup()
     LOG_TRACE(
         log,
         "Will use paths in backup: {}",
-        boost::algorithm::join(
+        fmt::join(
             root_paths_in_backup
-                | boost::adaptors::transformed([](const String & path) -> String { return doubleQuoteString(path); }),
+                | std::views::transform([](const String & path) -> String { return doubleQuoteString(path); }),
             ", "));
 }
 
