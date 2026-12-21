@@ -22,6 +22,7 @@ namespace DB
     ONCE(parquet_read_manager_throw_after_row_group_read) \
     ONCE(reattach_tables_throw_after_detach) \
     REGULAR(replicated_queue_unfail_entries) \
+    REGULAR(projection_calculation_ignore_lightweight_delete_mask) \
     REGULAR(ldap_access_storage_fail_role_reconciliation_after_first_user) \
     REGULAR(executing_graph_add_node_fail) \
     ONCE(transaction_metadata_store_fail) \
@@ -35,7 +36,10 @@ namespace DB
     ONCE(local_directory_sync_fail) \
     ONCE(replicated_merge_tree_insert_quorum_fail_0) \
     REGULAR(replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault) \
+    REGULAR(rmt_dedup_conflict_node_missing) \
+    REGULAR(rmt_dedup_cache_keeps_vanished_hash) \
     REGULAR(rmt_dedup_conflict_part_name_missing) \
+    REGULAR(rmt_delay_dedup_conflict_resolution) \
     REGULAR(replicas_status_replica_turns_readonly) \
     REGULAR(parallel_sync_paths_fail_fsync) \
     REGULAR(deduplication_log_fail_durable_drop_sync) \
@@ -480,6 +484,10 @@ namespace DB
     REGULAR(lightweight_show_tables) \
     REGULAR(smt_part_update_duplicated_part) \
     REGULAR(check_database_datalake_negative) \
+    REGULAR(rest_catalog_create_namespace_http_error) \
+    REGULAR(rest_catalog_skip_namespace_existence_check) \
+    ONCE(rest_catalog_lose_request_response) \
+    REGULAR(rest_catalog_update_schema_http_error) \
     REGULAR(restart_replica_fail_after_detach) \
     REGULAR(database_replicated_force_metadata_digest_check) \
     ONCE(oom_canary_force_oom_evidence) \
@@ -491,6 +499,8 @@ namespace DB
     REGULAR(datalake_paimon_list_page_size_one) \
     REGULAR(datalake_simulate_missing_table_state) \
     PAUSEABLE_ONCE(drop_database_before_exclusive_ddl_lock) \
+    ONCE(drop_table_fail_before_metadata_drop) \
+    ONCE(drop_table_fail_after_metadata_drop) \
     PAUSEABLE_ONCE(rename_database_after_dependency_check) \
     PAUSEABLE_ONCE(rename_table_pause_after_locks) \
     PAUSEABLE_ONCE(create_or_replace_before_rename) \
@@ -520,6 +530,7 @@ namespace DB
     PAUSEABLE_ONCE(unique_key_delete_pause_before_commit) \
     PAUSEABLE_ONCE(unique_key_insert_pause_before_commit) \
     PAUSEABLE_ONCE(unique_key_merge_pause_before_commit) \
+    ONCE(unique_key_merge_throw_before_publish) \
     ONCE(attach_to_group_failure) \
     ONCE(thread_group_switcher_post_attach_failure) \
     REGULAR(tx_log_abort_cleanup_multi) \
@@ -610,8 +621,10 @@ namespace DB
     PAUSEABLE_ONCE(storage_url_pause_before_handling_option_error) \
     PAUSEABLE_ONCE(http_read_buffer_pause_before_metadata_fallback) \
     ONCE(aggregating_in_order_transform_cancel_mid_loop) \
+    ONCE(aggregating_in_order_transform_throw_after_first_key_states) \
     ONCE(mysql_output_format_cancel_mid_loop) \
     ONCE(postgresql_output_format_cancel_mid_loop) \
+    ONCE(hash_output_format_cancel_mid_loop) \
     PAUSEABLE_ONCE(external_group_limit_seen_run_prepared_pause) \
     REGULAR(external_group_limit_skip_spill_floor) \
     ONCE(hash_join_throw_after_data_release) \
