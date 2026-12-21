@@ -946,20 +946,8 @@ NotJoinedBlocks::NotJoinedBlocks(std::unique_ptr<RightColumnsFiller> filler_,
     , saved_block_sample(filler->getEmptyBlock())
     , result_sample_block(materializeBlock(result_sample_block_))
 {
-    const auto & left_to_right_key_remap = table_join.leftToRightKeyRemap();
     for (size_t left_pos = 0; left_pos < left_columns_count; ++left_pos)
-    {
-        /// We need right 'x' for 'RIGHT JOIN ... USING(x)'
-        auto left_name = result_sample_block.getByPosition(left_pos).name;
-        const auto & right_key = left_to_right_key_remap.find(left_name);
-        if (right_key != left_to_right_key_remap.end())
-        {
-            size_t right_key_pos = saved_block_sample.getPositionByName(right_key->second);
-            setRightIndex(right_key_pos, left_pos);
-        }
-        else
-            column_indices_left.emplace_back(left_pos);
-    }
+        column_indices_left.emplace_back(left_pos);
 
     /// `saved_block_sample` may contains non unique column names, get any of them
     /// (e.g. in case of `... JOIN (SELECT a, a, b FROM table) as t2`)

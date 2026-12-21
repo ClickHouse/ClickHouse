@@ -282,8 +282,6 @@ HashJoinPtr StorageJoin::getJoinLocked(std::shared_ptr<TableJoin> analyzed_join,
                         fmt::join(getKeyNames(), ", "));
 
     const auto & join_on = analyzed_join->getOnlyClause();
-    if (join_on.on_filter_condition_left || join_on.on_filter_condition_right)
-        throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN, "ON section of JOIN with filter conditions is not implemented");
 
     /// The prebuilt join is reused as is (see reuseJoinedData below), so it cannot serve an
     /// expression the query derived: the names are unqualified, the saved block has a different
@@ -315,7 +313,7 @@ HashJoinPtr StorageJoin::getJoinLocked(std::shared_ptr<TableJoin> analyzed_join,
     Names left_key_names_resorted;
     for (const auto & key_name : key_names)
     {
-        const auto & renamed_key = analyzed_join->renamedRightColumnNameWithAlias(key_name);
+        const auto & renamed_key = analyzed_join->renamedRightColumnName(key_name);
         /// find position of renamed_key in key_names_right
         auto it = std::find(key_names_right.begin(), key_names_right.end(), renamed_key);
         if (it == key_names_right.end())

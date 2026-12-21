@@ -192,12 +192,13 @@ void addHashJoin(
     const auto build_header = build.getCurrentHeader();
 
     auto table_join = std::make_shared<TableJoin>(context->getSettingsRef(), JoinAnalyzeMode::None, nullptr, nullptr);
-    table_join->getTableJoin().kind = JoinKind::Inner;
-    table_join->getTableJoin().strictness = JoinStrictness::All;
+    table_join->setJoinOperator(JoinOperator(JoinKind::Inner, JoinStrictness::All));
     table_join->addDisjunct();
     table_join->getClauses().back().addKey(key_name, build_key_name, /*null_safe_comparison=*/ false);
-    table_join->setColumnsFromJoinedTable(build_header->getNamesAndTypesList(), header->getNameSet(), "", header->getNamesAndTypesList());
-    table_join->setColumnsAddedByJoin(build_header->getNamesAndTypesList());
+    table_join->setInputColumns(header->getNamesAndTypesList(), build_header->getNamesAndTypesList());
+    Names used_columns = header->getNames();
+    used_columns.append_range(build_header->getNames());
+    table_join->setUsedColumns(used_columns);
 
     auto output_names = header->getNameSet();
     output_names.merge(build_header->getNameSet());

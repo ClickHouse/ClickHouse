@@ -296,9 +296,6 @@ private:
 
     SharedHeaders input_headers;
 
-    /// For `USING` join key columns should have values from right side instead of defaults
-    UnorderedMapWithMemoryTracking<size_t, size_t> left_to_right_key_remap;
-
     std::array<FullMergeJoinCursor, 2> cursors;
     ASOFJoinInequality asof_inequality = ASOFJoinInequality::None;
 

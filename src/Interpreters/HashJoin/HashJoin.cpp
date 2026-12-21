@@ -271,7 +271,7 @@ static HashJoin::Type mergeJoinMethods(HashJoin::Type lhs, HashJoin::Type rhs)
 
 /// The right columns a join with several disjuncts adds to the result. Every right key is read to build
 /// the maps, but only the keys the query asks for belong in the result; `requiredRightKeys` says which
-/// those are - the planner fills it in `setUsedColumns`, `TreeRewriter` in `addJoinedColumn`.
+/// those are - the planner fills it in `setUsedColumns`.
 static Block rightColumnsToAddWithSeveralDisjuncts(const TableJoin & table_join, const Block & right_columns)
 {
     NameSet key_names;
@@ -912,7 +912,7 @@ bool HashJoin::canRemoveColumnsFromLeftBlock(const TableJoin & table_join)
     /// switches HashJoin -> GraceHashJoin (same result path), so it must not disable pruning.
     const bool keep_left_columns = table_join.isEnabledAlgorithm(JoinAlgorithm::AUTO)
         || table_join.isEnabledAlgorithm(JoinAlgorithm::GRACE_HASH);
-    return !table_join.hasUsing() && !keep_left_columns && table_join.strictness() != JoinStrictness::RightAny;
+    return !keep_left_columns && table_join.strictness() != JoinStrictness::RightAny;
 }
 
 bool HashJoin::isUsedByAnotherAlgorithm() const

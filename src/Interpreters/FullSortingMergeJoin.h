@@ -96,16 +96,10 @@ public:
         bool support_storage = !table_join->isSpecialStorage();
 
         const auto & on_expr = table_join->getOnlyClause();
-        bool support_conditions = !on_expr.on_filter_condition_left && !on_expr.on_filter_condition_right;
+        bool support_conditions = on_expr.analyzer_left_filter_condition_column_name.empty()
+            && on_expr.analyzer_right_filter_condition_column_name.empty();
 
-        if (!on_expr.analyzer_left_filter_condition_column_name.empty() ||
-            !on_expr.analyzer_right_filter_condition_column_name.empty())
-            support_conditions = false;
-
-        /// Key column can change nullability and it's not handled on type conversion stage, so algorithm should be aware of it
-        bool support_using_and_nulls = !table_join->hasUsing() || !table_join->joinUseNulls();
-
-        return support_conditions && support_using_and_nulls && support_storage;
+        return support_conditions && support_storage;
     }
 
     void checkTypesOfKeys(const Block & left_block) const override
@@ -121,11 +115,9 @@ public:
 
             /// `FullMergeJoinCursor` strips `LowCardinality` and moves a `Nullable` into a separate null map, so keys differing
             /// only in those wrappers compare correctly; any other difference should have been converted by an earlier pipeline
-            /// step. `USING` instead inserts right key values into the left key column, which needs the exact type.
-            bool type_equals = table_join->hasUsing()
-                ? left_type->equals(*right_type)
-                : removeNullable(recursiveRemoveLowCardinality(left_type))
-                      ->equals(*removeNullable(recursiveRemoveLowCardinality(right_type)));
+            /// step.
+            bool type_equals = removeNullable(recursiveRemoveLowCardinality(left_type))
+                ->equals(*removeNullable(recursiveRemoveLowCardinality(right_type)));
 
             if (!type_equals)
             {

@@ -38,8 +38,7 @@ const FullSortingMergeJoin * getMemberJoin(const QueryPlan::Node & node)
         return nullptr;
 
     const auto & clause = table_join.getOnlyClause();
-    if (clause.on_filter_condition_left || clause.on_filter_condition_right
-        || !clause.analyzer_left_filter_condition_column_name.empty() || !clause.analyzer_right_filter_condition_column_name.empty()
+    if (!clause.analyzer_left_filter_condition_column_name.empty() || !clause.analyzer_right_filter_condition_column_name.empty()
         || clause.key_names_left.empty() || clause.key_names_left.size() != clause.key_names_right.size())
         return nullptr;
 

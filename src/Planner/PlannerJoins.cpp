@@ -168,8 +168,6 @@ static std::shared_ptr<DirectKeyValueJoin> tryDirectJoin(const std::shared_ptr<T
     bool only_one_key = clauses.size() == 1 &&
         clauses[0].key_names_left.size() == 1 &&
         clauses[0].key_names_right.size() == 1 &&
-        !clauses[0].on_filter_condition_left &&
-        !clauses[0].on_filter_condition_right &&
         clauses[0].analyzer_left_filter_condition_column_name.empty() &&
         clauses[0].analyzer_right_filter_condition_column_name.empty();
 
