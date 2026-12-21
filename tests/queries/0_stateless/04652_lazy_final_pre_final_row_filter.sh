@@ -132,8 +132,8 @@ INSERT INTO t_rev VALUES (1, 5, 1, 2);
 INSERT INTO t_rev VALUES (2, 6, 0, 1);
 
 -- Float key (so the splitter declines before inspecting the parts, as for t_float) PLUS a text index,
--- which is the one combination that reaches the third precondition those early declines re-test: a
--- direct read from a text index registers index read tasks the lazy source cannot produce virtual
+-- which is the one combination that reaches the text-index check the caller re-runs after those early
+-- declines: a direct read from a text index registers index read tasks the lazy source cannot produce virtual
 -- columns for. The direct read has no key-safety gate of its own, so an unsafe key carries index read
 -- tasks exactly like a safe one. Distinct key values from t_float so a mix-up is visible.
 CREATE TABLE t_txt (k Float64, flag UInt8, version UInt64, s String,
@@ -299,8 +299,8 @@ ch "DROP ROW POLICY ${POLICY}_throw ON t"
 echo "-- the part splitter's early declines must keep the ordinary FINAL read, not half-apply the split"
 # These three tables are rejected by the splitter before it inspects the parts, and each is queried
 # with an unsafe pre-FINAL filter so the lazy branch is unavailable at the same time. That pair of
-# conditions is what an implementation keying the decision on a single "stop here" flag gets wrong:
-# the early declines report "carry on" while the winner-selection read does not exist.
+# conditions is what an implementation keying the decision on a single "stop here" flag would get
+# wrong: its early declines would report "carry on" while the winner-selection read does not exist.
 #
 # Each table also gets a SAFE-predicate arm. Those are positive controls, and they are carriers of
 # this PR's defect in their own right: a table this splitter cannot analyse is still read through the

@@ -132,7 +132,6 @@ std::unique_ptr<ReadFromMergeTree> LazyFinalKeyAnalysisTransform::buildReadingSt
         columns_to_read.insert(merging_params.is_deleted_column);
         all_column_names.push_back(merging_params.is_deleted_column);
     }
-    /// The pre-FINAL filters run on this read, so their input columns must be read as well.
     for (const auto & column : pre_final_filters.extra_columns)
     {
         if (columns_to_read.insert(column).second)
@@ -141,13 +140,7 @@ std::unique_ptr<ReadFromMergeTree> LazyFinalKeyAnalysisTransform::buildReadingSt
 
     SelectQueryInfo query_info;
     query_info.table_expression_modifiers = TableExpressionModifiers(false, {}, {});
-    /// A filter the query applies before the FINAL merge decides which rows take part in
-    /// deduplication, so the winner-selection `argMax` below must see only those rows.
-    /// The caller clones these filters with `cloneFilterSubDAG`, which keeps the predicate
-    /// computation and exposes each of its inputs as a pass-through output, and it clears the
-    /// remove-column flags for the names the aggregation reads. The constructor derives the output
-    /// header from the filters, so those two properties are what keep a filter from erasing a
-    /// column the aggregation needs.
+    /// The winner-selection `argMax` below must see only the rows that pass the pre-FINAL filters.
     query_info.row_level_filter = pre_final_filters.row_level_filter;
     query_info.prewhere_info = pre_final_filters.prewhere_info;
 

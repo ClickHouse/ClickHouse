@@ -14,13 +14,8 @@ namespace DB
 struct StorageInMemoryMetadata;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 
-/// Filters the query applies BEFORE the FINAL merge, so they constrain which rows participate in
-/// deduplication. The winner-selection read must apply them too: otherwise its `argMax` picks a row
-/// the filter excludes, and the key yields no row at all instead of the highest-versioned row that
-/// does satisfy the filter.
-///
-/// Owned clones, never the reading step's own filters: `ReadFromMergeTree::getQueryInfo` shares
-/// those with the false branch's FINAL read.
+/// Filters applied before the FINAL merge: they decide which rows take part in deduplication.
+/// Owned clones, because `ReadFromMergeTree::getQueryInfo` shares the originals with the FINAL read.
 struct LazyFinalPreFinalFilters
 {
     FilterDAGInfoPtr row_level_filter;
