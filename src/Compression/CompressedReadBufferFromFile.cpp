@@ -27,9 +27,12 @@ bool CompressedReadBufferFromFile::nextImpl()
     {
         size_t size_decompressed = 0;
         size_t size_compressed_without_checksum = 0;
+        const size_t block_offset = ranges_read ? file_in.getPosition() : 0;
         size_compressed = readCompressedData(size_decompressed, size_compressed_without_checksum, false);
         if (!size_compressed)
             return false;
+        if (ranges_read)
+            recordBlockRead(block_offset, block_offset + size_compressed);
 
         auto additional_size_at_the_end_of_buffer = codec->getAdditionalSizeAtTheEndOfBuffer();
 
@@ -116,7 +119,7 @@ off_t CompressedReadBufferFromFile::getPosition() const
     return file_in.getPosition();
 }
 
-size_t CompressedReadBufferFromFile::readBig(char * to, size_t n)
+size_t CompressedReadBufferFromFile::readBigWithPadding(char * to, size_t n, size_t padding)
 {
     try
     {
@@ -135,16 +138,35 @@ size_t CompressedReadBufferFromFile::readBig(char * to, size_t n)
             bytes += offset();
             resetWorkingBuffer();
             size_compressed = 0;
-            size_t new_size_compressed = readCompressedData(size_decompressed, size_compressed_without_checksum, false);
+            const size_t block_offset = ranges_read ? file_in.getPosition() : 0;
+            bool read_to_destination = false;
+            size_t new_size_compressed = readCompressedData(
+                size_decompressed,
+                size_compressed_without_checksum,
+                false,
+                nextimpl_working_buffer_offset == 0 ? to + bytes_read : nullptr,
+                n - bytes_read,
+                &read_to_destination);
 
             if (!new_size_compressed)
                 return bytes_read;
+            if (ranges_read)
+                recordBlockRead(block_offset, block_offset + new_size_compressed);
+
+            if (read_to_destination)
+            {
+                bytes_read += size_decompressed;
+                bytes += size_decompressed;
+                continue;
+            }
 
             auto additional_size_at_the_end_of_buffer = codec->getAdditionalSizeAtTheEndOfBuffer();
 
             /// If the decompressed block fits entirely where it needs to be copied and we don't
             /// need to skip some bytes in decompressed data (seek happened before readBig call).
-            if (nextimpl_working_buffer_offset == 0 && size_decompressed + additional_size_at_the_end_of_buffer <= n - bytes_read)
+            /// The codec may write past the end of the block, into the rest of `to` or the padding after it.
+            if (nextimpl_working_buffer_offset == 0 && size_decompressed <= n - bytes_read
+                && size_decompressed + additional_size_at_the_end_of_buffer <= n - bytes_read + padding)
             {
                 decompressTo(to + bytes_read, size_decompressed, size_compressed_without_checksum);
                 bytes_read += size_decompressed;

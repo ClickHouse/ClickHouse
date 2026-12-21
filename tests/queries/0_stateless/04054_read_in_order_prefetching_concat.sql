@@ -13,7 +13,6 @@ SET read_in_order_two_level_merge_threshold = 100;
 SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
 SET optimize_aggregation_in_order = 0;
 SET optimize_move_to_prewhere = 1;
-SET query_plan_optimize_prewhere = 1;
 SET parallel_replicas_local_plan = 1;
 SET enable_parallel_replicas = 0;
 SET max_threads = 4;
@@ -50,16 +49,19 @@ SELECT count(), countIf(path < prev_path) AS violations FROM (
 );
 
 -- Distinct-in-order runs a parallel pre-distinct transform per stream. PrefetchingConcat
--- must NOT collapse those streams into one (it would serialize the deduplication), even when
+-- concatenates the streams above it, so the deduplication stays parallel, also when
 -- the read order is applied from plan sorting properties (the `applyOrder` path) rather than by
 -- `optimizeDistinctInOrder`. Here the prefix for ORDER BY and DISTINCT is the same, so the order
--- is satisfied via `applyOrder`. Expect no PrefetchingConcat, parallel pre-distinct, sorted output.
-SELECT 'no_prefetching_distinct_in_order';
-SELECT count() > 0 FROM (
+-- is satisfied via `applyOrder`. Expect PrefetchingConcat, parallel pre-distinct, sorted output.
+SELECT 'distinct_in_order';
+SELECT
+    countIf(explain LIKE '%PrefetchingConcat%') > 0 AS has_prefetching_concat,
+    countIf(explain LIKE '%DistinctSortedStreamTransform × %') > 0 AS has_parallel_pre_distinct
+FROM (
     EXPLAIN PIPELINE SELECT DISTINCT path FROM t_prefetching_concat
     WHERE path LIKE '%file.log'
     ORDER BY path
-) WHERE explain LIKE '%PrefetchingConcat%'
+)
 SETTINGS optimize_distinct_in_order = 1;
 
 SELECT 'distinct_correctness';
@@ -72,16 +74,11 @@ SELECT arr = arraySort(arr) AS is_sorted, length(arr) AS n FROM (
 ) SETTINGS optimize_distinct_in_order = 1;
 
 -- The same, but with a set subquery in the filter, so a set-building step joins the plan.
--- `preferMultipleStreamsForReadingBelow` has to follow the main child of such a step (it has one
--- more child per set subquery), the same way `findReadingStep` does, otherwise the parallel
--- pre-distinct transforms below it would be collapsed into one stream by `PrefetchingConcat`.
--- Expect no PrefetchingConcat, a per-stream pre-distinct plus the final one (at least two
--- `DistinctSortedStreamTransform`), and a sorted merge of the streams.
-SELECT 'no_prefetching_distinct_in_order_with_set';
+-- Expect PrefetchingConcat above a parallel per-stream pre-distinct.
+SELECT 'distinct_in_order_with_set';
 SELECT
-    countIf(explain LIKE '%PrefetchingConcat%') AS has_prefetching_concat,
-    countIf(explain LIKE '%DistinctSortedStreamTransform%') >= 2 AS has_per_stream_pre_distinct,
-    countIf(explain LIKE '%MergingSortedTransform%') > 0 AS keeps_multi_stream_merge
+    countIf(explain LIKE '%PrefetchingConcat%') > 0 AS has_prefetching_concat,
+    countIf(explain LIKE '%DistinctSortedStreamTransform × %') > 0 AS has_parallel_pre_distinct
 FROM (
     EXPLAIN PIPELINE SELECT DISTINCT path FROM t_prefetching_concat
     WHERE path LIKE '%file.log'
@@ -100,20 +97,21 @@ SELECT arr = arraySort(arr) AS is_sorted, length(arr) AS n FROM (
 ) SETTINGS optimize_distinct_in_order = 1;
 
 -- A residual `WHERE` (not pushed into `PREWHERE`) is per-row CPU work above the read step.
--- The old multi-stream path runs it in parallel across streams and merges only at the final
--- sort, while PrefetchingConcat would collapse the streams into one and serialize it. So when a
--- residual filter is present, PrefetchingConcat must NOT be used. Use an explicit PREWHERE to
--- satisfy the per-chunk-work gate and disable prewhere movement so the second predicate stays as
--- a residual FilterStep above the read.
-SELECT 'no_prefetching_residual_filter';
-SELECT count() > 0 FROM (
+-- PrefetchingConcat concatenates the streams above it, so the filter runs in parallel across
+-- the streams. Use an explicit PREWHERE to satisfy the per-chunk-work gate and disable prewhere
+-- movement so the second predicate stays as a residual FilterStep above the read.
+SELECT 'residual_filter';
+SELECT
+    countIf(explain LIKE '%PrefetchingConcat%') > 0 AS has_prefetching_concat,
+    countIf(explain LIKE '%FilterTransform × %') > 0 AS has_parallel_filter
+FROM (
     EXPLAIN PIPELINE
     SELECT * FROM t_prefetching_concat
     PREWHERE path LIKE '%file.log'
     WHERE value % 7 = 0
     ORDER BY path
-) WHERE explain LIKE '%PrefetchingConcat%'
-SETTINGS optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0;
+)
+SETTINGS optimize_move_to_prewhere = 0;
 
 -- Correctness: output of the mixed PREWHERE + residual WHERE read must still be globally sorted,
 -- and the residual filter must keep exactly the rows it should (compared against an independent
@@ -130,7 +128,7 @@ FROM (
         WHERE value % 7 = 0
         ORDER BY path
     )
-) SETTINGS optimize_move_to_prewhere = 0, query_plan_optimize_prewhere = 0;
+) SETTINGS optimize_move_to_prewhere = 0;
 
 -- A no-`ORDER BY` `LIMIT BY` whose `BY` columns are a prefix of the sorting key drives read-in-order
 -- via `optimizeLimitByInOrder`. `LimitByStep` then runs the optimized per-stream
@@ -171,10 +169,8 @@ SETTINGS optimize_limit_by_in_order = 1;
 -- read-in-order through the `SortingStep` and pushes the `LIMIT BY` into the sort via
 -- `pushLimitByIntoSort`. That attaches a per-stream `LimitBySortedStreamTransform` pre-filter
 -- (`SortingStep::addPerStreamLimitByIfNeeded`) which only runs while the pipeline still has
--- multiple streams. As with the no-`ORDER BY` path, PrefetchingConcat must NOT collapse those
--- streams into one (it would skip the pre-filter and serialize the reduction). Expect no
--- PrefetchingConcat.
-SELECT 'no_prefetching_order_by_limit_by';
+-- multiple streams. PrefetchingConcat concatenates the streams above the pre-filter.
+SELECT 'order_by_limit_by';
 SELECT count() > 0 FROM (
     EXPLAIN PIPELINE SELECT path FROM t_prefetching_concat
     PREWHERE path LIKE '%file.log'
@@ -183,15 +179,13 @@ SELECT count() > 0 FROM (
 ) WHERE explain LIKE '%PrefetchingConcat%'
 SETTINGS query_plan_push_limit_by_into_sort = 1;
 
--- The streams stay parallel: the per-stream `LimitBySortedStreamTransform` prefilter appears under
--- the read (in addition to the final one above the sort, so at least two occurrences), and the
--- streams are merged by a `MergingSortedTransform` inside the sort. Had PrefetchingConcat collapsed
--- the read to one stream, the prefilter would be skipped (a single occurrence) and there would be
--- no `MergingSortedTransform`.
+-- The streams stay parallel below PrefetchingConcat: the per-stream `LimitBySortedStreamTransform`
+-- prefilter appears under the sort (in addition to the final one above the sort, so at least two
+-- occurrences) and runs in several streams.
 SELECT 'order_by_limit_by_multi_stream';
 SELECT
     countIf(explain LIKE '%LimitBySortedStreamTransform%') >= 2 AS has_per_stream_prefilter,
-    countIf(explain LIKE '%MergingSortedTransform%') > 0 AS keeps_multi_stream_merge
+    countIf(explain LIKE '%LimitBySortedStreamTransform × %') > 0 AS prefilter_is_parallel
 FROM (
     EXPLAIN PIPELINE SELECT path FROM t_prefetching_concat
     PREWHERE path LIKE '%file.log'

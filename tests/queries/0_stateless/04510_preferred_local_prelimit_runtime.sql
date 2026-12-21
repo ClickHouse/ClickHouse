@@ -82,7 +82,10 @@ SET automatic_parallel_replicas_mode = 0, enable_parallel_replicas = 1, max_para
     parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_local_plan = 1;
 SELECT '' FROM preferred_local_prelimit_rt WHERE id < 30 ORDER BY id LIMIT 1 OFFSET 3 FORMAT Template;
 SELECT '' FROM preferred_local_prelimit_rt WHERE id < 30 LIMIT 1 OFFSET 3 FORMAT Template;
-SELECT '' FROM preferred_local_prelimit_rt WHERE id < 30 ORDER BY id LIMIT -1 OFFSET 3 FORMAT Template;
+-- Plan-based parallel replicas does not count the local replica's rows for a negative LIMIT yet:
+-- https://github.com/ClickHouse/ClickHouse/issues/135817
+SELECT '' FROM preferred_local_prelimit_rt WHERE id < 30 ORDER BY id LIMIT -1 OFFSET 3 FORMAT Template
+SETTINGS parallel_replicas_plan_based = 0;
 -- A LIMIT inside the query stays a boundary.
 SELECT '' FROM (SELECT id FROM preferred_local_prelimit_rt WHERE id < 30 ORDER BY id LIMIT 17) LIMIT 1 FORMAT Template;
 

@@ -12,9 +12,7 @@ import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/Setting
 
 Эти настройки настраивают сервер ClickHouse и автоматически сгенерированы на основе исходного кода ClickHouse.
 
-<div id="dictionaries_config">
-  ## dictionaries_config
-</div>
+## dictionaries_config {#dictionaries_config}
 
 Путь к файлу конфигурации словарей.
 
@@ -33,9 +31,17 @@ import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/Setting
 <dictionaries_config>*_dictionary.xml</dictionaries_config>
 ```
 
-<div id="dictionaries_lazy_load">
-  ## dictionaries_lazy_load
-</div>
+## dictionaries_external_source_queries_select_only {#dictionaries_external_source_queries_select_only}
+
+<SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />
+
+Проверяет, что запросы, которые MySQL-, PostgreSQL- или ODBC-источник словаря, созданного с помощью `CREATE DICTIONARY`, отправляет в базу данных (запрос загрузки, запрос обновления и `invalidate_query`), являются `SELECT`-запросами.
+
+База данных получает запросы с учётными данными источника, которые могут браться из именованной коллекции, а словарь загружается в глобальном контексте. Поэтому без этой проверки автор словаря может выполнить в базе данных любой оператор с этими учётными данными.
+
+Запросы проверяются синтаксическим анализатором ClickHouse, поэтому отклоняется и корректный запрос, если синтаксический анализатор ClickHouse его не принимает или если он содержит комментарии, heredoc, типографские кавычки, обратные косые черты в токенах, заключённых в кавычки, `INTO OUTFILE`, `FORMAT` или `SETTINGS`. Отключите эту настройку, чтобы загружать такие словари как прежде — без проверки и без обеспечиваемой ею защиты. Словари из конфигурации сервера не проверяются.
+
+## dictionaries_lazy_load {#dictionaries_lazy_load}
 
 <SettingsInfoBlock type="Bool" default_value="1" changeable_without_restart="No" />
 
@@ -55,9 +61,7 @@ import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/Setting
 <dictionaries_lazy_load>true</dictionaries_lazy_load>
 ```
 
-<div id="dictionaries_lib_path">
-  ## dictionaries_lib_path
-</div>
+## dictionaries_lib_path {#dictionaries_lib_path}
 
 <SettingsInfoBlock type="String" default_value="/var/lib/clickhouse/dictionaries_lib/" changeable_without_restart="No" />Каталог с общими библиотеками для источника словаря `library`. Настройка устарела: источник словаря `library` удалён.
 

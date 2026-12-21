@@ -111,13 +111,29 @@ When connecting to MySQL, you may encounter certificate errors like `x509: certi
 
 You have several options to resolve these issues:
 
-1. **Set the TLS Host field** - When the hostname in your connection differs from the certificate (common with AWS PrivateLink via Endpoint Service). Set "TLS Host (optional)" to match the certificate's Common Name (CN) or Subject Alternative Name (SAN).
+1. **Set the TLS Host field** - When the hostname in your connection differs from the certificate (common with AWS PrivateLink via Endpoint Service). Set "TLS Host (optional)" to a hostname in the certificate's Subject Alternative Name (SAN) list. The Common Name (CN) isn't used for this check.
 
 2. **Upload your Root CA** - For MySQL servers using internal Certificate Authorities or Google Cloud SQL in the default per-instance CA configuration. For more information on how to access Google Cloud SQL certificates, see [this section](/integrations/clickpipes/mysql/source/gcp#download-root-ca-certificate-gcp-mysql).
 
 3. **Configure server certificate** - Update your server's SSL certificate to include all connection hostnames and use a trusted Certificate Authority.
 
 4. **Skip certificate verification** - For self-hosted MySQL or MariaDB, whose default configurations provision a self-signed certificate we can't validate ([MySQL](https://dev.mysql.com/doc/refman/8.4/en/creating-ssl-rsa-files-using-mysql.html#creating-ssl-rsa-files-using-mysql-automatic), [MariaDB](https://mariadb.com/kb/en/securing-connections-for-client-and-server/#enabling-tls-for-mariadb-server)). Relying on this certificate encrypts the data in transit but runs the risk of server impersonation. We recommend properly signed certificates for production environments, but this option is useful for testing on a one-off instance or connecting to legacy infrastructure.
+
+### Why did my pipe fail with an initial load progress timeout? {#initial-load-progress-timeout}
+
+The initial load fails with this error if no partition completes within 72 hours.
+
+The MySQL ClickPipe partitions a table by its [partition key column](/integrations/clickpipes/mysql/parallel-initial-load#key-mysql-snapshot) during parallel initial load. By default, this is the first column of the primary key, and ClickPipes splits the range between its smallest and largest value into partitions of equal width. If initial load progress times out, check for these causes:
+
+- The source database is slow to return rows. Verify that reads are not throttled.
+- The values of the partition key column have large gaps or outliers, so a few partitions hold most of the rows.
+- The first column of a composite primary key has few distinct values, for example a tenant ID.
+- The table has no primary key, or the partition key column has a type that ClickPipes can't partition, so ClickPipes falls back to a single partition snapshot.
+- The table uses a custom partition key column that isn't indexed.
+
+To resolve the last four causes, select a different partition key column in the table picker. The column should be an indexed integer, `TIMESTAMP`, or `DATETIME` column with evenly spread values.
+
+After you resolve the cause, [resync the ClickPipe](/integrations/clickpipes/mysql/resync). This will restart the initial load process from the beginning.
 
 ### Do you support schema changes? {#do-you-support-schema-changes}
 

@@ -41,12 +41,12 @@ public:
 
     static DataTypePtr getReturnType()
     {
-        auto float_data_type = std::make_shared<DataTypeNumber<Float64>>();
+        auto float_data_type = make_intrusive<DataTypeNumber<Float64>>();
         DataTypes types(4, float_data_type);
 
         Strings names{"z_statistic", "p_value", "confidence_interval_low", "confidence_interval_high"};
 
-        return std::make_shared<DataTypeTuple>(std::move(types), std::move(names));
+        return make_intrusive<DataTypeTuple>(std::move(types), std::move(names));
     }
 
     [[nodiscard]] String getSignatureString() const override
@@ -64,7 +64,7 @@ public:
         for (size_t i = 0; i < 5; ++i)
             arguments[i].column = arguments[i].column->convertToFullColumnIfConst();
 
-        static const auto uint64_data_type = std::make_shared<DataTypeNumber<UInt64>>();
+        static const auto uint64_data_type = make_intrusive<DataTypeNumber<UInt64>>();
 
         auto column_successes_x = castColumnAccurate(arguments[0], uint64_data_type);
         const auto & data_successes_x = checkAndGetColumn<ColumnVector<UInt64>>(*column_successes_x).getData();
@@ -78,7 +78,7 @@ public:
         auto column_trials_y = castColumnAccurate(arguments[3], uint64_data_type);
         const auto & data_trials_y = checkAndGetColumn<ColumnVector<UInt64>>(*column_trials_y).getData();
 
-        static const auto float64_data_type = std::make_shared<DataTypeNumber<Float64>>();
+        static const auto float64_data_type = make_intrusive<DataTypeNumber<Float64>>();
 
         auto column_confidence_level = castColumnAccurate(arguments[4], float64_data_type);
         const auto & data_confidence_level = checkAndGetColumn<ColumnVector<Float64>>(*column_confidence_level).getData();
