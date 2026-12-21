@@ -611,6 +611,9 @@ InterpreterSelectQuery::InterpreterSelectQuery(
         }
     }
 
+    if (getSelectQuery().hasJoin())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The old interpreter does not support table joins");
+
     /// Only the analyzer can resolve recursive CTEs.
     if (getSelectQuery().recursive_with)
         throw Exception(ErrorCodes::UNSUPPORTED_METHOD, "WITH RECURSIVE is not supported by this interpreter");

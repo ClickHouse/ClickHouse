@@ -204,6 +204,9 @@ ExpressionAnalyzer::ExpressionAnalyzer(
     else
         prepared_sets = std::make_shared<PreparedSets>();
 
+    if (const auto * select_query = query->as<ASTSelectQuery>(); select_query && select_query->hasJoin())
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The old interpreter does not support table joins");
+
     /// external_tables, sets for global subqueries.
     /// Replaces global subqueries with the generated names of temporary tables that will be sent to remote servers.
     initGlobalSubqueriesAndExternalTables(do_global, is_explain);
