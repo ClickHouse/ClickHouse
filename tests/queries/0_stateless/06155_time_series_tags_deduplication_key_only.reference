@@ -82,3 +82,23 @@ up	api	{'__name__':'up','instance':'b','job':'api'}	2
 3
 --- Tuple(UInt64, LowCardinality(UInt64)) id: the same 64-bit hash of tags, the colliding rows are both written ---
 2
+3
+--- default UInt128 id: a 128-bit hash of tags ---
+2
+2
+3
+0	3
+--- default FixedString(16) id: a 128-bit hash of tags ---
+2
+2
+3
+0	3
+--- default LowCardinality(UUID) id: a 128-bit hash of tags ---
+2
+2
+3
+0	3
+--- version 15, the default Tuple(UInt64, UUID) id: a 128-bit hash of tags ---
+3
+3
+0	2

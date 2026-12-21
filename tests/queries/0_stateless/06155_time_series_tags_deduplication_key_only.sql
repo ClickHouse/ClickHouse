@@ -6,11 +6,11 @@
 
 SET allow_experimental_time_series_table = 1;
 
-DROP TABLE IF EXISTS ts_uuid, ts_tuple, ts_job_tag, ts_job_column, ts_metric_name, ts_v12_uuid, ts_v12_job_tag, ts_tuple64, ts_tuple64lc;
+DROP TABLE IF EXISTS ts_uuid, ts_tuple, ts_job_tag, ts_job_column, ts_metric_name, ts_v12_uuid, ts_v12_job_tag, ts_tuple64, ts_tuple64lc, ts_uint128, ts_fixed16, ts_lc_uuid, ts_v15_tuple;
 
 SELECT '--- default UUID id with tags_to_columns, buckets of one hour ---';
 CREATE TABLE ts_uuid ENGINE = TimeSeries
-SETTINGS tags_to_columns = {'job': 'job', 'instance': 'instance'}, tags_bucket_step_seconds = 3600, recent_samples_ttl_seconds = 0
+SETTINGS version = 14, tags_to_columns = {'job': 'job', 'instance': 'instance'}, tags_bucket_step_seconds = 3600, recent_samples_ttl_seconds = 0
 TAGS INNER COLUMNS (id UUID) TAGS INNER ENGINE = MergeTree ORDER BY (metric_name, id);
 
 -- Every series has one bucket. A row without a metric name and tags is skipped, the `__name__` tag is the metric name.
@@ -82,7 +82,7 @@ SELECT countIf(id != reinterpretAsUUID(sipHash128(tags))), count() FROM timeSeri
 
 SELECT '--- default Tuple id, the generator uses metric_name ---';
 CREATE TABLE ts_tuple ENGINE = TimeSeries
-SETTINGS tags_to_columns = {'job': 'job'}, tags_bucket_step_seconds = 3600, recent_samples_ttl_seconds = 0
+SETTINGS version = 14, tags_to_columns = {'job': 'job'}, tags_bucket_step_seconds = 3600, recent_samples_ttl_seconds = 0
 TAGS INNER ENGINE = MergeTree ORDER BY (metric_name, id);
 INSERT INTO ts_tuple (metric_name, tags, samples) VALUES
     ('up', {'job': 'api'}, [(toDateTime64(1000, 3), 1.)]),
@@ -100,7 +100,7 @@ SELECT count() FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts_tuple)
 
 SELECT '--- a custom id generator hashing one tag: the series with the same id are all written ---';
 CREATE TABLE ts_job_tag ENGINE = TimeSeries
-SETTINGS tags_to_columns = {'job': 'job', 'instance': 'instance'}, tags_bucket_step_seconds = 3600, recent_samples_ttl_seconds = 0
+SETTINGS version = 14, tags_to_columns = {'job': 'job', 'instance': 'instance'}, tags_bucket_step_seconds = 3600, recent_samples_ttl_seconds = 0
 TAGS INNER COLUMNS (id UInt64 DEFAULT sipHash64(tags['job'])) TAGS INNER ENGINE = MergeTree ORDER BY (metric_name, id);
 INSERT INTO ts_job_tag (metric_name, tags, samples) VALUES ('up', {'job': 'api', 'instance': 'a'}, [(toDateTime64(1000, 3), 1.)]);
 INSERT INTO ts_job_tag (metric_name, tags, samples) VALUES ('up', {'job': 'api', 'instance': 'b'}, [(toDateTime64(1001, 3), 1.)]); -- the same id and bucket, other tags
@@ -121,7 +121,7 @@ SELECT countIf(id != sipHash64(tags['job'])), uniqExact(id) FROM timeSeriesTags(
 
 SELECT '--- a custom id generator using a column of tags_to_columns ---';
 CREATE TABLE ts_job_column ENGINE = TimeSeries
-SETTINGS tags_to_columns = {'job': 'job'}, tags_bucket_step_seconds = 3600, recent_samples_ttl_seconds = 0
+SETTINGS version = 14, tags_to_columns = {'job': 'job'}, tags_bucket_step_seconds = 3600, recent_samples_ttl_seconds = 0
 TAGS INNER COLUMNS (id UInt64 DEFAULT sipHash64(job)) TAGS INNER ENGINE = MergeTree ORDER BY (metric_name, id);
 INSERT INTO ts_job_column (metric_name, tags, samples) VALUES
     ('up', {'job': 'api', 'instance': 'a'}, [(toDateTime64(1000, 3), 1.)]),
@@ -138,7 +138,7 @@ SELECT countIf(id != sipHash64(job)), uniqExact(id) FROM timeSeriesTags({CLICKHO
 
 SELECT '--- a custom id generator using metric_name ---';
 CREATE TABLE ts_metric_name ENGINE = TimeSeries
-SETTINGS tags_to_columns = {'job': 'job'}, tags_bucket_step_seconds = 3600, recent_samples_ttl_seconds = 0
+SETTINGS version = 14, tags_to_columns = {'job': 'job'}, tags_bucket_step_seconds = 3600, recent_samples_ttl_seconds = 0
 TAGS INNER COLUMNS (id UInt64 DEFAULT sipHash64(metric_name)) TAGS INNER ENGINE = MergeTree ORDER BY (metric_name, id);
 INSERT INTO ts_metric_name (metric_name, tags, samples) VALUES
     ('', {'__name__': 'up', 'job': 'api'}, [(toDateTime64(1000, 3), 1.)]),
@@ -182,7 +182,7 @@ SELECT countIf(id != sipHash64(tags['job'])), uniqExact(id) FROM timeSeriesTags(
 
 SELECT '--- default Tuple(UInt64, UInt64) id: a 64-bit hash of tags, the colliding tags rows are both written ---';
 CREATE TABLE ts_tuple64 ENGINE = TimeSeries
-SETTINGS tags_bucket_step_seconds = 3600, recent_samples_ttl_seconds = 0
+SETTINGS version = 14, tags_bucket_step_seconds = 3600, recent_samples_ttl_seconds = 0
 TAGS INNER COLUMNS (id Tuple(UInt64, UInt64)) TAGS INNER ENGINE = MergeTree ORDER BY (metric_name, id);
 
 -- The default generator is tuple(sipHash64(metric_name), sipHash64(tags)): only a 64-bit hash of the tags, so
@@ -201,11 +201,71 @@ SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_tuple64);
 SELECT '--- Tuple(UInt64, LowCardinality(UInt64)) id: the same 64-bit hash of tags, the colliding rows are both written ---';
 SET allow_suspicious_low_cardinality_types = 1;
 CREATE TABLE ts_tuple64lc ENGINE = TimeSeries
-SETTINGS tags_bucket_step_seconds = 3600, recent_samples_ttl_seconds = 0
+SETTINGS version = 14, tags_bucket_step_seconds = 3600, recent_samples_ttl_seconds = 0
 TAGS INNER COLUMNS (id Tuple(UInt64, LowCardinality(UInt64))) TAGS INNER ENGINE = MergeTree ORDER BY (metric_name, id);
 INSERT INTO ts_tuple64lc (metric_name, tags, samples) VALUES
     ('up', {'instance': 'AI7WE0'}, [(toDateTime64(1000, 3), 1.)]),
     ('up', {'instance': 'vAZWy1'}, [(toDateTime64(1001, 3), 1.)]);
 SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_tuple64lc);
 
-DROP TABLE ts_uuid, ts_tuple, ts_job_tag, ts_job_column, ts_metric_name, ts_v12_uuid, ts_v12_job_tag, ts_tuple64, ts_tuple64lc;
+-- The cache compares the whole row: the tags of the last written row are skipped, the other one is written again.
+INSERT INTO ts_tuple64lc (metric_name, tags, samples) VALUES ('up', {'instance': 'vAZWy1'}, [(toDateTime64(1002, 3), 1.)]);
+INSERT INTO ts_tuple64lc (metric_name, tags, samples) VALUES ('up', {'instance': 'AI7WE0'}, [(toDateTime64(1003, 3), 1.)]);
+SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_tuple64lc);
+
+SELECT '--- default UInt128 id: a 128-bit hash of tags ---';
+CREATE TABLE ts_uint128 ENGINE = TimeSeries
+SETTINGS version = 14, tags_to_columns = {'job': 'job'}, tags_bucket_step_seconds = 3600, recent_samples_ttl_seconds = 0
+TAGS INNER COLUMNS (id UInt128) TAGS INNER ENGINE = MergeTree ORDER BY (metric_name, id);
+INSERT INTO ts_uint128 (metric_name, tags, samples) VALUES
+    ('up', {'job': 'api'}, [(toDateTime64(1000, 3), 1.)]),
+    ('up', {'job': 'web'}, [(toDateTime64(1100, 3), 1.)]);
+SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_uint128);
+INSERT INTO ts_uint128 (metric_name, tags, samples) VALUES ('up', {'job': 'api'}, [(toDateTime64(1001, 3), 2.)]);
+SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_uint128);
+INSERT INTO ts_uint128 (metric_name, tags, samples) VALUES ('up', {'job': 'db'}, [(toDateTime64(1002, 3), 1.)]);
+SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_uint128);
+SELECT countIf(id != reinterpretAsUInt128(sipHash128(tags))), uniqExact(id) FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_uint128);
+
+SELECT '--- default FixedString(16) id: a 128-bit hash of tags ---';
+CREATE TABLE ts_fixed16 ENGINE = TimeSeries
+SETTINGS version = 14, tags_to_columns = {'job': 'job'}, tags_bucket_step_seconds = 3600, recent_samples_ttl_seconds = 0
+TAGS INNER COLUMNS (id FixedString(16)) TAGS INNER ENGINE = MergeTree ORDER BY (metric_name, id);
+INSERT INTO ts_fixed16 (metric_name, tags, samples) VALUES
+    ('up', {'job': 'api'}, [(toDateTime64(1000, 3), 1.)]),
+    ('up', {'job': 'web'}, [(toDateTime64(1100, 3), 1.)]);
+SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_fixed16);
+INSERT INTO ts_fixed16 (metric_name, tags, samples) VALUES ('up', {'job': 'api'}, [(toDateTime64(1001, 3), 2.)]);
+SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_fixed16);
+INSERT INTO ts_fixed16 (metric_name, tags, samples) VALUES ('up', {'job': 'db'}, [(toDateTime64(1002, 3), 1.)]);
+SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_fixed16);
+SELECT countIf(id != sipHash128(tags)), uniqExact(id) FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_fixed16);
+
+SELECT '--- default LowCardinality(UUID) id: a 128-bit hash of tags ---';
+SET allow_suspicious_low_cardinality_types = 1;
+CREATE TABLE ts_lc_uuid ENGINE = TimeSeries
+SETTINGS version = 14, tags_to_columns = {'job': 'job'}, tags_bucket_step_seconds = 3600, recent_samples_ttl_seconds = 0
+TAGS INNER COLUMNS (id LowCardinality(UUID)) TAGS INNER ENGINE = MergeTree ORDER BY (metric_name, id);
+INSERT INTO ts_lc_uuid (metric_name, tags, samples) VALUES
+    ('up', {'job': 'api'}, [(toDateTime64(1000, 3), 1.)]),
+    ('up', {'job': 'web'}, [(toDateTime64(1100, 3), 1.)]);
+SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_lc_uuid);
+INSERT INTO ts_lc_uuid (metric_name, tags, samples) VALUES ('up', {'job': 'api'}, [(toDateTime64(1001, 3), 2.)]);
+SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_lc_uuid);
+INSERT INTO ts_lc_uuid (metric_name, tags, samples) VALUES ('up', {'job': 'db'}, [(toDateTime64(1002, 3), 1.)]);
+SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_lc_uuid);
+SELECT countIf(id != toLowCardinality(reinterpretAsUUID(sipHash128(tags)))), uniqExact(id) FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_lc_uuid);
+
+SELECT '--- version 15, the default Tuple(UInt64, UUID) id: a 128-bit hash of tags ---';
+CREATE TABLE ts_v15_tuple ENGINE = TimeSeries
+SETTINGS version = 15, tags_to_columns = {'job': 'job'}, tags_bucket_step_seconds = 3600, recent_samples_ttl_seconds = 0
+TAGS INNER ENGINE = MergeTree ORDER BY (metric_name, id);
+INSERT INTO ts_v15_tuple (metric_name, tags, samples) VALUES
+    ('up', {'job': 'api'}, [(toDateTime64(1000, 3), 1.)]),
+    ('', {'__name__': 'up', 'job': 'web'}, [(toDateTime64(1100, 3), 1.), (toDateTime64(4100, 3), 1.)]);
+SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_v15_tuple);
+INSERT INTO ts_v15_tuple (metric_name, tags, samples) VALUES ('up', {'job': 'api'}, [(toDateTime64(1001, 3), 2.)]);
+SELECT count() FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_v15_tuple);
+SELECT countIf(id != tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags)))), uniqExact(id) FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifier}.ts_v15_tuple);
+
+DROP TABLE ts_uuid, ts_tuple, ts_job_tag, ts_job_column, ts_metric_name, ts_v12_uuid, ts_v12_job_tag, ts_tuple64, ts_tuple64lc, ts_uint128, ts_fixed16, ts_lc_uuid, ts_v15_tuple;
