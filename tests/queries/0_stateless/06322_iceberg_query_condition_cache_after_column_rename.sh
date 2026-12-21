@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel-replicas, no-replicated-database
+# Tags: no-fasttest, no-parallel, no-parallel-replicas, no-replicated-database
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option).
+# - no-parallel: other tests clear the server-wide query condition cache, which would hide the bug or the expected cache hit.
 # - no-parallel-replicas: see 04611_iceberg_parquet_schema_evolution_prewhere_rename.sh.
 # - no-replicated-database: the replica of the other shard applies each `ALTER` again to the same table directory.
 #
@@ -29,20 +30,14 @@ ${CLICKHOUSE_CLIENT} --allow_experimental_insert_into_iceberg=1 --allow_insert_i
     ALTER TABLE t RENAME COLUMN b TO a;
 "
 ${CLICKHOUSE_CLIENT} --query "SELECT id, a FROM t WHERE a IS NOT NULL ORDER BY id SETTINGS ${SETTINGS}"
-# The cache is still used after the schema change. A concurrent test can clear the whole cache between two queries,
-# so a missed hit is retried.
-for attempt in 1 2 3 4 5; do
-    QUERY_ID="${CLICKHOUSE_DATABASE}_qcc_rename_again_${attempt}_${RANDOM}"
-    result=$(${CLICKHOUSE_CLIENT} --query_id "${QUERY_ID}" --query "SELECT id, a FROM t WHERE a IS NOT NULL ORDER BY id SETTINGS ${SETTINGS}")
-    ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
-    hit=$(${CLICKHOUSE_CLIENT} --query "
-        SELECT ProfileEvents['QueryConditionCacheHits'] > 0 FROM system.query_log
-        WHERE current_database = currentDatabase() AND query_id = '${QUERY_ID}' AND type = 'QueryFinish'
-    ")
-    [ "${hit}" = 1 ] && break
-done
-echo "${result}"
-echo "${hit}"
+# The cache is still used after the schema change.
+QUERY_ID="${CLICKHOUSE_DATABASE}_qcc_rename_again_${RANDOM}"
+${CLICKHOUSE_CLIENT} --query_id "${QUERY_ID}" --query "SELECT id, a FROM t WHERE a IS NOT NULL ORDER BY id SETTINGS ${SETTINGS}"
+${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS query_log"
+${CLICKHOUSE_CLIENT} --query "
+    SELECT ProfileEvents['QueryConditionCacheHits'] > 0 FROM system.query_log
+    WHERE current_database = currentDatabase() AND query_id = '${QUERY_ID}' AND type = 'QueryFinish'
+"
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t"
 rm -rf "${ICEBERG_PATH}"
