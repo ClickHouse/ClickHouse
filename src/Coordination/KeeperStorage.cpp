@@ -1305,8 +1305,7 @@ void KeeperStorage::updateWatches(
             if (std::ranges::contains(list_requests, req->getOpNum()))
             {
                 list_with_data_filter = getListWithDataFilter(*req);
-                /// Without the setting, a list request with children stats or data sets a plain children watch, as in ZooKeeper.
-                /// It is checked here and not where watches fire, so that a change of it applies only to watches set after it.
+                /// Checked at registration, so that a change of the setting applies only to watches set after it.
                 if (list_with_data_filter
                     && !keeper_context->getCoordinationSettings()[CoordinationSetting::list_watch_on_child_data_change])
                     list_with_data_filter.reset();

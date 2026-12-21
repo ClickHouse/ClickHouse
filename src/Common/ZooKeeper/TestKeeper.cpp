@@ -1055,7 +1055,6 @@ void TestKeeper::processingThread()
                             return std::nullopt;
                         }();
 
-                        /// Otherwise, as in Keeper by default, such a request sets a plain children watch.
                         if (with_data_filter && list_watch_on_child_data_change)
                         {
                             auto & watch = list_with_data_watches
