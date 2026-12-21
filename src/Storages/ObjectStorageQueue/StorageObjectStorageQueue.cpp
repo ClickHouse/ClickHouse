@@ -366,6 +366,12 @@ namespace
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected object storage type: {}", storage->getType());
         }
     }
+
+    /// All files share one processed position, so they must be committed by one INSERT at a time.
+    bool isOrderedWithoutBuckets(const ObjectStorageQueueMetadata & metadata)
+    {
+        return metadata.getTableMetadata().getMode() == ObjectStorageQueueMode::ORDERED && !metadata.useBucketsForProcessing();
+    }
 }
 
 StorageObjectStorageQueue::StorageObjectStorageQueue(
@@ -587,6 +593,10 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     const size_t task_count = runsParallelInserts(parallel_inserts, *temp_metadata)
         ? temp_metadata->getTableMetadata().processing_threads_num.load()
         : 1;
+
+    if (parallel_inserts && isOrderedWithoutBuckets(*temp_metadata))
+        LOG_WARNING(log, "Setting `parallel_inserts` has no effect in ordered mode without buckets: files are inserted by one INSERT");
+
     setStreamingTasks(createStreamingTasks(task_count));
     max_files_override.reset();
 }
@@ -1168,6 +1178,12 @@ void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streamin
         LOG_TRACE(log, "Streaming is disabled, rescheduling next check in {} ms", disabled_streaming_reschedule_period);
 
         reschedule_processing_interval_ms = disabled_streaming_reschedule_period;
+    }
+    else if (streaming_tasks_index > 0 && isOrderedWithoutBuckets(*metadata))
+    {
+        /// Not rescheduled: tasks are scheduled again when buckets are added (ALTER) or on startup.
+        LOG_TEST(log, "Streaming task {} is idle: ordered mode without buckets", streaming_tasks_index);
+        return;
     }
     else
     {
