@@ -382,7 +382,12 @@ static bool constantIsIndexDomainDefault(
     if (!convertConstantToIndexDomain(indexed_type, constant_type, constant, constant_bytes))
         return false;
 
-    auto column = BloomFilter::getPrimitiveType(indexed_type)->createColumn();
+    const auto primitive_type = BloomFilter::getPrimitiveType(indexed_type);
+    /// String comparison ignores the trailing zeros of a `FixedString`, so every zero-only value equals its default.
+    if (isFixedString(primitive_type))
+        return constant_bytes.find_first_not_of('\0') == String::npos;
+
+    auto column = primitive_type->createColumn();
     column->insertDefault();
     return constant_bytes == column->getDataAt(0);
 }
