@@ -722,12 +722,18 @@ ReadFromFormatInfo DeltaLakeMetadataDeltaKernel::prepareReadingFromFormat(
             delta_schema,
             log);
 
-        if (!table_columns_with_subcolumns.tryGetByName(name_and_type.getNameInStorage()))
+        /// The columns of the change data feed (`_commit_version`, ...) are not in the table schema:
+        /// they are added by the schema transform of each data file, see above.
+        const auto name_in_storage = name_and_type.getNameInStorage();
+        const bool is_change_data_feed_column = change_data_feed_version_range.has_value()
+            && DeltaLake::TableChanges::isChangeDataFeedColumn(name_in_storage);
+
+        if (!is_change_data_feed_column && !table_columns_with_subcolumns.tryGetByName(name_in_storage))
             throw Exception(
                 ErrorCodes::INCORRECT_DATA,
                 "Column {} is not present in the DeltaLake table schema. There are only columns: {}. "
                 "The column may have been renamed or dropped in the Delta table",
-                name_and_type.getNameInStorage(), fmt::join(delta_schema.getNames(), ", "));
+                name_in_storage, fmt::join(delta_schema.getNames(), ", "));
 
         if (result_name_and_type.name != name_and_type.name)
             info.columns_read_under_other_names.insert(name_and_type.name);
