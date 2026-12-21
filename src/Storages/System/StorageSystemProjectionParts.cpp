@@ -88,6 +88,10 @@ StorageSystemProjectionParts::StorageSystemProjectionParts(const StorageID & tab
         {"rows_where_ttl_info.min",                     make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>()), "The minimum value of the calculated TTL expression within this part. Used to understand whether we have at least one row with expired TTL."},
         {"rows_where_ttl_info.max",                     make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>()), "The maximum value of the calculated TTL expression within this part. Used to understand whether we have all rows with expired TTL."},
 
+        {"export_ttl_info.expression",                  make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Array of expressions. Each expression defines a TTL EXPORT TO TABLE rule."},
+        {"export_ttl_info.min",                         make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>()), "Array of date and time values. Each element describes the minimum key value for a TTL EXPORT TO TABLE rule."},
+        {"export_ttl_info.max",                         make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>()), "Array of date and time values. Each element describes the maximum key value for a TTL EXPORT TO TABLE rule. When it is in the past, all rows of the part have expired and the part is exported."},
+
         {"is_broken",                                   make_intrusive<DataTypeUInt8>(), "Whether projection part is broken"},
         {"exception_code",                              make_intrusive<DataTypeInt32>(), "Exception message explaining broken state of the projection part"},
         {"exception",                                   make_intrusive<DataTypeString>(), "Exception code explaining broken state of the projection part"},
@@ -279,6 +283,7 @@ void StorageSystemProjectionParts::processPart(
     add_ttl_info_map(part->ttl_infos.recompression_ttl);
     add_ttl_info_map(part->ttl_infos.group_by_ttl);
     add_ttl_info_map(part->ttl_infos.rows_where_ttl);
+    add_ttl_info_map(part->ttl_infos.exports_ttl);
 
     {
         if (columns_mask[src_index++])

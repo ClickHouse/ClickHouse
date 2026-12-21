@@ -97,6 +97,9 @@ $CLICKHOUSE_CLIENT -q "SELECT count(DISTINCT _file), min(match(_file, '^[0-9]{8}
 echo "union of source and destination"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM (SELECT id FROM src UNION ALL SELECT id FROM cold)"
 
+echo "export_ttl_info of the part that stays"
+$CLICKHOUSE_CLIENT -q "SELECT export_ttl_info.expression, export_ttl_info.max[1] > now() FROM system.parts WHERE database = currentDatabase() AND table = 'src' AND active"
+
 echo "the files are plain Parquet"
 $CLICKHOUSE_CLIENT -q "
     SELECT count(), uniqExact(s) FROM s3(s3_conn, filename = '${KEY}/cold/*.parquet', format = Parquet, structure = 'ts DateTime, id UInt64, s String')

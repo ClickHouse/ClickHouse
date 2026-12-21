@@ -23,5 +23,7 @@ one file per part, named after the part and its hash
 2	1
 union of source and destination
 12
+export_ttl_info of the part that stays
+['ts + toIntervalDay(1)']	1
 the files are plain Parquet
 7	2

@@ -41,6 +41,8 @@ $CLICKHOUSE_CLIENT -m -q "
     DROP TABLE IF EXISTS cold_m;
     DROP TABLE IF EXISTS src_r;
     DROP TABLE IF EXISTS cold_r;
+    DROP TABLE IF EXISTS src_c;
+    DROP TABLE IF EXISTS cold_c;
 "
 
 # 1. A stale file with the key of the part, left by an earlier attempt, is overwritten.
@@ -211,6 +213,15 @@ $CLICKHOUSE_CLIENT -q "DROP TABLE cold_a"
 $CLICKHOUSE_CLIENT -q "ALTER TABLE src_a ADD COLUMN extra2 UInt8" && echo ok
 $CLICKHOUSE_CLIENT -q "ALTER TABLE src_a MODIFY SETTING allow_experimental_ttl_export = 0" && echo ok
 
+# 8. The check of expression names that are also column names covers the export rule: the result of the TTL expression
+# `d + toIntervalDay(1)` is also the name of a column. The destination has the same columns, so this is the only problem.
+COLLIDING_COLUMNS="d DateTime, k UInt8, \`d + toIntervalDay(1)\` DateTime"
+$CLICKHOUSE_CLIENT -q "CREATE TABLE cold_c ($COLLIDING_COLUMNS) ENGINE = S3(s3_conn, filename = '${KEY}/c/*.parquet', format = Parquet)"
+echo "column named like the TTL expression"
+$CLICKHOUSE_CLIENT --allow_suspicious_ttl_expressions=0 -q "CREATE TABLE src_c ($COLLIDING_COLUMNS) ENGINE = MergeTree ORDER BY k TTL d + INTERVAL 1 DAY EXPORT TO TABLE cold_c $SETTINGS" 2>&1 | grep -o -m1 "has a part with the same name as the column"
+echo "allowed with allow_suspicious_ttl_expressions"
+$CLICKHOUSE_CLIENT --allow_suspicious_ttl_expressions=1 -q "CREATE TABLE src_c ($COLLIDING_COLUMNS) ENGINE = MergeTree ORDER BY k TTL d + INTERVAL 1 DAY EXPORT TO TABLE cold_c $SETTINGS" && echo ok
+
 $CLICKHOUSE_CLIENT -m -q "
     DROP TABLE src_a;
     DROP TABLE IF EXISTS cold_a;
@@ -225,4 +236,6 @@ $CLICKHOUSE_CLIENT -m -q "
     DROP TABLE cold_m;
     DROP TABLE src_r;
     DROP TABLE cold_r;
+    DROP TABLE src_c;
+    DROP TABLE cold_c;
 "

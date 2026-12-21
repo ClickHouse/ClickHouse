@@ -2588,7 +2588,8 @@ void MergeTreeData::checkTTLExpressionNamesForCollision(const StorageInMemoryMet
 
         const auto & table_ttl = metadata.table_ttl;
         add("table TTL", false, table_ttl.definition_ast, table_ttl.rows_ttl);
-        for (const auto * ttls : {&table_ttl.rows_where_ttl, &table_ttl.move_ttl, &table_ttl.recompression_ttl, &table_ttl.group_by_ttl})
+        for (const auto * ttls :
+             {&table_ttl.rows_where_ttl, &table_ttl.move_ttl, &table_ttl.export_ttl, &table_ttl.recompression_ttl, &table_ttl.group_by_ttl})
             for (const auto & ttl : *ttls)
                 add("table TTL", false, table_ttl.definition_ast, ttl);
         for (const auto & [name, ttl] : metadata.column_ttls_by_name)

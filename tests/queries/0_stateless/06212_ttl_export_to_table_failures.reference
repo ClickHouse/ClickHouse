@@ -33,3 +33,7 @@ alter of something else: with the destination, without it, and the setting off
 ok
 ok
 ok
+column named like the TTL expression
+has a part with the same name as the column
+allowed with allow_suspicious_ttl_expressions
+ok
