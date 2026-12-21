@@ -1,5 +1,8 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/fromSelector.h>
 
+#include <Core/DecimalFunctions.h>
+#include <Core/TimeSeries/TimeSeriesTimestampLimits.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/TimeSeries/PrometheusStaleMarker.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -26,6 +29,22 @@ namespace
             "equals",
             makeASTFunction("reinterpretAsUInt64", std::move(value)),
             make_intrusive<ASTLiteral>(PROMETHEUS_STALE_MARKER_BITS));
+    }
+
+    /// Converts a timestamp from `from_scale` to `to_scale`, rounding down when the target is coarser.
+    /// The caller widens the converted range by one unit on both sides, so every timestamp that converts
+    /// into the original range is covered, including for negative values, whose conversion truncates towards zero.
+    DateTime64 convertTimestampToScale(DateTime64 timestamp, UInt32 from_scale, UInt32 to_scale)
+    {
+        if (from_scale == to_scale)
+            return timestamp;
+        if (to_scale > from_scale)
+            return DateTime64{timestamp.value * DecimalUtils::scaleMultiplier<Int64>(to_scale - from_scale)};
+        const Int64 divisor = DecimalUtils::scaleMultiplier<Int64>(from_scale - to_scale);
+        Int64 quotient = timestamp.value / divisor;
+        if (timestamp.value % divisor != 0 && timestamp.value < 0)
+            --quotient;
+        return DateTime64{quotient};
     }
 
     /// Selects on each shard and evaluates centrally, so every shard only sends raw samples.
@@ -58,8 +77,24 @@ namespace
             selector_function->arguments->children.push_back(make_intrusive<ASTIdentifier>(remote_storage_id.getTableName()));
         }
         selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(String{instant_selector_text}));
-        selector_function->arguments->children.push_back(timeSeriesTimestampToAST(min_time, context.result_timestamp_type));
-        selector_function->arguments->children.push_back(timeSeriesTimestampToAST(max_time, context.result_timestamp_type));
+        /// The shards return samples in their own precision, which the `CAST` below converts to the `Distributed` type.
+        /// Give the selector bounds in that type, widened by one unit on both sides, so a sample finer than the bound
+        /// that converts into the range is not dropped before the conversion: the conversion truncates towards zero,
+        /// so the preimage of a bound extends below it for negative values and above it for positive ones.
+        const UInt32 distributed_scale = tryGetDecimalScale(*context.distributed->timestamp_type).value_or(0);
+        DateTime64 distributed_min_time = convertTimestampToScale(min_time, context.result_timestamp_scale, distributed_scale);
+        DateTime64 distributed_max_time = convertTimestampToScale(max_time, context.result_timestamp_scale, distributed_scale);
+        /// Clip both bounds to what the `Distributed` type can hold, so an unsigned type does not wrap a bound outside its range.
+        const DateTime64 min_representable = timeSeriesMinRepresentableTime(context.distributed->timestamp_type);
+        const DateTime64 max_representable = timeSeriesMaxRepresentableTime(context.distributed->timestamp_type);
+        distributed_min_time.value = std::clamp(distributed_min_time.value, min_representable.value, max_representable.value);
+        distributed_max_time.value = std::clamp(distributed_max_time.value, min_representable.value, max_representable.value);
+        if (distributed_min_time.value > min_representable.value)
+            --distributed_min_time.value;
+        if (distributed_max_time.value < max_representable.value)
+            ++distributed_max_time.value;
+        selector_function->arguments->children.push_back(timeSeriesTimestampToAST(distributed_min_time, context.distributed->timestamp_type));
+        selector_function->arguments->children.push_back(timeSeriesTimestampToAST(distributed_max_time, context.distributed->timestamp_type));
         /// One sample per row, whatever a shard's table stores. An older shard refuses this value, instead of skipping the source policy.
         selector_function->arguments->children.push_back(make_intrusive<ASTLiteral>(String{"timestamp_and_value_checked"}));
         shard_builder.from_table_function = std::move(selector_function);

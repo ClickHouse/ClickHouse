@@ -1,0 +1,41 @@
+-- Tags: no-fasttest, shard
+-- no-fasttest: PromQL needs ANTLR4, which is disabled in the fast-test build.
+
+-- A shard with a finer timestamp precision than the `Distributed` table converts its samples to the
+-- declared type on read, so a sample just past an evaluation time in shard precision can land on it.
+-- The shard selector must not drop it before the conversion.
+
+SET allow_experimental_time_series_table = 1;
+
+DROP TABLE IF EXISTS ts_fine, ts_dist_fine, ts_ref_fine, ts_dist_u;
+CREATE TABLE ts_fine (samples Array(Tuple(DateTime64(6), Float64))) ENGINE = TimeSeries;
+INSERT INTO ts_fine (metric_name, tags, samples) VALUES
+    ('m', {}, [(fromUnixTimestamp64Micro(140000123), 7), (fromUnixTimestamp64Micro(140001500), 9)]),
+    ('n', {}, [(fromUnixTimestamp64Micro(-439999500), 11)]),
+    ('u', {}, [(fromUnixTimestamp64Micro(140000123), 13)]);
+CREATE TABLE ts_dist_fine (metric_name String, tags Map(String, String), samples Array(Tuple(DateTime64(3), Float64)))
+    ENGINE = Distributed(test_shard_localhost, currentDatabase(), ts_fine);
+CREATE TABLE ts_ref_fine (samples Array(Tuple(DateTime64(3), Float64))) ENGINE = TimeSeries;
+INSERT INTO ts_ref_fine (metric_name, tags, samples) SELECT metric_name, tags, samples FROM ts_dist_fine;
+
+SELECT 'distributed', count() FROM prometheusQuery(ts_dist_fine, 'm', 140);
+SELECT 'reference', count() FROM prometheusQuery(ts_ref_fine, 'm', 140);
+SELECT value FROM prometheusQuery(ts_dist_fine, 'm', 140);
+SELECT value FROM prometheusQuery(ts_dist_fine, 'm', 141);
+SELECT count() FROM prometheusQueryRange(ts_dist_fine, 'm', 130, 140, 10);
+
+-- The lower edge of the window is negative here, and the conversion of a negative timestamp truncates towards zero.
+SELECT 'distributed', count() FROM prometheusQuery(ts_dist_fine, 'n', -140);
+SELECT 'reference', count() FROM prometheusQuery(ts_ref_fine, 'n', -140);
+SELECT value FROM prometheusQuery(ts_dist_fine, 'n', -140);
+
+-- An unsigned `Distributed` type cannot hold the negative lower bound: it is clipped, not wrapped.
+CREATE TABLE ts_dist_u (metric_name String, tags Map(String, String), samples Array(Tuple(DateTime, Float64)))
+    ENGINE = Distributed(test_shard_localhost, currentDatabase(), ts_fine);
+SELECT 'distributed', count() FROM prometheusQuery(ts_dist_u, 'u', 140);
+SELECT value FROM prometheusQuery(ts_dist_u, 'u', 140);
+-- A range entirely below or above what the unsigned type can hold clips to a range that yields no rows, not a wrapped one.
+SELECT 'distributed', count() FROM prometheusQuery(ts_dist_u, 'u', -140);
+SELECT 'distributed', count() FROM prometheusQuery(ts_dist_u, 'u', 6400000000);
+
+DROP TABLE ts_fine, ts_dist_fine, ts_ref_fine, ts_dist_u;
