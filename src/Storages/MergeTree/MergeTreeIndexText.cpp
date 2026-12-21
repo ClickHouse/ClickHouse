@@ -1354,7 +1354,12 @@ PostingListPtr MergeTreeIndexGranuleText::readPostingsBlock(
 
     auto hash = TextIndexPostingsCache::hash(index_id_for_caches, token_info.offsets[block_idx], static_cast<UInt8>(TextIndexPostingsCacheKind::Roaring));
     auto cell = condition_text.postingsCache()->getOrSet(hash, load_postings);
-    return std::get<PostingListPtr>(cell->value);
+    auto postings = std::get<PostingListPtr>(cell->value);
+
+    /// A cached segment is shared by every token whose posting list points at its offset, while the row range belongs to the token.
+    /// `deserializeToBitmap` checked the range of the token that built the segment, so a segment from the cache is checked again.
+    checkSegmentRowRange(token_info, block_idx, postings->cardinality(), postings->minimum(), postings->maximum());
+    return postings;
 }
 
 void MergeTreeIndexGranuleText::analyzePostings(PostingsSerialization & postings_serialization, MergeTreeIndexDeserializationState & state)
