@@ -98,10 +98,17 @@ static ColumnPtr getFilteredDatabases(const Databases & databases, const Actions
     MutableColumnPtr engine_column = ColumnString::create();
     MutableColumnPtr uuid_column = ColumnUUID::create();
 
+    const auto access = context->getAccess();
+    const bool need_to_check_access_for_databases = !access->isGranted(AccessType::SHOW_DATABASES);
+
     for (const auto & [database_name, database] : databases)
     {
         if (database_name == DatabaseCatalog::TEMPORARY_DATABASE)
             continue; /// We don't want to show the internal database for temporary tables in system.tables
+
+        /// Names the user may not SHOW never reach the query's condition.
+        if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, database_name))
+            continue;
 
         name_column->insert(database_name);
         engine_column->insert(database->getEngineName());
@@ -120,8 +127,6 @@ static ColumnPtr getFilteredDatabases(const Databases & databases, const Actions
 
 void StorageSystemDatabases::fillData(MutableColumns & res_columns, ContextPtr context, const ActionsDAG::Node * predicate, std::vector<UInt8> columns_mask) const
 {
-    const auto access = context->getAccess();
-    const bool need_to_check_access_for_databases = !access->isGranted(AccessType::SHOW_DATABASES);
     /// Data lake catalogs and remote databases are always shown in `system.databases` regardless of system-table settings.
     /// Listing a database name is purely local metadata and never requires expensive calls to an external service.
     /// The settings only guard operations like `system.tables` / `system.columns` that enumerate a database's contents.
@@ -132,9 +137,6 @@ void StorageSystemDatabases::fillData(MutableColumns & res_columns, ContextPtr c
     for (size_t i = 0; i < filtered_databases_column->size(); ++i)
     {
         auto database_name = filtered_databases_column->getDataAt(i);
-
-        if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, database_name))
-            continue;
 
         if (database_name == DatabaseCatalog::TEMPORARY_DATABASE)
             continue; /// filter out the internal database for temporary tables in system.databases, asynchronous metric "NumberOfDatabases" behaves the same way
