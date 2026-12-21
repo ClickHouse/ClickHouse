@@ -129,6 +129,25 @@ def test_keeper_http_storage_create_under_ephemeral(started_cluster):
         zk.close()
 
 
+def test_keeper_http_storage_write_to_system_node(started_cluster):
+    # Keeper rejects writes under /keeper with `ZBADARGUMENTS`, which the `try*` methods throw.
+    follower = keeper_utils.get_any_follower(cluster, [node1, node2, node3])
+    send_storage_request(
+        follower, "POST", "/keeper/child", b"child", expected_response_code=400
+    )
+    send_storage_request(
+        follower,
+        "PUT",
+        "/keeper/api_version",
+        b"1",
+        params={"version": -1},
+        expected_response_code=400,
+    )
+    send_storage_request(
+        follower, "DELETE", "/keeper", params={"version": -1}, expected_response_code=400
+    )
+
+
 def test_keeper_http_storage_set(started_cluster):
     follower = keeper_utils.get_any_follower(cluster, [node1, node2, node3])
     prefix = str(uuid.uuid4())
