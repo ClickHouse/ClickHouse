@@ -1527,7 +1527,7 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccessForCommand(
                     required_access.emplace_back(AccessType::ALTER_MOVE_PARTITION, database, table);
                     break;
                 case DataDestinationType::TABLE:
-                    required_access.emplace_back(AccessType::ALTER_MOVE_PARTITION, database, table);
+                    required_access.emplace_back(AccessType::ALTER_MOVE_PARTITION | AccessType::SELECT, database, table);
                     required_access.emplace_back(AccessType::INSERT, command.to_database, command.to_table);
                     break;
                 case DataDestinationType::SHARD:
