@@ -407,40 +407,50 @@ SELECT
     number,
     mapFromArrays(
         arrayMap(i -> concat('k_', toString(i)), range(16)),
-        arrayMap(i -> repeat(toString((number + i) % 10), 200), range(16))
+        arrayMap(i -> concat(hex(sipHash128(number, i)), hex(sipHash128(number + 100000, i))), range(16))
     )
-FROM numbers(50000);
-OPTIMIZE TABLE t_exists_io FINAL;
+FROM numbers(10000)
+SETTINGS min_compress_block_size = 65536, max_compress_block_size = 65536;
+OPTIMIZE TABLE t_exists_io FINAL SETTINGS min_compress_block_size = 65536, max_compress_block_size = 65536;
 
 -- PREWHERE reorders keys-only `m.exists_k_0` before value-reading `m.key_k_1` when values are wide.
 SELECT position(explain, 'm.exists_k_0') > 0 AND position(explain, 'm.exists_k_0') < position(explain, 'm.key_k_1')
 FROM (
     EXPLAIN actions = 1
     SELECT count() FROM t_exists_io WHERE m['k_1'] = 'nope' AND mapContains(m, 'k_0')
-    SETTINGS query_plan_optimize_prewhere = 1, optimize_move_to_prewhere = 1, allow_reorder_prewhere_conditions = 1, use_statistics = 0
+    SETTINGS
+        query_plan_optimize_prewhere = 1,
+        optimize_move_to_prewhere = 1,
+        allow_reorder_prewhere_conditions = 1,
+        allow_calculating_subcolumns_sizes_for_merge_tree_reading = 1,
+        use_statistics = 0,
+        enable_parallel_replicas = 0
 )
 WHERE explain LIKE '%Prewhere filter column%';
 
 -- Verify `mapContains(m, 'k_0')` (`m.exists_k_0`) reads far fewer compressed bytes than both full-Map and `m.keys`.
-SELECT count() FROM t_exists_io WHERE mapContains(m, 'k_0') SETTINGS optimize_functions_to_subcolumns = 1, use_uncompressed_cache = 0, use_query_condition_cache = 0, log_comment = '06321_exists_subcol';
-SELECT count() FROM t_exists_io WHERE has(m.keys, 'k_0') SETTINGS optimize_functions_to_subcolumns = 1, use_uncompressed_cache = 0, use_query_condition_cache = 0, log_comment = '06321_all_keys_subcol';
-SELECT count() FROM t_exists_io WHERE mapContains(m, 'k_0') SETTINGS optimize_functions_to_subcolumns = 0, use_uncompressed_cache = 0, use_query_condition_cache = 0, log_comment = '06321_full_map';
+SELECT count() FROM t_exists_io WHERE mapContains(m, 'k_0')
+SETTINGS optimize_functions_to_subcolumns = 1, use_uncompressed_cache = 0, use_query_condition_cache = 0, enable_filesystem_cache = 0, use_columns_cache = 0, enable_reads_from_columns_cache = 0, enable_parallel_replicas = 0, log_comment = '06321_exists_subcol';
+SELECT count() FROM t_exists_io WHERE has(m.keys, 'k_0')
+SETTINGS optimize_functions_to_subcolumns = 1, use_uncompressed_cache = 0, use_query_condition_cache = 0, enable_filesystem_cache = 0, use_columns_cache = 0, enable_reads_from_columns_cache = 0, enable_parallel_replicas = 0, log_comment = '06321_all_keys_subcol';
+SELECT count() FROM t_exists_io WHERE mapContains(m, 'k_0')
+SETTINGS optimize_functions_to_subcolumns = 0, use_uncompressed_cache = 0, use_query_condition_cache = 0, enable_filesystem_cache = 0, use_columns_cache = 0, enable_reads_from_columns_cache = 0, enable_parallel_replicas = 0, log_comment = '06321_full_map';
 SYSTEM FLUSH LOGS query_log;
 
 SELECT
     (SELECT ProfileEvents['ReadCompressedBytes'] FROM system.query_log
-     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06321_exists_subcol'
+     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query AND log_comment = '06321_exists_subcol'
      ORDER BY event_time_microseconds DESC LIMIT 1)
     <
     (SELECT ProfileEvents['ReadCompressedBytes'] FROM system.query_log
-     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06321_all_keys_subcol'
+     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query AND log_comment = '06321_all_keys_subcol'
      ORDER BY event_time_microseconds DESC LIMIT 1),
     (SELECT ProfileEvents['ReadCompressedBytes'] FROM system.query_log
-     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06321_exists_subcol'
+     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query AND log_comment = '06321_exists_subcol'
      ORDER BY event_time_microseconds DESC LIMIT 1) * 10
     <
     (SELECT ProfileEvents['ReadCompressedBytes'] FROM system.query_log
-     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06321_full_map'
+     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query AND log_comment = '06321_full_map'
      ORDER BY event_time_microseconds DESC LIMIT 1);
 
 DROP TABLE t_exists_io;

@@ -63,9 +63,9 @@
 2	0	1
 === 5. PREWHERE cost ordering and single-bucket keys-only I/O reduction ===
 1
-50000
-50000
-50000
+10000
+10000
+10000
 1	1
 === 6. Variant keys (top-level & nested in Tuple) preserve active alternative ===
 0
