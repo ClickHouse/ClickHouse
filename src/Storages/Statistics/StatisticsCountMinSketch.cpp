@@ -1,4 +1,5 @@
 #include <Storages/Statistics/StatisticsCountMinSketch.h>
+#include <base/StringRef.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
@@ -38,6 +39,7 @@ StringRef normalizeZero(StringRef data, const DataTypePtr & type)
 {
     static constexpr Float32 zero32 = 0;
     static constexpr Float64 zero64 = 0;
+    static constexpr UInt16 zero16 = 0;
     const WhichDataType which(type);
     if (which.isFloat32())
     {
@@ -45,6 +47,13 @@ StringRef normalizeZero(StringRef data, const DataTypePtr & type)
         memcpy(&value, data.data, sizeof(value));
         if (value == 0)
             return {reinterpret_cast<const char *>(&zero32), sizeof(zero32)};
+    }
+    else if (which.isBFloat16())
+    {
+        UInt16 bits;
+        memcpy(&bits, data.data, sizeof(bits));
+        if ((bits & 0x7FFF) == 0)
+            return {reinterpret_cast<const char *>(&zero16), sizeof(zero16)};
     }
     else if (which.isFloat64())
     {
