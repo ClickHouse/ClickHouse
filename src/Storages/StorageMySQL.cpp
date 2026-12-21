@@ -176,7 +176,7 @@ void StorageMySQL::readImpl(
             column_names,
             storage_snapshot->metadata->getColumns().getAllPhysical(),
             IdentifierQuotingStyle::BackticksMySQLRemote,
-            LiteralEscapingStyle::Regular,
+            LiteralEscapingStyle::MySQL,
             remote_database_name,
             remote_table_or_query.getTableName(),
             getStorageID(),
@@ -255,9 +255,11 @@ public:
         sqlbuf << backQuoteMySQL(remote_table_name);
         sqlbuf << " (" << dumpNamesWithBackQuote(block) << ") VALUES ";
 
-        /// Quotes escaped with quotes leave backslashes as is, and MySQL would read `\'` as an escaped quote.
+        /// The values are read by MySQL, not by ClickHouse, see `writeQuotedStringMySQL`. Quotes escaped with
+        /// quotes would leave backslashes as is, and MySQL would read `\'` as an escaped quote.
         auto format_settings = getFormatSettings(storage->getContext());
         format_settings.values.escape_quote_with_quote = false;
+        format_settings.values.mysql_string_literals = true;
         auto writer = FormatFactory::instance().getOutputFormat(
             "Values", sqlbuf, metadata_snapshot->getSampleBlock(), storage->getContext(), format_settings);
         writer->write(block);
@@ -584,7 +586,7 @@ StorageMySQL::Configuration StorageMySQL::getConfiguration(
 
         /// The 3rd argument is either a table name, or a query passed to MySQL as is - `(SELECT ...)` or `query('SELECT ...')`.
         auto maybe_query = tryGetExternalDatabaseQuery(
-            engine_args[2], context_, IdentifierQuotingStyle::BackticksMySQLRemote, LiteralEscapingStyle::Regular,
+            engine_args[2], context_, IdentifierQuotingStyle::BackticksMySQLRemote, LiteralEscapingStyle::MySQL,
             IdentifierQuotingRule::Always);
         for (size_t i = 0; i < engine_args.size(); ++i)
         {
