@@ -64,7 +64,7 @@ namespace ErrorCodes
 
 std::atomic<size_t> CPULeaseAllocation::lease_counter{0};
 std::mutex CPULeaseAllocation::multi_thread_mutex;
-std::unordered_map<String, size_t> CPULeaseAllocation::multi_thread_counts;
+UnorderedMapWithMemoryTracking<String, size_t> CPULeaseAllocation::multi_thread_counts;
 
 CPULeaseAllocation::MultiThreadCounter::MultiThreadCounter(bool counted_, String workload_)
     : counted(counted_)

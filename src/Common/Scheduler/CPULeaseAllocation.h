@@ -11,13 +11,13 @@
 #include <Common/ProfileEvents.h>
 #include <Common/ISlotControl.h>
 #include <Common/Logger.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <algorithm>
 #include <condition_variable>
 #include <mutex>
 #include <chrono>
 #include <functional>
-#include <unordered_map>
 
 namespace DB
 {
@@ -438,7 +438,7 @@ private:
     const size_t lease_id; /// Unique identifier for this lease allocation, used for tracing
     static std::atomic<size_t> lease_counter;
     static std::mutex multi_thread_mutex;
-    static std::unordered_map<String, size_t> multi_thread_counts TSA_GUARDED_BY(multi_thread_mutex);
+    static UnorderedMapWithMemoryTracking<String, size_t> multi_thread_counts TSA_GUARDED_BY(multi_thread_mutex);
 };
 
 }
