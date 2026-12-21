@@ -1,12 +1,15 @@
 #include <Storages/TimeSeries/TimeSeriesIDCache.h>
 
+#include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
 
 #include <gtest/gtest.h>
 
 #include <array>
 #include <initializer_list>
+#include <optional>
 #include <string_view>
+#include <utility>
 
 
 using namespace DB;
@@ -34,6 +37,13 @@ namespace
         TimeSeriesIDCache::Input input() const { return {*names, offsets, *keys, *values}; }
     };
 
+    auto getMany(TimeSeriesIDCache & cache, const TimeSeriesIDCache::Input & input, size_t num_rows)
+    {
+        VectorWithMemoryTracking<std::optional<TimeSeriesIDCache::Value>> result(num_rows);
+        cache.visitHits(input, num_rows, [&](size_t i, const TimeSeriesIDCache::Value & value) { result[i] = value; });
+        return result;
+    }
+
     TimeSeriesIDCache::Value makeValue(UInt64 n)
     {
         return {n, UUID{UInt128{n + 1}}, static_cast<Int64>(n + 2), UInt128{n + 3}, UInt128{n + 4}};
@@ -58,7 +68,7 @@ TEST(TimeSeriesIDCache, RawIdentityIncludesLengthsOrderAndMetricName)
 
     const std::array<size_t, 2> rows{7, 0};
     cache.setMany(data.input(), rows, std::array{makeValue(10), makeValue(20)});
-    const auto results = cache.getMany(data.input(), data.names->size());
+    const auto results = getMany(cache, data.input(), data.names->size());
     ASSERT_EQ(results.size(), 9u);
     for (size_t i = 1; i < 7; ++i)
         EXPECT_FALSE(results[i]) << i;
@@ -75,6 +85,52 @@ TEST(TimeSeriesIDCache, RawIdentityIncludesLengthsOrderAndMetricName)
     }
 }
 
+TEST(TimeSeriesIDCache, ConcatenatedFieldsPreserveBoundaries)
+{
+    TimeSeriesIDCache cache(1 << 20);
+    Series data;
+    data.add("a", {{"ab", "x"}, {"c", "yz"}});
+    data.add("a", {{"a", "x"}, {"bc", "yz"}});
+    data.add("a", {{"ab", "xy"}, {"c", "z"}});
+    data.add("a", {{"abc", "xyz"}, {"", ""}});
+
+    cache.setMany(data.input(), std::array<size_t, 1>{0}, std::array{makeValue(10)});
+    const auto results = getMany(cache, data.input(), data.names->size());
+    ASSERT_TRUE(results[0]);
+    for (size_t i = 1; i < results.size(); ++i)
+        EXPECT_FALSE(results[i]) << i;
+}
+
+TEST(TimeSeriesIDCache, PlainAndGenericColumnsEncodeIdentically)
+{
+    TimeSeriesIDCache cache(1 << 20);
+    constexpr size_t count = 130;
+    const String key(128, 'k');
+    Series data;
+    data.names->insertData("a", 1);
+    for (size_t i = 0; i < count; ++i)
+    {
+        data.keys->insertData(key.data(), key.size());
+        data.values->insertData("", 0);
+    }
+    data.offsets.push_back(count);
+
+    Series singleton;
+    singleton.add("a", {{key, ""}});
+    auto keys = ColumnConst::create(std::move(singleton.keys), count);
+    auto values = ColumnConst::create(std::move(singleton.values), count);
+    const TimeSeriesIDCache::Input generic{*data.names, data.offsets, *keys, *values};
+
+    cache.setMany(data.input(), std::array<size_t, 1>{0}, std::array{makeValue(10)});
+    auto results = getMany(cache, generic, 1);
+    ASSERT_TRUE(results[0]);
+    EXPECT_EQ(results[0]->metric_hash, 10u);
+    cache.setMany(generic, std::array<size_t, 1>{0}, std::array{makeValue(20)});
+    results = getMany(cache, data.input(), 1);
+    ASSERT_TRUE(results[0]);
+    EXPECT_EQ(results[0]->metric_hash, 20u);
+}
+
 TEST(TimeSeriesIDCache, UpdatesTheWholeValueAndAccountsForKeyBytes)
 {
     TimeSeriesIDCache cache(4096);
@@ -85,7 +141,7 @@ TEST(TimeSeriesIDCache, UpdatesTheWholeValueAndAccountsForKeyBytes)
     data.add("c", {{"k", String(8192, 'a')}});
 
     cache.setMany(data.input(), std::array<size_t, 3>{0, 2, 1}, std::array{makeValue(1), makeValue(2), makeValue(3)});
-    auto results = cache.getMany(data.input(), data.names->size());
+    auto results = getMany(cache, data.input(), data.names->size());
     ASSERT_EQ(results.size(), 3u);
     EXPECT_FALSE(results[0]);
     ASSERT_TRUE(results[1]);
@@ -93,7 +149,7 @@ TEST(TimeSeriesIDCache, UpdatesTheWholeValueAndAccountsForKeyBytes)
     EXPECT_FALSE(results[2]);
 
     cache.setMany(data.input(), std::array<size_t, 1>{1}, std::array{makeValue(9)});
-    results = cache.getMany(data.input(), data.names->size());
+    results = getMany(cache, data.input(), data.names->size());
     ASSERT_TRUE(results[1]);
     EXPECT_EQ(results[1]->bucket, 11);
     EXPECT_EQ(results[1]->key_hash, UInt128{12});
@@ -104,7 +160,7 @@ TEST(TimeSeriesIDCache, MultipleBatchesPreserveOriginalRowPositions)
 {
     TimeSeriesIDCache cache(4 << 20);
     Series data;
-    EXPECT_TRUE(cache.getMany(data.input(), data.names->size()).empty());
+    EXPECT_TRUE(getMany(cache, data.input(), data.names->size()).empty());
     VectorWithMemoryTracking<size_t> rows;
     VectorWithMemoryTracking<TimeSeriesIDCache::Value> values;
     for (size_t i = 0; i < 3000; ++i)
@@ -118,7 +174,7 @@ TEST(TimeSeriesIDCache, MultipleBatchesPreserveOriginalRowPositions)
     }
 
     cache.setMany(data.input(), rows, values);
-    const auto results = cache.getMany(data.input(), data.names->size());
+    const auto results = getMany(cache, data.input(), data.names->size());
     ASSERT_EQ(results.size(), 3000u);
     for (size_t i = 0; i < results.size(); ++i)
     {
@@ -147,7 +203,7 @@ TEST(TimeSeriesIDCache, SamplesDoNotPromoteOneOffSeriesOrUseTrailingRows)
     /// The first position is sampled. One recurring key there shouldn't force a lookup for the other 255.
     cache.setMany(data.input(), std::array<size_t, 1>{0}, std::array{makeValue(8)});
     EXPECT_EQ(cache.getLookupMode(data.input(), 256), Mode::Bypass);
-    const auto results = cache.getMany(data.input(), 512);
+    const auto results = getMany(cache, data.input(), 512);
     ASSERT_TRUE(results[0]);
     EXPECT_EQ(results[0]->metric_hash, 8u);
     EXPECT_FALSE(results[1]);

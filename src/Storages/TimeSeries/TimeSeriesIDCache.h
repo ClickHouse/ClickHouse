@@ -7,7 +7,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/UUID.h>
 
-#include <optional>
+#include <functional>
 #include <span>
 
 
@@ -51,8 +51,8 @@ public:
     /// optimization for this block. Callers use the standard ID expression and can learn recurring keys.
     LookupMode getLookupMode(const Input & input, size_t num_rows) const;
 
-    /// Returns a value or a miss for each of the first `num_rows` rows, excluding trailing metadata.
-    VectorWithMemoryTracking<std::optional<Value>> getMany(const Input & input, size_t num_rows);
+    /// Calls `on_hit` in input order for exact matches in the first `num_rows` rows, outside the cache lock.
+    void visitHits(const Input & input, size_t num_rows, const std::function<void(size_t, const Value &)> & on_hit);
 
     /// Remembers `values[i]` for input row `rows[i]`.
     void setMany(const Input & input, std::span<const size_t> rows, std::span<const Value> values);

@@ -1570,24 +1570,47 @@ ColumnPtr TimeSeriesSink::makeTagsBlockWithCachedIDs(
     const auto max_time = timeSeriesMaxRepresentableTime(timestamp_type);
     const auto mode = series_id_cache->getLookupMode(series_input, rows);
     const bool lookup = mode != TimeSeriesIDCache::LookupMode::Bypass;
-    const auto cached = series_id_cache->getMany(series_input, lookup ? rows : 0);
 
     auto bucket_column = timestamp_type->createColumn();
     auto & buckets = assert_cast<ColumnDecimal<DateTime64> &>(*bucket_column).getData();
     buckets.reserve(rows);
-    IColumn::Filter missing(rows, 0);
-    size_t num_missing = 0;
-    for (size_t i = 0; i < rows; ++i)
-    {
-        const auto bucket = getTimeSeriesBucket(times[i], tags_bucket_step, end_inclusive_buckets, min_time, max_time);
-        buckets.push_back(bucket);
-        if (!lookup || !cached[i] || cached[i]->bucket != bucket.value)
-        {
-            missing[i] = 1;
-            ++num_missing;
-        }
-    }
+    for (const auto & time : times)
+        buckets.push_back(getTimeSeriesBucket(time, tags_bucket_step, end_inclusive_buckets, min_time, max_time));
     const ColumnPtr all_buckets = std::move(bucket_column);
+
+    /// Store verified hits directly in their destination columns. A large async flush can span many
+    /// lookup batches, so avoid retaining a second copy of every ID and both hashes across batches.
+    TimeSeriesDeduplicationCache::HashedRows hashes(rows);
+    ColumnUInt64::MutablePtr metric_hashes;
+    ColumnUUID::MutablePtr tags_hashes;
+    IColumn::Filter missing(rows, 1);
+    IColumn::Filter refresh;
+    size_t num_missing = rows;
+    if (lookup)
+    {
+        series_id_cache->visitHits(series_input, rows, [&](size_t i, const TimeSeriesIDCache::Value & value)
+        {
+            if (value.bucket != buckets[i].value)
+            {
+                /// The key is known but the deduplication hashes refer to a different bucket.
+                if (refresh.empty())
+                    refresh.resize_fill(rows, 0);
+                refresh[i] = 1;
+                return;
+            }
+
+            if (!metric_hashes)
+            {
+                metric_hashes = ColumnUInt64::create(rows);
+                tags_hashes = ColumnUUID::create(rows);
+            }
+            metric_hashes->getData()[i] = value.metric_hash;
+            tags_hashes->getData()[i] = value.tags_hash;
+            hashes[i] = {value.key_hash, value.row_hash, i};
+            missing[i] = 0;
+            --num_missing;
+        });
+    }
 
     auto materialize = [&](const IColumn::Filter & selected, size_t count)
     {
@@ -1598,7 +1621,6 @@ ColumnPtr TimeSeriesSink::makeTagsBlockWithCachedIDs(
         return block;
     };
 
-    TimeSeriesDeduplicationCache::HashedRows hashes(rows);
     Block new_tags;
     ColumnPtr ids;
     if (num_missing)
@@ -1607,49 +1629,28 @@ ColumnPtr TimeSeriesSink::makeTagsBlockWithCachedIDs(
         const size_t key_columns[] = {
             new_tags.getPositionByName(TimeSeriesColumnNames::ID), new_tags.getPositionByName(TimeSeriesColumnNames::Bucket)};
         ids = new_tags.getByPosition(key_columns[0]).column;
+        const auto & tuple = assert_cast<const ColumnTuple &>(*ids);
+        const auto names = assert_cast<const ColumnUInt64 &>(tuple.getColumn(0)).getData();
+        const auto tags = assert_cast<const ColumnUUID &>(tuple.getColumn(1)).getData();
         size_t j = 0;
         for (size_t i = 0; i < rows; ++i)
         {
             if (!missing[i])
                 continue;
-            hashes[i] = TimeSeriesDeduplicationCache::hashRow(new_tags, key_columns, j++);
+            hashes[i] = TimeSeriesDeduplicationCache::hashRow(new_tags, key_columns, j);
             hashes[i].row_in_filter = i;
+            if (metric_hashes)
+            {
+                metric_hashes->getData()[i] = names[j];
+                tags_hashes->getData()[i] = tags[j];
+            }
+            ++j;
         }
     }
 
-    /// All-cold blocks already contain a complete ID column. Only scatter IDs if at least one was reused.
-    if (num_missing != rows)
-    {
-        auto metric_hashes = ColumnUInt64::create(rows);
-        auto tags_hashes = ColumnUUID::create(rows);
-        auto & metric_data = metric_hashes->getData();
-        auto & tags_data = tags_hashes->getData();
-        if (num_missing)
-        {
-            const auto & tuple = assert_cast<const ColumnTuple &>(*ids);
-            const auto names = assert_cast<const ColumnUInt64 &>(tuple.getColumn(0)).getData();
-            const auto tags = assert_cast<const ColumnUUID &>(tuple.getColumn(1)).getData();
-            size_t j = 0;
-            for (size_t i = 0; i < rows; ++i)
-            {
-                if (!missing[i])
-                    continue;
-                metric_data[i] = names[j];
-                tags_data[i] = tags[j];
-                ++j;
-            }
-        }
-        for (size_t i = 0; i < rows; ++i)
-        {
-            if (missing[i])
-                continue;
-            const auto & value = *cached[i];
-            metric_data[i] = value.metric_hash;
-            tags_data[i] = value.tags_hash;
-            hashes[i] = {value.key_hash, value.row_hash, i};
-        }
+    /// An all-cold block already has a complete ID column.
+    if (metric_hashes)
         ids = ColumnTuple::create(Columns{std::move(metric_hashes), std::move(tags_hashes)});
-    }
 
     /// A cached ID does not prove that its tags were written. Check every row against pending and committed
     /// tags, even after an earlier write failed, or the tag cache evicted or expired an entry.
@@ -1673,7 +1674,7 @@ ColumnPtr TimeSeriesSink::makeTagsBlockWithCachedIDs(
         {
             if (!missing[i])
                 continue;
-            if (mode != TimeSeriesIDCache::LookupMode::Eager && to_write[i] && (!lookup || !cached[i]))
+            if (mode != TimeSeriesIDCache::LookupMode::Eager && to_write[i] && (refresh.empty() || !refresh[i]))
                 continue;
             indices.push_back(i);
             values.push_back({names[i], tags[i], buckets[i].value, hashes[i].key_hash, hashes[i].row_hash});
