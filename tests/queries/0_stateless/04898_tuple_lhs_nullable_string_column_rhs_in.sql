@@ -37,3 +37,8 @@ SELECT (toFixedString('a', 3), 1) IN (rhs), (toFixedString('a', 3), 1) IN (SELEC
 SELECT (x, 1) IN (rhs) FROM (SELECT 1.234 AS x, materialize('(1.234,1)') AS rhs) SETTINGS output_format_float_precision = 2;
 SELECT (1.234, 1) IN (rhs) FROM remote('127.0.0.{1,2}', view(SELECT materialize('(1.234,1)') AS rhs)) SETTINGS output_format_float_precision = 2;
 SELECT (x, 1) IN (a), (x, 1) IN (b) FROM remote('127.0.0.{1,2}', view(SELECT 1.234 AS x, materialize('(1.234,1)') AS a, materialize('(1.23,1)') AS b)) SETTINGS output_format_float_precision = 2;
+
+-- A lambda named `concat` in the query does not change the comparison.
+WITH (a, b) -> '(1,2)' AS concat SELECT (9, 9) IN (rhs), (9, 9) IN (SELECT '(1,2)') FROM (SELECT materialize('(1,2)') AS rhs);
+WITH (a, b) -> 'bogus' AS concat SELECT (x, 2) IN (rhs), (x, 2) IN (SELECT '(1,2)') FROM (SELECT 1 AS x, materialize('(1,2)') AS rhs);
+WITH (a, b) -> '(1,2)' AS concat SELECT (x, 9) IN (rhs) FROM remote('127.0.0.{1,2}', view(SELECT 9 AS x, materialize('(1,2)') AS rhs));

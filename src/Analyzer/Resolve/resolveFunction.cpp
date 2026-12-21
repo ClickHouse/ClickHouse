@@ -2810,11 +2810,14 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         {
                             /// Like the set, `concat` writes an argument after the first one as text with the default
                             /// format settings, whatever the settings of the query (a first tuple would be appended to).
+                            /// Resolved and cached here, so its name is never looked up in the scope, where a lambda can shadow it.
                             auto concat_node = std::make_shared<FunctionNode>("concat");
                             concat_node->getArguments().getNodes() = {
                                 std::make_shared<ConstantNode>(String{}, make_intrusive<DataTypeString>()), left_argument};
+                            resolveOrdinaryFunctionNodeByName(*concat_node, "concat", scope.context);
+                            resolved_expressions.emplace(
+                                concat_node, ProjectionNames{"concat('', " + arguments_projection_names[0] + ")"});
                             left_argument = std::move(concat_node);
-                            resolveFunction(left_argument, scope);
                         }
                         node = buildScalarInComparison(left_argument, in_second_argument, is_not_in, compare_nulls);
                         resolveFunction(node, scope);
