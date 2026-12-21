@@ -3,7 +3,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block_fwd.h>
 #include <Interpreters/QueryViewsLog.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/StorageIDMaybeEmpty.h>
 #include <QueryPipeline/Chain.h>
 #include <Storages/IStorageWriteSession.h>
@@ -26,6 +26,9 @@ using ThreadGroupPtr = std::shared_ptr<ThreadGroup>;
 
 class IStorage;
 using StoragePtr = std::shared_ptr<IStorage>;
+
+class IQuerySnapshotStore;
+using QuerySnapshotStorePtr = std::shared_ptr<IQuerySnapshotStore>;
 
 struct StorageInMemoryMetadata;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
@@ -126,6 +129,8 @@ public:
 
     void logQueryView(StorageID view_id, std::exception_ptr exception, bool before_start = false) const;
     StorageIDMaybeEmpty getRootViewID() const { return root_view; }
+    /// The metadata of the destination table the chains are built with.
+    StorageMetadataPtr getDestinationMetadata() const { return metadata_snapshots.at(init_table_id); }
 
     const auto & getSquashingProcessors() const { return squashing_processors; }
 
@@ -252,7 +257,8 @@ protected:
         bool skip_destination_table_,
         size_t max_insert_threads,
         ContextPtr context,
-        bool preserve_input_order = true);
+        bool preserve_input_order = true,
+        QuerySnapshotStorePtr query_snapshot_store_ = nullptr);
 
 private:
     bool isView(StorageIDMaybeEmpty id) const;
@@ -286,9 +292,12 @@ private:
 
     bool async_insert = false;
     bool skip_destination_table = false;
+    QuerySnapshotStorePtr query_snapshot_store;
     size_t sink_stream_size = 1;
     /// The sessions of the tables this insert has sinks for, see `getWriteSession`.
     mutable MapIdWriteSession write_sessions;
+    /// The tables with `locksTableUntilSinkFinishes` this insert already has a sink for.
+    mutable StorageIDSet tables_with_locking_sink;
 
     /// When the insertion is made into a materialized view, the root_view is the view itself and dependent_views contains its inner table.
     /// When the insertion is made into a regular table (it is init_table_id), the root_view is {} / StorageID::createEmpty() and dependent_views contains init_table_id.

@@ -1,0 +1,9 @@
+-- no privileges
+ok, remote server mentioned: no, remote database named: no, local table named: no
+ok, remote server mentioned: no, remote database named: no, local table named: no
+-- SHOW TABLES on the local database: its table is still visited and named
+ok, remote server mentioned: no, remote database named: no, local table named: yes
+-- SYSTEM MERGES on an Alias of a PostgreSQL table only: denied without looking up the target
+Code: 497, remote server mentioned: no, remote database named: no, local table named: no
+Code: 497, remote server mentioned: no, remote database named: no, local table named: no
+ok, remote server mentioned: no, remote database named: no, local table named: yes
