@@ -461,7 +461,9 @@ std::optional<bool> isSameFloat(const IColumn & lhs, const IDataType & lhs_type,
             const auto rhs_value = getNumber<RhsType>(rhs, m);
             if constexpr (std::is_same_v<LhsType, RhsType>)
             {
-                result = std::memcmp(&lhs_value, &rhs_value, sizeof(lhs_value)) == 0;
+                using Bits = std::conditional_t<sizeof(lhs_value) == 8, UInt64, std::conditional_t<sizeof(lhs_value) == 4, UInt32, UInt16>>;
+                static_assert(sizeof(Bits) == sizeof(lhs_value));
+                result = std::bit_cast<Bits>(lhs_value) == std::bit_cast<Bits>(rhs_value);
             }
             else
             {
@@ -628,22 +630,32 @@ void updateHashWithSameValue(const IColumn & column, const IDataType & type, siz
 {
     /// It follows the branches of `isSameValue`.
     if (const auto * column_const = typeid_cast<const ColumnConst *>(&column))
-        return updateHashWithSameValue(column_const->getDataColumn(), type, 0, hash);
+    {
+        updateHashWithSameValue(column_const->getDataColumn(), type, 0, hash);
+        return;
+    }
     if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(&column))
-        return updateHashWithSameValue(column_sparse->getValuesColumn(), type, column_sparse->getValueIndex(n), hash);
+    {
+        updateHashWithSameValue(column_sparse->getValuesColumn(), type, column_sparse->getValueIndex(n), hash);
+        return;
+    }
     if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
-        return updateHashWithSameValue(
+    {
+        updateHashWithSameValue(
             *low_cardinality->getDictionary().getNestedColumn(),
             *assert_cast<const DataTypeLowCardinality &>(type).getDictionaryType(),
             low_cardinality->getIndexAt(n),
             hash);
+        return;
+    }
 
     /// A value that is not NULL has the same hash in `Nullable` and without it.
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
     {
-        if (!nullable->isNullAt(n))
-            return updateHashWithSameValue(nullable->getNestedColumn(), *assert_cast<const DataTypeNullable &>(type).getNestedType(), n, hash);
-        hash.update(true);
+        if (nullable->isNullAt(n))
+            hash.update(true);
+        else
+            updateHashWithSameValue(nullable->getNestedColumn(), *assert_cast<const DataTypeNullable &>(type).getNestedType(), n, hash);
         return;
     }
     hash.update(false);
@@ -696,8 +708,11 @@ void updateHashWithSameValue(const IColumn & column, const IDataType & type, siz
     }
 
     if (which.isMap())
-        return updateHashWithSameValue(
+    {
+        updateHashWithSameValue(
             assert_cast<const ColumnMap &>(column).getNestedColumn(), *assert_cast<const DataTypeMap &>(type).getNestedType(), n, hash);
+        return;
+    }
 
     if (which.isVariant())
     {
