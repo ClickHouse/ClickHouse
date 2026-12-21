@@ -1,4 +1,5 @@
 #include <Storages/System/StorageSystemGrants.h>
+#include <Storages/System/SystemTableSourceRegistry.h>
 #include <Storages/System/StorageSystemPrivileges.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -12,7 +13,7 @@
 #include <Access/Role.h>
 #include <Access/User.h>
 #include <Interpreters/Context.h>
-#include <boost/range/algorithm_ext/push_back.hpp>
+#include <algorithm>
 #include <IO/WriteBufferFromString.h>
 
 namespace DB
@@ -22,23 +23,31 @@ ColumnsDescription StorageSystemGrants::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"user_name", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "User name."},
-        {"role_name", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Role assigned to user account."},
-        {"access_type", std::make_shared<DataTypeEnum16>(StorageSystemPrivileges::getAccessTypeEnumValues()), "Access parameters for ClickHouse user account."},
-        {"access_object", std::make_shared<DataTypeString>(), "Parameter for access_type. Contains: "
-            "1 - Name of the source type for READ/WRITE grants."
-            "2 - Name of the table engine for TABLE ENGINE  grants."
+        {"user_name", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "User name."},
+        {"role_name", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Role assigned to user account."},
+        {"access_type", make_intrusive<DataTypeEnum16>(StorageSystemPrivileges::getAccessTypeEnumValues()), "Access parameters for ClickHouse user account."},
+        {"access_object", make_intrusive<DataTypeString>(), "Parameter for access_type. Contains: "
+            "1 - Name of the source type for READ/WRITE grants. "
+            "2 - Name of the table engine for TABLE ENGINE grants. "
             "3 - Name of the user for grants like `SET DEFINER`."
         },
-        {"database", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Name of a database."},
-        {"table", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Name of a table."},
-        {"column", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "Name of a column to which access is granted."},
-        {"is_partial_revoke", std::make_shared<DataTypeUInt8>(),
+        {"database", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Name of a database."},
+        {"table", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Name of a table."},
+        {"column", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "Name of a column to which access is granted."},
+        {"is_partial_revoke", make_intrusive<DataTypeUInt8>(),
             "Logical value. It shows whether some privileges have been revoked. Possible values: "
             "0 — The row describes a grant, "
             "1 — The row describes a partial revoke."
         },
-        {"grant_option", std::make_shared<DataTypeUInt8>(), "Permission is granted WITH GRANT OPTION."},
+        {"grant_option", make_intrusive<DataTypeUInt8>(), "Permission is granted WITH GRANT OPTION."},
+        {"is_wildcard", make_intrusive<DataTypeUInt8>(),
+            "Logical value. It shows whether the grant is a wildcard prefix grant. Possible values: "
+            "0 — The row does not describe a wildcard prefix grant, "
+            "1 — The row describes a wildcard prefix grant (e.g. db*.* or foo.bar*)."
+        },
+        {"is_obsolete", make_intrusive<DataTypeUInt8>(),
+            "Whether the granted privilege is obsolete. Such grants have no effect anymore and can be revoked."
+        },
     };
 }
 
@@ -53,7 +62,7 @@ void StorageSystemGrants::fillData(MutableColumns & res_columns, ContextPtr cont
     bool is_enabled_read_write_grants = access_control.isEnabledReadWriteGrants();
 
     std::vector<UUID> ids = access_control.findAll<User>();
-    boost::range::push_back(ids, access_control.findAll<Role>());
+    ids.append_range(access_control.findAll<Role>());
 
     size_t column_index = 0;
     auto & column_user_name = assert_cast<ColumnString &>(assert_cast<ColumnNullable &>(*res_columns[column_index]).getNestedColumn());
@@ -70,6 +79,8 @@ void StorageSystemGrants::fillData(MutableColumns & res_columns, ContextPtr cont
     auto & column_column_null_map = assert_cast<ColumnNullable &>(*res_columns[column_index++]).getNullMapData();
     auto & column_is_partial_revoke = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
     auto & column_grant_option = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
+    auto & column_is_wildcard = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
+    auto & column_is_obsolete = assert_cast<ColumnUInt8 &>(*res_columns[column_index++]).getData();
 
     auto add_row = [&](const String & grantee_name,
                        AccessEntityType grantee_type,
@@ -79,7 +90,8 @@ void StorageSystemGrants::fillData(MutableColumns & res_columns, ContextPtr cont
                        const String * table,
                        const String * column,
                        bool is_partial_revoke,
-                       bool grant_option)
+                       bool grant_option,
+                       bool is_wildcard)
     {
         if (grantee_type == AccessEntityType::USER)
         {
@@ -100,6 +112,7 @@ void StorageSystemGrants::fillData(MutableColumns & res_columns, ContextPtr cont
 
         column_access_type.push_back(static_cast<Int16>(access_type));
         column_access_object.insertData(access_object.data(), access_object.length());
+
         if (database)
         {
             column_database.insertData(database->data(), database->length());
@@ -135,6 +148,8 @@ void StorageSystemGrants::fillData(MutableColumns & res_columns, ContextPtr cont
 
         column_is_partial_revoke.push_back(is_partial_revoke);
         column_grant_option.push_back(grant_option);
+        column_is_wildcard.push_back(is_wildcard);
+        column_is_obsolete.push_back(isObsolete(access_type));
     };
 
     auto add_rows = [&](const String & grantee_name,
@@ -158,16 +173,18 @@ void StorageSystemGrants::fillData(MutableColumns & res_columns, ContextPtr cont
                 access_object += buf.str();
             }
 
+            const bool is_wildcard = element.wildcard;
+
             if (element.anyColumn())
             {
                 for (const auto & access_type : access_types)
-                    add_row(grantee_name, grantee_type, access_type, access_object, database, table, nullptr, element.is_partial_revoke, element.grant_option);
+                    add_row(grantee_name, grantee_type, access_type, access_object, database, table, nullptr, element.is_partial_revoke, element.grant_option, is_wildcard);
             }
             else
             {
                 for (const auto & access_type : access_types)
                     for (const auto & column : element.columns)
-                        add_row(grantee_name, grantee_type, access_type, access_object, database, table, &column, element.is_partial_revoke, element.grant_option);
+                        add_row(grantee_name, grantee_type, access_type, access_object, database, table, &column, element.is_partial_revoke, element.grant_option, is_wildcard);
             }
         }
     };
@@ -194,3 +211,6 @@ void StorageSystemGrants::fillData(MutableColumns & res_columns, ContextPtr cont
 }
 
 }
+
+/// Register the source file of this system table for `system.documentation`.
+namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemGrants) }

@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ExpressionActionsSettings.h>
 
 namespace DB
 {
@@ -48,10 +49,15 @@ public:
       * Input column names initialized using actions dag nodes with INPUT type.
       * If use_actions_nodes_as_output_columns = true output columns are initialized using actions dag nodes.
       * If additional output columns are specified they are added to output columns.
+      * If additional input columns are specified they are required from the child step in addition to the
+      * inputs of the actions dag. A correlated subquery of this step is not part of the dag - it is planned
+      * as a join over the step's input - so the columns it correlates on have to be named here, otherwise
+      * the child step prunes them and the subquery cannot be planned.
       */
     explicit ActionsChainStep(ActionsAndProjectInputsFlagPtr actions_,
         bool use_actions_nodes_as_output_columns = true,
-        ColumnsWithTypeAndName additional_output_columns_ = {});
+        ColumnsWithTypeAndName additional_output_columns_ = {},
+        NameSet additional_input_columns_ = {});
 
     /// Get actions
     ActionsAndProjectInputsFlagPtr & getActions()
@@ -60,19 +66,19 @@ public:
     }
 
     /// Get actions
-    const ActionsAndProjectInputsFlagPtr & getActions() const
+    [[nodiscard]] const ActionsAndProjectInputsFlagPtr & getActions() const
     {
         return actions;
     }
 
     /// Get available output columns
-    const ColumnsWithTypeAndName & getAvailableOutputColumns() const
+    [[nodiscard]] const ColumnsWithTypeAndName & getAvailableOutputColumns() const
     {
         return available_output_columns;
     }
 
     /// Get input column names
-    const NameSet & getInputColumnNames() const
+    [[nodiscard]] const NameSet & getInputColumnNames() const
     {
         return input_columns_names;
     }
@@ -80,26 +86,35 @@ public:
     /** Get child required output columns names.
       * Initialized during finalizeOutputColumns method call.
       */
-    const NameSet & getChildRequiredOutputColumnsNames() const
+    [[nodiscard]] const NameSet & getChildRequiredOutputColumnsNames() const
     {
         return child_required_output_columns_names;
     }
 
     /** Finalize step output columns and remove unnecessary input columns.
       * If actions dag node has same name as child input column, it is added to actions output nodes.
+      *
+      * `source_const_inputs` names source-constant INPUTs to keep even if no output depends on them,
+      * so folding does not orphan-and-drop them and the column stays in the stream at distributed
+      * stage boundaries. Literals/aliases are excluded.
       */
-    void finalizeInputAndOutputColumns(const NameSet & child_input_columns);
+    void finalizeInputAndOutputColumns(const NameSet & child_input_columns, const NameSet & source_const_inputs);
 
     /// Dump step into buffer
     void dump(WriteBuffer & buffer) const;
 
     /// Dump step
-    String dump() const;
+    [[nodiscard]] String dump() const;
+
+    /// The settings decide which nodes are executed lazily and so are not available output columns.
+    void setActionsSettings(const ExpressionActionsSettings & actions_settings_);
 
 private:
     void initialize();
 
     ActionsAndProjectInputsFlagPtr actions;
+
+    ExpressionActionsSettings actions_settings;
 
     bool use_actions_nodes_as_output_columns = true;
 
@@ -110,31 +125,40 @@ private:
     ColumnsWithTypeAndName available_output_columns;
 
     ColumnsWithTypeAndName additional_output_columns;
+
+    NameSet additional_input_columns;
 };
 
 /// Query actions chain
 class ActionsChain
 {
 public:
+    ActionsChain() = default;
+
+    explicit ActionsChain(const ExpressionActionsSettings & actions_settings_)
+        : actions_settings(actions_settings_)
+    {}
+
     /// Add step into actions chain
     void addStep(ActionsChainStepPtr step)
     {
+        step->setActionsSettings(actions_settings);
         steps.emplace_back(std::move(step));
     }
 
     /// Get steps
-    const ActionsChainSteps & getSteps() const
+    [[nodiscard]] const ActionsChainSteps & getSteps() const
     {
         return steps;
     }
 
     /// Get steps size
-    size_t getStepsSize() const
+    [[nodiscard]] size_t getStepsSize() const
     {
         return steps.size();
     }
 
-    const ActionsChainStepPtr & at(size_t index) const
+    [[nodiscard]] const ActionsChainStepPtr & at(size_t index) const
     {
         if (index >= steps.size())
             throw std::out_of_range("actions chain access is out of range");
@@ -191,13 +215,13 @@ public:
     }
 
     /// Get last step available output columns
-    const ColumnsWithTypeAndName & getLastStepAvailableOutputColumns() const
+    [[nodiscard]] const ColumnsWithTypeAndName & getLastStepAvailableOutputColumns() const
     {
         return steps.back()->getAvailableOutputColumns();
     }
 
     /// Get last step available output columns or throw exception if chain is empty
-    const ColumnsWithTypeAndName & getLastStepAvailableOutputColumnsOrThrow() const
+    [[nodiscard]] const ColumnsWithTypeAndName & getLastStepAvailableOutputColumnsOrThrow() const
     {
         if (steps.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "ActionsChain is empty");
@@ -206,7 +230,7 @@ public:
     }
 
     /// Get last step available output columns or null if chain is empty
-    const ColumnsWithTypeAndName * getLastStepAvailableOutputColumnsOrNull() const
+    [[nodiscard]] const ColumnsWithTypeAndName * getLastStepAvailableOutputColumnsOrNull() const
     {
         if (steps.empty())
             return nullptr;
@@ -214,17 +238,18 @@ public:
         return &steps.back()->getAvailableOutputColumns();
     }
 
-    /// Finalize chain
-    void finalize();
+    /// Finalize chain. See `ActionsChainStep::finalizeInputAndOutputColumns` for `source_const_inputs`.
+    void finalize(const NameSet & source_const_inputs = {});
 
     /// Dump chain into buffer
     void dump(WriteBuffer & buffer) const;
 
     /// Dump chain
-    String dump() const;
+    [[nodiscard]] String dump() const;
 
 private:
     ActionsChainSteps steps;
+    ExpressionActionsSettings actions_settings;
 };
 
 }

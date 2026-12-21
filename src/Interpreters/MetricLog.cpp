@@ -1,4 +1,5 @@
 #include <base/getFQDNOrHostName.h>
+#include <Common/config_version.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/HistogramMetrics.h>
 #include <Core/Settings.h>
@@ -28,34 +29,36 @@ ColumnsDescription MetricLogElement::getColumnsDescription()
 {
     ColumnsDescription result;
 
-    result.add({"hostname", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Hostname of the server executing the query."});
-    result.add({"event_date", std::make_shared<DataTypeDate>(), "Event date."});
-    result.add({"event_time", std::make_shared<DataTypeDateTime>(), "Event time."});
-    result.add({"event_time_microseconds", std::make_shared<DataTypeDateTime64>(6), "Event time with microseconds resolution."});
+    result.add({"hostname", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Hostname of the server executing the query."});
+    result.add({"clickhouse_version", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Version of the ClickHouse server that produced the row."});
+    result.add({"system_processor", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."});
+    result.add({"event_date", make_intrusive<DataTypeDate>(), "Event date."});
+    result.add({"event_time", make_intrusive<DataTypeDateTime>(), "Event time."});
+    result.add({"event_time_microseconds", make_intrusive<DataTypeDateTime64>(6), "Event time with microseconds resolution."});
 
     for (size_t i = 0, end = ProfileEvents::end(); i < end; ++i)
     {
         auto name = fmt::format("ProfileEvent_{}", ProfileEvents::getName(ProfileEvents::Event(i)));
         std::string_view comment = ProfileEvents::getDocumentation(ProfileEvents::Event(i));
-        result.add({std::move(name), std::make_shared<DataTypeUInt64>(), std::string(comment)});
+        result.add({std::move(name), make_intrusive<DataTypeUInt64>(), std::string(comment)});
     }
 
     for (size_t i = 0, end = CurrentMetrics::end(); i < end; ++i)
     {
         auto name = fmt::format("CurrentMetric_{}", CurrentMetrics::getName(CurrentMetrics::Metric(i)));
         std::string_view comment = CurrentMetrics::getDocumentation(CurrentMetrics::Metric(i));
-        result.add({std::move(name), std::make_shared<DataTypeInt64>(), std::string(comment)});
+        result.add({std::move(name), make_intrusive<DataTypeInt64>(), std::string(comment)});
     }
 
-    auto low_cardinality_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
-    auto labels_map_type = std::make_shared<DataTypeMap>(low_cardinality_string, low_cardinality_string);
-    auto histogram_map_type = std::make_shared<DataTypeMap>(std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeUInt64>());
+    auto low_cardinality_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
+    auto labels_map_type = make_intrusive<DataTypeMap>(low_cardinality_string, low_cardinality_string);
+    auto histogram_map_type = make_intrusive<DataTypeMap>(make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeUInt64>());
 
-    result.add({"histograms.metric", std::make_shared<DataTypeArray>(low_cardinality_string), "Names of histogram families snapshotted in this row."});
-    result.add({"histograms.labels", std::make_shared<DataTypeArray>(labels_map_type), "Per-entry label maps."});
-    result.add({"histograms.histogram", std::make_shared<DataTypeArray>(histogram_map_type), "Per-entry cumulative bucket counts keyed by upper bound; +Inf is the final entry and equals count."});
-    result.add({"histograms.count", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), "Per-entry total observation counts."});
-    result.add({"histograms.sum", std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>()), "Per-entry sums of observed values."});
+    result.add({"histograms.metric", make_intrusive<DataTypeArray>(low_cardinality_string), "Names of histogram families snapshotted in this row."});
+    result.add({"histograms.labels", make_intrusive<DataTypeArray>(labels_map_type), "Per-entry label maps."});
+    result.add({"histograms.histogram", make_intrusive<DataTypeArray>(histogram_map_type), "Per-entry cumulative bucket counts keyed by upper bound; +Inf is the final entry and equals count."});
+    result.add({"histograms.count", make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()), "Per-entry total observation counts."});
+    result.add({"histograms.sum", make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>()), "Per-entry sums of observed values."});
 
     return result;
 }
@@ -66,6 +69,8 @@ void MetricLogElement::appendToBlock(MutableColumns & columns) const
     size_t column_idx = 0;
 
     columns[column_idx++]->insert(getFQDNOrHostName());
+    columns[column_idx++]->insert(VERSION_STRING);
+    columns[column_idx++]->insert(SYSTEM_PROCESSOR);
     columns[column_idx++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
     columns[column_idx++]->insert(event_time);
     columns[column_idx++]->insert(event_time_microseconds);
@@ -83,18 +88,19 @@ void MetricLogElement::appendToBlock(MutableColumns & columns) const
     columns[column_idx++]->insert(histogram_sum);
 }
 
-void MetricLog::stepFunction(const std::chrono::system_clock::time_point current_time)
+void collectMetricLogElement(
+    MetricLogElement & elem,
+    const std::chrono::system_clock::time_point current_time,
+    std::vector<ProfileEvents::Count> & previous_profile_events,
+    bool show_zero_values_in_histograms)
 {
-    std::lock_guard lock(previous_profile_events_mutex);
-
-    MetricLogElement elem;
     elem.event_time = std::chrono::system_clock::to_time_t(current_time);
     elem.event_time_microseconds = timeInMicroseconds(current_time);
 
     elem.profile_events.resize(ProfileEvents::end());
     for (ProfileEvents::Event i = ProfileEvents::Event(0), end = ProfileEvents::end(); i < end; ++i)
     {
-        const ProfileEvents::Count new_value = ProfileEvents::global_counters[i].load(std::memory_order_relaxed);
+        const ProfileEvents::Count new_value = ProfileEvents::global_counters[i];
         auto & old_value = previous_profile_events[i];
 
         /// Profile event counters are supposed to be monotonic. However, at least the `NetworkReceiveBytes` can be inaccurate.
@@ -115,7 +121,7 @@ void MetricLog::stepFunction(const std::chrono::system_clock::time_point current
         elem.current_metrics[i] = CurrentMetrics::values[i];
     }
 
-    const bool show_zero_values = getContext()->getSettingsRef()[Setting::system_metric_log_show_zero_values_in_histograms];
+    const bool show_zero_values = show_zero_values_in_histograms;
 
     HistogramMetrics::Factory::instance().forEachFamily([&](const HistogramMetrics::MetricFamily & family)
     {
@@ -154,8 +160,21 @@ void MetricLog::stepFunction(const std::chrono::system_clock::time_point current
             elem.histogram_sum.push_back(metric.getSum());
         });
     });
+}
 
-    add(std::move(elem));
+void MetricLog::stepFunction(const std::chrono::system_clock::time_point current_time)
+{
+    std::lock_guard lock(previous_profile_events_mutex);
+
+    const bool show_zero_values = getContext()->getSettingsRef()[Setting::system_metric_log_show_zero_values_in_histograms];
+
+    add([&](MetricLogElement & element)
+    {
+        /// previous_profile_events is guarded by the mutex held above; thread-safety analysis cannot
+        /// see the lock through this callback, so suppress the false positive on this access.
+        collectMetricLogElement(
+            element, current_time, TSA_SUPPRESS_WARNING_FOR_WRITE(previous_profile_events), show_zero_values);
+    });
 }
 
 }

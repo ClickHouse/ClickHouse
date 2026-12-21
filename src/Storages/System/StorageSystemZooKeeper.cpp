@@ -1,4 +1,5 @@
 #include <DataTypes/DataTypeString.h>
+#include <Storages/System/SystemTableSourceRegistry.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <Storages/System/StorageSystemZooKeeper.h>
@@ -237,7 +238,7 @@ public:
         const Block & header,
         UInt64 max_block_size_);
 
-    String getName() const override { return "ReadFromSystemZooKeeper"; }
+    [[nodiscard]] String getName() const override { return "ReadFromSystemZooKeeper"; }
 
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override;
 
@@ -296,8 +297,8 @@ StorageSystemZooKeeper::StorageSystemZooKeeper(const StorageID & table_id_)
 VirtualColumnsDescription StorageSystemZooKeeper::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -324,7 +325,7 @@ void StorageSystemZooKeeper::readImpl(
 
 SinkToStoragePtr StorageSystemZooKeeper::write(const ASTPtr &, const StorageMetadataPtr & metadata, ContextPtr context, bool /*async_insert*/)
 {
-    if (!context->getConfigRef().getBool("allow_zookeeper_write", false))
+    if (!context->getConfigRefSlow().getBool("allow_zookeeper_write", false))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prohibit writing to system.zookeeper, unless config `allow_zookeeper_write` as true");
 
     return std::make_shared<ZooKeeperSink>(std::make_shared<const Block>(metadata->getSampleBlock()), context);
@@ -334,21 +335,21 @@ ColumnsDescription StorageSystemZooKeeper::getColumnsDescription()
 {
     auto description = ColumnsDescription
     {
-        {"name",           std::make_shared<DataTypeString>(), "The name of the node."},
-        {"value",          std::make_shared<DataTypeString>(), "Node value."},
-        {"zookeeperName",  std::make_shared<DataTypeString>(), "The name of default or one of auxiliary ZooKeeper cluster."},
-        {"czxid",          std::make_shared<DataTypeInt64>(), "ID of the transaction that created the node."},
-        {"mzxid",          std::make_shared<DataTypeInt64>(), "ID of the transaction that last changed the node."},
-        {"ctime",          std::make_shared<DataTypeDateTime>(), "Time of node creation."},
-        {"mtime",          std::make_shared<DataTypeDateTime>(), "Time of the last modification of the node."},
-        {"version",        std::make_shared<DataTypeInt32>(), "Node version: the number of times the node was changed."},
-        {"cversion",       std::make_shared<DataTypeInt32>(), "Number of added or removed descendants."},
-        {"aversion",       std::make_shared<DataTypeInt32>(), "Number of changes to the ACL."},
-        {"ephemeralOwner", std::make_shared<DataTypeInt64>(), "For ephemeral nodes, the ID of the session that owns this node."},
-        {"dataLength",     std::make_shared<DataTypeInt32>(), "Size of the value."},
-        {"numChildren",    std::make_shared<DataTypeInt32>(), "Number of descendants."},
-        {"pzxid",          std::make_shared<DataTypeInt64>(), "ID of the transaction that last deleted or added descendants."},
-        {"path",           std::make_shared<DataTypeString>(), "The path to the node."},
+        {"name",           make_intrusive<DataTypeString>(), "The name of the node."},
+        {"value",          make_intrusive<DataTypeString>(), "Node value."},
+        {"zookeeperName",  make_intrusive<DataTypeString>(), "The name of default or one of auxiliary ZooKeeper cluster."},
+        {"czxid",          make_intrusive<DataTypeInt64>(), "ID of the transaction that created the node."},
+        {"mzxid",          make_intrusive<DataTypeInt64>(), "ID of the transaction that last changed the node."},
+        {"ctime",          make_intrusive<DataTypeDateTime>(), "Time of node creation."},
+        {"mtime",          make_intrusive<DataTypeDateTime>(), "Time of the last modification of the node."},
+        {"version",        make_intrusive<DataTypeInt32>(), "Node version: the number of times the node was changed."},
+        {"cversion",       make_intrusive<DataTypeInt32>(), "Number of added or removed descendants."},
+        {"aversion",       make_intrusive<DataTypeInt32>(), "Number of changes to the ACL."},
+        {"ephemeralOwner", make_intrusive<DataTypeInt64>(), "For ephemeral nodes, the ID of the session that owns this node."},
+        {"dataLength",     make_intrusive<DataTypeInt32>(), "Size of the value."},
+        {"numChildren",    make_intrusive<DataTypeInt32>(), "Number of descendants."},
+        {"pzxid",          make_intrusive<DataTypeInt64>(), "ID of the transaction that last deleted or added descendants."},
+        {"path",           make_intrusive<DataTypeString>(), "The path to the node."},
     };
 
     /// Mark read-only columns as MATERIALIZED with a constant expression to block INSERT
@@ -433,9 +434,6 @@ static void extractNameImpl(const ActionsDAG::Node & node, String & res, Context
         if (!isString(removeNullable(removeLowCardinality(value->result_type))))
             return;
 
-        if (value->column->size() != 1)
-            return;
-
         /// Only inserted if the key doesn't exists already
         auto candidate = value->column->getDataAt(0);
         /// Only one name is allowed
@@ -468,14 +466,11 @@ static void extractPathImpl(const ActionsDAG::Node & node, Paths & res, ContextP
         if (!isPathNode(node.children.at(0)))
             return;
 
-        auto value = node.children.at(1)->column;
+        const auto & value = node.children.at(1)->column;
         if (!value)
             return;
 
-        const IColumn * column = value.get();
-        if (const auto * column_const = typeid_cast<const ColumnConst *>(column))
-            column = &column_const->getDataColumn();
-
+        const IColumn * column = &value->getDataColumn();
         const ColumnSet * column_set = typeid_cast<const ColumnSet *>(column);
         if (!column_set)
             return;
@@ -515,9 +510,6 @@ static void extractPathImpl(const ActionsDAG::Node & node, Paths & res, ContextP
         if (!isString(removeNullable(removeLowCardinality(value->result_type))))
             return;
 
-        if (value->column->size() != 1)
-            return;
-
         /// Only inserted if the key doesn't exists already
         res.insert({std::string{value->column->getDataAt(0)}, ZkPathType::Exact});
     }
@@ -533,9 +525,8 @@ static void extractPathImpl(const ActionsDAG::Node & node, Paths & res, ContextP
         if (!isString(removeNullable(removeLowCardinality(value->result_type))))
             return;
 
-        if (value->column->size() != 1)
-            return;
-
+        /// `ActionsDAG::addColumn` normalizes ColumnConst nodes to size 0; the underlying
+        /// data column still holds the literal, so read it directly without a size guard.
         String pattern{value->column->getDataAt(0)};
         bool has_metasymbol = false;
         String prefix{}; // pattern prefix before the first metasymbol occurrence
@@ -860,3 +851,6 @@ void ReadFromSystemZooKeeper::initializePipeline(QueryPipelineBuilder & pipeline
 }
 
 }
+
+/// Register the source file of this system table for `system.documentation`.
+namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemZooKeeper) }

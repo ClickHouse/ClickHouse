@@ -1,4 +1,5 @@
 #include <Storages/System/StorageSystemNumbers.h>
+#include <Storages/System/SystemTableSourceRegistry.h>
 
 #include <mutex>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -28,7 +29,7 @@ StorageSystemNumbers::StorageSystemNumbers(
     StorageInMemoryMetadata storage_metadata;
     /// This column doesn't have a comment, because otherwise it will be added to all the tables which were created via
     /// CREATE TABLE test as numbers(5)
-    storage_metadata.setColumns(ColumnsDescription({{column_name_, std::make_shared<DataTypeUInt64>()}}));
+    storage_metadata.setColumns(ColumnsDescription({{column_name_, make_intrusive<DataTypeUInt64>()}}));
     storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
 }
@@ -36,8 +37,8 @@ StorageSystemNumbers::StorageSystemNumbers(
 VirtualColumnsDescription StorageSystemNumbers::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -55,3 +56,6 @@ void StorageSystemNumbers::readImpl(
         column_names, query_info, storage_snapshot, context, shared_from_this(), max_block_size, num_streams));
 }
 }
+
+/// Register the source file of this system table for `system.documentation`.
+namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemNumbers) }

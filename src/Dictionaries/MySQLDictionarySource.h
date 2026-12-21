@@ -40,6 +40,8 @@ public:
         const std::string update_field;
         const UInt64 update_lag;
         const bool bg_reconnect;
+        /// See `shouldCheckExternalDictionaryQueries`.
+        const bool check_queries_are_select;
     };
 
     MySQLDictionarySource(
@@ -47,7 +49,7 @@ public:
         const Configuration & configuration_,
         mysqlxx::PoolWithFailoverPtr pool_,
         const Block & sample_block_,
-        const StreamSettings & settings_);
+        const MySQLStreamSettings & settings_);
 
     /// copy-constructor is provided in order to support cloneability
     MySQLDictionarySource(const MySQLDictionarySource & other);
@@ -91,7 +93,7 @@ private:
     ExternalQueryBuilder query_builder;
     const std::string load_all_query;
     mutable InvalidateQueryResponse invalidate_query_response;
-    const StreamSettings settings;
+    const MySQLStreamSettings settings;
 };
 
 }

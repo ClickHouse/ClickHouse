@@ -3,6 +3,7 @@
 #include "config.h"
 
 #if USE_PROTOBUF
+#include <Common/VectorWithMemoryTracking.h>
 #    include <Formats/FormatSchemaInfo.h>
 #    include <Processors/Formats/IRowInputFormat.h>
 #    include <Processors/Formats/ISchemaReader.h>
@@ -31,6 +32,7 @@ public:
         const Params & params_,
         const ProtobufSchemaInfo & schema_info_,
         bool flatten_google_wrappers_,
+        bool oneof_presence_,
         const String & google_protos_path);
 
     String getName() const override { return "ProtobufListInputFormat"; }
@@ -45,7 +47,7 @@ private:
     size_t countRows(size_t max_block_size) override;
 
     std::unique_ptr<ProtobufReader> reader;
-    std::vector<size_t> missing_column_indices;
+    VectorWithMemoryTracking<size_t> missing_column_indices;
     ProtobufSchemas::DescriptorHolder descriptor_holder;
     std::unique_ptr<ProtobufSerializer> serializer;
 };

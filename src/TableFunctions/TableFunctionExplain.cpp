@@ -44,6 +44,15 @@ public:
 
     std::string getName() const override { return name; }
 
+    /// The `EXPLAIN` is executed when the storage is created. For a persisted table it happens on the first access,
+    /// with the global context (see `ITableFunction::execute`), so it would explain, and evaluate constant expressions
+    /// of, a query with the global access rights, which discloses what the user may have no access to.
+    bool canBeUsedToCreateTable() const override { return false; }
+
+    /// For the same reason the function cannot be persisted nested in another table function either,
+    /// e.g. `CREATE TABLE ... AS remote(..., viewExplain(...))`.
+    bool dependsOnCurrentUserGrants() const override { return true; }
+
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const String & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
 
@@ -70,10 +79,17 @@ VectorWithMemoryTracking<size_t> TableFunctionExplain::skipAnalysisForArguments(
     const auto & table_function_node_arguments = table_function_node.getArguments().getNodes();
     size_t table_function_node_arguments_size = table_function_node_arguments.size();
 
-    if (table_function_node_arguments_size == 3)
-        return {2};
+    /// `viewExplain` is the internal lowered form of `SELECT * FROM (EXPLAIN ...)`.
+    /// Its first two arguments must remain string literals: the `EXPLAIN` kind and
+    /// serialized settings, for example `indexes = 1`. The optional third argument
+    /// must remain the unresolved `SELECT` query being explained. `parseArguments`
+    /// consumes these AST shapes directly, so they do not need expression analysis.
+    VectorWithMemoryTracking<size_t> result;
+    result.reserve(table_function_node_arguments_size);
+    for (size_t i = 0; i < table_function_node_arguments_size; ++i)
+        result.push_back(i);
 
-    return {};
+    return result;
 }
 
 void TableFunctionExplain::parseArguments(const ASTPtr & ast_function, ContextPtr context)
@@ -109,8 +125,12 @@ void TableFunctionExplain::parseArguments(const ASTPtr & ast_function, ContextPt
     {
         const Settings & settings = context->getSettingsRef();
 
-        /// parse_only_internals_ = true - we don't want to parse `SET` keyword
-        ParserSetQuery settings_parser(/* parse_only_internals_ = */ true);
+        /// parse_only_internals_ = true - we don't want to parse `SET` keyword.
+        /// shorthand_syntax_ = false - `EXPLAIN` settings are read as numbers by
+        /// `InterpreterExplainQuery::checkAndGetSettings`, with no schema to check a bare
+        /// `SETTINGS name` against, so the shorthand must be rejected here exactly as
+        /// `ParserExplainQuery` rejects it for `EXPLAIN` itself.
+        ParserSetQuery settings_parser(/* parse_only_internals_ = */ true, /* shorthand_syntax_ = */ false);
         ASTPtr settings_ast = parseQuery(
             settings_parser, settings_str, settings[Setting::max_query_size], settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
         explain_query->setSettings(std::move(settings_ast));
@@ -176,11 +196,23 @@ Block executeMonoBlock(QueryPipeline & pipeline)
 }
 
 StoragePtr TableFunctionExplain::executeImpl(
-    const ASTPtr & /*ast_function*/, ContextPtr context, const std::string & table_name, ColumnsDescription /*cached_columns*/, bool is_insert_query) const
+    const ASTPtr & /*ast_function*/, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const
 {
+    /// Only a persisted table passes its columns: it was created before such tables were refused (see above).
+    if (!cached_columns.empty())
+    {
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "A table created with table function '{}' cannot be used any more, because the function cannot be used to create a "
+            "table. Drop the table",
+            getName());
+    }
+
     /// To support settings inside explain subquery.
     auto mutable_context = Context::createCopy(context);
     InterpreterSetQuery::applySettingsFromQuery(query, mutable_context);
+    /// The explained query is a part of the calling query, not a stored definition.
+    mutable_context->setAllowCompoundTableIdentifierQualification(true);
     BlockIO blockio = getInterpreter(mutable_context).execute();
     Block block = executeMonoBlock(blockio.pipeline);
 
@@ -210,9 +242,16 @@ void registerTableFunctionExplain(TableFunctionFactory & factory)
                 Example:
                 [example:1]
                 )",
-            .examples={{"1", "SELECT explain FROM (EXPLAIN AST SELECT * FROM system.numbers) WHERE explain LIKE '%Asterisk%'", ""}},
+            .examples={
+                {"1",
+                 "SELECT explain FROM (EXPLAIN AST SELECT * FROM system.numbers) WHERE explain LIKE '%Asterisk%'",
+                 R"(
+┌─explain──────┐
+│     Asterisk │
+└──────────────┘
+)"}},
             .category = FunctionDocumentation::Category::TableFunction
-        });
+        }, SecretArgumentsSpec{});
 }
 
 }

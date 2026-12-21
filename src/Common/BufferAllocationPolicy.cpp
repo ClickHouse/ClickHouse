@@ -1,4 +1,5 @@
 #include <Common/BufferAllocationPolicy.h>
+#include <base/arithmeticOverflow.h>
 #include <base/defines.h>
 
 #include <algorithm>
@@ -19,9 +20,9 @@ public:
         chassert(buffer_size > 0);
     }
 
-    size_t getBufferNumber() const override { return buffer_number; }
+    [[nodiscard]] size_t getBufferNumber() const override { return buffer_number; }
 
-    size_t getBufferSize() const override
+    [[nodiscard]] size_t getBufferSize() const override
     {
         chassert(buffer_number > 0);
         return buffer_size;
@@ -48,7 +49,7 @@ class ExpBufferAllocationPolicy : public DB::BufferAllocationPolicy
 
 public:
     explicit ExpBufferAllocationPolicy(const BufferAllocationPolicy::Settings & settings_)
-        : first_size(std::max(settings_.max_single_size, settings_.min_size))
+        : first_size(std::clamp(settings_.max_single_size, settings_.min_size, settings_.max_size))
         , second_size(settings_.min_size)
         , multiply_factor(settings_.multiply_factor)
         , multiply_threshold(settings_.multiply_parts_count_threshold)
@@ -61,9 +62,9 @@ public:
         chassert(max_size > 0);
     }
 
-    size_t getBufferNumber() const override { return buffer_number; }
+    [[nodiscard]] size_t getBufferNumber() const override { return buffer_number; }
 
-    size_t getBufferSize() const override
+    [[nodiscard]] size_t getBufferSize() const override
     {
         chassert(buffer_number > 0);
         return current_size;
@@ -84,7 +85,8 @@ public:
 
         if (0 == ((buffer_number - 1) % multiply_threshold))
         {
-            current_size *= multiply_factor;
+            if (common::mulOverflow(current_size, multiply_factor, current_size))
+                current_size = max_size;
             current_size = std::min(current_size, max_size);
         }
     }

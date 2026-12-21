@@ -23,14 +23,14 @@ namespace Paimon
 {
     static boost::intrusive_ptr<DB::IAST> createPartitionKeyAST(const DB::PaimonTableSchema & table_schema)
     {
-        auto partition_key_ast = DB::make_intrusive<DB::ASTFunction>();
+        auto partition_key_ast = make_intrusive<DB::ASTFunction>();
         partition_key_ast->name = "tuple";
-        partition_key_ast->arguments = DB::make_intrusive<DB::ASTExpressionList>();
+        partition_key_ast->arguments = make_intrusive<DB::ASTExpressionList>();
         partition_key_ast->children.push_back(partition_key_ast->arguments);
 
         for (const auto & column_name : table_schema.partition_keys)
         {
-            auto partition_ast = DB::make_intrusive<DB::ASTIdentifier>(column_name);
+            auto partition_ast = make_intrusive<DB::ASTIdentifier>(column_name);
             partition_key_ast->arguments->children.emplace_back(std::move(partition_ast));
         }
         return partition_key_ast;
@@ -68,7 +68,7 @@ namespace Paimon
                 {},
                 context_);
 
-            DB::ActionsDAGWithInversionPushDown inverted_dag(filter_dag_.getOutputs().front(), context_);
+            DB::ActionsDAGWithInversionPushDown inverted_dag(filter_dag_.getOutputs().front(), context_, /* boolean_context */ true);
             key_condition.emplace(
                 inverted_dag, context_, partition_key.column_names, partition_key.expression, true /* single_point */);
         }

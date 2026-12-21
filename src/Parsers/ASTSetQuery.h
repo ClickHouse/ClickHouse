@@ -3,11 +3,17 @@
 #include <Core/Names.h>
 #include <Parsers/IAST.h>
 #include <Common/SettingsChanges.h>
+#include <Common/VectorWithMemoryTracking.h>
+
+namespace Poco::JSON { class Object; }
 
 namespace DB
 {
 
 constexpr char QUERY_PARAMETER_NAME_PREFIX[] = "param_";
+
+/// The SQL text hiding the value of a secret setting change, or `nullopt` when it carries no secret.
+std::optional<String> renderSecretChangeValue(const SettingChange & change);
 
 /** SET query
   */
@@ -19,7 +25,7 @@ public:
 
     SettingsChanges changes;
     /// settings that will be reset to default value
-    std::vector<String> default_settings;
+    Strings default_settings;
     NameToNameVector query_parameters;
 
     /** Get the text that identifies this element. */
@@ -32,6 +38,9 @@ public:
     bool hasSecretParts() const override;
 
     QueryKind getQueryKind() const override { return QueryKind::Set; }
+
+    void writeJSON(WriteBuffer & out) const override;
+    void readJSON(const Poco::JSON::Object & json) override;
 
     void appendColumnName(WriteBuffer & ostr) const override;
     void appendColumnNameWithoutAlias(WriteBuffer & ostr) const override { appendColumnName(ostr); }
