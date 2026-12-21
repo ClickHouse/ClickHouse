@@ -4,6 +4,7 @@ from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import assert_eq_with_retry, wait_condition
 from .prometheus_test_utils import (
     WRITE_V1_CONTENT_TYPE,
+    WRITE_V2_CONTENT_TYPE,
     WriteV2RequestBuilder,
     assert_no_remote_write_v2_written_headers,
     assert_remote_write_v2_written_headers,
@@ -367,35 +368,48 @@ def test_remote_write_truncated_zstd_frame(end):
 def test_remote_write_invalid_utf8():
     """Text that isn't valid UTF-8 (here "°C" in Latin-1) is stored as it is, like Prometheus does,
     instead of failing the whole request."""
-    metric_name = f"invalid_utf8_{uuid.uuid4().hex}"
-    write_request = convert_time_series_to_protobuf([({"__name__": metric_name, "temperature": "~C"}, {1724117000: 1.0})])
-    write_request.metadata.append(
+    v1_metric_name = f"invalid_utf8_{uuid.uuid4().hex}"
+    v1_request = convert_time_series_to_protobuf([({"__name__": v1_metric_name, "temperature": "~C"}, {1724117000: 1.0})])
+    v1_request.metadata.append(
         types_pb2.MetricMetadata(
-            metric_family_name=metric_name, type=types_pb2.MetricMetadata.MetricType.GAUGE, help="~C", unit="~C"
+            metric_family_name=v1_metric_name, type=types_pb2.MetricMetadata.MetricType.GAUGE, help="~C", unit="~C"
         )
     )
-    # The Python stubs refuse invalid UTF-8, so it's put into the serialized request.
-    serialized = write_request.SerializeToString()
-    assert serialized.count(b"~C") == 3
-    response = requests.post(
-        f"http://{node.ip_address}:9093/write",
-        data=compress_remote_write_request(serialized.replace(b"~C", b"\xb0C"), "snappy"),
-        headers={
-            "Content-Encoding": "snappy",
-            "Content-Type": "application/x-protobuf",
-            "User-Agent": requests.utils.default_user_agent(),
-            "X-Prometheus-Remote-Write-Version": "0.1.0",
-        },
+    v2_metric_name = f"invalid_utf8_v2_{uuid.uuid4().hex}"
+    v2_builder = WriteV2RequestBuilder()
+    v2_builder.add_series(
+        {"__name__": v2_metric_name, "temperature": "~C"}, {1724117000: 1.0}, metadata=("METRIC_TYPE_GAUGE", "~C", "~C")
     )
-    assert response.status_code == requests.codes.no_content, response.text
-    assert (
-        node.query(f"SELECT hex(tags['temperature']) FROM timeSeriesTags(prometheus) WHERE metric_name = '{metric_name}'")
-        == "B043\n"
-    )
-    assert (
-        node.query(f"SELECT hex(help), hex(unit) FROM timeSeriesMetricFamilies(prometheus) WHERE metric_family = '{metric_name}'")
-        == "B043\tB043\n"
-    )
+
+    # A remote-write 2.0 request has the text once, in its symbols.
+    for metric_name, write_request, content_type, text_count in [
+        (v1_metric_name, v1_request, "application/x-protobuf", 3),
+        (v2_metric_name, v2_builder.request, WRITE_V2_CONTENT_TYPE, 1),
+    ]:
+        # The Python stubs refuse invalid UTF-8, so it's put into the serialized request.
+        serialized = write_request.SerializeToString()
+        assert serialized.count(b"~C") == text_count
+        response = requests.post(
+            f"http://{node.ip_address}:9093/write",
+            data=compress_remote_write_request(serialized.replace(b"~C", b"\xb0C"), "snappy"),
+            headers={
+                "Content-Encoding": "snappy",
+                "Content-Type": content_type,
+                "User-Agent": requests.utils.default_user_agent(),
+                "X-Prometheus-Remote-Write-Version": "0.1.0",
+            },
+        )
+        assert response.status_code == requests.codes.no_content, response.text
+        assert (
+            node.query(f"SELECT hex(tags['temperature']) FROM timeSeriesTags(prometheus) WHERE metric_name = '{metric_name}'")
+            == "B043\n"
+        )
+        assert (
+            node.query(
+                f"SELECT hex(help), hex(unit) FROM timeSeriesMetricFamilies(prometheus) WHERE metric_family = '{metric_name}'"
+            )
+            == "B043\tB043\n"
+        )
 
 
 def test_remote_read_undecodable_body():

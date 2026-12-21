@@ -4,7 +4,7 @@ https://github.com/prometheus/prometheus/tree/main/prompb
 
 "prompb/types.proto" is the file of the tag v3.5.0, except that its text fields are `bytes` instead of `string`:
 protobuf rejects a whole message if a `string` field isn't valid UTF-8, while Prometheus accepts such text.
-"prompb/io/prometheus/write/v2/types.proto" is the file of the tag v3.17.0, verbatim.
+"prompb/io/prometheus/write/v2/types.proto" is the file of the tag v3.17.0 with the same exception for its field `symbols`.
 "prompb/remote.proto" differs from upstream only by the import path of "prompb/types.proto".
 
 After updating the files, regenerate the Python stubs used by the integration tests:
