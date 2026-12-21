@@ -42,6 +42,12 @@ public:
 
     std::string getName() const override { return name; }
 
+    void validateUserColumnUUIDClauses(const ContextPtr & context) const override
+    {
+        if (!structure.empty())
+            validateColumnUUIDClausesInStructure(structure, context);
+    }
+
 private:
     StoragePtr executeImpl(
         const ASTPtr & ast_function,

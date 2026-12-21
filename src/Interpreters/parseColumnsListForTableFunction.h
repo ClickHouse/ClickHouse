@@ -47,6 +47,10 @@ ContextMutablePtr createContextForStoredDefinition(const ContextPtr & context);
 [[nodiscard]] ColumnsDescription parseColumnsListFromString(
     const std::string & structure, const ContextPtr & context, bool validate_column_uuid_clauses = false);
 
+/// Parses only the declarations of a table-function structure string to validate its `COLUMN_UUID`
+/// clauses, without resolving or validating column types.
+void validateColumnUUIDClausesInStructure(const std::string & structure, const ContextPtr & context);
+
 bool tryParseColumnsListFromString(
     const std::string & structure, ColumnsDescription & columns, const ContextPtr & context, String & error,
     bool validate_column_uuid_clauses = false);

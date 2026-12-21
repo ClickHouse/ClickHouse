@@ -51,6 +51,11 @@ public:
     static constexpr auto name = "format";
     std::string getName() const override { return name; }
     bool hasStaticStructure() const override { return false; }
+    void validateUserColumnUUIDClauses(const ContextPtr & context) const override
+    {
+        if (structure != "auto")
+            validateColumnUUIDClausesInStructure(structure, context);
+    }
 
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;

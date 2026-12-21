@@ -96,6 +96,10 @@ public:
     /// Returns actual table structure probably requested from remote server, may fail
     virtual ColumnsDescription getActualTableStructure(ContextPtr /*context*/, bool is_insert_query) const = 0;
 
+    /// Validates `COLUMN_UUID` clauses in a lazily parsed structure argument of a fresh table definition,
+    /// before a proxy storage is created for `CREATE TABLE ... (outer columns) AS table_function(...)`.
+    virtual void validateUserColumnUUIDClauses(const ContextPtr & /*context*/) const {}
+
     /// Check if table function needs a structure hint from SELECT query in case of
     /// INSERT INTO FUNCTION ... SELECT ... and INSERT INTO ... SELECT ... FROM table_function(...)
     /// It's used for schema inference.

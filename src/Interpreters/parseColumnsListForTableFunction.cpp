@@ -314,6 +314,26 @@ ColumnsDescription parseColumnsListFromString(const std::string & structure, con
     return columns;
 }
 
+void validateColumnUUIDClausesInStructure(const std::string & structure, const ContextPtr & context)
+{
+    ParserColumnDeclarationList parser(true, true);
+    const Settings & settings = context->getSettingsRef();
+
+    ASTPtr columns_list_raw = parseQuery(
+        parser,
+        structure,
+        "columns declaration list",
+        settings[Setting::max_query_size],
+        settings[Setting::max_parser_depth],
+        settings[Setting::max_parser_backtracks]);
+
+    const auto * declarations = dynamic_cast<ASTExpressionList *>(columns_list_raw.get());
+    if (!declarations)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Could not cast AST to ASTExpressionList");
+
+    validateColumnUUIDClauses(*declarations, context, /*validate=*/ true);
+}
+
 bool tryParseColumnsListFromString(
     const std::string & structure, ColumnsDescription & columns, const ContextPtr & context, String & error,
     bool validate_column_uuid_clauses)
@@ -344,10 +364,11 @@ bool tryParseColumnsListFromString(
         return false;
     }
 
+    validateColumnUUIDClauses(
+        columns_list_raw->as<const ASTExpressionList &>(), context, validate_column_uuid_clauses);
+
     try
     {
-        validateColumnUUIDClauses(
-            columns_list_raw->as<const ASTExpressionList &>(), context, validate_column_uuid_clauses);
         auto columns_list = make_intrusive<ASTColumns>();
         columns_list->set(columns_list->columns, columns_list_raw);
         auto structure_context = getStructureContext(context);

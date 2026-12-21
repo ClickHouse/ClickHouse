@@ -34,6 +34,12 @@ public:
 
     void setStructureHint(const ColumnsDescription & structure_hint_) override { structure_hint = structure_hint_; }
 
+    void validateUserColumnUUIDClauses(const ContextPtr & context) const override
+    {
+        if (structure != "auto")
+            validateColumnUUIDClausesInStructure(structure, context);
+    }
+
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const String & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
     const char * getStorageEngineName() const override { return "Null"; }
