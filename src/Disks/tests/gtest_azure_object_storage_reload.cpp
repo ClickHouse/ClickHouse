@@ -3,10 +3,10 @@
 #if USE_AZURE_BLOB_STORAGE
 
 #include <memory>
-#include <sstream>
 
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
+#include <Common/Config/ConfigHelper.h>
 #include <Common/tests/gtest_global_context.h>
 
 #include <Poco/AutoPtr.h>
@@ -36,12 +36,11 @@ TEST(AzureObjectStorageReload, LocationFollowsTheRebuiltClient)
         /* description */ "http://a.invalid:10000/acct",
         /* common_key_prefix */ "");
 
-    std::istringstream xml(R"(<clickhouse><disk>
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(R"(<clickhouse><disk>
         <endpoint>http://b.invalid:10000/acct/contb/pfx</endpoint>
         <account_name>acct</account_name>
         <account_key>a2V5</account_key>
     </disk></clickhouse>)");
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration(xml));
 
     storage.applyNewSettings(
         *config, "disk", getContext().context,

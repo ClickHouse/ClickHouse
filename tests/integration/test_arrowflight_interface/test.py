@@ -1074,3 +1074,21 @@ def test_ticket_of_dropped_user_not_usable_by_recreated_user():
             new_client.do_get(ticket, new_options).read_all()
     finally:
         node.query("DROP USER IF EXISTS flight_dropped")
+
+
+def test_table_function_enum_check():
+    node.query("CREATE TABLE mytable (x Int8) ENGINE = MergeTree ORDER BY x")
+    node.query("INSERT INTO mytable VALUES (5), (7)")
+    node.query(
+        "CREATE TABLE enum_flight (x Enum8('a' = 5, 'b' = 6)) ENGINE = ArrowFlight(flight1, dataset = 'mytable')"
+    )
+    try:
+        assert "UNKNOWN_ELEMENT_OF_ENUM" in node.query_and_get_error(
+            "SELECT CAST(x, 'Int8') FROM enum_flight"
+        )
+        assert node.query(
+            "SELECT CAST(x, 'Int8') AS v FROM enum_flight ORDER BY v",
+            settings={"check_conversion_from_numbers_to_enum": 0},
+        ) == TSV([[5], [7]])
+    finally:
+        node.query("DROP TABLE enum_flight")
