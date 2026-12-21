@@ -1044,7 +1044,8 @@ ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(
 
             if (!column_in_storage)
                 column_in_storage = patch_reader->getReader()->getStorageSnapshot()->tryGetColumn(options, column.name);
-            if (column_in_storage && column_in_storage->isSubcolumn())
+            if (column_in_storage && column_in_storage->isSubcolumn()
+                && DataTypeMap::mayHaveMapKeySubcolumn(*column_in_storage->getTypeInStorage(), column_in_storage->getSubcolumnName()))
             {
                 String parent_name_in_patch = column_in_storage->getNameInStorage();
                 if (alter_conversions && alter_conversions->isColumnRenamed(parent_name_in_patch))

@@ -123,10 +123,13 @@ bool injectRequiredColumnsRecursively(
             /// Resolved against the serialization the part holds for the column - which it always does, the column
             /// comes from its own list - instead of a newly built one.
             if (!column_in_storage->isSubcolumn()
-                || (!DataTypeMap::isMapKeySubcolumnWithDifferentType(
-                        *column_in_storage->getTypeInStorage(),
-                        *column_in_part->type,
-                        column_in_storage->getSubcolumnName())
+                || ((!DataTypeMap::mayHaveMapKeySubcolumn(
+                         *column_in_storage->getTypeInStorage(),
+                         column_in_storage->getSubcolumnName())
+                     || !DataTypeMap::isMapKeySubcolumnWithDifferentType(
+                         *column_in_storage->getTypeInStorage(),
+                         *column_in_part->type,
+                         column_in_storage->getSubcolumnName()))
                     && column_in_part->type->tryGetSubcolumnType(
                            column_in_storage->getSubcolumnName(), data_part_info_for_reader.getSerialization(*column_in_part))))
             {

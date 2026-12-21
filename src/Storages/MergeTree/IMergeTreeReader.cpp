@@ -121,7 +121,7 @@ IMergeTreeReader::IMergeTreeReader(
             {
                 skip_subcolumn = true;
             }
-            else
+            else if (DataTypeMap::mayHaveMapKeySubcolumn(*original_column.getTypeInStorage(), original_column.getSubcolumnName()))
             {
                 auto name_pair = getStorageAndSubcolumnNameInPart(original_column);
                 if (auto parent_in_part = part_columns.tryGetPhysical(name_pair.first);
