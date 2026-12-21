@@ -9,6 +9,8 @@ CREATE DATABASE test_01457;
 -- A new `CREATE TABLE ... AS numbers(...)` is not supported. A table that exists is defined by a full `ATTACH`,
 -- which needs no `UUID` in an `Ordinary` database.
 SET allow_deprecated_database_ordinary = 1;
+-- An `Ordinary` database and a full `ATTACH` log warnings.
+SET send_logs_level = 'fatal';
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Ordinary;
 
@@ -18,8 +20,6 @@ CREATE TABLE test_01457.tf_remote AS remote('localhost', currentDatabase(), 'tmp
 SHOW CREATE TABLE test_01457.tf_remote;
 CREATE TABLE test_01457.tf_remote_explicit_structure (n UInt64) AS remote('localhost', currentDatabase(), 'tmp');
 SHOW CREATE TABLE test_01457.tf_remote_explicit_structure;
--- A full `ATTACH` logs that it is not recommended.
-SET send_logs_level = 'fatal';
 ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tf_numbers (number String) AS numbers(1);
 SHOW CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tf_numbers;
 CREATE TABLE test_01457.tf_merge AS merge(currentDatabase(), 'tmp');

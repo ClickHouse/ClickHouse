@@ -7,11 +7,11 @@
 -- which needs no `UUID` in an `Ordinary` database.
 
 SET allow_deprecated_database_ordinary = 1;
+-- An `Ordinary` database and a full `ATTACH` log warnings.
+SET send_logs_level = 'fatal';
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Ordinary;
 
--- A full `ATTACH` logs that it is not recommended.
-SET send_logs_level = 'fatal';
 USE {CLICKHOUSE_DATABASE_1:Identifier};
 ATTACH TABLE t_comment_table_function (number UInt64) AS numbers(1) COMMENT 'Union of one';
 
