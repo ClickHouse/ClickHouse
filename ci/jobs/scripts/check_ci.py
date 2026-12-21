@@ -167,7 +167,7 @@ Test output:
 
     @classmethod
     def extract_unit_test_failure(cls, result):
-        """(title, output line) of the sanitizer report or the failed gtest, else (result.name, "")."""
+        """(title, output line) of the sanitizer report or the failed gtest, else (result.name, None)."""
         info = result.info or ""
         # SUMMARY: UndefinedBehaviorSanitizer: undefined-behavior /path/File.h:229:25
         m = re.search(r"SUMMARY:[ \t]+(\w+):[ \t]+\S+[ \t]+\S*/([^/\s]+:\d+)", info)
@@ -177,7 +177,7 @@ Test output:
         m = re.search(r"\[[ \t]+FAILED[ \t]+\][ \t]+(\S+)", info)
         if m:
             return m.group(1), m.group(0)
-        return result.name, ""
+        return result.name, None
 
     @classmethod
     def create_gh_issue_on_fuzzer_or_stress_finding(
@@ -185,8 +185,16 @@ Test output:
     ):
         title, failure_reason = result.name, ""
         if "Unit tests" in job_name and result.name == job_name:
-            # The job failed as a whole: match by the job name and the output line
-            title, failure_reason = cls.extract_unit_test_failure(result)
+            # The job failed as a whole: the job name alone matches any failure of it
+            title, default = cls.extract_unit_test_failure(result)
+            print(cls.repr_result(result))
+            failure_reason = cls.ask_failure_reason(
+                result,
+                "Enter the exact text from the output above that identifies the failure",
+                default=default,
+            )
+            if failure_reason is None:
+                return None
         ci_report_line = (
             f"CI report: [{job_name}]({report_url})\n" if report_url else ""
         )
@@ -633,8 +641,15 @@ def create_issues(
     if not unknown_failures:
         return known_failures, unknown_failures
 
+    if repo != PUBLIC_REPO:
+        # A public issue created in this run covers the same failure here
+        for issue in load_issue_catalog(PUBLIC_REPO).active_test_issues:
+            issue.check_result(workflow_result)
+
     failures_to_process = []
     for job_name, failure_result in unknown_failures:
+        if failure_result.has_label(Result.Label.ISSUE):
+            continue
         skip_reason = CreateIssue.get_skip_reason(
             workflow_result.get_sub_result_by_name(job_name), failure_result
         )
@@ -644,18 +659,15 @@ def create_issues(
         else:
             failures_to_process.append((job_name, failure_result, skip_reason))
 
-    if not failures_to_process:
+    if failures_to_process:
+        issue_catalog = load_issue_catalog(repo)
+        print(f"\nStart processing unknown failures in {repo} one by one:")
+    else:
         print(f"\nNo failures to create an issue for in {repo}")
-        return known_failures, unknown_failures
-
-    # Loaded first, to record a new issue at once
-    issue_catalog = load_issue_catalog(repo)
-    print(f"\nStart processing unknown failures in {repo} one by one:")
     for failure_cnt, (job_name, failure_result, skip_reason) in enumerate(
         failures_to_process, start=1
     ):
         if failure_result.has_label(Result.Label.ISSUE):
-            # Matched by an issue created above
             continue
 
         print("")
