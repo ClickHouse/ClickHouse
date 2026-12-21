@@ -150,12 +150,14 @@ TransactionManager::TransactionManager()
         || !zk->isFeatureEnabled(KeeperFeatureFlag::FILTERED_LIST)
         || !zk->isFeatureEnabled(KeeperFeatureFlag::MULTI_READ)
         || !zk->isFeatureEnabled(KeeperFeatureFlag::CHECK_STAT)
-        || !zk->isFeatureEnabled(KeeperFeatureFlag::CREATE_IF_NOT_EXISTS))
+        || !zk->isFeatureEnabled(KeeperFeatureFlag::CREATE_IF_NOT_EXISTS)
+        || !zk->isFeatureEnabled(KeeperFeatureFlag::TRY_REMOVE))
     {
         throw Exception(
             ErrorCodes::SUPPORT_IS_DISABLED,
             "Transactions require Keeper to advertise `LIST_WITH_STAT_AND_DATA`, "
-            "`FILTERED_LIST`, `MULTI_READ`, `CHECK_STAT` and `CREATE_IF_NOT_EXISTS` feature flags. Upgrade the Keeper cluster.");
+            "`FILTERED_LIST`, `MULTI_READ`, `CHECK_STAT`, `CREATE_IF_NOT_EXISTS` and `TRY_REMOVE` feature flags. "
+            "Upgrade the Keeper cluster.");
     }
 
     loadLogFromZooKeeper();

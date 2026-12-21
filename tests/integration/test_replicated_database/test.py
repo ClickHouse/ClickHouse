@@ -19,14 +19,15 @@ test_recover_staled_replica_run = 1
 cluster = ClickHouseCluster(__file__)
 
 # `bad_settings_node` runs with implicit_transaction=1, so every query on it starts a
-# transaction, and TransactionManager refuses to start unless Keeper advertises the three
-# transaction flags. The harness randomizes flags that a test does not pin.
+# transaction, and TransactionManager refuses to start unless Keeper advertises these
+# flags. The harness randomizes flags that a test does not pin.
 KEEPER_FEATURE_FLAGS = [
     "multi_read",
     "create_if_not_exists",
     "list_with_stat_and_data",
     "check_stat",
     "filtered_list",
+    "try_remove",
 ]
 
 main_node = cluster.add_instance(
