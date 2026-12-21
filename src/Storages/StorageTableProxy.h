@@ -98,9 +98,9 @@ public:
             std::lock_guard rename_lock{rename_mutex};
             nested_storage->renameInMemory(getStorageID());
             setNested(std::move(nested_storage));
+            is_loaded.store(true, std::memory_order_release);
         }
         get_nested = {};
-        is_loaded.store(true, std::memory_order_release);
         return nested;
     }
 

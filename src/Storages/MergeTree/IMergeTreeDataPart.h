@@ -437,6 +437,10 @@ public:
     /// of the file of the replacement. Throws that exception itself if the directory was replaced meanwhile.
     void setSharedStorageIncarnation(const std::optional<String> & incarnation);
 
+    /// The commit records the removal of the parts this one replaces, so it syncs this part first, under the parts lock.
+    /// The merge or mutation that sets it syncs the files it writes itself, so that the commit finds them clean.
+    bool sync_before_commit = false;
+
     /// This type and the field remove_tmp_policy is used as a hint
     /// to help avoid communication with keeper when temporary part is deleting.
     /// The common procedure is to ask the keeper with unlock request to release a references to the blobs.
@@ -770,6 +774,10 @@ public:
     }
 
     void setBrokenReason(const String & message, int code) const;
+    /// The code passed to `setBrokenReason`, 0 if the part is not broken.
+    int getBrokenExceptionCode() const;
+    /// The message passed to `setBrokenReason`, empty if the part is not broken.
+    String getBrokenReason() const;
 
     /// Return set of metadata file names without checksums. For example,
     /// columns.txt or checksums.txt itself.
