@@ -275,5 +275,17 @@ level:=error | fields _msg | union (level:=warn | fields _msg) | sort by (_msg);
 options(time_offset=0s) level:=error | count();
 options(global_filter=(level:=error)) * | count();
 
+-- In math, _time uses nanoseconds like duration literals.
+* | math floor((_time % 1h) / 1m) as m | fields m | sort by (m);
+
 SET dialect = 'clickhouse';
 DROP TABLE logs_04615_b;
+
+DROP TABLE IF EXISTS logs_04615_time;
+CREATE TABLE logs_04615_time (ts DateTime64(9, 'UTC'), _msg String) ENGINE = Memory;
+INSERT INTO logs_04615_time VALUES ('2024-01-01 12:34:56.123456789', 'a');
+SET logsql_table = 'logs_04615_time', logsql_time_column = 'ts';
+SET dialect = 'logsql';
+* | math _time % 1s as ns | fields ns;
+SET dialect = 'clickhouse';
+DROP TABLE logs_04615_time;
