@@ -25,7 +25,7 @@
 
 #include <filesystem>
 
-#include <boost/range/algorithm/copy.hpp>
+#include <algorithm>
 #include <fmt/ranges.h>
 
 #include <mutex>
@@ -863,7 +863,7 @@ void WorkloadEntityStorageBase::unlockAndNotify(
     std::vector<HandlerEntryPtr> current_handlers;
     {
         std::lock_guard handlers_lock{handlers->mutex};
-        boost::range::copy(handlers->list, std::back_inserter(current_handlers));
+        std::ranges::copy(handlers->list, std::back_inserter(current_handlers));
     }
 
     // Taken before releasing `lock`, so transactions are delivered one at a time in the order they were computed
