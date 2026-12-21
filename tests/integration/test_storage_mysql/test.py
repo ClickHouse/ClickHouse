@@ -480,6 +480,44 @@ def test_binary_type(started_cluster):
     drop_mysql_table(conn, "binary_type")
 
 
+def test_form_feed(started_cluster):
+    # MySQL has no `\f` escape sequence: it reads `\f` as the letter `f`, so a form feed (0x0C) has to
+    # be sent as is, both in the inserted values and in a filter that is pushed down.
+    conn = get_mysql_conn(started_cluster, cluster.mysql8_ip)
+    drop_mysql_table(conn, "form_feed")
+
+    with conn.cursor() as cursor:
+        cursor.execute(
+            "CREATE TABLE clickhouse.form_feed (id INT PRIMARY KEY, b BINARY(16) NOT NULL, s VARCHAR(16) NOT NULL)"
+        )
+    table_function = (
+        f"mysql('mysql80:3306', 'clickhouse', 'form_feed', 'root', '{mysql_pass}')"
+    )
+    # The ninth byte of this UUID is 0x0C.
+    uuid = "UUIDStringToNum('3c6f395f-c759-450c-8f18-0de417be064f')"
+    node1.query(
+        f"INSERT INTO TABLE FUNCTION {table_function} VALUES (1, {uuid}, 'a\\fb'), (2, {uuid}, 'afb')"
+    )
+
+    with conn.cursor() as cursor:
+        cursor.execute("SELECT id, HEX(b), HEX(s) FROM clickhouse.form_feed ORDER BY id")
+        assert cursor.fetchall() == (
+            (1, "3C6F395FC759450C8F180DE417BE064F", "610C62"),
+            (2, "3C6F395FC759450C8F180DE417BE064F", "616662"),
+        )
+
+    assert (
+        node1.query(f"SELECT id FROM {table_function} WHERE b = {uuid} ORDER BY id")
+        == "1\n2\n"
+    )
+    assert node1.query(f"SELECT id FROM {table_function} WHERE s = 'a\\fb'") == "1\n"
+    assert (
+        node1.query(f"SELECT id FROM {table_function} WHERE s IN ('a\\fb', 'x')")
+        == "1\n"
+    )
+    drop_mysql_table(conn, "form_feed")
+
+
 def test_enum_type(started_cluster):
     table_name = "test_enum_type"
     node1.query(f"DROP TABLE IF EXISTS {table_name}")
@@ -828,6 +866,7 @@ def test_mysql_not_in_null(started_cluster):
 
     # ClickHouse ignores a `NULL` member of an `IN` set, while MySQL applies the three-valued logic,
     # so the set must reach MySQL without it. A `Decimal` set is written as `tuple(...)`, not as a literal.
+    # Likewise a row value with a `NULL` element is not a member of the set.
     for predicate, expected in [
         ("money NOT IN (1, NULL)", 3),
         ("NOT (money IN (1, NULL))", 3),
@@ -835,9 +874,12 @@ def test_mysql_not_in_null(started_cluster):
         ("money NOT IN (NULL)", 6),
         ("price NOT IN (toDecimal64(1.5, 2), NULL)", 3),
         ("price IN (toDecimal64(1.5, 2), NULL)", 3),
+        ("(money, id) NOT IN ((1, 0), (1, 5))", 8),
+        ("NOT ((money, id) IN ((1, 0), (1, 5)))", 8),
+        ("(money, id) IN ((1, 0), (1, 5))", 1),
     ]:
         local = node1.query(
-            f"SELECT countIf({predicate}) FROM (SELECT {money} AS money, {price} AS price FROM numbers(9))"
+            f"SELECT countIf({predicate}) FROM (SELECT number AS id, {money} AS money, {price} AS price FROM numbers(9))"
         )
         remote = node1.query(f"SELECT count() FROM {table_name} WHERE {predicate}")
         assert int(local) == expected, predicate
@@ -852,6 +894,11 @@ def test_mysql_not_in_null(started_cluster):
             f"SELECT count() FROM {table_name} WHERE {predicate} SETTINGS external_table_strict_query = 1"
         )
         assert int(remote) == 3, predicate
+
+    remote = node1.query(
+        f"SELECT count() FROM {table_name} WHERE (money, id) NOT IN ((1, 0), (1, 5)) SETTINGS external_table_strict_query = 1"
+    )
+    assert int(remote) == 8
 
     node1.query(f"DROP TABLE {table_name}")
     drop_mysql_table(conn, table_name)

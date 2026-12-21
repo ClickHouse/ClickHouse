@@ -24,7 +24,6 @@
 #include <algorithm>
 #include <charconv>
 #include <limits>
-#include <sstream>
 
 namespace DB
 {
@@ -222,13 +221,6 @@ ExpressionStatistics statisticsFromJSON(const Poco::JSON::Object & object)
     return statistics;
 }
 
-String stringify(const Poco::JSON::Object & object)
-{
-    std::ostringstream out; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    object.stringify(out);
-    return out.str();
-}
-
 }
 
 String formatStatisticsBundle(
@@ -275,7 +267,7 @@ String formatStatisticsBundle(
             continue;
         const String id = fingerprints.ofGroup(group_id);
         const auto statistics = statisticsToJSON(*group->statistics);
-        const String statistics_text = stringify(*statistics);
+        const String statistics_text = statistics->stringify();
         if (auto [it, inserted] = statistics_of_id.emplace(id, statistics_text); !inserted && it->second != statistics_text)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Two memo groups with the identity {} have different statistics, so a bundle cannot name them apart", id);
@@ -290,7 +282,7 @@ String formatStatisticsBundle(
     bundle.set("relations", relations);
     bundle.set("prewhere_orders", prewhere_orders);
     bundle.set("groups", groups);
-    return stringify(bundle);
+    return bundle.stringify();
 }
 
 bool importsOnlyLeaves(std::string_view scope)
@@ -327,7 +319,7 @@ ImportedStatistics parseImportedStatistics(const String & bundle)
                 const auto id = group->getValue<String>("id");
                 auto statistics = statisticsFromJSON(*group->getObject("statistics"));
                 /// The plans of a query share groups; two lines with other statistics for one group are not one export.
-                const String text = stringify(*statisticsToJSON(statistics));
+                const String text = statisticsToJSON(statistics)->stringify();
                 if (auto [it, inserted] = text_of_group.emplace(id, text); !inserted && it->second != text)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "The group {} has different statistics in two lines", id);
                 result.statistics_of_group[id] = std::move(statistics);
