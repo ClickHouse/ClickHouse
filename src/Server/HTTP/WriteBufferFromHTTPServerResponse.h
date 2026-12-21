@@ -44,7 +44,7 @@ public:
     void setQueryStatus(std::shared_ptr<QueryStatus> status)
     {
         std::lock_guard lock(mutex);
-        query_status = std::move(status);
+        query_status = status;
     }
 
     /// Turn CORS on or off.
