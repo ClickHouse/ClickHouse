@@ -23,18 +23,21 @@ public:
         const UUID & unique_query_id_,
         DistributedQueryPlan distributed_query_plan_,
         TaskToHostMapPtr task_to_host_map_,
-        DistributedQueryCancellationPtr cancellation_)
+        DistributedQueryCancellationPtr cancellation_,
+        QueryStatusPtr query_status_)
         : ISource(std::move(header_))
         , unique_query_id(unique_query_id_)
         , distributed_query_plan(std::move(distributed_query_plan_))
         , task_to_host_map(std::move(task_to_host_map_))
         , cancellation(std::move(cancellation_))
+        , query_status(std::move(query_status_))
     {
     }
 
     String getName() const override { return "ReadFromDistributedPlanSource"; }
 
     Status prepare() override;
+    void onPipelineFinished() override;
 
     /// Reports the progress of the tasks as the progress of this source, so the pipeline of the query applies it as it
     /// applies the progress of `RemoteSource`: to the quota, the query's own counters and the client.
@@ -67,6 +70,8 @@ private:
     /// failures of the tasks and of the source reading the result, so `tryGenerate` reports the
     /// query's failure instead of a plain cancellation. Its wakeup wakes a parked source at once.
     const DistributedQueryCancellationPtr cancellation;
+    /// For `onCancel`: whether the query is past its time limit.
+    const QueryStatusPtr query_status;
 
     /// The progress of the tasks not reported yet. Shared with the executor, whose threads add to it.
     const std::shared_ptr<Progress> task_progress = std::make_shared<Progress>();
