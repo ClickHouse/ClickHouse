@@ -2,7 +2,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string_view>
@@ -209,6 +211,42 @@ public:
     /// Used by StorageMergeTree to start/stop background threads.
     void setOnLeadershipChangeCallback(CallbackOnLeadershipChange callback) { on_leadership_change = std::move(callback); }
 
+    /// Block numbers, and with them the names of parts, are never assigned twice, also not by
+    /// another leader and not after every part that had them is removed. The name of a part
+    /// identifies its data on every node: in the caches (marks, the query condition cache and
+    /// others), in the set of parts of a follower, and for a query that started before the part
+    /// was removed and writes into a cache after it. If a name could be assigned again, all of
+    /// these would attribute the data of the removed part to the new one.
+    ///
+    /// The counter of block numbers lives in the memory of the leader, and the parts left in the
+    /// storage do not tell how far it went. So the lease records `block_number_reservation`: a
+    /// leader assigns only the block numbers up to the reservation of a lease that it has written
+    /// (`reserveBlockNumber`), and every write of the lease extends the reservation to
+    /// `BLOCK_NUMBER_RESERVATION_STEP` above the counter. A node that acquires the lease continues
+    /// above the reservation of the lease that it replaces (`getBlockNumberFloor`), so the numbers
+    /// of two leaders never intersect. An acquisition therefore skips at most one step of numbers.
+    /// The step is small, because the block numbers of a table are not unlimited
+    /// (`MergeTreePartInfo::MAX_BLOCK_NUMBER`) and a lease can change hands often when the storage
+    /// is unstable; the lease is renewed ahead of its schedule when half of the step is used.
+    ///
+    /// A lease that does not exist or cannot be parsed records nothing: the table then continues
+    /// from the parts in the storage, like a table without `leader_election`.
+    static constexpr UInt64 BLOCK_NUMBER_RESERVATION_STEP = 1000;
+
+    /// The current value of the counter of block numbers of the table, see above.
+    using BlockNumberCounter = std::function<UInt64()>;
+    void setBlockNumberCounter(BlockNumberCounter counter) { block_number_counter = std::move(counter); }
+
+    /// The block numbers up to this one may have been assigned by the leaders before the last
+    /// acquisition of the lease by this node. The takeover-sync callback advances the counter to it.
+    UInt64 getBlockNumberFloor() const;
+
+    /// Called for every block number that the table assigns. Returns once a lease of this node
+    /// has reserved `block_number`. If the reservation is used up, waits for the renewal of the
+    /// lease that extends it, for at most `heartbeat_interval`. Throws `TABLE_IS_READ_ONLY` if the
+    /// number is not reserved: this node is not the leader or the lease was not renewed in time.
+    void reserveBlockNumber(UInt64 block_number);
+
     /// RAII scope that relaxes the `isLeader` freshness threshold while a synchronous
     /// takeover-sync callback (e.g. `loadNewlyAppearedParts`) is running. The heartbeat
     /// task is the caller of the callback, so the next heartbeat cannot run until the
@@ -238,10 +276,13 @@ private:
 
     /// Try to write the lease file with conditional headers.
     /// Returns true if the write succeeded (we are the leader).
-    bool tryWriteLease(const String & if_match, const String & if_none_match);
+    /// `previous_reservation` is `block_number_reservation` of the lease that the write replaces,
+    /// 0 if there is no lease or it cannot be parsed. `is_renewal` tells the renewal of the lease
+    /// that this node holds from an acquisition.
+    bool tryWriteLease(const String & if_match, const String & if_none_match, UInt64 previous_reservation, bool is_renewal);
 
     /// Build the lease file content as JSON.
-    String buildLeaseContent();
+    String buildLeaseContent(UInt64 reservation);
 
     /// Result of parsing a lease file. The `status` field disambiguates how the caller
     /// should react to non-`Ok` outcomes — in particular, an unknown payload version
@@ -264,6 +305,8 @@ private:
         /// record them. Together they are the logical clock of the leader that the readers refer to.
         String incarnation;
         UInt64 sequence = 0;
+        /// See `setBlockNumberCounter`. 0 if the lease does not record it.
+        UInt64 block_number_reservation = 0;
         LeaseParseStatus status = LeaseParseStatus::ParseError;
     };
 
@@ -341,6 +384,15 @@ private:
     /// exact content, and thus the ETag, of a lease written by the previous instance, and a
     /// follower that observed that earlier write would wrongly consider the fresh lease expired.
     String incarnation;
+
+    /// See `setBlockNumberCounter`. The floor and the reservation are of the lease that this node
+    /// acquired last: an acquisition changes both at once, a renewal extends the reservation.
+    /// Both are guarded by `block_numbers_mutex`.
+    BlockNumberCounter block_number_counter;
+    mutable std::mutex block_numbers_mutex;
+    std::condition_variable block_numbers_extended;
+    UInt64 block_number_floor = 0;
+    UInt64 block_number_reservation = 0;
 
     CallbackOnLeadershipChange on_leadership_change;
 
