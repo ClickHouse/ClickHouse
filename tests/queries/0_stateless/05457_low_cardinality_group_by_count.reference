@@ -17,3 +17,15 @@ remote	1
 keys128	1
 top_k_heap	1
 top_k_heap_plan	1
+no_aggregates_string	1
+no_aggregates_nullable	1
+no_aggregates_number	1
+no_aggregates_fixed_string	1
+no_aggregates_small_dictionary	1
+no_aggregates_uint8_key	1
+no_aggregates_small_blocks	1
+no_aggregates_two_level	1
+no_aggregates_external	1
+no_aggregates_function_key	1
+no_aggregates_prefetch	1
+no_aggregates_overflow_any	1

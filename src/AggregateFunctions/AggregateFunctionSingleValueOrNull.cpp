@@ -3,6 +3,7 @@
 #include <AggregateFunctions/SingleValueData.h>
 #include <Columns/ColumnNullable.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/TypeTree.h>
 
 
 namespace DB
@@ -49,9 +50,9 @@ public:
     ~AggregateFunctionSingleValueOrNullData() { data().~SingleValueDataBase(); }
 
     SingleValueDataBase & data() { return v_data.get(); }
-    const SingleValueDataBase & data() const { return v_data.get(); }
+    [[nodiscard]] const SingleValueDataBase & data() const { return v_data.get(); }
 
-    bool isNull() const { return is_null; }
+    [[nodiscard]] bool isNull() const { return is_null; }
 
     void add(const IColumn & column, size_t row_num, Arena * arena)
     {
@@ -185,6 +186,15 @@ public:
     }
 
     bool allocatesMemoryInArena() const override { return singleValueTypeAllocatesMemoryInArena(value_type->getTypeId()); }
+
+    /// A value equal to the kept one leaves the state unchanged. Floating point is excluded: a `NaN` is not
+    /// equal to itself, so a repeated `NaN` turns the result into `NULL`.
+    AggregateFunctionRowSelection getRowSelection() const override
+    {
+        if (anyInTypeTree(*value_type, [](const IDataType & type) { return isFloat(type); }))
+            return {};
+        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
+    }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
     {

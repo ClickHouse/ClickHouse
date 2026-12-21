@@ -176,6 +176,12 @@ private:
 
     MemoryUsage getMemoryUsage(bool log_error);
 
+#if USE_JEMALLOC
+    /// The amount of live jemalloc allocations (`stats.allocated`) after refreshing the statistics epoch.
+    /// Used to re-baseline the global `MemoryTracker`; it must be fresh regardless of the memory usage source.
+    Int64 getJemallocAllocated();
+#endif
+
     void updateResidentMemoryThread();
 
     ThreadFromGlobalPool update_resident_memory_thread;
@@ -258,6 +264,25 @@ private:
     };
     std::vector<CgroupMemoryLevel> cgroup_memory_levels;
     [[maybe_unused]] bool cgroup_memory_max_warnings_printed = false;
+
+#if defined(OS_LINUX)
+    std::vector<CgroupMemoryLevel> openCgroupsV2MemoryLevels(const std::string & cgroup_path);
+
+    /// The `memory` files of a cgroup v2 exist only while its parent enables the `memory` controller,
+    /// so the nearest cgroup with `memory.current` can change at runtime. Engaged only for a cgroup v2 source.
+    struct CgroupsV2Lookup
+    {
+        /// Where `cgroups_reader` and `cgroup_memory_levels` were opened; empty if no cgroup has `memory.current`.
+        std::optional<std::string> dir;
+        std::chrono::milliseconds time{0};
+        /// A tick failed: reopen even if `dir` did not change, its files may have been removed and created again.
+        bool reopen = false;
+    };
+    std::optional<CgroupsV2Lookup> cgroups_v2_lookup;
+
+    /// Returns true if `cgroups_reader` was replaced.
+    bool lookUpCgroupsV2MemoryFiles();
+#endif
 
     /// Total host RAM, captured at construction. Used to filter out the cgroup v1
     /// "no limit" sentinel (`PAGE_COUNTER_MAX`, ~2^63), which is far larger than any

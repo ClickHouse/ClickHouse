@@ -6,18 +6,25 @@
 #include <Processors/Formats/Impl/Parquet/ThriftUtil.h>
 #include <Processors/Formats/Impl/ParquetMetadataCache.h>
 
+#include <Common/CurrentMemoryTracker.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/MemoryTracker.h>
+#include <Common/ThreadStatus.h>
+#include <Common/scope_guard_safe.h>
+#include <Common/iota.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/WriteBufferFromString.h>
 
 #include <thrift/protocol/TCompactProtocol.h>
 #include <thrift/transport/TBufferTransports.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <limits>
 #include <optional>
-#include <numeric>
 #include <random>
 #include <thread>
 
@@ -27,6 +34,7 @@ using namespace DB::Parquet;
 namespace DB::ErrorCodes
 {
     extern const int INCORRECT_DATA;
+    extern const int MEMORY_LIMIT_EXCEEDED;
 }
 
 /// Footers parsed without column chunks (`deserializeFileMetaDataWithoutColumnChunks`) plus the
@@ -200,11 +208,11 @@ std::shared_ptr<FileFooter> makeFooter(const parq::FileMetaData & metadata)
 }
 
 /// By Parquet column index, like Reader::getColumnChunks.
-std::vector<FileColumnChunksPtr> parseColumns(const FileFooter & footer, const std::vector<size_t> & column_indices)
+VectorWithMemoryTracking<FileColumnChunksPtr> parseColumns(const FileFooter & footer, const ColumnIndices & column_indices)
 {
-    std::vector<FileColumnChunks> parsed;
+    VectorWithMemoryTracking<FileColumnChunks> parsed;
     deserializeColumnChunks(footer.serialized.data(), footer.serialized.size(), footer.column_chunk_offsets, column_indices, parsed);
-    std::vector<FileColumnChunksPtr> res(column_indices.back() + 1);
+    VectorWithMemoryTracking<FileColumnChunksPtr> res(column_indices.back() + 1);
     for (size_t k = 0; k < column_indices.size(); ++k)
         res[column_indices[k]] = std::make_shared<const FileColumnChunks>(std::move(parsed[k]));
     return res;
@@ -242,7 +250,7 @@ size_t expectedColumnMemory(const FileColumnChunks & column)
 size_t expectedCellWeight(const ParquetMetadataCacheCell & cell)
 {
     const FileFooter & footer = *cell.footer;
-    size_t res = sizeof(FileFooter) + footer.serialized.capacity() + footer.column_chunk_offsets.capacity() * sizeof(std::vector<UInt32>);
+    size_t res = sizeof(FileFooter) + footer.serialized.capacity() + footer.column_chunk_offsets.capacity() * sizeof(VectorWithMemoryTracking<UInt32>);
     for (const auto & offsets : footer.column_chunk_offsets)
         res += offsets.capacity() * sizeof(UInt32);
     const auto & metadata = footer.metadata;
@@ -270,7 +278,7 @@ size_t expectedCellWeight(const ParquetMetadataCacheCell & cell)
 struct Skeleton
 {
     parq::FileMetaData metadata;
-    std::vector<std::vector<UInt32>> offsets;
+    ColumnChunkOffsets offsets;
 };
 
 Skeleton parseSkeleton(const std::string & bytes)
@@ -287,10 +295,10 @@ parq::FileMetaData parseLazy(const std::string & bytes)
     size_t max_columns = 0;
     for (const auto & offsets : skeleton.offsets)
         max_columns = std::max(max_columns, offsets.empty() ? 0 : offsets.size() - 1);
-    std::vector<size_t> all_columns(max_columns);
-    std::iota(all_columns.begin(), all_columns.end(), 0);
+    ColumnIndices all_columns(max_columns);
+    iota(all_columns.data(), all_columns.size(), size_t{0});
 
-    std::vector<FileColumnChunks> chunks;
+    VectorWithMemoryTracking<FileColumnChunks> chunks;
     deserializeColumnChunks(bytes.data(), bytes.size(), skeleton.offsets, all_columns, chunks);
     for (size_t i = 0; i < skeleton.offsets.size(); ++i)
     {
@@ -614,7 +622,7 @@ TEST(ParquetLazyColumnChunks, EquivalentToFullParse)
             EXPECT_EQ(bytes.substr(offsets[j], offsets[j + 1] - offsets[j]), serialize(metadata.row_groups[i].columns[j]));
     }
 
-    std::vector<FileColumnChunks> chunks;
+    VectorWithMemoryTracking<FileColumnChunks> chunks;
     deserializeColumnChunks(bytes.data(), bytes.size(), skeleton.offsets, {1, 3}, chunks);
     ASSERT_EQ(chunks.size(), 2);
     for (size_t k = 0; k < 2; ++k)
@@ -766,7 +774,7 @@ TEST(ParquetLazyColumnChunks, ColumnChunkEndMismatch)
     alone.read(&protocol);
     EXPECT_EQ(buffer->available_read(), 2);
 
-    std::vector<FileColumnChunks> chunks;
+    VectorWithMemoryTracking<FileColumnChunks> chunks;
     EXPECT_EQ(errorCode([&] { deserializeColumnChunks(bytes.data(), bytes.size(), skeleton.offsets, {1}, chunks); }), ErrorCodes::INCORRECT_DATA);
     EXPECT_EQ(errorCode([&] { deserializeColumnChunks(bytes.data(), bytes.size(), skeleton.offsets, {0, 2}, chunks); }), 0);
     EXPECT_EQ(chunks.at(1).chunks.at(0), makeColumnChunk(0, 2));
@@ -807,6 +815,52 @@ TEST(ParquetLazyColumnChunks, CorruptedFooters)
     }
     EXPECT_GT(both_ok, 0);
     EXPECT_GT(both_failed, 0);
+}
+
+/// The offsets of the column chunks are tracked, so parsing a footer can fail on the memory limit. The error must keep
+/// its code, not become a `STD_EXCEPTION`. Only the offsets of a row group with many column chunks are large enough
+/// to fail, so that the conversion of the error does not fail as well.
+TEST(ParquetLazyColumnChunks, MemoryLimitKeepsErrorCode)
+{
+    MainThreadStatus::getInstance();
+    auto & thread_tracker = CurrentThread::get().memory_tracker;
+
+    constexpr size_t num_columns = 50000;
+    std::vector<WriteFn> columns;
+    for (size_t i = 0; i < num_columns; ++i)
+        columns.push_back(chunk(0, i));
+    const std::string bytes = writeFileMetaData({{rowGroup({columns})}});
+    ASSERT_EQ(parseSkeleton(bytes).offsets.at(0).size(), num_columns + 1);
+
+    const Int64 saved_untracked_limit = CurrentThread::get().untracked_memory_limit;
+    const Int64 saved_thread_hard_limit = thread_tracker.getHardLimit();
+    const Int64 saved_total_hard_limit = total_memory_tracker.getHardLimit();
+    const UInt64 saved_min_alloc_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
+
+    auto lift_limits = [&]
+    {
+        total_memory_tracker.setHardLimit(saved_total_hard_limit);
+        thread_tracker.setHardLimit(saved_thread_hard_limit);
+        CurrentThread::get().untracked_memory_limit = saved_untracked_limit;
+        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(saved_min_alloc_to_throw);
+    };
+    SCOPE_EXIT_SAFE(lift_limits());
+
+    /// Every allocation reaches the trackers, and those of at least 64 KiB fail.
+    CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(64 * 1024);
+    CurrentThread::get().untracked_memory_limit = 0;
+    CurrentThread::flushUntrackedMemory();
+    total_memory_tracker.resetCounters();
+    thread_tracker.resetCounters();
+    total_memory_tracker.setHardLimit(1);
+    thread_tracker.setHardLimit(1);
+
+    const int code = errorCode([&] { parseSkeleton(bytes); });
+
+    /// Lift the limits before anything else, the assertions allocate.
+    lift_limits();
+
+    EXPECT_EQ(code, ErrorCodes::MEMORY_LIMIT_EXCEEDED);
 }
 
 TEST(ParquetLazyColumnChunks, MetadataCacheSharesColumnChunks)
@@ -968,7 +1022,7 @@ TEST(ParquetLazyColumnChunks, MetadataCacheConcurrentAdds)
                     return std::shared_ptr<const FileFooter>(footer);
                 }).first;
                 check_cell(*cell);
-                std::vector<FileColumnChunksPtr> columns(5);
+                VectorWithMemoryTracking<FileColumnChunksPtr> columns(5);
                 for (size_t j = 0; j < 5; ++j)
                 {
                     if (rng() % 2 == 0)
@@ -996,6 +1050,173 @@ TEST(ParquetLazyColumnChunks, MetadataCacheConcurrentAdds)
     /// Both the clears and the adds took effect while the readers ran.
     EXPECT_GT(loads.load(), 1);
     EXPECT_GT(cached_chunks_seen.load(), 0);
+}
+
+/// Sanitizer runtimes replace operator new with one the memory tracker does not see, so the limit below cannot make it throw.
+#if !defined(SANITIZER)
+TEST(ParquetLazyColumnChunks, KeptOffsetIndexesAddKeepsNoneOnException)
+{
+    MainThreadStatus::getInstance();
+    KeptOffsetIndexes kept(1ul << 30);
+    VectorWithMemoryTracking<KeptOffsetIndexes::Entry> entries;
+    for (size_t i = 0; i < 4096; ++i)
+        entries.push_back({.row_group_idx = i, .column_idx = 1, .offset_index = std::make_shared<const parq::OffsetIndex>()});
+
+    const Int64 saved_untracked_memory_limit = CurrentThread::get().untracked_memory_limit;
+    const Int64 saved_hard_limit = total_memory_tracker.getHardLimit();
+    const UInt64 saved_min_allocation_size_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
+    auto restore_limits = [&]
+    {
+        total_memory_tracker.setHardLimit(saved_hard_limit);
+        CurrentThread::get().untracked_memory_limit = saved_untracked_memory_limit;
+        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(saved_min_allocation_size_to_throw);
+    };
+    SCOPE_EXIT_SAFE(restore_limits());
+
+    /// Every allocation is checked, and the limit lets the first allocations of `add` succeed, not all of them.
+    CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
+    CurrentThread::get().untracked_memory_limit = 0;
+    CurrentThread::flushUntrackedMemory();
+    total_memory_tracker.setHardLimit(total_memory_tracker.get() + 4096);
+    bool threw = false;
+    try
+    {
+        kept.add(entries);
+    }
+    catch (const Exception &)
+    {
+        threw = true;
+    }
+    restore_limits();
+
+    ASSERT_TRUE(threw);
+    EXPECT_EQ(kept.bytes(), 0);
+    EXPECT_EQ(kept.get(0, 1), nullptr);
+    EXPECT_TRUE(kept.add(entries));
+    EXPECT_EQ(kept.bytes(), entries.size() * KeptOffsetIndexes::entryBytes(*entries[0].offset_index));
+    EXPECT_EQ(kept.get(4095, 1), entries[4095].offset_index);
+}
+
+/// A batch that fits the buckets allocates none, and a batch that does not throws before it keeps any entry: `add` doubles the map when it grows.
+TEST(ParquetLazyColumnChunks, KeptOffsetIndexesAddGrowsGeometrically)
+{
+    MainThreadStatus::getInstance();
+    KeptOffsetIndexes kept(1ul << 30);
+    auto make_entries = [](size_t first, size_t count)
+    {
+        VectorWithMemoryTracking<KeptOffsetIndexes::Entry> entries;
+        for (size_t i = first; i < first + count; ++i)
+            entries.push_back({.row_group_idx = i, .column_idx = 1, .offset_index = std::make_shared<const parq::OffsetIndex>()});
+        return entries;
+    };
+    constexpr size_t initial_entries = 16384;
+    constexpr size_t total_entries = 32768;
+    constexpr size_t batch_entries = 64;
+    ASSERT_TRUE(kept.add(make_entries(0, initial_entries)));
+
+    const Int64 saved_untracked_memory_limit = CurrentThread::get().untracked_memory_limit;
+    const Int64 saved_hard_limit = total_memory_tracker.getHardLimit();
+    const UInt64 saved_min_allocation_size_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
+    auto restore_limits = [&]
+    {
+        total_memory_tracker.setHardLimit(saved_hard_limit);
+        CurrentThread::get().untracked_memory_limit = saved_untracked_memory_limit;
+        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(saved_min_allocation_size_to_throw);
+    };
+    SCOPE_EXIT_SAFE(restore_limits());
+
+    CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
+    CurrentThread::get().untracked_memory_limit = 0;
+    CurrentThread::flushUntrackedMemory();
+    size_t batches_that_allocated_buckets = 0;
+    for (size_t i = initial_entries; i < total_entries; i += batch_entries)
+    {
+        const auto batch = make_entries(i, batch_entries);
+        /// The limit applies to both counters, which differ after `resetCounters` in an earlier test.
+        total_memory_tracker.setHardLimit(std::max(total_memory_tracker.get(), total_memory_tracker.getRSS()) + 65536);
+        try
+        {
+            ASSERT_TRUE(kept.add(batch));
+        }
+        catch (const Exception &)
+        {
+            for (size_t j = i; j < i + batch_entries; ++j)
+                ASSERT_EQ(kept.get(j, 1), nullptr);
+            ASSERT_EQ(kept.bytes(), i * KeptOffsetIndexes::entryBytes(parq::OffsetIndex{}));
+            ++batches_that_allocated_buckets;
+            total_memory_tracker.setHardLimit(saved_hard_limit);
+            ASSERT_TRUE(kept.add(batch));
+        }
+        total_memory_tracker.setHardLimit(saved_hard_limit);
+    }
+    restore_limits();
+
+    EXPECT_LE(batches_that_allocated_buckets, 1);
+    EXPECT_EQ(kept.bytes(), total_entries * KeptOffsetIndexes::entryBytes(parq::OffsetIndex{}));
+    EXPECT_NE(kept.get(total_entries - 1, 1), nullptr);
+}
+#endif
+
+TEST(ParquetLazyColumnChunks, RowGroupIndexSelectsLikeLinearScan)
+{
+    constexpr size_t num_row_groups = 1000;
+    constexpr int64_t max_offset = 100000;
+    auto metadata = makeFileMetaData(num_row_groups, 2);
+    std::mt19937_64 rng(42); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp): deterministic seed for reproducible test
+    int64_t num_rows = 0;
+    for (size_t i = 0; i < num_row_groups; ++i)
+    {
+        /// Start offsets out of order, with duplicates, from the data page or from the dictionary page before it.
+        auto & meta = metadata.row_groups[i].columns[0].meta_data;
+        meta.__set_data_page_offset(int64_t(rng() % max_offset));
+        if (i % 2 == 0)
+            meta.__set_dictionary_page_offset(int64_t(rng() % max_offset) + 1);
+        else
+            meta.__isset.dictionary_page_offset = false;
+        metadata.row_groups[i].__set_num_rows(int64_t(rng() % 5));
+        num_rows += metadata.row_groups[i].num_rows;
+    }
+    metadata.__set_num_rows(num_rows);
+    const auto footer = makeFooter(metadata);
+    const auto first_column = parseColumns(*footer, {0})[0];
+
+    const auto starts = Reader::buildRowGroupStarts(*footer, *first_column);
+    const auto offsets = Reader::getRowGroupStartOffsets(*footer, first_column.get());
+    ASSERT_EQ(starts->size(), num_row_groups);
+    ASSERT_TRUE(std::is_sorted(starts->begin(), starts->end()));
+    for (const auto & [offset, row_group_idx] : *starts)
+        EXPECT_EQ(offset, offsets.at(row_group_idx));
+
+    std::vector<RowGroupByteRange> ranges = {
+        {0, 0}, {0, std::numeric_limits<UInt64>::max()}, {UInt64(max_offset) * 2, 10}, {50000, std::numeric_limits<UInt64>::max()}};
+    for (size_t i = 0; i < 200; ++i)
+        ranges.push_back({rng() % (max_offset + 1000), i % 10 == 0 ? std::numeric_limits<UInt64>::max() : rng() % 5000});
+    for (const auto & range : ranges)
+        EXPECT_EQ(Reader::selectByteRange(*starts, range), Reader::selectRowGroupsStartingInRange(offsets, range))
+            << range.offset << " " << range.length;
+
+    const auto first_rows = Reader::buildFirstRows(*footer);
+    ASSERT_EQ(first_rows->size(), num_row_groups + 1);
+    size_t rows = 0;
+    for (size_t i = 0; i < num_row_groups; ++i)
+    {
+        EXPECT_EQ((*first_rows)[i], rows);
+        rows += size_t(metadata.row_groups[i].num_rows);
+    }
+    EXPECT_EQ(first_rows->back(), size_t(num_rows));
+
+    /// Built once per shared file, from the same start rule.
+    SharedFileColumnChunks shared;
+    const auto shared_starts = Reader::getRowGroupStarts(*footer, shared);
+    EXPECT_EQ(*shared_starts, *starts);
+    EXPECT_EQ(Reader::getRowGroupStarts(*footer, shared), shared_starts);
+    const auto shared_first_rows = Reader::getFirstRows(*footer, shared);
+    EXPECT_EQ(*shared_first_rows, *first_rows);
+    EXPECT_EQ(Reader::getFirstRows(*footer, shared), shared_first_rows);
+
+    auto negative = metadata;
+    negative.row_groups[7].__set_num_rows(-1);
+    EXPECT_EQ(errorCode([&] { Reader::buildFirstRows(*makeFooter(negative)); }), ErrorCodes::INCORRECT_DATA);
 }
 
 #endif
