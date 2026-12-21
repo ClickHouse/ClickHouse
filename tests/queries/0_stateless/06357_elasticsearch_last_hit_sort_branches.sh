@@ -60,6 +60,11 @@ class Handler(BaseHTTPRequestHandler):
             if not size:
                 return
 
+    # The cluster version, read from the root of the url before the first page: from version 8 on the
+    # engine sorts by both '_doc' and '_shard_doc', so a 'sort' of two values is the well-formed one.
+    def do_GET(self):
+        self.reply('{"version":{"number":"8.19.3"}}')
+
     def do_POST(self):
         self.skip_body()
         parts = self.path.split("?")[0].strip("/").split("/")
