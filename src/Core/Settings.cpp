@@ -8687,7 +8687,7 @@ Possible values:
 - 1 - Enable
 )", 0) \
     DECLARE(Bool, query_plan_top_k_through_join, true, R"(
-Toggles a query-plan-level optimization which pushes `ORDER BY ... LIMIT n` down through a join when the sort key only references columns from the side preserved by the join (LEFT/RIGHT). Restricts how many rows the preserved-side input must produce before joining.
+Toggles a query-plan-level optimization which pushes `ORDER BY ... LIMIT n` down through a join when the sort key starts with columns from the side preserved by the join (LEFT/RIGHT). If other columns follow them, the pushed limit also keeps the rows that tie with its last row, unless the leading columns are known to be unique. Restricts how many rows the preserved-side input must produce before joining.
 Only takes effect if setting [query_plan_enable_optimizations](#query_plan_enable_optimizations) is 1.
 
 Possible values:
