@@ -249,9 +249,17 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество работающих процессов, запущенных для пользовательских функций executable и executable&#95;pool, включая их дочерние процессы.
 
+### FilesystemCacheActiveBytes {#filesystemcacheactivebytes}
+
+Уникальные байты виртуальной файловой системы `cache`, отданные из кэша за последнее полное окно оценки эффективности (`efficiency_window_sec`), с округлением вверх до гранул по 64 КиБ. Учитываются только байты, отданные из кэша; чтение, при котором кэш заполняется, не учитывается. При попадании в кэш учитываются байты, которые кэш помещает в буфер чтения (один буфер, по умолчанию размером `prefetch_buffer_size`, с усечением в конце чтения), а не байты, которые распаковывает запрос. Чтение учитывается в момент, когда считыватель освобождает сегмент файла, поэтому чтение в конце окна может быть учтено в следующем окне. Окно замораживается не позднее чем через одно обновление асинхронных метрик после своего завершения. Сумма активных, пассивных и бездействующих байтов равна размеру кэша без учёта временных данных и незавершённых загрузок.
+
 ### FilesystemCacheBytes {#filesystemcachebytes}
 
 Общее количество байтов в виртуальной файловой системе `cache`. Этот кэш хранится на диске.
+
+### FilesystemCacheBytesBySegmentSize {#filesystemcachebytesbysegmentsize}
+
+Количество байт в виртуальной файловой системе `cache` в разбивке по размеру диапазона сегмента файла. Ключ — верхняя граница интервала размеров в байтах (включительно) или `inf`. Временные данные не учитываются. Загрузка учитывается в момент, когда загрузчик освобождает сегмент файла.
 
 ### FilesystemCacheCapacity {#filesystemcachecapacity}
 
@@ -260,6 +268,30 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 ### FilesystemCacheFiles {#filesystemcachefiles}
 
 Общее число кэшированных сегментов файлов в виртуальной файловой системе `cache`. Этот кэш хранится на диске.
+
+### FilesystemCacheFileSegmentsBySize {#filesystemcachefilesegmentsbysize}
+
+Количество сегментов файлов в виртуальной файловой системе `cache` в разбивке по размеру их диапазона. Ключ — верхняя граница (включительно) интервала размеров в байтах или `inf`. Временные данные не учитываются. Загрузка учитывается в момент, когда загрузчик освобождает сегмент файла.
+
+### FilesystemCacheIdleBytes {#filesystemcacheidlebytes}
+
+Объём в байтах виртуальной файловой системы `cache`, приходящийся на сегменты файла без единого попадания в кэш за последнее полное окно оценки эффективности. Временные данные не учитываются.
+
+### FilesystemCacheLargeSegmentsActiveBytes {#filesystemcachelargesegmentsactivebytes}
+
+Часть `FilesystemCacheActiveBytes`, приходящаяся на крупные сегменты файлов, то есть на сегменты с диапазоном больше `boundary_alignment`.
+
+### FilesystemCacheLargeSegmentsIdleBytes {#filesystemcachelargesegmentsidlebytes}
+
+Часть `FilesystemCacheIdleBytes`, приходящаяся на крупные сегменты файла, то есть на сегменты, диапазон которых превышает `boundary_alignment`.
+
+### FilesystemCacheLargeSegmentsPassiveBytes {#filesystemcachelargesegmentspassivebytes}
+
+Часть `FilesystemCachePassiveBytes`, приходящаяся на крупные сегменты файлов, то есть на сегменты с диапазоном больше `boundary_alignment`.
+
+### FilesystemCachePassiveBytes {#filesystemcachepassivebytes}
+
+Объём в байтах данных виртуальной файловой системы `cache`, которые не были получены из кэша за последнее полное окно оценки эффективности, в сегментах файла, где было хотя бы одно попадание в кэш. Эффективность кэша вычисляется как active / (active + passive).
 
 ### FilesystemLogsPathAvailableBytes {#filesystemlogspathavailablebytes}
 

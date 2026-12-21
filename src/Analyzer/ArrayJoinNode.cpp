@@ -16,7 +16,7 @@ namespace DB
 {
 
 ArrayJoinNode::ArrayJoinNode(QueryTreeNodePtr table_expression_, QueryTreeNodePtr join_expressions_, bool is_left_)
-    : ITableExpressionNode(children_size)
+    : ITableExpressionNode(QueryTreeNodeType::ARRAY_JOIN, children_size)
     , is_left(is_left_)
 {
     children[table_expression_child_index] = std::move(table_expression_);

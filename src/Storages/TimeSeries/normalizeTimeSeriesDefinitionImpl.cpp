@@ -21,6 +21,7 @@
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Storages/ColumnsDescription.h>
+#include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTCodecDeclaration.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -38,8 +39,9 @@
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
+#include <Storages/TimeSeries/TimeSeriesDownsamplingPeriods.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
-#include <Storages/TimeSeries/TimeSeriesIDGenerator.h>
+#include <Storages/TimeSeries/TimeSeriesID.h>
 #include <base/EnumReflection.h>
 #include <boost/algorithm/string/replace.hpp>
 #include <algorithm>
@@ -63,6 +65,7 @@ namespace TimeSeriesSetting
     extern const TimeSeriesSettingsASTFunction recent_samples_partition_by;
     extern const TimeSeriesSettingsUInt64 recent_samples_ttl_seconds;
     extern const TimeSeriesSettingsUInt64 samples_bucket_step_seconds;
+    extern const TimeSeriesSettingsString samples_downsampling_periods;
     extern const TimeSeriesSettingsUInt64 samples_index_granularity;
     extern const TimeSeriesSettingsUInt64 samples_index_granularity_bytes;
     extern const TimeSeriesSettingsASTFunction samples_partition_by;
@@ -502,8 +505,7 @@ namespace
         if (!types.value_type)
             types.value_type = make_intrusive<DataTypeFloat64>();
         if (!types.id_type)
-            types.id_type = make_intrusive<DataTypeTuple>(
-                DataTypes{make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeUUID>())});
+            types.id_type = TimeSeriesID::getDefaultType(getTimeSeriesVersion(create_query));
         /// Validate types.
         {
             WhichDataType ts_which{*types.timestamp_type};
@@ -691,30 +693,45 @@ namespace
         return index;
     }
 
-    /// The generated partition key of a samples table with buckets of samples: one partition per month. `toDateTime` makes the key
-    /// work for any type of the timestamps, and the timezone is named because `toYYYYMM` counts from local midnight, so a change
-    /// of the server timezone would otherwise move the meaning of the partition values already written.
-    ASTPtr getDefaultSamplesPartitionKey()
+    /// The generated partition key of a samples table with buckets of samples, as the given version spells it: one partition per month.
+    /// `toDateTime` or `toDateTime64` makes the key work for any type of the timestamps, and the timezone is named because `toYYYYMM`
+    /// counts from local midnight, so a change of the server timezone would otherwise move the meaning of the partition values
+    /// already written. With end-inclusive buckets the column `bucket` is the end of a bucket, so the month is taken a second
+    /// earlier: a bucket ending at midnight of the first day of a month belongs to the previous month, as its samples do.
+    /// `toDateTime64` is used there because `toDateTime` wraps around for the timestamps before 1970 or after 2106.
+    ASTPtr getDefaultSamplesPartitionKey(UInt64 version)
     {
+        if (version >= TimeSeriesVersion::MIN_WITH_END_INCLUSIVE_BUCKETS)
+        {
+            return makeASTFunction("toYYYYMM", makeASTOperator("minus",
+                makeASTFunction("toDateTime64", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket), make_intrusive<ASTLiteral>(static_cast<UInt64>(0)), make_intrusive<ASTLiteral>(String{"UTC"})),
+                make_intrusive<ASTLiteral>(static_cast<UInt64>(1))));
+        }
         return makeASTFunction("toYYYYMM",
             makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket), make_intrusive<ASTLiteral>(String{"UTC"})));
     }
 
     /// The generated partition key of a tags table with a row per time bucket: one partition per month, as for the samples table.
-    ASTPtr getDefaultTagsPartitionKey()
+    ASTPtr getDefaultTagsPartitionKey(UInt64 version)
     {
-        return getDefaultSamplesPartitionKey();
+        return getDefaultSamplesPartitionKey(version);
     }
 
     /// The generated partition key of an inner recent samples table, as the given version spells it: 5-hour intervals
-    /// of the start of the bucket (with buckets of samples) or of the timestamp (earlier versions).
+    /// of the column `bucket` (with buckets of samples) or of the timestamp (earlier versions).
     /// `toDateTime` makes the key work for any type of the timestamps (e.g. a raw `UInt32`).
     /// `toStartOfInterval` counts hours from local midnight, so from `MIN_WITH_UTC_PARTITION_KEY` the
     /// timezone is named instead of being taken from the server.
+    /// With end-inclusive buckets the interval is taken a second before the end of the bucket, as for the samples table
+    /// (see getDefaultSamplesPartitionKey).
     ASTPtr getDefaultRecentSamplesPartitionKey(UInt64 version)
     {
         ASTPtr time;
-        if (version >= TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES)
+        if (version >= TimeSeriesVersion::MIN_WITH_END_INCLUSIVE_BUCKETS)
+            time = makeASTOperator("minus",
+                makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket), make_intrusive<ASTLiteral>(String{"UTC"})),
+                make_intrusive<ASTLiteral>(static_cast<UInt64>(1)));
+        else if (version >= TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES)
             time = makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket), make_intrusive<ASTLiteral>(String{"UTC"}));
         else if (version >= TimeSeriesVersion::MIN_WITH_UTC_PARTITION_KEY)
             time = makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Timestamp), make_intrusive<ASTLiteral>(String{"UTC"}));
@@ -724,15 +741,16 @@ namespace
     }
 
     /// The generated TTL expression of an inner recent samples table: a row expires when all its samples are older than
-    /// `recent_samples_ttl_seconds`. The samples of a row of a table with buckets of samples have timestamps in
-    /// [bucket, bucket + bucket_step), so the TTL counts from the start of the bucket plus the step.
+    /// `recent_samples_ttl_seconds`. For a table with buckets of samples the TTL counts from the end of the bucket:
+    /// the column `bucket` if the buckets are end-inclusive, otherwise `bucket` plus the step.
     ASTPtr getRecentSamplesTTLFromSettings(const TimeSeriesSettings & settings)
     {
         UInt64 ttl_seconds = settings[TimeSeriesSetting::recent_samples_ttl_seconds];
         ASTPtr time;
         if (settings.hasBucketedSamples())
         {
-            ttl_seconds += settings[TimeSeriesSetting::recent_samples_bucket_step_seconds];
+            if (!settings.hasEndInclusiveBuckets())
+                ttl_seconds += settings[TimeSeriesSetting::recent_samples_bucket_step_seconds];
             time = makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket));
         }
         else
@@ -740,6 +758,125 @@ namespace
             time = makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Timestamp));
         }
         return makeASTOperator("plus", std::move(time), makeASTFunction("toIntervalSecond", make_intrusive<ASTLiteral>(ttl_seconds)));
+    }
+
+    /// Whether a key consists of the specified columns. A tuple is written as `(a, b)`, or as `tuple(a, b)`
+    /// by some older versions, and a single column is written without a tuple.
+    /// A key with every column reversed, `tuple(a DESC, b DESC)`, is the same key written with the setting
+    /// `force_primary_key_reverse_order`.
+    bool keyEquals(const IAST * key, std::string_view columns)
+    {
+        if (!key)
+            return false;
+        auto key_str = key->formatWithSecretsOneLine();
+        if ((key_str == columns) || (key_str == fmt::format("({})", columns)) || (key_str == fmt::format("tuple({})", columns)))
+            return true;
+        String reversed_columns = boost::replace_all_copy(String{columns}, ", ", " DESC, ") + " DESC";
+        return (key_str == reversed_columns) || (key_str == fmt::format("tuple({})", reversed_columns));
+    }
+
+    /// `PRIMARY KEY`, or `ORDER BY` if it is not declared.
+    const IAST * getPrimaryKey(const ASTStorage & inner_engine)
+    {
+        return inner_engine.primary_key ? inner_engine.primary_key : inner_engine.order_by;
+    }
+
+    /// One `TTL ... GROUP BY` rule per level of `samples_downsampling_periods`, or nothing if the setting is empty.
+    /// A rule groups by the primary key, `(id, bucket)` or `(bucket, id)`, so each row is rewritten on its own.
+    ///
+    /// For example, `2m:20s,1h:1m` and the primary key `(id, bucket)` give two rules, one per level:
+    ///
+    ///   TTL
+    ///       -- 2m:20s
+    ///       toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(120)
+    ///           GROUP BY id, bucket
+    ///           SET
+    ///               samples    = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(samples), 20),
+    ///               histograms = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(histograms), 20),
+    ///               min_time   = min(min_time),
+    ///               max_time   = max(max_time),
+    ///
+    ///       -- 1h:1m
+    ///       toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(3600)
+    ///           GROUP BY id, bucket
+    ///           SET
+    ///               samples    = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(samples), 60),
+    ///               histograms = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(histograms), 60),
+    ///               min_time   = min(min_time),
+    ///               max_time   = max(max_time)
+    ASTs getSamplesDownsamplingTTLRulesFromSettings(const TimeSeriesSettings & settings, const ASTStorage & inner_engine)
+    {
+        const auto periods = TimeSeriesDownsamplingPeriods::parse(settings[TimeSeriesSetting::samples_downsampling_periods].value);
+        if (periods.levels.empty())
+            return {};
+
+        auto set_column = [](std::string_view column_name, ASTPtr expression)
+        {
+            auto result = make_intrusive<ASTAssignment>();
+            result->column_name = String{column_name};
+            result->children.push_back(std::move(expression));
+            return result;
+        };
+
+        auto downsampled = [](std::string_view column_name, UInt64 interval_seconds)
+        {
+            return makeASTFunction("timeSeriesDownsampleSortedArray",
+                makeASTFunction("timeSeriesGroupArray", make_intrusive<ASTIdentifier>(String{column_name})),
+                make_intrusive<ASTLiteral>(interval_seconds));
+        };
+
+        /// `bucket` is the end of a row, so a row expires when all its samples are older than the offset.
+        auto expires_at = [](UInt64 offset_seconds)
+        {
+            auto bucket = makeASTFunction("toDateTime64",
+                make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket),
+                make_intrusive<ASTLiteral>(static_cast<UInt64>(0)),
+                make_intrusive<ASTLiteral>(String{"UTC"}));
+            auto offset = makeASTFunction("toIntervalSecond", make_intrusive<ASTLiteral>(offset_seconds));
+            return makeASTOperator("plus", std::move(bucket), std::move(offset));
+        };
+
+        const bool bucket_first = keyEquals(getPrimaryKey(inner_engine),
+            fmt::format("{}, {}", TimeSeriesColumnNames::Bucket, TimeSeriesColumnNames::ID));
+
+        ASTs rules;
+        for (const auto & level : periods.levels)
+        {
+            auto ttl_element = make_intrusive<ASTTTLElement>();
+            ttl_element->mode = TTLMode::GROUP_BY;
+            ttl_element->setTTL(expires_at(level.offset_seconds));
+
+            ASTs keys;
+            keys.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
+            keys.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket));
+            if (bucket_first)
+                std::swap(keys[0], keys[1]);
+
+            ASTs assignments;
+            assignments.push_back(set_column(TimeSeriesColumnNames::Samples,
+                downsampled(TimeSeriesColumnNames::Samples, level.interval_seconds)));
+            assignments.push_back(set_column(TimeSeriesColumnNames::Histograms,
+                downsampled(TimeSeriesColumnNames::Histograms, level.interval_seconds)));
+            assignments.push_back(set_column(TimeSeriesColumnNames::MinTime,
+                makeASTFunction("min", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MinTime))));
+            assignments.push_back(set_column(TimeSeriesColumnNames::MaxTime,
+                makeASTFunction("max", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MaxTime))));
+
+            ttl_element->setGroupBy(std::move(keys), std::move(assignments));
+            rules.push_back(std::move(ttl_element));
+        }
+        return rules;
+    }
+
+    /// Removes from `ttl_rules` the rules written the same as one of `rules`.
+    void removeTTLRules(ASTs & ttl_rules, const ASTs & rules)
+    {
+        auto is_one_of_rules = [&](const ASTPtr & ttl_rule)
+        {
+            const auto rule_str = ttl_rule->formatWithSecretsOneLine();
+            return std::ranges::any_of(rules, [&](const ASTPtr & rule) { return rule->formatWithSecretsOneLine() == rule_str; });
+        };
+        ttl_rules.erase(std::remove_if(ttl_rules.begin(), ttl_rules.end(), is_one_of_rules), ttl_rules.end());
     }
 
     /// The codec declared by the entry `CODEC <name> (...)` of the column list of an inner table, where `name` is a column
@@ -850,6 +987,10 @@ namespace
         /// The same for the settings of the histograms, which exist from version MIN_WITH_NATIVE_HISTOGRAMS.
         if (new_version < TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS)
             old_settings.removeSetting("native_histogram_bucket_limit");
+
+        /// The same for `samples_downsampling_periods`.
+        if (new_version < TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING)
+            old_settings.removeSetting("samples_downsampling_periods");
 
         /// The default value of `recent_samples_ttl_seconds` is 345600 (4 days), so an absent setting doesn't disable the recent samples table.
         if (const auto * value = get_new_value("recent_samples_ttl_seconds"); value && (SettingFieldUInt64{*value}.value == 0))
@@ -1147,7 +1288,7 @@ namespace
                     if ((column.default_specifier != ColumnDefaultSpecifier::Default) || column.ephemeral_default)
                         return false;
 
-                    auto canonical_default = TimeSeriesIDGenerator::tryGetDefault(type);
+                    auto canonical_default = TimeSeriesID::tryGetDefaultExpression(type);
                     if (canonical_default && same_ast(*default_expression, *canonical_default))
                         return true;
 
@@ -1334,22 +1475,7 @@ namespace
     {
         const bool is_version_0 = (settings[TimeSeriesSetting::version] == 0);
 
-        /// Whether a key consists of the specified columns. A tuple is written as `(a, b)`, or as `tuple(a, b)`
-        /// by some older versions, and a single column is written without a tuple.
-        /// A key with every column reversed, `tuple(a DESC, b DESC)`, is the same key written with the setting
-        /// `force_primary_key_reverse_order`.
-        auto key_equals = [](const IAST * key, std::string_view columns)
-        {
-            if (!key)
-                return false;
-            auto key_str = key->formatWithSecretsOneLine();
-            if ((key_str == columns) || (key_str == fmt::format("({})", columns)) || (key_str == fmt::format("tuple({})", columns)))
-                return true;
-            String reversed_columns = boost::replace_all_copy(String{columns}, ", ", " DESC, ") + " DESC";
-            return (key_str == reversed_columns) || (key_str == fmt::format("tuple({})", reversed_columns));
-        };
-
-        auto sorting_key_equals = [&](std::string_view columns) { return key_equals(inner_engine.order_by, columns); };
+        auto sorting_key_equals = [&](std::string_view columns) { return keyEquals(inner_engine.order_by, columns); };
 
         auto partitioning_equals = [&](std::string_view expression)
         {
@@ -1420,9 +1546,21 @@ namespace
                         const auto & partition_by = settings[TimeSeriesSetting::samples_partition_by].value;
                         String expected_partition_by = partition_by
                             ? partition_by->formatWithSecretsOneLine()
-                            : getDefaultSamplesPartitionKey()->formatWithSecretsOneLine();
+                            : getDefaultSamplesPartitionKey(settings[TimeSeriesSetting::version])->formatWithSecretsOneLine();
                         if (partitioning_equals(expected_partition_by))
                             inner_engine.reset(inner_engine.partition_by);
+
+                        /// The rules and the setting generated for `samples_downsampling_periods`.
+                        if (const auto downsampling_rules = getSamplesDownsamplingTTLRulesFromSettings(settings, inner_engine); !downsampling_rules.empty())
+                        {
+                            if (inner_engine.ttl_table)
+                            {
+                                removeTTLRules(inner_engine.ttl_table->children, downsampling_rules);
+                                if (inner_engine.ttl_table->children.empty())
+                                    inner_engine.reset(inner_engine.ttl_table);
+                            }
+                            expected_inner_settings.emplace("ttl_group_by_only_fully_expired_parts", static_cast<UInt64>(1));
+                        }
                     }
                 }
                 else
@@ -1453,7 +1591,7 @@ namespace
                 /// A table with a row per time bucket has `bucket` as the first column of both keys.
                 const bool bucketed = settings.hasBucketedTags();
                 bool primary_key_is_generated = !inner_engine.primary_key
-                    || key_equals(inner_engine.primary_key, bucketed ? "bucket, metric_name" : "metric_name");
+                    || keyEquals(inner_engine.primary_key, bucketed ? "bucket, metric_name" : "metric_name");
 
                 /// The generated sorting key contains `min_time` and `max_time` if they are stored in the tags table but not aggregated.
                 /// Version 0 tables were also generated with the short key regardless of these settings.
@@ -1485,7 +1623,7 @@ namespace
                     const auto & partition_by = settings[TimeSeriesSetting::tags_partition_by].value;
                     String expected_partition_by = partition_by
                         ? partition_by->formatWithSecretsOneLine()
-                        : getDefaultTagsPartitionKey()->formatWithSecretsOneLine();
+                        : getDefaultTagsPartitionKey(settings[TimeSeriesSetting::version])->formatWithSecretsOneLine();
                     if (partitioning_equals(expected_partition_by))
                         inner_engine.reset(inner_engine.partition_by);
                 }
@@ -1645,7 +1783,7 @@ namespace
                         auto & new_decl = column->as<ASTColumnDeclaration &>();
                         new_decl.default_specifier = ColumnDefaultSpecifier::Default;
                         new_decl.ephemeral_default = false;
-                        new_decl.setDefaultExpression(TimeSeriesIDGenerator::getDefault(resolved_types.id_type, table_id));
+                        new_decl.setDefaultExpression(TimeSeriesID::getDefaultExpression(resolved_types.id_type, table_id));
                         changed = true;
                     }
                 }
@@ -1870,10 +2008,10 @@ namespace
                         new_decl.ephemeral_default = false;
                         if (!time_series_settings[TimeSeriesSetting::id_generator].value)
                         {
-                            /// Function getDefault has changed since the prealpha version,
-                            /// so it can generate different identifiers now.
+                            /// The expression chosen for the type can differ from the one of the prealpha version,
+                            /// so it can generate other identifiers.
                             new_decl.default_specifier = ColumnDefaultSpecifier::Default;
-                            new_decl.setDefaultExpression(TimeSeriesIDGenerator::getDefault(id_type, table_id));
+                            new_decl.setDefaultExpression(TimeSeriesID::getDefaultExpression(id_type, table_id));
                         }
                         else
                         {
@@ -2201,7 +2339,45 @@ namespace
                     else if (bucketed && !has_partition_by())
                     {
                         /// Otherwise a declared partition key is kept; if there is none, the default one (one partition per month) is used.
-                        set_partition_by(getDefaultSamplesPartitionKey());
+                        set_partition_by(getDefaultSamplesPartitionKey(settings[TimeSeriesSetting::version]));
+                    }
+
+                    /// The rules are added to the declared TTL. A declared `GROUP BY` rule would rewrite the same rows, so it is rejected.
+                    /// The rules generated earlier are removed first, because another replica normalizes the definition again.
+                    if (const auto downsampling_rules = getSamplesDownsamplingTTLRulesFromSettings(settings, inner_engine); !downsampling_rules.empty())
+                    {
+                        /// MergeTree requires `GROUP BY` to be a prefix of the primary key, and a group is one row only for the whole key.
+                        const IAST * primary_key = getPrimaryKey(inner_engine);
+                        const String id_first = fmt::format("{}, {}", TimeSeriesColumnNames::ID, TimeSeriesColumnNames::Bucket);
+                        const String bucket_first = fmt::format("{}, {}", TimeSeriesColumnNames::Bucket, TimeSeriesColumnNames::ID);
+                        if (!keyEquals(primary_key, id_first) && !keyEquals(primary_key, bucket_first))
+                            throw Exception(ErrorCodes::INCORRECT_QUERY,
+                                "{}: The primary key of the inner samples table must be `({})` or `({})` "
+                                "with the `samples_downsampling_periods` setting, got `{}`",
+                                table_id.getNameForLogs(), id_first, bucket_first, primary_key ? primary_key->formatWithSecretsOneLine() : "");
+
+                        auto ttl = make_intrusive<ASTExpressionList>();
+                        if (inner_engine.ttl_table)
+                            ttl->children = inner_engine.ttl_table->children;
+                        removeTTLRules(ttl->children, downsampling_rules);
+
+                        for (const auto & rule : ttl->children)
+                        {
+                            const auto * ttl_element = rule->as<ASTTTLElement>();
+                            if (ttl_element && (ttl_element->mode == TTLMode::GROUP_BY))
+                                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                                    "{}: A TTL rule with GROUP BY cannot be declared for the inner samples table "
+                                    "together with the `samples_downsampling_periods` setting",
+                                    table_id.getNameForLogs());
+                        }
+
+                        ttl->children.insert(ttl->children.end(), downsampling_rules.begin(), downsampling_rules.end());
+                        inner_engine.setOrReplace(inner_engine.ttl_table, ttl);
+                        changed = true;
+
+                        /// A part is rewritten once per level, when all its rows have expired, not every `merge_with_ttl_timeout`.
+                        if (!has_engine_setting("ttl_group_by_only_fully_expired_parts"))
+                            set_engine_setting("ttl_group_by_only_fully_expired_parts", 1);
                     }
                     break;
                 }
@@ -2287,7 +2463,7 @@ namespace
                 {
                     /// Otherwise a declared partition key is kept; if there is none, the default one is used. It is one partition per month,
                     /// as for the samples table: the tags of a month can be dropped together with its samples.
-                    set_partition_by(getDefaultTagsPartitionKey());
+                    set_partition_by(getDefaultTagsPartitionKey(settings[TimeSeriesSetting::version]));
                 }
                 break;
             }
@@ -2695,7 +2871,7 @@ namespace
             if (const auto * id_column = external_tags_columns->tryGet(TimeSeriesColumnNames::ID))
                 id_generator = id_column->default_desc.expression;
             if (!id_generator)
-                id_generator = TimeSeriesIDGenerator::getDefault(resolved_types.id_type, table_id);
+                id_generator = TimeSeriesID::getDefaultExpression(resolved_types.id_type, table_id);
 
             auto * id_generator_function = id_generator->as<ASTFunction>();
             if (!id_generator_function)
@@ -2749,7 +2925,8 @@ namespace
                 for (const auto * setting :
                      {&TimeSeriesSetting::id_generator,
                       &TimeSeriesSetting::samples_partition_by,
-                      &TimeSeriesSetting::recent_samples_partition_by})
+                      &TimeSeriesSetting::recent_samples_partition_by,
+                      &TimeSeriesSetting::tags_partition_by})
                     if (const auto & expression = inherited_settings[*setting].value)
                         check_copied_definition(*expression);
             }
