@@ -113,6 +113,21 @@ void collectLambdaBodyAliases(const ASTPtr & ast, NameSet & aliases)
         collectLambdaBodyAliases(child, aliases);
 }
 
+/// The aliases of the values in the body of a lambda, see `collectLambdaBodyAliases`. The aliases of lambdas are left out.
+void collectLambdaBodyValueAliases(const ASTPtr & ast, NameSet & aliases)
+{
+    checkStackSize();
+
+    if (tryGetLambda(ast))
+        return;
+
+    if (auto alias = ast->tryGetAlias(); !alias.empty())
+        aliases.insert(alias);
+
+    for (const auto & child : ast->children)
+        collectLambdaBodyValueAliases(child, aliases);
+}
+
 /// The aliases of the lambdas in the body of a lambda, and the aliases of the short identifiers there with the names
 /// of these identifiers.
 void collectCallableAliasCandidates(
@@ -377,6 +392,7 @@ using SubcolumnExtractions = std::vector<std::pair<ASTPtr, String>>;
 /// this name of a lambda around the replacement (`arrayMap(a -> `a.x`, arr)`), or an alias with this name in its body
 /// (`arrayMap(y -> length(([1] AS a)) + `a.x`, arr)`), is renamed, so it does not capture it.
 /// `callable_names` are the callable names visible at `ast`, see `collectLambdaBodyLambdaAliases`.
+/// `value_names` are the names of the values outside of the lambdas: the columns and the aliases of values in the expression.
 void replaceIdentifierWithSubcolumnExtraction(
     ASTPtr & ast,
     const String & name,
@@ -384,6 +400,7 @@ void replaceIdentifierWithSubcolumnExtraction(
     const String & subcolumn_name,
     const NameSet & lambda_parameters,
     const NameSet & callable_names,
+    const NameSet & value_names,
     const Block & block,
     SubcolumnExtractions & extractions)
 {
@@ -432,8 +449,18 @@ void replaceIdentifierWithSubcolumnExtraction(
             /// The calls `old_name(...)` refer to the alias, if it is a callable alias in the body.
             bool rename_calls = lambda_aliases.contains(old_name);
 
+            /// As a value, the identifier `old_name` refers to a callable alias only if no value has this name:
+            /// a parameter or an alias of a value in this lambda, a name bound around it, or a column.
+            NameSet lambda_value_names;
+            collectLambdaBodyValueAliases(body, lambda_value_names);
+            for (const auto * parameter : lambda_parameters_asts)
+                lambda_value_names.insert((*parameter)->as<ASTIdentifier &>().name());
+            bool rename_identifiers = !rename_calls || lambda_value_names.contains(old_name)
+                || (!lambda_parameters.contains(old_name) && !value_names.contains(old_name));
+
             parameters.erase(old_name);
-            renameLambdaParameterReferences(body, old_name, new_name, sibling_parameters, rename_calls, body_callable_names);
+            renameLambdaParameterReferences(
+                body, old_name, new_name, sibling_parameters, rename_calls, body_callable_names, {}, rename_identifiers);
             for (auto * parameter : lambda_parameters_asts)
                 if ((*parameter)->as<ASTIdentifier &>().name() == old_name)
                     replaceIdentifier(*parameter, {new_name});
@@ -460,12 +487,14 @@ void replaceIdentifierWithSubcolumnExtraction(
         if (lambda_aliases.contains("getSubcolumn"))
             rename_binding("getSubcolumn");
 
-        replaceIdentifierWithSubcolumnExtraction(body, name, column_name, subcolumn_name, parameters, body_callable_names, block, extractions);
+        replaceIdentifierWithSubcolumnExtraction(
+            body, name, column_name, subcolumn_name, parameters, body_callable_names, value_names, block, extractions);
         return;
     }
 
     for (auto & child : ast->children)
-        replaceIdentifierWithSubcolumnExtraction(child, name, column_name, subcolumn_name, lambda_parameters, callable_names, block, extractions);
+        replaceIdentifierWithSubcolumnExtraction(
+            child, name, column_name, subcolumn_name, lambda_parameters, callable_names, value_names, block, extractions);
 }
 
 /// Add all required expressions for missing columns calculation
@@ -528,8 +557,14 @@ void addDefaultRequiredExpressionsRecursively(
 
             NameSet callable_names;
             collectLambdaBodyLambdaAliases(column_default_expr, callable_names);
+            NameSet value_names;
+            collectLambdaBodyValueAliases(column_default_expr, value_names);
+            for (const auto & column : block)
+                value_names.insert(column.name);
+            for (const auto & column : columns)
+                value_names.insert(column.name);
             replaceIdentifierWithSubcolumnExtraction(
-                column_default_expr, name, column_name, subcolumn->getSubcolumnName(), {}, callable_names, block, extractions);
+                column_default_expr, name, column_name, subcolumn->getSubcolumnName(), {}, callable_names, value_names, block, extractions);
             required_columns_names.erase(name);
             required_columns_names.insert(column_name);
         }

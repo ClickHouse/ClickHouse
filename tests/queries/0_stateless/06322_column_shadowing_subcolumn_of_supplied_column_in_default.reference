@@ -28,3 +28,12 @@
 -- a lambda with the alias getSubcolumn in the body of another lambda and a column with the name it is renamed to
 1	85
 2	85
+-- a lambda with the alias getSubcolumn in the body of another lambda and a column getSubcolumn
+1	53
+2	53
+-- a lambda with the alias getSubcolumn in the body of a lambda with the parameter getSubcolumn
+1	48
+-- a lambda with the alias getSubcolumn and an alias getSubcolumn of a value around it
+1	53
+-- a lambda with the alias of the name of the column in the body of another lambda
+1	3
