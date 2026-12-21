@@ -213,19 +213,10 @@ size_t applyStreamsMultiplier(size_t requested_num_streams, Float64 num_streams_
 /// never resolves through the subcolumn index even though the alias expression can produce it.
 std::optional<std::pair<String, String>> tryGetSubcolumnOfAliasColumn(const ColumnsDescription & storage_columns, const String & name)
 {
-    auto resolved = Nested::tryResolveSubcolumn(name, [&](std::string_view parent_name) -> DataTypePtr
-    {
-        const auto * parent = storage_columns.tryGet(String(parent_name));
-        return parent ? parent->type : nullptr;
-    });
-    if (!resolved)
+    auto owner = storage_columns.tryGetSubcolumnOwner(name);
+    if (!owner || !storage_columns.hasAlias(owner->first))
         return {};
-
-    const auto * parent = storage_columns.tryGet(String(resolved->column_name));
-    if (!parent || parent->default_desc.kind != ColumnDefaultKind::Alias)
-        return {};
-
-    return std::pair{String(resolved->column_name), String(resolved->subcolumn_name)};
+    return owner;
 }
 
 bool isSubcolumnOfAliasColumn(const ColumnsDescription & storage_columns, const String & name)
@@ -578,15 +569,9 @@ namespace
 std::vector<std::pair<String, String>> getMergeColumnAndSubcolumnPairs(const String & column_name, const ColumnsDescription & merge_columns)
 {
     std::vector<std::pair<String, String>> pairs;
-    if (auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name); merge_column && merge_column->isSubcolumn())
+    if (auto owner = merge_columns.tryGetSubcolumnOwner(column_name))
     {
-        pairs.emplace_back(merge_column->getNameInStorage(), merge_column->getSubcolumnName());
-        return pairs;
-    }
-
-    if (auto alias_subcolumn = tryGetSubcolumnOfAliasColumn(merge_columns, column_name))
-    {
-        pairs.emplace_back(std::move(*alias_subcolumn));
+        pairs.emplace_back(std::move(*owner));
         return pairs;
     }
 

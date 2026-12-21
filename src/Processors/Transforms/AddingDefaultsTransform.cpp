@@ -149,8 +149,8 @@ static String getColumnOfSubcolumn(const ColumnsDescription & columns, const Blo
     if (columns.has(name) || available_columns.has(name))
         return name;
 
-    if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
-        return column->getNameInStorage();
+    if (auto owner = columns.tryGetSubcolumnOwner(name))
+        return std::move(owner->first);
 
     auto resolved = Nested::tryResolveSubcolumn(name, [&](std::string_view column_name) -> DataTypePtr
     {

@@ -30,19 +30,15 @@ ActionsDAG createSubcolumnsExtractionActions(
         auto column_and_subcolumn_pairs = Nested::getAllColumnAndSubcolumnPairs(required_column);
 
         /// The column that the table gives the subcolumn is the only one to take it from. If it is not available
-        /// (the `INSERT` omitted it), the subcolumn is not extracted from another column that happens to offer
-        /// the same name: its values would not be the values of the subcolumn of the table.
-        /// An `EPHEMERAL` column counts as well: it is an input of the `DEFAULT` and `MATERIALIZED` expressions
-        /// evaluated on `INSERT`. It is in no part, so for the other callers its subcolumn is simply not available.
+        /// (the `INSERT` omitted it, or it is an `ALIAS` column), the subcolumn is not extracted from another
+        /// column that happens to offer the same name: its values would not be the values of the subcolumn of the table.
         String column_name_in_table;
         String subcolumn_name_in_table;
         if (table_columns)
         {
-            auto column_in_table = table_columns->tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndEphemeral, required_column);
-            if (column_in_table && column_in_table->isSubcolumn())
+            if (auto owner = table_columns->tryGetSubcolumnOwner(required_column))
             {
-                column_name_in_table = column_in_table->getNameInStorage();
-                subcolumn_name_in_table = column_in_table->getSubcolumnName();
+                std::tie(column_name_in_table, subcolumn_name_in_table) = std::move(*owner);
                 column_and_subcolumn_pairs.clear();
                 column_and_subcolumn_pairs.emplace_back(column_name_in_table, subcolumn_name_in_table);
             }

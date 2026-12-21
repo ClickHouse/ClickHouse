@@ -690,3 +690,51 @@ FROM t_exists_prefix_nested SETTINGS optimize_functions_to_subcolumns = 0;
 SELECT `t.m.exists_a`.b, mapContains(t.m, 'a.b'), `m.exists_a`.size0, mapContains(m, 'a.size0')
 FROM t_exists_prefix_nested SETTINGS optimize_functions_to_subcolumns = 1;
 DROP TABLE t_exists_prefix_nested;
+
+-- Dotted `ALIAS` subcolumns in `DEFAULT` and `MATERIALIZED` expressions must resolve to the alias, not `m.exists_*`,
+-- both on INSERT (including JSONEachRow `AddingDefaultsTransform`) and on ALTER ADD COLUMN read-time default evaluation.
+DROP TABLE IF EXISTS t_exists_prefix_alias_defaults;
+CREATE TABLE t_exists_prefix_alias_defaults
+(
+    id UInt64,
+    m Map(String, UInt64),
+    `m.exists_a` Array(UInt64) ALIAS [1, 2, 3],
+    `m.exists_j` JSON ALIAS '{"b":42}',
+    d UInt64 DEFAULT `m.exists_a`.size0,
+    v UInt64 MATERIALIZED `m.exists_a`.size0,
+    dj Dynamic DEFAULT `m.exists_j`.b,
+    vj Dynamic MATERIALIZED `m.exists_j`.b
+)
+ENGINE = MergeTree ORDER BY id;
+
+INSERT INTO t_exists_prefix_alias_defaults (id, m) VALUES (1, {}), (2, {'a.size0': 7, 'j.b': 9});
+INSERT INTO t_exists_prefix_alias_defaults FORMAT JSONEachRow {"id": 3, "m": {"a.size0": 7, "j.b": 9}};
+
+SELECT id, d, v, dj, vj, `m.exists_a`.size0, `m.exists_j`.b
+FROM t_exists_prefix_alias_defaults ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+
+SELECT id, d, v, dj, vj, `m.exists_a`.size0, `m.exists_j`.b
+FROM t_exists_prefix_alias_defaults ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+
+-- Read-time default evaluation on an existing part after ALTER ADD COLUMN also resolves the dotted `ALIAS` subcolumn.
+ALTER TABLE t_exists_prefix_alias_defaults ADD COLUMN d_late UInt64 DEFAULT `m.exists_a`.size0;
+ALTER TABLE t_exists_prefix_alias_defaults ADD COLUMN dj_late Dynamic DEFAULT `m.exists_j`.b;
+SELECT id, d_late, dj_late FROM t_exists_prefix_alias_defaults ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+DROP TABLE t_exists_prefix_alias_defaults;
+
+-- Dotted `EPHEMERAL` column subcolumn in `DEFAULT` and `MATERIALIZED` expressions (supplied or omitted on INSERT).
+DROP TABLE IF EXISTS t_exists_prefix_ephemeral;
+CREATE TABLE t_exists_prefix_ephemeral
+(
+    id UInt64,
+    m Map(String, UInt64),
+    `m.exists_a` JSON EPHEMERAL '{"b":42}',
+    d Dynamic DEFAULT `m.exists_a`.b,
+    v Dynamic MATERIALIZED `m.exists_a`.b
+)
+ENGINE = MergeTree ORDER BY id;
+
+INSERT INTO t_exists_prefix_ephemeral (id, m, `m.exists_a`) VALUES (1, {'a.b': 0}, '{"b":77}');
+INSERT INTO t_exists_prefix_ephemeral (id, m) VALUES (2, {'a.b': 0});
+SELECT id, d, v FROM t_exists_prefix_ephemeral ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+DROP TABLE t_exists_prefix_ephemeral;

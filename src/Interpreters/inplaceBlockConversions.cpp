@@ -495,12 +495,13 @@ void addDefaultRequiredExpressionsRecursively(
             if (block.has(name) || columns.has(name))
                 continue;
 
-            /// An `EPHEMERAL` column is an input of a default expression as well.
-            auto subcolumn = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndEphemeral, name);
-            if (!subcolumn || !subcolumn->isSubcolumn())
+            /// `EPHEMERAL` and `ALIAS` columns are inputs of default expressions as well: `tryGetSubcolumnOwner`
+            /// resolves subcolumns across all column kinds (including regular subcolumns of `ALIAS` columns).
+            auto owner = columns.tryGetSubcolumnOwner(name);
+            if (!owner)
                 continue;
 
-            auto column_name = subcolumn->getNameInStorage();
+            const auto & [column_name, subcolumn_name] = *owner;
             if (block.has(column_name))
                 continue;
 
@@ -531,7 +532,7 @@ void addDefaultRequiredExpressionsRecursively(
 
             NameSet callable_names;
             collectLambdaBodyLambdaAliases(column_default_expr, callable_names);
-            replaceIdentifierWithSubcolumnExtraction(column_default_expr, name, column_name, subcolumn->getSubcolumnName(), {}, callable_names);
+            replaceIdentifierWithSubcolumnExtraction(column_default_expr, name, column_name, subcolumn_name, {}, callable_names);
             required_columns_names.erase(name);
             required_columns_names.insert(column_name);
         }
