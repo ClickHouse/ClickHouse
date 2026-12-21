@@ -68,8 +68,8 @@ bool isTryNSuffix(std::string_view suffix)
         && std::all_of(suffix.begin() + 3, suffix.end(), [](unsigned char c) { return std::isdigit(c); });
 }
 
-/// Tries to parse part name format: "<prefix>_<part_name>_<tryN>".
-UnpackedPartSegments unpackPartName(std::string_view data, bool is_detached)
+/// Parse regular part names or names with a detached prefix and optional _tryN suffix.
+UnpackedPartSegments unpackPartName(std::string_view data)
 {
     UnpackedPartSegments unpacked;
 
@@ -85,32 +85,30 @@ UnpackedPartSegments unpackPartName(std::string_view data, bool is_detached)
 
     /// Process suffix first because it can be easily determined.
     const auto suffix = data.substr(last_delimiter + 1);
-    if (suffix.starts_with("try") && (!is_detached || isTryNSuffix(suffix)))
+    if (isTryNSuffix(suffix))
     {
         unpacked.suffix = suffix;
         right = last_delimiter;
         number_of_segments -= 1;
     }
 
-    /// A known detach reason is authoritative in detached mode. Do not fall back to parsing the whole name as a regular part.
-    if (is_detached)
+    /// Known detach reasons take precedence, matching DetachedPartInfo::parseDetachedPartName.
+    /// Do not reinterpret an invalid detached part name as a regular part.
+    for (std::string_view known_prefix : DetachedPartInfo::DETACH_REASONS)
     {
-        for (std::string_view known_prefix : DetachedPartInfo::DETACH_REASONS)
+        if (data.starts_with(known_prefix)
+            && known_prefix.size() < right
+            && data[known_prefix.size()] == '_')
         {
-            if (data.starts_with(known_prefix)
-                && known_prefix.size() < right
-                && data[known_prefix.size()] == '_')
+            const auto part_name = data.substr(known_prefix.size() + 1, right - known_prefix.size() - 1);
+            if (auto info = tryParseMergeTreePartInfo(part_name))
             {
-                const auto part_name = data.substr(known_prefix.size() + 1, right - known_prefix.size() - 1);
-                if (auto info = tryParseMergeTreePartInfo(part_name))
-                {
-                    unpacked.prefix = known_prefix;
-                    unpacked.part_info = std::move(info.value());
-                    return unpacked;
-                }
-
-                throwInvalidPartName(data);
+                unpacked.prefix = known_prefix;
+                unpacked.part_info = std::move(info.value());
+                return unpacked;
             }
+
+            throwInvalidPartName(data);
         }
     }
 
@@ -154,12 +152,12 @@ UnpackedPartSegments unpackPartName(std::string_view data, bool is_detached)
 
 class FunctionMergeTreePartCoverage final : public IFunction
 {
-    static MergeTreePartInfo constructCoveringPart(const ColumnPtr & covering_column, size_t row_number, bool is_detached)
+    static MergeTreePartInfo constructCoveringPart(const ColumnPtr & covering_column, size_t row_number)
     {
         if (isColumnConst(*covering_column))
-            return unpackPartName(covering_column->getDataAt(0), is_detached).part_info;
+            return unpackPartName(covering_column->getDataAt(0)).part_info;
 
-        return unpackPartName(covering_column->getDataAt(row_number), is_detached).part_info;
+        return unpackPartName(covering_column->getDataAt(row_number)).part_info;
     }
 
 public:
@@ -171,26 +169,23 @@ public:
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForSparseColumns() const override { return false; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
-    [[nodiscard]] bool isVariadic() const override { return true; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
-    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {2}; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
 
     [[nodiscard]] String getSignatureString() const override
     {
         return "(StringOrFixedString | LowCardinality(StringOrFixedString), "
-               "StringOrFixedString | LowCardinality(StringOrFixedString), [const Bool]) -> UInt8";
+               "StringOrFixedString | LowCardinality(StringOrFixedString)) -> UInt8";
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         auto result_column = ColumnUInt8::create();
         const ColumnPtr & input_column = arguments.front().column;
-        const bool is_detached = arguments.size() == 2 || arguments[2].column->getBool(0);
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            const auto part_info = unpackPartName(input_column->getDataAt(i), is_detached).part_info;
-            const auto covering_part = constructCoveringPart(arguments[1].column, i, is_detached);
+            const auto part_info = unpackPartName(input_column->getDataAt(i)).part_info;
+            const auto covering_part = constructCoveringPart(arguments[1].column, i);
             result_column->insertValue(covering_part.contains(part_info));
         }
 
@@ -209,14 +204,12 @@ public:
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForSparseColumns() const override { return false; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
-    [[nodiscard]] bool isVariadic() const override { return true; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
-    [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
 
     [[nodiscard]] String getSignatureString() const override
     {
         return
-            "(StringOrFixedString | LowCardinality(StringOrFixedString), [const Bool]) -> "
+            "(StringOrFixedString | LowCardinality(StringOrFixedString)) -> "
             "Tuple(partition_id String, prefix String, suffix String, "
             "min_block Int64, max_block Int64, level Int64, mutation Int64)";
     }
@@ -224,7 +217,6 @@ public:
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const ColumnPtr & input_column = arguments[0].column;
-        const bool is_detached = arguments.size() == 1 || arguments[1].column->getBool(0);
 
         auto partition_column = ColumnString::create();
         auto prefix_column = ColumnString::create();
@@ -236,7 +228,7 @@ public:
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            const auto [part_info, prefix, suffix] = unpackPartName(input_column->getDataAt(i), is_detached);
+            const auto [part_info, prefix, suffix] = unpackPartName(input_column->getDataAt(i));
 
             partition_column->insertData(part_info.getPartitionId().data(), part_info.getPartitionId().size());
             prefix_column->insertData(prefix.data(), prefix.size());
@@ -265,15 +257,12 @@ REGISTER_FUNCTION(MergeTreePartInfoTools)
 {
     FunctionDocumentation::Description description_coverage = R"(
 Function which checks if the part of the first argument is covered by the part of the second argument.
+Known detached prefixes are recognized first, and only numeric `_tryN` suffixes are accepted.
     )";
-    FunctionDocumentation::Syntax syntax_coverage = "isMergeTreePartCoveredBy(nested_part, covering_part[, is_detached])";
+    FunctionDocumentation::Syntax syntax_coverage = "isMergeTreePartCoveredBy(nested_part, covering_part)";
     FunctionDocumentation::Arguments arguments_coverage = {
         {"nested_part", "Name of expected nested part.", {"String"}},
-        {"covering_part", "Name of expected covering part.", {"String"}},
-        {"is_detached",
-         "If true (default), prefer known detached prefixes for both names. "
-         "Pass false to prefer regular part names. Both names must use the same naming convention.",
-         {"const Bool"}}
+        {"covering_part", "Name of expected covering part.", {"String"}}
     };
     FunctionDocumentation::ReturnedValue returned_value_coverage = {"Returns `1` if it covers, `0` otherwise.", {"UInt8"}};
     FunctionDocumentation::Examples examples_coverage = {
@@ -298,13 +287,11 @@ SELECT isMergeTreePartCoveredBy(rhs, lhs), isMergeTreePartCoveredBy(lhs, rhs);
 
     FunctionDocumentation::Description description_info = R"(
 Function that helps to cut the useful values out of the `MergeTree` part name.
+Known detached prefixes are recognized first, and only numeric `_tryN` suffixes are accepted.
     )";
-    FunctionDocumentation::Syntax syntax_info = "mergeTreePartInfo(part_name[, is_detached])";
+    FunctionDocumentation::Syntax syntax_info = "mergeTreePartInfo(part_name)";
     FunctionDocumentation::Arguments arguments_info = {
-        {"part_name", "Name of part to unpack.", {"String"}},
-        {"is_detached",
-         "If true (default), prefer known detached prefixes. Pass false to prefer regular part names.",
-         {"const Bool"}}
+        {"part_name", "Name of part to unpack.", {"String"}}
     };
     FunctionDocumentation::ReturnedValue returned_value_info = {
         "Returns a Tuple with subcolumns: `partition_id`, `prefix`, `suffix`, "

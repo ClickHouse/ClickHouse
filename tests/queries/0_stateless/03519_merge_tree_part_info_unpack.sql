@@ -8,37 +8,36 @@ SELECT info.partition_id, info.prefix, info.suffix, info.min_block, info.max_blo
 WITH mergeTreePartInfo('all_12_25_7_4_try100') AS info
 SELECT info.partition_id, info.prefix, info.suffix, info.min_block, info.max_block, info.level, info.mutation;
 
+WITH mergeTreePartInfo('all_1_1_0_try0') AS info
+SELECT info.partition_id, info.prefix, info.suffix, info.min_block, info.max_block, info.level, info.mutation;
+
 WITH mergeTreePartInfo('broken-on-start_all_12_25_7_4') AS info
 SELECT info.partition_id, info.prefix, info.suffix, info.min_block, info.max_block, info.level, info.mutation;
 
-WITH mergeTreePartInfo('broken-on-start_1_2_3_0', true) AS info
+WITH mergeTreePartInfo('broken-on-start_1_2_3_0') AS info
 SELECT info.partition_id, info.prefix, info.suffix, info.min_block, info.max_block, info.level, info.mutation;
 
-WITH mergeTreePartInfo('broken-on-start_1_2_3_0_try100', true) AS info
+WITH mergeTreePartInfo('broken-on-start_1_2_3_0_try100') AS info
 SELECT info.partition_id, info.prefix, info.suffix, info.min_block, info.max_block, info.level, info.mutation;
 
 WITH mergeTreePartInfo('broken_2025_3000_3000_0') AS info
 SELECT info.partition_id, info.prefix, info.suffix, info.min_block, info.max_block, info.level, info.mutation;
 
-WITH mergeTreePartInfo('broken_2025_3000_3000_0', true) AS info
-SELECT info.partition_id, info.prefix, info.suffix, info.min_block, info.max_block, info.level, info.mutation;
+SELECT mergeTreePartInfo('broken_1_2_1_0'); -- { serverError 36 }
 
 SELECT mergeTreePartInfo('broken_1_2_1_0'); -- { serverError 36 }
 
-SELECT mergeTreePartInfo('broken_1_2_1_0', true); -- { serverError 36 }
+SELECT mergeTreePartInfo('broken_1_2_3'); -- { serverError 36 }
 
-SELECT mergeTreePartInfo('broken_1_2_3', true); -- { serverError 36 }
+SELECT mergeTreePartInfo('broken_1_2_3_try1'); -- { serverError 36 }
 
-SELECT mergeTreePartInfo('broken_1_2_3_try1', true); -- { serverError 36 }
+SELECT mergeTreePartInfo('all_1_1_0_try'); -- { serverError 36 }
 
-SELECT mergeTreePartInfo('all_1_1_0_try', true); -- { serverError 36 }
-
-SELECT mergeTreePartInfo('broken-on-start_1_2_3_0_tryfoo', true); -- { serverError 36 }
+SELECT mergeTreePartInfo('broken-on-start_1_2_3_0_tryfoo'); -- { serverError 36 }
+SELECT mergeTreePartInfo('all_1_1_0_tryfoo'); -- { serverError 36 }
+SELECT mergeTreePartInfo('broken-on-start_1_2_3_0_try'); -- { serverError 36 }
 
 WITH mergeTreePartInfo('broken_1_2_3_4') AS info
-SELECT info.partition_id, info.prefix, info.suffix, info.min_block, info.max_block, info.level, info.mutation;
-
-WITH mergeTreePartInfo('broken_1_2_3_4', false) AS info
 SELECT info.partition_id, info.prefix, info.suffix, info.min_block, info.max_block, info.level, info.mutation;
 
 CREATE TABLE mt(key UInt64, value String)
