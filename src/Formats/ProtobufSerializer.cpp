@@ -53,7 +53,7 @@
 #    include <flat_map>
 #    include <flat_set>
 #    include <boost/numeric/conversion/cast.hpp>
-#    include <boost/range/algorithm.hpp>
+#    include <algorithm>
 #    include <iterator>
 #    include <memory>
 #    include <fmt/ranges.h>
@@ -3670,7 +3670,7 @@ namespace
             missing_column_indices.reserve(column_names.size() - used_column_indices.size());
             auto used_column_indices_sorted = std::move(used_column_indices);
             ::sort(used_column_indices_sorted.begin(), used_column_indices_sorted.end());
-            boost::range::set_difference(collections::range(column_names.size()), used_column_indices_sorted,
+            std::ranges::set_difference(collections::range(column_names.size()), used_column_indices_sorted,
                                          std::back_inserter(missing_column_indices));
 
             if (!with_envelope)

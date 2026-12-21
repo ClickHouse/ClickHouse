@@ -16,14 +16,11 @@
 #include <base/scope_guard.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
-#include <Parsers/parseIdentifierOrStringLiteral.h>
 #include <Poco/UUIDGenerator.h>
 #include <Poco/Logger.h>
 #include <base/FnTraits.h>
 #include <base/range.h>
-#include <boost/range/adaptor/map.hpp>
-#include <boost/range/adaptor/reversed.hpp>
-#include <boost/range/algorithm/copy.hpp>
+#include <ranges>
 
 
 namespace DB
@@ -1007,7 +1004,7 @@ void IAccessStorage::clearConflictsInEntitiesList(std::vector<std::pair<UUID, Ac
     }
 
     /// Remove conflicting entities.
-    for (size_t pos : positions_to_remove | boost::adaptors::reversed) /// Must remove in reversive order.
+    for (size_t pos : positions_to_remove | std::views::reverse) /// Must remove in reversive order.
         entities.erase(entities.begin() + pos);
 }
 
@@ -1093,11 +1090,6 @@ void IAccessStorage::throwBackupNotAllowed() const
 void IAccessStorage::throwRestoreNotAllowed() const
 {
     throw Exception(ErrorCodes::ACCESS_STORAGE_DOESNT_ALLOW_BACKUP, "Restore of access entities is not allowed in {}", getStorageName());
-}
-
-bool parseAccessStorageName(IParser::Pos & pos, Expected & expected, String & storage_name)
-{
-    return parseIdentifierOrStringLiteral(pos, expected, storage_name);
 }
 
 }

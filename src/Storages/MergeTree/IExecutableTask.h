@@ -4,7 +4,7 @@
 #include <functional>
 
 #include <base/noncopyable.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Common/Priority.h>
 
 namespace DB

@@ -3,8 +3,8 @@
 #include <mutex>
 #include <unordered_set>
 #include <base/chrono_io.h>
-#include <boost/range/adaptor/map.hpp>
-#include <boost/range/algorithm/copy.hpp>
+#include <ranges>
+#include <algorithm>
 #include <Common/Config/AbstractConfigurationComparison.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
@@ -223,7 +223,7 @@ private:
             if (only_repository_name && (repository->getName() != *only_repository_name))
                 continue;
 
-            for (auto & file_info : repository_info.files | boost::adaptors::map_values)
+            for (auto & file_info : repository_info.files | std::views::values)
                 file_info.in_use = false;
 
             Strings existing_paths;
@@ -233,7 +233,7 @@ private:
                     existing_paths.push_back(*only_path);
             }
             else
-                boost::copy(repository->getAllLoadablesDefinitionNames(), std::back_inserter(existing_paths));
+                std::ranges::copy(repository->getAllLoadablesDefinitionNames(), std::back_inserter(existing_paths));
 
             for (const auto & path : existing_paths)
             {
@@ -1753,7 +1753,7 @@ template <typename ReturnType, typename>
 ReturnType ExternalLoader::reloadAllTriedToLoad() const
 {
     std::unordered_set<String> names;
-    boost::range::copy(getAllTriedToLoadNames(), std::inserter(names, names.end()));
+    std::ranges::copy(getAllTriedToLoadNames(), std::inserter(names, names.end()));
     return loadOrReload<ReturnType>([&names](const String & name) { return names.contains(name); });
 }
 

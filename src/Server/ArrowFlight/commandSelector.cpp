@@ -13,8 +13,8 @@
 #include <Formats/FormatFactory.h>
 #include <Processors/Formats/Impl/ArrowIPC/FlatBuffersCommon.h>
 
-#include <boost/range/adaptor/transformed.hpp>
 #include <fmt/ranges.h>
+#include <ranges>
 
 #include <arrow/flight/sql/FlightSql.pb.h>
 
@@ -509,6 +509,7 @@ static SQLSet commandGetPrimaryKeys(const arrow::flight::protocol::sql::CommandG
     {"RemoteSecure", "REMOTE TABLE"},
     {"S3", "REMOTE TABLE"},
     {"S3Queue", "REMOTE TABLE"},
+    {"SFTP", "REMOTE TABLE"},
     {"URL", "REMOTE TABLE"},
     {"YTsaurus", "REMOTE TABLE"},
 
@@ -599,7 +600,7 @@ static SQLSet commandGetTables(const arrow::flight::protocol::sql::CommandGetTab
                 "table_type IN [{}]",
                 fmt::join(
                     command.table_types()
-                        | boost::adaptors::transformed([](const auto & table_type) { return quoteString(table_type); }),
+                        | std::views::transform([](const auto & table_type) { return quoteString(table_type); }),
                     ", "))
         );
     }
