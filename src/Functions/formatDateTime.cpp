@@ -650,7 +650,8 @@ public:
         return total_bytes;
     }
 
-    size_t mysqlTimezoneOffset(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    /// Shared by MySQL %z and Joda Z / ZZ.
+    static size_t writeTimezoneOffset(char * dest, Time source, const DateLUTImpl & timezone, bool with_colon)
     {
         auto offset = TimezoneOffsetImpl::execute(source, timezone);
         if (offset < 0)
@@ -664,14 +665,31 @@ public:
         }
 
         writeNumber2(dest + 1, offset / 3600);
+        if (with_colon)
+        {
+            dest[3] = ':';
+            writeNumber2(dest + 4, offset % 3600 / 60);
+            return 6;
+        }
+
         writeNumber2(dest + 3, offset % 3600 / 60);
         return 5;
+    }
+
+    size_t mysqlTimezoneOffset(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        return writeTimezoneOffset(dest, source, timezone, false);
     }
 
     size_t mysqlQuarter(char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
     {
         *dest = '0' + ToQuarterImpl::execute(source, timezone);
         return 1;
+    }
+
+    static size_t jodaTimezoneOffset(size_t repetitions, char * dest, Time source, UInt64, UInt32, const DateLUTImpl & timezone)
+    {
+        return writeTimezoneOffset(dest, source, timezone, repetitions == 2);
     }
 
     template <typename Literal>
@@ -843,11 +861,8 @@ public:
         return min_represent_digits;
     }
 
-    static size_t jodaTimezone(size_t min_represent_digits, char * dest, Time /*source*/, UInt64, UInt32, const DateLUTImpl & timezone)
+    static size_t jodaTimezone(size_t, char * dest, Time /*source*/, UInt64, UInt32, const DateLUTImpl & timezone)
     {
-        if (min_represent_digits <= 3)
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Short name time zone is not yet supported");
-
         auto str = timezone.getTimeZone();
         if (str.size() > MAX_JODA_TIMEZONE_NAME_LENGTH)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Time zone name is longer than the maximum supported length of {} bytes", MAX_JODA_TIMEZONE_NAME_LENGTH);
@@ -2152,7 +2167,21 @@ public:
                         break;
                     }
                     case 'Z':
-                        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "format is not supported for TIMEZONE_OFFSET_ID");
+                    {
+                        Instruction<T> instruction;
+                        if (repetitions >= 3)
+                        {
+                            instruction.setJodaFunc(std::bind_front(&Instruction<T>::jodaTimezone, repetitions));
+                            reserve_size += MAX_JODA_TIMEZONE_NAME_LENGTH;
+                        }
+                        else
+                        {
+                            instruction.setJodaFunc(std::bind_front(&Instruction<T>::jodaTimezoneOffset, repetitions));
+                            reserve_size += repetitions == 2 ? 6 : 5;
+                        }
+                        instructions.push_back(std::move(instruction));
+                        break;
+                    }
                     default:
                     {
                         if (isalpha(*cur_token))
@@ -2393,7 +2422,7 @@ Using replacement fields, you can define a pattern for the resulting string.
 | s | second of minute | number | 55 |
 | S | fraction of second | number | 978 |
 | z | time zone | text | Eastern Standard Time; EST |
-| Z | time zone offset | zone | -0800; -0812 |
+| Z | time zone offset or ID: Z = +HHMM, ZZ = +HH:MM, ZZZ or more = zone ID | zone | -0800; -08:00; America/Los_Angeles |
 | ' | escape for text | delimiter | |
 | '' | single quote | literal | ' |
     )";
