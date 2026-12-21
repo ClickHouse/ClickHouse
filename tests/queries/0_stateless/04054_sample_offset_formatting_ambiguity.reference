@@ -11,3 +11,35 @@ SelectWithUnionQuery (children 1)
    Literal UInt64_10
 FROM system.one\nSAMPLE 5 / 10\nSELECT 1\nOFFSET 10
 SELECT 1\nFROM system.one\nSAMPLE 5 / 10 OFFSET 10
+insert	INSERT INTO t (a) FROM system.one\nSAMPLE 5 / 10\nSELECT 1\nOFFSET 10	1
+insert from-first	INSERT INTO t FROM system.one\nSAMPLE 5 / 10\nSELECT 1\nOFFSET 10	1
+union operand	INSERT INTO t SELECT 1\nUNION ALL\nFROM system.one\nSAMPLE 5 / 10\nSELECT 1\nOFFSET 10	1
+except operand	INSERT INTO t (\n    FROM system.one\n    SAMPLE 5 / 10\n    SELECT 1\n    OFFSET 10\n)\nEXCEPT\n(\n    SELECT 2\n)	1
+with	INSERT INTO t WITH\n    1 AS y\nFROM system.one\nSAMPLE 5 / 10\nSELECT y\nOFFSET 10	1
+select settings	INSERT INTO t\nSETTINGS max_threads = 1\nFROM system.one\nSAMPLE 5 / 10\nSELECT 1\nOFFSET 10\nSETTINGS max_threads = 1	1
+comma join	FROM system.one AS a, system.one AS b\nSAMPLE 5 / 10\nSELECT 1\nOFFSET 10	1
+cross join	FROM system.one AS a\nCROSS JOIN system.one AS b\nSAMPLE 5 / 10\nSELECT 1\nOFFSET 10	1
+view comma join	CREATE VIEW v\nAS FROM system.one AS a, system.one AS b\nSAMPLE 5 / 10\nSELECT 1\nOFFSET 10	1
+infile table	INSERT INTO t FROM infile\nSAMPLE 5 / 10\nSELECT 1\nOFFSET 10	1
+infile select	INSERT INTO t SELECT 1\nFROM infile
+insert where	INSERT INTO t SELECT 1\nFROM system.one\nSAMPLE 5 / 10\nWHERE 1\nOFFSET 10	1
+insert sample offset	INSERT INTO t SELECT 1\nFROM system.one\nSAMPLE 5 / 10 OFFSET 5 / 10\nOFFSET 10	1
+where	SELECT 1\nFROM system.one\nSAMPLE 5 / 10\nWHERE 1\nOFFSET 10	1
+sep on	1	1
+sep using	1	1
+sep first table	1	1
+sep array join	1	1
+sep stream	1	1
+sep aliases	1	1
+sep prewhere	1	1
+sep group by	1	1
+sep group by all	1	1
+sep with totals	1	1
+sep with rollup	1	1
+sep with cube	1	1
+sep having	1	1
+sep window	1	1
+sep qualify	1	1
+sep order by	1	1
+sep shuffle	1	1
+sep limit	1	1
