@@ -7924,25 +7924,40 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
             if (!key_changed && !where_changed)
                 continue;
 
-            /// The description built again from the same definition and columns can differ too (a scalar subquery, `now`),
-            /// and such a difference does not come from the ALTER.
-            const auto rebuilt = ProjectionDescription::getProjectionFromAST(
-                old_projection.definition_ast, old_metadata.columns, &old_metadata.partition_key, apply_context);
+            /// A scalar subquery or `now` takes its current value at every build, so both definitions are built again here, the
+            /// old one before and after the new one: when those two builds differ, a change made by the ALTER cannot be told.
+            const auto build = [&](const ProjectionDescription & projection, const StorageInMemoryMetadata & metadata)
+            {
+                return ProjectionDescription::getProjectionFromAST(
+                    projection.definition_ast, metadata.columns, &metadata.partition_key, apply_context);
+            };
+            const auto where_hash = [](const ProjectionDescription & projection)
+            {
+                return projection.where_clause_ast ? projection.where_clause_ast->getTreeHash(/*ignore_aliases=*/ true) : IASTHash{};
+            };
+            const auto rebuilt_old = build(old_projection, old_metadata);
+            const auto rebuilt_new = build(new_projection, new_metadata);
+            const auto rebuilt_old_again = build(old_projection, old_metadata);
+            const auto & rebuilt_old_key = rebuilt_old.metadata->getSortingKey();
+            const auto & rebuilt_new_key = rebuilt_new.metadata->getSortingKey();
+            if (rebuilt_old_key.column_names != rebuilt_old_again.metadata->getSortingKey().column_names
+                || where_hash(rebuilt_old) != where_hash(rebuilt_old_again))
+                continue;
 
-            if (key_changed && rebuilt.metadata->getSortingKey().column_names == old_key.column_names)
+            if (rebuilt_old_key.column_names != rebuilt_new_key.column_names)
                 throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                     "Cannot ALTER table {}: it changes the sorting key of projection {} from ({}) to ({}), "
                     "while the existing parts of the projection are sorted by the old key. Drop the projection first",
                     getStorageID().getNameForLogs(), backQuoteIfNeed(old_projection.name),
-                    old_key.expression_list_ast->formatForErrorMessage(), new_key.expression_list_ast->formatForErrorMessage());
+                    rebuilt_old_key.expression_list_ast->formatForErrorMessage(),
+                    rebuilt_new_key.expression_list_ast->formatForErrorMessage());
 
-            if (where_changed && rebuilt.where_clause_ast
-                && rebuilt.where_clause_ast->getTreeHash(/*ignore_aliases=*/ true) == old_where->getTreeHash(/*ignore_aliases=*/ true))
+            if (rebuilt_old.where_clause_ast && rebuilt_new.where_clause_ast && where_hash(rebuilt_old) != where_hash(rebuilt_new))
                 throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                     "Cannot ALTER table {}: it changes the WHERE of projection {} from ({}) to ({}), "
                     "while the existing parts of the projection hold only the rows of the old WHERE. Drop the projection first",
                     getStorageID().getNameForLogs(), backQuoteIfNeed(old_projection.name),
-                    old_where->formatForErrorMessage(), new_where->formatForErrorMessage());
+                    rebuilt_old.where_clause_ast->formatForErrorMessage(), rebuilt_new.where_clause_ast->formatForErrorMessage());
         }
     }
 

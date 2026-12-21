@@ -133,8 +133,22 @@ CREATE TABLE t_projection_scalar_alias (a UInt64, b UInt64, d UInt64, c UInt64 A
 ENGINE = MergeTree ORDER BY tuple();
 ALTER TABLE t_projection_scalar_alias MODIFY COLUMN c UInt64 ALIAS d; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 
+-- And after the scalar subquery has changed its value, in the WHERE and in another element of the sorting key.
+DROP TABLE IF EXISTS t_projection_scalar_alias_key;
+CREATE TABLE t_projection_scalar_alias_key (a UInt64, b UInt64, d UInt64, c UInt64 ALIAS b,
+    PROJECTION p (SELECT a, b, d ORDER BY (c, a + (SELECT max(k) FROM t_projection_scalar_source))))
+ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_projection_scalar_alias_key (a, b, d) SELECT number, number % 100, number FROM numbers(1000);
+TRUNCATE TABLE t_projection_scalar_source;
+INSERT INTO t_projection_scalar_source VALUES (3);
+ALTER TABLE t_projection_scalar_alias MODIFY COLUMN c UInt64 ALIAS d; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_scalar_alias_key MODIFY COLUMN c UInt64 ALIAS d; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_scalar_alias_key ADD COLUMN z UInt64;
+SELECT count() FROM t_projection_scalar_alias_key WHERE c = 5 SETTINGS optimize_use_projections = 1;
+
 DROP TABLE t_projection_scalar_where;
 DROP TABLE t_projection_scalar_key;
 DROP TABLE t_projection_scalar_alias;
+DROP TABLE t_projection_scalar_alias_key;
 DROP TABLE t_projection_now_where;
 DROP TABLE t_projection_scalar_source;
