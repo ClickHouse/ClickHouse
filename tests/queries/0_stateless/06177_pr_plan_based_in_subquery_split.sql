@@ -7,8 +7,8 @@ DROP TABLE IF EXISTS t_in;
 DROP TABLE IF EXISTS t_in2;
 DROP VIEW IF EXISTS v_in;
 
-CREATE TABLE t_in (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1024;
-CREATE TABLE t_in2 (k UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1024;
+CREATE TABLE t_in (k UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1024;
+CREATE TABLE t_in2 (k UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1024;
 INSERT INTO t_in SELECT number FROM numbers(100000);
 INSERT INTO t_in2 SELECT number FROM numbers(100000);
 CREATE VIEW v_in AS SELECT k FROM t_in WHERE k IN (SELECT k FROM t_in2 WHERE k % 7 = 0);
@@ -74,20 +74,20 @@ SETTINGS parallel_replicas_local_plan = 0;
 SELECT k FROM (SELECT k FROM t_in WHERE k IN (SELECT k FROM t_in2 WHERE k % 7 = 0)) ORDER BY k DESC LIMIT 3 SETTINGS parallel_replicas_local_plan = 0;
 
 -- The set of a subquery that returns no rows is not built: it is not taken to the plan fragment, so the plan has no step that
--- creates it. Without `use_index_for_in_with_subqueries = 0`, the index analysis builds it anyway.
+-- creates it.
 SELECT 'limit 0 on the broadcast side';
 SELECT countIf(explain LIKE '%CreatingSet%')
 FROM (EXPLAIN description = 0 SELECT count(), sum(b.k) FROM t_in AS a
     ALL LEFT JOIN (SELECT k FROM t_in2 WHERE k IN (SELECT k FROM t_in2 WHERE k < 10) LIMIT 0) AS b USING k
-    SETTINGS use_index_for_in_with_subqueries = 0, parallel_replicas_local_plan = 0);
+    SETTINGS parallel_replicas_local_plan = 0);
 SELECT count(), sum(b.k) FROM t_in AS a
 ALL LEFT JOIN (SELECT k FROM t_in2 WHERE k IN (SELECT k FROM t_in2 WHERE k < 10) LIMIT 0) AS b USING k
-SETTINGS use_index_for_in_with_subqueries = 0, parallel_replicas_local_plan = 0;
+SETTINGS parallel_replicas_local_plan = 0;
 
 -- The sets of a subquery read a materialized CTE, which is materialized before them.
 WITH c AS MATERIALIZED (SELECT number AS k FROM numbers(10))
 SELECT 'materialized CTE in the sets', count() FROM (SELECT k FROM t_in WHERE k IN (SELECT k FROM c WHERE k < 3) OR k IN (SELECT k FROM c WHERE k > 8))
-SETTINGS enable_materialized_cte = 1, use_index_for_in_with_subqueries = 0, parallel_replicas_local_plan = 0;
+SETTINGS enable_materialized_cte = 1, parallel_replicas_local_plan = 0;
 
 WITH c AS MATERIALIZED (SELECT number AS k FROM numbers(1000))
 SELECT 'materialized CTE in the outer query', count(), sum(k) FROM (SELECT k FROM t_in WHERE k IN (SELECT k FROM t_in2 WHERE k % 7 = 0))
