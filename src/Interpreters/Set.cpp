@@ -751,7 +751,7 @@ std::shared_ptr<const Columns> Set::getSortedSetElements() const
     return sorted;
 }
 
-ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, ColumnPtr & non_member_rows) const
+ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, ColumnPtr & non_member_rows, bool compare_nulls) const
 {
     /// The constant columns to the left of `IN` are not supported directly, so they are materialized. The key
     /// types have no top-level `LowCardinality`, see `setHeader`, and without it the NULLs of a
@@ -815,6 +815,8 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
                 result = ColumnNullable::create(values, null_map);
             else
                 result = makeNullable(values);
+            if (!compare_nulls)
+                non_member_rows = mergeNullMaps(std::move(non_member_rows), null_map);
         }
         else
         {
@@ -827,7 +829,7 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
     return result;
 }
 
-ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) const
+ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative, bool compare_nulls) const
 {
     size_t num_key_columns = columns.size();
 
@@ -864,7 +866,7 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) co
     ColumnPtr non_member_rows;
     for (size_t i = 0; i < num_key_columns; ++i)
     {
-        materialized_columns.emplace_back(castToKeyType(columns.at(i), i, non_member_rows));
+        materialized_columns.emplace_back(castToKeyType(columns.at(i), i, non_member_rows, compare_nulls));
         key_columns.emplace_back(materialized_columns.back().get());
     }
 
