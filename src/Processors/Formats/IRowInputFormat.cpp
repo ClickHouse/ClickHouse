@@ -3,13 +3,7 @@
 #include <IO/WithFileSize.h>
 #include <IO/WriteHelpers.h> // toString
 #include <Processors/Formats/IRowInputFormat.h>
-#include <Formats/ParseError.h>
-#include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
-#include <memory>
-#include <optional>
-
-#include <limits>
 
 
 namespace DB
@@ -18,7 +12,26 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
+    extern const int CANNOT_PARSE_INPUT_ASSERTION_FAILED;
+    extern const int CANNOT_PARSE_QUOTED_STRING;
+    extern const int CANNOT_PARSE_DATE;
+    extern const int CANNOT_PARSE_DATETIME;
+    extern const int CANNOT_PARSE_NUMBER;
+    extern const int CANNOT_PARSE_BOOL;
+    extern const int CANNOT_PARSE_UUID;
+    extern const int CANNOT_READ_ARRAY_FROM_TEXT;
+    extern const int CANNOT_READ_MAP_FROM_TEXT;
+    extern const int CANNOT_READ_ALL_DATA;
+    extern const int TOO_LARGE_STRING_SIZE;
     extern const int INCORRECT_NUMBER_OF_COLUMNS;
+    extern const int ARGUMENT_OUT_OF_BOUND;
+    extern const int INCORRECT_DATA;
+    extern const int CANNOT_PARSE_DOMAIN_VALUE_FROM_STRING;
+    extern const int CANNOT_PARSE_IPV4;
+    extern const int CANNOT_PARSE_IPV6;
+    extern const int UNKNOWN_ELEMENT_OF_ENUM;
+    extern const int CANNOT_PARSE_ESCAPE_SEQUENCE;
+    extern const int UNEXPECTED_DATA_AFTER_PARSED_VALUE;
     extern const int SOCKET_TIMEOUT;
     extern const int NETWORK_ERROR;
     extern const int CANNOT_READ_FROM_SOCKET;
@@ -27,7 +40,30 @@ namespace ErrorCodes
 }
 
 
-static bool isConnectionError(int code)
+bool isParseError(int code)
+{
+    return code == ErrorCodes::CANNOT_PARSE_INPUT_ASSERTION_FAILED
+        || code == ErrorCodes::CANNOT_PARSE_QUOTED_STRING
+        || code == ErrorCodes::CANNOT_PARSE_DATE
+        || code == ErrorCodes::CANNOT_PARSE_DATETIME
+        || code == ErrorCodes::CANNOT_PARSE_NUMBER
+        || code == ErrorCodes::CANNOT_PARSE_UUID
+        || code == ErrorCodes::CANNOT_PARSE_BOOL
+        || code == ErrorCodes::CANNOT_READ_ARRAY_FROM_TEXT
+        || code == ErrorCodes::CANNOT_READ_MAP_FROM_TEXT
+        || code == ErrorCodes::CANNOT_READ_ALL_DATA
+        || code == ErrorCodes::TOO_LARGE_STRING_SIZE
+        || code == ErrorCodes::ARGUMENT_OUT_OF_BOUND       /// For Decimals
+        || code == ErrorCodes::INCORRECT_DATA              /// For some ReadHelpers
+        || code == ErrorCodes::CANNOT_PARSE_DOMAIN_VALUE_FROM_STRING
+        || code == ErrorCodes::CANNOT_PARSE_IPV4
+        || code == ErrorCodes::CANNOT_PARSE_IPV6
+        || code == ErrorCodes::UNKNOWN_ELEMENT_OF_ENUM
+        || code == ErrorCodes::CANNOT_PARSE_ESCAPE_SEQUENCE
+        || code == ErrorCodes::UNEXPECTED_DATA_AFTER_PARSED_VALUE;
+}
+
+bool isConnectionError(int code)
 {
     return code == ErrorCodes::SOCKET_TIMEOUT || code == ErrorCodes::NETWORK_ERROR || code == ErrorCodes::CANNOT_READ_FROM_SOCKET
         || code == ErrorCodes::CANNOT_WRITE_TO_SOCKET || code == ErrorCodes::UNEXPECTED_END_OF_FILE;
@@ -65,61 +101,16 @@ void IRowInputFormat::logError()
     errors_logger->logError(InputFormatErrorsLogger::ErrorEntry{now_time, total_rows, diagnostic, raw_data});
 }
 
-/// It is not a part of `read`, so that the loop over the rows is the same as without the batches for the formats that have none.
-NO_INLINE IRowInputFormat::BatchOfBlock IRowInputFormat::readBatchOfBlock(MutableColumns & columns, size_t rows, size_t total_bytes, bool need_total_bytes)
-{
-    /// A batch must not contain a row after which the block would have been finished,
-    /// so that the blocks are the same as when the rows are read one by one.
-    /// The limits are such that the conditions of the loop of `read` hold after every row of the batch but the last one.
-    size_t max_batch_rows = std::numeric_limits<size_t>::max();
-    size_t max_batch_bytes = std::numeric_limits<size_t>::max();
-
-    if (params.max_block_size_rows)
-        max_batch_rows = rows < params.max_block_size_rows ? params.max_block_size_rows - rows : 0;
-    if (params.max_block_size_bytes)
-        max_batch_bytes = params.max_block_size_bytes;
-
-    if (params.min_block_size_rows || params.min_block_size_bytes)
-    {
-        if (rows < params.min_block_size_rows)
-            max_batch_rows = std::min(max_batch_rows, params.min_block_size_rows - rows);
-        else
-            max_batch_bytes = std::min(max_batch_bytes, params.min_block_size_bytes);
-    }
-
-    if (max_batch_bytes != std::numeric_limits<size_t>::max())
-        max_batch_bytes = total_bytes < max_batch_bytes ? max_batch_bytes - total_bytes : 0;
-
-    BatchOfBlock res;
-    if (!max_batch_rows || !max_batch_bytes)
-        return res;
-
-    const size_t rows_before = columns.front()->size();
-    const ReadRowsResult batch = readRows(columns, max_batch_rows, max_batch_bytes, block_missing_values);
-    rows_to_read_one_by_one = batch.rows_to_read_one_by_one;
-    res.rows = batch.rows;
-
-    if (need_total_bytes)
-    {
-        for (const auto & column : columns)
-            for (size_t i = rows_before; i < rows_before + batch.rows; ++i)
-                res.bytes += column->byteSizeAt(i);
-    }
-
-    return res;
-}
-
 Chunk IRowInputFormat::read()
 {
     if (got_connection_exception)
         return {};
 
-    if (everySegmentHasPrefix() ? !prefix_read : total_rows == 0)
+    if (total_rows == 0)
     {
         try
         {
             readPrefix();
-            prefix_read = true;
         }
         catch (Exception & e)
         {
@@ -136,20 +127,10 @@ Chunk IRowInputFormat::read()
 
     size_t num_rows = 0;
     size_t total_rows_before_read = total_rows;
-
-    /// A row can be consumed without being emitted to the chunk: a parse error
-    /// tolerated by `input_format_allow_errors_*` is rolled back, and e.g.
-    /// `format_regexp_skip_unmatched` makes `readRow` consume an unmatched line
-    /// without inserting it. Remember which of the consumed rows were emitted, so
-    /// that `_row_number` keeps the physical row numbers of the emitted rows (see
-    /// `ChunkInfoRowNumbers`). Stays empty while no row is skipped - the common case.
-    IColumnFilter emitted_row_mask;
-
     size_t chunk_start_offset = getDataOffsetMaybeCompressed(getReadBuffer());
     try
     {
-        /// `countRows` skips rows without parsing them, so it cannot skip bad rows as allowed by `input_format_allow_errors_*`.
-        if (need_only_count && supportsCountRows() && params.allow_errors_num == 0 && params.allow_errors_ratio == 0)
+        if (need_only_count && supportsCountRows())
         {
             num_rows = countRows(params.max_block_size_rows);
             if (num_rows == 0)
@@ -185,89 +166,23 @@ Chunk IRowInputFormat::read()
             return (!max_block_size_rows || rows < max_block_size_rows) && (!max_block_size_bytes || bytes < max_block_size_bytes);
         };
 
-        /// The size of the block in bytes is needed only if it can end the block before the number of rows does.
-        /// It cannot if there is no limit in bytes, and the minimum in bytes is checked only while the minimum
-        /// in rows is reached, which never happens before the maximum in rows is.
-        const bool need_total_bytes = max_block_size_bytes
-            || (min_block_size_bytes && !(max_block_size_rows && max_block_size_rows <= min_block_size_rows));
-
-        const bool read_rows_in_batches = !columns.empty() && max_block_wait_ms == 0 && !params.connection_handling && supportsReadRows();
-
-        size_t next_cancellation_check_row = CANCELLATION_CHECK_PERIOD_ROWS;
-
         for (size_t rows = 0; ((below_some_min_threshold(rows, total_bytes) && below_all_max_thresholds(rows, total_bytes)) || num_rows == 0)
              && continue_reading;
              ++rows)
         {
-            /// The `QueryStatus`, not `IProcessor::isCancelled`: the latter is also raised by a
-            /// `CancelReason::PartialResult` stop, which must still return its partial result.
-            if (rows >= next_cancellation_check_row)
-            {
-                CurrentThread::checkIfNotCancelled();
-                next_cancellation_check_row = rows + CANCELLATION_CHECK_PERIOD_ROWS;
-            }
-
-            if (max_block_wait_ms != 0 && num_rows > 0)
-            {
-                UInt64 elapsed_ms = watch.elapsedMilliseconds();
-                if (elapsed_ms >= max_block_wait_ms)
-                    break;
-
-                UInt64 remaining_us = (max_block_wait_ms - elapsed_ms) * 1000;
-                if (!getReadBuffer().poll(remaining_us))
-                    break;
-            }
-
-            if (read_rows_in_batches)
-            {
-                if (rows_to_read_one_by_one)
-                {
-                    --rows_to_read_one_by_one;
-                }
-                else if (const BatchOfBlock batch = readBatchOfBlock(columns, rows, total_bytes, need_total_bytes); batch.rows)
-                {
-                    total_bytes += batch.bytes;
-                    total_rows += batch.rows;
-                    num_rows += batch.rows;
-                    rows += batch.rows - 1;
-                    continue;
-                }
-            }
 
             try
             {
                 info.read_columns.clear();
-                size_t first_column_size_before = columns.empty() ? 0 : columns.front()->size();
                 continue_reading = readRow(columns, info);
-                size_t column_size = 0;
                 for (size_t column_idx = 0; column_idx < info.read_columns.size(); ++column_idx)
                 {
                     if (!info.read_columns[column_idx])
                     {
+                        size_t column_size = columns[column_idx]->size();
                         if (column_size == 0)
-                        {
-                            column_size = columns[column_idx]->size();
-                            if (column_size == 0)
-                                throw Exception(ErrorCodes::INCORRECT_NUMBER_OF_COLUMNS, "Unexpected empty column");
-                        }
-                        chassert(columns[column_idx]->size() == column_size);
+                            throw Exception(ErrorCodes::INCORRECT_NUMBER_OF_COLUMNS, "Unexpected empty column");
                         block_missing_values.setBit(column_idx, column_size - 1);
-                    }
-                }
-
-                /// A consumed row that was not emitted: `readRow` returned true (the line
-                /// was consumed) but inserted nothing into `columns`, e.g. because
-                /// `format_regexp_skip_unmatched` skipped an unmatched line.
-                bool row_emitted = columns.empty() ? continue_reading : columns.front()->size() > first_column_size_before;
-                if (continue_reading || row_emitted)
-                {
-                    size_t row_idx = total_rows - total_rows_before_read;
-                    if (!emitted_row_mask.empty() || !row_emitted)
-                    {
-                        /// `resize_fill` pads the rows before the first skipped one with `1`s,
-                        /// and is a no-op once the mask is being maintained.
-                        emitted_row_mask.resize_fill(row_idx, 1);
-                        emitted_row_mask.push_back(row_emitted);
                     }
                 }
 
@@ -285,7 +200,7 @@ Chunk IRowInputFormat::read()
                 if (columns.empty())
                     ++num_rows;
 
-                if (need_total_bytes)
+                if (min_block_size_bytes || max_block_size_bytes)
                 {
                     for (const auto & column : columns)
                         total_bytes += column->byteSizeAt(column->size() - 1);
@@ -300,11 +215,7 @@ Chunk IRowInputFormat::read()
 
                 /// Logic for possible skipping of errors.
 
-                /// Skip a bad row only for a genuine parse error that was not thrown from the
-                /// buffer itself. A throwing read self-cancels the buffer (ReadBuffer::next()'s
-                /// catch handler), and syncAfterError() reads from it again
-                /// (skipToNextLineOrEOF/ignore/eof -> next()), tripping chassert(!isCanceled()).
-                if (!isParseError(e.code()) || getReadBuffer().isCanceled())
+                if (!isParseError(e.code()))
                     throw;
 
                 if (params.allow_errors_num == 0 && params.allow_errors_ratio == 0)
@@ -331,12 +242,6 @@ Chunk IRowInputFormat::read()
                     throw;
                 }
 
-                /// The bad row is consumed (counted in `total_rows` above) but, after the
-                /// rollback below, is not emitted to the chunk. Remember it in the mask of
-                /// emitted rows, so that `_row_number` skips it (see `ChunkInfoRowNumbers`).
-                emitted_row_mask.resize_fill(total_rows - total_rows_before_read - 1, 1);
-                emitted_row_mask.push_back(static_cast<UInt8>(0));
-
                 syncAfterError();
 
                 /// Rollback all columns in block to initial size (remove values, that was appended to only part of columns).
@@ -355,19 +260,16 @@ Chunk IRowInputFormat::read()
         {
             got_connection_exception  = true;
 
-            /// The interrupted row may be partially appended (an array offset without its elements); `popBack` cannot undo that.
-            for (auto & column : columns)
+            for (size_t column_idx = 0; column_idx < num_columns; ++column_idx)
             {
+                auto & column = columns[column_idx];
                 if (column->size() > num_rows)
-                    column = IColumn::mutate(column->cut(0, num_rows));
+                    column->popBack(column->size() - num_rows);
             }
         }
         else
         {
-            /// Collect verbose diagnostics only for a genuine parse error that was not thrown
-            /// from the buffer itself. A throwing read self-cancels the buffer, and
-            /// getDiagnosticInfo() reads from it (eof() -> next()), tripping chassert(!isCanceled()).
-            if (!isParseError(e.code()) || getReadBuffer().isCanceled())
+            if (!isParseError(e.code()))
                 throw;
 
             String verbose_diagnostic;
@@ -407,10 +309,7 @@ Chunk IRowInputFormat::read()
         column->finalize();
 
     Chunk chunk(std::move(columns), num_rows);
-    std::optional<IColumnFilter> applied_filter;
-    if (!emitted_row_mask.empty())
-        applied_filter = std::move(emitted_row_mask);
-    chunk.getChunkInfos().add(std::make_shared<ChunkInfoRowNumbers>(total_rows_before_read, std::move(applied_filter)));
+    chunk.getChunkInfos().add(std::make_shared<ChunkInfoRowNumbers>(total_rows_before_read));
     approx_bytes_read_for_chunk = getDataOffsetMaybeCompressed(getReadBuffer()) - chunk_start_offset;
 
 
@@ -427,8 +326,6 @@ void IRowInputFormat::resetParser()
     IInputFormat::resetParser();
     total_rows = 0;
     num_errors = 0;
-    prefix_read = false;
-    rows_to_read_one_by_one = 0;
     got_connection_exception = false;
     block_missing_values.clear();
 }
