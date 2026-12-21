@@ -54,6 +54,10 @@ namespace
 constexpr std::array join_symbols{
     "⋉̸", "⋊̸", "⋈", "⟕", "⟖", "⟗", "⋉", "⋊", "×", "⟘", ","};
 
+/// The most relations and the deepest nesting of parentheses of one order. The parser and the walks over the parsed tree
+/// recurse once per level, so without a limit a long order could exhaust the stack; a join graph has far fewer relations.
+constexpr size_t MAX_ORDER_SIZE = 1000;
+
 struct OrderNode
 {
     String name;
@@ -96,12 +100,15 @@ private:
         skipSpaces();
         if (pos < text.size() && text[pos] == '(')
         {
+            if (++depth > MAX_ORDER_SIZE)
+                fail(fmt::format("more than {} nested parentheses", MAX_ORDER_SIZE));
             ++pos;
             auto inner = parseJoin();
             skipSpaces();
             if (pos >= text.size() || text[pos] != ')')
                 fail("a missing ')'");
             ++pos;
+            --depth;
             return inner;
         }
         const size_t start = pos;
@@ -118,6 +125,8 @@ private:
             ++pos;
         if (pos == start)
             fail("a missing relation name");
+        if (++relations > MAX_ORDER_SIZE)
+            fail(fmt::format("more than {} relations", MAX_ORDER_SIZE));
         auto leaf = std::make_unique<OrderNode>();
         leaf->name = String(text.substr(start, pos - start));
         /// The estimate that `EXPLAIN` prints after a name, `part[132000]`.
@@ -131,7 +140,7 @@ private:
         return leaf;
     }
 
-    bool startsWithSymbol() const
+    [[nodiscard]] bool startsWithSymbol() const
     {
         return std::ranges::any_of(join_symbols, [&](std::string_view symbol) { return text.substr(pos).starts_with(symbol); });
     }
@@ -165,6 +174,8 @@ private:
 
     std::string_view text;
     size_t pos = 0;
+    size_t depth = 0;
+    size_t relations = 0;
 };
 
 void collectNames(const OrderNode & node, VectorWithMemoryTracking<String> & names)
