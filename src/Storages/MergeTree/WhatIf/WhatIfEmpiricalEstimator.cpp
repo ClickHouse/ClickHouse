@@ -132,9 +132,10 @@ bool tryEstimateEmpirical(
     const RangesInDataParts & saved_parts,
     std::vector<UInt8> * surviving_marks,
     UInt64 index_scan_budget_rows,
-    WhatIfScanBudget & budget,
-    ContextPtr context)
+    WhatIfScanBudget & budget)
 {
+    /// the scan obeys the read limits of the scope that reads the table
+    const auto context = read_step->getContext();
     const auto & data = read_step->getMergeTreeData();
     const auto & storage_snapshot = read_step->getStorageSnapshot();
     const auto & mutations_snapshot = read_step->getMutationsSnapshot();

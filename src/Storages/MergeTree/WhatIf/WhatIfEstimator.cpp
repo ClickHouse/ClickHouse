@@ -346,8 +346,7 @@ WhatIfCandidateResult evaluateIndex(
                 saved_parts,
                 surviving_marks,
                 settings.index_scan_budget_rows,
-                budget,
-                context)
+                budget)
             || budget.count_only)
             return result;
         result.empirical_status = WhatIfCandidateResult::Unsupported;
