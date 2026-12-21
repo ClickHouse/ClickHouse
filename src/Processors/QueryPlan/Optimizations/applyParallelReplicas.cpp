@@ -193,23 +193,12 @@ static bool subtreeHasUnshippableRead(const QueryPlan::Node * node)
     return false;
 }
 
-static bool subtreeHasNonClonableSets(const QueryPlan::Node * node)
-{
-    if (const auto * delayed = typeid_cast<const DelayedCreatingSetsStep *>(node->step.get());
-        delayed && !delayed->getSets().empty())
-        return true;
-    for (const auto * child : node->children)
-        if (subtreeHasNonClonableSets(child))
-            return true;
-    return false;
-}
-
 /// A fragment is cloned and then serialized, so every step in it must be serializable. Checking that
 /// generically (instead of enumerating step types) keeps new non-serializable steps out automatically:
 /// a prepared-lookup join (JoinStepLogicalLookup) and correlated-subquery decorrelation (which buffers a
 /// subplan through an in-process ChunkBuffer) are both rejected this way. Split markers are exempt: they
 /// are consumed when the fragment is built (see ConvertToDistributedVisitor) and never get serialized.
-static bool subtreeIsSerializable(const QueryPlan::Node * node)
+static bool subtreeIsShippable(const QueryPlan::Node * node)
 {
     const auto ignore_split_marker
         = [](const IQueryPlanStep & step) { return typeid_cast<const ParallelReplicasSplitStep *>(&step) != nullptr; };
@@ -223,12 +212,6 @@ static bool subtreeIsSerializable(const QueryPlan::Node * node)
         "Not distributing the read: step '{}' is not serializable for remote execution",
         offending->step->getName());
     return false;
-}
-
-static bool subtreeIsShippable(const QueryPlan::Node * node)
-{
-    /// `QueryPlan::cloneSubtree` rejects a `DelayedCreatingSetsStep` holding single-use set sources.
-    return !subtreeHasNonClonableSets(node) && subtreeIsSerializable(node);
 }
 
 /// True if `predicate` holds for any `ActionsDAG` a step in this subtree hands to its `serialize` - a
@@ -469,33 +452,6 @@ public:
     {
     }
 
-    /// The planner puts a `DelayedCreatingSetsStep` on top of the plan of a subquery whose expressions use `IN` sets. Its sets
-    /// are used only below it, so they can be built higher, and the step cannot be cloned with the fragment for the local
-    /// replica. So the steps are removed from the subtree that `slot` points to, and their sets go to the split marker
-    /// `split`, which builds them right above the fragment. The steps do not change the header.
-    void moveSetsOfSubqueriesToSplit(QueryPlan::Node *& slot, ParallelReplicasSplitStep & split)
-    {
-        VectorWithMemoryTracking<QueryPlan::Node **> stack{&slot};
-        while (!stack.empty())
-        {
-            auto ** current = stack.back();
-            stack.pop_back();
-            while ((*current)->children.size() == 1)
-            {
-                auto * delayed = typeid_cast<DelayedCreatingSetsStep *>((*current)->step.get());
-                if (!delayed)
-                    break;
-                /// A set of a subquery that returns no rows is not built, see `removeSetsOfAlwaysFalseScope`. Here, as the sets
-                /// will not be below the subquery anymore.
-                removeSetsOfAlwaysFalseScope(**current, nodes);
-                split.addSets(delayed->detachSets(), delayed->getNetworkTransferLimits(), delayed->getPreparedSetsCache());
-                *current = (*current)->children.front();
-            }
-            for (auto *& child : (*current)->children)
-                stack.push_back(&child);
-        }
-    }
-
     bool visitTopDownImpl(QueryPlan::Node *, QueryPlan::Node *)
     {
         return true;
@@ -521,11 +477,22 @@ public:
         for (auto * child : node->children)
             union_node.children.push_back(child->children.front());
 
-        auto split = std::make_unique<ParallelReplicasSplitStep>(union_node.step->getOutputHeader());
-        for (auto * child : node->children)
-            split->takeSetsOf(*typeid_cast<ParallelReplicasSplitStep *>(child->step.get()));
-        node->step = std::move(split);
+        node->step = std::make_unique<ParallelReplicasSplitStep>(union_node.step->getOutputHeader());
         node->children = {&union_node};
+    }
+
+    /// A set of a subquery that returns no rows is not built: `removeSetsOfAlwaysFalseScope` drops it, and the input of the
+    /// scope. It runs on the steps that go to a fragment here, before the fragment ships the set to the replicas.
+    void removeSetsOfAlwaysFalseScopes(QueryPlan::Node * node)
+    {
+        VectorWithMemoryTracking<QueryPlan::Node *> stack{node};
+        while (!stack.empty())
+        {
+            auto * current = stack.back();
+            stack.pop_back();
+            removeSetsOfAlwaysFalseScope(*current, nodes);
+            stack.insert(stack.end(), current->children.begin(), current->children.end());
+        }
     }
 
     /// If `node` is an eligible JOIN whose coordinated-side child is a split marker, pull the split above the
@@ -546,10 +513,15 @@ public:
         if (!typeid_cast<const ParallelReplicasSplitStep *>(coordinated_child->step.get()))
             return;
 
+        /// Do not lift a split into a fragment with a non-serializable step. Not lifting keeps the split
+        /// below the join, so the coordinated read is still distributed - only the join stays local.
+        if (!subtreeIsShippable(node))
+            return;
+
         /// Only the broadcast side needs this: everything under a split marker was already validated when
         /// the marker was planted, or by a nested lift.
         const auto broadcast_side = coordinated_side == JoinSide::Left ? JoinSide::Right : JoinSide::Left;
-        auto *& broadcast_child = node->children[static_cast<size_t>(broadcast_side)];
+        auto * broadcast_child = node->children[static_cast<size_t>(broadcast_side)];
         if (subtreeHasUnshippableRead(broadcast_child))
             return;
 
@@ -558,24 +530,15 @@ public:
         if (fragmentHasUnshippableSubquerySet(broadcast_child, optimization_settings.network_transfer_limits))
             return;
 
-        /// Do not lift a split into a fragment with a non-serializable step. Not lifting keeps the split
-        /// below the join, so the coordinated read is still distributed - only the join stays local.
-        if (!subtreeIsSerializable(node))
-            return;
-
-        /// The split marker that replaces the coordinated one above the join. The sets of a subquery with `IN` on the broadcast
-        /// side go to it, as those of one the split was lifted through: their steps cannot be cloned with the fragment.
-        auto split = std::make_unique<ParallelReplicasSplitStep>(node->step->getOutputHeader());
-        split->takeSetsOf(*typeid_cast<ParallelReplicasSplitStep *>(coordinated_child->step.get()));
-        moveSetsOfSubqueriesToSplit(broadcast_child, *split);
-        chassert(!subtreeHasNonClonableSets(node));
+        /// The steps that build the sets of the subqueries on the broadcast side go to the fragment with them.
+        removeSetsOfAlwaysFalseScopes(broadcast_child);
 
         auto & join_node = nodes.emplace_back();
         join_node.step = std::move(node->step);
         join_node.children = node->children;
         join_node.children[static_cast<size_t>(coordinated_side)] = coordinated_child->children.front();
 
-        node->step = std::move(split);
+        node->step = std::make_unique<ParallelReplicasSplitStep>(join_node.step->getOutputHeader());
         node->children = {&join_node};
     }
 
@@ -644,18 +607,16 @@ public:
             return;
         }
 
-        /// The sets of a subquery go to the split marker, so that the split goes on to the aggregation, the join or the sort
-        /// above the subquery. A fragment with a set that cannot be shipped stays local anyway, see `ConvertToDistributedVisitor`,
-        /// so the sets are left where they are.
-        if (auto * delayed = typeid_cast<DelayedCreatingSetsStep *>(parent_node->step.get()); delayed
-            && parent_node->children.size() == 1
+        /// The step that builds the sets of a subquery goes to the fragment, so that the split goes on to the aggregation, the
+        /// join or the sort above the subquery. The local replica builds the sets in its copy of the fragment, and every remote
+        /// replica builds its own from the plans that the fragment carries, see `QueryPlan::serializeSets`. A fragment with a set
+        /// that cannot be shipped stays local, see `ConvertToDistributedVisitor`, so the split is not lifted then.
+        if (typeid_cast<const DelayedCreatingSetsStep *>(parent_step)
             && !fragmentHasUnshippableSubquerySet(current_node->children.front(), optimization_settings.network_transfer_limits))
         {
-            original_split_step->addSets(delayed->detachSets(), delayed->getNetworkTransferLimits(), delayed->getPreparedSetsCache());
-
-            /// The step does not change the header, so the split takes its place as is.
-            parent_node->step = std::move(current_node->step);
-            parent_node->children = std::move(current_node->children);
+            removeSetsOfAlwaysFalseScope(*parent_node, nodes);
+            std::swap(current_node->step, parent_node->step);
+            parent_node->step->updateInputHeader(current_node->step->getOutputHeader());
             return;
         }
 
@@ -733,9 +694,7 @@ public:
 
             /// Add gather
             auto & new_split_node = nodes.emplace_back();
-            auto new_split_step = std::make_unique<ParallelReplicasSplitStep>(partial_aggregation_node.step->getOutputHeader());
-            new_split_step->takeSetsOf(*original_split_step);
-            new_split_node.step = std::move(new_split_step);
+            new_split_node.step = std::make_unique<ParallelReplicasSplitStep>(partial_aggregation_node.step->getOutputHeader());
             new_split_node.children = {&partial_aggregation_node};
 
             /// Replace original aggregation step with MergingAggregated step
@@ -789,9 +748,7 @@ public:
             }
 
             auto & new_split_node = nodes.emplace_back();
-            auto new_split_step = std::make_unique<ParallelReplicasSplitStep>(fragment_root->step->getOutputHeader());
-            new_split_step->takeSetsOf(*original_split_step);
-            new_split_node.step = std::move(new_split_step);
+            new_split_node.step = std::make_unique<ParallelReplicasSplitStep>(fragment_root->step->getOutputHeader());
             new_split_node.children = {fragment_root};
 
             /// Each replica returns one sorted stream, so the initiator only has to merge them.
@@ -872,13 +829,11 @@ private:
 class ConvertToDistributedVisitor : public QueryPlanVisitor<ConvertToDistributedVisitor>
 {
     QueryPlan & query_plan;
-    QueryPlan::Nodes & nodes;
 
 public:
-    ConvertToDistributedVisitor(QueryPlan & query_plan_, QueryPlan::Nodes & nodes_)
+    explicit ConvertToDistributedVisitor(QueryPlan & query_plan_)
         : QueryPlanVisitor<ConvertToDistributedVisitor>(query_plan_.getRootNode())
         , query_plan(query_plan_)
-        , nodes(nodes_)
     {
     }
 
@@ -905,53 +860,29 @@ public:
             settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], OverflowMode::BREAK);
         if (fragmentHasUnshippableSubquerySet(plan_fragment->getRootNode(), transfer_limits))
         {
-            buildSetsInPlaceOfSplit(*current_node);
+            QueryPlan::moveSetsOfDelayedSteps(plan_fragment->getRootNode(), current_node->children.front());
             return;
         }
 
-        auto parallel_replicas_plan = ClusterProxy::createParallelReplicasPlan(std::move(plan_fragment), context);
+        auto parallel_replicas_plan = ClusterProxy::createParallelReplicasPlan(*plan_fragment, context);
         if (!parallel_replicas_plan)
         {
-            buildSetsInPlaceOfSplit(*current_node);
+            QueryPlan::moveSetsOfDelayedSteps(plan_fragment->getRootNode(), current_node->children.front());
             return;
         }
 
-        auto sets = split_step->detachSets();
-        auto network_transfer_limits = split_step->getNetworkTransferLimits();
-        auto prepared_sets_cache = split_step->getPreparedSetsCache();
         query_plan.replaceNodeWithPlan(current_node, std::move(*parallel_replicas_plan));
-
-        /// The sets of the subqueries in the fragment, right above it: the local replica uses them, and they are built only
-        /// when the fragment is read, as they would be below the subqueries.
-        if (!sets.empty())
-        {
-            auto * fragment_node = &nodes.emplace_back(std::move(*current_node));
-            auto step = std::make_unique<DelayedCreatingSetsStep>(
-                fragment_node->step->getOutputHeader(), std::move(sets), network_transfer_limits, std::move(prepared_sets_cache));
-            *current_node = QueryPlan::Node{std::move(step), {fragment_node}};
-        }
     }
 
 private:
-    /// The fragment stays local, and the marker is a pass-through: it builds the sets taken out of the fragment instead.
-    static void buildSetsInPlaceOfSplit(QueryPlan::Node & split_node)
-    {
-        auto & split_step = typeid_cast<ParallelReplicasSplitStep &>(*split_node.step);
-        if (split_step.getSets().empty())
-            return;
-
-        auto network_transfer_limits = split_step.getNetworkTransferLimits();
-        auto prepared_sets_cache = split_step.getPreparedSetsCache();
-        split_node.step = std::make_unique<DelayedCreatingSetsStep>(
-            split_step.getOutputHeader(), split_step.detachSets(), network_transfer_limits, std::move(prepared_sets_cache));
-    }
-
     std::pair<QueryPlanPtr, ContextPtr> buildPlanFragment(QueryPlan::Node * split_node)
     {
         /// The split marker is a unary pass-through; the fragment to distribute is the subtree below
         /// it. Clone it structurally: `QueryPlan::addStep` can only replay a linear chain and would
-        /// throw on a branching fragment (e.g. a view expanding to UNION ALL, or a JOIN).
-        auto plan_fragment = std::make_unique<QueryPlan>(QueryPlan::cloneSubtree(split_node->children.front(), query_plan));
+        /// throw on a branching fragment (e.g. a view expanding to UNION ALL, or a JOIN). The clone takes the sets of the
+        /// subqueries in it, and gives them back if the fragment stays local.
+        auto plan_fragment
+            = std::make_unique<QueryPlan>(QueryPlan::cloneSubtreeTakingSets(split_node->children.front(), query_plan));
 
         /// A fragment's result travels back from the replicas as a Block, whose row count is the size of
         /// its first column, so a fragment with no output columns cannot report how many rows it produced.
@@ -1197,7 +1128,7 @@ void applyParallelReplicas(
 
     ApplyParallelReplicasVisitor(query_plan.getRootNode(), nodes, settings, extra_settings).visit();
 
-    ConvertToDistributedVisitor(query_plan, nodes).visit();
+    ConvertToDistributedVisitor(query_plan).visit();
 }
 
 }

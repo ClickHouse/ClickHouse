@@ -1,6 +1,6 @@
 -- Plan-based parallel replicas lift the split through the step that builds the `IN` sets of a subquery, so the aggregation,
--- the join or the sort above the subquery runs on the replicas. The sets are built right above the plan fragment, where the
--- local replica uses them, and the replicas build their own from the plans the fragment carries.
+-- the join or the sort above the subquery runs on the replicas. The step goes to the plan fragment: the local replica builds
+-- the sets in its copy of the fragment, and every remote replica builds its own from the plans the fragment carries.
 -- https://github.com/ClickHouse/ClickHouse/issues/141124
 
 DROP TABLE IF EXISTS t_in;
@@ -73,13 +73,13 @@ SETTINGS parallel_replicas_local_plan = 0;
 
 SELECT k FROM (SELECT k FROM t_in WHERE k IN (SELECT k FROM t_in2 WHERE k % 7 = 0)) ORDER BY k DESC LIMIT 3 SETTINGS parallel_replicas_local_plan = 0;
 
--- The set of a subquery that returns no rows is not built: it is not taken to the plan fragment, so the plan has no step that
--- creates it.
+-- The set of a subquery that returns no rows is not built: it is dropped before the step that builds it goes to the plan
+-- fragment, so the local copy of the fragment has no step that creates it, and the fragment does not ship it.
 SELECT 'limit 0 on the broadcast side';
-SELECT countIf(explain LIKE '%CreatingSet%')
+SELECT countIf(explain LIKE '%CreatingSet')
 FROM (EXPLAIN description = 0 SELECT count(), sum(b.k) FROM t_in AS a
     ALL LEFT JOIN (SELECT k FROM t_in2 WHERE k IN (SELECT k FROM t_in2 WHERE k < 10) LIMIT 0) AS b USING k
-    SETTINGS parallel_replicas_local_plan = 0);
+    SETTINGS parallel_replicas_local_plan = 1);
 SELECT count(), sum(b.k) FROM t_in AS a
 ALL LEFT JOIN (SELECT k FROM t_in2 WHERE k IN (SELECT k FROM t_in2 WHERE k < 10) LIMIT 0) AS b USING k
 SETTINGS parallel_replicas_local_plan = 0;

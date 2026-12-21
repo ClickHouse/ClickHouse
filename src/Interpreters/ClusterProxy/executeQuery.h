@@ -240,7 +240,9 @@ void executeQueryWithParallelReplicas(
     std::shared_ptr<const StorageLimitsList> storage_limits,
     QueryPlanStepPtr read_from_merge_tree);
 
-QueryPlanPtr createParallelReplicasPlan(QueryPlanPtr plan_fragment, ContextPtr context);
+/// Returns null, and leaves `plan_fragment` as is, if parallel replicas cannot be used. Otherwise the fragment is moved out of
+/// `plan_fragment`.
+QueryPlanPtr createParallelReplicasPlan(QueryPlan & plan_fragment, ContextPtr context);
 
 void executeQueryWithParallelReplicasCustomKey(
     QueryPlan & query_plan,
