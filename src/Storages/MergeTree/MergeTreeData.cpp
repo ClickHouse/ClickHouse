@@ -13850,6 +13850,8 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(const 
     LOG_DEBUG(log, "Checking {} parts", renamed_parts.old_and_new_names.size());
     MutableDataPartsVector loaded_parts;
     loaded_parts.reserve(renamed_parts.old_and_new_names.size());
+    const auto metadata_snapshot = getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ false);
+    const auto & table_columns = metadata_snapshot->getColumns();
 
     for (const auto & [part_name, old_dir, new_dir, disk] : renamed_parts.old_and_new_names)
     {
@@ -13875,6 +13877,15 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(const 
             .build();
 
         loadPartAndFixMetadataImpl(part, local_context);
+
+        for (const auto & part_column : part->getColumns())
+        {
+            auto table_column = table_columns.tryGetPhysical(part_column.name);
+            if (table_column && !haveSameSimpleAggregateFunctions(part_column.type, table_column->type))
+                throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
+                    "Cannot attach part {}: column {} is {} in the part and {} in the table",
+                    part_name, backQuote(part_column.name), part_column.type->getName(), table_column->type->getName());
+        }
 
         chassert(!part->version->getInfo().isRemoved());
         loaded_parts.push_back(part);

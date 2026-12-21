@@ -789,3 +789,64 @@ def test_attach_part_path_traversal(drop_detached_parts_table):
     assert "INCORRECT_FILE_NAME" in str(e.value)
 
     instance.query("DROP TABLE t_path_traversal")
+
+
+def test_attach_detached_part_simple_aggregate_function(started_cluster):
+    for table in ["saf_src", "saf_max", "saf_sum"]:
+        q(f"DROP TABLE IF EXISTS {table} SYNC")
+    q(
+        "CREATE TABLE saf_src (k UInt8, s SimpleAggregateFunction(sum, UInt64)) ENGINE = AggregatingMergeTree ORDER BY k"
+    )
+    q(
+        "CREATE TABLE saf_max (k UInt8, s SimpleAggregateFunction(max, UInt64)) ENGINE = AggregatingMergeTree ORDER BY k"
+    )
+    q(
+        "CREATE TABLE saf_sum (k UInt8, s SimpleAggregateFunction(sum, UInt64)) ENGINE = AggregatingMergeTree ORDER BY k"
+    )
+    q("INSERT INTO saf_src VALUES (1, 10), (1, 20)")
+    q("OPTIMIZE TABLE saf_src FINAL")
+    q("ALTER TABLE saf_src DETACH PARTITION tuple()")
+    part = q(
+        "SELECT name FROM system.detached_parts WHERE database = 'default' AND table = 'saf_src'"
+    ).strip()
+
+    def data_path(table):
+        return q(
+            f"SELECT arrayElement(data_paths, 1) FROM system.tables WHERE database = 'default' AND name = '{table}'"
+        ).strip()
+
+    for table in ["saf_max", "saf_sum"]:
+        detached = f"{data_path(table)}detached"
+        instance.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"mkdir -p {detached} && cp -r {data_path('saf_src')}detached/{part} {detached}/{part} "
+                f"&& chown -R $(stat -c %u:%g {detached}) {detached}/{part}",
+            ],
+            user="root",
+        )
+
+    # A part of a table with another function is refused and stays in detached.
+    for query in [
+        f"ALTER TABLE saf_max ATTACH PART '{part}'",
+        "ALTER TABLE saf_max ATTACH PARTITION tuple()",
+    ]:
+        error = instance.query_and_get_error(query)
+        assert "INCOMPATIBLE_COLUMNS" in error, error
+    assert q("SELECT count() FROM saf_max") == "0\n"
+    assert (
+        q(
+            "SELECT name FROM system.detached_parts WHERE database = 'default' AND table = 'saf_max'"
+        )
+        == f"{part}\n"
+    )
+
+    # A part with the same function is attached.
+    q(f"ALTER TABLE saf_sum ATTACH PART '{part}'")
+    q("INSERT INTO saf_sum VALUES (1, 5)")
+    q("OPTIMIZE TABLE saf_sum FINAL")
+    assert q("SELECT k, s FROM saf_sum") == "1\t35\n"
+
+    for table in ["saf_src", "saf_max", "saf_sum"]:
+        q(f"DROP TABLE {table} SYNC")

@@ -354,6 +354,11 @@ Since version 27.1, `ALTER TABLE ... ATTACH PARTITION ... FROM`, `REPLACE PARTIT
 They also refuse a `SimpleAggregateFunction` of a whole `Tuple` on one side and a `Tuple` with `SimpleAggregateFunction` elements on the other.
 They fail with the `INCOMPATIBLE_COLUMNS` error, since merges in the destination table would apply its function to values aggregated by the function of the source table.
 The same function, or a plain type of the same argument type on the other side, is allowed as before.
+
+`ATTACH PART` and `ATTACH PARTITION` from the `detached` directory refuse a part whose `SimpleAggregateFunction` columns have other functions than the table, with the same error.
+Such a part stays in `detached`.
+This also refuses a part of the same table that was detached after an `ALTER TABLE ... MODIFY COLUMN` of an earlier version changed the function, if no merge has rewritten the part since.
+
 To copy the data of such a table, use `INSERT INTO ... SELECT`.
 
 ## Related Content {#related-content}
