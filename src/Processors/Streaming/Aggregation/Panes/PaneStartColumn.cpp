@@ -2,10 +2,28 @@
 
 #include <Columns/ColumnsNumber.h>
 
+#include <Common/Exception.h>
 #include <Common/assert_cast.h>
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
+void validateHeaderHasPaneStartColumn(const Block & header)
+{
+    const bool has_pane_start = header.columns() > PaneStartColumn::position_in_panes_header
+                             && header.getByPosition(PaneStartColumn::position_in_panes_header).name == PaneStartColumn::name;
+    if (!has_pane_start)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "A header of panes must have the column {} at position {}: {}",
+            PaneStartColumn::name,
+            PaneStartColumn::position_in_panes_header,
+            header.dumpStructure());
+}
 
 void addPaneStartColumn(Chunk & chunk, Int64 pane)
 {

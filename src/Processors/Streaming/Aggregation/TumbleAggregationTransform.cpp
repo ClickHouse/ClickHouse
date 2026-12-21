@@ -5,32 +5,13 @@
 
 #include <Columns/ColumnConst.h>
 
-#include <Common/Exception.h>
-
 #include <ranges>
 
 namespace DB
 {
 
-namespace ErrorCodes
-{
-    extern const int LOGICAL_ERROR;
-}
-
 namespace
 {
-
-void validateInputHeader(const Block & input_header)
-{
-    const bool has_pane_start = input_header.columns() > PaneStartColumn::position_in_panes_header
-                             && input_header.getByPosition(PaneStartColumn::position_in_panes_header).name == PaneStartColumn::name;
-    if (!has_pane_start)
-        throw Exception(ErrorCodes::LOGICAL_ERROR,
-            "The input of TumbleAggregationTransform must have the column {} at position {}: {}",
-            PaneStartColumn::name,
-            PaneStartColumn::position_in_panes_header,
-            input_header.dumpStructure());
-}
 
 VectorWithMemoryTracking<size_t> findFinalizedPositions(const Block & finalized_header, const Block & output_header)
 {
@@ -86,7 +67,7 @@ TumbleAggregationTransform::TumbleAggregationTransform(SharedHeader input_header
     , aggregates_mask(getAggregatesMask(params.states_header, params.aggregates))
     , finalized_positions(findFinalizedPositions(params.finalized_header, *output_header_))
 {
-    validateInputHeader(*input_header_);
+    validateHeaderHasPaneStartColumn(*input_header_);
 }
 
 Block TumbleAggregationTransform::transformHeader(const StreamingAggregationParams & params, const DataTypePtr & time_attribute_type)
