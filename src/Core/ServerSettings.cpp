@@ -158,7 +158,7 @@ Check that the queries a MySQL, PostgreSQL or ODBC source of a dictionary create
 
 The database receives the queries with the credentials of the source, which can come from a named collection, and the dictionary is loaded with the global context. So without the check, the author of the dictionary can run any statement in the database with these credentials.
 
-The queries are checked with the ClickHouse parser, so a valid query that the ClickHouse parser does not accept, or that contains comments, heredocs, typographic quotes, backslashes in quoted tokens, `INTO OUTFILE`, `FORMAT` or `SETTINGS`, is rejected too. Disable the setting to load such dictionaries as before, without the check and without its protection. Dictionaries from the server configuration are not checked.
+The queries are checked with the ClickHouse parser, so a valid query that the ClickHouse parser does not accept, or that contains comments, heredocs, typographic quotes, backslashes in quoted tokens, `INTO OUTFILE`, `FORMAT` or `SETTINGS`, is rejected too. For an ODBC source, whose database can be SQL Server, square brackets, curly braces, whitespace other than ASCII, aliases written without `AS`, and words after an expression other than the standard SQL keywords that SQL Server reserves (such as `QUALIFY`, `PREWHERE`, `DIV`, `LIMIT` or `FINAL`) are rejected too, because SQL Server can read them as several statements. This check of an ODBC query is a best effort: it rejects the known ways a query can be read differently, and does not prove that every database reads the query as one statement. Disable the setting to load such dictionaries as before, without the check and without its protection. Dictionaries from the server configuration are not checked.
 )", 0) \
     DECLARE(Bool, show_addresses_in_stack_traces, true, R"(If it is set true will show addresses in stack traces)", 0) \
     DECLARE(Bool, shutdown_wait_unfinished_queries, false, R"(If set true ClickHouse will wait for running queries finish before shutdown.)", 0) \
@@ -659,6 +659,13 @@ A server of version 26.11 or older can't load a table with the `SQL SECURITY` cl
 Changing this setting affects only tables created afterwards; the stored definitions of existing tables stay unchanged.
 </Note>
 )", 0)  \
+    DECLARE(Bool, create_table_as_table_function_with_engine, true, R"(
+If true, a new `CREATE TABLE t AS merge(...)` query is stored as `CREATE TABLE t (columns) ENGINE = Merge(...)`. The arguments are evaluated once, by the server that receives the query. The other hosts of `ON CLUSTER` and the other replicas of a `Replicated` database get the rewritten query.
+
+If false, the query is stored as written.
+
+Tables created before are not changed. Available since version 27.1.
+)", 0) \
     DECLARE(UInt64, max_build_vector_similarity_index_thread_pool_size, 16, R"(
 The maximum number of threads to use for building vector indexes.
 
@@ -2342,6 +2349,13 @@ The server will not exit if IPv6 or IPv4 networks are unavailable while trying t
 )", 0) \
     DECLARE(Bool, mysql_require_secure_transport, false, R"(If set to true, secure communication is required with clients over [mysql_port](/reference/settings/server-settings/settings/mysql#mysql_port). Connection with option `<--ssl-mode=none>` will be refused. Use it with [OpenSSL](/reference/settings/server-settings/settings/other#openssl) settings.)", 0) \
     DECLARE(Bool, postgresql_require_secure_transport, false, R"(If set to true, secure communication is required with clients over [postgresql_port](/reference/settings/server-settings/settings/postgresql#postgresql_port). Connection with option `<sslmode=disable>` will be refused. Use it with [OpenSSL](/reference/settings/server-settings/settings/other#openssl) settings.)", 0) \
+    DECLARE(String, sftp_known_hosts_file, "", R"(
+The path to a file with the host keys of the SFTP servers that the [sftp](/reference/functions/table-functions/sftp) table function and the [SFTP](/reference/engines/table-engines/integrations/sftp) table engine can connect to, in the format of the `known_hosts` file of OpenSSH. A server that is not in this file is refused, unless its host key is specified in the `host_key` argument, or, for a table function only, the `sftp_strict_host_key_checking` setting is disabled. A table always verifies the host key.
+
+If it is not specified, the server knows no host keys besides the ones in the `host_key` arguments: the `known_hosts` files of the OS account of the server are never used. Only `clickhouse-local` uses `~/.ssh/known_hosts` and `/etc/ssh/ssh_known_hosts` in this case, the same as `ssh` does.
+
+The file is read on every connection, so a change of it does not require a restart of the server.
+)", 0) \
     DECLARE(Bool, skip_check_for_incorrect_settings, false, R"(
 If set to true, server settings will not be checked for correctness.
 
@@ -2925,6 +2939,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "schema_inference_cache_max_elements_for_url",
         "schema_inference_cache_max_elements_for_azure",
         "schema_inference_cache_max_elements_for_hdfs",
+        "schema_inference_cache_max_elements_for_sftp",
         "schema_inference_cache_max_elements_for_local",
 
         /// Config processing
@@ -4104,7 +4119,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
 
             /// Re-read from the live configuration on every update of the asynchronous metrics.
             {"asynchronous_metrics_key_values_mode",
-             {SettingFieldAsynchronousMetricsKeyValuesMode(getAsynchronousMetricsKeyValuesMode(context->getConfigRef())).toString(),
+             {SettingFieldAsynchronousMetricsKeyValuesMode(getAsynchronousMetricsKeyValuesMode(context->getConfigRefSlow())).toString(),
               ChangeableWithoutRestart::Yes}},
 
             {"collect_connection_metrics", {ConnectionRegistry::instance().isEnabled() ? "1" : "0", ChangeableWithoutRestart::Yes}},
@@ -4186,10 +4201,10 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"mutation_workload", {context->getMutationWorkload(), ChangeableWithoutRestart::Yes}},
             {"show_license_expiration_warnings", {std::to_string(context->getShowLicenseExpirationWarnings()), ChangeableWithoutRestart::Yes}},
             {"throw_on_unknown_workload", {std::to_string(context->getThrowOnUnknownWorkload()), ChangeableWithoutRestart::Yes}},
-            {"workloads_respect_server_cpu_limit", {std::to_string(context->getConfigRef().getBool("workloads_respect_server_cpu_limit", false)), ChangeableWithoutRestart::Yes}},
-            {"workloads_respect_server_memory_limit", {std::to_string(context->getConfigRef().getBool("workloads_respect_server_memory_limit", false)), ChangeableWithoutRestart::Yes}},
+            {"workloads_respect_server_cpu_limit", {std::to_string(context->getConfigRefSlow().getBool("workloads_respect_server_cpu_limit", false)), ChangeableWithoutRestart::Yes}},
+            {"workloads_respect_server_memory_limit", {std::to_string(context->getConfigRefSlow().getBool("workloads_respect_server_memory_limit", false)), ChangeableWithoutRestart::Yes}},
             {"workloads_server_memory_to_spill_ratio", {fmt::format("{}", context->getWorkloadEntityStoragePtr()->getImplicitEntitiesConfig().memory_to_spill_ratio), ChangeableWithoutRestart::Yes}},
-            {"implicit_default_workload", {std::to_string(context->getConfigRef().getBool("implicit_default_workload", false)), ChangeableWithoutRestart::Yes}},
+            {"implicit_default_workload", {std::to_string(context->getConfigRefSlow().getBool("implicit_default_workload", false)), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_quantum_ns", {std::to_string(context->getCPUSlotQuantum()), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_preemption_timeout_ms", {std::to_string(context->getCPUSlotPreemptionTimeout()), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_parking", {std::to_string(context->getCPUSlotParking()), ChangeableWithoutRestart::Yes}},
@@ -4395,7 +4410,7 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
 
     /// `keeper_hosts` is not a regular config setting; it is derived from the `<zookeeper>` config and follows
     /// it on config reload, so the live value diverges from the empty default stored in `ServerSettings`.
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
 
     changeable_settings.insert(
         {"public_macros", {fmt::format("{}", fmt::join(context->getMacros()->getPublicMacros(), ",")), ChangeableWithoutRestart::Yes}});

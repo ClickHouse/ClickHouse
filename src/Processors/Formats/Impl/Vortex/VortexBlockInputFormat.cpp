@@ -1352,8 +1352,9 @@ the [query condition cache](/concepts/features/performance/caches/query-conditio
 same condition does not read them.
 
 A file is written on the thread of the query pipeline, and with
-`output_format_vortex_parallel_encoding` (the default) up to `max_threads - 1` threads of the same pool
-compress its chunks alongside it. The file is the same whichever threads compress it.
+`output_format_vortex_parallel_encoding` (the default) up to `max_threads - 1` more threads
+compress its chunks alongside it. All the files that a query writes share these threads.
+The file is the same whichever threads compress it.
 )DOCS_MD"});
 }
 

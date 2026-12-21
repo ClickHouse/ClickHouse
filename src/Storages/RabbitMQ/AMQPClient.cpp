@@ -8,8 +8,6 @@
 
 #include "config.h"
 
-#include <Poco/URI.h>
-
 #if USE_SSL
 #include <Poco/Net/Context.h>
 #include <Poco/Net/SecureStreamSocket.h>
@@ -363,21 +361,6 @@ void validateTLSSettings([[maybe_unused]] const TLSSettings & tls)
 
 Address Address::parse(std::string_view uri)
 {
-    /// The user, the password and the virtual host are percent-encoded, as in any URI (e.g. `p%40ss`, `%2Fprod`).
-    auto decode = [](std::string_view encoded)
-    {
-        String decoded;
-        try
-        {
-            Poco::URI::decode(encoded, decoded);
-        }
-        catch (const Poco::Exception &)
-        {
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid percent-encoding in the RabbitMQ address");
-        }
-        return decoded;
-    };
-
     Address address;
     if (uri.starts_with("amqps://"))
     {
@@ -397,9 +380,9 @@ Address Address::parse(std::string_view uri)
         /// `user@host` means an empty password.
         const std::string_view login = uri.substr(0, at);
         const auto colon = login.find(':');
-        address.user = decode(login.substr(0, colon));
+        address.user = String(login.substr(0, colon));
         if (colon != std::string_view::npos)
-            address.password = SecretString(decode(login.substr(colon + 1)));
+            address.password = SecretString(login.substr(colon + 1));
         uri.remove_prefix(at + 1);
     }
     else
@@ -416,7 +399,7 @@ Address Address::parse(std::string_view uri)
         std::string_view vhost = uri.substr(slash + 1);
         vhost = vhost.substr(0, vhost.find('?'));
         if (!vhost.empty())
-            address.vhost = decode(vhost);
+            address.vhost = String(vhost);
     }
     else
     {
@@ -690,10 +673,10 @@ void Connection::flushOutput()
             continue;
         }
 
-        /// Would block. TLS may need to read before it can write (renegotiation).
+        /// Would block. TLS may need to read before it can write (renegotiation); a plain socket returns -1 for `EAGAIN`.
         int mode = Poco::Net::Socket::SELECT_WRITE;
 #if USE_SSL
-        if (rc == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_READ)
+        if (socket->secure() && rc == Poco::Net::SecureStreamSocket::ERR_SSL_WANT_READ)
             mode = Poco::Net::Socket::SELECT_READ;
 #endif
         const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(deadline - Clock::now()).count();
@@ -929,6 +912,7 @@ std::optional<Connection::Method> Connection::processFrame(Frame frame)
 
     if (method.class_id == Class::CHANNEL && method.method_id == ChannelMethod::CLOSE)
     {
+        channel_close_code = Reader(args).readShort();
         channel_close_reason = formatReply(args);
         sendMethod(CHANNEL, Class::CHANNEL, ChannelMethod::CLOSE_OK, {});
         flushOutput();
