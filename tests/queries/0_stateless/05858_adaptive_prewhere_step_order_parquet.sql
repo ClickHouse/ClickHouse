@@ -194,3 +194,7 @@ SELECT log_comment, ProfileEvents['ParquetRowsFilterExpression'] < (
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05858_off')
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05858_pair';
+
+DROP TABLE build_a;
+DROP TABLE build_b;
+DROP TABLE build_b_nonzero;
