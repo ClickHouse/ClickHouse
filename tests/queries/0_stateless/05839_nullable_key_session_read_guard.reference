@@ -47,3 +47,16 @@ NULL
 2	1
 1
 1
+-- function_concat_appends_elements_to_arrays_and_tuples = 0: an array argument is converted to a string with the others
+1
+1
+1
+1
+1
+0
+4	4
+-- a concat over strings does not depend on the setting
+1
+-- a leading Dynamic argument: the same type, another value
+1
+4	4

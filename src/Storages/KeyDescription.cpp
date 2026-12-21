@@ -42,6 +42,7 @@ namespace Setting
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsBool array_count_legacy_uint32_result;
     extern const SettingsBool to_start_of_interval_preserves_argument_type;
+    extern const SettingsBool function_concat_appends_elements_to_arrays_and_tuples;
     extern const SettingsUInt64 function_date_trunc_return_type_behavior;
     extern const SettingsGeoToH3ArgumentOrder geotoh3_argument_order;
 }
@@ -70,6 +71,8 @@ ContextPtr createKeyExpressionContext(const ContextPtr & context)
     ///   - array_count_legacy_uint32_result: arrayCount returns UInt32 instead of UInt64;
     ///   - to_start_of_interval_preserves_argument_type: toStartOfInterval returns the type of its argument
     ///     instead of a type chosen by the interval unit;
+    ///   - function_concat_appends_elements_to_arrays_and_tuples: concat with a leading array or tuple returns
+    ///     the array or tuple extended by the other arguments instead of a String;
     ///   - least_greatest_legacy_null_behavior: least/greatest with a NULL argument returns
     ///     Nullable(T) (the NULL is ignored) instead of the legacy short-circuited type;
     ///   - h3togeo_lon_lat_result_order: h3ToGeo returns Tuple(longitude, latitude) instead of the
@@ -123,6 +126,7 @@ ContextPtr createKeyExpressionContext(const ContextPtr & context)
     const bool variant_as_common_type = baseline[Setting::use_variant_as_common_type];
     const bool array_count_legacy = baseline[Setting::array_count_legacy_uint32_result];
     const bool interval_preserves_type = baseline[Setting::to_start_of_interval_preserves_argument_type];
+    const bool concat_appends_elements = baseline[Setting::function_concat_appends_elements_to_arrays_and_tuples];
     const UInt64 date_trunc = baseline[Setting::function_date_trunc_return_type_behavior];
     const GeoToH3ArgumentOrder geotoh3_order = baseline[Setting::geotoh3_argument_order];
 
@@ -137,6 +141,7 @@ ContextPtr createKeyExpressionContext(const ContextPtr & context)
         && static_cast<bool>(settings[Setting::use_variant_as_common_type]) == variant_as_common_type
         && static_cast<bool>(settings[Setting::array_count_legacy_uint32_result]) == array_count_legacy
         && static_cast<bool>(settings[Setting::to_start_of_interval_preserves_argument_type]) == interval_preserves_type
+        && static_cast<bool>(settings[Setting::function_concat_appends_elements_to_arrays_and_tuples]) == concat_appends_elements
         && static_cast<UInt64>(settings[Setting::function_date_trunc_return_type_behavior]) == date_trunc
         && settings[Setting::geotoh3_argument_order].value == geotoh3_order)
         return context;
@@ -152,6 +157,7 @@ ContextPtr createKeyExpressionContext(const ContextPtr & context)
     key_context->setSetting("use_variant_as_common_type", Field(variant_as_common_type));
     key_context->setSetting("array_count_legacy_uint32_result", Field(array_count_legacy));
     key_context->setSetting("to_start_of_interval_preserves_argument_type", Field(interval_preserves_type));
+    key_context->setSetting("function_concat_appends_elements_to_arrays_and_tuples", Field(concat_appends_elements));
     key_context->setSetting("function_date_trunc_return_type_behavior", Field(date_trunc));
     key_context->setSetting("geotoh3_argument_order", SettingFieldGeoToH3ArgumentOrder(geotoh3_order).toString());
     return key_context;
@@ -192,6 +198,7 @@ static bool typeAffectingSettingsDeviate(const Settings & settings, const Settin
         || settings[Setting::use_variant_as_common_type] != baseline[Setting::use_variant_as_common_type]
         || settings[Setting::array_count_legacy_uint32_result] != baseline[Setting::array_count_legacy_uint32_result]
         || settings[Setting::to_start_of_interval_preserves_argument_type] != baseline[Setting::to_start_of_interval_preserves_argument_type]
+        || settings[Setting::function_concat_appends_elements_to_arrays_and_tuples] != baseline[Setting::function_concat_appends_elements_to_arrays_and_tuples]
         || settings[Setting::function_date_trunc_return_type_behavior] != baseline[Setting::function_date_trunc_return_type_behavior];
 }
 
@@ -279,6 +286,10 @@ NameSet getKeySubexpressionsWithSessionDependentValues(const ExpressionActions &
     /// the result NULL or is skipped, and the result type is the same either way.
     const bool least_greatest_deviates = settings[Setting::least_greatest_legacy_null_behavior]
         != baseline[Setting::least_greatest_legacy_null_behavior];
+    /// concat with a leading Dynamic argument returns Nullable(String) in both modes, but an array in it is either
+    /// extended by the other arguments or converted to a string with them.
+    const bool concat_deviates = settings[Setting::function_concat_appends_elements_to_arrays_and_tuples]
+        != baseline[Setting::function_concat_appends_elements_to_arrays_and_tuples];
     /// The settings that change the result type of a key function: the session's expression then has
     /// another type than the stored key, and with it another value for some rows (NULL instead of a
     /// default, a non-truncated date instead of a truncated one).
@@ -293,6 +304,8 @@ NameSet getKeySubexpressionsWithSessionDependentValues(const ExpressionActions &
             return true;
         if (least_greatest_deviates && (name == "least" || name == "greatest"))
             return std::ranges::any_of(function.getArgumentTypes(), [](const DataTypePtr & type) { return canContainNull(*type); });
+        if (concat_deviates && name == "concat")
+            return function.getArgumentTypes().size() > 1 && isDynamic(function.getArgumentTypes().front());
         if (!geo_distance_deviates || (name != "geoDistance" && name != "greatCircleDistance" && name != "greatCircleAngle"))
             return false;
         return std::ranges::any_of(function.getArgumentTypes(), [](const DataTypePtr & type)

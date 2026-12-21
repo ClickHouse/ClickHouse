@@ -14,6 +14,8 @@ DROP TABLE IF EXISTS t_null_sample;
 DROP TABLE IF EXISTS t_null_sample_prune;
 DROP TABLE IF EXISTS t_null_greatest;
 DROP TABLE IF EXISTS t_variant_key;
+DROP TABLE IF EXISTS t_concat_key;
+DROP TABLE IF EXISTS t_concat_dynamic;
 
 CREATE TABLE t_null_plain (x Nullable(UInt32), v UInt32) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_null_plain VALUES (5, 1);
@@ -50,6 +52,15 @@ INSERT INTO t_null_greatest VALUES (NULL, 1, 7, 2), (5, 1, 8, 1);
 
 CREATE TABLE t_variant_key (p UInt8, c UInt8, d Decimal64(3), f Float64) ENGINE = MergeTree PARTITION BY p ORDER BY toString(if(c, d, f));
 INSERT INTO t_variant_key VALUES (1, 1, 1.5, 2.5), (2, 0, 3.5, 4.5);
+
+CREATE TABLE t_concat_key (a Array(UInt8), b UInt8, v UInt32,
+    INDEX i_c length(concat(a, b)) TYPE set(100) GRANULARITY 1, INDEX i_s concat(toString(v), 'x') TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY length(concat(a, b)) SETTINGS index_granularity = 1;
+INSERT INTO t_concat_key VALUES ([1], 2, 1);
+
+CREATE TABLE t_concat_dynamic (d Dynamic, b UInt8, v UInt32) ENGINE = MergeTree ORDER BY length(concat(d, b))
+SETTINGS allow_nullable_key = 1, index_granularity = 1;
+INSERT INTO t_concat_dynamic VALUES ([1]::Array(UInt8), 2, 1);
 
 SELECT '-- baseline session: the key and the skip indexes are used';
 SELECT v FROM t_null_pk WHERE toUInt32OrDefault(x) = 5 SETTINGS force_primary_key = 1;
@@ -118,6 +129,25 @@ SELECT count() FROM (EXPLAIN SELECT p, count() FROM t_variant_key GROUP BY p SET
 SELECT min(toString(if(c, d, f))) FROM t_variant_key; -- { serverError NO_COMMON_TYPE }
 SET use_variant_as_common_type = 1;
 
+SELECT '-- function_concat_appends_elements_to_arrays_and_tuples = 0: an array argument is converted to a string with the others';
+SELECT v FROM t_concat_key WHERE length(concat(a, b)) = 2 SETTINGS force_primary_key = 1;
+SELECT v FROM t_concat_dynamic WHERE length(concat(d, b)) = 5 SETTINGS force_primary_key = 1;
+SELECT count() FROM (EXPLAIN SELECT min(length(concat(a, b))), max(length(concat(a, b))) FROM t_concat_key SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%_minmax_count_projection%';
+SET function_concat_appends_elements_to_arrays_and_tuples = 0;
+SELECT v FROM t_concat_key WHERE length(concat(a, b)) = 4 SETTINGS use_query_condition_cache = 0;
+SELECT v FROM t_concat_key WHERE length(concat(a, b)) = 4 SETTINGS force_primary_key = 1; -- { serverError INDEX_NOT_USED }
+SELECT v FROM t_concat_key WHERE length(concat(a, b)) = 4 SETTINGS use_primary_key = 0, use_query_condition_cache = 0;
+SELECT v FROM t_concat_key WHERE length(concat(a, b)) = 4 SETTINGS force_data_skipping_indices = 'i_c'; -- { serverError INDEX_NOT_USED }
+SELECT count() FROM (EXPLAIN SELECT min(length(concat(a, b))), max(length(concat(a, b))) FROM t_concat_key SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%_minmax_count_projection%';
+SELECT min(length(concat(a, b))), max(length(concat(a, b))) FROM t_concat_key SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1;
+SELECT '-- a concat over strings does not depend on the setting';
+SELECT v FROM t_concat_key WHERE concat(toString(v), 'x') = '1x' SETTINGS force_data_skipping_indices = 'i_s', use_query_condition_cache = 0;
+SELECT '-- a leading Dynamic argument: the same type, another value';
+SELECT v FROM t_concat_dynamic WHERE length(concat(d, b)) = 4 SETTINGS use_query_condition_cache = 0;
+SELECT v FROM t_concat_dynamic WHERE length(concat(d, b)) = 4 SETTINGS force_primary_key = 1; -- { serverError INDEX_NOT_USED }
+SELECT min(length(concat(d, b))), max(length(concat(d, b))) FROM t_concat_dynamic SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1;
+SET function_concat_appends_elements_to_arrays_and_tuples = 1;
+
 DROP TABLE t_null_plain;
 DROP TABLE t_null_pk;
 DROP TABLE t_null_minmax;
@@ -127,3 +157,5 @@ DROP TABLE t_null_sample;
 DROP TABLE t_null_sample_prune;
 DROP TABLE t_null_greatest;
 DROP TABLE t_variant_key;
+DROP TABLE t_concat_key;
+DROP TABLE t_concat_dynamic;
