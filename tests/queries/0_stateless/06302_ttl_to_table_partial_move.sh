@@ -7,7 +7,7 @@
 
 # A move of `TTL ... TO TABLE` that is stopped by `SYSTEM STOP MOVES` before its commit does not commit. On
 # `ReplicatedMergeTree`, a replica without the executor node does not move. A row that has not expired, inserted into a
-# partition after its move was scheduled, stops the move.
+# partition after its move was scheduled, stops the move. So does a mutation started then.
 # A move of `TTL ... TO TABLE` that fails after the destination got the rows leaves them in both tables. The rule does
 # not move that partition again, so the destination has one copy, and it keeps moving the other partitions.
 
@@ -159,6 +159,33 @@ $CLICKHOUSE_CLIENT -q "
     SELECT 'dst', groupArraySorted(10)(x) FROM dst_late;
     DROP TABLE src_late SYNC;
     DROP TABLE dst_late SYNC;
+"
+
+# 20200101 is scheduled first and gets a mutation while the move waits. 20200102 is moved after it.
+echo "a mutation started after the move was scheduled stops it (MergeTree)"
+$CLIENT -q "
+    CREATE TABLE dst_mut (d Date, x UInt64, y UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x;
+    CREATE TABLE src_mut (d Date, x UInt64, y UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x TTL d + INTERVAL 1 DAY TO TABLE dst_mut;
+    SYSTEM STOP MERGES src_mut;
+    SYSTEM STOP MOVES src_mut;
+    INSERT INTO src_mut VALUES ('2020-01-01', 1, 0), ('2020-01-02', 3, 0);
+    SYSTEM ENABLE FAILPOINT ttl_to_table_pause_before_move;
+    SYSTEM START MOVES src_mut;
+    SYSTEM WAIT FAILPOINT ttl_to_table_pause_before_move PAUSE;
+    ALTER TABLE src_mut UPDATE y = 42 IN PARTITION '2020-01-01' WHERE 1 SETTINGS mutations_sync = 0;
+    SYSTEM NOTIFY FAILPOINT ttl_to_table_pause_before_move;
+"
+wait_for "SELECT has(groupArray(x), 3) FROM dst_mut" 1
+$CLICKHOUSE_CLIENT -q "
+    SELECT 'src', groupArraySorted(10)(x) FROM src_mut;
+    SELECT 'dst', groupArraySorted(10)(x) FROM dst_mut;
+    SYSTEM START MERGES src_mut;
+"
+wait_for "SELECT count() FROM dst_mut" 2
+$CLICKHOUSE_CLIENT -q "
+    SELECT 'dst after the mutation', groupArraySorted(10)((x, y)) FROM dst_mut;
+    DROP TABLE src_mut SYNC;
+    DROP TABLE dst_mut SYNC;
 "
 
 echo "a row that has not expired, inserted after the move was scheduled, stops it (ReplicatedMergeTree)"

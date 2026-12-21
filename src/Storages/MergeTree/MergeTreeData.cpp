@@ -16358,8 +16358,9 @@ bool MergeTreeData::scheduleMovePartitionToTableByTTL(BackgroundJobsAssignee & a
                 continue;
         }
 
-        /// `MOVE PARTITION` refuses a partition with patch parts.
-        if (isPartitionReadyForTTLToTable(partition_parts) && getPatchPartsVectorForPartition(partition_id).empty())
+        /// `MOVE PARTITION` refuses a partition with patch parts. It moves parts without their pending mutations.
+        if (isPartitionReadyForTTLToTable(partition_parts) && getPatchPartsVectorForPartition(partition_id).empty()
+            && !hasUnappliedDataMutationsForParts(partition_parts, metadata_snapshot))
             due_partition_id = partition_id;
     }
 
@@ -16470,6 +16471,35 @@ bool MergeTreeData::areAllRowsExpiredForTTLToTable(const DataPartsVector & parts
         has_rows = true;
     }
     return has_rows;
+}
+
+bool MergeTreeData::hasUnappliedDataMutationsForParts(const DataPartsVector & parts, const StorageMetadataPtr & metadata_snapshot) const
+{
+    if (parts.empty())
+        return false;
+
+    auto parts_info = getPartsSnapshotInfo(parts);
+    IMutationsSnapshot::Params params
+    {
+        .metadata_version = metadata_snapshot->getMetadataVersion(),
+        .min_part_metadata_version = parts_info.min_metadata_version,
+        .min_part_data_versions = std::move(parts_info.min_data_versions),
+        .max_mutation_versions = nullptr,
+        .need_data_mutations = true,
+        .need_alter_mutations = false,
+        .need_patch_parts = false,
+        .has_lightweight_delete_parts = parts_info.has_lightweight_delete_parts,
+    };
+
+    auto mutations_snapshot = getMutationsSnapshot(params);
+    if (!mutations_snapshot->hasDataMutations())
+        return false;
+
+    return std::ranges::any_of(parts, [&](const auto & part)
+    {
+        return std::ranges::any_of(mutations_snapshot->getOnFlyMutationCommandsForPart(part),
+            [](const auto & command) { return AlterConversions::isSupportedDataMutation(command.type); });
+    });
 }
 
 void MergeTreeData::checkTTLToTableDefinition(

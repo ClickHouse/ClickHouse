@@ -2370,6 +2370,7 @@ Other things to know:
 - The moved parts keep the TTL information computed in the source. The TTL rules of the destination apply to them after a merge in the destination, or after `ALTER TABLE ... MATERIALIZE TTL`.
 - Rows inserted later into a moved partition are moved when they expire.
 - A partition with patch parts of lightweight updates is moved after they are applied, by a merge or `ALTER TABLE ... APPLY PATCHES`.
+- A partition with parts that an `UPDATE` or `DELETE` mutation has not changed yet is moved after the mutation.
 
 If a move fails after the destination got the rows, the rows can be in both tables.
 The rule then logs an error and does not move that partition again until the table is loaded again, for example after a server restart.

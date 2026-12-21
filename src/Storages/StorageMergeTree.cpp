@@ -4774,8 +4774,9 @@ void StorageMergeTree::movePartitionToTableImpl(
         src_patch_parts = src_data.getPatchPartsVectorForPartition(partition_id, src_parts_lock);
     }
 
-    /// Rows may have been inserted into the partition since the move was scheduled.
-    if (ttl_move && !areAllRowsExpiredForTTLToTable(src_parts, *metadata_snapshot, time(nullptr)))
+    /// Rows may have been inserted into the partition, or a mutation started, since the move was scheduled.
+    if (ttl_move && (!areAllRowsExpiredForTTLToTable(src_parts, *metadata_snapshot, time(nullptr))
+        || hasUnappliedDataMutationsForParts(src_parts, metadata_snapshot)))
         return;
 
     src_data.assertNoPatchesForParts(src_parts, src_patch_parts, "MOVE PARTITION " + partition_id);
