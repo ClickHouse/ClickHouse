@@ -56,6 +56,9 @@ public:
     /// Returns nullptr if not found.
     [[nodiscard]] FunctionOverloadResolverPtr tryGet(const std::string & name, ContextPtr context) const;
 
+    /// Throws `UNKNOWN_FUNCTION` for a name that was not found, with the hints of this factory.
+    [[noreturn]] void throwUnknownFunction(const std::string & name) const;
+
     /// The same methods to get developer interface implementation.
     [[nodiscard]] FunctionOverloadResolverPtr getImpl(const std::string & name, ContextPtr context) const;
     [[nodiscard]] FunctionOverloadResolverPtr tryGetImpl(const std::string & name, ContextPtr context) const;

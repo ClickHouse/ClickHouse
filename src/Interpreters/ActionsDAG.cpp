@@ -29,8 +29,7 @@
 #include <Functions/FunctionsLogical.h>
 #include <Functions/CastOverloadResolver.h>
 #include <Functions/indexHint.h>
-#include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedWebAssembly.h>
+#include <Functions/UserDefined/getOrdinaryFunction.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/convertFieldToType.h>
@@ -6051,15 +6050,7 @@ ActionsDAG ActionsDAG::deserializeNodes(
             }
             else
             {
-                /// An executable or a WebAssembly user defined function is not in `FunctionFactory`.
-                auto function = FunctionFactory::instance().tryGet(function_name, context);
-                if (!function)
-                    function = UserDefinedExecutableFunctionFactory::tryGet(function_name, context);
-                if (!function)
-                    function = UserDefinedWebAssemblyFunctionFactory::instance().tryGet(function_name, context);
-                /// Throws the exception about an unknown function.
-                if (!function)
-                    function = FunctionFactory::instance().get(function_name, context);
+                auto function = getOrdinaryFunction(function_name, context);
 
                 node.function_base = function->build(arguments);
                 node.function = node.function_base->prepare(arguments);
