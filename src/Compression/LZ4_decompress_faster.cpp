@@ -318,8 +318,7 @@ bool decompress(const char * const source, char * const dest, size_t source_size
             store16(op + 16, load16(match + 16));
             if (likely(length <= LONG_COPY_WITHOUT_CHECK))
             {
-                /// The last two pieces end at the end of the match: with `offset < 64`, a piece after it would load
-                /// what the first pieces have just stored, and wait for these stores.
+                /// Load nothing past the end of the match: with `offset < 64` such a load can wait for the stores above.
                 /// Up to 15 bytes after the end of the match are written.
                 const size_t third = std::min<size_t>(32, length - 16);
                 const size_t fourth = length - 16;
@@ -328,7 +327,6 @@ bool decompress(const char * const source, char * const dest, size_t source_size
             }
             else
             {
-                /// The places do not depend on the length here: it is faster for long matches.
                 /// Up to 31 bytes after the end of the match are written.
                 store16(op + 32, load16(match + 32));
                 store16(op + 48, load16(match + 48));
