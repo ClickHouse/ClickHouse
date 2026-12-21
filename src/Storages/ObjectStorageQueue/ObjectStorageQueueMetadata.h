@@ -1,10 +1,14 @@
 #pragma once
 
+#include <filesystem>
+#include <functional>
 #include <base/pathToString.h>
 #include <optional>
 #include <mutex>
 #include <unordered_set>
 #include <unordered_map>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/Types.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
@@ -223,8 +227,24 @@ public:
 private:
     void cleanupThreadFunc();
     void cleanupThreadFuncImpl();
-    void cleanupPersistentProcessingNodes();
-    void cleanupTrackedNodes(const std::string & nodes_path, std::string_view description);
+    void cleanupPersistentProcessingNodes(const std::shared_ptr<ZooKeeperWithFaultInjection> & zk_client);
+    /// Both take the client that owns the cleanup lock and do not retry on it: a hardware error may
+    /// mean the session, and with it the lock, is gone, and retrying would delete nodes while another
+    /// replica legitimately holds the lock. The caller abandons the sweep instead; the next scheduled
+    /// run is the retry.
+    void cleanupTrackedNodes(const std::shared_ptr<ZooKeeperWithFaultInjection> & zk_client,
+        const std::string & nodes_path, std::string_view description, UInt64 ttl_seconds, UInt64 nodes_limit);
+
+    struct FileStatusSnapshot
+    {
+        ObjectStorageQueueIFileMetadata::FileStatusPtr status;
+        uint64_t generation = 0;
+    };
+
+    bool invalidateCachedStatus(const std::string & file_path, const FileStatusSnapshot & snapshot, bool only_if_failed);
+    /// Reconcile local cache with Keeper state by removing cache entries for files that no
+    /// longer have /failed nodes in Keeper (e.g. removed by another replica's cleanup sweep).
+    void reconcileFailedFilesCache();
 
     void migrateToBucketsInKeeper(size_t value);
 
@@ -244,7 +264,8 @@ private:
     /// `std::filesystem::path` round-trip can re-encode it or swap its separators.
     const std::string zookeeper_path;
     const size_t keeper_multiread_batch_size;
-
+    /// Whether this table can ever need each kind of cleanup. Coarse and computed once: the sweep
+    /// re-derives the precise conditions per run, because the settings behind them are alterable.
     const bool cleanup_processed_files = false;
     const bool cleanup_failed_files = false;
     const bool cleanup_processing_files = false;
