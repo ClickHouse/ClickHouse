@@ -528,7 +528,8 @@ if (SANITIZE STREQUAL "memory")
         # started from a signal handler needs (musl-cmake pairs the two flags the same way).
         -fasynchronous-unwind-tables
     )
-    target_compile_definitions(clang_rt_msan PRIVATE ${SANITIZER_COMMON_DEFS})
+    # MSan puts an origin stack into the depot on every allocation, free and destructor; a larger table keeps its chains short in a long-running server.
+    target_compile_definitions(clang_rt_msan PRIVATE ${SANITIZER_COMMON_DEFS} SANITIZER_STACK_DEPOT_TAB_SIZE_LOG=24)
     set_target_properties(clang_rt_msan PROPERTIES
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
     _register_compiler_rt_target(clang_rt_msan)
