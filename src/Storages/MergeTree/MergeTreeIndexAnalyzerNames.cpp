@@ -363,7 +363,7 @@ std::optional<ActionsDAG> buildRewrittenExpressionWithAnalyzer(
     auto planner_context = std::make_shared<PlannerContext>(context, global_planner_context, SelectQueryOptions{});
     collectSetsAndSourceColumns(projection_node, planner_context, /*keep_alias_columns=*/ false);
 
-    ColumnNodePtrWithHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
     auto [dag, correlated_subtrees] = buildActionsDAGFromExpressionNode(
         projection_node,
         /*input_columns=*/ {},
