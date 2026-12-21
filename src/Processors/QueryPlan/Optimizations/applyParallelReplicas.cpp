@@ -113,6 +113,10 @@ bool mergeTreeReadCanBeShipped(const ReadFromMergeTree & read)
     if (read.getContext()->getRefreshSet().tryGetTaskForInnerTable(mergetree_data.getStorageID()))
         return false;
 
+    /// The fragment names the table by its current name, which each replica looks up on its own.
+    if (!ClusterProxy::isTableNameBoundToStorage(mergetree_data.getStorageID(), mergetree_data, read.getContext()))
+        return false;
+
     /// A temporary table exists only in the session of the initiator: a replica refuses a read of the temporary
     /// database with `DATABASE_ACCESS_DENIED`. Rejecting the read keeps it out of every fragment - no split marker
     /// is planted above it, and a join whose broadcast side reads it is not lifted into one - while the other

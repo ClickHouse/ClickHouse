@@ -1532,6 +1532,16 @@ bool canUseLocalPlanForParallelReplicas(const ContextPtr & context)
     return getShippedShardNum(context) == 0;
 }
 
+bool isTableNameBoundToStorage(const StorageID & table_id, const IStorage & storage, const ContextPtr & context)
+{
+    /// Not through the query's storage cache, which keeps a name bound to the table this query resolved first.
+    auto database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
+    auto table = database ? database->tryGetTable(table_id.table_name, context) : nullptr;
+    if (!table)
+        return false;
+    return table_id.hasUUID() ? table->getStorageID().uuid == table_id.uuid : table.get() == &storage;
+}
+
 bool isSuitableForInsertSelectWithParallelReplicas(const ASTPtr & select, const ContextPtr & context)
 {
     auto select_query_options = SelectQueryOptions(QueryProcessingStage::Complete, 1);
