@@ -472,13 +472,10 @@ public:
         return true;
     }
 
-    /// If `node` is a UnionStep whose every branch is a split marker, pull a single split above the
-    /// union (the union then operates on the reads directly). `node` becomes that split, so the split
-    /// keeps lifting through the code below (e.g. to a partial aggregation above the union) and the whole
-    /// union ships as one fragment. Branches are left untouched if not all of them are split markers
-    /// (e.g. a mixed view over MergeTree + non-MergeTree), or if two of them read the same table: all reads
-    /// of a fragment share one coordinator, which keeps a stream per table. Such branches distribute per
-    /// branch instead, each with its own coordinator.
+    /// Distribute a union as one fragment when every branch of it is distributed. Otherwise the union runs
+    /// on the initiator over the branches, which are distributed separately. This is also the case when
+    /// two branches read the same table: the coordinator of a fragment tells its reads apart by table name,
+    /// so it cannot coordinate two reads of one table.
     void liftSplitsAboveUnion(QueryPlan::Node * node)
     {
         if (!typeid_cast<UnionStep *>(node->step.get()) || node->children.empty())
