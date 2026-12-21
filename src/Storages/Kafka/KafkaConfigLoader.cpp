@@ -1076,8 +1076,7 @@ void loadProducerConfig(KafkaProperties & properties, const KafkaConfigLoader::L
     loadFromConfig(properties, params, producer_path);
 }
 
-/// The brokers that the sections of the server configuration that a client of a table without a named collection
-/// reads set, if any.
+/// The brokers set by the sections of the server configuration that this client reads, if any.
 std::optional<String> configuredBrokers(const KafkaConfigLoader::LoadConfigParams & params, ClientRole role)
 {
     KafkaProperties properties;
@@ -1692,7 +1691,6 @@ KafkaConfigLoader::getConsumerConfiguration(TKafkaStorage & storage, const Consu
 
     loadFromConfig(properties, params, CONFIG_KAFKA_TAG);
     loadConsumerConfig(properties, params);
-    /// A table without a named collection gets the SASL secrets of the `<kafka>` section only for its brokers.
     /// Compared with the client's own list, because the configuration can be reloaded between the two reads.
     const auto configured_brokers = configuredBrokers(params, ClientRole::Consumer);
     const bool use_server_credentials = !params.collection_name.empty()
@@ -1852,7 +1850,6 @@ KafkaConfigLoader::getProducerConfiguration(TKafkaStorage & storage, const Produ
 
     loadFromConfig(properties, params, CONFIG_KAFKA_TAG);
     loadProducerConfig(properties, params);
-    /// A table without a named collection gets the SASL secrets of the `<kafka>` section only for its brokers.
     /// Compared with the client's own list, because the configuration can be reloaded between the two reads.
     const auto configured_brokers = configuredBrokers(params, ClientRole::Producer);
     const bool use_server_credentials = !params.collection_name.empty()
