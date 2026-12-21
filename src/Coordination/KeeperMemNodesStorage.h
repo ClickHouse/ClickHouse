@@ -212,9 +212,8 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
 
     UncommittedNodesMap uncommitted_nodes;
 
-    /// Paths prefetchCommittedNodes() did not find; views into the request being preprocessed, valid until clearPrefetched().
-    /// They stay absent meanwhile: only the commit of an earlier request can change a path outside `uncommitted_nodes`, and
-    /// such a request keeps its paths in `uncommitted_nodes` until cleanupUncommittedState(), after the whole batch.
+    /// Paths that prefetchCommittedNodes() did not find. The views point into the current request; clearPrefetched() clears them.
+    /// No commit can add these paths while the request runs: a commit only changes paths that are in `uncommitted_nodes`.
     absl::flat_hash_set<std::string_view> prefetched_absent;
 
     /// Uncommitted nodes grouped by parent path. Lets RemoveRecursive find the uncommitted
