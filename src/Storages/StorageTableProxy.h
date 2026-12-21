@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <functional>
+#include <mutex>
 
 #include <Interpreters/ActionLocksManager.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -339,8 +340,8 @@ public:
     {
         std::lock_guard lock{resolved_nested_mutex};
         IStorage::renameInMemory(new_table_id); // NOLINT(bugprone-parent-virtual-call)
-        if (nested)
-            nested->renameInMemory(new_table_id);
+        if (auto loaded = getLoadedTable())
+            loaded->renameInMemory(new_table_id);
     }
 
     /// `DatabaseAtomic::renameTable` loads the table before taking the database mutex, so the storage exists here

@@ -271,13 +271,13 @@ BlockIO InterpreterUpdateQuery::execute()
     MutationCommands commands;
     commands.emplace_back(createMutationCommand(update_query, settings));
 
-    auto table_lock = table->lockForShare(getContext()->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
+    auto table_lock = table->lockForShare(getContext()->getInitialQueryId(), settings[Setting::lock_acquire_timeout]);
     /// A lazy stand-in does not share its lock with the loaded table, and `updateLightweight` forwards to the loaded
     /// one, whose sink runs after this function returns. So the loaded table is locked as well.
     auto resolved_table = resolveStorageProxyLoading(table);
     TableLockHolder resolved_table_lock;
     if (resolved_table != table)
-        resolved_table_lock = resolved_table->lockForShare(getContext()->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
+        resolved_table_lock = resolved_table->lockForShare(getContext()->getInitialQueryId(), settings[Setting::lock_acquire_timeout]);
 
     BlockIO res;
     res.pipeline = table->updateLightweight(commands, getContext());

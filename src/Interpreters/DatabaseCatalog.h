@@ -5,7 +5,7 @@
 #include <Databases/TablesDependencyGraph.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/DDLGuard.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/IAST_fwd.h>
 #include <Storages/IStorage_fwd.h>
 #include <Common/SharedMutex.h>
@@ -156,6 +156,12 @@ public:
 
     void assertDatabaseExists(const String & database_name) const;
     void assertDatabaseDoesntExist(const String & database_name) const;
+
+    /// The database of temporary tables holds the temporary tables of all sessions, and every privilege on it
+    /// is granted to everyone (see `ContextAccess`). A query names a temporary table without a database,
+    /// so a query that names this database (as the database of a table, as a source of a database engine,
+    /// as the database of a view target) is refused.
+    static void assertNotTemporaryDatabase(std::string_view database_name);
 
     DatabasePtr getDatabaseForTemporaryTables() const;
     DatabasePtr getSystemDatabase() const;

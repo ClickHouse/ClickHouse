@@ -93,6 +93,12 @@ bool StorageAlias::isMergeTree() const
     return target && resolveLazyStandIn(target)->isMergeTree();
 }
 
+bool StorageAlias::producesMergeableState(const ContextPtr & query_context) const
+{
+    auto target = tryGetTargetTable();
+    return target && resolveLazyStandIn(target)->producesMergeableState(query_context);
+}
+
 StoragePtr StorageAlias::getTargetTable(std::optional<TargetAccess> access_check) const
 {
     /// Table-level access check only. Column-level checks resolve subcolumns against the target
@@ -645,7 +651,7 @@ QueryPipeline StorageAlias::updateLightweight(const MutationCommands & commands,
     /// so lock and update the loaded table itself.
     auto target_storage = resolveStorageProxyLoading(getTargetTable(TargetAccess{local_context, AccessType::ALTER}));
     auto lock = target_storage->lockForShare(
-        local_context->getCurrentQueryId(),
+        local_context->getInitialQueryId(),
         local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
     auto pipeline = target_storage->updateLightweight(commands, local_context);
@@ -677,9 +683,9 @@ void StorageAlias::deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr local_
 
     /// The caller locks the alias, not the target. A lazy target is locked both as the catalog holds it and as loaded.
     const auto & settings = local_context->getSettingsRef();
-    auto lock = target_storage->lockForShare(local_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
+    auto lock = target_storage->lockForShare(local_context->getInitialQueryId(), settings[Setting::lock_acquire_timeout]);
     auto loaded_target = resolveStorageProxyLoading(target_storage);
-    auto loaded_lock = loaded_target->lockForShare(local_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
+    auto loaded_lock = loaded_target->lockForShare(local_context->getInitialQueryId(), settings[Setting::lock_acquire_timeout]);
 
     loaded_target->deleteByUniqueKey(query_ptr, local_context);
 }
