@@ -70,11 +70,11 @@ bool countsSignedZero(const DataTypePtr & type)
     return which.isFloat32() || which.isFloat64();
 }
 
-template <typename T>
-UInt64 countZeros(const PaddedPODArray<T> & data)
+template <typename Container>
+UInt64 countZeros(const Container & data)
 {
     UInt64 zeros = 0;
-    for (const T value : data)
+    for (const auto value : data)
         zeros += value == 0;
     return zeros;
 }
