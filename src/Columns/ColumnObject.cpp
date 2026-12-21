@@ -17,6 +17,8 @@
 #include <Common/logger_useful.h>
 #include <base/sanitizer_defs.h>
 
+#include <atomic>
+
 namespace DB
 {
 
@@ -53,6 +55,27 @@ void sortAndKeepTop(Container & container, size_t limit, Compare compare)
     std::sort(container.begin(), container.end(), compare);
 }
 
+UInt64 generateDynamicStructureId()
+{
+    static std::atomic<UInt64> next_id = 1;
+    return next_id.fetch_add(1, std::memory_order_relaxed);
+}
+
+/// A merge has one source structure per merged part, so the cache rarely reaches this size.
+constexpr size_t MAX_INSERT_FROM_MAPPINGS = 256;
+
+/// Elements of `columns` at `positions`.
+template <typename Columns>
+struct ColumnsAtPositions
+{
+    const Columns & columns;
+    const VectorWithMemoryTracking<size_t> & positions;
+
+    [[nodiscard]] size_t size() const { return positions.size(); }
+    [[nodiscard]] bool empty() const { return positions.empty(); }
+    const auto & operator[](size_t i) const { return columns[positions[i]]; }
+};
+
 const SerializationPtr & getDynamicSerialization()
 {
     static thread_local const SerializationPtr dynamic_serialization = DataTypeDynamic().getDefaultSerialization();
@@ -86,7 +109,8 @@ ColumnObject::ColumnObject(
     size_t max_dynamic_paths_upper_bound_,
     size_t global_max_dynamic_paths_,
     size_t max_dynamic_types_,
-    const StatisticsPtr & statistics_)
+    const StatisticsPtr & statistics_,
+    UInt64 dynamic_structure_id_)
     : shared_data(std::move(shared_data_))
     , max_dynamic_paths(max_dynamic_paths_)
     , max_dynamic_paths_upper_bound(max_dynamic_paths_upper_bound_)
@@ -119,6 +143,19 @@ ColumnObject::ColumnObject(
         auto it = dynamic_paths.emplace(path, std::move(column)).first;
         dynamic_paths_ptrs[path] = assert_cast<ColumnDynamic *>(raw_ptr);
         sorted_dynamic_paths.insert(it->first);
+    }
+
+    if (dynamic_structure_id_)
+    {
+        if (max_dynamic_paths != dynamic_paths.size())
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Object column with fixed dynamic structure must have max_dynamic_paths equal to the number of dynamic paths: {} != {}",
+                max_dynamic_paths,
+                dynamic_paths.size());
+
+        dynamic_structure_id = dynamic_structure_id_;
+        rebuildSortedDynamicPathColumns();
     }
 }
 
@@ -162,6 +199,7 @@ ColumnObject::ColumnObject(const ColumnObject & other)
     , global_max_dynamic_paths(other.global_max_dynamic_paths)
     , max_dynamic_types(other.max_dynamic_types)
     , statistics(other.statistics)
+    , dynamic_structure_id(other.dynamic_structure_id)
 {
     /// We should update string_view in sorted_typed_paths and sorted_dynamic_paths so they
     /// point to the new strings in typed_paths and dynamic_paths.
@@ -182,6 +220,8 @@ ColumnObject::ColumnObject(const ColumnObject & other)
     sorted_dynamic_paths.clear();
     for (const auto & [path, _] : dynamic_paths)
         sorted_dynamic_paths.emplace(path);
+
+    rebuildSortedDynamicPathColumns();
 }
 
 void ColumnObject::rebuildSortedTypedPathColumns()
@@ -192,6 +232,24 @@ void ColumnObject::rebuildSortedTypedPathColumns()
         sorted_typed_path_columns.push_back(typed_paths.find(path)->second.get());
 }
 
+void ColumnObject::rebuildSortedDynamicPathColumns()
+{
+    sorted_dynamic_path_columns.clear();
+    if (!dynamic_structure_id)
+        return;
+
+    sorted_dynamic_path_columns.reserve(sorted_dynamic_paths.size());
+    for (const auto path : sorted_dynamic_paths)
+        sorted_dynamic_path_columns.emplace_back(path, dynamic_paths_ptrs.find(path)->second);
+}
+
+void ColumnObject::unfixDynamicStructure()
+{
+    dynamic_structure_id = 0;
+    sorted_dynamic_path_columns.clear();
+    insert_from_mappings.clear();
+}
+
 ColumnObject::Ptr ColumnObject::create(
     const UnorderedMapWithMemoryTracking<String, ColumnPtr> & typed_paths_,
     const UnorderedMapWithMemoryTracking<String, ColumnPtr> & dynamic_paths_,
@@ -200,7 +258,8 @@ ColumnObject::Ptr ColumnObject::create(
     size_t max_dynamic_paths_upper_bound_,
     size_t global_max_dynamic_paths_,
     size_t max_dynamic_types_,
-    const ColumnObject::StatisticsPtr & statistics_)
+    const ColumnObject::StatisticsPtr & statistics_,
+    UInt64 dynamic_structure_id_)
 {
     UnorderedMapWithMemoryTracking<String, MutableColumnPtr> mutable_typed_paths;
     mutable_typed_paths.reserve(typed_paths_.size());
@@ -220,7 +279,8 @@ ColumnObject::Ptr ColumnObject::create(
         max_dynamic_paths_upper_bound_,
         global_max_dynamic_paths_,
         max_dynamic_types_,
-        statistics_);
+        statistics_,
+        dynamic_structure_id_);
 }
 
 ColumnObject::MutablePtr ColumnObject::create(
@@ -231,9 +291,10 @@ ColumnObject::MutablePtr ColumnObject::create(
     size_t max_dynamic_paths_upper_bound_,
     size_t global_max_dynamic_paths_,
     size_t max_dynamic_types_,
-    const ColumnObject::StatisticsPtr & statistics_)
+    const ColumnObject::StatisticsPtr & statistics_,
+    UInt64 dynamic_structure_id_)
 {
-    return Base::create(std::move(typed_paths_), std::move(dynamic_paths_), std::move(shared_data_), max_dynamic_paths_, max_dynamic_paths_upper_bound_, global_max_dynamic_paths_, max_dynamic_types_, statistics_);
+    return Base::create(std::move(typed_paths_), std::move(dynamic_paths_), std::move(shared_data_), max_dynamic_paths_, max_dynamic_paths_upper_bound_, global_max_dynamic_paths_, max_dynamic_types_, statistics_, dynamic_structure_id_);
 }
 
 ColumnObject::MutablePtr ColumnObject::create(UnorderedMapWithMemoryTracking<String, MutableColumnPtr> typed_paths_, size_t max_dynamic_paths_, size_t max_dynamic_types_)
@@ -273,7 +334,8 @@ MutableColumnPtr ColumnObject::cloneEmpty() const
         max_dynamic_paths_upper_bound,
         global_max_dynamic_paths,
         max_dynamic_types,
-        statistics);
+        statistics,
+        dynamic_structure_id);
 }
 
 MutableColumnPtr ColumnObject::cloneResized(size_t size) const
@@ -296,7 +358,8 @@ MutableColumnPtr ColumnObject::cloneResized(size_t size) const
         max_dynamic_paths_upper_bound,
         global_max_dynamic_paths,
         max_dynamic_types,
-        statistics);
+        statistics,
+        dynamic_structure_id);
 }
 
 Field ColumnObject::operator[](size_t n) const
@@ -564,6 +627,7 @@ void ColumnObject::setMaxDynamicPaths(size_t max_dynamic_paths_)
     if (!empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Setting specific max_dynamic_paths parameter is allowed only for empty object column");
 
+    unfixDynamicStructure();
     max_dynamic_paths = max_dynamic_paths_;
 }
 
@@ -610,6 +674,7 @@ void ColumnObject::setDynamicPaths(const VectorWithMemoryTracking<String> & path
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot set dynamic paths to Object column, the number of paths ({}) exceeds the limit ({})", paths.size(), max_dynamic_paths);
 
     /// Clear current dynamic structure if any.
+    unfixDynamicStructure();
     dynamic_paths_ptrs.clear();
     dynamic_paths.clear();
     sorted_dynamic_paths.clear();
@@ -630,6 +695,13 @@ void ColumnObject::setDynamicPaths(const VectorWithMemoryTracking<std::pair<Stri
 {
     if (paths.size() > max_dynamic_paths)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot set dynamic paths to Object column, the number of paths ({}) exceeds the limit ({})", paths.size(), max_dynamic_paths);
+
+    if (dynamic_structure_id && !paths.empty())
+    {
+        if (!empty())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot add dynamic paths to non-empty Object column with fixed dynamic structure");
+        unfixDynamicStructure();
+    }
 
     for (const auto & [path, column] : paths)
     {
@@ -812,10 +884,16 @@ void ColumnObject::doInsertFrom(const IColumn & src, size_t n)
     for (const auto & [path, column] : src_object_column.typed_paths)
         typed_paths[path]->insertFrom(*column, n);
 
+    if (dynamic_structure_id && src_object_column.dynamic_structure_id)
+    {
+        insertDynamicPathsAndSharedDataFromFixedStructure(src_object_column, n, 1);
+        return;
+    }
+
     /// Second, insert dynamic paths and extend them if needed.
     /// We can reach the limit of dynamic paths, and in this case
     /// the rest of dynamic paths will be inserted into shared data.
-    VectorWithMemoryTracking<std::string_view> src_dynamic_paths_for_shared_data;
+    VectorWithMemoryTracking<std::pair<std::string_view, const ColumnDynamic *>> src_dynamic_paths_for_shared_data;
     for (const auto & [path, column] : src_object_column.dynamic_paths)
     {
         /// Check if we already have such dynamic path.
@@ -826,17 +904,33 @@ void ColumnObject::doInsertFrom(const IColumn & src, size_t n)
             dynamic_path_column->insertFrom(*column, n);
         /// Limit on dynamic paths is reached, add path to shared data later.
         else
-            src_dynamic_paths_for_shared_data.push_back(path);
+            src_dynamic_paths_for_shared_data.emplace_back(path, assert_cast<const ColumnDynamic *>(column.get()));
     }
 
     /// Finally, insert paths from shared data.
     /// If limit on dynamic paths is reached and set of dynamic paths is the same for both source
     /// and destination columns, we can insert into shared data from source shared data directly.
     if (!canAddNewDynamicPath() && sorted_dynamic_paths == src_object_column.sorted_dynamic_paths)
+    {
         shared_data->insertFrom(*src_object_column.shared_data, n);
+    }
     /// Otherwise we might need to insert dynamic paths into shared data and vice versa.
     else
-        insertFromSharedDataAndFillRemainingDynamicPaths(src_object_column, std::move(src_dynamic_paths_for_shared_data), n, 1);
+    {
+        /// Paths in shared data are sorted, so paths from src_dynamic_paths_for_shared_data should be inserted properly
+        /// to keep paths sorted. Let's sort them in advance.
+        std::sort(src_dynamic_paths_for_shared_data.begin(), src_dynamic_paths_for_shared_data.end());
+        insertFromSharedDataAndFillRemainingDynamicPaths(
+            src_object_column,
+            src_dynamic_paths_for_shared_data,
+            [&](const auto & callback)
+            {
+                for (auto & [_, column] : dynamic_paths_ptrs)
+                    callback(*column);
+            },
+            n,
+            1);
+    }
 }
 
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
@@ -861,10 +955,16 @@ void ColumnObject::doInsertRangeFrom(const IColumn & src, size_t start, size_t l
     for (const auto & [path, column] : src_object_column.typed_paths)
         typed_paths[path]->insertRangeFrom(*column, start, length);
 
+    if (dynamic_structure_id && src_object_column.dynamic_structure_id)
+    {
+        insertDynamicPathsAndSharedDataFromFixedStructure(src_object_column, start, length);
+        return;
+    }
+
     /// Second, insert dynamic paths and extend them if needed.
     /// We can reach the limit of dynamic paths, and in this case
     /// the rest of dynamic paths will be inserted into shared data.
-    VectorWithMemoryTracking<std::string_view> src_dynamic_paths_for_shared_data;
+    VectorWithMemoryTracking<std::pair<std::string_view, const ColumnDynamic *>> src_dynamic_paths_for_shared_data;
     for (const auto & [path, column] : src_object_column.dynamic_paths)
     {
         /// Check if we already have such dynamic path.
@@ -875,25 +975,119 @@ void ColumnObject::doInsertRangeFrom(const IColumn & src, size_t start, size_t l
             dynamic_path_column->insertRangeFrom(*column, start, length);
         /// Limit on dynamic paths is reached, add path to shared data later.
         else
-            src_dynamic_paths_for_shared_data.push_back(path);
+            src_dynamic_paths_for_shared_data.emplace_back(path, assert_cast<const ColumnDynamic *>(column.get()));
     }
 
     /// Finally, insert paths from shared data.
     /// If limit on dynamic paths is reached and set of dynamic paths is the same for both source
     /// and destination columns, we can insert into shared data from source shared data directly.
     if (!canAddNewDynamicPath() && sorted_dynamic_paths == src_object_column.sorted_dynamic_paths)
+    {
         shared_data->insertRangeFrom(*src_object_column.shared_data, start, length);
+    }
     /// Otherwise we might need to insert dynamic paths into shared data and vice versa.
     else
-        insertFromSharedDataAndFillRemainingDynamicPaths(src_object_column, std::move(src_dynamic_paths_for_shared_data), start, length);
+    {
+        /// See the comment in `insertFrom`.
+        std::sort(src_dynamic_paths_for_shared_data.begin(), src_dynamic_paths_for_shared_data.end());
+        insertFromSharedDataAndFillRemainingDynamicPaths(
+            src_object_column,
+            src_dynamic_paths_for_shared_data,
+            [&](const auto & callback)
+            {
+                for (auto & [_, column] : dynamic_paths_ptrs)
+                    callback(*column);
+            },
+            start,
+            length);
+    }
 }
 
-void ColumnObject::insertFromSharedDataAndFillRemainingDynamicPaths(const DB::ColumnObject & src_object_column, VectorWithMemoryTracking<std::string_view> && src_dynamic_paths_for_shared_data, size_t start, size_t length)
+const ColumnObject::InsertFromMapping & ColumnObject::getInsertFromMapping(const ColumnObject & src_object_column)
 {
-    /// Paths in shared data are sorted, so paths from src_dynamic_paths_for_shared_data should be inserted properly
-    /// to keep paths sorted. Let's sort them in advance.
-    std::sort(src_dynamic_paths_for_shared_data.begin(), src_dynamic_paths_for_shared_data.end());
+    if (auto it = insert_from_mappings.find(src_object_column.dynamic_structure_id); it != insert_from_mappings.end())
+    {
+#if defined(DEBUG_OR_SANITIZER_BUILD)
+        if (it->second != buildInsertFromMapping(src_object_column))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cached mapping of dynamic paths doesn't match the dynamic structures of Object columns");
+#endif
+        return it->second;
+    }
 
+    if (insert_from_mappings.size() >= MAX_INSERT_FROM_MAPPINGS)
+        insert_from_mappings.clear();
+
+    return insert_from_mappings.emplace(src_object_column.dynamic_structure_id, buildInsertFromMapping(src_object_column)).first->second;
+}
+
+ColumnObject::InsertFromMapping ColumnObject::buildInsertFromMapping(const ColumnObject & src_object_column) const
+{
+    /// Both lists of dynamic paths are sorted, so merge them.
+    const auto & src_columns = src_object_column.sorted_dynamic_path_columns;
+    InsertFromMapping mapping;
+    size_t src_pos = 0;
+    size_t pos = 0;
+    while (src_pos != src_columns.size() || pos != sorted_dynamic_path_columns.size())
+    {
+        if (pos == sorted_dynamic_path_columns.size()
+            || (src_pos != src_columns.size() && src_columns[src_pos].first < sorted_dynamic_path_columns[pos].first))
+            mapping.src_dynamic_paths_for_shared_data.push_back(src_pos++);
+        else if (src_pos == src_columns.size() || sorted_dynamic_path_columns[pos].first < src_columns[src_pos].first)
+            mapping.dynamic_paths_missing_in_src.push_back(pos++);
+        else
+            mapping.common_dynamic_paths.emplace_back(src_pos++, pos++);
+    }
+
+    return mapping;
+}
+
+void ColumnObject::insertDynamicPathsAndSharedDataFromFixedStructure(const ColumnObject & src_object_column, size_t start, size_t length)
+{
+    const auto & mapping = getInsertFromMapping(src_object_column);
+    const auto & src_columns = src_object_column.sorted_dynamic_path_columns;
+
+    if (length == 1)
+    {
+        for (const auto & [src_pos, pos] : mapping.common_dynamic_paths)
+            sorted_dynamic_path_columns[pos].second->insertFrom(*src_columns[src_pos].second, start);
+    }
+    else
+    {
+        for (const auto & [src_pos, pos] : mapping.common_dynamic_paths)
+            sorted_dynamic_path_columns[pos].second->insertRangeFrom(*src_columns[src_pos].second, start, length);
+    }
+
+    /// With the same dynamic paths, no path moves between dynamic paths and shared data.
+    if (mapping.sameDynamicPaths())
+    {
+        if (length == 1)
+            shared_data->insertFrom(*src_object_column.shared_data, start);
+        else
+            shared_data->insertRangeFrom(*src_object_column.shared_data, start, length);
+        return;
+    }
+
+    insertFromSharedDataAndFillRemainingDynamicPaths(
+        src_object_column,
+        ColumnsAtPositions<SortedDynamicPathColumns>{src_columns, mapping.src_dynamic_paths_for_shared_data},
+        /// Our dynamic paths that are dynamic paths in the source are already filled.
+        [&](const auto & callback)
+        {
+            for (size_t pos : mapping.dynamic_paths_missing_in_src)
+                callback(*sorted_dynamic_path_columns[pos].second);
+        },
+        start,
+        length);
+}
+
+template <typename SrcDynamicPathsForSharedData, typename ForEachDynamicPathToFill>
+void ColumnObject::insertFromSharedDataAndFillRemainingDynamicPaths(
+    const ColumnObject & src_object_column,
+    const SrcDynamicPathsForSharedData & src_dynamic_paths_for_shared_data,
+    ForEachDynamicPathToFill && for_each_dynamic_path_to_fill,
+    size_t start,
+    size_t length)
+{
     /// Check if src object doesn't have any paths in shared data in specified range.
     /// The offsets of the source are not kept in a variable across the insertion,
     /// because the source can be this column, and then the insertion moves them.
@@ -915,18 +1109,21 @@ void ColumnObject::insertFromSharedDataAndFillRemainingDynamicPaths(const DB::Co
             for (size_t i = start; i != start + length; ++i)
             {
                 /// Paths in src_dynamic_paths_for_shared_data are already sorted.
-                for (const auto path : src_dynamic_paths_for_shared_data)
-                    serializePathAndValueIntoSharedData(shared_data_paths, shared_data_values, path, *src_object_column.dynamic_paths_ptrs.find(path)->second, i);
+                for (size_t j = 0; j != src_dynamic_paths_for_shared_data.size(); ++j)
+                {
+                    const auto & [path, column] = src_dynamic_paths_for_shared_data[j];
+                    serializePathAndValueIntoSharedData(shared_data_paths, shared_data_values, path, *column, i);
+                }
                 shared_data_offsets.push_back(shared_data_paths->size());
             }
         }
 
         /// Insert default values in all remaining dynamic paths.
-        for (auto & [_, column] : dynamic_paths_ptrs)
+        for_each_dynamic_path_to_fill([&](ColumnDynamic & column)
         {
-            if (column->size() == current_size)
-                column->insertManyDefaults(length);
-        }
+            if (column.size() == current_size)
+                column.insertManyDefaults(length);
+        });
         return;
     }
 
@@ -964,10 +1161,10 @@ void ColumnObject::insertFromSharedDataAndFillRemainingDynamicPaths(const DB::Co
                 /// Before inserting this path into shared data check if we need to
                 /// insert dynamic paths from src_dynamic_paths_for_shared_data before.
                 while (src_dynamic_paths_for_shared_data_index < src_dynamic_paths_for_shared_data.size()
-                       && src_dynamic_paths_for_shared_data[src_dynamic_paths_for_shared_data_index] < path)
+                       && src_dynamic_paths_for_shared_data[src_dynamic_paths_for_shared_data_index].first < path)
                 {
-                    const auto dynamic_path = src_dynamic_paths_for_shared_data[src_dynamic_paths_for_shared_data_index];
-                    serializePathAndValueIntoSharedData(shared_data_paths, shared_data_values, dynamic_path, *src_object_column.dynamic_paths_ptrs.find(dynamic_path)->second, row);
+                    const auto & [src_dynamic_path, src_dynamic_path_column] = src_dynamic_paths_for_shared_data[src_dynamic_paths_for_shared_data_index];
+                    serializePathAndValueIntoSharedData(shared_data_paths, shared_data_values, src_dynamic_path, *src_dynamic_path_column, row);
                     ++src_dynamic_paths_for_shared_data_index;
                 }
 
@@ -980,18 +1177,18 @@ void ColumnObject::insertFromSharedDataAndFillRemainingDynamicPaths(const DB::Co
         /// Insert remaining dynamic paths from src_dynamic_paths_for_shared_data.
         for (; src_dynamic_paths_for_shared_data_index != src_dynamic_paths_for_shared_data.size(); ++src_dynamic_paths_for_shared_data_index)
         {
-            const auto dynamic_path = src_dynamic_paths_for_shared_data[src_dynamic_paths_for_shared_data_index];
-            serializePathAndValueIntoSharedData(shared_data_paths, shared_data_values, dynamic_path, *src_object_column.dynamic_paths_ptrs.find(dynamic_path)->second, row);
+            const auto & [src_dynamic_path, src_dynamic_path_column] = src_dynamic_paths_for_shared_data[src_dynamic_paths_for_shared_data_index];
+            serializePathAndValueIntoSharedData(shared_data_paths, shared_data_values, src_dynamic_path, *src_dynamic_path_column, row);
         }
 
         shared_data_offsets.push_back(shared_data_paths->size());
 
         /// Insert default value in all remaining dynamic paths.
-        for (auto & [_, column] : dynamic_paths_ptrs)
+        for_each_dynamic_path_to_fill([&](ColumnDynamic & column)
         {
-            if (column->size() == current_size)
-                column->insertDefault();
-        }
+            if (column.size() == current_size)
+                column.insertDefault();
+        });
     }
 }
 
@@ -1119,6 +1316,15 @@ void ColumnObject::updateCheckpoint(ColumnCheckpoint & checkpoint) const
 void ColumnObject::rollback(const ColumnCheckpoint & checkpoint)
 {
     const auto & object_checkpoint = assert_cast<const ColumnObjectCheckpoint &>(checkpoint);
+
+    if (dynamic_structure_id)
+    {
+        for (const auto & [path, _] : dynamic_paths)
+        {
+            if (!object_checkpoint.dynamic_paths.contains(path))
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot rollback Object column with fixed dynamic structure to a checkpoint without dynamic path {}", path);
+        }
+    }
 
     auto rollback_columns = [&](auto & columns_map, const auto & checkpoints_map, bool is_dynamic_paths)
     {
@@ -1511,7 +1717,7 @@ ColumnPtr ColumnObject::filter(FilterView filt, ssize_t result_size_hint) const
         filtered_dynamic_paths[path] = IColumn::mutate(column->filter(filt, result_size_hint));
 
     auto filtered_shared_data = IColumn::mutate(shared_data->filter(filt, result_size_hint));
-    return ColumnObject::create(std::move(filtered_typed_paths), std::move(filtered_dynamic_paths), std::move(filtered_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics);
+    return ColumnObject::create(std::move(filtered_typed_paths), std::move(filtered_dynamic_paths), std::move(filtered_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics, dynamic_structure_id);
 }
 
 void ColumnObject::filter(FilterView filt)
@@ -1551,7 +1757,7 @@ ColumnPtr ColumnObject::permute(PermutationView perm, size_t limit) const
         permuted_dynamic_paths[path] = IColumn::mutate(column->permute(perm, limit));
 
     auto permuted_shared_data = IColumn::mutate(shared_data->permute(perm, limit));
-    return ColumnObject::create(std::move(permuted_typed_paths), std::move(permuted_dynamic_paths), std::move(permuted_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics);
+    return ColumnObject::create(std::move(permuted_typed_paths), std::move(permuted_dynamic_paths), std::move(permuted_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics, dynamic_structure_id);
 }
 
 ColumnPtr ColumnObject::index(const IColumn & indexes, size_t limit) const
@@ -1569,7 +1775,7 @@ ColumnPtr ColumnObject::index(const IColumn & indexes, size_t limit) const
         indexed_dynamic_paths[path] = IColumn::mutate(column->index(indexes, limit));
 
     auto indexed_shared_data = IColumn::mutate(shared_data->index(indexes, limit));
-    return ColumnObject::create(std::move(indexed_typed_paths), std::move(indexed_dynamic_paths), std::move(indexed_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics);
+    return ColumnObject::create(std::move(indexed_typed_paths), std::move(indexed_dynamic_paths), std::move(indexed_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics, dynamic_structure_id);
 }
 
 ColumnPtr ColumnObject::replicate(OffsetsView replicate_offsets) const
@@ -1587,7 +1793,7 @@ ColumnPtr ColumnObject::replicate(OffsetsView replicate_offsets) const
         replicated_dynamic_paths[path] = IColumn::mutate(column->replicate(replicate_offsets));
 
     auto replicated_shared_data = IColumn::mutate(shared_data->replicate(replicate_offsets));
-    return ColumnObject::create(std::move(replicated_typed_paths), std::move(replicated_dynamic_paths), std::move(replicated_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics);
+    return ColumnObject::create(std::move(replicated_typed_paths), std::move(replicated_dynamic_paths), std::move(replicated_shared_data), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics, dynamic_structure_id);
 }
 
 VectorWithMemoryTracking<MutableColumnPtr> ColumnObject::scatter(size_t num_columns, SelectorView selector) const
@@ -1618,7 +1824,7 @@ VectorWithMemoryTracking<MutableColumnPtr> ColumnObject::scatter(size_t num_colu
     VectorWithMemoryTracking<MutableColumnPtr> result_columns;
     result_columns.reserve(num_columns);
     for (size_t i = 0; i != num_columns; ++i)
-        result_columns.emplace_back(ColumnObject::create(std::move(scattered_typed_paths[i]), std::move(scattered_dynamic_paths[i]), std::move(scattered_shared_data_columns[i]), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics));
+        result_columns.emplace_back(ColumnObject::create(std::move(scattered_typed_paths[i]), std::move(scattered_dynamic_paths[i]), std::move(scattered_shared_data_columns[i]), max_dynamic_paths, max_dynamic_paths_upper_bound, global_max_dynamic_paths, max_dynamic_types, statistics, dynamic_structure_id));
     return result_columns;
 }
 
@@ -1754,11 +1960,16 @@ void ColumnObject::forEachMutableSubcolumn(DB::IColumn::MutableColumnCallback ca
         callback(column);
         sorted_typed_path_columns[i] = column.get();
     }
+    size_t dynamic_path_index = 0;
     for (const auto & path : sorted_dynamic_paths)
     {
         auto it = dynamic_paths.find(path);
         callback(it->second);
-        dynamic_paths_ptrs[it->first] = assert_cast<ColumnDynamic *>(it->second.get());
+        auto * column = assert_cast<ColumnDynamic *>(it->second.get());
+        dynamic_paths_ptrs[it->first] = column;
+        if (dynamic_structure_id)
+            sorted_dynamic_path_columns[dynamic_path_index].second = column;
+        ++dynamic_path_index;
     }
     callback(shared_data);
 }
@@ -1862,7 +2073,8 @@ ColumnPtr ColumnObject::compress(bool force_compression) const
          my_max_dynamic_paths_upper_bound = max_dynamic_paths_upper_bound,
          my_global_max_dynamic_paths = global_max_dynamic_paths,
          my_max_dynamic_types = max_dynamic_types,
-         my_statistics = statistics]() mutable
+         my_statistics = statistics,
+         my_dynamic_structure_id = dynamic_structure_id]() mutable
     {
         /// See the comment in `filter`: a column that was really compressed is decompressed into a
         /// fresh, exclusively owned column, so `IColumn::mutate` on the rvalue is free, while the
@@ -1887,7 +2099,7 @@ ColumnPtr ColumnObject::compress(bool force_compression) const
             decompressed_dynamic_paths[path] = IColumn::mutate(column->decompress());
 
         auto decompressed_shared_data = IColumn::mutate(my_compressed_shared_data->decompress());
-        return ColumnPtr(ColumnObject::create(std::move(decompressed_typed_paths), std::move(decompressed_dynamic_paths), std::move(decompressed_shared_data), my_max_dynamic_paths, my_max_dynamic_paths_upper_bound, my_global_max_dynamic_paths, my_max_dynamic_types, my_statistics));
+        return ColumnPtr(ColumnObject::create(std::move(decompressed_typed_paths), std::move(decompressed_dynamic_paths), std::move(decompressed_shared_data), my_max_dynamic_paths, my_max_dynamic_paths_upper_bound, my_global_max_dynamic_paths, my_max_dynamic_types, my_statistics, my_dynamic_structure_id));
     };
 
     return ColumnCompressed::create(size(), byte_size, decompress);
@@ -1984,8 +2196,12 @@ void ColumnObject::prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr>
     /// will insert new types to SharedVariant only when that limit is reached.
     /// Raising the limit is only safe while nothing has been spilled yet: otherwise a path could be
     /// promoted to a dynamic path while the earlier rows still keep it in shared data.
-    if (getSharedDataPathsAndValues().first->empty())
+    if (getSharedDataPathsAndValues().first->empty() && max_dynamic_paths != max_dynamic_paths_upper_bound)
+    {
+        /// The squashed sources can add new dynamic paths.
+        unfixDynamicStructure();
         max_dynamic_paths = max_dynamic_paths_upper_bound;
+    }
 
     /// Check if the number of all dynamic paths exceeds the limit.
     if (path_to_total_number_of_non_null_values.size() > max_dynamic_paths)
@@ -2152,6 +2368,7 @@ void ColumnObject::chooseDynamicStructureForMerge(const VectorWithMemoryTracking
     }
 
     /// Reset current state.
+    unfixDynamicStructure();
     dynamic_paths.clear();
     dynamic_paths_ptrs.clear();
     sorted_dynamic_paths.clear();
@@ -2194,9 +2411,9 @@ void ColumnObject::chooseDynamicStructureForMerge(const VectorWithMemoryTracking
         }
     }
 
-    /// Set max_dynamic_paths to the number of selected dynamic paths.
+    /// Fix the selected dynamic paths.
     /// It's needed to avoid adding new unexpected dynamic paths during inserts into this column during merge.
-    max_dynamic_paths = dynamic_paths.size();
+    fixDynamicStructure();
 
     /// Now we have the resulting set of dynamic paths that will be used in all merged columns.
     /// As we use Dynamic column for dynamic paths, we should call `chooseDynamicStructureForMerge`
@@ -2235,6 +2452,7 @@ void ColumnObject::takeExactDynamicStructureFrom(const IColumn & source)
     for (auto & [path, column] : typed_paths)
         column->takeExactDynamicStructureFrom(*source_object.typed_paths.at(path));
 
+    unfixDynamicStructure();
     dynamic_paths.clear();
     dynamic_paths_ptrs.clear();
     sorted_dynamic_paths.clear();
@@ -2246,18 +2464,29 @@ void ColumnObject::takeExactDynamicStructureFrom(const IColumn & source)
         sorted_dynamic_paths.insert(it->first);
     }
 
-    /// Set max_dynamic_paths to the number of dynamic paths.
+    /// Fix the dynamic paths.
     /// It's needed to avoid adding new unexpected dynamic paths during later inserts into this column.
     /// max_dynamic_paths_upper_bound is deliberately left alone: lowering it to the same value would
     /// make `prepareForSquashing` restore max_dynamic_paths to it and so undo this freeze.
-    max_dynamic_paths = dynamic_paths.size();
+    fixDynamicStructure();
 }
 
 void ColumnObject::fixDynamicStructure()
 {
+    /// The paths have a dynamic structure of their own (for example, the variants of a Dynamic path), so fix it as well.
+    for (auto & [_, column] : typed_paths)
+        column->fixDynamicStructure();
+    for (auto & [_, column] : dynamic_paths)
+        column->fixDynamicStructure();
+
+    if (dynamic_structure_id)
+        return;
+
     /// Set max_dynamic_paths to the number of dynamic paths.
     /// It's needed to avoid adding new unexpected dynamic paths during later inserts into this column.
     max_dynamic_paths = dynamic_paths.size();
+    dynamic_structure_id = generateDynamicStructureId();
+    rebuildSortedDynamicPathColumns();
 }
 
 ColumnObject::StatisticsPtr ColumnObject::getOrCalculateStatistics() const
@@ -2791,6 +3020,8 @@ void ColumnObject::repairDuplicatesInDynamicPathsAndSharedData(size_t offset)
         dynamic_paths_ptrs[path] = assert_cast<ColumnDynamic *>(column.get());
         dynamic_paths[path] = std::move(column);
     }
+
+    rebuildSortedDynamicPathColumns();
 
     if (new_shared_data->size() != size)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of new shared data: {} != {}", new_shared_data->size(), size);

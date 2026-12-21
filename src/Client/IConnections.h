@@ -37,6 +37,10 @@ public:
     /// Before the first packet, it is the maximum value.
     [[nodiscard]] virtual UInt64 getServerRevisionOfLastPacket() const = 0;
 
+    /// Whether the replica that sent the last packet returned by `receivePacket` has sent a `Data` block
+    /// with columns. Before the first packet, it is false.
+    [[nodiscard]] virtual bool hasColumnsFromSenderOfLastPacket() const = 0;
+
     virtual void sendClusterFunctionReadTaskResponse(const ClusterFunctionReadTaskResponse &) = 0;
     virtual void sendMergeTreeReadTaskResponse(const ParallelReadResponse & response) = 0;
     virtual void sendMergeTreeAllRangesAnnouncementResponse(const InitialAllRangesAnnouncementResponse & response) = 0;

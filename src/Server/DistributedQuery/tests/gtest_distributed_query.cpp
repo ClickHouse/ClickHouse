@@ -427,7 +427,7 @@ public:
 
     void SetUp() override
     {
-        Poco::AutoPtr<Poco::ConsoleChannel> console_channel(new Poco::ConsoleChannel(std::cerr));
+        Poco::AutoPtr<Poco::ConsoleChannel> console_channel(new Poco::ConsoleChannel);
         Poco::AutoPtr<Poco::PatternFormatter> formatter(new Poco::PatternFormatter("%Y-%m-%d %H:%M:%S.%i [ %I ] %T <%p> (%s) %t"));
         Poco::AutoPtr<Poco::FormattingChannel> channel(new Poco::FormattingChannel(formatter, console_channel));
         Poco::Logger::root().setChannel(channel);
@@ -626,7 +626,7 @@ TEST_F(DistributedQueryTest, StatelessWorkerClusterPlanSizing)
         getContext().context->setClustersConfig(loaded.configuration);
         /// Planning resolves providers through the process-global registry; keep its cached providers
         /// in step with each sub-config.
-        getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRef());
+        getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRefSlow());
     };
 
     auto make_query_context = [&](const String & cluster, UInt64 workers_num)
