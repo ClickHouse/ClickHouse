@@ -1445,7 +1445,8 @@ StorageInMemoryMetadata StorageSimpleReplicatedMergeTree::buildMetadataFromKeepe
 }
 
 StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
-    const StorageMetadataPtr & current_metadata, const DataPartsVector & source_parts, Int64 data_version, String * unfillable_column) const
+    const StorageMetadataPtr & current_metadata, const DataPartsVector & source_parts, Int64 data_version,
+    bool for_merge, String * unfillable_column) const
 {
     Int64 max_source_metadata_version = 0;
     for (const auto & part : source_parts)
@@ -1626,6 +1627,13 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
     /// the name of the column is returned in `unfillable_column`, and a merge of such parts is not assigned until the mutations
     /// are applied to them, see `selectAndAssignMerge`. (A merge that was assigned before the `ALTER` writes the previous default then:
     /// its source parts cannot be mutated anymore, and no value of the previous type gives the current default after the conversion.)
+    /// The rest is about what a merge writes into the columns that its source parts do not have. A mutation is different:
+    /// its commands are executed as of its version, so a command that reads such a column gets the default that the column had then
+    /// (an `UPDATE ... WHERE v = 1` that was queued before the default or the type of `v` was changed), and a mutation
+    /// does not write the columns that it does not change.
+    if (!for_merge)
+        return std::make_shared<const StorageInMemoryMetadata>(std::move(metadata_as_of_data_version));
+
     /// The columns whose values the merge needs to calculate something else: a key, an index, a projection, a `TTL`,
     /// a default of another column.
     std::optional<NameSet> columns_used_by_merge;

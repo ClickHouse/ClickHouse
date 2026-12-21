@@ -986,13 +986,14 @@ private:
     /// so a merge that cannot convert the values would never finish.
     /// The result is not older than the metadata that the source parts are written with.
     ///
-    /// A merge writes the columns that some of the source parts do not have with their defaults, and the default or the type
-    /// of such a column can be changed by a later `ALTER`. The result has the current default of such a column where it gives
-    /// the same values, so the merge writes what the queries read from these parts now. If it is not possible for a column,
+    /// With `for_merge`: a merge writes the columns that some of the source parts do not have with their defaults, and the default
+    /// or the type of such a column can be changed by a later `ALTER`. The result has the current default of such a column where
+    /// it gives the same values, so the merge writes what the queries read from these parts now. If it is not possible for a column,
     /// its name is written to `unfillable_column`: a merge of these parts must not be assigned until the mutations are applied to them.
+    /// Without `for_merge` (a mutation), the defaults are the ones of that metadata: the commands are executed as of their version.
     StorageMetadataPtr getMetadataAsOfDataVersion(
         const StorageMetadataPtr & current_metadata, const DataPartsVector & source_parts, Int64 data_version,
-        String * unfillable_column = nullptr) const;
+        bool for_merge, String * unfillable_column = nullptr) const;
 
     /// Returns false if the locks of the table cannot be acquired right now (only if `alter_lock_is_held` is not set).
     bool applyMetadataFromKeeper(

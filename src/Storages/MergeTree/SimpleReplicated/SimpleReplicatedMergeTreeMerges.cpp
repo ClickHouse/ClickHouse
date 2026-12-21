@@ -310,7 +310,7 @@ std::expected<String, SelectMergeFailure> StorageSimpleReplicatedMergeTree::sele
     /// The parts are merged with the metadata as of their data version, see `getMetadataAsOfDataVersion`.
     String unfillable_column;
     const auto metadata_as_of_data_version = getMetadataAsOfDataVersion(
-        metadata_snapshot, future_part->parts, future_part->part_info.getDataVersion(), &unfillable_column);
+        metadata_snapshot, future_part->parts, future_part->part_info.getDataVersion(), /*for_merge=*/ true, &unfillable_column);
 
     /// The merge would write other values into a column that some of the parts do not have than the queries read from these parts now.
     /// The parts are merged after the mutations are applied to them: then they have the current structure of the table.

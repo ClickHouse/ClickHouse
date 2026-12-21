@@ -402,7 +402,7 @@ ColumnDependencies getAllColumnDependencies(
 IsStorageTouched isStorageTouchedByMutations(
     MergeTreeData::DataPartPtr source_part,
     MergeTreeData::MutationsSnapshotPtr mutations_snapshot,
-    const StorageMetadataPtr & /*metadata_snapshot*/,
+    const StorageMetadataPtr & metadata_snapshot,
     const std::vector<MutationCommand> & commands,
     ContextPtr context,
     std::function<void(const Progress & value)> check_operation_is_not_cancelled,
@@ -415,7 +415,10 @@ IsStorageTouched isStorageTouchedByMutations(
     if (commands.empty())
         return no_rows;
 
-    auto storage_from_part = std::make_shared<StorageFromMergeTreeDataPart>(source_part, mutations_snapshot);
+    /// The part is read with the metadata that the mutation is executed with. It can differ from the current metadata of the table
+    /// (`SimpleReplicatedMergeTree` executes a mutation with the metadata that the table had when the mutation was created):
+    /// with another type of a column a condition can match other rows, and the mutation would be skipped for a part that it changes.
+    auto storage_from_part = std::make_shared<StorageFromMergeTreeDataPart>(source_part, mutations_snapshot, metadata_snapshot);
     bool all_commands_can_be_skipped = true;
 
     for (const auto & command : commands)
