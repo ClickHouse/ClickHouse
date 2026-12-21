@@ -38,3 +38,9 @@ FROM (EXPLAIN tree = 1, actions = 1 SELECT number FROM numbers(2) WHERE toString
 -- The description of a step in `EXPLAIN tree = 1`, wrapped to the width of its box.
 SELECT 'explain tree description', countSubstrings(arrayStringConcat(groupArray(explain)), 'https://user:') + countSubstrings(arrayStringConcat(groupArray(explain)), 'K06323') AS secrets
 FROM (EXPLAIN tree = 1 WITH RECURSIVE r AS (SELECT 'https://user:K06323PASSWORD_K06323PASSWORD_K06323PASSWORD@host/path' AS x UNION ALL SELECT x FROM r WHERE 0) SELECT * FROM r);
+
+-- The description of a step that `EXPLAIN` cuts to `query_plan_max_step_description_length` when it prints it.
+SELECT 'explain printed description', countSubstrings(arrayStringConcat(groupArray(explain)), 'https://u:') + countSubstrings(arrayStringConcat(groupArray(explain)), 'K06323') AS secrets
+FROM (EXPLAIN WITH `https://u:K06323PASSWORD@host` AS MATERIALIZED (SELECT number FROM numbers(2)) SELECT * FROM `https://u:K06323PASSWORD@host` UNION ALL SELECT * FROM `https://u:K06323PASSWORD@host` SETTINGS enable_materialized_cte = 1, query_plan_max_step_description_length = 36);
+SELECT 'explain tree printed description', countSubstrings(arrayStringConcat(groupArray(explain)), 'https://u:') + countSubstrings(arrayStringConcat(groupArray(explain)), 'K06323') AS secrets
+FROM (EXPLAIN tree = 1 WITH `https://u:K06323PASSWORD@host` AS MATERIALIZED (SELECT number FROM numbers(2)) SELECT * FROM `https://u:K06323PASSWORD@host` UNION ALL SELECT * FROM `https://u:K06323PASSWORD@host` SETTINGS enable_materialized_cte = 1, query_plan_max_step_description_length = 36);

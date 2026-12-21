@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/SensitiveDataMasker.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -553,6 +554,14 @@ static void explainStep(
         description = pretty_description;
     }
 
+    String masked_description;
+    if (options.mask_secrets && max_description_length && description.size() > max_description_length)
+    {
+        /// Masked before it is cut: the masking of the whole output does not find a cut secret.
+        masked_description = description;
+        maskExplainText(masked_description);
+        description = masked_description;
+    }
     if (max_description_length)
         description = description.substr(0, max_description_length);
     if (options.description && !description.empty())

@@ -220,8 +220,12 @@ private:
         String description(step.getStepDescription());
         if (options.pretty)
             description = QueryPlanFormat::trimColumnIdentifier(description);
-        if (max_step_description_length)
-            description = description.substr(0, max_step_description_length);
+        if (max_step_description_length && description.size() > max_step_description_length)
+        {
+            maskBeforeCut(description);
+            if (description.size() > max_step_description_length)
+                description.resize(max_step_description_length);
+        }
         if (options.description && !description.empty())
             text += fmt::format(" ({})", description);
 
