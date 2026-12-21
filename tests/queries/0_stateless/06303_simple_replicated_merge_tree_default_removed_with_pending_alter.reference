@@ -50,3 +50,17 @@ argument with another expression	2	4
 argument with another expression	1	3
 argument with another expression	2	4
 argument with another expression, parts	1
+widened, one part has the column	1	300
+widened, one part has the column	2	50
+widened, one part has the column	1	300
+widened, one part has the column	2	50
+widened, one part has the column	1	300
+widened, one part has the column	2	50
+widened, one part has the column, parts	1
+merge assigned before	1	300
+merge assigned before	2	300
+merge assigned before	1	300
+merge assigned before	2	300
+merge assigned before, parts	1
+merge assigned before	1	300
+merge assigned before	2	300

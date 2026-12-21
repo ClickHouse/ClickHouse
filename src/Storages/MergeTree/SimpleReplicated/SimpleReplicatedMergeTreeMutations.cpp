@@ -1621,8 +1621,69 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
     /// of the expression have the same types and (if their values are calculated) the same expressions as now,
     /// and the expression does not refer to a column that was added later, see `gives_same_values`.
     /// Otherwise the merge cannot write what the queries read now (for example, the type of the column was widened and the new default
-    /// does not fit into the previous type), and the name of the column is returned in `unfillable_column`: a merge of such parts
-    /// is not assigned until the mutations are applied to them, see `selectAndAssignMerge`.
+    /// does not fit into the previous type). If no source part has the column, the merge leaves it out, see `try_leave_out`:
+    /// it works also for a merge that was assigned before the `ALTER`. If some source parts have the column, it has to be written:
+    /// the name of the column is returned in `unfillable_column`, and a merge of such parts is not assigned until the mutations
+    /// are applied to them, see `selectAndAssignMerge`. (A merge that was assigned before the `ALTER` writes the previous default then:
+    /// its source parts cannot be mutated anymore, and no value of the previous type gives the current default after the conversion.)
+    /// The columns whose values the merge needs to calculate something else: a key, an index, a projection, a `TTL`,
+    /// a default of another column.
+    std::optional<NameSet> columns_used_by_merge;
+    auto is_used_by_merge = [&](const String & name) -> bool
+    {
+        if (!columns_used_by_merge)
+        {
+            auto & used = columns_used_by_merge.emplace();
+
+            auto add_columns = [&](const Names & names)
+            {
+                for (const auto & used_name : names)
+                {
+                    used.insert(used_name);
+                    if (const auto used_column = metadata_as_of_data_version.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, used_name))
+                        used.insert(used_column->getNameInStorage());
+                }
+            };
+
+            std::function<void(const ASTPtr &)> add_identifiers = [&](const ASTPtr & ast)
+            {
+                if (!ast)
+                    return;
+
+                if (const auto * identifier = ast->as<ASTIdentifier>())
+                    add_columns({identifier->name()});
+
+                for (const auto & child : ast->children)
+                    add_identifiers(child);
+            };
+
+            add_columns(metadata_as_of_data_version.getColumnsRequiredForSortingKey());
+            add_columns(metadata_as_of_data_version.getColumnsRequiredForPartitionKey());
+            add_columns(metadata_as_of_data_version.getColumnsRequiredForSampling());
+
+            for (const auto & index : metadata_as_of_data_version.getSecondaryIndices())
+                if (index.expression)
+                    add_columns(index.expression->getRequiredColumns());
+
+            for (const auto & projection : metadata_as_of_data_version.getProjections())
+                add_columns(projection.getRequiredColumns());
+
+            add_identifiers(metadata_as_of_data_version.table_ttl.definition_ast);
+
+            for (const auto & other_column : metadata_as_of_data_version.columns)
+            {
+                add_identifiers(other_column.default_desc.expression);
+                add_identifiers(other_column.ttl);
+            }
+        }
+
+        return columns_used_by_merge->contains(name);
+    };
+
+    /// Whether a merge keeps the values of the columns that are not in its key as they are (it does not sum or aggregate them).
+    const bool merge_keeps_values = merging_params.mode == MergingParams::Ordinary || merging_params.mode == MergingParams::Replacing
+        || merging_params.mode == MergingParams::Collapsing || merging_params.mode == MergingParams::VersionedCollapsing;
+
     for (const auto & column : metadata_as_of_data_version.columns.getAllPhysical())
     {
         const size_t num_parts_with_column = static_cast<size_t>(
@@ -1660,11 +1721,26 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
                 *unfillable_column = column.name;
         };
 
+        /// If no source part has the column, the merge can leave it out of its result as well (a column without a default
+        /// that no source part has is not written): then the queries keep calculating its values with the current metadata,
+        /// whatever its type and its default are now. It is possible only if the merge does not need the values of the column itself:
+        /// to calculate something else, see `is_used_by_merge`, or to combine them (a summing or an aggregating merge).
+        auto try_leave_out = [&]
+        {
+            if (num_parts_with_column != 0 || !merge_keeps_values || is_used_by_merge(column.name))
+                return false;
+
+            if (has_previous_default)
+                metadata_as_of_data_version.columns.modify(
+                    column.name, [](ColumnDescription & description) { description.default_desc = ColumnDefault{}; });
+            return true;
+        };
+
         /// The type of the column was changed, and the mutation that converts its values is not applied to the parts yet:
         /// a default value of the current type can have no counterpart of the previous type.
         if (!current_column.type->equals(*previous_column.type))
         {
-            if (is_written)
+            if (is_written && !try_leave_out())
                 cannot_fill();
             continue;
         }
@@ -1689,7 +1765,8 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
         /// The same expression can give other values as well: for example, if the type of a column that it refers to was changed.
         if (!gives_same_values(expression))
         {
-            cannot_fill();
+            if (!try_leave_out())
+                cannot_fill();
             continue;
         }
 
