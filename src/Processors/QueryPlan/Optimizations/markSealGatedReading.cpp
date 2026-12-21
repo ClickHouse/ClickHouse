@@ -67,7 +67,7 @@ BuildRuntimeFilterStep * findBuildSideRuntimeFilter(QueryPlan::Node * node, cons
     return nullptr;
 }
 
-void tryMarkJoin(QueryPlan::Node & node)
+void tryMarkJoin(QueryPlan::Node & node, const QueryPlanOptimizationSettings & optimization_settings)
 {
     auto * join_step = typeid_cast<JoinStep *>(node.step.get());
     if (!join_step || node.children.size() != 2)
@@ -95,6 +95,10 @@ void tryMarkJoin(QueryPlan::Node & node)
         return;
 
     if (reading->isQueryWithFinal() || reading->isParallelReadingEnabled())
+        return;
+
+    /// The sliced pool's sources are not gated; its reads keep the read-time index analysis of the filter.
+    if (readsThroughSlicedPool(*reading, optimization_settings))
         return;
 
     /// Cover the longest primary-key PREFIX with the matched filters, in the key order: only
@@ -148,7 +152,7 @@ void tryMarkJoin(QueryPlan::Node & node)
 
 }
 
-void markSealGatedReading(QueryPlan::Node & root)
+void markSealGatedReading(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings)
 {
     VectorWithMemoryTracking<QueryPlan::Node *> stack = {&root};
     while (!stack.empty())
@@ -156,7 +160,7 @@ void markSealGatedReading(QueryPlan::Node & root)
         auto * node = stack.back();
         stack.pop_back();
 
-        tryMarkJoin(*node);
+        tryMarkJoin(*node, optimization_settings);
 
         for (auto * child : node->children)
             stack.push_back(child);

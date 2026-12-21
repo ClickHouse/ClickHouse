@@ -16,6 +16,8 @@ SET enable_parallel_replicas = 0;
 -- and prefetched-pool reads are gated too and covered by dedicated queries below.
 SET max_threads = 4, merge_tree_min_rows_for_concurrent_read = 256, optimize_read_in_order = 0;
 SET allow_prefetched_read_pool_for_local_filesystem = 0, allow_prefetched_read_pool_for_remote_filesystem = 0;
+-- The sliced pool of reading in order is not gated, see 05617_read_in_order_sliced_pool_seal_gated_join.
+SET read_in_order_use_sliced_pool = 0;
 -- Keep the read-time runtime-filter index analysis out of the picture: it prunes granules on
 -- its own (also for the ungated reference query), which would break the read_rows contrast.
 SET enable_join_runtime_filters_index_analysis = 0, use_skip_indexes_on_data_read = 0;

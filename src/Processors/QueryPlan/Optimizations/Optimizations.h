@@ -414,7 +414,7 @@ void optimizeJoinByShards(QueryPlan::Node & root);
 /// Mark hash joins with a probe-side MergeTree read prunable by the join's runtime filter:
 /// the reading is then gated on the build completion seal which delivers the filter for
 /// primary key range pruning (see SealGatedReadTransform).
-void markSealGatedReading(QueryPlan::Node & root);
+void markSealGatedReading(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings);
 void optimizeJoinByPartitions(QueryPlan::Node & root);
 void optimizeParallelFullSortingMergeJoin(QueryPlan::Node & root, size_t num_shards);
 void optimizeDistinctInOrder(const Stack & stack, QueryPlan::Nodes &, const QueryPlanOptimizationSettings &);
@@ -509,6 +509,11 @@ void applyOrder(const QueryPlanOptimizationSettings & optimization_settings, Que
 /// A separate tree traverse that propagates the stream-disjointness property (no two output streams
 /// carry the same key value).
 void applyStreamDisjointness(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root);
+
+/// Whether the read goes through the sliced pool (see `read_in_order_use_sliced_pool`).
+/// A read of the probe plan of automatic parallel replicas has no index conditions, and reads by the analysis of
+/// its single-node read if that plan is chosen. Decide by that analysis: one made here would select every part.
+bool readsThroughSlicedPool(const ReadFromMergeTree & reader, const QueryPlanOptimizationSettings & optimization_settings);
 
 /// Whether the streams of the plan of `node`, in their order, are consecutive ranges of one data part: a `ReadFromMergeTree`
 /// reads one part in order, and the steps above it keep every stream.
