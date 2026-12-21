@@ -28,6 +28,7 @@ INNER JOIN system.processors_profile_log AS p ON p.initial_query_id = q.query_id
 WHERE q.current_database = currentDatabase() AND q.event_date >= yesterday() AND p.event_date >= yesterday()
     AND q.type = 'QueryFinish' AND q.is_initial_query AND q.log_comment IN ('06323_buffering', '06323_no_buffering')
 GROUP BY q.log_comment
-ORDER BY q.log_comment;
+ORDER BY q.log_comment
+SETTINGS max_rows_to_read = 0; -- system.processors_profile_log can be really big
 
 DROP TABLE t_read_in_order_buffering;
