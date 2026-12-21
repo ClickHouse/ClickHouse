@@ -58,6 +58,21 @@ inside_part_read() {
     grep -qF 'While reading part' "$1" && echo 'inside the part read' || echo "not interrupted inside the part read: $(head -c 400 "$1")"
 }
 
+# A killed query's error can reach the client without that diagnostic, so the kill arms read
+# query_log instead: a query killed while it is inside the single block read stopped there if it
+# delivered no rows, since an uninterrupted read delivers the whole part.
+killed_inside_part_read() {
+    ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS query_log"
+    ${CLICKHOUSE_CLIENT} -q "
+        SELECT if(count() = 0, 'not interrupted inside the part read: the query was not killed',
+               if(errorCodeToName(any(exception_code)) = 'QUERY_WAS_CANCELLED' AND any(read_rows) = 0,
+                  'inside the part read',
+                  format('not interrupted inside the part read: {} after {} rows', errorCodeToName(any(exception_code)), toString(any(read_rows)))))
+        FROM system.query_log
+        WHERE current_database = currentDatabase() AND query_id = '$1'
+          AND type = 'ExceptionWhileProcessing' AND event_date >= yesterday()"
+}
+
 # max_execution_time runs from the start of the query, so loading the marks and analysing the index
 # are charged against it, and several checks fire before the read begins. On a loaded runner the
 # work before the read can outlast a fixed limit, and the deadline then fires while the query is
@@ -100,13 +115,12 @@ WHERE current_database = currentDatabase() AND query_id = '$cache_query_id'
   AND type = 'QueryFinish' AND event_date >= yesterday()"
 
 query_id="compact_read_cancel_${CLICKHOUSE_DATABASE}_$$"
-kill_err="${CLICKHOUSE_TMP}/05270_kill_err.txt"
 # merge_tree_min_read_task_size = 100000: on a remote disk the read pool cuts the part into tasks of
 # about 2 MiB, each delivering its rows, so only a task covering every mark keeps read_rows at 0.
 ${CLICKHOUSE_CLIENT} --query_id "$query_id" \
     --max_block_size 100000000 --preferred_block_size_bytes 0 --max_threads 1 \
     --merge_tree_min_read_task_size 100000 \
-    -q "$read_query" >/dev/null 2>"$kill_err" &
+    -q "$read_query" >/dev/null 2>&1 &
 select_pid=$!
 
 # Wait until the query is inside the single block read: it decompresses blocks
@@ -124,16 +138,15 @@ done
 if [ "$reading" = "1" ]; then
     ${CLICKHOUSE_CLIENT} -q "KILL QUERY WHERE query_id = '$query_id' SYNC FORMAT Null"
 fi
-# KILL ... SYNC returns once the server has stopped the query, not once the client has written its error.
 wait "$select_pid" 2>/dev/null
 
 if [ "$reading" != "1" ]; then
     echo 'did not observe the in-block read phase'
 else
     echo -n 'kill observed '
-    inside_part_read "$kill_err"
+    killed_inside_part_read "$query_id"
 fi
-rm -f "$timeout_err" "$kill_err"
+rm -f "$timeout_err"
 
 # A cancel can carry the error that caused it, with any code: a Pretty format cancels the query with
 # the error of its background writer. The first row cannot be formatted, so the read is cancelled
@@ -201,7 +214,7 @@ WHERE database = currentDatabase() AND table = 't_text_read_cancel' AND active"
 # sets how long the read lasts. It has to stay long relative to the handshake below, which needs a
 # few client round-trips, or the cancel can arrive after the read has already finished.
 text_pred="1"
-for i in $(seq 1 240); do
+for i in $(seq 1 1200); do
     text_pred="$text_pred AND hasAnyTokens(s, ['filler', 'tok$i'])"
 done
 text_query="SELECT count() FROM t_text_read_cancel WHERE $text_pred"
@@ -218,15 +231,10 @@ SELECT 'text index used', count() > 0
 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_text_read_cancel WHERE hasAnyTokens(s, ['filler', 'tok1']))
 WHERE explain ILIKE '%Name: idx_s%'"
 
-# Both settings are pinned per query because both are randomized and each one silently disarms the
-# assertion below.
-# use_skip_indexes_on_data_read = 0: with it enabled a MergeTreeReaderIndex is placed ahead of the
-# text reader in the chain, so the text reader is driven by continueReadingChain, which sits
-# outside the try that appends the token. With it disabled the text reader is the first reader and
-# the token reports its interrupt site.
-# query_plan_direct_read_from_text_index = 1: with it disabled the text reader is not used at all,
-# the predicate is evaluated over the physical column, and the token then comes from the compact
-# reader's own check, so the token would report an interrupt with the text-index check reverted.
+# use_skip_indexes_on_data_read and query_plan_direct_read_from_text_index are pinned as in the
+# EXPLAIN above, so the plan it checked is the one that runs. With the direct read disabled the text
+# reader is not used at all: the predicate is evaluated over the physical column, and the compact
+# reader's own check would stop the read with the text-index check reverted.
 # merge_tree_generic_exclusion_search_max_steps = 1: no mark can be dropped, and an unlimited
 # search checks every mark against every predicate, which costs many times the read itself. Each
 # retry below repeats the analysis, so on a slow build it outlasts the handshake's polling.
@@ -239,21 +247,18 @@ WHERE explain ILIKE '%Name: idx_s%'"
 # analysis is over but before the pipeline runs, and no counter advances while the reader walks
 # marks, so every available signal either precedes the read or appears only after it ends. A cancel
 # sent on the earlier one lands before the reader is entered whenever the gap between them
-# stretches, which is what a loaded runner does. So retry, keyed on the same interrupt-site
-# diagnostic the compact arms use, growing the pause before the cancel until it lands inside.
-# Every pause stays below how long the read lasts, because one that outlasted it would let the query
-# finish and leave the diagnostic absent for the opposite reason, which this retry cannot tell apart
-# and would answer by pausing longer still. Load only slows the walk, so that margin is smallest on
-# an idle machine.
-text_err="${CLICKHOUSE_TMP}/05270_text_err.txt"
+# stretches, which is what a loaded runner does. So retry, growing the pause before the cancel,
+# until the killed query has entered the text reader (the event described below). Every pause stays
+# below how long the read lasts on an idle machine, and load only slows the walk; a query that a
+# pause outlasted was not killed, and pausing longer cannot change that, so the retry stops there.
 text_reading=0
-for text_settle in 0 0.25 0.5 1 2 4; do
+for text_settle in 0 0.25 0.5 1 2; do
     text_query_id="text_read_cancel_${CLICKHOUSE_DATABASE}_$$_${text_settle}"
     ${CLICKHOUSE_CLIENT} --query_id "$text_query_id" \
         --max_block_size 100000000 --preferred_block_size_bytes 0 --max_threads 1 \
         --use_skip_indexes_on_data_read 0 --query_plan_direct_read_from_text_index 1 \
         --merge_tree_generic_exclusion_search_max_steps 1 --merge_tree_min_read_task_size 100000 \
-        -q "$text_query" >/dev/null 2>"$text_err" &
+        -q "$text_query" >/dev/null 2>&1 &
     text_pid=$!
 
     # Every mark has been selected, so analysis is over, while no row has reached the pipeline yet
@@ -275,16 +280,21 @@ for text_settle in 0 0.25 0.5 1 2 4; do
     [ "$text_settle" != "0" ] && sleep "$text_settle"
     ${CLICKHOUSE_CLIENT} -q "KILL QUERY WHERE query_id = '$text_query_id' SYNC FORMAT Null"
     wait "$text_pid" 2>/dev/null
-    grep -qF 'While reading part' "$text_err" && break
+    ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS query_log"
+    text_entered=$(${CLICKHOUSE_CLIENT} -q "
+        SELECT type = 'QueryFinish' OR ProfileEvents['TextIndexReaderTotalMicroseconds'] > 0
+        FROM system.query_log
+        WHERE current_database = currentDatabase() AND query_id = '$text_query_id'
+          AND type IN ('QueryFinish', 'ExceptionWhileProcessing') AND event_date >= yesterday()")
+    [ "$text_entered" = "1" ] && break
 done
 
 echo -n 'text kill observed '
 if [ "$text_reading" != "1" ]; then
     echo 'did not observe the in-block read phase'
 else
-    inside_part_read "$text_err"
+    killed_inside_part_read "$text_query_id"
 fi
-rm -f "$text_err"
 
 # The line above proves the query stopped inside a block read, and 'text index used' proves the
 # index pruned granules, but neither proves the text index READER served the query: the direct-read
@@ -292,7 +302,6 @@ rm -f "$text_err"
 # MergeTreeReaderTextIndex::readRows, and its scope guard reports during unwinding, so it is
 # recorded even though this query leaves that function by throwing. read_rows stays 0 because the
 # interrupted read delivers no block, which an uninterrupted walk would.
-${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS query_log"
 ${CLICKHOUSE_CLIENT} -q "
 SELECT 'text index reader ran', ProfileEvents['TextIndexReaderTotalMicroseconds'] > 0, read_rows
 FROM system.query_log
