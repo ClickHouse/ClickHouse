@@ -1,6 +1,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string_view>
+#include <base/clickhouseGetEnv.h>
 #if defined(OS_WINDOWS)
 #  include <io.h>
 #  include <Poco/UnWindows.h>
@@ -94,7 +95,7 @@ bool terminalSupportsUTF8()
     const char * locale = nullptr;
     for (const char * name : {"LC_ALL", "LC_CTYPE", "LANG"})
     {
-        const char * value = std::getenv(name); /// NOLINT(concurrency-mt-unsafe)
+        const char * value = clickhouseGetEnv(name);
         if (value && *value)
         {
             locale = value;

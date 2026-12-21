@@ -114,7 +114,7 @@ using FunctionConvertSettingsPtr = std::shared_ptr<const FunctionConvertSettings
 FunctionConvertSettingsPtr createFunctionConvertSettings(
     const ContextPtr & context,
     FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior,
-    TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default);
+    const InternalCastSettings & internal_settings = {});
 
 FunctionBasePtr createFunctionBaseCast(
     const FunctionConvertSettingsPtr & settings,
@@ -138,7 +138,7 @@ static DataTypePtr substituteTimeZoneInDateTimeType(const DataTypePtr & target, 
         auto nested = substituteTimeZoneInDateTimeType(nullable_type->getNestedType(), timezone);
         if (nested.get() == nullable_type->getNestedType().get())
             return target;
-        return std::make_shared<DataTypeNullable>(nested);
+        return make_intrusive<DataTypeNullable>(nested);
     }
 
     if (const auto * lc_type = typeid_cast<const DataTypeLowCardinality *>(target.get()))
@@ -146,21 +146,21 @@ static DataTypePtr substituteTimeZoneInDateTimeType(const DataTypePtr & target, 
         auto nested = substituteTimeZoneInDateTimeType(lc_type->getDictionaryType(), timezone);
         if (nested.get() == lc_type->getDictionaryType().get())
             return target;
-        return std::make_shared<DataTypeLowCardinality>(nested);
+        return make_intrusive<DataTypeLowCardinality>(nested);
     }
 
     if (const auto * dt_type = typeid_cast<const DataTypeDateTime *>(target.get()))
     {
         if (dt_type->hasExplicitTimeZone())
             return target;
-        return std::make_shared<DataTypeDateTime>(timezone);
+        return make_intrusive<DataTypeDateTime>(timezone);
     }
 
     if (const auto * dt64_type = typeid_cast<const DataTypeDateTime64 *>(target.get()))
     {
         if (dt64_type->hasExplicitTimeZone())
             return target;
-        return std::make_shared<DataTypeDateTime64>(dt64_type->getScale(), timezone);
+        return make_intrusive<DataTypeDateTime64>(dt64_type->getScale(), timezone);
     }
 
     return target;
@@ -251,8 +251,13 @@ public:
             return std::make_unique<CastOverloadResolverImpl>(context_, cast_type, internal, diagnostic, false /*keep_nullable*/, DataTypeValidationSettings{});
 
         const auto & settings_ref = context_->getSettingsRef();
+        DataTypeValidationSettings validation_settings(settings_ref);
+        /// A `CAST` of a stored definition (a key, an index, a TTL) keeps the version it spells,
+        /// and a DDL worker replays what its initiator accepted.
+        if (!context_->shouldCheckAggregateFunctionsAgainstSettings() || context_->isDDLOrOnClusterInternal())
+            validation_settings.allow_suspicious_aggregate_function_version_0 = true;
         return std::make_unique<CastOverloadResolverImpl>(
-            context_, cast_type, internal, diagnostic, settings_ref[Setting::cast_keep_nullable], DataTypeValidationSettings(settings_ref));
+            context_, cast_type, internal, diagnostic, settings_ref[Setting::cast_keep_nullable], validation_settings);
     }
 
     static FunctionBasePtr createInternalCast(
@@ -261,7 +266,7 @@ public:
         CastType cast_type,
         std::optional<CastDiagnostic> diagnostic,
         ContextPtr context_,
-        TupleElementsMatching tuple_elements_matching,
+        const InternalCastSettings & internal_settings,
         bool nulls_from_source_only)
     {
         if (cast_type == CastType::accurateOrNull && !canContainNull(*to))
@@ -272,10 +277,10 @@ public:
 
         ColumnsWithTypeAndName arguments;
         arguments.emplace_back(std::move(from));
-        arguments.emplace_back().type = std::make_unique<DataTypeString>();
+        arguments.emplace_back().type = make_intrusive<DataTypeString>();
 
         return createFunctionBaseCast(
-            createFunctionConvertSettings(context_, FormatSettings::DateTimeOverflowBehavior::Saturate, tuple_elements_matching),
+            createFunctionConvertSettings(context_, FormatSettings::DateTimeOverflowBehavior::Saturate, internal_settings),
             getNameImpl(cast_type, true), arguments, to, diagnostic, cast_type, nulls_from_source_only);
     }
 
@@ -365,11 +370,11 @@ FunctionBasePtr createInternalCast(
     CastType cast_type,
     std::optional<CastDiagnostic> diagnostic,
     ContextPtr context,
-    TupleElementsMatching tuple_elements_matching,
+    const InternalCastSettings & internal_settings,
     bool nulls_from_source_only)
 {
     return CastOverloadResolverImpl::createInternalCast(
-        std::move(from), std::move(to), cast_type, std::move(diagnostic), context, tuple_elements_matching, nulls_from_source_only);
+        std::move(from), std::move(to), cast_type, std::move(diagnostic), context, internal_settings, nulls_from_source_only);
 }
 
 REGISTER_FUNCTION(CastOverloadResolvers)
@@ -431,7 +436,7 @@ SETTINGS cast_keep_nullable = 1
 When `x` is written as a number and `T` is a `Decimal` or an integer wider than 64 bits, the digits
 of the number are read directly with `T`, so no precision is lost on the way. Without this,
 `CAST(0.1 AS Decimal256(76))` would read `0.1` as a `Float64` first and return
-`0.1000000000000000127244406382982157680441515146893321226564617167921968152`. This applies to a
+`0.1000000000000000127407036708854983366254064757844793202538020642629466718208`. This applies to a
 number written as the argument; a number that first takes part in an expression, as in
 `CAST(0.1 + 0 AS Decimal256(76))`, is still read as a `Float64`. A number not written plainly in
 decimal - in brackets, in hexadecimal, or with a leading plus - is read with `T` from the way it is
