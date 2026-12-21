@@ -88,7 +88,7 @@ Internal coordination settings are located in the `<keeper_server>.<coordination
 | `auto_forwarding`                  | Allow to forward write requests from followers to the leader.                                                                                                                                                            | `true`                                                                                                       |
 | `shutdown_timeout`                 | Wait to finish internal connections and shutdown (ms).                                                                                                                                                                   | `5000`                                                                                                       |
 | `startup_timeout`                  | If the server doesn't connect to other quorum participants in the specified timeout it will terminate (ms).                                                                                                              | `30000`                                                                                                      |
-| `async_replication`                | Enable async replication. All write and read guarantees are preserved while better performance is achieved. Settings is disabled by default to not break backwards compatibility                                         | `false`                                                                                                      |
+| `async_replication`                | Enable asynchronous Raft replication to improve throughput while preserving read and write guarantees.                                                                                                                   | `true`                                                                                                       |
 | `latest_logs_cache_entry_count_threshold` | Maximum number of entries in the in-memory cache of latest log entries; ignored for compressed logs (`compress_logs`)                                                                                                                                                          | `200000`                                                                                                     |
 | `latest_logs_cache_size_threshold` | Maximum memory held by the in-memory cache of latest log entries, counting the per-entry allocation overhead; ignored for compressed logs (`compress_logs`)                                                                                                                                                            | `1GiB`                                                                                                       |
 | `commit_logs_cache_size_threshold` | Deprecated. Used for `log_readahead_commit_window_bytes` if that setting is not itself set.                                                                                                              | -                                                                                                            |
@@ -147,7 +147,7 @@ If the host of a Keeper instance can change, we recommend defining and using a h
 </Note>
 
 <Note>
-`async_replication` is disabled by default to avoid breaking backwards compatibility. If you have all your Keeper instances in a cluster running a version supporting `async_replication` (v23.9+), we recommend enabling it because it can improve performance without any downsides.
+Keeper enables `async_replication` by default. If your cluster includes Keeper versions older than 23.9, keep this setting disabled until all nodes support it. Asynchronous replication does not disable `force_sync`, which controls when Keeper syncs the Raft log to disk.
 </Note>
 
 Examples of configuration for quorum with three nodes can be found in [integration tests](https://github.com/ClickHouse/ClickHouse/tree/master/tests/integration) with `test_keeper_` prefix. Example configuration for server #1:
@@ -620,12 +620,17 @@ After migration, consider tuning these settings for larger clusters or higher th
 | Setting | Default | Recommended | Notes |
 |---------|---------|-------------|-------|
 | `max_requests_batch_size` | `100` | `10000` | Increase for clusters with high part counts or many shards |
-| `force_sync` | `true` | `false` | Asynchronous log writes improve throughput |
 | `compress_logs` | `false` | `true` | Compresses Raft log files to reduce disk I/O |
 | `compress_snapshots_with_zstd_format` | `true` | — | Already enabled by default; compresses snapshots with zstd |
 | `snapshot_zstd_compression_level` | `3` | — | Lower values reduce snapshot compression CPU at the cost of larger snapshots |
 
 These settings are configured under `coordination_settings` in your [Keeper configuration](#internal-coordination-settings).
+
+<Warning>
+Keep `force_sync` enabled (the default) to sync the Raft log to disk on flush.
+With `force_sync` disabled, a power failure affecting a majority of nodes can cause Keeper to lose acknowledged writes.
+If the remaining log no longer covers the committed entries, Keeper may require manual recovery before it can restart.
+</Warning>
 
 ### Recovering after losing quorum {#recovering-after-losing-quorum}
 
