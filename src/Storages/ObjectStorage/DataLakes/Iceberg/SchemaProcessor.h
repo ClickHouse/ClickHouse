@@ -146,7 +146,21 @@ public:
     std::shared_ptr<const ActionsDAG> getSchemaTransformationDagByIds(Int32 old_id, Int32 new_id);
     NameAndTypePair getFieldCharacteristics(Int32 schema_version, Int32 source_id) const;
     std::optional<NameAndTypePair> tryGetFieldCharacteristics(Int32 schema_version, Int32 source_id) const;
-    NamesAndTypesList tryGetFieldsCharacteristics(Int32 schema_id, const std::vector<Int32> & source_ids) const;
+
+    /// A partition source in spec order. Physical positions are only needed when partitioning chunks.
+    struct PartitionSource
+    {
+        DataTypePtr type;
+        String iceberg_type;
+        std::optional<size_t> column_position;
+    };
+    static VectorWithMemoryTracking<PartitionSource> resolvePartitionSources(
+        const Poco::JSON::Array::Ptr & schema_fields, const Poco::JSON::Array::Ptr & spec_fields, const Block * header);
+
+    /// Prefer the data file schema, then the current schema, then any schema defining all source IDs.
+    Poco::JSON::Object::Ptr findSchemaForPartitionSpec(
+        const Poco::JSON::Array::Ptr & schemas, Int32 files_schema_id, Int32 current_id, const std::vector<Int32> & source_ids) const;
+
     std::optional<Int32> tryGetColumnIDByName(Int32 schema_id, const std::string & name) const;
     Poco::JSON::Object::Ptr getIcebergTableSchemaById(Int32 id) const;
     bool hasClickHouseTableSchemaById(Int32 id) const;

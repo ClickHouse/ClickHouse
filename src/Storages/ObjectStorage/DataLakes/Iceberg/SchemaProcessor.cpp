@@ -17,6 +17,7 @@
 #include <Common/Exception.h>
 #include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
+#include <Core/Block.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/IColumn.h>
 #include <Functions/IFunction.h>
@@ -58,6 +59,7 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int LOGICAL_ERROR;
+extern const int NOT_IMPLEMENTED;
 extern const int BAD_ARGUMENTS;
 extern const int EMPTY_LIST_OF_COLUMNS_PASSED;
 extern const int ICEBERG_SPECIFICATION_VIOLATION;
@@ -1570,18 +1572,68 @@ std::optional<Int32> IcebergSchemaProcessor::tryGetColumnIDByName(Int32 schema_i
     return it->second;
 }
 
-NamesAndTypesList IcebergSchemaProcessor::tryGetFieldsCharacteristics(Int32 schema_id, const std::vector<Int32> & source_ids) const
+VectorWithMemoryTracking<IcebergSchemaProcessor::PartitionSource> IcebergSchemaProcessor::resolvePartitionSources(
+    const Poco::JSON::Array::Ptr & schema_fields, const Poco::JSON::Array::Ptr & spec_fields, const Block * header)
+{
+    Poco::JSON::Object::Ptr schema = new Poco::JSON::Object;
+    schema->set(f_schema_id, 0);
+    schema->set(f_fields, schema_fields);
+
+    FieldIndex index;
+    if (auto violation = findStructViolation(*schema, std::nullopt, "", index))
+        throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Invalid Iceberg schema: {}", *violation);
+
+    IcebergSchemaProcessor processor(/*allow_geo_parser_=*/ true);
+    processor.addIcebergTableSchema(schema);
+    VectorWithMemoryTracking<PartitionSource> sources;
+    sources.reserve(spec_fields->size());
+    for (UInt32 i = 0; i < spec_fields->size(); ++i)
+    {
+        const auto source_id = spec_fields->getObject(i)->getValue<Int32>(f_source_id);
+        const auto & field = processor.getFieldCharacteristics(0, source_id);
+        const auto & leaf = index.at(source_id);
+        if (leaf.parent)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Partitioning by nested Iceberg field ID {} is not supported", source_id);
+
+        auto & source = sources.emplace_back();
+        source.iceberg_type = leaf.kind;
+        if (!header)
+        {
+            source.type = field.type;
+            continue;
+        }
+
+        source.column_position = header->getPositionByName(leaf.path);
+        source.type = header->getByPosition(*source.column_position).type;
+    }
+    return sources;
+}
+
+Poco::JSON::Object::Ptr IcebergSchemaProcessor::findSchemaForPartitionSpec(
+    const Poco::JSON::Array::Ptr & schemas, Int32 files_schema_id, Int32 current_id, const std::vector<Int32> & source_ids) const
 {
     SharedLockGuard lock(mutex);
-
-    NamesAndTypesList fields;
-    for (const auto & source_id : source_ids)
+    auto has_sources = [&](Int32 schema_id) TSA_REQUIRES_SHARED(mutex)
     {
-        auto it = clickhouse_types_by_source_ids.find({schema_id, source_id});
-        if (it != clickhouse_types_by_source_ids.end())
-            fields.push_back(it->second);
+        if (!iceberg_table_schemas_by_ids.contains(schema_id))
+            return false;
+        for (Int32 id : source_ids)
+            if (!clickhouse_types_by_source_ids.contains({schema_id, id}))
+                return false;
+        return true;
+    };
+
+    for (Int32 schema_id : {files_schema_id, current_id})
+        if (has_sources(schema_id))
+            return iceberg_table_schemas_by_ids.at(schema_id);
+
+    for (UInt32 i = 0; i < schemas->size(); ++i)
+    {
+        const auto schema_id = schemas->getObject(i)->getValue<Int32>(f_schema_id);
+        if (has_sources(schema_id))
+            return iceberg_table_schemas_by_ids.at(schema_id);
     }
-    return fields;
+    return nullptr;
 }
 
 DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, bool allow_geo_parser, const String & timezone_for_timestamptz)

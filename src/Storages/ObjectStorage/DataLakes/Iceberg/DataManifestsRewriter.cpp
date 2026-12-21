@@ -566,41 +566,9 @@ const DataManifestsRewriter::ResolvedPartitionSpec & DataManifestsRewriter::reso
     /// After schema evolution (e.g. widening `decimal(P, S)`) the partition values must be encoded under the schema the
     /// source files were written with. Derive the partition value types from a schema that defines every source column
     /// the spec references, preferring the schema of the source files, then the current one, then any historical one.
-    auto build_sample_block = [&](Int32 schema_id) -> std::optional<Block>
-    {
-        auto fields_characteristics = persistent_table_components.schema_processor->tryGetFieldsCharacteristics(schema_id, source_ids);
-        /// A short result means this schema does not define every partition source column.
-        if (fields_characteristics.size() != source_ids.size())
-            return std::nullopt;
-        Block block;
-        for (const auto & name_and_type : fields_characteristics)
-            block.insert(ColumnWithTypeAndName(name_and_type.type, name_and_type.name));
-        return block;
-    };
-
-    Int32 schema_id_for_spec = files_schema_id;
-    std::optional<Block> spec_sample_block = build_sample_block(schema_id_for_spec);
-    if (!spec_sample_block && files_schema_id != current_schema_id)
-    {
-        schema_id_for_spec = current_schema_id;
-        spec_sample_block = build_sample_block(schema_id_for_spec);
-    }
-    if (!spec_sample_block)
-    {
-        for (UInt32 i = 0; i < schemas->size(); ++i)
-        {
-            Int32 candidate_id = schemas->getObject(i)->getValue<Int32>(f_schema_id);
-            if (candidate_id == files_schema_id || candidate_id == current_schema_id)
-                continue;
-            spec_sample_block = build_sample_block(candidate_id);
-            if (spec_sample_block)
-            {
-                schema_id_for_spec = candidate_id;
-                break;
-            }
-        }
-    }
-    if (!spec_sample_block)
+    const auto schema_for_spec = persistent_table_components.schema_processor->findSchemaForPartitionSpec(
+        schemas, files_schema_id, current_schema_id, source_ids);
+    if (!schema_for_spec)
     {
         /// A `void` partition field may reference a source column that was dropped later, its schemas may be expired
         /// from the metadata, and the later fields of the spec may reference columns added after the drop, so no schema
@@ -625,11 +593,9 @@ const DataManifestsRewriter::ResolvedPartitionSpec & DataManifestsRewriter::reso
             ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "No Iceberg schema defines all source columns referenced by partition spec {}", spec_id);
     }
 
-    auto schema_for_spec = persistent_table_components.schema_processor->getIcebergTableSchemaById(schema_id_for_spec);
     auto schema_fields = schema_for_spec->getArray(f_fields);
 
-    /// The Iceberg type of each partition source column. `ChunkPartitioner` resolves the source columns among the
-    /// top-level fields only, so a nested source column (or a source of a non-primitive type) is not supported.
+    /// Only rewrite manifests for supported top-level primitive sources.
     std::vector<String> source_types;
     for (Int32 source_id : source_ids)
     {
@@ -660,8 +626,7 @@ const DataManifestsRewriter::ResolvedPartitionSpec & DataManifestsRewriter::reso
         }
     }
 
-    auto shared_sample_block = std::make_shared<const Block>(std::move(*spec_sample_block));
-    ChunkPartitioner partitioner(spec_fields, schema_fields, context, shared_sample_block);
+    ChunkPartitioner partitioner(spec_fields, schema_fields, context);
     DataTypes partitioner_types = partitioner.getResultTypes();
 
     /// `truncate` of a column promoted from `int` to `long` is a `long`, the type in the current schema, as in

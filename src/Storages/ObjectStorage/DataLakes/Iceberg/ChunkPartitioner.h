@@ -4,6 +4,7 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 
 #include <Core/Range.h>
 #include <Processors/Chunk.h>
@@ -19,11 +20,12 @@ namespace DB
 class ChunkPartitioner
 {
 public:
+    /// Without a physical header only the partition transform types are resolved.
     explicit ChunkPartitioner(
         Poco::JSON::Array::Ptr partition_specification,
         Poco::JSON::Array::Ptr schema_fields,
         ContextPtr context,
-        SharedHeader sample_block_);
+        SharedHeader sample_block = nullptr);
 
     using PartitionKey = Row;
     struct PartitionKeyHasher
@@ -35,8 +37,6 @@ public:
 
     std::vector<std::pair<PartitionKey, Chunk>> partitionChunk(const Chunk & chunk);
 
-    [[nodiscard]] const std::vector<String> & getColumns() const { return columns_to_apply; }
-
     /// Names of the partition spec fields. A manifest names its partition fields by them, not by the source columns.
     [[nodiscard]] const std::vector<String> & getPartitionFieldNames() const { return partition_field_names; }
 
@@ -47,11 +47,9 @@ public:
     [[nodiscard]] const DataTypes & getTransformResultTypes() const { return transform_result_data_types; }
 
 private:
-    SharedHeader sample_block;
-
+    VectorWithMemoryTracking<Iceberg::IcebergSchemaProcessor::PartitionSource> sources;
     std::vector<FunctionOverloadResolverPtr> functions;
     std::vector<std::optional<size_t>> function_params;
-    std::vector<String> columns_to_apply;
     std::vector<String> partition_field_names;
     DataTypes result_data_types;
     DataTypes transform_result_data_types;

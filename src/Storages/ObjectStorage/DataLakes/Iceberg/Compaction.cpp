@@ -1027,7 +1027,7 @@ static bool writeMetadataFiles(
             partition_columns.push_back(fields_from_partition_spec->getObject(i)->getValue<String>(f_name));
         }
         const auto partition_types
-            = ChunkPartitioner(fields_from_partition_spec, current_schema->getArray(Iceberg::f_fields), context, sample_block_).getResultTypes();
+            = ChunkPartitioner(fields_from_partition_spec, current_schema->getArray(Iceberg::f_fields), context).getResultTypes();
 
         for (const auto & data_manifest : plan.data_manifests)
         {
