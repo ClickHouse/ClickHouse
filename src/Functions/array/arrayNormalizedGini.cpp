@@ -1,4 +1,5 @@
 #include <Columns/ColumnArray.h>
+#include <Columns/ColumnConst.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnsNumber.h>
@@ -10,7 +11,9 @@
 #include <Functions/IFunction.h>
 #include <Functions/castTypeToEither.h>
 #include <Interpreters/Context_fwd.h>
+#include <Interpreters/castColumn.h>
 #include <Common/NaNUtils.h>
+#include <Common/assert_cast.h>
 
 #include <algorithm>
 #include <numeric>
@@ -246,8 +249,60 @@ public:
             DataTypes{make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>()});
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    /// Replaces the elements of each array by their ranks in the original type, equal elements share a rank.
+    static ColumnPtr rankArrayElements(const ColumnPtr & column)
     {
+        const ColumnConst * column_const = checkAndGetColumn<ColumnConst>(column.get());
+        const ColumnArray & array = assert_cast<const ColumnArray &>(column_const ? column_const->getDataColumn() : *column);
+        const IColumn & data = array.getData();
+        const auto & offsets = array.getOffsets();
+
+        auto ranks = ColumnUInt64::create(data.size());
+        auto & ranks_data = ranks->getData();
+        IColumn::Permutation idx;
+        for (size_t row = 0; row < offsets.size(); ++row)
+        {
+            size_t begin = offsets[static_cast<ssize_t>(row) - 1];
+            size_t end = offsets[row];
+            idx.resize(end - begin);
+            iota(idx.data(), idx.size(), begin);
+            pdqsort(idx.begin(), idx.end(), [&data](size_t i1, size_t i2) { return data.compareAt(i1, i2, data, 1) < 0; });
+            UInt64 rank = 0;
+            for (size_t i = 0; i < idx.size(); ++i)
+            {
+                if (i > 0 && data.compareAt(idx[i - 1], idx[i], data, 1) != 0)
+                    ++rank;
+                ranks_data[idx[i]] = rank;
+            }
+        }
+
+        ColumnPtr result = ColumnArray::create(std::move(ranks), array.getOffsetsPtr());
+        return column_const ? ColumnConst::create(result, column_const->size()) : result;
+    }
+
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments_, const DataTypePtr &, size_t input_rows_count) const override
+    {
+        /// castType only handles native numbers, so BFloat16, Decimal and wide integer arrays are converted to Array(Float64).
+        /// Float64 cannot tell close wide integer or Decimal predictions apart, so those are replaced by their ranks instead.
+        ColumnsWithTypeAndName arguments = arguments_;
+        for (size_t i = 0; i < arguments.size(); ++i)
+        {
+            auto & argument = arguments[i];
+            const auto & nested_type = typeid_cast<const DataTypeArray &>(*argument.type).getNestedType();
+            if (isNativeNumber(nested_type))
+                continue;
+
+            if (i == 0 && !WhichDataType(nested_type).isBFloat16())
+            {
+                DataTypePtr rank_array_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
+                argument = {rankArrayElements(argument.column), rank_array_type, argument.name};
+                continue;
+            }
+
+            DataTypePtr float_array_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
+            argument = {castColumn(argument, float_array_type), float_array_type, argument.name};
+        }
+
         const auto & col_predicted = arguments[0].column;
         const auto & col_labels = arguments[1].column;
 
