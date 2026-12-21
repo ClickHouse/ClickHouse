@@ -75569,47 +75569,47 @@
     },
     {
       "fileId": "26ae50b88e6d3ab5f0fb62bb8181ef25c6580338c26d83abe3c95a86938df061",
-      "versionId": "c3e2dd6edfa64b811e9b63a6a005cdecc19a55ac95eaaf0654efdf8f2c6679ca",
+      "versionId": "c0af19ff11748356504e1a3c607ce96a197a7633b93a8b3578995da3589f830e",
       "translations": {
-        "es": {
-          "updatedAt": "2026-12-19T06:37:28.428Z",
-          "fileName": "es/guides/oss/deployment-and-scaling/keeper/index.mdx",
-          "postProcessHash": "6b9661ca1310fd2f8b40f3531b28fce5544eb56cc81649187e80d73ccfe3a86b"
-        },
-        "ja": {
-          "updatedAt": "2026-12-19T06:37:28.428Z",
-          "fileName": "ja/guides/oss/deployment-and-scaling/keeper/index.mdx",
-          "postProcessHash": "fc79f4366219d6b204f981cdf3fdfdce4e3da7e2ec917c07dac3bf915a72ddef"
-        },
-        "ko": {
-          "updatedAt": "2026-12-19T06:37:28.429Z",
-          "fileName": "ko/guides/oss/deployment-and-scaling/keeper/index.mdx",
-          "postProcessHash": "d40bc10fdd70f920e3b70ac586dbeeb12762d178832bac5e04dd3906a85889aa"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-19T06:37:28.429Z",
-          "fileName": "pt-BR/guides/oss/deployment-and-scaling/keeper/index.mdx",
-          "postProcessHash": "6b5e45246ea369e16d7ca4c8f94afe639b63a6c2bb636f092373f075decb1b76"
+        "zh": {
+          "updatedAt": "2026-12-21T18:34:47.616Z",
+          "fileName": "zh/guides/oss/deployment-and-scaling/keeper/index.mdx",
+          "postProcessHash": "ff5fc82c647247f73deeabde63a1ae5463e3ef219ea91d4611ec07061a128f48"
         },
         "ru": {
-          "updatedAt": "2026-12-19T06:37:28.430Z",
+          "updatedAt": "2026-12-21T18:34:47.617Z",
           "fileName": "ru/guides/oss/deployment-and-scaling/keeper/index.mdx",
-          "postProcessHash": "a553f2992ef49b709cf06a98ad18941d12f25e413db226167e404b8195c24702"
+          "postProcessHash": "facef953297c464331e969c0b239dcc28273173ac0edb7d96c568c8efdeba696"
         },
-        "zh": {
-          "updatedAt": "2026-12-19T06:37:28.430Z",
-          "fileName": "zh/guides/oss/deployment-and-scaling/keeper/index.mdx",
-          "postProcessHash": "e82fbb66f5eee95690a6f58fe743213189f25420b1edeb749d8bf853d4c4e839"
+        "es": {
+          "updatedAt": "2026-12-21T18:34:47.617Z",
+          "fileName": "es/guides/oss/deployment-and-scaling/keeper/index.mdx",
+          "postProcessHash": "529e794e46be8a0371660a653c55610bb015d7b20ffada826047947c176b001b"
         },
-        "ar": {
-          "updatedAt": "2026-12-19T06:37:28.430Z",
-          "fileName": "ar/guides/oss/deployment-and-scaling/keeper/index.mdx",
-          "postProcessHash": "6519837cfa7dda8ff08f3153b61159344181745acb43e93d235c3111b403ca56"
+        "pt-BR": {
+          "updatedAt": "2026-12-21T18:34:47.618Z",
+          "fileName": "pt-BR/guides/oss/deployment-and-scaling/keeper/index.mdx",
+          "postProcessHash": "a1e0fa01c23b091d5d00f51824e52a4dbcb6dbac08f93e782f48998bf1b215f9"
+        },
+        "ko": {
+          "updatedAt": "2026-12-21T18:34:47.618Z",
+          "fileName": "ko/guides/oss/deployment-and-scaling/keeper/index.mdx",
+          "postProcessHash": "e57b0eaf9c41e71efcc0a9738856c0d2815e5a5a687389bb36cca9e8037cc726"
         },
         "fr": {
-          "updatedAt": "2026-12-19T06:37:28.431Z",
+          "updatedAt": "2026-12-21T18:34:47.619Z",
           "fileName": "fr/guides/oss/deployment-and-scaling/keeper/index.mdx",
-          "postProcessHash": "a9c52f9c43323b62ac55c9464c0b8f21cc98d63d1b15f1214bdf6d92d500c653"
+          "postProcessHash": "80067787727d6f1e526aebd7902ecc53fc95205a5c54ae3041a74944d7cc080a"
+        },
+        "ja": {
+          "updatedAt": "2026-12-21T18:34:47.619Z",
+          "fileName": "ja/guides/oss/deployment-and-scaling/keeper/index.mdx",
+          "postProcessHash": "3de866154cd2991d37a18fa216b8b344d8b91c623e6e8a9a8ae0f63ac4676a1c"
+        },
+        "ar": {
+          "updatedAt": "2026-12-21T18:34:47.620Z",
+          "fileName": "ar/guides/oss/deployment-and-scaling/keeper/index.mdx",
+          "postProcessHash": "f452ed49bec8a54321d5e2be7813defa4283afa5cae7ccea9956d79693f93581"
         }
       },
       "fileName": "guides/oss/deployment-and-scaling/keeper/index.mdx"
@@ -75711,47 +75711,47 @@
     },
     {
       "fileId": "db76255c0877048a4b333951f278521dd28fc1ab252bc64cfdb785211ce63c8f",
-      "versionId": "feadeb5da531b885edcb8a352d0a1f259bfeb1972b913a19de6a0ba4bcdfa00c",
+      "versionId": "e786b6e2f2ee07cac8c82526bdb11bec7209450b25370b9a9ab0dfd35d636fc0",
       "translations": {
         "es": {
-          "updatedAt": "2026-12-19T06:37:28.432Z",
+          "updatedAt": "2026-12-21T18:34:46.814Z",
           "fileName": "es/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "a7c86b168503e060d36f36c5db8ec7d97496b709eaf305759983944f9f90cc88"
+          "postProcessHash": "b9b0b20bad1d25af70baa4a72ada7223777810fbaae7808aabad072a73951c64"
         },
         "ja": {
-          "updatedAt": "2026-12-19T06:37:28.432Z",
+          "updatedAt": "2026-12-21T18:34:46.815Z",
           "fileName": "ja/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "fc119260975da12ea1c45230c1d9f98a7e8edfd823bd1096f547016ef85d2de9"
+          "postProcessHash": "6541fe2f4016ff3eaa60c7a89ed5265ad15e361f09bf63648228bf2c1a79c93b"
         },
         "ko": {
-          "updatedAt": "2026-12-19T06:37:28.432Z",
+          "updatedAt": "2026-12-21T18:34:46.815Z",
           "fileName": "ko/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "0f83844ff358ae6354d78743e8deb49a26072ab0cc0abed8a86bd84c73685f27"
+          "postProcessHash": "1bb8b6258ed3a7276e27825588c253045166621dafefe02578710bc69bcf41e6"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-19T06:37:28.432Z",
+          "updatedAt": "2026-12-21T18:34:46.815Z",
           "fileName": "pt-BR/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "68f4de4479559bb11980d9a4179d53da2014f21952087fd1a934b1e43e2a1040"
+          "postProcessHash": "f976faa7433d64cee545bef7f59f7368247a228c39c6ec367f6df413344020b4"
         },
         "ru": {
-          "updatedAt": "2026-12-19T06:37:28.432Z",
+          "updatedAt": "2026-12-21T18:34:46.816Z",
           "fileName": "ru/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "786a9831e7399a21cca4f3c214331d3fd224fad722aa467af32b57ee5f816df6"
+          "postProcessHash": "7bc9cf9ffb87ed422baa528d533f5dac706a52782b97519b36969e07090cd292"
         },
         "zh": {
-          "updatedAt": "2026-12-19T06:37:28.432Z",
+          "updatedAt": "2026-12-21T18:34:46.816Z",
           "fileName": "zh/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "9d395272e6444982044c38458cd1ef507fb717b806f8a6eb97f642a0db9d2ba4"
+          "postProcessHash": "fcef6c04c62f6d82056437eaa688b960f5a7d7b6aa73284071d64c05dd59e877"
         },
         "ar": {
-          "updatedAt": "2026-12-19T06:37:28.433Z",
+          "updatedAt": "2026-12-21T18:34:46.816Z",
           "fileName": "ar/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "75a30a5d00098d15720ed260237224af51a8bed6d813048015275bf199a24866"
+          "postProcessHash": "a809802b35cc06e7964c3e2c7bc037378d3bee494a9e85eb877bf23d2df0e756"
         },
         "fr": {
-          "updatedAt": "2026-12-19T06:37:28.433Z",
+          "updatedAt": "2026-12-21T18:34:46.816Z",
           "fileName": "fr/guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx",
-          "postProcessHash": "f573a0ba26420fa3b38c1a198f2183f6a348d533bf304614b63ff9abbdd227c2"
+          "postProcessHash": "b611e019264a0cefa401c6d3c23d61796d3c2d63684e7e5475a2c80fdb94b49c"
         }
       },
       "fileName": "guides/oss/deployment-and-scaling/monitoring/opentelemetry.mdx"
@@ -124350,47 +124350,47 @@
     },
     {
       "fileId": "8202885e5618a1483d08c913aa9c298674cbce241d38f15890359f7aab107a4c",
-      "versionId": "6753367db4c763d2cef497ecb5013c15c4ab6574b1371087eeb07749985956e7",
+      "versionId": "e97939a9c8b41782d009d6b12877788af1775486c452e1e94dff4d2c150c5dc3",
       "translations": {
         "es": {
-          "updatedAt": "2026-11-17T19:23:09.693Z",
+          "updatedAt": "2026-12-21T18:34:47.614Z",
           "fileName": "es/reference/engines/table-engines/special/query-runner.mdx",
-          "postProcessHash": "88da6fa04d157bf20ee7edfe3df1eb5ca17e5645ef8708a966f1a3ad24d8e8fa"
+          "postProcessHash": "96013e952ff2fd5f2dcf3f39801115872f7617e69b4e29a2d3008a295c116183"
         },
         "ja": {
-          "updatedAt": "2026-11-17T19:23:09.694Z",
+          "updatedAt": "2026-12-21T18:34:47.614Z",
           "fileName": "ja/reference/engines/table-engines/special/query-runner.mdx",
-          "postProcessHash": "516c77350cc731e20429dc8aab2c3191d91b5fbf794c00753c6e342581d6bd97"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:09.694Z",
-          "fileName": "ko/reference/engines/table-engines/special/query-runner.mdx",
-          "postProcessHash": "26c820db38bc7fb166bf52bb2ba2047dc42795cae128a287e00b87c17a0e921a"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:09.694Z",
-          "fileName": "pt-BR/reference/engines/table-engines/special/query-runner.mdx",
-          "postProcessHash": "367f57926c55ed4c81e82bf5d299a8ad3c8e548b29b025991a35cbc2ba85e4db"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:09.694Z",
-          "fileName": "ru/reference/engines/table-engines/special/query-runner.mdx",
-          "postProcessHash": "ad9d1c5121e6f4374dabc907f7c5b601d0ba84adee3d7497a91e8fe748e2a069"
+          "postProcessHash": "552da3e62d597f35ce4c62de901184a6b306a0e02e54d165ac61500b027d561e"
         },
         "zh": {
-          "updatedAt": "2026-11-17T19:23:09.694Z",
+          "updatedAt": "2026-12-21T18:34:47.614Z",
           "fileName": "zh/reference/engines/table-engines/special/query-runner.mdx",
-          "postProcessHash": "d3b410ec63ff7d941fa7bc973c707464312ea2d70a300e331bad31a50ae64d8b"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:09.694Z",
-          "fileName": "ar/reference/engines/table-engines/special/query-runner.mdx",
-          "postProcessHash": "3875c52aa7cc6b0e70b5ba769f2600eac4a2e3bfa11db441c0825164d176a251"
+          "postProcessHash": "16fd155c897c9e632f9c8b3fe970b675f610f81ac494ad175959045dba06c13a"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:09.695Z",
+          "updatedAt": "2026-12-21T18:34:47.615Z",
           "fileName": "fr/reference/engines/table-engines/special/query-runner.mdx",
-          "postProcessHash": "721627a12021754e7ae07c7df48c8941b367441ebea4f1ede3a2994d12ba6b56"
+          "postProcessHash": "19641701b33e51066d0d8962255b3c51ab148294bf6720a6b26d0b400a01bb77"
+        },
+        "ru": {
+          "updatedAt": "2026-12-21T18:34:47.615Z",
+          "fileName": "ru/reference/engines/table-engines/special/query-runner.mdx",
+          "postProcessHash": "d49b6aa0a15b42f15c58f0d928724ee72282bb0e1c0d8acdf1efd103cf2b7a6e"
+        },
+        "ko": {
+          "updatedAt": "2026-12-21T18:34:47.615Z",
+          "fileName": "ko/reference/engines/table-engines/special/query-runner.mdx",
+          "postProcessHash": "dc7abf4b03c58826a8600c6a4c8ab52b76f070fd286ca909b1cc4e1467496e64"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-21T18:34:47.616Z",
+          "fileName": "pt-BR/reference/engines/table-engines/special/query-runner.mdx",
+          "postProcessHash": "b702da4052cfca4c4c07f60aee344f9b9e6b4690688e3c89110073887c621765"
+        },
+        "ar": {
+          "updatedAt": "2026-12-21T18:34:47.620Z",
+          "fileName": "ar/reference/engines/table-engines/special/query-runner.mdx",
+          "postProcessHash": "74a0584166932872ab7dbffdaa6312ef7890006534d6f8f89069d477efc3981f"
         }
       },
       "fileName": "reference/engines/table-engines/special/query-runner.mdx"

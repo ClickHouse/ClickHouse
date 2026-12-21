@@ -38,15 +38,22 @@ ClickHouse 接受 W3C [Trace Context 建议](https://www.w3.org/TR/trace-context
 
 对 `Distributed` 表执行的 `INSERT` 查询会在 `DistributedSink` 中产生类似的 span，并使用相同的 `clickhouse.cluster` 和 `clickhouse.shard_num` 属性键。
 
-### 分布式执行计划任务的 span {#spans-of-distributed-plan-tasks}
+### 发起服务器上分布式查询计划的 span {#spans-of-a-distributed-plan-on-the-initiator}
 
-启用 `make_distributed_plan` 设置后，查询会被拆分为由多个阶段组成的执行计划，每个阶段再拆分为若干任务，并通过 HTTP 分派给无状态工作节点。分派请求通过 `traceparent` 和 `tracestate` 请求头携带追踪上下文，因此工作节点上的 span 会并入发起服务器的 trace：
+启用 `make_distributed_plan` 设置 (beta) 后，查询会被拆分为由多个相互交换数据的阶段组成的执行计划，每个阶段再拆分为多个任务。在发起服务器上，该执行计划的执行过程由以下 span 记录：
 
-* `StatelessWorkerClient::sendTaskBatch` (类型 `CLIENT`) —— 发起服务器上每个 `start_tasks` 请求各对应一个 span，每个请求携带分配给同一工作节点的、来自一个或多个阶段的任务，span 仅涵盖该请求本身；任务本身在工作节点上异步运行，并通过轮询确认是否完成。属性：`clickhouse.distributed.query_id`、`clickhouse.distributed.task_count`、`clickhouse.distributed.stage_count`、`clickhouse.initial_query_id` 和 `clickhouse.target_host`，分派失败时另含 `clickhouse.exception`；
-* `InterserverIOHTTPHandler` (类型 `SERVER`) —— 携带追踪上下文的请求在工作节点侧的 span，包含 `clickhouse.uri`、`http.method` 和 `clickhouse.http_status`。如果请求在任务启动前就已失败 (身份验证失败，或端点抛出异常) ，则会在此 span 上记录 `clickhouse.exception` 和 `clickhouse.exception_code`，此时它就是该次分派在工作节点侧留下的唯一追踪记录。不带 `traceparent` 请求头的请求 (例如副本之间的数据分片拉取操作) 不会被追踪；
-* `DistributedPlanTask::execute` (类型 `SERVER`) —— 表示工作节点上单个任务的执行，相当于常规查询中的 `query` span：它以相同方式携带 `db.statement`、`clickhouse.query_id`，以及 `clickhouse.query_status` 或异常信息；此外还包含标识任务身份的属性：`clickhouse.distributed.task_id`、`clickhouse.initial_query_id`、`clickhouse.distributed.plan_hash` (已序列化执行计划片段的哈希) 、`clickhouse.distributed.serialization_version`、`clickhouse.distributed.execute_locally`，以及该任务所读写的 `clickhouse.exchange.inputs` / `clickhouse.exchange.outputs` 流。
+* `DistributedPlanExecutor::execute` — 覆盖整个分布式执行过程，从 executor 创建 (即第一个阶段开始前) 到最后一个阶段结束，其属性描述了执行计划的形态：`clickhouse.distributed.query_id` (分布式查询的标识符，在所有节点上均相同) 、`clickhouse.initial_query_id`、`clickhouse.distributed.stages` 和 `clickhouse.distributed.tasks` (分别为阶段数和任务数) 、`clickhouse.distributed.stage_dependencies` (阶段图的边，每条边的格式为 `consumer <- producer via exchange (kind)`) 、`clickhouse.distributed.final_result_stream`、`clickhouse.distributed.execute_locally`，以及在任务被分派给工作线程时的 `clickhouse.distributed.hosts`。所有阶段完成后，该 span 以 `OK` 结束；若查询因故障而中止，则以 `ERROR` 结束，并附带导致中止的故障消息。若查询被客户端取消，该 span 保持为 `UNSET`，并带有 `clickhouse.distributed.cancelled`；
+* `DistributedPlanStage::execute` — 对应执行计划中的一个阶段，是执行 span 的子 span，时间范围从该阶段开始到其最后一个任务结束，因此通过各阶段的 span 可以看出每个阶段的运行时长及其相互重叠情况。属性包括：`clickhouse.distributed.stage`、`clickhouse.distributed.depends_on` (该阶段所消费的阶段) 、`clickhouse.distributed.tasks` (该阶段的任务数) 、`clickhouse.distributed.filter_only` (仅合并并发送运行时过滤器的阶段取值为 1) 、`clickhouse.exchange.kind` (该阶段写入的 exchange 的类型) 以及 `clickhouse.initial_query_id`。进程内任务的 span 是其所属阶段 span 的子 span。发送给无状态工作节点的批次以执行 span 为共同祖先。对于在无状态工作节点上运行的任务，最后一个任务的结束时间是通过状态轮询获知的，因此精度受轮询间隔限制。阶段的所有任务完成后，该 span 以 `OK` 结束；若阶段因查询失败或被取消而未能完成，则保持为 `UNSET`，故障信息记录在执行 span 上。查询无需等待、且在查询结束时仍在运行的仅过滤器阶段，其 span 同样保持为 `UNSET`。
 
-任务 span 的生命周期长于启动它的请求 span。当设置 `distributed_plan_execute_locally = 1` 时，不会发送任何请求：任务直接在发起服务器的线程上运行，其 `DistributedPlanTask::execute` span 也会直接附加到发起服务器的 trace 上。
+### 分布式查询计划任务的 span {#spans-of-distributed-plan-tasks}
+
+任务通过 HTTP 分派给无状态工作线程。分派请求通过 `traceparent` 和 `tracestate` 请求头携带追踪上下文，因此工作线程上的 span 会并入发起服务器的 trace：
+
+* `StatelessWorkerClient::sendTaskBatch` (类型 `CLIENT`) —— 每个 `start_tasks` 请求各对应一个 span，位于发起服务器上的 `DistributedPlanExecutor::execute` 之下。一个请求可以携带来自多个阶段、分配给同一工作线程的任务。任务在工作线程上异步运行，发起服务器通过轮询确认是否完成。属性包括 `clickhouse.distributed.query_id`、`clickhouse.distributed.task_count`、`clickhouse.distributed.stage_count`、`clickhouse.initial_query_id` 和 `clickhouse.target_host`，分派失败时另含 `clickhouse.exception`。
+* `InterserverIOHTTPHandler` (类型 `SERVER`) —— 携带追踪上下文的请求在工作线程侧的 span，包含 `clickhouse.uri`、`http.method` 和 `clickhouse.http_status`。如果请求在任务启动前就已失败 (身份验证失败，或端点抛出异常) ，则会在此 span 上记录 `clickhouse.exception` 和 `clickhouse.exception_code`，此时它就是该次分派在工作线程侧留下的唯一追踪记录。不带 `traceparent` 请求头的请求 (例如副本之间的数据分片拉取操作) 不会被追踪；
+* `DistributedPlanTask::execute` (类型 `SERVER`) —— 表示工作线程上单个任务的执行，相当于常规查询中的 `query` span：它以相同方式携带 `db.statement`、`clickhouse.query_id`，以及 `clickhouse.query_status` 或异常信息；此外还包含标识任务身份的属性：`clickhouse.distributed.task_id`、`clickhouse.initial_query_id`、`clickhouse.distributed.plan_hash` (已序列化执行计划片段的哈希) 、`clickhouse.distributed.serialization_version`、`clickhouse.distributed.execute_locally`，以及该任务所读写的 `clickhouse.exchange.inputs` / `clickhouse.exchange.outputs` 流。
+
+任务 span 的生命周期长于启动它的请求 span。当设置 `distributed_plan_execute_locally = 1` 时，不会发送任何请求：任务直接在发起服务器的线程上运行，其 `DistributedPlanTask::execute` span 是对应 `DistributedPlanStage::execute` span 的子 span。
 
 ## 追踪 ClickHouse Keeper 请求 {#tracing-clickhouse-keeper-requests}
 

@@ -38,15 +38,22 @@ ClickHouse는 [W3C 권고안](https://www.w3.org/TR/trace-context/)에 설명된
 
 Distributed 테이블에 대한 `INSERT` 쿼리는 `DistributedSink`에서 동일한 `clickhouse.cluster` 및 `clickhouse.shard_num` 속성 키를 갖는 유사한 스팬을 생성합니다.
 
+### initiator의 분산 실행 계획(distributed plan) 스팬 {#spans-of-a-distributed-plan-on-the-initiator}
+
+`make_distributed_plan` 설정(베타)을 사용하면 쿼리는 서로 데이터를 교환하는 스테이지들로 구성된 계획으로 분할되고, 각 스테이지는 다시 작업으로 분할됩니다. initiator에서 이 계획의 실행은 다음 스팬으로 표현됩니다.
+
+* `DistributedPlanExecutor::execute` — 첫 번째 스테이지가 시작되기 직전 실행기가 생성된 시점부터 마지막 스테이지가 끝날 때까지의 전체 분산 실행을 나타냅니다. 계획의 구조는 다음 속성에 기록됩니다. `clickhouse.distributed.query_id`(분산 쿼리(Distributed Query)의 식별자로, 모든 노드에서 동일함), `clickhouse.initial_query_id`, `clickhouse.distributed.stages` 및 `clickhouse.distributed.tasks`(각각의 개수), `clickhouse.distributed.stage_dependencies`(스테이지 그래프의 간선으로, 각각 `consumer <- producer via exchange (kind)` 형식), `clickhouse.distributed.final_result_stream`, `clickhouse.distributed.execute_locally`, 그리고 worker로 전달된 작업이 있으면 `clickhouse.distributed.hosts`. 모든 스테이지가 완료되면 스팬은 `OK`로 종료되고, 쿼리를 중단시킨 실패가 발생하면 해당 오류 메시지와 함께 `ERROR`로 종료됩니다. 클라이언트가 쿼리를 취소하면 `clickhouse.distributed.cancelled`와 함께 `UNSET` 상태로 남습니다.
+* `DistributedPlanStage::execute` — 계획의 한 스테이지를 나타내며, 실행 스팬의 자식입니다. 스테이지 시작부터 마지막 작업이 끝날 때까지를 포괄하므로, 스테이지 스팬을 통해 각 스테이지의 실행 시간과 스테이지 간 겹침을 확인할 수 있습니다. 속성: `clickhouse.distributed.stage`, `clickhouse.distributed.depends_on`(이 스테이지가 소비하는 스테이지), `clickhouse.distributed.tasks`(작업 개수), `clickhouse.distributed.filter_only`(런타임 필터(runtime filter)를 머지하고 전송하기만 하는 스테이지이면 1), `clickhouse.exchange.kind`(스테이지가 데이터를 쓰는 exchange의 유형), `clickhouse.initial_query_id`. in-process 작업 스팬은 해당 스테이지 스팬의 자식입니다. 상태 비저장 워커로 전송된 배치는 실행 스팬을 공통 상위 스팬으로 가집니다. 상태 비저장 워커에서 실행되는 작업은 마지막 작업의 종료를 상태 폴링으로 확인하므로, 정밀도는 폴링 주기 수준입니다. 스테이지의 모든 작업이 완료되면 스팬은 `OK`로 종료됩니다. 쿼리가 실패하거나 취소되어 완료되지 못한 스테이지는 `UNSET` 상태로 남으며, 실패 정보는 실행 스팬에 기록됩니다. 쿼리가 완료를 기다리지 않는 필터 전용 스테이지가 쿼리 종료 시점까지 실행 중이면 이 역시 `UNSET` 상태로 남습니다.
+
 ### 분산 실행 계획 작업의 스팬 {#spans-of-distributed-plan-tasks}
 
-`make_distributed_plan` 설정을 사용하면 쿼리는 여러 스테이지로 구성된 계획으로 분할되고, 각 스테이지는 다시 여러 작업으로 나뉘어 HTTP를 통해 상태 비저장 워커로 전달됩니다. 디스패치 요청은 `traceparent` 및 `tracestate` 헤더에 추적 컨텍스트를 담아 전송하므로, 워커의 스팬은 initiator의 트레이스에 합류합니다.
+작업은 HTTP를 통해 상태 비저장 worker로 전달됩니다. 디스패치 요청은 `traceparent` 및 `tracestate` 헤더에 추적 컨텍스트를 담아 전송하므로, worker의 스팬은 initiator의 트레이스에 합류합니다.
 
-* `StatelessWorkerClient::sendTaskBatch` (유형 `CLIENT`) — initiator에서 `start_tasks` 요청마다 하나씩 생성되는 스팬으로, 요청 자체만 포함합니다. 각 요청은 한 워커에 할당된 작업들(하나 이상의 스테이지에 속함)을 전달합니다. 작업 자체는 워커에서 비동기로 실행되며, 완료 여부는 폴링으로 확인합니다. 속성은 `clickhouse.distributed.query_id`, `clickhouse.distributed.task_count`, `clickhouse.distributed.stage_count`, `clickhouse.initial_query_id`, `clickhouse.target_host`이며, 디스패치가 실패하면 `clickhouse.exception`이 추가됩니다.
-* `InterserverIOHTTPHandler` (유형 `SERVER`) — 추적 컨텍스트를 포함한 요청의 워커 측 스팬으로, `clickhouse.uri`, `http.method`, `clickhouse.http_status`를 포함합니다. 작업이 시작되기 전에 실패한 요청(인증 실패 또는 엔드포인트에서 발생한 예외)은 이 스팬에 `clickhouse.exception`과 `clickhouse.exception_code`를 기록하며, 이때 이 스팬이 해당 디스패치에 대한 유일한 워커 측 트레이스가 됩니다. `traceparent` 헤더가 없는 요청(예: 레플리카 간 파트 페치)은 추적되지 않습니다.
-* `DistributedPlanTask::execute` (유형 `SERVER`) — 워커에서 하나의 작업이 실행되는 과정을 나타내며, 일반 쿼리의 `query` 스팬에 해당합니다. 이 스팬은 `db.statement`, `clickhouse.query_id`, 그리고 `clickhouse.query_status` 또는 예외를 동일한 방식으로 포함하며, 작업 아이덴티티도 함께 포함합니다. 작업 아이덴티티는 `clickhouse.distributed.task_id`, `clickhouse.initial_query_id`, `clickhouse.distributed.plan_hash`(직렬화된 계획 프래그먼트의 해시), `clickhouse.distributed.serialization_version`, `clickhouse.distributed.execute_locally`, 그리고 작업이 읽고 쓰는 `clickhouse.exchange.inputs` / `clickhouse.exchange.outputs` 스트림으로 구성됩니다.
+* `StatelessWorkerClient::sendTaskBatch` (유형 `CLIENT`) — initiator의 `DistributedPlanExecutor::execute` 아래에서 `start_tasks` 요청마다 하나씩 생성되는 스팬입니다. 하나의 요청으로 여러 스테이지의 작업을 동일한 worker에 전달할 수 있습니다. 작업은 worker에서 비동기로 실행되며, initiator가 폴링으로 완료 여부를 확인합니다. 속성에는 `clickhouse.distributed.query_id`, `clickhouse.distributed.task_count`, `clickhouse.distributed.stage_count`, `clickhouse.initial_query_id`, `clickhouse.target_host`가 포함되며, 디스패치가 실패하면 `clickhouse.exception`이 추가됩니다.
+* `InterserverIOHTTPHandler` (유형 `SERVER`) — 추적 컨텍스트를 포함한 요청의 worker 측 스팬으로, `clickhouse.uri`, `http.method`, `clickhouse.http_status`를 포함합니다. 작업이 시작되기 전에 실패한 요청(인증 실패 또는 엔드포인트에서 발생한 예외)은 이 스팬에 `clickhouse.exception`과 `clickhouse.exception_code`를 기록하며, 이때 이 스팬이 해당 디스패치에 대한 유일한 worker 측 트레이스가 됩니다. `traceparent` 헤더가 없는 요청(예: 레플리카 간 파트 페치)은 추적되지 않습니다.
+* `DistributedPlanTask::execute` (유형 `SERVER`) — worker에서 하나의 작업이 실행되는 과정을 나타내며, 일반 쿼리의 `query` 스팬에 해당합니다. 이 스팬은 `db.statement`, `clickhouse.query_id`, 그리고 `clickhouse.query_status` 또는 예외를 동일한 방식으로 포함하며, 작업 아이덴티티도 함께 포함합니다. 작업 아이덴티티는 `clickhouse.distributed.task_id`, `clickhouse.initial_query_id`, `clickhouse.distributed.plan_hash`(직렬화된 계획 프래그먼트의 해시), `clickhouse.distributed.serialization_version`, `clickhouse.distributed.execute_locally`, 그리고 작업이 읽고 쓰는 `clickhouse.exchange.inputs` / `clickhouse.exchange.outputs` 스트림으로 구성됩니다.
 
-작업 스팬은 해당 작업을 시작한 요청 스팬보다 오래 유지됩니다. `distributed_plan_execute_locally = 1`로 설정하면 요청이 전송되지 않습니다. 이 경우 작업은 initiator의 스레드에서 실행되며, 해당 `DistributedPlanTask::execute` 스팬은 initiator의 트레이스에 직접 연결됩니다.
+작업 스팬은 해당 작업을 시작한 요청 스팬보다 오래 유지됩니다. `distributed_plan_execute_locally = 1`로 설정하면 요청이 전송되지 않습니다. 이 경우 작업은 initiator의 스레드에서 실행되며, 각 `DistributedPlanTask::execute` 스팬은 해당 `DistributedPlanStage::execute` 스팬의 자식이 됩니다.
 
 ## ClickHouse Keeper 요청 추적 {#tracing-clickhouse-keeper-requests}
 

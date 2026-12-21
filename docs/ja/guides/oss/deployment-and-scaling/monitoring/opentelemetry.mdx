@@ -38,15 +38,22 @@ ClickHouse は、[W3C 勧告](https://www.w3.org/TR/trace-context/)で説明さ�
 
 `Distributed`テーブルへの`INSERT`クエリでも、同じ`clickhouse.cluster`および`clickhouse.shard_num`という属性 keyを持つ同様のスパンが`DistributedSink`で生成されます。
 
+### イニシエーター上の分散実行計画のスパン {#spans-of-a-distributed-plan-on-the-initiator}
+
+`make_distributed_plan` 設定 (ベータ版) を有効にすると、クエリはデータを交換し合うステージからなる実行計画に分割され、さらに各ステージはタスクに分割されます。イニシエーター上では、この実行計画の実行が次のスパンとして記録されます。
+
+* `DistributedPlanExecutor::execute` — 分散実行全体を表します。executor の作成時 (最初のステージが開始される直前) から最後のステージの終了までを対象とし、実行計画の形状を属性として保持します。属性は `clickhouse.distributed.query_id` (分散クエリの識別子で、すべてのノードで同一)、`clickhouse.initial_query_id`、`clickhouse.distributed.stages` および `clickhouse.distributed.tasks` (それぞれの数)、`clickhouse.distributed.stage_dependencies` (ステージグラフのエッジで、各エッジは `consumer <- producer via exchange (kind)` の形式)、`clickhouse.distributed.final_result_stream`、`clickhouse.distributed.execute_locally`、および worker に送出されたタスクがある場合は `clickhouse.distributed.hosts` です。すべてのステージが完了するとスパンは `OK` で終了し、クエリを停止させた失敗が発生した場合はそのメッセージとともに `ERROR` で終了します。クライアントによってクエリがキャンセルされた場合、スパンは `UNSET` のままとなり、`clickhouse.distributed.cancelled` が付与されます。
+* `DistributedPlanStage::execute` — 実行計画の 1 つのステージを表し、実行スパンの子となります。ステージの開始から最後のタスクの終了までを対象とするため、ステージのスパンから各ステージの実行時間や、ステージ同士の重なり具合を確認できます。属性は `clickhouse.distributed.stage`、`clickhouse.distributed.depends_on` (このステージが消費するステージ)、`clickhouse.distributed.tasks` (このステージのタスク数)、`clickhouse.distributed.filter_only` (ランタイムフィルタのマージと送信のみを行うステージでは 1)、`clickhouse.exchange.kind` (ステージの書き込み先となるエクスチェンジの種類)、および `clickhouse.initial_query_id` です。in-process で実行されるタスクのスパンは、所属するステージのスパンの子になります。ステートレスワーカーに送信されたバッチは、実行スパンを共通の祖先とします。ステートレスワーカー上のタスクでは、最後のタスクの終了をステータスのポーリングによって検出するため、その精度はポーリング間隔に依存します。ステージのすべてのタスクが完了するとスパンは `OK` で終了します。クエリの失敗またはキャンセルによって完了しなかったステージは `UNSET` のままとなり、失敗は実行スパン側に記録されます。また、クエリが完了を待たないフィルタ専用ステージのうち、クエリ終了時点でまだ実行中のものも `UNSET` のままになります。
+
 ### 分散実行計画タスクのスパン {#spans-of-distributed-plan-tasks}
 
-`make_distributed_plan` 設定を使用すると、クエリはステージからなる実行計画に分割され、各ステージはさらにタスクに分割されて、HTTP 経由でステートレスワーカーに送出されます。ディスパッチリクエストは `traceparent` および `tracestate` ヘッダーでトレースコンテキストを伝搬するため、worker 上のスパンはイニシエーターのトレースに組み込まれます。
+タスクは HTTP 経由でステートレスワーカーに送出されます。ディスパッチリクエストは `traceparent` および `tracestate` ヘッダーでトレースコンテキストを伝搬するため、worker 上のスパンはイニシエーターのトレースに組み込まれます。
 
-* `StatelessWorkerClient::sendTaskBatch` (種類 `CLIENT`) — イニシエーター上で、`start_tasks` リクエストごとに 1 つ作成されるスパンです。各リクエストには、1 つの worker 向けのタスクが 1 つ以上のステージ分まとめて含まれます。対象となるのはリクエストのみで、タスク自体は worker 上で非同期に実行され、その完了はポーリングによって確認されます。属性: `clickhouse.distributed.query_id`、`clickhouse.distributed.task_count`、`clickhouse.distributed.stage_count`、`clickhouse.initial_query_id`、`clickhouse.target_host`、およびディスパッチが失敗した場合は `clickhouse.exception`。
+* `StatelessWorkerClient::sendTaskBatch` (種類 `CLIENT`) — `start_tasks` リクエストごとに 1 つ作成されるスパンで、イニシエーター上の `DistributedPlanExecutor::execute` の配下に置かれます。1 つのリクエストで、同じ worker 向けに複数のステージのタスクをまとめて送ることができます。タスクは worker 上で非同期に実行され、イニシエーターがその完了をポーリングによって確認します。属性には `clickhouse.distributed.query_id`、`clickhouse.distributed.task_count`、`clickhouse.distributed.stage_count`、`clickhouse.initial_query_id`、`clickhouse.target_host`、およびディスパッチが失敗した場合は `clickhouse.exception` が含まれます。
 * `InterserverIOHTTPHandler` (種類 `SERVER`) — トレースコンテキストを伝搬するリクエストの worker 側のスパンで、`clickhouse.uri`、`http.method`、`clickhouse.http_status` を持ちます。タスクの開始前にリクエストが失敗した場合 (認証の失敗やエンドポイントでの例外など) は、このスパンに `clickhouse.exception` と `clickhouse.exception_code` が記録され、このスパンがディスパッチに関する worker 側の唯一のトレースとなります。`traceparent` ヘッダーを持たないリクエスト (例えばレプリカ間のパーツの取得処理) はトレースされません。
 * `DistributedPlanTask::execute` (種類 `SERVER`) — worker 上での 1 つのタスクの実行を表すスパンで、通常のクエリにおける `query` スパンに相当します。`query` スパンと同様に `db.statement`、`clickhouse.query_id`、および `clickhouse.query_status` または例外を持つほか、タスクのアイデンティティとして `clickhouse.distributed.task_id`、`clickhouse.initial_query_id`、`clickhouse.distributed.plan_hash` (シリアル化された実行計画フラグメントのハッシュ) 、`clickhouse.distributed.serialization_version`、`clickhouse.distributed.execute_locally`、およびタスクが読み書きする `clickhouse.exchange.inputs` / `clickhouse.exchange.outputs` ストリームを持ちます。
 
-タスクのスパンは、それを開始したリクエストのスパンが終了した後も存続します。`distributed_plan_execute_locally = 1` の場合、リクエストは送信されません。タスクはイニシエーターのスレッド上で実行され、その `DistributedPlanTask::execute` スパンはイニシエーターのトレースに直接紐付けられます。
+タスクのスパンは、それを開始したリクエストのスパンが終了した後も存続します。`distributed_plan_execute_locally = 1` の場合、リクエストは送信されません。タスクはイニシエーターのスレッド上で実行され、その `DistributedPlanTask::execute` スパンは対応する `DistributedPlanStage::execute` スパンの子になります。
 
 ## ClickHouse Keeper リクエストのトレーシング {#tracing-clickhouse-keeper-requests}
 

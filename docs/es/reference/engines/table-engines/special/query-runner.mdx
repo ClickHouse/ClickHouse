@@ -57,6 +57,10 @@ y los resultados de las consultas `SELECT` se descartan (la única forma de cons
 El resultado de cada consulta puede comprobarse en la tabla `system.query_log`, donde las consultas iniciadas por
 este motor se marcan con `is_internal = 1` en el servidor iniciador.
 
+Las consultas no heredan los ajustes de la consulta `INSERT` ni de su sesión: se ejecutan con los
+ajustes del usuario en cuyo nombre se ejecutan y con los de la columna `settings`. Con `SQL SECURITY INVOKER`, si las consultas DDL están
+prohibidas para el `INSERT` (`allow_ddl = 0`), también lo están para estas consultas.
+
 Las consultas en cola se mantienen en memoria y no sobreviven al reinicio del servidor. Al apagar el servidor
 (o al hacer `DROP`/`DETACH` de la tabla), las consultas que aún no se hayan iniciado se descartan. De las
 consultas que ya están en ejecución, las que se han enviado a un clúster se cancelan, mientras que se espera
