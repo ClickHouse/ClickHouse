@@ -15,13 +15,13 @@ ColumnsDescription StorageSystemAggregateFunctionCombinators::getColumnsDescript
 {
     return ColumnsDescription
     {
-        {"name", make_intrusive<DataTypeString>(), "The name of the combinator."},
-        {"is_internal", make_intrusive<DataTypeUInt8>(), "Whether this combinator is for internal usage only."},
-        {"description", make_intrusive<DataTypeString>(), "A high-level description of what the combinator does."},
-        {"syntax", make_intrusive<DataTypeString>(), "How the combinator is applied to an aggregate function name."},
-        {"examples", make_intrusive<DataTypeString>(), "Usage examples."},
-        {"introduced_in", make_intrusive<DataTypeString>(), "The ClickHouse version in which the combinator was first introduced, in the form major.minor."},
-        {"related", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "The names of related combinators."},
+        {"name", std::make_shared<DataTypeString>(), "The name of the combinator."},
+        {"is_internal", std::make_shared<DataTypeUInt8>(), "Whether this combinator is for internal usage only."},
+        {"description", std::make_shared<DataTypeString>(), "A high-level description of what the combinator does."},
+        {"syntax", std::make_shared<DataTypeString>(), "How the combinator is applied to an aggregate function name."},
+        {"examples", std::make_shared<DataTypeString>(), "Usage examples."},
+        {"introduced_in", std::make_shared<DataTypeString>(), "The ClickHouse version in which the combinator was first introduced, in the form major.minor."},
+        {"related", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "The names of related combinators."},
     };
 }
 

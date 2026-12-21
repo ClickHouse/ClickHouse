@@ -1,7 +1,6 @@
 #pragma once
 
 #include "config.h"
-#include <base/clickhouseGetEnv.h>
 
 #if USE_NURAFT
 
@@ -15,7 +14,6 @@
 #include <Coordination/KeeperMemNodesStorage.h>
 #include <Coordination/KeeperStorage_fwd.h>
 #include <Coordination/KeeperCommon.h>
-#include <Coordination/KeeperLogStore.h>
 
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 
@@ -25,6 +23,7 @@
 #include <Poco/ConsoleChannel.h>
 
 #include <libnuraft/log_entry.hxx>
+#include <libnuraft/log_store.hxx>
 
 #include <gtest/gtest.h>
 
@@ -66,7 +65,7 @@ public:
     bool use_lsmt_storage = false;
 
     /// A fully-operational fixture context (logs already preprocessed).
-    [[nodiscard]] DB::KeeperContextPtr makeKeeperContext(std::shared_ptr<DB::CoordinationSettings> settings = nullptr) const
+    DB::KeeperContextPtr makeKeeperContext(std::shared_ptr<DB::CoordinationSettings> settings = nullptr) const
     {
         auto context = ::makeKeeperContext(use_lsmt_storage, std::move(settings));
         context->setLocalLogsPreprocessed();
@@ -75,9 +74,9 @@ public:
 
     void commonSetup()
     {
-        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
+        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
         Poco::Logger::root().setChannel(channel);
-        const char * log_level = clickhouseGetEnv("TEST_LOG_LEVEL");
+        const char * log_level = std::getenv("TEST_LOG_LEVEL"); // NOLINT(concurrency-mt-unsafe)
         Poco::Logger::root().setLevel(log_level ? log_level : "none");
         keeper_context = makeKeeperContext();
     }
@@ -145,8 +144,7 @@ using LogEntryPtr = nuraft::ptr<nuraft::log_entry>;
 
 LogEntryPtr getLogEntry(const std::string & s, size_t term);
 
-/// Wait until the flush that the caller requested (`end_of_append_batch`) makes all logs durable.
-void waitDurableLogs(DB::KeeperLogStore & log_store);
+void waitDurableLogs(nuraft::log_store & log_store);
 
 void assertFileDeleted(std::string path);
 

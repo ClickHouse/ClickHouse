@@ -12,7 +12,7 @@ set -e
 $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS alter_table"
 $CLICKHOUSE_CLIENT -q "CREATE TABLE alter_table (a UInt8, b Int16, c Float32, d String, e Array(UInt8), f Nullable(UUID), g Tuple(UInt8, UInt16)) ENGINE = MergeTree ORDER BY a PARTITION BY b % 10 SETTINGS old_parts_lifetime = 1"
 
-TIMEOUT=10
+TIMEOUT=30
 
 function thread1()
 {

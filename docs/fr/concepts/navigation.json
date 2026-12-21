@@ -1,10 +1,11 @@
 {
+  "icon": "/images/icons/icon-concepts.svg",
   "item": "Concepts",
   "pages": [
     "fr/concepts/index",
     {
       "expanded": true,
-      "group": "Fundamentals",
+      "group": "Fondamentaux",
       "pages": [
         "fr/concepts/core-concepts/index",
         "fr/concepts/core-concepts/glossary",
@@ -18,11 +19,11 @@
     },
     {
       "expanded": true,
-      "group": "ClickHouse concepts",
+      "group": "Concepts ClickHouse",
       "pages": [
         "fr/concepts/features/index",
         {
-          "group": "Materialized views",
+          "group": "Vues matérialisées",
           "pages": [
             "fr/concepts/features/materialized-views/index",
             "fr/concepts/features/materialized-views/incremental-materialized-view",
@@ -31,7 +32,7 @@
           ]
         },
         {
-          "group": "Dictionaries",
+          "group": "Dictionnaires",
           "pages": [
             "fr/concepts/features/dictionaries/index",
             "fr/concepts/features/dictionaries/best-practices"
@@ -45,7 +46,7 @@
           ]
         },
         {
-          "group": "Performance",
+          "group": "Performances",
           "pages": [
             "fr/concepts/features/performance/index",
             "fr/concepts/features/performance/prewhere",
@@ -61,7 +62,7 @@
               ]
             },
             {
-              "group": "Skipping-indexes",
+              "group": "Index de saut",
               "pages": [
                 "fr/concepts/features/performance/skip-indexes/skipping-indexes",
                 "fr/concepts/features/performance/skip-indexes/skipping-indexes-examples"
@@ -69,7 +70,7 @@
             },
             "fr/concepts/features/performance/lazy-materialization",
             {
-              "group": "Troubleshooting",
+              "group": "Dépannage",
               "pages": [
                 "fr/concepts/features/performance/troubleshoot/debugging-memory-issues",
                 "fr/concepts/features/performance/troubleshoot/oom-canary",
@@ -80,16 +81,13 @@
           ]
         },
         {
-          "group": "Operations",
+          "group": "Opérations",
           "pages": [
-            "fr/concepts/features/operations/background-queries",
             {
-              "group": "Insert",
+              "group": "Insertion",
               "pages": [
                 "fr/concepts/features/operations/insert/inserting-data",
-                "fr/concepts/features/operations/insert/schema-inference",
                 "fr/concepts/features/operations/insert/asyncinserts",
-                "fr/concepts/features/operations/insert/async-insert-select",
                 "fr/concepts/features/operations/insert/bulkinserts",
                 "fr/concepts/features/operations/insert/deduplication",
                 "fr/concepts/features/operations/insert/deduplicating-inserts-on-retries",
@@ -97,22 +95,13 @@
               ]
             },
             {
-              "group": "Select",
+              "group": "Sélection",
               "pages": [
-                {
-                  "group": "JOINs",
-                  "pages": [
-                    "fr/concepts/features/operations/select/joining-tables",
-                    "fr/concepts/features/operations/select/join-execution",
-                    "fr/concepts/features/operations/select/join-algorithms",
-                    "fr/concepts/features/operations/select/join-memory-management",
-                    "fr/concepts/features/operations/select/join-settings"
-                  ]
-                }
+                "fr/concepts/features/operations/select/joining-tables"
               ]
             },
             {
-              "group": "Update",
+              "group": "Mise à jour",
               "pages": [
                 "fr/concepts/features/operations/update/index",
                 "fr/concepts/features/operations/update/overview",
@@ -120,7 +109,7 @@
               ]
             },
             {
-              "group": "Delete",
+              "group": "Suppression",
               "pages": [
                 "fr/concepts/features/operations/delete/index",
                 "fr/concepts/features/operations/delete/overview",
@@ -136,7 +125,7 @@
           "group": "Configuration",
           "pages": [
             {
-              "group": "Settings",
+              "group": "Paramètres",
               "pages": [
                 "fr/concepts/features/configuration/settings/overview",
                 "fr/concepts/features/configuration/settings/settings-query-level",
@@ -152,7 +141,7 @@
               ]
             },
             {
-              "group": "Server config",
+              "group": "Configuration du serveur",
               "pages": [
                 "fr/concepts/features/configuration/server-config/configuration-files",
                 "fr/concepts/features/configuration/server-config/storing-data",
@@ -160,19 +149,17 @@
                 "fr/concepts/features/configuration/server-config/workload-scheduling",
                 "fr/concepts/features/configuration/server-config/quotas",
                 "fr/concepts/features/configuration/server-config/composable-protocols",
-                "fr/concepts/features/configuration/server-config/startup-scripts",
-                "fr/concepts/features/configuration/server-config/introspection-port"
+                "fr/concepts/features/configuration/server-config/startup-scripts"
               ]
             }
           ]
         },
         {
-          "group": "Security and auth",
+          "group": "Sécurité et authentification",
           "pages": [
             "fr/concepts/features/security/index",
             "fr/concepts/features/security/access-rights",
             "fr/concepts/features/security/network-ports",
-            "fr/concepts/features/security/secret-masking",
             {
               "group": "TLS",
               "pages": [
@@ -182,7 +169,7 @@
               ]
             },
             {
-              "group": "External authenticators",
+              "group": "Authentificateurs externes",
               "pages": [
                 "fr/concepts/features/security/external-authenticators/index",
                 {
@@ -207,11 +194,10 @@
           ]
         },
         {
-          "group": "Backup and restore",
+          "group": "Sauvegarde et restauration",
           "pages": [
             "fr/concepts/features/backup-restore/overview",
             "fr/concepts/features/backup-restore/restore-settings",
-            "fr/concepts/features/backup-restore/named-collections",
             "fr/concepts/features/backup-restore/local-disk",
             "fr/concepts/features/backup-restore/s3-endpoint",
             "fr/concepts/features/backup-restore/azure-blob-storage",
@@ -220,73 +206,46 @@
           ]
         },
         {
-          "group": "Connect to ClickHouse",
+          "group": "Interfaces",
           "pages": [
-            "fr/concepts/features/connect-to-clickhouse/index",
+            "fr/concepts/features/interfaces/native-clients-interfaces-index",
+            "fr/concepts/features/interfaces/cli",
+            "fr/concepts/features/interfaces/client",
             {
-              "group": "Native tools",
+              "group": "Drivers et interfaces",
               "pages": [
-                "fr/concepts/features/connect-to-clickhouse/native-tools/clickhousectl",
-                "fr/concepts/features/connect-to-clickhouse/native-tools/clickhouse-client",
-                "fr/concepts/features/connect-to-clickhouse/native-tools/web-terminal",
-                "fr/concepts/features/connect-to-clickhouse/native-tools/mcp"
-              ]
-            },
-            {
-              "group": "Drivers and language clients",
-              "pages": [
-                "fr/concepts/features/connect-to-clickhouse/drivers/adbc",
+                "fr/concepts/features/interfaces/overview",
+                "fr/concepts/features/interfaces/http",
+                "fr/concepts/features/interfaces/tcp",
+                "fr/concepts/features/interfaces/jdbc",
+                "fr/concepts/features/interfaces/mysql",
                 {
-                  "$ref": "features/connect-to-clickhouse/drivers/odbc/navigation.json"
-                }
-              ]
-            },
-            {
-              "group": "Protocols",
-              "pages": [
-                "fr/concepts/features/connect-to-clickhouse/protocols/http/index",
-                "fr/concepts/features/connect-to-clickhouse/protocols/http/framing-formats",
-                "fr/concepts/features/connect-to-clickhouse/protocols/native-tcp",
-                "fr/concepts/features/connect-to-clickhouse/protocols/grpc",
-                "fr/concepts/features/connect-to-clickhouse/protocols/arrow-flight",
-                {
-                  "group": "Compatibility protocols",
-                  "pages": [
-                    "fr/concepts/features/connect-to-clickhouse/protocols/compatibility/mysql",
-                    "fr/concepts/features/connect-to-clickhouse/protocols/compatibility/postgresql"
-                  ]
+                  "$ref": "features/interfaces/odbc/navigation.json"
                 },
-                "fr/concepts/features/connect-to-clickhouse/protocols/ssh"
+                "fr/concepts/features/interfaces/postgresql",
+                "fr/concepts/features/interfaces/prometheus",
+                "fr/concepts/features/interfaces/ssh",
+                "fr/concepts/features/interfaces/grpc",
+                "fr/concepts/features/interfaces/arrowflight"
               ]
             },
+            "fr/concepts/features/interfaces/cpp",
+            "fr/concepts/features/interfaces/schema-inference",
+            "fr/concepts/features/interfaces/documentation-search",
+            "fr/concepts/features/interfaces/web-sql",
+            "fr/concepts/features/interfaces/web-ui-color-coding",
+            "fr/concepts/features/interfaces/web-ui-pinned-columns",
+            "fr/concepts/features/interfaces/web-terminal",
             {
-              "group": "Prometheus",
+              "group": "Clients tiers",
               "pages": [
-                "fr/concepts/features/connect-to-clickhouse/prometheus/index",
-                "fr/concepts/features/connect-to-clickhouse/prometheus/metrics"
-              ]
-            },
-            {
-              "group": "Built-in web interfaces",
-              "pages": [
-                "fr/concepts/features/connect-to-clickhouse/built-in-web-interfaces/documentation-search",
-                {
-                  "group": "Web SQL UI (Play)",
-                  "pages": [
-                    "fr/concepts/features/connect-to-clickhouse/built-in-web-interfaces/web-sql/index",
-                    "fr/concepts/features/connect-to-clickhouse/built-in-web-interfaces/web-sql/notebook",
-                    "fr/concepts/features/connect-to-clickhouse/built-in-web-interfaces/web-sql/color-coding",
-                    "fr/concepts/features/connect-to-clickhouse/built-in-web-interfaces/web-sql/pinned-columns",
-                    "fr/concepts/features/connect-to-clickhouse/built-in-web-interfaces/web-sql/result-shaping"
-                  ]
-                },
-                "fr/concepts/features/connect-to-clickhouse/built-in-web-interfaces/sql-console"
+                "fr/concepts/features/interfaces/third-party/index"
               ]
             }
           ]
         },
         {
-          "group": "Tools and utilities",
+          "group": "Outils et utilitaires",
           "pages": [
             "fr/concepts/features/tools-and-utilities/index",
             "fr/concepts/features/tools-and-utilities/backupview",
@@ -306,7 +265,7 @@
     },
     {
       "expanded": true,
-      "group": "Best practices",
+      "group": "Bonnes pratiques",
       "pages": [
         "fr/concepts/best-practices/index",
         "fr/concepts/best-practices/choosing-a-primary-key",
