@@ -1532,13 +1532,19 @@ void FuzzConfig::validateClickHouseHealth()
         /// A Keeper interruption fails the tasks until the session is back, and a replica that never reconnects fails check 6
         + R"( AND NOT (startsWith("last_exception", 'Code: 999.') AND )"
           R"(match("last_exception", 'Coordination error: (Connection loss|Session expired|Operation timeout)')))"
-        + R"( AND NOT ("type" = 'MERGE_PARTS' AND startsWith("last_exception", 'Code: 234.') AND )" + always_fetch_merged_part_table + ")";
-    /// Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart.
+        + R"( AND NOT ("type" = 'MERGE_PARTS' AND startsWith("last_exception", 'Code: 234.') AND )" + always_fetch_merged_part_table + ")"
+        /// Temporary data only in a filesystem cache fails the tasks while the cache has no space for the temporary file
+        + R"( AND NOT (startsWith("last_exception", 'Code: 243.') AND )"
+          R"("last_exception" LIKE '%Failed to reserve % bytes for temporary file: reason cannot evict enough space %'))";
+    /// Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart,
+    /// and temporary data only in a filesystem cache (`temporary_data_in_cache` without `tmp_policy`) fails them while the cache
+    /// has no space for the temporary file.
     /// A merge or mutation cancelled by `SYSTEM STOP MERGES`, `KILL MUTATION`, `TRUNCATE` or a partition operation is retried, not failed
     static const String unexpected_part_error = "exception != '' AND error NOT IN (236, 710) AND error NOT IN " + data_conversion_errors
         + " AND NOT (error IN " + data_function_errors + " AND exception LIKE '%while executing%FUNCTION%')"
         + " AND NOT (error = 241 AND exception LIKE '%fault injected%')"
         + " AND NOT (error = 900 AND exception LIKE '%no server is available%')"
+        + " AND NOT (error = 243 AND exception LIKE '%Failed to reserve % bytes for temporary file: reason cannot evict enough space %')"
         + " AND NOT (error = 234 AND event_type = 'MergeParts' AND " + always_fetch_merged_part_logged_table + ")"
         + " AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')";
     /// `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected.
