@@ -1,0 +1,22 @@
+-- the stored definition has the expanded path and replica name
+REFRESH EVERY 1 YEAR SETTINGS refresh_coordination_jitter_ms = 0, keeper_path = '/test/<db>/rmv/<db>_rmv/v1', replica_name = '{replica}_v1' APPEND
+-- a view without keeper_path stores none
+REFRESH EVERY 1 YEAR APPEND
+-- after RENAME, a new view with the old name is refused
+REPLICA_ALREADY_EXISTS
+v1
+-- MODIFY REFRESH keeps keeper_path and replica_name, and cannot change them
+REFRESH EVERY 2 YEAR SETTINGS refresh_coordination_jitter_ms = 0, refresh_retries = 1, keeper_path = '/test/<db>/rmv/<db>_rmv/v1', replica_name = '{replica}_v1' APPEND
+NOT_IMPLEMENTED
+NOT_IMPLEMENTED
+-- after DETACH and ATTACH, the view stays at its znode
+v1
+-- the replica znode holds the UUID of the view
+<replica>_v1	1
+-- the due refresh of the renamed view completes
+1
+-- a failed CREATE removes the znodes it created
+BAD_ARGUMENTS
+v1
+-- after DROP SYNC, the name can be used again
+v1

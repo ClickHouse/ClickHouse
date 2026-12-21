@@ -35,6 +35,15 @@ reading_node = cluster.add_instance(
     keeper_required_feature_flags=["multi_read", "create_if_not_exists"],
     macros={"shard": "shard1", "replica": "3"},
 )
+name_based_node = cluster.add_instance(
+    "name_based_node",
+    main_configs=["configs/name_based_replica_path.xml"],
+    user_configs=["configs/users.xml"],
+    with_zookeeper=True,
+    keeper_required_feature_flags=["multi_read", "create_if_not_exists"],
+    macros={"shard": "s1", "replica": "r1"},
+    stay_alive=True,
+)
 nodes = [node1, node2]
 
 test_idx = 0
@@ -893,3 +902,52 @@ def test_attach_while_keeper_is_unreachable(started_cluster, cleanup):
     assert zk.exists(f"{path}/replicas/1")
     zk.stop()
     zk.close()
+
+
+def test_name_based_replica_path_survives_rename(started_cluster):
+    # With {database} and {table} in default_replica_path, CREATE stores the expanded path in the view
+    # definition: RENAME does not move the view, not even after a restart, and a new view with the old
+    # name does not join the renamed one's znode.
+    node = name_based_node
+    definition = (
+        "refresh every 1 year settings refresh_coordination_jitter_ms = 0 "
+        "append to rn.tgt empty as select now() as t, 1 as i"
+    )
+    children = "select name from system.zookeeper where path = '/clickhouse/tables/s1/rn' order by name"
+    node.query(
+        "create database rn engine = Replicated('/clickhouse/databases/rn', '{shard}', '{replica}')"
+    )
+    try:
+        node.query(
+            "create table rn.tgt (t DateTime, i UInt64) engine ReplicatedMergeTree order by tuple()"
+        )
+        node.query(f"create materialized view rn.v1 {definition}")
+        create = node.query("show create table rn.v1")
+        assert "keeper_path = \\'/clickhouse/tables/{shard}/rn/v1\\'" in create
+        assert "replica_name" not in create
+
+        node.query("rename table rn.v1 to rn.v1_old")
+        assert "REPLICA_ALREADY_EXISTS" in node.query_and_get_error(
+            f"create materialized view rn.v1 {definition}"
+        )
+        node.query(f"create or replace materialized view rn.v2 {definition}")
+        before_restart = node.query(children)
+
+        node.restart_clickhouse()
+
+        assert_eq_with_retry(
+            node,
+            "select count() from system.view_refreshes where database = 'rn' and status = 'Scheduled'",
+            "2\n",
+            retry_count=60,
+        )
+        assert node.query(children) == before_restart
+        assert (
+            node.query(
+                "select view, last_success_time from system.view_refreshes where database = 'rn' order by view"
+            )
+            == "v1_old\t\\N\nv2\t\\N\n"
+        )
+        assert node.query("select count() from rn.tgt") == "0\n"
+    finally:
+        node.query("drop database if exists rn sync")
