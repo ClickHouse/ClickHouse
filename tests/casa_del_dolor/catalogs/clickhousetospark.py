@@ -71,6 +71,11 @@ class ClickHouseTypeMapper:
                 sp.LongType(),
                 it.LongType(),
             ),  # May overflow - consider DECIMAL(20,0)
+            "UInt512": (
+                "BIGINT",
+                sp.LongType(),
+                it.LongType(),
+            ),  # May overflow
             "Int8": ("TINYINT", sp.ByteType(), it.IntegerType()),  # or 'BYTE'
             "Int16": ("SMALLINT", sp.ShortType(), it.IntegerType()),  # or 'SHORT'
             "Int32": ("INT", sp.IntegerType(), it.IntegerType()),  # or 'INTEGER'
@@ -85,6 +90,11 @@ class ClickHouseTypeMapper:
                 sp.LongType(),
                 it.LongType(),
             ),  # May overflow - consider DECIMAL(20,0)
+            "Int512": (
+                "BIGINT",
+                sp.LongType(),
+                it.LongType(),
+            ),  # May overflow
             "Float32": ("FLOAT", sp.FloatType(), it.FloatType()),  # or 'REAL'
             "Float64": (
                 "DOUBLE",
@@ -324,23 +334,11 @@ class ClickHouseTypeMapper:
                 module.DecimalType(precision=10, scale=0),
             )
 
-        # Handle Decimal types
-        decimal_match = re.match(r"Decimal(\d+)?\((\d+)(?:,\s*(\d+))?\)", ch_type)
-        if decimal_match:
-            if decimal_match.group(1) and decimal_match.group(3) is None:
-                # Sized variant `Decimal32/64/128/256(S)`: the single argument is the
-                # scale, the precision is implied by the size
-                nprecision = min(
-                    38,
-                    {"32": 9, "64": 18, "128": 38, "256": 76}[decimal_match.group(1)],
-                )
-                nscale = min(nprecision, int(decimal_match.group(2)))
-            else:
-                nprecision = min(38, int(decimal_match.group(2)))
-                nscale = min(
-                    nprecision,
-                    int(decimal_match.group(3) if decimal_match.group(3) else "0"),
-                )
+        # Handle Decimal types; Spark decimals hold at most 38 digits
+        decimal = self._clickhouse_decimal(ch_type)
+        if decimal is not None:
+            nprecision = min(38, decimal[0])
+            nscale = min(nprecision, decimal[1])
             return (
                 f"DECIMAL({nprecision}, {nscale})",
                 inside_nullable,
@@ -452,9 +450,10 @@ class ClickHouseTypeMapper:
                 return ("BINARY", inside_nullable, module.BinaryType())
 
         # Sometimes map wide integers to DECIMAL instead of always clamping to BIGINT,
-        # so the unsigned/128/256-bit boundary is exercised
+        # so the unsigned/128/256/512-bit boundary is exercised
         if (
-            ch_type in ("UInt64", "UInt128", "UInt256", "Int128", "Int256")
+            ch_type
+            in ("UInt64", "UInt128", "UInt256", "UInt512", "Int128", "Int256", "Int512")
             and self.wide_ints_as_decimal
             and random.randint(1, 3) == 1
         ):
@@ -631,6 +630,78 @@ class ClickHouseTypeMapper:
             if name:
                 fields[name] = ch_type
         return fields
+
+    def _clickhouse_decimal(self, ch_type: str) -> Optional[Tuple[int, int]]:
+        """The precision and scale of the ClickHouse decimal type `ch_type`, None for another type."""
+        decimal_match = re.match(r"Decimal(\d+)?\((\d+)(?:,\s*(\d+))?\)", ch_type)
+        if not decimal_match:
+            return None
+        if decimal_match.group(1) and decimal_match.group(3) is None:
+            # Sized variant `Decimal32/64/128/256/512(S)`: the single argument is the
+            # scale, the precision is implied by the size
+            return (
+                {"32": 9, "64": 18, "128": 38, "256": 76, "512": 153}[
+                    decimal_match.group(1)
+                ],
+                int(decimal_match.group(2)),
+            )
+        return int(decimal_match.group(2)), int(decimal_match.group(3) or 0)
+
+    def with_clickhouse_decimals(
+        self, spark_type: sp.DataType, ch_type: str
+    ) -> sp.DataType:
+        """`spark_type`, mapped from `ch_type`, with each decimal at the ClickHouse precision and
+        scale instead of Spark's maximum of 38. Not for Spark: only for writers of data files.
+        """
+        ch_type = ch_type.strip()
+        for wrapper in ("Nullable", "LowCardinality"):
+            if ch_type.startswith(f"{wrapper}("):
+                return self.with_clickhouse_decimals(
+                    spark_type, self._extract_nested_content(ch_type, wrapper)
+                )
+        if isinstance(spark_type, sp.DecimalType):
+            decimal = self._clickhouse_decimal(ch_type)
+            return spark_type if decimal is None else sp.DecimalType(*decimal)
+        if isinstance(spark_type, sp.ArrayType):
+            # `Nested` maps to an array of structs with the fields of a named tuple
+            element = (
+                f"Tuple({self._extract_nested_content(ch_type, 'Nested')})"
+                if ch_type.startswith("Nested(")
+                else self._extract_nested_content(ch_type, "Array")
+            )
+            return sp.ArrayType(
+                self.with_clickhouse_decimals(spark_type.elementType, element),
+                spark_type.containsNull,
+            )
+        if isinstance(spark_type, sp.MapType):
+            key_value = self._parse_map_types(
+                self._extract_nested_content(ch_type, "Map")
+            )
+            return sp.MapType(
+                spark_type.keyType,
+                self.with_clickhouse_decimals(
+                    spark_type.valueType, key_value[1] if key_value else ""
+                ),
+                spark_type.valueContainsNull,
+            )
+        if isinstance(spark_type, sp.StructType):
+            elements = self._parse_tuple_elements(
+                self._extract_nested_content(ch_type, "Tuple")
+            )
+            if len(elements) == len(spark_type.fields):
+                return sp.StructType(
+                    [
+                        sp.StructField(
+                            f.name,
+                            self.with_clickhouse_decimals(
+                                f.dataType, self._split_named_element(e)[1]
+                            ),
+                            f.nullable,
+                        )
+                        for f, e in zip(spark_type.fields, elements)
+                    ]
+                )
+        return spark_type
 
     def generate_random_spark_sql_type(
         self, max_depth=3, current_depth=0, allow_complex=True

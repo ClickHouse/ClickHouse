@@ -63,7 +63,7 @@ ASTPtr groupByKeyToAST(const QueryTreeNodePtr & key, const ConvertToASTOptions &
 
 QueryNode::QueryNode(
     ContextMutablePtr context_, SettingsChanges settings_changes_, std::vector<String> default_settings_, NameToNameVector query_parameters_)
-    : ITableExpressionNode(children_size)
+    : ITableExpressionNode(QueryTreeNodeType::QUERY, children_size)
     , context(std::move(context_))
     , settings_changes(std::move(settings_changes_))
     , default_settings(std::move(default_settings_))
@@ -139,9 +139,9 @@ void QueryNode::removeUnusedProjectionColumns(const std::unordered_set<size_t> &
     }
 }
 
-ColumnNodePtrWithHashSet QueryNode::getCorrelatedColumnsSet() const
+ColumnNodePtrWithLocalHashSet QueryNode::getCorrelatedColumnsSet() const
 {
-    ColumnNodePtrWithHashSet result;
+    ColumnNodePtrWithLocalHashSet result;
 
     const auto & correlated_columns = getCorrelatedColumns().getNodes();
     result.reserve(correlated_columns.size());

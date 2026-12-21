@@ -191,6 +191,21 @@ enum class HashJoinLayout : uint8_t
     PARALLEL,
 };
 
+/// When a join builds the runtime Bloom filter itself, see the `join_runtime_bloom_filter_built_by_join` setting.
+enum class JoinRuntimeBloomFilterBuiltByJoin : uint8_t
+{
+    AUTO = 0,
+    FORCED,
+    OFF,
+};
+
+enum class HashJoinAmacMode : uint8_t
+{
+    AUTO,
+    ON,
+    OFF,
+};
+
 enum class JoinAnalyzeMode : uint8_t
 {
     None = 0,
