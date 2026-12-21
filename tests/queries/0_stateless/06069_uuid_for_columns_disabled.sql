@@ -44,11 +44,15 @@ CREATE TABLE t_uuid_for_columns_disabled_generate_random_nil AS generateRandom('
 
 CREATE TABLE t_uuid_for_columns_disabled_generate_random_outer (x UInt8) AS generateRandom('x UInt8 COLUMN_UUID ''00000000-0000-0000-0000-000000000000'''); -- { serverError BAD_ARGUMENTS }
 
+CREATE TABLE t_uuid_for_columns_disabled_format (x UInt8) AS format('CSV', 'x UInt8 COLUMN_UUID ''22222222-2222-4222-8222-222222222222''', '1'); -- { serverError BAD_ARGUMENTS }
+
+CREATE TABLE t_uuid_for_columns_disabled_null (x UInt8) AS null('x UInt8 COLUMN_UUID ''22222222-2222-4222-8222-222222222222'''); -- { serverError BAD_ARGUMENTS }
+
 CREATE TABLE t_uuid_for_columns_disabled_file AS file('nonexistent_uuid_structure.csv', 'CSV', 'x UInt8 COLUMN_UUID ''22222222-2222-4222-8222-222222222222'''); -- { serverError BAD_ARGUMENTS }
 
 CREATE DATABASE t_uuid_for_columns_disabled_memory ENGINE = Memory;
 CREATE TABLE t_uuid_for_columns_disabled_memory.t AS generateRandom('x UInt8 COLUMN_UUID ''22222222-2222-4222-8222-222222222222'''); -- { serverError BAD_ARGUMENTS }
 DROP DATABASE t_uuid_for_columns_disabled_memory;
-SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('t_uuid_for_columns_disabled_generate_random', 't_uuid_for_columns_disabled_generate_random_nil', 't_uuid_for_columns_disabled_generate_random_outer', 't_uuid_for_columns_disabled_file');
+SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('t_uuid_for_columns_disabled_generate_random', 't_uuid_for_columns_disabled_generate_random_nil', 't_uuid_for_columns_disabled_generate_random_outer', 't_uuid_for_columns_disabled_format', 't_uuid_for_columns_disabled_null', 't_uuid_for_columns_disabled_file');
 
 DROP TABLE IF EXISTS t_uuid_for_columns_attach;

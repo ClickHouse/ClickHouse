@@ -837,6 +837,30 @@ def test_table_function_structure_nil_column_uuid_rejected(started_cluster):
         == "0"
     )
 
+    for table, query in (
+        (
+            "uuid_tf_nil_format_outer",
+            f"CREATE TABLE uuid_tf_nil_format_outer (x UInt8) "
+            f"AS format('CSV', 'x UInt8 COLUMN_UUID ''{nil_uuid}''', '1')",
+        ),
+        (
+            "uuid_tf_nil_null_outer",
+            f"CREATE TABLE uuid_tf_nil_null_outer (x UInt8) "
+            f"AS null('x UInt8 COLUMN_UUID ''{nil_uuid}''')",
+        ),
+    ):
+        node_1.query(f"DROP TABLE IF EXISTS {table}")
+        with pytest.raises(QueryRuntimeException) as exc:
+            node_1.query(query)
+        assert "nil UUID" in str(exc.value)
+        assert (
+            node_1.query(
+                "SELECT count() FROM system.tables WHERE database = currentDatabase() "
+                f"AND name = '{table}'"
+            ).strip()
+            == "0"
+        )
+
 
 def test_on_cluster_alter_from_host_without_database(started_cluster):
     """
