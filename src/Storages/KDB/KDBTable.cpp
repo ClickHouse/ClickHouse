@@ -13,6 +13,7 @@
 #include <base/find_symbols.h>
 #include <base/pathToString.h>
 
+#include <algorithm>
 #include <filesystem>
 
 #include <sys/stat.h>
@@ -389,11 +390,14 @@ Names readColumnNames(const String & table_path, const String & column_of_partit
 }
 
 TableColumns readSplayedTableColumns(
-    const String & table_path, const String & root, SymbolDomainCache & domains, const String & column_of_partitions)
+    const String & table_path, const String & root, SymbolDomainCache & domains, const String & column_of_partitions,
+    const Names * only)
 {
     TableColumns res;
     for (const auto & name : readColumnNames(table_path, column_of_partitions))
     {
+        if (only && std::ranges::find(*only, name) == only->end())
+            continue;
         ColumnReader reader(pathToString(pathFromString(table_path) / name), root, domains, {});
         res.push_back({name, reader.getKind(), reader.isKindTold()});
     }

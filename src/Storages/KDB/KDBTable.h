@@ -101,8 +101,11 @@ struct TableColumn
 using TableColumns = VectorWithMemoryTracking<TableColumn>;
 
 /// What the columns of a splayed table hold. See `readColumnNames` about `column_of_partitions`.
+/// With `only`, what these columns of the table hold: the files of its other columns are not looked at, so a column
+/// that cannot be read does not matter. A name of `only` that is not a column of the table is not in the result.
 TableColumns readSplayedTableColumns(
-    const String & table_path, const String & root, SymbolDomainCache & domains, const String & column_of_partitions);
+    const String & table_path, const String & root, SymbolDomainCache & domains, const String & column_of_partitions,
+    const Names * only = nullptr);
 
 /// The number of rows of a splayed table: of the first of its columns. What the column holds does not matter.
 /// See `readColumnNames` about `column_of_partitions`.

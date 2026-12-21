@@ -977,9 +977,11 @@ void StorageKDB::checkDefinitionOfNewTable(ContextPtr context) const
     if (!key_columns.empty() && location.exists)
     {
         /// The files of the latest partition tell what the columns are, as they tell the columns of the table.
+        /// Only the columns of the key are looked at: the table can have a column that cannot be read,
+        /// and it is read without that column.
         SymbolDomainCache domains;
         TableColumns table_columns = readSplayedTableColumns(
-            location.parts.back().path, location.root, domains, location.getColumnOfPartitions());
+            location.parts.back().path, location.root, domains, location.getColumnOfPartitions(), &key_columns);
         for (const auto & name : key_columns)
         {
             auto it = std::find_if(table_columns.begin(), table_columns.end(), [&](const TableColumn & column) { return column.name == name; });
