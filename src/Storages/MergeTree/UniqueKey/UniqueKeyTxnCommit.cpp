@@ -532,7 +532,7 @@ public:
 
         const auto & txn = request.transaction.getTransaction();
         for (const auto & source : request.source_parts)
-            MergeTreeTransaction::removeOldPart(storage.shared_from_this(), source, txn.get(), LockKind::REMOVAL);
+            MergeTreeTransaction::removeOldPart(storage.shared_from_this(), source, txn.get());
     }
 
 protected:
