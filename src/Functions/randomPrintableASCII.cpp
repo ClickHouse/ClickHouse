@@ -73,11 +73,13 @@ public:
         };
 
         const IColumn & length_column = *arguments[0].column;
+        const bool is_length_const = input_rows_count && isColumnConst(length_column);
+        const size_t const_length = is_length_const ? length_column.getUInt(0) : 0;
 
         IColumn::Offset offset = 0;
         for (size_t row_num = 0; row_num < input_rows_count; ++row_num)
         {
-            size_t length = length_column.getUInt(row_num);
+            size_t length = is_length_const ? const_length : length_column.getUInt(row_num);
             if (length > (1 << 30))
                 throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large string size in function {}", getName());
 
