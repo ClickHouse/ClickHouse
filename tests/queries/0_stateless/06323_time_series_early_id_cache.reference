@@ -1,0 +1,36 @@
+cpu	a	86400	1	1
+cpu	a	172800	1	1
+cpu	b	86400	1	1
+mem	a	86400	1	1
+cpu	a	[1,2,3,4,5]
+cpu	b	[8,9,10,11,12]
+mem	a	[20]
+5
+cpu	1
+mem	1
+cpu	2
+mem	1
+2
+3
+1
+2
+cpu	1
+mem	1
+cpu	3
+mem	1
+cpu	gauge
+series_id_01_cold	0	2	0	2
+series_id_02_mixed	2	1	2	1
+series_id_03_reordered	0	1	1	0
+series_id_04_midnight	1	0	1	0
+series_id_05_new_day	0	1	0	1
+series_id_06_warm	1	0	1	0
+series_id_07_clear	0	1	0	1
+series_id_08_retry	0	2	0	2
+series_id_09_evicted	0	1	0	1
+series_id_10_disabled	0	0	1	0
+series_id_11_reenabled	0	1	1	0
+series_id_12_no_dedup	0	0	0	0
+series_id_13_custom	0	0	1	0
+series_id_14_pending	0	3	1	2
+series_id_15_metadata	1	0	1	0

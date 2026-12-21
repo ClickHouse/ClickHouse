@@ -54,6 +54,12 @@
 #include <vector>
 
 
+namespace ProfileEvents
+{
+    extern const Event TimeSeriesIDCacheHits;
+    extern const Event TimeSeriesIDCacheMisses;
+}
+
 namespace DB
 {
 
@@ -1374,7 +1380,17 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
     }
 
     tags_pipeline = createTargetPipeline(ViewTarget::Tags, tags_header);
-    tags_deduplication_cache = time_series_storage.getTagsDeduplicationCache();
+    std::tie(tags_deduplication_cache, series_id_cache) = time_series_storage.getTagsCaches();
+    if (series_id_cache)
+    {
+        /// Only the standard, deterministic tuple expression depends solely on the exact label input
+        /// in the way expected by this cache. Custom IDs and promoted tag columns use the general path.
+        if (!tags_to_columns.empty() || !time_series_storage.isInnerTable(ViewTarget::Tags)
+            || !id_type->equals(*TimeSeriesID::getDefaultType(time_series_storage.getVersion()))
+            || id_generator->getTreeHash(/*ignore_aliases=*/false)
+                != TimeSeriesID::getDefaultExpression(id_type, time_series_storage.getStorageID())->getTreeHash(/*ignore_aliases=*/false))
+            series_id_cache.reset();
+    }
 
     /// The time ranges table (if any) receives the time range of every time series with samples.
     /// The types of `min_time` and `max_time` are the timestamp type of the input chunk, the same way as for
@@ -1542,6 +1558,124 @@ Block TimeSeriesSink::makeTagsBlock(
 }
 
 
+ColumnPtr TimeSeriesSink::makeTagsBlockWithCachedIDs(
+    const TimeSeriesIDCache::Input & series_input, IColumn::OffsetsView ts_offsets, const IColumn & ts_timestamps, Block & tags_block)
+{
+    /// The caller checks that each row has exactly one float sample and no histograms.
+    /// A single bucket per row lets us use the original row numbers for both the IDs and the deduplication filter.
+    const auto times = assert_cast<const ColumnDecimal<DateTime64> &>(ts_timestamps).getData();
+    const size_t rows = times.size();
+    const auto min_time = timeSeriesMinRepresentableTime(timestamp_type);
+    const auto max_time = timeSeriesMaxRepresentableTime(timestamp_type);
+    const auto cached = series_id_cache->getMany(series_input, rows);
+
+    auto bucket_column = timestamp_type->createColumn();
+    auto & buckets = assert_cast<ColumnDecimal<DateTime64> &>(*bucket_column).getData();
+    buckets.reserve(rows);
+    IColumn::Filter missing(rows, 0);
+    size_t num_missing = 0;
+    for (size_t i = 0; i < rows; ++i)
+    {
+        const auto bucket = getTimeSeriesBucket(times[i], tags_bucket_step, end_inclusive_buckets, min_time, max_time);
+        buckets.push_back(bucket);
+        if (!cached[i] || cached[i]->bucket != bucket.value)
+        {
+            missing[i] = 1;
+            ++num_missing;
+        }
+    }
+    const ColumnPtr all_buckets = std::move(bucket_column);
+
+    auto materialize = [&](const IColumn::Filter & selected, size_t count)
+    {
+        auto block = makeTagsBlock(
+            selected, count, series_input.metric_names, series_input.tags_offsets, series_input.tag_keys, series_input.tag_values, ts_offsets, ts_timestamps);
+        block.insert(ColumnWithTypeAndName{
+            count == rows ? all_buckets : all_buckets->filter(selected, count), timestamp_type, TimeSeriesColumnNames::Bucket});
+        return block;
+    };
+
+    auto metric_hashes = ColumnUInt64::create(rows);
+    auto tags_hashes = ColumnUUID::create(rows);
+    auto & metric_data = metric_hashes->getData();
+    auto & tags_data = tags_hashes->getData();
+    TimeSeriesDeduplicationCache::HashedRows hashes(rows);
+    for (size_t i = 0; i < rows; ++i)
+    {
+        if (missing[i])
+            continue;
+        const auto & value = *cached[i];
+        metric_data[i] = value.metric_hash;
+        tags_data[i] = value.tags_hash;
+        hashes[i] = {value.key_hash, value.row_hash, i};
+    }
+
+    Block new_tags;
+    if (num_missing)
+    {
+        /// Use the existing validation, sorting and ID expression for every new input. In particular, the raw
+        /// label order is only a lookup key and never determines the persisted ID.
+        new_tags = materialize(missing, num_missing);
+        const size_t key_columns[] = {
+            new_tags.getPositionByName(TimeSeriesColumnNames::ID), new_tags.getPositionByName(TimeSeriesColumnNames::Bucket)};
+        const auto & ids = assert_cast<const ColumnTuple &>(*new_tags.getByPosition(key_columns[0]).column);
+        const auto names = assert_cast<const ColumnUInt64 &>(ids.getColumn(0)).getData();
+        const auto tags = assert_cast<const ColumnUUID &>(ids.getColumn(1)).getData();
+        VectorWithMemoryTracking<size_t> indices;
+        VectorWithMemoryTracking<TimeSeriesIDCache::Value> values;
+        indices.reserve(num_missing);
+        values.reserve(num_missing);
+        for (size_t i = 0; i < rows; ++i)
+        {
+            if (!missing[i])
+                continue;
+            const size_t j = indices.size();
+            metric_data[i] = names[j];
+            tags_data[i] = tags[j];
+            hashes[i] = TimeSeriesDeduplicationCache::hashRow(new_tags, key_columns, j);
+            hashes[i].row_in_filter = i;
+            indices.push_back(i);
+            values.push_back({names[j], tags[j], buckets[i].value, hashes[i].key_hash, hashes[i].row_hash});
+        }
+        series_id_cache->setMany(series_input, indices, values);
+    }
+
+    /// A cached ID does not prove that its tags were written. Check every row against pending and committed
+    /// tags, even after an earlier write failed, or the tag cache evicted or expired an entry.
+    IColumn::Filter to_write(rows, 1);
+    const size_t num_to_write = tags_deduplication_cache->excludeWrittenRowsFromFilter(hashes, to_write, pending_tags);
+    size_t num_materialized = num_missing;
+    if (num_to_write)
+    {
+        if (missing == to_write)
+            tags_block = std::move(new_tags);
+        else
+        {
+            for (size_t i = 0; i < rows; ++i)
+                num_materialized += to_write[i] && !missing[i];
+            if (num_materialized == num_missing)
+            {
+                /// Some new inputs have already been written in another order, or are duplicates in this block.
+                /// Filter the columns we just built instead of evaluating the ID expression a second time.
+                IColumn::Filter keep;
+                keep.reserve(num_missing);
+                for (size_t i = 0; i < rows; ++i)
+                    if (missing[i])
+                        keep.push_back(to_write[i]);
+                for (auto & column : new_tags)
+                    column.column = column.column->filter(keep, num_to_write);
+                tags_block = std::move(new_tags);
+            }
+            else
+                tags_block = materialize(to_write, num_to_write);
+        }
+    }
+    ProfileEvents::increment(ProfileEvents::TimeSeriesIDCacheHits, rows - num_materialized);
+    ProfileEvents::increment(ProfileEvents::TimeSeriesIDCacheMisses, num_materialized);
+    return ColumnTuple::create(Columns{std::move(metric_hashes), std::move(tags_hashes)});
+}
+
+
 void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
 {
     /// Step 1. Extract columns from the input block.
@@ -1601,12 +1735,6 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
     const IColumn & ts_timestamps = ts_tuples->getColumn(0);
     const IColumn & ts_values = ts_tuples->getColumn(1);
 
-    /// Step 2. Make the tags block with the identifiers of the time series.
-    Block tags_block = makeTagsBlock(filter, num_time_series, *metric_name_col.column, tags_offsets, tags_keys, tags_values, ts_offsets, ts_timestamps);
-
-    /// The identifiers are also used for the time ranges and the samples blocks below.
-    ColumnPtr id_column = tags_block.getByName(TimeSeriesColumnNames::ID).column;
-
     /// The timestamps of both kinds of samples: used to split a bucketed tags block and to build the time ranges block.
     TimestampsArrays timestamps_arrays;
     timestamps_arrays.reserve(2);
@@ -1614,23 +1742,50 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
     if (histograms)
         timestamps_arrays.push_back({*histograms->outer_offsets, histograms->timestamps});
 
-    /// Step 3. Push the tags block without the time series already written to the "tags" table.
-    const bool has_bucketed_tags = (tags_bucket_step.value != 0);
-    if (has_bucketed_tags)
-        tags_block = splitTagsBlockByBuckets(tags_block, filter, timestamps_arrays, timestamp_type, tags_bucket_step, end_inclusive_buckets);
-
-    if (tags_deduplication_cache)
+    /// Steps 2 and 3. Get an ID for every selected series and build the tags rows still to write.
+    Block tags_block;
+    ColumnPtr id_column;
+    if (series_id_cache && !total_histograms && total_samples == num_time_series
+        && typeid_cast<const ColumnDecimal<DateTime64> *>(&ts_timestamps))
     {
-        const size_t id_column_index = tags_block.getPositionByName(TimeSeriesColumnNames::ID);
-        if (has_bucketed_tags)
+        /// Remote write appends empty rows for metric families. Allow that suffix, but require each preceding
+        /// row to contain a series with exactly one sample. Checking the total alone would also allow zero then two.
+        bool one_per_row = true;
+        for (size_t i = 0; i < num_time_series; ++i)
         {
-            /// A table with a row per time bucket identifies a row by the time series and the bucket.
-            const size_t bucket_column_index = tags_block.getPositionByName(TimeSeriesColumnNames::Bucket);
-            tags_block = tags_deduplication_cache->filterOutWrittenRows(tags_block, std::pair{id_column_index, bucket_column_index}, pending_tags);
+            if (!filter[i] || ts_offsets[i] != i + 1)
+            {
+                one_per_row = false;
+                break;
+            }
         }
-        else
+        if (one_per_row)
+            id_column = makeTagsBlockWithCachedIDs(
+                {*metric_name_col.column, tags_offsets, tags_keys, tags_values}, ts_offsets, ts_timestamps, tags_block);
+    }
+
+    if (!id_column)
+    {
+        tags_block = makeTagsBlock(filter, num_time_series, *metric_name_col.column, tags_offsets, tags_keys, tags_values, ts_offsets, ts_timestamps);
+        id_column = tags_block.getByName(TimeSeriesColumnNames::ID).column;
+
+        const bool has_bucketed_tags = (tags_bucket_step.value != 0);
+        if (has_bucketed_tags)
+            tags_block = splitTagsBlockByBuckets(tags_block, filter, timestamps_arrays, timestamp_type, tags_bucket_step, end_inclusive_buckets);
+
+        if (tags_deduplication_cache)
         {
-            tags_block = tags_deduplication_cache->filterOutWrittenRows(tags_block, id_column_index, pending_tags);
+            const size_t id_column_index = tags_block.getPositionByName(TimeSeriesColumnNames::ID);
+            if (has_bucketed_tags)
+            {
+                /// A table with a row per time bucket identifies a row by the time series and the bucket.
+                const size_t bucket_column_index = tags_block.getPositionByName(TimeSeriesColumnNames::Bucket);
+                tags_block = tags_deduplication_cache->filterOutWrittenRows(tags_block, std::pair{id_column_index, bucket_column_index}, pending_tags);
+            }
+            else
+            {
+                tags_block = tags_deduplication_cache->filterOutWrittenRows(tags_block, id_column_index, pending_tags);
+            }
         }
     }
 

@@ -6,13 +6,16 @@
 #include <Storages/StorageWithCommonVirtualColumns.h>
 #include <base/defines.h>
 #include <array>
+#include <memory>
 #include <mutex>
+#include <utility>
 
 
 namespace DB
 {
 class TimeSeriesDeduplicationCache;
 using TimeSeriesDeduplicationCachePtr = std::shared_ptr<TimeSeriesDeduplicationCache>;
+class TimeSeriesIDCache;
 struct TimeSeriesSettings;
 using TimeSeriesSettingsPtr = std::shared_ptr<const TimeSeriesSettings>;
 
@@ -69,10 +72,9 @@ public:
         return {ViewTarget::Samples, ViewTarget::RecentSamples, ViewTarget::Tags, ViewTarget::TimeRanges, ViewTarget::MetricFamilies};
     }
 
-    /// Return the caches used to skip the rows already written to the "tags" and "metric families" tables,
-    /// or null if the cache is disabled by the settings (see `tags_deduplication_cache_size_bytes`
-    /// and `metric_families_deduplication_cache_size_bytes`).
-    TimeSeriesDeduplicationCachePtr getTagsDeduplicationCache() const;
+    /// Take both caches under the same lock so a running insert keeps a consistent pair across cache resets.
+    /// Only the deduplication cache tracks which tag rows have been written. Disabled caches are null.
+    std::pair<TimeSeriesDeduplicationCachePtr, std::shared_ptr<TimeSeriesIDCache>> getTagsCaches() const;
     TimeSeriesDeduplicationCachePtr getMetricFamiliesDeduplicationCache() const;
 
     /// Clears the caches used by inserts, so that the next insert writes all its rows to the target tables.
@@ -161,7 +163,7 @@ private:
 
     /// Creates a cache from the current settings, replacing the old one, or drops it when the settings disable it.
     /// The running inserts continue with the old cache.
-    void createOrDropTagsDeduplicationCache();
+    void createOrDropTagsCaches(bool reset_deduplication_cache = true);
     void createOrDropMetricFamiliesDeduplicationCache();
 
     MultiVersion<TimeSeriesSettings> storage_settings;
@@ -171,6 +173,7 @@ private:
 
     mutable std::mutex caches_mutex;
     TimeSeriesDeduplicationCachePtr tags_deduplication_cache TSA_GUARDED_BY(caches_mutex);
+    std::shared_ptr<TimeSeriesIDCache> series_id_cache TSA_GUARDED_BY(caches_mutex);
     TimeSeriesDeduplicationCachePtr metric_families_deduplication_cache TSA_GUARDED_BY(caches_mutex);
 };
 

@@ -992,6 +992,9 @@ namespace
         if (new_version < TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING)
             old_settings.removeSetting("samples_downsampling_periods");
 
+        if (new_version < TimeSeriesVersion::MIN_WITH_SERIES_ID_CACHE)
+            old_settings.removeSetting("series_id_cache_size_bytes");
+
         /// The default value of `recent_samples_ttl_seconds` is 345600 (4 days), so an absent setting doesn't disable the recent samples table.
         if (const auto * value = get_new_value("recent_samples_ttl_seconds"); value && (SettingFieldUInt64{*value}.value == 0))
             old_settings.removeSettings({"recent_samples_bucket_step_seconds", "recent_samples_partition_by",

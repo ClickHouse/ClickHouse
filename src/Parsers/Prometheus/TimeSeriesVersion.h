@@ -73,7 +73,8 @@ namespace DB
 ///       `tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags)))`. The earlier versions use
 ///       `Tuple(UInt64, LowCardinality(UUID))` by default. A table of any version can declare another type of the `id` column
 ///       in the inner columns of the "tags" table.
-///  16 - The setting `samples_downsampling_periods`, which adds `TTL ... GROUP BY` rules to the inner "samples" table.
+///  16 - The setting `samples_downsampling_periods`, which adds `TTL ... GROUP BY` rules to the inner "samples" table,
+///       and `series_id_cache_size_bytes`, which enables caching identifiers on insert.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
@@ -153,6 +154,9 @@ namespace TimeSeriesVersion
     /// The first version with the `samples_downsampling_periods` setting.
     constexpr UInt64 MIN_WITH_SAMPLES_DOWNSAMPLING = 16;
 
+    /// The first version supporting the optional cache of series identifiers.
+    constexpr UInt64 MIN_WITH_SERIES_ID_CACHE = 16;
+
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.
     /// Bump it each time the schema of the target tables or the semantics of the stored data changes;
     /// every version in [MIN_SUPPORTED, LATEST] must stay supported, so either make the schema generation
@@ -176,6 +180,7 @@ namespace TimeSeriesVersion
     static_assert(MIN_WITH_PLAIN_DEFAULT_ID <= LATEST);
     static_assert((MIN_WITH_NATIVE_HISTOGRAMS <= MIN_WITH_SAMPLES_DOWNSAMPLING) && (MIN_WITH_SAMPLES_DOWNSAMPLING <= LATEST));
     static_assert(MIN_WITH_END_INCLUSIVE_BUCKETS <= MIN_WITH_SAMPLES_DOWNSAMPLING);
+    static_assert((MIN_WITH_PLAIN_DEFAULT_ID <= MIN_WITH_SERIES_ID_CACHE) && (MIN_WITH_SERIES_ID_CACHE <= LATEST));
 
     static_assert(MIN_SUPPORTED <= LATEST);
     static_assert((MIN_SUPPORTED <= MIN_SUPPORTED_BY_PROMQL) && (MIN_SUPPORTED_BY_PROMQL <= LATEST));

@@ -74,6 +74,20 @@ public:
     Block filterOutWrittenRows(
         const Block & block, std::pair<size_t, size_t> key_column_indices, PendingRows & pending_rows, PaddedPODArray<UInt8> filter = {});
 
+    /// A row of a block passing the filter, with the hash of its key and the hash of all its values.
+    struct HashedRow
+    {
+        KeyHash key_hash;
+        RowHash row_hash;
+        size_t row_in_filter;
+    };
+    using HashedRows = std::vector<HashedRow>;
+
+    /// The series ID cache can supply these hashes without building the tags columns again.
+    /// They must still pass the same check of pending rows, committed rows and expiration, in input order.
+    static HashedRow hashRow(const Block & block, std::span<const size_t> key_column_indices, size_t row);
+    size_t excludeWrittenRowsFromFilter(const HashedRows & hashed_rows, PaddedPODArray<UInt8> & filter, PendingRows & pending_rows);
+
     /// Moves the pending rows to the cache, so that `filterOutWrittenRows` skips them next time, and leaves `pending_rows` empty.
     /// Called after the pending rows have been written to the table.
     void markRowsAsWritten(PendingRows && pending_rows);
@@ -98,26 +112,12 @@ private:
     static constexpr size_t APPROXIMATE_ENTRY_SIZE
         = (sizeof(KeyHash) + 6 * sizeof(void *)) + (sizeof(KeyHash) + 2 * sizeof(void *)) + (sizeof(WrittenRow) + 3 * sizeof(void *));
 
-    /// A row of a block passing the filter, with the hash of its key and the hash of all its values.
-    struct HashedRow
-    {
-        KeyHash key_hash;
-        RowHash row_hash;
-        size_t row_in_filter;
-    };
-    using HashedRows = std::vector<HashedRow>;
-
     /// The entries of the cache for the keys of `HashedRows`, in the same order. An entry is null if the key isn't in the cache.
     using WrittenRows = std::vector<Cache::MappedPtr>;
 
     /// Implements `filterOutWrittenRows` for rows identified by the columns `key_column_indices` together.
     Block filterOutWrittenRowsImpl(
         const Block & block, std::span<const size_t> key_column_indices, PendingRows & pending_rows, PaddedPODArray<UInt8> filter);
-
-    /// Resets `filter` for the rows of `block` already written or pending, and adds the other rows passing the filter
-    /// to `pending_rows`, which is then trimmed to the capacity of the cache. Returns the number of rows passing the filter.
-    size_t excludeWrittenRowsFromFilter(
-        const Block & block, std::span<const size_t> key_column_indices, PaddedPODArray<UInt8> & filter, PendingRows & pending_rows);
 
     /// Calculates the hashes of the rows of `block` passing `filter`.
     static HashedRows hashRows(const Block & block, std::span<const size_t> key_column_indices, PaddedSpan<const UInt8> filter);

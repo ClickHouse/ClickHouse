@@ -1,0 +1,68 @@
+#pragma once
+
+#include <Columns/IColumn.h>
+#include <Common/CacheBase.h>
+#include <Common/HashTable/Hash.h>
+#include <Common/StringWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <base/UUID.h>
+
+#include <optional>
+#include <span>
+
+
+namespace DB
+{
+
+/// Remembers the result of computing the default `TimeSeries` identifier from an exact input row.
+/// Whether the tags were actually written is checked separately in `TimeSeriesDeduplicationCache`.
+class TimeSeriesIDCache
+{
+public:
+    explicit TimeSeriesIDCache(size_t max_bytes);
+
+    struct Input
+    {
+        const IColumn & metric_names;
+        IColumn::OffsetsView tags_offsets;
+        const IColumn & tag_keys;
+        const IColumn & tag_values;
+    };
+
+    struct Value
+    {
+        UInt64 metric_hash;
+        UUID tags_hash;
+
+        /// The hashes used by `TimeSeriesDeduplicationCache` are only valid for this bucket.
+        Int64 bucket;
+        UInt128 key_hash;
+        UInt128 row_hash;
+    };
+
+    /// Returns a value or a miss for each of the first `num_rows` rows, excluding trailing metadata.
+    VectorWithMemoryTracking<std::optional<Value>> getMany(const Input & input, size_t num_rows);
+
+    /// Remembers `values[i]` for input row `rows[i]`.
+    void setMany(const Input & input, std::span<const size_t> rows, std::span<const Value> values);
+
+private:
+    struct Entry
+    {
+        Entry(std::string_view raw_key_, const Value & value_) : raw_key(raw_key_), value(value_) {}
+
+        StringWithMemoryTracking raw_key;
+        Value value;
+    };
+
+    struct Weight
+    {
+        size_t operator()(const Entry & entry) const;
+    };
+
+    using Cache = CacheBase<UInt128, Entry, UInt128TrivialHash, Weight>;
+    Cache cache;
+    const size_t max_key_bytes;
+};
+
+}
