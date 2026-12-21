@@ -48,9 +48,25 @@ function width_of()
     fi
 }
 
+# Prints the largest of three widths of `width_of $1`, or `none`. Another allocation of the server can only lower a
+# width, while a wrong count changes every sample.
+function max_width_of()
+{
+    local best=0 width
+    for _ in 1 2 3; do
+        width=$(width_of "$1")
+        if [[ "$width" == none ]]; then
+            echo none
+            return
+        fi
+        (( width > best )) && best=$width
+    done
+    echo "$best"
+}
+
 # Runs three queries with `max_threads = $1` in the workload `$2`, then prints, for each variant of `width_of` in `$4`,
-# whether the width of a query of the workload `06321_wl` planned next to them is `$3`: `narrowed` (between a sixth and
-# a quarter of the slot limit) or `not_narrowed` (above a quarter of the slot limit).
+# whether the width of a query of the workload `06321_wl` planned next to them equals `$3`: `narrowed` (a quarter of
+# the slot limit, at most the full width) or `not_narrowed` (the full width).
 function check()
 {
     local threads=$1 workload=$2 expected=$3 variants=$4
@@ -74,36 +90,38 @@ function check()
     local -A widths
     slots=$($CLICKHOUSE_CLIENT -q "SELECT value FROM system.metrics WHERE metric = 'ConcurrencyControlSoftLimit'")
     for variant in $variants; do
-        widths[$variant]=$(width_of "$variant")
+        widths[$variant]=$(max_width_of "$variant")
     done
 
     $CLICKHOUSE_CLIENT -q "KILL QUERY WHERE startsWith(query_id, '${prefix}_') SYNC FORMAT Null"
     wait
 
     local quarter=$(( slots / 4 > 1 ? slots / 4 : 1 ))
-    local lower=$(( slots / 6 > 1 ? slots / 6 : 1 ))
-    local width ok
+    local width want ok
     for variant in $variants; do
         width=${widths[$variant]}
         if [[ "$width" == none ]]; then
             echo "0 no AggregatingTransform $variant"
             continue
         fi
+        want=$full
+        if [[ "$expected" == narrowed ]] && (( quarter < full )); then
+            want=$quarter
+        fi
         ok=0
-        if [[ "$running" == 3 && "$slots" -gt 0 ]]; then
-            if [[ "$expected" == narrowed ]]; then
-                (( lower <= width && width <= quarter )) && ok=1
-            else
-                (( width > quarter )) && ok=1
-            fi
+        if [[ "$running" == 3 && "$slots" -gt 0 && "$full" =~ ^[0-9]+$ ]] && (( quarter < full && width == want )); then
+            ok=1
         fi
         if [[ "$ok" == 1 ]]; then
             echo 1
         else
-            echo "0 $variant running=$running slots=$slots width=$width expected=$expected"
+            echo "0 $variant running=$running slots=$slots full=$full width=$width expected=$expected want=$want"
         fi
     done
 }
+
+# The width with no other query: the automatic `max_threads`.
+full=$(max_width_of plain)
 
 check 2 06321_wl narrowed "plain nested"
 check 1 06321_wl not_narrowed plain
