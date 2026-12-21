@@ -2,15 +2,21 @@
 
 #include <Common/FieldVisitorToString.h>
 #include <Common/HiddenSecret.h>
+#include "config.h"
+#if USE_SIMDJSON
+#include <Common/JSONParsers/SimdJSONParser.h>
+#elif USE_RAPIDJSON
+#include <Common/JSONParsers/RapidJSONParser.h>
+#else
+#include <Common/JSONParsers/DummyJSONParser.h>
+#endif
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
-#include <Common/StringUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/find_symbols.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
-#include <Formats/FormatSettings.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
@@ -20,6 +26,14 @@ namespace DB
 {
 
 static constexpr size_t MIN_VALUE_SIZE = 8;
+
+#if USE_SIMDJSON
+using JSONParser = SimdJSONParser;
+#elif USE_RAPIDJSON
+using JSONParser = RapidJSONParser;
+#else
+using JSONParser = DummyJSONParser;
+#endif
 
 void HiddenSecretsCollector::addValue(std::string_view value)
 {
@@ -66,59 +80,38 @@ void HiddenSecretsCollector::addScalar(const Field & scalar)
 
 bool HiddenSecretsCollector::addJSONMembers(std::string_view text)
 {
-    const FormatSettings::JSON settings;
-    Strings members;
-    VectorWithMemoryTracking<const char *> open;
-    const char * pos = text.data();
-    const char * const end = text.data() + text.size();
-    do
-    {
-        if (pos == end)
-            return false;
-        const char c = *pos;
-        if (c == '{' || c == '[')
-        {
-            open.push_back(pos++);
-        }
-        else if (c == '}' || c == ']')
-        {
-            if (open.empty() || *open.back() != (c == '}' ? '{' : '['))
-                return false;
-            members.emplace_back(open.back(), pos + 1);
-            open.pop_back();
-            ++pos;
-        }
-        else if (c == ':' || c == ',' || isWhitespaceASCII(c))
-        {
-            ++pos;
-        }
-        else if (c == '"')
-        {
-            ReadBufferFromMemory buf(pos, end - pos);
-            String member;
-            if (!tryReadJSONStringInto(member, buf, settings))
-                return false;
-            members.emplace_back(pos + 1, pos + buf.count() - 1);
-            members.push_back(std::move(member));
-            pos += buf.count();
-        }
-        else
-        {
-            const char * token_end = find_first_symbols<'{', '}', '[', ']', ':', ',', ' ', '\t', '\n', '\r', '"'>(pos, end);
-            const std::string_view token(pos, token_end - pos);
-            const bool is_number = (isNumericASCII(c) || c == '-')
-                && std::ranges::all_of(token, [](char t) { return isNumericASCII(t) || t == '-' || t == '+' || t == '.' || t == 'e' || t == 'E'; });
-            if (!is_number && token != "true" && token != "false" && token != "null")
-                return false;
-            members.emplace_back(token);
-            pos = token_end;
-        }
-    } while (!open.empty());
-
-    if (std::any_of(pos, end, [](char c) { return !isWhitespaceASCII(c); }))
+    JSONParser parser;
+    JSONParser::Element root;
+    if (!parser.parse(text, root))
         return false;
-    for (const auto & member : members)
-        addEscaped(member, quoteString);
+
+    VectorWithMemoryTracking<JSONParser::Element> elements{root};
+    while (!elements.empty())
+    {
+        const auto element = elements.back();
+        elements.pop_back();
+        if (element.isObject())
+        {
+            for (const auto [key, value] : element.getObject())
+            {
+                addEscaped(String(key), quoteString);
+                elements.push_back(value);
+            }
+        }
+        else if (element.isArray())
+        {
+            for (const auto value : element.getArray())
+                elements.push_back(value);
+        }
+        else if (element.isString())
+            addEscaped(String(element.getString()), quoteString);
+        else if (element.isInt64())
+            addValue(fmt::format("{}", element.getInt64()));
+        else if (element.isUInt64())
+            addValue(fmt::format("{}", element.getUInt64()));
+        else if (element.isDouble())
+            addValue(fmt::format("{}", element.getDouble()));
+    }
     return true;
 }
 
