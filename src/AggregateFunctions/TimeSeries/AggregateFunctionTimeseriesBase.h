@@ -507,6 +507,10 @@ protected:
             auto store_result_and_move_to_next_grid_point = [&]
             {
                 chassert(grid_index < grid_size);
+                /// Buckets wider than the aggregator's window bring samples that are already out of it; the final grid point
+                /// gets no eviction from the next store, so evict for it here as in the bucket map path.
+                if (derived().getAggregatorWindow() != window)
+                    removeOutOfWindow(aggregator, grid_index);
                 writer.store(grid_index, derived().getGridPointResult(aggregator, place, grid_index));
                 ++grid_index;
                 if (grid_index < grid_size)
