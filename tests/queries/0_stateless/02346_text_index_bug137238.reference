@@ -2,7 +2,7 @@ s	text(tokenizer = \'splitByNonAlpha\')
 1	1
 tokenizer	text(tokenizer = \'splitByNonAlpha\', preprocessor = lower(tokenizer), postprocessor = upper(tokenizer))
 1	a
-s	text(tokenizer = \'splitByNonAlpha\', preprocessor = p)
+s	1
 1
 s	text(tokenizer = splitByNonAlpha)
 1	1
