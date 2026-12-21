@@ -70,6 +70,12 @@
                   "group": "2026",
                   "pages": [
                     {
+                      "group": "December",
+                      "pages": [
+                        "clickstack/observability/demo-days/2026/2026-12-04"
+                      ]
+                    },
+                    {
                       "group": "November",
                       "pages": [
                         "clickstack/observability/demo-days/2026/2026-11-20",
@@ -501,6 +507,12 @@
                 {
                   "group": "2026",
                   "pages": [
+                    {
+                      "group": "December",
+                      "pages": [
+                        "clickstack/demo-days/2026/2026-12-04"
+                      ]
+                    },
                     {
                       "group": "November",
                       "pages": [
