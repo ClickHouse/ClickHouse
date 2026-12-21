@@ -281,6 +281,7 @@ common_ft_job_config = Job.Config(
             # The pre-hook runs that selection host-side; its result decides
             # which tests this job runs.
             "./ci/jobs/scripts/job_hooks/select_tests_hook.py",
+            "./ci/jobs/scripts/job_hooks/ci_tests_slice_hook.py",
             # The selector modules decide which tests a targeted job runs.
             "./ci/jobs/scripts/coverage_selection.py",
             "./ci/jobs/scripts/test_selection_config.py",
