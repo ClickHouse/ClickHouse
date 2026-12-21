@@ -395,6 +395,17 @@ void renameLambdaParameterReferences(
 /// The calls `getSubcolumn(column_name, ...)` that replaced the names of subcolumns, with their `column_name`.
 using SubcolumnExtractions = std::vector<std::pair<ASTPtr, String>>;
 
+/// A name of a subcolumn in a default expression to replace with `getSubcolumn(column_name, 'subcolumn_name')`.
+struct SubcolumnReplacement
+{
+    String name;
+    String column_name;
+    String subcolumn_name;
+};
+
+/// The `_CAST(expression, type)` of the default expressions, with the names of the subcolumns to replace in `expression`.
+using SubcolumnReplacements = std::vector<std::pair<ASTPtr, std::vector<SubcolumnReplacement>>>;
+
 /// Replace the identifiers `name` with `getSubcolumn(column_name, 'subcolumn_name')`.
 /// Only the free references are replaced: a parameter of a lambda stays an identifier, and the body of a lambda
 /// that binds `name` (`arrayMap(`a.x` -> `a.x` + 1, arr)`) refers to the parameter, not to the subcolumn.
@@ -402,7 +413,7 @@ using SubcolumnExtractions = std::vector<std::pair<ASTPtr, String>>;
 /// this name of a lambda around the replacement (`arrayMap(a -> `a.x`, arr)`), or an alias with this name in its body
 /// (`arrayMap(y -> length(([1] AS a)) + `a.x`, arr)`), is renamed, so it does not capture it.
 /// `callable_names` are the callable names visible at `ast`, see `collectLambdaBodyLambdaAliases`.
-/// `value_names` are the names of the values outside of the lambdas: the columns and the aliases of values in the expression.
+/// `value_names` are the names of the values outside of the lambdas: the columns and the aliases of values in the expressions.
 void replaceIdentifierWithSubcolumnExtraction(
     ASTPtr & ast,
     const String & name,
@@ -515,7 +526,7 @@ void addDefaultRequiredExpressionsRecursively(
     const ColumnsDescription & columns,
     ASTPtr default_expr_list_accum,
     NameSet & added_columns,
-    SubcolumnExtractions & extractions,
+    SubcolumnReplacements & subcolumn_replacements,
     bool null_as_default)
 {
     checkStackSize();
@@ -545,7 +556,10 @@ void addDefaultRequiredExpressionsRecursively(
         /// The expression may read a subcolumn of another column (`d DEFAULT a.x.y` next to `a.x`), supplied or calculated
         /// here as well. The subcolumn is taken from the column that the table gives it: left as it is, the name would be
         /// looked up in the block, where another column may offer a subcolumn with the same name (the path `x.y` of a
-        /// `JSON` column `a`).
+        /// `JSON` column `a`). The names are replaced once the list of the expressions is complete.
+        NameSet expression_aliases;
+        collectLambdaBodyAliases(column_default_expr, expression_aliases);
+        std::vector<SubcolumnReplacement> replacements;
         for (const auto & name : columns_context.requiredColumns())
         {
             if (block.has(name) || columns.has(name))
@@ -556,32 +570,21 @@ void addDefaultRequiredExpressionsRecursively(
             if (!subcolumn || !subcolumn->isSubcolumn())
                 continue;
 
-            auto column_name = subcolumn->getNameInStorage();
-
             /// An alias with this name in the expression (`plus(p.size0, 9 AS p.size0)`) is found before the columns,
             /// also in the bodies of the lambdas that do not bind the name themselves, so the identifiers refer to it.
-            NameSet expression_aliases;
-            collectLambdaBodyAliases(column_default_expr, expression_aliases);
             if (expression_aliases.contains(name))
                 continue;
 
-            NameSet callable_names;
-            collectLambdaBodyLambdaAliases(column_default_expr, callable_names);
-            NameSet value_names;
-            collectLambdaBodyValueAliases(column_default_expr, value_names, callable_names);
-            for (const auto & column : block)
-                value_names.insert(column.name);
-            for (const auto & column : columns)
-                value_names.insert(column.name);
-            replaceIdentifierWithSubcolumnExtraction(
-                column_default_expr, name, column_name, subcolumn->getSubcolumnName(), {}, callable_names, value_names, block, extractions);
+            replacements.push_back({name, subcolumn->getNameInStorage(), subcolumn->getSubcolumnName()});
             required_columns_names.erase(name);
-            required_columns_names.insert(column_name);
+            required_columns_names.insert(subcolumn->getNameInStorage());
         }
 
         auto required_type = make_intrusive<ASTLiteral>(columns.get(required_column_name).type->getName());
 
         auto expr = makeASTFunction("_CAST", column_default_expr, required_type);
+        if (!replacements.empty())
+            subcolumn_replacements.emplace_back(expr, std::move(replacements));
 
         if (is_column_in_query && convert_null_to_default)
         {
@@ -611,7 +614,7 @@ void addDefaultRequiredExpressionsRecursively(
             bool recursive_null_as_default = false;
             addDefaultRequiredExpressionsRecursively(block,
                 next_required_column_name, required_column_type,
-                columns, default_expr_list_accum, added_columns, extractions,
+                columns, default_expr_list_accum, added_columns, subcolumn_replacements,
                 recursive_null_as_default);
         }
     }
@@ -649,18 +652,33 @@ DefaultRequiredExpressions defaultRequiredExpressions(
     ASTPtr default_expr_list = make_intrusive<ASTExpressionList>();
 
     NameSet added_columns;
-    SubcolumnExtractions extractions;
+    SubcolumnReplacements subcolumn_replacements;
     for (const auto & column : required_columns)
         addDefaultRequiredExpressionsRecursively(
-            block, column.name, column.type, columns, default_expr_list, added_columns, extractions, null_as_default);
+            block, column.name, column.type, columns, default_expr_list, added_columns, subcolumn_replacements, null_as_default);
 
     if (default_expr_list->children.empty())
         return {};
 
-    /// The expressions are analyzed together, so a callable alias `getSubcolumn` in one of them would be called by
-    /// the replacements in the others as well.
+    /// The expressions are analyzed together, so the callable aliases and the aliases of the values in one of them are
+    /// visible in the others as well, and a callable alias `getSubcolumn` would be called by the replacements there.
     NameSet callable_aliases;
     collectLambdaBodyLambdaAliases(default_expr_list, callable_aliases);
+    NameSet value_names;
+    collectLambdaBodyValueAliases(default_expr_list, value_names, callable_aliases);
+    for (const auto & column : block)
+        value_names.insert(column.name);
+    for (const auto & column : columns)
+        value_names.insert(column.name);
+
+    SubcolumnExtractions extractions;
+    for (auto & [cast, replacements] : subcolumn_replacements)
+        for (const auto & replacement : replacements)
+            replaceIdentifierWithSubcolumnExtraction(
+                cast->as<ASTFunction &>().arguments->children[0],
+                replacement.name, replacement.column_name, replacement.subcolumn_name,
+                {}, callable_aliases, value_names, block, extractions);
+
     if (!extractions.empty() && callable_aliases.contains("getSubcolumn"))
     {
         NameSet used_names = collectUsedNames(default_expr_list, block);

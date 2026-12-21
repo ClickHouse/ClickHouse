@@ -277,3 +277,19 @@ ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_shadow_qualified_parameter (id, p) VALUES (1, [7]);
 SELECT id, p, d FROM t_shadow_qualified_parameter ORDER BY id;
 DROP TABLE t_shadow_qualified_parameter;
+
+SELECT '-- an alias getSubcolumn in the body of a lambda of a callable alias of another default';
+DROP TABLE IF EXISTS t_shadow_sibling_callable;
+CREATE TABLE t_shadow_sibling_callable
+(
+    id UInt64,
+    p Array(UInt64),
+    q Array(UInt64) DEFAULT [7, 8],
+    d1 UInt64 DEFAULT arrayMap(((u, v) -> 42) AS f, [1], [2])[1],
+    d2 UInt64 DEFAULT arrayMap(z -> arrayMap(f AS getSubcolumn, [1], [2])[1] + `p.size0`, [1])[1],
+    d3 UInt64 DEFAULT arrayMap(z -> arrayMap(f AS getSubcolumn, [1], [2])[1] + `q.size0`, [1])[1]
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_shadow_sibling_callable (id, p) VALUES (1, [7]);
+SELECT id, d1, d2, d3 FROM t_shadow_sibling_callable ORDER BY id;
+DROP TABLE t_shadow_sibling_callable;

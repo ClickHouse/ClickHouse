@@ -42,3 +42,5 @@
 2	90
 -- a lambda parameter with the name of the supplied column qualified with the alias of the table
 1	[7]	1
+-- an alias getSubcolumn in the body of a lambda of a callable alias of another default
+1	42	43	44
