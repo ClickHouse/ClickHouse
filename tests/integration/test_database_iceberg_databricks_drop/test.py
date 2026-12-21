@@ -13,6 +13,7 @@ SCHEMA = "sch#\u00e9"
 
 MOCK_PORT = 8780
 REST_URL = f"http://localhost:{MOCK_PORT}/api/2.1/unity-catalog/iceberg-rest"
+BOOTSTRAP_URL = f"http://localhost:{MOCK_PORT}/bootstrap"
 TABLES_PATH = f"/api/2.1/unity-catalog/iceberg-rest/v1/catalogs/{CATALOG}/namespaces/{SCHEMA}/tables"
 DATABASE = "databricks"
 
@@ -89,5 +90,28 @@ def test_drop_follows_unity_table_type(started_cluster):
         assert "SUPPORT_IS_DISABLED" in error, error
     assert len(catalog_deletes()) == 2
     assert node.query(f"EXISTS TABLE {DATABASE}.`{SCHEMA}.untyped`") == "1\n"
+
+    node.query(f"DROP DATABASE {DATABASE}")
+
+
+def test_drop_follows_unity_table_type_with_uri_override(started_cluster):
+    mock_request("POST", "/control/reset", {"managed": "MANAGED"})
+    node.query(
+        f"""
+        DROP DATABASE IF EXISTS {DATABASE};
+        CREATE DATABASE {DATABASE} ENGINE = DataLakeCatalog('{BOOTSTRAP_URL}')
+        SETTINGS catalog_type = 'rest', warehouse = '{CATALOG}', auth_header = 'Authorization: Bearer {TOKEN}',
+            vended_credentials = 0
+        """,
+        settings={"allow_database_iceberg": 1},
+    )
+
+    # The catalog configuration moves the requests to the Iceberg REST path of the Unity API.
+    error = node.query_and_get_error(f"DROP TABLE {DATABASE}.`{SCHEMA}.managed`")
+    assert "SUPPORT_IS_DISABLED" in error and "MANAGED" in error, error
+    assert catalog_deletes() == []
+
+    node.query(f"DROP TABLE {DATABASE}.`{SCHEMA}.managed`", settings={"iceberg_delete_data_on_drop": 1})
+    assert catalog_deletes() == [f"DELETE {TABLES_PATH}/managed?purgeRequested=true"]
 
     node.query(f"DROP DATABASE {DATABASE}")

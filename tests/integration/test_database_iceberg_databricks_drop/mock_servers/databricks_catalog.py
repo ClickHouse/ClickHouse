@@ -2,6 +2,7 @@
 """A Databricks workspace as seen by a `DataLakeCatalog` database with `catalog_type = 'rest'`:
 
 - the Iceberg REST catalog under `/api/2.1/unity-catalog/iceberg-rest`, with prefix `catalogs/unity`;
+  a `/v1/config` request on any other path gets that path as the `uri` of the `overrides`;
 - the Unity tables API `GET /api/2.1/unity-catalog/tables/unity.<schema>.<table>`, which reports the
   `table_type` of every table.
 
@@ -23,6 +24,7 @@ TOKEN = "dapi-test-token"
 CATALOG = "unity"
 SCHEMA = "sch#\u00e9"
 
+ICEBERG_REST_PATH = "/api/2.1/unity-catalog/iceberg-rest"
 UNITY_TABLE = re.compile(r"^/api/2\.1/unity-catalog/tables/(?P<full_name>[^/]+)$")
 REST_CONFIG = re.compile(r"^.*/v1/config$")
 REST_NAMESPACES = re.compile(rf"^.*/v1/catalogs/{CATALOG}/namespaces$")
@@ -143,7 +145,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                 table["table_type"] = table_type
             self.reply(200, table)
         elif method == "GET" and REST_CONFIG.match(path):
-            self.reply(200, {"defaults": {}, "overrides": {"prefix": f"catalogs/{CATALOG}"}})
+            overrides = {"prefix": f"catalogs/{CATALOG}"}
+            if not path.startswith(f"{ICEBERG_REST_PATH}/"):
+                overrides["uri"] = f"http://localhost:{self.server.server_port}{ICEBERG_REST_PATH}"
+            self.reply(200, {"defaults": {}, "overrides": overrides})
         elif method == "GET" and REST_NAMESPACES.match(path):
             self.reply(200, {"namespaces": [] if "parent=" in url.query else [[SCHEMA]]})
         elif method == "GET" and (match := REST_TABLES.match(path)):

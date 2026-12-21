@@ -2659,7 +2659,7 @@ void RestCatalog::dropTable(const String & namespace_name, const String & table_
     Poco::JSON::Object::Ptr request_body = nullptr;
     try
     {
-        if (const auto unity_catalog_api_url = tryGetUnityCatalogAPIURL(base_url.generic_string()))
+        if (const auto unity_catalog_api_url = tryGetUnityCatalogAPIURL(getBaseURL(*state_snapshot).generic_string()))
         {
             const auto unity_table_endpoint = fmt::format(
                 "{}/tables/{}.{}.{}",
