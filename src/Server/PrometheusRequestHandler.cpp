@@ -39,7 +39,6 @@
 #include <Storages/TimeSeries/PrometheusRemoteReadProtocol.h>
 #include <Storages/TimeSeries/PrometheusRemoteWriteProtocol.h>
 #include <Storages/TimeSeries/PrometheusHTTPProtocolAPI.h>
-#include <Storages/TimeSeries/PrometheusAPIException.h>
 
 
 namespace DB
@@ -54,6 +53,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_WRITE_TO_OSTREAM;
+    extern const int INCOMPATIBLE_SCHEMA;
     extern const int SUPPORT_IS_DISABLED;
     extern const int NOT_IMPLEMENTED;
     extern const int SNAPPY_UNCOMPRESS_FAILED;
@@ -627,14 +627,17 @@ public:
             /// before writing the error response.
             getOutputStream(response).rejectBufferedDataSave();
 
+            /// A schema-version rejection (see TimeSeriesVersion.h) is a problem with the server or the table,
+            /// not with the query: report it as an internal error so that clients don't attribute it
+            /// to the PromQL expression.
+            bool server_side_error = (e.code() == ErrorCodes::INCOMPATIBLE_SCHEMA);
+            response.setStatusAndReason(
+                server_side_error ? Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR : Poco::Net::HTTPResponse::HTTP_BAD_REQUEST);
             String error_str;
             WriteBufferFromString error_buf(error_str);
-            auto api_error = PrometheusAPIException::fromException(e, PrometheusAPIErrorType::BadData);
-            response.setStatusAndReason(api_error.getHTTPStatus());
-            writeString(R"({"status":"error","errorType":")", error_buf);
-            writeString(api_error.getErrorTypeName(), error_buf);
-            writeString(R"(","error":)", error_buf);
-            writeJSONString(api_error.message(), error_buf, FormatSettings{});
+            writeString(server_side_error ? R"({"status":"error","errorType":"internal","error":)"
+                                          : R"({"status":"error","errorType":"bad_data","error":)", error_buf);
+            writeJSONString(e.message(), error_buf, FormatSettings{});
             writeString("}", error_buf);
             error_buf.finalize();
             writeString(error_str, getOutputStream(response));
