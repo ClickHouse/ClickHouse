@@ -607,6 +607,8 @@ namespace DB
     REGULAR(marks_loader_hold_task_until_canceled) \
     REGULAR(whatif_projection_scan_cut_short) \
     REGULAR(http_connection_socket_inode_unavailable) \
+    PAUSEABLE_ONCE(kdb_pause_before_header_of_column_is_read) \
+    PAUSEABLE_ONCE(kdb_pause_before_first_column_is_appended) \
     REGULAR(kdb_fail_after_first_table_of_block) \
     REGULAR(kdb_fail_to_keep_opened_part) \
     PAUSEABLE(silk_fiber_socket_send_timeout_expires_after_write)

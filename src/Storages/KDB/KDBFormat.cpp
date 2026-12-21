@@ -1,6 +1,7 @@
 #include <Storages/KDB/KDBFormat.h>
 
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 
 #include <base/unaligned.h>
 
@@ -16,6 +17,11 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
+}
+
+namespace FailPoints
+{
+    extern const char kdb_pause_before_header_of_column_is_read[];
 }
 
 namespace KDB
@@ -66,6 +72,16 @@ std::optional<UInt64> countRowsOfIndex(FileReader & file, const ColumnFileInfo &
 
 UInt64 countRows(FileReader & file, const ColumnFileInfo & info)
 {
+    /// The header is read by now, and the size of the file is asked for after that: it is not the size that the file had
+    /// when it was opened. An `INSERT` that appends to a column with an index cuts the index off, then removes the attribute
+    /// from the header, and then writes the rows. So a header without the attribute tells that the file ends with rows
+    /// from then on, while the size from before the header could be the one with the index: its bytes would be counted as rows.
+    /// A header with the attribute tells the number of the rows itself, and it is changed only after the attribute is removed.
+    file.refreshSize();
+    if (file.size() < info.data_offset)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The file {} is too short: it has {} bytes, and its rows start after {} bytes", file.getPath(), file.size(), info.data_offset);
+
     UInt64 size = file.size() - info.data_offset;
     UInt64 capacity = size / info.item_size;
     if (info.attribute == Attribute::Unique || info.attribute == Attribute::Parted || info.attribute == Attribute::Grouped)
@@ -232,6 +248,9 @@ String makeFilePage(UInt8 flag, UInt8 type, UInt64 rows, const String & name, UI
 
 ColumnFileInfo readColumnFileInfo(FileReader & file)
 {
+    /// For a test: the file is opened, and nothing of it is read yet.
+    FailPointInjection::pauseFailPoint(FailPoints::kdb_pause_before_header_of_column_is_read);
+
     const String & path = file.getPath();
     UInt64 size = file.size();
     if (size < 2)

@@ -106,6 +106,11 @@ public:
     /// Like `view`, but returns as many bytes as there are, up to `max_size`.
     std::string_view viewUpTo(UInt64 offset, size_t max_size);
 
+    /// Asks for the size of a plain file again. The size is of the time when the file was opened, and what is read
+    /// from the file later can be of another time, if an `INSERT` appends to the file: see `countRows`.
+    /// A compressed file tells the size of its content itself, at its end, which is read when the file is opened.
+    void refreshSize();
+
 private:
     void checkRange(UInt64 offset, size_t size) const;
     void readFromFile(UInt64 offset, char * to, size_t size);
@@ -166,7 +171,10 @@ public:
     void append(const char * data, size_t size);
     void append(const PODArray<char> & data) { append(data.data(), data.size()); }
 
-    /// Replaces bytes of the content that was there. Only for a plain file; done at once and reverted by `undo`.
+    /// Replaces bytes of the content that was there. Only for a plain file; reverted by `undo`.
+    /// Done at once, and after `removeIndex` by `finish`, when the index and the attribute are removed: the bytes are the ones
+    /// of the header, and a header that tells about the new rows while the file has the index after the old ones
+    /// would make the bytes of the index be read as these rows.
     void overwrite(UInt64 offset, const char * data, size_t size);
 
     /// Removes the index that follows the items of a vector with an attribute, and the attribute itself, which is one byte of the header.
@@ -218,6 +226,8 @@ private:
         String bytes;
     };
     VectorWithMemoryTracking<Overwritten> overwritten;
+    /// What `overwrite` was asked to write after `removeIndex`, for `finish`.
+    VectorWithMemoryTracking<Overwritten> deferred_overwrites;
 
     PODArray<char> pending;
 };

@@ -39,3 +39,17 @@
 1	3
 1
 1
+--- Rows with different values of the file are in its order, whatever the next column is
+1
+1
+1
+1
+1
+1
+--- The rows of a value of the next column are searched for among the rows with one value of the file
+1	20000
+10	5000	5009
+10	15000	15009
+10	5000	5009
+--- Rows with one value of the file that are out of the order of the next column are still found out
+1

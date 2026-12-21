@@ -682,6 +682,18 @@ void FileReader::readFromFile(UInt64 offset, char * to, size_t size)
     file->read(offset, to, size);
 }
 
+void FileReader::refreshSize()
+{
+    if (compressed)
+        return;
+
+    file_size = getRegularFileSize(fd, path);
+    content_size = file_size;
+    /// The pages have the bytes of the file up to its previous size.
+    for (auto & page : pages)
+        page.size = 0;
+}
+
 size_t FileReader::blockContentSize(size_t index) const
 {
     UInt64 block_size = compressed->params.block_size;
@@ -951,6 +963,15 @@ void FileWriter::overwrite(UInt64 offset, const char * data, size_t size)
     saved.bytes.resize(size);
     readExact(fd, path, offset, saved.bytes.data(), size);
     overwritten.push_back(std::move(saved));
+
+    if (index_removal)
+    {
+        Overwritten deferred;
+        deferred.offset = offset;
+        deferred.bytes.assign(data, size);
+        deferred_overwrites.push_back(std::move(deferred));
+        return;
+    }
     writeToFile(offset, data, size);
 }
 
@@ -986,6 +1007,12 @@ void FileWriter::finish()
         original_tail_offset = index_removal->new_size;
         attribute_to_remove = index_removal->attribute_offset;
         removeAttributeOfRemovedIndex();
+
+        /// The header is changed after that: see `overwrite`. A file without the attribute is read up to its end,
+        /// whatever number of rows its header has.
+        for (const auto & bytes : deferred_overwrites)
+            writeToFile(bytes.offset, bytes.bytes.data(), bytes.bytes.size());
+        deferred_overwrites.clear();
     }
 
     if (!compressed)
