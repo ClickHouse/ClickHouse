@@ -53,6 +53,7 @@
 #include <Processors/Sinks/EmptySink.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/StorageKeeperMap.h>
+#include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
 #include <base/chrono_io.h>
 #include <base/defines.h>
@@ -2039,7 +2040,34 @@ void DatabaseReplicated::recoverLostReplica(const ZooKeeperPtr & current_zookeep
             dropped_dictionaries += table->isDictionary();
             table->flushAndShutdown(/*is_drop=*/true);
 
-            if (table->getName() == "MaterializedView" || table->getName() == "TimeSeries")
+            /// A diverged materialized view wrapper does not store data itself, but its inner
+            /// table does, and the inner table's own metadata may not have diverged at all.
+            /// Dropping it here would destroy that data with no surviving copy, while every
+            /// other data-bearing table is moved to the broken-tables database. Move the inner
+            /// table there instead, unless it diverged too (then its own iteration below
+            /// moves it) or broken tables are explicitly dropped.
+            bool inner_table_preserved = false;
+            if (!drop_broken_tables && table->getName() == "MaterializedView")
+            {
+                if (auto mv = castStorage<StorageMaterializedView>(table, DeferredTable::Load); mv && mv->hasInnerTable())
+                {
+                    String inner_table_name = mv->getTargetTableId().getTableName();
+                    auto inner_table = tryGetTable(inner_table_name, getContext());
+                    bool inner_diverged = std::find(tables_to_detach.begin(), tables_to_detach.end(), inner_table_name)
+                        != tables_to_detach.end();
+                    if (inner_table && !inner_diverged)
+                    {
+                        LOG_WARNING(log, "Will move inner table {} of materialized view {} to the broken-tables database "
+                                         "instead of dropping it, to preserve its data",
+                                    backQuoteIfNeed(inner_table_name), backQuoteIfNeed(table_name));
+                        move_table_to_database(inner_table_name,
+                                               inner_table->supportsReplication() ? to_db_name_replicated : to_db_name);
+                        inner_table_preserved = true;
+                    }
+                }
+            }
+
+            if (!inner_table_preserved && (table->getName() == "MaterializedView" || table->getName() == "TimeSeries"))
             {
                 /// These storages own inner tables. Drop them here, while the recovery metadata transaction is
                 /// available: the deferred drop runs without one, so the inner DROP would be re-routed into the
