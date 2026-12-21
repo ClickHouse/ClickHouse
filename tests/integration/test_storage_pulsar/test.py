@@ -9,6 +9,8 @@ import pytest
 from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import TSV
 
+from .common import WRITER_SETTINGS, pulsar_table
+
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
     "instance",
@@ -41,19 +43,6 @@ def drop_tables():
     instance.query("DROP TABLE IF EXISTS test.pulsar_reader SYNC")
 
 
-def pulsar_table(
-    name, topic, group, extra_settings="", service_url="pulsar://pulsar1:6650"
-):
-    return f"""
-        CREATE TABLE {name} (key UInt64, value UInt64)
-        ENGINE = Pulsar
-        SETTINGS pulsar_service_url = '{service_url}',
-                 pulsar_topic_list = '{topic}',
-                 pulsar_group_name = '{group}',
-                 pulsar_format = 'JSONEachRow'{extra_settings}
-    """
-
-
 def wait_query_result(expected, query, timeout=120):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -62,48 +51,6 @@ def wait_query_result(expected, query, timeout=120):
             return
         time.sleep(1)
     assert TSV(instance.query(query)) == TSV(expected)
-
-
-def stop_pulsar(pulsar_cluster):
-    # Give the broker time to shut down gracefully: the default 10s grace period
-    # ends with SIGKILL, and a broker killed mid-write recovers much slower on
-    # the next start.
-    subprocess.check_call(["docker", "stop", "-t", "30", pulsar_cluster.pulsar_docker_id])
-
-
-def start_pulsar(pulsar_cluster):
-    subprocess.check_call(["docker", "start", pulsar_cluster.pulsar_docker_id])
-    # On a loaded CI machine several standalone brokers restart concurrently and
-    # a single restart can take well over two minutes.
-    pulsar_cluster.wait_pulsar_is_available(max_retries=150)
-
-
-def broker_is_healthy(pulsar_cluster):
-    result = subprocess.run(
-        [
-            "docker",
-            "exec",
-            pulsar_cluster.pulsar_docker_id,
-            "bin/pulsar-admin",
-            "brokers",
-            "healthcheck",
-        ],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
-    return result.returncode == 0
-
-
-@pytest.fixture(autouse=True)
-def ensure_broker_is_available(pulsar_cluster):
-    # A slow broker restart in one test (stop_pulsar/start_pulsar on a loaded CI
-    # machine) must fail that test alone instead of cascading into every test
-    # that runs after it: recheck the broker before each test and revive it if
-    # it is not healthy.
-    if not broker_is_healthy(pulsar_cluster):
-        subprocess.check_call(["docker", "restart", "-t", "30", pulsar_cluster.pulsar_docker_id])
-        pulsar_cluster.wait_pulsar_is_available(max_retries=150)
 
 
 def test_experimental_gate(pulsar_cluster):
@@ -231,18 +178,18 @@ def test_dead_letter_queue_mode_rejected_on_full_attach(pulsar_cluster):
 def test_csv_first_row_is_not_treated_as_header(pulsar_cluster):
     instance.query("CREATE DATABASE IF NOT EXISTS test")
 
-    def csv_table(name, group):
+    def csv_table(name, group, extra_settings=""):
         return f"""
             CREATE TABLE {name} (key String, value String)
             ENGINE = Pulsar
             SETTINGS pulsar_service_url = 'pulsar://pulsar1:6650',
                      pulsar_topic_list = 'csv_header_topic',
                      pulsar_group_name = '{group}',
-                     pulsar_format = 'CSV'
+                     pulsar_format = 'CSV'{extra_settings}
         """
 
     instance.query(csv_table("test.pulsar_reader", "csv_header_group"))
-    instance.query(csv_table("test.pulsar_writer", "csv_header_writer_group"))
+    instance.query(csv_table("test.pulsar_writer", "csv_header_writer_group", WRITER_SETTINGS))
     instance.query(
         """
         CREATE TABLE test.view (key String, value String)
@@ -266,7 +213,7 @@ def test_csv_first_row_is_not_treated_as_header(pulsar_cluster):
 def test_system_stop_start_streaming(pulsar_cluster):
     instance.query("CREATE DATABASE IF NOT EXISTS test")
     instance.query(pulsar_table("test.pulsar_reader", "stop_start_topic", "stop_start_group"))
-    instance.query(pulsar_table("test.pulsar_writer", "stop_start_topic", "stop_start_writer_group"))
+    instance.query(pulsar_table("test.pulsar_writer", "stop_start_topic", "stop_start_writer_group", extra_settings=WRITER_SETTINGS))
     instance.query(
         """
         CREATE TABLE test.view (key UInt64, value UInt64)
@@ -300,7 +247,7 @@ def test_system_stop_start_streaming(pulsar_cluster):
 def test_produce_consume_via_materialized_view(pulsar_cluster):
     instance.query("CREATE DATABASE IF NOT EXISTS test")
     instance.query(pulsar_table("test.pulsar_reader", "mv_topic", "mv_group"))
-    instance.query(pulsar_table("test.pulsar_writer", "mv_topic", "writer_group"))
+    instance.query(pulsar_table("test.pulsar_writer", "mv_topic", "writer_group", extra_settings=WRITER_SETTINGS))
     instance.query(
         """
         CREATE TABLE test.view (key UInt64, value UInt64)
@@ -343,7 +290,7 @@ def test_insert_closes_producer(pulsar_cluster):
     # so repeated inserts would accumulate publishers until the connection closes.
     topic = "close_producer_topic"
     instance.query("CREATE DATABASE IF NOT EXISTS test")
-    instance.query(pulsar_table("test.pulsar_writer", topic, "close_producer_writer_group"))
+    instance.query(pulsar_table("test.pulsar_writer", topic, "close_producer_writer_group", extra_settings=WRITER_SETTINGS))
 
     for i in range(5):
         instance.query(f"INSERT INTO test.pulsar_writer VALUES ({i}, {i})")
@@ -358,7 +305,7 @@ def test_new_subscription_reads_backlog(pulsar_cluster):
     # Messages published before the table exists must be consumed: a fresh
     # subscription starts at the earliest position by default.
     instance.query("CREATE DATABASE IF NOT EXISTS test")
-    instance.query(pulsar_table("test.pulsar_writer", "backlog_topic", "backlog_writer_group"))
+    instance.query(pulsar_table("test.pulsar_writer", "backlog_topic", "backlog_writer_group", extra_settings=WRITER_SETTINGS))
     num_rows = 20
     instance.query(
         f"INSERT INTO test.pulsar_writer SELECT number, number FROM numbers({num_rows})"
@@ -419,7 +366,7 @@ def test_view_dropped_during_streaming_cycle_keeps_messages(pulsar_cluster):
     failpoint = "pulsar_streaming_pause_before_insert"
     instance.query("CREATE DATABASE IF NOT EXISTS test")
     instance.query(pulsar_table("test.pulsar_reader", "drop_view_topic", "drop_view_group"))
-    instance.query(pulsar_table("test.pulsar_writer", "drop_view_topic", "drop_view_writer_group"))
+    instance.query(pulsar_table("test.pulsar_writer", "drop_view_topic", "drop_view_writer_group", extra_settings=WRITER_SETTINGS))
     instance.query(
         """
         CREATE TABLE test.view (key UInt64, value UInt64)
@@ -470,7 +417,7 @@ def test_view_reattached_after_chain_resolution_keeps_messages(pulsar_cluster):
     instance.query("CREATE DATABASE IF NOT EXISTS test")
     instance.query(pulsar_table("test.pulsar_reader", "reattach_view_topic", "reattach_view_group"))
     instance.query(
-        pulsar_table("test.pulsar_writer", "reattach_view_topic", "reattach_view_writer_group")
+        pulsar_table("test.pulsar_writer", "reattach_view_topic", "reattach_view_writer_group", extra_settings=WRITER_SETTINGS)
     )
     instance.query(
         """
@@ -517,6 +464,21 @@ def test_concurrent_subscriptions_from_separate_tables(pulsar_cluster):
     # names with shared state. Subscribing from several tables at once must not race
     # on it (TSan builds terminate the server on such a race).
     num_tables = 8
+    suffix = uuid.uuid4().hex[:8]
+    topics = [f"concurrent_subscriptions_topic_{i}_{suffix}" for i in range(2)]
+    # The broker loads one topic at a time (docker_compose_pulsar.yml): load both before the concurrent subscriptions.
+    for topic in topics:
+        subprocess.check_call(
+            [
+                "docker",
+                "exec",
+                pulsar_cluster.pulsar_docker_id,
+                "bin/pulsar-admin",
+                "topics",
+                "create",
+                f"persistent://public/default/{topic}",
+            ]
+        )
     instance.query("CREATE DATABASE IF NOT EXISTS test")
     tables = [f"test.pulsar_concurrent_{i}" for i in range(num_tables)]
     try:
@@ -526,7 +488,7 @@ def test_concurrent_subscriptions_from_separate_tables(pulsar_cluster):
                     instance.query,
                     pulsar_table(
                         table,
-                        f"concurrent_subscriptions_topic_{i % 2}",
+                        topics[i % 2],
                         f"concurrent_subscriptions_group_{i}",
                         extra_settings=", pulsar_num_consumers = 4",
                     ),
@@ -544,140 +506,6 @@ def test_concurrent_subscriptions_from_separate_tables(pulsar_cluster):
             instance.query(f"DROP TABLE IF EXISTS {table} SYNC")
 
 
-def test_attach_while_broker_down_recovers(pulsar_cluster):
-    # A table attached while Pulsar is unreachable has no consumers; the background
-    # initialization task must keep retrying and pick up consumption automatically
-    # once the broker is available again, without a manual DETACH/ATTACH.
-    instance.query("CREATE DATABASE IF NOT EXISTS test")
-    instance.query(pulsar_table("test.pulsar_reader", "outage_attach_topic", "outage_attach_group"))
-    instance.query(
-        pulsar_table("test.pulsar_writer", "outage_attach_topic", "outage_attach_writer_group")
-    )
-    instance.query(
-        """
-        CREATE TABLE test.view (key UInt64, value UInt64)
-        ENGINE = MergeTree ORDER BY key
-        """
-    )
-    instance.query(
-        """
-        CREATE MATERIALIZED VIEW test.consumer TO test.view AS
-        SELECT key, value FROM test.pulsar_reader
-        """
-    )
-
-    instance.query("DETACH TABLE test.pulsar_reader")
-    stop_pulsar(pulsar_cluster)
-    try:
-        # ATTACH must succeed even though subscribing fails.
-        instance.query("ATTACH TABLE test.pulsar_reader")
-    finally:
-        start_pulsar(pulsar_cluster)
-
-    num_rows = 10
-    instance.query(
-        f"INSERT INTO test.pulsar_writer SELECT number, number FROM numbers({num_rows})"
-    )
-
-    expected = "\n".join(f"{i}\t{i}" for i in range(num_rows))
-    wait_query_result(expected, "SELECT key, value FROM test.view ORDER BY key")
-
-
-def test_direct_select_rejected_while_consumers_not_ready(pulsar_cluster):
-    # A table attached while Pulsar is unreachable has no consumers until the
-    # background initialization task recreates them. A direct SELECT in that
-    # window must fail with CANNOT_CONNECT_PULSAR instead of returning an empty
-    # result set, which would make a broker outage indistinguishable from an
-    # empty topic.
-    instance.query("CREATE DATABASE IF NOT EXISTS test")
-    instance.query(pulsar_table("test.pulsar_reader", "select_outage_topic", "select_outage_group"))
-
-    instance.query("DETACH TABLE test.pulsar_reader")
-    stop_pulsar(pulsar_cluster)
-    try:
-        instance.query("ATTACH TABLE test.pulsar_reader")
-        error = instance.query_and_get_error("SELECT * FROM test.pulsar_reader")
-        assert "CANNOT_CONNECT_PULSAR" in error
-    finally:
-        start_pulsar(pulsar_cluster)
-
-    # Once the broker is back and the consumers are recreated, direct SELECT
-    # works again.
-    deadline = time.monotonic() + 120
-    while time.monotonic() < deadline:
-        result = instance.query_and_get_answer_with_error("SELECT * FROM test.pulsar_reader")
-        if "CANNOT_CONNECT_PULSAR" not in result[1]:
-            break
-        time.sleep(1)
-    instance.query("SELECT * FROM test.pulsar_reader")
-
-
-def test_streaming_resumes_after_broker_restart(pulsar_cluster):
-    # A broker outage in the middle of streaming must not leave the table
-    # permanently stalled: consumption must resume once the broker is back.
-    #
-    # The table, the topic and the subscriptions have names of their own in every run:
-    # the test waits for a line of this table in the server log, where a line left by
-    # an earlier test with a table of the same name would end the wait at once.
-    suffix = uuid.uuid4().hex[:8]
-    table = f"pulsar_outage_stream_{suffix}"
-    topic = f"outage_stream_topic_{suffix}"
-    instance.query("CREATE DATABASE IF NOT EXISTS test")
-    instance.query(pulsar_table(f"test.{table}", topic, f"outage_stream_group_{suffix}"))
-    try:
-        instance.query(
-            pulsar_table("test.pulsar_writer", topic, f"outage_stream_writer_group_{suffix}")
-        )
-        instance.query(
-            """
-            CREATE TABLE test.view (key UInt64, value UInt64)
-            ENGINE = MergeTree ORDER BY key
-            """
-        )
-        instance.query(
-            f"""
-            CREATE MATERIALIZED VIEW test.consumer TO test.view AS
-            SELECT key, value FROM test.{table}
-            """
-        )
-
-        num_rows = 10
-        instance.query(
-            f"INSERT INTO test.pulsar_writer SELECT number, number FROM numbers({num_rows})"
-        )
-        expected = "\n".join(f"{i}\t{i}" for i in range(num_rows))
-        wait_query_result(expected, "SELECT key, value FROM test.view ORDER BY key")
-
-        stop_pulsar(pulsar_cluster)
-        try:
-            # Keep the broker down until the table has seen the outage: otherwise the
-            # broker could be back before the table has noticed anything, and its
-            # recovery would not be tested. A poll of the streaming task fails once
-            # the client cannot reach the broker (right away if the connection is
-            # refused, otherwise after the timeouts of the client), and the table
-            # drops the consumer. From then on streaming can resume only if the
-            # table creates the consumer again.
-            instance.wait_for_log_line(
-                rf"Storage Pulsar\({table}\).*Dropped an unusable Pulsar consumer",
-                timeout=180,
-            )
-        finally:
-            start_pulsar(pulsar_cluster)
-
-        instance.query(
-            f"INSERT INTO test.pulsar_writer SELECT number + {num_rows}, number + {num_rows} FROM numbers({num_rows})"
-        )
-        # Reconnection of both the producer and the consumers can take a while on
-        # slow (sanitizer) builds, so use a generous deadline. Messages interrupted
-        # by the outage may be redelivered, so tolerate duplicate rows.
-        expected = "\n".join(f"{i}\t{i}" for i in range(2 * num_rows))
-        wait_query_result(
-            expected, "SELECT DISTINCT key, value FROM test.view ORDER BY key", timeout=240
-        )
-    finally:
-        instance.query(f"DROP TABLE IF EXISTS test.{table} SYNC")
-
-
 def test_direct_select(pulsar_cluster):
     instance.query("CREATE DATABASE IF NOT EXISTS test")
     instance.query(
@@ -688,7 +516,7 @@ def test_direct_select(pulsar_cluster):
             extra_settings=", pulsar_commit_on_select = 1",
         )
     )
-    instance.query(pulsar_table("test.pulsar_writer", "select_topic", "select_writer_group"))
+    instance.query(pulsar_table("test.pulsar_writer", "select_topic", "select_writer_group", extra_settings=WRITER_SETTINGS))
 
     num_rows = 20
     instance.query(
@@ -935,6 +763,44 @@ def test_max_rows_per_message_zero_rejected(pulsar_cluster):
     assert "BAD_ARGUMENTS" in error
 
 
+def test_insert_uses_table_avro_rows_in_file(pulsar_cluster):
+    # `output_format_avro_rows_in_file` in the table's `SETTINGS` overrides
+    # `pulsar_max_rows_per_message` on `INSERT`, like the same query setting.
+    instance.query("CREATE DATABASE IF NOT EXISTS test")
+    # The broker keeps the topic between runs, and a new subscription reads it from the start.
+    suffix = uuid.uuid4().hex[:8]
+    topic = f"avro_rows_in_file_topic_{suffix}"
+    instance.query(
+        f"""
+        CREATE TABLE test.pulsar_writer (key UInt64, value UInt64)
+        ENGINE = Pulsar
+        SETTINGS pulsar_service_url = 'pulsar://pulsar1:6650',
+                 pulsar_topic_list = '{topic}',
+                 pulsar_group_name = 'avro_rows_in_file_writer_group_{suffix}',
+                 pulsar_format = 'Avro',
+                 pulsar_max_rows_per_message = 4,
+                 output_format_avro_rows_in_file = 2{WRITER_SETTINGS}
+        """
+    )
+    instance.query("INSERT INTO test.pulsar_writer SELECT number * 10, number * 100 FROM numbers(4)")
+
+    # `RawBLOB` reads each message as one row, so the view counts the messages.
+    instance.query(
+        f"""
+        CREATE TABLE test.pulsar_reader (data String)
+        ENGINE = Pulsar
+        SETTINGS pulsar_service_url = 'pulsar://pulsar1:6650',
+                 pulsar_topic_list = '{topic}',
+                 pulsar_group_name = 'avro_rows_in_file_group_{suffix}',
+                 pulsar_format = 'RawBLOB'
+        """
+    )
+    instance.query("CREATE TABLE test.view (data String) ENGINE = MergeTree ORDER BY tuple()")
+    instance.query("CREATE MATERIALIZED VIEW test.consumer TO test.view AS SELECT data FROM test.pulsar_reader")
+
+    wait_query_result("2", "SELECT count() FROM test.view")
+
+
 def test_column_expressions_rejected(pulsar_cluster):
     # `PulsarSource` does not evaluate column expressions, so a `DEFAULT` would be silently
     # replaced by the type default for a field missing from a message.
@@ -1016,7 +882,7 @@ def test_macros_expansion(pulsar_cluster):
         """
     )
     instance.query(
-        pulsar_table("test.pulsar_writer", "test_macro_topic", "macro_writer_group")
+        pulsar_table("test.pulsar_writer", "test_macro_topic", "macro_writer_group", extra_settings=WRITER_SETTINGS)
     )
     instance.query(
         """
@@ -1080,7 +946,7 @@ def test_macros_are_unfolded_on_create(pulsar_cluster):
 
     instance.query(
         pulsar_table(
-            "test.pulsar_writer", "pulsar_reader_rename_topic", "rename_writer_group"
+            "test.pulsar_writer", "pulsar_reader_rename_topic", "rename_writer_group", extra_settings=WRITER_SETTINGS
         )
     )
     instance.query(
@@ -1228,7 +1094,7 @@ def test_skip_broken_messages_does_not_skip_resource_errors(pulsar_cluster):
         )
     )
     instance.query(
-        raw_table.format(name="test.pulsar_raw_writer", group="resource_error_writer_group", extra_settings="")
+        raw_table.format(name="test.pulsar_raw_writer", group="resource_error_writer_group", extra_settings=WRITER_SETTINGS)
     )
 
     big_size = 3000000
@@ -1281,8 +1147,9 @@ def test_skip_broken_messages_budget_is_per_block(pulsar_cluster):
     for name in budget_tables:
         instance.query(f"DROP TABLE IF EXISTS test.{name} SYNC")
 
-    # One block must contain all three messages, so let it wait for them long enough.
-    block_settings = ", pulsar_flush_interval_ms = 30000, pulsar_poll_timeout_ms = 5000"
+    # One block must contain all three messages, so let it wait for them long enough. A broken
+    # message gives no row, so a block of one row ends at the valid message, the third.
+    block_settings = ", pulsar_max_block_size = 1, pulsar_flush_interval_ms = 30000, pulsar_poll_timeout_ms = 5000"
     instance.query(
         pulsar_table(
             "test.pulsar_budget_strict",
@@ -1300,13 +1167,13 @@ def test_skip_broken_messages_budget_is_per_block(pulsar_cluster):
         )
     )
     instance.query(
-        """
+        f"""
         CREATE TABLE test.pulsar_writer (data String)
         ENGINE = Pulsar
         SETTINGS pulsar_service_url = 'pulsar://pulsar1:6650',
                  pulsar_topic_list = 'budget_topic',
                  pulsar_group_name = 'budget_writer_group',
-                 pulsar_format = 'TSV'
+                 pulsar_format = 'TSV'{WRITER_SETTINGS}
         """
     )
     for kind in ["strict", "lenient"]:
@@ -1468,8 +1335,9 @@ def test_named_collection_overrides_in_settings(pulsar_cluster):
 def test_aborted_select_redelivers_prefetched_messages(pulsar_cluster):
     # A direct SELECT that stops early (LIMIT) leaves both uncommitted returned
     # messages and a prefetched unread tail of the current batch on the consumer.
-    # `rollback` must put all of them onto the redelivery path instead of keeping
-    # them attached to the pooled consumer, so nothing is lost or stuck.
+    # All of them must be delivered again instead of staying attached to the
+    # pooled consumer, so nothing is lost or stuck: the consumer of the aborted
+    # query is closed, and the broker hands out its messages to the next one.
     instance.query("CREATE DATABASE IF NOT EXISTS test")
     instance.query(
         pulsar_table(
@@ -1479,7 +1347,7 @@ def test_aborted_select_redelivers_prefetched_messages(pulsar_cluster):
             extra_settings=", pulsar_commit_on_select = 1",
         )
     )
-    instance.query(pulsar_table("test.pulsar_writer", "abort_select_topic", "abort_select_writer_group"))
+    instance.query(pulsar_table("test.pulsar_writer", "abort_select_topic", "abort_select_writer_group", extra_settings=WRITER_SETTINGS))
 
     num_rows = 20
     instance.query(
@@ -1487,7 +1355,7 @@ def test_aborted_select_redelivers_prefetched_messages(pulsar_cluster):
     )
 
     # Wait until the batch is actually polled, then abort after one row: the
-    # rest of the batch is negatively acknowledged and must be redelivered.
+    # whole batch is given up and must be redelivered.
     deadline = time.monotonic() + 120
     aborted = False
     while time.monotonic() < deadline and not aborted:
@@ -1496,16 +1364,18 @@ def test_aborted_select_redelivers_prefetched_messages(pulsar_cluster):
         time.sleep(0.2)
     assert aborted, "The aborted SELECT never received a message"
 
-    # Negative acknowledgement redelivery uses the client default delay (60s),
-    # so allow a deadline well above it. Every published row must eventually be
-    # returned despite the aborted query.
+    # Every published row must be returned despite the aborted query. The
+    # broker redelivers the messages of a closed consumer right away, so the
+    # deadline is generous only for a loaded CI machine. A direct SELECT
+    # returns one message (here: one row) per query, so wait between the
+    # queries only when there was nothing to read.
     seen = set()
     deadline = time.monotonic() + 240
     while time.monotonic() < deadline and len(seen) < num_rows:
-        result = instance.query("SELECT key, value FROM test.pulsar_reader")
-        for line in result.strip().splitlines():
-            seen.add(line)
-        time.sleep(1)
+        rows = instance.query("SELECT key, value FROM test.pulsar_reader").strip().splitlines()
+        seen.update(rows)
+        if not rows:
+            time.sleep(1)
     expected = {f"{i}\t{i}" for i in range(num_rows)}
     assert seen == expected
 
@@ -1744,106 +1614,6 @@ def test_empty_messages_are_skipped(pulsar_cluster):
     wait_query_result("7\t7", "SELECT DISTINCT key, value FROM test.view")
 
 
-def test_remote_host_filter_applies_to_lookup_results(pulsar_cluster):
-    # The service URL is validated when the table is created, but the client
-    # also follows lookup responses and dials the returned broker addresses
-    # directly, so those physical addresses must pass `remote_url_allow_hosts`
-    # too - otherwise a redirecting broker could steer the server to a host
-    # outside the allowlist. Tighten the allowlist after the table is created
-    # and sever the connections: every reconnect goes through a fresh lookup,
-    # and its result (this very broker) is now disallowed.
-    instance.query("CREATE DATABASE IF NOT EXISTS test")
-    instance.query(
-        pulsar_table(
-            "test.pulsar_reader",
-            "lookup_filter_topic",
-            "lookup_filter_group",
-            extra_settings=", pulsar_commit_on_select = 1",
-        )
-    )
-
-    def produce(message):
-        # Produce with the broker-local CLI client: the table engine's own
-        # producer would be cut off by the very filter under test. The client
-        # splits `-m` on the separator (a comma by default, which JSON payloads
-        # contain, and interpreted as a Java regex), so pick a non-special
-        # character that does not occur in the message.
-        subprocess.check_call(
-            [
-                "docker",
-                "exec",
-                pulsar_cluster.pulsar_docker_id,
-                "bin/pulsar-client",
-                "produce",
-                "lookup_filter_topic",
-                "-s",
-                ";",
-                "-m",
-                message,
-            ]
-        )
-
-    def read_rows():
-        # While the connections are cut the pooled consumers can be dropped and
-        # recreated in the background, in which case a direct SELECT reports
-        # CANNOT_CONNECT_PULSAR instead of returning an empty set.
-        result, _ = instance.query_and_get_answer_with_error(
-            "SELECT key, value FROM test.pulsar_reader"
-        )
-        return result
-
-    def wait_row_seen(row, timeout):
-        seen = set()
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline and row not in seen:
-            for line in read_rows().splitlines():
-                seen.add(line.strip())
-            time.sleep(0.5)
-        assert row in seen
-
-    # Baseline: messages flow while the broker is allowed.
-    produce('{"key":1,"value":1}')
-    wait_row_seen("1\t1", 120)
-
-    allowed_config = """<clickhouse>
-    <remote_url_allow_hosts>
-        <host>pulsar1:6650</host>
-    </remote_url_allow_hosts>
-</clickhouse>"""
-    blocked_config = allowed_config.replace("pulsar1:6650", "some-other-host:6650")
-    config_path = "/etc/clickhouse-server/config.d/remote_hosts.xml"
-    try:
-        instance.replace_config(config_path, blocked_config)
-        instance.query("SYSTEM RELOAD CONFIG")
-        # The allowlist is checked per connection attempt, so the connections
-        # established while the broker was allowed keep working: sever them.
-        stop_pulsar(pulsar_cluster)
-        start_pulsar(pulsar_cluster)
-        # The client runs no threads and connects only inside a call, so read
-        # from the table to make it reconnect.
-        read_rows()
-        instance.wait_for_log_line(
-            "Rejected a connection to the Pulsar broker", timeout=120
-        )
-        produce('{"key":2,"value":2}')
-        # The message must not reach the table while the broker is disallowed.
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
-            assert "2\t2" not in read_rows()
-            time.sleep(1)
-    finally:
-        instance.replace_config(config_path, allowed_config)
-        instance.query("SYSTEM RELOAD CONFIG")
-
-    # Once the allowlist permits the broker again, consumption resumes. Recreate
-    # the table's consumers instead of waiting for the background task to create
-    # them again: the unacknowledged message is redelivered as soon as a fresh
-    # consumer joins the subscription.
-    instance.query("DETACH TABLE test.pulsar_reader")
-    instance.query("ATTACH TABLE test.pulsar_reader")
-    wait_row_seen("2\t2", 240)
-
-
 def test_lazy_load_database_reload_keeps_streaming(pulsar_cluster):
     # With `lazy_load_tables`, a table is attached as a stand-in whose `startup`
     # does nothing. A Pulsar source feeding a materialized view must be loaded
@@ -1914,9 +1684,9 @@ def test_physical_columns_shadow_virtual_columns(pulsar_cluster):
     # but with other types must take precedence over the virtual columns
     # instead of making every read fail with a column name conflict.
     instance.query("CREATE DATABASE IF NOT EXISTS test")
-    for name, group in (
-        ("test.pulsar_reader", "shadow_group"),
-        ("test.pulsar_writer", "shadow_writer_group"),
+    for name, group, extra_settings in (
+        ("test.pulsar_reader", "shadow_group", ""),
+        ("test.pulsar_writer", "shadow_writer_group", WRITER_SETTINGS),
     ):
         instance.query(
             f"""
@@ -1925,7 +1695,7 @@ def test_physical_columns_shadow_virtual_columns(pulsar_cluster):
             SETTINGS pulsar_service_url = 'pulsar://pulsar1:6650',
                      pulsar_topic_list = 'shadow_topic',
                      pulsar_group_name = '{group}',
-                     pulsar_format = 'JSONEachRow'
+                     pulsar_format = 'JSONEachRow'{extra_settings}
             """
         )
     instance.query(
@@ -1995,13 +1765,13 @@ def test_stream_error_mode_does_not_swallow_resource_errors(pulsar_cluster):
         """
     )
     instance.query(
-        """
+        f"""
         CREATE TABLE test.pulsar_stream_writer (data String)
         ENGINE = Pulsar
         SETTINGS pulsar_service_url = 'pulsar://pulsar1:6650',
                  pulsar_topic_list = 'stream_resource_error_topic',
                  pulsar_group_name = 'stream_resource_error_writer_group',
-                 pulsar_format = 'RawBLOB'
+                 pulsar_format = 'RawBLOB'{WRITER_SETTINGS}
         """
     )
 
@@ -2072,7 +1842,7 @@ def test_stream_error_mode_uses_type_defaults(pulsar_cluster):
             SETTINGS pulsar_service_url = 'pulsar://pulsar1:6650',
                      pulsar_topic_list = '{topic}',
                      pulsar_group_name = 'stream_enum_default_writer_group_{suffix}',
-                     pulsar_format = 'RawBLOB'
+                     pulsar_format = 'RawBLOB'{WRITER_SETTINGS}
             """
         )
         instance.query(f"INSERT INTO {writer} VALUES ('not json')")
@@ -2214,7 +1984,7 @@ def test_shutdown_interrupts_long_poll(pulsar_cluster):
             extra_settings=LONG_POLL_SETTINGS,
         )
     )
-    instance.query(pulsar_table("test.pulsar_writer", "long_poll_topic", "long_poll_writer_group"))
+    instance.query(pulsar_table("test.pulsar_writer", "long_poll_topic", "long_poll_writer_group", extra_settings=WRITER_SETTINGS))
     instance.query(
         """
         CREATE TABLE test.view (key UInt64, value UInt64)
@@ -2270,6 +2040,7 @@ def test_view_drop_interrupts_long_poll(pulsar_cluster):
                 "test.pulsar_writer",
                 topic,
                 f"view_drop_long_poll_writer_group_{suffix}",
+                extra_settings=WRITER_SETTINGS,
             )
         )
         instance.query(
@@ -2327,6 +2098,7 @@ def test_view_replaced_during_long_poll(pulsar_cluster):
                 "test.pulsar_writer",
                 topic,
                 f"view_replace_long_poll_writer_group_{suffix}",
+                extra_settings=WRITER_SETTINGS,
             )
         )
         for target in ["test.view", "test.view_replaced"]:
@@ -2376,93 +2148,3 @@ def test_view_replaced_during_long_poll(pulsar_cluster):
         # here does not leave the other tables of the test in use.
         instance.query(f"DROP TABLE IF EXISTS test.{table} SYNC")
         instance.query("DROP TABLE IF EXISTS test.view_replaced SYNC")
-
-
-def test_disable_insertion_keeps_table_idle(pulsar_cluster):
-    # With `disable_insertion_and_mutation` (or `message_queue_disable_insertion`) a
-    # `Pulsar` table must stay idle. Subscribing is not a passive check: it creates the
-    # subscription on the broker and fixes where it starts. So while the setting is on,
-    # the subscription of the table must not exist on the broker, and once the setting
-    # is off, the table reads what was published in the meantime.
-    suffix = uuid.uuid4().hex[:8]
-    table = f"pulsar_idle_{suffix}"
-    topic = f"disabled_insertion_topic_{suffix}"
-    group = f"disabled_insertion_group_{suffix}"
-    config = "/etc/clickhouse-server/config.d/disable_insertion.xml"
-    enabled = "<disable_insertion_and_mutation>0</disable_insertion_and_mutation>"
-    disabled = "<disable_insertion_and_mutation>1</disable_insertion_and_mutation>"
-
-    def in_broker(*command):
-        return subprocess.run(
-            ["docker", "exec", pulsar_cluster.pulsar_docker_id, *command],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-
-    def is_disabled():
-        return (
-            instance.query("SELECT getServerSetting('disable_insertion_and_mutation')").strip()
-            == "true"
-        )
-
-    instance.query("CREATE DATABASE IF NOT EXISTS test")
-    try:
-        # It is a startup-only server setting.
-        instance.replace_in_config(config, enabled, disabled)
-        instance.restart_clickhouse()
-        assert is_disabled()
-
-        instance.query(pulsar_table(f"test.{table}", topic, group))
-
-        # A direct SELECT has no consumers to read with, and says why.
-        error = instance.query_and_get_error(f"SELECT * FROM test.{table}")
-        assert "QUERY_NOT_ALLOWED" in error
-        assert "message_queue_disable_insertion" in error
-
-        instance.query(
-            """
-            CREATE TABLE test.view (key UInt64, value UInt64)
-            ENGINE = MergeTree ORDER BY key
-            """
-        )
-        instance.query(
-            f"""
-            CREATE MATERIALIZED VIEW test.consumer TO test.view AS
-            SELECT key, value FROM test.{table}
-            """
-        )
-
-        # Publish from outside the server. This also creates the topic.
-        for key in range(3):
-            message = json.dumps({"key": key, "value": key})
-            assert (
-                in_broker(
-                    "bin/pulsar-client", "produce", topic, "-s", ";", "-m", message
-                ).returncode
-                == 0
-            )
-
-        # The table has not subscribed: the broker knows the topic, but not the
-        # subscription of the table, so no message is handed to it or held for it.
-        subscriptions = in_broker("bin/pulsar-admin", "topics", "subscriptions", topic)
-        assert subscriptions.returncode == 0, subscriptions.stderr
-        assert group not in subscriptions.stdout
-        assert instance.query("SELECT count() FROM test.view") == "0\n"
-
-        instance.replace_in_config(config, disabled, enabled)
-        instance.restart_clickhouse()
-        assert not is_disabled()
-
-        # Now the table subscribes, from the earliest position by default, and reads
-        # what was published while it was idle. Delivery is at-least-once.
-        wait_query_result(
-            "0\t0\n1\t1\n2\t2",
-            "SELECT DISTINCT key, value FROM test.view ORDER BY key",
-        )
-        assert group in in_broker("bin/pulsar-admin", "topics", "subscriptions", topic).stdout
-    finally:
-        instance.replace_in_config(config, disabled, enabled)
-        if is_disabled():
-            instance.restart_clickhouse()
-        instance.query(f"DROP TABLE IF EXISTS test.{table} SYNC")

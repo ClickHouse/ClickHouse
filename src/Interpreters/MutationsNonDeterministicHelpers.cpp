@@ -22,7 +22,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/TypeTree.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
 #include <Interpreters/addTypeConversionToAST.h>
@@ -391,10 +391,10 @@ private:
         else
         {
             elements = ColumnTuple::create(std::move(columns));
-            element_type = std::make_shared<DataTypeTuple>(types);
+            element_type = make_intrusive<DataTypeTuple>(types);
         }
 
-        auto array_type = std::make_shared<DataTypeArray>(element_type);
+        auto array_type = make_intrusive<DataTypeArray>(element_type);
         Block array{{ColumnArray::create(elements, ColumnArray::ColumnOffsets::create(1, rows)), array_type, "_set"}};
         if (!worthConvertingScalarToLiteral(array, data.max_literal_size))
             return nullptr;
@@ -404,7 +404,7 @@ private:
         auto literal_type = rewriteTypeTree(array_type, [](const DataTypePtr & node) -> DataTypePtr
         {
             if (auto scale = tryGetDecimalScale(*node))
-                return std::make_shared<DataTypeDecimal256>(DecimalUtils::max_precision<Decimal256>, *scale);
+                return make_intrusive<DataTypeDecimal256>(DecimalUtils::max_precision<Decimal256>, *scale);
             return node;
         }, CustomizationPolicy::Keep);
 

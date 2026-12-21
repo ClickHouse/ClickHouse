@@ -1,0 +1,149 @@
+---
+title: 'Nightingale と ClickHouse'
+sidebarTitle: 'Nightingale'
+slug: /integrations/nightingale
+description: 'Nightingale から ClickHouse に対して、SQL ベースのしきい値アラートを定期実行します。'
+doc_type: 'guide'
+keywords: ['Nightingale', 'n9e', 'アラート通知', 'ClickHouse']
+---
+
+import { CommunityMaintainedBadge } from '/snippets/ja/components/CommunityMaintainedBadge/CommunityMaintainedBadge.jsx';
+
+<CommunityMaintainedBadge />
+
+[Nightingale](https://github.com/ccfos/nightingale) は、セルフホスト型のアラートエンジンです。Nightingale の ClickHouse データソースは SQL クエリをスケジュールに従って実行するため、ClickHouse に保存済みのデータに対して、しきい値に基づくアラートを設定できます。
+
+## 前提条件 {#prerequisites}
+
+* [Nightingale v9.3.0](https://github.com/ccfos/nightingale/releases/tag/v9.3.0)。ビジネスグループ内でデータソースを追加し、アラートルールを作成するためのアクセス許可が必要です。
+* Nightingale サーバーから接続可能な ClickHouse サービス。ルールの実行にエッジアラートエンジンを使用する場合は、そのエンジンからも接続できる必要があります。
+* ルールが読み取るテーブルに対する `SELECT` 権限を持つ ClickHouse ユーザー。例を実行するには、テーブルを作成してサンプルデータを挿入できる別のアカウントも必要です。
+
+| Nightingale          | ClickHouse Cloud                                                              | 自己管理型 ClickHouse                                 |
+| -------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------ |
+| v9.3.0 (Linux ARM64) | `26.6.1.2455` にて、ポート `8443` で TLS 経由の **HTTP** を使用し、サーバー証明書検証を有効にした状態で動作検証済み。 | 設定のリファレンスとしてのみ記載。過去のテストバージョンおよび TLS 設定の情報はありません。 |
+
+ポート `9440` でのネイティブ TLS は、設定のリファレンスとして記載しています。
+
+## 認証と権限 {#authentication-and-privileges}
+
+TLS 経由のパスワード認証を使用する専用のデータベースユーザーを用意し、ルールで使用するテーブルまたはビューに対する `SELECT` 権限を付与します。この例では、まず[サンプルデータを準備](#prepare-the-sample-data)してから、ClickHouse管理者として以下の文を実行してください。実行する前に、例のパスワードは必ず置き換えてください。
+
+```sql
+CREATE USER nightingale_reader IDENTIFIED WITH sha256_password BY 'replace-with-a-strong-password';
+GRANT SELECT ON n9e_demo.requests TO nightingale_reader;
+```
+
+データソースには `nightingale_reader` を使用してください。例の `CREATE` 文および `INSERT` 文は、必要な権限を持つ別のアカウントで実行してください。
+
+## Nightingale を ClickHouse に接続する {#connect-nightingale-to-clickhouse}
+
+Nightingale で **Integrations** → **Data sources** → **Add** を開き、**ClickHouse** を選択します。名前を入力し、読み取り専用アカウントの ClickHouse **User** と **Password** を指定します。**Nodes** には、URL スキームやパスを含めずに `host:port` を 1 つ入力します。**Associated alerting engine cluster** では、ルールを実行するクラスターを選択します。デフォルト設定の単一エンジン構成であれば `default` を指定します。
+
+<Tabs>
+  <Tab title="ClickHouse Cloud" id="clickhouse-cloud">
+    クラウドコンソールで対象のサービスを開き、**Connect** を選択します。サービスホスト名をコピーし、使用するプロトコルに対応するポートを指定します。**Secure connection (SSL/TLS)** をオンにし、**Skip SSL verify** はオフのままにします。
+
+    | Nightingale のプロトコル | ポート            |
+    | ------------------ | -------------- |
+    | **Native**         | `9440`         |
+    | **HTTP**           | `8443` (HTTPS) |
+
+    サービスで受信接続を制限している場合は、Nightingale サーバーまたはアラートエンジンの送信元 IP を許可してください。認証情報には、サービスのデータベース認証情報を使用します。[Cloud の接続情報](/ja/cloud/guides/sql-console/gather-connection-details) · [IP フィルタ](/ja/cloud/security/setting-ip-filters)
+  </Tab>
+
+  <Tab title="自己管理型 ClickHouse" id="self-managed-clickhouse">
+    プロトコル、ポート、TLS 設定はサーバーのリスナーに合わせます。暗号化接続を使用する場合は、**Secure connection (SSL/TLS)** をオンにし、**Skip SSL verify** はオフのままにします。ホスト名には、証明書に記載されたものを使用してください。サーバーがプライベート CA を使用している場合は、ClickHouse に接続する各 Nightingale プロセスのトラストストアにその CA 証明書を追加します。
+
+    | Nightingale のプロトコル | TLS ありの一般的なポート | TLS なしのデフォルトポート |
+    | ------------------ | -------------- | --------------- |
+    | **Native**         | `9440`         | `9000`          |
+    | **HTTP**           | `8443` (HTTPS) | `8123`          |
+
+    実際のリスナーポートが異なる場合は、そのポートを使用してください。[ネットワークポート](/ja/guides/sre/network-ports) · [TLS を設定する](/ja/guides/sre/tls/configuring-tls)
+  </Tab>
+</Tabs>
+
+**Save &amp; test** をクリックすると、`SHOW DATABASES` による接続チェックが実行されます。続いて、ルールエディタの **プレビュー** で、アカウントがターゲットテーブルを読み取り、想定どおりのカラムを返せることを確認します。
+
+## 直近の HTTP エラーに対するアラートを設定する {#alert-on-recent-http-errors}
+
+### サンプルデータを準備する {#prepare-the-sample-data}
+
+テーブルを作成し、ベースラインとなるデータを追加します。古い12件のエラーは、ルールの1分間のウィンドウから外れています。直近の `200` レスポンスはウィンドウ内にありますが、エラーとしてはカウントされません。
+
+```sql
+CREATE DATABASE n9e_demo;
+
+CREATE TABLE n9e_demo.requests
+(
+    event_time DateTime,
+    service LowCardinality(String),
+    status UInt16
+)
+ENGINE = MergeTree
+ORDER BY (service, event_time);
+
+INSERT INTO n9e_demo.requests
+SELECT now() - INTERVAL 2 MINUTE, 'checkout', 503 FROM numbers(12);
+
+INSERT INTO n9e_demo.requests VALUES (now(), 'checkout', 200);
+```
+
+ルールを作成する前に、[読み取り専用ユーザー](#authentication-and-privileges)を作成し、[そのユーザーのデータソースを保存](#connect-nightingale-to-clickhouse)しておいてください。
+
+### ルールを作成してプレビューする {#build-and-preview-the-rule}
+
+**Alerts &amp; Notifications** → **Alert rules** で、所属するビジネスグループにルールを追加します。データソースの種類として **ClickHouse** を選び、保存済みのデータソースを選択します。次の SQL をクエリ `A` として貼り付けます。
+
+```sql
+SELECT
+    'checkout' AS service,
+    countIf(status >= 500) AS error_count
+FROM n9e_demo.requests AS requests
+WHERE requests.service = 'checkout'
+  AND event_time >= now() - INTERVAL 1 MINUTE
+  AND event_time <= now()
+```
+
+クエリの補助設定で、**値フィールド** を `error_count` に、**Label field** を `service` に設定します。**プレビュー** をクリックし、クエリ `A` がラベル `service=checkout` 付きで `0` を返すことを確認します。
+
+トリガー式を `$A.error_count >= 10` に設定し、重大度を選択します。評価間隔を 15 秒に設定し、トリガー遅延と復旧遅延はいずれもゼロにして、復旧時の動作はデフォルトのままにします。この間隔によって、Nightingale がクエリを実行するタイミングが決まります。1 分間のルックバックウィンドウは `WHERE` 句で指定します。
+
+### 発火と復旧を確認する {#verify-firing-and-recovery}
+
+ルールを有効化し、`0` を示す評価レコードが記録されるまで待ちます。
+
+権限を持つアカウントを使用して、直近のエラーを 12 件挿入します。
+
+```sql
+INSERT INTO n9e_demo.requests
+SELECT now(), 'checkout', 503 FROM numbers(12);
+```
+
+次回の評価では、クエリが `12` を返し、ルールによって `service=checkout` を持つ現在のイベントが作成されるはずです。エラーの挿入を停止し、ウィンドウが経過するまで待ちます。同じクエリが `0` を返すようになるため、ルールは次回の評価で復旧し、その復旧が履歴イベントに記録されるはずです。ウィンドウが空の場合でも、集約は同じラベルを持つ行を返します。これらのイベントを確認するだけであれば、通知チャネルの設定は任意です。
+
+Cloud でのテストでは、Nightingale はデータソースの保存時にその検証を行いました。スケジュールされたルールは、25 行のフィクスチャに対して `0` から `12`、そして再び `0` に戻るまでの評価を行いました。発火と復旧のレコードは、同じルール、`service=checkout` ラベル、イベントハッシュを共有していました。
+
+完了したら、デモ用のルールを無効化または削除してください。ルールの設定については、[Nightingale の SQL ベースのルールガイド](https://n9e.io/docs/alerting/sql-rules)を参照してください。
+
+## スケジュールされたクエリの範囲を限定する {#keep-scheduled-queries-bounded}
+
+* 可能な限り、ソートキーまたはパーティションキーでフィルタしてください。この例では、テーブルの `ORDER BY` キーに合わせて、`WHERE` 句で `service` と `event_time` の両方を絞り込んでいます。
+* 評価対象のラベルセットごとに 1 行になるよう集約し、ルールが使用する数値とラベルカラムを返すようにしてください。
+* 評価間隔を決める前に、同じアカウントと代表的な時間ウィンドウを使用してクエリの実行時間を測定してください。高頻度での評価が必要な高コストのクエリについては、ルールの参照先を事前集約済みのテーブルにしてください。
+
+## 既知の制限 {#known-limits}
+
+* オープンソース版では、ClickHouse データソースは SQL アラートルールエディタでのみ使用できます。
+* Nightingale は **Nodes** の最初のエントリを使用します。デプロイメントでフェイルオーバーが必要な場合は、サービスエンドポイントを指定してください。
+* データソースのフォームはパスワード認証のみに対応しています。
+* 値フィールドには有限のスカラー数値を使用してください。配列、タプル、Map などの複合値は直接比較できないため、SQL で集約するか数値を抽出してください。値は `Float64` に変換されるため、非常に大きな整数では精度が失われる場合があります。
+* 結果の上限はデフォルトで 500 行です。Nightingale はまずサブクエリで行数をカウントし、設定された上限を超える結果を拒否します。Cloud で検証したところ、500 行のクエリでは 500 個のポイントが返され、501 行のクエリは拒否されました。ClickHouse が読み取るデータ量を絞り込むには、SQL の述語を使用してください。
+
+## トラブルシューティング {#troubleshooting}
+
+* **接続テストまたは TLS テストが失敗する。** プロトコルとリスナーのポート、Nightingale からのネットワーク経路、および Cloud の IP フィルタを確認してください。証明書エラーの場合は、ホスト名と信頼チェーンを確認してください。証明書検証は有効のままにしておいてください。
+* **接続テストは成功するがクエリが失敗する。** テーブルの権限を確認し、`n9e_demo.requests` のような完全修飾名を使用したうえで、同じ読み取り専用アカウントで SQL を検証してください。
+* **プレビューは成功するが、ルールに評価レコードがない。** ルールが有効になっていること、およびデータソースが稼働中のアラートエンジンクラスターに関連付けられていることを確認してください。
+* **ルールが想定どおりに発火または復旧しない。** ルールの評価レコードで、クエリの値とラベルを確認してください。時間ウィンドウ、**値フィールド** に指定した別名が正確に一致しているか、および式の参照を確認してください。グループ化されたクエリでは、グループが存在しない場合にラベルが欠落することがあります。その場合でもアラートを発火させ続けたいときは、**復旧設定** でデータの存在を必須とし、かつトリガー条件が満たされなくなったことを条件とするオプションを選択してください。
