@@ -949,8 +949,14 @@ def check_server_settings_reloadability():
     extra = ""
     if changed_files is not None and "src/Core/ServerSettings.cpp" not in changed_files:
         extra = " --lists-only"
+    # Pass the authoritative merge base recorded by the store_data.py hook so the diff does not
+    # depend on the checkout computing its own merge base.
+    merge_base = kv.get("merge_base_commit_sha")
+    env_prefix = f"BASE_SHA={merge_base} " if merge_base else ""
     res, out, err = Shell.get_res_stdout_stderr(
-        "python3 ./ci/jobs/scripts/check_style/check_server_settings_reloadability.py" + extra
+        env_prefix
+        + "python3 ./ci/jobs/scripts/check_style/check_server_settings_reloadability.py"
+        + extra
     )
     if err:
         out += err

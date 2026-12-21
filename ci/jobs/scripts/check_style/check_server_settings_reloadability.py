@@ -90,11 +90,15 @@ def _is_obsolete(chunk):
     args = _split_top_level_args(chunk)
     if len(args) <= FLAGS_ARG_INDEX:
         return False
-    flags = args[FLAGS_ARG_INDEX]
-    for term in flags.split("|"):
-        term = re.sub(r"\s+", "", term)  # tolerate whitespace, e.g. `SettingsTierType :: OBSOLETE`
-        # A tier term is the enum value itself (optionally namespace-qualified), not an expression
-        # that merely contains it (e.g. a comparison `A == SettingsTierType::OBSOLETE`).
+    flags = re.sub(r"\s+", "", args[FLAGS_ARG_INDEX])  # tolerate whitespace, e.g. `A :: OBSOLETE`
+    # Only a plain tier value or a bitwise-OR of tier terms selects a tier. A logical-OR (`||`),
+    # a conditional (`?`), or a comparison does NOT evaluate to a tier bit, so conservatively treat
+    # it as non-obsolete - the setting must then be classified - instead of granting an exemption
+    # just because the token `OBSOLETE` appears somewhere in the expression. (`::` is namespace
+    # separation, not a conditional colon, so it is not matched here.)
+    if re.search(r"\|\||&&|\?|==|!=|<|>", flags):
+        return False
+    for term in flags.split("|"):  # single '|' is bitwise OR; OBSOLETE in it selects the tier
         if re.fullmatch(r"(?:\w+::)?OBSOLETE", term):
             return True
     return False
