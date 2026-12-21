@@ -88,6 +88,8 @@ ClickHouse Keeper 提供 HTTP API 和内置 Web 仪表板，用于监控、健�
 * `command` - 要执行的命令
 * `cwd` - 基于路径的命令所使用的当前工作目录，必须为绝对路径 (默认：`/`)
 
+只有列入 `four_letter_word_allow_list` 的 Four-Letter Word 命令才会被执行；否则请求将返回 `403`。
+
 示例：
 
 ```bash

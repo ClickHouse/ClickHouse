@@ -327,7 +327,7 @@ static DataTypePtr create(const ASTPtr & arguments)
     AggregateFunctionProperties properties;
     AggregateFunctionPtr function = AggregateFunctionFactory::instance().get(function_name, action, argument_types, params_row, properties);
 
-    return std::make_shared<DataTypeAggregateFunction>(function, argument_types, params_row, version);
+    return make_intrusive<DataTypeAggregateFunction>(function, argument_types, params_row, version);
 }
 
 /// `choose_version` returns the version to pin on a versioned aggregate function type, or nothing
@@ -353,7 +353,7 @@ static void setVersionToAggregateFunctionsImpl(
         if (aggregate_function_type->hasExplicitVersion() && aggregate_function_type->getVersion() == new_version)
             return column_type;
 
-        auto new_type = std::make_shared<DataTypeAggregateFunction>(
+        auto new_type = make_intrusive<DataTypeAggregateFunction>(
             function, aggregate_function_type->getArgumentsDataTypes(), aggregate_function_type->getParameters(), new_version);
 
         /// A custom name is part of the observable type and must survive the replacement. The only
@@ -509,6 +509,18 @@ For example, the following two queries return the same result:
 SELECT uniq(UserID) FROM table
 
 SELECT uniqMerge(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
+```
+
+The name of the aggregate function does not have to be repeated with the `-Merge` combinator.
+The aggregate function [`merge`](/reference/functions/aggregate-functions/merge) takes the function and its parameters from the type of the state.
+An aggregate function also merges the states of itself if a state is passed as its only argument
+(see the [`implicit_merge_of_aggregate_function_states`](/reference/settings/session-settings#implicit_merge_of_aggregate_function_states) setting).
+So the following two queries return the same result as well:
+
+```sql
+SELECT merge(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
+
+SELECT uniq(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
 ```
 
 ## Usage Example {#usage-example}

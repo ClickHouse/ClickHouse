@@ -100,9 +100,9 @@ TEST(HashMethodKeyViews, FixedStringBytes)
 
 TEST(HashMethodKeyViews, DictionaryStringBytes)
 {
-    checkDictionaryKeyBytes<StringMethod>(std::make_shared<DataTypeString>());
-    checkDictionaryKeyBytes<PackedStringMethod>(std::make_shared<DataTypeString>());
-    checkDictionaryKeyBytes<FixedStringMethod>(std::make_shared<DataTypeFixedString>(8));
+    checkDictionaryKeyBytes<StringMethod>(DB::make_intrusive<DataTypeString>());
+    checkDictionaryKeyBytes<PackedStringMethod>(DB::make_intrusive<DataTypeString>());
+    checkDictionaryKeyBytes<FixedStringMethod>(DB::make_intrusive<DataTypeFixedString>(8));
 }
 
 TEST(HashMethodKeyViews, NumericDictionaryHasNoByteView)
