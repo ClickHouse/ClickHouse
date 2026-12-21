@@ -50,5 +50,14 @@ SELECT toUInt64(extract(sampled, 'sampled_marks: +(\\d+) /')) < toUInt64(extract
 SELECT '-- the query itself still throws';
 SELECT a, v FROM t WHERE b = 42 FORMAT Null SETTINGS max_rows_to_read = 20000; -- { serverError TOO_MANY_ROWS }
 
+SELECT '-- through a view with SQL SECURITY DEFINER';
+DROP VIEW IF EXISTS v_definer;
+CREATE VIEW v_definer DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT a, b, v FROM t;
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a, v FROM v_definer WHERE b = 42 SETTINGS max_rows_to_read = 20000)
+WHERE match(explain, '^ +(status|empirical_status):');
+SELECT a, v FROM v_definer WHERE b = 42 FORMAT Null SETTINGS max_rows_to_read = 20000; -- { serverError TOO_MANY_ROWS }
+DROP VIEW v_definer;
+
 DROP TABLE t;
 DROP TABLE twin;
