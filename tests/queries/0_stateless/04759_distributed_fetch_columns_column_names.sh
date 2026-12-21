@@ -147,3 +147,23 @@ fetch 'join, Distributed on the left' \
 fetch 'join, cluster() on the left' \
     "SELECT d.A, r.v FROM cluster(test_cluster_two_shards_localhost, ${CLICKHOUSE_DATABASE}, src) AS d
         JOIN ${CLICKHOUSE_DATABASE}.rt AS r ON d.A = r.k"
+
+${CLICKHOUSE_CLIENT} -m -q "
+DROP TABLE mv1;
+DROP TABLE buf_mismatch;
+DROP TABLE buf_matched;
+DROP TABLE buf_widen;
+DROP TABLE mrg;
+DROP TABLE mrg_mismatch;
+DROP TABLE dist_over_dist;
+DROP TABLE dist;
+DROP TABLE dist32;
+DROP TABLE dist_target;
+DROP TABLE dist_keys;
+DROP TABLE src;
+DROP TABLE src32;
+DROP TABLE mv_source;
+DROP TABLE mv_target;
+DROP TABLE rt;
+DROP TABLE keys;
+"
