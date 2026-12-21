@@ -17,8 +17,10 @@ TAGS ENGINE = MergeTree ORDER BY (metric_name, id);
 INSERT INTO ts_duplicate (metric_name, tags, samples) VALUES ('m', {}, [(toDateTime64(100, 3), 1.)]);
 INSERT INTO ts_duplicate (metric_name, tags, samples) VALUES ('m', {}, [(toDateTime64(200, 3), 2.)]);
 
+-- Parallel replicas are disabled for the query with `timeSeriesTags`: the initiator sends its argument to the replicas
+-- unqualified, so they look the table up in the `default` database, see https://github.com/ClickHouse/ClickHouse/issues/118130.
 SELECT '-- the tags table has two rows of the time series';
-SELECT count(), uniqExact(id) FROM timeSeriesTags(ts_duplicate) WHERE metric_name = 'm';
+SELECT count(), uniqExact(id) FROM timeSeriesTags(ts_duplicate) WHERE metric_name = 'm' SETTINGS enable_parallel_replicas = 0;
 
 SELECT '-- tags';
 SELECT count(), uniqExact(id), any(tags) FROM timeSeriesSelector(ts_duplicate, 'm', min_time = 0, max_time = 500, return_columns = 'tags');
