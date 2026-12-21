@@ -8490,9 +8490,9 @@ void tryMoveNonAggregateHavingPredicatesToWhere(const QueryTreeNodePtr & query_n
 }
 
 /// A name lower-cased, and the pieces of it between dots: every spelling of it that can be a reference.
-std::vector<std::string> getNameSpellings(const std::string & name)
+VectorWithMemoryTracking<std::string> getNameSpellings(const std::string & name)
 {
-    std::vector<std::string> result{Poco::toLower(name)};
+    VectorWithMemoryTracking<std::string> result{Poco::toLower(name)};
     const auto lower_name = result.front();
     if (lower_name.contains('.'))
     {
@@ -8507,21 +8507,21 @@ std::vector<std::string> getNameSpellings(const std::string & name)
 /// The names that a part of an unresolved query tree uses and defines, lower-cased.
 struct IdentifierUsage
 {
-    std::unordered_map<std::string, size_t> name_parts;
-    std::unordered_map<std::string, size_t> single_part_identifiers;
+    UnorderedMapWithMemoryTracking<std::string, size_t> name_parts;
+    UnorderedMapWithMemoryTracking<std::string, size_t> single_part_identifiers;
     /// Expression aliases only: the alias of a table expression cannot stand for an expression.
-    std::unordered_map<std::string, size_t> alias_definitions;
+    UnorderedMapWithMemoryTracking<std::string, size_t> alias_definitions;
     /// The aliases defined outside of the nested queries, the only ones that the identifiers of the root's query can name.
-    NameSet visible_aliases;
+    UnorderedSetWithMemoryTracking<std::string> visible_aliases;
     size_t matchers = 0;
 
-    void add(const QueryTreeNodePtr & root, const std::unordered_set<const IQueryTreeNode *> & skip = {})
+    void add(const QueryTreeNodePtr & root, const UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & skip = {})
     {
-        std::unordered_set<const IQueryTreeNode *> table_expressions;
+        UnorderedSetWithMemoryTracking<const IQueryTreeNode *> table_expressions;
         if (isQueryOrUnionNode(root))
             table_expressions.insert(root.get());
 
-        std::vector<std::pair<const IQueryTreeNode *, bool>> nodes_to_visit{{root.get(), false}};
+        VectorWithMemoryTracking<std::pair<const IQueryTreeNode *, bool>> nodes_to_visit{{root.get(), false}};
         while (!nodes_to_visit.empty())
         {
             const auto [node, is_in_nested_query] = nodes_to_visit.back();
@@ -8575,12 +8575,12 @@ struct IdentifierUsage
 
 /// Whether the expression can make its query aggregate: a function that is not an ordinary function (an aggregate or
 /// window function, a UDF, `untuple`, ...), a call of a lambda alias, or a matcher with transformers.
-bool mayAggregate(const QueryTreeNodePtr & node, const NameSet & alias_names)
+bool mayAggregate(const QueryTreeNodePtr & node, const UnorderedSetWithMemoryTracking<std::string> & alias_names)
 {
     if (isQueryOrUnionNode(node))
         return false;
 
-    std::vector<const IQueryTreeNode *> nodes_to_visit{node.get()};
+    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_visit{node.get()};
     while (!nodes_to_visit.empty())
     {
         const auto * current = nodes_to_visit.back();
@@ -8607,7 +8607,7 @@ bool mayAggregate(const QueryTreeNodePtr & node, const NameSet & alias_names)
 }
 
 /// Whether removing the projection node cannot change the rows of its query.
-bool isOrdinaryExpression(const QueryTreeNodePtr & node, const NameSet & alias_names)
+bool isOrdinaryExpression(const QueryTreeNodePtr & node, const UnorderedSetWithMemoryTracking<std::string> & alias_names)
 {
     if (mayAggregate(node, alias_names))
         return false;
@@ -8615,7 +8615,7 @@ bool isOrdinaryExpression(const QueryTreeNodePtr & node, const NameSet & alias_n
     if (isQueryOrUnionNode(node))
         return true;
 
-    std::vector<const IQueryTreeNode *> nodes_to_visit{node.get()};
+    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_visit{node.get()};
     while (!nodes_to_visit.empty())
     {
         const auto * current = nodes_to_visit.back();
@@ -8649,7 +8649,7 @@ bool isOrdinaryExpression(const QueryTreeNodePtr & node, const NameSet & alias_n
 
 bool hasAliasInside(const QueryTreeNodePtr & node)
 {
-    std::vector<const IQueryTreeNode *> nodes_to_visit;
+    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_visit;
     for (const auto & child : node->getChildren())
         if (child)
             nodes_to_visit.push_back(child.get());
@@ -8671,7 +8671,8 @@ bool hasAliasInside(const QueryTreeNodePtr & node)
 }
 
 /// Whether the rows of the subquery cannot depend on a projection node that nothing reads.
-bool canRemoveProjectionNodes(const QueryNode & subquery, const IdentifierUsage & usage, const NameSet & alias_names)
+bool canRemoveProjectionNodes(
+    const QueryNode & subquery, const IdentifierUsage & usage, const UnorderedSetWithMemoryTracking<std::string> & alias_names)
 {
     if (subquery.isCTE() || subquery.isDistinct() || subquery.hasGroupBy() || subquery.isGroupByAll() || subquery.hasHaving()
         || subquery.hasWindow() || subquery.hasQualify() || subquery.isOrderByAll() || subquery.isLimitByAll()
@@ -8755,7 +8756,7 @@ void removeUnreadProjectionNodesOfSubqueries(const QueryTreeNodePtr & query_tree
     if (!has_unresolved_subquery)
         return;
 
-    std::unordered_set<const IQueryTreeNode *> subquery_nodes;
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> subquery_nodes;
     for (const auto & subquery : subqueries)
         subquery_nodes.insert(subquery.get());
 
@@ -8764,7 +8765,7 @@ void removeUnreadProjectionNodesOfSubqueries(const QueryTreeNodePtr & query_tree
 
     /// The aliases of the enclosing scopes are resolved in the scope that references them, so they can read the columns
     /// of these subqueries.
-    NameSet scope_alias_names;
+    UnorderedSetWithMemoryTracking<std::string> scope_alias_names;
     auto add_scope_aliases = [&](const ScopeAliases & aliases)
     {
         for (const auto * alias_map : {&aliases.alias_name_to_expression_node, &aliases.alias_name_to_lambda_node})
@@ -8783,15 +8784,15 @@ void removeUnreadProjectionNodesOfSubqueries(const QueryTreeNodePtr & query_tree
     if (outer.matchers != 0)
         return;
 
-    std::unordered_map<const IQueryTreeNode *, IdentifierUsage> subquery_usages;
+    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, IdentifierUsage> subquery_usages;
     for (const auto & subquery : subqueries)
         subquery_usages[subquery.get()].add(subquery);
 
-    std::vector<const IdentifierUsage *> usages{&outer};
+    VectorWithMemoryTracking<const IdentifierUsage *> usages{&outer};
     for (const auto & [_, usage] : subquery_usages)
         usages.push_back(&usage);
 
-    auto count_in_query = [&](const std::string & name, std::unordered_map<std::string, size_t> IdentifierUsage::* counts)
+    auto count_in_query = [&](const std::string & name, UnorderedMapWithMemoryTracking<std::string, size_t> IdentifierUsage::* counts)
     {
         size_t result = 0;
         for (const auto * usage : usages)
@@ -8817,7 +8818,7 @@ void removeUnreadProjectionNodesOfSubqueries(const QueryTreeNodePtr & query_tree
             continue;
 
         const auto & usage = subquery_usages[subquery_node.get()];
-        NameSet alias_names = scope_alias_names;
+        UnorderedSetWithMemoryTracking<std::string> alias_names = scope_alias_names;
         alias_names.insert(outer.visible_aliases.begin(), outer.visible_aliases.end());
         alias_names.insert(usage.visible_aliases.begin(), usage.visible_aliases.end());
 
@@ -8827,12 +8828,12 @@ void removeUnreadProjectionNodesOfSubqueries(const QueryTreeNodePtr & query_tree
         auto & projection_nodes = subquery->getProjection().getNodes();
         const size_t projection_size = projection_nodes.size();
 
-        std::vector<std::string> names(projection_size);
-        std::unordered_map<std::string, size_t> name_counts;
+        VectorWithMemoryTracking<std::string> names(projection_size);
+        UnorderedMapWithMemoryTracking<std::string, size_t> name_counts;
         for (size_t i = 0; i < projection_size; ++i)
         {
             const auto & projection_node = projection_nodes[i];
-            std::unordered_set<std::string> node_names;
+            UnorderedSetWithMemoryTracking<std::string> node_names;
             if (projection_node->hasAlias())
             {
                 names[i] = Poco::toLower(projection_node->getAlias());
@@ -8852,7 +8853,7 @@ void removeUnreadProjectionNodesOfSubqueries(const QueryTreeNodePtr & query_tree
                 ++name_counts[node_name];
         }
 
-        std::vector<bool> removable(projection_size, false);
+        VectorWithMemoryTracking<UInt8> removable(projection_size, false);
         for (size_t i = 0; i < projection_size; ++i)
         {
             const auto & projection_node = projection_nodes[i];
