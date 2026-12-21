@@ -574,6 +574,8 @@ protected:
     /// True when this context belongs to the inner query of an expanded view.
     /// Such a query reads its own tables, not the inserted block of a materialized view.
     bool is_view_inner_query = false;
+    /// Set for the query that `EXPLAIN` describes: its plan is shown to the user, see `StorageView::read`.
+    bool is_explain = false;
     /// Set for queries created internally by the server for DDL replication (ON CLUSTER, DatabaseReplicated)
     /// and internal backup coordination.
     /// Unlike query_kind == SECONDARY_QUERY (which comes from the client and can be spoofed),
@@ -1659,6 +1661,9 @@ public:
 
     bool isViewInnerQuery() const { return is_view_inner_query; }
     void setIsViewInnerQuery(bool value) { is_view_inner_query = value; }
+
+    [[nodiscard]] bool isExplain() const { return is_explain; }
+    void setIsExplain(bool value) { is_explain = value; }
 
     bool isDDLOrOnClusterInternal() const { return is_ddl_or_on_cluster_internal; }
     void setDDLOrOnClusterInternal(bool value) { is_ddl_or_on_cluster_internal = value; }

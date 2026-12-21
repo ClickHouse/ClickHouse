@@ -170,6 +170,7 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     new_context->setProcessListElement(context->getProcessListElement());
     if (context->isBackgroundContext())
         new_context->setBackgroundOperation();
+    new_context->setIsExplain(context->isExplain());
 
     if (context->getCurrentTransaction())
         new_context->setCurrentTransaction(context->getCurrentTransaction());

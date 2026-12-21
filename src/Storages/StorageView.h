@@ -31,6 +31,11 @@ public:
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const override;
 
+    /// `EXPLAIN` shows the plan of the query. The plan of a `SQL SECURITY DEFINER` / `NONE` view runs with privileges
+    /// the user may not hold and names the tables behind the view, with their indexes and projections. So under `EXPLAIN`
+    /// the view is read through an opaque step if the user may not see its plan.
+    bool isSealedForExplain(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
+
     void read(
         QueryPlan & query_plan,
         const Names & column_names,
