@@ -315,11 +315,12 @@ bool equalsCanDisagreeWithHashTable(const IDataType & type)
 /// The JOIN compares the bytes, while `Set` converts a key to a `Bool` member type, turning every nonzero byte into 1.
 DataTypePtr setTypeComparingBytes(const DataTypePtr & type)
 {
-    if (!isBool(removeLowCardinalityAndNullable(type)))
+    const auto holds_bool = [](const DataTypePtr & nested) { return isBool(nested) || isSimpleAggregateFunctionOfBool(*nested); };
+    if (!holds_bool(removeLowCardinalityAndNullable(type)))
         return type;
     return rewriteTypeTree(
         type,
-        [](const DataTypePtr & nested) -> DataTypePtr { return isBool(nested) ? make_intrusive<DataTypeUInt8>() : nested; },
+        [&](const DataTypePtr & nested) -> DataTypePtr { return holds_bool(nested) ? make_intrusive<DataTypeUInt8>() : nested; },
         CustomizationPolicy::Keep);
 }
 

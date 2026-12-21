@@ -52,7 +52,27 @@ SELECT b IN (SELECT true), b IN (SELECT anySimpleState(true)), b NOT IN (SELECT 
 SELECT b IN (SELECT anySimpleState(true)), b NOT IN (SELECT anySimpleState(true)), (b, 1) IN (SELECT anySimpleState(true), 1)
     FROM t_bool_byte SETTINGS rewrite_in_to_join = 1, allow_correlated_subqueries = 1;
 
+-- A JOIN compares the bytes, also through the `Set` of its exact runtime filter.
+DROP TABLE IF EXISTS t_bool_join_left;
+DROP TABLE IF EXISTS t_bool_join_right;
+DROP TABLE IF EXISTS t_bool_join_canonical;
+CREATE TABLE t_bool_join_left (b SimpleAggregateFunction(any, Bool)) ENGINE = Memory;
+CREATE TABLE t_bool_join_right (b SimpleAggregateFunction(any, Bool)) ENGINE = Memory;
+CREATE TABLE t_bool_join_canonical (b SimpleAggregateFunction(any, Bool)) ENGINE = Memory;
+INSERT INTO t_bool_join_left SELECT reinterpret(toUInt8(number + 2), 'Bool') FROM numbers(2);
+INSERT INTO t_bool_join_right SELECT * FROM t_bool_join_left;
+INSERT INTO t_bool_join_canonical VALUES (false), (true);
+SELECT count() FROM t_bool_join_left INNER JOIN t_bool_join_right USING b
+SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0,
+    join_runtime_filter_from_fixed_hash_table = 0;
+SELECT count() FROM t_bool_join_left LEFT ANTI JOIN t_bool_join_canonical USING b
+SETTINGS join_algorithm = 'hash', enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0,
+    join_runtime_filter_from_fixed_hash_table = 0;
+
 DROP TABLE t_bool_set;
 DROP TABLE t_bool_in_key;
 DROP TABLE t_bool_in_variant;
 DROP TABLE t_bool_byte;
+DROP TABLE t_bool_join_left;
+DROP TABLE t_bool_join_right;
+DROP TABLE t_bool_join_canonical;
