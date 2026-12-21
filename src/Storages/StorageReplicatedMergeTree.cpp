@@ -8077,7 +8077,10 @@ PartitionCommandsResultInfo StorageReplicatedMergeTree::attachPartitionImpl(
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::attachPartition");
     PartitionCommandsResultInfo results;
     PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
-    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(command, query_context, renamed_parts);
+    /// Only `restoreMetadataInZooKeeper` attaches while readonly. It attaches the table's own active parts,
+    /// which may keep the function their column had before an `ALTER` changed it through a plain type.
+    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(
+        command, query_context, renamed_parts, /* check_simple_aggregate_functions */ !allow_attach_while_readonly);
 
     /// TODO Allow to use quorum here.
     ReplicatedMergeTreeSink output(

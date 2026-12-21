@@ -4302,7 +4302,7 @@ PartitionCommandsResultInfo StorageMergeTree::attachPartition(
 {
     PartitionCommandsResultInfo results;
     PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
-    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(command, local_context, renamed_parts);
+    MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(command, local_context, renamed_parts, /* check_simple_aggregate_functions */ true);
 
     /// The parts are committed one by one, so check the size limits of a temporary table for all of them
     /// beforehand: an `ATTACH PARTITION` that does not fit is rejected as a whole instead of being half attached.

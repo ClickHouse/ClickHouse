@@ -970,7 +970,8 @@ public:
 
     virtual void removeTemporaryPart(const MutableDataPartPtr & part) const;
 
-    MutableDataPartsVector tryLoadPartsToAttach(const PartitionCommand & command, ContextPtr context, PartsTemporaryRename & renamed_parts);
+    MutableDataPartsVector tryLoadPartsToAttach(
+        const PartitionCommand & command, ContextPtr context, PartsTemporaryRename & renamed_parts, bool check_simple_aggregate_functions);
 
     /// Throws if the parts that `CLEAR COLUMN` of `_block_number` / `_block_offset` (see `isClearOfBlockColumns`) affects
     /// have unapplied patch parts.

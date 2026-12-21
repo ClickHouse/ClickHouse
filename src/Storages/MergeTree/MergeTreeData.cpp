@@ -13744,7 +13744,8 @@ void MergeTreeData::removeTemporaryPart(const MutableDataPartPtr & part) const
     part->remove();
 }
 
-MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(const PartitionCommand & command, ContextPtr local_context, PartsTemporaryRename & renamed_parts)
+MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(
+    const PartitionCommand & command, ContextPtr local_context, PartsTemporaryRename & renamed_parts, bool check_simple_aggregate_functions)
 {
     const fs::path source_dir = DETACHED_DIR_NAME;
 
@@ -13878,13 +13879,16 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(const 
 
         loadPartAndFixMetadataImpl(part, local_context);
 
-        for (const auto & part_column : part->getColumns())
+        if (check_simple_aggregate_functions)
         {
-            auto table_column = table_columns.tryGetPhysical(part_column.name);
-            if (table_column && !haveSameSimpleAggregateFunctions(part_column.type, table_column->type))
-                throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
-                    "Cannot attach part {}: column {} is {} in the part and {} in the table",
-                    part_name, backQuote(part_column.name), part_column.type->getName(), table_column->type->getName());
+            for (const auto & part_column : part->getColumns())
+            {
+                auto table_column = table_columns.tryGetPhysical(part_column.name);
+                if (table_column && !haveSameSimpleAggregateFunctions(part_column.type, table_column->type))
+                    throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
+                        "Cannot attach part {}: column {} is {} in the part and {} in the table",
+                        part_name, backQuote(part_column.name), part_column.type->getName(), table_column->type->getName());
+            }
         }
 
         chassert(!part->version->getInfo().isRemoved());

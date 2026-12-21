@@ -357,7 +357,11 @@ The same function, or a plain type of the same argument type on the other side, 
 
 `ATTACH PART` and `ATTACH PARTITION` from the `detached` directory refuse a part whose `SimpleAggregateFunction` columns have other functions than the table, with the same error.
 Such a part stays in `detached`.
-This also refuses a part of the same table that was detached after an `ALTER TABLE ... MODIFY COLUMN` of an earlier version changed the function, if no merge has rewritten the part since.
+
+This also refuses a part of the same table that was detached after the function changed, if no merge has rewritten the part since.
+An `ALTER TABLE ... MODIFY COLUMN` of an earlier version changes the function this way, and so does a change through a plain type.
+To attach such a part, change the column to the plain type first.
+`SYSTEM RESTORE REPLICA` still attaches all active parts of the table.
 
 To copy the data of such a table, use `INSERT INTO ... SELECT`.
 
