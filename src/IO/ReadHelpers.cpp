@@ -2685,9 +2685,21 @@ void readTSVFieldCRLF(String & s, ReadBuffer & buf)
     readEscapedStringIntoImpl<String, false, true>(s, buf);
 }
 
+namespace
+{
+
+/// Whether `pos` starts `%2E` or `%25`, the two sequences that unescapeDotInJSONKey decodes.
+bool isEscapeInJSONKey(const char * pos, const char * end)
+{
+    return end - pos >= 3 && pos[0] == '%' && pos[1] == '2' && (pos[2] == 'E' || pos[2] == '5');
+}
+
+}
+
 void escapeDotInJSONKey(String & out, std::string_view key)
 {
-    /// `.` -> `%2E` and `%` -> `%25`, so the result has no dots and decodes back to the same key.
+    /// `.` -> `%2E`, and `%` -> `%25` where it starts `%2E` or `%25`, so the result has no dots and decodes back
+    /// to the same key. A key without `.`, `%2E` and `%25` is its own escaped form.
     const char * pos = key.data();
     const char * const end = key.data() + key.size();
     while (true)
@@ -2696,7 +2708,12 @@ void escapeDotInJSONKey(String & out, std::string_view key)
         out.append(pos, special);
         if (special == end)
             break;
-        out.append(*special == '.' ? "%2E" : "%25");
+        if (*special == '.')
+            out.append("%2E");
+        else if (isEscapeInJSONKey(special, end))
+            out.append("%25");
+        else
+            out.push_back('%');
         pos = special + 1;
     }
 }
@@ -2715,7 +2732,7 @@ String unescapeDotInJSONKey(const String & key)
     result.reserve(key.size());
     for (size_t i = 0; i < key.size(); ++i)
     {
-        if (key[i] == '%' && i + 2 < key.size() && key[i + 1] == '2' && (key[i + 2] == 'E' || key[i + 2] == '5'))
+        if (isEscapeInJSONKey(key.data() + i, key.data() + key.size()))
         {
             result += key[i + 2] == 'E' ? '.' : '%';
             i += 2;
