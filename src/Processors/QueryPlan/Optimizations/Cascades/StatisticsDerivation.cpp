@@ -1,8 +1,10 @@
+#include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnConst.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/CubeStep.h>
@@ -13,6 +15,7 @@
 #include <Processors/QueryPlan/IntersectOrExceptStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LimitStep.h>
+#include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Group.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/GroupExpression.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Memo.h>
@@ -42,13 +45,21 @@ namespace Setting
     extern const SettingsBool allow_statistics_optimize;
 }
 
+/// The result of an aggregation by the keys. A merge of aggregation states has the same result.
+static ExpressionStatistics deriveAggregatingStatistics(
+    const Names & keys, const GroupingSetsParamsList & grouping_sets, const Block & output_header, const ExpressionStatistics & input_statistics);
+
+/// Sets the sizes of the `uniqExact` state columns that a non-final aggregation without keys emits.
+static void setSizesOfStateColumns(
+    const AggregatingStep & aggregating_step, const ExpressionStatistics & input_statistics, ExpressionStatistics & statistics);
+
 /// The equivalences between the columns that `keeps` accepts.
 template <typename Predicate>
 static EquivalenceClasses<String> keepEquivalencesBetween(const EquivalenceClasses<String> & equivalences, Predicate && keeps)
 {
     EquivalenceClasses<String> result;
     UnorderedSetWithMemoryTracking<const void *> visited_classes;
-    for (const auto & [member, class_ptr] : equivalences.getMemberToClassMap())
+    for (const auto & [member, class_ptr] : equivalences.getMembersInOrder())
     {
         if (!class_ptr || !visited_classes.insert(class_ptr.get()).second)
             continue;
@@ -137,7 +148,17 @@ void StatisticsDerivation::deriveStatistics(GroupId group_id)
     }
     else if (const auto * aggregating_step = typeid_cast<const AggregatingStep *>(plan_step))
     {
-        group->statistics = deriveAggregatingStatistics(*aggregating_step, input_statistics(0));
+        group->statistics = deriveAggregatingStatistics(
+            aggregating_step->getParams().keys, aggregating_step->getGroupingSetsParamsList(),
+            *aggregating_step->getOutputHeader(), input_statistics(0));
+        if (!aggregating_step->getFinal() && aggregating_step->getParams().keys.empty())
+            setSizesOfStateColumns(*aggregating_step, input_statistics(0), *group->statistics);
+    }
+    else if (const auto * merging_step = typeid_cast<const MergingAggregatedStep *>(plan_step))
+    {
+        group->statistics = deriveAggregatingStatistics(
+            merging_step->getParams().keys, merging_step->getGroupingSetsParamsList(),
+            *merging_step->getOutputHeader(), input_statistics(0));
     }
     else if (const auto * sorting_step = typeid_cast<const SortingStep *>(plan_step))
     {
@@ -564,7 +585,7 @@ static EquivalenceClasses<String> remapEquivalences(
     auto input_to_outputs = identityOutputNames(actions);
     EquivalenceClasses<String> result;
     UnorderedSetWithMemoryTracking<const void *> visited_classes;
-    for (const auto & [member, class_ptr] : equivalences.getMemberToClassMap())
+    for (const auto & [member, class_ptr] : equivalences.getMembersInOrder())
     {
         if (!class_ptr || !visited_classes.insert(class_ptr.get()).second)
             continue;
@@ -770,6 +791,44 @@ static std::pair<Float64, Float64> estimateGroupCount(const Names & columns, con
             std::min(ndv_product, input_statistics.max_row_count)};
 }
 
+/// The distinct values that the state of the aggregate holds in an aggregation without keys. Zero if the
+/// function is not `uniqExact`. A function with a combinator (`uniqExactIf`) is not counted: the estimate does
+/// not know which values its condition accepts.
+static Float64 estimateDistinctValuesOfState(const AggregateDescription & aggregate, const ExpressionStatistics & input_statistics)
+{
+    if (aggregate.function->getName() != "uniqExact")
+        return 0;
+    return estimateGroupCount(aggregate.argument_names, input_statistics).first;
+}
+
+std::pair<Float64, Float64> estimateDistinctValuesOfStates(const AggregatingStep & aggregating_step, const ExpressionStatistics & input_statistics)
+{
+    Float64 values = 0;
+    Float64 bytes = 0;
+    for (const auto & aggregate : aggregating_step.getParams().aggregates)
+    {
+        const Float64 values_of_state = estimateDistinctValuesOfState(aggregate, input_statistics);
+        values += values_of_state;
+        bytes += values_of_state * Float64(aggregate.function->getStateBytesPerDistinctInput());
+    }
+    return {values, bytes};
+}
+
+/// The aggregation emits one row of states, and its `uniqExact` states hold all the distinct values. The size
+/// of such a state is the size of its column, so the row width has it, and the steps above pass or drop it
+/// with the column.
+static void setSizesOfStateColumns(
+    const AggregatingStep & aggregating_step, const ExpressionStatistics & input_statistics, ExpressionStatistics & statistics)
+{
+    for (const auto & aggregate : aggregating_step.getParams().aggregates)
+    {
+        const Float64 values_of_state = estimateDistinctValuesOfState(aggregate, input_statistics);
+        if (values_of_state > 0)
+            statistics.column_statistics[aggregate.column_name].avg_bytes = estimateAggregateStateBytes(*aggregate.function, values_of_state);
+    }
+    statistics.estimated_bytes_per_row = estimateRowWidth(*aggregating_step.getOutputHeader(), statistics.column_statistics);
+}
+
 /// The estimated and the maximum row count of a step that emits one set of groups for each of several sets of
 /// keys: `GROUPING SETS`, and `ROLLUP` and `CUBE` as its special forms.
 struct GroupSetsRowCounts
@@ -803,20 +862,20 @@ static void addValueOfSetsWithoutKey(ColumnStats & key_statistics)
     QueryPlanOptimizations::keepOnlyEnclosingValueRange(key_statistics);
 }
 
-ExpressionStatistics StatisticsDerivation::deriveAggregatingStatistics(const AggregatingStep & aggregating_step, const ExpressionStatistics & input_statistics)
+static ExpressionStatistics deriveAggregatingStatistics(
+    const Names & keys, const GroupingSetsParamsList & grouping_sets, const Block & output_header, const ExpressionStatistics & input_statistics)
 {
-    const auto & aggregator_params = aggregating_step.getAggregatorParameters();
     ExpressionStatistics aggregation_statistics;
-    for (const auto & key : aggregator_params.keys)
+    for (const auto & key : keys)
         aggregation_statistics.column_statistics[key].num_distinct_values
             = QueryPlanOptimizations::toUInt64Saturating(keyDistinctValues(key, input_statistics));
 
     UnorderedSetWithMemoryTracking<String> keys_missing_in_a_set;
     aggregation_statistics.min_row_count = 0;
-    if (aggregating_step.isGroupingSets())
+    if (!grouping_sets.empty())
     {
         GroupSetsRowCounts row_counts;
-        for (const auto & grouping_set : aggregating_step.getGroupingSetsParamsList())
+        for (const auto & grouping_set : grouping_sets)
         {
             if (grouping_set.used_keys.empty())
             {
@@ -838,7 +897,7 @@ ExpressionStatistics StatisticsDerivation::deriveAggregatingStatistics(const Agg
     else
     {
         std::tie(aggregation_statistics.estimated_row_count, aggregation_statistics.max_row_count)
-            = estimateGroupCount(aggregator_params.keys, input_statistics);
+            = estimateGroupCount(keys, input_statistics);
     }
     /// Group-by keys pass through with their input value sizes.
     for (auto & [column_name, column_stats] : aggregation_statistics.column_statistics)
@@ -851,12 +910,12 @@ ExpressionStatistics StatisticsDerivation::deriveAggregatingStatistics(const Agg
         addValueOfSetsWithoutKey(aggregation_statistics.column_statistics[key]);
     /// Aggregation changes the schema (group-by keys + aggregate states), recompute from output
     /// header with the keys' known value sizes.
-    aggregation_statistics.estimated_bytes_per_row = estimateRowWidth(*aggregating_step.getOutputHeader(), aggregation_statistics.column_statistics);
+    aggregation_statistics.estimated_bytes_per_row = estimateRowWidth(output_header, aggregation_statistics.column_statistics);
 
     /// Group keys pass through with their values, so their equivalences survive; the column
     /// statistics at this point hold exactly the group keys. In the rows of a grouping set without a key the
     /// key holds a default value or NULL, so two keys are then not equal on every row.
-    if (!aggregating_step.isGroupingSets())
+    if (grouping_sets.empty())
     {
         aggregation_statistics.equivalences = keepEquivalencesBetween(input_statistics.equivalences,
             [&](const String & column_name) { return aggregation_statistics.column_statistics.contains(column_name); });

@@ -17,7 +17,6 @@
 #include <cstdlib>
 #include <bit>
 #include <utility>
-#include <boost/algorithm/string/replace.hpp>
 
 #include <base/simd.h>
 
@@ -2686,21 +2685,27 @@ void readTSVFieldCRLF(String & s, ReadBuffer & buf)
     readEscapedStringIntoImpl<String, false, true>(s, buf);
 }
 
-String escapeDotInJSONKey(const String & key)
+void escapeDotInJSONKey(String & out, std::string_view key)
 {
     /// `.` -> `%2E` and `%` -> `%25`, so the result has no dots and decodes back to the same key.
-    String result;
-    result.reserve(key.size());
-    for (char c : key)
+    const char * pos = key.data();
+    const char * const end = key.data() + key.size();
+    while (true)
     {
-        if (c == '.')
-            result += "%2E";
-        else if (c == '%')
-            result += "%25";
-        else
-            result += c;
+        const char * special = find_first_symbols<'.', '%'>(pos, end);
+        out.append(pos, special);
+        if (special == end)
+            break;
+        out.append(*special == '.' ? "%2E" : "%25");
+        pos = special + 1;
     }
-    return result;
+}
+
+String escapeDotInJSONKey(const String & key)
+{
+    String res;
+    escapeDotInJSONKey(res, key);
+    return res;
 }
 
 String unescapeDotInJSONKey(const String & key)
