@@ -47,8 +47,7 @@ std::vector<std::pair<UInt64, UInt64>> runFullJoinWithStarvedTotals(
     Settings settings;
     auto table_join = std::make_shared<TableJoin>(settings, JoinAnalyzeMode::None, nullptr, nullptr);
     table_join->setJoinOperator(JoinOperator(JoinKind::Full, JoinStrictness::All));
-    table_join->addDisjunct();
-    table_join->getClauses().back().addKey("lk", "rk", /*null_safe_comparison=*/false);
+    table_join->getClauses().emplace_back().addKey("lk", "rk", /*null_safe_comparison=*/false);
     table_join->setInputColumns(left_header->getNamesAndTypesList(), right_header->getNamesAndTypesList());
     /// `rk` is a required right key, so the join emits it and the result can be compared per row.
     table_join->setUsedColumns({"lk", "rk"});

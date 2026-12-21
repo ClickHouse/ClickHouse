@@ -48,8 +48,7 @@ std::shared_ptr<TableJoin> makeTableJoin()
     Settings settings;
     auto table_join = std::make_shared<TableJoin>(settings, JoinAnalyzeMode::None, nullptr, nullptr);
     table_join->setJoinOperator(JoinOperator(JoinKind::Inner, JoinStrictness::All));
-    table_join->addDisjunct();
-    table_join->getClauses().back().addKey("lk", "rk", /*null_safe_comparison=*/false);
+    table_join->getClauses().emplace_back().addKey("lk", "rk", /*null_safe_comparison=*/false);
     table_join->setInputColumns(left_header->getNamesAndTypesList(), right_header->getNamesAndTypesList());
     table_join->setUsedColumns({"lk", "rk"});
     return table_join;

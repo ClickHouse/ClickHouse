@@ -187,11 +187,7 @@ static std::shared_ptr<DirectKeyValueJoin> tryDirectJoin(const std::shared_ptr<T
     /// Verify the right join key type matches the storage primary key type.
     ///
     /// `tryDirectJoin` chooses `DirectKeyValueJoin` based on the right key NAME matching the
-    /// storage's primary key name. The legacy `JOIN ... USING` planner path
-    /// (`buildQueryPlanForJoinNodeLegacy`) inserts a "Cast JOIN USING columns" plan step
-    /// that casts the right side to the join's common supertype while preserving the column
-    /// name. The name match then succeeds even though the type changed, and we would pass a
-    /// supertype-cast key to `IKeyValueEntity::getByKeys`, which checks the type against
+    /// storage's primary key name. `IKeyValueEntity::getByKeys` checks the type of the key against
     /// the storage's primary key and throws `LOGICAL_ERROR` "Primary key type mismatch" on
     /// mismatch. Decline `DirectKeyValueJoin` here so `chooseJoinAlgorithm` falls back to
     /// `HashJoin`, which handles the type conversion correctly.

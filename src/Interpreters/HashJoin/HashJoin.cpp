@@ -1080,7 +1080,7 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
     if (Int64 unset = 0; !memory_usage_before_adding_blocks.load(std::memory_order_relaxed))
         memory_usage_before_adding_blocks.compare_exchange_strong(unset, JoinCommon::getCurrentQueryMemoryUsage(), std::memory_order_relaxed);
 
-    const auto & right_key_names = table_join->getAllNames(JoinTableSide::Right);
+    const auto right_key_names = table_join->getAllRightKeyNames();
     ColumnPtrMap all_key_columns(right_key_names.size());
     for (const auto & column_name : right_key_names)
     {

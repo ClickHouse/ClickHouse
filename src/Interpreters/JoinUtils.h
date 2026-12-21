@@ -248,7 +248,7 @@ public:
 
     NotJoinedBlocks(std::unique_ptr<RightColumnsFiller> filler_,
               const Block & result_sample_block_,
-              size_t left_columns_count,
+              size_t left_columns_count_,
               const JoinRightColumnLabels & right_column_labels = {});
 
     Block nextImpl() override;
@@ -268,8 +268,8 @@ private:
     /// Output of join
     Block result_sample_block;
 
-    /// Indices of columns in result_sample_block that should be generated
-    std::vector<size_t> column_indices_left;
+    /// The first columns of `result_sample_block` are the left columns. They get default values.
+    size_t left_columns_count;
     /// Indices of columns that come from the right-side table: right_pos -> result_pos
     std::unordered_map<size_t, size_t> column_indices_right;
 

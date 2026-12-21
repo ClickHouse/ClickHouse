@@ -73,46 +73,12 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
-    extern const int NOT_IMPLEMENTED;
     extern const int NOT_FOUND_COLUMN_IN_BLOCK;
 }
 
 namespace
 {
 
-struct BothSidesTag {};
-struct LeftSideTag {};
-struct RightSideTag {};
-
-template <typename SideTag = BothSidesTag, typename OnExpr, typename Func>
-bool forAllKeys(OnExpr & expressions, Func callback)
-{
-    static_assert(std::is_same_v<SideTag, BothSidesTag> ||
-                  std::is_same_v<SideTag, LeftSideTag> ||
-                  std::is_same_v<SideTag, RightSideTag>);
-
-    for (auto & expr : expressions)
-    {
-        if constexpr (std::is_same_v<SideTag, BothSidesTag>)
-            chassert(expr.key_names_left.size() == expr.key_names_right.size());
-
-        size_t sz = !std::is_same_v<SideTag, RightSideTag> ? expr.key_names_left.size() : expr.key_names_right.size();
-        for (size_t i = 0; i < sz; ++i)
-        {
-            bool cont = false;
-            if constexpr (std::is_same_v<SideTag, BothSidesTag>)
-                cont = callback(expr.key_names_left[i], expr.key_names_right[i]);
-            if constexpr (std::is_same_v<SideTag, LeftSideTag>)
-                cont = callback(expr.key_names_left[i]);
-            if constexpr (std::is_same_v<SideTag, RightSideTag>)
-                cont = callback(expr.key_names_right[i]);
-
-            if (!cont)
-                return false;
-        }
-    }
-    return true;
-}
 
 }
 
@@ -280,14 +246,6 @@ void TableJoin::setJoinOperator(const JoinOperator & join_operator)
     shared_runtime_filter_descriptors = join_operator.shared_runtime_filter_descriptors;
 }
 
-void TableJoin::addDisjunct()
-{
-    clauses.emplace_back();
-
-    if (getStorageJoin() && clauses.size() > 1)
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "StorageJoin with ORs is not supported");
-}
-
 void TableJoin::setInputColumns(NamesAndTypesList left_output_columns, NamesAndTypesList right_output_columns)
 {
     columns_from_left_table = std::move(left_output_columns);
@@ -304,14 +262,16 @@ const NamesAndTypesList & TableJoin::getOutputColumns(JoinTableSide side) const
 NameSet TableJoin::requiredRightKeys(const JoinRightColumnLabels & right_column_labels) const
 {
     NameSet required;
-    forAllKeys<RightSideTag>(clauses, [&](const auto & name)
+    for (const auto & clause : clauses)
     {
-        auto rename = right_column_labels.get(name);
-        for (const auto & column : columns_added_by_join)
-            if (rename == column.name)
-                required.insert(name);
-        return true;
-    });
+        for (const auto & name : clause.key_names_right)
+        {
+            auto rename = right_column_labels.get(name);
+            for (const auto & column : columns_added_by_join)
+                if (rename == column.name)
+                    required.insert(name);
+        }
+    }
     return required;
 }
 
@@ -323,10 +283,16 @@ Block TableJoin::getRequiredRightKeys(
     if (required_keys.empty())
         return required_right_keys;
 
-    forAllKeys(clauses, [&](const auto & left_key_name, const auto & right_key_name)
+    for (const auto & clause : clauses)
     {
-        if (required_keys.contains(right_key_name) && !required_right_keys.has(right_key_name))
+        chassert(clause.key_names_left.size() == clause.key_names_right.size());
+        for (size_t i = 0; i < clause.key_names_right.size(); ++i)
         {
+            const auto & left_key_name = clause.key_names_left[i];
+            const auto & right_key_name = clause.key_names_right[i];
+            if (!required_keys.contains(right_key_name) || required_right_keys.has(right_key_name))
+                continue;
+
             auto right_key = right_table_keys.getByName(right_key_name);
 
             /// A promoted key must be Nullable so an unmatched-left row fills NULL rather than the
@@ -348,8 +314,7 @@ Block TableJoin::getRequiredRightKeys(
             required_right_keys.insert(right_key);
             keys_sources.push_back(left_key_name);
         }
-        return true;
-    });
+    }
     return required_right_keys;
 }
 
@@ -429,14 +394,11 @@ void TableJoin::setStorageJoin(std::shared_ptr<StorageJoin> storage)
     right_storage_join = storage;
 }
 
-Names TableJoin::getAllNames(JoinTableSide side) const
+Names TableJoin::getAllRightKeyNames() const
 {
     Names res;
-    auto func = [&res](const auto & name) { res.emplace_back(name); return true; };
-    if (side == JoinTableSide::Left)
-        forAllKeys<LeftSideTag>(clauses, func);
-    else
-        forAllKeys<RightSideTag>(clauses, func);
+    for (const auto & clause : clauses)
+        res.insert(res.end(), clause.key_names_right.begin(), clause.key_names_right.end());
     return res;
 }
 

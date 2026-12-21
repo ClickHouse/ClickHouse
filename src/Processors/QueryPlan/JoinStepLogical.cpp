@@ -1230,8 +1230,8 @@ static bool addJoinPredicatesToTableJoin(VectorWithMemoryTracking<JoinActionRef>
         keys.push_back({std::move(lhs), std::move(rhs), null_safe_comparison, null_safe_nullable});
     }
 
-    /// Keep the tuple for `StorageJoin` and key-value storages: `TableJoin` rejects their null-safe keys,
-    /// and a split key would probe the prebuilt table with a derived key.
+    /// Keep the tuple for `StorageJoin` and key-value storages: a split key would probe the prebuilt table
+    /// with a derived key.
     const bool split_null_safe_keys = !planning_context.is_storage_join && shouldSplitNullSafeKeys(keys);
     for (auto & [lhs, rhs, null_safe_comparison, null_safe_nullable] : keys)
     {

@@ -41,7 +41,7 @@ public:
     struct JoinOnClause
     {
         Names key_names_left;
-        Names key_names_right; /// Duplicating right key names are qualified
+        Names key_names_right; /// For a join with a `Join` table: the names of the columns of the table.
 
         /** JOIN ON a1 == a2 AND b1 <=> b2 AND c1 == c2 AND d1 <=> d2
           * key_names_left:  [a1, b1, c1, d1]
@@ -185,8 +185,6 @@ private:
     void assertHasOneOnExpr() const;
 
 public:
-    TableJoin() = default;
-
     TableJoin(const Settings & settings, JoinAnalyzeMode analyze_mode_, VolumePtr tmp_volume_, TemporaryDataOnDiskScopePtr tmp_data_);
     TableJoin(const JoinSettings & settings, bool join_use_nulls_, VolumePtr tmp_volume_, TemporaryDataOnDiskScopePtr tmp_data_);
 
@@ -304,9 +302,8 @@ public:
     const std::shared_ptr<ExpressionActions> & getMixedJoinExpression() const { return mixed_join_expression; }
     std::shared_ptr<ExpressionActions> & getMixedJoinExpression() { return mixed_join_expression; }
 
-    Names getAllNames(JoinTableSide side) const;
-
-    void addDisjunct();
+    /// The right keys of all clauses, in order.
+    Names getAllRightKeyNames() const;
 
     /// The right keys that the join returns. `right_column_labels` gives the names of the keys in the result.
     NameSet requiredRightKeys(const JoinRightColumnLabels & right_column_labels = {}) const;
@@ -335,7 +332,7 @@ public:
     void setUsedColumns(const Names & column_names);
     const NamesAndTypesList & getOutputColumns(JoinTableSide side) const;
 
-    /// StorageJoin overrides key names (cause of different names qualification)
+    /// `StorageJoin` sets the right keys to the names of its key columns, and the left keys to the order of its keys.
     void setRightKeys(const Names & keys) { getOnlyClause().key_names_right = keys; }
     void setLeftKeys(const Names & keys) { getOnlyClause().key_names_left = keys; }
 
