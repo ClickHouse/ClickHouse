@@ -150,11 +150,15 @@ public:
 
     bool tryStopQuery()
     {
-        const bool stop = query_interrupt_handler.tryStop();
         /// During a `/watch` the first Ctrl+C ends the watch, not the client, and the second exits.
+        /// The latch is set before the counter is decremented, so a statement that arms its counter meanwhile sees it.
         if (watch_in_progress)
-            return watch_interrupted.exchange(true);
-        return stop;
+        {
+            const bool interrupted_before = watch_interrupted.exchange(true);
+            query_interrupt_handler.tryStop();
+            return interrupted_before;
+        }
+        return query_interrupt_handler.tryStop();
     }
     void stopQuery() { query_interrupt_handler.stop(); }
 

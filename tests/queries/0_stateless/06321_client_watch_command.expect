@@ -76,6 +76,7 @@ expect ":) "
 # Ctrl+C in the wait between runs ends the watch, not the client: no query runs then, so nothing is cancelled.
 send -- "/watch 10 SELECT 'wait' || 'path'\r"
 expect "waitpath"
+expect "row in set"
 after 1000
 send -- "\003"
 expect {
@@ -112,6 +113,13 @@ expect "Syntax error"
 send -- "\003"
 expect ":) "
 
+# Nor does a server error.
+send -- "/watch 0.2 SELECT throwIf(1)\r"
+expect "Received exception from server"
+expect "Received exception from server"
+send -- "\003"
+expect ":) "
+
 send -- "exit\r"
 expect eof
 
@@ -121,6 +129,34 @@ expect "prelude"
 expect ":) "
 send -- "/watch 0.2\r"
 expect "There is no query"
+expect ":) "
+send -- "exit\r"
+expect eof
+
+# In `clickhouse-local`, a file read with `\i` does not replace the query that a query-less `/watch` reruns.
+set sql_file $CLICKHOUSE_TMP/$basename.sql
+set fh [open $sql_file w]
+puts $fh "SELECT 'from' || 'file'"
+close $fh
+
+spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --disable_suggestion --history_file=$history_file --highlight 0 --progress no --output-format-pretty-color 0"
+expect ":) "
+send -- "SELECT 'first' || 'one'\r"
+expect "firstone"
+expect ":) "
+send -- "\\i $sql_file\r"
+expect "fromfile"
+expect ":) "
+send -- "/watch 0.2\r"
+expect {
+    "fromfile" { exit 1 }
+    "firstone" {}
+}
+expect {
+    "fromfile" { exit 1 }
+    "firstone" {}
+}
+send -- "\003"
 expect ":) "
 send -- "exit\r"
 expect eof
