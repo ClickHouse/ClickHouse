@@ -121,8 +121,9 @@ public:
         ASTs & args, const String & structure_, const String & format_, ContextPtr context, bool with_structure) override;
 
 protected:
-    const Paths & getPathsImpl() const override TSA_REQUIRES_SHARED(paths_mutex) { return paths; }
-    void setPathsImpl(const Paths & paths_) override TSA_REQUIRES(paths_mutex) { paths = paths_; }
+    [[nodiscard]] const Paths & getPathsUnlocked() const override { return paths; }
+    Paths & getMutablePathsUnlocked() override { return paths; }
+    void setPathsUnlocked(const Paths & paths_) override { paths = paths_; }
 
 private:
     void initializeFromParsedArguments(const SFTPStorageParsedArguments & parsed_arguments);
@@ -132,7 +133,7 @@ private:
     /// `sftp://[user@]host[:port]`, without the password and the path.
     String endpoint;
     Path path;
-    Paths paths TSA_GUARDED_BY(paths_mutex);
+    Paths paths;
 
     String host;
     UInt16 port = 22;
