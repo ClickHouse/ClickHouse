@@ -32,6 +32,11 @@ namespace ServerSetting
     extern const ServerSettingsString default_session_user;
 }
 
+void AuthMiddleware::requestCloseSession()
+{
+    session_close = true;
+}
+
 void AuthMiddleware::sendingHeaders(grpc::ServerContext & context) const
 {
     if (!token.empty())
