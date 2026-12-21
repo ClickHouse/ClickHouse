@@ -385,9 +385,11 @@ public:
     ///        c * d       e
     ///            \      /
     ///            c * d - e
+    /// `folded_inputs`, when given, receives for each INPUT of the result the mapped node of `new_inputs` that it reads.
     static ActionsDAG foldActionsByProjection(
         const UnorderedMapWithMemoryTracking<const Node *, const Node *> & new_inputs,
-        const NodeRawConstPtrs & required_outputs);
+        const NodeRawConstPtrs & required_outputs,
+        UnorderedMapWithMemoryTracking<const Node *, const Node *> * folded_inputs = nullptr);
 
     [[nodiscard]] bool hasCorrelatedColumns() const noexcept;
     [[nodiscard]] bool hasArrayJoin() const noexcept;

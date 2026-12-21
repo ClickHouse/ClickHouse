@@ -214,6 +214,8 @@ public:
     JoinExpressionActions();
     /// One input per header column, the left header first. Each input reads the column at its position.
     JoinExpressionActions(const Block & left_header, const Block & right_header);
+    /// `input_slots` has exactly the inputs of `actions_dag`.
+    JoinExpressionActions(ActionsDAG && actions_dag, InputSlots input_slots);
     /// For a DAG that comes without slots: the side of an input is the header that has its name.
     /// The n-th input of a name on a side reads the n-th column of that name.
     JoinExpressionActions(const Block & left_header, const Block & right_header, ActionsDAG && actions_dag);

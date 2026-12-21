@@ -2323,7 +2323,10 @@ ColumnsWithTypeAndName ActionsDAG::evaluatePartialResult(
     return result_columns;
 }
 
-ActionsDAG ActionsDAG::foldActionsByProjection(const UnorderedMapWithMemoryTracking<const Node *, const Node *> & new_inputs, const NodeRawConstPtrs & required_outputs)
+ActionsDAG ActionsDAG::foldActionsByProjection(
+    const UnorderedMapWithMemoryTracking<const Node *, const Node *> & new_inputs,
+    const NodeRawConstPtrs & required_outputs,
+    UnorderedMapWithMemoryTracking<const Node *, const Node *> * folded_inputs)
 {
     ActionsDAG dag;
     UnorderedMapWithMemoryTracking<const Node *, const Node *> inputs_mapping;
@@ -2372,6 +2375,8 @@ ActionsDAG ActionsDAG::foldActionsByProjection(const UnorderedMapWithMemoryTrack
                             /// query, causing a match with a projection column that has different
                             /// LowCardinality wrapping.
                             mapped_input = &dag.addInput(input_name, rename->result_type);
+                            if (folded_inputs)
+                                folded_inputs->emplace(mapped_input, rename);
                             if (should_rename)
                                 mapped_input = &dag.addAlias(*mapped_input, new_input->result_name);
                         }

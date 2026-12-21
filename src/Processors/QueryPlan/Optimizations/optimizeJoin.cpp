@@ -1402,6 +1402,9 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
     StackWithMemoryTracking<QueryPlan::Node *> node_stack;
     auto & input_nodes = query_graph_builder.inputs;
 
+    /// For each join built here: the position in its header of each node of `current_input_nodes` that it returns.
+    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t>> rebuilt_output_positions;
+
     if (!query_graph_builder.context)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "QueryGraphBuilder context is not set");
 
@@ -1534,9 +1537,6 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             auto left_header_ptr = left_child_node->step->getOutputHeader();
             auto right_header_ptr = right_child_node->step->getOutputHeader();
 
-            const auto & left_header = *left_header_ptr;
-            const auto & right_header = *right_header_ptr;
-
             ActionsDAG::NodeRawConstPtrs required_output_nodes;
 
             /// input pos -> new input node
@@ -1559,8 +1559,26 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
                 }
             }
 
+            /// A relation reads the columns of its header at the slots of the graph inputs.
+            /// A join built here returns the nodes at the positions that it recorded.
+            const std::array child_nodes{left_child_node, right_child_node};
+            const auto get_child_slot = [&](size_t rel_idx, const ActionsDAG::Node * input_node) -> JoinInputSlot
+            {
+                const size_t side = left_rels.test(rel_idx) ? 0 : 1;
+                auto rebuilt_it = rebuilt_output_positions.find(child_nodes[side]);
+                if (rebuilt_it == rebuilt_output_positions.end())
+                    return {side, global_expression_actions.getInputSlot(input_node).position};
+
+                auto position_it = rebuilt_it->second.find(input_node);
+                if (position_it == rebuilt_it->second.end())
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "Column {} is not returned by the {} input of a reordered join", input_node->result_name, side == 0 ? "left" : "right");
+                return {side, position_it->second};
+            };
+
             auto joined_mask = entry->relations;
             ActionsDAG::NodeMapping current_inputs;
+            JoinExpressionActions::InputSlots current_input_slots;
             for (size_t input_pos = 0; input_pos < current_input_nodes.size(); ++input_pos)
             {
                 auto [rel_idx, input_node] = current_input_nodes[input_pos];
@@ -1568,6 +1586,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
                     continue;
 
                 current_inputs[input_node] = input_node;
+                current_input_slots[input_node] = get_child_slot(rel_idx, input_node);
 
                 const auto * out_node = input_node;
                 if (auto it2 = current_step_type_changes.find(input_pos); it2 != current_step_type_changes.end())
@@ -1587,8 +1606,14 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
                     required_output_nodes.push_back(output_node);
             }
 
-            JoinExpressionActions current_expression_actions(left_header, right_header,
-                ActionsDAG::foldActionsByProjection(current_inputs, required_output_nodes));
+            /// Each input of the folded DAG reads one of `current_inputs`, so it gets the slot of that node.
+            ActionsDAG::NodeMapping folded_inputs;
+            auto folded_dag = ActionsDAG::foldActionsByProjection(current_inputs, required_output_nodes, &folded_inputs);
+            JoinExpressionActions::InputSlots folded_input_slots;
+            for (const auto & [folded_input, current_input] : folded_inputs)
+                folded_input_slots.emplace(folded_input, current_input_slots.at(current_input));
+
+            JoinExpressionActions current_expression_actions(std::move(folded_dag), std::move(folded_input_slots));
 
             auto current_dag = current_expression_actions.getActionsDAG();
             auto & dag_outputs = current_dag->getOutputs();
@@ -1614,6 +1639,8 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             {
                 current_input_nodes.at(input_pos).second = new_input;
             }
+
+            UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> output_positions;
 
             const ActionsDAG::Node * first_dropped_node = nullptr;
             size_t first_dropped_node_pos = 0;
@@ -1641,6 +1668,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
                 auto mapped_it = join_expression_map.find(input_node);
                 if (mapped_it == join_expression_map.end())
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Column '{}' not found in join expression map", input_node->result_name);
+                output_positions.emplace(input_node, dag_outputs.size());
                 dag_outputs.push_back(mapped_it->second);
             }
             auto actions_after_join = dag_outputs;
@@ -1674,6 +1702,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
             {
                 if (!first_dropped_node)
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "No columns returned from join: {}", current_dag->dumpDAG());
+                output_positions.emplace(first_dropped_node, dag_outputs.size());
                 dag_outputs.push_back(first_dropped_node);
                 current_input_nodes.at(first_dropped_node_pos).second = first_dropped_node;
             }
@@ -1715,6 +1744,7 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
                 estimate_assumes_unique_key);
 
             auto & new_node = nodes.emplace_back();
+            rebuilt_output_positions.emplace(&new_node, std::move(output_positions));
 
             auto join_cache_keys = query_graph_builder.context->statistics_context
                 .deriveCacheKeysForNewJoin(left_child_node, right_child_node, new_node, *join_step);

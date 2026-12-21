@@ -197,6 +197,12 @@ JoinExpressionActions::JoinExpressionActions(const Block & left_header, const Bl
     data = std::make_shared<Data>(std::move(actions_dag), std::move(input_slots));
 }
 
+JoinExpressionActions::JoinExpressionActions(ActionsDAG && actions_dag_, InputSlots input_slots)
+    : data(std::make_shared<Data>(std::move(actions_dag_), InputSlots{}))
+{
+    rebindInputs(std::move(input_slots));
+}
+
 JoinExpressionActions::JoinExpressionActions(const Block & left_header, const Block & right_header, ActionsDAG && actions_dag_)
 {
     const auto & input_nodes = actions_dag_.getInputs();
