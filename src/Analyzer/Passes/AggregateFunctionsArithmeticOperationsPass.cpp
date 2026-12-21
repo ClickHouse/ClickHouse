@@ -152,20 +152,30 @@ bool canMoveOutOfAggregateFunction(std::string_view lower_aggregate_function_nam
     return true;
 }
 
-/// Whether `node`, or an operation below it that `canMoveOutOfAggregateFunction` moves out of `avg` after `node`, is `plus`,
-/// `minus` or `multiply` with an integer constant wider than 64 bits.
-bool hasWideIntegerConstantToMoveOutOfAvg(const FunctionNode & node)
+/// Whether `sum` or `avg` must keep `node` inside because of `node` itself or of an operation below it that
+/// `canMoveOutOfAggregateFunction` moves out after `node`.
+bool mustStayInsideSumOrAvg(std::string_view lower_aggregate_function_name, const FunctionNode & node)
 {
     const auto & function_name = node.getFunctionName();
     const auto & arguments = node.getArguments().getNodes();
     const auto * right_constant_node = arguments[1]->as<ConstantNode>();
     const auto * constant_node = right_constant_node ? right_constant_node : arguments[0]->as<ConstantNode>();
-    if (function_name != "divide" && function_name != "divideExact" && isWideInteger(constant_node->getResultType()))
+    const auto & moved_argument = arguments[right_constant_node ? 0 : 1];
+
+    /// `sum` and `avg` of a float add up floats, but `sum(x)` and `avg(x)` add up an integer `x` in an integer type,
+    /// which can overflow: `sum(x / 1e10)` or `sum(x * 0.5)` for large `UInt64` values.
+    if (isFloat(removeNullable(removeLowCardinality(node.getResultType())))
+        && isInteger(removeNullable(removeLowCardinality(moved_argument->getResultType()))))
         return true;
 
-    const auto * moved_function_node = arguments[right_constant_node ? 0 : 1]->as<FunctionNode>();
-    return moved_function_node && canMoveOutOfAggregateFunction("avg", *moved_function_node)
-        && hasWideIntegerConstantToMoveOutOfAvg(*moved_function_node);
+    /// `avg` returns `Float64`, and only a division has a result for a `Float64` and an integer wider than 64 bits.
+    if (lower_aggregate_function_name == "avg" && function_name != "divide" && function_name != "divideExact"
+        && isWideInteger(constant_node->getResultType()))
+        return true;
+
+    const auto * moved_function_node = moved_argument->as<FunctionNode>();
+    return moved_function_node && canMoveOutOfAggregateFunction(lower_aggregate_function_name, *moved_function_node)
+        && mustStayInsideSumOrAvg(lower_aggregate_function_name, *moved_function_node);
 }
 
 /** Rewrites:   sum([multiply|divide]) -> [multiply|divide](sum)
@@ -208,17 +218,10 @@ public:
         const auto * left_argument_constant_node = arithmetic_function_arguments_nodes[0]->as<ConstantNode>();
         const auto * right_argument_constant_node = arithmetic_function_arguments_nodes[1]->as<ConstantNode>();
 
-        /// `sum` and `avg` of a float add up floats, but `sum(x)` and `avg(x)` add up an integer `x` in an integer type,
-        /// which can overflow: `sum(x / 1e10)` or `sum(x * 0.5)` for large `UInt64` values.
-        const auto & moved_argument = arithmetic_function_arguments_nodes[right_argument_constant_node ? 0 : 1];
+        /// The operations that would be moved out before one that must stay inside stay inside too,
+        /// so the aggregate function keeps the whole expression.
         if ((lower_aggregate_function_name == "sum" || lower_aggregate_function_name == "avg")
-            && isFloat(removeNullable(removeLowCardinality(arithmetic_function_node_typed->getResultType())))
-            && isInteger(removeNullable(removeLowCardinality(moved_argument->getResultType()))))
-            return;
-
-        /// `avg` returns `Float64`, and only a division has a result for a `Float64` and an integer wider than 64 bits.
-        /// The operations that would be moved out before such one stay inside too, so `avg` keeps the whole expression.
-        if (lower_aggregate_function_name == "avg" && hasWideIntegerConstantToMoveOutOfAvg(*arithmetic_function_node_typed))
+            && mustStayInsideSumOrAvg(lower_aggregate_function_name, *arithmetic_function_node_typed))
             return;
 
         /** Need reverse max <-> min for:
