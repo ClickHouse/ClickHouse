@@ -666,15 +666,11 @@ public:
         }
 
         writeNumber2(dest + 1, offset / 3600);
+        constexpr size_t minute_position = with_colon ? 4 : 3;
         if constexpr (with_colon)
-        {
             dest[3] = ':';
-            writeNumber2(dest + 4, offset % 3600 / 60);
-            return 6;
-        }
-
-        writeNumber2(dest + 3, offset % 3600 / 60);
-        return 5;
+        writeNumber2(dest + minute_position, offset % 3600 / 60);
+        return minute_position + 2;
     }
 
     size_t mysqlTimezoneOffset(char * dest, Time source, UInt64 fractional_second, UInt32 scale, const DateLUTImpl & timezone)
@@ -1945,6 +1941,14 @@ public:
         };
 
         size_t reserve_size = 0;
+        auto add_timezone_id_instruction = [&]()
+        {
+            Instruction<T> instruction;
+            instruction.setJodaFunc(&Instruction<T>::jodaTimezoneId);
+            instructions.push_back(std::move(instruction));
+            reserve_size += MAX_JODA_TIMEZONE_NAME_LENGTH;
+        };
+
         Pos pos = format.data();
         Pos end = format.data() + format.size();
         while (pos < end)
@@ -2156,31 +2160,23 @@ public:
                         if (repetitions <= 3)
                             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Short name time zone is not yet supported");
 
-                        Instruction<T> instruction;
-                        instruction.setJodaFunc(&Instruction<T>::jodaTimezoneId);
-                        instructions.push_back(std::move(instruction));
-                        reserve_size += MAX_JODA_TIMEZONE_NAME_LENGTH; /// we'll throw at runtime if the time zone is longer than that
+                        add_timezone_id_instruction();
                         break;
                     }
                     case 'Z':
                     {
-                        Instruction<T> instruction;
                         if (repetitions >= 3)
                         {
-                            instruction.setJodaFunc(&Instruction<T>::jodaTimezoneId);
-                            reserve_size += MAX_JODA_TIMEZONE_NAME_LENGTH;
+                            add_timezone_id_instruction();
+                            break;
                         }
-                        else if (repetitions == 2)
-                        {
-                            instruction.setJodaFunc(&Instruction<T>::template writeTimezoneOffset<true>);
-                            reserve_size += 6;
-                        }
-                        else
-                        {
-                            instruction.setJodaFunc(&Instruction<T>::template writeTimezoneOffset<false>);
-                            reserve_size += 5;
-                        }
+
+                        Instruction<T> instruction;
+                        instruction.setJodaFunc(repetitions == 2
+                            ? &Instruction<T>::template writeTimezoneOffset<true>
+                            : &Instruction<T>::template writeTimezoneOffset<false>);
                         instructions.push_back(std::move(instruction));
+                        reserve_size += repetitions == 2 ? 6 : 5;
                         break;
                     }
                     default:
