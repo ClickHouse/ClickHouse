@@ -489,7 +489,10 @@ public:
         for (auto * child : node->children)
             for (const auto & read : collectReadsToDistribute(child->children.front()))
                 if (!tables.insert(read.storage_id).second)
+                {
+                    shipSortingIntoBranches(node);
                     return;
+                }
 
         auto & union_node = nodes.emplace_back();
         union_node.step = std::move(node->step);
@@ -537,6 +540,88 @@ public:
 
         node->step = std::make_unique<ParallelReplicasSplitStep>(join_node.step->getOutputHeader());
         node->children = {&join_node};
+    }
+
+    /// The branches of `union_node` are distributed separately, so a sort above the union would stay on the initiator,
+    /// and the replicas would read their whole share instead of reading in order. Ship the sort, with its limit, in
+    /// every branch, as for a single fragment. A sort that cannot be shipped this way keeps the union on the initiator,
+    /// where its reads can still be in order.
+    void shipSortingIntoBranches(QueryPlan::Node * union_node)
+    {
+        /// The ancestors of the union, from its parent up: a sort above expressions and filters.
+        QueryPlan::Node * sorting_node = nullptr;
+        for (size_t i = stack.size() - 1; i > 0; --i)
+        {
+            auto * ancestor = stack[i - 1].node;
+            if (typeid_cast<const SortingStep *>(ancestor->step.get()))
+            {
+                sorting_node = ancestor;
+                break;
+            }
+            if (!typeid_cast<const ExpressionStep *>(ancestor->step.get()) && !typeid_cast<const FilterStep *>(ancestor->step.get()))
+                return;
+        }
+        if (!sorting_node)
+            return;
+
+        const auto & sorting_step = typeid_cast<const SortingStep &>(*sorting_node->step);
+        const bool can_ship = sorting_node->children.front() == union_node && sortingCanBeShipped(sorting_step)
+            && subtreeIsShippable(sorting_node);
+        if (!can_ship)
+        {
+            for (auto *& child : union_node->children)
+                child = child->children.front();
+            return;
+        }
+
+        for (auto *& child : union_node->children)
+            child = shipSorting(child, sorting_step);
+
+        sorting_node->step = makeMergingSortedStep(union_node->step->getOutputHeader(), sorting_step);
+    }
+
+    /// Put a copy of `sorting_step` with its limit into the fragment of `split_node`, so that each replica returns
+    /// one sorted stream. Returns the new split marker above it.
+    QueryPlan::Node * shipSorting(QueryPlan::Node * split_node, const SortingStep & sorting_step)
+    {
+        const UInt64 limit = sorting_step.getLimit();
+
+        /// Per-replica sort. Still a full sort here: read-in-order runs later, separately on each side.
+        auto & partial_sorting_node = nodes.emplace_back();
+        partial_sorting_node.step = sorting_step.clone();
+        partial_sorting_node.step->updateInputHeader(split_node->children.front()->step->getOutputHeader());
+        partial_sorting_node.step->setStepDescription("partial");
+        partial_sorting_node.children = {split_node->children.front()};
+
+        QueryPlan::Node * fragment_root = &partial_sorting_node;
+
+        /// The top-N is restated as a step: the sort's own limit is not applied to an in-order read with one stream.
+        /// The offset is deliberately not shipped: it applies once, globally, above the merge. As a shard limit, it
+        /// lets `rows_before_limit_at_least` count the rows of the local replica, all of them with `exact_rows_before_limit`.
+        if (limit)
+        {
+            auto & limit_node = nodes.emplace_back();
+            auto limit_step = std::make_unique<LimitStep>(partial_sorting_node.step->getOutputHeader(), limit, 0, mustReadTillEnd());
+            limit_step->markAsShardLimit();
+            limit_node.step = std::move(limit_step);
+            limit_node.step->setStepDescription("local top-N");
+            limit_node.children = {&partial_sorting_node};
+            fragment_root = &limit_node;
+        }
+
+        auto & new_split_node = nodes.emplace_back();
+        new_split_node.step = std::make_unique<ParallelReplicasSplitStep>(fragment_root->step->getOutputHeader());
+        new_split_node.children = {fragment_root};
+        return &new_split_node;
+    }
+
+    /// Each replica returns one sorted stream, so the initiator only has to merge them.
+    QueryPlanStepPtr makeMergingSortedStep(const SharedHeader & input_header, const SortingStep & sorting_step) const
+    {
+        auto merging_sorted_step = std::make_unique<SortingStep>(
+            input_header, sorting_step.getSortDescription(), sorting_step.getSettings(), sorting_step.getLimit(), mustReadTillEnd());
+        merging_sorted_step->setStepDescription("merge sorted streams from replicas");
+        return merging_sorted_step;
     }
 
     /// A split marker passes `BuildRuntimeFilterStep` on the build side of a join so that it can be lifted
@@ -708,42 +793,9 @@ public:
         const auto * sorting_step = typeid_cast<const SortingStep *>(parent_step);
         if (sorting_step && sortingCanBeShipped(*sorting_step) && subtreeIsShippable(parent_node))
         {
-            const auto sort_description = sorting_step->getSortDescription();
-            const UInt64 limit = sorting_step->getLimit();
-            const bool read_till_end = mustReadTillEnd();
-
-            /// Per-replica sort. Still a full sort here: read-in-order runs later, separately on each side.
-            auto & partial_sorting_node = nodes.emplace_back();
-            partial_sorting_node.step = sorting_step->clone();
-            partial_sorting_node.step->setStepDescription("partial");
-            partial_sorting_node.children = {original_split_node->children.front()};
-
-            QueryPlan::Node * fragment_root = &partial_sorting_node;
-
-            /// The top-N is restated as a step: the sort's own limit is not applied to an in-order read with one stream.
-            /// The offset is deliberately not shipped: it applies once, globally, above the merge. As a shard limit, it
-            /// lets `rows_before_limit_at_least` count the rows of the local replica, all of them with `exact_rows_before_limit`.
-            if (limit)
-            {
-                auto & limit_node = nodes.emplace_back();
-                auto limit_step = std::make_unique<LimitStep>(partial_sorting_node.step->getOutputHeader(), limit, 0, read_till_end);
-                limit_step->markAsShardLimit();
-                limit_node.step = std::move(limit_step);
-                limit_node.step->setStepDescription("local top-N");
-                limit_node.children = {&partial_sorting_node};
-                fragment_root = &limit_node;
-            }
-
-            auto & new_split_node = nodes.emplace_back();
-            new_split_node.step = std::make_unique<ParallelReplicasSplitStep>(fragment_root->step->getOutputHeader());
-            new_split_node.children = {fragment_root};
-
-            /// Each replica returns one sorted stream, so the initiator only has to merge them.
-            auto merging_sorted_step = std::make_unique<SortingStep>(
-                new_split_node.step->getOutputHeader(), sort_description, sorting_step->getSettings(), limit, read_till_end);
-            merging_sorted_step->setStepDescription("merge sorted streams from replicas");
-            parent_node->step = std::move(merging_sorted_step);
-            parent_node->children = {&new_split_node};
+            auto * new_split_node = shipSorting(original_split_node, *sorting_step);
+            parent_node->step = makeMergingSortedStep(new_split_node->step->getOutputHeader(), *sorting_step);
+            parent_node->children = {new_split_node};
             return;
         }
 
