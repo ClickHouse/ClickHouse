@@ -4,8 +4,8 @@
 Pass --binary, --revision (the full Git SHA), --sha256 (executable digest)
 and a new --output directory. Add --optimizer to check mixed-sign keys,
 whole group counts and ordered LIMIT BY results under filter pushdown.
-Exit 0 means every check passed, 1 indicates a mismatch and 2 an
-incomplete run. Requires Python 3.11 or newer.
+Exit 0 allows changes of an unordered representative, 1 indicates a
+confirmed mismatch and 2 an incomplete run. Requires Python 3.11 or newer.
 """
 
 import argparse
@@ -231,18 +231,21 @@ def mixed_sign_filters(binary, output, mode, switch, writer):
                 f"SELECT {counts(kind)} FROM {expr}{condition(kind, keep, pushdown)}"
             )
     rows = execute(binary, output, batch)
-    if len(rows) != 6:
-        raise RuntimeError("Missing mixed-sign result")
+    if len(rows) != 6 or any(len(row) != 4 for row in rows):
+        raise RuntimeError("Malformed mixed-sign result")
     for op, start in zip(OPERATIONS[2:], (0, 3)):
         before, disabled, enabled = [
             tuple(map(int, row)) for row in rows[start : start + 3]
         ]
-        if before not in ((1, 0, 1, 0), (1, 1, 0, 0)):
-            status = "invalid_representative"
-        elif disabled != (before[1], before[1], 0, 0):
-            status = "invalid_control"
-        else:
-            status = "pass" if disabled == enabled else "fail"
+        # For DISTINCT the optimizer's weight is the result count.
+        status = optimizer_status(
+            op,
+            "+-",
+            "-",
+            (*before, before[0]),
+            (*disabled, disabled[0]),
+            (*enabled, enabled[0]),
+        )
         writer.writerow((mode, op, *before, *disabled, *enabled, status))
 
 
@@ -367,6 +370,19 @@ def report(path):
         )
 
 
+def qualification_exit(checks, mixed, optimizer=None):
+    diagnostics = (mixed,) if optimizer is None else (mixed, optimizer)
+    # A confirmed mismatch still fails if a different control was inconclusive.
+    if "fail" in checks or any("fail" in counts for counts in diagnostics):
+        return 1
+    if set(checks) != {"pass"} or any(
+        not counts or set(counts) - {"pass", "plan_difference"}
+        for counts in diagnostics
+    ):
+        return 2
+    return 0
+
+
 def run(args):
     binary = args.binary.resolve(strict=True)
     output = args.output.resolve()
@@ -419,7 +435,7 @@ def run(args):
             mixed_sign_filters(binary, output, mode, switch, mixed_writer)
 
     checks = report(output / "results.tsv")
-    diagnostics = report(output / "mixed.tsv")
+    mixed = report(output / "mixed.tsv")
     summary = {
         "version": version,
         "revision": git_hash,
@@ -429,7 +445,7 @@ def run(args):
         "unsupported": [] if default is not None else [REWRITE],
         "default_pushdown": int(pushdown),
         "checks": checks,
-        "mixed_sign_filters": diagnostics,
+        "mixed_sign_filters": mixed,
         "expressions": {
             kind: {
                 token: operand(kind, token)
@@ -442,12 +458,8 @@ def run(args):
         summary["optimizer"] = optimizer_checks(binary, output, profiles, int(pushdown))
         print("Optimizer", summary["optimizer"])
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    print(version, checks, diagnostics)
-    return int(
-        set(checks) != {"pass"}
-        or set(diagnostics) != {"pass"}
-        or (args.optimizer and set(summary["optimizer"]) != {"pass"})
-    )
+    print(version, checks, mixed)
+    return qualification_exit(checks, mixed, summary.get("optimizer"))
 
 
 if __name__ == "__main__":
