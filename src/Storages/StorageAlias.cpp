@@ -78,6 +78,12 @@ bool StorageAlias::isMergeTree() const
     return target && resolveLazyStandIn(target)->isMergeTree();
 }
 
+bool StorageAlias::producesMergeableState(const ContextPtr & query_context) const
+{
+    auto target = tryGetTargetTable();
+    return target && resolveLazyStandIn(target)->producesMergeableState(query_context);
+}
+
 StoragePtr StorageAlias::getTargetTable(std::optional<TargetAccess> access_check) const
 {
     /// Table-level access check only. Column-level checks resolve subcolumns against the target
@@ -250,6 +256,8 @@ public:
 
     String getName() const override { return "AliasSink"; }
 
+    void setCheckPreconditionsOnStart(bool value) override { check_preconditions_on_start = value; }
+
     void onStart() override
     {
         StoragePtr target = storage.getTargetTable();
@@ -289,6 +297,17 @@ public:
             /* async_insert */ async_insert);
 
         block_io = interpreter.execute();
+
+        /// The nested INSERT is written after the source table of the outer one, so its sinks check before any data flows.
+        if (check_preconditions_on_start)
+        {
+            for (const auto & processor : block_io.pipeline.getProcessors())
+            {
+                if (auto * sink = dynamic_cast<SinkToStorage *>(processor.get()))
+                    sink->setCheckPreconditionsOnStart(true);
+            }
+        }
+
         executor = std::make_unique<PushingPipelineExecutor>(block_io.pipeline);
         executor->start();
     }
@@ -348,6 +367,7 @@ private:
     StorageAlias & storage;
     Block non_materialized_header;
     bool async_insert;
+    bool check_preconditions_on_start = false;
     BlockIO block_io;
     std::unique_ptr<PushingPipelineExecutor> executor;
     /// Memoizes the deduplication data hashes across the sibling chunks of one source block, so a
@@ -614,7 +634,7 @@ QueryPipeline StorageAlias::updateLightweight(const MutationCommands & commands,
 {
     auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
     auto lock = target_storage->lockForShare(
-        local_context->getCurrentQueryId(),
+        local_context->getInitialQueryId(),
         local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
     auto pipeline = target_storage->updateLightweight(commands, local_context);
@@ -646,9 +666,9 @@ void StorageAlias::deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr local_
 
     /// The caller locks the alias, not the target. A lazy target is locked both as the catalog holds it and as loaded.
     const auto & settings = local_context->getSettingsRef();
-    auto lock = target_storage->lockForShare(local_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
+    auto lock = target_storage->lockForShare(local_context->getInitialQueryId(), settings[Setting::lock_acquire_timeout]);
     auto loaded_target = resolveStorageProxyLoading(target_storage);
-    auto loaded_lock = loaded_target->lockForShare(local_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
+    auto loaded_lock = loaded_target->lockForShare(local_context->getInitialQueryId(), settings[Setting::lock_acquire_timeout]);
 
     loaded_target->deleteByUniqueKey(query_ptr, local_context);
 }
