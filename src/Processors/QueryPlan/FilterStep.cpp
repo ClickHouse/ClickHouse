@@ -4,12 +4,10 @@
 #include <boost/functional/hash.hpp>
 
 #include <algorithm>
-#include <functional>
 #include <limits>
 #include <optional>
 #include <ranges>
 #include <stack>
-#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <DataTypes/DataTypeFactory.h>
@@ -690,32 +688,10 @@ static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters
     constexpr size_t max_single_atom_filters = 8;
     constexpr size_t max_atoms_per_filter = 16;
 
-    /// Filtering earlier rows can change both the block size and the representation of its columns.
-    static constexpr std::string_view BLOCK_DEPENDENT_FUNCTIONS[] =
-    {
-        "blockSize", "blockSerializedSize", "dumpColumnStructure", "isConstant",
-        "lowCardinalityKeys", "lowCardinalityIndices",
-    };
-    const std::function<bool(const IFunctionBase &)> unsafe_to_split = [](const IFunctionBase & function)
-    {
-        if (function.isStateful())
-            return true;
-
-        /// `isDeterministicInScopeOfQuery` would miss `isConstant`, which can observe a `ColumnConst` created by an earlier filter.
-        if (function.isDeterministic())
-            return false;
-
-        /// With an explicit seed, earlier rows advance the same random generator.
-        const auto name = function.getName();
-        return std::ranges::contains(BLOCK_DEPENDENT_FUNCTIONS, name)
-            || (name == "arrayShuffle" && function.getArgumentTypes().size() == 2)
-            || (name == "arrayPartialShuffle" && function.getArgumentTypes().size() == 3);
-    };
-    if (std::ranges::any_of(dag.getNodes(), [&](const ActionsDAG::Node & node)
-    {
-        return (node.type == ActionsDAG::ActionType::FUNCTION && unsafe_to_split(*node.function_base))
-            || ActionsDAG::hasUnsafeHiddenLambdaBody(node, unsafe_to_split);
-    }))
+    /// A filter that is split from the chain removes rows from the block of the conditions after it, and it can change
+    /// the representation of a column (see `optimize_constant_columns_after_filter`).
+    /// A block-dependent function (`blockSize`, `rowNumberInBlock`, `isConstant`) would then return another result.
+    if (dag.hasBlockDependentFunctions())
         return {};
 
     VectorWithMemoryTracking<ActionsAndName> res;

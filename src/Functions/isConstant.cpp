@@ -35,6 +35,9 @@ public:
 
     [[nodiscard]] bool isDeterministic() const override { return false; }
 
+    /// A filter can replace a column with a constant, see `optimize_constant_columns_after_filter`.
+    [[nodiscard]] bool isBlockDependent(const DataTypes & /*arguments*/) const override { return true; }
+
     [[nodiscard]] size_t getNumberOfArguments() const override
     {
         return 1;

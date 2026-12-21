@@ -265,6 +265,25 @@ public:
 
     virtual bool isStateful() const { return false; }
 
+    /** Returns true if the result of the function for a row depends on the block the function is executed on,
+      * and not only on the values of the arguments in this row:
+      * - on the number of rows in the block: `blockSize`, `blockSerializedSize`;
+      * - on the position of the row and on the rows before it: every stateful function (`rowNumberInBlock`,
+      *   `runningDifference`), and `arrayShuffle` with a seed, whose generator is advanced by each row;
+      * - on the representation of the columns of the block: `isConstant`, `lowCardinalityIndices`, `dumpColumnStructure`.
+      * Such a function returns another result if rows are removed from its block before it is executed, for example
+      * by a filter that is applied before it instead of after it. An optimization that changes the block
+      * an expression is evaluated on has to leave such an expression alone.
+      *
+      * This is not the same as being non-deterministic. `rand` is not deterministic, but it is not block-dependent:
+      * its values are as good on a part of the rows as on all of them. `isConstant` is deterministic in the scope
+      * of a query, but it is block-dependent.
+      *
+      * A function declares this property itself, and `ActionsDAG::hasBlockDependentFunctions` checks an expression,
+      * so that an optimization does not need a list of such functions of its own.
+      */
+    virtual bool isBlockDependent() const { return isStateful(); }
+
     /** Returns true if evaluating the function is observable outside of the value it returns: it spends a
       * noticeable amount of time, performs an external request, or accounts profile events that a user can
       * read back. `sleep` and `sleepEachRow` are the in-tree examples.
@@ -536,6 +555,9 @@ public:
 
     /// Override and return true if function needs to depend on the state of the data.
     virtual bool isStateful() const { return false; }
+
+    /// See `IFunctionBase::isBlockDependent`. The answer can depend on the arguments: `arrayShuffle` is block-dependent with a seed.
+    virtual bool isBlockDependent(const DataTypes & /*arguments*/) const { return isStateful(); }
 
     /// Override and return true if function could take different number of arguments.
     virtual bool isVariadic() const { return false; }
@@ -829,6 +851,8 @@ public:
     [[nodiscard]] virtual bool isDeterministicInScopeOfQuery() const { return true; }
     [[nodiscard]] virtual bool isServerConstant() const { return false; }
     [[nodiscard]] virtual bool isStateful() const { return false; }
+    /// See `IFunctionBase::isBlockDependent`. The answer can depend on the arguments: `arrayShuffle` is block-dependent with a seed.
+    [[nodiscard]] virtual bool isBlockDependent(const DataTypes & /*arguments*/) const { return isStateful(); }
     /// See `IFunctionBase::hasObservableSideEffects`.
     [[nodiscard]] virtual bool hasObservableSideEffects() const { return false; }
     /// See `IFunctionBase::isVolumeReducing`.

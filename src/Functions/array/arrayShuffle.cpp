@@ -65,6 +65,8 @@ public:
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
     [[nodiscard]] bool isDeterministic() const override { return false; }
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
+    /// The rows of a block share one generator. With a seed, the result for a row is then determined by the rows before it.
+    [[nodiscard]] bool isBlockDependent(const DataTypes & arguments) const override { return arguments.size() == Traits::max_num_params; }
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionArrayShuffleImpl<Traits>>(); }
 
