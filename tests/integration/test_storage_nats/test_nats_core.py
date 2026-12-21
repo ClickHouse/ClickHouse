@@ -9,11 +9,13 @@ import uuid
 
 import avro.datafile
 import avro.io
+import nats
 import pytest
 from google.protobuf.internal.encoder import _VarintBytes
 
 from helpers.cluster import ClickHouseCluster, nats_connect_ssl
 from helpers.config_cluster import nats_user, nats_pass
+from helpers.network import PartitionManager
 from helpers.test_tools import TSV
 
 from . import common as nats_helpers
@@ -800,6 +802,70 @@ def test_nats_insert(nats_cluster):
 
     result = "\n".join(insert_messages)
     nats_helpers.check_result(result, True)
+
+
+def test_nats_insert_plain_tcp_full_send_buffer(nats_cluster):
+    # `nats1` requires TLS, so a second server in its container listens on plain TCP.
+    nats_cluster.exec_in_container(
+        nats_cluster.nats_docker_id, ["/nats-server", "-p", "4445"], detach=True
+    )
+    plain_url = "nats://{}:4445".format(nats_cluster.get_instance_ip("nats1"))
+
+    async def connect():
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                return await nats.connect(plain_url, allow_reconnect=False, connect_timeout=2)
+            except Exception:
+                if time.monotonic() > deadline:
+                    raise
+                await asyncio.sleep(0.2)
+
+    async def wait_for_server():
+        await (await connect()).close()
+
+    # The table connects to the server when it is created.
+    asyncio.run(wait_for_server())
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64, value String)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4445',
+                     nats_subjects = 'plain_tcp',
+                     nats_format = 'JSONEachRow';
+        """
+    )
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+
+    messages_num = 3000
+
+    async def insert_and_receive():
+        nc = await connect()
+        keys = []
+
+        async def on_message(msg):
+            keys.append(json.loads(msg.data)["key"])
+
+        await nc.subscribe("plain_tcp", cb=on_message)
+        await nc.flush()
+
+        # Several batches of the producer (at most 1000 messages each), each one much larger than the socket buffers.
+        with PartitionManager() as pm:
+            # Keeps the sent data in flight, so a send would block.
+            pm.add_network_delay(instance, 5)
+            await asyncio.get_running_loop().run_in_executor(
+                None,
+                instance.query,
+                f"INSERT INTO test.nats SELECT number, repeat('x', 10000) FROM numbers({messages_num})",
+            )
+
+        # Answered after everything that the server sent to this subscriber before.
+        await nc.flush(timeout=60)
+        await nc.close()
+        return keys
+
+    keys = asyncio.run(insert_and_receive())
+    assert sorted(keys) == list(range(messages_num)), f"{len(keys)} messages, {len(set(keys))} distinct keys"
 
 
 @pytest.mark.parametrize("ddl", ["DROP", "DETACH"])
@@ -1608,7 +1674,8 @@ def test_nats_drop_mv(nats_cluster):
     nats_helpers.wait_query_result(instance, "SELECT count() FROM test.view", 20)
 
     instance.query("DROP VIEW test.consumer")
-    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+    # A streaming cycle of the dropped view may still hold the consumer; the messages below must not reach the view.
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats", max_wait_ms = 5000)
 
     messages = []
     for i in range(100, 200):
@@ -1633,7 +1700,7 @@ def test_nats_drop_mv(nats_cluster):
     nats_helpers.wait_query_result(instance, "SELECT count() FROM test.view", 40)
 
     instance.query("DROP VIEW test.consumer")
-    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats", max_wait_ms = 5000)
 
     messages = []
     for i in range(200, 400):
@@ -1657,7 +1724,7 @@ def test_nats_drop_mv(nats_cluster):
     nats_helpers.check_query_result(instance, "SELECT * FROM test.view ORDER BY key")
 
     instance.query("DROP VIEW test.consumer")
-    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats", max_wait_ms = 5000)
 
     messages = []
     for i in range(400, 500):
@@ -1908,11 +1975,14 @@ def test_row_based_formats(nats_cluster):
         nats_helpers.wait_for_mv_attached_to_table(instance, "test.nats")
 
         insert_messages = 0
+        subscribed = threading.Event()
 
         async def sub_to_nats():
             nc = await nats_connect_ssl(nats_cluster)
             sub = await nc.subscribe(format_name)
             await sub.unsubscribe(2)
+            await nc.flush()
+            subscribed.set()
             async for msg in sub.messages:
                 nonlocal insert_messages
                 insert_messages += 1
@@ -1925,7 +1995,7 @@ def test_row_based_formats(nats_cluster):
 
         thread = threading.Thread(target=run_sub)
         thread.start()
-        time.sleep(1)
+        assert subscribed.wait(timeout=60)
 
         instance.query(
             f"INSERT INTO test.nats select number*10 as key, number*100 as value from numbers({num_rows})"
