@@ -3116,8 +3116,13 @@ RequestedTypesByField RecordBatchDecoder::bindRequestedTypes(const Block & heade
 {
     const bool case_insensitive = settings.arrow.case_insensitive_column_matching;
     UnorderedSetWithMemoryTracking<String> top_level_fields;
-    /// Per top-level field, the paths `resolveTargetHint` looks up, as `collectDictionaryUses` builds them.
-    UnorderedMapWithMemoryTracking<String, UnorderedSetWithMemoryTracking<String>> nested_fields;
+    UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<const ArrowType *>> top_level_types;
+    for (const ArrowField & field : schema.fields)
+    {
+        top_level_fields.insert(field.name);
+        top_level_types[field.name].push_back(&field.type);
+    }
+
     auto collect = [](this auto && self, UnorderedSetWithMemoryTracking<String> & paths, const ArrowType & type,
                       const String & path) -> void
     {
@@ -3146,19 +3151,27 @@ RequestedTypesByField RecordBatchDecoder::bindRequestedTypes(const Block & heade
                 break;
         }
     };
-    for (const ArrowField & field : schema.fields)
+    /// Per top-level field, the paths `resolveTargetHint` looks up, as `collectDictionaryUses` builds them.
+    UnorderedMapWithMemoryTracking<String, UnorderedSetWithMemoryTracking<String>> nested_fields;
+    auto paths_below = [&](const String & field_name) -> const UnorderedSetWithMemoryTracking<String> &
     {
-        top_level_fields.insert(field.name);
-        if (case_insensitive)
-            collect(nested_fields[field.name], field.type, field.name);
-    }
+        auto [it, inserted] = nested_fields.try_emplace(field_name);
+        if (inserted)
+            for (const ArrowType * type : top_level_types.at(field_name))
+                collect(it->second, *type, field_name);
+        return it->second;
+    };
 
-    /// The field `prefix` + `name` if there is one, else the only one below `prefix` that differs from it only by case.
-    auto find = [](const UnorderedSetWithMemoryTracking<String> & fields, const String & prefix, std::string_view name) -> std::optional<String>
+    /// The field `prefix` + `name` if there is one, else, with case-insensitive matching, the only one below `prefix` that
+    /// differs from it only by case.
+    auto find = [case_insensitive](const UnorderedSetWithMemoryTracking<String> & fields, const String & prefix, std::string_view name)
+        -> std::optional<String>
     {
         String exact = prefix + String(name);
         if (fields.contains(exact))
             return exact;
+        if (!case_insensitive)
+            return {};
         std::optional<String> match;
         for (const String & field : fields)
         {
@@ -3171,53 +3184,31 @@ RequestedTypesByField RecordBatchDecoder::bindRequestedTypes(const Block & heade
         return match;
     };
 
-    /// As `ArrowIPC::buildChunk` finds a column: the whole name as a top-level field, else its first component as a top-level
-    /// field and the rest as a field below it. Returns that top-level field and the column's path below it.
-    auto bind = [&](const String & name, bool folded) -> std::optional<std::pair<String, String>>
+    /// As `ArrowIPC::buildChunk` finds a column: the whole name as a top-level field, else the shortest prefix of the name
+    /// that is a top-level field with the rest as a field below it. Returns that top-level field and the column's path.
+    auto bind = [&](const String & name) -> std::optional<std::pair<String, String>>
     {
-        auto find_field = [&](std::string_view field_name) -> std::optional<String>
-        {
-            if (folded)
-                return find(top_level_fields, "", field_name);
-            if (String exact(field_name); top_level_fields.contains(exact))
-                return exact;
-            return {};
-        };
-        if (auto root = find_field(name))
-            return std::pair{*root, *root};
-        /// A whole top-level field matching up to case outranks an exact first component.
-        if (!folded && case_insensitive && find(top_level_fields, "", name))
-            return {};
-        const auto [table, rest] = Nested::splitName(std::string_view(name));
-        if (rest.empty())
-            return {};
-        const auto root = find_field(table);
-        if (!root)
-            return {};
-        if (!folded)
-            return std::pair{*root, name};
-        if (auto path = find(nested_fields.at(*root), *root + ".", rest))
-            return std::pair{*root, std::move(*path)};
+        if (auto field = find(top_level_fields, "", name))
+            return std::pair{*field, *field};
+        for (const auto & [table, rest] : Nested::getAllColumnAndSubcolumnPairs(name))
+            if (auto field = find(top_level_fields, "", table))
+                if (auto path = find(paths_below(*field), *field + ".", rest))
+                    return std::pair{std::move(*field), std::move(*path)};
         return {};
     };
 
+    /// A path bound by its exact name keeps that column's type; one reached only by several case variants takes none.
     RequestedTypesByField types;
-    for (const auto & column : header)
-        if (auto binding = bind(column.name, /*folded=*/false))
-            types[binding->first].emplace(std::move(binding->second), column.type);
-    if (!case_insensitive)
-        return types;
-
     RequestedTypesByField folded;
     for (const auto & column : header)
     {
-        auto binding = bind(column.name, /*folded=*/true);
+        auto binding = bind(column.name);
         if (!binding)
             continue;
-        const auto & [field, path] = *binding;
-        if (auto it = types.find(field); it != types.end() && it->second.contains(path))
-            continue;
-        if (auto [it, inserted] = folded[field].try_emplace(path, column.type); !inserted)
+        auto & [field, path] = *binding;
+        if (path == column.name)
+            types[field].emplace(std::move(path), column.type);
+        else if (auto [it, inserted] = folded[field].try_emplace(std::move(path), column.type); !inserted)
             it->second = nullptr;
     }
     for (const auto & [field, paths] : folded)

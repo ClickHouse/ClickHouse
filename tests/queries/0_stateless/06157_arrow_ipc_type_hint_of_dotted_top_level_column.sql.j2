@@ -30,6 +30,20 @@ INSERT INTO FUNCTION file(currentDatabase() || '_06157_q4.{{ format }}', '{{ for
 SELECT * FROM file(currentDatabase() || '_06157_q4.{{ format }}', '{{ format }}', '`q.r.s` DateTime(\'UTC\')'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 SELECT * FROM file(currentDatabase() || '_06157_q4.{{ format }}', '{{ format }}', '`q.r` Tuple(s String), `q.r.s` DateTime(\'UTC\')'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 
+-- A subcolumn of a top-level field with a dot in its name: `a.b.c` is read from the shortest prefix that has it.
+INSERT INTO FUNCTION file(currentDatabase() || '_06157_p1.{{ format }}', '{{ format }}')
+    SELECT tuple(toDate32('2200-01-01'))::Tuple(c Date32) AS `a.b`;
+SELECT * FROM file(currentDatabase() || '_06157_p1.{{ format }}', '{{ format }}', '`a.b.c` DateTime(\'UTC\')'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT * FROM file(currentDatabase() || '_06157_p1.{{ format }}', '{{ format }}', '`A.B.C` DateTime(\'UTC\')') SETTINGS input_format_arrow_case_insensitive_column_matching = 1; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+
+INSERT INTO FUNCTION file(currentDatabase() || '_06157_p2.{{ format }}', '{{ format }}')
+    SELECT 7::UInt8 AS a, tuple(toDate32('2200-01-01'))::Tuple(c Date32) AS `a.b`;
+SELECT * FROM file(currentDatabase() || '_06157_p2.{{ format }}', '{{ format }}', '`a.b.c` DateTime(\'UTC\')'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+
+INSERT INTO FUNCTION file(currentDatabase() || '_06157_p3.{{ format }}', '{{ format }}')
+    SELECT tuple(tuple(toDate32('2000-01-01')))::Tuple(b Tuple(c Date32)) AS a, tuple(toDate32('2200-01-01'))::Tuple(c Date32) AS `a.b`;
+SELECT * FROM file(currentDatabase() || '_06157_p3.{{ format }}', '{{ format }}', '`a.b.c` DateTime(\'UTC\')');
+
 -- Dictionary-encoded fields: the 0xFFFFFFFF-framed messages are the schema, one dictionary per field, the batch (+ stream end).
 INSERT INTO FUNCTION file(currentDatabase() || '_06157_d1.{{ format }}', '{{ format }}')
     SELECT tuple(toLowCardinality(toDate('2120-01-01')), 7)::Tuple(x LowCardinality(Date), y Int32) AS a,

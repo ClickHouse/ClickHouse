@@ -22,3 +22,17 @@ INSERT INTO FUNCTION file(currentDatabase() || '_06158_q4.vortex', 'Vortex')
     SELECT tuple(tuple(toDate32('2200-01-01')))::Tuple(r Tuple(s Date32)) AS q, tuple('whole')::Tuple(s String) AS `q.r`;
 SELECT * FROM file(currentDatabase() || '_06158_q4.vortex', 'Vortex', '`q.r.s` DateTime(\'UTC\')'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
 SELECT * FROM file(currentDatabase() || '_06158_q4.vortex', 'Vortex', '`q.r` Tuple(s String), `q.r.s` DateTime(\'UTC\')'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+
+-- A subcolumn of a top-level field with a dot in its name: `a.b.c` is read from the shortest prefix that has it.
+INSERT INTO FUNCTION file(currentDatabase() || '_06158_p1.vortex', 'Vortex')
+    SELECT tuple(toDate32('2200-01-01'))::Tuple(c Date32) AS `a.b`;
+SELECT * FROM file(currentDatabase() || '_06158_p1.vortex', 'Vortex', '`a.b.c` DateTime(\'UTC\')'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+SELECT * FROM file(currentDatabase() || '_06158_p1.vortex', 'Vortex', '`A.B.C` DateTime(\'UTC\')') SETTINGS input_format_arrow_case_insensitive_column_matching = 1; -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+
+INSERT INTO FUNCTION file(currentDatabase() || '_06158_p2.vortex', 'Vortex')
+    SELECT 7::UInt8 AS a, tuple(toDate32('2200-01-01'))::Tuple(c Date32) AS `a.b`;
+SELECT * FROM file(currentDatabase() || '_06158_p2.vortex', 'Vortex', '`a.b.c` DateTime(\'UTC\')'); -- { serverError VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE }
+
+INSERT INTO FUNCTION file(currentDatabase() || '_06158_p3.vortex', 'Vortex')
+    SELECT tuple(tuple(toDate32('2000-01-01')))::Tuple(b Tuple(c Date32)) AS a, tuple(toDate32('2200-01-01'))::Tuple(c Date32) AS `a.b`;
+SELECT * FROM file(currentDatabase() || '_06158_p3.vortex', 'Vortex', '`a.b.c` DateTime(\'UTC\')');
