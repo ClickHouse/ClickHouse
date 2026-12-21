@@ -422,18 +422,22 @@ def test_remote_write_v2_stores_the_same_histograms_as_v1():
             ),
         ]
 
-    send(make_write_request(({"__name__": "hist"}, histograms(types_pb2))))
+    send(make_write_request(({"__name__": "hist_sum"}, histograms(types_pb2))))
     stored_from_v1 = read_histograms()
     assert stored_from_v1.count("\n") == 3, stored_from_v1
 
     node.query("DROP TABLE prometheus SYNC")
     node.query("CREATE TABLE prometheus ENGINE=TimeSeries")
     builder = WriteV2RequestBuilder()
-    builder.add_series({"__name__": "hist"}, histograms=histograms(write_v2_pb2))
+    builder.add_series(
+        {"__name__": "hist_sum"}, histograms=histograms(write_v2_pb2), metadata=("METRIC_TYPE_HISTOGRAM", "Sums", "")
+    )
     response = post_write_v2(builder.request)
     assert response.status_code == requests.codes.no_content, response.text
     assert_remote_write_v2_written_headers(response, 0, histograms_written=3)
     assert read_histograms() == stored_from_v1
+    # A native histogram is named like its family, whatever its name ends with.
+    assert node.query("SELECT metric_family FROM timeSeriesMetricFamilies(prometheus)") == "hist_sum\n"
 
 
 # The checks are the ones of remote-write 1.0, see `test_invalid_histograms_are_rejected`.

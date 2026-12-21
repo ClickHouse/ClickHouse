@@ -379,20 +379,30 @@ void addMetricsMetadata(
     if ((time_series_metadata.type() == io::prometheus::write::v2::Metadata::METRIC_TYPE_UNSPECIFIED) && unit.empty() && help.empty())
         return;
 
+    /// The request doesn't name the family, and only the samples tell whether a histogram is a native one.
+    /// So a time series without samples names no family.
+    if (!time_series.samples_size() && !time_series.histograms_size())
+        return;
+
     std::string_view metric_name;
+    bool has_quantile = false;
     labels.forEachLabel(time_series, [&](std::string_view name, std::string_view value)
     {
         if (metric_name.empty() && isMetricName(name, value))
             metric_name = value;
+        else if (name == "quantile")
+            has_quantile = true;
     });
     if (metric_name.empty())
         throwMetricNameIsMissing();
 
-    /// The request doesn't name the family. Its name depends only on the name and the type of the time series,
-    /// so every request names the family of a time series the same.
+    /// A native histogram and a quantile of a summary are named like their family,
+    /// the other time series of a histogram or of a summary have a suffix.
+    const bool is_summary = time_series_metadata.type() == io::prometheus::write::v2::Metadata::METRIC_TYPE_SUMMARY;
+    const bool named_like_family = time_series.histograms_size() || (is_summary && has_quantile);
     const std::string_view type = metricTypeToString(time_series_metadata.type());
     metrics_metadata.push_back({
-        .metric_family_name = removeTimeSeriesMetricFamilySuffix(metric_name, type),
+        .metric_family_name = named_like_family ? metric_name : removeTimeSeriesMetricFamilySuffix(metric_name, type),
         .type = type,
         .unit = unit,
         .help = help});
