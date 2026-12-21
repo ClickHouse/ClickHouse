@@ -24,41 +24,41 @@ JDBC is one of the most commonly used data sources in Spark. This page shows how
 
 ```java
 public static void main(String[] args) {
-        // Initialize Spark session
-        SparkSession spark = SparkSession.builder().appName("example").master("local").getOrCreate();
+    // Initialize Spark session
+    SparkSession spark = SparkSession.builder().appName("example").master("local").getOrCreate();
 
-        String jdbcURL = "jdbc:ch://localhost:8123/default";
-        String query = "select * from example_table where id > 2";
+    String jdbcURL = "jdbc:ch://localhost:8123/default";
+    String query = "select * from example_table where id > 2";
 
-        //---------------------------------------------------------------------------------------------------
-        // Load the table from ClickHouse using jdbc method
-        //---------------------------------------------------------------------------------------------------
-        Properties jdbcProperties = new Properties();
-        jdbcProperties.put("user", "default");
-        jdbcProperties.put("password", "123456");
-        jdbcProperties.put("driver", "com.clickhouse.jdbc.Driver");
+    //---------------------------------------------------------------------------------------------------
+    // Load the table from ClickHouse using jdbc method
+    //---------------------------------------------------------------------------------------------------
+    Properties jdbcProperties = new Properties();
+    jdbcProperties.put("user", "default");
+    jdbcProperties.put("password", "123456");
+    jdbcProperties.put("driver", "com.clickhouse.jdbc.Driver");
 
-        Dataset<Row> df1 = spark.read().jdbc(jdbcURL, String.format("(%s)", query), jdbcProperties);
+    Dataset<Row> df1 = spark.read().jdbc(jdbcURL, String.format("(%s)", query), jdbcProperties);
 
-        df1.show();
+    df1.show();
 
-        //---------------------------------------------------------------------------------------------------
-        // Load the table from ClickHouse using load method
-        //---------------------------------------------------------------------------------------------------
-        Dataset<Row> df2 = spark.read()
-                .format("jdbc")
-                .option("driver", "com.clickhouse.jdbc.Driver")
-                .option("url", jdbcURL)
-                .option("user", "default")
-                .option("password", "123456")
-                .option("query", query)
-                .load();
+    //---------------------------------------------------------------------------------------------------
+    // Load the table from ClickHouse using load method
+    //---------------------------------------------------------------------------------------------------
+    Dataset<Row> df2 = spark.read()
+            .format("jdbc")
+            .option("driver", "com.clickhouse.jdbc.Driver")
+            .option("url", jdbcURL)
+            .option("user", "default")
+            .option("password", "123456")
+            .option("query", query)
+            .load();
 
-        df2.show();
+    df2.show();
 
-        // Stop the Spark session
-        spark.stop();
-    }
+    // Stop the Spark session
+    spark.stop();
+}
 ```
 
 </Tab>
@@ -166,54 +166,54 @@ SELECT * FROM jdbcTable;
 <Tab title="Java">
 
 ```java
- public static void main(String[] args) {
-        // Initialize Spark session
-        SparkSession spark = SparkSession.builder().appName("example").master("local").getOrCreate();
+public static void main(String[] args) {
+    // Initialize Spark session
+    SparkSession spark = SparkSession.builder().appName("example").master("local").getOrCreate();
 
-        // JDBC connection details
-        String jdbcUrl = "jdbc:ch://localhost:8123/default";
-        Properties jdbcProperties = new Properties();
-        jdbcProperties.put("user", "default");
-        jdbcProperties.put("password", "123456");
-        jdbcProperties.put("driver", "com.clickhouse.jdbc.Driver");
+    // JDBC connection details
+    String jdbcUrl = "jdbc:ch://localhost:8123/default";
+    Properties jdbcProperties = new Properties();
+    jdbcProperties.put("user", "default");
+    jdbcProperties.put("password", "123456");
+    jdbcProperties.put("driver", "com.clickhouse.jdbc.Driver");
 
-        // Create a sample DataFrame
-        StructType schema = new StructType(new StructField[]{
-                DataTypes.createStructField("id", DataTypes.IntegerType, false),
-                DataTypes.createStructField("name", DataTypes.StringType, false)
-        });
+    // Create a sample DataFrame
+    StructType schema = new StructType(new StructField[]{
+            DataTypes.createStructField("id", DataTypes.IntegerType, false),
+            DataTypes.createStructField("name", DataTypes.StringType, false)
+    });
 
-        List<Row> rows = new ArrayList<Row>();
-        rows.add(RowFactory.create(1, "John"));
-        rows.add(RowFactory.create(2, "Doe"));
+    List<Row> rows = new ArrayList<Row>();
+    rows.add(RowFactory.create(1, "John"));
+    rows.add(RowFactory.create(2, "Doe"));
 
-        Dataset<Row> df = spark.createDataFrame(rows, schema);
+    Dataset<Row> df = spark.createDataFrame(rows, schema);
 
-        //---------------------------------------------------------------------------------------------------
-        // Write the df to ClickHouse using the jdbc method
-        //---------------------------------------------------------------------------------------------------
+    //---------------------------------------------------------------------------------------------------
+    // Write the df to ClickHouse using the jdbc method
+    //---------------------------------------------------------------------------------------------------
 
-        df.write()
-                .mode(SaveMode.Append)
-                .jdbc(jdbcUrl, "example_table", jdbcProperties);
+    df.write()
+            .mode(SaveMode.Append)
+            .jdbc(jdbcUrl, "example_table", jdbcProperties);
 
-        //---------------------------------------------------------------------------------------------------
-        // Write the df to ClickHouse using the save method
-        //---------------------------------------------------------------------------------------------------
+    //---------------------------------------------------------------------------------------------------
+    // Write the df to ClickHouse using the save method
+    //---------------------------------------------------------------------------------------------------
 
-        df.write()
-                .format("jdbc")
-                .mode("append")
-                .option("driver", "com.clickhouse.jdbc.Driver")
-                .option("url", jdbcUrl)
-                .option("dbtable", "example_table")
-                .option("user", "default")
-                .option("password", "123456")
-                .save();
+    df.write()
+            .format("jdbc")
+            .mode("append")
+            .option("driver", "com.clickhouse.jdbc.Driver")
+            .option("url", jdbcUrl)
+            .option("dbtable", "example_table")
+            .option("user", "default")
+            .option("password", "123456")
+            .save();
 
-        // Stop the Spark session
-        spark.stop();
-    }
+    // Stop the Spark session
+    spark.stop();
+}
 ```
 
 </Tab>
