@@ -32,6 +32,15 @@ t_in_column AS in_column_1
 1
 t_compose AS compose_1
 1
+t_lambda AS lambda_1
+1
+t_centroids AS centroids_1
+1
+t_macro AS macro_1
+ACCESS_DENIED
+0
+t_macro_public AS macro_public_1
+1
 t_dict_existing INTO t_dict_existing
 2
 t_dict_existing INTO t_plain
@@ -66,6 +75,8 @@ t_unqualified AS unqualified_1
 ACCESS_DENIED
 0
 t_unqualified AS unqualified_2
+1
+t_macro AS macro_2
 1
 t_join_folded AS join_folded_2
 1

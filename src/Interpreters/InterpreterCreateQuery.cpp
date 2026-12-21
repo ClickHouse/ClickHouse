@@ -111,6 +111,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/dataTypeToAST.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
@@ -1248,16 +1249,6 @@ void throwIfEngineIsUnknownAndNotGranted(
 namespace
 {
 
-/// The position of the argument that names a dictionary, for a function that reads one.
-std::optional<size_t> getPositionOfDictionaryName(const String & function_name)
-{
-    if (functionIsDictGet(function_name) || function_name == "predictXGBoost" || function_name.starts_with("naiveBayesClassifier"))
-        return 0;
-    if (function_name == "assignCentroid")
-        return 1;
-    return {};
-}
-
 /// The columns of an existing table that `IN` reads, or that `joinGet` reads when its arguments are passed.
 /// Empty if they are not known, for example for a table that does not exist.
 Names getColumnsOfTableInExpression(const String & database, const String & table, const ASTs * join_get_arguments, const ContextPtr & context)
@@ -1336,6 +1327,20 @@ void checkAccessForHasColumnInTable(const ASTs & arguments, const ContextPtr & c
 bool hasIdentifiers(const ASTPtr & ast)
 {
     return dynamic_cast<const ASTIdentifier *>(ast.get()) || std::ranges::any_of(ast->children, hasIdentifiers);
+}
+
+/// The position of the argument that names a dictionary, for a function that reads one.
+std::optional<size_t> getPositionOfDictionaryName(const String & function_name, const ASTs & arguments, const ContextPtr & context)
+{
+    if (functionIsDictGet(function_name) || function_name == "predictXGBoost" || function_name.starts_with("naiveBayesClassifier"))
+        return 0;
+
+    /// The second argument of `assignCentroid` holds the centroids when it is an array, otherwise it names a dictionary.
+    if (function_name == "assignCentroid"
+        && (arguments.size() != 2 || hasIdentifiers(arguments[1]) || !isArray(evaluateConstantExpression(arguments[1], context).second)))
+        return 1;
+
+    return {};
 }
 
 /// Whether an expression can take a name from itself: from an alias or from an argument of a lambda function.
@@ -1469,6 +1474,26 @@ void checkAccessForUnknownFunction(const String & name, const ContextPtr & conte
     }
 }
 
+/// `getMacro` requires the right to read a macro that is not public. A name that is not a literal can be any macro.
+void checkAccessForMacro(const IFunctionOverloadResolver & resolver, const ASTs & arguments)
+{
+    ColumnsWithTypeAndName columns;
+    const DataTypePtr type = make_intrusive<DataTypeString>();
+    const auto * literal = arguments.empty() ? nullptr : arguments[0]->as<ASTLiteral>();
+    if (literal && literal->value.getType() == Field::Types::String)
+        columns.emplace_back(type->createColumnConst(1, literal->value), type, String{});
+    resolver.checkArgumentsAccessOnBuild(columns);
+}
+
+/// Whether a function is a lambda function called by its alias, as `f` in `arrayMap((x -> x + 1) AS f, a), f(b)`.
+/// A function created later does not replace it. An alias inside of a lambda function is not seen outside of it.
+bool isAliasOfLambda(const ASTPtr & ast, const String & name)
+{
+    if (const auto * function = ast->as<ASTFunction>(); function && function->name == "lambda")
+        return function->tryGetAlias() == name;
+    return std::ranges::any_of(ast->children, [&](const ASTPtr & child) { return isAliasOfLambda(child, name); });
+}
+
 /// Checks the rights by the names of the functions and of the objects that they read, without an analysis of the expression.
 void checkAccessForExpression(const ASTPtr & ast, const DefaultExpressionScope & scope, const ContextPtr & context)
 {
@@ -1481,19 +1506,22 @@ void checkAccessForExpression(const ASTPtr & ast, const DefaultExpressionScope &
         const auto & function_factory = FunctionFactory::instance();
         if (function_factory.has(function->name))
         {
-            if (const auto resolver = tryGetFunctionResolver(function->name, context))
+            const auto resolver = tryGetFunctionResolver(function->name, context);
+            if (resolver)
                 resolver->checkAccessOnBuild();
 
             const String function_name = function_factory.getCanonicalNameIfAny(function_factory.getAliasToOrName(function->name));
             const ASTs no_arguments;
             const ASTs & arguments = function->arguments ? function->arguments->children : no_arguments;
 
-            if (const auto position = getPositionOfDictionaryName(function_name))
+            if (const auto position = getPositionOfDictionaryName(function_name, arguments, context))
                 checkAccessForNameInExpression(AccessType::dictGet, arguments, *position, functionIsDictGet(function_name), scope, context);
             else if (functionIsJoinGet(function_name))
                 checkAccessForNameInExpression(AccessType::SELECT, arguments, 0, true, scope, context);
             else if (function_name == "hasColumnInTable" && arguments.size() == 3)
                 checkAccessForHasColumnInTable(arguments, context);
+            else if (function_name == "getMacro" && resolver)
+                checkAccessForMacro(*resolver, arguments);
             else if (functionIsInOrGlobalInOperator(function_name) && arguments.size() > 1)
             {
                 /// `x IN table`. The name of the table can be an `ASTTableIdentifier`, which `as` does not match.
@@ -1509,7 +1537,8 @@ void checkAccessForExpression(const ASTPtr & ast, const DefaultExpressionScope &
         else if (!AggregateFunctionFactory::instance().isAggregateFunctionName(function->name)
             && !WindowFunctionFactory::instance().isWindowFunctionName(function->name)
             && !UserDefinedExecutableFunctionFactory::has(function->name, context)
-            && !UserDefinedSQLFunctionFactory::instance().has(function->name))
+            && !UserDefinedSQLFunctionFactory::instance().has(function->name)
+            && !isAliasOfLambda(scope.expression, function->name))
         {
             checkAccessForUnknownFunction(function->name, context);
         }
