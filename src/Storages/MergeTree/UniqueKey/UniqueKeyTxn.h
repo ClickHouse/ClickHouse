@@ -28,15 +28,18 @@ using MutableDataPartStoragePtr = std::shared_ptr<IDataPartStorage>;
 class PartitionWriteGuard;
 
 /// One unique-key write (INSERT, DELETE, MERGE): its part and the bitmaps that kill the rows it replaces
-/// become visible at one csn. Inside the partition's critical section, so `stage` sees every committed write:
-///   0. refuse the write while a part's creation csn is not stamped yet (`UniqueKeyTxnManager::throwIfUnresolvedPart`);
-///   1. stage: write the bitmaps. Durable, not visible;
-///   2. publish: register the part on the transaction. Active, not visible; `addNewPart` refuses a
+/// become visible at one csn:
+///   0. prepare: work that needs no guard, before it is taken.
+/// Then inside the partition's critical section, so `stage` sees every committed write:
+///   1. refuse the write while a part's creation csn is not stamped yet (`UniqueKeyTxnManager::throwIfUnresolvedPart`);
+///   2. stage: write the bitmaps. Durable, not visible;
+///   3. publish: register the part on the transaction. Active, not visible; `addNewPart` refuses a
 ///      committing transaction, so this precedes the commit;
-///   3. commit. A lost Keeper reply is waited out here, so the next writer never stages beside a part that
+///   4. commit. A lost Keeper reply is waited out here, so the next writer never stages beside a part that
 ///      may be live.
 /// Then wait for `latest_snapshot` to reach the csn, so the writer reads its own write.
-/// `UniqueKeyTxnManager` drives the steps; the implementation supplies `stage` and `publish`.
+/// A throw at any step rolls the transaction back. `UniqueKeyTxnManager` drives the steps; the implementation supplies
+/// `stage` and `publish`, and optionally `prepare`.
 class IUniqueKeyCommit
 {
 public:
@@ -64,6 +67,9 @@ public:
 
     /// Names this write in the commit protocol's log lines
     [[nodiscard]] virtual std::string_view writeKind() const = 0;
+
+    /// Work that needs no partition guard, run before it is taken; a throw rolls the transaction back like one from `stage`
+    virtual void prepare() {}
 
     /// Put everything on disk inside the part this write will publish
     virtual std::optional<StagedWrite> stage(const PartitionWriteGuard & guard) = 0;
