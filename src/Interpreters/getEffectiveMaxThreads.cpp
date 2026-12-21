@@ -23,7 +23,11 @@ namespace Setting
 QueryMaxThreadsSnapshot::Values QueryMaxThreadsSnapshot::take(const Context & context)
 {
     /// Only the queries of the same workload planned for more than one thread compete for its slots.
-    const String & workload = context.getSettingsRef()[Setting::workload];
+    /// The parts of a query (e.g. a subquery with its own settings) are scheduled in the workload of its query context.
+    ContextPtr query_context;
+    if (context.hasQueryContext())
+        query_context = context.getQueryContext();
+    const String & workload = (query_context ? *query_context : context).getSettingsRef()[Setting::workload];
     return {getServerFreeMemory(), ConcurrencyControl::instance().getFairShare(CPULeaseAllocation::getMultiThreadCount(workload))};
 }
 

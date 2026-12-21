@@ -8,7 +8,7 @@
 # count if they have more than one thread and belong to the same workload as the new query. The slot limit is twice
 # the number of cores (`programs/server/config.xml`) and the automatic `max_threads` is the number of cores, so a query
 # planned next to three such queries gets a quarter of the limit, while one planned next to three one-thread queries,
-# or next to three queries of another workload, is not lowered.
+# or next to three queries of another workload, also when a subquery sets that other workload, is not lowered.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -23,12 +23,37 @@ $CLICKHOUSE_CLIENT -nm -q "
     CREATE WORKLOAD 06321_other;
 "
 
-# Runs three queries with `max_threads = $1` in the workload `$2`, then prints whether the width of a query of the
-# workload `06321_wl` planned next to them is `$3`: `narrowed` (between a sixth and a quarter of the slot limit) or
-# `not_narrowed` (above a quarter of the slot limit).
+# Prints the pipeline width of a query of the workload `06321_wl`, or `none` if it has no `AggregatingTransform`.
+# Variant `plain` reads `numbers_mt` directly, variant `nested` through a subquery that sets `workload = '06321_other'`.
+function width_of()
+{
+    local variant=$1 source explain line
+    if [[ "$variant" == nested ]]; then
+        source="(SELECT number FROM numbers_mt(1000000000) SETTINGS workload = '06321_other')"
+    else
+        source="numbers_mt(1000000000)"
+    fi
+    explain=$($CLICKHOUSE_CLIENT --workload=06321_wl -q "
+        EXPLAIN PIPELINE SELECT sum(sipHash64(number)) FROM $source
+        SETTINGS max_threads = 0, use_concurrency_control = 1, use_concurrency_control_for_max_threads = 1,
+            max_threads_min_free_memory_per_thread = 0")
+
+    line=$(grep -m1 'AggregatingTransform' <<< "$explain")
+    if [[ -z "$line" ]]; then
+        echo none
+    elif [[ "$line" == *×* ]]; then
+        grep -o '× [0-9]*' <<< "$line" | grep -o '[0-9]*$'
+    else
+        echo 1
+    fi
+}
+
+# Runs three queries with `max_threads = $1` in the workload `$2`, then prints, for each variant of `width_of` in `$4`,
+# whether the width of a query of the workload `06321_wl` planned next to them is `$3`: `narrowed` (between a sixth and
+# a quarter of the slot limit) or `not_narrowed` (above a quarter of the slot limit).
 function check()
 {
-    local threads=$1 workload=$2 expected=$3
+    local threads=$1 workload=$2 expected=$3 variants=$4
     local prefix="${CLICKHOUSE_DATABASE}_${threads}_${workload}"
 
     for i in 1 2 3; do
@@ -45,47 +70,44 @@ function check()
         sleep 0.1
     done
 
-    local slots explain line width
+    local slots variant
+    local -A widths
     slots=$($CLICKHOUSE_CLIENT -q "SELECT value FROM system.metrics WHERE metric = 'ConcurrencyControlSoftLimit'")
-    explain=$($CLICKHOUSE_CLIENT --workload=06321_wl -q "
-        EXPLAIN PIPELINE SELECT sum(sipHash64(number)) FROM numbers_mt(1000000000)
-        SETTINGS max_threads = 0, use_concurrency_control = 1, use_concurrency_control_for_max_threads = 1,
-            max_threads_min_free_memory_per_thread = 0")
+    for variant in $variants; do
+        widths[$variant]=$(width_of "$variant")
+    done
 
     $CLICKHOUSE_CLIENT -q "KILL QUERY WHERE startsWith(query_id, '${prefix}_') SYNC FORMAT Null"
     wait
 
-    line=$(grep -m1 'AggregatingTransform' <<< "$explain")
-    if [[ -z "$line" ]]; then
-        echo "0 no AggregatingTransform"
-        return
-    fi
-    if [[ "$line" == *×* ]]; then
-        width=$(grep -o '× [0-9]*' <<< "$line" | grep -o '[0-9]*$')
-    else
-        width=1
-    fi
-
     local quarter=$(( slots / 4 > 1 ? slots / 4 : 1 ))
     local lower=$(( slots / 6 > 1 ? slots / 6 : 1 ))
-    local ok=0
-    if [[ "$running" == 3 && "$slots" -gt 0 ]]; then
-        if [[ "$expected" == narrowed ]]; then
-            (( lower <= width && width <= quarter )) && ok=1
-        else
-            (( width > quarter )) && ok=1
+    local width ok
+    for variant in $variants; do
+        width=${widths[$variant]}
+        if [[ "$width" == none ]]; then
+            echo "0 no AggregatingTransform $variant"
+            continue
         fi
-    fi
-    if [[ "$ok" == 1 ]]; then
-        echo 1
-    else
-        echo "0 running=$running slots=$slots width=$width expected=$expected"
-    fi
+        ok=0
+        if [[ "$running" == 3 && "$slots" -gt 0 ]]; then
+            if [[ "$expected" == narrowed ]]; then
+                (( lower <= width && width <= quarter )) && ok=1
+            else
+                (( width > quarter )) && ok=1
+            fi
+        fi
+        if [[ "$ok" == 1 ]]; then
+            echo 1
+        else
+            echo "0 $variant running=$running slots=$slots width=$width expected=$expected"
+        fi
+    done
 }
 
-check 2 06321_wl narrowed
-check 1 06321_wl not_narrowed
-check 2 06321_other not_narrowed
+check 2 06321_wl narrowed "plain nested"
+check 1 06321_wl not_narrowed plain
+check 2 06321_other not_narrowed "plain nested"
 
 $CLICKHOUSE_CLIENT -nm -q "
     DROP WORKLOAD 06321_wl;
