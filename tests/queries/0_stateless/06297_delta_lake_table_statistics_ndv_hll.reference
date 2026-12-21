@@ -10,3 +10,6 @@ an insert with the setting off leaves the statistics of an older version, and th
 a partitioned table
 version 2: d:ok id:ok n:ok s:ok
 30
+empty strings are counted
+3
+3

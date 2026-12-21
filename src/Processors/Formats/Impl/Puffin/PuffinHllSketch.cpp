@@ -126,8 +126,7 @@ struct PuffinColumnHllSketch::Impl
             if (null_map && (*null_map)[i])
                 continue;
             const auto value = column.getDataAt(i);
-            if (!value.empty())
-                sketch.update(value.data(), value.size());
+            sketch.update(value.empty() ? "" : value.data(), value.size());
         }
     }
 

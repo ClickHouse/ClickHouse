@@ -94,3 +94,12 @@ run t_partitioned "INSERT INTO t_partitioned $(values 0 1000 10)"
 run t_partitioned "INSERT INTO t_partitioned $(values 500 1000 20)"
 stats t_partitioned
 ls -d "${WORK_DIR}"/t_partitioned/d=* | wc -l
+
+echo "empty strings are counted"
+create_with_domain_metadata t_empty
+run t_empty "INSERT INTO t_empty SELECT number, ['', 'x', 'y'][number % 3 + 1], toDate('2020-01-01'), NULL FROM numbers(10)"
+run t_empty "
+    SELECT uniqExact(s) FROM t_empty;
+    SELECT JSONExtractUInt(JSONExtractString(json, 'domainMetadata', 'configuration'), 'columns', 's', 'ndv')
+    FROM file('${WORK_DIR}/t_empty/_delta_log/*.json', 'JSONAsString')
+    WHERE JSONExtractString(json, 'domainMetadata', 'domain') = 'clickhouse.tableStatistics'"
