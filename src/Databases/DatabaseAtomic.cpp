@@ -352,7 +352,7 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Cannot move TimeSeries table with inner tables to other database");
     };
 
-    /// RENAME/EXCHANGE bypasses createTable's checkRowsLimit, so enforce `max_rows` on the
+    /// `RENAME`/`EXCHANGE` bypasses the `checkRowsLimit` of `createTable`, so enforce `max_rows` on the
     /// destination here. Callers already hold `moved_into_db.mutex`.
     auto check_rows_limit_after_move = [](DatabaseAtomic & moved_into_db, const String & moved_table_name, UInt64 outgoing_rows, UInt64 incoming_rows)
         TSA_REQUIRES(moved_into_db.mutex)

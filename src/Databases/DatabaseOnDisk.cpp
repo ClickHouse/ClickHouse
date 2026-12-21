@@ -293,8 +293,8 @@ void DatabaseOnDisk::createTableImpl(
 
     waitDatabaseStarted();
 
-    /// Enforce `max_rows` on ATTACH. After waitDatabaseStarted() so the count sees
-    /// background-loaded tables (async_load_databases); after the name-collision check but
+    /// Enforce `max_rows` on `ATTACH`. After `waitDatabaseStarted` so the count sees
+    /// background-loaded tables (`async_load_databases`); after the name-collision check but
     /// before the `attach_short_syntax` early return, so a real `ATTACH TABLE t` is covered.
     if (check_rows_limit)
         checkRowsLimit(table, table_name);
@@ -359,9 +359,7 @@ void DatabaseOnDisk::checkRowsLimit(const StoragePtr & table, const String & tab
 
 void DatabaseOnDisk::checkRowsLimit(UInt64 attaching_rows, const String & table_name) const
 {
-    /// This is a best-effort snapshot check, not a reservation spanning the commit: concurrent
-    /// operations may each observe free headroom and transiently overshoot the limit together.
-    /// The setting is documented accordingly.
+    /// Best-effort snapshot, not a reservation: concurrent operations may overshoot the limit together.
     const UInt64 limit = getMaxRows();
     if (limit == 0)
         return;
@@ -641,8 +639,6 @@ void DatabaseOnDisk::renameTable(
 
     createDirectories();
     waitDatabaseStarted();
-    if (this != &to_database)
-        to_database.waitDatabaseStarted();
 
     ensurePopulated();
     if (auto * to_database_with_own_tables = dynamic_cast<DatabaseWithOwnTablesBase *>(&to_database))
@@ -691,18 +687,11 @@ void DatabaseOnDisk::renameTable(
         if (from_atomic_to_ordinary)
             std::swap(create.uuid, prev_uuid);
 
-        if (this != &to_database)
+        if (auto * target_db = dynamic_cast<DatabaseOnDisk *>(&to_database))
         {
-            if (auto * target_db = dynamic_cast<DatabaseOnDisk *>(&to_database))
-            {
-                target_db->checkMetadataFilenameAvailability(to_table_name);
-                if (check_destination_quotas)
-                    target_db->checkRowsLimit(getRowsToMove(table, local_context), to_table_name);
-            }
-        }
-        else
-        {
-            checkMetadataFilenameAvailability(to_table_name);
+            target_db->checkMetadataFilenameAvailability(to_table_name);
+            if (check_destination_quotas)
+                target_db->checkRowsLimit(getRowsToMove(table, local_context), to_table_name);
         }
 
         /// The data directory is moved to store/, so the UUID must be marked as used first (see `DatabaseCatalog::addUUIDMapping`).
@@ -715,8 +704,7 @@ void DatabaseOnDisk::renameTable(
                 LOG_INFO(log, "Moving table from {} to {}", table_data_relative_path, to_database.getTableDataPath(create));
         }
 
-        /// Notify the table that it is renamed. It will move data to new path (if it stores data on disk) and update StorageID.
-        /// Inner tables renamed from here were already accounted in the destination quota checks above.
+        /// Notify the table that it is renamed. It will move data to new path (if it stores data on disk) and update StorageID
         const IDatabase * previous_destination_with_checked_quotas = destination_with_checked_quotas;
         if (this != &to_database)
             destination_with_checked_quotas = &to_database;

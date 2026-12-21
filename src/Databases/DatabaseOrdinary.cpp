@@ -162,7 +162,6 @@ DatabaseOrdinary::DatabaseOrdinary(
 
     max_tables = database_metadata_disk_settings[DatabaseMetadataDiskSetting::max_tables].value;
 
-    /// Publish the `max_rows` limit, read by the ATTACH and INSERT checks.
     const UInt64 max_rows_setting = database_metadata_disk_settings[DatabaseMetadataDiskSetting::max_rows].value;
     checkMaxRowsNotLazy(max_rows_setting, database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables]);
     max_rows.store(max_rows_setting, std::memory_order_relaxed);
@@ -1066,9 +1065,7 @@ void DatabaseOrdinary::applySettingsChanges(const SettingsChanges & settings_cha
 {
     auto component_guard = Coordination::setCurrentComponent("DatabaseOrdinary::applySettingsChanges");
 
-    /// This override supersedes `DatabaseOnDisk::applySettingsChanges` for `Atomic`/`Ordinary`,
-    /// because `max_rows` lives next to `database_metadata_disk_settings` here. Only these two
-    /// engines populate the settings; `Replicated` keeps metadata in ZooKeeper.
+    /// Replaces `DatabaseOnDisk::applySettingsChanges`, which accepts only `max_tables`.
     if (getEngineName() != "Atomic" && getEngineName() != "Ordinary")
         throw Exception(
             ErrorCodes::SUPPORT_IS_DISABLED,

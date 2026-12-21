@@ -93,8 +93,7 @@ public:
         const StorageInMemoryMetadata & metadata,
         bool validate_new_create_query) override;
 
-    /// `ALTER DATABASE ... MODIFY SETTING max_rows = N`. Supported only by the `Atomic` and
-    /// `Ordinary` engines; other engines throw.
+    /// Supports `ALTER DATABASE ... MODIFY SETTING` of `max_rows` and `max_tables` for `Atomic` and `Ordinary`.
     void applySettingsChanges(const SettingsChanges & settings_changes, ContextPtr query_context) override;
 
     Strings getNamesOfPermanentlyDetachedTables() const override

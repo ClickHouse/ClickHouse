@@ -942,8 +942,7 @@ public:
     /// Passed context pointer must not be `nullptr`.
     virtual std::optional<UInt64> totalRowsByPartitionPredicate(const ActionsDAG &, ContextPtr) const { return {}; }
 
-    /// Active rows this storage contributes to its database's `max_rows` accounting:
-    /// `MergeTree` returns its active rows, other engines 0 (not accounted).
+    /// Rows this storage counts toward its database's `max_rows`: active rows for `MergeTree`, 0 otherwise.
     virtual UInt64 rowsForDatabaseLimit() const { return 0; }
 
     /// Aggregated `(num_rows, num_defaults)` for `column_name` across all visible parts,
