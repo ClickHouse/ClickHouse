@@ -104,7 +104,7 @@ private:
         /// so it goes after the other conditions, the primary key ones included.
         bool is_runtime_filter = false;
 
-        /// It contains a function that short-circuit evaluation computes lazily, e.g. `match`, `LIKE` or a string
+        /// Every conjunct contains a function that short-circuit evaluation computes lazily, e.g. `match`, `LIKE` or a string
         /// transformation: one that is worth computing only for the rows the conditions before it pass.
         bool has_lazily_evaluated_function = false;
 

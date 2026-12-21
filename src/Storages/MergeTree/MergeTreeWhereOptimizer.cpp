@@ -843,7 +843,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
             bool group_good = false;
             bool group_is_runtime_filter = true;
             bool group_must_follow_preceding_conditions = false;
-            bool group_has_lazily_evaluated_function = false;
+            bool group_has_lazily_evaluated_function = true;
 
             for (size_t idx : group.indices)
             {
@@ -854,7 +854,7 @@ void MergeTreeWhereOptimizer::analyzeImpl(Conditions & res, const RPNBuilderTree
                     group_good = group_good || isConditionGood(infos[idx].node, table_columns);
                 group_is_runtime_filter = group_is_runtime_filter && isJoinRuntimeFilter(infos[idx].node);
                 group_must_follow_preceding_conditions = group_must_follow_preceding_conditions || infos[idx].must_follow_preceding_conditions;
-                group_has_lazily_evaluated_function = group_has_lazily_evaluated_function || infos[idx].has_lazily_evaluated_function;
+                group_has_lazily_evaluated_function = group_has_lazily_evaluated_function && infos[idx].has_lazily_evaluated_function;
             }
 
             Condition cond(std::move(group_nodes));

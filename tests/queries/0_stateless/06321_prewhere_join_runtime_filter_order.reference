@@ -36,6 +36,9 @@ b1	T2	95
 -- The runtime filter stays after a condition that is not computed lazily
 1
 199
+-- The runtime filter stays after a condition that is computed lazily only after a condition on the same column
+1
+1000
 -- The runtime filter on the small column runs before the LIKE on the long key column
 1
 100

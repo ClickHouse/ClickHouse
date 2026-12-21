@@ -20,6 +20,8 @@ DROP TABLE IF EXISTS t_rf_regex_compact;
 DROP TABLE IF EXISTS t_rf_regex_build;
 DROP TABLE IF EXISTS t_rf_small;
 DROP TABLE IF EXISTS t_rf_small_build;
+DROP TABLE IF EXISTS t_rf_group;
+DROP TABLE IF EXISTS t_rf_group_build;
 DROP TABLE IF EXISTS t_rf_key;
 DROP TABLE IF EXISTS t_rf_key_build;
 
@@ -58,8 +60,8 @@ GROUP BY table, partition, part_type ORDER BY table, partition;
 
 SELECT '-- The runtime filter on the long column runs after the LIKE on the key column';
 WITH replaceRegexpAll(explain, '__table[0-9]+\\.', '') AS e
-SELECT position(e, 'greaterOrEquals(c1') > 0 AND position(e, 'like(c2') > position(e, 'greaterOrEquals(c1')
-    AND position(e, '__applyFilter(') > position(e, 'like(c2')
+SELECT position(e, 'like(c2') > 0 AND position(e, 'greaterOrEquals(c1') > 0 AND position(e, '__applyFilter(') > position(e, 'like(c2')
+    AND position(e, '__applyFilter(') > position(e, 'greaterOrEquals(c1')
 FROM (
     EXPLAIN actions = 1 SELECT count() FROM t_rf_pk AS t INNER JOIN t_rf_pk_build AS b ON t.c3 = b.k
     WHERE t.c1 >= toDateTime('2020-01-01 00:00:00', 'UTC') AND t.c2 LIKE '%Q[AB]@%')
@@ -207,6 +209,24 @@ FROM (
 WHERE explain LIKE '%Prewhere filter column%' AND explain LIKE '%\\_\\_applyFilter%';
 SELECT count() FROM t_rf_small AS t INNER JOIN t_rf_small_build AS b ON t.w = b.w WHERE t.n > 5;
 
+-- `v` is longer than `id`; `match` is computed only for the rows `v = 'keep'` passes.
+CREATE TABLE t_rf_group (id UInt64, v String, pad String) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '', default_compression_codec = 'LZ4';
+INSERT INTO t_rf_group SELECT number, if(number % 100 = 0, 'keep', concat(lower(hex(sipHash128(number))), lower(hex(sipHash128(number + 1))))), 'x'
+FROM numbers(100000);
+CREATE TABLE t_rf_group_build (id UInt64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_rf_group_build SELECT number FROM numbers(100000);
+
+SELECT '-- The runtime filter stays after a condition that is computed lazily only after a condition on the same column';
+WITH replaceRegexpAll(explain, '__table[0-9]+\\.', '') AS e
+SELECT position(e, 'match(v') > 0 AND position(e, '__applyFilter(') > position(e, 'match(v')
+    AND position(e, '__applyFilter(') > position(e, 'equals(v')
+FROM (
+    EXPLAIN actions = 1 SELECT count() FROM t_rf_group AS t INNER JOIN t_rf_group_build AS b ON t.id = b.id
+    WHERE t.v = 'keep' AND match(t.v, '^keep$'))
+WHERE explain LIKE '%Prewhere filter column%' AND explain LIKE '%\\_\\_applyFilter%';
+SELECT count() FROM t_rf_group AS t INNER JOIN t_rf_group_build AS b ON t.id = b.id WHERE t.v = 'keep' AND match(t.v, '^keep$');
+
 -- The key column `k` is long, the runtime filter is on the small `id`.
 CREATE TABLE t_rf_key (k String, id UInt32) ENGINE = MergeTree ORDER BY k
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, auto_statistics_types = '', default_compression_codec = 'LZ4';
@@ -233,5 +253,7 @@ DROP TABLE t_rf_regex_compact;
 DROP TABLE t_rf_regex_build;
 DROP TABLE t_rf_small;
 DROP TABLE t_rf_small_build;
+DROP TABLE t_rf_group;
+DROP TABLE t_rf_group_build;
 DROP TABLE t_rf_key;
 DROP TABLE t_rf_key_build;
