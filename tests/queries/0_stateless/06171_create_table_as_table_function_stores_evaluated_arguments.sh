@@ -19,6 +19,7 @@ user="u_${CLICKHOUSE_DATABASE}"
 
 function cleanup()
 {
+    $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS attached; DROP TABLE IF EXISTS with_headers"
     $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${user}"
     rm -rf "${CLICKHOUSE_USER_FILES_UNIQUE}"
 }
