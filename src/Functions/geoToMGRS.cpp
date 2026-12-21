@@ -28,14 +28,18 @@ public:
     static constexpr auto name = "geoToMGRS";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionGeoToMGRS>(); }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    bool isVariadic() const override { return true; }
-    size_t getNumberOfArguments() const override { return 0; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return !integerArgumentMayHoldUnusedValuesOutsideInt64(arguments);
+    }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         FunctionArgumentDescriptors mandatory_args{
             {"longitude", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isFloat), nullptr, "Float*"},
@@ -44,14 +48,14 @@ public:
             {"precision", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isInteger), nullptr, "(U)Int*"}};
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const IColumn * lon_column = arguments[0].column.get();
         const IColumn * lat_column = arguments[1].column.get();
-        const IColumn * precision_column = arguments.size() >= 3 ? arguments[2].column.get() : nullptr;
+        const ColumnPtr precision_column = arguments.size() >= 3 ? clampIntegerColumnToInt64(arguments[2].column) : nullptr;
 
         auto col_str = ColumnString::create();
         col_str->reserve(input_rows_count);

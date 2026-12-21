@@ -15,7 +15,28 @@ class Job:
         include_paths: List[str] = field(default_factory=list)
         exclude_paths: List[str] = field(default_factory=list)
         # set to true if any submodule affects the job
+        # (except submodules under exclude_paths)
+        # a submodule listed in include_paths affects the job regardless of this flag
         with_git_submodules: bool = False
+
+        def is_excluded(self, path: str) -> bool:
+            path = os.path.normpath(path)
+            for exclude in self.exclude_paths:
+                exclude_norm = os.path.normpath(exclude)
+                if path == exclude_norm or path.startswith(exclude_norm + os.sep):
+                    return True
+            return False
+
+        def is_affected_by_submodule(self, submodule_path: str) -> bool:
+            if self.is_excluded(submodule_path):
+                return False
+            if self.with_git_submodules:
+                return True
+            submodule_path = os.path.normpath(submodule_path)
+            return any(
+                os.path.normpath(include) == submodule_path
+                for include in self.include_paths
+            )
 
     @dataclass
     class ParamSet:
@@ -76,6 +97,16 @@ class Job:
         enable_commit_status: bool = False
 
         enable_gh_auth: bool = False
+
+        # If set, `GHAuth` mints this job's GitHub token by invoking this AWS
+        # Lambda, overriding both `Workflow.Config.gh_auth_lambda_name` and the
+        # global `Settings.GH_AUTH_LAMBDA_NAME`. Lets a single job opt into a
+        # different (e.g. more privileged) token scope than the rest of its
+        # workflow. The runner role must be granted `lambda:InvokeFunction` on
+        # the named Lambda.
+        gh_auth_lambda_name: str = ""
+        # Job-level `concurrency.group` with `queue: max`: jobs of any workflow with the same group run one at a time, none is cancelled.
+        concurrency_group: str = ""
 
         # If False, `actions/checkout` is generated with
         # `persist-credentials: false`, so the workflow token is not written
@@ -328,6 +359,7 @@ class Job:
                         )
                     if any(
                         file in Job.Config._submodule_paths_cache
+                        and not self.digest_config.is_excluded(file)
                         for file in normalized_files
                     ):
                         return True

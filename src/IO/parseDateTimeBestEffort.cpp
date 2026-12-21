@@ -36,6 +36,15 @@ inline size_t readDigits(char * res, size_t max_chars, ReadBuffer & in)
     return num_chars;
 }
 
+/// Reads the digits of a fractional part: the first `max_chars` into `res`, the ones out of precision are skipped.
+inline size_t readFractionalDigits(char * res, size_t max_chars, ReadBuffer & in)
+{
+    size_t num_chars = readDigits(res, max_chars, in);
+    while (!in.eof() && isNumericASCII(*in.position()))
+        ++in.position();
+    return num_chars;
+}
+
 inline size_t readAlpha(char * res, size_t max_chars, ReadBuffer & in)
 {
     size_t num_chars = 0;
@@ -123,6 +132,28 @@ ReturnType parseDateTimeBestEffortImpl(
     /// see the `has_explicit_zero_year` parameter.
     bool zero_year_was_read = false;
     auto note_year_was_read = [&] { zero_year_was_read |= !year; };
+
+    /// Year after a date delimiter: four digits, or two digits meaning 1970..2069. `year` must still be zero.
+    auto read_year_after_date_delimiter = [&](const char * year_digits, size_t num_year_digits)
+    {
+        if (num_year_digits == 4)
+        {
+            readDecimalNumber<4>(year, year_digits);
+            note_year_was_read();
+        }
+        else if (num_year_digits == 2)
+        {
+            readDecimalNumber<2>(year, year_digits);
+
+            if (year >= 70)
+                year += 1900;
+            else
+                year += 2000;
+        }
+        else
+            return false;
+        return true;
+    };
 
     UInt8 month = 0;
     UInt8 day_of_month = 0;
@@ -373,7 +404,7 @@ ReturnType parseDateTimeBestEffortImpl(
                     using FractionalType = typename std::decay_t<decltype(fractional->value)>;
                     fractional->digits = static_cast<UInt8>(std::min(
                         static_cast<size_t>(std::numeric_limits<FractionalType>::digits10),
-                        readDigits(digits, sizeof(digits), in)));
+                        readFractionalDigits(digits, sizeof(digits), in)));
                     readDecimalNumber(fractional->value, fractional->digits, digits);
                 }
                 return checkParsedDateTimeRange<ReturnType, is_64>(res, overflow == DateTimeOverflow::Saturate);
@@ -392,7 +423,7 @@ ReturnType parseDateTimeBestEffortImpl(
                     using FractionalType = typename std::decay_t<decltype(fractional->value)>;
                     fractional->digits = static_cast<UInt8>(std::min(
                         static_cast<size_t>(std::numeric_limits<FractionalType>::digits10),
-                        readDigits(digits, sizeof(digits), in)));
+                        readFractionalDigits(digits, sizeof(digits), in)));
                     readDecimalNumber(fractional->value, fractional->digits, digits);
                 }
                 return checkParsedDateTimeRange<ReturnType, is_64>(res, overflow == DateTimeOverflow::Saturate);
@@ -653,21 +684,7 @@ ReturnType parseDateTimeBestEffortImpl(
 
                         num_digits = readDigits(digits, sizeof(digits), in);
 
-                        if (num_digits == 4)
-                        {
-                            readDecimalNumber<4>(year, digits);
-                            note_year_was_read();
-                        }
-                        else if (num_digits == 2)
-                        {
-                            readDecimalNumber<2>(year, digits);
-
-                            if (year >= 70)
-                                year += 1900;
-                            else
-                                year += 2000;
-                        }
-                        else
+                        if (!read_year_after_date_delimiter(digits, num_digits))
                             return on_error(
                                 ErrorCodes::CANNOT_PARSE_DATETIME,
                                 "Cannot read DateTime: unexpected number of decimal digits after day of month and month: {}",
@@ -723,7 +740,7 @@ ReturnType parseDateTimeBestEffortImpl(
                 has_fractional = true;
 
                 ++in.position();
-                num_digits = readDigits(digits, sizeof(digits), in);
+                num_digits = readFractionalDigits(digits, sizeof(digits), in);
                 if (fractional)
                 {
                     using FractionalType = typename std::decay_t<decltype(fractional->value)>;
@@ -840,8 +857,9 @@ ReturnType parseDateTimeBestEffortImpl(
                 else if (num_alpha == 3)
                 {
                     bool has_day_of_week = false;
+                    const bool is_month_name = read_alpha_month(alpha);
 
-                    if (read_alpha_month(alpha))
+                    if (is_month_name)
                     {
                     }
                     else if (0 == strncasecmp(alpha, "UTC", 3))
@@ -904,6 +922,58 @@ ReturnType parseDateTimeBestEffortImpl(
                     /// For RFC 2822
                     if (has_day_of_week)
                         checkChar(',', in);
+
+                    /// Mmm-DD-YYYY, Mmm/DD/YYYY, Mmm-YYYY, DD Mmm-YYYY: read the date here, otherwise the dash means a time zone offset.
+                    if (is_month_name && !(day_of_month && year) && !in.eof() && (*in.position() == '-' || *in.position() == '/')
+                        && isSymbolIn(*in.position(), allowed_date_delimiters))
+                    {
+                        const char delimiter_after_month = *in.position();
+                        ++in.position();
+
+                        num_digits = readDigits(digits, sizeof(digits), in);
+                        if (day_of_month)
+                        {
+                            /// DD Mmm-YYYY, DD Mmm-YY: the year, as in 'DD-Mmm-YYYY'.
+                            if (!read_year_after_date_delimiter(digits, num_digits))
+                                return on_error(
+                                    ErrorCodes::CANNOT_PARSE_DATETIME,
+                                    "Cannot read DateTime: unexpected number of decimal digits after day of month and month: {}",
+                                    num_digits);
+                        }
+                        else if (num_digits == 4)
+                        {
+                            /// Mmm-YYYY, like 'Mmm YYYY': the day of month is not specified.
+                            if (year)
+                                return on_error(ErrorCodes::CANNOT_PARSE_DATETIME, "Cannot read DateTime: year component is duplicated");
+
+                            read_year_after_date_delimiter(digits, num_digits);
+                        }
+                        else if (num_digits == 2 || num_digits == 1)
+                        {
+                            if (num_digits == 2)
+                                readDecimalNumber<2>(day_of_month, digits);
+                            else
+                                readDecimalNumber<1>(day_of_month, digits);
+
+                            if (checkChar(delimiter_after_month, in))
+                            {
+                                if (year)
+                                    return on_error(ErrorCodes::CANNOT_PARSE_DATETIME, "Cannot read DateTime: year component is duplicated");
+
+                                num_digits = readDigits(digits, sizeof(digits), in);
+                                if (!read_year_after_date_delimiter(digits, num_digits))
+                                    return on_error(
+                                        ErrorCodes::CANNOT_PARSE_DATETIME,
+                                        "Cannot read DateTime: unexpected number of decimal digits after month and day of month: {}",
+                                        num_digits);
+                            }
+                        }
+                        else
+                            return on_error(
+                                ErrorCodes::CANNOT_PARSE_DATETIME,
+                                "Cannot read DateTime: unexpected number of decimal digits after month: {}",
+                                num_digits);
+                    }
                 }
                 else
                     return on_error(ErrorCodes::LOGICAL_ERROR, "Cannot read DateTime: logical error, unexpected branch in code");
