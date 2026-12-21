@@ -4303,6 +4303,7 @@ PartitionCommandsResultInfo StorageMergeTree::attachPartition(
     PartitionCommandsResultInfo results;
     PartsTemporaryRename renamed_parts(*this, DETACHED_DIR_NAME);
     /// An attached part gets a data version newer than every mutation, so no pending mutation applies to it.
+    /// That is why a `RENAME COLUMN` made while the part was detached is lost (#123956); fixing it means passing `true` here.
     MutableDataPartsVector loaded_parts = tryLoadPartsToAttach(
         command, local_context, renamed_parts, /* check_simple_aggregate_functions */ true, /* pending_metadata_mutations_apply */ false);
 

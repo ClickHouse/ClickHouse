@@ -1618,6 +1618,9 @@ public:
 
     static PartsSnapshotInfo getPartsSnapshotInfo(const DataPartsVector & parts);
 
+    /// The metadata mutations that a reader applies on the fly to `parts`, up to the metadata version of `metadata_snapshot`.
+    MutationsSnapshotPtr getMutationsSnapshotForParts(const DataPartsVector & parts, const StorageMetadataPtr & metadata_snapshot) const;
+
     /** For every command that names partitions (`... IN PARTITION p`), resolves the partition ids into
       * `MutationCommand::partition_ids`, so that the per-part command selection of a mutations snapshot
       * can respect the scope without evaluating anything itself.
