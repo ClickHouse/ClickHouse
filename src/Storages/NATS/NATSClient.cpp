@@ -31,7 +31,6 @@
 #include <algorithm>
 #include <cstring>
 #include <random>
-#include <sstream>
 
 
 namespace DB
@@ -567,9 +566,7 @@ void Connection::handshake(const ServerAddress & server)
         connect.set("pass", String(std::string_view(authentication.password)));
     }
 
-    std::ostringstream connect_json; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    connect.stringify(connect_json);
-    writeLine("CONNECT " + connect_json.str());
+    writeLine("CONNECT " + connect.stringify());
     writeLine("PING");
     flushOutput();
 
