@@ -638,8 +638,12 @@ int mainEntryClickHouseServer(int argc, char ** argv)
 
             /// Other values disable watchdog explicitly.
         }
+#if !defined(OS_WINDOWS)
+        /// The watchdog is a process that forks the server and waits for it. Windows has no `fork`, so there it is
+        /// not set up by default, and asking for it explicitly is an error (see `BaseDaemon::setupWatchdog`).
         else if (!isatty(STDIN_FILENO) && !isatty(STDOUT_FILENO) && !isatty(STDERR_FILENO))
             app.shouldSetupWatchdog(argv[0]);
+#endif
     }
 
     try
@@ -688,8 +692,8 @@ std::string getCanonicalPath(std::string && path, const std::string & base = {})
     Poco::trimInPlace(path);
     if (path.empty())
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "path configuration parameter is empty");
-    if (!base.empty() && fs::path(path).is_relative())
-        path = pathToGenericString(fs::weakly_canonical(fs::path(base) / path));
+    if (!base.empty() && pathFromString(path).is_relative())
+        path = pathToGenericString(fs::weakly_canonical(pathFromString(base) / pathFromString(path)));
     if (path.back() != '/')
         path += '/';
     return std::move(path);
@@ -933,7 +937,7 @@ void Server::beforeStartingThreads()
     /// right after this, starts them again.
     Jemalloc::setBackgroundThreads(false);
 #endif
-    const std::string startup_directory = fs::current_path().string();
+    const std::string startup_directory = pathToString(fs::current_path());
     isolateFilesystem(
         mode,
         [&](bool with_supervisor)
@@ -1269,8 +1273,7 @@ try
         /// through Server::main is logged by a fully running logger (a stopped channel falls back to
         /// synchronous delivery, but anything already queued waits until the threads run again).
         /// The remap exception is stashed rather than rethrown directly, so the restart happens outside the
-        /// signal-blocking scope: the mask is restored first, and the logging threads get the same mask as
-        /// during a normal startup.
+        /// signal-blocking scope: the mask is restored first, and the logging threads inherit this thread's mask.
         std::exception_ptr remap_exception;
         size_t remapped_size = 0;
 #if USE_JEMALLOC
@@ -1279,8 +1282,7 @@ try
         {
             /// `BaseDaemon::initializeTerminationAndSignalProcessing` has already installed the signal handlers
             /// and started the signal listener thread. Block the asynchronously delivered handled signals in this
-            /// thread first, so that no new record can be queued into the signal pipe from here on. Nothing is
-            /// lost: the signal stays pending for the process and is delivered once the mask is restored below.
+            /// thread first. Once the listener is stopped below, they stay pending for the process: nothing is lost.
             BlockSignalsScope block_signals(asynchronousHandledSignals());
 
 #if USE_JEMALLOC
@@ -1337,8 +1339,8 @@ try
         startAsyncLoggingThreads();
 
         /// Restarted after the logging threads, so that if this throws, the exception is still logged normally.
-        /// A pending signal delivered when the mask was restored above only writes a record into the signal
-        /// pipe; the record waits there until the restarted listener thread picks it up, so it is not lost.
+        /// A pending process-directed signal waits for the restarted listener thread to take it, and a `SIGTSTP`
+        /// delivered when the mask was restored above only queues a record for it, so nothing is lost.
         startSignalListener();
 
         if (remap_exception)
@@ -1920,7 +1922,7 @@ try
         server_settings[ServerSetting::ai_function_thread_pool_queue_size]);
 
     std::string path_str = getCanonicalPath(String(server_settings[ServerSetting::path]), original_working_directory);
-    fs::path path = path_str;
+    fs::path path = pathFromString(path_str);
 
     /// Check that the process user id matches the owner of the data.
     assertProcessUserMatchesDataOwner(
@@ -2267,7 +2269,7 @@ try
         std::string user_files_path = user_files_path_setting.changed
             ? getCanonicalPath(String(user_files_path_setting.value), path_str) : pathToGenericString(path / "user_files/");
         global_context->setUserFilesPath(user_files_path);
-        fs::create_directories(user_files_path);
+        fs::create_directories(pathFromString(user_files_path));
     }
 
     {
@@ -2282,7 +2284,7 @@ try
         std::string dynamic_udf_path = dynamic_udf_path_setting.changed
             ? getCanonicalPath(String(dynamic_udf_path_setting.value), path_str) : pathToGenericString(path / "dynamic_user_defined_executable_functions/");
         global_context->setDynamicUserDefinedExecutableFunctionsPath(dynamic_udf_path);
-        fs::create_directories(dynamic_udf_path);
+        fs::create_directories(pathFromString(dynamic_udf_path));
     }
 
     /// top_level_domains_lists
@@ -2290,7 +2292,7 @@ try
         const auto & top_level_domains_path_setting = server_settings[ServerSetting::top_level_domains_path];
         std::string top_level_domains_path = top_level_domains_path_setting.changed
             ? getCanonicalPath(String(top_level_domains_path_setting.value), path_str) : pathToGenericString(path / "top_level_domains/");
-        TLDListsHolder::getInstance().parseConfig(pathToGenericString(fs::path(top_level_domains_path) / ""), config());
+        TLDListsHolder::getInstance().parseConfig(pathToGenericString(pathFromString(top_level_domains_path) / ""), config());
     }
 
     {
@@ -3772,14 +3774,14 @@ try
     /// Set path for format schema files
     const auto & format_schema_path_setting = server_settings[ServerSetting::format_schema_path];
     fs::path format_schema_path(format_schema_path_setting.changed
-        ? fs::path(getCanonicalPath(String(format_schema_path_setting.value), path_str)) : path / "format_schemas/");
+        ? pathFromString(getCanonicalPath(String(format_schema_path_setting.value), path_str)) : path / "format_schemas/");
     global_context->setFormatSchemaPath(pathToGenericString(format_schema_path));
     fs::create_directories(format_schema_path);
     FormatSchemaInfo::setCacheMaxEntries(server_settings[ServerSetting::format_schema_cache_max_entries]);
 
     /// Set the path for google proto files
     if (server_settings[ServerSetting::google_protos_path].changed)
-        global_context->setGoogleProtosPath(pathToGenericString(fs::weakly_canonical(server_settings[ServerSetting::google_protos_path].value)));
+        global_context->setGoogleProtosPath(pathToGenericString(fs::weakly_canonical(pathFromString(server_settings[ServerSetting::google_protos_path].value))));
 
     /// Set path for filesystem caches
     {
