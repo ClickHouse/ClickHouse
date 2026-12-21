@@ -1154,7 +1154,7 @@ void resolveGatherNode(
                 break;
             case String: node.aux_by_block.resize(num_blocks); break;
             case Variant:
-                if (planes.children.empty() || planes.children.size() >= ColumnVariant::NULL_DISCRIMINATOR)
+                if (planes.children.empty() || planes.children.size() > ColumnVariant::MAX_NESTED_COLUMNS)
                     throwNoGatherKernel(*type, column, "the local discriminator does not fit beside the NULL one");
                 node.aux_by_block.resize(num_blocks);
                 node.local_to_global_by_block.resize(num_blocks * planes.children.size());

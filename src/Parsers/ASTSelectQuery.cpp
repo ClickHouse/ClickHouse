@@ -21,6 +21,7 @@
 #include <span>
 
 #include <base/EnumReflection.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -107,6 +108,30 @@ void formatLimitFirstExpression(const IAST & expression, WriteBuffer & ostr, con
         formatLimitExpression(expression, range_keywords, ostr, s, state, frame);
 }
 
+bool lastTableEndsWithSampleRatio(const ASTSelectQuery & select)
+{
+    if (!select.tables() || select.tables()->children.empty())
+        return false;
+    const auto & element = select.tables()->children.back()->as<ASTTablesInSelectQueryElement &>();
+    if (!element.table_expression)
+        return false;
+    if (const auto * join = element.table_join ? element.table_join->as<ASTTableJoin>() : nullptr;
+        join && (join->on_expression || join->using_expression_list))
+        return false;
+    const auto & table_expression = element.table_expression->as<ASTTableExpression &>();
+    return table_expression.sample_size && !table_expression.sample_offset && !table_expression.stream_settings;
+}
+
+/// Whether the SELECT-first form prints a standalone `OFFSET` right after the FROM clause.
+bool standaloneOffsetFollowsTables(const ASTSelectQuery & select)
+{
+    return select.limitOffset() && !select.limitLength() && !select.limitAfter() && !select.limitUntil()
+        && !select.aliases() && !select.prewhere() && !select.where() && !select.groupBy() && !select.group_by_all
+        && !select.group_by_with_rollup && !select.group_by_with_cube && !select.group_by_with_totals
+        && !select.having() && !select.window() && !select.qualify() && !select.orderBy() && !select.order_by_all
+        && !select.shuffle && !select.limitByLength();
+}
+
 }
 
 
@@ -189,18 +214,9 @@ void ASTSelectQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Fo
         ostr << s.nl_or_ws;
     }
 
-    /// When the table has a SAMPLE clause and the query has a standalone OFFSET
-    /// (without LIMIT), use FROM-first syntax so that SELECT separates SAMPLE
-    /// from OFFSET.  Otherwise, the formatted "... SAMPLE r OFFSET n ..." is
-    /// ambiguous: the parser would consume OFFSET as the SAMPLE offset instead
-    /// of a query-level OFFSET.
-    /// Note: FROM-first syntax is disabled for SELECTs inside INSERT to avoid
-    /// parsing ambiguity with INSERT ... FROM INFILE syntax.
-    bool format_from_first = sampleSize() && limitOffset() && !limitLength() && !frame.disable_from_first_syntax;
-
-    /// Reset the flag so that nested subqueries in the FROM clause can make their own decision
-    /// about FROM-first formatting (they might need it for SAMPLE + standalone OFFSET).
-    frame.disable_from_first_syntax = false;
+    /// Use FROM-first syntax when the SELECT-first form would print the standalone `OFFSET` right after a `SAMPLE` ratio:
+    /// the parser would read it as the sample offset.
+    bool format_from_first = lastTableEndsWithSampleRatio(*this) && standaloneOffsetFollowsTables(*this);
 
     if (format_from_first && tables())
     {
@@ -390,19 +406,19 @@ void ASTSelectQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Fo
             ostr << s.nl_or_ws << indent_str << " WITH TIES";
         if (limitAfter())
         {
-            ostr << s.nl_or_ws << indent_str << " AFTER ";
+            ostr << s.nl_or_ws << indent_str << "AFTER ";
             formatLimitRangeBoundary(*limitAfter(), ostr, s, state, frame);
             if (limit_after_all)
                 ostr << " ALL";
             if (limitUntil())
             {
-                ostr << s.nl_or_ws << indent_str << " UNTIL ";
+                ostr << s.nl_or_ws << indent_str << "UNTIL ";
                 formatLimitRangeBoundary(*limitUntil(), ostr, s, state, frame);
             }
         }
         else if (limitUntil())
         {
-            ostr << s.nl_or_ws << indent_str << " UNTIL ";
+            ostr << s.nl_or_ws << indent_str << "UNTIL ";
             formatLimitRangeBoundary(*limitUntil(), ostr, s, state, frame);
         }
     }
@@ -644,7 +660,7 @@ void ASTSelectQuery::addTableFunction(const ASTPtr & table_function_ptr)
     table_expression->setOrReplace(table_expression->table_function, table_function_ptr->clone());
     table_expression->reset(table_expression->database_and_table_name);
 
-    if (table_alias.empty())
+    if (!table_alias.empty())
         table_expression->table_function->setAlias(table_alias);
 }
 
@@ -722,7 +738,7 @@ void ASTSelectQuery::normalizeChildrenOrder()
 
     ASTs new_children;
     new_children.reserve(children.size());
-    std::unordered_map<Expression, size_t> new_positions;
+    UnorderedMapWithMemoryTracking<Expression, size_t> new_positions;
 
     for (auto expr : canonical_order)
     {
