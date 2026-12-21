@@ -9,6 +9,7 @@
 #include <Columns/IColumn.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/Prefetching.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <absl/functional/function_ref.h>
 
@@ -18,6 +19,7 @@
 #include <optional>
 #include <span>
 #include <unordered_set>
+#include <utility>
 
 namespace DB
 {
@@ -97,8 +99,16 @@ struct JoinKeyRange
 };
 
 template <typename KeyGetter, bool is_asof_join>
-KeyGetter createJoinKeyGetter(const ColumnRawPtrs & key_columns, const Sizes & key_sizes, JoinKeyRange key_range = {})
+KeyGetter createJoinKeyGetter(
+    const ColumnRawPtrs & key_columns, const Sizes & key_sizes, JoinKeyRange key_range = {}, ColumnsHashing::RowRange rows = {})
 {
+    auto make = [&](const ColumnRawPtrs & columns, const Sizes & sizes)
+    {
+        if constexpr (std::is_constructible_v<KeyGetter, const ColumnRawPtrs &, const Sizes &, std::nullptr_t, ColumnsHashing::RowRange>)
+            return KeyGetter(columns, sizes, nullptr, rows);
+        else
+            return KeyGetter(columns, sizes, nullptr);
+    };
     KeyGetter getter = [&]()
     {
         if constexpr (is_asof_join)
@@ -107,10 +117,10 @@ KeyGetter createJoinKeyGetter(const ColumnRawPtrs & key_columns, const Sizes & k
             auto key_size_copy = key_sizes;
             key_column_copy.pop_back();
             key_size_copy.pop_back();
-            return KeyGetter(key_column_copy, key_size_copy, nullptr);
+            return make(key_column_copy, key_size_copy);
         }
         else
-            return KeyGetter(key_columns, key_sizes, nullptr);
+            return make(key_columns, key_sizes);
     }();
 
     if constexpr (ColumnsHashing::IsHashMethodInRange<KeyGetter>::value)
@@ -171,6 +181,26 @@ std::string_view keyBytes(const Key & key)
 
 void insertKey(MutableColumns & columns, const KeyLayout & layout, std::string_view key, size_t times);
 
+ColumnsHashing::RowRange joinKeyRows(
+    std::optional<NullMapView> null_map,
+    const JoinCommon::JoinMask & join_mask,
+    const ScatteredBlock::Selector & selector,
+    bool count_asked_rows);
+
+}
+
+/// Software prefetch calls `getKeyHolder` for skipped rows too, so only an unprefetched loop asks about few rows.
+template <typename KeyGetter>
+ColumnsHashing::RowRange joinKeyRows(
+    std::optional<NullMapView> null_map,
+    const JoinCommon::JoinMask & join_mask,
+    const ScatteredBlock::Selector & selector,
+    [[maybe_unused]] bool prefetches)
+{
+    if constexpr (!detail::PacksKeysIntoBlob<KeyGetter>)
+        return {};
+    else
+        return detail::joinKeyRows(null_map, join_mask, selector, KeyGetter::packs_in_chunks && !prefetches);
 }
 
 /// The hash table of one `ON` disjunct of a `HashJoin`. All the tables of a join have one key type. `mapOf` takes that type
@@ -311,12 +341,14 @@ public:
     size_t bufferBytes() const;
     size_t bufferSizeInCells() const;
     size_t cellSize() const;
+    /// Size in bytes of the stored key type. Maps that store a `std::string_view` report the size of the view.
+    size_t mapKeySize() const;
 
     /// Replaces the map of a `key32` or `key64` table with a direct-addressed one if its keys span a small enough range. That
     /// map reads keys relative to the key range. Sets the key type and the key range of the table, and returns whether it did.
     bool tryConvertToFixedHashMap(bool is_signed);
 
-    /// For a direct-addressed map, returns a function that tells which values of a column are keys of the map, for a
+    /// For a single-level direct-addressed map, returns a function that tells which values of a column are keys of the map, for a
     /// `SharedFixedHashTableRuntimeFilter`. For any other map, returns an empty function.
     std::function<ColumnPtr(const ColumnWithTypeAndName &)> makeSharedRuntimeFilter(bool build_signed) const;
 
@@ -342,6 +374,45 @@ public:
 
     /// Frees the maps. The table stays, so that a concurrent `keys` stays valid.
     void releaseMaps();
+
+    static constexpr bool isPackedStringType(Type type)
+    {
+        return type == Type::key_packed_string || type == Type::two_level_key_packed_string;
+    }
+
+    /// Throws `LOGICAL_ERROR` for a direct-addressed map, which has no bucket tables.
+    /// Call after the last `insert` and keep the table unchanged while walking the ranges.
+    /// Splits concatenated buckets into ranges of about `keys_per_range` keys, assuming even occupancy within each bucket.
+    /// Each bucket reserves its first offset for the zero-key cell, even when the key is absent.
+    VectorWithMemoryTracking<std::pair<size_t, size_t>> getCellRanges(size_t keys_per_range) const;
+
+    struct KeyHashesWritten
+    {
+        size_t count;
+        /// Offset of the first key that did not fit, or `end` when all keys fit.
+        size_t resume_offset;
+    };
+
+    /// A direct-addressed map finds a key by its value: it checks the key range and at most one cell, without hashing the key.
+    static constexpr bool isDirectAddressed(Type type)
+    {
+        using enum HashJoin::Type;
+        return type == key8 || type == key16 || type == two_level_key8 || type == two_level_key16 || type == range8_key32
+            || type == range16_key32 || type == range17_key32 || type == range18_key32 || type == range8_key64 || type == range16_key64
+            || type == range17_key64 || type == range18_key64;
+    }
+
+    /// False for the maps that `writeRuntimeBloomFilterHashes` cannot walk: a direct-addressed map, which has no bucket tables,
+    /// and a hash-only map, which does not store the original keys.
+    static constexpr bool canWriteRuntimeBloomFilterHashes(Type type)
+    {
+        return !isDirectAddressed(type) && type != Type::hashed && type != Type::two_level_hashed;
+    }
+
+    /// Writes runtime Bloom filter hashes of `ON` column `key_position` for occupied cells in `[begin, end)`.
+    /// The range uses the bucket offsets defined by `getCellRanges`.
+    /// Requires `canWriteRuntimeBloomFilterHashes(type())`, and throws `LOGICAL_ERROR` otherwise.
+    KeyHashesWritten writeRuntimeBloomFilterHashes(size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const;
 
     /// The map of the key type `TYPE`, which must be `type()`.
     template <Type TYPE, typename Maps>
@@ -380,6 +451,18 @@ private:
     BuildResult
     insertTyped(const InsertSettings & settings, const InsertRows & rows, Arena & arena, absl::FunctionRef<void(size_t)> add_bytes);
 
+    /// The rest of `insertTyped`, with the key getter it picked for the block.
+    template <typename Maps, typename Map, typename KeyGetter>
+    BuildResult insertWithGetter(
+        const InsertSettings & settings,
+        const InsertRows & rows,
+        Arena & arena,
+        absl::FunctionRef<void(size_t)> add_bytes,
+        Map & map,
+        std::span<const ScatteredBlock::Selector> per_slot,
+        const PaddedPODArray<UInt128> & prebuilt_keys,
+        KeyGetter & key_getter);
+
     /// Routes each row the way `map` places its key: by `map.hash` and `getBucketOfKey`.
     template <Type TYPE, bool is_asof_join, typename Map>
     std::vector<ScatteredBlock::Selector> scatterBySlot(
@@ -393,7 +476,9 @@ private:
         const auto & key_columns = rows.key_columns;
         const auto & selector = rows.selector;
 
-        KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(key_columns, key_sizes);
+        /// The scatter hashes every row in `selector`, including rows that the slot inserts skip.
+        KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(
+            key_columns, key_sizes, {}, joinKeyRows<KeyGetter>(std::nullopt, JoinCommon::JoinMask(true, selector.size()), selector, false));
 
         /// The rows are routed by these keys below, and the slot inserts read them too.
         if constexpr (PreparedKeyGetter<KeyGetter>)
@@ -473,6 +558,10 @@ private:
         }
         return rows;
     }
+
+    template <Type TYPE, typename Maps>
+    KeyHashesWritten writeRuntimeBloomFilterHashesTyped(
+        const Maps & typed_maps, size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const;
 
     template <Type TYPE, typename Maps>
     detail::KeyLayout makeKeyLayout(std::span<const std::optional<size_t>> key_outputs) const
