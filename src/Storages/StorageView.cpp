@@ -391,6 +391,7 @@ public:
         /// on its own, as for a child plan of `ReadFromMerge`: the outer plan cannot be distributed, because
         /// this step is not serializable, but the view's plan still can.
         optimization_settings.enable_parallel_replicas = false;
+        optimization_settings.hide_projection_reject_reasons = !show_plan;
         view_plan.applyDistributedPlanFallbackToLocal(optimization_settings);
         view_plan.optimize(optimization_settings);
     }
@@ -871,6 +872,20 @@ bool StorageView::isReadByDefiner(const StorageInMemoryMetadata & metadata, cons
     return runsAsDefiner(metadata, context) && !getEffectiveRowPolicyFilter(*this, context);
 }
 
+bool StorageView::isSealedOnlyForExplain(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const
+{
+    if (!context->isExplain())
+        return false;
+
+    if (metadata.sql_security_type != SQLSecurityType::DEFINER && metadata.sql_security_type != SQLSecurityType::NONE)
+        return false;
+
+    if (isSealed(metadata, context) && !isReadByDefiner(metadata, context))
+        return false;
+
+    return !canSeeViewPlan(getStorageID(), metadata, context) && !canDisplaySecrets(context);
+}
+
 StoragePtr StorageView::tryGetUnderlyingDistributed(const StorageSnapshotPtr & snapshot, ContextPtr context) const
 {
     if (is_parameterized_view || isSealed(*snapshot->metadata, context))
@@ -907,7 +922,9 @@ void StorageView::readImpl(
 
     auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false, query_info.settings_limit_offset_done);
 
-    const bool sealed = isSealed(*storage_snapshot->metadata, context) && !isReadByDefiner(*storage_snapshot->metadata, context);
+    const auto & metadata = *storage_snapshot->metadata;
+    const bool sealed = (isSealed(metadata, context) && !isReadByDefiner(metadata, context))
+        || isSealedOnlyForExplain(metadata, context);
     auto view_context = getViewContext(context, storage_snapshot, this, current_inner_query);
 
     /// `_table` and `_database` are the columns of the query of these names if it has them, and otherwise the names of the
@@ -999,7 +1016,7 @@ void StorageView::readImpl(
 
     if (sealed)
     {
-        const bool show_plan = canSeeViewPlan(getStorageID(), *storage_snapshot->metadata, context) || canDisplaySecrets(context);
+        const bool show_plan = canSeeViewPlan(getStorageID(), metadata, context) || canDisplaySecrets(context);
         const size_t max_threads = query_plan.getMaxThreads();
         const bool concurrency_control = query_plan.getConcurrencyControl();
 
