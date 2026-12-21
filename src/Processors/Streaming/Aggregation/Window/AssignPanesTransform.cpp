@@ -71,6 +71,7 @@ AssignPanesTransform::AssignPanesTransform(SharedHeader input_header_, SharedHea
     , time_attribute_type(input_header_->getByName(getStreamColumnName(StreamColumn::TimeAttribute)).type)
     , time_attribute_position(input_header_->getPositionByName(getStreamColumnName(StreamColumn::TimeAttribute)))
 {
+    validateHeaderHasPaneStartColumn(*output_header_);
 }
 
 Block AssignPanesTransform::transformHeader(Block input_header)

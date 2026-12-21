@@ -170,6 +170,8 @@ PartialWindowAggregationTransform::PartialWindowAggregationTransform(SharedHeade
     , max_buffered_keys(params_.max_block_size)
     , pane_states(params_, grid_)
 {
+    validateHeaderHasPaneStartColumn(*input_header_);
+    validateHeaderHasPaneStartColumn(*output_header_);
 }
 
 Block PartialWindowAggregationTransform::transformHeader(const StreamingAggregationParams & params)
