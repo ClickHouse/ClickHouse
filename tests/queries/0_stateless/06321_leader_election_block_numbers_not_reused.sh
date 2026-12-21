@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-replicated-database, no-shared-merge-tree
-# no-fasttest: needs S3.
-# no-replicated-database, no-shared-merge-tree: `leader_election` is a feature of the plain `MergeTree` on an own disk.
+# Tag no-fasttest: requires S3
+# Tag no-replicated-database: plain rewritable should not be shared between replicas
+# Tag no-shared-merge-tree: `leader_election` is a setting of the non-replicated `MergeTree`
 
 # Under `leader_election`, a block number, and with it the name of a part, is never assigned twice. The counter
 # of block numbers is in the memory of the leader, and the parts in the storage do not tell how far it went when
 # the parts with the highest numbers are already removed. So the lease records up to which block number the
-# leader may assign, and the next leader continues above it. Here the next leader is the same server after
-# a re-attach of the table: its first block number is above the reservation of the previous lease, not the
-# number that follows the parts in the storage.
+# leader may assign (it extends that in steps of 1000), and the next leader continues above it. Here the next
+# leader is the same server after a re-attach of the table: its first block number is above the reservation of
+# the previous lease, so it skips most of a step, instead of being the number that follows the parts in the storage.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -47,21 +48,24 @@ function insert_when_leader()
     echo "The table did not become the writable leader"
 }
 
-function max_block_number_is_above_reservation()
+function max_block_number()
 {
     $CLICKHOUSE_CLIENT -q "
-        SELECT max(max_block_number) > 1000 FROM system.parts
+        SELECT max(max_block_number) FROM system.parts
         WHERE database = currentDatabase() AND table = 't_le_block_numbers' AND active"
 }
 
 insert_when_leader 1
-echo "the first leader: $(max_block_number_is_above_reservation)"
+block_number_of_first_leader=$(max_block_number)
 
 $CLICKHOUSE_CLIENT -q "DETACH TABLE t_le_block_numbers SYNC"
 $CLICKHOUSE_CLIENT -q "ATTACH TABLE t_le_block_numbers"
 
 insert_when_leader 2
-echo "the next leader: $(max_block_number_is_above_reservation)"
+block_number_of_next_leader=$(max_block_number)
+
+# Not an exact number: the reservation depends on how many times the lease was renewed.
+echo "the next leader continues above the reservation: $(( block_number_of_next_leader - block_number_of_first_leader > 500 ))"
 
 $CLICKHOUSE_CLIENT -q "SELECT count(), sum(x) FROM t_le_block_numbers"
 
