@@ -21,19 +21,6 @@ BUILD_TYPE_TO_STATIC_LOCATION = {
     BuildTypes.RISCV64: ("riscv64",),
     BuildTypes.S390X: ("s390x",),
     BuildTypes.LOONGARCH64: ("loongarch64",),
-    BuildTypes.AMD_WINDOWS: ("windows",),
-}
-
-# The files under `./ci/tmp/build/programs` to publish, with the names they get in the static
-# location.
-SELF_EXTRACTING_FILES = (
-    ("self-extracting/clickhouse", "clickhouse-full"),
-    ("self-extracting/clickhouse-stripped", "clickhouse"),
-)
-BUILD_TYPE_TO_FILES = {
-    # The Windows build has no stripped variant, and its files have the `.exe` suffix: only the
-    # self-extracting `clickhouse.exe` is published.
-    BuildTypes.AMD_WINDOWS: (("self-extracting/clickhouse.exe", "clickhouse.exe"),),
 }
 
 
@@ -45,14 +32,17 @@ def check():
             if build_type in info.job_name:
                 print("Upload builds to static location")
                 try:
-                    files = BUILD_TYPE_TO_FILES.get(build_type, SELF_EXTRACTING_FILES)
                     for location in locations:
-                        for local_name, static_name in files:
-                            S3.copy_file_to_s3(
-                                local_path=f"./ci/tmp/build/programs/{local_name}",
-                                s3_path=f"{S3_BUCKET_NAME}/{info.git_branch}/{location}/{static_name}",
-                                with_rename=True,
-                            )
+                        S3.copy_file_to_s3(
+                            local_path=f"./ci/tmp/build/programs/self-extracting/clickhouse",
+                            s3_path=f"{S3_BUCKET_NAME}/{info.git_branch}/{location}/clickhouse-full",
+                            with_rename=True,
+                        )
+                        S3.copy_file_to_s3(
+                            local_path=f"./ci/tmp/build/programs/self-extracting/clickhouse-stripped",
+                            s3_path=f"{S3_BUCKET_NAME}/{info.git_branch}/{location}/clickhouse",
+                            with_rename=True,
+                        )
                 except AssertionError:
                     raise
                 except Exception as e:

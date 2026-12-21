@@ -10,7 +10,6 @@
 #include <Parsers/parseQuery.h>
 
 #include <cstring>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -82,7 +81,7 @@ bool ParserTrinoQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     /// Collect the tokens of one statement: until a top-level semicolon or the
     /// end of the input. Trino quoting and comments are compatible with the
     /// ClickHouse Lexer, so the token stream is reliable for delimiting.
-    VectorWithMemoryTracking<Token> tokens;
+    std::vector<Token> tokens;
     const char * statement_end = begin;
     size_t depth = 0;
     bool is_insert = false;
@@ -91,9 +90,7 @@ bool ParserTrinoQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 
     while (pos.isValid() && !(pos->type == TokenType::Semicolon && depth == 0))
     {
-        /// A copy, not a reference: the lookahead after `FORMAT` below can lex a new token,
-        /// and that can reallocate the token storage that `*pos` refers to.
-        const Token token = *pos;
+        const Token & token = *pos;
 
         if (token.type == TokenType::OpeningRoundBracket || token.type == TokenType::OpeningSquareBracket)
             ++depth;

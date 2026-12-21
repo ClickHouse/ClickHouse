@@ -2,7 +2,6 @@
 
 #include <Parsers/ASTParallelWithQuery.h>
 #include <Parsers/CommonParsers.h>
-#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -44,9 +43,9 @@ bool ParserParallelWithQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & exp
     return true;
 }
 
-MapWithMemoryTracking<String, Documentation> ParserParallelWithQuery::getDocumentation() const
+std::map<String, Documentation> ParserParallelWithQuery::getDocumentation() const
 {
-    MapWithMemoryTracking<String, Documentation> documentation;
+    std::map<String, Documentation> documentation;
 
     documentation["PARALLEL WITH"] =
     {

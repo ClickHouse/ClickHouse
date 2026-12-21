@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Server/ClientEmbedded/IClientDescriptorSet.h>
+#include <boost/iostreams/device/file_descriptor.hpp>
+#include <boost/iostreams/stream.hpp>
 #include <Poco/Pipe.h>
 #include <base/types.h>
 
@@ -19,10 +21,11 @@ public:
     }
 
     DescriptorSet getDescriptorsForServer() override { return DescriptorSet{.in = pty_master.get(), .out = pty_master.get(), .err = -1}; }
+    StreamSet getStreamsForClient() override { return StreamSet{.in = input_stream, .out = output_stream, .err = output_stream}; }
     void changeWindowSize(int width, int height, int width_pixels, int height_pixels) const;
     void closeServerDescriptors() override { pty_master.close(); }
     void closeStdIn() override {}
-    [[nodiscard]] bool isPty() const override { return true; }
+    bool isPty() const override { return true; }
 
 private:
     class FileDescriptorWrapper
@@ -52,6 +55,12 @@ private:
     String term_name;
     FileDescriptorWrapper pty_master;
     FileDescriptorWrapper pty_slave;
+
+    // Provide streams on top of file descriptors
+    boost::iostreams::file_descriptor_source fd_source; // handles pty_slave lifetime
+    boost::iostreams::file_descriptor_sink fd_sink;
+    boost::iostreams::stream<boost::iostreams::file_descriptor_source> input_stream;
+    boost::iostreams::stream<boost::iostreams::file_descriptor_sink> output_stream;
 };
 
 }
