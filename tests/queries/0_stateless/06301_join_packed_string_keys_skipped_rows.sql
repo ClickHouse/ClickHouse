@@ -61,3 +61,7 @@ SELECT 'l_mixed', getSetting('enable_packed_string_keys_in_hash_join'),
     count(), countIf(l_mixed.k IS NULL AND v = 0), countIf(l_mixed.k IS NOT NULL AND v = 0), sum(v)
 FROM l_mixed LEFT JOIN rk ON l_mixed.k = rk.k
 SETTINGS enable_packed_string_keys_in_hash_join = 0;
+
+DROP TABLE l_long;
+DROP TABLE l_mixed;
+DROP TABLE rk;
