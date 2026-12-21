@@ -116,9 +116,16 @@ void MarkRanges::deserialize(ReadBuffer & in)
     size_t size = 0;
     readBinaryLittleEndian(size, in);
 
-    /// The count comes from the peer: grow as the elements arrive.
-    this->clear();
-    for (size_t i = 0; i < size; ++i)
+    /// The count comes from the peer: allocate only the ranges already in the buffer, grow as the rest arrive.
+    const size_t buffered_count = std::min(size, in.available() / (2 * sizeof(size_t)));
+    this->resize(buffered_count);
+    for (size_t i = 0; i < buffered_count; ++i)
+    {
+        readBinaryLittleEndian((*this)[i].begin, in);
+        readBinaryLittleEndian((*this)[i].end, in);
+    }
+
+    for (size_t i = buffered_count; i < size; ++i)
     {
         MarkRange range{};
         readBinaryLittleEndian(range.begin, in);
