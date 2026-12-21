@@ -6,7 +6,7 @@
 #include <Daemon/BaseDaemon.h>
 #include <Server/HTTP/HTTPContext.h>
 #include <Server/TCPProtocolStackFactory.h>
-#include <Server/ServerType.h>
+#include <Common/ServerType.h>
 #include <Poco/Net/HTTPServerParams.h>
 
 /** Server provides three interfaces:

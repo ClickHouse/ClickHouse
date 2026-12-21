@@ -2,7 +2,7 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Formats/FormatFilterInfo.h>
 #include <IO/Progress.h>
 #include <Common/Logger.h>
