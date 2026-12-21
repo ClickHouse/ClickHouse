@@ -66,11 +66,23 @@ expect "psqlalias"
 send -- "\003"
 expect ":) "
 
-# Ctrl+C during a run ends the watch, not only the run.
-send -- "/watch 0.2 SELECT sleep(2)\r"
-after 500
+# Without a query, the query of the last watch is rerun, not the SQL typed before it.
+send -- "/watch 0.2\r"
+expect "psqlalias"
+expect "psqlalias"
 send -- "\003"
 expect ":) "
+
+# Ctrl+C during a run cancels the running statement and ends the watch: no later statement of the run starts.
+send -- "/watch 0.2 SELECT 'sleep' || 'starts'; SELECT sleep(3); SELECT 'second' || 'statement'\r"
+expect "sleepstarts"
+after 1000
+send -- "\003"
+expect "Cancelling query"
+expect {
+    "secondstatement" { exit 1 }
+    ":) " {}
+}
 send -- "SELECT 'after' || 'sleep'\r"
 expect "aftersleep"
 expect ":) "
@@ -86,5 +98,15 @@ expect "Syntax error"
 send -- "\003"
 expect ":) "
 
+send -- "exit\r"
+expect eof
+
+# The `--query` of `--interactive` is not rerun by a query-less `/watch`.
+spawn bash -c "source $basedir/../shell_config.sh ; \$CLICKHOUSE_CLIENT_BINARY \$CLICKHOUSE_CLIENT_EXPECT_OPT --history_file=$history_file --interactive --query \"SELECT 'pre' || 'lude'\""
+expect "prelude"
+expect ":) "
+send -- "/watch 0.2\r"
+expect "There is no query"
+expect ":) "
 send -- "exit\r"
 expect eof

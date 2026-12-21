@@ -4354,6 +4354,10 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
             }
             case MultiQueryProcessingStage::EXECUTE_QUERY:
             {
+                /// A Ctrl+C during a `/watch` ends the watch: no later statement of the run is started.
+                if (watch_in_progress && watch_interrupted)
+                    return true;
+
                 is_first = false;
 
                 // Save query without trailing comment
@@ -8475,6 +8479,9 @@ void ClientBase::runInteractive()
     };
 #endif
 
+    /// A query-less `/watch` reruns only the queries typed at the prompt, not the `--query` of `--interactive`
+    /// or the table that `clickhouse-local` creates for its input.
+    last_query_text.clear();
     String last_input;
 
     do
