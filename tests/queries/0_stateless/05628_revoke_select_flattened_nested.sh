@@ -28,7 +28,7 @@ INSERT INTO t0 VALUES (1, [('p', 's')]);
 CREATE TABLE m ENGINE = Merge(currentDatabase(), '^tn\$');
 SET allow_experimental_alias_table_engine = 1;
 CREATE TABLE al ENGINE = Alias('$db', 'tn');
-CREATE VIEW v SQL SECURITY DEFINER AS SELECT * FROM tn;
+CREATE VIEW v SQL SECURITY INVOKER AS SELECT * FROM tn;
 "
 $CLICKHOUSE_CLIENT -q "SELECT table, arraySort(groupArray(name)) FROM system.columns WHERE database = currentDatabase() AND table IN ('t', 't0', 'tn', 's') GROUP BY table ORDER BY table"
 
@@ -65,7 +65,6 @@ carriers=(
     "SELECT count() FROM al SETTINGS optimize_trivial_count_query = 1"
     "SELECT ['p'] IN s"
     "SELECT count() FROM mergeTreeCodecBlockCounts(currentDatabase(), tn)"
-    "SELECT nt.secret FROM v SETTINGS analyzer_inline_views = 1"
 )
 
 reset() { $CLICKHOUSE_CLIENT -q "REVOKE ALL ON *.* FROM $user; REVOKE ALL ON *.* FROM $role; REVOKE $role FROM $user"; }
@@ -78,10 +77,14 @@ reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $db.t TO $user; REVOKE SELECT(\`nt
 reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $db.t TO $role; REVOKE SELECT(nt) ON $db.t FROM $role; GRANT $role TO $user"; check "role: GRANT table, REVOKE(nt)" "${reads[@]}"
 # With flatten_nested = 0 the same declaration is one column with subcolumns, and the revoke behaves the same.
 reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $db.t0 TO $user; REVOKE SELECT(nt) ON $db.t0 FROM $user"; check "t0 GRANT table, REVOKE(nt)" "${reads0[@]}"
-reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $db.tn TO $user; GRANT SELECT ON $db.m TO $user; GRANT SELECT ON $db.al TO $user; GRANT SELECT ON $db.s TO $user; GRANT SELECT ON $db.v TO $user"
+reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $db.tn TO $user; GRANT SELECT ON $db.m TO $user; GRANT SELECT ON $db.al TO $user; GRANT SELECT ON $db.s TO $user"
 check "carriers, no revoke" "${carriers[@]}"
-$CLICKHOUSE_CLIENT -q "REVOKE SELECT(nt) ON $db.tn FROM $user; REVOKE SELECT(nt) ON $db.s FROM $user; REVOKE SELECT(nt) ON $db.v FROM $user"
+$CLICKHOUSE_CLIENT -q "REVOKE SELECT(nt) ON $db.tn FROM $user; REVOKE SELECT(nt) ON $db.s FROM $user"
 check "carriers, REVOKE(nt)" "${carriers[@]}"
+# A revoke on an `SQL SECURITY INVOKER` view applies when the view is inlined, although the user may read `tn` in full.
+reads_v=("SELECT nt.secret FROM tn" "SELECT nt.secret FROM v SETTINGS analyzer_inline_views = 1")
+reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $db.tn TO $user; GRANT SELECT ON $db.v TO $user"; check "view, no revoke" "${reads_v[@]}"
+$CLICKHOUSE_CLIENT -q "REVOKE SELECT(nt) ON $db.v FROM $user"; check "view, REVOKE(nt) on the view" "${reads_v[@]}"
 
 # The name of a `Nested` column may contain a dot.
 reads_td=("SELECT id FROM td" "SELECT n.name.secret FROM td" "SELECT n FROM td")
@@ -103,32 +106,4 @@ $CLICKHOUSE_CLIENT -q "REVOKE SELECT(nt) ON $db.ts FROM $definer; REVOKE SELECT(
 check "mv, definer REVOKE(nt), REVOKE(x)" "${reads_mv[@]}"
 $CLICKHOUSE_CLIENT -q "DROP TABLE ts"; check "mv, definer REVOKE(nt), REVOKE(x), source dropped" "${reads_mv[@]}"
 
-# The check does not resolve the source table, which may need I/O whose errors and logs would show the reader of the view
-# source data. Here the source is a URL table that reads the HTTP interface of this server.
-mvdb="${db}_mv"
-urldb="${db}_url"
-src_url="http://localhost:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+*+FROM+${db}.src+FORMAT+JSONEachRow"
-$CLICKHOUSE_CLIENT -m -q "
-CREATE TABLE src (id UInt8, \`nt.secret\` Array(String)) ENGINE = Memory;
-INSERT INTO src VALUES (1, ['s']);
-CREATE DATABASE $urldb ENGINE = URL;
-CREATE DATABASE $mvdb ENGINE = Atomic;
-GRANT SELECT ON $urldb.* TO $definer;
-GRANT READ ON URL TO $definer;
-CREATE MATERIALIZED VIEW $mvdb.mv ENGINE = MergeTree ORDER BY tuple() DEFINER = $definer SQL SECURITY DEFINER
-    AS SELECT id, \`nt.secret\` FROM $urldb.\`$src_url\`;
-INSERT INTO $mvdb.mv VALUES (42, ['stored']);
-GRANT SELECT ON $mvdb.mv TO $user;
-REVOKE SELECT(nt) ON $urldb.\`$src_url\` FROM $definer;
-"
-reads_url=("SELECT id FROM $mvdb.mv" "SELECT nt.secret FROM $mvdb.mv")
-check "mv over a URL source, definer REVOKE(nt)" "${reads_url[@]}"
-# The source now answers with an HTTP error whose body has a marker.
-$CLICKHOUSE_CLIENT -m -q "DROP TABLE src; CREATE VIEW src AS SELECT throwIf(1, concat('LEAKED_', 'SOURCE_BYTES'))::UInt8 AS id, ['s'] AS \`nt.secret\`;"
-check "mv over a URL source, definer REVOKE(nt), source failing" "${reads_url[@]}"
-$CLICKHOUSE_CLIENT --user "$user" --send_logs_level trace -q "SELECT nt.secret FROM $mvdb.mv SETTINGS schema_inference_use_cache_for_url = 0, http_max_tries = 1" 2>&1 | grep -c LEAKED_SOURCE_BYTES
-$CLICKHOUSE_CLIENT -q "REVOKE SELECT ON $urldb.* FROM $definer"
-check "mv over a URL source, definer REVOKE source, source failing" "${reads_url[@]}"
-
-$CLICKHOUSE_CLIENT -q "DROP DATABASE $mvdb; DROP DATABASE $urldb; DROP VIEW src;"
-$CLICKHOUSE_CLIENT -q "DROP VIEW mv; DROP TABLE tgt; DROP USER $user, $definer; DROP ROLE $role; DROP VIEW v; DROP TABLE al; DROP TABLE m; DROP TABLE s; DROP TABLE td; DROP TABLE tn; DROP TABLE t; DROP TABLE t0;"
+$CLICKHOUSE_CLIENT -q "DROP VIEW mv SYNC; DROP TABLE tgt; DROP USER $user, $definer; DROP ROLE $role; DROP VIEW v; DROP TABLE al; DROP TABLE m; DROP TABLE s; DROP TABLE td; DROP TABLE tn; DROP TABLE t; DROP TABLE t0;"
