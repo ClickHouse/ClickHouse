@@ -146,6 +146,30 @@ namespace DB
  * will be transformed into
  * SELECT * FROM table WHERE a < 3;
  * -------------------------------
+ *
+ * 9. Apply the laws of Boolean algebra to the operands of AND and OR, which can be any expressions.
+ *     Controlled by `optimize_redundant_logical_operands`.
+ * -------------------------------
+ * SELECT * FROM table WHERE a LIKE '%x%' AND a LIKE '%x%';
+ * -- idempotence: the same condition twice
+ * will be transformed into
+ * SELECT * FROM table WHERE a LIKE '%x%';
+ *
+ * SELECT * FROM table WHERE p AND NOT p;
+ * -- complement: a condition and its negation, for `p` that cannot be NULL
+ * will be transformed into
+ * SELECT * FROM table WHERE false;
+ *
+ * SELECT * FROM table WHERE a = b OR a != b;
+ * -- complement: `!=` is the negation of `=`
+ * will be transformed into
+ * SELECT * FROM table WHERE true;
+ *
+ * SELECT * FROM table WHERE (a > 5 AND a < 3) OR b = 1;
+ * -- identity: the first operand of OR was rewritten to false by another rule
+ * will be transformed into
+ * SELECT * FROM table WHERE b = 1;
+ * -------------------------------
  */
 
 class LogicalExpressionOptimizerPass final : public IQueryTreePass

@@ -1,0 +1,82 @@
+-- The laws of Boolean algebra applied to the operands of `AND` and `OR`: identity, annihilation, idempotence and complement.
+-- The rewritten filter is printed with the optimization, and the results are compared with the ones without it.
+
+SET enable_analyzer = 1;
+-- These change the form of the printed conditions and are randomized by the test runner.
+SET optimize_functions_to_subcolumns = 1, optimize_extract_common_expressions = 1, optimize_and_compare_chain = 1, optimize_using_constraints = 0, optimize_or_like_chain = 0;
+
+DROP TABLE IF EXISTS t_boolean_laws;
+CREATE TABLE t_boolean_laws (id UInt32, x Int32, y Int32, f Float64, n Nullable(Int32), p Bool, s String) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_boolean_laws SELECT number, number % 10, number % 7, if(number % 9 = 0, nan, number % 10), if(number % 5 = 0, NULL, number % 10), number % 2, toString(number) FROM numbers(100);
+
+SELECT '-- complement in AND';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE p AND NOT p) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE s LIKE '%1%' AND y > 1 AND NOT (s LIKE '%1%')) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE x = y AND x != y) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE x IN (1, 2) AND x NOT IN (1, 2)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE x < y AND x >= y) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE f < y AND f >= y) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE x AND x = 0) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE (p AND NOT p) OR id = 7) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE (p AND NOT p) AND y >= 0) WHERE explain LIKE 'WHERE%';
+
+SELECT '-- complement in OR';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE p OR NOT p) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE x = y OR s = 'a' OR x != y) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE n IS NULL OR n IS NOT NULL) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE n IS NULL OR n IS NOT NULL SETTINGS optimize_functions_to_subcolumns = 0) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE (p OR NOT p) AND id = 7) WHERE explain LIKE 'WHERE%';
+
+SELECT '-- not a complement: a comparison of a NaN, a NULL, a non-deterministic function';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE f < y OR f >= y) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE n > 5 AND NOT (n > 5)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE n = y OR n != y) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE rand() % 2 = 0 AND NOT (rand() % 2 = 0)) WHERE explain LIKE 'WHERE%';
+
+SELECT '-- idempotence';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE s LIKE '%1%' AND s LIKE '%1%') WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE x > y OR s LIKE '%1%' OR x > y) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE n > y AND n > y) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE x != y AND NOT (x = y) AND p) WHERE explain LIKE 'WHERE%';
+SELECT '-- an operand that is not 0 or 1 stays inside the function';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE x AND x) WHERE explain LIKE 'WHERE%';
+
+SELECT '-- identity and annihilation, with constants that appear after other rewrites';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE (x > 5 AND x < 3) OR id = 7) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE (x > 5 AND x < 3) OR id = 7 OR y = 3) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE ((x > 5 AND x < 3) OR id = 7) AND y = 3) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE (x > 5 AND x < 3) AND (y = 3 OR s = 'a')) WHERE explain LIKE 'WHERE%';
+
+SELECT '-- the optimization is switched off';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE p AND NOT p SETTINGS optimize_redundant_logical_operands = 0) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_boolean_laws WHERE s LIKE '%1%' AND s LIKE '%1%' SETTINGS optimize_redundant_logical_operands = 0) WHERE explain LIKE 'WHERE%';
+
+SELECT '-- an aggregate function and arrayJoin are not dropped';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() > 0 AND p AND NOT p FROM t_boolean_laws GROUP BY p) WHERE explain LIKE '%count()%';
+SELECT count() FROM t_boolean_laws WHERE arrayJoin([0, 1]) = 1 AND p AND NOT p;
+SELECT count() > 0 AND p AND NOT p FROM t_boolean_laws GROUP BY p ORDER BY p;
+
+SELECT '-- the values are the same with and without the optimization, also where the filter is NULL';
+SELECT
+    countIf(p AND NOT p), countIf(p OR NOT p), countIf(x = y AND x != y), countIf(x = y OR x != y),
+    countIf(f < y AND f >= y), countIf(f < y OR f >= y), countIf(x AND x = 0), countIf(x OR x = 0),
+    countIf(n > 5 AND NOT (n > 5)), countIf(n > 5 OR NOT (n > 5)), countIf((n > 5 OR NOT (n > 5)) IS NULL),
+    countIf(n IS NULL OR n IS NOT NULL), countIf(s LIKE '%1%' AND s LIKE '%1%'), countIf(x AND x), sum(x AND x AND 1),
+    groupUniqArray(toTypeName(p AND NOT p)), groupUniqArray(toTypeName(x = y AND x != y)), groupUniqArray(toTypeName(n > y AND n > y))
+FROM t_boolean_laws
+SETTINGS optimize_redundant_logical_operands = 1;
+SELECT
+    countIf(p AND NOT p), countIf(p OR NOT p), countIf(x = y AND x != y), countIf(x = y OR x != y),
+    countIf(f < y AND f >= y), countIf(f < y OR f >= y), countIf(x AND x = 0), countIf(x OR x = 0),
+    countIf(n > 5 AND NOT (n > 5)), countIf(n > 5 OR NOT (n > 5)), countIf((n > 5 OR NOT (n > 5)) IS NULL),
+    countIf(n IS NULL OR n IS NOT NULL), countIf(s LIKE '%1%' AND s LIKE '%1%'), countIf(x AND x), sum(x AND x AND 1),
+    groupUniqArray(toTypeName(p AND NOT p)), groupUniqArray(toTypeName(x = y AND x != y)), groupUniqArray(toTypeName(n > y AND n > y))
+FROM t_boolean_laws
+SETTINGS optimize_redundant_logical_operands = 0;
+
+SELECT '-- a key that is filled in: without its duplicate operand the projection would be the second key and read 0 in the first set';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT x, s, x = 1 AND s LIKE '%1%' AND s LIKE '%1%' AS c, count() FROM t_boolean_laws GROUP BY GROUPING SETS ((x, s), (x = 1 AND s LIKE '%1%'))) WHERE explain LIKE '%AS c,';
+SELECT x, s, x = 1 AND s LIKE '%1%' AND s LIKE '%1%' AS c, count() FROM t_boolean_laws WHERE id IN (1, 2) GROUP BY GROUPING SETS ((x, s), (x = 1 AND s LIKE '%1%')) ORDER BY ALL SETTINGS optimize_redundant_logical_operands = 1;
+SELECT x, s, x = 1 AND s LIKE '%1%' AND s LIKE '%1%' AS c, count() FROM t_boolean_laws WHERE id IN (1, 2) GROUP BY GROUPING SETS ((x, s), (x = 1 AND s LIKE '%1%')) ORDER BY ALL SETTINGS optimize_redundant_logical_operands = 0;
+
+DROP TABLE t_boolean_laws;

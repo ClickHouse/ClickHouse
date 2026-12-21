@@ -11393,6 +11393,10 @@ Populate constant comparison in AND chains to enhance filtering ability. Support
 Detect conflicting and redundant comparison conditions on the same expression within AND chains. For example, `a < 1 AND a > 5` would be rewritten to `false`. A contradiction between two `equals` on the same expression (for example, `a = 1 AND a = 2`) is detected independently of this setting.
 )", 0, \
         {"26.7", false, true, "New setting to detect conflicting and redundant comparison conditions on the same expression within AND chains."}) \
+    DECLARE(Bool, optimize_redundant_logical_operands, true, R"(
+Simplify the operands of `AND` and `OR` by the laws of Boolean algebra: remove constant and duplicate operands, and fold a condition combined with its negation. For example, `a AND a` is rewritten to `a`, `a AND NOT a` to `false`, and `a OR NOT a` to `true`. The last two apply only if `a` cannot be `NULL`.
+)", 0, \
+        {"27.1", false, true, "New setting to remove constant and duplicate operands of `AND` and `OR`, and to fold a condition combined with its negation."}) \
     DECLARE(UInt64, optimize_and_compare_chain_max_hash_work, 5'000'000, R"(
 Work budget for the `optimize_and_compare_chain` optimization during query analysis, measured in the number of query-tree nodes hashed by `getTreeHash` (the dominant cost of this optimization). If applying the optimization to a query hashes more than this many nodes, the optimization is not applied to that query. This bounds analysis time for queries with very many or very large `AND`-chains of comparisons, where the optimization can otherwise dominate analysis while folding nothing. Stopping early is always safe: it only forgoes an optimization and never changes results. Set to `0` to disable the budget (unlimited).
 )", 0, \
