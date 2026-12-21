@@ -6,7 +6,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# A failed write of the local handler metadata removes its temporary file, so a retry with the same name succeeds.
+# A failed write of the local handler metadata can leave its temporary file, and a retry with the same name removes it first.
 # The file size limit fails the write of the long handler, but lets the short one through.
 
 dir="${CLICKHOUSE_USER_FILES_UNIQUE:?}"
