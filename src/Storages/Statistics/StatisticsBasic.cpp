@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 
 namespace DB
@@ -70,6 +71,19 @@ bool countsSignedZero(const DataTypePtr & type)
 
 UInt64 countZeros(const IColumn & column)
 {
+    /// Only the dictionary is checked for zeros, and the rows are counted by their indexes.
+    if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
+    {
+        const auto & dictionary = low_cardinality->getDictionary().getNestedColumn();
+        std::vector<UInt8> is_zero(dictionary->size());
+        for (size_t i = 0; i < is_zero.size(); ++i)
+            is_zero[i] = dictionary->getFloat64(i) == 0;
+        UInt64 zeros = 0;
+        for (size_t i = 0; i < column.size(); ++i)
+            zeros += is_zero[low_cardinality->getIndexAt(i)];
+        return zeros;
+    }
+
     /// The implicit rows of a sparse column are `+0`, so only its explicit values are scanned.
     if (const auto * sparse = typeid_cast<const ColumnSparse *>(&column))
     {
@@ -236,12 +250,8 @@ void StatisticsBasic::build(const ColumnPtr & column)
 {
     const size_t column_size = column->size();
 
-    UInt64 defaults_in_block = column->getNumberOfDefaultRows();
-    if (!is_nullable && countsSignedZero(data_type))
-    {
-        const auto full_column = column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality();
-        defaults_in_block = countZeros(*full_column);
-    }
+    const UInt64 defaults_in_block
+        = !is_nullable && countsSignedZero(data_type) ? countZeros(*column->convertToFullColumnIfConst()) : column->getNumberOfDefaultRows();
     default_count += defaults_in_block;
     has_default_count = true;
 
