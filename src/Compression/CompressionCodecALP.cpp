@@ -1459,15 +1459,19 @@ private:
         source += bitpacked_right_bytes;
 
         /// If any dictionary index is invalid, the maximum one is. Checking it up front keeps the loops below branch-free.
-        UInt16 max_dict_index = 0;
-        for (UInt16 i = 0; i < float_count; ++i)
-            max_dict_index = std::max(max_dict_index, block.encoded_left[i]);
-        if (unlikely(max_dict_index >= dict_size))
-            throw Exception(
-                ErrorCodes::CANNOT_DECOMPRESS,
-                "Cannot decompress ALP(RD)-encoded data, invalid dictionary index: {}, dict size: {}",
-                max_dict_index,
-                static_cast<UInt16>(dict_size));
+        /// With a power-of-two dictionary size, every index of `dict_bits` bits is valid.
+        if (!std::has_single_bit(static_cast<unsigned>(dict_size)))
+        {
+            UInt16 max_dict_index = 0;
+            for (UInt16 i = 0; i < float_count; ++i)
+                max_dict_index = std::max(max_dict_index, block.encoded_left[i]);
+            if (unlikely(max_dict_index >= dict_size))
+                throw Exception(
+                    ErrorCodes::CANNOT_DECOMPRESS,
+                    "Cannot decompress ALP(RD)-encoded data, invalid dictionary index: {}, dict size: {}",
+                    max_dict_index,
+                    static_cast<UInt16>(dict_size));
+        }
 
         /// A smaller dictionary needs fewer compares per value
         if (dict_size <= 2)
