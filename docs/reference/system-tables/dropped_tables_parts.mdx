@@ -14,6 +14,8 @@ Contains information about parts of [MergeTree](/reference/engines/table-engines
 
 The schema of this table is the same as [system.parts](/reference/system-tables/parts)
 
+Its TTL columns follow the same privilege rules as in `system.parts`.
+
 ## Columns {#columns}
 
 - `partition` ([String](/reference/data-types/string)) — Partition identifier (string representation derived from the table partition key expression).
