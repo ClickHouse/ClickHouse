@@ -33,7 +33,7 @@ function width_of()
     else
         source="numbers_mt(1000000000)"
     fi
-    explain=$($CLICKHOUSE_CLIENT --workload=06321_wl -q "
+    explain=$($CLICKHOUSE_CLIENT --workload=06321_wl --max_rows_to_read=0 -q "
         EXPLAIN PIPELINE SELECT sum(sipHash64(number)) FROM $source
         SETTINGS max_threads = 0, use_concurrency_control = 1, use_concurrency_control_for_max_threads = 1,
             max_threads_min_free_memory_per_thread = 0")
