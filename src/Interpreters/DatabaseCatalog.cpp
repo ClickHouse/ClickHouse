@@ -2098,28 +2098,36 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
         table.table->drop();
     }
 
+    auto table_merge_tree = castStorage<MergeTreeData>(table.table, DeferredTable::Skip);
+
     /// Check if we are interested in a particular disk
     ///   or it is better to bypass it e.g. to avoid interactions with a remote storage
-    auto is_disk_eligible_for_search = [](DiskPtr disk, std::shared_ptr<MergeTreeData> storage)
+    auto is_disk_eligible_for_search = [&](const DiskPtr & disk)
     {
-        bool is_disk_eligible = !disk->isBroken() && !disk->isReadOnly();
+        if (disk->isBroken() || disk->isReadOnly())
+            return false;
 
-        /// Disk is not actually used by MergeTree table
-        if (is_disk_eligible && storage && !storage->getStoragePolicy()->tryGetVolumeIndexByDiskName(disk->getName()).has_value())
-        {
-            SearchOrphanedPartsDisks mode = (*storage->getSettings())[MergeTreeSetting::search_orphaned_parts_disks];
-            is_disk_eligible = mode == SearchOrphanedPartsDisks::ANY || (mode == SearchOrphanedPartsDisks::LOCAL && !disk->isRemote());
-        }
+        if (!table_merge_tree)
+            /// A loaded storage that keeps no data on disks has no directory on a write-once disk.
+            return !disk->isWriteOnce() || !table.table || table.table->storesDataOnDisk();
 
-        return is_disk_eligible;
+        /// Disk is actually used by MergeTree table
+        if (table_merge_tree->getStoragePolicy()->tryGetVolumeIndexByDiskName(disk->getName()).has_value())
+            return true;
+
+        /// A write-once disk outside the policy holds no part this table wrote: MergeTree cannot commit a part there (no rename).
+        if (disk->isWriteOnce())
+            return false;
+
+        SearchOrphanedPartsDisks mode = (*table_merge_tree->getSettings())[MergeTreeSetting::search_orphaned_parts_disks];
+        return mode == SearchOrphanedPartsDisks::ANY || (mode == SearchOrphanedPartsDisks::LOCAL && !disk->isRemote());
     };
 
     /// Even if table is not loaded, try remove its data from disks.
     for (const auto & [disk_name, disk] : getContext()->getDisksMap())
     {
         String data_path = pathToGenericString(getStoreDirPath(table.table_id.uuid));
-        auto table_merge_tree = castStorage<MergeTreeData>(table.table, DeferredTable::Skip);
-        if (!is_disk_eligible_for_search(disk, table_merge_tree) || !disk->existsDirectory(data_path))
+        if (!is_disk_eligible_for_search(disk) || !disk->existsDirectory(data_path))
             continue;
 
         LOG_INFO(log, "Removing data directory {} of dropped table {} from disk {}", data_path, table.table_id.getNameForLogs(), disk_name);

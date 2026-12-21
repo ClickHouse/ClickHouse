@@ -71,3 +71,47 @@ def test_search_orphaned_parts(with_minio):
 
     finally:
         cluster.shutdown()
+
+
+def get_s3_list_objects(node):
+    return int(
+        node.query(
+            "SELECT sum(value) FROM system.events WHERE event = 'DiskS3ListObjects'"
+        )
+    )
+
+
+# DROP does not look for the table's directory on disk_s3_plain: a write-once disk that the table does not use.
+@pytest.mark.parametrize("with_minio", [True, False])
+def test_drop_does_not_search_unused_write_once_disks(with_minio):
+    cluster = get_cluster(with_minio)
+
+    try:
+        node = cluster.instances["node"]
+
+        for engine in [
+            "MergeTree ORDER BY id SETTINGS disk = 'default', search_orphaned_parts_disks = 'any'",
+            "Memory",
+        ]:
+            node.query(f"CREATE TABLE t_drop (id Int64) ENGINE = {engine}")
+
+            if with_minio:
+                list_objects_before = get_s3_list_objects(node)
+                node.query("DROP TABLE t_drop SYNC")
+                assert get_s3_list_objects(node) == list_objects_before
+            else:
+                node.query("DROP TABLE t_drop SYNC", timeout=60)
+
+        if with_minio:
+            # A table that uses the write-once disk, and an engine that keeps data on disks, are still searched there.
+            for engine in [
+                "MergeTree ORDER BY id SETTINGS disk = 'disk_s3_plain'",
+                "Log",
+            ]:
+                node.query(f"CREATE TABLE t_drop (id Int64) ENGINE = {engine}")
+                list_objects_before = get_s3_list_objects(node)
+                node.query("DROP TABLE t_drop SYNC")
+                assert get_s3_list_objects(node) > list_objects_before
+
+    finally:
+        cluster.shutdown()
