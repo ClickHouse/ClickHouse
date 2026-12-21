@@ -307,6 +307,7 @@ s3_load_table_anonymously_if_credentials_restricted
 s3_max_redirects
 s3_retry_attempts
 series_keeper_path
+sftp_known_hosts_file
 show_addresses_in_stack_traces
 shutdown_wait_backups_and_restores
 shutdown_wait_unfinished
