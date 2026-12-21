@@ -655,7 +655,11 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     metadata.setColumns(std::move(metadata_columns));
     /// `partition_key` is the parent's, and a read through this projection materializes the parent's
     /// partition values, so the produced key is derived from the parent's columns.
-    metadata.setVirtuals(createProjectionVirtuals(MergeTreeData::createVirtuals(partition_key, columns, query_context)));
+    /// The virtuals must be typed in the global context, like the table's own virtuals
+    /// (see MergeTreeData::setVirtuals), not in the context of the query that rebuilds
+    /// the projection: an ALTER run with different type-changing settings would otherwise
+    /// give `_partition_value` a session type that cannot hold the stored values.
+    metadata.setVirtuals(createProjectionVirtuals(MergeTreeData::createVirtuals(partition_key, columns, query_context->getGlobalContext())));
 
     /// Initialize implicit-minmax skip indices from the effective projection-level MergeTree settings
     /// (defaults from the projection index plus any user-supplied WITH SETTINGS overrides).
