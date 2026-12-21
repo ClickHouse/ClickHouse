@@ -332,23 +332,15 @@ void splitConjunctionsAst(const ASTPtr & node, ASTs & result)
     if (!node)
         return;
 
-    result.emplace_back(node);
-
-    for (size_t idx = 0; idx < result.size();)
+    /// Keep the left-to-right order: rewritten queries must list aggregates in the same order as the original one.
+    if (const auto * function = node->as<ASTFunction>(); function && function->name == "and")
     {
-        ASTPtr expression = result.at(idx);
-
-        if (const auto * function = expression->as<ASTFunction>(); function && function->name == "and")
-        {
-            result.erase(result.begin() + idx);
-
-            for (auto & child : function->arguments->children)
-                result.emplace_back(child);
-
-            continue;
-        }
-        ++idx;
+        for (const auto & child : function->arguments->children)
+            splitConjunctionsAst(child, result);
+        return;
     }
+
+    result.emplace_back(node);
 }
 
 ASTs splitConjunctionsAst(const ASTPtr & node)
