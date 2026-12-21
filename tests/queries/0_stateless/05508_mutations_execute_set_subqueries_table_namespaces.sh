@@ -84,3 +84,4 @@ ${CLICKHOUSE_CLIENT} --enable_table_namespaces=1 --mutations_execute_subqueries_
 
 ${CLICKHOUSE_CLIENT} --query "SELECT k, v FROM t ORDER BY k"
 ${CLICKHOUSE_CLIENT} --query "SELECT command, is_done FROM system.mutations WHERE database = currentDatabase() AND table = 't' ORDER BY mutation_id"
+${CLICKHOUSE_CLIENT} --query "DROP TABLE t"
