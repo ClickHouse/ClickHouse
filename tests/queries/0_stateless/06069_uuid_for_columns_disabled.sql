@@ -50,9 +50,10 @@ CREATE TABLE t_uuid_for_columns_disabled_null (x UInt8) AS null('x UInt8 COLUMN_
 
 CREATE TABLE t_uuid_for_columns_disabled_file AS file('nonexistent_uuid_structure.csv', 'CSV', 'x UInt8 COLUMN_UUID ''22222222-2222-4222-8222-222222222222'''); -- { serverError BAD_ARGUMENTS }
 
-CREATE DATABASE t_uuid_for_columns_disabled_memory ENGINE = Memory;
-CREATE TABLE t_uuid_for_columns_disabled_memory.t AS generateRandom('x UInt8 COLUMN_UUID ''22222222-2222-4222-8222-222222222222'''); -- { serverError BAD_ARGUMENTS }
-DROP DATABASE t_uuid_for_columns_disabled_memory;
+DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Memory;
+CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t AS generateRandom('x UInt8 COLUMN_UUID ''22222222-2222-4222-8222-222222222222'''); -- { serverError BAD_ARGUMENTS }
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 SELECT count() FROM system.tables WHERE database = currentDatabase() AND name IN ('t_uuid_for_columns_disabled_generate_random', 't_uuid_for_columns_disabled_generate_random_nil', 't_uuid_for_columns_disabled_generate_random_outer', 't_uuid_for_columns_disabled_format', 't_uuid_for_columns_disabled_null', 't_uuid_for_columns_disabled_file');
 
 DROP TABLE IF EXISTS t_uuid_for_columns_attach;

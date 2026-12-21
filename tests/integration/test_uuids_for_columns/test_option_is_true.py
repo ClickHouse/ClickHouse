@@ -862,6 +862,48 @@ def test_table_function_structure_nil_column_uuid_rejected(started_cluster):
         )
 
 
+def test_replicated_database_rejects_table_function_structure_uuids(started_cluster):
+    """
+    A Replicated database executes CREATE through its DDL worker, which treats arguments as
+    already checked. Explicit outer columns must still validate the table-function structure on
+    the initiator, before the query is replicated.
+    """
+    db = "uuid_tf_replicated_structure"
+    nil_uuid = "00000000-0000-0000-0000-000000000000"
+    node_1.query(f"DROP DATABASE IF EXISTS {db} SYNC")
+    node_1.query(
+        f"CREATE DATABASE {db} ENGINE = Replicated('/clickhouse/databases/{db}', 'shard1', 'replica1')"
+    )
+    try:
+        for table, query in (
+            (
+                "t_generate",
+                f"CREATE TABLE {db}.t_generate (x UInt8) "
+                f"AS generateRandom('x UInt8 COLUMN_UUID ''{nil_uuid}''')",
+            ),
+            (
+                "t_format",
+                f"CREATE TABLE {db}.t_format (x UInt8) "
+                f"AS format('CSV', 'x UInt8 COLUMN_UUID ''{nil_uuid}''', '1')",
+            ),
+            (
+                "t_null",
+                f"CREATE TABLE {db}.t_null (x UInt8) AS null('x UInt8 COLUMN_UUID ''{nil_uuid}''')",
+            ),
+        ):
+            with pytest.raises(QueryRuntimeException) as exc:
+                node_1.query(query)
+            assert "nil UUID" in str(exc.value)
+            assert (
+                node_1.query(
+                    f"SELECT count() FROM system.tables WHERE database = '{db}' AND name = '{table}'"
+                ).strip()
+                == "0"
+            )
+    finally:
+        node_1.query(f"DROP DATABASE IF EXISTS {db} SYNC")
+
+
 def test_on_cluster_alter_from_host_without_database(started_cluster):
     """
     `ALTER ... ON CLUSTER ADD COLUMN` is generated on the submitting host, which may not have the
