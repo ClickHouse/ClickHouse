@@ -9,6 +9,7 @@ from contextlib import nullcontext
 from keeper.faults.base import apply_step
 from keeper.faults.disk import DiskAttempt
 from keeper.framework.core.preflight import _fault_kinds
+from keeper.framework.core.quarantine import quarantine
 from keeper.framework.core.settings import DEFAULT_FAULT_DURATION_S
 
 _WARMUP_S = 10
@@ -52,9 +53,9 @@ class FaultRunner:
             self._attempt = self._plan_disk()
             self.ctx["require_original_bench"] = True
         with self._attempt.preflight() if self._disk else nullcontext():
-            bench.start()
             errors = []
             try:
+                bench.start()
                 if self.faults:
                     time.sleep(_WARMUP_S)
                     self.start()
@@ -64,6 +65,11 @@ class FaultRunner:
                 except Exception as exc:
                     errors.append(exc)
                 finally:
+                    # An interrupted workload stop can fail before reaching its join.
+                    thread = getattr(bench, "_th", None)
+                    if thread and thread.is_alive() and not self.ctx.get("keeper_quarantine"):
+                        quarantine(self.ctx, "bench thread did not terminate")
+                        errors.append(AssertionError("bench thread still running after stop"))
                     try:
                         self.stop()
                     except Exception as exc:
@@ -117,11 +123,12 @@ class FaultRunner:
         self._stop = True
         self._cancel.set()
         if self._th:
-            self._th.join(timeout=90)
-            if self._th.is_alive():
-                if self._attempt:
-                    self._attempt.unjoined = True
-                raise AssertionError("fault thread did not terminate within 90s after stop()")
+            try:
+                self._th.join(timeout=90)
+            finally:
+                if self._th.is_alive():
+                    quarantine(self.ctx, "fault thread did not terminate")
+                    raise AssertionError("fault thread did not terminate within 90s after stop()")
             self._th = None
         if self._error:
             raise AssertionError(f"dm_delay execution failed: {self._error}") from self._error

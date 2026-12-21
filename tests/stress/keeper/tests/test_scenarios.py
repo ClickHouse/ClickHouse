@@ -888,7 +888,7 @@ def test_scenario(scenario, cluster_factory, request, run_meta):
         _write_repro()
         # Attempt to snapshot fail state as well
         try:
-            if sampler:
+            if sampler and not ctx.get("keeper_quarantine"):
                 sampler.stop()
                 fail_nodes = nodes[:1]  # Avoid leader detection on fail path
                 fail_rows = sampler.snapshot_stage("fail", fail_nodes) or []
@@ -914,6 +914,10 @@ def test_scenario(scenario, cluster_factory, request, run_meta):
         setattr(request.node, "keeper_failed", True)
         raise
     finally:
+        unsafe = ctx.get("keeper_quarantine")
+        if unsafe:
+            request.session.keeper_quarantine = unsafe
+            request.session.shouldstop = "Unsafe Keeper worker quarantined, preserving containers and artifacts"
         # Stop metrics sampler and flush remaining metrics
         if sampler:
             sampler.stop()
@@ -921,7 +925,7 @@ def test_scenario(scenario, cluster_factory, request, run_meta):
 
         # If we ran keeper-bench but failed before emitting bench metrics (e.g. another fault step failed),
         # emit it best-effort from the captured context.
-        if sink_url and not bench_ran_flag:
+        if not unsafe and sink_url and not bench_ran_flag:
             try:
                 bs = (ctx or {}).get("bench_summary") or {}
                 if isinstance(bs, dict) and bs:
@@ -931,9 +935,10 @@ def test_scenario(scenario, cluster_factory, request, run_meta):
             except Exception:
                 pass
 
-        # Print diagnostics and metrics
-        _print_local_metrics(nodes, run_id, scenario_id, topo, run_meta_eff, ctx, (ctx or {}).get("bench_summary") or {})
-        _print_bench_debug_info(ctx)
+        # Only read in-memory fault evidence if another thread might still be running.
+        if not unsafe:
+            _print_local_metrics(nodes, run_id, scenario_id, topo, run_meta_eff, ctx, (ctx or {}).get("bench_summary") or {})
+            _print_bench_debug_info(ctx)
         
         # Print fault events
         try:
@@ -950,8 +955,9 @@ def test_scenario(scenario, cluster_factory, request, run_meta):
             pass
         
         _emit_fault_events_metrics(ctx, run_id, run_meta_eff, scenario_id, topo, sink_url)
-        _print_keeper_configs(cluster, topo, os.environ.get("KEEPER_CLUSTER_NAME", ""))
-        _print_manual_znode_counts(nodes)
+        if not unsafe:
+            _print_keeper_configs(cluster, topo, os.environ.get("KEEPER_CLUSTER_NAME", ""))
+            _print_manual_znode_counts(nodes)
         
         try:
             mf = (ctx or {}).get("metrics_file")
@@ -959,28 +965,34 @@ def test_scenario(scenario, cluster_factory, request, run_meta):
                 print(f"[keeper][metrics] jsonl = {mf}")
         except Exception:
             pass
-        # Cleanup context resources (pools, clients, watches)
-        _cleanup_ctx_resources(ctx)
-        
-        # Keep containers on fail if requested
-        should_keep_containers = False
-        try:
-            should_keep_containers = request.config.getoption("--keep-containers-on-fail") and getattr(
-                request.node, "keeper_failed", False
-            )
-        except Exception:
-            pass
-        
-        if not should_keep_containers:
-            cluster.shutdown()
-            # Optional artifact cleanup on success
-            if env_bool("KEEPER_CLEAN_ARTIFACTS", True):
-                try:
-                    inst_dir = pathlib.Path(getattr(cluster, "instances_dir", ""))
-                    if inst_dir.exists():
-                        shutil.rmtree(inst_dir, ignore_errors=True)
-                    conf_dir = pathlib.Path(getattr(cluster, "base_dir", "")) / "configs"
-                    if conf_dir.exists():
-                        shutil.rmtree(conf_dir, ignore_errors=True)
-                except Exception:
-                    pass
+        _cleanup_scenario(ctx, cluster, request)
+
+
+def _cleanup_scenario(ctx, cluster, request):
+    if ctx.get("keeper_quarantine") or getattr(cluster, "keeper_quarantine", None):
+        return
+    # Cleanup context resources (pools, clients, watches)
+    _cleanup_ctx_resources(ctx)
+
+    # Keep containers on fail if requested
+    should_keep_containers = False
+    try:
+        should_keep_containers = request.config.getoption("--keep-containers-on-fail") and getattr(
+            request.node, "keeper_failed", False
+        )
+    except Exception:
+        pass
+
+    if not should_keep_containers:
+        cluster.shutdown()
+        # Optional artifact cleanup on success
+        if env_bool("KEEPER_CLEAN_ARTIFACTS", True):
+            try:
+                inst_dir = pathlib.Path(getattr(cluster, "instances_dir", ""))
+                if inst_dir.exists():
+                    shutil.rmtree(inst_dir, ignore_errors=True)
+                conf_dir = pathlib.Path(getattr(cluster, "base_dir", "")) / "configs"
+                if conf_dir.exists():
+                    shutil.rmtree(conf_dir, ignore_errors=True)
+            except Exception:
+                pass

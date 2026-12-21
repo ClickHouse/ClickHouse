@@ -30,6 +30,7 @@ from praktika._environment import _Environment
 # ─────────────────────────────────────────────────────────────────────────────
 REPO_DIR = _repo_dir
 TEMP_DIR = f"{REPO_DIR}/ci/tmp"
+QUARANTINE_FILE = Path(TEMP_DIR) / "keeper_quarantine.jsonl"
 DEFAULT_TIMEOUT = 1200
 DEFAULT_READY_TIMEOUT = 1200
 
@@ -265,6 +266,7 @@ def build_pytest_env(ch_path, timeout_val):
     env.setdefault("CLICKHOUSE_TESTS_BASE_CONFIG_DIR", f"{REPO_DIR}/programs/server")
     env["PATH"] = f"{str(Path(ch_path).resolve().parent)}:{env.get('PATH', '')}"
     env["KEEPER_METRICS_FILE"] = f"{TEMP_DIR}/keeper_metrics.jsonl"
+    env["KEEPER_QUARANTINE_FILE"] = str(QUARANTINE_FILE)
     env["PYTHONPATH"] = f"{REPO_DIR}:{REPO_DIR}/tests/stress:{REPO_DIR}/ci"
     env["COMMIT_SHA"] = get_commit_sha(env)
     env["BRANCH"] = get_branch(env)
@@ -492,6 +494,23 @@ def main():
     results = []
     files_to_attach = []
 
+    def halt_if_unsafe():
+        if not QUARANTINE_FILE.exists():
+            return False
+        files = [str(QUARANTINE_FILE)]
+        for name in ("keeper_metrics.jsonl", "keeper_pytest_faults.log", "keeper_pytest_no_faults.log"):
+            path = Path(TEMP_DIR) / name
+            if path.exists():
+                files.append(str(path))
+        _abort(
+            job_name, results, stop_watch, status=Result.Status.ERROR,
+            info="Keeper worker quarantined. Preserve containers and volumes for inspection.", files=files,
+        )
+        return True
+
+    if halt_if_unsafe():
+        return
+
     if not setup_docker():
         dind_log = "./ci/tmp/docker-in-docker.log"
         _abort(
@@ -561,9 +580,13 @@ def main():
 
     if RUN_NO_FAULT_TESTS:
         results.append(_run_pytest("core_no_faults.yaml", "_no_faults", "Keeper Stress (no-faults)"))
+        if halt_if_unsafe():
+            return
 
     if RUN_FAULT_TESTS:
         results.append(_run_pytest("core_faults.yaml", "_faults", "Keeper Stress (with-faults)"))
+        if halt_if_unsafe():
+            return
 
     pytest_ok = bool(results) and all(r.is_ok() for r in results)
 

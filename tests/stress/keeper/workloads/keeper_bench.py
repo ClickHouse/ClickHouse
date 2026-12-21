@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 
 import yaml
+from keeper.framework.core.quarantine import quarantine
 from keeper.framework.core.settings import (
     DEFAULT_CONCURRENCY,
     DEFAULT_CONNECTION_TIMEOUT_MS,
@@ -225,8 +226,8 @@ class KeeperBench:
         """Run keeper-bench subprocess and return (out_text, stdout_path, stderr_path).
 
         Returns the JSON output string (may be empty on failure) and the log paths
-        for the caller to inspect.  Never raises; errors are logged and empty string
-        is returned so the caller can decide whether to retry.
+        for the caller to inspect. Mandatory disk attempts require successful
+        process completion and both diagnostic streams before reading any JSON.
         """
         # Give bench 180s extra past its timelimit so that if dm_delay kills all nodes near
         # the end of bench's run, bench has time to wait for nodes to come back up, write its
@@ -243,9 +244,21 @@ class KeeperBench:
 
         try:
             cmd = f"{self._bench_base_cmd(patched_cfg_path)} > {shlex.quote(stdout_path)} 2> {shlex.quote(stderr_path)}"
-            host_sh(cmd, timeout=bench_timeout)
-        except subprocess.TimeoutExpired:
+            result = host_sh(cmd, timeout=bench_timeout)
+        except subprocess.TimeoutExpired as exc:
+            if self.ctx.get("require_original_bench"):
+                raise AssertionError("keeper-bench timed out before successful completion") from exc
             print(f"[keeper][bench] host_sh timed out after {bench_timeout}s; reading output from {stdout_path}")
+
+        if self.ctx.get("require_original_bench"):
+            status = result.get("returncode")
+            if status != 0:
+                raise AssertionError(f"keeper-bench unsuccessful exit status {status!r}")
+            # KeeperBench.cpp catches runner exceptions and can still return 0.
+            for path in (stdout_path, stderr_path):
+                diagnostic = Path(path).read_text(encoding="utf-8", errors="replace")
+                if "Got exception while trying to run benchmark:" in diagnostic:
+                    raise AssertionError(f"keeper-bench reported a benchmark exception in {path}")
 
         out_text = ""
         if opath and Path(opath).exists():
@@ -457,7 +470,12 @@ class KeeperBench:
         if self._th:
             # Join timeout: bench may wait for dm_delay to finish before writing output.
             # Allow bench subprocess timelimit + 180s slack + extra buffer.
-            self._th.join(timeout=(self.duration_s + 300))
+            try:
+                self._th.join(timeout=(self.duration_s + 300))
+            finally:
+                if self._th.is_alive():
+                    quarantine(self.ctx, "bench thread did not terminate", bench_output=self.output_json_path)
+                    raise AssertionError("bench thread did not terminate gracefully. Timeout exceeded.")
             paths = [
                 ("config (original)", self.cfg_path),
                 ("replay", self.replay_path),
@@ -487,8 +505,6 @@ class KeeperBench:
                 print(f"[keeper][bench][config patched] Contents of {self.patched_config_path}:\n{printed_yaml}")
             except Exception as e:
                 print(f"[keeper][bench][config patched] Failed to read {self.patched_config_path}: {e}")
-            if self._th.is_alive():
-                raise AssertionError("bench thread did not terminate gracefully. Timeout exceeded.")
             self._th = None
         if self._error is not None:
             raise AssertionError(f"keeper-bench failed: {self._error}") from self._error

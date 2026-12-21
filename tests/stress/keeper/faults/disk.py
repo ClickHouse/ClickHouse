@@ -9,8 +9,9 @@ import uuid
 from contextlib import contextmanager
 
 from keeper.faults.registry import register_fault
+from keeper.framework.core.quarantine import guard_disk_attempt, quarantine
 from keeper.framework.core.util import sh_root_strict, ts_ms, wait_until
-from keeper.framework.io.probes import four, is_leader, lgif
+from keeper.framework.io.probes import four, is_leader, lgif, mntr
 
 _COORD = "/var/lib/clickhouse/coordination"
 
@@ -46,9 +47,12 @@ class DiskVolume:
         self.root = f"/var/lib/{self.name}"
         self.image = f"{self.root}/disk.img"
         self.mount = f"{self.root}/mnt"
+        self.staged = f"{_COORD}.{self.name}"
         self.loop = None
         self.device = None
         self.table = None
+        self.observed_index = 0
+        self.recovery = {}
         self.created = self.mapped = self.mounted = self.bound = self.activated = False
 
     def command(self, cmd, timeout=30):
@@ -111,34 +115,69 @@ class DiskVolume:
         self.mounted = True
 
     def activate(self):
+        # Treat interrupted setup as unsafe. A timed-out bind may have
+        # succeeded even if the command failed to return a result.
         self._stop()
-        try:
-            self.command(f"cp -a {_COORD}/. {self.mount}/", timeout=120)
-            self.command(f"mount --bind {self.mount} {_COORD}")
-            self.bound = True
-            self.check_mount()
-            self.activated = True
-        finally:
-            if not self.bound or self.activated:
-                self.node.start_clickhouse(start_wait_sec=90)
+        self.command(f"cp -a {_COORD}/. {self.mount}/", timeout=120)
+        self.command(f"mount --bind {self.mount} {_COORD}")
+        self.bound = True
+        self.check_mount()
+        self.activated = True
+        self.node.start_clickhouse(start_wait_sec=90)
         if not is_leader(self.node):
             four(self.node, "rqld")
             wait_until(lambda: is_leader(self.node), timeout_s=30, desc="target lost leadership")
 
+    def resources(self):
+        return {
+            "node": self.node.name,
+            "mapping": self.name,
+            "device": self.device,
+            "loop": self.loop,
+            "image": self.image,
+            "mount": self.mount,
+            "coordination": _COORD,
+            "staged": self.staged,
+            "original_copy": self.staged + ".original",
+            "observed_index": self.observed_index,
+            **self.recovery,
+        }
+
     def release(self):
+        recovery = self.recovery
         if not self.created:
-            return
-        if self.activated:
+            return recovery
+        if self.bound:
             self.check_mount()
+        if self.activated:
+            required = lgif(self.node)["last_committed_log_idx"]
+            recovery["required_index"] = required
+            if required <= 0 or required < self.observed_index:
+                raise AssertionError("missing or regressed committed index before restoring coordination")
             self._stop()
             # Stage a full copy while the source is still mounted. Never clear
             # the original tree on a partial copy or failed setup.
-            staged = f"{_COORD}.{self.name}"
+            staged = self.staged
             self.command(f"cp -a {self.mount} {staged}", timeout=120)
         if self.bound:
             self.command(f"umount {_COORD}")
         if self.activated:
             self.command(f"mv -T {_COORD} {staged}.original\nmv -T {staged} {_COORD} || {{ mv -T {staged}.original {_COORD}; exit 1; }}")
+        if self.bound:
+            restored = self.command(f"findmnt -rn -o MAJ:MIN -T {_COORD}/log")
+            if restored != self.original:
+                raise AssertionError("coordination mount not restored")
+            self.node.start_clickhouse(start_wait_sec=90)
+        if self.activated:
+            # Keep both the backed volume and the original directory until
+            # this exact node serves as a member at the previous commit index.
+            def caught_up():
+                role = mntr(self.node).get("zk_server_state")
+                index = lgif(self.node).get("last_committed_log_idx")
+                recovery.update(restored_index=index, restored_role=role)
+                return role in ("leader", "follower") and index is not None and index >= required
+
+            wait_until(caught_up, timeout_s=60, desc=f"{self.node.name} did not rejoin at committed index {required}")
         if self.mounted:
             self.command(f"umount {self.mount}")
         if self.mapped:
@@ -151,11 +190,7 @@ class DiskVolume:
             self.command(f'test "$(losetup -n -O BACK-FILE {self.loop})" = "{self.image}"\nlosetup -d {self.loop}')
         # An empty device list is meaningful only if the query itself succeeded.
         self.command(f'loops=$(losetup -j {self.image})\ntest -z "$loops"\nrm -f {self.image}\nrmdir {self.mount} {self.root}')
-        if self.bound:
-            restored = self.command(f"findmnt -rn -o MAJ:MIN -T {_COORD}/log")
-            if restored != self.original:
-                raise AssertionError("coordination mount not restored")
-            self.node.start_clickhouse(start_wait_sec=90)
+        return recovery
 
     def latency(self):
         samples = json.loads(self.command(f"python3 - <<'PYTHON'\n{_WRITE_PROBE}\nPYTHON"))
@@ -173,6 +208,7 @@ class DiskVolume:
             if fields and fields[0] in ("KeeperCreateRequest", "KeeperSetRequest"):
                 counts[fields[0]] = int(fields[1])
         log = lgif(self.node)
+        self.observed_index = max(self.observed_index, log["last_committed_log_idx"])
         return {
             "term": log["last_log_term"],
             "writes": counts["KeeperCreateRequest"] + counts["KeeperSetRequest"],
@@ -195,7 +231,6 @@ class DiskAttempt:
             "node": node.name,
         }
         self.events = []
-        self.unjoined = False
 
     def emit(self, phase, **data):
         event = {
@@ -210,6 +245,7 @@ class DiskAttempt:
 
     @contextmanager
     def preflight(self):
+        marker = guard_disk_attempt(self.ctx, **{**self.identity, **self.volume.resources()})
         self.emit("start", ms=self.ms, duration_s=self.budget_s, mapping=self.volume.name)
         try:
             try:
@@ -220,19 +256,24 @@ class DiskAttempt:
             self.emit("reserved", device=self.volume.device, loop=self.volume.loop)
             try:
                 self.volume.activate()
-            except Exception as exc:
+            except BaseException as exc:
                 self.emit("setup_failed", error=str(exc))
+                quarantine(self.ctx, f"uncertain disk activation: {exc}", **self.volume.resources())
                 raise
             yield
         finally:
             try:
-                if self.unjoined:
-                    raise AssertionError("fault thread still active, quarantine disposable worker")
-                self.volume.release()
-            except Exception as exc:
-                self.emit("cleanup_failed", error=str(exc))
+                if record := self.ctx.get("keeper_quarantine"):
+                    raise AssertionError(f"unsafe teardown, quarantine disposable worker after {record['reasons'][0]}")
+                recovery = self.volume.release()
+                if marker:
+                    marker.unlink()
+            except BaseException as exc:
+                resources = self.volume.resources()
+                quarantine(self.ctx, str(exc), attempt_id=self.identity["attempt_id"], **resources)
+                self.emit("cleanup_failed", error=str(exc), resources=resources)
                 raise AssertionError(f"dm_delay cleanup failed: {exc}") from exc
-            self.emit("cleanup_ok")
+            self.emit("cleanup_ok" if self.volume.activated else "reservation_released", **recovery)
 
     def verify(self, summary):
         expected = ["start", "reserved", "apply_ok", "active_ok", "active_ok", "restored", "cleanup_ok"]
@@ -243,6 +284,10 @@ class DiskAttempt:
         ):
             raise AssertionError("incomplete or stale dm_delay evidence")
         early, late = self.events[3:5]
+        cleanup = self.events[-1]
+        required = cleanup.get("required_index", 0)
+        if cleanup.get("restored_role") not in ("leader", "follower") or required < late["commits"] or cleanup.get("restored_index", 0) < required:
+            raise AssertionError("restored node did not rejoin at the committed index")
         if (early["when"], late["when"]) != ("early", "late") or early["role"] != "leader" or late["role"] != "leader":
             raise AssertionError("incorrect dm_delay leader evidence")
         if late["monotonic_ns"] - early["monotonic_ns"] < self.budget_s * 10**9:
@@ -284,7 +329,13 @@ def _f_dm_delay(ctx, nodes, leader, step):
                 raise AssertionError(f"dm_delay did not overlap increasing {key}")
         attempt.emit("active_ok", when="late", role="leader", **late)
     finally:
-        volume.set_delay(0)
-        volume.check_mount()
+        if ctx.get("keeper_quarantine"):
+            raise AssertionError("unsafe to change mapping on quarantined worker")
+        try:
+            volume.set_delay(0)
+            volume.check_mount()
+        except BaseException:
+            quarantine(ctx, "cannot verify restoration of the linear mapping", **volume.resources())
+            raise
         attempt.emit("restored", table=volume.table)
     return attempt
