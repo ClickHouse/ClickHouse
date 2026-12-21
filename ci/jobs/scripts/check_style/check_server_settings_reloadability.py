@@ -125,13 +125,14 @@ def _extract_macro_regions(lines):
 
 
 def _normalize_code(text):
-    """Single-pass lexer: blank the *contents* of string/char literals and replace comments with
-    spaces, so no token inside a description, a comment or a custom raw-string delimiter can be
-    mistaken for the tier argument, and no stray quote inside a comment can swallow a declaration.
-    Newlines and macro-continuation backslashes are preserved for later line joining.
+    """Single-pass lexer: blank the *contents* of string literals and replace comments with spaces,
+    so no token inside a description, a comment or a custom raw-string delimiter can be mistaken for
+    the tier argument, and no stray quote inside a comment can swallow a declaration. Newlines and
+    macro-continuation backslashes are preserved for later line joining.
 
-    Handles: line comments, block comments, normal strings, char literals, and raw strings with an
-    arbitrary delimiter (`R"delim(...)delim"`)."""
+    Handles: line comments, block comments, normal strings, and raw strings with an arbitrary
+    delimiter (`R"delim(...)delim"`). A `'` is left as-is (it is a digit separator like 10'000 in
+    this macro body, not a char-literal delimiter)."""
     out = []
     i, n = 0, len(text)
     while i < n:
