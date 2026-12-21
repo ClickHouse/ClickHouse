@@ -1,7 +1,5 @@
 #pragma once
 
-#include <Processors/IProcessor_fwd.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -28,13 +26,12 @@ extern const int LOGICAL_ERROR;
 class Port
 {
     friend void connect(OutputPort &, InputPort &, bool);
-    friend void disconnect(OutputPort &, InputPort &);
     friend class IProcessor;
 
 public:
     struct UpdateInfo
     {
-        using UpdateList = VectorWithMemoryTracking<void *>;
+        using UpdateList = std::vector<void *>;
 
         UpdateList * update_list = nullptr;
         void * id = nullptr;
@@ -64,7 +61,7 @@ protected:
             Chunk chunk;
             std::exception_ptr exception;
 
-            [[nodiscard]] bool isEmpty() const { return chunk.empty() && !exception; }
+            bool isEmpty() const { return chunk.empty() && !exception; }
         };
 
     private:
@@ -105,7 +102,7 @@ protected:
             Data * operator->() const { return data; }
             Data & operator*()  const { return *data; }
 
-            [[nodiscard]] Data * get() const { return data; }
+            Data * get() const { return data; }
             explicit operator bool() const { return data; }
 
             Data * release()
@@ -226,17 +223,10 @@ public:
     Port(Block header_, IProcessor * processor_) : header(std::make_shared<const Block>(std::move(header_))), processor(processor_) { }
 
     void setUpdateInfo(UpdateInfo * info) { update_info = info; }
-    [[nodiscard]] bool hasUpdateInfo() const { return update_info != nullptr; }
 
-    [[nodiscard]] const Block & getHeader() const { return *header; }
-    [[nodiscard]] const SharedHeader & getSharedHeader() const { return header; }
-    [[nodiscard]] bool ALWAYS_INLINE isConnected() const { return state != nullptr; }
-
-    /// Identity of the shared state of two connected ports (both sides return the same value).
-    /// Lets diagnostics match an output port to its peer input port without dereferencing the
-    /// peer processor, whose lifetime is not guaranteed during pipeline teardown. Opaque on
-    /// purpose: only pointer identity is meaningful.
-    [[nodiscard]] const void * getConnectionId() const { return state.get(); }
+    const Block & getHeader() const { return *header; }
+    const SharedHeader & getSharedHeader() const { return header; }
+    bool ALWAYS_INLINE isConnected() const { return state != nullptr; }
 
     void ALWAYS_INLINE assumeConnected() const
     {
@@ -244,7 +234,7 @@ public:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Port is not connected");
     }
 
-    [[nodiscard]] bool ALWAYS_INLINE hasData() const
+    bool ALWAYS_INLINE hasData() const
     {
         assumeConnected();
         return state->getFlags() & State::HAS_DATA;
@@ -257,7 +247,7 @@ public:
         return *processor;
     }
 
-    [[nodiscard]] const IProcessor & getProcessor() const
+    const IProcessor & getProcessor() const
     {
         if (!processor)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Port does not belong to Processor");
@@ -284,7 +274,6 @@ protected:
 class InputPort : public Port
 {
     friend void connect(OutputPort &, InputPort &, bool);
-    friend void disconnect(OutputPort &, InputPort &);
 
 private:
     OutputPort * output_port = nullptr;
@@ -408,7 +397,6 @@ public:
 class OutputPort : public Port
 {
     friend void connect(OutputPort &, InputPort &, bool);
-    friend void disconnect(OutputPort &, InputPort &);
 
 private:
     InputPort * input_port = nullptr;
@@ -464,19 +452,19 @@ public:
             updateVersion();
     }
 
-    [[nodiscard]] bool ALWAYS_INLINE isNeeded() const
+    bool ALWAYS_INLINE isNeeded() const
     {
         assumeConnected();
         return state->getFlags() & State::IS_NEEDED;
     }
 
-    [[nodiscard]] bool ALWAYS_INLINE isFinished() const
+    bool ALWAYS_INLINE isFinished() const
     {
         assumeConnected();
         return state->getFlags() & State::IS_FINISHED;
     }
 
-    [[nodiscard]] bool ALWAYS_INLINE canPush() const
+    bool ALWAYS_INLINE canPush() const
     {
         assumeConnected();
         auto flags = state->getFlags();
@@ -489,7 +477,7 @@ public:
         return *input_port;
     }
 
-    [[nodiscard]] const InputPort & getInputPort() const
+    const InputPort & getInputPort() const
     {
         assumeConnected();
         return *input_port;
@@ -497,7 +485,10 @@ public:
 };
 
 
+using InputPorts = std::list<InputPort>;
+using OutputPorts = std::list<OutputPort>;
+
+
 void connect(OutputPort & output, InputPort & input, bool reconnect = false);
-void disconnect(OutputPort & output, InputPort & input);
 
 }
