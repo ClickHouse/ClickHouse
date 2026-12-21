@@ -12,6 +12,7 @@
 #    pragma clang diagnostic pop
 
 #    include <cmath>
+#    include <complex>
 #    include <limits>
 #    include <Columns/ColumnArray.h>
 #    include <Columns/ColumnsNumber.h>
@@ -140,15 +141,17 @@ public:
 
         size_t spec_end = len / 2 + 1;
 
+        /// Only the even-length Nyquist bin has no negative-frequency partner among nonzero frequencies:
+        /// halve it to compare amplitudes on the same scale as the other bins.
+        if (len % 2 == 0)
+            out[len / 2] *= 0.5;
+
         double max_mag = 0;
         size_t idx = 1;
         for (size_t i = 1; i < spec_end; ++i)
         {
-            double magnitude = sqrt(out[i].real() * out[i].real() + out[i].imag() * out[i].imag());
-            // Only the even-length Nyquist bin has no negative-frequency partner among nonzero frequencies.
-            if (2 * i == len)
-                magnitude *= 0.5;
-
+            /// `std::abs` does not overflow or underflow on the squares of large or tiny components.
+            double magnitude = std::abs(out[i]);
             if (magnitude > max_mag)
             {
                 max_mag = magnitude;
