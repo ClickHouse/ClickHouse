@@ -50,6 +50,8 @@
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
+#include <Processors/QueryPlan/CreatingSetsStep.h>
+#include <Processors/QueryPlan/DistributedPlanSets.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -70,6 +72,7 @@
 #include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
 #include <QueryPipeline/printPipeline.h>
 
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/CurrentThread.h>
 #include <Common/HiddenSecret.h>
 #include <Common/JSONBuilder.h>
@@ -964,6 +967,61 @@ bool explainQueryTree(
     return true;
 }
 
+/// Optimizes the plans of the sets of `IN` of a plan document, and of the sets that those plans have, with the
+/// settings of the document. The importer of the document gives each set its plan, and the sets stay in the
+/// optimized `plan` with their plans when the optimization of `plan` fills no set.
+void optimizePlansOfDocumentSets(const QueryPlan & plan, const QueryPlanOptimizationSettings & optimization_settings)
+{
+    UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> optimized_sets;
+    forEachSubquerySet(&plan, [&](FutureSetFromSubquery & set)
+    {
+        auto * plan_of_set = set.getQueryPlan();
+        if (!plan_of_set || !optimized_sets.insert(&set).second)
+            return false;
+
+        auto settings_of_set = optimization_settings;
+        plan_of_set->applyDistributedPlanFallbackToLocal(settings_of_set);
+        plan_of_set->optimize(settings_of_set);
+        return true;
+    });
+}
+
+/// Copies the plans of the sets of `IN` that `plan` has, and of the sets that those plans have. The optimization of
+/// a plan fills the sets that a read uses in `PREWHERE` or for an index, and a filled set does not have its plan any
+/// more. So the copies are made before `plan` is optimized.
+PlansOfSets copyPlansOfSets(const QueryPlan & plan)
+{
+    PlansOfSets copies;
+    forEachSubquerySet(&plan, [&](FutureSetFromSubquery & set)
+    {
+        const auto * plan_of_set = set.getQueryPlan();
+        if (!plan_of_set || copies.contains(&set))
+            return false;
+
+        /// The copy does not have the step with the sets that the plan of the set uses: those sets get their own copies.
+        copies.emplace(&set, QueryPlan::cloneSubtreeForShipping(plan_of_set->getRootNode(), *plan_of_set));
+        return true;
+    });
+    return copies;
+}
+
+/// Optimizes the copied plans as the query optimizes the plans of its sets. In a distributed plan the plan of a set
+/// gets the step that removes equal rows on the workers.
+void optimizeCopiedPlansOfSets(
+    PlansOfSets & plans_of_sets, const QueryPlanOptimizationSettings & optimization_settings, const ContextPtr & context)
+{
+    for (auto & [set, plan_of_set] : plans_of_sets)
+    {
+        auto settings_of_set = optimization_settings;
+        if (!optimization_settings.make_distributed_plan)
+            plan_of_set.optimize(settings_of_set);
+        else if (!optimizeSetSourceForDistributedPlan(plan_of_set, context, settings_of_set))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: the set of an `IN` whose plan does not run as a distributed plan has no form in the "
+                "plan document of a distributed plan");
+    }
+}
+
 }
 
 static void formatHeaderExplainAnalyze(
@@ -1316,6 +1374,10 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             if (run_plan_query)
             {
                 auto plan_document_context = Context::createCopy(query_context);
+                /// With this setting, the index analysis of a read would fill the set of an `IN` during the
+                /// optimization of the plan. In a distributed plan that runs the plan of the set as the optimizer
+                /// chooses it, and not as the document has it.
+                plan_document_context->setSetting("use_index_for_in_with_subqueries", false);
                 auto document_plan = InterpreterRunPlanQuery::buildPlan(*run_plan_query, plan_document_context);
                 plan = std::move(document_plan.plan);
                 plan_document_optimization_settings.emplace(std::move(document_plan.optimization_settings));
@@ -1342,6 +1404,23 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                     : QueryPlanOptimizationSettings(context);
                 /// A plan document has the join as the optimizer chose it, before it becomes the steps of one algorithm.
                 optimization_settings.keep_logical_steps = settings.keep_logical_steps || settings.plan_document;
+                PlansOfSets plans_of_sets;
+                if (settings.plan_document)
+                {
+                    /// A plan document has the plan of each set on its own, and not as steps of the plan.
+                    optimization_settings.build_sets = false;
+                    if (run_plan_query)
+                    {
+                        /// The sets of a document keep their plans when no read fills a set for its `PREWHERE`. The
+                        /// document that comes out does not say which conditions of a read are in `PREWHERE`.
+                        optimization_settings.optimize_prewhere = false;
+                        optimization_settings.optimize_prewhere_after_pushdown = false;
+                    }
+                    else
+                    {
+                        plans_of_sets = copyPlansOfSets(plan);
+                    }
+                }
                 optimization_settings.is_explain = true;
                 optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];
                 optimization_settings.max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
@@ -1362,9 +1441,14 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
                     break;
                 }
 
+                /// The plans of the sets of a plan document are checked against the optimizer as the plan is.
+                if (run_plan_query)
+                    optimizePlansOfDocumentSets(plan, optimization_settings);
+
                 if (settings.plan_document)
                 {
-                    buf << exportPlanDocument(plan).toJSON();
+                    optimizeCopiedPlansOfSets(plans_of_sets, optimization_settings, context);
+                    buf << exportPlanDocument(plan, plans_of_sets).toJSON();
                     break;
                 }
 

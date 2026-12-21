@@ -91,7 +91,7 @@ public:
     {
         collectPlanGroups(root_key.group_id);
 
-        if (!matchKey(root_key, shape.root))
+        if (!matchKey(root_key, rootNodeOf(plan_groups.at(root_key.group_id).owner)))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Plan document: the optimizer cannot build this plan for {} nodes. {}",
                 memo.getContext().cluster_node_count, failure ? failure->message : String("The document has no nodes"));
@@ -143,6 +143,23 @@ private:
 
         for (const auto & input : expression->inputs)
             collectPlanGroups(input.group_id);
+    }
+
+    /// The root of the tree that the plan of the optimizer was built for: the node of the first step of the plan, or
+    /// the last of the exchanges above that node.
+    [[nodiscard]] size_t rootNodeOf(size_t first_operator) const
+    {
+        UnorderedMapWithMemoryTracking<size_t, size_t> consumer_of_node;
+        for (size_t position = 0; position < shape.nodes.size(); ++position)
+            for (const size_t input : shape.nodes[position].inputs)
+                consumer_of_node.emplace(input, position);
+
+        size_t node = first_operator;
+        for (auto consumer = consumer_of_node.find(node);
+             consumer != consumer_of_node.end() && shape.nodes[consumer->second].kind == PlanShape::NodeKind::Exchange;
+             consumer = consumer_of_node.find(node))
+            node = consumer->second;
+        return node;
     }
 
     [[nodiscard]] size_t operatorBelow(size_t node) const

@@ -17,6 +17,9 @@ class IQueryPlanStep;
 /// the optimizer walks this tree and the memo together and takes, for each memo group, the alternative that
 /// this tree has in that place (see `pinPlanShape`), so the plan it builds has the exchanges where the document
 /// has them, and the document is refused when the memo has no such plan.
+///
+/// A document with sets for `IN` has more than one tree: the tree of the result and one tree for each set. The
+/// optimizer gets the plan of each tree on its own, and the walk starts at the node of the first step of that plan.
 struct PlanShape
 {
     enum class NodeKind : uint8_t
@@ -65,7 +68,6 @@ struct PlanShape
     };
 
     VectorWithMemoryTracking<Node> nodes;
-    size_t root = 0;
 
     /// The node that each step of the plan was built for. An exchange node has no steps.
     UnorderedMapWithMemoryTracking<const IQueryPlanStep *, size_t> owner_of_step;

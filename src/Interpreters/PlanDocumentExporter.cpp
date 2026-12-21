@@ -2,6 +2,7 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Analyzer/ConstantNode.h>
+#include <Analyzer/Utils.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Common/Exception.h>
@@ -22,6 +23,8 @@
 #include <Parsers/ASTLiteral.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/BroadcastExchangeStep.h>
+#include <Processors/QueryPlan/CreatingSetsStep.h>
+#include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/GatherExchangeStep.h>
@@ -29,13 +32,17 @@
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/ReadFromCommonBufferStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Processors/QueryPlan/SaveSubqueryResultToBufferStep.h>
 #include <Processors/QueryPlan/ScatterExchangeStep.h>
 #include <Processors/QueryPlan/ShuffleExchangeStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Storages/SelectQueryInfo.h>
 
 #include <fmt/ranges.h>
+
+#include <functional>
 
 namespace DB
 {
@@ -166,16 +173,23 @@ ASTPtr makeConjunction(ASTs conditions)
     return conjunction;
 }
 
+/// Adds the plan of a set to the document and returns the id of the root node of that plan.
+using SetExporter = std::function<String(const FutureSetFromSubquery &)>;
+
 /// Writes the expressions of an `ActionsDAG` as SQL expressions over the columns of the inputs.
 class ExpressionWriter
 {
 public:
     /// `columns_` are the columns of the node below, which the expressions can use.
-    ExpressionWriter(DocumentNames & names_, const Names & columns_)
+    ExpressionWriter(DocumentNames & names_, const Names & columns_, SetExporter export_set_)
         : names(names_)
         , columns(columns_.begin(), columns_.end())
+        , export_set(std::move(export_set_))
     {
     }
+
+    /// The ids of the root nodes of the plans of the sets that the written expressions use.
+    [[nodiscard]] const Names & getSets() const { return sets; }
 
     ASTPtr write(const ActionsDAG::Node & node)
     {
@@ -236,18 +250,32 @@ private:
         return std::make_shared<ConstantNode>((*node.column)[0], node.result_type)->toAST();
     }
 
-    static ASTPtr writeSet(const ColumnSet & set)
+    /// The right side of an `IN`: the constants, or the id of the root node of the plan that makes the rows.
+    ASTPtr writeSet(const ColumnSet & set, const String & function)
     {
         const auto future_set = set.getData();
-        const auto * set_of_constants = typeid_cast<const FutureSetFromTuple *>(future_set.get());
-        if (!set_of_constants)
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "Plan document: an `IN` with the rows of a subquery or of a table has no form in a plan document");
+        if (const auto * set_of_constants = typeid_cast<const FutureSetFromTuple *>(future_set.get()))
+        {
+            const auto source = set_of_constants->getSourceAST();
+            if (!source)
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: the constants of the set of an `IN` are not known");
+            return source->clone();
+        }
 
-        const auto source = set_of_constants->getSourceAST();
-        if (!source)
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: the constants of the set of an `IN` are not known");
-        return source->clone();
+        const auto * set_of_plan = typeid_cast<const FutureSetFromSubquery *>(future_set.get());
+        if (!set_of_plan)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: an `IN` with the rows of a table of the `Set` engine has no form in a plan document");
+        if (isNameOfGlobalInFunction(function))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a `GLOBAL IN` has no form in a plan document");
+
+        auto id = id_of_set.find(set_of_plan);
+        if (id == id_of_set.end())
+        {
+            id = id_of_set.emplace(set_of_plan, export_set(*set_of_plan)).first;
+            sets.push_back(id->second);
+        }
+        return make_intrusive<ASTIdentifier>(id->second);
     }
 
     ASTPtr writeFunction(const ActionsDAG::Node & node)
@@ -261,7 +289,7 @@ private:
                     node.function_base->getName());
 
             const auto * set = tryGetSet(*child);
-            arguments.push_back(set ? writeSet(*set) : write(*child));
+            arguments.push_back(set ? writeSet(*set, node.function_base->getName()) : write(*child));
         }
 
         const auto name = node.function_base->getName();
@@ -273,20 +301,29 @@ private:
 
     DocumentNames & names;
     NameSet columns;
+    SetExporter export_set;
+    MapWithMemoryTracking<const FutureSetFromSubquery *, String> id_of_set;
+    Names sets;
 };
 
 class PlanDocumentExporter
 {
 public:
+    explicit PlanDocumentExporter(const PlansOfSets & plans_of_sets_)
+        : plans_of_sets(plans_of_sets_)
+    {
+    }
+
     PlanDocument run(const QueryPlan & plan)
     {
         checkAllStepsHaveForm(*plan.getRootNode());
+        collectStepsThatSaveRows(*plan.getRootNode());
 
         auto result = exportStep(*plan.getRootNode());
-        if (partial_sorts_without_final != 0)
+        if (partial_nodes_without_final != 0)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "Plan document: the plan has a sort with a limit on each node without a step above it that merges the sorted "
-                "rows of the nodes and takes the first of them; such a plan has no form in a plan document");
+                "Plan document: the plan has the first phase of a sort with a limit or of a `DISTINCT` without the final phase "
+                "above it, with only exchanges between them; such a plan has no form in a plan document");
 
         result = withNamesOfResult(std::move(result), *plan.getRootNode()->step->getOutputHeader());
         document.result = result.node;
@@ -300,7 +337,9 @@ private:
             || typeid_cast<const FilterStep *>(&step) || typeid_cast<const JoinStepLogical *>(&step)
             || typeid_cast<const AggregatingStep *>(&step) || typeid_cast<const MergingAggregatedStep *>(&step)
             || typeid_cast<const SortingStep *>(&step) || typeid_cast<const LimitStep *>(&step)
-            || dynamic_cast<const LogicalExchangeStep *>(&step);
+            || typeid_cast<const DistinctStep *>(&step) || dynamic_cast<const LogicalExchangeStep *>(&step)
+            || typeid_cast<const DelayedCreatingSetsStep *>(&step) || typeid_cast<const SaveSubqueryResultToBufferStep *>(&step)
+            || typeid_cast<const ReadFromCommonBufferStep *>(&step);
     }
 
     static void collectStepsWithoutForm(const QueryPlan::Node & plan_node, MapWithMemoryTracking<String, size_t> & steps)
@@ -323,19 +362,53 @@ private:
         Names descriptions;
         for (const auto & [name, count] : steps)
             descriptions.push_back(fmt::format("{} ({})", name, count));
+
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "Plan document: the plan has steps that have no form in a plan document: {}", fmt::join(descriptions, ", "));
+    }
+
+    /// The steps that save their rows for a step that reads them in another place of the plan.
+    void collectStepsThatSaveRows(const QueryPlan::Node & plan_node)
+    {
+        checkStackSize();
+        if (const auto * save = typeid_cast<const SaveSubqueryResultToBufferStep *>(plan_node.step.get()))
+            node_that_saves_rows.emplace(save->getBufferId(), &plan_node);
+        for (const auto * child : plan_node.children)
+            collectStepsThatSaveRows(*child);
+    }
+
+    /// A step that saves its rows returns the rows of its input, and the step that reads the saved rows returns
+    /// columns of them. In the document the two steps are two uses of one node: the input of the step that saves.
+    /// That input goes to the document at the first of the uses.
+    Relation exportSavedInput(const QueryPlan::Node & node_of_save_step)
+    {
+        auto relation = relation_of_saved_input.find(&node_of_save_step);
+        if (relation == relation_of_saved_input.end())
+            relation = relation_of_saved_input.emplace(&node_of_save_step, exportStep(*node_of_save_step.children.front())).first;
+        return relation->second;
     }
 
     Relation exportStep(const QueryPlan::Node & plan_node)
     {
         checkStackSize();
 
+        const auto & step = *plan_node.step;
+        if (typeid_cast<const SaveSubqueryResultToBufferStep *>(&step))
+            return exportSavedInput(plan_node);
+        if (const auto * read = typeid_cast<const ReadFromCommonBufferStep *>(&step))
+        {
+            const auto node_of_save_step = node_that_saves_rows.find(read->getBufferId());
+            if (node_of_save_step == node_that_saves_rows.end())
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Plan document: a step of the plan reads rows that a step of another plan saves, which has no form "
+                    "in a plan document");
+            return withColumnsOf(exportSavedInput(*node_of_save_step->second), *step.getOutputHeader());
+        }
+
         VectorWithMemoryTracking<Relation> inputs;
         for (const auto * child : plan_node.children)
             inputs.push_back(exportStep(*child));
 
-        const auto & step = *plan_node.step;
         auto relation = exportStepOverInputs(step, std::move(inputs));
         return withColumnsOf(std::move(relation), *step.getOutputHeader());
     }
@@ -358,10 +431,54 @@ private:
             return exportSorting(*sorting, std::move(inputs.at(0)));
         if (const auto * limit = typeid_cast<const LimitStep *>(&step))
             return exportLimit(*limit, std::move(inputs.at(0)));
+        if (const auto * distinct = typeid_cast<const DistinctStep *>(&step))
+            return exportDistinct(*distinct, std::move(inputs.at(0)));
         if (const auto * exchange = dynamic_cast<const LogicalExchangeStep *>(&step))
             return exportExchange(*exchange, std::move(inputs.at(0)));
+        /// The step only holds the sets. The plan of a set goes to the document when an expression uses the set.
+        if (typeid_cast<const DelayedCreatingSetsStep *>(&step))
+            return std::move(inputs.at(0));
 
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The step {} has no form in a plan document", step.getName());
+    }
+
+    ExpressionWriter makeWriter(const Names & columns)
+    {
+        return ExpressionWriter(names, columns, [this](const FutureSetFromSubquery & set) { return exportSet(set); });
+    }
+
+    /// Adds the plan of the set to the document. The result of that plan has the columns of the set in their order.
+    String exportSet(const FutureSetFromSubquery & set)
+    {
+        const auto known_plan = plans_of_sets.find(&set);
+        const auto * plan = known_plan != plans_of_sets.end() ? &known_plan->second : set.getQueryPlan();
+        if (!plan || !plan->getRootNode())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: the set of an `IN` does not have its plan any more, so it has no form in a plan document");
+
+        checkAllStepsHaveForm(*plan->getRootNode());
+        collectStepsThatSaveRows(*plan->getRootNode());
+        const auto relation = withNamesOfResult(exportStep(*plan->getRootNode()), *plan->getCurrentHeader());
+        const auto & id = document.nodes[relation.node].id;
+        position_of_set.emplace(id, relation.node);
+        return id;
+    }
+
+    [[nodiscard]] VectorWithMemoryTracking<size_t> positionsOfSets(const ExpressionWriter & writer) const
+    {
+        VectorWithMemoryTracking<size_t> positions;
+        for (const auto & id : writer.getSets())
+            positions.push_back(position_of_set.at(id));
+        return positions;
+    }
+
+    /// Only a `read` node and a `filter` node name sets.
+    static void checkHasNoSets(const ExpressionWriter & writer, const char * what)
+    {
+        if (!writer.getSets().empty())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: an `IN` with the rows of a subquery in {} has no form in a plan document. It has a form in the "
+                "condition of a filter", what);
     }
 
     Node & addNode(NodeKind kind, const char * name, VectorWithMemoryTracking<size_t> inputs)
@@ -417,6 +534,10 @@ private:
         auto expected = namesOf(header);
         if (haveSameColumns(relation.columns, expected))
             return relation;
+        /// A step without columns gives only the number of its rows, for example to `count()`. A `project` node has
+        /// one column or more, so the node keeps its columns.
+        if (expected.empty())
+            return relation;
 
         const NameSet available(relation.columns.begin(), relation.columns.end());
         Names expressions;
@@ -452,7 +573,7 @@ private:
     /// The columns of `header`, each computed by the output of `dag` with its name, over the columns of `input`.
     Relation exportColumns(const ActionsDAG & dag, const Block & header, Relation input)
     {
-        ExpressionWriter writer(names, input.columns);
+        auto writer = makeWriter(input.columns);
 
         Names expressions;
         Names result_columns;
@@ -492,7 +613,8 @@ private:
             result_columns.push_back(name);
         }
 
-        if (changes_nothing && haveSameColumns(result_columns, input.columns))
+        checkHasNoSets(writer, "a column of the result of a step");
+        if (result_columns.empty() || (changes_nothing && haveSameColumns(result_columns, input.columns)))
             return input;
         return addProject(input, std::move(expressions), std::move(result_columns));
     }
@@ -559,7 +681,9 @@ private:
         if (!condition_node)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "The filter column '{}' is not an output of its expression", filter_column);
 
-        const auto condition = formatExpression(ExpressionWriter(names, input.columns).write(*condition_node));
+        auto condition_writer = makeWriter(input.columns);
+        const auto condition = formatExpression(condition_writer.write(*condition_node));
+        const auto sets = positionsOfSets(condition_writer);
 
         Relation filtered = input;
         if (document.nodes[input.node].kind == NodeKind::Read)
@@ -567,11 +691,13 @@ private:
             /// The condition goes to the `read` node, so that the read can use it for the indexes of the table.
             auto & read = document.nodes[input.node];
             read.condition = read.condition.empty() ? condition : fmt::format("({}) AND ({})", read.condition, condition);
+            read.sets.insert(read.sets.end(), sets.begin(), sets.end());
         }
         else
         {
             auto & node = addNode(NodeKind::Filter, "filter", {input.node});
             node.condition = condition;
+            node.sets = sets;
             filtered.node = document.nodes.size() - 1;
         }
 
@@ -638,12 +764,13 @@ private:
         Names all_columns = left.columns;
         all_columns.insert(all_columns.end(), right.columns.begin(), right.columns.end());
         checkNoSameNames(all_columns, "the inputs of a join");
-        ExpressionWriter condition_writer(names, all_columns);
+        auto condition_writer = makeWriter(all_columns);
 
         /// A condition after an inner join removes the same rows as the same condition in `ON`. After another join
         /// it also removes the rows that the join made for the rows without a match, so it stays a filter.
         auto conditions = writeConditions(condition_writer, join_operator.expression);
         ASTs conditions_after_join = writeConditions(condition_writer, join_operator.residual_filter);
+        checkHasNoSets(condition_writer, "a condition of a join");
         if (kind == "inner" && strictness == "all")
         {
             conditions.insert(conditions.end(), conditions_after_join.begin(), conditions_after_join.end());
@@ -655,17 +782,11 @@ private:
         node.join_strictness = strictness;
         node.condition = formatExpression(makeConjunction(std::move(conditions)));
 
-        /// A semi or anti join returns the rows of one side only.
-        const bool only_one_side = strictness == "semi" || strictness == "anti";
-        Relation joined{.node = document.nodes.size() - 1, .columns = {}};
-        if (!only_one_side || kind == "left")
-            joined.columns.insert(joined.columns.end(), left.columns.begin(), left.columns.end());
-        if (!only_one_side || kind == "right")
-            joined.columns.insert(joined.columns.end(), right.columns.begin(), right.columns.end());
+        Relation joined{.node = document.nodes.size() - 1, .columns = std::move(all_columns)};
 
         if (!conditions_after_join.empty())
         {
-            if (only_one_side)
+            if (strictness == "semi" || strictness == "anti")
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                     "Plan document: a {} join with a condition after the join has no form in a plan document", strictness);
             auto & filter = addNode(NodeKind::Filter, "filter", {joined.node});
@@ -820,7 +941,7 @@ private:
         if (sorting.isPartialTopN())
         {
             node.phase = PlanDocument::Phase::Partial;
-            ++partial_sorts_without_final;
+            ++partial_nodes_without_final;
         }
         return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
     }
@@ -847,13 +968,50 @@ private:
             node.sort_by = std::move(sort_by);
             node.limit = limit.getLimit();
             node.phase = PlanDocument::Phase::Final;
-            --partial_sorts_without_final;
+            --partial_nodes_without_final;
             return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
         }
 
         auto & node = addNode(NodeKind::Limit, "limit", {input.node});
         node.limit = limit.getLimit();
         node.offset = limit.getOffset();
+        return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
+    }
+
+    Relation exportDistinct(const DistinctStep & distinct, Relation input)
+    {
+        /// A `distinct` node is by all columns of its input.
+        NameSet distinct_columns;
+        for (const auto & column : distinct.getColumnNames())
+            distinct_columns.insert(names.get(column));
+        if (distinct_columns != NameSet(input.columns.begin(), input.columns.end()))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: a `DISTINCT` by a part of the columns of its input has no form in a plan document");
+
+        /// The step that removes a part of the equal rows in each stream is the partial node.
+        if (distinct.isPreliminary())
+        {
+            auto & node = addNode(NodeKind::Distinct, "distinct", {input.node});
+            node.phase = PlanDocument::Phase::Partial;
+            ++partial_nodes_without_final;
+            return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
+        }
+
+        /// The planner puts the two steps of a `DISTINCT` one above the other. Together they are one node.
+        if (isPartial(document.nodes[input.node], NodeKind::Distinct))
+        {
+            document.nodes[input.node].phase = PlanDocument::Phase::Single;
+            --partial_nodes_without_final;
+            return input;
+        }
+
+        const bool has_partial_node = isPartial(operatorBelowExchanges(input), NodeKind::Distinct);
+        auto & node = addNode(NodeKind::Distinct, "distinct", {input.node});
+        if (has_partial_node)
+        {
+            node.phase = PlanDocument::Phase::Final;
+            --partial_nodes_without_final;
+        }
         return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
     }
 
@@ -917,17 +1075,24 @@ private:
         return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
     }
 
+    const PlansOfSets & plans_of_sets;
     PlanDocument document;
     DocumentNames names;
-    /// The number of partial `sort` nodes for which the document has no final `sort` node yet.
-    size_t partial_sorts_without_final = 0;
+    /// For the id of the root node of the plan of each set: the position of that node.
+    MapWithMemoryTracking<String, size_t> position_of_set;
+    /// The number of partial `sort` and `distinct` nodes for which the document has no final node yet.
+    size_t partial_nodes_without_final = 0;
+    /// The plan node of the step that saves its rows to a buffer, by the id of the buffer.
+    MapWithMemoryTracking<UUID, const QueryPlan::Node *> node_that_saves_rows;
+    /// What the document has for the input of such a step, by the plan node of the step.
+    MapWithMemoryTracking<const QueryPlan::Node *, Relation> relation_of_saved_input;
 };
 
 }
 
-PlanDocument exportPlanDocument(const QueryPlan & plan)
+PlanDocument exportPlanDocument(const QueryPlan & plan, const PlansOfSets & plans_of_sets)
 {
-    return PlanDocumentExporter().run(plan);
+    return PlanDocumentExporter(plans_of_sets).run(plan);
 }
 
 }

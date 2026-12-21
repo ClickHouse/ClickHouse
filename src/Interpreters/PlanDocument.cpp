@@ -136,8 +136,15 @@ PlanDocument::Phase parsePhase(FieldReader & reader, const String & what)
         "phase", what);
 }
 
-/// The fields of a node that are not ids of other nodes. The inputs are resolved after all nodes are read.
-PlanDocument::Node parseNode(FieldReader & reader, const String & what, Names & input_ids)
+/// The ids of the nodes that a node names. They are resolved after all nodes are read.
+struct NodeReferences
+{
+    Names inputs;
+    Names sets;
+};
+
+/// The fields of a node that are not ids of other nodes.
+PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeReferences & references)
 {
     using NodeKind = PlanDocument::NodeKind;
 
@@ -145,13 +152,17 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, Names & 
     node.id = reader.getString("id");
     node.kind = parseEnum<NodeKind>(reader.getString("op"),
         {{"read", NodeKind::Read}, {"filter", NodeKind::Filter}, {"project", NodeKind::Project}, {"join", NodeKind::Join},
-         {"aggregate", NodeKind::Aggregate}, {"sort", NodeKind::Sort}, {"limit", NodeKind::Limit}, {"exchange", NodeKind::Exchange}},
+         {"aggregate", NodeKind::Aggregate}, {"sort", NodeKind::Sort}, {"limit", NodeKind::Limit}, {"distinct", NodeKind::Distinct},
+         {"exchange", NodeKind::Exchange}},
         "op", what);
 
     if (node.kind == NodeKind::Join)
-        input_ids = reader.getStrings("inputs");
+        references.inputs = reader.getStrings("inputs");
     else if (node.kind != NodeKind::Read)
-        input_ids = {reader.getString("input")};
+        references.inputs = {reader.getString("input")};
+
+    if (node.kind == NodeKind::Read || node.kind == NodeKind::Filter)
+        references.sets = reader.getStringsOrEmpty("sets");
 
     switch (node.kind)
     {
@@ -192,6 +203,9 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, Names & 
             if (reader.has("offset"))
                 node.offset = reader.getUInt64("offset");
             break;
+        case NodeKind::Distinct:
+            node.phase = parsePhase(reader, what);
+            break;
         case NodeKind::Exchange:
             node.exchange_kind = parseEnum<PlanDocument::ExchangeKind>(reader.getString("kind"),
                 {{"gather", PlanDocument::ExchangeKind::Gather}, {"shuffle", PlanDocument::ExchangeKind::Shuffle},
@@ -214,6 +228,8 @@ void checkNodeFields(const PlanDocument::Node & node)
             node.id, node.inputs.size());
     if ((node.kind == NodeKind::Read || node.kind == NodeKind::Project) && node.columns.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the node '{}' has no columns", node.id);
+    if (!node.sets.empty() && node.condition.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the node '{}' has sets, so it must have a filter", node.id);
     if (node.kind == NodeKind::Aggregate && node.keys.empty() && node.aggregates.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the aggregate node '{}' has no keys and no aggregates", node.id);
     if (node.kind == NodeKind::Sort && node.sort_by.empty())
@@ -234,43 +250,93 @@ void checkNodeFields(const PlanDocument::Node & node)
     }
 }
 
-/// Every node except the result must be the input of exactly one node, and the result of none. Together with the
-/// node count this means that the nodes form one tree: a cycle would leave the result without a path to it.
-void checkTree(const PlanDocument & document)
+/// The nodes that `node` takes rows from: its inputs, then the root nodes of the plans of its sets.
+VectorWithMemoryTracking<size_t> sourcesOf(const PlanDocument::Node & node)
 {
-    VectorWithMemoryTracking<size_t> consumers(document.nodes.size(), 0);
+    auto sources = node.inputs;
+    sources.insert(sources.end(), node.sets.begin(), node.sets.end());
+    return sources;
+}
+
+/// Every node except the result is used, and the result is used by no node. A node can be an input of more than one
+/// node: its rows are then made one time for all of them. The rows of a set go to one node only.
+void checkUses(const PlanDocument & document)
+{
+    VectorWithMemoryTracking<size_t> uses_as_input(document.nodes.size(), 0);
+    VectorWithMemoryTracking<size_t> uses_as_set(document.nodes.size(), 0);
     for (const auto & node : document.nodes)
+    {
         for (const auto input : node.inputs)
-            ++consumers[input];
+            ++uses_as_input[input];
+        for (const auto set : node.sets)
+            ++uses_as_set[set];
+    }
 
     for (size_t i = 0; i < document.nodes.size(); ++i)
     {
         const auto & id = document.nodes[i].id;
-        if (i == document.result && consumers[i] != 0)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the result node '{}' is an input of another node", id);
-        if (i != document.result && consumers[i] == 0)
+        const size_t uses = uses_as_input[i] + uses_as_set[i];
+        if (i == document.result && uses != 0)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the result node '{}' is used by another node", id);
+        if (i != document.result && uses == 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the node '{}' is not used", id);
-        if (consumers[i] > 1)
+        if (uses_as_set[i] != 0 && uses > 1)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Plan document: the node '{}' is an input of {} nodes, a node can be an input of one node only", id, consumers[i]);
+                "Plan document: the node '{}' is a set and is used {} times. The rows of a set go to one node only", id, uses);
     }
+}
 
-    VectorWithMemoryTracking<bool> reached(document.nodes.size(), false);
-    VectorWithMemoryTracking<size_t> stack{document.result};
-    size_t reached_count = 0;
+/// The nodes make one plan: the walk from the result node comes to every node, and no node takes rows from itself.
+void checkTree(const PlanDocument & document)
+{
+    checkUses(document);
+
+    enum class State : uint8_t
+    {
+        NotReached,
+        /// The walk is in the sources of the node.
+        Open,
+        Done,
+    };
+    VectorWithMemoryTracking<State> states(document.nodes.size(), State::NotReached);
+
+    struct Frame
+    {
+        size_t node = 0;
+        VectorWithMemoryTracking<size_t> sources;
+        size_t next_source = 0;
+    };
+    VectorWithMemoryTracking<Frame> stack;
+    auto open = [&](size_t node)
+    {
+        states[node] = State::Open;
+        stack.push_back(Frame{.node = node, .sources = sourcesOf(document.nodes[node])});
+    };
+
+    open(document.result);
     while (!stack.empty())
     {
-        const auto index = stack.back();
-        stack.pop_back();
-        reached[index] = true;
-        ++reached_count;
-        for (const auto input : document.nodes[index].inputs)
-            stack.push_back(input);
+        auto & frame = stack.back();
+        if (frame.next_source == frame.sources.size())
+        {
+            states[frame.node] = State::Done;
+            stack.pop_back();
+            continue;
+        }
+
+        const size_t source = frame.sources[frame.next_source];
+        ++frame.next_source;
+        if (states[source] == State::Open)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the node '{}' is in a cycle", document.nodes[source].id);
+        if (states[source] == State::NotReached)
+            open(source);
     }
-    if (reached_count != document.nodes.size())
-        for (size_t i = 0; i < document.nodes.size(); ++i)
-            if (!reached[i])
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the node '{}' is in a cycle", document.nodes[i].id);
+
+    /// Each node is used, so a node that the walk did not come to is in a cycle or is used only by such nodes.
+    for (size_t i = 0; i < document.nodes.size(); ++i)
+        if (states[i] == State::NotReached)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: the node '{}' is in a cycle, or only the nodes of a cycle use it", document.nodes[i].id);
 }
 
 }
@@ -338,6 +404,7 @@ const char * nodeKindName(PlanDocument::NodeKind kind)
         case PlanDocument::NodeKind::Aggregate: return "aggregate";
         case PlanDocument::NodeKind::Sort: return "sort";
         case PlanDocument::NodeKind::Limit: return "limit";
+        case PlanDocument::NodeKind::Distinct: return "distinct";
         case PlanDocument::NodeKind::Exchange: return "exchange";
     }
     UNREACHABLE();
@@ -363,6 +430,14 @@ const char * exchangeKindName(PlanDocument::ExchangeKind kind)
     UNREACHABLE();
 }
 
+Names idsOf(const PlanDocument & document, const VectorWithMemoryTracking<size_t> & positions)
+{
+    Names ids;
+    for (const auto position : positions)
+        ids.push_back(document.nodes.at(position).id);
+    return ids;
+}
+
 void writeNode(const PlanDocument & document, const PlanDocument::Node & node, WriteBuffer & out)
 {
     using NodeKind = PlanDocument::NodeKind;
@@ -372,7 +447,7 @@ void writeNode(const PlanDocument & document, const PlanDocument::Node & node, W
     writer.field("op", String(nodeKindName(node.kind)));
 
     if (node.kind == NodeKind::Join)
-        writer.field("inputs", Names{document.nodes[node.inputs.at(0)].id, document.nodes[node.inputs.at(1)].id});
+        writer.field("inputs", idsOf(document, node.inputs));
     else if (node.kind != NodeKind::Read)
         writer.field("input", document.nodes[node.inputs.at(0)].id);
 
@@ -418,12 +493,17 @@ void writeNode(const PlanDocument & document, const PlanDocument::Node & node, W
             if (node.offset != 0)
                 writer.field("offset", node.offset);
             break;
+        case NodeKind::Distinct:
+            writePhase(writer, node.phase);
+            break;
         case NodeKind::Exchange:
             writer.field("kind", String(exchangeKindName(node.exchange_kind)));
             if (!node.keys.empty())
                 writer.field("keys", node.keys);
             break;
     }
+    if (!node.sets.empty())
+        writer.field("sets", idsOf(document, node.sets));
     writeChar('}', out);
 }
 
@@ -487,7 +567,7 @@ PlanDocument PlanDocument::parse(const String & json)
             "Plan document: {} nodes, the maximum is {}", nodes_array->size(), max_plan_document_nodes);
 
     PlanDocument document;
-    VectorWithMemoryTracking<Names> input_ids_of_node;
+    VectorWithMemoryTracking<NodeReferences> references_of_node;
     UnorderedMapWithMemoryTracking<String, size_t> index_of_id;
     for (size_t i = 0; i < nodes_array->size(); ++i)
     {
@@ -499,7 +579,7 @@ PlanDocument PlanDocument::parse(const String & json)
             ? fmt::format("the node '{}'", node_object->get("id").extract<String>())
             : fmt::format("the node at position {}", i);
         FieldReader reader(node_object, what);
-        auto & node = document.nodes.emplace_back(parseNode(reader, what, input_ids_of_node.emplace_back()));
+        auto & node = document.nodes.emplace_back(parseNode(reader, what, references_of_node.emplace_back()));
 
         if (node.id.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the node at position {} has an empty id", i);
@@ -507,16 +587,21 @@ PlanDocument PlanDocument::parse(const String & json)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: two nodes have the id '{}'", node.id);
     }
 
+    const auto position_of = [&](const String & id, const PlanDocument::Node & node, const char * what)
+    {
+        const auto it = index_of_id.find(id);
+        if (it == index_of_id.end())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the node '{}' has an unknown {} '{}'", node.id, what, id);
+        return it->second;
+    };
+
     for (size_t i = 0; i < document.nodes.size(); ++i)
     {
         auto & node = document.nodes[i];
-        for (const auto & input_id : input_ids_of_node[i])
-        {
-            const auto it = index_of_id.find(input_id);
-            if (it == index_of_id.end())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the node '{}' has an unknown input '{}'", node.id, input_id);
-            node.inputs.push_back(it->second);
-        }
+        for (const auto & input_id : references_of_node[i].inputs)
+            node.inputs.push_back(position_of(input_id, node, "input"));
+        for (const auto & set_id : references_of_node[i].sets)
+            node.sets.push_back(position_of(set_id, node, "set"));
         checkNodeFields(node);
     }
 

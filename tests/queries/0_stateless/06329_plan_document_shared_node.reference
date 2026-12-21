@@ -1,0 +1,62 @@
+-- the node `big` is an input of two nodes, then the same query
+r0	10	9950
+r1	20	19870
+r2	20	19890
+r3	20	19910
+r4	20	19930
+r0	10	9950
+r1	20	19870
+r2	20	19890
+r3	20	19910
+r4	20	19930
+-- a node that is an input of three nodes, then the same query
+90	89550
+90	89550
+-- the plan saves the rows below the right input of the join `j` and reads them below its left input
+Output: c_id, c_region, o_cust, o_total
+
+Expression (((Project names + Projection) + Post Join Actions))
+└──Join (JOIN FillRightFirst)
+   ├──Expression ((Left Pre Join Actions + ((Change column names to column identifiers + (Project names + (Projection + (Change column names to column identifiers + ( + (Project names + Projection)))))) + Post Join Actions)))
+   │  └──Join (JOIN FillRightFirst)
+   │     ├──Expression ((Left Pre Join Actions + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers)))))
+   │     │  └──ReadFromMergeTree (default.t_doc_customers)
+   │     └──Expression ((Right Pre Join Actions + (Change column names to column identifiers + Project names)))
+   │        └──Distinct (DISTINCT)
+   │           └──Distinct (Preliminary DISTINCT)
+   │              └──Expression ((Projection + (Change column names to column identifiers + (Project names + (Projection + (Change column names to column identifiers + ))))))
+   │                 └──ReadFromCommonBuffer
+   └──Expression ((Right Pre Join Actions + Change column names to column identifiers))
+      └──SaveSubqueryResultToBuffer
+         └──Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+            └──ReadFromMergeTree (default.t_doc_orders)
+-- the document of that plan
+{"version": 1, "result": "project_10", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_customers", "columns": ["c_id", "c_region"]},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust", "o_total"], "filter": "o_total > 990"},
+  {"id": "project_3", "op": "project", "input": "read_2", "columns": ["o_cust AS big_cust"]},
+  {"id": "distinct_4", "op": "distinct", "input": "project_3"},
+  {"id": "project_5", "op": "project", "input": "distinct_4", "columns": ["big_cust AS big_cust_2"]},
+  {"id": "join_6", "op": "join", "inputs": ["read_1", "project_5"], "kind": "inner", "on": "c_id = big_cust_2"},
+  {"id": "project_7", "op": "project", "input": "join_6", "columns": ["c_id", "c_region"]},
+  {"id": "project_8", "op": "project", "input": "read_2", "columns": ["o_cust AS o_cust_2", "o_total AS o_total_2"]},
+  {"id": "join_9", "op": "join", "inputs": ["project_7", "project_8"], "kind": "inner", "on": "c_id = o_cust_2"},
+  {"id": "project_10", "op": "project", "input": "join_9", "columns": ["c_id", "c_region", "o_cust_2 AS o_cust", "o_total_2 AS o_total"]}]}
+-- the document of a query with a correlated subquery: the rows of `o1` are an input of two nodes
+{"version": 1, "result": "project_15", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust", "o_id"]},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust", "o_id", "o_total"], "filter": "o_total > 990"},
+  {"id": "project_3", "op": "project", "input": "read_2", "columns": ["o_total", "o_cust AS o_cust_2", "o_id AS o_id_2"]},
+  {"id": "project_4", "op": "project", "input": "project_3", "columns": ["o_cust_2", "o_id_2"]},
+  {"id": "distinct_5", "op": "distinct", "input": "project_4"},
+  {"id": "join_6", "op": "join", "inputs": ["read_1", "distinct_5"], "kind": "inner", "on": "o_cust = o_cust_2"},
+  {"id": "project_7", "op": "project", "input": "join_6", "columns": ["o_id", "o_cust_2", "o_id_2"]},
+  {"id": "filter_8", "op": "filter", "input": "project_7", "condition": "(o_id != o_id_2) AND 1"},
+  {"id": "project_9", "op": "project", "input": "filter_8", "columns": ["o_cust_2", "o_id_2"]},
+  {"id": "project_10", "op": "project", "input": "project_9", "columns": ["o_cust_2 AS exists_1", "o_id_2 AS exists_2"]},
+  {"id": "project_11", "op": "project", "input": "project_3", "columns": ["o_cust_2", "o_id_2"]},
+  {"id": "join_12", "op": "join", "inputs": ["project_10", "project_11"], "kind": "right", "strictness": "semi", "on": "(exists_1 = o_cust_2) AND (exists_2 = o_id_2)"},
+  {"id": "project_13", "op": "project", "input": "join_12", "columns": ["0 AS __join_result_dummy"]},
+  {"id": "aggregate_14", "op": "aggregate", "input": "project_13", "keys": [], "aggregates": ["count() AS count_1"]},
+  {"id": "project_15", "op": "project", "input": "aggregate_14", "columns": ["count_1 AS `count()`"]}]}
+-- shared nodes that are not correct

@@ -1,0 +1,43 @@
+-- one node
+k0
+k1
+k2
+-- the document of a query with DISTINCT
+{"version": 1, "result": "distinct_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_events", "columns": ["e_kind"]},
+  {"id": "distinct_2", "op": "distinct", "input": "read_1"}]}
+-- a semi join returns the columns of both inputs
+0	0	u0
+1	1	u1
+2	2	u2
+3	3	u3
+4	4	u4
+-- two phases: each node removes a part of the equal rows, one node removes the rest
+0	k0
+0	k1
+0	k2
+1	k0
+Output: e_user, e_kind
+
+Expression (Project names)
+└──Distinct (Local DISTINCT)
+   └──GatherExchange
+      └──Distinct (Preliminary DISTINCT)
+         └──Expression (Projection)
+            └──Expression (Change column names to column identifiers)
+               └──Expression (Project names)
+                  └──Expression (Projection)
+                     └──Expression (Change column names to column identifiers)
+                        └──ReadFromMergeTree (ParallelRead default.t_doc_events)
+-- the final phase on every node: equal rows go to one node by a key
+0	k0
+0	k1
+0	k2
+1	k0
+{"version": 1, "result": "exchange_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_events", "columns": ["e_user", "e_kind"], "mode": "parallel"},
+  {"id": "distinct_2", "op": "distinct", "input": "read_1", "phase": "partial"},
+  {"id": "exchange_3", "op": "exchange", "input": "distinct_2", "kind": "shuffle", "keys": ["e_user"]},
+  {"id": "distinct_4", "op": "distinct", "input": "exchange_3", "phase": "final"},
+  {"id": "exchange_5", "op": "exchange", "input": "distinct_4", "kind": "gather"}]}
+-- phases that are not correct

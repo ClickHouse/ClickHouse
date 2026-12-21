@@ -17,9 +17,18 @@ namespace DB
 ///   {"id": "c", "op": "read", "table": "db.customers", "columns": ["c_id", "c_region"]},
 ///   {"id": "j", "op": "join", "inputs": ["o", "c"], "kind": "inner", "on": "o_cust = c_id"}]}
 ///
-/// Each node is one operator with an id and the ids of its inputs. The nodes form a tree with the node `result`
-/// at the root. Expressions are SQL texts over the column names of the inputs. An `exchange` node says that the
+/// Each node is one operator with an id and the ids of its inputs. The node `result` gives the rows of the plan.
+/// Expressions are SQL texts over the column names of the inputs. An `exchange` node says that the
 /// rows move between the nodes of a cluster, so a document with exchanges describes a distributed plan.
+///
+/// A node can be an input of more than one node. Its rows are then made one time, and each of those nodes gets all
+/// of them.
+///
+/// The right side of an `IN` can be the rows of another plan of the document. The node with the `IN` names the root
+/// node of that plan in its field `sets`, and its condition has the id of that node in the place of a subquery:
+///
+///   {"id": "big", "op": "aggregate", ...},
+///   {"id": "o", "op": "read", "table": "db.orders", "columns": ["o_id"], "filter": "o_id IN big", "sets": ["big"]}
 struct PlanDocument
 {
     enum class NodeKind : uint8_t
@@ -31,6 +40,7 @@ struct PlanDocument
         Aggregate,
         Sort,
         Limit,
+        Distinct,
         Exchange,
     };
 
@@ -43,10 +53,11 @@ struct PlanDocument
         Replicated,
     };
 
-    /// An aggregation or a sort with a limit in two phases. A `Partial` aggregate node makes aggregation states and its
-    /// `Final` node merges them. A `Partial` sort node keeps the first rows of each node of the cluster and its `Final`
-    /// node merges them in the sort order. A `Final` node has its `Partial` node below it, with only exchanges between
-    /// them.
+    /// An aggregation, a sort with a limit or a `DISTINCT` in two phases. A `Partial` aggregate node makes aggregation
+    /// states and its `Final` node merges them. A `Partial` sort node keeps the first rows of each node of the cluster
+    /// and its `Final` node merges them in the sort order. A `Partial` distinct node removes a part of the equal rows
+    /// where its input is, so that less rows move, and its `Final` node removes the rest. A `Final` node has its
+    /// `Partial` node below it, with only exchanges between them.
     enum class Phase : uint8_t
     {
         Single,
@@ -68,6 +79,9 @@ struct PlanDocument
         NodeKind kind = NodeKind::Read;
         /// Positions in `nodes`. One input, two for `join`, none for `read`.
         VectorWithMemoryTracking<size_t> inputs;
+        /// `read` and `filter`: positions in `nodes` of the root nodes of the plans whose rows are the right side of
+        /// an `IN` in the condition.
+        VectorWithMemoryTracking<size_t> sets;
 
         /// `read`
         String table;
@@ -87,7 +101,7 @@ struct PlanDocument
         Names keys;
         /// `aggregate`: aggregate function calls with optional aliases.
         Names aggregates;
-        /// `aggregate` and `sort`
+        /// `aggregate`, `sort` and `distinct`
         Phase phase = Phase::Single;
 
         /// `sort`: the elements of `ORDER BY`.
@@ -104,8 +118,8 @@ struct PlanDocument
 
     [[nodiscard]] bool hasExchange() const;
 
-    /// Parses the document and checks its structure: known fields only, unique ids, existing inputs, and that the
-    /// nodes form one tree. Expressions are checked later, when the plan is built.
+    /// Parses the document and checks its structure: known fields only, unique ids, existing inputs and sets, no
+    /// cycles, and that each node except `result` is used. Expressions are checked later, when the plan is built.
     static PlanDocument parse(const String & json);
 
     /// The text that `parse` reads: one node on each line.

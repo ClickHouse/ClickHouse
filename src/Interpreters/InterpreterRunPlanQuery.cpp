@@ -1,14 +1,17 @@
 #include <Interpreters/InterpreterRunPlanQuery.h>
 
 #include <Common/Exception.h>
+#include <Common/typeid_cast.h>
 #include <Core/Field.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/PlanDocument.h>
 #include <Interpreters/PlanDocumentImporter.h>
+#include <Interpreters/PreparedSets.h>
 #include <Parsers/ASTRunPlanQuery.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
+#include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
 namespace DB
@@ -16,6 +19,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
 }
 
@@ -48,6 +52,7 @@ constexpr std::pair<std::string_view, bool> settings_that_keep_plan_as_written[]
     {"query_plan_reuse_storage_ordering_for_window_functions", false},
     {"query_plan_convert_outer_join_to_inner_join", false},
     {"query_plan_convert_join_to_in", false},
+    {"rewrite_in_to_join", false},
     {"query_plan_convert_any_join_to_semi_or_anti_join", false},
     {"query_plan_short_circuit_constant_false_join", false},
     {"query_plan_remove_unused_joins", false},
@@ -88,6 +93,38 @@ void keepPlanAsWritten(const ContextMutablePtr & context, bool is_distributed)
         context->setSetting("distributed_plan_fallback_to_local_execution", Field(false));
         /// This pass moves and removes exchanges after the optimizer has put them where the document has them.
         context->setSetting("distributed_plan_optimize_exchanges", Field(false));
+    }
+    else
+    {
+        /// A node that is an input of more than one node saves its rows for them. Without this setting each of
+        /// them would get a copy of the plan of the node, so the node would run more than one time.
+        context->setSetting("correlated_subqueries_use_in_memory_buffer", Field(true));
+    }
+}
+
+/// Makes the distributed plan of each set of `IN` that `plan` uses, with the optimizer settings of the document.
+/// The query would make these plans with settings that do not have the shape of the document, so the optimizer
+/// would choose the exchanges of a set's plan. It leaves a plan alone that is a distributed plan already.
+/// The importer puts the sets of a plan in a step at its root. The plan of a set can use other sets, and a set is
+/// filled when a plan that uses it is optimized, so the plans of those sets are made first.
+void convertPlansOfSets(QueryPlan & plan, const QueryPlanOptimizationSettings & optimization_settings)
+{
+    const auto * sets_step = typeid_cast<const DelayedCreatingSetsStep *>(plan.getRootNode()->step.get());
+    if (!sets_step)
+        return;
+
+    for (const auto & set : sets_step->getSets())
+    {
+        if (!set->getQueryPlan())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "A set of a plan document has no plan");
+
+        auto & plan_of_set = *set->getQueryPlan();
+        convertPlansOfSets(plan_of_set, optimization_settings);
+
+        auto settings_of_set = optimization_settings;
+        plan_of_set.applyDistributedPlanFallbackToLocal(settings_of_set);
+        plan_of_set.optimize(settings_of_set);
+        plan_of_set.convertToDistributed(settings_of_set);
     }
 }
 
@@ -136,6 +173,8 @@ BlockIO InterpreterRunPlanQuery::execute()
 
     auto & plan = document_plan->plan;
     plan.setConcurrencyControl(context->getSettingsRef()[Setting::use_concurrency_control]);
+    if (document_plan->optimization_settings.make_distributed_plan)
+        convertPlansOfSets(plan, document_plan->optimization_settings);
     auto pipeline_builder = plan.buildQueryPipeline(document_plan->optimization_settings, BuildQueryPipelineSettings(context));
 
     BlockIO result;
