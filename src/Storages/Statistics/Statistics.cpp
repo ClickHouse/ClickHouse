@@ -1,6 +1,9 @@
 #include <Storages/Statistics/Statistics.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnSparse.h>
+#include <Columns/ColumnString.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -332,11 +335,46 @@ ColumnStatistics::ColumnStatistics(const ColumnStatisticsDescription & stats_des
 {
 }
 
+namespace
+{
+
+/// Every row holds the default of its type. For Nullable, the values under the NULLs must be defaults too.
+bool isFullColumnOfTypeDefaults(const IColumn & column)
+{
+    if (column.isConst() || column.isSparse())
+        return false;
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+        return nullable->hasOnlyTypeDefaults() && isFullColumnOfTypeDefaults(nullable->getNestedColumn());
+    if (typeid_cast<const ColumnString *>(&column) || column.isFixedAndContiguous())
+        return column.hasOnlyTypeDefaults();
+    return false;
+}
+
+}
+
 void ColumnStatistics::build(const ColumnPtr & column)
 {
     rows += column->size();
+
+    /// `basic` and `uniq_v2` statistics read only the values of a sparse column, and they are the same as for a full column
+    /// with the same rows. So a non-empty column of type defaults is given to them as a sparse column without values.
+    /// Not an empty one: the values of a sparse column always hold the default, which `uniq_v2` would count.
+    ColumnPtr type_defaults;
+    if (!column->empty() && (stats.contains(StatisticsType::Basic) || stats.contains(StatisticsType::UniqV2))
+        && isFullColumnOfTypeDefaults(*column))
+    {
+        auto sparse = ColumnSparse::create(column->cloneEmpty());
+        sparse->insertManyDefaults(column->size());
+        type_defaults = std::move(sparse);
+    }
+
     for (const auto & stat : stats)
-        stat.second->build(column);
+    {
+        if (type_defaults && (stat.first == StatisticsType::Basic || stat.first == StatisticsType::UniqV2))
+            stat.second->build(type_defaults);
+        else
+            stat.second->build(column);
+    }
 }
 
 void ColumnStatistics::merge(const ColumnStatisticsPtr & other)
