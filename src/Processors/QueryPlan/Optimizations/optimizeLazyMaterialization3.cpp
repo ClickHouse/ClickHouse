@@ -1477,11 +1477,6 @@ bool optimizeLazyMaterialization3(
     if (!limit_step)
         return false;
 
-    /// It is not known how many rows LIMIT WITH TIES reads, so there is no telling what a second read
-    /// would have to fetch.
-    if (limit_step->withTies())
-        return false;
-
     const auto limit = limit_step->getLimit();
     const auto max_limit = settings.max_limit_for_lazy_materialization;
     if (limit == 0 || (max_limit != 0 && limit > max_limit))
@@ -1501,6 +1496,10 @@ bool optimizeLazyMaterialization3(
         sorting_node = root.children.front();
         sorting_step = sorting;
     }
+
+    /// the ties are compared by the sort keys, these stay below the limit
+    if (limit_step->withTies() && (!sorting_step || limit_step->getTiesDescription() != sorting_step->getSortDescription()))
+        return false;
 
     auto * chain_top = sorting_node ? sorting_node->children.front() : root.children.front();
     if (!mayDeferOverJoins(*chain_top, settings))

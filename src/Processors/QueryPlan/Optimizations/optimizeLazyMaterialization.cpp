@@ -537,11 +537,12 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
     if (!limit_step)
         return false;
 
-    /// it's not clear how many values will be read for LIMIT WITH TIES, so disable it
-    if (limit_step->withTies())
+    auto * sorting_step = typeid_cast<SortingStep *>(root.children.front()->step.get());
+
+    /// the ties are compared by the sort keys, these stay below the limit
+    if (limit_step->withTies() && (!sorting_step || limit_step->getTiesDescription() != sorting_step->getSortDescription()))
         return false;
 
-    auto * sorting_step = typeid_cast<SortingStep *>(root.children.front()->step.get());
     /// `SHUFFLE` works the same way as sorting by its key column.
     auto * shuffle_step = typeid_cast<ShuffleStep *>(root.children.front()->step.get());
     bool reading_in_order = false;
