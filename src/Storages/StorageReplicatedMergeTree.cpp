@@ -13051,17 +13051,11 @@ void StorageReplicatedMergeTree::backupData(
     /// because we need to coordinate them with other replicas (other replicas can have better parts).
 
     auto component_guard = Coordination::setCurrentComponent("StorageReplicatedMergeTree::backupData");
-    const auto & backup_settings = backup_entries_collector.getBackupSettings();
     auto local_context = backup_entries_collector.getContext();
     auto zookeeper_retries_info = backup_entries_collector.getZooKeeperRetriesInfo();
 
-    DataPartsVector data_parts;
-    if (partitions)
-        data_parts = getVisibleDataPartsVectorInPartitions(local_context, getPartitionIDsFromQuery(*partitions, local_context));
-    else
-        data_parts = getVisibleDataPartsVector(local_context);
-
-    auto parts_backup_entries = backupParts(data_parts, /* data_path_in_backup */ "", backup_settings, local_context);
+    auto selection = getPartsForBackup(partitions, local_context);
+    auto parts_backup_entries = backupParts(selection, /* data_path_in_backup */ "", backup_entries_collector);
 
     /// The post task below keeps these entries until all tables are collected.
     size_t num_backup_entries = 0;

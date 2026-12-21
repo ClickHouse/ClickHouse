@@ -6,6 +6,7 @@
 #include <Databases/DDLRenamingVisitor.h>
 #include <Parsers/StorageID.h>
 #include <Parsers/ASTBackupQuery.h>
+#include <Parsers/ASTViewTargets.h>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/TableLockHolder.h>
 #include <Common/ZooKeeper/ZooKeeperRetries.h>
@@ -61,6 +62,9 @@ public:
     /// called by implementations of IStorage::backupData() whose behaviour depends on the data
     /// being backed up explicitly.
     [[nodiscard]] bool isTableDataExplicitlySelectedForBackup(const QualifiedTableName & table_name) const;
+
+    /// Recheck the definition used for the archive before a storage rewrites data using its schema.
+    [[nodiscard]] TableLockHolder getLockForUnchangedTable(IStorage & storage) const;
 
     /// Adds a backup entry which will be later returned by run().
     /// These function can be called by implementations of IStorage::backupData() in inherited storage classes.
@@ -251,6 +255,14 @@ private:
         bool should_backup_data = true;
     };
 
+    struct DataOwner
+    {
+        QualifiedTableName name;
+        std::optional<ViewTarget::Kind> inner_kind;
+    };
+
+    /// Only for storage names which differ from the collected table name.
+    std::unordered_map<StoragePtr, DataOwner> data_owners;
     String current_stage;
 
     std::chrono::steady_clock::time_point collect_metadata_end_time;

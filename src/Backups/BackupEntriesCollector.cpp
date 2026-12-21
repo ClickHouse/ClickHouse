@@ -10,12 +10,16 @@
 #include <Backups/IBackupCoordination.h>
 #include <Core/Settings.h>
 #include <Databases/IDatabase.h>
+#include <Databases/LoadingStrictnessLevel.h>
+#include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Parsers/StorageID.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Storages/IStorage.h>
 #include <Storages/MergeTree/extractZooKeeperPathFromReplicatedTableDef.h>
+#include <Storages/StorageMaterializedView.h>
+#include <Storages/StorageTimeSeries.h>
 #include <base/chrono_io.h>
 #include <base/insertAtEnd.h>
 #include <base/scope_guard.h>
@@ -27,6 +31,7 @@
 #include <Common/quoteString.h>
 #include <Common/setThreadName.h>
 #include <Common/threadPoolCallbackRunner.h>
+#include <Common/typeid_cast.h>
 
 #include <algorithm>
 
@@ -290,6 +295,7 @@ void BackupEntriesCollector::tryGatherMetadataAndCompareWithPrevious(int attempt
     try
     {
         /// Collect information about databases and tables specified in the BACKUP query.
+        data_owners.clear();
         database_infos.clear();
         table_infos.clear();
         gatherDatabasesMetadata();
@@ -763,6 +769,24 @@ std::vector<std::pair<ASTPtr, StoragePtr>> BackupEntriesCollector::findTablesInD
     return db_tables;
 }
 
+namespace
+{
+    /// Resolve only targets whose data is backed up through their owner. A TO table and a
+    /// replaceable refresh target have independent lifetimes.
+    StoragePtr getInnerTableForBackup(const IStorage & owner, ViewTarget::Kind kind, const ContextPtr & context)
+    {
+        if (kind == ViewTarget::To)
+        {
+            const auto * view = typeid_cast<const StorageMaterializedView *>(&owner);
+            if (view && view->hasInnerTable() && (!view->isRefreshable() || view->isAppendRefreshStrategy()))
+                return view->tryGetTargetTable();
+        }
+        else if (const auto * series = typeid_cast<const StorageTimeSeries *>(&owner); series && series->hasTarget(kind) && series->isInnerTable(kind))
+            return series->tryGetTargetTable(kind, context);
+        return {};
+    }
+}
+
 void BackupEntriesCollector::lockTablesForReading()
 {
     for (auto & [table_name, table_info] : table_infos)
@@ -774,6 +798,31 @@ void BackupEntriesCollector::lockTablesForReading()
         checkIsQueryCancelled();
 
         table_info.table_lock = storage->tryLockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
+
+        if (!table_info.table_lock || !table_info.should_backup_data)
+            continue;
+
+        /// DatabaseMemory collects temporary tables by their session names, but their
+        /// storage IDs contain internal names. Never infer the session name from the ID.
+        if (table_name.database == DatabaseCatalog::TEMPORARY_DATABASE)
+            data_owners.emplace(storage, DataOwner{table_name, std::nullopt});
+
+        /// Inner tables have no independent archive definition. Remember the actual storage
+        /// selected by the owner, irrespective of renames or a target-specific subdirectory.
+        auto remember_inner = [&](ViewTarget::Kind kind)
+        {
+            auto inner = getInnerTableForBackup(*storage, kind, context);
+            if (inner && inner->isMergeTree())
+                data_owners.emplace(std::move(inner), DataOwner{table_name, kind});
+        };
+        const auto & create = table_info.create_table_query->as<const ASTCreateQuery &>();
+        if (create.is_materialized_view_with_inner_table())
+            remember_inner(ViewTarget::To);
+        else if (create.is_time_series_table)
+        {
+            for (auto kind : StorageTimeSeries::getTargetKinds())
+                remember_inner(kind);
+        }
     }
 
     std::erase_if(
@@ -899,7 +948,9 @@ void BackupEntriesCollector::makeBackupEntriesForTablesDefs()
         LOG_TRACE(log, "Adding the definition of {} to backup", tableNameWithTypeToString(table_name.database, table_name.table, false));
         checkIsQueryCancelled();
 
-        ASTPtr new_create_query = table_info.create_table_query;
+        /// Adjustments and renames mutate the AST. Keep the collected definition for
+        /// the data phase even when the optional second metadata pass is disabled.
+        ASTPtr new_create_query = table_info.should_backup_data ? table_info.create_table_query->clone() : table_info.create_table_query;
         table_info.replicated_table_zk_path = extractZooKeeperPathFromReplicatedTableDef(new_create_query->as<const ASTCreateQuery &>(), context);
         adjustCreateQueryForBackup(new_create_query, context->getGlobalContext());
         renameDatabaseAndTableNameInCreateQuery(new_create_query, renaming_map, context->getGlobalContext());
@@ -1070,6 +1121,83 @@ bool BackupEntriesCollector::DatabaseInfo::isTableSelectedByAnyElement(const Str
     }
 
     return false;
+}
+
+TableLockHolder BackupEntriesCollector::getLockForUnchangedTable(IStorage & storage) const
+{
+    const auto name = storage.getStorageID().getQualifiedName();
+    auto owner = data_owners.find(storage.shared_from_this());
+    const bool is_inner = owner != data_owners.end() && owner->second.inner_kind.has_value();
+    auto table = table_infos.find(owner == data_owners.end() ? name : owner->second.name);
+    if (table == table_infos.end() || !table->second.storage || (!is_inner && table->second.storage.get() != &storage))
+        throw Exception(ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP, "Cannot verify the original definition of {} for backup", name.getFullName());
+
+    const auto & [owner_name, info] = *table;
+    auto lock = is_inner ? storage.lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout])
+                         : info.table_lock;
+
+    /// Do not wait for ALTER under a share lock or hold an ALTER lock during the merge.
+    auto owner_alter_lock = info.storage->tryLockForAlter(Poco::Timespan(0));
+    const bool is_temporary = owner_name.database == DatabaseCatalog::TEMPORARY_DATABASE;
+    if (!owner_alter_lock || (!is_temporary && info.storage->getStorageID().getQualifiedName() != owner_name))
+        throw Exception(ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP, "Concurrent DDL on {} during backup", owner_name.getFullName());
+
+    ASTPtr current;
+    if (is_temporary)
+    {
+        /// Use the same session lookup and name adjustment as the metadata pass. A
+        /// dropped and recreated table with an identical definition must not match.
+        auto matches = info.database->getTablesForBackup([&](const String & session_name) { return session_name == owner_name.table; }, context);
+        if (matches.size() != 1 || matches.front().second != info.storage)
+            throw Exception(ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP, "Temporary table {} changed during backup", owner_name.table);
+        current = matches.front().first;
+    }
+    else
+    {
+        current = info.database->getCreateTableQuery(owner_name.table, context);
+        info.storage->applyMetadataChangesToCreateQueryForBackup(current);
+    }
+
+    if (current->formatWithSecretsOneLine() != info.create_table_query->formatWithSecretsOneLine())
+        throw Exception(ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP, "Definition of {} changed during backup", owner_name.getFullName());
+
+    if (is_inner)
+    {
+        const auto kind = *owner->second.inner_kind;
+        auto inner_alter_lock = storage.tryLockForAlter(Poco::Timespan(0));
+        if (!inner_alter_lock || owner_name.database != name.database || storage.getStorageID().getQualifiedName() != name
+            || getInnerTableForBackup(*info.storage, kind, context).get() != &storage)
+            throw Exception(ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP, "Cannot verify the inner table of {} for backup", owner_name.getFullName());
+
+        /// RESTORE recreates the inner table from the owner. A direct ALTER of the inner table
+        /// can change its definition without changing the owner's CREATE query.
+        const auto & create = info.create_table_query->as<const ASTCreateQuery &>();
+        const auto * engine = create.getTargetInnerEngine(kind);
+        const auto * columns = kind == ViewTarget::To ? create.columns_list : create.getTargetInnerColumns(kind);
+        auto inner_query = info.database->getCreateTableQuery(name.table, context);
+        const auto & inner = inner_query->as<const ASTCreateQuery &>();
+        if (!engine || !inner.storage || !columns || !columns->columns || !inner.columns_list
+            || engine->formatWithSecretsOneLine() != inner.storage->formatWithSecretsOneLine())
+            throw Exception(ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP, "Cannot verify the inner definition of {} for backup", owner_name.getFullName());
+
+        /// TimeSeries stores generated codecs before type-dependent defaults are expanded,
+        /// e.g. Delta becomes Delta(8) for DateTime64. Compare the resolved columns in that case.
+        if (columns->formatWithSecretsOneLine() != inner.columns_list->formatWithSecretsOneLine())
+        {
+            auto has_other_clauses = [](const ASTColumns & list)
+            {
+                return list.indices || list.constraints || list.projections || list.primary_key || list.primary_key_from_columns;
+            };
+            const auto metadata = storage.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/true);
+            if (kind == ViewTarget::To || has_other_clauses(*columns) || has_other_clauses(*inner.columns_list)
+                || InterpreterCreateQuery::getColumnsDescription(*columns, Context::createCopy(context), LoadingStrictnessLevel::ATTACH)
+                    != metadata->getColumns())
+                throw Exception(
+                    ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP,
+                    "Columns of {} differ from the definition of {}", name.getFullName(), owner_name.getFullName());
+        }
+    }
+    return lock;
 }
 
 bool BackupEntriesCollector::isTableDataExplicitlySelectedForBackup(const QualifiedTableName & table_name) const

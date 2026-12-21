@@ -70,6 +70,7 @@ class ASTFunction;
 class InterpreterSelectQuery;
 class MergeTreePartsMover;
 class MergeTreeDataMergerMutator;
+struct FutureMergedMutatedPart;
 class MutationCommands;
 class Context;
 struct JobAndPool;
@@ -885,7 +886,7 @@ public:
     /// If using a shared lock (it guarantees no mutation has happened) and there is no transactions, we can return a shared copy of parts ranges
     std::tuple<RangesInDataPartsPtr, DataPartsVectorPtr> getPossiblySharedVisibleDataPartsRanges(ContextPtr local_context) const;
     /// Whereas if a unique lock is used, mutations could have happened, meaning shared part list *may* have been invalidated.
-    DataPartsVector getVisibleDataPartsVectorUnlocked(ContextPtr local_context, const DataPartsLock & lock) const;
+    DataPartsVector getVisibleDataPartsVectorUnlocked(ContextPtr local_context, const DataPartsAnyLock & lock) const;
     DataPartsVector getVisibleDataPartsVector(const MergeTreeTransactionPtr & txn) const;
     DataPartsVector getVisibleDataPartsVector(CSN snapshot_version, TransactionID current_tid) const;
 
@@ -893,7 +894,6 @@ public:
     DataPartsVector getVisibleDataPartsVectorInPartition(MergeTreeTransaction * txn, const String & partition_id, const DataPartsAnyLock & acquired_lock) const;
     DataPartsVector getVisibleDataPartsVectorInPartition(ContextPtr local_context, const String & partition_id, const DataPartsAnyLock & lock) const;
     DataPartsVector getVisibleDataPartsVectorInPartition(ContextPtr local_context, const String & partition_id) const;
-    DataPartsVector getVisibleDataPartsVectorInPartitions(ContextPtr local_context, const std::unordered_set<String> & partition_ids) const;
 
     /// Return the number of marks in all parts
     size_t getTotalMarksCount() const;
@@ -2355,8 +2355,33 @@ protected:
     };
     using PartsBackupEntries = std::vector<PartBackupEntries>;
 
-    /// Makes backup entries to backup the parts of this table.
-    PartsBackupEntries backupParts(const DataPartsVector & data_parts, const String & data_path_in_backup, const BackupSettings & backup_settings, const ContextPtr & local_context);
+    struct PartsForBackup
+    {
+        StorageMetadataPtr metadata_snapshot;
+        DataPartsVector parts;
+        PatchesByPartition patches;
+
+        [[nodiscard]] DataPartsVector getApplicablePatches(const DataPartPtr & part) const;
+    };
+
+    PartsForBackup getPartsForBackup(const std::optional<ASTs> & partitions, const ContextPtr & local_context) const;
+
+    PartsBackupEntries backupParts(
+        const PartsForBackup & selection,
+        const String & data_path_in_backup,
+        const BackupEntriesCollector & collector);
+
+    /// The callback must finish using the part before the temporary directory is released.
+    void executeTemporaryMerge(
+        const std::shared_ptr<FutureMergedMutatedPart> & future_part,
+        const StorageMetadataPtr & metadata_snapshot,
+        TableLockHolder & table_lock,
+        const ContextPtr & local_context,
+        const MergeTreeTransactionPtr & txn,
+        bool deduplicate,
+        const Names & deduplicate_by_columns,
+        bool cleanup,
+        const std::function<void(const MutableDataPartPtr &)> & consume);
 
     class RestoredPartsHolder;
 

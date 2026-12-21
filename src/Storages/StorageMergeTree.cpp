@@ -68,6 +68,7 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/saturatedDuration.h>
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
@@ -5013,7 +5014,6 @@ std::optional<CheckResult> StorageMergeTree::checkDataNext(DataValidationTasksPt
 
 void StorageMergeTree::backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
-    const auto & backup_settings = backup_entries_collector.getBackupSettings();
     auto local_context = backup_entries_collector.getContext();
 
     /// TODO(unique-key): support BACKUP.
@@ -5022,32 +5022,56 @@ void StorageMergeTree::backupData(BackupEntriesCollector & backup_entries_collec
             "BACKUP is not supported for UNIQUE KEY tables yet: a restored part is renamed, and "
             "the delete bitmaps held for it are filed under its old name.");
 
-    DataPartsVector data_parts;
-    if (partitions)
-        data_parts = getVisibleDataPartsVectorInPartitions(local_context, getPartitionIDsFromQuery(*partitions, local_context));
-    else
-        data_parts = getVisibleDataPartsVector(local_context);
+    auto selection = getPartsForBackup(partitions, local_context);
 
-    Int64 min_data_version = std::numeric_limits<Int64>::max();
-    for (const auto & data_part : data_parts)
-        min_data_version = std::min(min_data_version, data_part->info.getDataVersion() + 1);
-
-    auto parts_backup_entries = backupParts(data_parts, data_path_in_backup, backup_settings, local_context);
+    auto mutations = backupMutations(selection, data_path_in_backup);
+    auto parts_backup_entries = backupParts(selection, data_path_in_backup, backup_entries_collector);
     for (auto & part_backup_entries : parts_backup_entries)
         backup_entries_collector.addBackupEntries(std::move(part_backup_entries.backup_entries));
 
-    backup_entries_collector.addBackupEntries(backupMutations(min_data_version, data_path_in_backup));
+    backup_entries_collector.addBackupEntries(std::move(mutations));
 }
 
 
-BackupEntries StorageMergeTree::backupMutations(UInt64 version, const String & data_path_in_backup) const
+BackupEntries StorageMergeTree::backupMutations(const PartsForBackup & selection, const String & data_path_in_backup) const
 {
-    std::lock_guard lock(currently_processing_in_background_mutex);
+    Int64 min_data_version = std::numeric_limits<Int64>::max();
+    UnorderedSetWithMemoryTracking<String> selected_partitions;
+    for (const auto & part : selection.parts)
+    {
+        min_data_version = std::min(min_data_version, part->info.getDataVersion() + 1);
+        if (!selection.patches.empty())
+            selected_partitions.insert(part->info.getPartitionId());
+    }
 
+    /// Only skip data mutations whose pinned partition ids prove they cannot touch any
+    /// selected part. Never evaluate partition expressions while holding the mutation mutex.
+    auto is_unrelated = [&](const MutationCommand & command)
+    {
+        if ((command.type != MutationCommand::UPDATE && command.type != MutationCommand::DELETE)
+            || !command.has_partition || !command.partition_ids || command.partition_ids->empty())
+            return false;
+
+        return std::ranges::none_of(*command.partition_ids, [&](const String & id)
+        {
+            return isPatchPartitionId(id) || selected_partitions.contains(id);
+        });
+    };
+
+    std::lock_guard lock(currently_processing_in_background_mutex);
     const String mutations_path_in_backup = joinBackupPath(data_path_in_backup, "mutations");
     BackupEntries backup_entries;
-    for (auto it = current_mutations_by_version.lower_bound(version); it != current_mutations_by_version.end(); ++it)
+    for (auto it = current_mutations_by_version.lower_bound(min_data_version); it != current_mutations_by_version.end(); ++it)
+    {
+        if (!selection.patches.empty())
+        {
+            const auto & commands = *it->second.commands;
+            if (commands.empty() || !std::ranges::all_of(commands, is_unrelated))
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Cannot back up pending patch parts together with unfinished mutations");
+            continue;
+        }
         backup_entries.emplace_back(joinBackupPath(mutations_path_in_backup, fmt::format("{:010}.txt", it->first)), it->second.backup());
+    }
     return backup_entries;
 }
 

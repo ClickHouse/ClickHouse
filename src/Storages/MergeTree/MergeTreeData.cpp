@@ -10880,40 +10880,6 @@ MergeTreeData::DataPartsVector MergeTreeData::getDataPartsVectorInPartitionForIn
     return getDataPartsVectorInPartitionForInternalUsage(state, partition_id, lock);
 }
 
-MergeTreeData::DataPartsVector MergeTreeData::getVisibleDataPartsVectorInPartitions(ContextPtr local_context, const std::unordered_set<String> & partition_ids) const
-{
-    auto txn = local_context->getCurrentTransaction();
-    DataPartsVector res;
-    {
-        auto lock = readLockParts();
-        for (const auto & partition_id : partition_ids)
-        {
-            DataPartStateAndPartitionID active_parts{MergeTreeDataPartState::Active, partition_id};
-            insertAtEnd(
-                res,
-                DataPartsVector(
-                    data_parts_by_state_and_info.lower_bound(active_parts),
-                    data_parts_by_state_and_info.upper_bound(active_parts)));
-
-            if (txn)
-            {
-                DataPartStateAndPartitionID outdated_parts{MergeTreeDataPartState::Outdated, partition_id};
-
-                insertAtEnd(
-                    res,
-                    DataPartsVector(
-                        data_parts_by_state_and_info.lower_bound(outdated_parts),
-                        data_parts_by_state_and_info.upper_bound(outdated_parts)));
-            }
-        }
-    }
-
-    if (txn)
-        filterVisibleDataParts(res, txn->getSnapshot(), txn->tid);
-
-    return res;
-}
-
 MergeTreeData::DataPartPtr MergeTreeData::getPartIfExists(const MergeTreePartInfo & part_info, const MergeTreeData::DataPartStates & valid_states) const
 {
     auto lock = readLockParts();
@@ -11762,27 +11728,93 @@ Pipe MergeTreeData::alterPartition(
     return {};
 }
 
+MergeTreeData::DataPartsVector MergeTreeData::PartsForBackup::getApplicablePatches(const DataPartPtr & part) const
+{
+    DataPartsVector applicable;
+    if (auto it = patches.find(part->info.getPartitionId()); it != patches.end())
+    {
+        for (const auto & patch : it->second)
+            if (!getPatchesForPart(part->info, patch).empty())
+                applicable.push_back(patch);
+    }
+    return applicable;
+}
+
+MergeTreeData::PartsForBackup MergeTreeData::getPartsForBackup(const std::optional<ASTs> & partitions, const ContextPtr & local_context) const
+{
+    PartsForBackup selection;
+    auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
+    selection.metadata_snapshot = metadata_snapshot;
+    auto partition_ids = partitions ? getPartitionIDsFromQuery(*partitions, local_context) : std::unordered_set<String>{};
+    auto txn = local_context->getCurrentTransaction();
+    DataPartsVector patches;
+    {
+        /// Pin the inputs together. A merge can replace a base part and make its patch obsolete between two lock acquisitions.
+        auto lock = readLockParts();
+        if (partitions)
+        {
+            for (const auto & id : partition_ids)
+            {
+                if (isPatchPartitionId(id))
+                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Cannot back up an individual patch partition {}", id);
+                insertAtEnd(selection.parts, getVisibleDataPartsVectorInPartition(local_context, id, lock));
+            }
+        }
+        else
+            selection.parts = getVisibleDataPartsVectorUnlocked(local_context, lock);
+
+        if (txn)
+            patches = getDataPartsVectorForInternalUsage({DataPartState::Active, DataPartState::Outdated}, {DataPartKind::Patch}, lock);
+        else
+            patches = getDataPartsVectorForInternalUsage({DataPartState::Active}, {DataPartKind::Patch}, lock);
+    }
+    if (txn)
+        filterVisibleDataParts(patches, txn->getSnapshot(), txn->tid);
+    if (partitions)
+        std::erase_if(patches, [&](const auto & patch) { return !partition_ids.contains(patch->info.getOriginalPartitionId()); });
+    selection.patches = getPatchPartsByPartition(patches);
+
+    /// With `remove_unused_patch_parts = 0` even a fully applied patch can still be active.
+    /// Only restrict concurrent mutations if at least one selected part needs a rewrite.
+    if (!selection.patches.empty()
+        && std::ranges::all_of(selection.parts, [&](const auto & part) { return selection.getApplicablePatches(part).empty(); }))
+        selection.patches.clear();
+
+    return selection;
+}
+
 MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
-    const DataPartsVector & data_parts,
+    const PartsForBackup & selection,
     const String & data_path_in_backup,
-    const BackupSettings & backup_settings,
-    const ContextPtr & local_context)
+    const BackupEntriesCollector & collector)
 {
     auto component_guard = Coordination::setCurrentComponent("MergeTreeData::backupParts");
+    const auto & backup_settings = collector.getBackupSettings();
+    auto local_context = collector.getContext();
     MergeTreeData::PartsBackupEntries res;
     std::map<DiskPtr, std::shared_ptr<TemporaryFileOnDisk>> temp_dirs;
     TableLockHolder table_lock;
 
     size_t num_entries = 0;
 
-    for (const auto & part : data_parts)
+    auto check_part = [&](const DataPartPtr & part)
+    {
+        if (backup_settings.check_projection_parts)
+            part->checkConsistencyWithProjections(/*require_part_metadata=*/true);
+        else
+            part->checkConsistency(/*require_part_metadata=*/true);
+    };
+
+    auto add_part = [&](const DataPartPtr & part, bool temporary)
     {
         /// Hard links is the default way to ensure that we'll be keeping access to the files of parts.
         bool make_temporary_hard_links = true;
         bool hold_storage_and_part_ptrs = false;
         bool hold_table_lock = false;
 
-        if (getStorageID().hasUUID())
+        /// A private merge is cleaned up immediately after this call. Even in an atomic database
+        /// keep hard links for it, so the entries do not depend on the temporary directory.
+        if (!temporary && getStorageID().hasUUID())
         {
             /// Tables in atomic databases have UUIDs. When using atomic database we don't have to create hard links to make a backup,
             /// we can just hold smart pointers to a storage and to data parts instead. That's enough to protect those files from deleting
@@ -11802,12 +11834,7 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
             table_lock = lockForShare(local_context->getCurrentQueryId(), local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
         if (backup_settings.check_parts)
-        {
-            if (backup_settings.check_projection_parts)
-                part->checkConsistencyWithProjections(/*require_part_metadata=*/true);
-            else
-                part->checkConsistency(/*require_part_metadata=*/true);
-        }
+            check_part(part);
 
         /// Smart pointers to the data part and to the storage itself, held by the entries of the part for as long as
         /// we'll be using them.
@@ -11833,6 +11860,20 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
             backup_entries_from_part,
             &temp_dirs,
             false, false);
+
+        if (temporary)
+        {
+            /// The storage used its physical directory in the entry names. Expose a regular part
+            /// to the existing restore path, which resets the mutation version and block numbers.
+            const auto temp_prefix = joinBackupPath(data_path_in_backup, part->getDataPartStorage().getPartDirectory()) + "/";
+            const auto part_prefix = joinBackupPath(data_path_in_backup, part->name) + "/";
+            for (auto & [path, _] : backup_entries_from_part)
+            {
+                if (!path.starts_with(temp_prefix))
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected temporary part backup path {}", path);
+                path.replace(0, temp_prefix.size(), part_prefix);
+            }
+        }
 
         auto backup_projection = [&](IDataPartStorage & storage, IMergeTreeDataPart & projection_part)
         {
@@ -11893,6 +11934,60 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
         part_backup_entries.part_name = part->name;
         part_backup_entries.part_checksum = part->checksums.getTotalChecksumUInt128();
         part_backup_entries.backup_entries = std::move(backup_entries_from_part);
+    };
+
+    TableLockHolder rewrite_lock;
+    UnorderedSetWithMemoryTracking<const IMergeTreeDataPart *> checked_patches;
+    const auto & metadata_snapshot = selection.metadata_snapshot;
+    for (const auto & part : selection.parts)
+    {
+        auto applicable = selection.getApplicablePatches(part);
+        if (applicable.empty())
+        {
+            add_part(part, false);
+            continue;
+        }
+
+        if (!rewrite_lock)
+        {
+            /// A merge can expire, combine or collapse rows. Only use it where it preserves the
+            /// original row set apart from the pending patches and lightweight delete mask.
+            if (supportsReplication() || merging_params.mode != MergingParams::Ordinary || metadata_snapshot->hasAnyTTL()
+                || metadata_snapshot->hasProjections() || local_context->getCurrentTransaction()
+                || std::ranges::any_of(getDisks(), [](const auto & disk) { return disk->isRemote(); }))
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                    "Backup of pending patches requires a local non-replicated MergeTree without TTL, projections or a transaction");
+
+            /// Recheck the archived schema before I/O, then check the pinned metadata again below.
+            rewrite_lock = collector.getLockForUnchangedTable(*this);
+        }
+
+        /// A sequential merge may never read the original primary index. Check the original
+        /// files as well as the output. A single pinned patch can affect multiple source parts.
+        if (backup_settings.check_parts)
+        {
+            check_part(part);
+            for (const auto & patch : applicable)
+                if (checked_patches.emplace(patch.get()).second)
+                    check_part(patch);
+        }
+
+        auto future_part = std::make_shared<FutureMergedMutatedPart>();
+        future_part->assign({part}, std::move(applicable), /*projection=*/nullptr);
+        /// This is a private rewrite of one part. Preserve its level and regenerate the name.
+        future_part->part_info.level = part->info.level;
+        future_part->name = future_part->part_info.getPartNameV1();
+        executeTemporaryMerge(
+            future_part, metadata_snapshot, rewrite_lock, local_context, /*txn=*/nullptr,
+            /*deduplicate=*/false, /*deduplicate_by_columns=*/{}, /*cleanup=*/false,
+            [&](const MutableDataPartPtr & result) { add_part(result, true); });
+    }
+
+    if (rewrite_lock)
+    {
+        auto current = getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/true);
+        if (&*current != metadata_snapshot.get())
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Table metadata changed during backup of pending patch parts");
     }
 
     return res;
@@ -12758,7 +12853,7 @@ MergeTreeData::getPossiblySharedVisibleDataPartsRanges(ContextPtr local_context)
     }
 }
 
-DataPartsVector MergeTreeData::getVisibleDataPartsVectorUnlocked(ContextPtr local_context, const DataPartsLock & lock) const
+DataPartsVector MergeTreeData::getVisibleDataPartsVectorUnlocked(ContextPtr local_context, const DataPartsAnyLock & lock) const
 {
     DataPartsVector res;
     if (const auto * txn = local_context->getCurrentTransaction().get())
@@ -13817,6 +13912,43 @@ void MergeTreeData::optimizeDryRun(
     if (metadata_snapshot->hasUniqueKey())
         unique_key_txn_holder = beginUniqueKeyTransaction(local_context, "OPTIMIZE DRY RUN", future_part->parts);
 
+    executeTemporaryMerge(
+        future_part, metadata_snapshot, table_lock, local_context, unique_key_txn_holder.getTransaction(),
+        deduplicate, deduplicate_by_columns, cleanup, [&](const MutableDataPartPtr & new_part)
+        {
+            LOG_INFO(log,
+                "OPTIMIZE DRY RUN: successfully merged {} parts into temporary part {} ({} rows, {} bytes)",
+                choice.range.size(), new_part->name, new_part->rows_count, new_part->getBytesOnDisk());
+
+            /// Allow to disable checking data part to use dry run for performance tests.
+            /// Checking data part may negatively impact performance.
+            if (local_context->getSettingsRef()[Setting::optimize_dry_run_check_part])
+            {
+                bool is_broken_projection = false;
+                checkDataPart(
+                    new_part,
+                    /*require_checksums=*/ true,
+                    is_broken_projection,
+                    /*is_cancelled=*/ [] { return false; },
+                    /*throw_on_broken_projection=*/ true,
+                    /*allow_direct_io=*/ false);
+
+                LOG_INFO(log, "OPTIMIZE DRY RUN: part {} passed checkDataPart", new_part->name);
+            }
+        });
+}
+
+void MergeTreeData::executeTemporaryMerge(
+    const std::shared_ptr<FutureMergedMutatedPart> & future_part,
+    const StorageMetadataPtr & metadata_snapshot,
+    TableLockHolder & table_lock,
+    const ContextPtr & local_context,
+    const MergeTreeTransactionPtr & txn,
+    bool deduplicate,
+    const Names & deduplicate_by_columns,
+    bool cleanup,
+    const std::function<void(const MutableDataPartPtr &)> & consume)
+{
     UInt64 disk_space = CompactionStatistics::estimateNeededDiskSpace(future_part->parts);
     ReservationSharedPtr reservation = getStoragePolicy()->reserveAndCheck(disk_space);
     future_part->updatePath(*this, reservation.get());
@@ -13830,7 +13962,7 @@ void MergeTreeData::optimizeDryRun(
         future_part,
         task_context);
 
-    /// `DRY RUN` takes no merge guard, so a concurrent real merge on the same parts would otherwise
+    /// Neither `DRY RUN` nor `BACKUP` takes a merge guard, so a concurrent merge on the same parts would otherwise
     /// reserve the same temporary directory. See `MergeTask::buildTempPartBasename`. Random rather than
     /// a counter, because the directory can live on storage shared with other servers, where a
     /// process-local counter restarts and repeats itself.
@@ -13863,7 +13995,7 @@ void MergeTreeData::optimizeDryRun(
         deduplicate_by_columns,
         cleanup,
         merging_params,
-        unique_key_txn_holder.getTransaction(),
+        txn,
         /*projection=*/ nullptr,
         /*parent_part=*/ nullptr,
         dry_run_suffix);
@@ -13883,30 +14015,20 @@ void MergeTreeData::optimizeDryRun(
     }
     auto new_part = merge_task->takeResultPart();
 
-    /// This commits a transcation on disk, but doesn't commit the data part.
+    /// This commits a transaction on disk, but doesn't commit the data part.
     if (new_part->getDataPartStorage().hasActiveTransaction())
         new_part->getDataPartStorage().commitTransaction();
 
-    LOG_INFO(log,
-        "OPTIMIZE DRY RUN: successfully merged {} parts into temporary part {} ({} rows, {} bytes)",
-        choice.range.size(), new_part->name, new_part->rows_count, new_part->getBytesOnDisk());
-
-    /// Allow to disable checking data part to use dry run for performance tests.
-    /// Checking data part may negatively impact performance.
-    if (local_context->getSettingsRef()[Setting::optimize_dry_run_check_part])
+    try
     {
-        bool is_broken_projection = false;
-        checkDataPart(
-            new_part,
-            /*require_checksums=*/ true,
-            is_broken_projection,
-            /*is_cancelled=*/ [] { return false; },
-            /*throw_on_broken_projection=*/ true,
-            /*allow_direct_io=*/ false);
-
-        LOG_INFO(log, "OPTIMIZE DRY RUN: part {} passed checkDataPart", new_part->name);
+        consume(new_part);
     }
-
+    catch (...)
+    {
+        /// Run the normal temporary-part cleanup while the merge still owns its directory.
+        new_part->removeIfNeeded();
+        throw;
+    }
     removeTemporaryPart(new_part);
 }
 
