@@ -330,7 +330,11 @@ def test_uninspectable_destination_is_rejected(started_cluster):
 
         error = node.query_and_get_error(attach)
         assert "Cannot determine whether the path exists" in error, error
-        assert "Too many levels of symbolic links" in error, error
+        # strerror(ELOOP) differs between libcs: glibc says "Too many levels of symbolic links",
+        # musl says "Symbolic link loop".
+        assert (
+            "Too many levels of symbolic links" in error or "Symbolic link loop" in error
+        ), error
         # Not the occupied-destination rejection: that one answers a question this path
         # cannot answer, so seeing it here would mean the guard guessed.
         assert "TABLE_ALREADY_EXISTS" not in error, error
