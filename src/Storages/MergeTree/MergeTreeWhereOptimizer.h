@@ -103,8 +103,7 @@ private:
         /// hence a column of unknown size is charged an estimated per-row size, never a row count.
         double bytes_per_rejected_row = 0;
 
-        /// Every conjunct is a join runtime filter, which is estimated to pass every row,
-        /// so it goes after the other conditions, the primary key ones included.
+        /// Every conjunct is a join runtime filter, which is estimated to pass every row.
         bool is_runtime_filter = false;
 
         /// Every conjunct contains a function that short-circuit evaluation computes lazily, e.g. `match`, `LIKE` or a string
@@ -148,7 +147,6 @@ private:
                 table_columns.size());
         }
 
-        /// The part of `tuple` in front of `is_runtime_filter`.
         [[nodiscard]] auto tupleBeforeRuntimeFilter() const
         {
             return std::make_tuple(!viable, expensive, !good);

@@ -540,7 +540,6 @@ static bool mustFollowPrecedingConditions(const RPNBuilderTreeNode & node, Short
     return result;
 }
 
-/// Does the condition contain a function that short-circuit evaluation computes lazily (`isSuitableForShortCircuitArgumentsExecution`)?
 static bool hasLazilyEvaluatedFunction(const RPNBuilderTreeNode & node)
 {
     const auto * root = node.getDAGNode();
@@ -1057,10 +1056,7 @@ std::optional<MergeTreeWhereOptimizer::OptimizeResult> MergeTreeWhereOptimizer::
         if (it == where_conditions.end())
             break;
 
-        /// A join runtime filter goes after the other conditions, because its selectivity is unknown when the query is planned.
-        /// But it costs a lookup per row, while a function that short-circuit evaluation computes lazily usually costs much more,
-        /// e.g. a regular expression over a long string. So a runtime filter that reads no more data than such a condition goes
-        /// before it, and the condition is computed only for the rows the runtime filter passes.
+        /// A join runtime filter, a lookup per row, goes before a lazily computed condition when it reads no more data.
         if (!it->is_runtime_filter && it->has_lazily_evaluated_function)
         {
             auto runtime_filter = where_conditions.end();
