@@ -1,0 +1,129 @@
+---
+slug: /clickstack/observability/demo-days/2026/2026-12-10
+title: '演示日 - 2026-12-10'
+sidebarTitle: '2026-12-10'
+description: '2026-12-10 的 ClickStack 演示日'
+doc_type: 'guide'
+keywords: ['ClickStack', '演示日']
+canonical: "https://clickhouse.com/docs/clickstack/demo-days/2026/2026-12-10"
+---
+
+## Beta 发布前的可观测性应用改进 {#observability-apps-improvements-ahead-of-beta}
+
+*演示者 [@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk" title="YouTube 视频播放器" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+为准备 Beta 发布，我们对可观测性应用做了一批改动，其中大多是小改动。关于 Apps 是什么、能做什么，请参阅 Beta 发布通知：[Announcing Observability Apps in beta](https://clickhouse.com/blog/announcing-observability-apps-in-beta)。
+
+入门清单新增了 **Build an app** 任务。如果尚未启用生成式 AI，该任务会将您带到 Apps 列表页面，页面上会说明启用方法。启用后，该任务会基于某个新的内置提示词开始构建。
+
+这些内置系统提示由 Alex 提供，包括：系统概览、**Apps guide &amp; ideas** 以及 **Service and infrastructure map**。其中的指南会先概述 Apps 的功能，再建议您可以基于自身数据构建哪些应用，并以可复用的提示词形式给出。
+
+Apps 现在支持复制到剪贴板。此前沙箱会拦截该操作，因此调用浏览器剪贴板函数的应用无法生效。现在我们在保留沙箱的前提下，对现有的 `window` 复制函数进行了修补，并在每次复制内容时显示宿主通知，以防应用在后台悄悄向您的剪贴板写入内容。已经使用标准剪贴板路径的应用无需任何改动即可正常工作。
+
+如果您在应用构建期间离开了该页面，现在无论您位于产品中的哪个位置，都能收到构建就绪的通知，并附带返回该应用的链接。这是 Mike 的想法，主要针对耗时较长的构建。
+
+简短的提示词可以在构建前先进行扩写。点击魔法棒后，提示词会交给了解应用能力的 agent，由其返回一个更具体的版本；您可以对其进行编辑，保留需要的部分，删去其余内容。这相当于一种轻量级的规划模式，目前仍在持续完善。如果输入框为空，它会根据一组想法和主题生成提示词。这是 Javier 的想法。
+
+此前，如果 API 在构建期间重启，构建就会中止，您必须重新发送相同的提示词。现在构建会在客户端自动重试。如果您仍停留在构建页面，构建会自动重新开始。由于上下文已丢失，且不会持久化任何中间结果，之前的进度会丢失，但您无需执行任何操作。
+
+如果您已离开该页面，或者其他人正在查看失败的构建，可以点击 **Try Again** 按钮。当重试者与提示词的发送者不是同一人时，聊天中会记录这一情况，同时 agent 会获知提示词的提交者、重试者，以及失败运行期间是否已有部分状态写入应用，从而避免重复应用相同的编辑。
+
+**相关 PR：** [#3929](https://github.com/ClickHouse/ClickStack/pull/3929) Add an extension point for onboarding checklist tasks。开源代码仓库中没有直接对应的 PR，因为 Apps 属于 ClickHouse Observability。#3929 与此相关，涉及清单部分：它将 onboarding 任务列表迁移到一个扩展点中，使下游构建版本无需同时修改任务 ID、任务 registry 和补全钩子，即可添加“Build an app”等产品任务。
+
+## 基于饼图扇区和条形的即席过滤器 {#ad-hoc-filters-for-pie-slices-and-bars}
+
+*演示者：[@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=286" title="YouTube 视频播放器" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+此前，在搜索卡片、表格单元格和时间图表的数据系列中，点击仪表板卡片上的某个值即可将其转换为即席过滤条件，但饼图和 categorical 条形图卡片并不支持此功能。现在，点击某个扇区或条形，会固定显示与时间图表相同的工具提示，其中包含 **Filter for this series**；对于单键分组，还包含 **Exclude this series**。
+
+只有当即席过滤器作用于该卡片，且扇区能够被精确表达时，这些操作才会出现。如果查询的分组依据未包含在扇区标签中 (例如数值型或 `DateTime` 类型的 group-by) ，仅按标签过滤所匹配的数据会超出该扇区的范围，因此不会提供这些操作。
+
+PromQL 扇区会按其实际标记进行过滤。此前，将范围查询归约为每个数据系列一个值时会丢弃 `promqlSeriesLabels`，导致只能按 `__name__` 进行过滤。现在归约过程会保留这些标记，与折线图的行为保持一致。
+
+**相关 PRs：** [#3922](https://github.com/ClickHouse/ClickStack/pull/3922) 支持将饼图扇区和条形图条形用作即席仪表板过滤器
+
+## ClickHouse Observability 的 API key 访问 {#api-key-access-for-clickhouse-observability}
+
+*演示者 [@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=316" title="YouTube 视频播放器" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+ClickStack MCP 服务器和 API 密钥现已支持 ClickHouse Observability。此前，MCP 服务器仅适用于自管理的 ClickStack，也就是几周前在这里演示的版本。
+
+使用方法：打开 ClickHouse Observability 实例中的 agent 分组，创建一个 API key。此前阻碍滚动发布的正是通用查询端点，现在您可以启用该端点并将其附加到某个 key 上。附加后，查询将通过该 key 执行。
+
+该功能现已上线，不妨在您自己的实例上试用。
+
+**相关 PR：** [#3869](https://github.com/ClickHouse/ClickStack/pull/3869) 允许将组织 API 密钥限定为仅用于 MCP 或 External API。开源代码仓库中没有对应的 PR，这项功能属于 ClickHouse Observability 云端的密钥管理。#3869 与之相关，涵盖了此处的密钥模型：组织 API key 可以创建为仅用于 MCP 或仅用于 External API，因此交给 agent 的 key 无法再调用 `/api/v2` 读取 MCP 工具有意隐藏的连接。在不匹配的接口上使用 key 时，会返回附带原因说明的 403，而不是 401。
+
+## 带有摄取限制和告警的用量仪表盘 {#usage-dashboard-with-ingestion-limits-and-alerts}
+
+*演示者：[@nohupped](https://github.com/nohupped)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=371" title="YouTube 视频播放器" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+这是用量仪表盘及其配套用量告警的第一个版本，让您无需等到账单出来就能查看摄取量。
+
+用量按自然月而非计费月统计。由于控制平面无法提供计费日期，目前只能按自然月展示。
+
+为团队预配 ClickStack 时，该仪表盘会一并预配，并被标记为系统仪表盘，因此是只读的。卡片以及告警所依据的指标均不可更改，只有告警部分可以编辑。
+
+仪表盘共有五个卡片。“已摄取日志”读取采集器的摄取字节数，并按日志信号过滤，因此限制可以按 KB、MB、GB 或 TB 设置。指标没有可读取的字节量，因此该卡片统计的是已摄取的数据点数量 (采集器本身已暴露该指标) ，其限制以百万或十亿为单位计数。
+
+告警的创建方式与其他已保存仪表盘相同，沿用 ClickStack 现有的告警模块，因此用起来不会有生硬拼接的感觉。区别在于告警表单：其中包含每日限制和每月限制，各有独立的单位，两者均可设置、修改或移除。通知会发送到与其他告警相同的邮件和 Webhook 渠道。
+
+时间控件新增了 **This month** 选项，对应当前自然月，且只有选中该选项时才能设置告警。选择其他时间范围时，告警控件会置灰，避免您在查看已结束的月份时设置限制。
+
+演示中，该功能运行在本地技术栈上，使用的是测试载荷而非托管实例，当时第一个版本仍在评审中。欢迎在聊天中或 PR 上就其整体形态提出反馈，包括哪些部分应当调整。
+
+**相关 PR：** 开源代码仓库中未找到。该仪表盘随 ClickHouse Observability 一同预配，演示时其第一个版本仍在评审中
+
+## 已保存的搜索会保留其时间范围 {#saved-searches-keep-their-time-range}
+
+*演示者：[@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=679" title="YouTube 视频播放器" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+此前，如果在实时追踪过去一小时的数据时保存搜索，再次打开时会回到实时追踪的默认值 15 分钟。现在，已保存的搜索会存储保存时的时间范围，并按该范围打开。改动虽小，但此前已有多位用户提出过这一需求。
+
+如果存储的时间范围在实时追踪支持的区间内 (1 分钟至 6 小时) ，则会以该时间间隔在实时追踪模式下打开。更长的时间范围则以截至当前时刻的“过去 N”打开，并关闭实时追踪，这与仪表盘使用 `savedDateRange` 的处理方式一致。如果链接本身已带有时间 (例如告警链接) ，则仍以链接中的时间为准。
+
+只有表示为“过去 N”的时间范围才会被存储。在直方图上框选的过去某个时间窗口不会被保存；基于这样的窗口更新搜索时，会保留原先已存储的值。保存弹窗会显示该搜索打开时将使用的时间范围，一目了然。
+
+这是 [@Asheesh7298](https://github.com/Asheesh7298) 贡献的开源代码。部分后续工作有意未包含在内：外部 API v2、MCP 和命令行客户端暂不支持该字段；此外，打开搜索后 URL 中的时间范围不会保持为相对时间，因此复制的链接仍对应一个固定的时间窗口。
+
+**相关 PR：** [#3593](https://github.com/ClickHouse/ClickStack/pull/3593) 使用已保存的默认时间范围打开已保存的搜索
+
+## PagerDuty 欧盟端点 {#pagerduty-eu-endpoint}
+
+*演示者：[@jordan-simonovski](https://github.com/jordan-simonovski)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=726" title="YouTube 视频播放器" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+PagerDuty 集成现已支持向 PagerDuty 的欧盟端点发送数据。此前仅支持美国端点，而美国端点不适用于欧盟账户，因此不少欧盟客户一直无法使用该集成。
+
+这项改动并不复杂，目前已向用户上线。
+
+**相关 PRs：** 开源代码仓库中未找到相关 PR，此改动针对的是托管版 PagerDuty 集成。
+
+## 带搜索功能的设置侧边栏 {#settings-sidebar-with-search}
+
+*演示者 [@jordan-simonovski](https://github.com/jordan-simonovski)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=752" title="YouTube 视频播放器" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen />
+
+团队设置已从六个选项卡改为侧边栏，分为数据、团队、告警和开发者四个分组，每项设置对应一个页面。
+
+搜索框会匹配页面名称、描述和关键字，也会匹配页面内注册的各项设置。输入 `parallelize` 会打开查询设置页面，滚动到 **Parallelize queries when possible** 并将其高亮显示。
+
+摄取 API 密钥、个人 API 密钥和组织 API 密钥现已合并到同一个 API 密钥页面，该页面附有云 API 参考文档和 Terraform provider 文档的链接。当宽度小于 860px 时，侧边栏会被可搜索的下拉选择框取代。旧的 `?tab=` 值和分组锚点会重定向到对应页面，因此现有链接和书签仍能跳转到正确位置。
+
+这些设置同样可以通过 Cmd+K 访问 (该功能由 Mike 在一周前接入) ，新页面也已在其中注册。不过，每个新页面目前仍需手动添加到该菜单中。随着更多组件陆续上线，如何让组件自动出现在 Cmd+K 中，是一项值得投入的工作。
+
+此次重新分组的目的在于，让用户能够通过侧边栏判断某项设置位于何处，而不必取决于它恰好被放进了哪个选项卡。
+
+**相关 PR：** [#3707](https://github.com/ClickHouse/ClickStack/pull/3707) 通过 Cmd+K 菜单查找设置和偏好项，[#3820](https://github.com/ClickHouse/ClickStack/pull/3820) 带搜索功能的团队设置侧边栏，每项设置对应一个页面

@@ -94,9 +94,9 @@ func connect() (driver.Conn, error) {
             Debugf: func(format string, v ...interface{}) {
                 fmt.Printf(format, v)
             },
-            TLS: &tls.Config{
-                InsecureSkipVerify: true,
-            },
+            // Checks the server certificate with the root CAs of the system.
+            // A ClickHouse Cloud certificate passes this check.
+            TLS: &tls.Config{},
         })
     )
 
@@ -168,20 +168,20 @@ clickhouse-go fournit une interface de haut niveau, permettant aux utilisateurs 
 
 ### Quatre façons de se connecter {#four-ways-to-connect}
 
-clickhouse-go vous offre deux choix indépendants : **quelle API** utiliser et **quel transport** utiliser. Ces deux choix se combinent en quatre modes de connexion :
+clickhouse-go vous offre deux choix indépendants : **quelle API** utiliser et **quel transport** utiliser. Ces deux choix se combinent en quatre modes de connexion :
 
 |                                                | **TCP** (protocole natif, port 9000/9440) |        **HTTP** (port 8123/8443)       |
 | :--------------------------------------------- | :---------------------------------------: | :------------------------------------: |
 | **ClickHouse API** (`clickhouse.Open`)         |    Par défaut — meilleures performances   | Définissez `Protocol: clickhouse.HTTP` |
-| **`database/sql` API** (`OpenDB` / `sql.Open`) |          `clickhouse://host:9000`         |           `http://host:8123`           |
+| **`database/sql` API** (`OpenDB` / `sql.Open`) |    `clickhouse://host:9440?secure=true`   |     `https://host:8443?secure=true`    |
 
-**Choisir une API :** choisissez la ClickHouse API pour des performances maximales et l’ensemble complet des fonctionnalités (callbacks de progression, insertions en colonnes, prise en charge étendue des types). Choisissez `database/sql` lorsque vous devez l’intégrer à des ORM ou à des outils qui attendent une interface Go standard de base de données.
+**Choisir une API :** choisissez la ClickHouse API pour des performances maximales et l’ensemble complet des fonctionnalités (callbacks de progression, insertions en colonnes, prise en charge étendue des types). Choisissez `database/sql` lorsque vous devez l’intégrer à des ORM ou à des outils qui attendent une interface Go standard de base de données.
 
-**Choisir un transport :** TCP est plus rapide et c’est le mode par défaut. Passez à HTTP lorsque votre infrastructure l’exige — par exemple, si vous vous connectez via un proxy HTTP ou un load balancer HTTP, ou si vous avez besoin de fonctionnalités propres à HTTP comme les sessions avec des tables temporaires, ou d’algorithmes de Compression supplémentaires (`gzip`, `deflate`, `br`).
+**Choisir un transport :** TCP est plus rapide et c’est le mode par défaut. Passez à HTTP lorsque votre infrastructure l’exige — par exemple, si vous vous connectez via un proxy HTTP ou un load balancer HTTP, ou si vous avez besoin de fonctionnalités propres à HTTP comme les sessions avec des tables temporaires, ou d’algorithmes de Compression supplémentaires (`gzip`, `deflate`, `br`).
 
 Les deux API utilisent l’encodage binaire natif quel que soit le transport, donc HTTP n’ajoute aucun surcoût de sérialisation.
 
-|                    | Native format | Transport TCP | Transport HTTP | Écriture par lots | Sérialisation de struct | Compression | Callbacks de progression |
+|                    | Format Native | Transport TCP | Transport HTTP | Écriture par lots | Sérialisation de struct | Compression | Callbacks de progression |
 | :----------------: | :-----------: | :-----------: | :------------: | :---------------: | :---------------------: | :---------: | :----------------------: |
 |   ClickHouse API   |       ✅       |       ✅       |        ✅       |         ✅         |            ✅            |      ✅      |             ✅            |
 | `database/sql` API |       ✅       |       ✅       |        ✅       |         ✅         |                         |      ✅      |                          |

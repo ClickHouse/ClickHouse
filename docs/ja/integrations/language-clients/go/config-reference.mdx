@@ -72,11 +72,11 @@ rows, err := conn.Query(ctx, "SELECT ...")
 
 ### プロトコルと接続 {#protocol-and-connection}
 
-| Option             | Type                       | Default                                                   | DSN param                                                        | Description                                                                              | Best practice                                                                                                                                                                                                               | When misconfigured                                                                                                          |
-| ------------------ | -------------------------- | --------------------------------------------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `Protocol`         | `Protocol` (int)           | `Native`                                                  | スキーム: `clickhouse://`=Native, `http://`=HTTP                     | 通信プロトコル: TCP には `Native` (0)、HTTP には `HTTP` (1) を使用                                      | およそ 30% 高いパフォーマンスが得られるため、通常は Native を使用します。proxy のサポート、ファイアウォール越え (ポート 80/443) 、または HTTP でのみ利用できる圧縮 (`gzip`/`br`) が必要な場合は HTTP を使用します。[TCP vs HTTP](/ja/integrations/language-clients/go/configuration#tcp-vs-http) を参照してください。 | Native ポート (9000) で HTTP スキームを使うと、接続が拒否されます。ファイアウォールで Native がブロックされていると、タイムアウトが発生します。                                      |
-| `Addr`             | `[]string`                 | `["localhost:9000"]` (Native) `["localhost:8123"]` (HTTP) | URL 内でカンマ区切りのホスト                                                 | 接続とフェイルオーバーに使用する `"host:port"` 形式のアドレス一覧                                                 | HA のため、本番環境では複数のアドレスを指定します。正しいポートは 9000 (Native)、8123 (HTTP)、9440 (Native+TLS)、8443 (HTTP+TLS) です。                                                                                                                          | 単一アドレス: フェイルオーバーなし。誤ったポート: `"connection refused"`。空または nil: デフォルトで localhost となり、分散デプロイメントでは失敗します。                          |
-| `ConnOpenStrategy` | `ConnOpenStrategy` (uint8) | `ConnOpenInOrder` (0)                                     | `connection_open_strategy` (`in_order`, `round_robin`, `random`) | `Addr` から server を選択する戦略。`InOrder` (0)=フェイルオーバー、`RoundRobin` (1)=負荷分散、`Random` (2)=ランダム。 | アクティブ-スタンバイには `InOrder`。アクティブ-アクティブ/K8s には `RoundRobin`。thundering herd を避けるには `Random`。                                                                                                                                    | アクティブ-アクティブ構成で `InOrder` を使うと、最初の server に負荷が集中し、ほかはアイドル状態になります。障害時には、どの戦略でもすべての server を試行します。違いは、*最初に*どの server を試すかだけです。 |
+| Option             | Type                       | Default                                                   | DSNパラメーター                                                                               | Description                                                                              | Best practice                                                                                                                                                                                                               | When misconfigured                                                                                                          |
+| ------------------ | -------------------------- | --------------------------------------------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `Protocol`         | `Protocol` (int)           | `Native`                                                  | スキーム: `clickhouse://`=Native, `http://`=HTTP, `secure=true` 付きの `https://`=TLS ありの HTTP | 通信プロトコル: TCP には `Native` (0)、HTTP には `HTTP` (1) を使用                                      | およそ 30% 高いパフォーマンスが得られるため、通常は Native を使用します。プロキシ のサポート、ファイアウォール越え (ポート 80/443) 、または HTTP でのみ利用できる圧縮 (`gzip`/`br`) が必要な場合は HTTP を使用します。[TCP vs HTTP](/ja/integrations/language-clients/go/configuration#tcp-vs-http) を参照してください。 | Native ポート (9000) で HTTP スキームを使うと、接続が拒否されます。ファイアウォールで Native がブロックされていると、タイムアウトが発生します。                                      |
+| `Addr`             | `[]string`                 | `["localhost:9000"]` (Native) `["localhost:8123"]` (HTTP) | URL 内でカンマ区切りのホスト                                                                        | 接続とフェイルオーバーに使用する `"host:port"` 形式のアドレス一覧                                                 | HA のため、本番環境では複数のアドレスを指定します。正しいポートは 9000 (Native)、8123 (HTTP)、9440 (Native+TLS)、8443 (HTTP+TLS) です。                                                                                                                          | 単一アドレス: フェイルオーバーなし。誤ったポート: `"connection refused"`。空または nil: デフォルトで localhost となり、分散デプロイメントでは失敗します。                          |
+| `ConnOpenStrategy` | `ConnOpenStrategy` (uint8) | `ConnOpenInOrder` (0)                                     | `connection_open_strategy` (`in_order`, `round_robin`, `random`)                        | `Addr` から サーバー を選択する戦略。`InOrder` (0)=フェイルオーバー、`RoundRobin` (1)=負荷分散、`Random` (2)=ランダム。 | アクティブ-スタンバイには `InOrder`。アクティブ-アクティブ/K8s には `RoundRobin`。thundering herd を避けるには `Random`。                                                                                                                                    | アクティブ-アクティブ構成で `InOrder` を使うと、最初の サーバー に負荷が集中し、ほかはアイドル状態になります。障害時には、どの戦略でもすべての サーバー を試行します。違いは、*最初に*どの サーバー を試すかだけです。 |
 
 ***
 
@@ -178,11 +178,11 @@ GetJWT: func(ctx context.Context) (string, error) {
 
 ### TLS {#tls}
 
-| オプション | 型             | デフォルト       | DSN パラメータ                         | 説明                                                                            | ベストプラクティス                                                                                                           | 誤設定時                                                                                                                                                                                                                                                                                                             |
-| ----- | ------------- | ----------- | --------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TLS` | `*tls.Config` | `nil` (平文)  | `secure=true`, `skip_verify=true` | TLS/SSL の設定。`nil` 以外を指定すると TLS が有効になります。ポート: Native 9000/9440、HTTP 8123/8443。 | 本番環境および ClickHouse Cloud では常に有効にしてください (必須) 。本番環境では `InsecureSkipVerify: false` にしてください。カスタム CA は `RootCAs` で追加します。 | ポートの指定誤り: `"connection reset by peer"`。本番環境で `skip_verify=true`: MITM 攻撃に対して脆弱。証明書の有効期限切れ: `"x509: certificate has expired"`。ホスト名の誤り: `"x509: certificate is valid for X, not Y"`。信頼されていない CA: `"x509: certificate signed by unknown authority"`。HTTP DSN に `secure=true` を付けた場合: 代わりに `https://` スキームを使用してください。 |
+| オプション | 型             | デフォルト      | DSN パラメータ                         | 説明                                                                            | ベストプラクティス                                                                                                           | 誤設定時                                                                                                                                                                                                                                                                                                             |
+| ----- | ------------- | ---------- | --------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TLS` | `*tls.Config` | `nil` (平文) | `secure=true`, `skip_verify=true` | TLS/SSL の設定。`nil` 以外を指定すると TLS が有効になります。ポート: Native 9000/9440、HTTP 8123/8443。 | 本番環境および ClickHouse Cloud では常に有効にしてください (必須) 。本番環境では `InsecureSkipVerify: false` にしてください。カスタム CA は `RootCAs` で追加します。 | ポートの指定誤り: `"connection reset by peer"`。本番環境で `skip_verify=true`: MITM 攻撃に対して脆弱。証明書の有効期限切れ: `"x509: certificate has expired"`。ホスト名の誤り: `"x509: certificate is valid for X, not Y"`。信頼されていない CA: `"x509: certificate signed by unknown authority"`。HTTP DSN に `secure=true` を付けた場合: 代わりに `https://` スキームを使用してください。 |
 
-コード例については [TLS](/ja/integrations/language-clients/go/configuration#using-tls) を参照してください。
+コード例については [TLS](/ja/integrations/language-clients/go/configuration#using-tls) を参照してください。TLS を有効にすると、Clientはハイブリッド耐量子鍵交換 `X25519MLKEM768` を提案します。詳しくは [耐量子 TLS](/ja/integrations/language-clients/go/configuration#post-quantum-tls) を参照してください。
 
 ***
 
@@ -229,7 +229,7 @@ conn, err := clickhouse.Open(&clickhouse.Options{
 | `HttpUrlPath`         | `string`                                           | `""`            | `http_path`              | リクエストに付加される URL パス。先頭の `/` は自動的に追加されます。                         | パスルーティングを行うリバースプロキシの背後にある場合に使用します。                                            | パスが誤っていると、プロキシ/LB から HTTP 404 が返されます。                                                            |
 | `HttpMaxConnsPerHost` | `int`                                              | `0` (無制限)       | —                        | トランスポート層におけるホストごとの TCP 接続数 (`http.Transport.MaxConnsPerHost`) 。 | ほとんどのアプリでは 0 のままにしてください。サーバーに厳しい接続制限がある場合にのみ設定します。                            | 低すぎる場合 (例: `MaxOpenConns`=50 で 10) 、トランスポートがボトルネックとなり、サーバー負荷が低くてもクエリが遅くなります。                     |
 | `HTTPProxyURL`        | `*url.URL`                                         | `nil` (環境変数を使用) | `http_proxy` (URL エンコード) | リクエストのルーティングに使用する HTTP プロキシ                                     | プロキシが必要な場合は明示的に設定してください。`HTTP_PROXY`/`HTTPS_PROXY` 環境変数より優先されます。              | アドレスが誤っている場合: `"dial tcp: lookup proxy: no such host"`。プロキシに認証が必要な場合: HTTP 407。                  |
-| `TransportFunc`       | `func(*http.Transport) (http.RoundTripper, error)` | `nil`           | —                        | カスタム HTTP トランスポートファクトリ。ラップ用にデフォルトのトランスポートを受け取ります。*(v2.41.0 以降)* | オブザーバビリティ用のミドルウェアに使用します。`Proxy`、`DialContext`、`TLSClientConfig` は上書きしないでください。 | `nil` を返すと panic になります。クライアントフィールドを上書きすると、TLS/プロキシは暗黙的に無視されます。RoundTripper をブロックするとデッドロックが発生します。 |
+| `TransportFunc`       | `func(*http.Transport) (http.RoundTripper, error)` | `nil`           | —                        | カスタム HTTP トランスポートファクトリ。ラップ用にデフォルトのトランスポートを受け取ります。*(v2.41.0 以降)* | オブザーバビリティ用のミドルウェアに使用します。`Proxy`、`DialContext`、`TLSClientConfig` は上書きしないでください。 | `nil` を返すと panic になります。Clientフィールドを上書きすると、TLS/プロキシは暗黙的に無視されます。RoundTripper をブロックするとデッドロックが発生します。 |
 
 <Info>
   **HTTP の 2 層接続プール**
@@ -248,14 +248,22 @@ TransportFunc: func(t *http.Transport) (http.RoundTripper, error) {
 }
 ```
 
+<Note>
+  **HTTP リダイレクトは拒否されます**
+
+  Clientは、ClickHouse API と `database/sql` のどちらにおいても HTTP リダイレクトに追従しません。追従可能なリダイレクト応答 (`Location` ヘッダーを伴う `301`、`302`、`303`、`307`、`308`) は、`clickhouse.ErrHTTPRedirectNotAllowed` エラーで失敗します。
+
+  最終的なエンドポイントを直接設定してください。DSN では URL パスでデータベースを指定するため、HTTP パスには `http_path` を使用し、`https://` を使う場合は `secure=true` を追加してください。`Options` では、`Addr`、`TLS`、`HttpUrlPath` を設定します。
+</Note>
+
 ***
 
 ### 高度な接続 {#advanced-connection}
 
-| オプション          | 型                                                      | デフォルト                 | DSN パラメータ | 説明                                                      | ベストプラクティス                                                                 | 設定を誤った場合                                                                                                    |
-| -------------- | ------------------------------------------------------ | --------------------- | --------- | ------------------------------------------------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| `DialContext`  | `func(ctx, addr) (net.Conn, error)`                    | `nil` (標準ダイヤラー)       | —         | TCP connection 用のカスタムダイヤル関数です。Native と HTTP の両方で利用できます。 | 99% のケースでは `nil` のままにしてください。Unixソケット、SOCKSプロキシ、カスタムDNSで使用します。             | コンテキストを適切に扱わないと、ハングやリソースリークが発生します。`TLS` を設定している場合、カスタムダイヤラー側で TLS を処理する必要があります。不正な `net.Conn` を返すとクラッシュします。 |
-| `DialStrategy` | `func(ctx, connID, options, dial) (DialResult, error)` | `DefaultDialStrategy` | —         | カスタムのサーバー選択および接続戦略です。`ConnOpenStrategy` をオーバーライドします。    | 99.9% のケースではデフォルトを使用してください。カスタマイズは、地理情報に基づくルーティング、重み付き選択、ヘルスチェックの場合に限ります。 | すべてのサーバーを試行しないと、正常なサーバーが利用可能でも失敗します。内部で高コストな処理を行うと、接続のたびにプール取得がブロックされます。                                    |
+| オプション          | 型                                                      | デフォルト                 | DSN パラメータ | 説明                                                      | ベストプラクティス                                                                 | 設定を誤った場合                                                                                                                                                    |
+| -------------- | ------------------------------------------------------ | --------------------- | --------- | ------------------------------------------------------- | ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DialContext`  | `func(ctx, addr) (net.Conn, error)`                    | `nil` (標準ダイヤラー)       | —         | TCP 接続 用のカスタムダイヤル関数です。Native と HTTP の両方で利用できます。 | 99% のケースでは `nil` のままにしてください。Unixソケット、SOCKSプロキシ、カスタムDNSで使用します。             | コンテキストを適切に扱わないと、ハングやリソースリークが発生します。Native で `TLS` を設定している場合は、ダイヤラー側で TLS接続を確立する必要があります。HTTP では通常の接続を返してください。TLS はClient側で付加されます。不正な `net.Conn` を返すとクラッシュします。 |
+| `DialStrategy` | `func(ctx, connID, options, dial) (DialResult, error)` | `DefaultDialStrategy` | —         | カスタムのサーバー選択および接続戦略です。`ConnOpenStrategy` をオーバーライドします。    | 99.9% のケースではデフォルトを使用してください。カスタマイズは、地理情報に基づくルーティング、重み付き選択、ヘルスチェックの場合に限ります。 | すべてのサーバーを試行しないと、正常なサーバーが利用可能でも失敗します。内部で高コストな処理を行うと、接続のたびにプール取得がブロックされます。                                                                                    |
 
 ***
 
@@ -396,28 +404,28 @@ batch, err := conn.PrepareBatch(ctx, "INSERT INTO table",
 
 ### DSN パラメータ早見表 {#dsn-parameters}
 
-| DSN パラメータ                  | Options のフィールド           | 例                                       |
-| -------------------------- | ------------------------ | --------------------------------------- |
-| `username`                 | `Auth.Username`          | `?username=admin`                       |
-| `password`                 | `Auth.Password`          | `?password=secret`                      |
-| `database`                 | `Auth.Database`          | `?database=mydb` またはパス中の `/mydb`        |
-| `dial_timeout`             | `DialTimeout`            | `?dial_timeout=10s`                     |
-| `read_timeout`             | `ReadTimeout`            | `?read_timeout=5m`                      |
-| `max_open_conns`           | `MaxOpenConns`           | `?max_open_conns=50`                    |
-| `max_idle_conns`           | `MaxIdleConns`           | `?max_idle_conns=20`                    |
-| `conn_max_lifetime`        | `ConnMaxLifetime`        | `?conn_max_lifetime=30m`                |
-| `connection_open_strategy` | `ConnOpenStrategy`       | `?connection_open_strategy=round_robin` |
-| `block_buffer_size`        | `BlockBufferSize`        | `?block_buffer_size=10`                 |
-| `compress`                 | `Compression.Method`     | `?compress=lz4`                         |
-| `compress_level`           | `Compression.Level`      | `?compress_level=6`                     |
-| `max_compression_buffer`   | `MaxCompressionBuffer`   | `?max_compression_buffer=20971520`      |
-| `secure`                   | `TLS`                    | `?secure=true`                          |
-| `skip_verify`              | `TLS.InsecureSkipVerify` | `?skip_verify=true`                     |
-| `debug`                    | `Debug`                  | `?debug=true`                           |
-| `client_info_product`      | `ClientInfo.Products`    | `?client_info_product=myapp/1.0`        |
-| `http_proxy`               | `HTTPProxyURL`           | `?http_proxy=http%3A%2F%2Fproxy%3A8080` |
-| `http_path`                | `HttpUrlPath`            | `?http_path=/clickhouse`                |
-| *(その他)*                    | `Settings[key]`          | `?max_execution_time=60`                |
+| DSN パラメータ                  | Options のフィールド           | 例                                              |
+| -------------------------- | ------------------------ | ---------------------------------------------- |
+| `username`                 | `Auth.Username`          | `?username=admin`                              |
+| `password`                 | `Auth.Password`          | `?password=secret`                             |
+| `database`                 | `Auth.Database`          | `?database=mydb` またはパス中の `/mydb`               |
+| `dial_timeout`             | `DialTimeout`            | `?dial_timeout=10s`                            |
+| `read_timeout`             | `ReadTimeout`            | `?read_timeout=5m`                             |
+| `max_open_conns`           | `MaxOpenConns`           | `?max_open_conns=50`                           |
+| `max_idle_conns`           | `MaxIdleConns`           | `?max_idle_conns=20`                           |
+| `conn_max_lifetime`        | `ConnMaxLifetime`        | `?conn_max_lifetime=30m`                       |
+| `connection_open_strategy` | `ConnOpenStrategy`       | `?connection_open_strategy=round_robin`        |
+| `block_buffer_size`        | `BlockBufferSize`        | `?block_buffer_size=10`                        |
+| `compress`                 | `Compression.Method`     | `?compress=lz4`                                |
+| `compress_level`           | `Compression.Level`      | `?compress_level=6`                            |
+| `max_compression_buffer`   | `MaxCompressionBuffer`   | `?max_compression_buffer=20971520`             |
+| `secure`                   | `TLS`                    | `?secure=true` (デフォルトは `false`：平文)             |
+| `skip_verify`              | `TLS.InsecureSkipVerify` | `?secure=true&skip_verify=true` (ローカルでのテスト専用)  |
+| `debug`                    | `Debug`                  | `?debug=true`                                  |
+| `client_info_product`      | `ClientInfo.Products`    | `?client_info_product=myapp/1.0`               |
+| `http_proxy`               | `HTTPProxyURL`           | `?http_proxy=http%3A%2F%2Fproxy%3A8080`        |
+| `http_path`                | `HttpUrlPath`            | `?http_path=/clickhouse`                       |
+| *(その他)*                    | `Settings[key]`          | `?max_execution_time=60`                       |
 
 ***
 

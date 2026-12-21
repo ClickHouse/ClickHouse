@@ -20,6 +20,8 @@ doc_type: 'reference'
 
 接続は、`clickhouse://<host>:<port>?<query_option>=<value>` 形式の DSN 文字列と `Open` メソッドを使用する方法、または `clickhouse.OpenDB` メソッドを使用する方法のいずれかで確立できます。後者は `database/sql` の仕様には含まれていませんが、`sql.DB` インスタンスを返します。このメソッドでは profiling などの機能を利用できますが、これらを `database/sql` の仕様を通じて公開する明確な手段はありません。
 
+これらの例では、ローカルサーバーに平文で接続しています。リモートサーバーに接続する場合は TLS を使用してください。詳しくは [TLS](/ja/integrations/language-clients/go/configuration#using-tls) を参照してください。
+
 ```go
 func Connect() error {
         env, err := GetStdTestEnvironment()
@@ -60,11 +62,11 @@ func ConnectDSN() error {
 
 * `hosts` - 負荷分散とフェイルオーバーのための、単一アドレスのホストをカンマ区切りで指定したリスト - [複数のノードへの接続](/ja/integrations/language-clients/go/configuration#connecting-to-multiple-nodes) を参照してください。
 * `username/password` - 認証情報 - [Authentication](/ja/integrations/language-clients/go/configuration#authentication) を参照してください
-* `database` - 現在のデフォルト database を選択します
+* `database` - 現在のデフォルト データベース を選択します
 * `dial_timeout` - duration 文字列は、符号付きの場合もある 10 進数の数値を並べたもので、各値には必要に応じて小数部と、`300ms`、`1s` のような単位の接尾辞を付けられます。有効な時間単位は `ms`、`s`、`m` です。
 * `connection_open_strategy` - `random/in_order` (デフォルトは `random`)  - [複数のノードへの接続](/ja/integrations/language-clients/go/configuration#connecting-to-multiple-nodes) を参照してください
-  * `round_robin` - 一連の server からラウンドロビンで選択します
-  * `in_order` - 指定された順序で、最初に稼働中の server が選択されます
+  * `round_robin` - 一連の サーバー からラウンドロビンで選択します
+  * `in_order` - 指定された順序で、最初に稼働中の サーバー が選択されます
 * `debug` - デバッグ出力を有効にします (ブール値)
 * `compress` - 圧縮アルゴリズムを指定します - `none` (デフォルト) 、`zstd`、`lz4`、`gzip`、`deflate`、`br`。`true` に設定すると `lz4` が使用されます。ネイティブ通信でサポートされるのは `lz4` と `zstd` のみです。
 * `compress_level` - 圧縮レベル (デフォルトは `0`) です。圧縮 を参照してください。これはアルゴリズムごとに異なります。
@@ -72,9 +74,11 @@ func ConnectDSN() error {
   * `deflate` - `-2` (最高速) から `9` (最高圧縮)
   * `br` - `0` (最高速) から `11` (最高圧縮)
   * `zstd`、`lz4` - 無視されます
-* `secure` - セキュアな SSL 接続を確立します (デフォルトは `false`)
-* `skip_verify` - 証明書の検証をスキップします (デフォルトは `false`)
-* `block_buffer_size` - block バッファサイズを制御できます。[`BlockBufferSize`](/ja/integrations/language-clients/go/configuration#connection-settings) を参照してください。 (デフォルトは `2`)
+* `secure` - セキュアな SSL 接続を確立します (デフォルトは `false`: 暗号化も鍵交換も行わない平文通信) 。ローカルマシン以外のサーバーに接続する場合は `secure=true` を設定してください。[TLS](/ja/integrations/language-clients/go/configuration#using-tls) を参照してください。
+* `skip_verify` - 証明書の検証をスキップします (デフォルトは `false`) 。`secure=true` と併せて指定する必要があります。指定しない場合、クライアントは `skip_verify` を無視して平文で接続します。ローカルでのテスト専用です。
+* `block_buffer_size` - Block バッファサイズを制御できます。[`BlockBufferSize`](/ja/integrations/language-clients/go/configuration#connection-settings) を参照してください。 (デフォルトは `2`)
+
+この例ではローカルサーバーに平文で接続します。リモートサーバーに接続する場合は TLS を使用してください。詳しくは [TLS](/ja/integrations/language-clients/go/configuration#using-tls) を参照してください。
 
 ```go
 func ConnectSettings() error {
@@ -95,6 +99,8 @@ func ConnectSettings() error {
 ### HTTP 経由で接続する {#connecting-over-http}
 
 デフォルトでは、接続はネイティブプロトコルで確立されます。HTTP が必要な場合は、DSN を変更して HTTP プロトコルを含めるか、接続オプションで Protocol を指定することで有効にできます。
+
+これらの例では、ローカルサーバーに平文で接続しています。リモートサーバーに接続する場合は TLS を使用してください。詳しくは [TLS](/ja/integrations/language-clients/go/configuration#using-tls) を参照してください。
 
 ```go
 func ConnectHTTP() error {

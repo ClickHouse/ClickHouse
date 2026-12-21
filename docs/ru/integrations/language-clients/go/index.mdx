@@ -66,7 +66,7 @@ func main() {
         log.Printf("name: %s, uuid: %s", name, uuid)
     }
 
-    // ПРИМЕЧАНИЕ: Не пропускайте проверку rows.Err()
+    // NOTE: Do not skip rows.Err() check
     if err := rows.Err(); err != nil {
         log.Fatal(err)
     }
@@ -94,9 +94,9 @@ func connect() (driver.Conn, error) {
             Debugf: func(format string, v ...interface{}) {
                 fmt.Printf(format, v)
             },
-            TLS: &tls.Config{
-                InsecureSkipVerify: true,
-            },
+            // Checks the server certificate with the root CAs of the system.
+            // A ClickHouse Cloud certificate passes this check.
+            TLS: &tls.Config{},
         })
     )
 
@@ -173,7 +173,7 @@ clickhouse-go предоставляет высокоуровневый инте
 |                                                | **TCP** (собственный протокол, порт 9000/9440) |      **HTTP** (порт 8123/8443)      |
 | :--------------------------------------------- | :--------------------------------------------: | :---------------------------------: |
 | **API ClickHouse** (`clickhouse.Open`)         | По умолчанию — максимальная производительность | Укажите `Protocol: clickhouse.HTTP` |
-| **API `database/sql`** (`OpenDB` / `sql.Open`) |            `clickhouse://host:9000`            |          `http://host:8123`         |
+| **API `database/sql`** (`OpenDB` / `sql.Open`) |      `clickhouse://host:9440?secure=true`      |   `https://host:8443?secure=true`   |
 
 **Выбор API:** Выбирайте API ClickHouse, если нужна максимальная производительность и полный набор возможностей (обратные вызовы прогресса, столбцовые вставки, расширенная поддержка типов). Выбирайте `database/sql`, если нужна интеграция с ORM или инструментами, которым требуется стандартный интерфейс базы данных Go.
 
@@ -181,7 +181,7 @@ clickhouse-go предоставляет высокоуровневый инте
 
 Оба API используют собственное двоичное кодирование независимо от транспорта, поэтому HTTP не добавляет накладных расходов на serialization.
 
-|                    | Native format | TCP transport | HTTP transport | Bulk write | Struct marshaling | Сжатие | Обратные вызовы прогресса |
+|                    | Формат Native | TCP transport | HTTP transport | Bulk write | Struct маршалинг | Сжатие | Обратные вызовы прогресса |
 | :----------------: | :-----------: | :-----------: | :------------: | :--------: | :---------------: | :----: | :-----------------------: |
 |   API ClickHouse   |       ✅       |       ✅       |        ✅       |      ✅     |         ✅         |    ✅   |             ✅             |
 | API `database/sql` |       ✅       |       ✅       |        ✅       |      ✅     |                   |    ✅   |                           |

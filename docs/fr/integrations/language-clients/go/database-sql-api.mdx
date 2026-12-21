@@ -20,6 +20,8 @@ De plus, ce client prend en charge HTTP comme couche de transport ; les donnée
 
 La connexion peut s’effectuer soit à l’aide d’une chaîne DSN au format `clickhouse://<host>:<port>?<query_option>=<value>` avec la méthode `Open`, soit via la méthode `clickhouse.OpenDB`. Cette dernière ne fait pas partie de la spécification `database/sql`, mais renvoie une instance `sql.DB`. Cette méthode offre des fonctionnalités telles que le profilage, qu’il n’est pas possible d’exposer clairement via la spécification `database/sql`.
 
+Ces exemples établissent une connexion en texte en clair vers un serveur local. Pour un serveur distant, utilisez TLS : voir [TLS](/fr/integrations/language-clients/go/configuration#using-tls).
+
 ```go
 func Connect() error {
         env, err := GetStdTestEnvironment()
@@ -56,25 +58,27 @@ func ConnectDSN() error {
 
 ### Paramètres de connexion {#connection-settings}
 
-La plupart des options de configuration sont partagées avec l’API ClickHouse. Consultez [Configuration](/fr/integrations/language-clients/go/configuration) pour les paramètres communs. Les paramètres DSN spécifiques à SQL suivants sont disponibles :
+La plupart des options de configuration sont partagées avec l’API ClickHouse. Consultez [Configuration](/fr/integrations/language-clients/go/configuration) pour les paramètres communs. Les paramètres DSN spécifiques à SQL suivants sont disponibles :
 
 * `hosts` - liste d’hôtes à adresse unique séparés par des virgules pour l’équilibrage de charge et le basculement - voir [Connexion à plusieurs nœuds](/fr/integrations/language-clients/go/configuration#connecting-to-multiple-nodes).
 * `username/password` - identifiants d’authentification - voir [Authentification](/fr/integrations/language-clients/go/configuration#authentication)
 * `database` - sélectionne la base de données par défaut active
 * `dial_timeout` - une chaîne de durée est une séquence éventuellement signée de nombres décimaux, chacun pouvant inclure une fraction et un suffixe d’unité tel que `300ms`, `1s`. Les unités de temps valides sont `ms`, `s`, `m`.
-* `connection_open_strategy` - `random/in_order` (par défaut : `random`) - voir [Connexion à plusieurs nœuds](/fr/integrations/language-clients/go/configuration#connecting-to-multiple-nodes)
+* `connection_open_strategy` - `random/in_order` (par défaut : `random`) - voir [Connexion à plusieurs nœuds](/fr/integrations/language-clients/go/configuration#connecting-to-multiple-nodes)
   * `round_robin` - sélectionne un serveur en round-robin dans l’ensemble
   * `in_order` - le premier serveur disponible est sélectionné dans l’ordre spécifié
 * `debug` - active la sortie de débogage (valeur booléenne)
 * `compress` - spécifie l’algorithme de compression - `none` (par défaut), `zstd`, `lz4`, `gzip`, `deflate`, `br`. Si défini sur `true`, `lz4` sera utilisé. Seuls `lz4` et `zstd` sont pris en charge pour la communication native.
-* `compress_level` - niveau de compression (la valeur par défaut est `0`). Voir Compression. Cela dépend de l’algorithme :
+* `compress_level` - niveau de compression (la valeur par défaut est `0`). Voir Compression. Cela dépend de l’algorithme :
   * `gzip` - `-2` (vitesse maximale) à `9` (compression maximale)
   * `deflate` - `-2` (vitesse maximale) à `9` (compression maximale)
   * `br` - `0` (vitesse maximale) à `11` (compression maximale)
   * `zstd`, `lz4` - ignoré
-* `secure` - établit une connexion SSL sécurisée (la valeur par défaut est `false`)
-* `skip_verify` - ignore la vérification du certificat (la valeur par défaut est `false`)
+* `secure` - établit une connexion SSL sécurisée (la valeur par défaut est `false` : texte en clair, sans chiffrement ni échange de clés). Définissez `secure=true` pour un serveur qui ne se trouve pas sur votre machine. Voir [TLS](/fr/integrations/language-clients/go/configuration#using-tls).
+* `skip_verify` - ignore la vérification du certificat (la valeur par défaut est `false`). Nécessite `secure=true`. Sans ce paramètre, le client ignore `skip_verify` et se connecte en texte en clair. À réserver aux tests locaux.
 * `block_buffer_size` - permet de contrôler la taille du tampon de bloc. Voir [`BlockBufferSize`](/fr/integrations/language-clients/go/configuration#connection-settings). (la valeur par défaut est `2`)
+
+Cet exemple se connecte en texte en clair à un serveur local. Pour un serveur distant, utilisez TLS : voir [TLS](/fr/integrations/language-clients/go/configuration#using-tls).
 
 ```go
 func ConnectSettings() error {
@@ -95,6 +99,8 @@ func ConnectSettings() error {
 ### Connexion via HTTP {#connecting-over-http}
 
 Par défaut, les connexions sont établies via le protocole natif. Si vous devez utiliser HTTP, vous pouvez l’activer soit en modifiant le DSN pour y inclure le protocole HTTP, soit en spécifiant Protocol dans les options de connexion.
+
+Ces exemples établissent une connexion en texte en clair à un serveur local. Pour un serveur distant, utilisez TLS : consultez [TLS](/fr/integrations/language-clients/go/configuration#using-tls).
 
 ```go
 func ConnectHTTP() error {

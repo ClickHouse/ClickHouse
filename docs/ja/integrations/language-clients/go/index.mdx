@@ -66,7 +66,7 @@ func main() {
         log.Printf("name: %s, uuid: %s", name, uuid)
     }
 
-    // 注意: rows.Err() のチェックを省略しないこと
+    // NOTE: Do not skip rows.Err() check
     if err := rows.Err(); err != nil {
         log.Fatal(err)
     }
@@ -94,9 +94,9 @@ func connect() (driver.Conn, error) {
             Debugf: func(format string, v ...interface{}) {
                 fmt.Printf(format, v)
             },
-            TLS: &tls.Config{
-                InsecureSkipVerify: true,
-            },
+            // Checks the server certificate with the root CAs of the system.
+            // A ClickHouse Cloud certificate passes this check.
+            TLS: &tls.Config{},
         })
     )
 
@@ -168,23 +168,23 @@ clickhouse-go は高水準のインターフェイスを提供し、ユーザー
 
 ### 接続方法は4通り {#four-ways-to-connect}
 
-clickhouse-go では、**どの API** を使うかと **どの転送方式** を使うかという、独立した 2 つの選択肢があります。これらの組み合わせで、接続モードは 4 通りになります。
+clickhouse-go では、**どの API** を使うかと **どのトランスポート** を使うかという、独立した 2 つの選択肢があります。これらの組み合わせで、接続モードは 4 通りになります。
 
-|                                                | **TCP** (ネイティブプロトコル、ポート 9000/9440) |     **HTTP** (ポート 8123/8443)    |
-| :--------------------------------------------- | :--------------------------------: | :-----------------------------: |
-| **ClickHouse API** (`clickhouse.Open`)         |         デフォルト — 最高のパフォーマンス         | `Protocol: clickhouse.HTTP` を設定 |
-| **`database/sql` API** (`OpenDB` / `sql.Open`) |      `clickhouse://host:9000`      |        `http://host:8123`       |
+|                                                |  **TCP** (ネイティブプロトコル、ポート 9000/9440)  |     **HTTP** (ポート 8123/8443)    |
+| :--------------------------------------------- | :----------------------------------: | :-----------------------------: |
+| **ClickHouse API** (`clickhouse.Open`)         |          デフォルト — 最高のパフォーマンス          | `Protocol: clickhouse.HTTP` を設定 |
+| **`database/sql` API** (`OpenDB` / `sql.Open`) | `clickhouse://host:9440?secure=true` | `https://host:8443?secure=true` |
 
-**API の選択:** 最高のパフォーマンスとフル機能セット (進捗コールバック、列指向 insert、豊富な型サポート) が必要なら、ClickHouse API を選んでください。ORM や標準的な Go のデータベースインターフェイスを前提とするツールと連携する必要がある場合は、`database/sql` を選んでください。
+**API の選択:** 最高のパフォーマンスとフル機能セット (進捗コールバック、列指向挿入、豊富な型サポート) が必要なら、ClickHouse API を選んでください。ORM や標準的な Go のデータベースインターフェイスを前提とするツールと連携する必要がある場合は、`database/sql` を選んでください。
 
-**転送方式の選択:** TCP のほうが高速で、デフォルトでもあります。インフラストラクチャ上の要件で必要な場合は HTTP に切り替えてください。たとえば、HTTP ロードバランサーやプロキシ経由で接続する場合や、一時テーブルを使ったセッション、追加の圧縮アルゴリズム (`gzip`, `deflate`, `br`) など、HTTP 固有の機能が必要な場合です。
+**トランスポートの選択:** TCP のほうが高速で、デフォルトでもあります。インフラストラクチャ上の要件で必要な場合は HTTP に切り替えてください。たとえば、HTTP ロードバランサーやプロキシ経由で接続する場合や、一時テーブルを使ったセッション、追加の圧縮アルゴリズム (`gzip`, `deflate`, `br`) など、HTTP 固有の機能が必要な場合です。
 
-どちらの API でも、転送方式にかかわらずネイティブのバイナリ encoding を使用するため、HTTP でもシリアライゼーションのオーバーヘッドはありません。
+どちらの API でも、トランスポートにかかわらずネイティブのバイナリエンコーディングを使用するため、HTTP でもシリアライゼーションのオーバーヘッドはありません。
 
-|                    | ネイティブフォーマット | TCP transport | HTTP transport | Bulk write | Struct marshaling | Compression | Progress callbacks |
-| :----------------: | :-----------: | :-----------: | :------------: | :--------: | :---------------: | :---------: | :----------------: |
-|   ClickHouse API   |       ✅       |       ✅       |        ✅       |      ✅     |         ✅         |      ✅      |          ✅         |
-| `database/sql` API |       ✅       |       ✅       |        ✅       |      ✅     |                   |      ✅      |                    |
+|                    | ネイティブ形式 | TCP トランスポート | HTTP トランスポート | Bulk write | Struct marshaling | 圧縮 | 進捗コールバック |
+| :----------------: | :---------: | :-----------: | :------------: | :--------: | :---------------: | :---------: | :----------------: |
+|   ClickHouse API   |      ✅      |       ✅       |        ✅       |      ✅     |         ✅         |      ✅      |          ✅         |
+| `database/sql` API |      ✅      |       ✅       |        ✅       |      ✅     |                   |      ✅      |                    |
 
 ### クライアントの選択 {#choosing-a-client}
 
