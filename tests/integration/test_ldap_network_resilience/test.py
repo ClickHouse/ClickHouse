@@ -18,6 +18,8 @@ node = cluster.add_instance(
     main_configs=["configs/ldap_servers.xml"],
     user_configs=["configs/users.xml"],
     with_ldap=True,
+    # The profiler period is enabled after startup, which restarts the node.
+    stay_alive=True,
     # A fixed address keeps the RFC 3484 ordering of the resolved addresses in the failover test
     # independent of the address that docker assigns to the LDAP container.
     ipv4_address="10.5.201.10",
@@ -66,6 +68,15 @@ def ldap_cluster():
     )
     try:
         cluster.start()
+        if not node.is_built_with_memory_sanitizer():
+            # The sampling query profiler is unavailable in MemorySanitizer builds, so the period is
+            # set to zero in the config and enabled only for builds that support it.
+            node.replace_in_config(
+                "/etc/clickhouse-server/config.d/ldap_servers.xml",
+                "<global_profiler_real_time_period_ns>0</global_profiler_real_time_period_ns>",
+                "<global_profiler_real_time_period_ns>1000000000</global_profiler_real_time_period_ns>",
+            )
+            node.restart_clickhouse()
         # A second LDAP server serves dc=referral,dc=org and refers any other suffix to
         # `openldap:1389`, which the referral test blocks to emulate an unreachable referral target.
         run_and_check(
@@ -211,6 +222,9 @@ def test_unreachable_cooldown_rejects_subsequent_logins_fast():
 
 
 def test_profiler_signal_does_not_fail_valid_login():
+    if node.is_built_with_memory_sanitizer():
+        pytest.skip("The sampling query profiler is unavailable under MemorySanitizer")
+
     proxy_path = os.path.join(os.path.dirname(__file__), "slow_ldap_proxy.py")
     node.copy_file_to_container(proxy_path, "/tmp/slow_ldap_proxy.py")
     node.exec_in_container(["python3", "/tmp/slow_ldap_proxy.py"], detach=True)

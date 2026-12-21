@@ -1,6 +1,7 @@
 <clickhouse>
-    <!-- The profiler timer fires every second, so a delayed bind request is interrupted by a signal. -->
-    <global_profiler_real_time_period_ns>1000000000</global_profiler_real_time_period_ns>
+    <!-- The profiler timer fires every second, so a delayed bind request is interrupted by a signal.
+         It is enabled after startup, because MemorySanitizer builds reject a non-zero profiler period. -->
+    <global_profiler_real_time_period_ns>0</global_profiler_real_time_period_ns>
     <ldap_servers>
         <failover>
             <host>ldap-multi</host>
