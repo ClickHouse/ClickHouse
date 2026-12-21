@@ -3,6 +3,7 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Field.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Common/HashTable/Hash.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <map>
@@ -120,7 +121,6 @@ private:
     {
         DataTypePtr type;
         std::vector<ClassId> captured_classes;
-        ClassId body_class;
         ClassId class_id;
     };
 
@@ -144,8 +144,11 @@ private:
     UnorderedMapWithMemoryTracking<String, std::vector<Input>> inputs_by_name;
     /// The constants by the hash of their type and value.
     UnorderedMapWithMemoryTracking<UInt64, std::vector<Constant>> constants_by_hash;
-    UnorderedMapWithMemoryTracking<String, std::vector<FunctionCall>> calls_by_function_name;
-    std::vector<Lambda> lambdas;
+    /// The calls by the hash of what must be the same in the calls of one class: the function name and state, the classes of the
+    /// arguments that are not constant, and the values of the constants (`updateHashWithSameValue`). So a large predicate does not
+    /// compare each call with all calls of the same function.
+    UnorderedMapWithMemoryTracking<UInt128, std::vector<FunctionCall>, UInt128TrivialHash> calls_by_hash;
+    UnorderedMapWithMemoryTracking<ClassId, std::vector<Lambda>> lambdas_by_body_class;
     /// The arguments of the lambdas by their depth and position.
     std::map<std::pair<size_t, size_t>, std::vector<Input>> lambda_arguments;
     ClassId next_class = 0;

@@ -23,6 +23,7 @@
 #include <Core/AccurateComparison.h>
 #include <Functions/castTypeToEither.h>
 #include <base/TypeList.h>
+#include <Common/SipHash.h>
 
 #include <bit>
 
@@ -621,6 +622,117 @@ bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, cons
         return false;
 
     return lhs.compareAt(n, m, rhs, /*nan_direction_hint=*/1) == 0;
+}
+
+void updateHashWithSameValue(const IColumn & column, const IDataType & type, size_t n, SipHash & hash)
+{
+    /// It follows the branches of `isSameValue`.
+    if (const auto * column_const = typeid_cast<const ColumnConst *>(&column))
+        return updateHashWithSameValue(column_const->getDataColumn(), type, 0, hash);
+    if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(&column))
+        return updateHashWithSameValue(column_sparse->getValuesColumn(), type, column_sparse->getValueIndex(n), hash);
+    if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
+        return updateHashWithSameValue(
+            *low_cardinality->getDictionary().getNestedColumn(),
+            *assert_cast<const DataTypeLowCardinality &>(type).getDictionaryType(),
+            low_cardinality->getIndexAt(n),
+            hash);
+
+    /// A value that is not NULL has the same hash in `Nullable` and without it.
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+    {
+        if (!nullable->isNullAt(n))
+            return updateHashWithSameValue(nullable->getNestedColumn(), *assert_cast<const DataTypeNullable &>(type).getNestedType(), n, hash);
+        hash.update(true);
+        return;
+    }
+    hash.update(false);
+
+    /// The integers of all types by their values: a negative value as `Int512`, and the other values as `UInt512`.
+    if (castTypeToEither(IntegerTypes{}, &type, [&]<typename Type>(const Type &)
+        {
+            const auto value = getNumber<Type>(column, n);
+            bool is_negative = false;
+            if constexpr (is_signed_v<typename Type::FieldType>)
+                is_negative = value < 0;
+            hash.update(is_negative);
+            if (is_negative)
+                hash.update(static_cast<Int512>(value));
+            else
+                hash.update(static_cast<UInt512>(value));
+            return true;
+        }))
+        return;
+
+    /// The conversion to `Float64` is exact, so the same bits of one type give the same bits of `Float64`.
+    if (castTypeToEither(FloatTypes{}, &type, [&]<typename Type>(const Type &)
+        {
+            hash.update(std::bit_cast<UInt64>(toFloat64(getNumber<Type>(column, n))));
+            return true;
+        }))
+        return;
+
+    const WhichDataType which(type);
+
+    if (which.isArray())
+    {
+        const auto & array = assert_cast<const ColumnArray &>(column);
+        const auto & nested_type = *assert_cast<const DataTypeArray &>(type).getNestedType();
+        const size_t size = array.getSize(n);
+        hash.update(size);
+        for (size_t i = 0; i < size; ++i)
+            updateHashWithSameValue(array.getData(), nested_type, array.getOffset(n) + i, hash);
+        return;
+    }
+
+    if (which.isTuple())
+    {
+        const auto & tuple = assert_cast<const ColumnTuple &>(column);
+        const auto & element_types = assert_cast<const DataTypeTuple &>(type).getElements();
+        hash.update(element_types.size());
+        for (size_t i = 0; i < element_types.size(); ++i)
+            updateHashWithSameValue(tuple.getColumn(i), *element_types[i], n, hash);
+        return;
+    }
+
+    if (which.isMap())
+        return updateHashWithSameValue(
+            assert_cast<const ColumnMap &>(column).getNestedColumn(), *assert_cast<const DataTypeMap &>(type).getNestedType(), n, hash);
+
+    if (which.isVariant())
+    {
+        const auto & variant = assert_cast<const ColumnVariant &>(column);
+        const auto discriminator = variant.globalDiscriminatorAt(n);
+        hash.update(discriminator);
+        if (discriminator != ColumnVariant::NULL_DISCRIMINATOR)
+            updateHashWithSameValue(
+                variant.getVariantByGlobalDiscriminator(discriminator),
+                *assert_cast<const DataTypeVariant &>(type).getVariant(discriminator),
+                variant.offsetAt(n),
+                hash);
+        return;
+    }
+
+    if (which.isDynamic())
+    {
+        const auto & dynamic = assert_cast<const ColumnDynamic &>(column);
+        const auto & variant = dynamic.getVariantColumn();
+        const auto discriminator = variant.globalDiscriminatorAt(n);
+        const bool is_null = discriminator == ColumnVariant::NULL_DISCRIMINATOR;
+        hash.update(is_null);
+        /// A value in the shared variant is not the same as any value, so its hash can be any.
+        if (is_null || discriminator == dynamic.getSharedVariantDiscriminator())
+            return;
+
+        const auto & value_type = assert_cast<const DataTypeVariant &>(*dynamic.getVariantInfo().variant_type).getVariant(discriminator);
+        hash.update(value_type->getName());
+        updateHashWithSameValue(variant.getVariantByGlobalDiscriminator(discriminator), *value_type, variant.offsetAt(n), hash);
+        return;
+    }
+
+    /// The other types are the same values only with equal types and if `compareAt` finds them equal, and then they have the same
+    /// bytes. For the types that `isSameValue` never finds the same, the hash can be any.
+    column.updateHashWithValue(n, hash);
 }
 
 }

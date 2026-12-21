@@ -318,7 +318,26 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getFunctionCla
             && other.function->hasSameResultFor(other.arguments, call.arguments, call.result_type);
     };
 
-    auto & calls = calls_by_function_name[function_name];
+    /// The calls of one class have the same hash: the constants of other classes must be the same values for `hasSameResultFor`.
+    SipHash call_hash;
+    call_hash.update(function_name);
+    call_hash.update(call.state_hash);
+    call_hash.update(remove_wrappers(call.result_type)->getName());
+    call_hash.update(call.arguments.size());
+    for (size_t i = 0; i < call.arguments.size(); ++i)
+    {
+        const auto & argument = call.arguments[i];
+        const bool is_constant = argument.column != nullptr;
+        call_hash.update(is_constant);
+        if (is_constant)
+            updateHashWithSameValue(*argument.column, *argument.type, 0, call_hash);
+        else
+            call_hash.update(call.argument_classes[i]);
+    }
+    for (const auto & name : call.argument_names)
+        call_hash.update(name);
+
+    auto & calls = calls_by_hash[call_hash.get128()];
     for (const auto & other : calls)
         if (matches(other))
             return other.class_id;
@@ -354,11 +373,12 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getLambdaClass
     Scope body_scope{.node_classes = body_classes, .input_classes = &input_classes, .lambda_depth = scope.lambda_depth + 1};
     const ClassId body_class = addSubtree(body, body_scope);
 
+    auto & lambdas = lambdas_by_body_class[body_class];
     for (const auto & lambda : lambdas)
-        if (lambda.body_class == body_class && lambda.captured_classes == captured_classes && isSameType(*lambda.type, *type))
+        if (lambda.captured_classes == captured_classes && isSameType(*lambda.type, *type))
             return lambda.class_id;
 
-    lambdas.push_back({.type = type, .captured_classes = std::move(captured_classes), .body_class = body_class, .class_id = createClass()});
+    lambdas.push_back({.type = type, .captured_classes = std::move(captured_classes), .class_id = createClass()});
     return lambdas.back().class_id;
 }
 
