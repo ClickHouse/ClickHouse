@@ -1,5 +1,4 @@
 #include <Storages/Statistics/StatisticsCountMinSketch.h>
-#include <base/StringRef.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
@@ -35,7 +34,7 @@ namespace
 {
 
 /// The sketch hashes raw bytes, so `-0` is replaced by `0`, which compares equal to it.
-StringRef normalizeZero(StringRef data, const DataTypePtr & type)
+std::string_view normalizeZero(std::string_view data, const DataTypePtr & type)
 {
     static constexpr Float32 zero32 = 0;
     static constexpr Float64 zero64 = 0;
@@ -44,21 +43,21 @@ StringRef normalizeZero(StringRef data, const DataTypePtr & type)
     if (which.isFloat32())
     {
         Float32 value;
-        memcpy(&value, data.data, sizeof(value));
+        memcpy(&value, data.data(), sizeof(value));
         if (value == 0)
             return {reinterpret_cast<const char *>(&zero32), sizeof(zero32)};
     }
     else if (which.isBFloat16())
     {
         UInt16 bits;
-        memcpy(&bits, data.data, sizeof(bits));
+        memcpy(&bits, data.data(), sizeof(bits));
         if ((bits & 0x7FFF) == 0)
             return {reinterpret_cast<const char *>(&zero16), sizeof(zero16)};
     }
     else if (which.isFloat64())
     {
         Float64 value;
-        memcpy(&value, data.data, sizeof(value));
+        memcpy(&value, data.data(), sizeof(value));
         if (value == 0)
             return {reinterpret_cast<const char *>(&zero64), sizeof(zero64)};
     }
