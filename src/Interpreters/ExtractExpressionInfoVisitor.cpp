@@ -1,4 +1,5 @@
 #include <Interpreters/ExtractExpressionInfoVisitor.h>
+#include <Functions/UnregisteredFunction.h>
 #include <Functions/UserDefined/FunctionProperties.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Interpreters/IdentifierSemantic.h>
@@ -24,7 +25,7 @@ void ExpressionInfoMatcher::visit(const ASTFunction & ast_function, const ASTPtr
     {
         data.is_array_join = true;
     }
-    else if (ast_function.name == "untuple")
+    else if (ast_function.name == getUnregisteredFunctionName(UnregisteredFunction::Untuple))
     {
         data.is_untuple = true;
     }

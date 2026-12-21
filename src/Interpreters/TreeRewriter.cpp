@@ -35,6 +35,7 @@
 #include <Interpreters/replaceMissedSubcolumnsInQuery.h>
 
 #include <Interpreters/ExpressionContainsArrayJoin.h>
+#include <Functions/UnregisteredFunction.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 
@@ -257,7 +258,7 @@ struct ExistsExpressionData
 
     static void visit(ASTFunction & func, ASTPtr)
     {
-        bool exists_expression = func.name == "exists"
+        bool exists_expression = func.name == getUnregisteredFunctionName(UnregisteredFunction::Exists)
             && func.arguments && func.arguments->children.size() == 1
             && typeid_cast<const ASTSubquery *>(func.arguments->children[0].get());
 
@@ -485,7 +486,7 @@ void removeUnneededColumnsFromSelectClause(ASTSelectQuery * select_query, const 
 
             /// Never remove untuple. It's result column may be in required columns.
             /// It is not easy to analyze untuple here, because types were not calculated yet.
-            if (func && func->name == "untuple")
+            if (func && func->name == getUnregisteredFunctionName(UnregisteredFunction::Untuple))
                 new_elements.push_back(elem);
 
             /// removing aggregation can change number of rows, so `count()` result in outer sub-query would be wrong

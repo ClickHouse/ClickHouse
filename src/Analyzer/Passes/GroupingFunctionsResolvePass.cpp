@@ -12,6 +12,7 @@
 #include <DataTypes/DataTypesNumber.h>
 
 #include <Functions/FunctionFactory.h>
+#include <Functions/UnregisteredFunction.h>
 
 #include <Interpreters/Context.h>
 
@@ -121,7 +122,7 @@ public:
     void enterImpl(const QueryTreeNodePtr & node)
     {
         auto * function_node = node->as<FunctionNode>();
-        if (!function_node || function_node->getFunctionName() != "grouping")
+        if (!function_node || function_node->getFunctionName() != getUnregisteredFunctionName(UnregisteredFunction::Grouping))
             return;
 
         auto & function_arguments = function_node->getArguments().getNodes();

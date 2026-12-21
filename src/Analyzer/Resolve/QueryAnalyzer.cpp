@@ -76,6 +76,7 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 
 #include <Functions/FunctionFactory.h>
+#include <Functions/UnregisteredFunction.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
@@ -1272,7 +1273,8 @@ QueryAnalyzer::MaxOrdinaryExpressionsResult QueryAnalyzer::recursivelyCollectMax
 
     // We don't need to have GROUPING under GROUP BY ALL, so we treat GROUPING
     // as an aggregate function for GROUP BY ALL expansion
-    if (function->isAggregationCall() || function->isWindowCall() || Poco::icompare(function->getFunctionName(), "grouping") == 0)
+    if (function->isAggregationCall() || function->isWindowCall()
+        || Poco::icompare(function->getFunctionName(), String{getUnregisteredFunctionName(UnregisteredFunction::Grouping)}) == 0)
         return {true, {}, 0};
 
     UInt64 pushed_children = 0;
@@ -8358,7 +8360,8 @@ HavingConjunctMoveAction classifyHavingConjunctForMove(const QueryTreeNodePtr & 
             if (function_node->isAggregationCall() && verdict == HavingConjunctMoveAction::Move)
                 verdict = HavingConjunctMoveAction::KeepInHaving;
 
-            if (function_node->getFunctionName() == "grouping" && verdict == HavingConjunctMoveAction::Move)
+            if (function_node->getFunctionName() == getUnregisteredFunctionName(UnregisteredFunction::Grouping)
+                && verdict == HavingConjunctMoveAction::Move)
                 verdict = HavingConjunctMoveAction::KeepInHaving;
         }
 

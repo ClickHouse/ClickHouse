@@ -51,6 +51,7 @@
 
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UnregisteredFunction.h>
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedWebAssembly.h>
 
@@ -1127,14 +1128,14 @@ void rerunFunctionResolve(FunctionNode * function_node, ContextPtr context)
     if (function_node->isOrdinaryCall())
     {
         // Special case, don't need to be resolved. It must be processed by GroupingFunctionsResolvePass.
-        if (name == "grouping")
+        if (name == getUnregisteredFunctionName(UnregisteredFunction::Grouping))
             return;
         /// 'exists' is resolved outside FunctionFactory (via FunctionExists, a special correlated-subquery
         /// function created by the rewrite_in_to_join path). Calling
         /// FunctionFactory::instance().get("exists", ...) would throw UNKNOWN_FUNCTION.
         /// The FunctionNode already carries the correct return type and implementation from the original
         /// resolution, so no re-resolution is needed — same rationale as 'grouping' above.
-        if (name == "exists")
+        if (name == getUnregisteredFunctionName(UnregisteredFunction::Exists))
             return;
 
         /// A user defined function, executable or WebAssembly, is not in `FunctionFactory`.

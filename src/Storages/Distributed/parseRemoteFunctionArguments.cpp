@@ -2,6 +2,7 @@
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UnregisteredFunction.h>
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Storages/checkAndGetLiteralArgument.h>
@@ -57,7 +58,8 @@ void throwIfUnknownTableFunction(const ASTPtr & ast, const ContextPtr & context)
         return;
     const String & name = function->name;
     /// `untuple` and `grouping` are implemented by the analyzer and registered in no factory.
-    if (name == "untuple" || name == "grouping")
+    if (name == getUnregisteredFunctionName(UnregisteredFunction::Untuple)
+        || name == getUnregisteredFunctionName(UnregisteredFunction::Grouping))
         return;
     if (TableFunctionFactory::instance().isTableFunctionName(name) || FunctionFactory::instance().has(name)
         || AggregateFunctionFactory::instance().isAggregateFunctionName(name)

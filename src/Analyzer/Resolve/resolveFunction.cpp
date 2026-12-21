@@ -46,6 +46,7 @@
 #include <DataTypes/DataTypeSet.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <Functions/UnregisteredFunction.h>
 #include <Functions/exists.h>
 #include <Columns/validateColumnType.h>
 #include <Interpreters/castColumn.h>
@@ -1870,7 +1871,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         is_special_function_dict_get = functionIsDictGet(function_name);
         is_special_function_assign_centroid = function_name == "assignCentroid";
         is_special_function_join_get = functionIsJoinGet(function_name);
-        is_special_function_exists = function_name == "exists";
+        is_special_function_exists = function_name == getUnregisteredFunctionName(UnregisteredFunction::Exists);
         is_special_function_if = function_name == "if";
         is_special_function_multi_if = function_name == "multiIf";
 
@@ -3189,7 +3190,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             return result_projection_names;
         }
 
-        if (function_name == "untuple")
+        if (function_name == getUnregisteredFunctionName(UnregisteredFunction::Untuple))
         {
             /// Special handling of `untuple` function
 
@@ -3289,7 +3290,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             node = std::move(result_list);
             return result_projection_names;
         }
-        if (function_name == "grouping")
+        if (function_name == getUnregisteredFunctionName(UnregisteredFunction::Grouping))
         {
             /// It is responsibility of planner to perform additional handling of grouping function
             if (function_arguments_size == 0)

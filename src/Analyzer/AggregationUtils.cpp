@@ -3,6 +3,7 @@
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/Utils.h>
+#include <Functions/UnregisteredFunction.h>
 
 namespace DB
 {
@@ -111,7 +112,12 @@ void assertNoAggregateFunctionNodes(const QueryTreeNodePtr & node, const String 
 
 void assertNoGroupingFunctionNodes(const QueryTreeNodePtr & node, const String & assert_no_grouping_function_place_message)
 {
-    assertNoFunctionNodes(node, "grouping", ErrorCodes::ILLEGAL_AGGREGATION, "GROUPING", assert_no_grouping_function_place_message);
+    assertNoFunctionNodes(
+        node,
+        getUnregisteredFunctionName(UnregisteredFunction::Grouping),
+        ErrorCodes::ILLEGAL_AGGREGATION,
+        "GROUPING",
+        assert_no_grouping_function_place_message);
 }
 
 }

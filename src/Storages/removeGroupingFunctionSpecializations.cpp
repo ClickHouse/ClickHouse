@@ -5,6 +5,7 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Functions/IFunctionAdaptors.h>
+#include <Functions/UnregisteredFunction.h>
 #include <Functions/grouping.h>
 #include <Parsers/ASTFunction.h>
 
@@ -28,7 +29,7 @@ size_t getGroupingFunctionSpecializationStateArgumentsCount(const FunctionNode &
     if (const auto & original_ast = function.getOriginalAST())
     {
         const auto * original_function = original_ast->as<ASTFunction>();
-        if (!original_function || original_function->name != "grouping")
+        if (!original_function || original_function->name != getUnregisteredFunctionName(UnregisteredFunction::Grouping))
             return 0;
     }
 

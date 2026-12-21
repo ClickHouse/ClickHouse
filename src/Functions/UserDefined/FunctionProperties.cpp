@@ -1,6 +1,7 @@
 #include <Functions/UserDefined/FunctionProperties.h>
 
 #include <Functions/FunctionFactory.h>
+#include <Functions/UnregisteredFunction.h>
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedWebAssembly.h>
@@ -18,6 +19,9 @@ namespace
 std::optional<FunctionProperties> getFunctionPropertiesImpl(
     const String & function_name, const ContextPtr & context, bool throw_if_unknown, bool can_be_user_defined_sql_function_call)
 {
+    if (tryGetUnregisteredFunction(function_name))
+        return FunctionProperties{.name = function_name};
+
     /// An `EXECUTABLE` UDF is not stateful, so only its `deterministic` flag matters. Read it from the
     /// configuration instead of instantiating the function: `UserDefinedExecutableFunctionFactory::tryGet`
     /// builds a `UserDefinedFunction` with an empty `parameters` array, and that constructor throws

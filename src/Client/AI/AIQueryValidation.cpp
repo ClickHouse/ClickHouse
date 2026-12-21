@@ -5,6 +5,7 @@
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UnregisteredFunction.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTCheckDatabaseQuery.h>
 #include <Parsers/ASTCheckQuery.h>
@@ -501,14 +502,7 @@ bool isKnownBuiltinFunction(const String & name)
 {
     /// Constructs that are represented as functions in the AST but are resolved specially
     /// and are not registered in the factories.
-    static const std::unordered_set<String> ast_level_constructs
-    {
-        "lambda",
-        "exists",
-        "grouping",
-        "untuple",
-    };
-    if (ast_level_constructs.contains(name))
+    if (tryGetUnregisteredFunction(name))
         return true;
 
     return FunctionFactory::instance().hasNameOrAlias(name)

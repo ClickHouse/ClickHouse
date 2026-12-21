@@ -56,20 +56,11 @@ public:
         }
         else if (const auto * function = typeid_cast<const ASTFunction *>(node.get()))
         {
-            /// `exists` is not registered in `FunctionFactory`, because the analyzer rewrites it.
-            /// Its argument is always a subquery, which may be nondeterministic.
-            if (function->name == "exists")
-                data.result.subquery = true;
-            /// `lambda` and `untuple` are not registered in `FunctionFactory` either. They are not looked up: whether they are
-            /// deterministic depends only on the functions in the body or in the argument, which are visited as children.
-            else if (function->name != "lambda" && function->name != "untuple")
-            {
-                /// NOTE It may be an aggregate function, so the lookup may throw.
-                /// However, an aggregate function can be used only in subquery and we do not go into subquery.
-                const auto properties = getFunctionProperties(function->name, data.context);
-                if (!properties.is_deterministic)
-                    data.result.nondeterministic_function_name = properties.name;
-            }
+            /// NOTE It may be an aggregate function, so the lookup may throw.
+            /// However, an aggregate function can be used only in subquery and we do not go into subquery.
+            const auto properties = getFunctionProperties(function->name, data.context);
+            if (!properties.is_deterministic)
+                data.result.nondeterministic_function_name = properties.name;
         }
     }
 };

@@ -3,6 +3,7 @@
 #include <Common/Exception.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/IFunction.h>
+#include <Functions/UnregisteredFunction.h>
 
 namespace DB
 {
@@ -21,7 +22,7 @@ extern const int LOGICAL_ERROR;
 class FunctionExists final : public IFunction
 {
 public:
-    [[nodiscard]] String getName() const override { return "exists"; }
+    [[nodiscard]] String getName() const override { return String{getUnregisteredFunctionName(UnregisteredFunction::Exists)}; }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr & /*result_type*/, size_t  /*input_rows_count*/) const override
     {

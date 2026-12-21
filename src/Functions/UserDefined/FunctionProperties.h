@@ -25,7 +25,8 @@ struct FunctionProperties
 };
 
 /// The properties of the function with this name: an `EXECUTABLE` or `WASM` user-defined function, or a function of
-/// `FunctionFactory`. Returns `std::nullopt` if no function has this name, e.g. for `exists` or an aggregate function.
+/// `FunctionFactory`. Returns `std::nullopt` if no function has this name, e.g. for an aggregate function.
+/// An `UnregisteredFunction` such as `lambda` is reported as deterministic and not stateful: its arguments decide.
 /// Throws if the name belongs to a `WASM` function, but WebAssembly is not available.
 std::optional<FunctionProperties> tryGetFunctionProperties(const String & function_name, const ContextPtr & context);
 

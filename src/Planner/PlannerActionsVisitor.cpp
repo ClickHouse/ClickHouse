@@ -28,6 +28,7 @@
 
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/UnregisteredFunction.h>
 #include <Functions/indexHint.h>
 
 #include <Interpreters/ExpressionActionsSettings.h>
@@ -247,7 +248,7 @@ public:
                         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function __actionName is internal nad should not be used directly");
                     break;
                 }
-                else if (function_node.getFunctionName() == "exists")
+                else if (function_node.getFunctionName() == getUnregisteredFunctionName(UnregisteredFunction::Exists))
                 {
                     const auto & arguments = function_node.getArguments().getNodes();
                     chassert(arguments.size() == 1);
@@ -1274,7 +1275,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
 
     if (function_node.getFunctionName() == "indexHint")
         return visitIndexHintFunction(node);
-    if (function_node.getFunctionName() == "exists")
+    if (function_node.getFunctionName() == getUnregisteredFunctionName(UnregisteredFunction::Exists))
         return visitExistsFunction(node);
     if (const auto stream_column = tryGetStreamColumnOfFunctionNode(node))
         return visitStreamColumnAccessorFunction(node, *stream_column);

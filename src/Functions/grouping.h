@@ -7,6 +7,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
+#include <Functions/UnregisteredFunction.h>
 
 namespace DB
 {
@@ -89,7 +90,7 @@ public:
         : FunctionGroupingBase(ColumnNumbers(), force_compatibility_)
     {}
 
-    [[nodiscard]] String getName() const override { return "grouping"; }
+    [[nodiscard]] String getName() const override { return String{getUnregisteredFunctionName(UnregisteredFunction::Grouping)}; }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t) const override
     {

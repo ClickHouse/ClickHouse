@@ -9,6 +9,7 @@
 
 #include <base/scope_guard.h>
 
+#include <Functions/UnregisteredFunction.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/LiteralTokenInfo.h>
 #include <Parsers/ParserSetQuery.h>
@@ -2398,7 +2399,7 @@ public:
             return false;
 
         auto subquery = make_intrusive<ASTSubquery>(std::move(node));
-        elements = {makeASTOperator("exists", subquery)};
+        elements = {makeASTOperator(String{getUnregisteredFunctionName(UnregisteredFunction::Exists)}, subquery)};
 
         finished = true;
 
@@ -3308,7 +3309,7 @@ static std::unique_ptr<Layer> getFunctionLayer(ASTPtr identifier, bool is_table_
         return std::make_unique<OverlayLayer>("overlayUTF8");
     if (function_name_lowercase == "position")
         return std::make_unique<PositionLayer>();
-    if (function_name_lowercase == "exists")
+    if (function_name_lowercase == getUnregisteredFunctionName(UnregisteredFunction::Exists))
         return std::make_unique<ExistsLayer>();
     if (function_name_lowercase == "trim")
         return std::make_unique<TrimLayer>(false, false);
@@ -3325,7 +3326,7 @@ static std::unique_ptr<Layer> getFunctionLayer(ASTPtr identifier, bool is_table_
     if (function_name_lowercase == "datediff" || function_name_lowercase == "date_diff" || function_name_lowercase == "timestampdiff"
         || function_name_lowercase == "timestamp_diff")
         return std::make_unique<DateDiffLayer>();
-    if (function_name_lowercase == "grouping")
+    if (function_name_lowercase == getUnregisteredFunctionName(UnregisteredFunction::Grouping))
         return std::make_unique<FunctionLayer>(function_name_lowercase, allow_function_parameters_);
 
     /// NOT is parsed as an operator because there is no difference between
