@@ -7,6 +7,7 @@
 #include <Parsers/CommonParsers.h>
 #include <Parsers/parseIdentifierOrStringLiteral.h>
 #include <base/range.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -92,9 +93,9 @@ bool ParserMoveAccessEntityQuery::parseImpl(Pos & pos, ASTPtr & node, Expected &
     return true;
 }
 
-std::map<String, Documentation> ParserMoveAccessEntityQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserMoveAccessEntityQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["MOVE"] =
     {
