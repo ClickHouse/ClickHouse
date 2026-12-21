@@ -980,3 +980,23 @@ TEST(DistributedTaskSerialization, WorkerPayloadsRoundTrip)
     EXPECT_FALSE(restored.stages.at(1).worker_payloads);
     EXPECT_EQ(serializeBatch(restored), bytes);
 }
+
+/// A batch of version 5, which a coordinator of release 26.12 sends, has no payloads after the tasks of its stages.
+TEST(DistributedTaskSerialization, TaskBatchOfVersion5HasNoPayloads)
+{
+    auto batch = makeBatch();
+    batch.serialization_version = DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_TASK_BATCHES;
+    const String bytes = serializeBatch(batch);
+    ReadBufferFromString in(bytes);
+    DistributedQueryTaskBatch restored;
+    deserializeTaskBatch(restored, in);
+    EXPECT_TRUE(in.eof());
+    EXPECT_EQ(restored.serialization_version, DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_TASK_BATCHES);
+    ASSERT_EQ(restored.stages.size(), 2u);
+    EXPECT_FALSE(restored.stages[0].worker_payloads);
+    EXPECT_FALSE(restored.stages[1].worker_payloads);
+    EXPECT_EQ(serializeBatch(restored), bytes);
+    /// The same batch at the current version has one payload count per stage more.
+    batch.serialization_version = DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION;
+    EXPECT_EQ(serializeBatch(batch).size(), bytes.size() + batch.stages.size());
+}

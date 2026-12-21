@@ -326,7 +326,11 @@ void serializeTaskBatch(const DistributedQueryTaskBatch & batch, WriteBuffer & o
             writeStreamSources(stream_sources, out);
             writeRuntimeFilterDescriptors(task.runtime_filter_descriptors, out);
         }
-        writeWorkerPayloads(stage.worker_payloads, out);
+        if (version >= DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_WORKER_PAYLOADS)
+            writeWorkerPayloads(stage.worker_payloads, out);
+        else if (stage.worker_payloads && !stage.worker_payloads->empty())
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Distributed task serialization version {} cannot carry the worker payloads of stage {}", version, stage.name);
     }
 }
 
@@ -379,7 +383,8 @@ void deserializeTaskBatch(DistributedQueryTaskBatch & batch, ReadBuffer & in)
             readStreamSources(stream_sources, in);
             readRuntimeFilterDescriptors(task.runtime_filter_descriptors, in);
         }
-        stage.worker_payloads = readWorkerPayloads(in, batch_blobs);
+        if (version >= DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_WORKER_PAYLOADS)
+            stage.worker_payloads = readWorkerPayloads(in, batch_blobs);
     }
 }
 
