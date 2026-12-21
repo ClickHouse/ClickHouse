@@ -1395,7 +1395,9 @@ public:
                 return toISOWeek(shiftIntoLUTRange(toDayNum(v), cycles));
             }
 
-        return static_cast<UInt8>(1 + (toFirstDayNumOfWeek(v) - toDayNum(toFirstDayNumOfISOYearIndex(v))) / 7);
+        /// The ISO year starts on Monday, so integer division counts complete weeks.
+        const LUTIndex i = toLUTIndex(v);
+        return static_cast<UInt8>(1 + (i.toUnderType() - toFirstDayNumOfISOYearIndex(i).toUnderType()) / 7);
     }
 
     /// The week number together with its week-year, which is returned as a signed number, because it can
