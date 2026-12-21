@@ -634,3 +634,93 @@ ALTER TABLE t_interleaved_mut_lwu MODIFY COLUMN m Map(String, String) SETTINGS a
 SELECT id, m.key_a, m.key_absent, x FROM t_interleaved_mut_lwu ORDER BY id SETTINGS apply_mutations_on_fly = 1, optimize_functions_to_subcolumns = 1;
 SELECT id, m['a'], m['absent'], x FROM t_interleaved_mut_lwu ORDER BY id SETTINGS apply_mutations_on_fly = 1, optimize_functions_to_subcolumns = 0;
 DROP TABLE t_interleaved_mut_lwu;
+
+SELECT '=== 14. Mixed pre/post-ALTER patches on added Map, added Nested Map patch, and LowCardinality prefix ===';
+
+DROP TABLE IF EXISTS t_mixed_added_patches;
+CREATE TABLE t_mixed_added_patches (id UInt64)
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0,
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1;
+
+SYSTEM STOP MERGES t_mixed_added_patches;
+INSERT INTO t_mixed_added_patches VALUES (1), (2), (3);
+ALTER TABLE t_mixed_added_patches ADD COLUMN m Map(String, Int32) DEFAULT map('a', 1);
+UPDATE t_mixed_added_patches SET m = map('a', 10) WHERE id = 1;
+ALTER TABLE t_mixed_added_patches MODIFY COLUMN m Map(String, String) SETTINGS alter_sync = 0;
+UPDATE t_mixed_added_patches SET m = map('a', '20') WHERE id = 2;
+
+SELECT id, m.key_a, m.key_absent FROM t_mixed_added_patches ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id, m['a'], m['absent'] FROM t_mixed_added_patches ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+DROP TABLE t_mixed_added_patches;
+
+DROP TABLE IF EXISTS t_nested_added_patch;
+CREATE TABLE t_nested_added_patch (id UInt64)
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0,
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1;
+
+SYSTEM STOP MERGES t_nested_added_patch;
+INSERT INTO t_nested_added_patch VALUES (1), (2), (3);
+ALTER TABLE t_nested_added_patch ADD COLUMN `n.m` Array(Map(String, Int32)) DEFAULT [map('a', 1)];
+UPDATE t_nested_added_patch SET `n.m` = [map('a', 10)] WHERE id = 1;
+ALTER TABLE t_nested_added_patch MODIFY COLUMN `n.m` Array(Map(String, String)) SETTINGS alter_sync = 0;
+UPDATE t_nested_added_patch SET `n.m` = [map('a', '20')] WHERE id = 2;
+
+SELECT id, n.m.key_a, n.m.key_absent, `n.m` FROM t_nested_added_patch ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id, arrayMap(x -> x['a'], `n.m`), arrayMap(x -> x['absent'], `n.m`), `n.m` FROM t_nested_added_patch ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+DROP TABLE t_nested_added_patch;
+
+DROP TABLE IF EXISTS t_lc_prefix_wide;
+CREATE TABLE t_lc_prefix_wide (id UInt64, m Map(String, String), m_rev Map(String, LowCardinality(String)))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0,
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets';
+
+SYSTEM STOP MERGES t_lc_prefix_wide;
+INSERT INTO t_lc_prefix_wide VALUES (1, {'a': 'x'}, {'a': 'y'}), (2, {}, {});
+ALTER TABLE t_lc_prefix_wide
+    MODIFY COLUMN m Map(String, LowCardinality(String)),
+    MODIFY COLUMN m_rev Map(String, String)
+SETTINGS alter_sync = 0;
+
+SELECT id, m.key_a, m.key_absent, m_rev.key_a, m_rev.key_absent FROM t_lc_prefix_wide ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id, m['a'], m['absent'], m_rev['a'], m_rev['absent'] FROM t_lc_prefix_wide ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+DROP TABLE t_lc_prefix_wide;
+
+DROP TABLE IF EXISTS t_lc_prefix_compact;
+CREATE TABLE t_lc_prefix_compact (id UInt64, m Map(String, String), m_rev Map(String, LowCardinality(String)))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    min_bytes_for_wide_part = 100000000,
+    min_rows_for_wide_part = 100000000,
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets';
+
+SYSTEM STOP MERGES t_lc_prefix_compact;
+INSERT INTO t_lc_prefix_compact VALUES (1, {'a': 'x'}, {'a': 'y'}), (2, {}, {});
+ALTER TABLE t_lc_prefix_compact
+    MODIFY COLUMN m Map(String, LowCardinality(String)),
+    MODIFY COLUMN m_rev Map(String, String)
+SETTINGS alter_sync = 0;
+
+SELECT id, m.key_a, m.key_absent, m_rev.key_a, m_rev.key_absent FROM t_lc_prefix_compact ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id, m['a'], m['absent'], m_rev['a'], m_rev['absent'] FROM t_lc_prefix_compact ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+DROP TABLE t_lc_prefix_compact;

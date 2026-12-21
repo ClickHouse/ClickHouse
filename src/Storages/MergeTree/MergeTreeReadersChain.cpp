@@ -707,12 +707,14 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
     /// Track subcolumns deferred to `evaluateMissingDefaults` so that if their parent column
     /// (e.g. an added `Map` column with a `DEFAULT` expression) is patched in `AfterEvaluatingDefaults`,
     /// those subcolumns are re-extracted from the patched parent.
+    /// Use `getOriginalColumns` (unconverted storage descriptors) so flattened `Nested` columns such as
+    /// `n.m` keep their physical storage name rather than the collected `Nested` parent `n`.
     std::vector<size_t> deferred_subcolumns;
     if (should_evaluate_missing_defaults && !patch_readers.empty())
     {
-        const auto & reader_columns = merge_tree_reader->getColumns();
+        const auto & original_columns = merge_tree_reader->getOriginalColumns();
         size_t idx = 0;
-        for (const auto & col : reader_columns)
+        for (const auto & col : original_columns)
         {
             if (idx < read_columns.size() && !read_columns[idx] && col.isSubcolumn())
                 deferred_subcolumns.push_back(idx);
@@ -737,16 +739,19 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
         if (!patched_after_defaults.empty())
         {
             Block block;
-            const auto & reader_columns = merge_tree_reader->getColumns();
-            auto col_it = reader_columns.begin();
-            for (size_t idx = 0; idx < read_columns.size() && col_it != reader_columns.end(); ++idx, ++col_it)
+            const auto & original_columns = merge_tree_reader->getOriginalColumns();
+            auto col_it = original_columns.begin();
+            for (size_t idx = 0; idx < read_columns.size() && col_it != original_columns.end(); ++idx, ++col_it)
                 if (read_columns[idx])
                     block.insert({read_columns[idx], col_it->type, col_it->name});
 
             for (size_t idx : deferred_subcolumns)
             {
-                const auto & col = *std::next(reader_columns.begin(), idx);
-                if (patched_after_defaults.contains(col.name) || !patched_after_defaults.contains(col.getNameInStorage()))
+                const auto & col = *std::next(original_columns.begin(), idx);
+                /// Always re-extract from the patched parent when it was updated in `AfterEvaluatingDefaults`,
+                /// even if a newer-schema patch also touched `col.name`: older-schema patches update only the
+                /// parent, so the parent holds the complete merged state across all patches.
+                if (!patched_after_defaults.contains(col.getNameInStorage()))
                     continue;
                 if (auto extracted = tryGetSubcolumnFromBlock(block, col.getTypeInStorage(), col))
                     read_columns[idx] = std::move(extracted);

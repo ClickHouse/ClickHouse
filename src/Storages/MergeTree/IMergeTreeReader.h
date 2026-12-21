@@ -93,6 +93,7 @@ public:
     void performRequiredConversions(Columns & res_columns) const;
 
     [[nodiscard]] ALWAYS_INLINE const NamesAndTypesList & getColumns() const { return data_part_info_for_read->isWidePart() ? converted_requested_columns : original_requested_columns; }
+    [[nodiscard]] ALWAYS_INLINE const NamesAndTypesList & getOriginalColumns() const { return original_requested_columns; }
     [[nodiscard]] size_t numColumnsInResult() const { return getColumns().size(); }
 
     /// Returns column names and types as they are stored on disk (may differ from requested types
