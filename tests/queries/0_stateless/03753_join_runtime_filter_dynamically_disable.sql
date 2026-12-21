@@ -24,6 +24,9 @@ SET enable_multiple_prewhere_read_steps=1;
 -- Pinned (randomized in CI): the disable/re-enable thresholds this test asserts on.
 SET join_runtime_bloom_filter_max_ratio_of_set_bits = 0.7, join_runtime_filter_pass_ratio_threshold_for_disabling = 0.7,
     join_runtime_filter_blocks_to_skip_before_reenabling = 30;
+-- Pinned (randomized in CI): without an exact set the join may take over the Bloom filter, and the dropped stream filter
+-- counts its blocks as skipped, which Q7 expects to stay 0.
+SET join_runtime_filter_exact_values_limit = 10000;
 SET join_runtime_filter_min_probe_rows=0;
 SET join_runtime_filter_size_from_hash_table_stats=0;
 SET join_runtime_filter_from_fixed_hash_table=0;

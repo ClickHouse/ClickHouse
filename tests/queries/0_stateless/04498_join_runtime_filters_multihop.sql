@@ -42,6 +42,9 @@ SET query_plan_optimize_join_order_limit = 0;
 -- mh_d2 and mh_d1 feed the build side of the next join, so a filter on them that disables itself for a
 -- while (pass-ratio heuristic) lets unmatched keys into the next filter and mh_fact may lose its pruning.
 SET join_runtime_filter_blocks_to_skip_before_reenabling = 0;
+-- Pin (randomized in CI): without an exact set the join may take over the Bloom filter, and the dropped stream filter
+-- counts its blocks in `RuntimeFilterBlocksSkipped`, which this test expects to stay 0.
+SET join_runtime_filter_exact_values_limit = 10000;
 
 -- 2-hop: the predicate on mh_d2 is transferred mh_d2 -> mh_d1 -> mh_fact and prunes mh_fact by its primary key.
 SELECT count(), sum(f.v)

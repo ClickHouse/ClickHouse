@@ -10,6 +10,8 @@ SET query_plan_join_swap_table = 0;
 SET query_plan_optimize_join_order_algorithm = 'greedy';
 SET query_plan_optimize_join_order_limit = 1;
 SET allow_dynamic_type_in_join_keys = 1;
+-- Pin (randomized in CI): a 1 KiB Bloom filter saturates and is disabled, so the control check sees no rows rejected.
+SET join_runtime_bloom_filter_bytes = 524288;
 
 -- 1. The reported symptom: a correlated scalar subquery over an all-NaN column is decorrelated into a
 -- join, and the runtime filter emptied its probe side, so every scalar came back NULL.
