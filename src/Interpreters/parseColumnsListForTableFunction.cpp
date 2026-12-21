@@ -1,15 +1,27 @@
+#include <AggregateFunctions/IAggregateFunction.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeCustom.h>
 #include <DataTypes/DataTypeObject.h>
+#include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterCreateQuery.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
+#include <Interpreters/misc.h>
+#include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
 
@@ -18,10 +30,11 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool enable_time_time64_type;
-    extern const SettingsBool allow_experimental_nullable_tuple_type;
+    extern const SettingsBool enable_nullable_tuple_type;
     extern const SettingsBool allow_suspicious_fixed_string_types;
     extern const SettingsBool allow_suspicious_low_cardinality_types;
     extern const SettingsBool allow_suspicious_variant_types;
+    extern const SettingsBool allow_suspicious_aggregate_function_version_0;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_query_size;
@@ -30,6 +43,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+extern const int BAD_ARGUMENTS;
 extern const int LOGICAL_ERROR;
 extern const int SUSPICIOUS_TYPE_FOR_LOW_CARDINALITY;
 extern const int ILLEGAL_COLUMN;
@@ -40,10 +54,56 @@ DataTypeValidationSettings::DataTypeValidationSettings(const DB::Settings & sett
     : allow_suspicious_low_cardinality_types(settings[Setting::allow_suspicious_low_cardinality_types])
     , allow_suspicious_fixed_string_types(settings[Setting::allow_suspicious_fixed_string_types])
     , allow_suspicious_variant_types(settings[Setting::allow_suspicious_variant_types])
+    , allow_suspicious_aggregate_function_version_0(settings[Setting::allow_suspicious_aggregate_function_version_0])
     , validate_nested_types(settings[Setting::validate_experimental_and_suspicious_types_inside_nested_types])
     , enable_time_time64_type(settings[Setting::enable_time_time64_type])
-    , allow_experimental_nullable_tuple_type(settings[Setting::allow_experimental_nullable_tuple_type])
+    , enable_nullable_tuple_type(settings[Setting::enable_nullable_tuple_type])
 {
+}
+
+namespace
+{
+
+/// A type name does not keep an explicit state version 0, so it reads back as the function's default version.
+void checkAggregateFunctionStateVersion(const IDataType & type, bool check_arguments)
+{
+    const auto * aggregate_type = typeid_cast<const DataTypeAggregateFunction *>(&type);
+    if (aggregate_type && aggregate_type->getVersionIfExplicit() == 0 && aggregate_type->getFunction()->getDefaultVersion() != 0)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Cannot use state version 0 of aggregate function {} in a type, because the type name does not keep it "
+            "and reads back as the default state version {}. "
+            "Set setting allow_suspicious_aggregate_function_version_0 = 1 in order to allow it",
+            aggregate_type->getFunctionName(),
+            aggregate_type->getFunction()->getDefaultVersion());
+
+    if (!check_arguments)
+        return;
+
+    /// The argument types of `AggregateFunction` and `SimpleAggregateFunction` are not children in the type tree.
+    auto check_types = [](const DataTypes & types)
+    {
+        for (const auto & argument_type : types)
+            forEachInTypeTree(*argument_type, [](const IDataType & nested) { checkAggregateFunctionStateVersion(nested, true); });
+    };
+    if (aggregate_type)
+        check_types(aggregate_type->getArgumentsDataTypes());
+    if (const auto * simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type.getCustomName()))
+        check_types(simple->getArgumentsDataTypes());
+}
+
+ContextPtr getStructureContext(const ContextPtr & context)
+{
+    /// Outside a query, a structure is parsed when a table defined by a table function is loaded or its storage is created,
+    /// and a DDL worker replays a query its initiator has checked.
+    if ((context->hasQueryContext() && !context->isDDLOrOnClusterInternal())
+        || context->getSettingsRef()[Setting::allow_suspicious_aggregate_function_version_0])
+        return context;
+    auto structure_context = Context::createCopy(context);
+    structure_context->setSetting("allow_suspicious_aggregate_function_version_0", 1);
+    return structure_context;
+}
+
 }
 
 
@@ -119,6 +179,9 @@ void validateDataType(const DataTypePtr & type_to_check, const DataTypeValidatio
             }
         }
 
+        if (!settings.allow_suspicious_aggregate_function_version_0)
+            checkAggregateFunctionStateVersion(data_type, settings.validate_nested_types);
+
         if (!settings.enable_time_time64_type)
         {
             if (isTime(data_type))
@@ -139,7 +202,7 @@ void validateDataType(const DataTypePtr & type_to_check, const DataTypeValidatio
             }
         }
 
-        if (!settings.allow_experimental_nullable_tuple_type)
+        if (!settings.enable_nullable_tuple_type)
         {
             if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&data_type))
             {
@@ -155,9 +218,31 @@ void validateDataType(const DataTypePtr & type_to_check, const DataTypeValidatio
         }
     };
 
-    validate_callback(*type_to_check);
     if (settings.validate_nested_types)
-        type_to_check->forEachChild(validate_callback);
+        forEachInTypeTree(*type_to_check, validate_callback);
+    else
+        validate_callback(*type_to_check);
+}
+
+void validateAggregateFunctionTypes(const DataTypePtr & type, const Settings & settings)
+{
+    forEachInTypeTree(*type, [&](const IDataType & data_type)
+    {
+        if (const auto * aggregate_function_type = typeid_cast<const DataTypeAggregateFunction *>(&data_type))
+            aggregate_function_type->getFunction()->checkAllowedBySettings(settings);
+    });
+}
+
+void markContextForStoredDefinition(const ContextMutablePtr & context)
+{
+    context->setCheckAggregateFunctionsAgainstSettings(false);
+}
+
+ContextMutablePtr createContextForStoredDefinition(const ContextPtr & context)
+{
+    auto stored_context = Context::createCopy(context);
+    markContextForStoredDefinition(stored_context);
+    return stored_context;
 }
 
 ColumnsDescription parseColumnsListFromString(const std::string & structure, const ContextPtr & context)
@@ -173,14 +258,21 @@ ColumnsDescription parseColumnsListFromString(const std::string & structure, con
         settings[Setting::max_parser_depth],
         settings[Setting::max_parser_backtracks]);
 
-    auto * columns_list = dynamic_cast<ASTExpressionList *>(columns_list_raw.get());
-    if (!columns_list)
+    if (!dynamic_cast<ASTExpressionList *>(columns_list_raw.get()))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Could not cast AST to ASTExpressionList");
 
-    auto columns = InterpreterCreateQuery::getColumnsDescription(*columns_list, context, LoadingStrictnessLevel::CREATE);
-    auto validation_settings = DataTypeValidationSettings(context->getSettingsRef());
+    auto columns_list = make_intrusive<ASTColumns>();
+    columns_list->set(columns_list->columns, columns_list_raw);
+    auto structure_context = getStructureContext(context);
+    auto columns = InterpreterCreateQuery::getColumnsDescription(*columns_list, structure_context, LoadingStrictnessLevel::CREATE);
+    auto validation_settings = DataTypeValidationSettings(structure_context->getSettingsRef());
     for (const auto & [name, type] : columns.getAll())
+    {
         validateDataType(type, validation_settings);
+        /// Persistent table functions reparse their structure without a query context or as a stored definition, it was validated on creation.
+        if (context->shouldCheckAggregateFunctionsAgainstSettings())
+            validateAggregateFunctionTypes(type, context->getSettingsRef());
+    }
     return columns;
 }
 
@@ -206,8 +298,7 @@ bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescrip
     if (!columns_list_raw)
         return false;
 
-    auto * columns_list = dynamic_cast<ASTExpressionList *>(columns_list_raw.get());
-    if (!columns_list)
+    if (!dynamic_cast<ASTExpressionList *>(columns_list_raw.get()))
     {
         error = fmt::format("Invalid columns declaration list: \"{}\"", structure);
         return false;
@@ -215,10 +306,17 @@ bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescrip
 
     try
     {
-        columns = InterpreterCreateQuery::getColumnsDescription(*columns_list, context, LoadingStrictnessLevel::CREATE);
-        auto validation_settings = DataTypeValidationSettings(context->getSettingsRef());
+        auto columns_list = make_intrusive<ASTColumns>();
+        columns_list->set(columns_list->columns, columns_list_raw);
+        auto structure_context = getStructureContext(context);
+        columns = InterpreterCreateQuery::getColumnsDescription(*columns_list, structure_context, LoadingStrictnessLevel::CREATE);
+        auto validation_settings = DataTypeValidationSettings(structure_context->getSettingsRef());
         for (const auto & [name, type] : columns.getAll())
+        {
             validateDataType(type, validation_settings);
+            if (context->shouldCheckAggregateFunctionsAgainstSettings())
+                validateAggregateFunctionTypes(type, context->getSettingsRef());
+        }
         return true;
     }
     catch (...)
@@ -226,6 +324,120 @@ bool tryParseColumnsListFromString(const std::string & structure, ColumnsDescrip
         error = getCurrentExceptionMessage(false);
         return false;
     }
+}
+
+namespace
+{
+
+void replaceObjectIdentifiersWithLiterals(ASTPtr & ast, const ColumnsDescription & columns)
+{
+    auto replace_if_not_column = [&](ASTPtr & argument)
+    {
+        if (const auto * identifier = argument->as<ASTIdentifier>();
+            identifier && !columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, identifier->name()))
+            argument = make_intrusive<ASTLiteral>(identifier->name());
+    };
+
+    if (auto * function = ast->as<ASTFunction>(); function && function->arguments)
+    {
+        auto & arguments = function->arguments->children;
+        if (!arguments.empty() && (functionIsDictGet(function->name) || functionIsJoinGet(function->name)))
+            replace_if_not_column(arguments[0]);
+        else if (arguments.size() == 2 && functionIsInOrGlobalInOperator(function->name))
+            replace_if_not_column(arguments[1]);
+    }
+    for (auto & child : ast->children)
+        replaceObjectIdentifiersWithLiterals(child, columns);
+}
+
+}
+
+NameSet getStorageColumnsReadByDefault(const ColumnsDescription & columns, const ColumnDescription & column)
+{
+    RequiredSourceColumnsVisitor::Data data;
+    auto expression = column.default_desc.expression->clone();
+    replaceObjectIdentifiersWithLiterals(expression, columns);
+    RequiredSourceColumnsVisitor(data).visit(expression);
+    NameSet storage_reads;
+    for (const auto & read : data.requiredColumns())
+    {
+        auto read_column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, read);
+        storage_reads.insert(read_column ? read_column->getNameInStorage() : read);
+    }
+    return storage_reads;
+}
+
+void removeMisboundDefaultsFromStructureHint(
+    ColumnsDescription & structure_hint, const NameToNameSetMap & insertion_columns_by_hint_column, const ColumnsDescription & insertion_columns)
+{
+    std::unordered_map<String, NameSet> reads;
+    for (const auto & column : structure_hint)
+        if (column.default_desc.expression)
+            reads.emplace(column.name, getStorageColumnsReadByDefault(structure_hint, column));
+
+    NameSet removed;
+    for (const auto & [name, required] : reads)
+    {
+        if (std::ranges::any_of(required, [&](const String & read)
+            {
+                auto it = insertion_columns_by_hint_column.find(read);
+                return it != insertion_columns_by_hint_column.end() && !it->second.contains(read)
+                    && insertion_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, read);
+            }))
+            removed.insert(name);
+    }
+
+    for (const auto & name : removed)
+        structure_hint.modify(name, [](ColumnDescription & column) { column.default_desc = {}; });
+}
+
+String getStructureToSend(const ColumnsDescription & columns, const ColumnsDescription * insertion_columns)
+{
+    const auto names = columns.getAll().getNameSet();
+    std::unordered_map<String, NameSet> reads;
+    for (const auto & column : columns)
+    {
+        if (column.default_desc.kind != ColumnDefaultKind::Default || !column.default_desc.expression
+            || column.default_desc.expression->hasSecretParts())
+            continue;
+        reads.emplace(column.name, getStorageColumnsReadByDefault(columns, column));
+    }
+
+    /// The least fixed point, so cycles and self-reads are never sent.
+    NameSet sent;
+    for (bool changed = true; changed;)
+    {
+        changed = false;
+        for (const auto & [name, required] : reads)
+        {
+            if (!sent.contains(name) && std::ranges::all_of(required, [&](const String & read)
+                    {
+                        if (names.contains(read))
+                            return !columns.hasDefault(read) || sent.contains(read);
+                        /// Not a column of the table the `DEFAULT`s come from either: the nodes resolve the name the same way as
+                        /// this server, as a function, dictionary, table or set.
+                        return !insertion_columns || !insertion_columns->hasColumnOrSubcolumn(GetColumnsOptions::All, read);
+                    }))
+                changed |= sent.insert(name).second;
+        }
+    }
+
+    WriteBufferFromOwnString buf;
+    bool first = true;
+    for (const auto & column : columns)
+    {
+        if (!std::exchange(first, false))
+            writeCString(", ", buf);
+        writeBackQuotedString(column.name, buf);
+        writeChar(' ', buf);
+        writeString(column.type->getName(), buf);
+        if (sent.contains(column.name))
+        {
+            writeCString(" DEFAULT ", buf);
+            writeString(column.default_desc.expression->formatWithSecretsOneLine(), buf);
+        }
+    }
+    return buf.str();
 }
 
 }

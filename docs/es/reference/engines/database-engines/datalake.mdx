@@ -13,9 +13,7 @@ y consultar datos en formatos de tabla abiertos sin necesidad de duplicarlos.
 Esto transforma a ClickHouse en un potente motor de consultas que se integra perfectamente con
 la infraestructura existente de su lago de datos.
 
-<div id="supported-catalogs">
-  ## Catálogos compatibles
-</div>
+## Catálogos compatibles {#supported-catalogs}
 
 El motor `DataLakeCatalog` es compatible con los siguientes catálogos de datos:
 
@@ -24,21 +22,16 @@ El motor `DataLakeCatalog` es compatible con los siguientes catálogos de datos:
 * **Hive Metastore** - Catálogo tradicional del ecosistema Hadoop
 * **Catálogos REST** - Cualquier catálogo compatible con la especificación REST de Iceberg
 
-<div id="creating-a-database">
-  ## Crear una base de datos
-</div>
+## Creación de una base de datos {#creating-a-database}
 
-Deberá habilitar la configuración correspondiente que se indica a continuación para usar el motor `DataLakeCatalog`:
+Los catálogos de Iceberg, Unity y Glue están habilitados de forma predeterminada. Los catálogos de Hive Metastore y REST de Paimon son experimentales:
 
 ```sql
-SET allow_experimental_database_iceberg = 1;
-SET allow_experimental_database_unity_catalog = 1;
-SET allow_experimental_database_glue_catalog = 1;
-SET allow_experimental_database_hms_catalog = 1;
-SET allow_experimental_database_paimon_rest_catalog = 1;
+SET enable_database_hms_catalog = 1;
+SET enable_database_paimon_rest_catalog = 1;
 ```
 
-Las bases de datos con el motor `DataLakeCatalog` pueden crearse con la siguiente sintaxis:
+Las bases de datos con el motor `DataLakeCatalog` se pueden crear con la siguiente sintaxis:
 
 ```sql
 CREATE DATABASE database_name
@@ -48,35 +41,158 @@ catalog_type,
 [...]
 ```
 
-Se admiten los siguientes ajustes:
+Se admiten los siguientes parámetros de configuración:
 
-| Configuración           | Descripción                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `catalog_type`          | Tipo de catálogo: `glue`, `unity` (Delta), `rest` (Iceberg), `hive`, `onelake` (Iceberg), `delta_sharing` (Iceberg, espacios de nombres planos)                                                                                                                                                                                                                                                                                     |
-| `warehouse`             | Nombre del almacén/base de datos que se usará en el catálogo.                                                                                                                                                                                                                                                                                                                                                                       |
-| `catalog_credential`    | Credencial de autenticación para el catálogo (p. ej., API key o token)                                                                                                                                                                                                                                                                                                                                                              |
-| `auth_header`           | HTTP header personalizado para la autenticación con el servicio de catálogo                                                                                                                                                                                                                                                                                                                                                         |
-| `auth_scope`            | Scope de OAuth2 para la autenticación (si se usa OAuth)                                                                                                                                                                                                                                                                                                                                                                             |
-| `storage_endpoint`      | URL del endpoint del almacenamiento subyacente                                                                                                                                                                                                                                                                                                                                                                                      |
-| `oauth_server_uri`      | URI del servidor de autorización de OAuth2 para la autenticación                                                                                                                                                                                                                                                                                                                                                                    |
-| `vended_credentials`    | Valor booleano que indica si se deben usar las credenciales proporcionadas por el catálogo (admite AWS S3 y Azure ADLS Gen2)                                                                                                                                                                                                                                                                                                        |
-| `aws_access_key_id`     | ID de la clave de acceso de AWS para acceder a S3/Glue (si no se usan credenciales proporcionadas)                                                                                                                                                                                                                                                                                                                                  |
-| `aws_secret_access_key` | Clave de acceso secreta de AWS para acceder a S3/Glue (si no se usan credenciales proporcionadas)                                                                                                                                                                                                                                                                                                                                   |
-| `region`                | Región de AWS para el servicio (p. ej., `us-east-1`)                                                                                                                                                                                                                                                                                                                                                                                |
-| `dlf_access_key_id`     | ID de la clave de acceso para acceder a DLF                                                                                                                                                                                                                                                                                                                                                                                         |
-| `dlf_access_key_secret` | Clave de acceso secreta para acceder a DLF                                                                                                                                                                                                                                                                                                                                                                                          |
-| `force_add_bucket`      | Al construir las URL del almacenamiento de objetos a partir de la ubicación de la tabla proporcionada por el catálogo y `storage_endpoint`, anteponga el nombre del bucket/contenedor aunque el endpoint ya lo contenga. Valor predeterminado: `false`. Establézcalo en `true` para los catálogos que devuelven rutas sin el bucket y requieren que se agregue durante el paso de construcción de la URL (rutas de estilo Polaris). |
+| Parámetro de configuración           | Descripción                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `catalog_type`          | Tipo de catálogo: `glue`, `unity` (Delta, o Delta e Iceberg con `use_unity_catalog_v2`), `rest` (Iceberg), `hive`, `onelake` (Iceberg), `delta_sharing` (Iceberg, espacios de nombres planos), `horizon` (Snowflake Horizon Iceberg REST)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `warehouse`             | Nombre del almacén/base de datos que se usará en el catálogo.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `catalog_credential`    | Credencial de autenticación para el catálogo (p. ej., API key o token)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `use_unity_catalog_v2`  | Para `catalog_type = 'unity'`: se usa la nueva implementación, compatible tanto con tablas Delta Lake como con tablas Iceberg. Valor predeterminado: `true`. Establézcalo en `CREATE` o cámbielo en una base de datos existente con `ALTER DATABASE ... MODIFY SETTING`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `auth_header`           | HTTP header personalizado para la autenticación con el servicio de catálogo                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `auth_scope`            | Scope de OAuth2 para la autenticación (si se usa OAuth)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `storage_endpoint`      | URL del endpoint del almacenamiento subyacente                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `oauth_server_uri`      | URI del servidor de autorización de OAuth2 para la autenticación                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `vended_credentials`    | Valor booleano que indica si se deben usar las credenciales proporcionadas por el catálogo (admite AWS S3 y Azure ADLS Gen2)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `aws_access_key_id`     | ID de la clave de acceso de AWS para acceder a S3/Glue (si no se usan credenciales proporcionadas)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `aws_secret_access_key` | Clave de acceso secreta de AWS para acceder a S3/Glue (si no se usan credenciales proporcionadas)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `aws_role_arn`          | ARN del rol de IAM que se debe asumir para el acceso a AWS/Glue. Cuando se establece, ClickHouse usa AWS STS `AssumeRole` con las credenciales base de `aws_access_key_id` y `aws_secret_access_key` cuando se proporcionan ambas, o con la cadena de credenciales predeterminada de AWS de lo contrario (el rol debe confiar en la identidad con la que se ejecuta el servidor).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `aws_role_session_name` | Nombre de la sesión usado para la llamada AWS STS `AssumeRole`. Opcional; el valor predeterminado es `ClickHouseSession`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `aws_external_id`       | ID externo que se pasa a AWS STS `AssumeRole`, coincidiendo con la condición `sts:ExternalId` de la política de confianza del rol. Úselo cuando el rol pertenezca a un tercero, como ClickHouse Cloud.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `region`                | Región de AWS para el servicio (p. ej., `us-east-1`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `dlf_access_key_id`     | ID de la clave de acceso para acceder a DLF                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `dlf_access_key_secret` | Clave de acceso secreta para acceder a DLF                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `force_add_bucket`      | Al construir las URL del almacenamiento de objetos a partir de la ubicación de la tabla proporcionada por el catálogo y `storage_endpoint`, anteponga el nombre del bucket/contenedor aunque el endpoint ya lo contenga. Valor predeterminado: `false`. Establézcallo en `true` para los catálogos que devuelven rutas sin el bucket y requieren que se agregue durante el paso de construcción de la URL (rutas de estilo Polaris).                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `snapshot_loading_mode` | Para catálogos basados en Iceberg REST: el parámetro de consulta `snapshots` de la solicitud de carga de tabla. `all` carga todas las instantáneas de la tabla; `refs` carga solo las instantáneas referenciadas por ramas y etiquetas. `auto` (el valor predeterminado) usa el `snapshot-loading-mode` que el catálogo anuncia en su configuración, o `all` si no anuncia ninguno. Si los `overrides` del catálogo incluyen un `snapshot-loading-mode`, este se usa aunque se haya establecido este parámetro de configuración. ClickHouse lee las instantáneas del archivo de metadatos de la tabla, por lo que `refs` solo reduce el tamaño de la respuesta del catálogo, algo relevante en tablas con un historial de instantáneas extenso. Requiere compatibilidad por parte del catálogo: algunos catálogos rechazan `refs` en tablas con archivos de estadísticas u omiten `metadata-location` en la respuesta. |
 
-<div id="examples">
-  ## Ejemplos
-</div>
+## Parámetros de configuración de la tabla {#table-settings}
+
+El catálogo no almacena los parámetros de configuración de ClickHouse, por lo que no se pueden establecer para una sola tabla, salvo `iceberg_format_version` en `CREATE TABLE`.
+En cambio, algunos parámetros de configuración del [motor de tablas Iceberg](/es/engines/table-engines/integrations/iceberg) pueden establecerse para la base de datos,
+de modo que se aplican a todas sus tablas Iceberg. `ALTER DATABASE ... MODIFY SETTING` los modifica para cualquier tipo de catálogo:
+
+| Parámetro de configuración                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Descripción                                                                                                                                                                                                                                                           |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `iceberg_timezone_for_timestamptz`                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | La zona horaria del tipo `DateTime64` al que se asignan las columnas Iceberg `timestamptz` y `timestamptz_ns` de las tablas de la base de datos. Valor predeterminado: `UTC`.                                                                                         |
+| `iceberg_format_version`                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | La versión del formato de las tablas nuevas, salvo que `CREATE TABLE` la establezca. Valor predeterminado: `2`.                                                                                                                                                       |
+| `allow_experimental_iceberg_compaction`, `enable_cleanup_old_data_files_compaction`, `iceberg_compaction_lock_lease_seconds`, `iceberg_compaction_delay_bias`, `iceberg_compaction_data_cleanup`, `iceberg_read_with_snapshot_lease`, `iceberg_snapshot_lease_seconds`, `iceberg_outdated_snapshot_lifetime_seconds`, `iceberg_max_number_datafiles_to_compact`, `iceberg_data_file_size_lower_threshold_compaction`, `iceberg_compaction_max_bytes_to_merge`, `iceberg_compaction_max_rows_to_merge` | Controlan la compactación en segundo plano de las tablas y la limpieza posterior, igual que en una tabla Iceberg. Al modificarlos, se detiene la compactación en segundo plano de las tablas, y la siguiente consulta a una tabla la reinicia con los nuevos valores. |
+
+Los demás parámetros de configuración de los motores de tablas Iceberg y Paimon no pueden establecerse para la base de datos, salvo `disk` y los parámetros de configuración de
+formato, ya que indican dónde se encuentra el archivo de metadatos de una tabla (algo que ya indica el catálogo), configuran un catálogo de la propia
+tabla o solo tienen sentido para una tabla concreta, como `paimon_keeper_path`.
+
+## Referenciar tablas en espacios de nombres {#referencing-tables-in-namespaces}
+
+<Note>
+  La resolución de nombres que tiene en cuenta los espacios de nombres es una funcionalidad experimental, deshabilitada de forma predeterminada. Actívela
+  con `SET enable_table_namespaces = 1`. Una ruta con puntos como
+  `catalog_name.namespace.table` es una forma abreviada de la forma entre comillas
+  `` catalog_name.`namespace.table` `` y requiere el parámetro de configuración en cualquier consulta que lea de ella; sin dicho
+  parámetro, la consulta se rechaza y hay que usar la forma entre comillas. Las sentencias que indican su tabla de destino
+  (`INSERT`, `CREATE`, `DROP`, `ALTER`, `DESCRIBE` y similares) aceptan la ruta independientemente del
+  parámetro de configuración. Una definición almacenada, como la consulta de una vista o de una vista materializada, se comprueba igual que una
+  consulta cada vez que se analiza, empezando por la sentencia `CREATE`; consulte más abajo.
+</Note>
+
+Los catálogos de lagos de datos organizan las tablas en espacios de nombres, que pueden anidarse en
+varios niveles. Por lo tanto, el nombre completo de una tabla dentro del catálogo es
+`namespace.table` (o `namespace1.namespace2.table` en el caso de un espacio de nombres anidado),
+y siempre se puede hacer referencia a ella escribiendo ese nombre entre comillas como un único identificador:
+
+```sql
+SELECT * FROM catalog_name.`namespace.table`;
+```
+
+También puede escribir cada parte por separado con puntos:
+
+* `db.ns.table` (tres o más partes) en una expresión de tabla requiere `enable_table_namespaces`
+  y se interpreta como la ruta de tabla `ns.table` dentro de la base de datos `db`; a continuación
+  se le aplica la misma regla de dos partes que a `a.b` (véase más abajo), con `a` = `db`.
+* Con `enable_table_namespaces` activado, un nombre de dos partes `a.b` en una
+  expresión de tabla se resuelve como la tabla `b` de la base de datos `a`, y también como la tabla
+  `a.b` de la base de datos actual si esa base de datos admite espacios de nombres de tablas
+  (un catálogo de lago de datos) y `a` no es `system`. Para referenciar un espacio de nombres del catálogo llamado
+  `system`, use `` `system.t` `` o `catalog_name.system.t`.
+  La base de datos `a` debe existir; si solo existe una de las dos tablas, se usa esa;
+  si existen ambas y el usuario tiene acceso a las dos, la consulta falla con
+  `AMBIGUOUS_IDENTIFIER`, y si el usuario solo tiene acceso a una, se usa esa. Las demás
+  sentencias (`EXISTS`, `DESCRIBE`, `INSERT`, `SHOW CREATE TABLE`, DDL)
+  siempre interpretan `a.b` como la tabla `b` de la base de datos `a`.
+* El SQL almacenado en definiciones (cuerpos de vistas y vistas materializadas, condiciones de políticas de filas,
+  mutaciones, expresiones de columna `DEFAULT` / `MATERIALIZED` / `ALIAS`,
+  consultas de origen de diccionarios `ClickHouse` ejecutadas en el mismo
+  servidor, cuerpos de funciones SQL, consultas de entrada de una tabla `Executable` o
+  `ExecutablePool`, el argumento de consulta de la función de tabla cuando se lee una tabla
+  creada con `CREATE TABLE ... AS f(...)`) siempre interpreta `a.b` como
+  la tabla `b` de la base de datos `a`; el argumento de consulta de las funciones de tabla `view`,
+  `viewIfPermitted`, `eval`, `obfuscate`, `explain` y `executable` que invoque dicho
+  SQL mantiene la regla de dos partes. En una definición almacenada, referencie una tabla del catálogo como
+  ``catalog_name.`ns.t` ``. La forma de ruta `catalog_name.ns.t` requiere
+  `enable_table_namespaces` cada vez que se analiza la definición, con los ajustes vigentes
+  en ese momento: los del usuario que crea la vista, la lee o inserta en la tabla de origen
+  de una vista materializada. El `TTL` de la tabla se analiza con los ajustes del servidor, y una vista materializada
+  actualizable no se actualiza con los ajustes de la sesión que la creó, por lo que en esos casos no se aplica un parámetro de configuración
+  de sesión. Para que una definición no dependa de estos ajustes, use el nombre
+  entre comillas o añada `SETTINGS enable_table_namespaces = 1` a la consulta que contiene; la cláusula
+  se ignora para los usuarios con `readonly = 1`, mientras que el nombre entre comillas funciona para todos. Las definiciones se
+  escriben en disco con el nombre entre comillas, de modo que, tras un reinicio o un `ATTACH`, una ruta en una de sus expresiones de tabla
+  ya no necesita el parámetro de configuración, mientras que una ruta usada como operando derecho de `IN`
+  (`x IN catalog_name.ns.t`) o como calificador de columna (`catalog_name.ns.t.x`) se almacena tal como se escribió
+  y sigue necesitándolo. Una `QUERY` de diccionario se conserva como texto, se ejecuta en el contexto propio del diccionario y requiere el
+  parámetro de configuración en la cláusula `SETTINGS` de la propia consulta. En cuerpos de vistas y expresiones de columna, `` `ns.t` ``
+  también funciona si el catálogo es la base de datos actual en el momento de la creación: en ese caso se califica
+  y se almacena como ``catalog_name.`ns.t` ``.
+
+```sql
+-- Equivalent to catalog_name.`namespace.table`
+SELECT * FROM catalog_name.namespace.table;
+
+-- Equivalent to catalog_name.`namespace1.namespace2.table`
+SELECT * FROM catalog_name.namespace1.namespace2.table;
+```
+
+La forma de ruta se acepta en todas las sentencias que analizan un nombre de tabla con la
+gramática común de nombres de tabla: `SELECT`, `INSERT`, `CREATE TABLE`, `DROP TABLE`,
+`ALTER TABLE`, `RENAME TABLE`, `OPTIMIZE TABLE`, `CHECK TABLE`, comandos `SYSTEM`,
+`EXISTS TABLE`, `DESCRIBE`, `SHOW CREATE TABLE`, `SHOW COLUMNS` y `SHOW INDEXES`.
+No se acepta en las listas de tablas de `BACKUP` / `RESTORE`, en las sentencias de access-control
+(`GRANT`, políticas de filas y de enmascaramiento) ni como argumento de tabla de la función de tabla
+`remote`; en esos casos, utilice la forma entre comillas. Con el parámetro de configuración habilitado, un calificador de columna puede
+escribir la ruta de la tabla del mismo modo: `SELECT namespace.table.column FROM catalog_name.namespace.table`.
+
+Un componente entre comillas invertidas que contiene un punto representa la misma ruta que las
+partes por separado, exactamente igual que con los nombres de columnas: ``catalog_name.`a.b`.table``,
+`catalog_name.a.b.table` y `` catalog_name.`a.b.table` `` hacen referencia a la misma
+tabla. Los objetos del catálogo cuyos nombres nativos contienen puntos literales no se pueden distinguir
+de las rutas anidadas, ya que los propios catálogos representan los espacios de nombres anidados
+con puntos.
+
+## Ejemplos {#examples}
 
 Consulte las secciones siguientes para ver ejemplos de uso del motor `DataLakeCatalog`:
 
 * [Unity Catalog](/es/guides/use-cases/data-warehousing/unity-catalog)
+* Unity Catalog con tablas Delta Lake e Iceberg
+  Con `use_unity_catalog_v2 = 1`, el catálogo `unity` admite tanto tablas Delta Lake como tablas Iceberg
+  y detecta el formato de cada tabla.
+
+```sql
+CREATE DATABASE database_name
+ENGINE = DataLakeCatalog('https://<workspace>.cloud.databricks.com/api/2.1/unity-catalog')
+SETTINGS
+    catalog_type = 'unity',
+    use_unity_catalog_v2 = 1,
+    warehouse = 'my_catalog',
+    catalog_credential = '<client_id>:<client_secret>';
+SHOW TABLES FROM database_name;
+SELECT count() FROM database_name.`schema_name.table_name`;
+```
+
+`catalog_credential` acepta una entidad de servicio de OAuth en el formato `<client_id>:<client_secret>`,
+un token de acceso personal (`dapi...`) o un token de OAuth obtenido previamente.
+
 * [Glue Catalog](/es/guides/use-cases/data-warehousing/glue-catalog)
 * OneLake Catalog
-  Puede usarse habilitando `allow_experimental_database_iceberg` o `allow_database_iceberg`.
 
 ```sql
 CREATE DATABASE database_name

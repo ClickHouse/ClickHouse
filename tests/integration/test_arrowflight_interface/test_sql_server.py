@@ -1,11 +1,13 @@
 # coding: utf-8
 
+import base64
 import os
 import pytest
 import pyarrow as pa
 import pyarrow.flight as flight
 import random
 import string
+from google.protobuf import any_pb2
 from .flight_sql_client import (
     FlightSQLClient,
     flight_descriptor,
@@ -16,6 +18,7 @@ from .flight_sql_client import (
     SetSessionOptionsResult,
     CommandStatementQuery,
     CommandStatementIngest,
+    CommandGetSqlInfo,
 )
 
 
@@ -30,18 +33,19 @@ node = cluster.add_instance(
     "node",
     main_configs=[
         "configs/flight_port.xml",
+        "configs/display_secrets.xml",
     ],
 )
 
 session_id = ''.join(random.choices(string.ascii_letters + string.digits, k=16))
 
-def get_client():
+def get_client(session_id_override=None):
     return FlightSQLClient(
         host=node.ip_address,
         port=8888,
         insecure=True,
         disable_server_verification=True,
-        metadata={'x-clickhouse-session-id': session_id},
+        metadata={'x-clickhouse-session-id': session_id_override or session_id},
         features={'metadata-reflection': 'true'}, # makes the client emit metadata retrieval commands upon connection
     )
 
@@ -361,6 +365,91 @@ def test_get_session_options():
     assert result.session_options["max_threads"].string_value != ""
 
 
+def test_close_session_without_named_session():
+    """CloseSession succeeds as a no-op when no named session is used."""
+    client = flight.FlightClient(f"grpc://{node.ip_address}:8888")
+    token = client.authenticate_basic_token(b"default", b"")
+    options = flight.FlightCallOptions(headers=[token])
+    results = list(client.do_action(flight.Action("CloseSession", b""), options))
+    assert len(results) == 1
+    # CloseSessionResult{status=CLOSED} serializes as field 1 varint 1.
+    assert results[0].body.to_pybytes() == b"\x08\x01"
+
+
+def test_close_session_closes_named_session():
+    """CloseSession tears down named-session state, not only prepared statements."""
+    close_session_id = "close_session_" + "".join(random.choices(string.ascii_letters, k=8))
+    client = FlightSQLClient(
+        host=node.ip_address,
+        port=8888,
+        insecure=True,
+        disable_server_verification=True,
+        metadata={"x-clickhouse-session-id": close_session_id},
+        features={"metadata-reflection": "true"},
+    )
+    default_threads = _query_setting(client, "max_threads")
+    new_threads = "7" if default_threads != "7" else "5"
+    result = client.set_session_options({"max_threads": new_threads})
+    assert len(result.errors) == 0
+    assert _query_setting(client, "max_threads") == new_threads
+    client.execute_update(
+        "CREATE TEMPORARY TABLE close_session_tmp (id UInt8) ENGINE = Memory"
+    )
+    stmt = client.prepare("SELECT 1")
+    assert client.close_session() == b"\x08\x01"
+    with pytest.raises(pa.lib.ArrowKeyError, match="Prepared statement handle not found"):
+        client.execute(stmt)
+
+    # The same session id must start a fresh named session (settings and temp tables gone).
+    client2 = FlightSQLClient(
+        host=node.ip_address,
+        port=8888,
+        insecure=True,
+        disable_server_verification=True,
+        metadata={"x-clickhouse-session-id": close_session_id},
+        features={"metadata-reflection": "true"},
+    )
+    assert _query_setting(client2, "max_threads") == default_threads
+    flight_info = client2.execute(
+        "SELECT count() FROM system.tables WHERE name = 'close_session_tmp' AND is_temporary"
+    )
+    reader = client2.do_get(flight_info.endpoints[0].ticket)
+    assert reader.read_all().column(0)[0].as_py() == 0
+
+
+def test_close_session_not_closable_when_disabled():
+    """CloseSession returns NOT_CLOSEABLE when enable_arrow_close_session is false."""
+    config_path = "/etc/clickhouse-server/config.d/disable_arrow_close_session.xml"
+    node.replace_config(
+        config_path,
+        "<clickhouse><enable_arrow_close_session>false</enable_arrow_close_session></clickhouse>",
+    )
+    try:
+        node.query("SYSTEM RELOAD CONFIG")
+        close_session_id = "close_session_disabled_" + "".join(
+            random.choices(string.ascii_letters, k=8)
+        )
+        client = FlightSQLClient(
+            host=node.ip_address,
+            port=8888,
+            insecure=True,
+            disable_server_verification=True,
+            metadata={"x-clickhouse-session-id": close_session_id},
+            features={"metadata-reflection": "true"},
+        )
+        default_threads = _query_setting(client, "max_threads")
+        new_threads = "7" if default_threads != "7" else "5"
+        result = client.set_session_options({"max_threads": new_threads})
+        assert len(result.errors) == 0
+        # CloseSessionResult{status=NOT_CLOSEABLE} serializes as field 1 varint 3.
+        # Varint 2 is CLOSING.
+        assert client.close_session() == b"\x08\x03"
+        assert _query_setting(client, "max_threads") == new_threads
+    finally:
+        node.exec_in_container(["rm", "-f", config_path])
+        node.query("SYSTEM RELOAD CONFIG")
+
+
 def _query_setting(client, name):
     """Read the current value of a setting via SQL query."""
     flight_info = client.execute(f"SELECT value FROM system.settings WHERE name = '{name}'")
@@ -400,6 +489,21 @@ def test_set_session_options_persistence():
 
     # Verify the setting was restored to the original default
     assert _query_setting(client, "max_threads") == default_value
+
+
+def test_reset_session_option_respects_settings_constraints():
+    constraint_session_id = 'settings_constraints_' + ''.join(
+        random.choices(string.ascii_letters + string.digits, k=16)
+    )
+    client = get_client(constraint_session_id)
+
+    result = client.set_session_options({"readonly": "2"})
+    assert len(result.errors) == 0
+
+    result = client.set_session_options({"readonly": None})
+    assert "readonly" in result.errors
+
+    assert _query_setting(client, "readonly") == "2"
 
 
 def test_cancel_flight_info():
@@ -684,6 +788,63 @@ def test_different_sessions_are_independent():
     assert table.column(0)[0].as_py() != "3"
 
 
+def test_session_execute_as():
+    """After `EXECUTE AS` in a session, the following queries of that session run as the target user."""
+    node.query("CREATE USER OR REPLACE ea_gw IDENTIFIED BY 'qwe123'")
+    node.query("CREATE USER OR REPLACE ea_t")
+    node.query("GRANT IMPERSONATE ON ea_t TO ea_gw")
+    try:
+        clients = [
+            FlightSQLClient(
+                host=node.ip_address, port=8888, insecure=True,
+                disable_server_verification=True, username="ea_gw", password="qwe123",
+                metadata={'x-clickhouse-session-id': ''.join(random.choices(string.ascii_letters, k=16))},
+            )
+            for _ in range(2)
+        ]
+        clients[0].execute_update("EXECUTE AS ea_t")
+        users = []
+        for client in clients:
+            flight_info = client.execute("SELECT currentUser()")
+            users.append(client.do_get(flight_info.endpoints[0].ticket).read_all().column(0)[0].as_py())
+        # The second session has no `EXECUTE AS`.
+        assert users == ["ea_t", "ea_gw"]
+        # Cancelling finds the query of the session, which runs as the target user.
+        poll_result = clients[0].poll_flight_info(
+            flight.FlightDescriptor.for_command(b"SELECT sleepEachRow(0.5) FROM numbers(100)")
+        )
+        assert clients[0].cancel_flight_info(poll_result.info_bytes).status == CancelStatus.Value("CANCEL_STATUS_CANCELLED")
+    finally:
+        node.query("DROP USER IF EXISTS ea_gw, ea_t")
+
+
+def test_cancel_flight_info_after_user_rename():
+    """The query to cancel is found by the user ID: a renamed user can cancel its query, another user created later with the old name cannot."""
+    node.query("DROP USER IF EXISTS cfi_old, cfi_new")
+    node.query("CREATE USER cfi_old IDENTIFIED BY 'qwe123'")
+
+    def new_client(user, password):
+        return FlightSQLClient(
+            host=node.ip_address, port=8888, insecure=True,
+            disable_server_verification=True, username=user, password=password,
+            metadata={'x-clickhouse-session-id': ''.join(random.choices(string.ascii_letters, k=16))},
+        )
+
+    try:
+        owner = new_client("cfi_old", "qwe123")
+        poll_result = owner.poll_flight_info(
+            flight.FlightDescriptor.for_command(b"SELECT sleepEachRow(0.5) FROM numbers(100)")
+        )
+        node.query("ALTER USER cfi_old RENAME TO cfi_new")
+        node.query("CREATE USER cfi_old IDENTIFIED BY 'qwe456'")
+        # The other user with the old name may not cancel the query.
+        assert new_client("cfi_old", "qwe456").cancel_flight_info(poll_result.info_bytes).status == CancelStatus.Value("CANCEL_STATUS_NOT_CANCELLABLE")
+        # The renamed user may.
+        assert new_client("cfi_new", "qwe123").cancel_flight_info(poll_result.info_bytes).status == CancelStatus.Value("CANCEL_STATUS_CANCELLED")
+    finally:
+        node.query("DROP USER IF EXISTS cfi_old, cfi_new")
+
+
 #
 # Bearer Token Authentication
 #
@@ -701,6 +862,68 @@ def test_bearer_token_reuse():
     reader = client.do_get(ticket, options)
     table = reader.read_all()
     assert table.column(0)[0].as_py() == 1
+
+
+def test_basic_auth_without_padding():
+    """Some clients (e.g. the Go Flight client used by the ADBC Flight SQL driver)
+    send the Base64-encoded Basic credentials without the '=' padding."""
+    client = flight.FlightClient(f"grpc://{node.ip_address}:8888")
+
+    credentials = base64.b64encode(b"default:").decode().rstrip("=")
+    options = flight.FlightCallOptions(
+        headers=[(b"authorization", f"Basic {credentials}".encode())]
+    )
+
+    reader = client.do_get(flight.Ticket(b"SELECT 1"), options)
+    table = reader.read_all()
+    assert table.column(0)[0].as_py() == 1
+
+
+def test_basic_auth_malformed_base64():
+    """A malformed 'authorization' header must produce a clean authentication error,
+    not a generic 'Unexpected error in RPC handling' from an exception escaping into gRPC."""
+    client = flight.FlightClient(f"grpc://{node.ip_address}:8888")
+
+    options = flight.FlightCallOptions(
+        headers=[(b"authorization", b"Basic !!!not-base64!!!")]
+    )
+
+    with pytest.raises(
+        flight.FlightUnauthenticatedError,
+        match="Cannot decode the Base64-encoded credentials",
+    ):
+        client.do_get(flight.Ticket(b"SELECT 1"), options)
+
+
+def test_basic_auth_without_credentials_separator():
+    """Basic credentials without a username/password separator must not authenticate."""
+    client = flight.FlightClient(f"grpc://{node.ip_address}:8888")
+
+    credentials = base64.b64encode(b"default").decode().rstrip("=")
+    options = flight.FlightCallOptions(
+        headers=[(b"authorization", f"Basic {credentials}".encode())]
+    )
+
+    with pytest.raises(
+        flight.FlightUnauthenticatedError,
+        match="Malformed credentials in the 'authorization' header",
+    ):
+        client.do_get(flight.Ticket(b"SELECT 1"), options)
+
+
+def test_unsupported_authorization_header():
+    """An unsupported 'authorization' header must not fall through to default authentication."""
+    client = flight.FlightClient(f"grpc://{node.ip_address}:8888")
+
+    options = flight.FlightCallOptions(
+        headers=[(b"authorization", b"Digest credentials")]
+    )
+
+    with pytest.raises(
+        flight.FlightUnauthenticatedError,
+        match="Unsupported 'authorization' header",
+    ):
+        client.do_get(flight.Ticket(b"SELECT 1"), options)
 
 
 #
@@ -1095,3 +1318,85 @@ def test_transaction_id_rejected_for_create_prepared_statement():
     action = flight.Action("CreatePreparedStatement", req.SerializeToString())
     with pytest.raises(pa.lib.ArrowNotImplementedError, match="transaction_id is not supported"):
         list(client.client.do_action(action, client._flight_call_options()))
+
+
+def test_query_text_is_not_logged():
+    secret = "".join(random.choices(string.ascii_letters + string.digits, k=32))
+    select = f"SELECT hex(encrypt('aes-256-ofb', 'plaintext', '{secret}'))"
+    ddl = f"CREATE USER OR REPLACE u_arrowflight_log IDENTIFIED BY '{secret}'"
+    shown = f"{select} SETTINGS format_display_secrets_in_show_and_select = 1"
+    select_size = len(select.encode())
+    ddl_size = len(ddl.encode())
+    ticket_lookalike = "~TICKET-" + "".join(random.choices(string.ascii_letters + string.digits, k=36))
+    poll_lookalike = "~POLL-" + "".join(random.choices(string.ascii_letters + string.digits, k=36))
+    unknown_command = any_pb2.Any(type_url="type.googleapis.com/arrow.flight.protocol.sql.CommandDoesNotExist").SerializeToString()
+    crafted_info = flight.FlightInfo(
+        pa.schema([]),
+        flight.FlightDescriptor.for_path("t_arrowflight_log"),
+        [flight.FlightEndpoint(select.encode(), [f"grpc://localhost:1/{secret}"])],
+    ).serialize()
+    lines = [
+        "GetFlightInfo is called for descriptor <FlightDescriptor cmd=arrow.flight.protocol.sql.CommandStatementQuery>",
+        f"GetFlightInfo returns flight info <FlightInfo descriptor=<FlightDescriptor cmd=({select_size} bytes)>",
+        f"GetSchema is called for descriptor <FlightDescriptor cmd=({select_size} bytes)>",
+        "PollFlightInfo is called for descriptor <FlightDescriptor cmd=~POLL-",
+        "PollFlightInfo returns <PollInfo info=<FlightInfo descriptor=<FlightDescriptor cmd=arrow.flight.protocol.sql.CommandGetSqlInfo>",
+        f"PollFlightInfo returns <PollInfo info=<FlightInfo descriptor=<FlightDescriptor cmd=({select_size} bytes)>",
+        "DoGet is called for ticket ~TICKET-",
+        f"DoPut is called for descriptor <FlightDescriptor cmd=({ddl_size} bytes)>",
+        f"CancelFlightInfo request <FlightInfo descriptor=<FlightDescriptor cmd=({select_size} bytes)>",
+        f"DoGet is called for ticket ({len(ticket_lookalike)} bytes)",
+        f"GetFlightInfo is called for descriptor <FlightDescriptor cmd=({len(poll_lookalike)} bytes)>",
+        f"GetFlightInfo is called for descriptor <FlightDescriptor cmd=({len(unknown_command)} bytes)>",
+        f"CancelFlightInfo request <FlightInfo descriptor=<FlightDescriptor path='t_arrowflight_log'> tickets=\\[({select_size} bytes)]",
+        "GetSchema returns a schema with 1 fields",
+    ]
+    before = {line: int(node.count_in_log(line)) for line in lines}
+
+    client = get_client()
+    options = client._flight_call_options()
+    descriptor = flight.FlightDescriptor.for_command(select)
+    try:
+        info = client.client.get_flight_info(descriptor, options)
+        tickets = [endpoint.ticket.ticket.decode() for endpoint in info.endpoints]
+        for endpoint in info.endpoints:
+            client.do_get(endpoint.ticket).read_all()
+        client.do_get(flight.Ticket(select.encode())).read_all()
+        client.client.get_schema(descriptor, options)
+        poll = client.poll_flight_info(descriptor)
+        poll_ids = []
+        while poll.flight_descriptor is not None:
+            poll_ids.append(poll.flight_descriptor.command.decode())
+            poll = client.poll_flight_info(poll.flight_descriptor)
+        client.cancel_flight_info(poll.info_bytes)
+        client.poll_flight_info(flight_descriptor(CommandGetSqlInfo()))
+        writer, _ = client.client.do_put(flight.FlightDescriptor.for_command(ddl), pa.schema([]), options)
+        writer.close()
+        client.execute(select)
+        client.get_schema(select)
+        assert secret in client.get_schema(shown).schema.names[0]
+        client.execute_update(ddl)
+        with pytest.raises(pa.lib.ArrowKeyError, match="not found"):
+            client.do_get(flight.Ticket(ticket_lookalike.encode())).read_all()
+        with pytest.raises(pa.lib.ArrowInvalid, match="cannot be called with a flight descriptor returned by method PollFlightInfo"):
+            client.client.get_flight_info(flight.FlightDescriptor.for_command(poll_lookalike), options)
+        with pytest.raises(pa.lib.ArrowNotImplementedError, match="Command is not implemented"):
+            client.client.get_flight_info(flight.FlightDescriptor.for_command(unknown_command), options)
+        client.cancel_flight_info(crafted_info)
+    finally:
+        node.query("DROP USER IF EXISTS u_arrowflight_log")
+
+    marker = "".join(random.choices(string.ascii_letters + string.digits, k=32))
+    node.query(f"SELECT '{marker}'")
+    node.wait_for_log_line(marker)
+    for line in lines:
+        assert int(node.count_in_log(line)) > before[line], line
+    assert tickets and poll_ids
+    ticket_list = ", ".join(tickets)
+    generated = [f"GetFlightInfo returns flight info <FlightInfo descriptor=<FlightDescriptor cmd=({select_size} bytes)> tickets=\\[{ticket_list}]"]
+    generated += [f"DoGet is called for ticket {ticket}" for ticket in tickets]
+    generated += [f"PollFlightInfo is called for descriptor <FlightDescriptor cmd={poll_id}>" for poll_id in poll_ids]
+    generated += [f"PollFlightInfo returns <PollInfo info=<FlightInfo descriptor=<FlightDescriptor cmd=({select_size} bytes)> tickets=.*> descriptor=<FlightDescriptor cmd={poll_id}>>" for poll_id in poll_ids]
+    for line in generated:
+        assert int(node.count_in_log(line)) > 0, line
+    assert not node.contains_in_log(secret)
