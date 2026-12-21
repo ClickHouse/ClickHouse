@@ -11,7 +11,7 @@ doc_type: 'guide'
 <Tip>
   **컬럼 이름에 점을 사용하지 마십시오**
 
-  점이 포함된 컬럼 이름, 동일한 점 접두사를 공유하는 컬럼, 그리고 `Array` 타입의 컬럼은 `flatten_nested` 설정 값과 관계없이 평탄화된 Nested 구조의 일부로 해석될 수 있습니다. 이로 인해 삽입 시 예상치 못한 배열 길이 유효성 검사와 이름 변경 제한이 발생할 수 있습니다. `MergeTree` 테이블에서는 `share_nested_offsets = 0` 설정으로 테이블을 생성해야만 이러한 해석이 비활성화됩니다.
+  점이 포함된 컬럼 이름, 동일한 점 접두사를 공유하는 컬럼, 그리고 `Array` 타입의 컬럼은 `flatten_nested = 1`(기본값)일 때 평탄화된 Nested 구조의 일부로 해석될 수 있습니다. 이로 인해 삽입 시 예상치 못한 배열 길이 유효성 검사와 이름 변경 제한이 발생할 수 있습니다.
 
   가능하면 컬럼 이름에 점을 사용하지 마십시오.
   의도적으로 `Nested` 의미 체계가 필요한 경우가 아니라면, 컬럼 이름에서는 점 대신 밑줄(`_`)이나 다른 구분자를 사용하십시오.
@@ -105,7 +105,9 @@ LIMIT 10
   중첩 데이터 구조는 길이가 같은 여러 개의 컬럼 배열로 이루어진 것으로 생각하면 가장 쉽습니다.
 </Tip>
 
-### WHERE 절에서 Nested 컬럼 필터링 {#filtering-nested-columns-in-where}
+<div id="filtering-nested-columns-in-where">
+  ### WHERE 절에서 Nested 컬럼 필터링
+</div>
 
 `Nested` 구조의 각 컬럼은 `Array`로 저장되므로, `WHERE` 절에서 이를 참조하면 각 행의 개별 요소가 아니라 전체 배열이 반환됩니다. 따라서 중첩된 컬럼을 스칼라 값과 직접 비교할 수 없으며, 대신 [array functions](/ko/reference/functions/regular-functions/array-functions)을 사용해야 합니다.
 
@@ -197,7 +199,9 @@ LIMIT 10
 
 중첩 데이터 구조 전체에 대해 `SELECT`를 수행할 수는 없습니다. 여기에 포함된 개별 컬럼만 명시적으로 나열할 수 있습니다.
 
-### 데이터 삽입 {#inserting-data}
+<div id="inserting-data">
+  ### 데이터 삽입
+</div>
 
 `INSERT` 쿼리에서는 중첩 데이터 구조의 모든 구성 컬럼 배열을 각각 따로 전달해야 합니다(마치 개별 컬럼 배열인 것처럼). 삽입 시 시스템은 이들의 길이가 모두 같은지 확인합니다.
 
@@ -233,7 +237,9 @@ VALUES
 
 `DESCRIBE` 쿼리에서도 중첩 데이터 구조의 컬럼은 같은 방식으로 각각 별도로 나열됩니다.
 
-### ALTER 제한 사항 {#alter-limitations}
+<div id="alter-limitations">
+  ### ALTER 제한 사항
+</div>
 
 중첩 데이터 구조에 대한 `ALTER` 쿼리에는 다음과 같은 제한 사항이 있습니다.
 
