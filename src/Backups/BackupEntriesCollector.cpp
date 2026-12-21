@@ -1072,6 +1072,25 @@ bool BackupEntriesCollector::DatabaseInfo::isTableSelectedByAnyElement(const Str
     return false;
 }
 
+TableLockHolder BackupEntriesCollector::getLockForUnchangedTable(const IStorage & storage) const
+{
+    const auto name = storage.getStorageID().getQualifiedName();
+    auto table = table_infos.find(name);
+    if (table == table_infos.end() || table->second.storage.get() != &storage)
+        throw Exception(ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP, "Cannot verify the original definition of {} for backup", name.getFullName());
+
+    /// `makeBackupEntriesForTablesDefs` has already adjusted and renamed the AST. Compare
+    /// against the sorted, unmodified definitions retained by `compareWithPrevious`.
+    auto original = std::lower_bound(previous_tables_metadata.begin(), previous_tables_metadata.end(), name,
+        [](const auto & entry, const QualifiedTableName & key) { return entry.first < key; });
+    auto current = table->second.database->getCreateTableQuery(name.table, context);
+    storage.applyMetadataChangesToCreateQueryForBackup(current);
+    if (original == previous_tables_metadata.end() || original->first != name || current->formatWithSecretsOneLine() != original->second)
+        throw Exception(ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP, "Definition of {} changed during backup", name.getFullName());
+
+    return table->second.table_lock;
+}
+
 bool BackupEntriesCollector::isTableDataExplicitlySelectedForBackup(const QualifiedTableName & table_name) const
 {
     auto it = database_infos.find(table_name.database);
