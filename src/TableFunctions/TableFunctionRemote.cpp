@@ -1,5 +1,7 @@
 #include <TableFunctions/TableFunctionRemote.h>
 
+#include <Analyzer/FunctionNode.h>
+#include <Analyzer/TableFunctionNode.h>
 #include <Storages/getStructureOfRemoteTable.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/Distributed/DistributedSettings.h>
@@ -98,6 +100,18 @@ ColumnsDescription TableFunctionRemote::getActualTableStructure(ContextPtr conte
 {
     chassert(cluster);
     return getStructureOfRemoteTable(*cluster, remote_table_id, context, remote_table_function_ptr);
+}
+
+VectorWithMemoryTracking<size_t> TableFunctionRemote::skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr) const
+{
+    /// As in `parseRemoteFunctionArguments`, only a `key = value` second argument marks a named collection: the first
+    /// argument can be the name of a cluster, and a positional sharding key a comparison.
+    VectorWithMemoryTracking<size_t> result;
+    const auto & arguments = query_node_table_function->as<TableFunctionNode &>().getArguments().getNodes();
+    const auto * second_argument = arguments.size() >= 2 ? arguments[1]->as<FunctionNode>() : nullptr;
+    if (!is_cluster_function && second_argument && second_argument->getFunctionName() == "equals")
+        appendNamedArgumentIndexes(query_node_table_function, result);
+    return result;
 }
 
 TableFunctionRemote::TableFunctionRemote(const std::string & name_, bool secure_)

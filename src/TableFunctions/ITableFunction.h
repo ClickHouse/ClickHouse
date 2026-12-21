@@ -226,6 +226,10 @@ protected:
     static void appendNamedArgumentIndexes(
         const QueryTreeNodePtr & query_node_table_function, VectorWithMemoryTracking<size_t> & result, const Strings & wrapper_names = {});
 
+    /// The same for the trailing `key = value` arguments only, and only after a named collection (the first argument is an
+    /// identifier): without one, such an argument may be a positional expression, e.g. the `random_seed` of `fuzzJSON`.
+    static void appendNamedCollectionOverrideIndexes(const QueryTreeNodePtr & query_node_table_function, VectorWithMemoryTracking<size_t> & result);
+
     /// Set only for `INSERT INTO FUNCTION ... PARTITION BY`. Each partition's destination then comes from the data,
     /// so it needs its own write access check.
     ASTPtr partition_by;

@@ -42,8 +42,13 @@ public:
     std::string getName() const override { return name; }
 
     /// The 3rd argument may be a query passed to Oracle as is - `query('SELECT ...')`.
-    /// Such an argument must not be analyzed as an ordinary expression.
-    VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr &, ContextPtr) const override { return {2}; }
+    /// Such an argument must not be analyzed as an ordinary expression. Nor the overrides of a named collection.
+    VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr) const override
+    {
+        VectorWithMemoryTracking<size_t> result = {2};
+        appendNamedCollectionOverrideIndexes(query_node_table_function, result);
+        return result;
+    }
 
 private:
     StoragePtr executeImpl(

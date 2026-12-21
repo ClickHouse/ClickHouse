@@ -411,4 +411,11 @@ void ITableFunction::appendNamedArgumentIndexes(
     }
 }
 
+void ITableFunction::appendNamedCollectionOverrideIndexes(const QueryTreeNodePtr & query_node_table_function, VectorWithMemoryTracking<size_t> & result)
+{
+    const auto & arguments = query_node_table_function->as<TableFunctionNode &>().getArguments().getNodes();
+    if (!arguments.empty() && arguments.front()->as<IdentifierNode>())
+        appendNamedArgumentIndexes(query_node_table_function, result);
+}
+
 }

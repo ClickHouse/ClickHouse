@@ -27,6 +27,13 @@ void TableFunctionFuzzJSON::parseArguments(const ASTPtr & ast_function, ContextP
     configuration = StorageFuzzJSON::getConfiguration(args, context, nullptr, arguments_from_stored_definition);
 }
 
+VectorWithMemoryTracking<size_t> TableFunctionFuzzJSON::skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr) const
+{
+    VectorWithMemoryTracking<size_t> result;
+    appendNamedCollectionOverrideIndexes(query_node_table_function, result);
+    return result;
+}
+
 ColumnsDescription TableFunctionFuzzJSON::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
 {
     return ColumnsDescription{{"json", make_intrusive<DataTypeString>()}};

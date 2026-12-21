@@ -55,6 +55,13 @@ class ITableFunctionXDBC : public ITableFunction
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
 
+    VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr) const override
+    {
+        VectorWithMemoryTracking<size_t> result;
+        appendNamedCollectionOverrideIndexes(query_node_table_function, result);
+        return result;
+    }
+
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
 
     void startBridgeIfNot(ContextPtr context) const;

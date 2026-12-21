@@ -1,0 +1,32 @@
+postgresql, alias: the key is read
+postgresql, column: the key is read
+mysql, alias: the key is read
+mysql, column: the key is read
+mssql, alias: the key is read
+mssql, column: the key is read
+oracle, alias: the key is read
+oracle, column: the key is read
+remote, alias: the key is read
+remote, column: the key is read
+remoteSecure, alias: the key is read
+remoteSecure, column: the key is read
+mongodb, alias: the key is read
+mongodb, column: the key is read
+odbc, alias: the key is read
+odbc, column: the key is read
+jdbc, alias: the key is read
+jdbc, column: the key is read
+arrowFlight, alias: the key is read
+arrowFlight, column: the key is read
+bigquery, alias: the key is read
+bigquery, column: the key is read
+elasticsearch, alias: the key is read
+elasticsearch, column: the key is read
+fuzzJSON, alias: the key is read
+fuzzJSON, column: the key is read
+elasticsearch, query after the key: the key is read
+x
+2
+2
+1
+2
