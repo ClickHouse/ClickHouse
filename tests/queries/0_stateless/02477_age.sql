@@ -127,3 +127,31 @@ FROM
         toDateTime64('1960-01-01 00:00:00', 3, 'UTC') + toIntervalMillisecond(cityHash64(number) % (30 * 86400000)) AS b
     FROM numbers(900)
 );
+
+SELECT 'Date-only age across DST midnight';
+
+SELECT age('day', toDate('2024-09-08'), toDate('2024-09-09'), 'America/Santiago');
+SELECT age('week', toDate('2024-09-08'), toDate('2024-09-15'), 'America/Santiago');
+SELECT age('month', toDate('2024-09-08'), toDate('2024-10-08'), 'America/Santiago');
+SELECT age('quarter', toDate('2024-09-08'), toDate('2024-12-08'), 'America/Santiago');
+SELECT age('year', toDate('2024-09-08'), toDate('2025-09-08'), 'America/Santiago');
+
+SELECT age('day', toDate32('2024-09-08'), toDate32('2024-09-09'), 'America/Santiago');
+SELECT age('week', toDate32('2024-09-08'), toDate32('2024-09-15'), 'America/Santiago');
+SELECT age('month', toDate32('2024-09-08'), toDate32('2024-10-08'), 'America/Santiago');
+SELECT age('quarter', toDate32('2024-09-08'), toDate32('2024-12-08'), 'America/Santiago');
+SELECT age('year', toDate32('2024-09-08'), toDate32('2025-09-08'), 'America/Santiago');
+
+SELECT age('day', toDate('2024-09-09'), toDate('2024-09-08'), 'America/Santiago');
+SELECT age('day', toDate32('2024-09-09'), toDate32('2024-09-08'), 'America/Santiago');
+
+-- Mixed Date/Date32 types and non-constant columns take the same calendar-only path.
+SELECT age('day', materialize(toDate('2024-09-08')), materialize(toDate32('2024-09-09')), 'America/Santiago');
+SELECT age('month', materialize(toDate32('2024-09-08')), materialize(toDate('2024-10-08')), 'America/Santiago');
+
+SELECT age('day', toDate('2024-03-10'), toDate('2024-03-11'), 'America/Havana');
+SELECT age('day', toDate32('2024-04-26'), toDate32('2024-04-27'), 'Africa/Cairo');
+
+-- Preserve mixed Date/DateTime semantics: the Date starts at 01:00 on this day.
+SELECT age('day', toDate('2024-09-08'), toDateTime('2024-09-09 00:00:00', 'America/Santiago'), 'America/Santiago');
+SELECT age('day', toDateTime('2024-09-09 00:00:00', 'America/Santiago'), toDate('2024-09-08'), 'America/Santiago');

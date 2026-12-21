@@ -208,6 +208,21 @@ public:
                 adjust_value = 1;
             }
 
+            /// Date and Date32 have no time of day. When DST skips midnight, their first instant
+            /// can be 01:00, which must not reduce the count of complete calendar units.
+            /// Keep the original time for sub-day units and mixed Date/DateTime arguments.
+            if constexpr ((std::is_same_v<T1, UInt16> || std::is_same_v<T1, Int32>)
+                && (std::is_same_v<T2, UInt16> || std::is_same_v<T2, Int32>)
+                && (std::is_same_v<TransformX, TransformDateTime64<ToRelativeYearNumImpl<ResultPrecision::Extended>>>
+                    || std::is_same_v<TransformX, TransformDateTime64<ToRelativeQuarterNumImpl<ResultPrecision::Extended>>>
+                    || std::is_same_v<TransformX, TransformDateTime64<ToRelativeMonthNumImpl<ResultPrecision::Extended>>>
+                    || std::is_same_v<TransformX, TransformDateTime64<ToRelativeWeekNumImpl<ResultPrecision::Extended>>>
+                    || std::is_same_v<TransformX, TransformDateTime64<ToRelativeDayNumImpl<ResultPrecision::Extended>>>))
+            {
+                a_comp.time = {};
+                b_comp.time = {};
+            }
+
             if constexpr (std::is_same_v<TransformX, TransformDateTime64<ToRelativeYearNumImpl<ResultPrecision::Extended>>>)
             {
                 if (belowYear(a_comp) > belowYear(b_comp))
