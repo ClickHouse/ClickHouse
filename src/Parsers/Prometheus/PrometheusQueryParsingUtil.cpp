@@ -478,27 +478,28 @@ namespace
 
             ReadBufferFromString buf(str);
 
-            /// Reading into `T` would allow only `max_precision<T> - scale` integer digits, e.g. 9 for DateTime64(9).
-            Decimal128 value;
+            /// Read into `Decimal128`, so a value whose scaled form fits `T` is never rejected because the text has
+            /// more digits than `T` holds (for example "4000000000" at scale 9). Excess fractional digits are cut.
+            static_assert(sizeof(typename T::NativeType) <= sizeof(Int64));
+            Decimal128 wide_result;
             UInt32 target_scale = scale;
-            if (!tryReadDecimalText(buf, value, DecimalUtils::max_precision<Decimal128>, target_scale))
+            if (!tryReadDecimalText(buf, wide_result, DecimalUtils::max_precision<Decimal128>, target_scale))
             {
                 setErrorMessage(error_message, "Cannot parse {} {}", getTypeName<T>(), quoteString(str));
                 setErrorPos(error_pos, 0);
                 return false;
             }
 
-            /// tryReadDecimalText() has already checked that the scaled value fits Decimal128.
-            value *= DecimalUtils::scaleMultiplier<Decimal128>(target_scale);
-
-            if (value.value < std::numeric_limits<typename T::NativeType>::min() || value.value > std::numeric_limits<typename T::NativeType>::max())
+            /// The reader keeps `digits + scale` within 38, so this product fits `Int128`.
+            Int128 scaled_value = wide_result.value * DecimalUtils::scaleMultiplier<Decimal128>(target_scale);
+            if (scaled_value > std::numeric_limits<typename T::NativeType>::max()
+                || scaled_value < std::numeric_limits<typename T::NativeType>::min())
             {
-                setErrorMessage(error_message, "Cannot parse {} {}: Overflow, the number is too big", getTypeName<T>(), quoteString(input));
+                setErrorMessage(error_message, "Cannot parse {} {}: Overflow, the number is too big", getTypeName<T>(), quoteString(str));
                 setErrorPos(error_pos, 0);
                 return false;
             }
-
-            result.value = static_cast<typename T::NativeType>(value.value);
+            result.value = static_cast<typename T::NativeType>(scaled_value);
         }
         else
         {

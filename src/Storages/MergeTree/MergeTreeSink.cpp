@@ -156,6 +156,7 @@ void MergeTreeSink::consume(Chunk & chunk)
     const Settings & settings = context->getSettingsRef();
     size_t total_streams = 0;
     bool support_parallel_write = false;
+    size_t max_insert_delayed_streams_for_parallel_write = 0;
 
     auto process_list_element = context->getProcessListElement();
 
@@ -242,8 +243,6 @@ void MergeTreeSink::consume(Chunk & chunk)
         if (!support_parallel_write && temp_part->part->getDataPartStorage().supportParallelWrite())
             support_parallel_write = true;
 
-        size_t max_insert_delayed_streams_for_parallel_write = 0;
-
         if (settings[Setting::max_insert_delayed_streams_for_parallel_write].changed)
             max_insert_delayed_streams_for_parallel_write = settings[Setting::max_insert_delayed_streams_for_parallel_write];
         else if (support_parallel_write)
@@ -296,6 +295,12 @@ void MergeTreeSink::consume(Chunk & chunk)
         finishDelayedChunk();
 
     if (synchronously_commit_part_for_dependent_views)
+        finishDelayedChunk();
+
+    /// Delaying the final part flush lets it overlap with writing the next part, which helps only where writes are parallel
+    /// (e.g. S3). With `max_insert_delayed_streams_for_parallel_write` = 0 (the default otherwise) nothing is delayed, so do
+    /// not keep the just-written part, with its whole block and its write buffers, until the next `consume()`.
+    if (max_insert_delayed_streams_for_parallel_write == 0)
         finishDelayedChunk();
 
     ++num_blocks_processed;
