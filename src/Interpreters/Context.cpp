@@ -2870,6 +2870,11 @@ RowPolicyFilterPtr Context::getRowPolicyFilter(const String & database, const St
     return getAccess()->getRowPolicyFilter(database, table_name, filter_type);
 }
 
+bool Context::hasRestrictingRowPolicyFilter(RowPolicyFilterType filter_type) const
+{
+    return getAccess()->hasRestrictingRowPolicyFilter(filter_type);
+}
+
 
 std::shared_ptr<const EnabledQuota> Context::getQuota() const
 {
@@ -9195,6 +9200,13 @@ StoragePolicySelectorPtr Context::getStoragePolicySelector(std::lock_guard<std::
 
 void Context::updateStorageConfiguration(const Poco::Util::AbstractConfiguration & config)
 {
+    /// Before the disks: their reload merges the endpoint settings of the new config.
+    {
+        std::lock_guard lock(shared->mutex);
+        if (shared->storage_s3_settings)
+            shared->storage_s3_settings->loadFromConfig(config, /* config_prefix */"s3", getSettingsRef());
+    }
+
     {
         std::lock_guard lock(shared->storage_policies_mutex);
         Strings disks_to_reinit;
@@ -9221,12 +9233,6 @@ void Context::updateStorageConfiguration(const Poco::Util::AbstractConfiguration
             LOG_INFO(shared->log, "Initializing disks: ({}) for all tables", fmt::join(disks_to_reinit, ", "));
             DatabaseCatalog::instance().triggerReloadDisksTask(disks_to_reinit);
         }
-    }
-
-    {
-        std::lock_guard lock(shared->mutex);
-        if (shared->storage_s3_settings)
-            shared->storage_s3_settings->loadFromConfig(config, /* config_prefix */"s3", getSettingsRef());
     }
 
     {

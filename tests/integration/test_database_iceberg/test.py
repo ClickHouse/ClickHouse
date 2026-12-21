@@ -5587,6 +5587,18 @@ def test_soak_delta_lake_insert_and_read(started_cluster):
     node = started_cluster.instances["node1"]
     table = f"soak_delta_{uuid.uuid4().hex[:8]}"
     settings = {"allow_delta_lake_writes": 1, "allow_delta_lake_create_table": 1}
+    # A checkpoint bounds what later snapshots replay, so the table gets an interval that no iteration reaches, like a table whose writers never checkpoint.
+    schema = {"type": "struct", "fields": [{"name": "id", "type": "long", "nullable": False, "metadata": {}}, {"name": "payload", "type": "string", "nullable": False, "metadata": {}}]}
+    metadata = {
+        "id": str(uuid.uuid4()),
+        "format": {"provider": "parquet", "options": {}},
+        "schemaString": json.dumps(schema),
+        "partitionColumns": [],
+        "configuration": {"delta.checkpointInterval": str(SOAK_ITERATIONS + 1)},
+        "createdTime": int(time.time() * 1000),
+    }
+    commit_0 = "\n".join(json.dumps(action) for action in [{"protocol": {"minReaderVersion": 1, "minWriterVersion": 2}}, {"metaData": metadata}])
+    _put_s3_object_bytes(started_cluster.minio_client, "warehouse-rest", f"soak_delta/{table}/_delta_log/00000000000000000000.json", commit_0.encode())
     node.query(
         f"CREATE TABLE {table} (id Int64, payload String) "
         f"ENGINE = DeltaLake('http://minio1:9001/warehouse-rest/soak_delta/{table}/', '{minio_access_key}', '{minio_secret_key}')",
