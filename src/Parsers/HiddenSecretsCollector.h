@@ -27,6 +27,9 @@ public:
     /// A text of the query that is hidden whole, as it is written.
     void addText(std::string_view text) { addValue(text); }
 
+    /// Whether `text` contains one of the values added so far.
+    bool containsAddedValue(std::string_view text) const;
+
     Strings extractValues() &&;
 
 private:

@@ -171,6 +171,11 @@ void HiddenSecretsCollector::add(const IAST & hidden)
     }
 }
 
+bool HiddenSecretsCollector::containsAddedValue(std::string_view text) const
+{
+    return std::ranges::any_of(values, [&](const String & value) { return text.contains(value); });
+}
+
 Strings HiddenSecretsCollector::extractValues() &&
 {
     /// A statement can repeat a value many times, like one password per authentication method.
