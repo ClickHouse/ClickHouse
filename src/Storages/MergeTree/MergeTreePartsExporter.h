@@ -4,6 +4,8 @@
 #include <Storages/IStorage_fwd.h>
 #include <base/types.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -37,6 +39,8 @@ struct ExportedObject
 /// Writes all rows of the active part `part_name` of `source_id` into one object of `destination` and checks that the number
 /// of the written rows is the number of rows of the part. `part_hash` is the hash of the files of the part.
 /// Mutations that are not applied to the part yet are applied while reading, so rows that were deleted are not exported.
+/// `rows_in_part` is set when a read of the part must give all of its rows (no deleted rows, no waiting mutations). A
+/// different count then means that rows are hidden from the export, for example by a row policy, and the export fails.
 /// On any failure the written object is removed (best effort) and the exception is rethrown, the source is not changed.
 ExportedObject exportPartToObjectStorage(
     const ContextPtr & context,
@@ -44,6 +48,7 @@ ExportedObject exportPartToObjectStorage(
     const StorageInMemoryMetadata & source_metadata,
     const String & part_name,
     const String & part_hash,
+    std::optional<UInt64> rows_in_part,
     const StoragePtr & destination);
 
 /// Removes an object written by `exportPartToObjectStorage`, when the part is kept after all. Never throws.

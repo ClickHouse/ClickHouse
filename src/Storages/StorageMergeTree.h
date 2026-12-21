@@ -23,6 +23,7 @@
 #include <Storages/MergeTree/PatchParts/PatchPartsLock.h>
 
 #include <Disks/StoragePolicy.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/SimpleIncrement.h>
 
 
@@ -239,11 +240,13 @@ private:
     /// so merges and mutations leave the part alone and `stopMergesAndWait` waits for the export.
     struct ExportClaim
     {
-        ExportClaim(StorageMergeTree & storage_, DataPartPtr part_, String destination_name_, UInt64 mutations_version_)
+        ExportClaim(
+            StorageMergeTree & storage_, DataPartPtr part_, String destination_name_, UInt64 mutations_version_, bool rows_must_match_)
             : storage(storage_)
             , part(std::move(part_))
             , destination_name(std::move(destination_name_))
             , mutations_version(mutations_version_)
+            , rows_must_match(rows_must_match_)
         {
         }
         ~ExportClaim();
@@ -253,8 +256,20 @@ private:
         String destination_name;
         /// The newest mutation when the part was claimed. A newer one means the export may have missed it.
         UInt64 mutations_version;
+        /// The part has no deleted rows and no mutation is waiting for it, so a read of it must give exactly `rows_count`
+        /// rows. Fewer rows mean that something hides rows from the export, for example a row policy.
+        bool rows_must_match;
     };
     using ExportClaimPtr = std::shared_ptr<ExportClaim>;
+
+    /// Parts whose export failed are not tried again at once, so one part that always fails does not stop the others.
+    /// The delay doubles with every failure. Protected by `currently_processing_in_background_mutex`.
+    struct ExportRetry
+    {
+        size_t failures = 0;
+        time_t retry_after = 0;
+    };
+    MapWithMemoryTracking<String, ExportRetry> export_retries;
 
     /// Finds a part whose rows have all expired for an export rule and claims it. Returns nullptr if there is none.
     ExportClaimPtr selectPartForExport(const StorageMetadataPtr & metadata_snapshot);

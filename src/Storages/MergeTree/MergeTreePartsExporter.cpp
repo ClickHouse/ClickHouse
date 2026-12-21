@@ -215,6 +215,7 @@ ExportedObject exportPartToObjectStorage(
     const StorageInMemoryMetadata & source_metadata,
     const String & part_name,
     const String & part_hash,
+    std::optional<UInt64> rows_in_part,
     const StoragePtr & destination)
 {
     auto * object_storage_table = dynamic_cast<StorageObjectStorage *>(destination.get());
@@ -258,6 +259,17 @@ ExportedObject exportPartToObjectStorage(
             if (block.rows())
                 expected_rows += block.getByPosition(0).column->getUInt(0);
     }
+
+    /// Both counts come from reads through the same query context, so a filter that hides rows (a row policy, a profile
+    /// constraint) would hide them from both and the comparison below would pass. The part knows its own number of rows.
+    if (rows_in_part && *rows_in_part != expected_rows)
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "TTL EXPORT of part {} cannot read all of its rows: the part has {} rows, but a query reads {}. "
+            "Check for row policies or other filters that apply to the table",
+            part_name,
+            *rows_in_part,
+            expected_rows);
 
     try
     {

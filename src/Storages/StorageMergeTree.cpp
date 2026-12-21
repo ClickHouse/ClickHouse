@@ -71,6 +71,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/ThreadStatus.h>
 #include <Common/saturatedDuration.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -109,6 +110,7 @@ namespace FailPoints
     extern const char storage_merge_tree_load_mutations_pause_before_read[];
     extern const char mt_merge_selecting_task_pause_when_scheduled[];
     extern const char mt_select_parts_to_mutate_no_free_threads[];
+    extern const char mt_ttl_export_fail_partition_0[];
     extern const char mt_select_parts_to_mutate_max_part_size[];
     extern const char storage_shared_merge_tree_mutate_pause_before_wait[];
     extern const char storage_merge_tree_background_schedule_merge_fail[];
@@ -270,7 +272,7 @@ StorageMergeTree::StorageMergeTree(
             getStorageID().getNameForLogs());
 
     if (isFreshDefinition(mode))
-        checkExportTTLDestinations(metadata_);
+        checkExportTTLDestinations(metadata_, nullptr, *getSettings());
 
     initializeDirectoriesAndFormatVersion(relative_data_path_, expectsExistingState(mode), date_column_name);
 
@@ -5186,7 +5188,18 @@ StorageMergeTree::ExportClaimPtr StorageMergeTree::selectPartForExport(const Sto
 
     std::lock_guard lock(currently_processing_in_background_mutex);
 
-    for (const auto & part : getDataPartsVectorForInternalUsage())
+    const auto parts = getDataPartsVectorForInternalUsage();
+
+    /// Forget the failures of parts that do not exist any more (merged, mutated or dropped).
+    if (!export_retries.empty())
+    {
+        SetWithMemoryTracking<String> part_names;
+        for (const auto & part : parts)
+            part_names.insert(part->name);
+        std::erase_if(export_retries, [&](const auto & entry) { return !part_names.contains(entry.first); });
+    }
+
+    for (const auto & part : parts)
     {
         if (currently_merging_mutating_parts.contains(part))
             continue;
@@ -5195,6 +5208,10 @@ StorageMergeTree::ExportClaimPtr StorageMergeTree::selectPartForExport(const Sto
             continue;
 
         if (merger_mutator.merges_blocker.isCancelledForPartition(part->info.getPartitionId()))
+            continue;
+
+        /// A part that failed is skipped until its delay is over, so the parts after it still get their turn.
+        if (const auto retry = export_retries.find(part->name); retry != export_retries.end() && now < retry->second.retry_after)
             continue;
 
         /// The same rule as for `MOVE`: all rows of the part have expired when the maximum of the TTL values has passed.
@@ -5207,7 +5224,11 @@ StorageMergeTree::ExportClaimPtr StorageMergeTree::selectPartForExport(const Sto
 
         /// `current_mutations_by_version` is protected by the mutex that is held here.
         const UInt64 mutations_version = current_mutations_by_version.empty() ? 0 : current_mutations_by_version.rbegin()->first;
-        return std::make_shared<ExportClaim>(*this, part, rule->destination_name, mutations_version);
+
+        /// Without deleted rows and waiting mutations, a read of the part gives exactly the rows that it has.
+        const bool rows_must_match = !part->hasLightweightDelete() && static_cast<Int64>(mutations_version) <= part->info.getDataVersion();
+
+        return std::make_shared<ExportClaim>(*this, part, rule->destination_name, mutations_version, rows_must_match);
     }
 
     return nullptr;
@@ -5247,9 +5268,21 @@ bool StorageMergeTree::exportPart(const ExportClaimPtr & claim, const StorageMet
         /// The destination is looked up again for every export, it may have been changed since the rule was created.
         destination = checkExportDestination(getContext(), claim->destination_name, getStorageID().database_name, *metadata_snapshot);
 
+        /// Fails the export of the parts of one partition, to test that the other parts still get exported.
+        fiu_do_on(FailPoints::mt_ttl_export_fail_partition_0, {
+            if (part->info.getPartitionId() == "0")
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure of the export of a part of partition 0");
+        });
+
         /// If anything fails, the part stays in the table and the export is tried again later.
         const auto exported = exportPartToObjectStorage(
-            getContext(), getStorageID(), *metadata_snapshot, part->name, part->checksums.getTotalChecksumHex(), destination);
+            getContext(),
+            getStorageID(),
+            *metadata_snapshot,
+            part->name,
+            part->checksums.getTotalChecksumHex(),
+            claim->rows_must_match ? std::optional<UInt64>(part->rows_count) : std::nullopt,
+            destination);
         written_key = exported.key;
 
         /// Whether the part may be dropped is decided at the moment of the drop, under the lock of the background jobs.
@@ -5278,6 +5311,15 @@ bool StorageMergeTree::exportPart(const ExportClaimPtr & claim, const StorageMet
         /// An error after the object was written and before the part was dropped (`removeExportedPart` cannot fail after the drop).
         if (!written_key.empty())
             removeExportedObject(destination, written_key);
+
+        /// Do not try this part again at once: 2, 4, 8, ... seconds, at most 5 minutes.
+        {
+            std::lock_guard lock(currently_processing_in_background_mutex);
+            auto & retry = export_retries[part->name];
+            ++retry.failures;
+            const time_t delay = std::min<time_t>(300, time_t(2) << std::min<size_t>(retry.failures - 1, 8));
+            retry.retry_after = time(nullptr) + delay;
+        }
         return false;
     }
 }
@@ -5310,6 +5352,7 @@ String StorageMergeTree::removeExportedPart(const ExportClaimPtr & claim)
             return "the part is no longer active";
 
         removePartsFromWorkingSet(/* txn */ nullptr, {part}, /* clear_without_timeout */ false, parts_lock);
+        export_retries.erase(part->name);
     }
 
     /// The part is gone and its object is the only copy of the rows, so nothing after this point may fail the export.

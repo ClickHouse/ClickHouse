@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-replicated-database, no-parallel-replicas, no-parallel
 # no-fasttest: needs S3 and Parquet
-# no-parallel: uses a failpoint that stops all mutations of the server
+# no-parallel: uses failpoints that stop all mutations or exports of the server
 
 # Test: failure, retry and safety behavior of `TTL ... EXPORT TO TABLE`.
 #  - a stale file left by an earlier attempt is overwritten, not appended to;
@@ -39,6 +39,8 @@ $CLICKHOUSE_CLIENT -m -q "
     DROP TABLE IF EXISTS cold_xy;
     DROP TABLE IF EXISTS src_m;
     DROP TABLE IF EXISTS cold_m;
+    DROP TABLE IF EXISTS src_r;
+    DROP TABLE IF EXISTS cold_r;
 "
 
 # 1. A stale file with the key of the part, left by an earlier attempt, is overwritten.
@@ -165,9 +167,53 @@ $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT mt_select_parts_to_mutate_no_fre
 echo "deleted rows are not in the destination: rows and ids"
 $CLICKHOUSE_CLIENT -q "SELECT count(), sum(id), min(id) FROM cold_m"
 
+# 6. A part that always fails does not stop the others. The export of the parts of partition 0 (ids < 100) fails by a
+# failpoint, and the part of partition 1 (ids >= 100) is exported. The failing part is tried again later with a delay.
+$CLICKHOUSE_CLIENT -m -q "
+    CREATE TABLE cold_r (ts DateTime, id UInt64, s String) ENGINE = S3(s3_conn, filename = '${KEY}/r/*.parquet', format = Parquet);
+    CREATE TABLE src_r (ts DateTime, id UInt64, s String) ENGINE = MergeTree PARTITION BY id >= 100 ORDER BY ts
+        TTL ts + INTERVAL 1 DAY EXPORT TO TABLE cold_r $SETTINGS;
+    SYSTEM ENABLE FAILPOINT mt_ttl_export_fail_partition_0;
+    SYSTEM STOP MOVES src_r;
+    INSERT INTO src_r SELECT toDateTime('2020-04-01 00:00:00'), number, 'failing' FROM numbers(3);
+    INSERT INTO src_r SELECT toDateTime('2020-04-01 00:00:00'), 100 + number, 'fine' FROM numbers(3);
+    SYSTEM START MOVES src_r;
+"
+for _ in $(seq 1 240)
+do
+    exported=$($CLICKHOUSE_CLIENT -q "SELECT count() FROM cold_r")
+    [ "${exported:-0}" != "0" ] && break
+    sleep 0.5
+done
+failed=0
+for _ in $(seq 1 240)
+do
+    $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS text_log"
+    failed=$($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.text_log WHERE event_time >= now() - INTERVAL 1 HOUR AND logger_name LIKE concat(currentDatabase(), '.src_r%') AND message LIKE '%Injected failure of the export%'")
+    [ "${failed:-0}" != "0" ] && break
+    sleep 0.5
+done
+
+echo "the part that fails is first in order, the other part is exported anyway: rows in the destination, parts left, failure logged"
+$CLICKHOUSE_CLIENT -q "SELECT count(), sum(id) FROM cold_r"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'src_r' AND active"
+$CLICKHOUSE_CLIENT -q "SELECT ${failed:-0} > 0"
+
+$CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT mt_ttl_export_fail_partition_0"
+wait_for_no_parts src_r
+echo "when it stops failing, the part is exported too"
+$CLICKHOUSE_CLIENT -q "SELECT count(), sum(id) FROM cold_r"
+
+# 7. An ALTER that does not change the export rules is allowed, also when the destination is gone.
+echo "alter of something else: with the destination, without it, and the setting off"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE src_a ADD COLUMN extra UInt8" && echo ok
+$CLICKHOUSE_CLIENT -q "DROP TABLE cold_a"
+$CLICKHOUSE_CLIENT -q "ALTER TABLE src_a ADD COLUMN extra2 UInt8" && echo ok
+$CLICKHOUSE_CLIENT -q "ALTER TABLE src_a MODIFY SETTING allow_experimental_ttl_export = 0" && echo ok
+
 $CLICKHOUSE_CLIENT -m -q "
     DROP TABLE src_a;
-    DROP TABLE cold_a;
+    DROP TABLE IF EXISTS cold_a;
     DROP TABLE src_b;
     DROP TABLE cold_b;
     DROP TABLE src_d;
@@ -177,4 +223,6 @@ $CLICKHOUSE_CLIENT -m -q "
     DROP TABLE cold_xy;
     DROP TABLE src_m;
     DROP TABLE cold_m;
+    DROP TABLE src_r;
+    DROP TABLE cold_r;
 "

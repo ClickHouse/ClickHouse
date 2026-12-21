@@ -482,7 +482,7 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
 
     /// Refuses `TTL ... EXPORT TO TABLE`, which replicated tables do not support.
     if (isFreshDefinition(mode))
-        checkExportTTLDestinations(metadata_);
+        checkExportTTLDestinations(metadata_, nullptr, *getSettings());
 
     initializeDirectoriesAndFormatVersion(relative_data_path_, expectsExistingState(mode), date_column_name);
 

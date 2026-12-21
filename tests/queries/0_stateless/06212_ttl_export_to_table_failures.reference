@@ -23,3 +23,13 @@ the mutation is still waiting
 1
 deleted rows are not in the destination: rows and ids
 4	14	2
+the part that fails is first in order, the other part is exported anyway: rows in the destination, parts left, failure logged
+3	303
+1
+1
+when it stops failing, the part is exported too
+6	306
+alter of something else: with the destination, without it, and the setting off
+ok
+ok
+ok

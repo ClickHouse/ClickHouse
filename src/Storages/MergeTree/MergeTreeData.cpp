@@ -2480,15 +2480,30 @@ void MergeTreeData::checkTTLExpressions(const StorageInMemoryMetadata & new_meta
     }
 }
 
-void MergeTreeData::checkExportTTLDestinations(const StorageInMemoryMetadata & new_metadata) const
+void MergeTreeData::checkExportTTLDestinations(
+    const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata, const MergeTreeSettings & settings) const
 {
     if (!new_metadata.hasAnyExportTTL())
         return;
 
+    /// An `ALTER` that does not touch the export rules (adding a column, changing another setting, ...) must not fail because
+    /// of the destination, which may have been changed or dropped since. The next export checks it again and fails closed.
+    if (old_metadata)
+    {
+        const auto & old_rules = old_metadata->getExportTTLs();
+        const auto & new_rules = new_metadata.getExportTTLs();
+        bool same_rules = old_rules.size() == new_rules.size();
+        for (size_t i = 0; same_rules && i < new_rules.size(); ++i)
+            same_rules = old_rules[i].destination_name == new_rules[i].destination_name
+                && old_rules[i].expression_ast->getColumnName() == new_rules[i].expression_ast->getColumnName();
+        if (same_rules)
+            return;
+    }
+
     if (supportsReplication())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "TTL ... EXPORT TO TABLE is not supported for replicated tables");
 
-    if (!(*getSettings())[MergeTreeSetting::allow_experimental_ttl_export])
+    if (!settings[MergeTreeSetting::allow_experimental_ttl_export])
         throw Exception(
             ErrorCodes::SUPPORT_IS_DISABLED,
             "TTL ... EXPORT TO TABLE is experimental, enable it with the MergeTree setting `allow_experimental_ttl_export`");
@@ -8341,7 +8356,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     }
     checkTTLExpressions(new_metadata, old_metadata);
     if (!is_secondary_replay)
-        checkExportTTLDestinations(new_metadata);
+        checkExportTTLDestinations(new_metadata, &old_metadata, *alter_effective_settings);
     if (!is_secondary_replay)
         checkColumnTTLsForKeyColumns(new_metadata, old_metadata);
     if (!is_secondary_replay && !settings[Setting::allow_suspicious_indexes])
