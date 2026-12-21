@@ -42,6 +42,8 @@ struct MergeTreeReaderSettings
     bool save_marks_in_cache = false;
     /// Validate checksums on reading (should be always enabled in production).
     bool checksum_on_read = true;
+    /// True when the read serves a merge or a mutation rather than a query.
+    bool is_merge_or_mutation = false;
     /// True if we read in order of sorting key.
     bool read_in_order = false;
     /// Use one buffer for each column or for all columns while reading from compact.
@@ -202,6 +204,7 @@ struct MergeTreeWriterSettings
     /// 0 is reserved, so the field is not value-initialized.
     MergeTreeObjectTypedSharedDataSerializationVersion object_typed_shared_data_serialization_version
         = MergeTreeObjectTypedSharedDataSerializationVersion::V1;
+    size_t max_shared_typed_paths_to_store_separately_in_compact_parts = 0;
     size_t max_buckets_in_map = 1;
     MergeTreeMapBucketsStrategy map_buckets_strategy = MergeTreeMapBucketsStrategy::SQRT;
     double map_buckets_coefficient = 1.0;

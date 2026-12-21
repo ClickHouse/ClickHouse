@@ -1,0 +1,201 @@
+---
+title: 'O ClickHouse oferece suporte a sigilo direto perfeito?'
+sidebarTitle: 'Sigilo direto perfeito'
+slug: /resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy
+description: 'Toda conexão TLS 1.3 e toda sessão SSH do ClickHouse têm sigilo direto: uma chave privada roubada amanhã não permite descriptografar o tráfego gravado hoje. Esta página conta a história do sigilo direto e dos incidentes em que ele estava ausente, e lista o que o ClickHouse garante.'
+doc_type: 'reference'
+date: 2026-12-02
+tags: ['Security and Authentication', 'Concepts', 'Server Admin']
+keywords: ['sigilo direto', 'sigilo direto perfeito', 'PFS', 'TLS', 'TLS 1.3', 'ECDHE', 'Diffie-Hellman', 'key exchange', 'Heartbleed', 'Lavabit']
+---
+
+Sim. Sigilo direto significa que as chaves que criptografam uma conexão não podem ser recuperadas posteriormente, nem mesmo por alguém que obtenha a chave privada de longo prazo do servidor. Quem gravar hoje seu tráfego criptografado e roubar a chave do servidor no ano que vem ainda assim não conseguirá ler o que gravou.
+
+No ClickHouse:
+
+* **Toda conexão TLS 1.3 tem sigilo direto.** É isso que o ClickHouse negocia por padrão, tanto como servidor quanto como cliente, e nenhuma configuração do ClickHouse permite desativar essa propriedade.
+* **Toda sessão SSH tem sigilo direto.**
+* **Conexões TLS 1.2 têm sigilo direto com os clientes atuais**, e [uma linha de configuração](#make-it-unconditional) torna isso incondicional.
+* **As chaves de sessão nunca saem do processo.** Elas não são gravadas em disco, e o recurso de logging de chaves do OpenSSL é removido na compilação.
+
+O restante desta página explica o conceito, relata o que aconteceu nos casos em que o sigilo direto estava ausente e, em seguida, detalha as [garantias](#what-clickhouse-guarantees), com os comandos para verificá-las.
+
+## A ideia {#the-idea}
+
+Há duas maneiras de um cliente e um servidor chegarem a um acordo sobre as chaves de uma sessão criptografada.
+
+Na primeira, o cliente escolhe um segredo aleatório, criptografa-o com a chave pública do certificado do servidor e o envia. Somente o servidor consegue descriptografá-lo, e ambos os lados derivam as chaves de sessão a partir dele. Essa é a troca de chaves RSA, que por muitos anos protegeu a maior parte do tráfego criptografado na Internet. Ela é simples e rápida, mas tem uma propriedade que passa facilmente despercebida: a mesma chave privada desbloqueia todas as sessões que o servidor já teve. Quem gravar o tráfego e depois obtiver essa única chave, seja por roubo, por um bug de software ou por ordem judicial, poderá descriptografar tudo, desde o dia em que a chave foi criada.
+
+Na segunda, ambos os lados geram um novo par de chaves exclusivo para essa conexão, trocam as metades públicas e calculam um segredo compartilhado com o algoritmo Diffie-Hellman. Quando o handshake é concluído, as chaves privadas temporárias são destruídas. A chave de longo prazo do servidor passa a ter uma única função: assinar o handshake, para provar que o cliente está se comunicando com o servidor correto. Ela não criptografa nada. Depois que a conexão termina, ninguém consegue derivar suas chaves novamente: nem o servidor, nem o cliente, nem um invasor que tenha a chave privada do certificado e uma gravação completa do tráfego.
+
+O segundo modelo oferece sigilo direto. O sigilo de uma conversa encerrada não depende de nenhum segredo que ainda exista.
+
+## Um breve histórico {#a-short-history}
+
+O mecanismo é tão antigo quanto a criptografia de chave pública. Whitfield Diffie e Martin Hellman publicaram o acordo de chaves que leva seus nomes [em 1976](https://doi.org/10.1109/TIT.1976.1055638). O nome da propriedade veio depois: Christoph Günther introduziu o termo &quot;sigilo direto perfeito&quot; em 1989 e, em 1992, Diffie, Paul van Oorschot e Michael Wiener formularam [a definição](https://people.scs.carleton.ca/~paulv/papers/sts-final.pdf) que ainda hoje é citada:
+
+> Um protocolo autenticado de troca de chaves fornece sigilo direto perfeito se a divulgação do material secreto de chaves de longo prazo não comprometer o sigilo das chaves trocadas em execuções anteriores.
+
+A palavra &quot;perfect&quot; é histórica e hoje costuma ser omitida.
+
+O SSL 3.0 já oferecia suítes de cifras Diffie-Hellman efêmeras em 1996, mas quase ninguém as usava. A computação extra era cara para os servidores da época, e o risco parecia teórico: quem gravaria tráfego criptografado durante anos na esperança de obter uma chave?
+
+Foram necessários quinze anos e vários incidentes para responder a essa pergunta:
+
+* **2011.** O Google [habilitou sigilo direto](https://security.googleblog.com/2011/11/protecting-data-for-long-term-with.html) no Gmail e em seus outros serviços HTTPS em 2011-11-22, argumentando que o tráfego gravado hoje não deveria se tornar legível caso uma chave fosse comprometida no futuro.
+* **2013.** Os documentos divulgados por Edward Snowden mostraram que a gravação de tráfego criptografado em larga escala não era uma hipótese: as regras da NSA [permitiam que a agência armazenasse](https://www.propublica.org/article/the-nsas-secret-campaign-to-crack-undermine-internet-encryption) qualquer comunicação criptografada que coletasse. Em outubro daquele ano, o [SSL Pulse](https://www.ssllabs.com/ssl-pulse/) constatou que 54% dos sites HTTPS mais populares não ofereciam suporte a sigilo direto em nenhum navegador. O Twitter o habilitou em novembro, e outros seguiram o exemplo.
+* **2018.** O TLS 1.3 resolveu a questão no próprio protocolo. A [RFC 8446](https://www.rfc-editor.org/rfc/rfc8446) cita isso entre as principais diferenças em relação ao TLS 1.2: &quot;As suítes de cifras RSA e Diffie-Hellman estáticas foram removidas; todos os mecanismos de troca de chaves baseados em chave pública agora fornecem sigilo direto.&quot; No mesmo ano, a parcela de sites sem sigilo direto no SSL Pulse era de 4.5% e, em 2025, de 0.2%.
+
+A remoção foi deliberada e gerou controvérsia. Durante o projeto do TLS 1.3, uma associação de instituições financeiras [pediu à IETF](https://mailarchive.ietf.org/arch/msg/tls/KQIyNhPk8K6jOoe2ScdPZ8E08RE/) que adiasse o padrão, porque suas ferramentas de monitoramento descriptografavam o tráfego interno com as chaves privadas dos servidores. A IETF não cedeu. Uma variante do protocolo com uma chave de longa duração foi posteriormente publicada por outro órgão de padronização, o ETSI, com o nome ETS, e recebeu um identificador de vulnerabilidade justamente por essa propriedade: [CVE-2019-9191](https://www.cve.org/CVERecord?id=CVE-2019-9191), &quot;does not provide per-session sigilo direto&quot;. O ClickHouse não a implementa.
+
+## Quando estava ausente {#when-it-was-missing}
+
+### Uma chave para um mês inteiro de mensagens: Enigma, 1941 {#enigma}
+
+Muito antes de o termo existir, a Marinha alemã distribuía as configurações de suas máquinas Enigma na forma de listas de chaves impressas, cada uma válida por um mês. Em 1941, a Marinha Real britânica capturou dois navios meteorológicos que levavam essas listas: o München, em 1941-05-07, e o Lauenburg, em 1941-06-28. Com as chaves capturadas, Bletchley Park [passou a ler o tráfego naval de junho e julho de 1941 em tempo real](https://uboat.net/technical/enigma_breaking.htm), algo que até então não conseguia fazer. Um segredo de longa duração, capaz de revelar tudo o que foi enviado com ele, é exatamente o oposto do sigilo direto.
+
+### Gravadas na década de 1940, lidas até 1980: Venona {#venona}
+
+Em 1943-02-01, o Exército dos EUA iniciou um projeto para ler telegramas diplomáticos soviéticos criptografados. A cifra utilizada era um bloco de uso único (one-time pad), inquebrável quando usado corretamente, mas o fabricante dos blocos havia duplicado algumas das páginas. Essa falha bastou para que os analistas fossem decifrando o arquivo, lentamente, ao longo de décadas. [O projeto durou até 1980-10-01](https://www.nsa.gov/portals/75/documents/about/cryptologic-heritage/historical-figures-publications/publications/coldwar/venona_story.pdf) e, ao final, conseguiu ler, ao menos em parte, cerca de 3,000 telegramas enviados entre 1940 e 1948.
+
+Venona é a prova clássica de que um adversário paciente armazena texto cifrado e de que &quot;ninguém consegue ler isso hoje&quot; não é o mesmo que &quot;ninguém jamais conseguirá ler isso&quot;.
+
+### Uma única ordem judicial para 400,000 caixas de correio: Lavabit, 2013 {#lavabit}
+
+O Lavabit era um provedor de e-mail com mais de 400,000 usuários. No verão de 2013, o governo dos EUA, durante uma investigação sobre um deles — segundo amplamente noticiado, Edward Snowden —, obteve uma ordem judicial exigindo a chave TLS privada do serviço. Seu fundador, Ladar Levison, entregou a chave primeiro em uma impressão de onze páginas em fonte tamanho 4. [O tribunal impôs uma multa](https://www.ca4.uscourts.gov/Opinions/Published/134625.P.pdf) de 5,000 dólares por dia até que ele a fornecesse em um formato utilizável, o que ele fez dois dias depois; em seguida, encerrou o serviço.
+
+A chave não abria apenas uma caixa de correio. Ela protegia as conexões de todos os usuários. E alcançava também o passado: como Moxie Marlinspike [observou](https://web.archive.org/web/20250823203237/https://www.dailydot.com/unclick/moxie-marlinspike-critique-lavabit/) alguns meses depois, &quot;como o Lavabit não dava preferência a suítes de cifras SSL com PFS, o governo teria conseguido voltar e descriptografar o tráfego anterior com a chave SSL do Lavabit.&quot;
+
+### O bug que vazou chaves privadas: Heartbleed, 2014 {#heartbleed}
+
+Em 2014-04-07, veio a público um bug no OpenSSL que permitia a qualquer pessoa na Internet ler fragmentos da memória de um servidor vulnerável. Quatro dias depois, em um [desafio organizado pela Cloudflare](https://blog.cloudflare.com/the-results-of-the-cloudflare-challenge/), duas pessoas conseguiram, de forma independente, extrair a chave privada de um servidor dessa maneira.
+
+Para servidores que usavam a troca de chaves RSA, isso foi um desastre em duas frentes: a chave roubada permitia se passar pelo servidor no futuro e também descriptografar tudo o que havia sido gravado no passado. Substituir o certificado resolvia apenas o primeiro problema. Nas palavras do [anúncio](https://heartbleed.com/), isso &quot;will still leave any traffic intercepted by the attacker in the past still vulnerable to decryption&quot;. A mesma página apontava a solução:
+
+> Use of Sigilo Direto Perfeito (PFS), which is unfortunately rare but powerful, should protect past communications from retrospective decryption.
+
+Servidores que usavam trocas de chaves com sigilo direto também tiveram que substituir seus certificados, mas seu tráfego passado continuou protegido. O Heartbleed fez do sigilo direto não mais uma recomendação, mas um requisito.
+
+### Chaves roubadas em massa: o grande roubo de cartões SIM, 2015 {#sim-card-heist}
+
+Em fevereiro de 2015, o The Intercept [noticiou](https://theintercept.com/2015/02/19/great-sim-heist/), com base em documentos vazados, que a agência britânica GCHQ, com o apoio da NSA, havia invadido a rede da Gemalto, a maior fabricante de cartões SIM, para copiar as chaves armazenadas nos cartões e compartilhadas com as operadoras de telefonia móvel. A Gemalto admitiu que provavelmente houve uma invasão, mas contestou que as chaves tivessem sido roubadas em grande escala.
+
+A criptografia entre o telefone e a rede móvel é derivada dessa única chave de longa duração, e a reportagem deixa claras as consequências:
+
+> Como as comunicações por celular não utilizam PFS, se uma agência de inteligência estiver interceptando &quot;passivamente&quot; as comunicações de alguém por um ano e depois obtiver a chave de criptografia permanente, ela poderá voltar atrás e descriptografar todas essas comunicações.
+
+### Sigilo direto com um atalho: Logjam, 2015 {#logjam}
+
+Chaves efêmeras, por si só, não bastam se todos realizam a troca no mesmo grupo fraco. O artigo [Logjam](https://weakdh.org/), intitulado &quot;Imperfect Forward Secrecy&quot;, mostrou em maio de 2015 que servidores de toda a Internet compartilhavam um punhado de primos Diffie-Hellman de 1024 bits e que um atacante com os recursos de um Estado-nação poderia realizar a parte mais custosa do cálculo uma única vez por primo e, depois, quebrar conexões individuais a baixo custo. Quebrar o primo mais comum permitiria a espionagem passiva de 18% do primeiro milhão de sites HTTPS; quebrar um segundo, a de 66% dos servidores VPN e 26% dos servidores SSH.
+
+O sigilo direto depende tanto de parâmetros fortes quanto de chaves temporárias, e é por isso que os protocolos modernos usam curvas elípticas e grupos padronizados de pelo menos 2048 bits.
+
+### Outros locais onde ela está ausente {#other-places}
+
+* **E-mail criptografado** com PGP ou S/MIME não oferece sigilo direto (forward secrecy): a mensagem é criptografada com a chave de longo prazo do destinatário. As mensagens instantâneas seguiram o caminho oposto: o Off-the-Record Messaging fez do sigilo direto um objetivo de design [em 2004](https://otr.cypherpunks.ca/otr-wpes.pdf), e o protocolo Signal deu continuidade a essa abordagem.
+* **Wi-Fi com senha compartilhada** (WPA2-Personal) também não oferece sigilo direto: qualquer pessoa que conheça a senha e tenha capturado o handshake de um dispositivo pode descriptografar o tráfego dele. O WPA3 substituiu esse handshake por um com sigilo direto.
+* **A troca de chaves RSA foi quebrada repetidas vezes.** Em dezembro de 2017, o [ROBOT](https://robotattack.org/) ressuscitou um ataque de 1998 contra a criptografia RSA no TLS, que funcionou contra os servidores do Facebook, entre outros. Sobre um servidor compatível apenas com a troca de chaves RSA, os autores escreveram que &quot;um atacante pode gravar o tráfego passivamente e descriptografá-lo depois&quot;.
+* **Ferramentas de depuração** deixam isso evidente. O Wireshark [consegue descriptografar](https://wiki.wireshark.org/TLS) uma sessão TLS gravada se você fornecer a chave privada do servidor, mas somente se a sessão não tiver usado uma troca de chaves efêmera, e nunca com TLS 1.3.
+
+## O que o ClickHouse garante {#what-clickhouse-guarantees}
+
+### TLS 1.3: sempre {#tls-13-always}
+
+O ClickHouse negocia TLS 1.3 com todo par que o suporte. No TLS 1.3 não existe troca de chaves sem chaves efêmeras, portanto essa propriedade não depende da configuração, da suíte de cifras nem do tipo de certificado:
+
+* **Toda troca de chaves é efêmera.** Por padrão, é usada a troca híbrida `X25519MLKEM768` ou, caso o cliente não suporte a híbrida, X25519 ou uma curva NIST.
+* **A chave privada do certificado apenas assina o handshake.** Quem a roubar pode se passar pelo servidor até que o certificado seja substituído, mas não consegue descriptografar nada.
+* **Sessões retomadas executam uma nova troca de chaves.** O TLS 1.3 tem um modo que retoma a sessão sem fazer essa troca. O ClickHouse não o oferece como cliente e não o utiliza como servidor, mesmo que o cliente o solicite.
+* **Early data (0-RTT) está desabilitado.** É a parte do TLS 1.3 que não oferece sigilo direto (forward secrecy), e o ClickHouse não a aceita.
+
+Nenhuma configuração do ClickHouse altera nada disso. A única forma de contornar esse comportamento é deliberada e fica fora da configuração do ClickHouse: um arquivo de configuração do OpenSSL, passado na variável de ambiente `OPENSSL_CONF`, que habilite a retomada sem troca de chaves com `Options = AllowNoDHEKEX,PreferNoDHEKEX`. Não faça isso.
+
+A troca de chaves híbrida estende essa garantia para o futuro. Uma troca clássica com sigilo direto ainda pode ser quebrada por um computador quântico a partir de um tráfego gravado, sem que nenhuma chave seja roubada. O `X25519MLKEM768` também protege contra isso: consulte [O ClickHouse usa criptografia pós-quântica?](/pt-BR/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography)
+
+### Todas as interfaces, em ambas as direções {#all-interfaces-both-directions}
+
+O mesmo vale para todas as portas TLS do servidor: a interface HTTPS, o protocolo nativo, a porta entre servidores usada pela replicação, os protocolos de comunicação do MySQL e do PostgreSQL, o gRPC e as portas de cliente e Raft do ClickHouse Keeper.
+
+Isso também vale quando o ClickHouse atua como cliente: no `clickhouse-client`, nas conexões entre servidores em consultas distribuídas e na replicação, e nas conexões HTTPS de saída para armazenamento de objetos e outras fontes de dados externas.
+
+### SSH: sempre {#ssh-always}
+
+A [interface SSH](/pt-BR/concepts/features/connect-to-clickhouse/protocols/ssh) garante sigilo direto (forward secrecy) em todas as sessões. Todos os métodos de troca de chaves oferecidos pelo servidor são efêmeros, e a chave do host é usada apenas para assinar.
+
+### As chaves de sessão permanecem na memória {#session-keys-stay-in-memory}
+
+* As chaves efêmeras e as chaves de sessão existem apenas na memória do processo e são descartadas junto com a conexão.
+* O ClickHouse nunca as grava em disco nem nos logs. O recurso `SSLKEYLOGFILE` do OpenSSL, que outros programas respeitam para exportar chaves de sessão para fins de depuração, é excluído na compilação do ClickHouse: definir essa variável não tem nenhum efeito.
+
+### TLS 1.2: com clientes atuais {#tls-12}
+
+O TLS 1.2 ainda é aceito por padrão, por questões de compatibilidade com clientes antigos. O TLS 1.0 e o TLS 1.1 são recusados.
+
+No TLS 1.2, a troca de chaves faz parte da suíte de cifras. Com a configuração padrão, o servidor escolhe a suíte de cifras mais forte suportada por ambos os lados e, entre as de mesma força, uma suíte de cifras com troca de chaves efêmera de curva elíptica (ECDHE). As bibliotecas TLS, os drivers e os navegadores atuais oferecem ECDHE com suas cifras mais fortes, de modo que suas conexões têm sigilo direto. O servidor não aceita as suítes de cifras Diffie-Hellman de corpo finito, que foram alvo do ataque Logjam.
+
+Dois aspectos do protocolo mais antigo são mais fracos do que no TLS 1.3:
+
+* **A troca de chaves RSA ainda é possível.** Se o servidor tiver um certificado com uma chave RSA e a suíte de cifras mais forte oferecida por um cliente usar a troca de chaves RSA, a conexão será estabelecida sem sigilo direto. Para isso, é preciso que o cliente ofereça apenas a troca de chaves RSA, ou que ofereça ECDHE somente com cifras mais fracas. Como cliente, o ClickHouse oferece ECDHE primeiro e aceita a troca de chaves RSA de um servidor que a selecione.
+* **A retomada de sessão reutiliza chaves.** Uma sessão TLS 1.2 pode ser retomada a partir do cache de sessões do servidor ou por meio de um ticket de sessão, sem uma nova troca de chaves. Ambos existem apenas na memória do servidor: o cache e a chave que criptografa os tickets.
+
+Nenhum dos dois se aplica ao TLS 1.3.
+
+Essa escolha por parte do servidor é resultado de `preferServerCiphers`, definido no arquivo de configuração padrão. Sem essa opção, o servidor segue a ordem de preferência do cliente.
+
+### Torne-o incondicional {#make-it-unconditional}
+
+Para garantir sigilo direto em todas as conexões, independentemente do que os clientes ofereçam, aceite apenas TLS 1.3. Na configuração do servidor:
+
+```xml
+<clickhouse>
+    <openSSL>
+        <server>
+            <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1,tlsv1_2</disableProtocols>
+        </server>
+        <client>
+            <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1,tlsv1_2</disableProtocols>
+        </client>
+    </openSSL>
+</clickhouse>
+```
+
+A parte `server` abrange as conexões que o servidor aceita, e a parte `client`, as conexões que ele estabelece. A parte `client` tem o mesmo significado na configuração do `clickhouse-client`. A porta gRPC não lê essa configuração, nem precisa dela: ela aceita apenas suítes de cifras com sigilo direto.
+
+Se você precisar manter o TLS 1.2 para clientes antigos, exclua, em vez disso, a troca de chaves RSA. Qualquer uma destas opções é suficiente:
+
+* Restrinja as suítes de cifras do TLS 1.2 às efêmeras com `<cipherList>ECDHE+AESGCM:ECDHE+CHACHA20</cipherList>`, no mesmo local que `disableProtocols` acima.
+* Use um certificado com chave ECDSA. A troca de chaves RSA exige uma chave RSA e é impossível sem ela.
+
+## O que o sigilo direto (forward secrecy) não cobre {#what-forward-secrecy-does-not-cover}
+
+* **Dados em repouso.** Os dados armazenados precisam continuar legíveis, por isso a chave deles precisa ser mantida. Eles são protegidos pela própria chave e pela sua rotação: um [disco criptografado](/pt-BR/concepts/features/configuration/server-config/storing-data#encrypted-virtual-file-system) aceita várias chaves e grava os novos dados com a chave atual.
+* **Um endpoint comprometido.** Um invasor que controle o servidor ou o cliente durante uma sessão consegue ler os dados em texto simples. O sigilo direto protege o passado, não o presente.
+* **Personificação.** Com uma chave privada roubada, um invasor ainda pode se passar pelo servidor em novas conexões, até que o certificado seja revogado e substituído.
+* **Outros saltos.** Se um proxy ou um balanceador de carga termina TLS na frente do ClickHouse, a troca de chaves nesse salto é a que estiver configurada nele.
+
+## Como verificar {#how-to-check}
+
+Conecte-se com `openssl s_client` e observe o protocolo e a troca de chaves:
+
+```bash
+openssl s_client -connect clickhouse.example.com:9440 -brief </dev/null
+```
+
+```text
+CONNECTION ESTABLISHED
+Protocol version: TLSv1.3
+Ciphersuite: TLS_AES_256_GCM_SHA384
+Peer certificate: CN=clickhouse.example.com
+Hash used: SHA256
+Signature type: rsa_pss_rsae_sha256
+Verification: OK
+Negotiated TLS1.3 group: X25519MLKEM768
+```
+
+`Protocol version: TLSv1.3` já basta: a conexão tem sigilo direto (forward secrecy). Com TLS 1.2, a suíte de cifras é o que indica isso: nomes que começam com `ECDHE` têm sigilo direto.
+
+Para verificar se o servidor recusa a troca de chaves RSA depois de [tornar o sigilo direto incondicional](#make-it-unconditional), solicite-a explicitamente. O handshake deve falhar:
+
+```bash
+openssl s_client -connect clickhouse.example.com:9440 -tls1_2 -cipher AES256-GCM-SHA384 </dev/null
+```
