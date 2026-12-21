@@ -1,0 +1,20 @@
+rename table: NOT_IMPLEMENTED
+move to another database: NOT_IMPLEMENTED
+exchange tables: NOT_IMPLEMENTED
+rename database: NOT_IMPLEMENTED
+other
+rmq
+rmq_base
+rename table with queue base: OK
+move table with queue base: OK
+rename database with queue base: OK
+create or replace table: NOT_IMPLEMENTED
+replace table: NOT_IMPLEMENTED
+create or replace table with queue base: OK
+other
+rmq
+rmq_new
+ordinary: rename table: NOT_IMPLEMENTED
+rmq
+rmq_base
+ordinary: rename table with queue base: OK
