@@ -89,3 +89,44 @@ SELECT bitTestAll(toUInt512(1), 512); -- { serverError PARAMETER_OUT_OF_BOUND }
 SELECT bitTestAny(toInt512(-1), 512); -- { serverError PARAMETER_OUT_OF_BOUND }
 SELECT bitTestAll(toUInt512(1), toUInt512(0)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT bitTestAny(toUInt512(1), toUInt512(0)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+
+-- Unset bits of 512-bit values.
+SELECT
+    bitTest(toUInt512(0), 511),
+    bitTest(bitShiftLeft(toUInt512(1), 400), 399),
+    bitTestAll(bitShiftLeft(toUInt512(3), 400), 400, 402),
+    bitTestAny(bitShiftLeft(toUInt512(1), 400), 399, 401),
+    bitTestAll(bitShiftLeft(toInt512(1), 511), 510, 511),
+    bitTestAny(bitShiftLeft(toInt512(1), 511), 510);
+
+-- The positions of the set bits of a 512-bit value, as each of the functions sees them.
+WITH bitShiftLeft(toUInt512(1), 511) + bitShiftLeft(toUInt512(1), 256) + bitShiftLeft(toUInt512(1), 64) + 1 AS x
+SELECT
+    arrayFilter(p -> bitTest(x, p), range(512)),
+    arrayFilter(p -> bitTestAll(x, p), range(512)),
+    arrayFilter(p -> bitTestAny(x, p), range(512)),
+    arrayFilter(p -> NOT bitTest(toInt512(-2), p), range(512));
+
+-- Every combination of constant and non-constant arguments, and positions of different types in one call.
+SELECT
+    sum(bitTest(bitShiftLeft(toUInt512(1), 300), number)),
+    sum(bitTest(bitShiftLeft(toUInt512(1), number), 300)),
+    sum(bitTest(bitShiftLeft(toUInt512(1), number), 511 - number)),
+    sum(bitTestAll(bitShiftLeft(toUInt512(3), 300), number, 301)),
+    sum(bitTestAll(bitShiftLeft(toUInt512(3), number), 300, 301)),
+    sum(bitTestAny(bitShiftLeft(toUInt512(1), 300), number, 301)),
+    sum(bitTestAny(bitShiftLeft(toUInt512(1), number), 300, 301)),
+    sum(bitTestAll(bitNot(toUInt512(0)), toUInt8(number % 256), toUInt16(number), toUInt32(number), number)),
+    sum(bitTestAny(toUInt512(0), toUInt8(number % 256), toUInt16(number), toUInt32(number), number))
+FROM numbers(512);
+
+-- `Nullable` 512-bit values.
+SELECT bitTestAll(toNullable(toUInt512(5)), 0, 2), bitTestAny(CAST(NULL AS Nullable(Int512)), 0), bitTest(toNullable(toInt512(-1)), 511);
+
+-- A non-constant position out of range, a negative position, and a 512-bit position of `bitTest`.
+SELECT bitTest(toUInt512(1), number) FROM numbers(513); -- { serverError PARAMETER_OUT_OF_BOUND }
+SELECT bitTestAll(toUInt512(1), number) FROM numbers(513); -- { serverError PARAMETER_OUT_OF_BOUND }
+SELECT bitTestAny(materialize(toInt512(1)), number) FROM numbers(513); -- { serverError PARAMETER_OUT_OF_BOUND }
+SELECT bitTest(toInt512(-1), toInt8(-1)); -- { serverError PARAMETER_OUT_OF_BOUND }
+SELECT bitTest(toUInt512(1), toUInt512(0)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT bitTest(toUInt8(1), toInt512(0)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }

@@ -65,7 +65,7 @@ public:
         const auto * value_col = arguments.front().column.get();
 
         ColumnPtr res;
-        TypeListUtils::forEach(TypeListConcat<TypeListNativeInt, TypeList<UInt128, UInt256, UInt512, Int128, Int256, Int512>>{}, [&]<typename T>(TypeList<T>)
+        TypeListUtils::forEach(TypeListInt{}, [&]<typename T>(TypeList<T>)
         {
             if (!res)
                 res = execute<T>(arguments, result_type, value_col, input_rows_count);
