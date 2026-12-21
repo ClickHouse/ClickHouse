@@ -4,6 +4,7 @@
 #include <base/types.h>
 #include <base/unaligned.h>
 
+#include <algorithm>
 #include <cstring>
 
 
@@ -313,14 +314,24 @@ bool decompress(const char * const source, char * const dest, size_t source_size
         if (likely(offset >= 32))
         {
             /// Every load is after the stores of the previous pieces, so it is also correct for the offsets less than 64.
-            /// The first pieces are copied before the check of the length: up to 47 bytes after the end of the match
-            /// are written. Then up to 31 bytes.
             store16(op, load16(match));
             store16(op + 16, load16(match + 16));
-            store16(op + 32, load16(match + 32));
-            store16(op + 48, load16(match + 48));
-            if (unlikely(length > LONG_COPY_WITHOUT_CHECK))
+            if (likely(length <= LONG_COPY_WITHOUT_CHECK))
             {
+                /// The last two pieces end at the end of the match: with `offset < 64`, a piece after it would load
+                /// what the first pieces have just stored, and wait for these stores.
+                /// Up to 15 bytes after the end of the match are written.
+                const size_t third = std::min<size_t>(32, length - 16);
+                const size_t fourth = length - 16;
+                store16(op + third, load16(match + third));
+                store16(op + fourth, load16(match + fourth));
+            }
+            else
+            {
+                /// The places do not depend on the length here: it is faster for long matches.
+                /// Up to 31 bytes after the end of the match are written.
+                store16(op + 32, load16(match + 32));
+                store16(op + 48, load16(match + 48));
                 op += LONG_COPY_WITHOUT_CHECK;
                 match += LONG_COPY_WITHOUT_CHECK;
                 do
