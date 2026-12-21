@@ -204,8 +204,8 @@ void ArrayJoinStep::serializeSettings(QueryPlanSerializationSettings & settings,
 void ArrayJoinStep::serialize(Serialization & ctx) const
 {
     /// The filter is serialized locally (e.g. calculateHashTableCacheKeys) and in plan fragments of plan-based
-    /// parallel replicas, which go only to replicas at `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS`
-    /// or later, which can read it. Fusion bails for distributed and serialized plans, so an older worker never receives it
+    /// parallel replicas, which go only to replicas that support `DBMS_QUERY_PLAN_SERIALIZATION_VERSION`
+    /// (see `RemoteQueryExecutor`), which can read it. Fusion bails for distributed and serialized plans, so an older worker never receives it
     const bool serialize_filter = element_filter.has_value();
 
     UInt8 flags = 0;
@@ -243,10 +243,13 @@ void ArrayJoinStep::serialize(Serialization & ctx) const
     if (serialize_filter)
     {
         if (ctx.for_cache_key)
-            writeIntBinary(element_filter->getOutputIdentity(element_filter_column_name, ctx.input_header, ctx.registry.for_autopr_plan_matching), ctx.out);
+            writeIntBinary(
+                element_filter->getOutputIdentity(
+                    element_filter_column_name, ctx.input_header, ctx.registry.for_autopr_plan_matching, ctx.registry.folded_constants),
+                ctx.out);
         else
             writeStringBinary(element_filter_column_name, ctx.out);
-        element_filter->serialize(ctx.out, ctx.registry, ctx.input_header);
+        element_filter->serialize(ctx.out, ctx.actions_dag_version, ctx.registry, ctx.input_header);
     }
 }
 
@@ -287,7 +290,7 @@ QueryPlanStepPtr ArrayJoinStep::deserialize(Deserialization & ctx)
     {
         String filter_column_name;
         readStringBinary(filter_column_name, ctx.in);
-        ActionsDAG filter_dag = ActionsDAG::deserialize(ctx.in, ctx.registry, ctx.context, ctx.max_type_complexity);
+        ActionsDAG filter_dag = ActionsDAG::deserialize(ctx.in, ctx.actions_dag_version, ctx.registry, ctx.context, ctx.max_type_complexity);
         step->setElementFilter(std::move(filter_dag), std::move(filter_column_name), remove_element_filter_column);
     }
 

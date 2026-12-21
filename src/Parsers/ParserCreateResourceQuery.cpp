@@ -5,6 +5,7 @@
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ExpressionListParsers.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -160,9 +161,9 @@ bool ParserCreateResourceQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Exp
     return true;
 }
 
-std::map<String, Documentation> ParserCreateResourceQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCreateResourceQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CREATE RESOURCE"] =
     {
@@ -192,7 +193,7 @@ CREATE [OR REPLACE] RESOURCE [IF NOT EXISTS] name [ON CLUSTER cluster] (access_m
 The access modes of one resource must be of one kind: disk, CPU threads, `QUERY` or `MEMORY RESERVATION`. Each of `MASTER THREAD`, `WORKER THREAD`, `QUERY` and `MEMORY RESERVATION` belongs to at most one resource. `CREATE OR REPLACE RESOURCE` cannot change the kind of a resource: drop it and create it again.
 
 <Note>
-`MEMORY RESERVATION` is experimental: its SQL surface and behavior may change in future releases.
+`MEMORY RESERVATION` is in beta: its SQL surface and behavior may change in future releases.
 </Note>
 
 ## Storage {#storage}

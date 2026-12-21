@@ -1,0 +1,11 @@
+<clickhouse>
+    <named_collections>
+        <oracle_collection>
+            <host>oracle1</host>
+            <port>1521</port>
+            <service_name>FREEPDB1</service_name>
+            <user>clickhouse</user>
+            <password>ClickHouse_Oracle_Passw0rd</password>
+        </oracle_collection>
+    </named_collections>
+</clickhouse>

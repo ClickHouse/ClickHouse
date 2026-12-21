@@ -27,7 +27,6 @@
 #include <atomic>
 #include <stdexcept>
 
-#include <boost/iostreams/device/file_descriptor.hpp>
 
 namespace
 {

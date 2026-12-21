@@ -51,7 +51,11 @@ También puede editar o eliminar una alerta directamente desde la página de det
 
 La página sigue estando protegida por `NEXT_PUBLIC_ENABLE_ALERT_DETAILS`.
 
-**PR relacionados:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) modelo de lectura de evaluaciones de alertas y `GET /alerts/:id/evaluations`, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) persistir los errores de evaluación de alertas y la analítica en AlertHistory, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) página de detalles de la alerta con historial de evaluaciones, [#2928](https://github.com/hyperdxio/hyperdx/pull/2928) alinear los marcadores del gráfico de alertas con el inicio del bucket evaluado, [#2931](https://github.com/hyperdxio/hyperdx/pull/2931) permitir editar y eliminar alertas desde la página de detalles de la alerta
+<Note>
+  El historial de evaluaciones está disponible en la página de detalles de la alerta. El endpoint `GET /alerts/:id/evaluations` es interno de la interfaz de usuario; no forma parte de la API pública de ClickStack (`/api/v2`) ni se expone a través de la API de ClickHouse Cloud. No puede usar una clave de API para obtener el historial de evaluaciones a través de este endpoint.
+</Note>
+
+**PR relacionados:** [#2833](https://github.com/hyperdxio/hyperdx/pull/2833) modelo de lectura de evaluaciones de alertas y endpoint interno de la interfaz de usuario, [#2834](https://github.com/hyperdxio/hyperdx/pull/2834) persistir los errores de evaluación de alertas y la analítica en AlertHistory, [#2835](https://github.com/hyperdxio/hyperdx/pull/2835) página de detalles de la alerta con historial de evaluaciones, [#2928](https://github.com/hyperdxio/hyperdx/pull/2928) alinear los marcadores del gráfico de alertas con el inicio del bucket evaluado, [#2931](https://github.com/hyperdxio/hyperdx/pull/2931) permitir editar y eliminar alertas desde la página de detalles de la alerta
 
 ## Investigación de alertas y anotaciones de herramientas MCP {#investigating-alerts-and-mcp-tool-annotations}
 

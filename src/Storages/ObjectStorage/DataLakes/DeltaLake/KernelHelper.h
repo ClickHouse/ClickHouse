@@ -10,7 +10,7 @@
 #include <utility>
 #include <vector>
 
-struct EngineBuilder;
+struct ExclusiveEngineBuilder;
 
 #if USE_AZURE_BLOB_STORAGE
 namespace DB::AzureBlobStorage
@@ -35,6 +35,9 @@ public:
     /// Example: "s3://bucket/path/to/table/data".
     [[nodiscard]] virtual const std::string & getTableLocation() const = 0;
 
+    /// The location to register in a data lake catalog, in the form its reader resolves back to this table.
+    [[nodiscard]] virtual std::string getCatalogLocation() const { return getTableLocation(); }
+
     /// Returns only data path.
     /// Example: "path/to/table/data"
     /// (while full location would be "s3://bucket/path/to/table/data")
@@ -47,7 +50,7 @@ public:
     /// Create "EngineBuilder" which allows to work with
     /// delta-kernel-rs ffi api and performs all interactions
     /// with object storage layer.
-    [[nodiscard]] virtual ::EngineBuilder * createBuilder() const = 0;
+    [[nodiscard]] virtual ::ExclusiveEngineBuilder * createBuilder() const = 0;
 
     /// Make the table location ready for a brand-new table; the local helper creates the root directory, object stores (S3/Azure) default to a no-op.
     virtual void prepareForTableCreation() const {}

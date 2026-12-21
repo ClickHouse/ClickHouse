@@ -196,16 +196,41 @@ ClickPipes for Postgresでは、Postgresのデータ型をClickHouse側で可能
 
 現時点では、パイプの一部としてカスタムの型マッピングを定義することはサポートしていません。ただし、ClickPipes で使用されるデフォルトの型マッピングは、各システムのネイティブ型に非常に忠実である点に注意してください。Postgres のほとんどのカラム型は、ClickHouse 上の対応するネイティブ型にできるだけ近い形でレプリケートされます。たとえば、Postgres の整数の Array 型は、ClickHouse でも整数の Array 型としてレプリケートされます。
 
-<div id="how-are-json-and-jsonb-columns-replicated-from-postgres">
-  ### Postgres の `json` および `jsonb` カラムはどのようにレプリケートされますか？ {#how-are-json-and-jsonb-columns-replicated-from-postgres}
-</div>
+### Postgres の `json` および `jsonb` カラムはどのようにレプリケートされますか？ {#how-are-json-and-jsonb-columns-replicated-from-postgres}
 
-`json` および `jsonb` カラムは、[native JSON type](/ja/reference/data-types/newjson) との互換性がないため、ClickHouse では String 型としてレプリケートされます。たとえば、次のような理由があります。
+デフォルトでは、`json` および `jsonb` カラムは ClickHouse では `String` としてレプリケートされます。後段でこれらを扱う場合は、カラムに対して [JSON functions](/ja/reference/functions/regular-functions/json-functions) を直接使用できます。クエリパフォーマンスを高めるには、materialized view を使用して特定のフィールドを型付きカラムに抽出することもできます。
 
-* PostgreSQL では、トップレベルに任意の有効な JSON 値 (文字列、数値、配列など) を置けますが、ClickHouse の JSON type はオブジェクトしかサポートしていません。
-* ドットを含むキー (例: &quot;app.kubernetes.io/name&quot;) は、ClickHouse の JSON type ではネストされたパスとしても解釈されるため、データ構造が変わってしまう可能性があります。
+また、これらを ClickHouse の [Native JSON型](/ja/reference/data-types/newjson) としてレプリケートし、フィールドをサブカラムとしてクエリできるようにすることも可能です。
 
-Postgres CDC (変更データキャプチャ) ClickPipe の後段で JSON string を扱う場合は、カラムに対して [JSON functions](/ja/reference/functions/regular-functions/json-functions) を直接使用して、データの抽出や処理を行えます。クエリパフォーマンスを高めるには、materialized view を使用して特定のフィールドを型付きカラムに抽出したり、カラムを native JSON type に CAST したりすることもできます (ただし、プラットフォーム間の型の互換性の問題に当たると CAST が失敗する可能性がある点に注意してください) 。
+#### Native JSON {#postgres-native-json}
+
+<Note>
+  Native JSON の型マッピングは、ClickPipe の作成時にのみ設定できます。既存の ClickPipe で変更するには、ClickPipe を再作成する必要があります。
+</Note>
+
+Native JSON の型マッピングを有効にするには、新しい ClickPipe のテーブルを設定する際に **Sync JSON values in native JSON format** をオンにします。[OpenAPI](/ja/integrations/clickpipes/programmatic-access/openapi) を使用する場合は、Postgres ソースの設定で `useJsonNativeFormat` を `true` に設定します。[Terraform](/ja/integrations/clickpipes/programmatic-access/terraform) を使用する場合は、`source.postgres.settings` で `use_json_native_format` を `true` に設定します (プロバイダー 3.45.0 以降) 。
+
+| Postgres の型         | Native JSON オフ (デフォルト)  | Native JSON オン | Native JSON オン、NULL 許容カラム有効 |
+| ------------------- | ---------------------- | ------------- | -------------------------- |
+| `json`, `jsonb`     | `String`               | `JSON`        | `Nullable(JSON)`           |
+| `json[]`, `jsonb[]` | `String`               | `Array(JSON)` | `Array(Nullable(JSON))`    |
+
+ClickHouse の JSON型はトップレベルにオブジェクトしか受け付けませんが、Postgres では任意の JSON 値を格納できます。そのため ClickPipes は、オブジェクト以外の値を `{"_value": ...}` の形にラップします。`json[]` または `jsonb[]` 配列の各要素にも同様の処理が適用されます。
+
+| ソースの値                        | `JSON`                                                           | `Nullable(JSON)`    |
+| ---------------------------- | ---------------------------------------------------------------- | ------------------- |
+| `{"theme": "dark"}`          | `{"theme": "dark"}`                                              | `{"theme": "dark"}` |
+| `"dark"`, `42`, `["a", "b"]` | `{"_value": "dark"}`, `{"_value": 42}`, `{"_value": ["a", "b"]}` | `JSON` と同じ          |
+| JSON `null`                  | `{}`                                                             | `{}`                |
+| SQL `NULL`                   | `{}`                                                             | `NULL`              |
+
+SQL `NULL` の配列は `[]` としてレプリケーションされます。`Array(JSON)` カラムでは、null の要素は `{}` としてレプリケーションされるため、`[null, null]` は `[{}, {}]` になります。
+
+たとえば、`jsonb` カラム `preferences` と `jsonb[]` カラム `tags` の場合、オブジェクトのフィールドはサブカラムになり、ラップされた値は `_value` 配下に格納されます。
+
+```sql
+SELECT preferences.theme, preferences._value, tags[1].name FROM users;
+```
 
 <div id="what-happens-to-inserts-when-a-mirror-is-paused">
   ### ミラーが一時停止されると、insert はどうなりますか？ {#what-happens-to-inserts-when-a-mirror-is-paused}
