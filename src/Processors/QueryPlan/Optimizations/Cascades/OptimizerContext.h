@@ -25,6 +25,9 @@ struct OptimizerContext
     bool cascades_aggregation_pushdown = true;
     bool cascades_distinct_aggregation_split = true;
     bool exact_rows_before_limit = false;
+    /// The plan comes from a plan document, and the search only checks that the plan is correct. A rule then
+    /// does not leave out a correct alternative because the statistics cannot show its cost.
+    bool plan_is_given = false;
     /// Sort settings taken from the query (size limits, spill thresholds), used when
     /// SortingEnforcer builds a new sort so it matches the rest of the query's pipeline.
     std::optional<SortingStep::Settings> sort_settings;

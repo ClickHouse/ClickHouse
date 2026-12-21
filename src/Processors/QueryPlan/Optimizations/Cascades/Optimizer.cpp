@@ -153,6 +153,7 @@ static OptimizerContext buildContext(const ContextPtr & query_context, const Que
     context.cascades_aggregation_pushdown = optimization_settings.cascades_aggregation_pushdown;
     context.cascades_distinct_aggregation_split = optimization_settings.cascades_distinct_aggregation_split;
     context.exact_rows_before_limit = optimization_settings.exact_rows_before_limit;
+    context.plan_is_given = optimization_settings.plan_shape != nullptr;
 
     return context;
 }
