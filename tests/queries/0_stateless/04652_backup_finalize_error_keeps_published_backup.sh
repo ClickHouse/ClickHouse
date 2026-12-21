@@ -128,9 +128,3 @@ DROP TABLE IF EXISTS ${CLICKHOUSE_DATABASE}.t_inc;
 DROP TABLE IF EXISTS ${CLICKHOUSE_DATABASE}.t_zip;
 DROP TABLE IF EXISTS ${CLICKHOUSE_DATABASE}.t_clean;
 "
-
-rm -rf "${backups_root:?}/${pub_dir}" "${backups_root:?}/${inc_dir}" "${backups_root:?}/${clean_dir}" 2>/dev/null || true
-# The archive lock is a sibling object next to the archive, so it needs removing explicitly. Only the
-# published archive keeps its lock: the arms that fail before publication are still cleaned up.
-rm -f "${backups_root:?}/${pub_zip}" "${backups_root:?}/${early_zip}" "${backups_root:?}/${mid_zip}" \
-      "${backups_root:?}/${pub_zip}.lock" 2>/dev/null || true
