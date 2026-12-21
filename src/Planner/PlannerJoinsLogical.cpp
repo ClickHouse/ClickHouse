@@ -13,6 +13,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/getLeastSupertype.h>
 
 #include <Storages/IStorage.h>
 #include <Storages/StorageProxy.h>
@@ -289,7 +290,7 @@ buildJoinUsingCondition(const QueryTreeNodePtr & node, JoinOperatorBuildContext 
             };
             const auto * is_fill = add_function("and", {is_default(component), add_function("not", {is_default(merged)})});
             const auto * value = add_function("if", {is_fill, add_default(result_type), &dag.addCast(*component, result_type, {}, context)});
-            if (!value->result_type->equals(*result_type))
+            if (!equalsIncludingBool(*value->result_type, *result_type))
                 value = &dag.addCast(*value, result_type, {}, context);
             changed_types[component->result_name] = &dag.addAlias(*value, component->result_name);
             return component;
@@ -308,7 +309,7 @@ buildJoinUsingCondition(const QueryTreeNodePtr & node, JoinOperatorBuildContext 
             if (arg.fromNone())
                 arg.setSourceRelations(BitSet().set(0));
 
-            if (!arg.getType()->equals(*result_type) && !keep_original_type)
+            if (!equalsIncludingBool(*arg.getType(), *result_type) && !keep_original_type)
                 args_to_cast.push_back(inner_column_index);
         }
 
