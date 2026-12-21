@@ -138,7 +138,7 @@ Only the rows that a window aggregation returns have a window. For other rows th
 A window aggregation is a `GROUP BY`, or an aggregate function without it, over a stream with windows.
 It returns one row per window and key when the watermark passes the end of the window.
 A window without rows returns nothing, and the last window stays open until a later row moves the watermark.
-A row whose window is already returned is dropped.
+A row that comes after the watermark has passed the end of its window is dropped.
 An aggregation over `HOP` windows is not supported yet.
     )";
     FunctionDocumentation::Syntax syntax = "windowStart()";
@@ -200,7 +200,7 @@ Only the rows that a window aggregation returns have a window. For other rows th
 A window aggregation is a `GROUP BY`, or an aggregate function without it, over a stream with windows.
 It returns one row per window and key when the watermark passes the end of the window.
 A window without rows returns nothing, and the last window stays open until a later row moves the watermark.
-A row whose window is already returned is dropped.
+A row that comes after the watermark has passed the end of its window is dropped.
 An aggregation over `HOP` windows is not supported yet.
     )";
     FunctionDocumentation::Syntax syntax = "windowEnd()";

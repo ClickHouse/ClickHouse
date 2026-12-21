@@ -2,7 +2,9 @@
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/Streaming/Aggregation/Panes/AggregatePanesTransform.h>
 #include <Processors/Streaming/Aggregation/Panes/AssignPanesTransform.h>
+#include <Processors/Streaming/Aggregation/Panes/MergePanesTransform.h>
 #include <Processors/Streaming/Aggregation/TumbleAggregationTransform.h>
+#include <Processors/Streaming/calibrateStream.h>
 #include <Processors/Streaming/scatterByKeys.h>
 
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -80,21 +82,9 @@ void describeAggregates(const AggregateDescriptions & aggregates, JSONBuilder::J
     map.add("Aggregates", std::move(aggregates_array));
 }
 
-}
-
-void WindowAggregationStep::updateOutputHeader()
+void buildAggregationWithKeys(QueryPipelineBuilder & pipeline, const SharedHeader & output_header, const StreamingAggregationParams & params, const PaneGrid & grid, const String & time_attribute_column, size_t partitions)
 {
-    output_header = makeOutputHeader(*input_headers.front(), params, time_attribute_column);
-}
-
-String WindowAggregationStep::getName() const
-{
-    return "WindowAggregation";
-}
-
-void WindowAggregationStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & /*settings*/)
-{
-    const auto rows_header = std::make_shared<const Block>(AssignPanesTransform::transformHeader(*input_headers.front()));
+    const auto rows_header = std::make_shared<const Block>(AssignPanesTransform::transformHeader(pipeline.getHeader()));
     const auto panes_header = std::make_shared<const Block>(AggregatePanesTransform::transformHeader(params));
 
     pipeline.addSimpleTransform([&](const SharedHeader & header)
@@ -111,8 +101,60 @@ void WindowAggregationStep::transformPipeline(QueryPipelineBuilder & pipeline, c
 
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<TumbleAggregationTransform>(header, getOutputHeader(), params, grid);
+        return std::make_shared<TumbleAggregationTransform>(header, output_header, params, grid);
     });
+}
+
+void buildAggregationWithoutKeys(QueryPipelineBuilder & pipeline, const SharedHeader & output_header, const StreamingAggregationParams & params, const PaneGrid & grid, const String & time_attribute_column)
+{
+    const auto rows_header = std::make_shared<const Block>(AssignPanesTransform::transformHeader(pipeline.getHeader()));
+    const auto panes_header = std::make_shared<const Block>(AggregatePanesTransform::transformHeader(params));
+    const auto time_attribute_type = pipeline.getHeader().getByName(time_attribute_column).type;
+
+    pipeline.addSimpleTransform([&](const SharedHeader & header)
+    {
+        return std::make_shared<AssignPanesTransform>(header, rows_header, grid, time_attribute_column);
+    });
+
+    pipeline.addSimpleTransform([&](const SharedHeader & header)
+    {
+        return std::make_shared<AggregatePanesTransform>(header, panes_header, params, grid);
+    });
+
+    if (pipeline.getNumStreams() > 1)
+    {
+        calibrateStream(pipeline, /*num_output_streams=*/1);
+
+        pipeline.addSimpleTransform([&](const SharedHeader & header)
+        {
+            return std::make_shared<MergePanesTransform>(header, params, grid, time_attribute_type);
+        });
+    }
+
+    pipeline.addSimpleTransform([&](const SharedHeader & header)
+    {
+        return std::make_shared<TumbleAggregationTransform>(header, output_header, params, grid);
+    });
+}
+
+}
+
+void WindowAggregationStep::updateOutputHeader()
+{
+    output_header = makeOutputHeader(*input_headers.front(), params, time_attribute_column);
+}
+
+String WindowAggregationStep::getName() const
+{
+    return "WindowAggregation";
+}
+
+void WindowAggregationStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & /*settings*/)
+{
+    if (params.keys.empty())
+        buildAggregationWithoutKeys(pipeline, getOutputHeader(), params, grid, time_attribute_column);
+    else
+        buildAggregationWithKeys(pipeline, getOutputHeader(), params, grid, time_attribute_column, partitions);
 }
 
 void WindowAggregationStep::describeActions(FormatSettings & settings) const
