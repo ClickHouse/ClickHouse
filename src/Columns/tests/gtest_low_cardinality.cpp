@@ -217,8 +217,8 @@ void checkShortRangeMatchesRangePath(const IColumn & source, const std::function
                 const size_t default_index = dictionary.getNestedTypeDefaultValueIndex();
                 if (source.isNullAt(source_row))
                     ASSERT_EQ(short_lc.getIndexes().getUInt(row), dictionary.getNullValueIndex());
-                else if (dictionary.getNestedNotNullableColumn()->compareAt(
-                             default_index, source_lc.getIndexes().getUInt(source_row), source_keys, 1) == 0)
+                else if (dictionary.getNestedNotNullableColumn()->getDataAt(default_index)
+                         == source_keys.getDataAt(source_lc.getIndexes().getUInt(source_row)))
                     ASSERT_EQ(short_lc.getIndexes().getUInt(row), default_index);
             }
 

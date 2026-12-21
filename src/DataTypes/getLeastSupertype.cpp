@@ -262,16 +262,17 @@ DataTypePtr findSmallestIntervalSuperType(const DataTypes &types, TypeIndexSet &
 
     for (const auto &type : types)
     {
-        if (const auto * interval_type = typeid_cast<const DataTypeInterval *>(type.get()))
+        const auto * interval_type = typeid_cast<const DataTypeInterval *>(type.get());
+        if (!interval_type)
+            return nullptr;
+
+        const IntervalKind::Kind current_interval = interval_type->getKind();
+        if (current_interval > IntervalKind::Kind::Week)
+            is_higher_interval = true;
+        if (current_interval < min_interval)
         {
-            const IntervalKind::Kind current_interval = interval_type->getKind();
-            if (current_interval > IntervalKind::Kind::Week)
-                is_higher_interval = true;
-            if (current_interval < min_interval)
-            {
-                min_interval = current_interval;
-                smallest_type = type;
-            }
+            min_interval = current_interval;
+            smallest_type = type;
         }
     }
 

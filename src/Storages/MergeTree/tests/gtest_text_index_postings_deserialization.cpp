@@ -8,13 +8,20 @@
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPostingListCodec.h>
 
+#include <fmt/ranges.h>
 #include <roaring/roaring.hh>
 
 #include <algorithm>
 #include <limits>
 #include <random>
+#include <vector>
 
 using namespace DB;
+
+namespace DB::ErrorCodes
+{
+    extern const int CORRUPTED_DATA;
+}
 
 namespace
 {
@@ -86,8 +93,72 @@ PostingList decodePostings(const String & encoded)
     ReadBufferFromString in(encoded);
     PostingList postings;
     PaddedPODArray<char> buffer;
-    codec.decode(in, std::numeric_limits<UInt64>::max(), postings, buffer);
+    codec.decode(in, std::numeric_limits<UInt64>::max(), postings, TextIndexScoringKind::None, buffer);
     return postings;
+}
+
+template <typename F>
+void expectCorruptedData(F && f, const std::vector<UInt32> & row_ids)
+{
+    try
+    {
+        f();
+        ADD_FAILURE() << "Expected CORRUPTED_DATA for row ids " << fmt::format("{}", fmt::join(row_ids, ", "));
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::CORRUPTED_DATA) << e.message();
+    }
+}
+
+/// Raw postings with an interior row id out of the strictly increasing order, while the first and the last row ids
+/// are equal to the row range of the token: the interior row id may lie far outside the range.
+const std::vector<std::vector<UInt32>> malformed_raw_row_ids =
+{
+    {0, 1048576, 5},
+    {0, 3, 3, 5},
+    {0, 4, 2, 5},
+    {0, 1, 2, 3, 4, 5, std::numeric_limits<UInt32>::max(), 7},
+    {0, 1, 2, 3, 4, 5, 6, 8, 7, 9, 10, 11},
+};
+
+/// The token info and the raw postings in `.pst` written the way the index writer does for `row_ids`.
+TokenPostingsInfo makeRawTokenInfo(const std::vector<UInt32> & row_ids, const std::vector<UInt32> & weights, String & postings)
+{
+    using enum PostingsSerialization::Flags;
+
+    TokenPostingsInfo info;
+    info.header = RawPostings | SingleBlock;
+    if (!weights.empty())
+        info.header |= HasWeights;
+    info.cardinality = static_cast<UInt32>(row_ids.size());
+    info.offsets.emplace_back(0);
+    info.ranges.emplace_back(row_ids.front(), row_ids.back());
+
+    WriteBufferFromOwnString out;
+    TextIndexSerialization::serializeRawPostings(row_ids, weights, out);
+    postings = out.str();
+    return info;
+}
+
+/// The token info with embedded postings serialized the way the dictionary block stores it.
+String serializeEmbeddedTokenInfo(const std::vector<UInt32> & row_ids)
+{
+    using enum PostingsSerialization::Flags;
+
+    TokenPostingsInfo info;
+    info.header = RawPostings | EmbeddedPostings;
+    info.cardinality = static_cast<UInt32>(row_ids.size());
+
+    WriteBufferFromOwnString out;
+    TextIndexSerialization::serializeTokenInfo(out, info);
+    TextIndexSerialization::serializeRawPostings(row_ids, {}, out);
+    return out.str();
+}
+
+PostingsSerialization makeRawPostingsSerialization(TextIndexScoringKind scoring)
+{
+    return PostingsSerialization(std::make_unique<PostingListCodecNone>(), MergeTreeTextIndexSerializationVersion::V3_WithScoring, scoring);
 }
 
 using RowIds = std::vector<UInt32>;
@@ -95,8 +166,10 @@ using RowIds = std::vector<UInt32>;
 /// One segment of a block-compressed posting list, as the index writer serializes it.
 String encodeSegment(IPostingListCodec::Type type, const RowIds & row_ids)
 {
-    SegmentedPostingListCodec codec(type, 1 << 20);
-    codec.append(row_ids);
+    const auto codec_for_context = PostingListCodecFactory::createPostingListCodec(type);
+    const PostingListBuildContext context{.codec = *codec_for_context, .segment_size = 1 << 20};
+    SegmentedPostingListCodec codec(type, 1 << 20, TextIndexScoringKind::None);
+    codec.append(row_ids, /*weights=*/ {}, context);
     TokenPostingsInfo info;
     WriteBufferFromOwnString out;
     codec.serializeTo(out, info);
@@ -109,9 +182,9 @@ PostingList decodeSegment(IPostingListCodec::Type type, const String & encoded)
     PostingList postings;
     PaddedPODArray<char> buffer;
     if (type == IPostingListCodec::Type::PFor)
-        PostingListCodecPFor{}.decode(in, std::numeric_limits<UInt64>::max(), postings, buffer);
+        PostingListCodecPFor{}.decode(in, std::numeric_limits<UInt64>::max(), postings, TextIndexScoringKind::None, buffer);
     else
-        PostingListCodecBitpacking{}.decode(in, std::numeric_limits<UInt64>::max(), postings, buffer);
+        PostingListCodecBitpacking{}.decode(in, std::numeric_limits<UInt64>::max(), postings, TextIndexScoringKind::None, buffer);
     return postings;
 }
 
@@ -207,13 +280,13 @@ TEST(TextIndexPostingsDeserializationTest, UnorderedSegmentRejected)
             {
                 ReadBufferFromString in(encoded);
                 PaddedPODArray<UInt32> row_ids;
-                codec->decode(in, sorted.size(), row_ids, buffer);
+                codec->decode(in, sorted.size(), row_ids, TextIndexScoringKind::None, buffer);
                 EXPECT_TRUE(std::ranges::equal(row_ids, sorted));
             }
             {
                 ReadBufferFromString in(encoded);
                 PostingList postings;
-                codec->decode(in, sorted.size(), postings, buffer);
+                codec->decode(in, sorted.size(), postings, TextIndexScoringKind::None, buffer);
                 EXPECT_EQ(postings.cardinality(), sorted.size());
             }
         }
@@ -226,13 +299,79 @@ TEST(TextIndexPostingsDeserializationTest, UnorderedSegmentRejected)
             {
                 ReadBufferFromString in(encoded);
                 PaddedPODArray<UInt32> row_ids;
-                EXPECT_THROW(codec->decode(in, unordered.size(), row_ids, buffer), Exception);
+                EXPECT_THROW(codec->decode(in, unordered.size(), row_ids, TextIndexScoringKind::None, buffer), Exception);
             }
             {
                 ReadBufferFromString in(encoded);
                 PostingList postings;
-                EXPECT_THROW(codec->decode(in, unordered.size(), postings, buffer), Exception);
+                EXPECT_THROW(codec->decode(in, unordered.size(), postings, TextIndexScoringKind::None, buffer), Exception);
             }
+        }
+    }
+}
+
+/// The strict order check must not reject raw and embedded postings that the index writer produces.
+TEST(TextIndexPostingsDeserializationTest, RawPostingsRoundTrip)
+{
+    for (const auto & row_ids : std::vector<std::vector<UInt32>>{{7}, {0, 1, 2}, {0, 1048576, std::numeric_limits<UInt32>::max()}})
+    {
+        const String serialized = serializeEmbeddedTokenInfo(row_ids);
+        ReadBufferFromString in(serialized);
+        auto info = TextIndexSerialization::deserializeTokenInfo(in, /*with_postings=*/ true);
+        EXPECT_EQ(std::vector<UInt32>(info.embedded_postings.begin(), info.embedded_postings.end()), row_ids);
+    }
+
+    const std::vector<UInt32> row_ids = {3, 10, 11, 12, 100, 1000, 1048576};
+    const std::vector<UInt32> weights = {1, 2, 3, 4, 5, 6, 7};
+
+    String postings;
+    auto info = makeRawTokenInfo(row_ids, weights, postings);
+    auto serialization = makeRawPostingsSerialization(TextIndexScoringKind::BM25);
+
+    ReadBufferFromString in(postings);
+    PaddedPODArray<UInt32> decoded_row_ids;
+    PaddedPODArray<UInt32> decoded_weights;
+    serialization.deserializeToArray(in, info, 0, decoded_row_ids, &decoded_weights);
+    EXPECT_EQ(std::vector<UInt32>(decoded_row_ids.begin(), decoded_row_ids.end()), row_ids);
+    EXPECT_EQ(std::vector<UInt32>(decoded_weights.begin(), decoded_weights.end()), weights);
+
+    ReadBufferFromString bitmap_in(postings);
+    EXPECT_EQ(serialization.deserializeToBitmap(bitmap_in, info, 0)->cardinality(), row_ids.size());
+}
+
+/// The row range check of a segment verifies only the first and the last row ids,
+/// so an out-of-order interior row id of raw postings must be rejected on read, before consumers index by it.
+TEST(TextIndexPostingsDeserializationTest, RawPostingsOutOfOrderRejected)
+{
+    for (const auto & row_ids : malformed_raw_row_ids)
+    {
+        for (bool with_weights : {false, true})
+        {
+            const std::vector<UInt32> weights = with_weights ? std::vector<UInt32>(row_ids.size(), 2) : std::vector<UInt32>{};
+            String postings;
+            auto info = makeRawTokenInfo(row_ids, weights, postings);
+            auto serialization = makeRawPostingsSerialization(TextIndexScoringKind::BM25);
+
+            expectCorruptedData([&]
+            {
+                ReadBufferFromString in(postings);
+                PaddedPODArray<UInt32> decoded_row_ids;
+                PaddedPODArray<UInt32> decoded_weights;
+                serialization.deserializeToArray(in, info, 0, decoded_row_ids, &decoded_weights);
+            }, row_ids);
+
+            expectCorruptedData([&]
+            {
+                ReadBufferFromString in(postings);
+                PaddedPODArray<UInt32> decoded_row_ids;
+                serialization.deserializeToArray(in, info, 0, decoded_row_ids, nullptr);
+            }, row_ids);
+
+            expectCorruptedData([&]
+            {
+                ReadBufferFromString in(postings);
+                serialization.deserializeToBitmap(in, info, 0);
+            }, row_ids);
         }
     }
 }
@@ -283,49 +422,19 @@ TEST(TextIndexPostingsDeserializationTest, SegmentedCodecBuildsSameBitmapAsAddMa
     }
 }
 
-/// The same for raw posting lists in the postings stream and for posting lists embedded into the dictionary.
-TEST(TextIndexPostingsDeserializationTest, UnorderedRawPostingsRejected)
+TEST(TextIndexPostingsDeserializationTest, EmbeddedPostingsOutOfOrderRejected)
 {
-    using enum PostingsSerialization::Flags;
-
-    for (const auto & unordered : std::vector<std::vector<UInt32>>{{3, 9, 5, 10}, {3, 5, 5, 10}, {3, 1000, 5, 10}})
+    for (const auto & row_ids : malformed_raw_row_ids)
     {
-        TokenPostingsInfo info;
-        info.header = RawPostings | SingleBlock;
-        info.cardinality = static_cast<UInt32>(unordered.size());
-        info.offsets.emplace_back(0);
-        info.ranges.emplace_back(unordered.front(), unordered.back());
+        if (row_ids.size() > MAX_CARDINALITY_FOR_EMBEDDED_POSTINGS)
+            continue;
 
-        WriteBufferFromOwnString out;
-        TextIndexSerialization::serializeRawPostings(unordered, out);
-        out.finalize();
-        const String encoded = out.str();
-
-        PostingsSerialization serialization(
-            PostingListCodecFactory::createPostingListCodec(IPostingListCodec::Type::None), MergeTreeTextIndexSerializationVersion::V2_WithPositions);
-
+        const String serialized = serializeEmbeddedTokenInfo(row_ids);
+        expectCorruptedData([&]
         {
-            ReadBufferFromString in(encoded);
-            PaddedPODArray<UInt32> row_ids;
-            EXPECT_THROW(serialization.deserializeToArray(in, info, 0, row_ids), Exception);
-        }
-        {
-            ReadBufferFromString in(encoded);
-            EXPECT_THROW(serialization.deserializeToBitmap(in, info, 0), Exception);
-        }
-
-        TokenPostingsInfo embedded_info;
-        embedded_info.header = RawPostings | EmbeddedPostings;
-        embedded_info.cardinality = static_cast<UInt32>(unordered.size());
-
-        WriteBufferFromOwnString dictionary_out;
-        TextIndexSerialization::serializeTokenInfo(dictionary_out, embedded_info);
-        TextIndexSerialization::serializeRawPostings(unordered, dictionary_out);
-        dictionary_out.finalize();
-
-        const String dictionary = dictionary_out.str();
-        ReadBufferFromString dictionary_in(dictionary);
-        EXPECT_THROW(TextIndexSerialization::deserializeTokenInfo(dictionary_in, /*with_postings=*/ true), Exception);
+            ReadBufferFromString in(serialized);
+            TextIndexSerialization::deserializeTokenInfo(in, /*with_postings=*/ true);
+        }, row_ids);
     }
 }
 
