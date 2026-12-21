@@ -26,7 +26,6 @@
 #include <IO/ConnectionTimeouts.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
-#include <Storages/NamedCollectionsHelpers.h>
 #include <base/scope_guard.h>
 
 #include <Poco/Net/IPAddress.h>
@@ -307,7 +306,6 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
     params.collection.endpoint = collection->getOrDefault<String>("endpoint", "");
     params.collection.api_key = collection->getOrDefault<SecretString>("api_key");
     params.collection.api_version = collection->getOrDefault<String>("api_version", "");
-    params.collection.headers = getHeadersFromNamedCollection(*collection);
 
     if (params.collection.provider.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "AI named collection '{}' must have 'provider'", credentials);
@@ -416,7 +414,7 @@ void FunctionBaseAI::checkHasUser(const ContextPtr & context)
         "AI functions cannot be executed without a user, e.g. in background merges, mutations or `Buffer` flushes");
 }
 
-void FunctionBaseAI::throwIfNotAllowed(const ContextPtr & context, std::string_view function_name)
+void FunctionBaseAI::throwIfNotAllowed(const ContextPtr & context)
 {
     if (!context->getSettingsRef()[Setting::allow_ai_functions])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "AI functions are disabled. Set `allow_ai_functions` to enable them");
@@ -425,8 +423,6 @@ void FunctionBaseAI::throwIfNotAllowed(const ContextPtr & context, std::string_v
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "AI functions cannot be used in expressions executed in the background: mutations, keys, TTL, skip indexes "
             "and projections. Use a lightweight `UPDATE` or `INSERT ... SELECT` instead");
-
-    context->addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind::AIFunction, String(function_name));
 }
 
 AIParamSpecs FunctionBaseAI::embeddingParams()
@@ -466,12 +462,6 @@ void FunctionBaseAI::AINamedCollectionConfig::updateHash(SipHash & hash) const
     /// Keys at the same endpoint can reach different accounts, deployments or policies, and a key that the provider
     /// would reject must not get a response cached for another key. Only the hash keeps the key, not the key itself.
     hashString(hash, api_key);
-    hash.update(headers.size());
-    for (const auto & header : headers)
-    {
-        hashString(hash, header.name);
-        hashString(hash, header.value);
-    }
 }
 
 namespace
@@ -765,12 +755,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
     /// Shared with the submitted requests so each one is self-contained and nothing dangles even
     /// if this call stops waiting for a future it handed out.
     std::shared_ptr<IAIProvider> provider = createAIProvider(
-        getContext(),
-        params.collection.provider,
-        params.collection.endpoint,
-        params.collection.api_key,
-        params.collection.api_version,
-        params.collection.headers);
+        getContext(), params.collection.provider, params.collection.endpoint, params.collection.api_key, params.collection.api_version);
 
     if (input_rows_count == 0)
         return result_type->createColumn();

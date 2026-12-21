@@ -8,7 +8,6 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/checkLpNormPArgument.h>
-#include <base/simd.h>
 
 #include <cmath>
 
@@ -721,7 +720,7 @@ void executeDistanceConstMixed(
 
 /// `distance_unroll_count` lanes, one per partial sum of the loops above.
 template <typename T>
-using DistanceLanes = VectorType<T, distance_unroll_count>;
+using DistanceLanes = T __attribute__((ext_vector_type(distance_unroll_count)));
 
 /// An output parameter: returning a vector wider than 128 bits to the `_x86_64_v*` bodies fails with `-Wpsabi`.
 template <typename ResultType, typename T>

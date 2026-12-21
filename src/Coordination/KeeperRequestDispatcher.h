@@ -333,8 +333,6 @@ private:
     /// retries when the leader not ready to process requests.
     /// Set to false when any request succeeds.
     std::atomic<bool> current_stream_is_suspect {false};
-    /// Raft term read just after `stream` was opened.
-    uint64_t stream_term = 0;
 
     NonblockingBoundedQueue<KeeperRequestForSession> requests_queue;
     std::atomic<int64_t> requests_queue_bytes {};

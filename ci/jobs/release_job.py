@@ -10,7 +10,6 @@ reuse. The repo is always shallow at the start (hence the unconditional
 
 import argparse
 import dataclasses
-import json
 import os
 import re
 import shlex
@@ -19,12 +18,10 @@ import tempfile
 from pathlib import Path
 from typing import List, Tuple
 
-from ci.praktika.docker import Docker
 from ci.praktika.git import Git
 from ci.praktika.info import Info
 from ci.praktika.result import Result
 from ci.praktika.secret import Secret
-from ci.praktika.settings import Settings
 from ci.praktika.utils import Shell, Utils
 from ci.jobs.scripts.buildx import (
     APT_MIRROR_REGION,
@@ -44,14 +41,13 @@ _GH_TOKEN_SECRET = Secret.Config(
     name="/github-tokens/robot-1",
     type=Secret.Type.AWS_SSM_PARAMETER,
 )
-# Docker Hub credentials for pushing release images. The legacy
+# Docker Hub robot credentials for pushing release images. The legacy
 # `release-maker` runner was logged in to Docker Hub out-of-band; the
 # ephemeral `release-maker-asg` runners are not, so the registry push must
 # authenticate explicitly (mirrors `docker_login` in ci/jobs/docker_server.py).
-# The credential is the shared clickhouse-dockerhub-registry JSON secret
-# ({"username", "password"}), same as praktika's native docker login.
+_DOCKERHUB_USERNAME = "robotclickhouse"
 _DOCKERHUB_SECRET = Secret.Config(
-    name=Settings.SECRET_DOCKER_REGISTRY,
+    name="dockerhub_robot_password",
     type=Secret.Type.AWS_SSM_PARAMETER,
 )
 
@@ -254,8 +250,13 @@ def main():
     if not args.dry_run and not args.skip_docker:
 
         def docker_login():
-            creds = json.loads(_DOCKERHUB_SECRET.get_value())
-            Docker.login(creds["username"], user_password=creds["password"])
+            Shell.check(
+                f"docker login --username {shlex.quote(_DOCKERHUB_USERNAME)}"
+                f" --password-stdin",
+                strict=True,
+                stdin_str=_DOCKERHUB_SECRET.get_value(),
+                encoding="utf-8",
+            )
 
         step(
             name="Docker Hub Login",

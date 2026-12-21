@@ -1,6 +1,5 @@
 #include <Compression/CompressedReadBufferBase.h>
 
-#include <algorithm>
 #include <bit>
 #include <cstring>
 #include <city.h>
@@ -15,6 +14,7 @@
 #include <IO/ReadBuffer.h>
 #include <IO/BufferWithOwnMemory.h>
 #include <Compression/CompressionInfo.h>
+#include <Compression/LZ4StatisticsHint.h>
 #include <IO/WithFileName.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
@@ -42,45 +42,21 @@ namespace ErrorCodes
     extern const int CANNOT_DECOMPRESS;
     extern const int CORRUPTED_DATA;
     extern const int LOGICAL_ERROR;
-    extern const int CANNOT_READ_ALL_DATA;
 }
 
 namespace
 {
 
-/// A block up to this size gets its whole buffer at once. It covers a block of the default `max_compress_block_size`
-/// even when its data does not compress.
-constexpr size_t MAX_COMPRESSED_BUFFER_PREALLOCATION = 2 * DBMS_DEFAULT_BUFFER_SIZE;
-
-/// Read `size` bytes from `in` into `buffer` at `offset`, leaving the buffer `buffer_size` long. A block header
-/// declares these sizes before its bytes arrive and a peer sets them, so a block past the preallocation limit grows
-/// its buffer as the bytes arrive (to the limit, then doubling), instead of allocating the declared size up front.
-/// The growth is exact: `PODArray::resize` would round a block over half of `DBMS_MAX_COMPRESSED_SIZE` up to twice that.
-void readCompressedBlockIntoBuffer(ReadBuffer & in, PODArray<char> & buffer, size_t offset, size_t size, size_t buffer_size)
+/// `PODArray::resize` rounds the capacity up to a power of two, so a block whose size is just above half of
+/// `DBMS_MAX_COMPRESSED_SIZE` would make us allocate twice `DBMS_MAX_COMPRESSED_SIZE`, and that happens before
+/// the bytes of the block arrive, so a corrupted block header in a tiny input is enough for it.
+/// Grow the buffer exactly for such large blocks: they are rare, so the lack of amortized growth does not matter.
+void resizeCompressedBuffer(PODArray<char> & buffer, size_t size)
 {
-    if (buffer_size <= MAX_COMPRESSED_BUFFER_PREALLOCATION)
-    {
-        buffer.resize(buffer_size);
-        in.readBigStrict(buffer.data() + offset, size);
-        return;
-    }
-
-    const size_t end = offset + size;
-    size_t filled = offset;
-    while (filled < end)
-    {
-        const size_t grown = std::min(end, std::max(MAX_COMPRESSED_BUFFER_PREALLOCATION, 2 * filled));
-        buffer.resize_exact(grown);
-
-        const size_t read_bytes = in.readBig(buffer.data() + filled, grown - filled);
-        if (read_bytes != grown - filled)
-            throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA,
-                            "Cannot read all data. Bytes read: {}. Bytes expected: {}.", filled - offset + read_bytes, size);
-
-        filled = grown;
-    }
-
-    buffer.resize_exact(buffer_size);
+    if (size > DBMS_MAX_COMPRESSED_SIZE / 2)
+        buffer.resize_exact(size);
+    else
+        buffer.resize(size);
 }
 
 /// Like CompressedReadBufferBase::validateChecksum for a block whose header and data are in different places.
@@ -195,11 +171,9 @@ static void readHeaderAndGetCodecAndSize(
     size_t & size_decompressed,
     size_t & size_compressed_without_checksum,
     bool allow_different_codecs,
-    bool external_data,
-    bool refuse_gated_codecs)
+    bool external_data)
 {
     uint8_t method = ICompressionCodec::readMethod(compressed_buffer);
-    CompressionCodecFactory::instance().checkMethodByteIsNotGated(method, /* allow_gated */ !refuse_gated_codecs);
 
     if (!codec)
     {
@@ -221,8 +195,6 @@ static void readHeaderAndGetCodecAndSize(
 
     if (external_data)
         codec->setExternalDataFlag();
-    if (refuse_gated_codecs)
-        codec->setRefuseGatedCodecsFlag();
 
     size_compressed_without_checksum = codec->readCompressedBlockSize(compressed_buffer);
     size_decompressed = codec->readDecompressedBlockSize(compressed_buffer);
@@ -276,8 +248,7 @@ size_t CompressedReadBufferBase::readCompressedData(
             size_decompressed,
             size_compressed_without_checksum,
             allow_different_codecs,
-            external_data,
-            refuse_gated_codecs);
+            external_data);
         compressed_in->position() += size_header_plus_checksum;
     }
     else
@@ -294,8 +265,7 @@ size_t CompressedReadBufferBase::readCompressedData(
             size_decompressed,
             size_compressed_without_checksum,
             allow_different_codecs,
-            external_data,
-            refuse_gated_codecs);
+            external_data);
     }
 
     auto additional_size_at_the_end_of_buffer = codec->getAdditionalSizeAtTheEndOfBuffer();
@@ -339,24 +309,16 @@ size_t CompressedReadBufferBase::readCompressedData(
     {
         /// We read directly from compressed_in but we can't get the full buffer now. We need to copy it, so we'll read everything,
         /// including the header and checksum again as it's simpler than regenerating it
+        resizeCompressedBuffer(own_compressed_buffer, sizeof(Checksum) + size_compressed_without_checksum + additional_size_at_the_end_of_buffer);
         compressed_in->position() -= size_header_plus_checksum;
-        readCompressedBlockIntoBuffer(
-            *compressed_in,
-            own_compressed_buffer,
-            0,
-            size_header_plus_checksum + size_compressed_without_checksum - header_size,
-            sizeof(Checksum) + size_compressed_without_checksum + additional_size_at_the_end_of_buffer);
+        compressed_in->readBigStrict(own_compressed_buffer.data(), size_header_plus_checksum + size_compressed_without_checksum - header_size);
         own_compressed_buffer_header_init = true;
         compressed_buffer = own_compressed_buffer.data() + sizeof(Checksum);
     }
     else
     {
-        readCompressedBlockIntoBuffer(
-            *compressed_in,
-            own_compressed_buffer,
-            size_header_plus_checksum,
-            size_compressed_without_checksum - header_size,
-            sizeof(Checksum) + size_compressed_without_checksum + additional_size_at_the_end_of_buffer);
+        resizeCompressedBuffer(own_compressed_buffer, sizeof(Checksum) + size_compressed_without_checksum + additional_size_at_the_end_of_buffer);
+        compressed_in->readBigStrict(own_compressed_buffer.data() + size_header_plus_checksum, size_compressed_without_checksum - header_size);
         compressed_buffer = own_compressed_buffer.data() + sizeof(Checksum);
     }
 
@@ -368,13 +330,12 @@ size_t CompressedReadBufferBase::readCompressedData(
 }
 
 static void readHeaderAndGetCodec(const char * compressed_buffer, size_t size_decompressed, CompressionCodecPtr & codec,
-                                  bool allow_different_codecs, bool external_data, bool refuse_gated_codecs)
+                                  bool allow_different_codecs, bool external_data)
 {
     ProfileEvents::increment(ProfileEvents::CompressedReadBufferBlocks);
     ProfileEvents::increment(ProfileEvents::CompressedReadBufferBytes, size_decompressed);
 
     uint8_t method = ICompressionCodec::readMethod(compressed_buffer);
-    CompressionCodecFactory::instance().checkMethodByteIsNotGated(method, /* allow_gated */ !refuse_gated_codecs);
 
     if (!codec)
     {
@@ -396,8 +357,6 @@ static void readHeaderAndGetCodec(const char * compressed_buffer, size_t size_de
 
     if (external_data)
         codec->setExternalDataFlag();
-    if (refuse_gated_codecs)
-        codec->setRefuseGatedCodecsFlag();
 }
 
 std::optional<CompressedReadBufferBase::CompressedBlock> CompressedReadBufferBase::readCompressedBlock()
@@ -412,13 +371,14 @@ std::optional<CompressedReadBufferBase::CompressedBlock> CompressedReadBufferBas
 
 void CompressedReadBufferBase::decompressTo(char * to, size_t size_decompressed, size_t size_compressed_without_checksum)
 {
-    readHeaderAndGetCodec(compressed_buffer, size_decompressed, codec, allow_different_codecs, external_data, refuse_gated_codecs);
+    readHeaderAndGetCodec(compressed_buffer, size_decompressed, codec, allow_different_codecs, external_data);
+    LZ4::StatisticsHintScope hint_scope(statistics_hint);
     codec->decompress(compressed_buffer, static_cast<UInt32>(size_compressed_without_checksum), to);
 }
 
 void CompressedReadBufferBase::decompress(BufferBase::WorkingBuffer & to, size_t size_decompressed, size_t size_compressed_without_checksum)
 {
-    readHeaderAndGetCodec(compressed_buffer, size_decompressed, codec, allow_different_codecs, external_data, refuse_gated_codecs);
+    readHeaderAndGetCodec(compressed_buffer, size_decompressed, codec, allow_different_codecs, external_data);
 
     if (codec->isNone())
     {
@@ -440,7 +400,10 @@ void CompressedReadBufferBase::decompress(BufferBase::WorkingBuffer & to, size_t
         to = BufferBase::Buffer(compressed_buffer + header_size, compressed_buffer + size_compressed_without_checksum);
     }
     else
+    {
+        LZ4::StatisticsHintScope hint_scope(statistics_hint);
         codec->decompress(compressed_buffer, static_cast<UInt32>(size_compressed_without_checksum), to.begin());
+    }
 }
 
 void CompressedReadBufferBase::addDiagnostics(Exception & e) const

@@ -14,7 +14,6 @@
 #include <Databases/DataLake/Common.h>
 #include <Databases/DataLake/ICatalog.h>
 #include <Databases/DataLake/StaticStorageCredentials.h>
-#include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
 #include <base/scope_guard.h>
@@ -35,7 +34,6 @@
 #include <Databases/DatabaseFactory.h>
 #include <Databases/DataLake/UnityCatalog.h>
 #include <Databases/DataLake/RestCatalog.h>
-#include <Databases/DataLake/ClickHouseCatalog.h>
 #include <Databases/DataLake/UnityV2Catalog.h>
 #include <Databases/DataLake/GlueCatalog.h>
 #include <Databases/DataLake/PaimonRestCatalog.h>
@@ -159,7 +157,6 @@ namespace DataLakeStorageSetting
 
 namespace ServerSetting
 {
-    extern const ServerSettingsBool enable_iceberg_rest_catalog;
     extern const ServerSettingsBool s3_load_table_anonymously_if_credentials_restricted;
 }
 
@@ -191,14 +188,6 @@ namespace FailPoints
 
 namespace
 {
-
-/// The tables of other storages take other positional arguments. A table of unknown storage is not read, so it may be
-/// shown with the S3 ones.
-bool isNonS3StorageType(DatabaseDataLakeStorageType storage_type)
-{
-    return storage_type == DatabaseDataLakeStorageType::Azure || storage_type == DatabaseDataLakeStorageType::Local
-        || storage_type == DatabaseDataLakeStorageType::HDFS;
-}
 
 /// The checks of the catalog definition that need no connection, so they also run where building the catalog is deferred.
 void throwIfCatalogDefinitionInvalid(const DatabaseDataLakeSettings & settings)
@@ -467,15 +456,6 @@ std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalog(const Databa
                 settings[DatabaseDataLakeSetting::auth_header].value,
                 settings[DatabaseDataLakeSetting::oauth_server_uri].value,
                 settings[DatabaseDataLakeSetting::oauth_server_use_request_body].value,
-                settings[DatabaseDataLakeSetting::flat_namespaces].value,
-                Context::getGlobalContextInstance(),
-                snapshot_loading_mode);
-            break;
-        }
-        case DB::DatabaseDataLakeCatalogType::ICEBERG_CLICKHOUSE:
-        {
-            catalog = std::make_shared<DataLake::ClickHouseCatalog>(
-                settings[DatabaseDataLakeSetting::warehouse].value,
                 settings[DatabaseDataLakeSetting::flat_namespaces].value,
                 Context::getGlobalContextInstance(),
                 snapshot_loading_mode);
@@ -799,7 +779,6 @@ std::shared_ptr<StorageObjectStorageConfiguration> DatabaseDataLake::getConfigur
         case DatabaseDataLakeCatalogType::S3_TABLES:
         case DatabaseDataLakeCatalogType::ICEBERG_DELTA_SHARING:
         case DatabaseDataLakeCatalogType::ICEBERG_HORIZON:
-        case DatabaseDataLakeCatalogType::ICEBERG_CLICKHOUSE:
         {
             switch (type)
             {
@@ -951,21 +930,15 @@ std::shared_ptr<StorageObjectStorageConfiguration> DatabaseDataLake::getConfigur
     }
 }
 
-std::string DatabaseDataLake::getStorageEndpointForTable(
-    const DataLake::ICatalog & catalog, const DataLake::TableMetadata & table_metadata) const
+std::string DatabaseDataLake::getStorageEndpointForTable(const DataLake::TableMetadata & table_metadata) const
 {
     const auto settings_version = database_settings.get();
     const DatabaseDataLakeSettings & settings = *settings_version;
 
-    /// The endpoint that the catalog sets for all its tables is the last resort: the one that came with the table
-    /// takes precedence, as in Iceberg Java and PyIceberg, and `storage_endpoint` takes precedence over both.
-    auto endpoint = settings[DatabaseDataLakeSetting::storage_endpoint].value;
-    if (endpoint.empty() && table_metadata.getEndpoint().empty() && table_metadata.isS3Location())
-        endpoint = catalog.getStorageEndpoint();
-
-    auto table_url = endpoint.empty()
+    auto endpoint_from_settings = settings[DatabaseDataLakeSetting::storage_endpoint].value;
+    auto table_url = endpoint_from_settings.empty()
         ? table_metadata.getLocation()
-        : table_metadata.getLocationWithEndpoint(endpoint, settings[DatabaseDataLakeSetting::storage_uri_style]);
+        : table_metadata.getLocationWithEndpoint(endpoint_from_settings, settings[DatabaseDataLakeSetting::storage_uri_style]);
     /// Only the S3 configuration parses this as a URI and decodes the key from it, the others take the path verbatim.
     if (table_metadata.isS3Location())
         return DataLake::encodeLocationForURI(table_url);
@@ -1001,7 +974,7 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
 
     if (table_metadata.hasLocation())
     {
-        auto table_endpoint = getStorageEndpointForTable(catalog, table_metadata);
+        auto table_endpoint = getStorageEndpointForTable(table_metadata);
         LOG_DEBUG(log, "Table endpoint {}", table_endpoint);
         if (table_endpoint.starts_with(DataLake::FILE_PATH_PREFIX))
             table_endpoint = table_endpoint.substr(DataLake::FILE_PATH_PREFIX.length());
@@ -1021,9 +994,6 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
         if (table_metadata.hasLocation() || !lightweight)
             result.storage_type = table_metadata.getStorageType();
     }
-    /// A table on a `disk` reads its positional arguments as the format and the compression method.
-    if (!settings[DatabaseDataLakeSetting::disk].changed && !isNonS3StorageType(result.storage_type))
-        DataLake::rewriteS3CredentialArguments(result.args);
 
     /// Only one arg means the user gave no credentials in CREATE DATABASE. Find them elsewhere.
     if (result.args.size() == 1)
@@ -1749,9 +1719,6 @@ StoragePtr DatabaseDataLake::tryGetTableImpl(
         /* is_table_function */!want_stateful,
         /* lazy_init */!want_stateful);
 
-    /// The initiator may read this table through the `StorageObjectStorageCluster` above.
-    result_storage->setHasClusterVariant();
-
     if (context_->hasQueryContext() && context_->getSettingsRef()[Setting::log_queries])
         context_->getQueryContext()->addQueryFactoriesInfo(Context::QueryLogFactories::Storage, result_storage->getName());
 
@@ -2276,7 +2243,7 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
     auto storage_engine_arguments = storage->engine->arguments;
     if (table_metadata.isDefaultReadableTable())
     {
-        auto table_endpoint = getStorageEndpointForTable(*catalog, table_metadata);
+        auto table_endpoint = getStorageEndpointForTable(table_metadata);
         if (table_endpoint.starts_with(DataLake::FILE_PATH_PREFIX))
             table_endpoint = table_endpoint.substr(DataLake::FILE_PATH_PREFIX.length());
 
@@ -2285,9 +2252,6 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
             storage_engine_arguments->children.emplace_back();
 
         storage_engine_arguments->children[0] = make_intrusive<ASTLiteral>(table_endpoint);
-        const auto storage_type = table_metadata.tryGetStorageType();
-        if (!settings[DatabaseDataLakeSetting::disk].changed && (!storage_type || !isNonS3StorageType(*storage_type)))
-            DataLake::rewriteS3CredentialArguments(storage_engine_arguments->children);
     }
     else
     {
@@ -2391,8 +2355,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         ///
         ///  NOTE: it's still possible to provide endpoint argument for Glue. It's used for fake
         ///  mock glue catalog in tests only.
-        bool requires_arguments = catalog_type != DatabaseDataLakeCatalogType::GLUE
-            && catalog_type != DatabaseDataLakeCatalogType::ICEBERG_CLICKHOUSE;
+        bool requires_arguments = catalog_type != DatabaseDataLakeCatalogType::GLUE;
 
         const ASTFunction * function_define = database_engine_define->engine;
 
@@ -2407,21 +2370,16 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
             engine_args = function_define->arguments->children;
             if (requires_arguments && engine_args.empty())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `{}` must have arguments", database_engine_name);
-            if (catalog_type == DatabaseDataLakeCatalogType::ICEBERG_CLICKHOUSE && !engine_args.empty())
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Engine `{}` with catalog_type = 'clickhouse' takes no arguments: "
-                    "the catalog is this server, so it has no address", database_engine_name);
         }
 
         if (database_engine_name == "Iceberg"
             && catalog_type != DatabaseDataLakeCatalogType::ICEBERG_REST
             && catalog_type != DatabaseDataLakeCatalogType::S3_TABLES
             && catalog_type != DatabaseDataLakeCatalogType::ICEBERG_BIGLAKE
-            && catalog_type != DatabaseDataLakeCatalogType::ICEBERG_ONELAKE
-            && catalog_type != DatabaseDataLakeCatalogType::ICEBERG_CLICKHOUSE)
+            && catalog_type != DatabaseDataLakeCatalogType::ICEBERG_ONELAKE)
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Engine `Iceberg` must use `rest`, `s3tables`, `biglake`, `onelake`, or `clickhouse` catalog type only");
+                "Engine `Iceberg` must use `rest`, `s3tables`, `biglake`, or `onelake` catalog type only");
         }
 
         for (auto & engine_arg : engine_args)
@@ -2448,7 +2406,6 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
             case DatabaseDataLakeCatalogType::ICEBERG_BIGLAKE:
             case DatabaseDataLakeCatalogType::ICEBERG_DELTA_SHARING:
             case DatabaseDataLakeCatalogType::ICEBERG_HORIZON:
-            case DatabaseDataLakeCatalogType::ICEBERG_CLICKHOUSE:
             {
                 if (!is_stored_definition
                     && !args.context->getSettingsRef()[Setting::allow_database_iceberg])
@@ -2456,14 +2413,6 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                                     "DatabaseDataLake with Iceberg Rest catalog is disabled. "
                                     "To allow its usage, enable setting allow_database_iceberg");
-                }
-
-                if (!is_stored_definition && catalog_type == DatabaseDataLakeCatalogType::ICEBERG_CLICKHOUSE
-                    && !args.context->getServerSettings()[ServerSetting::enable_iceberg_rest_catalog])
-                {
-                    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                                    "The catalog type `clickhouse` uses the experimental Iceberg REST catalog of this server. "
-                                    "To allow its usage, enable the server setting `enable_iceberg_rest_catalog`");
                 }
 
                 if (!is_stored_definition && catalog_type == DatabaseDataLakeCatalogType::ICEBERG_HORIZON)
@@ -2704,7 +2653,7 @@ The following settings are supported:
 | `use_unity_catalog_v2`  | For `catalog_type = 'unity'`: use the new implementation, which serves both Delta Lake and Iceberg tables. Default: `true`. Set it on `CREATE`, or change it for an existing database with `ALTER DATABASE ... MODIFY SETTING`. |
 | `auth_header`           | Custom HTTP header for authentication with the catalog service                          |
 | `auth_scope`            | OAuth2 scope for authentication (if using OAuth)                                        |
-| `storage_endpoint`      | Endpoint URL for the underlying storage. If it is not set, an S3 table uses the endpoint that the catalog vends with the table (with `vended_credentials`), or else the `s3.endpoint` from the `overrides` or `defaults` of the Iceberg REST catalog configuration. |
+| `storage_endpoint`      | Endpoint URL for the underlying storage                                                 |
 | `oauth_server_uri`      | URI of the OAuth2 authorization server for authentication                               |
 | `vended_credentials`    | Boolean indicating whether to use vended credentials from the catalog (supports AWS S3 and Azure ADLS Gen2) |
 | `aws_access_key_id`     | AWS access key ID for S3/Glue access (if not using vended credentials)                  |

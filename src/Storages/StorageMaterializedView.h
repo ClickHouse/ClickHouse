@@ -16,7 +16,6 @@ namespace DB
 class IDatabase;
 class CursorTreeNode;
 using CursorTreeNodePtr = std::shared_ptr<CursorTreeNode>;
-enum class DeferredTable : uint8_t;
 
 class StorageMaterializedView final : public StorageWithCommonVirtualColumns, WithMutableContext
 {
@@ -117,9 +116,8 @@ public:
 
     /// Whether a restart can drop the rows that a refresh of this view wrote, so that the refresh
     /// schedule must not be restored either. `nullopt` if that cannot be told yet: the target involves
-    /// a table that is not loaded (with `Skip`) or cannot be loaded yet, or a `Distributed` table whose
-    /// cluster is not known, e.g. before cluster discovery has started.
-    std::optional<bool> refreshTargetKeepsDataOnlyInMemory(DeferredTable deferred_table) const;
+    /// a `Distributed` table whose cluster is not known, e.g. before cluster discovery has started.
+    std::optional<bool> refreshTargetKeepsDataOnlyInMemory() const;
     StorageID getTargetTableId() const;
 
     /// Throws if `table_id` is the source of an incremental refreshable view: the view's cursor would be applied to another table.

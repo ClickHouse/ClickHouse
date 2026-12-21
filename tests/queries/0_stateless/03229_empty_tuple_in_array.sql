@@ -5,16 +5,13 @@ select [()][0];
 -- example by doubling with `arrayConcat`), after which a later filter writes out of bounds. Building such an
 -- array must now be refused with TOO_LARGE_ARRAY_SIZE, while totals up to 2^64 - 1 still work.
 
--- The statements below that build such arrays and succeed disable the Stress test's server-side AST fuzzer: it can turn
--- them into a walk over every element (e.g. DISTINCT hashes each one), which ignores KILL QUERY.
-
 -- 1. Control: a single array of 2^63 empty tuples is still built.
-SELECT length(arrayFold((acc, i) -> arrayConcat(acc, acc), range(63), materialize([tuple()]))) SETTINGS ast_fuzzer_runs = 0;
+SELECT length(arrayFold((acc, i) -> arrayConcat(acc, acc), range(63), materialize([tuple()])));
 -- 2. The reported function: one more doubling overflows.
 SELECT length(arrayFold((acc, i) -> arrayConcat(acc, acc), range(64), materialize([tuple()]))); -- { serverError TOO_LARGE_ARRAY_SIZE }
 
 -- 3. Control: exactly 2^64 - 1 elements (three arguments, one constant) still work.
-SELECT length(arrayFold((acc, i) -> arrayConcat(acc, acc, [tuple()]), range(63), materialize([tuple()]))) SETTINGS ast_fuzzer_runs = 0;
+SELECT length(arrayFold((acc, i) -> arrayConcat(acc, acc, [tuple()]), range(63), materialize([tuple()])));
 -- 4. One more element via arrayPushBack / arrayPushFront overflows.
 SELECT length(arrayPushBack(arrayFold((acc, i) -> arrayConcat(acc, acc, [tuple()]), range(63), materialize([tuple()])), tuple())); -- { serverError TOO_LARGE_ARRAY_SIZE }
 SELECT length(arrayPushFront(arrayFold((acc, i) -> arrayConcat(acc, acc, [tuple()]), range(63), materialize([tuple()])), tuple())); -- { serverError TOO_LARGE_ARRAY_SIZE }
@@ -27,7 +24,7 @@ SELECT length(if(number = 0, x, y)) FROM (SELECT number,
 -- Control: a single source per row, no sum.
 SELECT length(if(number = 0, x, x)) FROM (SELECT number,
     arrayFold((acc, i) -> arrayConcat(acc, acc), range((number = 0) ? 63 : 0), materialize([tuple()])) AS x
-    FROM numbers(2) ORDER BY number) SETTINGS ast_fuzzer_runs = 0;
+    FROM numbers(2) ORDER BY number);
 
 -- 6. `if` over arrays of different types (`ColumnArray::insertFromEither`): the two 2^63 rows sum to 0.
 SELECT length(if(number = 0, x, y)) FROM (SELECT number,
@@ -37,7 +34,7 @@ SELECT length(if(number = 0, x, y)) FROM (SELECT number,
 
 -- 7. `Array(Nothing)` (`IColumnDummy`) overflows the same way; the control below stays under the limit.
 SELECT length(arrayFold((acc, i) -> arrayConcat(acc, acc), range(64), arrayResize(materialize([]), 1))); -- { serverError TOO_LARGE_ARRAY_SIZE }
-SELECT length(arrayFold((acc, i) -> arrayConcat(acc, acc), range(63), arrayResize(materialize([]), 1))) SETTINGS ast_fuzzer_runs = 0;
+SELECT length(arrayFold((acc, i) -> arrayConcat(acc, acc), range(63), arrayResize(materialize([]), 1)));
 
 -- 8. `array()` generic path (via arrayFlatten of a two-element array).
 SELECT length(arrayFlatten([
@@ -46,7 +43,7 @@ SELECT length(arrayFlatten([
 
 -- 9. `arrayShingles`; the control builds two shingles of 2^62, total 2^63.
 SELECT length(arrayFlatten(arrayShingles(arrayConcat(arrayFold((acc, i) -> arrayConcat(acc, acc), range(63), materialize([tuple()])), [tuple()]), 9223372036854775808))); -- { serverError TOO_LARGE_ARRAY_SIZE }
-SELECT length(arrayFlatten(arrayShingles(arrayConcat(arrayFold((acc, i) -> arrayConcat(acc, acc), range(62), materialize([tuple()])), [tuple()]), 4611686018427387904))) SETTINGS ast_fuzzer_runs = 0;
+SELECT length(arrayFlatten(arrayShingles(arrayConcat(arrayFold((acc, i) -> arrayConcat(acc, acc), range(62), materialize([tuple()])), [tuple()]), 4611686018427387904)));
 
 -- 10. `emptyArrayToSingle`.
 SELECT length(emptyArrayToSingle(x)) FROM (SELECT

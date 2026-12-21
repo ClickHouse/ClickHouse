@@ -543,11 +543,15 @@ size_t ColumnAggregateFunction::serializedSizeEstimate() const
     /// such columns whenever a large state falls outside the sample, which lets oversized granules survive.
     /// Sum the exact serialized size of every state instead. States are immutable on the write path, so
     /// serializing them here is safe even if they live in shared arenas.
-    NullWriteBuffer out;
+    size_t total_serialized = 0;
     for (size_t i = 0; i < rows; ++i)
+    {
+        NullWriteBuffer out;
         func->serialize(data[i], out, version);
+        total_serialized += out.count();
+    }
 
-    return ptr_bytes + out.count();
+    return ptr_bytes + total_serialized;
 }
 
 size_t ColumnAggregateFunction::byteSizeAt(size_t) const

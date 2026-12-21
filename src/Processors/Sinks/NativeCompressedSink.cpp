@@ -1,6 +1,5 @@
 #include <Processors/Sinks/NativeCompressedSink.h>
 #include <Processors/Transforms/AggregatingTransform.h>
-#include <Core/ProtocolDefines.h>
 #include <IO/WriteHelpers.h>
 #include <Common/logger_useful.h>
 
@@ -26,7 +25,7 @@ void NativeCompressedSink::initWriterOnce()
     if (!writer)
     {
         compressed_buf = std::make_unique<CompressedWriteBuffer>(out);
-        writer = std::make_unique<NativeWriter>(*compressed_buf, DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION, input.getSharedHeader());
+        writer = std::make_unique<NativeWriter>(*compressed_buf, native_revision, input.getSharedHeader());
     }
 }
 

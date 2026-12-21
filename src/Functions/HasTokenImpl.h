@@ -42,6 +42,13 @@ struct HasTokenImpl
         if (start_pos != nullptr)
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Function '{}' does not support start_pos argument", name);
 
+        if (input_rows_count == 0)
+            return;
+
+        const UInt8 * const begin = haystack_data.data();
+        const UInt8 * const end = haystack_data.data() + haystack_data.size();
+        const UInt8 * pos = begin;
+
         /// Empty pattern is intended to match nothing without exceptions
         if (pattern.empty())
         {
@@ -61,14 +68,6 @@ struct HasTokenImpl
             }
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Needle must not contain whitespace or separator characters");
         }
-
-        /// The needle is checked before this return: headers, and so the check of a mutation, are computed on an empty block.
-        if (input_rows_count == 0)
-            return;
-
-        const UInt8 * const begin = haystack_data.data();
-        const UInt8 * const end = haystack_data.data() + haystack_data.size();
-        const UInt8 * pos = begin;
 
         size_t pattern_size = pattern.size();
         Searcher searcher(pattern.data(), pattern_size, end - pos);

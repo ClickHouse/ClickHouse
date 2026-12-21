@@ -55,6 +55,15 @@ const char * getFromEnvironment(const char * name)
     return (value != nullptr && *value != '\0') ? value : nullptr;
 }
 
+/// The base URL that the official SDK of the provider would take from the environment. It is
+/// used only together with a credential from the environment: a key that is written in the
+/// configuration is sent where the configuration says.
+std::string getBaseURLFromEnvironment(const char * name)
+{
+    const char * value = getFromEnvironment(name);
+    return value ? AIClientFactory::normalizeBaseURL(value) : "";
+}
+
 /// The API key of Amazon Bedrock. The provider of the AI SDK reads the variable itself, and
 /// sends the key instead of signing the requests.
 constexpr auto BEDROCK_API_KEY_VARIABLE = "AWS_BEARER_TOKEN_BEDROCK";
@@ -344,12 +353,6 @@ std::string AIClientFactory::normalizeBaseURL(std::string base_url, std::string_
         base_url.resize(base_url.size() - version.size());
 
     return base_url;
-}
-
-std::string AIClientFactory::getBaseURLFromEnvironment(const char * name)
-{
-    const char * value = getFromEnvironment(name);
-    return value ? normalizeBaseURL(value) : "";
 }
 
 bool AIClientFactory::isOpenAIItself(const std::string & base_url)

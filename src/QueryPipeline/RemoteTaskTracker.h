@@ -33,8 +33,9 @@ public:
         String task_id;
     };
 
-    /// One poll thread for each of the query's `workers`; the query is open on them with a lease of `query_lease_ms_`.
-    RemoteTaskTracker(String unique_query_id_, size_t workers, UInt64 query_lease_ms_, ContextPtr context_,
+    /// One poll thread for each of the query's `workers`; the query is open on them with a lease of `query_lease_ms_`. The replies are
+    /// read in what `formats_version_` reads.
+    RemoteTaskTracker(String unique_query_id_, size_t workers, UInt64 query_lease_ms_, UInt64 formats_version_, ContextPtr context_,
         DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_);
     /// Ends the polls of workers the query was not cleaned up on.
     ~RemoteTaskTracker();
@@ -49,11 +50,6 @@ public:
     /// Marks a registered task whose worker accepted its batch, so the teardown waits for its end.
     void markStarted(const String & task_name);
 
-    /// Counts a `start_tasks` request until `endSend`. The teardown waits for its reply, because the worker can run the
-    /// tasks, and they can fail, before the reply arrives. False once `cancel` started: send nothing.
-    [[nodiscard]] bool beginSend();
-    void endSend();
-
     /// Records that the query is open under `token` on the worker, starts polling the worker, and returns the token its tasks
     /// start under there: the endpoint's first one. Nothing once `cancel` started; the caller cleans up a token not returned.
     [[nodiscard]] std::optional<String> addOpenedWorker(const String & endpoint_uri, const String & token);
@@ -63,10 +59,9 @@ public:
     /// Wait for all tasks of the stage to finish
     bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms);
 
-    /// Tears the query down on its workers, once: `cancel_query` to each worker with tasks that have not ended, then a wait of
-    /// at most `TEARDOWN_WAIT_MS` until every `start_tasks` request has its reply and every started task has its final status,
-    /// so the failure that started the teardown is not lost; then the end of the polls and `cleanup_query` to every worker the
-    /// query was opened on.
+    /// Tears the query down on its workers, once: `cancel_query` to each worker with tasks that have not ended, a wait of at most
+    /// `TEARDOWN_WAIT_MS` for the polls to get the final statuses of its started tasks, then the end of the polls and
+    /// `cleanup_query` to every worker the query was opened on.
     void cancel();
 
     /// Applies a status of the task: forwards its progress and logs, records its failure, and counts it finished, which wakes
@@ -89,9 +84,6 @@ private:
     /// Forwards the batch and warns about lines lost to a lost reply (a gap before `begin_offset`) and about lines dropped on
     /// the worker.
     void handleWorkerLogs(const RunningTaskInfo & task, DistributedQueryTaskStatus & task_status);
-
-    /// Merges the skippable marks a finished task found into the initiator's query condition cache.
-    void mergeQueryConditionCacheEntries(const RunningTaskInfo & task, const DistributedQueryTaskStatus & task_status);
 
     /// Polls the worker with `get_statuses` until the query is cleaned up there or the tracker is destroyed. Each request
     /// acknowledges the ended tasks of the previous reply. A failed request is sent again; no reply for a lease fails the query.
@@ -127,6 +119,7 @@ private:
 
     const String unique_query_id;
     const UInt64 query_lease_ms;
+    const UInt64 formats_version;
     ContextPtr context;
     QueryStatusPtr query_status;
 
@@ -158,8 +151,6 @@ private:
     };
     UnorderedMapWithMemoryTracking<String, WorkerLogCursor> worker_log_cursors TSA_GUARDED_BY(lock);
     bool cancel_started TSA_GUARDED_BY(lock) = false;
-    /// The `start_tasks` requests that have no reply yet.
-    size_t sends_in_flight TSA_GUARDED_BY(lock) = 0;
     /// Set by `cancel` after its wait, or by the destructor: the polls end.
     bool polls_stopped TSA_GUARDED_BY(lock) = false;
     /// Notified when a task ends, a poll ends or polling stops; the teardown's wait and a poll's pause before a retry wait on it.

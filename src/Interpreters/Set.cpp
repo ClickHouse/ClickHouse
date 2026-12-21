@@ -384,8 +384,7 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
 {
     static_assert(!(build_filter && collect_new_rows));
 
-    typename Method::State state(
-        key_columns, key_sizes, nullptr, {.skips_rows = has_null_map, .skipped_rows = has_null_map ? null_map->data() : nullptr});
+    typename Method::State state(key_columns, key_sizes, nullptr, {.skips_rows = has_null_map});
 
     /// For all rows
     for (size_t i = 0; i < rows; ++i)
@@ -751,7 +750,7 @@ std::shared_ptr<const Columns> Set::getSortedSetElements() const
     return sorted;
 }
 
-ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, ColumnPtr & non_member_rows, bool compare_nulls) const
+ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, ColumnPtr & non_member_rows) const
 {
     /// The constant columns to the left of `IN` are not supported directly, so they are materialized. The key
     /// types have no top-level `LowCardinality`, see `setHeader`, and without it the NULLs of a
@@ -815,8 +814,6 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
                 result = ColumnNullable::create(values, null_map);
             else
                 result = makeNullable(values);
-            if (!compare_nulls)
-                non_member_rows = mergeNullMaps(std::move(non_member_rows), null_map);
         }
         else
         {
@@ -829,7 +826,7 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
     return result;
 }
 
-ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative, bool compare_nulls) const
+ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) const
 {
     size_t num_key_columns = columns.size();
 
@@ -866,7 +863,7 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative, bo
     ColumnPtr non_member_rows;
     for (size_t i = 0; i < num_key_columns; ++i)
     {
-        materialized_columns.emplace_back(castToKeyType(columns.at(i), i, non_member_rows, compare_nulls));
+        materialized_columns.emplace_back(castToKeyType(columns.at(i), i, non_member_rows));
         key_columns.emplace_back(materialized_columns.back().get());
     }
 
@@ -974,8 +971,7 @@ void NO_INLINE Set::executeImplCase(
     std::optional<NullMapView> null_map) const
 {
     Arena pool;
-    typename Method::State state(
-        key_columns, key_sizes, nullptr, {.skips_rows = has_null_map, .skipped_rows = has_null_map ? null_map->data() : nullptr});
+    typename Method::State state(key_columns, key_sizes, nullptr, {.skips_rows = has_null_map});
 
     /// Clustered key columns (e.g. a primary key prefix) arrive in runs of equal consecutive
     /// rows. The consecutive-keys optimization in ColumnsHashing handles them inside `findKey`:

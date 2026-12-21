@@ -1,7 +1,6 @@
 #include <Storages/MergeTree/UniqueKey/UniqueKeyDenseIndexOps.h>
 
 #include <Core/Settings.h>
-#include <IO/copyData.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
@@ -226,12 +225,11 @@ void UniqueKeyDenseIndexOps::ensureValidDenseIndex(MutableDataPartPtr & part, bo
 #if USE_ROCKSDB
         Stopwatch rebuild_watch;
         Block accumulated = readUniqueKeyColumns(data, part, metadata_snapshot, uk_names);
-        /// A merge checks each source's entry count against `rows_count`, so the index must hold every row.
-        if (accumulated.rows() != part->rows_count)
+        if (accumulated.rows() == 0)
             throw Exception(ErrorCodes::CORRUPTED_DATA,
-                "ensureValidDenseIndex: part {} has rows_count={} but sequential read yielded {} rows; "
+                "ensureValidDenseIndex: part {} has rows_count={} but sequential read yielded 0 rows; "
                 "cannot rebuild dense index",
-                part->name, part->rows_count, accumulated.rows());
+                part->name, part->rows_count);
 
         const UInt64 rows = accumulated.rows();
         /// Densify the accumulated UK columns: chunk columns are densified in
@@ -293,16 +291,6 @@ void UniqueKeyDenseIndexOps::ensureValidDenseIndex(MutableDataPartPtr & part, bo
     }
 }
 
-
-void UniqueKeyDenseIndexOps::copyDenseIndex(const IDataPartStorage & source, IDataPartStorage & destination, bool fsync)
-{
-    auto in = source.readFile(SSTIndexWriter::FILE_NAME, getReadSettings(), std::nullopt);
-    auto out = destination.writeFile(SSTIndexWriter::FILE_NAME, DBMS_DEFAULT_BUFFER_SIZE, {});
-    copyData(*in, *out);
-    out->finalize();
-    if (fsync)
-        out->sync();
-}
 
 void UniqueKeyDenseIndexOps::onPartAttach(MutableDataPartPtr & part) const
 {
