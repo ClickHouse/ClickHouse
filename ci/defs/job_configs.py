@@ -260,6 +260,9 @@ tidy_changed_files_digest_config = Job.CacheDigestConfig(
 
 TIDY_SHARDS = 4
 
+# Jobs that share the tests of `fast_test_qemu.py` between them.
+FAST_TEST_QEMU_BATCHES = 2
+
 common_build_job_config = Job.Config(
     name=JobNames.BUILD,
     runs_on=[],  # from parametrize()
@@ -496,6 +499,37 @@ class JobConfigs:
             runs_on=RunnerLabels.MACOS_ARM_SMALL,
             requires=[ArtifactNames.CH_ARM_DARWIN_BIN],
         ),
+    )
+    # The tests of the Fast test against servers of the big-endian s390x build, which run
+    # under QEMU user-mode emulation, with the native tools of the release build. Master only:
+    # pull requests do not build s390x. See `fast_test_qemu.py`.
+    fast_test_qemu_jobs = Job.Config(
+        name=JobNames.FAST_TEST,
+        runs_on=[],  # from parametrize()
+        command="",  # from parametrize()
+        # `binary-builder` has the emulator (as for `qemu_smoke.py`) and the s390x C library.
+        # Every server runs in namespaces of its own, which needs root in a privileged container.
+        run_in_docker="clickhouse/binary-builder+--privileged+root",
+        digest_config=Job.CacheDigestConfig(
+            include_paths=fast_test_digest_config.include_paths
+            + [
+                "./ci/jobs/fast_test_qemu.py",
+                "./ci/jobs/scripts/functional_tests_results.py",
+                "./tests/s390x_blacklist.txt",
+            ],
+        ),
+        result_name_for_cidb="Tests",
+        timeout=int(3600 * 3.5),
+    ).parametrize(
+        *[
+            Job.ParamSet(
+                parameter=f"{BuildTypes.S390X}, qemu, {batch}/{FAST_TEST_QEMU_BATCHES}",
+                command=f"python3 ./ci/jobs/fast_test_qemu.py --batch {batch}/{FAST_TEST_QEMU_BATCHES}",
+                runs_on=RunnerLabels.ARM_LARGE,
+                requires=[ArtifactNames.CH_S390X, ArtifactNames.DEB_ARM_RELEASE],
+            )
+            for batch in range(1, FAST_TEST_QEMU_BATCHES + 1)
+        ]
     )
     # The clang-tidy build does not link anything, so its object files are split
     # across independent shards, see `write_tidy_shard_targets` in `build_clickhouse.py`.

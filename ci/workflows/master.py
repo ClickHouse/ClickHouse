@@ -36,33 +36,6 @@ clickhouse_binaries_with_tags = with_long_retention_tags(
     ArtifactConfigs.clickhouse_binaries
 )
 
-# Test jobs do not run per push: they run in MasterTests (`ci/workflows/master_tests.py`),
-# hourly on the newest master head, and reuse the builds of this workflow through the job
-# cache, as private master does with `PrivateMasterTests`. One run tests the whole batch of
-# commits merged since the previous one. Builds, Docker images and the per-commit
-# performance jobs (Performance Comparison compares each commit with the previous one,
-# ClickBench feeds the per-commit history) stay per push, so every master commit still has
-# binaries for bisect, release tooling and performance history.
-master_build_jobs = [
-    # Pull requests only read the Fast test build's sccache entries, so master writes them.
-    JobConfigs.fast_test,
-    *JobConfigs.tidy_build_arm_jobs,
-    *JobConfigs.build_jobs_with_examples,
-    *JobConfigs.release_build_jobs,
-    *JobConfigs.performance_reference_build_jobs,
-    *[
-        job.set_run_after(
-            REGULAR_BUILD_NAMES + [j.name for j in JobConfigs.tidy_build_arm_jobs]
-        )
-        for job in JobConfigs.special_build_jobs
-        if job.name != WINDOWS_BUILD_JOB.name
-    ],
-    *JobConfigs.wasm_parser_build_jobs,
-    # Nothing consumes the Windows cross-build and nothing gates on it, so it starts
-    # right away instead of waiting for every regular build and the tidy build.
-    WINDOWS_BUILD_JOB,
-]
-
 master_test_jobs = [
     *JobConfigs.unittest_jobs,
     *JobConfigs.install_check_master_jobs,
@@ -80,12 +53,49 @@ master_test_jobs = [
     JobConfigs.sqllogic_test_master_job,
     JobConfigs.sqlstorm_test_job,
     JobConfigs.docs_examples_job,
+    *JobConfigs.fast_test_qemu_jobs,
+]
+
+# What the test jobs need from the builds. A special build among them (s390x, for
+# `fast_test_qemu_jobs`) does not wait for the regular and the tidy builds as the other special
+# builds do: MasterTests lists the builds of the tests with the same configuration, the jobs
+# to run after included, and it has no tidy builds.
+_required_by_tests = {r for j in master_test_jobs for r in j.requires}
+
+# Test jobs do not run per push: they run in MasterTests (`ci/workflows/master_tests.py`),
+# hourly on the newest master head, and reuse the builds of this workflow through the job
+# cache, as private master does with `PrivateMasterTests`. One run tests the whole batch of
+# commits merged since the previous one. Builds, Docker images and the per-commit
+# performance jobs (Performance Comparison compares each commit with the previous one,
+# ClickBench feeds the per-commit history) stay per push, so every master commit still has
+# binaries for bisect, release tooling and performance history.
+master_build_jobs = [
+    # Pull requests only read the Fast test build's sccache entries, so master writes them.
+    JobConfigs.fast_test,
+    *JobConfigs.tidy_build_arm_jobs,
+    *JobConfigs.build_jobs_with_examples,
+    *JobConfigs.release_build_jobs,
+    *JobConfigs.performance_reference_build_jobs,
+    *[
+        (
+            job
+            if set(job.provides) & _required_by_tests
+            else job.set_run_after(
+                REGULAR_BUILD_NAMES + [j.name for j in JobConfigs.tidy_build_arm_jobs]
+            )
+        )
+        for job in JobConfigs.special_build_jobs
+        if job.name != WINDOWS_BUILD_JOB.name
+    ],
+    *JobConfigs.wasm_parser_build_jobs,
+    # Nothing consumes the Windows cross-build and nothing gates on it, so it starts
+    # right away instead of waiting for every regular build and the tidy build.
+    WINDOWS_BUILD_JOB,
 ]
 
 # The builds the test jobs need. MasterTests lists them with the same configuration, so
 # that its cache lookup finds the records this workflow pushed for the same commit and the
 # test jobs download the artifacts from this workflow's S3 prefix.
-_required_by_tests = {r for j in master_test_jobs for r in j.requires}
 master_test_build_jobs = [
     j
     for j in master_build_jobs

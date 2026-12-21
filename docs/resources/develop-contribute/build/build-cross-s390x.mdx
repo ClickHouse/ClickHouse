@@ -43,6 +43,20 @@ qemu-s390x-static -L /usr/s390x-linux-gnu ./programs/clickhouse local --query "S
 2
 ```
 
+## Testing {#testing}
+
+The `Fast test (s390x, qemu)` jobs of the CI of the `master` branch run the tests of the Fast test against servers of the s390x build under QEMU user-mode emulation. `clickhouse-client` and the other tools are of the native build of the same commit, so the tests also cover a little-endian client with a big-endian server.
+
+Tests that are known to fail on s390x are listed in `tests/s390x_blacklist.txt`, and their failures are tolerated. When you fix one, remove it from the list.
+
+To run chosen tests the same way locally, put the s390x `clickhouse` binary and a native `clickhouse-common-static_*.deb` package of the same release into `ci/tmp`, and run from the root of the repository:
+
+```bash
+python3 -m ci.praktika run "Fast test (s390x, qemu, 1/2)" --workflow MasterTests --test 00001_select_1 03733_sparse_negative_zero
+```
+
+The JIT compilers (`compile_expressions`, `compile_aggregate_expressions`, `compile_sort_description`, `compile_regular_expressions`) are turned off in these jobs, and a test cannot turn them on: a server under QEMU that runs compiled expressions dies of a segmentation fault now and then. The tests that turn them on fail with `Setting compile_expressions should not be changed` and are in the list. The query profiler is off as well, because QEMU gives a process only 32 POSIX timers.
+
 ## Debugging {#debugging}
 
 Install LLDB:

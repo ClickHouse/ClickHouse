@@ -1,0 +1,2 @@
+    Tests whose failures are tolerated when the server is the big-endian s390x build (the `Fast test (s390x, qemu)`
+    job of master, see `ci/jobs/fast_test_qemu.py`). Remove a test from here when it is fixed.
