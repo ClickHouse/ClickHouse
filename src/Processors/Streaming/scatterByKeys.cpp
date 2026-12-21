@@ -1,6 +1,7 @@
 #include <Processors/Streaming/scatterByKeys.h>
 #include <Processors/Port.h>
 #include <Processors/Streaming/Watermarks/CalibrateWatermarksProcessor.h>
+#include <Processors/Streaming/calibrateStream.h>
 #include <Processors/Transforms/ScatterByPartitionTransform.h>
 
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -74,15 +75,6 @@ void calibratePartitions(const ScatteredStreams & scattered_streams, size_t part
         calibratePartition(scattered_streams, partition, processors);
 }
 
-void calibrateIntoOneStream(QueryPipelineBuilder & pipeline)
-{
-    const size_t num_streams = pipeline.getNumStreams();
-    if (num_streams == 1)
-        return;
-
-    pipeline.addTransform(std::make_shared<CalibrateWatermarksProcessor>(pipeline.getSharedHeader(), num_streams, /*num_outputs=*/1, Field{}));
-}
-
 void scatterIntoPartitions(QueryPipelineBuilder & pipeline, const Names & keys, size_t partitions)
 {
     const auto key_positions = findKeyPositions(pipeline.getHeader(), keys);
@@ -103,7 +95,7 @@ void scatterIntoPartitions(QueryPipelineBuilder & pipeline, const Names & keys, 
 void scatterByKeys(QueryPipelineBuilder & pipeline, const Names & keys, size_t partitions)
 {
     if (partitions == 1)
-        calibrateIntoOneStream(pipeline);
+        calibrateStream(pipeline, /*num_output_streams=*/1);
     else
         scatterIntoPartitions(pipeline, keys, partitions);
 }
