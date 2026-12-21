@@ -6,6 +6,7 @@
 #include <DataTypes/DataTypeDateTime.h>
 #include <Core/Field.h>
 #include <cmath>
+#include <Common/NaNUtils.h>
 #include <Common/RadixSort.h>
 #include <IO/WriteBuffer.h>
 #include <IO/ReadBuffer.h>
@@ -298,6 +299,7 @@ public:
         sampled.reserve_exact(std::min(sampled_len, buf.available() / serialized_stats_size));
 
         UInt64 sum_of_g = 0;
+        UInt64 nan_g = 0;
         for (size_t i = 0; i < sampled_len; ++i)
         {
             Stats stats;
@@ -308,10 +310,24 @@ public:
             if (stats.g < 0 || stats.delta < 0 || static_cast<UInt64>(stats.delta) > 2 * count
                 || common::addOverflow(sum_of_g, static_cast<UInt64>(stats.g), sum_of_g) || sum_of_g > count)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid ranks of a sample in quantileGK deserialization");
+            /// States of older versions can hold NaN samples, which break the order `merge` and `query` rely on.
+            if (isNaN(stats.value))
+            {
+                nan_g += stats.g;
+                continue;
+            }
             if (sampled.size() == sampled.capacity())
                 sampled.reserve_exact(std::min(sampled_len, std::max<size_t>(2 * sampled.capacity(), 1)));
             sampled.push_back(stats);
         }
+        /// Older versions could write a state with NaN whose other samples are unsorted and whose `g` sum to less than the count.
+        /// `delta` is kept within the bound checked above for the corrected count, so that the state reads back.
+        count = sum_of_g - nan_g;
+        for (auto & stats : sampled)
+            stats.delta = std::min(stats.delta, static_cast<Int64>(2 * count));
+        auto by_value = [](const Stats & lhs, const Stats & rhs) { return lhs.value < rhs.value; };
+        if (!std::is_sorted(sampled.begin(), sampled.end(), by_value))
+            ::stableSort(sampled.begin(), sampled.end(), by_value);
         /// A valid state holds the capacity it serialized, whatever the payload arrived in.
         chassert(sampled.capacity() <= sampled_len);
     }
@@ -345,6 +361,12 @@ private:
         bool use_radix_sort = head_sampled.size() >= 256 && (is_arithmetic_v<T> && !is_big_int_v<T>);
         if (use_radix_sort)
             RadixSort<RadixSortNumTraits<T>>::executeLSD(head_sampled.data(), head_sampled.size());
+        else if constexpr (std::is_floating_point_v<T>)
+        {
+            /// `-0` and `0` are equal under `<` but are written differently: order them as the radix sort does.
+            ::sort(head_sampled.begin(), head_sampled.end(),
+                [](T l, T r) { return l < r || (l == r && std::signbit(l) && !std::signbit(r)); });
+        }
         else
             ::sort(head_sampled.begin(), head_sampled.end());
 
@@ -455,7 +477,12 @@ public:
 
     explicit QuantileGK(size_t accuracy) : data(1.0 / static_cast<double>(accuracy)) { }
 
-    void add(const Value & x) { data.insert(x); }
+    void add(const Value & x)
+    {
+        /// We must skip NaNs as they are not compatible with comparison sorting.
+        if (!isNaN(x))
+            data.insert(x);
+    }
 
     template <typename Weight>
     void add(const Value &, const Weight &)
@@ -532,8 +559,8 @@ public:
     }
 };
 
-template <typename Value, bool _> using FuncQuantileGK = AggregateFunctionQuantile<Value, QuantileGK<Value>, NameQuantileGK, void, void, false, true>;
-template <typename Value, bool _> using FuncQuantilesGK = AggregateFunctionQuantile<Value, QuantileGK<Value>, NameQuantilesGK, void, void, true, true>;
+template <typename Value, bool _> using FuncQuantileGK = AggregateFunctionQuantileCreator<Value, QuantileGK<Value>, NameQuantileGK, void, void, false, true>;
+template <typename Value, bool _> using FuncQuantilesGK = AggregateFunctionQuantileCreator<Value, QuantileGK<Value>, NameQuantilesGK, void, void, true, true>;
 
 template <template <typename, bool> class Function>
 AggregateFunctionPtr createAggregateFunctionQuantile(
@@ -547,23 +574,26 @@ AggregateFunctionPtr createAggregateFunctionQuantile(
 
 #define DISPATCH(TYPE) \
     if (which.idx == TypeIndex::TYPE) \
-        return std::make_shared<Function<TYPE, true>>(argument_types, params);
+        return Function<TYPE, true>::create(argument_types, params);
     FOR_BASIC_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
 
-    if (which.idx == TypeIndex::Date) return std::make_shared<Function<DataTypeDate::FieldType, false>>(argument_types, params);
-    if (which.idx == TypeIndex::DateTime) return std::make_shared<Function<DataTypeDateTime::FieldType, false>>(argument_types, params);
+    if (which.idx == TypeIndex::Date) return Function<DataTypeDate::FieldType, false>::create(argument_types, params);
+    if (which.idx == TypeIndex::DateTime) return Function<DataTypeDateTime::FieldType, false>::create(argument_types, params);
 
-    if (which.idx == TypeIndex::Decimal32) return std::make_shared<Function<Decimal32, false>>(argument_types, params);
-    if (which.idx == TypeIndex::Decimal64) return std::make_shared<Function<Decimal64, false>>(argument_types, params);
-    if (which.idx == TypeIndex::Decimal128) return std::make_shared<Function<Decimal128, false>>(argument_types, params);
-    if (which.idx == TypeIndex::Decimal256) return std::make_shared<Function<Decimal256, false>>(argument_types, params);
-    if (which.idx == TypeIndex::DateTime64) return std::make_shared<Function<DateTime64, false>>(argument_types, params);
+    if (which.idx == TypeIndex::Decimal32) return Function<Decimal32, false>::create(argument_types, params);
+    if (which.idx == TypeIndex::Decimal64) return Function<Decimal64, false>::create(argument_types, params);
+    if (which.idx == TypeIndex::Decimal128) return Function<Decimal128, false>::create(argument_types, params);
+    if (which.idx == TypeIndex::Decimal256) return Function<Decimal256, false>::create(argument_types, params);
+    if (which.idx == TypeIndex::Decimal512) return Function<Decimal512, false>::create(argument_types, params);
+    if (which.idx == TypeIndex::DateTime64) return Function<DateTime64, false>::create(argument_types, params);
 
-    if (which.idx == TypeIndex::Int128) return std::make_shared<Function<Int128, true>>(argument_types, params);
-    if (which.idx == TypeIndex::UInt128) return std::make_shared<Function<UInt128, true>>(argument_types, params);
-    if (which.idx == TypeIndex::Int256) return std::make_shared<Function<Int256, true>>(argument_types, params);
-    if (which.idx == TypeIndex::UInt256) return std::make_shared<Function<UInt256, true>>(argument_types, params);
+    if (which.idx == TypeIndex::Int128) return Function<Int128, true>::create(argument_types, params);
+    if (which.idx == TypeIndex::UInt128) return Function<UInt128, true>::create(argument_types, params);
+    if (which.idx == TypeIndex::Int256) return Function<Int256, true>::create(argument_types, params);
+    if (which.idx == TypeIndex::UInt256) return Function<UInt256, true>::create(argument_types, params);
+    if (which.idx == TypeIndex::Int512) return Function<Int512, true>::create(argument_types, params);
+    if (which.idx == TypeIndex::UInt512) return Function<UInt512, true>::create(argument_types, params);
 
     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument for aggregate function {}",
                     argument_type->getName(), name);

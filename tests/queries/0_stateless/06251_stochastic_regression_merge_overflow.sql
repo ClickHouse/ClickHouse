@@ -1,0 +1,15 @@
+-- Merging `stochasticLinearRegression` and `stochasticLogisticRegression` states must throw when the number of iterations does not fit into UInt64, instead of wrapping it.
+
+-- With a mini-batch of one row, the number of iterations is the number of rows.
+-- Counts that still fit (up to 2^63 by multiplying, exactly 2^64 - 1 by merging) do not change the result.
+SELECT finalizeAggregation(multiply(s, toUInt64(2305843009213693952))) = finalizeAggregation(s), arrayAll(x -> isFinite(x) AND x != 0, finalizeAggregation(s)) FROM (SELECT stochasticLinearRegressionState(0.01, 0., 1, 'SGD')(2 * number + 1, number) AS s FROM numbers(4));
+SELECT stochasticLinearRegressionMerge(0.01, 0., 1, 'SGD')(m) = stochasticLinearRegressionMerge(0.01, 0., 1, 'SGD')(s) FROM (SELECT stochasticLinearRegressionState(0.01, 0., 1, 'SGD')(2 * number + 1, number) AS s, multiply(s, toUInt64(2305843009213693952)) AS m FROM numbers(4) GROUP BY number % 2);
+SELECT stochasticLinearRegressionMerge(0.01, 0., 1, 'SGD')(s) FROM (SELECT CAST(unhex('000000000000F03F01000000000000F03F000000000000008002000000000000000000000000000000000000000000000000'), 'AggregateFunction(stochasticLinearRegression(0.01, 0., 1, \'SGD\'), UInt64, UInt64)') AS s UNION ALL SELECT CAST(unhex('000000000000F03F01000000000000F03FFFFFFFFFFFFFFF7F02000000000000000000000000000000000000000000000000'), 'AggregateFunction(stochasticLinearRegression(0.01, 0., 1, \'SGD\'), UInt64, UInt64)'));
+
+-- Counts past 2^64.
+SELECT finalizeAggregation(multiply(s, toUInt64(4611686018427387904))) FROM (SELECT stochasticLinearRegressionState(0.01, 0., 1, 'SGD')(2 * number + 1, number) AS s FROM numbers(4)); -- { serverError ARGUMENT_OUT_OF_BOUND }
+SELECT finalizeAggregation(multiply(s, toUInt64(4611686018427387904))) FROM (SELECT stochasticLogisticRegressionState(0.01, 0., 1, 'SGD')(number % 2, number) AS s FROM numbers(4)); -- { serverError ARGUMENT_OUT_OF_BOUND }
+SELECT stochasticLinearRegressionMerge(0.01, 0., 1, 'SGD')(s) FROM (SELECT multiply(stochasticLinearRegressionState(0.01, 0., 1, 'SGD')(2 * number + 1, number), toUInt64(4611686018427387904)) AS s FROM numbers(4) GROUP BY number % 2); -- { serverError ARGUMENT_OUT_OF_BOUND }
+SELECT stochasticLinearRegressionMerge(0.01, 0., 1, 'SGD')(s) FROM (SELECT CAST(unhex('000000000000F03F01000000000000F03F000000000000008002000000000000000000000000000000000000000000000000'), 'AggregateFunction(stochasticLinearRegression(0.01, 0., 1, \'SGD\'), UInt64, UInt64)') AS s UNION ALL SELECT CAST(unhex('000000000000F03F01000000000000F03F000000000000008002000000000000000000000000000000000000000000000000'), 'AggregateFunction(stochasticLinearRegression(0.01, 0., 1, \'SGD\'), UInt64, UInt64)')); -- { serverError ARGUMENT_OUT_OF_BOUND }
+-- The query of the failing stress run: default mini-batch 15, 257 rows = 17 iterations, 17 * 2^61 > 2^64.
+SELECT finalizeAggregation(multiply(s, toUInt64(2305843009213693952))) = finalizeAggregation(s) FROM (SELECT stochasticLinearRegressionState(number, (2 * number) + 1) AS s FROM numbers(257)); -- { serverError ARGUMENT_OUT_OF_BOUND }

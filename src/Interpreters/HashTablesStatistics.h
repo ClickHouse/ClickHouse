@@ -50,17 +50,31 @@ struct AggregationEntry
         return new_entry.sum_of_sizes < sum_of_sizes / 2 || sum_of_sizes < new_entry.sum_of_sizes || new_entry.median_size < median_size / 2
             || median_size < new_entry.median_size || new_entry.sum_of_sizes_with_empty_string < sum_of_sizes_with_empty_string / 2
             || sum_of_sizes_with_empty_string < new_entry.sum_of_sizes_with_empty_string
-            || new_entry.adaptive_staging_repeat_dominated != adaptive_staging_repeat_dominated;
+            || new_entry.adaptive_several_producers_staging_repeat_dominated != adaptive_several_producers_staging_repeat_dominated
+            || new_entry.adaptive_lone_producer_staging_repeat_dominated != adaptive_lone_producer_staging_repeat_dominated;
     }
 
     [[nodiscard]] std::string dump() const
     {
         return fmt::format(
-            "sum_of_sizes={}, median_size={}, sum_of_sizes_with_empty_string={}, adaptive_staging_repeat_dominated={}",
+            "sum_of_sizes={}, median_size={}, sum_of_sizes_with_empty_string={}, "
+            "adaptive_several_producers_staging_repeat_dominated={}, adaptive_lone_producer_staging_repeat_dominated={}",
             sum_of_sizes,
             median_size,
             sum_of_sizes_with_empty_string,
-            adaptive_staging_repeat_dominated);
+            adaptive_several_producers_staging_repeat_dominated,
+            adaptive_lone_producer_staging_repeat_dominated);
+    }
+
+    /// The adaptive verdict that holds for a run with one producer (`lone_producer`) or for a run with
+    /// several, to read and to assign.
+    [[nodiscard]] bool adaptiveStagingRepeatDominated(bool lone_producer) const
+    {
+        return lone_producer ? adaptive_lone_producer_staging_repeat_dominated : adaptive_several_producers_staging_repeat_dominated;
+    }
+    [[nodiscard]] bool & adaptiveStagingRepeatDominated(bool lone_producer)
+    {
+        return lone_producer ? adaptive_lone_producer_staging_repeat_dominated : adaptive_several_producers_staging_repeat_dominated;
     }
 
     /// The part of `median_size` with an empty string, by the share of such keys in `sum_of_sizes` (see
@@ -79,11 +93,18 @@ struct AggregationEntry
     /// other methods. Its share of `sum_of_sizes` splits the preallocation of such a table between its
     /// sub-tables.
     size_t sum_of_sizes_with_empty_string = 0;
-    /// The adaptive verdict of a run of the query (see `Aggregator::adaptiveStagingVerdict`): its staged
-    /// streams were repeat-dominated, so freezing cannot pay for such a query, and later runs do not engage
-    /// the adaptive aggregation at all. Runs without a verdict of their own carry the stored one over (see
-    /// `updateStatistics`).
-    bool adaptive_staging_repeat_dominated = false;
+    /// The adaptive verdicts of the runs of the query (see `Aggregator::adaptiveStagingVerdict`): the staged
+    /// streams of a run were repeat-dominated, so freezing cannot pay for such a run, and later runs of its
+    /// kind do not engage the adaptive aggregation at all. Runs without a verdict of their own carry the
+    /// stored ones over (see `updateStatistics`).
+    /// There is one verdict for the runs with several producers and one for the runs with a lone producer,
+    /// because a lone producer thaws by a lower bound (see
+    /// `adaptive_thaw_lone_producer_state_cost_multiplier`): the verdict of one kind of run says nothing
+    /// about the other. A run stores and consults the verdict of its own kind (see
+    /// `adaptiveStagingRepeatDominated`). For example, a query that a loaded server plans with one thread
+    /// thaws and marks only its one-producer runs, and its later runs with 16 threads still engage.
+    bool adaptive_several_producers_staging_repeat_dominated = false;
+    bool adaptive_lone_producer_staging_repeat_dominated = false;
 };
 
 struct HashJoinEntry
@@ -93,7 +114,8 @@ struct HashJoinEntry
 
     [[nodiscard]] bool shouldBeUpdated(const HashJoinEntry & new_entry) const
     {
-        return new_entry.ht_size < ht_size / MAX_OVERESTIMATION_FACTOR || ht_size < new_entry.ht_size;
+        return new_entry.ht_size < ht_size / MAX_OVERESTIMATION_FACTOR || ht_size < new_entry.ht_size
+            || source_rows < new_entry.source_rows;
     }
 
     [[nodiscard]] std::string dump() const { return fmt::format("ht_size={}", ht_size); }
@@ -102,13 +124,38 @@ struct HashJoinEntry
     size_t source_rows; // the number of rows in the source table
 };
 
+/// The last complete probe of a hash join: the rows and nonempty blocks it read, and its hash-table matches.
 struct HashJoinMatchEntry
 {
-    [[nodiscard]] bool shouldBeUpdated(const HashJoinMatchEntry & new_entry) const { return new_entry.matches * 2 < matches || new_entry.matches > matches * 2; }
+    [[nodiscard]] bool shouldBeUpdated(const HashJoinMatchEntry & new_entry) const
+    {
+        return probe_rows != new_entry.probe_rows || probe_blocks != new_entry.probe_blocks || matchesShouldBeUpdated(new_entry);
+    }
 
-    [[nodiscard]] std::string dump() const { return fmt::format("matches={}", matches); }
+    /// The probe of `new_entry`, with the matches of this entry unless `new_entry` measured matches that should replace them.
+    [[nodiscard]] HashJoinMatchEntry merge(const HashJoinMatchEntry & new_entry) const
+    {
+        HashJoinMatchEntry entry = new_entry;
+        if (!matchesShouldBeUpdated(new_entry))
+            entry.matches = matches;
+        return entry;
+    }
 
-    size_t matches; // number of hash-table matches for a specific hash join.
+    [[nodiscard]] std::string dump() const
+    {
+        return fmt::format(
+            "matches={}, probe_rows={}, probe_blocks={}", matches ? std::to_string(*matches) : "unknown", probe_rows, probe_blocks);
+    }
+
+    std::optional<size_t> matches; // number of hash-table matches for a specific hash join, unknown if the probe did not count them.
+    size_t probe_rows = 0;
+    size_t probe_blocks = 0;
+
+private:
+    [[nodiscard]] bool matchesShouldBeUpdated(const HashJoinMatchEntry & new_entry) const
+    {
+        return new_entry.matches && (!matches || *new_entry.matches * 2 < *matches || *new_entry.matches > *matches * 2);
+    }
 };
 
 /// The statistics of the radix partitioned `uniqExact` (see `RadixUniqExactTransform.h`).
@@ -153,7 +200,7 @@ public:
     /// Collection and use of the statistics should be enabled.
     std::optional<Entry> getSizeHint(const Params & params);
 
-    /// Collection and use of the statistics should be enabled.
+    /// Collection and use of the statistics should be enabled. An entry with `merge` is merged into the stored one, under one lock.
     void update(const Entry & new_entry, const Params & params);
 
     std::optional<DB::HashTablesCacheStatistics> getCacheStats() const;
@@ -165,6 +212,9 @@ private:
 
     mutable std::mutex mutex;
     CachePtr hash_table_stats TSA_GUARDED_BY(mutex);
+
+    /// Makes the read and the write of `update` one step.
+    std::mutex update_mutex;
 };
 
 template <typename Entry>

@@ -1,0 +1,6 @@
+TOMS748 fallback returns the exact IRR:
+0.333333
+No real IRR, the solver gives up while iterating:
+nan
+No real IRR, no sign change in the search interval:
+nan
