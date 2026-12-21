@@ -29,9 +29,6 @@ public:
             return instance();
 
         const auto & date_lut = getInstance();
-        /// Without the lock of `getImplementation`: many callers ask for UTC once per row.
-        if (time_zone == "UTC")
-            return *date_lut.utc_impl;
         return date_lut.getImplementation(time_zone);
     }
 
@@ -65,7 +62,6 @@ private:
     mutable std::mutex mutex;
 
     std::atomic<const DateLUTImpl *> default_impl;
-    const DateLUTImpl * utc_impl;
 };
 
 inline UInt64 timeInMilliseconds(std::chrono::time_point<std::chrono::system_clock> timepoint)
@@ -96,7 +92,6 @@ std::optional<ExtendedDayNum> tryToMakeDayNum(const DateLUTImpl & date_lut, Int1
 Int64 makeDate(const DateLUTImpl & date_lut, Int16 year, UInt8 month, UInt8 day_of_month);
 Int64 makeDateTime(const DateLUTImpl & date_lut, Int16 year, UInt8 month, UInt8 day_of_month, UInt8 hour, UInt8 minute, UInt8 second);
 std::optional<Int64> tryToMakeDateTime(const DateLUTImpl & date_lut, Int16 year, UInt8 month, UInt8 day_of_month, UInt8 hour, UInt8 minute, UInt8 second);
-Int64 makeTime(const DateLUTImpl & date_lut, Int64 hour, UInt8 minute, UInt8 second);
 
 const std::string & getDateLUTTimeZone(const DateLUTImpl & date_lut);
 UInt32 getDayNumOffsetEpoch();
