@@ -143,6 +143,8 @@ struct BufferWriteIdentity
     String initial_user;
     String authenticated_user;
     String quota_key;
+    /// `allow_ddl = 0` of the `INSERT`, which its session cannot lift.
+    bool allow_ddl = true;
     /// Not compared: a batch is flushed with those of its first insert.
     std::optional<Poco::Net::SocketAddress> current_address;
     std::optional<Poco::Net::SocketAddress> initial_address;
@@ -157,9 +159,9 @@ struct BufferWriteIdentity
             return identity.authentication_grants ? std::optional(identity.authentication_grants->toStringPrecise()) : std::nullopt;
         };
         return std::tie(user_id, current_roles, external_roles, authentication_valid_until,
-                        current_user, initial_user, authenticated_user, quota_key)
+                        current_user, initial_user, authenticated_user, quota_key, allow_ddl)
                 == std::tie(other.user_id, other.current_roles, other.external_roles, other.authentication_valid_until,
-                            other.current_user, other.initial_user, other.authenticated_user, other.quota_key)
+                            other.current_user, other.initial_user, other.authenticated_user, other.quota_key, other.allow_ddl)
             && grants(*this) == grants(other);
     }
 };
@@ -177,6 +179,7 @@ std::shared_ptr<const BufferWriteIdentity> captureWriteIdentity(const ContextPtr
         identity->external_roles = context->getExternalRoles();
         identity->authentication_grants = context->getAuthenticationGrants();
         identity->authentication_valid_until = context->getAuthenticationValidUntil();
+        identity->allow_ddl = context->getSettingsRef()[Setting::allow_ddl];
     }
     const auto & client_info = context->getClientInfo();
     identity->current_user = client_info.current_user;
@@ -209,6 +212,8 @@ void restoreWriteIdentity(const ContextMutablePtr & insert_context, const Buffer
     const auto & user_settings = insert_context->getSettingsRef();
     settings[Setting::readonly] = user_settings[Setting::readonly];
     settings[Setting::allow_ddl] = user_settings[Setting::allow_ddl];
+    if (!identity.allow_ddl)
+        settings[Setting::allow_ddl] = false;
     settings[Setting::allow_introspection_functions] = user_settings[Setting::allow_introspection_functions];
     insert_context->setSettings(settings);
 
@@ -2001,7 +2006,7 @@ If the set of columns in the Buffer table does not match the set of columns in a
 If the types do not match for one of the columns in the Buffer table and a subordinate table, an error message is entered in the server log, and the buffer is cleared.
 The same happens if the subordinate table does not exist when the buffer is flushed.
 
-Buffered data is flushed on behalf of the user who inserted it, so the flush writes only what that user may write, as a direct `INSERT` would: into the destination table, every table the data is forwarded to, such as the destination of a nested Buffer table, the target of an `Alias` table, or the table of a local shard of a `Distributed` table, and, as their definers, the targets of materialized views. An `INSERT` into a Buffer table checks the `INSERT` privilege on the destination table; the rest is checked when the data is flushed. The flush runs with the settings of the profile named by the `buffer_profile` configuration parameter, except `readonly`, `allow_ddl` and `allow_introspection_functions`, which restrict access and are taken from the profile of the user.
+Buffered data is flushed on behalf of the user who inserted it, so the flush writes only what that user may write, as a direct `INSERT` would: into the destination table, every table the data is forwarded to, such as the destination of a nested Buffer table, the target of an `Alias` table, or the table of a local shard of a `Distributed` table, and, as their definers, the targets of materialized views. An `INSERT` into a Buffer table checks the `INSERT` privilege on the destination table; the rest is checked when the data is flushed. The flush runs with the settings of the profile named by the `buffer_profile` configuration parameter, except `readonly`, `allow_ddl` and `allow_introspection_functions`, which restrict access and are taken from the profile of the user; `allow_ddl = 0` of the `INSERT` is also kept.
 
 Access is checked when the data is flushed, against the access-control state current then, not the state when the data was inserted. If the flush is denied a privilege (for example, a grant was revoked, the user or one of their roles was dropped, or the definer of a materialized view may not write its target), the data is not written. It is dropped without a retry, and an error message is entered in the server log; the query that triggered the flush, if any, does not fail.
 
