@@ -219,6 +219,21 @@ SELECT 'absent map key, three zero bytes', (SELECT count() FROM mv_def_log WHERE
 DROP TABLE mv_def_idx;
 DROP TABLE mv_def_log;
 
+-- Through the `mapKeys` redirect no row has the key `k`, so every row reads the map value type's default.
+DROP TABLE IF EXISTS mk_def_idx;
+DROP TABLE IF EXISTS mk_def_log;
+CREATE TABLE mk_def_idx (id UInt64, m Map(FixedString(6), FixedString(6)), i Map(FixedString(6), IPv6),
+    INDEX idx_mk mapKeys(m) TYPE ngrambf_v1(3, 512, 3, 0) GRANULARITY 1,
+    INDEX idx_ik mapKeys(i) TYPE ngrambf_v1(3, 512, 3, 0) GRANULARITY 1)
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+CREATE TABLE mk_def_log (id UInt64, m Map(FixedString(6), FixedString(6)), i Map(FixedString(6), IPv6)) ENGINE = Log;
+INSERT INTO mk_def_idx SELECT number, map(w, toFixedString('OTHER0', 6)), map(w, toIPv6('2001:db8::1')) FROM (SELECT number, toFixedString('FILL' || leftPad(toString(number), 2, '0'), 6) AS w FROM numbers(64));
+INSERT INTO mk_def_log SELECT number, map(w, toFixedString('OTHER0', 6)), map(w, toIPv6('2001:db8::1')) FROM (SELECT number, toFixedString('FILL' || leftPad(toString(number), 2, '0'), 6) AS w FROM numbers(64));
+SELECT 'absent mapKeys key, zero byte', (SELECT count() FROM mk_def_log WHERE m['k'] = char(0)), (SELECT count() FROM mk_def_idx WHERE m['k'] = char(0));
+SELECT 'absent mapKeys key, IPv6 default', (SELECT count() FROM mk_def_log WHERE i['k'] = '::'), (SELECT count() FROM mk_def_idx WHERE i['k'] = '::');
+DROP TABLE mk_def_idx;
+DROP TABLE mk_def_log;
+
 DROP TABLE fs_idx;
 DROP TABLE fs_log;
 DROP TABLE u_idx;

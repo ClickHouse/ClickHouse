@@ -696,6 +696,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
     const auto map_key_index = getKeyIndex(fmt::format("mapKeys({})", column_name));
     const auto map_value_index = getKeyIndex(fmt::format("mapValues({})", column_name));
     bool reads_map_element_against_values_index = false;
+    bool substituted_map_key = false;
 
     if (key_node.isFunction())
     {
@@ -724,6 +725,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
                 if (second_argument.tryGetConstant(const_value, const_type))
                 {
                     key_index = map_keys_index;
+                    substituted_map_key = true;
 
                     auto const_data_type = WhichDataType(const_type);
                     if (const_value.isNull() || (!const_data_type.isStringOrFixedString() && !const_data_type.isArray()))
@@ -764,6 +766,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
             {
                 key_index = map_keys_index;
                 const_value = serialized_key;
+                substituted_map_key = true;
                 const_source_type = make_intrusive<DataTypeString>();
             }
             else if (const auto map_values_idx = getKeyIndex(fmt::format("mapValues({})", map_column_name)))
@@ -811,6 +814,15 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
 
     if (!key_index && !map_key_index && !map_value_index)
         return false;
+
+    /// The map finds a key only byte for byte, so the substituted key is probed as written: padding would only change the
+    /// probe of a key no row has, and every row then reads the map value type's default, which can satisfy the predicate.
+    const auto constant_to_probe = [&](String & value)
+    {
+        if (substituted_map_key)
+            return convertConstantToIndexDomain(index_data_types[*key_index], const_source_type, const_value, value);
+        return normalizeConstantForIndexDomain(padding, *tokenizer, index_data_types[*key_index], const_source_type, const_value, value);
+    };
 
     if (map_key_index)
     {
@@ -899,7 +911,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
         out.function = RPNElement::FUNCTION_HAS;
         out.bloom_filter = std::make_unique<BloomFilter>(params);
         String value;
-        if (!normalizeConstantForIndexDomain(padding, *tokenizer, index_data_types[*key_index], const_source_type, const_value, value))
+        if (!constant_to_probe(value))
             return false;
         tokenizer->stringToBloomFilter(value.data(), value.size(), *out.bloom_filter);
         return true;
@@ -909,7 +921,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
         if (!value_data_type.isStringOrFixedString())
             return false;
         String value;
-        if (!normalizeConstantForIndexDomain(padding, *tokenizer, index_data_types[*key_index], const_source_type, const_value, value))
+        if (!constant_to_probe(value))
             return false;
         out.key_column = *key_index;
         out.function = RPNElement::FUNCTION_NOT_EQUALS;
@@ -922,7 +934,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
         if (!value_data_type.isStringOrFixedString())
             return false;
         String value;
-        if (!normalizeConstantForIndexDomain(padding, *tokenizer, index_data_types[*key_index], const_source_type, const_value, value))
+        if (!constant_to_probe(value))
             return false;
         out.key_column = *key_index;
         out.function = RPNElement::FUNCTION_EQUALS;

@@ -68,3 +68,5 @@ reversed has unchanged	1
 map element redirect	1
 absent map key, one zero byte	1	1
 absent map key, three zero bytes	1	1
+absent mapKeys key, zero byte	64	64
+absent mapKeys key, IPv6 default	64	64
