@@ -155,7 +155,6 @@ void normalizeAnalyzerSettings(ASTPtr ast);
 /// Parses the query only to produce text with secrets hidden; returns an empty string if the query does not parse.
 String formatQueryForLogging(const String & query, const ContextPtr & context);
 
-/// The text of a query for the logs (`system.query_log`, `system.processes`, the server log) and its `normalized_query_hash`.
 struct QueryTextForLogging
 {
     String text;

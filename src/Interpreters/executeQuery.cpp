@@ -1044,8 +1044,7 @@ static String formatHidingSecretsOnly(const IAST & ast, HiddenSecretsCollector &
     return buf.str();
 }
 
-/// Makes the messages of the query hide the values of the literals of `ast` and of the literal tokens of `formatted_text`
-/// that are not in `hidden_values` (sorted).
+/// `hidden_values` are sorted and already hidden in the messages of the query.
 static void hideLiteralsInQueryMessages(const IAST & ast, std::string_view formatted_text, const Strings & hidden_values)
 {
     HiddenSecretsCollector collector;
@@ -1085,7 +1084,6 @@ static void writeQueryPlanError(String & query_plan, String reason)
     }
 }
 
-/// Whether a body registered by `Context::addSQLSecurityOverriddenBody`, at any depth, has its texts normalized.
 static bool hasNormalizedSQLSecurityOverriddenBody(const Context::QueryAccessInfo & access_info)
 {
     std::vector<std::shared_ptr<const Context::SQLSecurityOverriddenBody>> bodies;
@@ -3315,7 +3313,6 @@ static BlockIO executeQueryImpl(
         /// parameters), to keep query as-is in query_log and server log.
         /// Credentials anywhere in the text, like in a URL in a string literal, are hidden by `maskCredentialsInText`
         /// before the text is cut, which could leave a partial credential it no longer recognizes.
-        /// With `normalize_queries_in_logs`, the whole text that is logged normalized.
         String text_to_normalize;
         /// An error can quote a value the query text hides, like a setting value it rejects: the messages of
         /// the query hide these values too.

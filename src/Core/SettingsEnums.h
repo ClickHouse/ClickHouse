@@ -515,7 +515,6 @@ DECLARE_SETTING_ENUM(SeccompMode)
 
 DECLARE_SETTING_ENUM(FilesystemIsolationMode)
 
-/// The server setting `normalize_queries_in_logs_mode`.
 enum class NormalizeQueriesInLogsMode : uint8_t
 {
     Disabled,
