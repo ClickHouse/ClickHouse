@@ -2481,11 +2481,13 @@ bool PostgreSQLHandler::processDeallocate(const String & query)
         return false;
     }
 
-    prepared_statements_manager.deleteStatement(deallocate->as<ASTDeallocate>()->function_name);
+    const auto & statement = deallocate->as<ASTDeallocate &>();
+    if (statement.all)
+        prepared_statements_manager.deleteAllStatements();
+    else
+        prepared_statements_manager.deleteStatement(statement.function_name);
 
-    PostgreSQLProtocol::Messaging::CommandComplete::Command command =
-        PostgreSQLProtocol::Messaging::CommandComplete::classifyQuery(query);
-    message_transport->send(PostgreSQLProtocol::Messaging::CommandComplete(command, 0), true);
+    message_transport->send(PostgreSQLProtocol::Messaging::CommandComplete(String("DEALLOCATE")), true);
     return true;
 }
 

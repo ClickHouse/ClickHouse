@@ -2257,6 +2257,11 @@ public:
         statements.erase(it);
     }
 
+    void deleteAllStatements()
+    {
+        statements.clear();
+    }
+
     /// `Close` on an unknown statement is a successful no-op.
     void tryDeleteStatement(const String & function_name)
     {

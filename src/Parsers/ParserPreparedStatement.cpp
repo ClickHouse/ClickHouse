@@ -116,14 +116,21 @@ bool ParserExecute::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 
 bool ParserDeallocate::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    ParserKeyword s_execute(Keyword::DEALLOCATE);
+    ParserKeyword s_deallocate(Keyword::DEALLOCATE);
     ParserIdentifier s_ident;
 
     auto result = make_intrusive<ASTDeallocate>();
     node = result;
 
-    if (!s_execute.ignore(pos, expected))
+    if (!s_deallocate.ignore(pos, expected))
         return false;
+
+    ParserKeyword(Keyword::PREPARE).ignore(pos, expected);
+    if (ParserKeyword(Keyword::ALL).ignore(pos, expected))
+    {
+        result->all = true;
+        return true;
+    }
 
     ASTPtr ast_ident;
     if (!s_ident.parse(pos, ast_ident, expected))
