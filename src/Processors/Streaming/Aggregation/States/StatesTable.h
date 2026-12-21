@@ -26,6 +26,8 @@ public:
     void addStates(const Columns & columns, size_t rows);
     Chunks convertToChunks();
 
+    [[nodiscard]] size_t getNumKeys() const;
+
 private:
     const StreamingAggregationParams & params;
 

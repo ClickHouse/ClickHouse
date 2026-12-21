@@ -12,7 +12,6 @@
 #include <IO/ReadBufferFromString.h>
 
 #include <Common/ColumnsHashing.h>
-#include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 
@@ -22,11 +21,6 @@
 
 namespace DB
 {
-
-namespace ErrorCodes
-{
-    extern const int TOO_MANY_ROWS;
-}
 
 namespace
 {
@@ -129,13 +123,6 @@ void findOrCreateStatesByKey(const StreamingAggregationParams & params, const Co
         if (result.isInserted())
         {
             result.setMapped(nullptr);
-
-            if (params.max_rows_to_group_by && per_key_groups.size() > params.max_rows_to_group_by)
-                throw Exception(ErrorCodes::TOO_MANY_ROWS,
-                    "Too many keys in a streaming aggregation: {}, maximum: {}",
-                    per_key_groups.size(),
-                    params.max_rows_to_group_by);
-
             result.setMapped(createStates(params, arena));
         }
 
@@ -287,6 +274,14 @@ Chunks StatesTable::convertToChunks()
 
     arena.reset();
     return chunks;
+}
+
+size_t StatesTable::getNumKeys() const
+{
+    if (params.keys.empty())
+        return states_without_key ? 1 : 0;
+    else
+        return per_key_groups.size();
 }
 
 }
