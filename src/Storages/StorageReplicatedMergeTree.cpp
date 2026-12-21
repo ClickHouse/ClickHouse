@@ -2912,7 +2912,14 @@ bool StorageReplicatedMergeTree::executeFetch(LogEntry & entry, bool need_to_che
                 /// Also during this time a completely new replica could be created.
                 /// But if a part does not appear on the old, then it can not be on the new one either.
 
+                /// A part covering this one, even on an inactive replica, keeps its rows, which failing the quorum cannot remove.
+                String covering_replica;
                 if (replica.empty())
+                    covering_replica = findReplicaHavingStrictlyCoveringPart(entry.new_part_name, zookeeper);
+                if (!covering_replica.empty())
+                    LOG_DEBUG(log, "Replica {} has a part covering {}, will not mark its quorum as failed", covering_replica, entry.new_part_name);
+
+                if (replica.empty() && covering_replica.empty())
                 {
                     Coordination::Stat quorum_stat;
                     const String quorum_unparallel_path = zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "status");
@@ -5546,6 +5553,25 @@ bool StorageReplicatedMergeTree::findReplicaHavingCoveringPart(
 {
     String dummy;
     return !findReplicaHavingCoveringPartImplLowLevel(/* entry */ nullptr, part_name, dummy, active).empty();
+}
+
+String StorageReplicatedMergeTree::findReplicaHavingStrictlyCoveringPart(const String & part_name, const zkutil::ZooKeeperPtr & zookeeper)
+{
+    Strings replicas = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
+    for (const String & replica : replicas)
+    {
+        if (replica == replica_name)
+            continue;
+
+        Strings parts = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica, "parts"));
+        for (const String & part_on_replica : parts)
+        {
+            if (part_on_replica != part_name && MergeTreePartInfo::contains(part_on_replica, part_name, format_version))
+                return replica;
+        }
+    }
+
+    return {};
 }
 
 
