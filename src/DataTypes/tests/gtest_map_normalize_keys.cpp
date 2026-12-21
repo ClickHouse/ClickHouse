@@ -232,8 +232,10 @@ TEST(MapNormalizeKeys, EligibilityAndAutoTruncation)
         std::unordered_set<String>{},
         std::vector<String>{});
     auto json_ser = json_typed_map->getSerialization(norm_buckets);
-    auto typed_it = assert_cast<const SerializationObject &>(*json_ser).getTypedPathsSerializations().find("m");
-    ASSERT_NE(typed_it, assert_cast<const SerializationObject &>(*json_ser).getTypedPathsSerializations().end());
+    const auto * json_obj_ser = dynamic_cast<const SerializationObject *>(json_ser.get());
+    ASSERT_NE(json_obj_ser, nullptr);
+    auto typed_it = json_obj_ser->getTypedPathsSerializations().find("m");
+    ASSERT_NE(typed_it, json_obj_ser->getTypedPathsSerializations().end());
     EXPECT_FALSE(assert_cast<const SerializationMap &>(*typed_it->second).hasNormalizedKeys());
     EXPECT_EQ(assert_cast<const SerializationMap &>(*typed_it->second).getMapSerializationVersion(), MergeTreeMapSerializationVersion::WITH_BUCKETS);
 
