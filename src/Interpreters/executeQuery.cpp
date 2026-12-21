@@ -3687,6 +3687,13 @@ static BlockIO executeQueryImpl(
                 // Increment InsertQuery for async insert with inline data
                 ProfileEvents::increment(ProfileEvents::InsertQuery);
 
+                /// Report buffered data size so X-ClickHouse-Summary is not all-zero (issue #57768).
+                /// Not via QueryStatus::updateProgressIn: it may block on `priority` after the data is already queued.
+                Progress accepted_progress;
+                accepted_progress.async_accepted_bytes = result.async_accepted_bytes;
+                if (auto progress_callback = context->getProgressCallback())
+                    progress_callback(accepted_progress);
+
                 if (settings[Setting::wait_for_async_insert])
                 {
                     auto timeout = saturatedMilliseconds(settings[Setting::wait_for_async_insert_timeout].totalMilliseconds()).count();
@@ -4035,7 +4042,8 @@ static BlockIO executeQueryImpl(
             }
         }
 
-        if (process_list_entry)
+        /// A query without a pipeline has done all its work in the interpreter, so it has finished even if it was killed meanwhile.
+        if (process_list_entry && (query_plan || res.pipeline.initialized()))
         {
             /// Query was killed before execution
             auto query_status = process_list_entry->getQueryStatus();

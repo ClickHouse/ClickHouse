@@ -1,4 +1,5 @@
 import time
+from contextlib import ExitStack
 
 import pytest
 from kazoo.exceptions import ConnectionLoss
@@ -30,20 +31,37 @@ def get_fake_zk(node):
     return keeper_utils.get_fake_zk(cluster, node.name, timeout=60.0)
 
 
+def wait_until_write_batch_started(node, batches_before):
+    for _ in range(300):
+        if (
+            keeper_utils.get_profile_events(cluster, node)["KeeperWriteBatchCount"]
+            > batches_before
+        ):
+            return
+        time.sleep(0.1)
+    assert False, f"{node.name} did not send the write to the leader"
+
+
 def test_in_flight_write_fails_once_new_leader_commits(started_cluster):
     keeper_utils.wait_nodes(cluster, nodes)
     leader = keeper_utils.get_leader(cluster, nodes)
-    follower = next(node for node in nodes if node != leader)
+    follower, other = [node for node in nodes if node != leader]
 
     writer = get_fake_zk(follower)
     try:
         # Opens the follower's request stream to the leader.
         writer.create("/before_freeze", b"")
 
-        with cluster.pause_container(leader.name):
-            # The frozen leader never answers, so this write stays in flight on the follower until
-            # the remaining two nodes elect a leader of a newer term.
-            in_flight = writer.create_async("/in_flight", b"")
+        with ExitStack() as leader_frozen:
+            # Alone, the follower cannot elect a new leader however long the freezing takes, so
+            # the write goes to the frozen leader.
+            with cluster.pause_container(other.name):
+                leader_frozen.enter_context(cluster.pause_container(leader.name))
+                batches = keeper_utils.get_profile_events(cluster, follower)[
+                    "KeeperWriteBatchCount"
+                ]
+                in_flight = writer.create_async("/in_flight", b"")
+                wait_until_write_batch_started(follower, batches)
 
             # The write can no longer commit once the new leader commits its first entry: it must
             # fail then, not after `stream_in_flight_drain_timeout_ms`.
