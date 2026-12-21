@@ -1108,9 +1108,17 @@ bool StorageKeeperMap::dropTableData(
     {
         throw zkutil::KeeperException(Coordination::Error::ZOPERATIONTIMEOUT, "Manually triggered operation timeout");
     });
+    auto throw_if_shutting_down = [&]
+    {
+        if (DatabaseCatalog::instance().isShuttingDown())
+            throw Exception(
+                ErrorCodes::TABLE_WAS_NOT_DROPPED,
+                "Stopped removing the data of the table at {} because the server is shutting down",
+                zk_root_path_);
+    };
     bool remove_data_recursively = zookeeper->isFeatureEnabled(DB::KeeperFeatureFlag::REMOVE_RECURSIVE);
     if (!remove_data_recursively)
-        zookeeper->tryRemoveChildrenRecursive(zk_data_path_, /*probably_flat=*/ true);
+        zookeeper->tryRemoveChildrenRecursive(zk_data_path_, /*probably_flat=*/ true, zkutil::RemoveException{}, throw_if_shutting_down);
 
     bool completely_removed = false;
     Coordination::Requests ops;
@@ -1136,7 +1144,7 @@ bool StorageKeeperMap::dropTableData(
     if (code == Coordination::Error::ZNOTEMPTY && remove_data_recursively)
     {
         remove_data_recursively = false;
-        zookeeper->tryRemoveChildrenRecursive(zk_data_path_, /*probably_flat=*/ true);
+        zookeeper->tryRemoveChildrenRecursive(zk_data_path_, /*probably_flat=*/ true, zkutil::RemoveException{}, throw_if_shutting_down);
         code = remove_metadata();
     }
     using enum Coordination::Error;
