@@ -4,6 +4,7 @@
 #include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
 #include <Analyzer/Resolve/QueryExpressionsAliasVisitor.h>
+#include <Analyzer/Resolve/TypoCorrection.h>
 
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
@@ -13,6 +14,7 @@
 #include <Analyzer/MatcherNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/TableFunctionNode.h>
+#include <Analyzer/QueryFoldedConstantsCache.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/WindowNode.h>
@@ -67,6 +69,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
 
+#include <algorithm>
 
 namespace DB
 {
@@ -906,7 +909,8 @@ FunctionOverloadResolverPtr bindStreamColumnAccessor(const FunctionOverloadResol
 
     const auto stream_column = accessor->getStreamColumn();
     const auto * query_scope = scope.getNearestQueryScope();
-    const auto time_attribute = query_scope ? tryGetStreamColumnSource(std::static_pointer_cast<ITableExpressionNode>(query_scope->scope_node), StreamColumn::TimeAttribute) : std::nullopt;
+    const QueryTreeNodePtr join_tree = query_scope ? query_scope->scope_node->as<QueryNode &>().getJoinTreeNode() : nullptr;
+    const auto time_attribute = join_tree ? tryGetStreamColumnSource(std::static_pointer_cast<ITableExpressionNode>(join_tree), StreamColumn::TimeAttribute) : std::nullopt;
 
     if (!time_attribute)
         throw Exception(ErrorCodes::ILLEGAL_STREAM,
@@ -916,6 +920,29 @@ FunctionOverloadResolverPtr bindStreamColumnAccessor(const FunctionOverloadResol
             scope.scope_node->formatASTForErrorMessage());
 
     return std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionStreamColumnAccessor>(stream_column, time_attribute->type));
+}
+
+/// The planner identifies actions by name, so it cannot tell a lambda argument from a stream column of the same name.
+void validateLambdaArgumentNames(const LambdaNode & lambda, const IdentifierResolveScope & scope)
+{
+    const auto & names = lambda.getArguments().getNames();
+    const auto it = std::ranges::find_if(names, isStreamColumnName);
+    const auto * query_scope = scope.getNearestQueryScope();
+    if (it == names.end() || !query_scope)
+        return;
+
+    /// The table expressions resolved so far: the join tree cannot be asked while a table function in it is not resolved.
+    const auto reads_stream = [](const auto & table_expression_and_data)
+    {
+        return tryGetStreamColumnSource(table_expression_and_data.first, StreamColumn::TimeAttribute).has_value();
+    };
+
+    if (std::ranges::any_of(query_scope->table_expression_node_to_data, reads_stream))
+        throw Exception(ErrorCodes::ILLEGAL_STREAM,
+            "Lambda {} is in a query that reads a table as a stream with WATERMARK, so it cannot have an argument named '{}': this is the name of a stream column. In scope {}",
+            lambda.formatASTForErrorMessage(),
+            *it,
+            scope.scope_node->formatASTForErrorMessage());
 }
 }
 
@@ -1563,6 +1590,32 @@ QueryTreeNodePtr QueryAnalyzer::castNodeToType(
     QueryTreeNodePtr result = cast_node;
     resolveFunction(result, scope);
     return result;
+}
+
+ProjectionName QueryAnalyzer::calculateInlinedCallProjectionName(
+    const QueryTreeNodePtr & call_node, ProjectionNames arguments_projection_names, const IdentifierResolveScope & scope)
+{
+    /// A lambda argument is resolved only inside the body, so unlike a lambda of a built-in higher-order function it has no
+    /// query tree name. Its text names it: the AST column name drops aliases, which can change the result, as in `x -> tuple(x AS a)`.
+    /// The text is not used when hiding secrets changes it: `hasSecretParts` misses parts the formatter hides, like an `APPLY` lambda.
+    const auto & arguments = call_node->as<FunctionNode &>().getArguments().getNodes();
+    for (size_t i = 0; i < arguments.size(); ++i)
+    {
+        if (arguments_projection_names[i] != PROJECTION_NAME_PLACEHOLDER)
+            continue;
+        auto lambda_ast = arguments[i]->toAST();
+        auto text = lambda_ast->formatWithSecretsOneLine();
+        if (canDisplaySecrets(scope.context) || text == lambda_ast->formatForErrorMessage())
+        {
+            arguments_projection_names[i] = std::move(text);
+            continue;
+        }
+        auto & mask_map = *scope.projection_mask_map;
+        auto mask = mask_map.insert({arguments[i]->getTreeHash(), mask_map.size() + 1}).first->second;
+        arguments_projection_names[i] = "[HIDDEN id: " + std::to_string(mask) + "]";
+    }
+
+    return calculateFunctionProjectionName(call_node, {}, arguments_projection_names);
 }
 
 /** Resolve function node in scope.
@@ -3067,12 +3120,23 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     {
         user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function_name);
 
+        bool inlines_sql_udf = false;
+        bool inlines_sql_udf_by_name = false;
         bool is_sql_user_defined_function = false;
         if (!lambda_expression_untyped && user_defined_function)
         {
             /// Try to substitute user defined SQL expression
             lambda_expression_untyped = tryGetLambdaFromUserDefinedSQLFunctions(user_defined_function, scope.context);
             is_sql_user_defined_function = lambda_expression_untyped != nullptr;
+            /// Only a call written in the query has an AST. A call without one is built during analysis from a function passed
+            /// by name (a bare name in a higher-order function, an operand of `f | g`, `APPLY(f)`), which `CREATE` keeps as written.
+            inlines_sql_udf_by_name = lambda_expression_untyped && !function_node.hasOriginalAST();
+            inlines_sql_udf = lambda_expression_untyped && !inlines_sql_udf_by_name;
+            for (auto * current_scope = &scope; inlines_sql_udf && current_scope; current_scope = current_scope->parent_scope)
+                inlines_sql_udf = !current_scope->sql_udf_calls_not_substituted;
+            for (auto * current_scope = &scope; inlines_sql_udf && current_scope; current_scope = current_scope->parent_scope)
+                if (current_scope->inlined_call_arguments_projection_names)
+                    current_scope->inlines_sql_udf = true;
         }
 
         /** If function is resolved as lambda.
@@ -3103,10 +3167,18 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             auto lambda_expression_clone = lambda_expression_untyped->clone();
 
             IdentifierResolveScope & lambda_scope = createIdentifierResolveScope(lambda_expression_clone, &scope /*parent_scope*/);
+            lambda_scope.inlined_call_arguments_projection_names = arguments_projection_names;
+            lambda_scope.inlines_sql_udf = inlines_sql_udf;
+            lambda_scope.sql_udf_calls_not_substituted = inlines_sql_udf_by_name;
             /// The body of a SQL function is stored SQL: read table names in it as written.
             if (is_sql_user_defined_function)
                 lambda_scope.allow_compound_table_identifier_qualification = false;
             ProjectionNames lambda_projection_names = resolveLambda(lambda_expression_untyped, lambda_expression_clone, function_arguments, lambda_scope);
+
+            /// Stored view definitions keep `WITH` lambdas and SQL UDF names, and their columns depend on these names. SQL UDF
+            /// calls are substituted at `CREATE`, so an inlined call that inlines a SQL UDF call may be renamed.
+            if (lambda_scope.inlines_sql_udf)
+                result_projection_names = { calculateInlinedCallProjectionName(node, arguments_projection_names, scope) };
 
             auto & resolved_lambda = lambda_expression_clone->as<LambdaNode &>();
             node = resolved_lambda.getExpression();
@@ -3165,7 +3237,12 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             /// When `untuple` is the body of an inlined lambda (SQL UDF), the alias of the call it replaces applies to it
             /// and takes priority over an alias inside the body, as in the old analyzer. The call is the top of the parent
             /// scope's expression stack; nested calls are walked the same way, so the outermost alias wins.
+            /// Without an alias, the outermost call of the contiguous chain of inlined calls is used instead if it inlines
+            /// a SQL UDF call, which no stored view definition has.
             String untuple_alias = node->getAlias();
+            QueryTreeNodePtr outermost_inlined_call;
+            const IdentifierResolveScope * outermost_inlined_call_scope = nullptr;
+            bool through_inlined_calls = true;
             const auto * current_scope = &scope;
             const auto * current_node = node.get();
             while (current_scope->parent_scope)
@@ -3185,9 +3262,21 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
                 if (call_node->hasAlias())
                     untuple_alias = call_node->getAlias();
+                through_inlined_calls = through_inlined_calls && current_scope->inlined_call_arguments_projection_names.has_value();
+                if (through_inlined_calls)
+                {
+                    outermost_inlined_call = call_node;
+                    outermost_inlined_call_scope = current_scope;
+                }
                 current_node = call_node.get();
                 current_scope = current_scope->parent_scope;
             }
+
+            if (untuple_alias.empty() && outermost_inlined_call_scope && outermost_inlined_call_scope->inlines_sql_udf)
+                untuple_alias = calculateInlinedCallProjectionName(
+                    outermost_inlined_call,
+                    *outermost_inlined_call_scope->inlined_call_arguments_projection_names,
+                    *outermost_inlined_call_scope->parent_scope);
 
             for (const auto & element_name : element_names)
             {
@@ -3252,7 +3341,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
         if (is_window_function)
         {
-            argument_types = window_function_factory.bindArgumentTypes(function_name, std::move(argument_types));
+            argument_types = window_function_factory.bindArgumentTypes(function_name, std::move(argument_types), scope.context->getSettingsRef());
             for (size_t i = 0; i < function_arguments.size(); ++i)
                 if (!function_arguments[i]->getResultType()->equals(*argument_types[i]))
                     function_arguments[i] = castNodeToType(function_arguments[i], argument_types[i], scope);
@@ -3297,6 +3386,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     }
 
     FunctionBasePtr * function_base_cache = nullptr;
+    std::optional<std::pair<IQueryTreeNode::Hash, bool>> function_cache_key;
 
     if (!function)
     {
@@ -3335,9 +3425,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         if (function && !function->isDeterministic() && !function->isStateful()
             && function->isDeterministicInScopeOfQuery())
         {
-            auto hash = function_node_ptr->getTreeHash({ .compare_aliases = false });
             bool distributed = function->isServerConstant() && scope.context->isDistributed();
-            function_base_cache = &functions_cache[{hash, distributed}];
+            function_cache_key.emplace(function_node_ptr->getTreeHash({ .compare_aliases = false }), distributed);
+            function_base_cache = &functions_cache[*function_cache_key];
         }
     }
 
@@ -3353,22 +3443,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
         if (!AggregateFunctionFactory::instance().isAggregateFunctionName(function_name))
         {
-            VectorWithMemoryTracking<std::string> possible_function_names;
-
-            auto function_names = UserDefinedExecutableFunctionFactory::instance().getRegisteredNames(scope.context); /// NOLINT(readability-static-accessed-through-instance)
-            possible_function_names.insert(possible_function_names.end(), function_names.begin(), function_names.end());
-
-            function_names = UserDefinedSQLFunctionFactory::instance().getAllRegisteredNames();
-            possible_function_names.insert(possible_function_names.end(), function_names.begin(), function_names.end());
-
-            function_names = FunctionFactory::instance().getAllRegisteredNames();
-            possible_function_names.insert(possible_function_names.end(), function_names.begin(), function_names.end());
-
-            function_names = AggregateFunctionFactory::instance().getAllRegisteredNames();
-            possible_function_names.insert(possible_function_names.end(), function_names.begin(), function_names.end());
-
-            function_names = WindowFunctionFactory::instance().getAllRegisteredNames();
-            possible_function_names.insert(possible_function_names.end(), function_names.begin(), function_names.end());
+            auto possible_function_names = TypoCorrection::collectFunctionNames(scope.context);
 
             for (auto & [name, lambda_node] : scope.aliases.alias_name_to_lambda_node)
             {
@@ -3456,6 +3531,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             auto & lambda_argument = function_arguments[function_lambda_argument_index];
             auto lambda_to_resolve = lambda_argument->clone();
             auto & lambda_to_resolve_typed = lambda_to_resolve->as<LambdaNode &>();
+            validateLambdaArgumentNames(lambda_to_resolve_typed, scope);
 
             const auto & lambda_argument_names = lambda_to_resolve_typed.getArguments().getNames();
             size_t lambda_arguments_size = lambda_argument_names.size();
@@ -3705,8 +3781,24 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 /// Sanity check: do not convert large columns to constants
                 column->byteSize() < 1_MiB)
             {
+                ColumnConstPtr value = column_const->getPtr();
+                /// Null unless automatic parallel replicas consider the query.
+                if (const auto & folded_constants = scope.context->getQueryFoldedConstantsCache())
+                {
+                    /// A call shared within an analysis (see `functions_cache`) is shared with the analysis of the
+                    /// plan with parallel replicas as well, by its value: each analysis builds its own function.
+                    if (function_cache_key && !has_lambda_arguments)
+                        value = folded_constants->shareValue(*function_cache_key, std::move(value));
+
+                    /// The call itself is the expression: the plan has only the outermost constant of
+                    /// `now() - INTERVAL 1 DAY`, and its arguments are resolved to values by now.
+                    const auto has_source = [&](const auto & argument) { return argument.column && folded_constants->tryGetSource(*argument.column); };
+                    if (node->hasOriginalAST() && (!is_deterministic || std::ranges::any_of(argument_columns, has_source)))
+                        folded_constants->recordSource(*value, *node->getOriginalAST(), *node);
+                }
+
                 /// Replace function node with result constant node
-                constant_node = std::make_shared<ConstantNode>(ConstantValue{ column_const->getPtr(), std::move(result_type) }, node, is_deterministic);
+                constant_node = std::make_shared<ConstantNode>(ConstantValue{ std::move(value), std::move(result_type) }, node, is_deterministic);
             }
         }
 
