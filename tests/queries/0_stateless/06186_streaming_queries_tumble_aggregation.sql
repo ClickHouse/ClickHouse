@@ -62,3 +62,6 @@ INSERT INTO t_tumble_aggregation_late VALUES
 SELECT windowStart(), count(), sum(x)
 FROM t_tumble_aggregation_late STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE LIMIT 2
 SETTINGS max_block_size = 1;
+
+DROP TABLE t_tumble_aggregation;
+DROP TABLE t_tumble_aggregation_late;
