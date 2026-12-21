@@ -20,6 +20,7 @@
 #include <Analyzer/RecursiveCTE.h>
 #include <Analyzer/SetUtils.h>
 #include <Analyzer/SortNode.h>
+#include <Analyzer/StreamColumnsUtils.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
@@ -3618,6 +3619,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
                     auto lambda_expression_to_resolve = expression_node->clone();
                     auto & lambda_scope = createIdentifierResolveScope(lambda_expression_to_resolve, /*parent_scope=*/&scope);
+                    lambda_scope.sql_udf_calls_not_substituted = true;
                     node_projection_names = resolveLambda(expression_node, lambda_expression_to_resolve, {node}, lambda_scope);
                     auto & lambda_expression_to_resolve_typed = lambda_expression_to_resolve->as<LambdaNode &>();
                     node = lambda_expression_to_resolve_typed.getExpression();
@@ -3644,6 +3646,9 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     {
                         scope.pushExpressionNode(function_to_resolve_untyped);
                         SCOPE_EXIT({ scope.popExpressionNode(); });
+                        const bool previous_sql_udf_calls_not_substituted = scope.sql_udf_calls_not_substituted;
+                        scope.sql_udf_calls_not_substituted = true;
+                        SCOPE_EXIT({ scope.sql_udf_calls_not_substituted = previous_sql_udf_calls_not_substituted; });
                         node_projection_names = resolveFunction(function_to_resolve_untyped, scope);
                     }
                     node = function_to_resolve_untyped;
@@ -6366,6 +6371,7 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
     else if (query_node || union_node)
     {
         table_expression_data.column_names_and_types = query_node ? query_node->getProjectionColumns() : union_node->computeProjectionColumns();
+        validateStreamColumnNamesOfSubquery(table_expression_node, table_expression_data.column_names_and_types);
 
         /// Subquery / union projection lists are typically small; populate eagerly so the
         /// lazy populator is never installed. Emplacing the optional marks the map populated.
