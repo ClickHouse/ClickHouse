@@ -12,6 +12,7 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Stringifier.h>
+#include <fmt/ranges.h>
 
 #include <IO/ReadBufferFromString.h>
 #include <Common/Exception.h>
@@ -45,8 +46,6 @@
 #include <Formats/FormatFactory.h>
 
 #include <IO/ReadHelpers.h>
-#include <IO/WriteBufferFromString.h>
-#include <IO/WriteHelpers.h>
 #include <IO/parseDateTimeBestEffort.h>
 #include <Common/DateLUT.h>
 #include <Common/Hex.h>
@@ -2249,26 +2248,10 @@ void setLowCardinalityFieldIds(Poco::JSON::Object::Ptr metadata_object, Int32 sc
         return;
     all_field_ids.entries[schema_id] = field_ids;
 
-    WriteBufferFromOwnString out;
-    writeChar('{', out);
-    bool first_entry = true;
+    String value = "{";
     for (const auto & [id, entry] : all_field_ids.entries)
-    {
-        if (!std::exchange(first_entry, false))
-            writeChar(',', out);
-        writeChar('"', out);
-        writeIntText(id, out);
-        writeCString("\":[", out);
-        bool first_field_id = true;
-        for (auto field_id : entry)
-        {
-            if (!std::exchange(first_field_id, false))
-                writeChar(',', out);
-            writeIntText(field_id, out);
-        }
-        writeChar(']', out);
-    }
-    writeChar('}', out);
+        value += fmt::format("{}\"{}\":[{}]", value.size() == 1 ? "" : ",", id, fmt::join(entry, ","));
+    value += '}';
 
     auto properties = metadata_object->getObject(f_properties);
     if (!properties)
@@ -2276,7 +2259,7 @@ void setLowCardinalityFieldIds(Poco::JSON::Object::Ptr metadata_object, Int32 sc
         properties = new Poco::JSON::Object;
         metadata_object->set(f_properties, properties);
     }
-    properties->set(f_low_cardinality_field_ids, out.str());
+    properties->set(f_low_cardinality_field_ids, value);
 }
 
 UnorderedSetWithMemoryTracking<Int64>
