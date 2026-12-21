@@ -1,4 +1,4 @@
-#include <Parsers/parseFieldFromCastedLiteral.h>
+#include <DataTypes/parseFieldFromCastedLiteral.h>
 
 #include <Common/FieldVisitorToString.h>
 #include <Common/checkStackSize.h>

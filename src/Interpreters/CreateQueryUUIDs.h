@@ -47,4 +47,12 @@ struct CreateQueryUUIDs
     std::optional<UInt64> time_series_version;
 };
 
+/// Generates a random UUID for a create query if it's not specified already.
+/// Also generates random UUIDs for inner target tables if the create query implies that
+/// (for example, if it's a `CREATE MATERIALIZED VIEW` query with an inner storage).
+void generateRandomUUIDs(ASTCreateQuery & query);
+
+/// Removes the UUID from a create query, and the UUIDs of its inner target tables (see also `generateRandomUUIDs`).
+void resetUUIDs(ASTCreateQuery & query);
+
 }

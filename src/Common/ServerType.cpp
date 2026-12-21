@@ -1,4 +1,4 @@
-#include <Server/ServerType.h>
+#include <Common/ServerType.h>
 
 #include <vector>
 #include <algorithm>
