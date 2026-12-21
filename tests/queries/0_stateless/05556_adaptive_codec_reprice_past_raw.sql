@@ -15,7 +15,7 @@ FROM numbers(384);
 
 OPTIMIZE TABLE t_reprice_past_raw FINAL;
 
--- Which `ZSTD` chain wins block 1 depends on the version of the compression library, so only that one does is checked.
+-- Which `ZSTD` chain wins block 1 depends on the version of the compression library, so the test checks only that one does.
 SELECT codec_block_counts['T64'], arraySum(mapValues(mapFilter((codec, blocks) -> codec LIKE '%ZSTD%', codec_block_counts)))
 FROM mergeTreeCodecBlockCounts(currentDatabase(), t_reprice_past_raw);
 SELECT count(), sum(x) FROM t_reprice_past_raw;
