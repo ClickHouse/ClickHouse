@@ -30,6 +30,7 @@ enum : size_t
     HTTP_CONNECTION_INFO,
     QUERY_CANCELLATION_BLOCKED,
     EXPECTED_404_SCOPE_COUNT,
+    HTTP_REQUEST_WEIGHT,
 #if !defined(NDEBUG)
     MEMORY_TRACKER_ALWAYS_THROW_ON_ALLOCATION,
 #endif
@@ -48,6 +49,8 @@ constexpr uintptr_t fiberLocalSlotDefault(size_t slot)
     {
         case FiberLocalSlot::MEMORY_TRACKER_BLOCKER_LEVEL:
             return static_cast<uintptr_t>(VariableContext::Max);
+        case FiberLocalSlot::HTTP_REQUEST_WEIGHT:
+            return 1;
         default:
             return 0;
     }

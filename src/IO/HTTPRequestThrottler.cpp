@@ -1,4 +1,5 @@
 #include <IO/HTTPRequestThrottler.h>
+#include <Common/FiberLocal.h>
 #include <Common/Stopwatch.h>
 
 #include <algorithm>
@@ -9,7 +10,8 @@ namespace DB
 namespace
 {
 
-thread_local size_t current_http_request_weight = 1;
+/// Per fiber: a request that yields in the SDK retry sleep must keep its weight when it resumes on another thread.
+constinit FiberLocal<size_t, FiberLocalSlot::HTTP_REQUEST_WEIGHT, size_t{1}> current_http_request_weight;
 
 }
 
