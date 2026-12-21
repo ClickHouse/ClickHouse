@@ -61,6 +61,21 @@ bool containsFloat(const DataTypePtr & type)
     return isFloat(type);
 }
 
+/// For these types the default count is the number of zeros, so it counts `-0` too.
+bool countsSignedZero(const DataTypePtr & type)
+{
+    const WhichDataType which(type);
+    return which.isFloat32() || which.isFloat64();
+}
+
+UInt64 countZeros(const IColumn & column)
+{
+    UInt64 zeros = 0;
+    for (size_t i = 0; i < column.size(); ++i)
+        zeros += column.getFloat64(i) == 0;
+    return zeros;
+}
+
 std::optional<NullMapView> tryGetNullMap(const IColumn & column)
 {
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
@@ -211,7 +226,12 @@ void StatisticsBasic::build(const ColumnPtr & column)
 {
     const size_t column_size = column->size();
 
-    const UInt64 defaults_in_block = column->getNumberOfDefaultRows();
+    UInt64 defaults_in_block = column->getNumberOfDefaultRows();
+    if (!is_nullable && countsSignedZero(data_type))
+    {
+        const auto full_column = column->convertToFullColumnIfConst()->convertToFullColumnIfSparse()->convertToFullColumnIfLowCardinality();
+        defaults_in_block = countZeros(*full_column);
+    }
     default_count += defaults_in_block;
     has_default_count = true;
 
@@ -459,7 +479,7 @@ std::optional<Float64> StatisticsBasic::estimateEqual(const Field & val) const
     if (is_nullable || !has_default_count)
         return std::nullopt;
 
-    if (containsFloat(data_type))
+    if (containsFloat(data_type) && !countsSignedZero(data_type))
         return std::nullopt;
 
     /// Coerce the literal to the column type (e.g. parse '0'); a value that does not convert cannot

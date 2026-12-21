@@ -50,3 +50,21 @@ SELECT 't = (1, 1):', countIf(explain LIKE '%Filter%(rows: ~100.0,%') FROM (
 ) SETTINGS make_distributed_plan = 0, enable_cascades_optimizer = 0;
 
 DROP TABLE t_signed_zero_stats;
+
+-- Both zeros are counted as the default value: 1000 rows of `-0` and 1000 rows of `0` among 8000 other values.
+CREATE TABLE t_signed_zero_stats (f Float64)
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS auto_statistics_types = 'basic, uniq_v2';
+INSERT INTO t_signed_zero_stats SELECT multiIf(number % 10 = 0, toFloat64('-0'), number % 10 = 1, 0, number) FROM numbers(10000);
+
+SELECT 'mixed f = 0:', countIf(explain LIKE '%Filter%(rows: ~2000.0,%') FROM (
+    EXPLAIN estimates = 1 SELECT f FROM t_signed_zero_stats WHERE f = 0
+    SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1
+) SETTINGS make_distributed_plan = 0, enable_cascades_optimizer = 0;
+
+SELECT 'mixed f = -0:', countIf(explain LIKE '%Filter%(rows: ~2000.0,%') FROM (
+    EXPLAIN estimates = 1 SELECT f FROM t_signed_zero_stats WHERE f = toFloat64('-0')
+    SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1
+) SETTINGS make_distributed_plan = 0, enable_cascades_optimizer = 0;
+
+DROP TABLE t_signed_zero_stats;
