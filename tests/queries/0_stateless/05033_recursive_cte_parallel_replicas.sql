@@ -169,9 +169,23 @@ WHERE current_database = currentDatabase()
   AND event_time >= now() - 600
   AND type = 'QueryFinish'
   AND is_initial_query
-  AND log_comment IN ('rcte_pr_ships', 'rcte_pr_stays_local', 'rcte_pr_plan_based_ships')
+  AND log_comment IN ('rcte_pr_ships', 'rcte_pr_stays_local')
 GROUP BY log_comment
 ORDER BY log_comment
+SETTINGS allow_experimental_parallel_reading_from_replicas = 0,
+         ast_fuzzer_runs = 0;
+
+-- ParallelReplicasUsedCount counts the replicas that were given ranges to read.
+SELECT log_comment,
+       argMax(ProfileEvents['ParallelReplicasUsedCount'], event_time_microseconds) > 0
+FROM system.query_log
+WHERE current_database = currentDatabase()
+  AND event_date >= yesterday()
+  AND event_time >= now() - 600
+  AND type = 'QueryFinish'
+  AND is_initial_query
+  AND log_comment = 'rcte_pr_plan_based_ships'
+GROUP BY log_comment
 SETTINGS allow_experimental_parallel_reading_from_replicas = 0,
          ast_fuzzer_runs = 0;
 

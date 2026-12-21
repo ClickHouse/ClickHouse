@@ -25,6 +25,6 @@
 10
 -- plan-based parallel replicas still read the recursive CTE with them
 10
-rcte_pr_plan_based_ships	1
 rcte_pr_ships	1
 rcte_pr_stays_local	0
+rcte_pr_plan_based_ships	1
