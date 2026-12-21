@@ -915,6 +915,8 @@ void SerializationDynamic::deserializeBinary(ColumnDynamic & dynamic_column, Rea
 
     /// We reached maximum number of variants and couldn't add new variant.
     /// In this case we insert this value into shared variant in binary form.
+    /// Its type must still be allowed inside Variant, as for a new variant.
+    DataTypeVariant::checkAllowedInsideVariant(variant_type);
     auto tmp_variant_column = variant_type->createColumn();
     variant_serialization->deserializeBinary(*tmp_variant_column, istr, settings);
     dynamic_column.insertValueIntoSharedVariant(*tmp_variant_column, variant_type, variant_type_name, 0);
