@@ -724,3 +724,86 @@ SETTINGS alter_sync = 0;
 SELECT id, m.key_a, m.key_absent, m_rev.key_a, m_rev.key_absent FROM t_lc_prefix_compact ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
 SELECT id, m['a'], m['absent'], m_rev['a'], m_rev['absent'] FROM t_lc_prefix_compact ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
 DROP TABLE t_lc_prefix_compact;
+
+SELECT '=== 15. Simultaneous Map + unconvertible Tuple sibling change and Wide/Compact basic unparseable old key ===';
+
+DROP TABLE IF EXISTS t_tuple_both_mem;
+CREATE TABLE t_tuple_both_mem (t Tuple(m Map(String, Int32), bad String)) ENGINE = Memory;
+INSERT INTO t_tuple_both_mem VALUES (({'a': 10}, 'bad'));
+ALTER TABLE t_tuple_both_mem MODIFY COLUMN t Tuple(m Map(String, String), bad UInt64);
+SELECT t.m.key_a, t.m.key_absent FROM t_tuple_both_mem;
+DROP TABLE t_tuple_both_mem;
+
+DROP TABLE IF EXISTS t_tuple_both_wide;
+CREATE TABLE t_tuple_both_wide (id UInt64, t Tuple(m Map(String, Int32), bad String), tn Tuple(a Tuple(m Map(String, Int32), bad1 String), bad2 String))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0;
+
+SYSTEM STOP MERGES t_tuple_both_wide;
+INSERT INTO t_tuple_both_wide VALUES (1, ({'a': 10, 'b': 20}, 'bad'), (({'a': 7}, 'bad1'), 'bad2')), (2, ({}, 'bad'), (({}, 'bad1'), 'bad2'));
+ALTER TABLE t_tuple_both_wide
+    MODIFY COLUMN t Tuple(m Map(String, String), bad UInt64),
+    MODIFY COLUMN tn Tuple(a Tuple(m Map(String, String), bad1 UInt64), bad2 UInt64)
+SETTINGS alter_sync = 0;
+
+SELECT id, t.m.key_a, t.m.key_absent, tn.a.m.key_a, tn.a.m.key_absent FROM t_tuple_both_wide ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id, t.m.key_b, t.m.key_absent FROM t_tuple_both_wide PREWHERE t.m.key_a = '10' ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+DROP TABLE t_tuple_both_wide;
+
+DROP TABLE IF EXISTS t_tuple_both_compact;
+CREATE TABLE t_tuple_both_compact (id UInt64, t Tuple(m Map(String, Int32), bad String))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 100000000,
+    min_rows_for_wide_part = 100000000;
+
+SYSTEM STOP MERGES t_tuple_both_compact;
+INSERT INTO t_tuple_both_compact VALUES (1, ({'a': 10}, 'bad')), (2, ({}, 'bad'));
+ALTER TABLE t_tuple_both_compact MODIFY COLUMN t Tuple(m Map(String, String), bad UInt64) SETTINGS alter_sync = 0;
+
+SELECT id, t.m.key_a, t.m.key_absent FROM t_tuple_both_compact ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+DROP TABLE t_tuple_both_compact;
+
+DROP TABLE IF EXISTS t_basic_unparseable_wide;
+CREATE TABLE t_basic_unparseable_wide (id UInt64, m Map(UInt32, Int32))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0,
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'basic',
+    map_serialization_version_for_zero_level_parts = 'basic';
+
+SYSTEM STOP MERGES t_basic_unparseable_wide;
+INSERT INTO t_basic_unparseable_wide VALUES (1, {1: 8}), (2, {});
+ALTER TABLE t_basic_unparseable_wide MODIFY COLUMN m Map(String, String) SETTINGS alter_sync = 0;
+
+SELECT id, m.key_abc, m.key_1, m.key_01 FROM t_basic_unparseable_wide ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id, m['abc'], m['1'], m['01'] FROM t_basic_unparseable_wide ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+DROP TABLE t_basic_unparseable_wide;
+
+DROP TABLE IF EXISTS t_basic_unparseable_compact;
+CREATE TABLE t_basic_unparseable_compact (id UInt64, m Map(UInt32, Int32))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    min_bytes_for_wide_part = 100000000,
+    min_rows_for_wide_part = 100000000,
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'basic',
+    map_serialization_version_for_zero_level_parts = 'basic';
+
+SYSTEM STOP MERGES t_basic_unparseable_compact;
+INSERT INTO t_basic_unparseable_compact VALUES (1, {1: 8}), (2, {});
+ALTER TABLE t_basic_unparseable_compact MODIFY COLUMN m Map(String, String) SETTINGS alter_sync = 0;
+
+SELECT id, m.key_abc, m.key_1, m.key_01 FROM t_basic_unparseable_compact ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id, m['abc'], m['1'], m['01'] FROM t_basic_unparseable_compact ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+DROP TABLE t_basic_unparseable_compact;

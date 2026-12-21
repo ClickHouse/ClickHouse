@@ -48,6 +48,28 @@ namespace FailPoints
 namespace
 {
 
+/// Returns the narrowest parent column name to inject or read for an altered `Map` key subcolumn:
+/// when the `Map` is nested inside a container (e.g. `t.m.key_a` in `Tuple(m Map(...), bad String)`)
+/// and the enclosing `Map` (`t.m`) also exists in `type_in_part`, returns `t.m` so unrelated sibling
+/// elements (`t.bad`) are never read or converted; otherwise returns `column_in_storage.getNameInStorage()`.
+String getColumnToInjectForAlteredMapKey(
+    const NameAndTypePair & column_in_storage,
+    const IDataType & type_in_part,
+    const SerializationPtr & serialization_in_part = nullptr)
+{
+    if (auto split = trySplitMapKeyValueSubcolumn(*column_in_storage.getTypeInStorage(), column_in_storage.getSubcolumnName());
+        split && !split->owner_subcolumn_name.empty())
+    {
+        auto owner_in_part = serialization_in_part
+            ? type_in_part.tryGetSubcolumnType(split->owner_subcolumn_name, serialization_in_part)
+            : type_in_part.tryGetSubcolumnType(split->owner_subcolumn_name);
+        if (owner_in_part)
+            return Nested::concatenateName(column_in_storage.getNameInStorage(), split->owner_subcolumn_name);
+    }
+
+    return column_in_storage.getNameInStorage();
+}
+
 /// Whether the virtual column of a text index can be read from the index in the part (direct read).
 bool canReadTextIndexVirtualColumnInPart(
     const StorageSnapshotPtr & storage_snapshot,
@@ -143,9 +165,18 @@ bool injectRequiredColumnsRecursively(
 
             /// Parent is present but the part's (older) type lacks the requested subcolumn (metadata-only
             /// `ALTER MODIFY COLUMN T -> Nullable(T)`) or is an altered `Map` key subcolumn. Read the parent
-            /// so it can be converted and the subcolumn extracted from it, instead of being filled from the
-            /// storage-type default or reading stale pre-ALTER key values/defaults.
-            add_column(column_in_storage->getNameInStorage());
+            /// (or the enclosing `Map` subcolumn when nested inside a `Tuple`) so it can be converted and
+            /// the subcolumn extracted from it, instead of reading stale pre-ALTER key values/defaults or
+            /// converting unrelated sibling `Tuple` elements.
+            if (is_altered_map_key_subcolumn)
+            {
+                add_column(getColumnToInjectForAlteredMapKey(
+                    *column_in_storage, *column_in_part->type, data_part_info_for_reader.getSerialization(*column_in_part)));
+            }
+            else
+            {
+                add_column(column_in_storage->getNameInStorage());
+            }
             return true;
         }
         else if (isTextIndexVirtualColumn(column_name_in_part)
@@ -166,9 +197,14 @@ bool injectRequiredColumnsRecursively(
             /// A wide-part `Nested` leaf ignores the marker, so the inputs of its current default are still read.
             if (isSubcolumnMissingFromMarkerType(
                     data_part_info_for_reader, column_name_in_part, column_in_storage->getSubcolumnName(), column_in_storage->getTypeInStorage()))
-                add_column(column_in_storage->getNameInStorage());
+            {
+                auto marker_type = DataTypeFactory::instance().get(missing->type_name);
+                add_column(getColumnToInjectForAlteredMapKey(*column_in_storage, *marker_type));
+            }
             else
+            {
                 add_column(column_name);
+            }
         }
     }
 
@@ -551,11 +587,11 @@ void addPatchPartsColumns(
                 && isAlteredMapKeyValueSubcolumn(
                     *patch_col->type, *column_in_storage.getTypeInStorage(), column_in_storage.getSubcolumnName()))
             {
-                const auto & parent_name = column_in_storage.getNameInStorage();
+                auto parent_name = getColumnToInjectForAlteredMapKey(column_in_storage, *patch_col->type);
                 if (effective_columns_set.insert(parent_name).second)
                 {
                     effective_columns_to_read.push_back(parent_name);
-                    injected_parent_columns.push_back(parent_name);
+                    injected_parent_columns.push_back(std::move(parent_name));
                 }
             }
         }
@@ -587,7 +623,7 @@ void addPatchPartsColumns(
                 && isAlteredMapKeyValueSubcolumn(
                     *patch_col->type, *column_in_storage.getTypeInStorage(), column_in_storage.getSubcolumnName()))
             {
-                patch_columns_to_read_set.insert(column_in_storage.getNameInStorage());
+                patch_columns_to_read_set.insert(getColumnToInjectForAlteredMapKey(column_in_storage, *patch_col->type));
                 continue;
             }
 
@@ -626,7 +662,12 @@ void addPatchPartsColumns(
         {
             const bool has_child_subcolumn = std::ranges::any_of(step_columns, [&](const NameAndTypePair & col)
             {
-                return col.isSubcolumn() && col.getNameInStorage() == parent_name;
+                if (!col.isSubcolumn())
+                    return false;
+                if (col.getNameInStorage() == parent_name)
+                    return true;
+                auto owner = tryGetMapOwnerColumnName(col.getNameInStorage(), *col.getTypeInStorage(), col.getSubcolumnName());
+                return owner && *owner == parent_name;
             });
             if (!has_child_subcolumn)
                 return false;

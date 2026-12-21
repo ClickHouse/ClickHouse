@@ -37,6 +37,30 @@ using IsShadowingColumn = std::function<bool(const String &)>;
 std::optional<std::pair<String, String>> tryParseMapSubcolumnName(
     const String & column_name, const IsShadowingColumn & is_shadowing_column);
 
+/// Components of a dynamic `Map` key-value subcolumn (`key_<k>`) resolved against a storage type.
+struct MapKeySubcolumnSplit
+{
+    /// Subcolumn path to the enclosing `Map` owner within the storage column
+    /// (empty for top-level `Map` or `Array(Map)`; e.g. `"m"` for `t.m.key_a`).
+    String owner_subcolumn_name;
+    /// Key subcolumn suffix consumed by `DataTypeMap` (e.g. `"key_a"`).
+    String key_subcolumn_name;
+    /// Resolved type of `owner_subcolumn_name` (or the root type when empty).
+    DataTypePtr owner_type;
+};
+
+/// If `subcolumn_name` resolves to a dynamic `Map` key-value subcolumn (`key_<k>`) of
+/// `type_in_storage`, splits it into the enclosing `Map` owner subcolumn path, key subcolumn
+/// name, and owner type. Returns `std::nullopt` otherwise.
+std::optional<MapKeySubcolumnSplit> trySplitMapKeyValueSubcolumn(
+    const IDataType & type_in_storage, std::string_view subcolumn_name);
+
+/// If `(name_in_storage, subcolumn_name)` is a dynamic `Map` key-value subcolumn (`key_<k>`)
+/// of `type_in_storage`, returns the full column name of its enclosing `Map` owner
+/// (e.g. `"t.m"` for `t.m.key_a`, or `"m"` for `m.key_a`). Returns `std::nullopt` otherwise.
+std::optional<String> tryGetMapOwnerColumnName(
+    const String & name_in_storage, const IDataType & type_in_storage, std::string_view subcolumn_name);
+
 /// Returns true if `subcolumn_name` resolves to a dynamic `Map` key-value subcolumn (`key_<k>`)
 /// of `type_in_storage` (at top level or nested inside containers such as `Tuple` / `Array`).
 bool isMapKeyValueSubcolumn(const IDataType & type_in_storage, std::string_view subcolumn_name);

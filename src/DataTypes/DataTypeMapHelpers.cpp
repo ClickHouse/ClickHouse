@@ -11,6 +11,7 @@
 #include <Columns/LowCardinalityValueIndex.h>
 #include <Core/CompareHelper.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationMap.h>
 #include <Common/assert_cast.h>
 #include <base/memcmpSmall.h>
@@ -593,23 +594,66 @@ std::optional<std::pair<String, String>> tryParseMapSubcolumnName(
 namespace
 {
 
-DataTypePtr tryGetMapOwnerTypeAlongSubcolumn(
-    const IDataType & root_type, std::string_view subcolumn_name, std::string_view key_subcolumn_name)
+std::optional<std::string_view> tryGetOwnerSubcolumnName(
+    std::string_view subcolumn_name, std::string_view key_subcolumn_name)
 {
     if (subcolumn_name == key_subcolumn_name)
-        return root_type.getPtr();
+        return std::string_view{};
 
     if (subcolumn_name.size() > key_subcolumn_name.size() + 1
         && subcolumn_name.ends_with(key_subcolumn_name)
         && subcolumn_name[subcolumn_name.size() - key_subcolumn_name.size() - 1] == '.')
-    {
-        auto owner_subcolumn = subcolumn_name.substr(0, subcolumn_name.size() - key_subcolumn_name.size() - 1);
-        return root_type.tryGetSubcolumnType(owner_subcolumn);
-    }
+        return subcolumn_name.substr(0, subcolumn_name.size() - key_subcolumn_name.size() - 1);
 
-    return nullptr;
+    return std::nullopt;
 }
 
+DataTypePtr tryGetMapOwnerTypeAlongSubcolumn(
+    const IDataType & root_type, std::string_view subcolumn_name, std::string_view key_subcolumn_name)
+{
+    auto owner_subcolumn = tryGetOwnerSubcolumnName(subcolumn_name, key_subcolumn_name);
+    if (!owner_subcolumn)
+        return nullptr;
+    if (owner_subcolumn->empty())
+        return root_type.getPtr();
+    return root_type.tryGetSubcolumnType(*owner_subcolumn);
+}
+
+}
+
+std::optional<MapKeySubcolumnSplit> trySplitMapKeyValueSubcolumn(
+    const IDataType & type_in_storage, std::string_view subcolumn_name)
+{
+    if (!subcolumn_name.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX) && !subcolumn_name.contains(map_key_marker))
+        return std::nullopt;
+
+    auto info = type_in_storage.tryGetSubcolumnInfo(subcolumn_name);
+    if (!info || !SerializationMap::isKeyValueSubcolumn(info->substreams_path))
+        return std::nullopt;
+
+    const auto & key_subcolumn_name = info->substreams_path.back().name_of_substream;
+    auto owner_subcolumn = tryGetOwnerSubcolumnName(subcolumn_name, key_subcolumn_name);
+    if (!owner_subcolumn)
+        return std::nullopt;
+
+    DataTypePtr owner_type = owner_subcolumn->empty()
+        ? type_in_storage.getPtr()
+        : type_in_storage.tryGetSubcolumnType(*owner_subcolumn);
+    if (!owner_type)
+        return std::nullopt;
+
+    return MapKeySubcolumnSplit{String(*owner_subcolumn), key_subcolumn_name, std::move(owner_type)};
+}
+
+std::optional<String> tryGetMapOwnerColumnName(
+    const String & name_in_storage, const IDataType & type_in_storage, std::string_view subcolumn_name)
+{
+    auto split = trySplitMapKeyValueSubcolumn(type_in_storage, subcolumn_name);
+    if (!split)
+        return std::nullopt;
+    if (split->owner_subcolumn_name.empty())
+        return name_in_storage;
+    return Nested::concatenateName(name_in_storage, split->owner_subcolumn_name);
 }
 
 bool isMapKeyValueSubcolumn(const IDataType & type_in_storage, std::string_view subcolumn_name)

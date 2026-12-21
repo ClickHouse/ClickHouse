@@ -31,6 +31,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnVariant.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
@@ -1021,7 +1022,17 @@ static bool isSubcolumnOfAvailableColumn(
     /// Both names must come from the table's metadata: a part's own column list can still hold the
     /// pre-rename name, while evaluateMissingDefaults looks the parent up by its metadata name.
     auto parent_name = column_in_storage->getNameInStorage();
-    return requested_columns.contains(parent_name) || additional_available_columns.contains(parent_name);
+    if (requested_columns.contains(parent_name) || additional_available_columns.contains(parent_name))
+        return true;
+
+    /// For a nested altered `Map` key subcolumn (e.g. `t.m.key_a`), the reader may inject only the
+    /// enclosing `Map` owner (`t.m`) so unrelated sibling elements of `t` are not read or converted.
+    if (auto owner_name = tryGetMapOwnerColumnName(
+            parent_name, *column_in_storage->getTypeInStorage(), column_in_storage->getSubcolumnName());
+        owner_name && (requested_columns.contains(*owner_name) || additional_available_columns.contains(*owner_name)))
+        return true;
+
+    return false;
 }
 
 bool mayLeaveColumnToMissingDefaults(const StorageSnapshotPtr & storage_snapshot, const NameAndTypePair & column)

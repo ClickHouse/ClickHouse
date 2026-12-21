@@ -164,3 +164,18 @@
 2				
 1	x		y	
 2				
+=== 15. Simultaneous Map + unconvertible Tuple sibling change and Wide/Compact basic unparseable old key ===
+10	
+1	10		7	
+2				
+1	20	
+1	10	
+2		
+1		8	
+2			
+1		8	
+2			
+1		8	
+2			
+1		8	
+2			

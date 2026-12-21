@@ -421,6 +421,9 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         /// Defaults should be executed on full columns to get correct values for subcolumns.
         /// TODO: rewrite with columns interface. It will be possible after changes in ExpressionActions.
 
+        /// First populate `additional_columns` with all columns read in this step so the second pass
+        /// can check whether a deferred nested `Map` key subcolumn (`t.m.key_a`) already has its
+        /// enclosing `Map` owner (`t.m`) available without requesting the full parent (`t`).
         auto it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
@@ -432,13 +435,25 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
 
                 additional_columns.insert({res_columns[pos], it->type, it->name});
             }
-            else
+        }
+
+        it = original_requested_columns.begin();
+        for (size_t pos = 0; pos < num_columns; ++pos, ++it)
+        {
+            if (res_columns[pos])
+                continue;
+
+            if (it->isSubcolumn())
             {
-                /// If column or subcolumn is missed, request full column for correct evaluation of defaults of subcolumns.
-                auto name_in_storage = it->getNameInStorage();
-                if (full_requested_columns_set.emplace(name_in_storage).second)
-                    full_requested_columns.emplace_back(name_in_storage, it->getTypeInStorage());
+                if (auto owner_name = tryGetMapOwnerColumnName(it->getNameInStorage(), *it->getTypeInStorage(), it->getSubcolumnName());
+                    owner_name && additional_columns.has(*owner_name))
+                    continue;
             }
+
+            /// If column or subcolumn is missed, request full column for correct evaluation of defaults of subcolumns.
+            auto name_in_storage = it->getNameInStorage();
+            if (full_requested_columns_set.emplace(name_in_storage).second)
+                full_requested_columns.emplace_back(name_in_storage, it->getTypeInStorage());
         }
 
         auto context_copy = createContextForDefaultExpressions();
@@ -815,6 +830,24 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
 
     if (!column_in_part)
     {
+        /// Even when `tryGetColumnInPart` returned nothing (for example, `Map(UInt32, Int32)` altered to
+        /// `Map(String, String)` where key `abc` cannot parse under the old `UInt32` key type, so a Wide
+        /// `basic` reader would otherwise open the old numeric `keys`/`values` streams under the new `String`
+        /// serialization), mark an altered `Map` key subcolumn whose physical parent exists in the part as
+        /// skipped from direct reads so `evaluateMissingDefaults` extracts it from the converted parent.
+        if (required_column.isSubcolumn())
+        {
+            if (auto parent_in_part = part_columns.tryGetPhysical(name_pair.first);
+                parent_in_part
+                && isAlteredMapKeyValueSubcolumn(
+                    *parent_in_part->type,
+                    *required_column.getTypeInStorage(),
+                    name_pair.second,
+                    required_column.getSubcolumnName()))
+            {
+                return {required_column, IDataType::getSerialization(required_column), /*frozen=*/ false, /*is_altered_map_key=*/ true};
+            }
+        }
         /// A column `a.x` requested as the subcolumn `x` of a `Nested` column `a` is missing from a part that has another
         /// kind of column `a`, such as a `JSON` column. The streams of the `Nested` column, like its shared sizes `a.size0`,
         /// must not be looked up in that column, so the column is read as the missing column `a.x` in its own right.

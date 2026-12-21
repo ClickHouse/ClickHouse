@@ -11,6 +11,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/NestedUtils.h>
 #include <Functions/IFunction.h>
 
@@ -748,10 +749,17 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
             for (size_t idx : deferred_subcolumns)
             {
                 const auto & col = *std::next(original_columns.begin(), idx);
-                /// Always re-extract from the patched parent when it was updated in `AfterEvaluatingDefaults`,
-                /// even if a newer-schema patch also touched `col.name`: older-schema patches update only the
-                /// parent, so the parent holds the complete merged state across all patches.
-                if (!patched_after_defaults.contains(col.getNameInStorage()))
+                /// Always re-extract from the patched parent (or enclosing `Map` owner subcolumn)
+                /// when it was updated in `AfterEvaluatingDefaults`, even if a newer-schema patch
+                /// also touched `col.name`: older-schema patches update only the parent, so the
+                /// parent holds the complete merged state across all patches.
+                bool parent_patched = patched_after_defaults.contains(col.getNameInStorage());
+                if (!parent_patched)
+                {
+                    if (auto owner = tryGetMapOwnerColumnName(col.getNameInStorage(), *col.getTypeInStorage(), col.getSubcolumnName()))
+                        parent_patched = patched_after_defaults.contains(*owner);
+                }
+                if (!parent_patched)
                     continue;
                 if (auto extracted = tryGetSubcolumnFromBlock(block, col.getTypeInStorage(), col))
                     read_columns[idx] = std::move(extracted);

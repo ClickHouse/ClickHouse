@@ -7,6 +7,7 @@
 #include <Common/typeid_cast.h>
 #include <Core/Block.h>
 #include <DataTypes/DataTypeMapHelpers.h>
+#include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/IDataType.h>
@@ -163,11 +164,28 @@ ColumnPtr tryGetColumnFromBlock(const Block & block, const NameAndTypePair & req
 
 ColumnPtr tryGetSubcolumnFromBlock(const Block & block, const DataTypePtr & requested_column_type, const NameAndTypePair & requested_subcolumn)
 {
+    auto subcolumn_name = requested_subcolumn.getSubcolumnName();
     const auto * elem = block.findByName(requested_subcolumn.getNameInStorage());
     if (!elem)
+    {
+        /// For a nested `Map` key subcolumn (e.g. `t.m.key_a` inside `Tuple(m Map(...), ...)`),
+        /// `MergeTree` may inject only the enclosing `Map` subcolumn (`t.m`) to avoid reading or
+        /// converting unrelated sibling elements of `t`.
+        if (auto split = trySplitMapKeyValueSubcolumn(*requested_column_type, subcolumn_name);
+            split && !split->owner_subcolumn_name.empty())
+        {
+            auto owner_column_name = Nested::concatenateName(requested_subcolumn.getNameInStorage(), split->owner_subcolumn_name);
+            if (block.has(owner_column_name))
+            {
+                return tryGetSubcolumnFromBlock(
+                    block,
+                    split->owner_type,
+                    NameAndTypePair{owner_column_name, split->key_subcolumn_name, split->owner_type, requested_subcolumn.type});
+            }
+        }
         return nullptr;
+    }
 
-    auto subcolumn_name = requested_subcolumn.getSubcolumnName();
     if (auto [element_column, element_type] = tryGetTupleElement(*elem->type, *elem->column, subcolumn_name);
         element_column && elem->type->equals(*requested_column_type))
         return castColumn({element_column, element_type, ""}, requested_subcolumn.type);
@@ -175,6 +193,33 @@ ColumnPtr tryGetSubcolumnFromBlock(const Block & block, const DataTypePtr & requ
     const bool types_differ = !elem->type->equals(*requested_column_type);
     const bool is_dynamic = elem->type->hasDynamicStructure() || requested_column_type->hasDynamicStructure();
     const bool is_map_key_subcolumn = isAlteredMapKeyValueSubcolumn(*elem->type, *requested_column_type, subcolumn_name);
+
+    /// When an altered `Map` key subcolumn lives inside an enclosing container (e.g. `t.m.key_a` of
+    /// `Tuple(m Map(String, Int32), bad String)` modified to `Tuple(m Map(String, Int64), bad UInt64)`),
+    /// extract and cast only the enclosing `Map` (`t.m`) so unread sibling members (`t.bad`) are never cast.
+    if (is_map_key_subcolumn)
+    {
+        if (auto split = trySplitMapKeyValueSubcolumn(*requested_column_type, subcolumn_name);
+            split && !split->owner_subcolumn_name.empty())
+        {
+            if (auto owner_type_in_block = elem->type->tryGetSubcolumnType(split->owner_subcolumn_name))
+            {
+                auto owner_col = tryDecompressSubcolumn(*elem->type, *elem->column, split->owner_subcolumn_name);
+                if (!owner_col)
+                    owner_col = elem->type->tryGetSubcolumn(
+                        split->owner_subcolumn_name, elem->column->decompress()->convertToFullColumnIfConst());
+                if (owner_col)
+                {
+                    auto cast_owner = castColumn({owner_col->convertToFullColumnIfConst(), owner_type_in_block, ""}, split->owner_type);
+                    auto elem_column = split->owner_type->tryGetSubcolumn(split->key_subcolumn_name, cast_owner);
+                    auto elem_type = split->owner_type->tryGetSubcolumnType(split->key_subcolumn_name);
+                    if (!elem_type || !elem_column)
+                        return nullptr;
+                    return castColumn({elem_column, elem_type, ""}, requested_subcolumn.type);
+                }
+            }
+        }
+    }
 
     /// Cast the parent to the requested type first, then extract, when the block's type lacks the subcolumn
     /// (an older type after a metadata-only `ALTER MODIFY COLUMN T -> Nullable(T)`, or a type without the
