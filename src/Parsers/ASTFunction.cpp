@@ -26,7 +26,9 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTWindowDefinition.h>
 #include <Parsers/CommonParsers.h>
+#include <Parsers/ExpressionListParsers.h>
 #include <Parsers/FunctionSecretArgumentsFinderAST.h>
+#include <Parsers/parseIntervalKind.h>
 #include <Poco/String.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -1297,6 +1299,18 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
             /// Mark that we're formatting an argument of this function (needed for IN operator parentheses)
             if (arguments->children.size() > 1)
                 nested_dont_need_parens.current_function = this;
+            /// The parser reads a bare interval kind as the unit of `dateDiff`: `dateDiff(second, a, b)` is
+            /// `dateDiff('second', a, b)`. So an identifier with such a name is quoted. Parentheses around it are
+            /// redundant and are not written.
+            if (i == 0 && isDateDiffFunctionName(name))
+            {
+                const auto * identifier = argument->as<ASTIdentifier>();
+                if (identifier && identifier->alias.empty() && isIntervalKindKeyword(identifier->name()))
+                {
+                    settings.writeIdentifier(ostr, identifier->name(), /*ambiguous=*/true);
+                    continue;
+                }
+            }
             /// When formatting in function-call form (operators disabled, e.g. `EXPLAIN SYNTAX`),
             /// the function call's own `(arg1, arg2, ...)` parens already group each argument, so the
             /// argument's own `parenthesized` flag would emit redundant parens like
