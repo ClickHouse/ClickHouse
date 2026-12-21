@@ -58,6 +58,11 @@ SELECT * FROM format(ProtobufSingle, '`q.p.x` UInt8, y Int32', unhex('1001')); -
 SELECT * FROM format(ProtobufSingle, '`q.p.x` UInt8, y Int32, `z.x` UInt32', unhex('1001')); -- { serverError PROTOBUF_BAD_CAST }
 SELECT * FROM format(ProtobufSingle, '`q.p.x` UInt8, y Int32', unhex('0A040A0208021001'));
 2	1
+-- A repeated message read after an earlier occurrence kept an error: z { x: 300 }, q { a: 1 } / then z { x: 5 }
+SET format_schema = 'syntax = "proto3"; message P { int32 x = 1; } message Q { uint32 a = 1; } message M { P z = 1; repeated Q q = 2; }', format_schema_message_name = 'M';
+SELECT * FROM format(ProtobufSingle, '`z.x` UInt8, `q.a` UInt32', unhex('0A0308AC0212020801')); -- { serverError PROTOBUF_BAD_CAST }
+SELECT * FROM format(ProtobufSingle, '`z.x` UInt8, `q.a` UInt32', unhex('0A0308AC02120208010A020805'));
+5	1
 SET format_schema = 'syntax = "proto3"; message S { string x = 1; int32 k = 2; }', format_schema_message_name = 'S';
 -- x: "-1", x: "2", k: 1
 SELECT * FROM format(ProtobufSingle, 'x UInt64, k Int32', unhex('0A022D310A01321001'));

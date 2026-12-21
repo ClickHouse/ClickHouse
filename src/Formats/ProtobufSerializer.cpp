@@ -2297,6 +2297,12 @@ namespace
                 nested_serializer->throwPendingErrors();
         }
 
+        void setPendingErrorsFlag(bool * flag) override
+        {
+            if (nested_serializer)
+                nested_serializer->setPendingErrorsFlag(flag);
+        }
+
         /// The presence tag is published before the selected branch payload is read. If the nested
         /// step throws, take the tag back so the presence column does not run one row ahead of the
         /// branch columns (the same row-level rollback the `Nullable` and array serializers do).
@@ -2488,6 +2494,7 @@ namespace
         }
 
         void throwPendingErrors() override { nested_serializer->throwPendingErrors(); }
+        void setPendingErrorsFlag(bool * flag) override { nested_serializer->setPendingErrorsFlag(flag); }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
         {
@@ -2940,17 +2947,15 @@ namespace
         {
             field_infos.reserve(field_descs_.size());
             for (auto & desc : field_descs_)
-            {
-                if (desc.field_descriptor && desc.field_descriptor->message_type())
-                    has_message_fields = true;
                 field_infos.emplace_back(std::move(desc.column_indices), desc.field_descriptor, std::move(desc.field_serializer));
-            }
 
             ::sort(field_infos.begin(), field_infos.end(),
                       [](const FieldInfo & lhs, const FieldInfo & rhs) { return lhs.field_tag < rhs.field_tag; });
 
             for (size_t i : collections::range(field_infos.size()))
                 field_index_by_field_tag.emplace(field_infos[i].field_tag, i);
+
+            ProtobufSerializerMessage::setPendingErrorsFlag(&own_tree_has_pending_errors);
         }
 
         void setHasEnvelopeAsParent()
@@ -3124,8 +3129,11 @@ namespace
                 addDefaultsToMissingColumns(row_num);
 
                 /// A later occurrence of a singular parent message can still replace the values.
-                if ((has_pending_errors || has_message_fields) && (!parent_field_descriptor || parent_field_descriptor->is_repeated()))
+                if (*tree_has_pending_errors && (!parent_field_descriptor || parent_field_descriptor->is_repeated()))
+                {
                     throwPendingErrors();
+                    own_tree_has_pending_errors = false;
+                }
             }
             catch (...)
             {
@@ -3183,15 +3191,13 @@ namespace
                     info.field_serializer->resetState();
             }
 
-            has_pending_errors = false;
+            own_tree_has_pending_errors = false;
             last_field_tag = 0;
             last_field_index = static_cast<size_t>(-1);
         }
 
         void throwPendingErrors() override
         {
-            if (!has_pending_errors && !has_message_fields)
-                return;
             for (auto & info : field_infos)
             {
                 if (info.pending_error)
@@ -3199,7 +3205,14 @@ namespace
                 if (info.field_serializer)
                     info.field_serializer->throwPendingErrors();
             }
-            has_pending_errors = false;
+        }
+
+        void setPendingErrorsFlag(bool * flag) override
+        {
+            tree_has_pending_errors = flag;
+            for (auto & info : field_infos)
+                if (info.field_serializer)
+                    info.field_serializer->setPendingErrorsFlag(flag);
         }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
@@ -3339,7 +3352,7 @@ namespace
                 if (!info.keeps_last_occurrence || getCurrentExceptionCode() != ErrorCodes::PROTOBUF_BAD_CAST)
                     throw;
                 info.pending_error = std::current_exception();
-                has_pending_errors = true;
+                *tree_has_pending_errors = true;
                 for (size_t column_index : info.column_indices)
                     insertDefaultBorrowed(*mutable_columns[column_index]);
             }
@@ -3357,9 +3370,10 @@ namespace
         UnorderedMapWithMemoryTracking<int, size_t> field_index_by_field_tag;
         MutableColumns mutable_columns;
         bool has_missing_columns = false;
-        /// A nested message, singular or repeated, can keep conversion errors that only this message throws.
-        bool has_message_fields = false;
-        bool has_pending_errors = false;
+        /// Set when a message of this tree keeps an error, so that a row scans the tree for it only then.
+        /// The outermost message passes its own flag down to every message below it.
+        bool * tree_has_pending_errors = &own_tree_has_pending_errors;
+        bool own_tree_has_pending_errors = false;
         int last_field_tag = 0;
         size_t last_field_index = static_cast<size_t>(-1);
     };
@@ -3499,6 +3513,7 @@ namespace
         void insertDefaults(size_t row_num) override { message_serializer->insertDefaults(row_num); }
         void resetState() override { message_serializer->resetState(); }
         void throwPendingErrors() override { message_serializer->throwPendingErrors(); }
+        void setPendingErrorsFlag(bool * flag) override { message_serializer->setPendingErrorsFlag(flag); }
 
         void describeTree(WriteBuffer & out, size_t indent) const override
         {
