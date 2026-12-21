@@ -37,7 +37,6 @@
 #include <base/range.h>
 
 #include <algorithm>
-#include <sstream>
 
 
 namespace DB
@@ -383,10 +382,7 @@ void StorageSystemUsers::fillData(MutableColumns & res_columns, ContextPtr conte
                 }
             }
 
-            std::ostringstream oss;         // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            oss.exceptions(std::ios::failbit);
-            Poco::JSON::Stringifier::stringify(auth_params_json, oss);
-            const auto authentication_params_str = oss.str();
+            const auto authentication_params_str = Poco::JSON::Stringifier::stringify(auth_params_json);
 
             column_auth_params.insertData(authentication_params_str.data(), authentication_params_str.size());
             column_auth_type.insertValue(static_cast<Int8>(auth_data.getType()));
