@@ -254,11 +254,25 @@ StoragePolicyPtr DatabaseOrdinary::getStoragePolicyFromCreateQuery(const ASTCrea
     /// scan, which creates the same disk anyway, so it costs nothing. With `lazy_load_tables` it would create
     /// the disk for a table that is otherwise deferred until first access, so nullptr is returned instead and
     /// the flag is not looked for.
+    ///
+    /// A setting may be specified more than once in the stored definition (e.g. `storage_policy = 'a',
+    /// storage_policy = 'b'`). The last occurrence is the effective one, as in `MergeTreeSettings::loadFromQuery`,
+    /// so it is the one looked up here: resolving an earlier, overridden one could fail on a policy that
+    /// does not exist and prevent the server from starting.
     if (create_query.storage)
     {
         if (auto * query_settings = create_query.storage->settings)
         {
-            if (const Field * disk_setting = query_settings->changes.tryGet("disk"))
+            auto find_last = [&](std::string_view name) -> const Field *
+            {
+                const auto & changes = query_settings->changes;
+                for (auto it = changes.rbegin(); it != changes.rend(); ++it)
+                    if (it->name == name)
+                        return &it->value;
+                return nullptr;
+            };
+
+            if (const Field * disk_setting = find_last("disk"))
             {
                 CustomType custom;
                 if (disk_setting->tryGet<CustomType>(custom) && 0 == strcmp(custom.getTypeName(), "AST")
@@ -280,7 +294,7 @@ StoragePolicyPtr DatabaseOrdinary::getStoragePolicyFromCreateQuery(const ASTCrea
                 return getContext()->getStoragePolicyFromDisk(disk_setting->safeGet<String>());
             }
 
-            if (const Field * policy_setting = query_settings->changes.tryGet("storage_policy"))
+            if (const Field * policy_setting = find_last("storage_policy"))
                 return getContext()->getStoragePolicy(policy_setting->safeGet<String>());
         }
     }
