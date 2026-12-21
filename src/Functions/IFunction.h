@@ -873,8 +873,13 @@ public:
       */
     [[nodiscard]] virtual std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) const { return {}; }
 
+    /// The default implementation for `Nothing` throws on a non-empty block, which a function doesn't count in `canThrowIfKnown`.
+    [[nodiscard]] bool defaultImplementationForNothingCanThrow(const DataTypesWithConstInfo & arguments) const;
+
     [[nodiscard]] bool canThrow(const DataTypesWithConstInfo & arguments) const
     {
+        if (defaultImplementationForNothingCanThrow(arguments))
+            return true;
         if (auto res = canThrowIfKnown(arguments))
             return *res;
         return isSuitableForShortCircuitArgumentsExecution(arguments);

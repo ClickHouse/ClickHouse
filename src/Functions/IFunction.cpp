@@ -1215,6 +1215,12 @@ DataTypePtr IFunctionOverloadResolver::getReturnTypeImpl(const DataTypes & /*arg
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "getReturnType is not implemented for {}", getName());
 }
 
+bool IFunction::defaultImplementationForNothingCanThrow(const DataTypesWithConstInfo & arguments) const
+{
+    return useDefaultImplementationForNothing()
+        && std::ranges::any_of(arguments, [](const auto & argument) { return isNothing(argument.type); });
+}
+
 bool IFunction::isNullPropagating(const DataTypePtr & result_type) const
 {
     return useDefaultImplementationForNulls() && isNullableOrLowCardinalityNullable(result_type);

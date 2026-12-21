@@ -290,7 +290,8 @@ TEST(AdaptivePrewhereStepOrder, ConditionThatMayThrowStaysInPlace)
 
 /// A runtime filter lookup says it can't throw, and so does a plain cast between integers, floats and `String` that every value of
 /// the column passes. A cast that narrows or parses says it can, and so does one of another type, e.g. an `Enum`, a `QBit` or an
-/// `Array` of integers, and any accurate cast.
+/// `Array` of integers, and any accurate cast. So does `isNull` of an argument of type `Nothing`, and a lookup whose filter id isn't
+/// constant, which doesn't move.
 TEST(AdaptivePrewhereStepOrder, LookupAndCastThatCannotFailSayTheyCannotThrow)
 {
     Conditions conditions;
@@ -313,6 +314,12 @@ TEST(AdaptivePrewhereStepOrder, LookupAndCastThatCannotFailSayTheyCannotThrow)
     EXPECT_TRUE(saysItCanThrow(conditions.cast(array, "Array(UInt64)")));
     const auto & to_type = conditions.dag.addColumn(string.result_type->createColumnConst(1, "UInt64"), string.result_type, "UInt64");
     EXPECT_TRUE(saysItCanThrow(*conditions.function("accurateCast", {&conditions.a, &to_type})));
+    const auto & nothing = conditions.dag.addInput("o", DataTypeFactory::instance().get("Nothing"));
+    EXPECT_TRUE(saysItCanThrow(*conditions.function("isNull", {&nothing})));
+    const auto * lookup_by_column = conditions.function("__applyFilter", {&conditions.cast(conditions.a, "String"), &conditions.a});
+    EXPECT_TRUE(saysItCanThrow(*lookup_by_column));
+    const auto * c_below = conditions.compare("less", conditions.c, 10);
+    EXPECT_EQ(movableSteps(conditions.dag, {c_below, lookup_by_column}), (std::vector<bool>{false, false}));
 }
 
 /// `_CAST(a, 'UInt64') < 90 AND c < 10`: the cast can't fail, so both steps move. With `_CAST(b, 'UInt8') < 90`, whose cast can,
