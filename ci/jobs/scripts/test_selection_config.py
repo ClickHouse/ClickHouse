@@ -13,6 +13,14 @@ class SelectionConfig:
     coverage_search_days: int = 14
     coverage_max_age_hours: int = 72
     coverage_settle_hours: int = 1
+    # A coverage export is stamped when its job finishes, hours after the
+    # `master` revision it ran on was checked out (build, queueing, tests). The
+    # merge-queue check of the tests changed on `master` assumes no export is
+    # older than its revision by more than this, and fails when one is.
+    coverage_revision_lag_hours: int = 24
+    # The coverage export of a job is written this close to the end of the job
+    # (it is followed only by the upload of the job's results).
+    snapshot_job_end_slack_minutes: int = 30
     coverage_shards: int = 8
     min_exported_tests_per_shard: int = 100
     # Timestamps whose exported tests are counted per snapshot query.
@@ -23,6 +31,8 @@ class SelectionConfig:
     # The snapshot queries only read settled exports, so their results do not
     # change and can be shared by all jobs and pull requests.
     snapshot_query_cache_ttl_sec: int = 3600
+    # A refused CIDB connection is retried this long, then the targeted job skips.
+    cidb_refused_retry_sec: int = 180
     hunk_context_weight: float = 0.5
     # A changed hunk that overlaps no coverage region is attributed to the tests that
     # own both the nearest region before it and the nearest region after it, when both
@@ -33,6 +43,11 @@ class SelectionConfig:
     # Rows of `checks_coverage_lines` that belong to this kind of test.
     coverage_check_name_like: str = "Stateless%per_test_coverage%"
     coverage_test_name_pattern: str = "^[0-9]{5}_"
+    # A failed GitHub API read of the selection is retried this long, then the targeted job skips.
+    github_retry_sec: int = 180
+    # Coverage queries are split by file into queries of at most this size: CIDB
+    # rejects queries over 256 KiB (`max_query_size`), and smaller ones run faster.
+    coverage_query_max_bytes: int = 32 * 1024
 
 
 SELECTION_CONFIG = SelectionConfig()

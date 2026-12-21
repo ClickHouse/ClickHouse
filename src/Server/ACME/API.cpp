@@ -70,14 +70,7 @@ namespace
         LOG_TEST(log, "Requesting URL: {}", url.toString());
 
         std::string result;
-        ReadSettings read_settings;
-        auto reader = std::make_unique<ReadBufferFromWebServer>(
-            url.toString(),
-            Context::getGlobalContextInstance(),
-            DBMS_DEFAULT_BUFFER_SIZE,
-            read_settings,
-            /* use_external_buffer */ true,
-            /* read_until_position */ 0);
+        auto reader = std::make_unique<ReadBufferFromWebServer>(url.toString(), Context::getGlobalContextInstance());
         readStringUntilEOF(result, *reader);
 
         LOG_TEST(log, "Response from URL {}: {}", url.toString(), result);

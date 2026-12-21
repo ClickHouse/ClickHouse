@@ -1,7 +1,10 @@
+#include <base/pathToString.h>
 #include <Common/CurrentThread.h>
+#include <Formats/FormatSettings.h>
 #include <Common/Exception.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Core/Settings.h>
 
 #include <Interpreters/TemporaryDataOnDisk.h>
@@ -34,6 +37,7 @@
 #include <Formats/NativeReader.h>
 #include <Formats/NativeWriter.h>
 
+#include <Backups/BackupPathUtils.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/BackupEntryFromAppendOnlyFile.h>
 #include <Backups/BackupEntryFromMemory.h>
@@ -223,8 +227,8 @@ StorageMemory::StorageMemory(
 VirtualColumnsDescription StorageMemory::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -267,6 +271,8 @@ void StorageMemory::readImpl(
     size_t /*max_block_size*/,
     size_t num_streams)
 {
+    storage_snapshot->check(column_names);
+
     query_plan.addStep(std::make_unique<ReadFromMemoryStorageStep>(
         column_names, query_info, storage_snapshot, context, shared_from_this(), num_streams, delay_read_for_global_subqueries));
 }
@@ -289,7 +295,7 @@ void StorageMemory::setData(std::unique_ptr<BlocksWithCounts> new_data)
     setCurrentQueryMemoryDriftExpected();
 
     /// The replaced blocks are dropped inside this scope, unless a reader still holds them.
-    MemoryTrackerBlockerInThread table_data_not_charged_to_the_query;
+    ServerOwnedMemoryScope table_data_not_charged_to_the_query;
     auto replaced = data.get();
     data.set(std::move(new_data));
 }
@@ -481,26 +487,31 @@ void StorageMemory::alter(const DB::AlterCommands & params, DB::ContextPtr conte
     /// Check that the resulting metadata does not exceed max_query_size before mutating any in-memory state.
     checkMetadataDoesNotExceedMaxQuerySize(table_id, new_metadata, context);
 
-    if (params.isSettingsAlter())
+    std::unique_lock<std::mutex> lock;
+    std::unique_ptr<MemorySettings> changed_settings_ptr;
+    std::unique_ptr<BlocksWithCounts> new_data;
+    if (std::ranges::any_of(params, &AlterCommand::isSettingsAlter))
     {
-        auto & settings_changes = new_metadata.settings_changes->as<ASTSetQuery &>();
+        const auto settings_changes_ast = new_metadata.getSettingsChanges();
+        auto & settings_changes = settings_changes_ast->as<ASTSetQuery &>();
         const auto current_settings_snapshot = memory_settings.get();
         const auto & current_settings = *current_settings_snapshot;
-        auto changed_settings_ptr = std::make_unique<MemorySettings>(current_settings);
+        changed_settings_ptr = std::make_unique<MemorySettings>(current_settings);
         auto & changed_settings = *changed_settings_ptr;
         changed_settings.applyChanges(settings_changes.changes);
         changed_settings.sanityCheck();
 
         /// Installed under `mutex` together with the trimmed data, so that an `INSERT` finishing meanwhile
         /// (`MemorySink::onFinish`) evicts by either the old or the new limits, and never reads freed settings.
-        std::lock_guard lock(mutex);
+        /// Both are installed only after `alterTable` stored the new definition, so `mutex` is held until then.
+        lock = std::unique_lock(mutex);
 
         /// When modifying the values of max_bytes_to_keep and max_rows_to_keep to be smaller than the old values,
         /// the old data needs to be removed.
         if (!current_settings[MemorySetting::max_bytes_to_keep] || current_settings[MemorySetting::max_bytes_to_keep] > changed_settings[MemorySetting::max_bytes_to_keep]
             || !current_settings[MemorySetting::max_rows_to_keep] || current_settings[MemorySetting::max_rows_to_keep] > changed_settings[MemorySetting::max_rows_to_keep])
         {
-            auto new_data = std::make_unique<BlocksWithCounts>(*(data.get()));
+            new_data = std::make_unique<BlocksWithCounts>(*(data.get()));
             while (!new_data->blocks.empty()
                    && ((changed_settings[MemorySetting::max_bytes_to_keep] && new_data->bytes > changed_settings[MemorySetting::max_bytes_to_keep])
                        || (changed_settings[MemorySetting::max_rows_to_keep] && new_data->rows > changed_settings[MemorySetting::max_rows_to_keep])))
@@ -520,13 +531,18 @@ void StorageMemory::alter(const DB::AlterCommands & params, DB::ContextPtr conte
                 new_data->blocks.erase(new_data->blocks.begin());
                 ++new_data->first_block_number;
             }
-
-            setData(std::move(new_data));
         }
-        memory_settings.set(std::move(changed_settings_ptr));
     }
 
     DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(context, table_id, new_metadata, /*validate_new_create_query=*/true);
+
+    /// The new definition is stored, so applying it to the running table must not fail on a memory limit.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
+    if (new_data)
+        setData(std::move(new_data));
+    if (changed_settings_ptr)
+        memory_settings.set(std::move(changed_settings_ptr));
     setInMemoryMetadata(new_metadata);
 }
 
@@ -544,22 +560,22 @@ namespace
             const TemporaryDataOnDiskScopePtr & tmp_data_,
             const ReadSettings & read_settings_)
             : context(context_)
+            , process_list_element(context_->getProcessListElement())
             , metadata_snapshot(metadata_snapshot_)
             , blocks(blocks_)
             , tmp_data(tmp_data_)
             , read_settings(read_settings_)
         {
-            fs::path data_path_in_backup_fs = data_path_in_backup;
             data_bin_pos = file_paths.size();
-            file_paths.emplace_back(data_path_in_backup_fs / "data.bin");
+            file_paths.emplace_back(joinBackupPath(data_path_in_backup, "data.bin"));
             index_mrk_pos= file_paths.size();
-            file_paths.emplace_back(data_path_in_backup_fs / "index.mrk");
+            file_paths.emplace_back(joinBackupPath(data_path_in_backup, "index.mrk"));
             columns_txt_pos = file_paths.size();
-            file_paths.emplace_back(data_path_in_backup_fs / "columns.txt");
+            file_paths.emplace_back(joinBackupPath(data_path_in_backup, "columns.txt"));
             count_txt_pos = file_paths.size();
-            file_paths.emplace_back(data_path_in_backup_fs / "count.txt");
+            file_paths.emplace_back(joinBackupPath(data_path_in_backup, "count.txt"));
             sizes_json_pos = file_paths.size();
-            file_paths.emplace_back(data_path_in_backup_fs / "sizes.json");
+            file_paths.emplace_back(joinBackupPath(data_path_in_backup, "sizes.json"));
         }
 
     private:
@@ -584,7 +600,13 @@ namespace
                 auto data_out = std::make_unique<TemporaryDataBuffer>(tmp_data);
                 NativeWriter block_out{data_out->getCompressedWriteBuffer(), 0, std::make_shared<const Block>(metadata_snapshot->getSampleBlock()), std::nullopt, false, &index};
                 for (const auto & block : *blocks)
+                {
+                    if (process_list_element)
+                        process_list_element->checkTimeLimit();
                     block_out.write(block);
+                }
+                if (process_list_element)
+                    process_list_element->checkTimeLimit();
                 data_out->finishWriting();
                 backup_entries[data_bin_pos]
                     = {file_paths[data_bin_pos], std::make_shared<BackupEntryFromAppendOnlyFile>(std::move(data_out))};
@@ -620,7 +642,7 @@ namespace
                 {
                     if (i == sizes_json_pos)
                         continue;
-                    file_sizes[std::filesystem::path{file_paths[i]}.filename()] = backup_entries[i].second->getSize();
+                    file_sizes[backupPathBaseName(file_paths[i])] = backup_entries[i].second->getSize();
                 }
 
                 WriteBufferFromOwnString write_buffer;
@@ -636,6 +658,7 @@ namespace
         }
 
         ContextPtr context;
+        QueryStatusPtr process_list_element;
         StorageMetadataPtr metadata_snapshot;
         std::shared_ptr<const Blocks> blocks;
         TemporaryDataOnDiskScopePtr tmp_data;
@@ -689,12 +712,11 @@ void StorageMemory::restoreDataImpl(const BackupPtr & backup, const String & dat
 {
     /// Our data are in the StripeLog format.
 
-    fs::path data_path_in_backup_fs = data_path_in_backup;
 
     /// Reading index.mrk
     IndexForNativeFormat index;
     {
-        String index_file_path = data_path_in_backup_fs / "index.mrk";
+        String index_file_path = joinBackupPath(data_path_in_backup, "index.mrk");
         if (!backup->fileExists(index_file_path))
             throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", index_file_path);
 
@@ -726,7 +748,7 @@ void StorageMemory::restoreDataImpl(const BackupPtr & backup, const String & dat
     size_t new_bytes = 0;
     size_t new_rows = 0;
     {
-        String data_file_path = data_path_in_backup_fs / "data.bin";
+        String data_file_path = joinBackupPath(data_path_in_backup, "data.bin");
         if (!backup->fileExists(data_file_path))
             throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File {} in backup is required to restore table", data_file_path);
 
@@ -755,6 +777,9 @@ void StorageMemory::restoreDataImpl(const BackupPtr & backup, const String & dat
             new_rows += new_blocks.back().rows();
         }
     }
+
+    /// Under `mutex`, like `INSERT`, `ALTER` and mutations, so that they and this restore do not overwrite each other's data.
+    std::lock_guard lock(mutex);
 
     /// Append old blocks with the new ones.
     auto old_and_new_data = std::make_unique<BlocksWithCounts>(*(data.get()));
@@ -875,6 +900,7 @@ void registerStorageMemory(StorageFactory & factory)
         .supports_settings = true,
         .supports_parallel_insert = true,
         .has_builtin_setting_fn = MemorySettings::hasBuiltin,
+        .supports_temporary = true,
     },
     Documentation{
         .description = R"DOCS_MD(
@@ -888,7 +914,7 @@ The Memory engine stores data in RAM, in uncompressed form. Data is stored in ex
 Concurrent data access is synchronized. Locks are short: read and write operations do not block each other.
 Indexes are not supported. Reading is parallelized.
 
-Reads support `PREWHERE`, including the automatic move of `WHERE` conditions controlled by the [`optimize_move_to_prewhere`](/operations/settings/settings#optimize_move_to_prewhere) setting: only the columns of the conditions are read at first, and the remaining columns are read only for the blocks where some rows pass, and only for the passing rows. A conjunction of conditions is evaluated in steps, like in `MergeTree` with the [`enable_multiple_prewhere_read_steps`](/operations/settings/settings#enable_multiple_prewhere_read_steps) setting: the columns of each next condition are read only for the rows that passed the previous ones. This is especially beneficial together with `compress = true`, because for a selective condition, most columns are never decompressed. `SELECT count() FROM table` without a filter is served from metadata without reading the data.
+Reads support `PREWHERE`, including the automatic move of `WHERE` conditions controlled by the [`optimize_move_to_prewhere`](/reference/settings/session-settings#optimize_move_to_prewhere) setting: only the columns of the conditions are read at first, and the remaining columns are read only for the blocks where some rows pass, and only for the passing rows. A conjunction of conditions is evaluated in steps, like in `MergeTree` with the [`enable_multiple_prewhere_read_steps`](/reference/settings/session-settings#enable_multiple_prewhere_read_steps) setting: the columns of each next condition are read only for the rows that passed the previous ones. This is especially beneficial together with `compress = true`, because for a selective condition, most columns are never decompressed. `SELECT count() FROM table` without a filter is served from metadata without reading the data.
 
 Maximal productivity (over 10 GB/sec) is reached on simple queries, because there is no reading from the disk, decompressing, or deserializing data. (We should note that in many cases, the productivity of the MergeTree engine is almost as high.)
 When restarting a server, data disappears from the table and the table becomes empty.
