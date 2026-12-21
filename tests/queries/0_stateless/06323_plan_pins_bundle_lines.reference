@@ -3,6 +3,11 @@ Join: pins_fact ⋈ pins_dim ⋈ pins_other
 Join: pins_fact ⋈ pins_dim
 Join: pins_fact ⋈ (pins_dim ⋈ pins_other)
 Join: pins_dim ⋈ pins_other
+a join order that starts with a subquery without an alias:
+Join: {pins_dim} ⋈ pins_fact ⋈ pins_other
+Join: pins_fact ⋈ {pins_dim}
+Join: pins_fact ⋈ ({pins_dim} ⋈ pins_other)
+Join: {pins_dim} ⋈ pins_other
 a PREWHERE order with a runtime filter of another join:
 1
 the export with the reversed order pinned has the reversed order

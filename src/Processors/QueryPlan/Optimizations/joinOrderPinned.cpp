@@ -487,6 +487,16 @@ BitSet collectJoins(
     return left | right;
 }
 
+/// A line of a bundle is a JSON object, so a key in double quotes follows `{`. An order can also start with `{`, the name
+/// of a subquery without an alias, `{customer, date_dim}`, but such a name never starts with a quote.
+bool isBundleLine(std::string_view line)
+{
+    if (!line.starts_with('{'))
+        return false;
+    const size_t next = line.find_first_not_of(" \t\r", 1);
+    return next != std::string_view::npos && line[next] == '"';
+}
+
 /// The orders of the value of `_internal_join_order`: one per line or separated by `;`, and a line of a bundle of
 /// `EXPLAIN cascades_choices = 3` (a JSON object) gives its `join_orders`.
 VectorWithMemoryTracking<String> parsePinnedJoinOrders(std::string_view value)
@@ -500,7 +510,7 @@ VectorWithMemoryTracking<String> parsePinnedJoinOrders(std::string_view value)
         const size_t start = line.find_first_not_of(" \t\r");
         if (start == std::string_view::npos)
             continue;
-        if (line[start] == '{')
+        if (isBundleLine(line.substr(start)))
         {
             try
             {

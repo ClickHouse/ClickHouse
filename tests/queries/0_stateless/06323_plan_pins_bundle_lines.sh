@@ -39,6 +39,11 @@ join_lines "$JOIN_QUERY" --param__internal_join_order="$LINE"
 LINE='{"join_orders": ["pins_fact ⋈ (pins_dim ⋈ pins_other)"]}'
 join_lines "$JOIN_QUERY" --param__internal_join_order="$LINE"
 
+echo "a join order that starts with a subquery without an alias:"
+SUBQUERY_QUERY="SELECT count() FROM pins_fact JOIN (SELECT k, v FROM pins_dim GROUP BY k, v) USING (k) JOIN pins_other USING (v)"
+join_lines "$SUBQUERY_QUERY" --param__internal_join_order="{pins_dim} ⋈ pins_fact ⋈ pins_other"
+join_lines "$SUBQUERY_QUERY" --param__internal_join_order="{pins_dim} ⋈ pins_other ⋈ pins_fact"
+
 # The PREWHERE orders of the bundle of the query `$1`, one JSON array.
 function exported_orders()
 {
