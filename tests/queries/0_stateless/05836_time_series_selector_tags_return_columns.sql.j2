@@ -176,7 +176,9 @@ SELECT * FROM timeSeriesSelector(table = 'ts_cols'); -- { serverError NUMBER_OF_
 SELECT '-- a table of version 14 with bucketed tags';
 CREATE TABLE ts_bucketed ENGINE = TimeSeries SETTINGS version = 14, recent_samples_ttl_seconds = 0;
 INSERT INTO ts_bucketed (metric_name, tags, samples) VALUES ('m', map('host', 'h1'), [(toDateTime64(100, 3), 1.), (toDateTime64(90000, 3), 2.), (toDateTime64(200000, 3), 3.)]);
-SELECT count() FROM timeSeriesTags(ts_bucketed);
+-- Parallel replicas are disabled for the query with `timeSeriesTags`: the initiator sends its argument to the replicas
+-- unqualified, so they look the table up in the `default` database, see https://github.com/ClickHouse/ClickHouse/issues/118130.
+SELECT count() FROM timeSeriesTags(ts_bucketed) SETTINGS enable_parallel_replicas = 0;
 SELECT tags FROM timeSeriesSelector(ts_bucketed, 'm', return_columns = 'tags');
 -- The time range selects the time buckets of the tags table: a time series is returned if it has samples in one of them.
 SELECT count() FROM timeSeriesSelector(ts_bucketed, 'm', min_time = 80000, max_time = 100000, return_columns = 'tags');
