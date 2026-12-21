@@ -2,10 +2,12 @@
 #include <Storages/StorageMergeTree.h>
 #include <Storages/StorageProxy.h>
 
+#include <algorithm>
 #include <optional>
 #include <ranges>
 #include <set>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 
 #include <Backups/BackupPathUtils.h>
@@ -22,6 +24,7 @@
 #include <Databases/IDatabase.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/ISharedPathWriter.h>
+#include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Disks/DiskRoot.h>
 #include <Disks/DiskType.h>
 #include <Disks/supportWritingWithAppend.h>
@@ -77,6 +80,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/SipHash.h>
 #include <Common/ThreadStatus.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/saturatedDuration.h>
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
@@ -270,6 +274,78 @@ static bool supportTransaction(const Disks & disks, LoggerPtr log)
 namespace
 {
 
+/// Where the lease of a table with `leader_election` is kept: a disk of the storage policy
+/// and the key of the lease object in the object storage of that disk.
+struct LeaseLocation
+{
+    DiskPtr disk;
+    DiskRoot disk_root;
+    String key;
+};
+
+/// The lease is kept on one disk of the storage policy, and every node of the table has to keep it on the same disk,
+/// whenever the node has attached the table. The order of the disks in the policy does not tell which one it is: the
+/// order follows the priorities of the volumes, a configuration reload may change the priorities or add a volume
+/// (`StoragePolicy::checkCompatibleWith` accepts both), and a table that is attached keeps the policy it was attached
+/// with, while a table that is attached after the reload takes the new one. Two nodes with the same configuration
+/// would keep two leases then, and both of them would lead. So the disk is chosen by what does not depend on the
+/// time of the attach:
+///  - The lease stays where it is: the disk that has the lease object of the table is the one, whatever was changed
+///    in the policy since the lease was written. The lease object is never removed (see `MergeTreeLeaderElection`).
+///  - A table that has no lease yet gets it on the disk whose root in the object storage is the least one. The roots
+///    of the disks of one policy differ (see `StoragePolicy::buildVolumeIndices`), and the volumes do not matter.
+/// Lease objects on several disks mean that the nodes have kept the lease in different places already. Nothing tells
+/// which of them the other nodes follow, so the table is not attached then.
+LeaseLocation chooseLeaseLocation(const Disks & disks, const String & relative_data_path)
+{
+    VectorWithMemoryTracking<LeaseLocation> locations;
+    locations.reserve(disks.size());
+
+    for (const auto & disk : disks)
+    {
+        /// The lease is accessed through the object storage directly, not through the disk's
+        /// metadata, so resolve its key inside the root of the disk the same way the paths of the
+        /// disk are: otherwise a disk configured with an endpoint like `.../bucket/team-a/data/`
+        /// would keep its lease at the bucket root, outside the prefix its credentials may be
+        /// restricted to, and disks with different prefixes would share one lease namespace.
+        auto disk_root = getDiskRoot(disk);
+        if (!disk_root)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Disk '{}' of a table with `leader_election` has no root in the object storage", disk->getName());
+
+        String key = ObjectStorageKey::createAsRelative(disk_root->path, relative_data_path + "leader_election").serialize();
+        locations.push_back(LeaseLocation{.disk = disk, .disk_root = std::move(*disk_root), .key = std::move(key)});
+    }
+
+    /// With one disk there is nothing to choose from.
+    if (locations.size() > 1)
+    {
+        const LeaseLocation * existing = nullptr;
+        for (const auto & location : locations)
+        {
+            if (!location.disk->getObjectStorage()->exists(StoredObject(location.key)))
+                continue;
+
+            if (existing)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "The lease of the table is found on two disks of its storage policy: '{}' on disk '{}' and '{}' on disk '{}'."
+                    " The nodes of the table have kept the lease in different places, so more than one of them could write"
+                    " to the table. Stop all the nodes of the table and leave only one of these objects before attaching it",
+                    existing->key, existing->disk->getName(), location.key, location.disk->getName());
+
+            existing = &location;
+        }
+
+        if (existing)
+            return *existing;
+    }
+
+    return *std::ranges::min_element(locations, {}, [](const LeaseLocation & location)
+    {
+        return std::tie(location.disk_root.path, location.disk_root.filesystem);
+    });
+}
+
 /// Answers the disks of a table with `leader_election` about the lease (see `ISharedPathWriter`). A disk keeps the
 /// object for as long as the server works, so it does not keep the election of the table: for a table that is gone
 /// this server is not a writer.
@@ -383,18 +459,6 @@ StorageMergeTree::StorageMergeTree(
                 "later would bypass the leadership fence.");
         }
 
-        /// A storage policy with several disks is not supported: the parts would be moved between the disks, and
-        /// the nodes of the table would have to agree on the disk that keeps the lease. The policy is pinned
-        /// (`LeaderElectionState::storage_policy`), so a configuration reload cannot add a disk to it later.
-        if (getDisks().size() != 1)
-        {
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "The `leader_election` setting requires a storage policy with exactly one disk,"
-                " but storage policy '{}' has {} disks. Storage policies with several disks,"
-                " and moves of parts between them, are not supported for such tables.",
-                getStoragePolicy()->getName(), getDisks().size());
-        }
-
         /// Leader election relies on conditional writes (`If-Match` / `If-None-Match`) on object
         /// storage to implement the lease protocol. Only `S3` and `Azure` backends support these
         /// operations. Other remote backends (`HDFS`, `Web`) and local disks do not.
@@ -406,6 +470,12 @@ StorageMergeTree::StorageMergeTree(
         /// shared across nodes. The default `Local` metadata is per-replica — each node's
         /// metadata files live on its own local disk and are not visible to its peers, so the
         /// next leader after a failover would lose the previous leader's parts from its view.
+        ///
+        /// Validate every disk in the storage policy, not just the primary one. Otherwise a
+        /// multi-volume policy could place parts on a non-shared disk via `TTL`-driven moves
+        /// or a default-volume fallback, and the new leader after a failover would not see
+        /// those parts on a different node — silently breaking correctness. The policy is pinned
+        /// (`LeaderElectionState::storage_policy`), so a configuration reload cannot add a disk to it later.
         for (const auto & disk : getDisks())
         {
             auto description = disk->getDataSourceDescription();
@@ -519,34 +589,21 @@ StorageMergeTree::StorageMergeTree(
         /// It is created before the directory of the table is initialized and the parts are loaded, after
         /// the disks are validated above: see the registration of the reader below.
 
-        /// The lease is kept on the disk of the storage policy: it has one disk, see above.
-        const DiskPtr lease_disk = getDisks().front();
-        ObjectStoragePtr object_storage = lease_disk->getObjectStorage();
+        /// The disk of the lease does not depend on the order of the disks in the policy, see `chooseLeaseLocation`.
+        LeaseLocation lease_location = chooseLeaseLocation(getDisks(), relative_data_path_for_lease);
+        ObjectStoragePtr object_storage = lease_location.disk->getObjectStorage();
 
         auto heartbeat_ms = (*getSettings())[MergeTreeSetting::leader_election_heartbeat_interval].totalMilliseconds();
         auto session_timeout_ms = (*getSettings())[MergeTreeSetting::leader_election_session_timeout].totalMilliseconds();
 
-        /// The lease is accessed through the object storage directly, not through the disk's
-        /// metadata, so resolve its key inside the root of the disk the same way the paths of the
-        /// disk are: otherwise a disk configured with an endpoint like `.../bucket/team-a/data/`
-        /// would keep its lease at the bucket root, outside the prefix its credentials may be
-        /// restricted to, and disks with different prefixes would share one lease namespace.
-        const auto lease_disk_root = getDiskRoot(lease_disk);
-        if (!lease_disk_root)
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Disk '{}' of a table with `leader_election` has no root in the object storage", lease_disk->getName());
-
-        String lease_path = ObjectStorageKey::createAsRelative(
-            lease_disk_root->path, relative_data_path_for_lease + "leader_election").serialize();
-
         leader_election_ptr = std::make_shared<MergeTreeLeaderElection>(
             getStorageID(),
             std::move(object_storage),
-            std::move(lease_path),
+            std::move(lease_location.key),
             getContext(),
             heartbeat_ms,
             session_timeout_ms);
-        leader_election_state->lease_disk = lease_disk;
+        leader_election_state->lease_disk = std::move(lease_location.disk);
 
         /// See the comment above. Nothing was written to the directory of the table so far.
         const auto shared_path_writer = std::make_shared<LeaseHolderAsSharedPathWriter>(leader_election_ptr);
@@ -743,10 +800,11 @@ void StorageMergeTree::startup()
                             "refusing to enable writes as a possibly stale leader");
                     }
 
-                    /// Cancel the pre-existing follower-state cancellation on merges so the
-                    /// background assignee can run. The cancellation is re-acquired below on
+                    /// Cancel pre-existing follower-state cancellations on merges and moves so the
+                    /// background assignees can run. The cancellations are re-acquired below on
                     /// leadership loss.
                     leader_election_state->follower_merges_cancellation = {};
+                    leader_election_state->follower_moves_cancellation = {};
 
                     /// Reconcile the rest of the shared write-order state created by the previous
                     /// leader while this node was a follower, before any writes or background jobs:
@@ -802,23 +860,25 @@ void StorageMergeTree::startup()
                     /// is no longer held.
                     cleanup_thread.start();
                     background_operations_assignee.start();
+                    startBackgroundMovesIfNeeded();
                 }
                 else
                 {
-                    /// Stop only write-side background tasks: merges/mutations and
+                    /// Stop only write-side background tasks: merges/mutations, moves, and
                     /// outdated-parts cleanup. The parts-refresh and
                     /// outdated-parts loader keep running on followers because the data
                     /// lives on shared object storage and must remain readable.
                     LOG_INFO(log, "Lost leadership, stopping background write operations");
 
-                    /// Actively cancel in-flight merges rather than only waiting for
+                    /// Actively cancel in-flight merges and moves rather than only waiting for
                     /// them to finish. `BackgroundJobsAssignee::finish` drains active tasks,
                     /// but a long-running merge can extend the dual-writer window beyond the
-                    /// session timeout — the action blocker causes active tasks to bail out
-                    /// at the next cancellation check (e.g. the merge-task loop).
-                    /// Ordered fail-closed: the blocker is set first, so even if a later step
+                    /// session timeout — the action blockers cause active tasks to bail out
+                    /// at the next cancellation check (e.g. `swapClonedPart`, merge-task loop).
+                    /// Ordered fail-closed: the blockers are set first, so even if a later step
                     /// throws, no new destructive work can start.
                     leader_election_state->follower_merges_cancellation = merger_mutator.merges_blocker.cancel();
+                    leader_election_state->follower_moves_cancellation = parts_mover.moves_blocker.cancel();
 
                     /// The shared deduplication log must not carry its open writer across
                     /// leadership epochs. On the supported `S3`/`plain_rewritable` path every
@@ -846,7 +906,12 @@ void StorageMergeTree::startup()
                     });
 
                     background_operations_assignee.finish();
+                    background_moves_assignee.finish();
                     cleanup_thread.stop();
+
+                    /// The previous copies of the parts that this server has moved stay on the storage: the next
+                    /// leader finds them as duplicates.
+                    dropSourcesOfMovedParts();
                 }
             });
 
@@ -990,6 +1055,9 @@ void StorageMergeTree::stopAllBackgroundTasks()
     background_operations_assignee.finish();
     background_moves_assignee.finish();
     background_streaming_assignee.finish();
+
+    /// After the leader election and the moves were stopped: the parts must not outlive the table.
+    dropSourcesOfMovedParts();
 }
 
 
@@ -7692,6 +7760,95 @@ void StorageMergeTree::onPartsRefreshedFromSharedStorage(std::chrono::steady_clo
         leader_election_ptr->publishReaderView(view_time, std::move(parts_to_keep));
 }
 
+std::optional<String> StorageMergeTree::getObservedMovedPartsMarkOfLeader(std::chrono::steady_clock::time_point time)
+{
+    if (!leader_election_ptr)
+        return {};
+    return leader_election_ptr->getObservedMovedPartsMark(time);
+}
+
+std::optional<String> StorageMergeTree::readMovedPartsMarkOfLeader()
+{
+    if (!leader_election_ptr)
+        return {};
+    return leader_election_ptr->readMovedPartsMark();
+}
+
+void StorageMergeTree::onSourceOfMovedPartReplaced(const DataPartPtr & source)
+{
+    if (!leader_election_ptr)
+        return;
+
+    /// The entry is added first: if that fails, nothing is announced, and the caller has changed nothing yet.
+    std::lock_guard lock(leader_election_state->sources_of_moved_parts_mutex);
+    auto & kept = leader_election_state->sources_of_moved_parts.emplace_back();
+    kept.part = source;
+    kept.generation = leader_election_ptr->announceRemovalOfMovedPart();
+}
+
+void StorageMergeTree::releaseSourcesOfMovedParts(bool wait)
+{
+    if (!leader_election_ptr)
+        return;
+
+    UInt64 max_generation = 0;
+    {
+        std::lock_guard lock(leader_election_state->sources_of_moved_parts_mutex);
+        for (const auto & source : leader_election_state->sources_of_moved_parts)
+            max_generation = std::max(max_generation, source.generation);
+    }
+
+    if (max_generation == 0)
+        return;
+
+    /// A server that has stopped being the leader does not wait: the parts are dropped by the callback of the loss of
+    /// leadership, and their directories stay on the storage. Neither does a server whose lease is not valid anymore
+    /// because its heartbeat is stalled: the parts are kept here until the cleanup thread calls this again.
+    const UInt64 generation_in_lease = wait
+        ? leader_election_ptr->waitForMovedPartsGenerationInLease(max_generation)
+        : leader_election_ptr->getMovedPartsGenerationInLease();
+
+    /// Destroyed after the mutex is released: the last reference to a part removes its directory from the storage.
+    VectorWithMemoryTracking<DataPartPtr> released;
+    {
+        std::lock_guard lock(leader_election_state->sources_of_moved_parts_mutex);
+        auto & sources = leader_election_state->sources_of_moved_parts;
+        released.reserve(sources.size());
+
+        size_t kept = 0;
+        for (size_t i = 0; i < sources.size(); ++i)
+        {
+            if (sources[i].generation <= generation_in_lease)
+            {
+                released.push_back(std::move(sources[i].part));
+            }
+            else
+            {
+                if (kept != i)
+                    sources[kept] = std::move(sources[i]);
+                ++kept;
+            }
+        }
+        sources.resize(kept);
+    }
+
+    if (!released.empty())
+        LOG_DEBUG(log, "The lease has recorded the removal of the previous copies of {} moved parts (leader_election)", released.size());
+}
+
+void StorageMergeTree::dropSourcesOfMovedParts()
+{
+    if (!leader_election_state)
+        return;
+
+    /// Destroyed after the mutex is released.
+    VectorWithMemoryTracking<LeaderElectionState::SourceOfMovedPart> dropped;
+    {
+        std::lock_guard lock(leader_election_state->sources_of_moved_parts_mutex);
+        dropped.swap(leader_election_state->sources_of_moved_parts);
+    }
+}
+
 bool StorageMergeTree::isWritableLeaderAtEpoch(UInt64 epoch) const
 {
     if (!leader_election_ptr)
@@ -7862,7 +8019,7 @@ Pipe StorageMergeTree::alterPartition(
     ///
     /// No partition command of a table with `leader_election` runs inside a transaction. The commands that
     /// publish parts would be finalized by a `COMMIT` that the lease does not fence, and the other ones
-    /// (`DROP DETACHED`, `FREEZE` / `UNFREEZE`) are not a part of a
+    /// (`DROP DETACHED`, `FREEZE` / `UNFREEZE`, the moves between disks and volumes) are not a part of a
     /// transaction at all: they change the shared storage at once, and `ROLLBACK` does not take that back.
     /// The interpreter refuses a query that names the table itself, because its disks do not support
     /// transactions; a query that names an `Alias` table in front of it with

@@ -1143,9 +1143,19 @@ public:
     /// start of that listing. `parts_to_keep` is the result of `collectPartsToKeepOnSharedStorage` taken after the refresh.
     virtual void onPartsRefreshedFromSharedStorage(std::chrono::steady_clock::time_point /*view_time*/, Names /*parts_to_keep*/) {}
 
+    /// Under `leader_election`, on a server that is not the leader: what the lease says about the removal of the
+    /// previous copies of moved parts (see "Moves of parts between the disks" in `MergeTreeLeaderElection`). The first
+    /// one is of the latest write of the lease that this server had read by `time`, the second one is read from the
+    /// storage now. Nothing if it is not known.
+    virtual std::optional<String> getObservedMovedPartsMarkOfLeader(std::chrono::steady_clock::time_point /*time*/) { return {}; }
+    virtual std::optional<String> readMovedPartsMarkOfLeader() { return {}; }
+
     /// The part directories a refresh scan found, keyed by the disk holding them. A disk that was
     /// scanned but holds no part directory is present with an empty set; a broken disk, which is
-    /// not scanned at all, is absent altogether.
+    /// not scanned at all, is absent altogether. The disk is part of the key because
+    /// `MOVE PARTITION TO DISK` / `MOVE PARTITION TO VOLUME` and `TTL`-driven moves keep the part
+    /// directory name and change only the disk the part lives on, so a listing keyed by the bare
+    /// directory name cannot tell a moved part from an unchanged one.
     using PartDirectoriesByDisk = std::unordered_map<String, NameSet>;
 
     /// Retire (forget) active parts that are no longer present on the shared storage, according to
@@ -1158,21 +1168,24 @@ public:
     /// across replicas. `Outdated` parts whose directories are gone are forgotten too. The active
     /// parts for which `should_keep_active_part` returns true are kept; it is called with the lock
     /// of the parts held.
+    /// A part whose directory is on another disk of the storage policy now (the leader moved it)
+    /// is not forgotten: `loadNewlyAppearedParts` replaces it by the copy on that disk.
     /// `may_retire_parts` is `mayRetirePartsFromMemory`, which the caller reads once for the whole scan.
     size_t retirePartsVanishedFromStorage(
         const PartDirectoriesByDisk & part_directories_by_disk, bool may_retire_parts,
         const std::function<bool(const DataPartPtr &)> & should_keep_active_part);
 
-    /// Forget the active and outdated parts whose directory is still listed under the same name, but is no longer
+    /// Find the active and outdated parts whose directory is still listed under the same name, but is no longer
     /// the directory this replica loaded (see `IMergeTreeDataPart::shared_storage_incarnation`), so that
     /// the replacement is loaded by the same scan. Same gating as `retirePartsVanishedFromStorage`.
-    /// Returns the number of parts forgotten.
+    /// The outdated parts are forgotten, and their number is returned. The active parts are returned in
+    /// `replaced_active_parts`: `loadNewlyAppearedParts` replaces each of them once the listed directory is loaded.
     /// A part in another state (`PreActive`, `Deleting`) is held by an operation that started before the scan, so
     /// it cannot be forgotten. If a listed directory would stay unloaded because of such a part, while it is not
-    /// the directory of that part (it replaced it), `loadNewlyAppearedParts` refuses the
+    /// the directory of that part (it replaced it, or it is on another disk), `loadNewlyAppearedParts` refuses the
     /// takeover: it is retried once the operation, which is fenced by the leadership epoch, has given the part up.
     size_t retirePartsReplacedOnStorage(
-        const PartDirectoriesByDisk & part_directories_by_disk, bool may_retire_parts);
+        const PartDirectoriesByDisk & part_directories_by_disk, bool may_retire_parts, DataPartsVector & replaced_active_parts);
 
     /// The identity of the directory of a part on shared storage under `leader_election`: what the disk tells
     /// the directory from another one with the same name by (see `DataPartStorageOnDiskBase::getSharedStorageIdentity`).
@@ -1292,6 +1305,16 @@ public:
     /// Swap part with it's identical copy (possible with another path on another disk).
     /// If original part is not active or doesn't exist exception will be thrown.
     void swapActivePart(MergeTreeData::DataPartPtr part_copy, DataPartsLock &);
+
+    /// Called by `swapActivePart` under the lock of the parts, before anything is changed, for the part that its copy
+    /// on another disk replaces. Under `leader_election` the storage keeps the part, and so its directory, until the
+    /// lease has recorded that the directory is going to be removed: see `releaseSourcesOfMovedParts`.
+    virtual void onSourceOfMovedPartReplaced(const DataPartPtr & /*source*/) {}
+
+    /// Under `leader_election`: lets go of the parts that `onSourceOfMovedPartReplaced` keeps, once the lease has
+    /// recorded that their directories are going to be removed (see "Moves of parts between the disks" in
+    /// `MergeTreeLeaderElection`). With `wait`, it waits for the write of the lease that records it.
+    virtual void releaseSourcesOfMovedParts(bool /*wait*/) {}
 
     /// Returns the part with the given name and state or nullptr if no such part.
     DataPartPtr getPartIfExistsUnlocked(const String & part_name, const DataPartStates & valid_states, const DataPartsAnyLock & acquired_lock) const;
@@ -1665,10 +1688,11 @@ public:
     /// and the table cannot be loaded.
     ///
     /// So every directory that an earlier leader could still publish is given another name here: the temporary
-    /// directories of the table (to `delete_tmp_<name>_takeover<epoch>`, which the cleanup removes later) and
-    /// `detached/attaching_epoch<epoch>_<part>` of an unfinished `ATTACH` (back to `detached/<part>`), where `<epoch>`
+    /// directories of the table (to `delete_tmp_<name>_takeover<epoch>`, which the cleanup removes later),
+    /// `detached/attaching_epoch<epoch>_<part>` of an unfinished `ATTACH` (back to `detached/<part>`) and
+    /// `moving/<part>` of an unfinished move to another disk (to `moving/<part>_takeover<epoch>`), where `<epoch>`
     /// is the name of a leadership epoch (see `getLeadershipEpochName`), so the new names are not taken. None of
-    /// these directories gets its former name again: the temporary ones are never renamed back, and the name
+    /// these directories gets its former name again: the first and the last are never renamed back, and the name
     /// that `ATTACH` gives has the leadership epoch of the command (see `getDetachedDirectoryNameForAttach`). That
     /// matters, because the object storage compares the contents of the object that keeps the name of the
     /// directory, so a name that came back would make a request of an earlier leader acceptable again. A rename
@@ -1854,10 +1878,10 @@ public:
     bool supportsBackupPartition() const override { return true; }
 
     /// Moves partition to specified Disk
-    void movePartitionToDisk(const ASTPtr & partition, const String & name, bool moving_part, ContextPtr context);
+    void movePartitionToDisk(const ASTPtr & partition, const String & name, bool moving_part, ContextPtr context, UInt64 admission_epoch);
 
     /// Moves partition to specified Volume
-    void movePartitionToVolume(const ASTPtr & partition, const String & name, bool moving_part, ContextPtr context);
+    void movePartitionToVolume(const ASTPtr & partition, const String & name, bool moving_part, ContextPtr context, UInt64 admission_epoch);
 
     /// Moves partition to specified Table
     void movePartitionToTable(const PartitionCommand & command, ContextPtr query_context);
@@ -3129,10 +3153,10 @@ private:
     using CurrentlyMovingPartsTaggerPtr = std::shared_ptr<CurrentlyMovingPartsTagger>;
 
     /// Moves part to specified space, used in ALTER ... MOVE ... queries
-    std::future<MovePartsOutcome> movePartsToSpace(const CurrentlyMovingPartsTaggerPtr & moving_tagger, const ReadSettings & read_settings, const WriteSettings & write_settings, bool async);
+    std::future<MovePartsOutcome> movePartsToSpace(const CurrentlyMovingPartsTaggerPtr & moving_tagger, const ReadSettings & read_settings, const WriteSettings & write_settings, bool async, std::optional<UInt64> admission_epoch = {});
 
     /// Move selected parts to corresponding disks
-    MovePartsOutcome moveParts(const CurrentlyMovingPartsTaggerPtr & moving_tagger, const ReadSettings & read_settings, const WriteSettings & write_settings, bool wait_for_move_if_zero_copy);
+    MovePartsOutcome moveParts(const CurrentlyMovingPartsTaggerPtr & moving_tagger, const ReadSettings & read_settings, const WriteSettings & write_settings, bool wait_for_move_if_zero_copy, std::optional<UInt64> admission_epoch = {}, std::optional<UInt64> background_move_epoch = {});
 
     /// Select parts for move and disks for them. Used in background moving processes.
     CurrentlyMovingPartsTaggerPtr selectPartsForMove();

@@ -484,6 +484,7 @@ void MergeTreeLeaderElection::run()
         if (!became_leader)
         {
             leadership_state.store(LeadershipState::Follower, std::memory_order_release);
+            /// Before the callback below, which waits for the moves of parts.
             wakeWaitersForLeaseRecords();
         }
         else if (!was_leader)
@@ -658,12 +659,16 @@ bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const Strin
         /// can only make us fail closed slightly sooner, which is the safe direction.
         const auto renewal_anchor = std::chrono::steady_clock::now();
 
-        /// See `max_mutation_version`. Read once: a version that is announced later waits for the next write.
+        /// See `moved_parts_generation`. The number is read once: the write records what was announced before it started.
+        if (is_acquisition)
+            moved_parts_generation.fetch_add(1, std::memory_order_acq_rel);
+        const UInt64 moved_parts_generation_to_record = moved_parts_generation.load(std::memory_order_acquire);
+        /// See `max_mutation_version`. Read once as well: a version that is announced later waits for the next write.
         const UInt64 max_mutation_version_to_record = max_mutation_version.load(std::memory_order_acquire);
-        /// See `waitForLeaseRenewalStartedAfterNow`. Read before the write starts, like the number above.
+        /// See `waitForLeaseRenewalStartedAfterNow`. Read before the write starts, like the numbers above.
         const UInt64 lease_renewal_requests_to_serve = lease_renewal_requests.load(std::memory_order_acquire);
 
-        String content = buildLeaseContent(max_mutation_version_to_record);
+        String content = buildLeaseContent(moved_parts_generation_to_record, max_mutation_version_to_record);
 
         auto write_settings = context->getWriteSettings();
         write_settings.object_storage_write_if_match = if_match;
@@ -690,9 +695,11 @@ bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const Strin
         /// without providing any value to subsequent renewals.
         last_renewal_time.store(renewal_anchor, std::memory_order_release);
 
-        /// The files of the mutations whose versions were announced before this write may be published or removed now.
+        /// The previous copies of the moved parts that were announced before this write may be removed now,
+        /// and the files of the mutations whose versions were announced before it may be published or removed.
         {
             std::lock_guard lock(lease_records_mutex);
+            moved_parts_generation_in_lease = moved_parts_generation_to_record;
             max_mutation_version_in_lease = max_mutation_version_to_record;
             /// A write that acquires the lease says nothing about the time before it.
             if (!is_acquisition)
@@ -716,7 +723,7 @@ bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const Strin
     }
 }
 
-String MergeTreeLeaderElection::buildLeaseContent(UInt64 max_mutation_version_to_record)
+String MergeTreeLeaderElection::buildLeaseContent(UInt64 moved_parts_generation_to_record, UInt64 max_mutation_version_to_record)
 {
     /// `sequence` and `incarnation` make the content, and thus the ETag, of every write unique (see
     /// `lease_write_sequence` and `incarnation`). The other nodes also read them back as the logical clock
@@ -735,6 +742,10 @@ String MergeTreeLeaderElection::buildLeaseContent(UInt64 max_mutation_version_to
     /// than this, even if their own `session_timeout` is shorter (see `run`).
     writeString(R"(,"session_timeout_ms":)", out);
     writeIntText(session_timeout_ms, out);
+    /// What the other nodes compare before they take a part that no disk lists for a removed one
+    /// (see "Moves of parts between the disks" in the description of the class).
+    writeString(R"(,"moved_parts_generation":)", out);
+    writeIntText(moved_parts_generation_to_record, out);
     /// What a node that acquires the lease counts the block numbers from, so that the name of the file of a
     /// mutation is not given to another mutation (see "Versions of mutations" in the description of the class).
     writeString(R"(,"max_mutation_version":)", out);
@@ -782,6 +793,8 @@ MergeTreeLeaderElection::ParsedLease MergeTreeLeaderElection::parseLeaseContent(
             result.sequence = json["sequence"].getUInt();
             result.incarnation = json["incarnation"].getString();
         }
+        if (json.has("moved_parts_generation"))
+            result.moved_parts_generation = json["moved_parts_generation"].getUInt();
         if (json.has("max_mutation_version"))
             result.max_mutation_version = json["max_mutation_version"].getUInt();
         result.status = LeaseParseStatus::Ok;
@@ -821,12 +834,70 @@ void MergeTreeLeaderElection::observeLeaseWrite(const ParsedLease & lease, std::
         && observed_lease_writes.back().sequence == lease.sequence)
         return;
 
-    observed_lease_writes.push_back(ObservedLeaseWrite{lease.incarnation, lease.sequence, observed_at});
+    observed_lease_writes.push_back(ObservedLeaseWrite{lease.incarnation, lease.sequence, lease.moved_parts_generation, observed_at});
 
     /// The entries are dropped once a newer view is published. If no view is published for long (the refresh of
     /// the parts fails), dropping the oldest ones can only make the node name an older write than it could, or none.
     if (observed_lease_writes.size() > MAX_OBSERVED_LEASE_WRITES)
         observed_lease_writes.pop_front();
+}
+
+namespace
+{
+
+String makeMovedPartsMark(const String & incarnation, UInt64 moved_parts_generation)
+{
+    return fmt::format("{}:{}", incarnation, moved_parts_generation);
+}
+
+}
+
+UInt64 MergeTreeLeaderElection::getMovedPartsGenerationInLease() const
+{
+    std::lock_guard lock(lease_records_mutex);
+    return moved_parts_generation_in_lease;
+}
+
+UInt64 MergeTreeLeaderElection::waitForMovedPartsGenerationInLease(UInt64 generation)
+{
+    {
+        std::lock_guard lock(lease_records_mutex);
+        if (moved_parts_generation_in_lease >= generation)
+            return moved_parts_generation_in_lease;
+    }
+
+    /// The lease is renewed now instead of at the next heartbeat, like in `stepDownFromEpoch`: the caller is a move
+    /// of a part, and `heartbeat_interval` can be long.
+    try
+    {
+        if (task)
+            task->schedule();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Cannot schedule the heartbeat task to record the removal of the previous copy of a moved part");
+    }
+
+    std::unique_lock lock(lease_records_mutex);
+
+    /// The heartbeat task writes the lease, and it notifies after every write and after every change of the state
+    /// to `Follower` (`wakeWaitersForLeaseRecords`). A node that is still the leader writes the lease again
+    /// within `heartbeat_interval`, or stops being the leader.
+    auto must_stop_waiting = [&]
+    {
+        return moved_parts_generation_in_lease >= generation
+            || stopped.load(std::memory_order_acquire)
+            || !isLeader();
+    };
+
+    /// If the heartbeat task is stalled, nothing notifies, and the lease of this node stops being valid (`isLeader`)
+    /// while its state is still the state of a leader. The wait ends then, as in `waitForMutationVersionInLease`:
+    /// the caller keeps the previous copies of the moved parts, and they are let go later, by the cleanup thread
+    /// once the lease has recorded their removal, or by the loss of leadership.
+    while (!must_stop_waiting())
+        lease_record_written.wait_until(lock, leaseValidUntil());
+
+    return moved_parts_generation_in_lease;
 }
 
 void MergeTreeLeaderElection::announceMutationVersion(UInt64 version)
@@ -853,7 +924,7 @@ bool MergeTreeLeaderElection::waitForMutationVersionInLease(UInt64 version, UInt
             return true;
     }
 
-    /// The lease is renewed now instead of at the next heartbeat, as in `stepDownFromEpoch`: the
+    /// The lease is renewed now instead of at the next heartbeat, as in `waitForMovedPartsGenerationInLease`: the
     /// caller is a query that starts or kills a mutation, and `heartbeat_interval` can be long.
     try
     {
@@ -929,6 +1000,35 @@ void MergeTreeLeaderElection::wakeWaitersForLeaseRecords()
         std::lock_guard lock(lease_records_mutex);
     }
     lease_record_written.notify_all();
+}
+
+std::optional<String> MergeTreeLeaderElection::getObservedMovedPartsMark(std::chrono::steady_clock::time_point time)
+{
+    std::lock_guard lock(reader_mutex);
+
+    for (auto it = observed_lease_writes.rbegin(); it != observed_lease_writes.rend(); ++it)
+    {
+        if (it->observed_at <= time)
+            return makeMovedPartsMark(it->incarnation, it->moved_parts_generation);
+    }
+
+    return {};
+}
+
+std::optional<String> MergeTreeLeaderElection::readMovedPartsMark() const
+{
+    /// As in `run`: the lease must not be read through the filesystem cache.
+    auto read_settings = context->getReadSettings();
+    read_settings.enable_filesystem_cache = false;
+
+    auto data_with_metadata = object_storage->readSmallObjectAndGetObjectMetadata(
+        StoredObject(lease_path), read_settings, MAX_LEASE_FILE_SIZE);
+
+    const auto parsed = parseLeaseContent(data_with_metadata.data);
+    if (parsed.status != LeaseParseStatus::Ok || parsed.incarnation.empty())
+        return {};
+
+    return makeMovedPartsMark(parsed.incarnation, parsed.moved_parts_generation);
 }
 
 void MergeTreeLeaderElection::resetReaderView()

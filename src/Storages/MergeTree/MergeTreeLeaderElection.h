@@ -38,6 +38,9 @@ namespace DB
   *   timing settings for the same table cannot expire each other's leases early.
   * - If the lease file doesn't exist, any replica can create it with (If-None-Match: *).
   * - If a conditional write fails (PreconditionFailed), the writer lost the race and stays a follower.
+  * - The lease file is never removed: a node that stops leading leaves it to expire, and `DROP TABLE` keeps it
+  *   with the data of the table. The table relies on that to find the disk of its storage policy that keeps the
+  *   lease (see `chooseLeaseLocation` in `StorageMergeTree.cpp`), so a removal would let the nodes disagree on it.
   *
   * Clock assumption:
   * - No wall clock of one node is ever compared with the wall clock of another (the Chubby /
@@ -82,6 +85,21 @@ namespace DB
   *   in it, the file is removed only when the table is dropped, which is the last request for this key, and
   *   a node that becomes the leader leaves its file to expire. An instance removes the files that the previous
   *   instances of the table on its node have left (a restart, `DETACH` / `ATTACH`) when it starts.
+  *
+  * Moves of parts between the disks:
+  * - A node that is not the leader builds its set of parts from the listings of the disks, and the listings
+  *   are not taken at one moment. The leader moves a part by writing its copy to another disk and removing
+  *   the previous copy, so a moved part can be missing from every listing: the listing of its new disk is
+  *   older than the copy, and the listing of its previous disk is newer than the removal. Such a part must
+  *   not be taken for a removed one.
+  * - So the lease records a number (`moved_parts_generation`) that the leader increments before it removes
+  *   the previous copy of a moved part, and every time it acquires the lease. The leader removes the copy
+  *   only after a write of the lease that was started after the increment has succeeded.
+  * - A node that finds an active part in no listing compares what the lease said before the listings were
+  *   started with what it says after they were read. The same instance of the leader and the same number
+  *   mean that every copy that was removed meanwhile had been announced before the listings were started,
+  *   and its part was on the new disk by then: the listings show every part that was active when they
+  *   were started. Otherwise the node keeps its set of parts.
   *
   * Versions of mutations:
   * - The file of a mutation is in the directory of the table itself, and its name is the version of the
@@ -228,6 +246,28 @@ public:
     /// the caller then must not remove anything.
     ReadersSnapshot scanReaders();
 
+    /// ---- Moves of parts between the disks. See the description of the class. ----
+
+    /// For the leader: says that the previous copy of a moved part is going to be removed from the storage.
+    /// Returns the number that the lease must record before the copy is removed. Must be called when the
+    /// part is on its new disk already.
+    UInt64 announceRemovalOfMovedPart() { return moved_parts_generation.fetch_add(1, std::memory_order_acq_rel) + 1; }
+
+    /// The number recorded by the latest successful write of the lease of this instance.
+    UInt64 getMovedPartsGenerationInLease() const;
+
+    /// For the leader: waits until a write of the lease has recorded `generation`, or until this node stops
+    /// being the leader, which includes a lease that is not valid anymore because the heartbeat is stalled
+    /// (`isLeader`). Returns the number that the lease records.
+    UInt64 waitForMovedPartsGenerationInLease(UInt64 generation);
+
+    /// For a node that is not the leader. What a write of the lease says about the removal of the previous
+    /// copies of moved parts: the instance of the leader and `moved_parts_generation`, as one string to compare.
+    /// This one is of the latest write of the lease that this node had read by `time`; nothing if there is none.
+    std::optional<String> getObservedMovedPartsMark(std::chrono::steady_clock::time_point time);
+    /// And this one is read from the storage now. Nothing if the lease does not name the instance of its writer.
+    std::optional<String> readMovedPartsMark() const;
+
     /// ---- Versions of mutations. See the description of the class. ----
 
     /// Says that a mutation has this version: the next write of the lease records it, if it is higher than
@@ -289,7 +329,7 @@ private:
     bool tryWriteLease(const String & if_match, const String & if_none_match, bool is_acquisition);
 
     /// Build the lease file content as JSON.
-    String buildLeaseContent(UInt64 max_mutation_version_to_record);
+    String buildLeaseContent(UInt64 moved_parts_generation_to_record, UInt64 max_mutation_version_to_record);
 
     /// Result of parsing a lease file. The `status` field disambiguates how the caller
     /// should react to non-`Ok` outcomes — in particular, an unknown payload version
@@ -312,6 +352,8 @@ private:
         /// record them. Together they are the logical clock of the leader that the readers refer to.
         String incarnation;
         UInt64 sequence = 0;
+        /// See `moved_parts_generation`, 0 if the lease does not record it.
+        UInt64 moved_parts_generation = 0;
         /// See `max_mutation_version`, 0 if the lease does not record it.
         UInt64 max_mutation_version = 0;
         LeaseParseStatus status = LeaseParseStatus::ParseError;
@@ -392,6 +434,15 @@ private:
     /// follower that observed that earlier write would wrongly consider the fresh lease expired.
     String incarnation;
 
+    /// ---- Moves of parts between the disks. See the description of the class. ----
+
+    /// Incremented when the leader announces the removal of the previous copy of a moved part, and before
+    /// every write that acquires the lease: what another leader has removed meanwhile is not counted here,
+    /// so two reigns of this instance must not record the same number.
+    std::atomic<UInt64> moved_parts_generation{0};
+    /// The number recorded by the latest successful write of the lease. Guarded by `lease_records_mutex`.
+    UInt64 moved_parts_generation_in_lease = 0;
+
     /// ---- Versions of mutations. See the description of the class. ----
 
     /// The highest version that was announced, or that the lease had when this node acquired it. It never
@@ -433,6 +484,7 @@ private:
     {
         String incarnation;
         UInt64 sequence = 0;
+        UInt64 moved_parts_generation = 0;
         /// Steady time after the read of the lease that showed this write returned.
         std::chrono::steady_clock::time_point observed_at;
     };

@@ -3293,7 +3293,10 @@ such a follower can fail with an exception after the leader has removed the part
 Requires every disk in the storage policy to be an `S3`
 object storage disk with `metadata_type = plain_rewritable` — the only metadata layout currently
 accepted — so that after a failover the new leader sees the parts written by the previous leader.
-The storage policy must have exactly one disk: a policy with several disks is rejected at creation.
+The lease is kept on one of these disks, and the choice does not depend on the order of the volumes in the policy:
+it is the disk that already has the lease of the table, or, for a table without a lease, the disk whose path in the
+object storage is the least one. So the nodes of the table must have the same disks in the storage policy, while the
+priorities of its volumes may be changed.
 The disks must also have the metadata snapshot disabled (`metadata_snapshot_enabled = false`, which is not the default),
 because every node that writes to the disk publishes the snapshot of the whole disk without coordination.
 The disks need no other settings. The number of links to a blob, which such a disk keeps only in the memory of one

@@ -1410,6 +1410,45 @@ void IMergeTreeDataPart::removeIfNeeded()
             }
         }
 
+        /// The source of a part moved to another disk is removed only when its last reader releases
+        /// it, which can be long after the move. Under `leader_election` this node may have lost the
+        /// lease in between, and the new leader may have taken over with this very copy as the active
+        /// one (it still existed at the takeover scan), so removing it here would leave that leader
+        /// reading a deleted path. Holding the lease again is not enough either: after a
+        /// lose-and-reacquire cycle, the intermediate leader may have removed the other copy as a
+        /// duplicate, and this node's takeover then made this copy active again. The same applies
+        /// to a temporary moving clone, whose deterministic `moving/` path the next leader may be
+        /// using for its own move of the same part. So only the lease holder in the epoch of the
+        /// move may remove it; otherwise the directory is kept and reconciled like any other
+        /// duplicate or stale moving directory when the parts are loaded again.
+        const bool removal_needs_lease_of_move = state == MergeTreeDataPartState::DeleteOnDestroy || (is_temp && isMovingPart());
+
+        /// The check of the lease below does not cover the removal itself: the lease may be lost right after the
+        /// check, and the next leader may then remove this directory and create its own under the same name (for
+        /// a moving clone, the deterministic `moving/<part>`), which a refresh of the disk brings here. So the
+        /// storage is bound to the directory that has the name before the lease is checked (the order matters,
+        /// see `removeDirectoryOfFailedCopy`), and the removal renames the directory only if the name still refers
+        /// to it (see `DataPartStorageOnDiskBase::remove`). A part that was loaded or committed under
+        /// `leader_election` is already bound to its directory.
+        if (removal_needs_lease_of_move && storage.hasLeaderElection() && !part_storage.isPinnedToSharedStorageIdentity())
+        {
+            const auto identity = part_storage.getSharedStorageIdentity();
+            if (!identity)
+            {
+                LOG_WARNING(storage.log, "Keeping part {} at {}: its directory cannot be told from a directory of another server", name, path);
+                return;
+            }
+            part_storage.pinSharedStorageIdentity(*identity);
+        }
+
+        if (removal_needs_lease_of_move
+            && (!storage.mayMutateSharedStorage()
+                || (move_leadership_epoch && *move_leadership_epoch != storage.currentLeadershipEpoch())))
+        {
+            LOG_WARNING(storage.log, "Keeping part {} at {}: this node does not hold the leader lease in the epoch of its move", name, path);
+            return;
+        }
+
         remove();
 
         if (state == MergeTreeDataPartState::DeleteOnDestroy)
@@ -3825,7 +3864,8 @@ MutableDataPartStoragePtr IMergeTreeDataPart::makeCloneOnDisk(
     const String & directory_name,
     const ReadSettings & read_settings,
     const WriteSettings & write_settings,
-    const std::function<void()> & cancellation_hook) const
+    const std::function<void()> & cancellation_hook,
+    const std::function<bool()> & may_remove_after_failure) const
 {
     if (disk->getName() == getDataPartStorage().getDiskName())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Can not clone data part {} to same disk {}", name, getDataPartStorage().getDiskName());
@@ -3833,7 +3873,7 @@ MutableDataPartStoragePtr IMergeTreeDataPart::makeCloneOnDisk(
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Can not clone data part {} to empty directory.", name);
 
     String path_to_clone = pathToGenericString(fs::path(storage.relative_data_path) / directory_name / "");
-    return getDataPartStorage().clonePart(path_to_clone, getDataPartStorage().getPartDirectory(), disk, read_settings, write_settings, storage.log.load(), cancellation_hook);
+    return getDataPartStorage().clonePart(path_to_clone, getDataPartStorage().getPartDirectory(), disk, read_settings, write_settings, storage.log.load(), cancellation_hook, may_remove_after_failure);
 }
 
 IndexSize IMergeTreeDataPart::getIndexSizeFromFile() const

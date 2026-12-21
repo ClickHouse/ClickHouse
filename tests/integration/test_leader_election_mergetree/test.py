@@ -15,6 +15,7 @@ node1 = cluster.add_instance(
     "node1",
     main_configs=[
         "configs/config.d/storage_conf.xml",
+        "configs/config.d/storage_policy_volume_priorities.xml",
     ],
     with_minio=True,
     with_zookeeper=True,
@@ -24,6 +25,7 @@ node2 = cluster.add_instance(
     "node2",
     main_configs=[
         "configs/config.d/storage_conf.xml",
+        "configs/config.d/storage_policy_volume_priorities.xml",
     ],
     with_minio=True,
     with_zookeeper=True,
@@ -777,6 +779,39 @@ def test_leader_drop_table_keeps_shared_data(started_cluster):
                 pass
 
 
+SHARED_UUID_MOVED_PARTS_REFRESH = "12345678-abcd-abcd-abcd-12345678ab51"
+SHARED_UUID_MOVED_PARTS_TAKEOVER = "12345678-abcd-abcd-abcd-12345678ab52"
+
+MOVED_PARTS_COLUMNS = "(x UInt64) ENGINE = MergeTree PARTITION BY x % 2 ORDER BY x"
+
+# The leader must really delete the source copy during the test — that is the situation both
+# tests below are about — so it cleans up outdated parts as soon as they appear.
+MOVED_PARTS_SETTINGS = (
+    f"{TABLE_SETTINGS},"
+    " old_parts_lifetime = 0,"
+    " merge_tree_clear_old_parts_interval_seconds = 1,"
+    " cleanup_delay_period = 1, cleanup_delay_period_random_add = 0"
+)
+
+
+def _partition_disks(node, table, partition):
+    """The disks the node currently has parts of `partition` on, active and outdated alike."""
+    return sorted(
+        node.query(
+            f"SELECT DISTINCT disk_name FROM system.parts WHERE database = currentDatabase()"
+            f" AND table = '{table}' AND partition = '{partition}'"
+        ).split()
+    )
+
+
+def _active_partition_disk(node, table, partition):
+    """The disk the node believes the active part of `partition` is on, or '' if it has none."""
+    return node.query(
+        f"SELECT DISTINCT disk_name FROM system.parts WHERE database = currentDatabase()"
+        f" AND table = '{table}' AND active AND partition = '{partition}'"
+    ).strip()
+
+
 def _wait_until(predicate, timeout=90):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -784,6 +819,244 @@ def _wait_until(predicate, timeout=90):
             return True
         time.sleep(1)
     return False
+
+
+def _move_partition_and_wait_for_cleanup(leader, table, partition, disk):
+    """Move `partition` to `disk` on the leader and wait until the source copy is really gone."""
+    leader.query(f"ALTER TABLE {table} MOVE PARTITION {partition} TO DISK '{disk}'")
+    assert _active_partition_disk(leader, table, partition) == disk, (
+        f"MOVE PARTITION did not put partition {partition} on disk {disk}"
+    )
+    assert _wait_until(
+        lambda: _partition_disks(leader, table, partition) == [disk]
+    ), (
+        "The leader did not clean up the source copy of the moved partition, so the scenario "
+        f"under test was not reached (partition {partition} is still on "
+        f"{_partition_disks(leader, table, partition)})"
+    )
+
+
+def test_moved_parts_followed_by_follower_refresh(started_cluster):
+    """
+    Regression for the disk-blind refresh path. `MOVE PARTITION TO DISK` / `MOVE PARTITION TO
+    VOLUME` and `TTL`-driven moves keep the part directory name and change only the disk the part
+    lives on, and the refresh scan used to key its listing of the shared storage by the bare
+    directory name. A moved part was therefore neither "vanished" (the directory name is still in
+    the listing, on the other disk) nor "newly appeared" (`data_parts_by_info` already holds that
+    part info), so a follower kept an active part pointing at the copy the leader had already
+    deleted from the old disk: reads of that partition go to a path that no longer exists, and the
+    dangling part is carried into this replica's own leadership after a failover.
+
+    `leader_election` accepts multi-volume policies as long as every disk is a shared
+    `plain_rewritable` S3 disk, which is exactly what this module's `s3` policy is (volume `main`
+    is disk `s3`, volume `move` is disk `s3_move`), so this is a supported configuration rather
+    than one the setting rejects.
+
+    Here the move is observed through the follower's periodic refresh; the takeover scan is
+    covered by `test_moved_parts_followed_on_takeover`.
+    """
+    ensure_node_up(node1)
+    ensure_node_up(node2)
+    table = "test_moved_parts_refresh"
+
+    try:
+        node1.query(
+            f"""
+            CREATE TABLE {table} UUID '{SHARED_UUID_MOVED_PARTS_REFRESH}' {MOVED_PARTS_COLUMNS}
+            SETTINGS {MOVED_PARTS_SETTINGS}
+            """
+        )
+        wait_for_leader([node1], table_name=table)
+        node1.query(f"INSERT INTO {table} VALUES (1), (3)")
+        node1.query(f"INSERT INTO {table} VALUES (2), (4)")
+
+        node2.query(
+            f"""
+            ATTACH TABLE {table} UUID '{SHARED_UUID_MOVED_PARTS_REFRESH}' {MOVED_PARTS_COLUMNS}
+            SETTINGS {MOVED_PARTS_SETTINGS}
+            """
+        )
+        leader, followers = wait_for_leader([node1, node2], table_name=table)
+        assert leader == node1, "node1 must stay the leader for this scenario"
+        follower = followers[0]
+
+        # The follower needs one periodic refresh to pick up the parts: its snapshot of the
+        # `plain_rewritable` path map predates the table.
+        assert _wait_until(
+            lambda: follower.query(f"SELECT x FROM {table} WHERE x > 0 ORDER BY x").split()
+            == ["1", "2", "3", "4"]
+        ), "The follower did not load the parts written by the leader"
+        assert _active_partition_disk(follower, table, "1") == "s3", (
+            "Precondition: the follower must start out holding the partition on the source disk"
+        )
+
+        # The count of all the rows of the table, with the rows of the probes of `is_leader`
+        # (`x = 0`): only a count without a filter is answered from the metadata of the parts,
+        # so it is the one that does not read the files that are gone from `s3` after the move.
+        # Nothing is inserted from here to the failover, and the follower has every part.
+        rows_in_table = node1.query(f"SELECT count() FROM {table}")
+        assert _wait_until(
+            lambda: follower.query(f"SELECT count() FROM {table}") == rows_in_table
+        ), "The follower did not load all the parts written by the leader"
+
+        # The first refresh of the follower that replaces the part by its copy fails. The part
+        # must stay in place then, and the next refresh replaces it.
+        follower.query("SYSTEM ENABLE FAILPOINT merge_tree_refresh_parts_commit_throw_once")
+
+        _move_partition_and_wait_for_cleanup(node1, table, "1", "s3_move")
+
+        def follower_follows_the_move():
+            # The rows of the moved part are in the table all the time, so the follower must
+            # never answer without them: it keeps the part until the copy on the new disk is
+            # loaded, and replaces the part by the copy at once.
+            assert follower.query(f"SELECT count() FROM {table}") == rows_in_table, (
+                "The follower answers without the rows of the part that the leader moved"
+            )
+            return _active_partition_disk(follower, table, "1") == "s3_move"
+
+        # The whole point: the follower must follow the part to its new disk. Before the fix it
+        # kept pointing at the deleted copy on `s3` indefinitely.
+        assert _wait_until(follower_follows_the_move), (
+            "The follower did not follow the moved partition to its new disk, it still reports "
+            f"{_active_partition_disk(follower, table, '1')!r}"
+        )
+        assert follower.query(f"SELECT x FROM {table} WHERE x > 0 ORDER BY x").split() == [
+            "1", "2", "3", "4",
+        ], "The follower cannot read the partition the leader moved to another disk"
+        # The follower refreshes its listings of the two disks separately. Whichever of them shows
+        # the move first, the follower does not forget the part before its copy is loaded.
+
+        # And the moved partition must survive the failover that the stale disk pointer used to
+        # break: the new leader reads and serves it from the disk it is actually on.
+        node1.stop_clickhouse(kill=True)
+        wait_for_leader([follower], table_name=table)
+        assert follower.query(f"SELECT x FROM {table} WHERE x > 0 ORDER BY x").split() == [
+            "1", "2", "3", "4",
+        ], "The new leader lost the partition the previous leader had moved"
+        assert _active_partition_disk(follower, table, "1") == "s3_move"
+
+        # A full reload from the shared storage must agree — in particular, nothing removed the
+        # moved part from the storage while reconciling the two disks.
+        follower.query(f"DETACH TABLE {table}")
+        follower.query(f"ATTACH TABLE {table}")
+        wait_for_leader([follower], table_name=table)
+        assert follower.query(f"SELECT x FROM {table} WHERE x > 0 ORDER BY x").split() == [
+            "1", "2", "3", "4",
+        ], "The moved partition is not on the shared storage any more"
+        assert _active_partition_disk(follower, table, "1") == "s3_move"
+    finally:
+        for node in (node1, node2):
+            try:
+                ensure_node_up(node)
+            except Exception:
+                pass
+            try:
+                node.query("SYSTEM DISABLE FAILPOINT merge_tree_refresh_parts_commit_throw_once")
+            except Exception:
+                pass
+            try:
+                node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+            except Exception:
+                pass
+
+
+def test_moved_parts_followed_on_takeover(started_cluster):
+    """
+    The same disk-blind refresh defect as `test_moved_parts_followed_by_follower_refresh`, but
+    reconciled by the leadership takeover scan instead of the periodic follower refresh. This is
+    both the dangerous case and the deterministic one: the replica with the stale disk pointer
+    becomes the writer, and the scan is forced by the leadership change rather than by a timer.
+
+    The takeover scan is also the path that must not "fix" the move by deleting data. It replays
+    the cleanup the read-only follower loaders skip, and a copy whose part info is already in
+    memory is reported as a duplicate — which the takeover scan removes from the shared storage.
+    The scan does not take the moved copy for such a duplicate: the part in memory is not listed
+    on its disk anymore, so the copy replaces it. The `DETACH` / `ATTACH` at the end (a full
+    reload from the shared storage) is the assertion that the only remaining copy of the
+    partition is still there.
+
+    The follower's periodic refresh is frozen with `merge_tree_refresh_parts_skip` once it has
+    loaded the parts, so it provably keeps its pre-move view while the leader performs the move.
+    The takeover scan calls `loadNewlyAppearedParts` directly and is not affected by it.
+    """
+    ensure_node_up(node1)
+    ensure_node_up(node2)
+    failpoint = "merge_tree_refresh_parts_skip"
+    table = "test_moved_parts_takeover"
+
+    try:
+        node1.query(
+            f"""
+            CREATE TABLE {table} UUID '{SHARED_UUID_MOVED_PARTS_TAKEOVER}' {MOVED_PARTS_COLUMNS}
+            SETTINGS {MOVED_PARTS_SETTINGS}
+            """
+        )
+        wait_for_leader([node1], table_name=table)
+        node1.query(f"INSERT INTO {table} VALUES (1), (3)")
+        node1.query(f"INSERT INTO {table} VALUES (2), (4)")
+
+        node2.query(
+            f"""
+            ATTACH TABLE {table} UUID '{SHARED_UUID_MOVED_PARTS_TAKEOVER}' {MOVED_PARTS_COLUMNS}
+            SETTINGS {MOVED_PARTS_SETTINGS}
+            """
+        )
+        leader, followers = wait_for_leader([node1, node2], table_name=table)
+        assert leader == node1, "node1 must stay the leader for this scenario"
+        follower = followers[0]
+
+        assert _wait_until(
+            lambda: follower.query(f"SELECT x FROM {table} WHERE x > 0 ORDER BY x").split()
+            == ["1", "2", "3", "4"]
+        ), "The follower did not load the parts written by the leader"
+
+        follower.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+        assert _active_partition_disk(follower, table, "1") == "s3"
+
+        _move_partition_and_wait_for_cleanup(node1, table, "1", "s3_move")
+
+        # Precondition: the move is invisible to the follower, whose refresh is frozen.
+        assert _active_partition_disk(follower, table, "1") == "s3", (
+            "The follower refreshed although its periodic refresh is disabled"
+        )
+
+        node1.stop_clickhouse(kill=True)
+        wait_for_leader([follower], table_name=table)
+        follower.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+
+        assert _active_partition_disk(follower, table, "1") == "s3_move", (
+            "The takeover scan did not follow the moved partition to its new disk, the new leader "
+            f"still reports {_active_partition_disk(follower, table, '1')!r}"
+        )
+        rows = follower.query(f"SELECT x FROM {table} WHERE x > 0 ORDER BY x").split()
+        assert rows == ["1", "2", "3", "4"], (
+            f"The new leader cannot read the partition the previous leader moved, got: {rows}"
+        )
+
+        # The takeover scan must not have removed the moved copy from the shared storage as a
+        # duplicate of the stale part it was replacing: reload everything and look again.
+        follower.query(f"DETACH TABLE {table}")
+        follower.query(f"ATTACH TABLE {table}")
+        wait_for_leader([follower], table_name=table)
+        rows = follower.query(f"SELECT x FROM {table} WHERE x > 0 ORDER BY x").split()
+        assert rows == ["1", "2", "3", "4"], (
+            f"The takeover scan deleted the moved partition from the shared storage, got: {rows}"
+        )
+        assert _active_partition_disk(follower, table, "1") == "s3_move"
+    finally:
+        for node in (node1, node2):
+            try:
+                ensure_node_up(node)
+            except Exception:
+                pass
+            try:
+                node.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+            except Exception:
+                pass
+            try:
+                node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+            except Exception:
+                pass
 
 
 SHARED_UUID_VANISHED_PATCH_PARTS = "12345678-abcd-abcd-abcd-12345678ab54"
@@ -1401,3 +1674,140 @@ def test_mutations_run_on_leader_and_continue_after_failover(started_cluster):
                 pass
 
 
+SHARED_UUID_VOLUME_PRIORITIES = "12345678-abcd-abcd-abcd-12345678ab72"
+
+VOLUME_PRIORITIES_CONFIG_PATH = (
+    "/etc/clickhouse-server/config.d/storage_policy_volume_priorities.xml"
+)
+
+
+def volume_priorities_config(main_priority, move_priority):
+    """The policy of `configs/config.d/storage_policy_volume_priorities.xml` with the given priorities."""
+    return f"""<clickhouse>
+    <storage_configuration>
+        <policies>
+            <s3_volume_priorities>
+                <volumes>
+                    <main>
+                        <disk>s3</disk>
+                        <volume_priority>{main_priority}</volume_priority>
+                    </main>
+                    <move>
+                        <disk>s3_move</disk>
+                        <volume_priority>{move_priority}</volume_priority>
+                    </move>
+                </volumes>
+            </s3_volume_priorities>
+        </policies>
+    </storage_configuration>
+</clickhouse>
+"""
+
+
+def test_lease_stays_on_its_disk_when_volume_priorities_change(started_cluster):
+    """
+    The lease of a table is kept on one disk of its storage policy, and it used to be the first
+    disk of the policy. The order of the disks in a policy follows the priorities of the volumes,
+    a configuration reload may change them, and a table that is attached keeps the policy it was
+    attached with, while a table that is attached later takes the new one. So after a rolling
+    change of the priorities, a node that had attached the table again kept a second lease on the
+    other disk, and both nodes accepted writes.
+
+    The deduplication log is one for the table too, and it was on the first disk of the policy
+    as well: the node that took over with the other order of the disks started an empty log and
+    inserted a block that the previous leader had inserted already.
+    """
+    ensure_node_up(node1)
+    ensure_node_up(node2)
+    table = "test_lease_volume_priorities"
+    uuid = SHARED_UUID_VOLUME_PRIORITIES
+    definition = f"""
+        {table} UUID '{uuid}' (x UInt64)
+        ENGINE = MergeTree ORDER BY x
+        SETTINGS storage_policy = 's3_volume_priorities', leader_election = true,
+            leader_election_heartbeat_interval = 1, leader_election_session_timeout = 5,
+            non_replicated_deduplication_window = 100
+        """
+
+    def volumes_in_policy_order(node):
+        return node.query(
+            "SELECT volume_name FROM system.storage_policies"
+            " WHERE policy_name = 's3_volume_priorities' ORDER BY volume_priority"
+        ).split()
+
+    def lease_objects(disk_prefix):
+        """The lease of the table and the reader objects next to it under the prefix of a disk."""
+        return [
+            obj.object_name
+            for obj in cluster.minio_client.list_objects(
+                cluster.minio_bucket, disk_prefix, recursive=True
+            )
+            if f"/{uuid}/leader_election" in obj.object_name
+        ]
+
+    def rows(node):
+        return node.query(f"SELECT x FROM {table} WHERE x > 0 ORDER BY x").split()
+
+    try:
+        node1.query(f"CREATE TABLE {definition}")
+        wait_for_leader([node1], table_name=table)
+        node1.query(f"INSERT INTO {table} VALUES (1)")
+        node2.query(f"ATTACH TABLE {definition}")
+        leader, _ = wait_for_leader([node1, node2], table_name=table)
+        assert leader == node1
+
+        # The rolling change: the same new configuration on both nodes.
+        for node in (node1, node2):
+            assert volumes_in_policy_order(node) == ["main", "move"]
+            node.replace_config(
+                VOLUME_PRIORITIES_CONFIG_PATH,
+                volume_priorities_config(main_priority=2, move_priority=1),
+            )
+            node.query("SYSTEM RELOAD CONFIG")
+            assert volumes_in_policy_order(node) == ["move", "main"]
+
+        # The table of `node1` keeps the policy it was attached with, and `node2` takes the new one.
+        node2.query(f"DETACH TABLE {table} SYNC")
+        node2.query(f"ATTACH TABLE {table}")
+
+        # A node registers as a reader next to the lease while it attaches the table, so the
+        # objects tell where `node2` keeps the lease now: on the same disk as `node1`.
+        assert lease_objects("data_move/") == []
+        assert any(
+            name.endswith(f"/{uuid}/leader_election") for name in lease_objects("data/")
+        )
+        leader, _ = wait_for_leader([node1, node2], table_name=table)
+        assert leader == node1
+        node1.query(f"INSERT INTO {table} VALUES (2)")
+
+        # `node2` takes over the same lease, and it finds the deduplication log of `node1`.
+        node1.query(f"DETACH TABLE {table} SYNC")
+        wait_for_leader([node2], table_name=table)
+        node2.query(f"INSERT INTO {table} VALUES (1)")
+        assert rows(node2) == ["1", "2"]
+
+        # `node1` takes the new policy now as well, and it joins as a follower of that lease.
+        node1.query(f"ATTACH TABLE {table}")
+        leader, _ = wait_for_leader([node1, node2], table_name=table)
+        assert leader == node2
+        assert lease_objects("data_move/") == []
+    finally:
+        for node in (node1, node2):
+            try:
+                ensure_node_up(node)
+                node.replace_config(
+                    VOLUME_PRIORITIES_CONFIG_PATH,
+                    volume_priorities_config(main_priority=1, move_priority=2),
+                )
+                node.query("SYSTEM RELOAD CONFIG")
+            except Exception:
+                pass
+            # A table that the failed test left detached is attached again at the next start of the server.
+            try:
+                node.query(f"ATTACH TABLE {table}")
+            except Exception:
+                pass
+            try:
+                node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+            except Exception:
+                pass

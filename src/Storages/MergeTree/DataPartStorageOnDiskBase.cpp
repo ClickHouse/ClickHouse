@@ -738,7 +738,8 @@ MutableDataPartStoragePtr DataPartStorageOnDiskBase::clonePart(
     const ReadSettings & read_settings,
     const WriteSettings & write_settings,
     LoggerPtr log,
-    const std::function<void()> & cancellation_hook) const
+    const std::function<void()> & cancellation_hook,
+    const std::function<bool()> & may_remove_after_failure) const
 {
     String path_to_clone = pathToGenericString(fs::path(to) / dir_path / "");
     auto src_disk = volume->getDisk();
@@ -760,7 +761,22 @@ MutableDataPartStoragePtr DataPartStorageOnDiskBase::clonePart(
         /// It's safe to remove it recursively (even with zero-copy-replication)
         /// because we've just did full copy through copyDirectoryContent
         LOG_WARNING(log, "Removing directory {} after failed attempt to move a data part", path_to_clone);
-        dst_disk->removeRecursive(path_to_clone);
+        if (!may_remove_after_failure)
+        {
+            dst_disk->removeRecursive(path_to_clone);
+            throw;
+        }
+
+        /// On a storage shared with other servers the removal may be refused, and it must not replace the error
+        /// of the copy: the directory is left then.
+        try
+        {
+            removeDirectoryOfFailedCopy(dst_disk, path_to_clone, /*keep_all_shared_data=*/ false, may_remove_after_failure);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("Cannot remove directory {} after failed attempt to move a data part", path_to_clone));
+        }
         throw;
     }
 
