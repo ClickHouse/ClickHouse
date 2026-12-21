@@ -118,6 +118,27 @@ import { BetaBadge } from "/snippets/ru/components/BetaBadge/BetaBadge.jsx";
 Используйте эту настройку вместе с явно заданной настройкой `max_insert_threads`: оптимизация ограничивает число потоков чтения для `SELECT` значением
 `max_insert_threads`, что влияет на количество блоков, формируемых `SELECT`.
 
+## optimize_trivial_min_max_query {#optimize_trivial_min_max_query}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Новая настройка для вычисления `min`, `max` и `count` по таблицам Iceberg на основе статистики из файлов манифеста."}]}]} />
+
+Включает или отключает выполнение запросов вида `SELECT min(c), max(c), count(), count(c) FROM table` (без `WHERE`, `PREWHERE` и `GROUP BY`) на основе метаданных таблицы, без чтения данных.
+
+В настоящее время поддерживается для таблиц Iceberg: используются границы столбцов и количество значений NULL, сохранённые в файлах манифеста. Оптимизация применяется, только если в снимке нет файлов удалений и каждый файл данных содержит статистику по запрошенным столбцам: количество значений NULL для `count(c)`, а для `min(c)` и `max(c)` — ещё и границы. `min` и `max` поддерживаются только для типов Iceberg `int`, `long`, `date`, `time`, `timestamp`, `timestamptz`, `timestamp_ns` и `timestamptz_ns`. Для других типов границы в манифестах неточны: границы `string` и `binary` могут быть усечёнными, границы `decimal` — округлёнными, а границы `float` и `double` не учитывают `NaN`.
+
+Оптимизация предполагает, что пишущая сторона сохранила для таблицы точные границы, то есть точные минимум и максимум каждого столбца в каждом файле данных. Спецификация Iceberg допускает менее строгие границы: если пишущая сторона сохраняет нижнюю границу ниже фактического минимума или верхнюю границу выше фактического максимума, `min` и `max` возвращают границу, а не фактическое значение. Для таблиц, записанных такими пишущими сторонами, отключите эту настройку.
+
+Возможные значения:
+
+* 0 — Оптимизация отключена.
+* 1 — Оптимизация включена.
+
+См. также:
+
+* [optimize&#95;trivial&#95;count&#95;query](/ru/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_query)
+
 ## optimize_trivial_view_pushdown_to_distributed {#optimize_trivial_view_pushdown_to_distributed}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

@@ -8,12 +8,10 @@
 #include <google/cloud/storage/options.h>
 #include <google/cloud/storage/retry_policy.h>
 
-#include <Poco/Net/HTTPRequestHandler.h>
-#include <Poco/Net/HTTPRequestHandlerFactory.h>
+#include <poco_rest_options.h>
+
 #include <Server/tests/TestHTTPServer.h>
 #include <Poco/Net/HTTPServerParams.h>
-#include <Poco/Net/HTTPServerRequest.h>
-#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/Net/ServerSocket.h>
 
 #include <fmt/format.h>
@@ -56,23 +54,22 @@ private:
     std::vector<std::string> targets;
 };
 
-class CapturingHandler : public Poco::Net::HTTPRequestHandler
+class CapturingHandler : public DB::HTTPRequestHandler
 {
 public:
     explicit CapturingHandler(TargetRecorder & recorder_) : recorder(recorder_) { }
 
-    void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
+    void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
     {
         recorder.add(request.getURI());
 
         if (request.getMethod() == Poco::Net::HTTPRequest::HTTP_DELETE)
         {
             response.setStatus(Poco::Net::HTTPResponse::HTTP_NO_CONTENT);
-            /// A `204` need not carry `Content-Length` (RFC 9110, section 8.6); Poco's server omits it
-            /// unless it is set, and still keeps the connection open.
+            /// A `204` need not carry `Content-Length` (RFC 9110, section 8.6), and the connection stays open after it.
             if (!recorder.omit_content_length_of_no_content)
                 response.setContentLength(0);
-            response.send();
+            DB::sendResponseWithoutBody(response);
             return;
         }
 
@@ -88,21 +85,21 @@ public:
         response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
         response.setContentType(media ? "application/octet-stream" : "application/json");
         response.setContentLength(static_cast<std::streamsize>(body.size()));
-        response.send() << body;
+        DB::sendResponse(response, body);
     }
 
 private:
     TargetRecorder & recorder;
 };
 
-class CapturingHandlerFactory : public Poco::Net::HTTPRequestHandlerFactory
+class CapturingHandlerFactory : public DB::HTTPRequestHandlerFactory
 {
 public:
     explicit CapturingHandlerFactory(TargetRecorder & recorder_) : recorder(recorder_) { }
 
-    Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
+    std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
     {
-        return new CapturingHandler(recorder);
+        return std::make_unique<CapturingHandler>(recorder);
     }
 
 private:
@@ -130,7 +127,7 @@ TEST(GCSObjectNameEncoding, KeepsSlashesInObjectNamesEncoded)
     TargetRecorder recorder;
 
     Poco::Net::ServerSocket server_socket(Poco::Net::SocketAddress("127.0.0.1", 0));
-    DB::TestHTTPServer server(new CapturingHandlerFactory(recorder), server_socket, new Poco::Net::HTTPServerParams);
+    DB::TestHTTPServer server(std::make_shared<CapturingHandlerFactory>(recorder), server_socket, new Poco::Net::HTTPServerParams);
     server.start();
 
     gc::Options options;
@@ -172,6 +169,8 @@ TEST(GCSObjectNameEncoding, KeepsSlashesInObjectNamesEncoded)
         EXPECT_EQ(pathOf(targets.front()), expected_path);
     }
 
+    /// The server waits for the connections that the client keeps, until their keep-alive timeout.
+    ClickHouse::dropPocoRestIdleSessions();
     server.stop();
 }
 
@@ -185,7 +184,7 @@ TEST(GCSObjectNameEncoding, ReusesConnectionAfterNoContentWithoutContentLength)
     recorder.omit_content_length_of_no_content = true;
 
     Poco::Net::ServerSocket server_socket(Poco::Net::SocketAddress("127.0.0.1", 0));
-    DB::TestHTTPServer server(new CapturingHandlerFactory(recorder), server_socket, new Poco::Net::HTTPServerParams);
+    DB::TestHTTPServer server(std::make_shared<CapturingHandlerFactory>(recorder), server_socket, new Poco::Net::HTTPServerParams);
     server.start();
 
     gc::Options options;
@@ -203,6 +202,8 @@ TEST(GCSObjectNameEncoding, ReusesConnectionAfterNoContentWithoutContentLength)
     EXPECT_EQ(recorder.take().size(), 2u);
     EXPECT_EQ(server.totalConnections(), 1);
 
+    /// The server waits for the connections that the client keeps, until their keep-alive timeout.
+    ClickHouse::dropPocoRestIdleSessions();
     server.stop();
 }
 

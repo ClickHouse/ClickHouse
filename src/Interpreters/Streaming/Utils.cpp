@@ -50,7 +50,7 @@ ActionsDAG buildWatermarkActionsDAG(
         execution_context,
         std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{}),
         SelectQueryOptions{});
-    collectSourceColumns(expression, planner_context, /*keep_alias_columns=*/false);
+    collectSetsAndSourceColumns(expression, planner_context, /*keep_alias_columns=*/false);
 
     auto [dag, _] = buildActionsDAGFromExpressionNode(expression, header.getColumnsWithTypeAndName(), planner_context, {});
     dag.removeUnusedActions();

@@ -51,6 +51,7 @@ class CompiledAggregateFunctionsHolder;
 struct MemoryTrackerSwitcher;
 class NativeWriter;
 struct OutputBlockColumns;
+struct ReplicatedRowsGroups;
 class PartitionedRecordBuffer;
 
 struct GroupingSetsParams
@@ -115,7 +116,7 @@ public:
     using AggregateFunctionContainer = PaddedPODArray<AggregateDataPtr>;
     using AggregateColumns = std::vector<ColumnRawPtrs>;
     using AggregateColumnsData = std::vector<AggregateFunctionContainer *>;
-    using AggregateColumnsConstData = std::vector<const AggregateFunctionContainer *>;
+    using AggregateColumnsConstData = std::vector<PaddedSpan<const AggregateDataPtr>>;
     using AggregateFunctionsPlainPtrs = std::vector<const IAggregateFunction *>;
 
     /// Result of aggregation: columns with metadata, without Block overhead.
@@ -175,9 +176,9 @@ public:
         UInt64 adaptive_aggregator_freeze_threshold = 0;
         UInt64 adaptive_aggregator_freeze_threshold_bytes = 0;
         bool adaptive_aggregator_disable_thaw = false;
-        /// Whether a frozen producer combines the misses of a key into one record, of their best row, when
-        /// every aggregate selects one row by the same ordering column (see `AdaptiveRowSelection`).
-        bool adaptive_aggregator_combine_arg_min_max = false;
+        /// Whether a frozen producer combines the misses of a key into one record when every aggregate
+        /// depends on only some rows of its group (see `AdaptiveRowSelection`).
+        bool adaptive_aggregator_combine_rows = false;
 
         bool use_aggregation_memory_tracker = true;
 
@@ -268,8 +269,6 @@ public:
         /// has one (see `Aggregator::mergesByCellIndex`), instead of scanning every cell of every table for
         /// each partition.
         bool enable_parallel_single_level_merge_by_index = true;
-
-        bool serialize_string_with_zero_byte = false;
 
         struct TopKParams
         {
@@ -409,7 +408,6 @@ public:
             float min_hit_rate_to_use_consecutive_keys_optimization_,
             const StatsCollectingParams & stats_collecting_params_,
             bool enable_producing_buckets_out_of_order_in_aggregation_,
-            bool serialize_string_with_zero_byte_,
             bool enable_parallel_single_level_merge_,
             bool enable_parallel_single_level_merge_by_index_,
             bool enable_packed_string_keys_,
@@ -418,7 +416,7 @@ public:
             UInt64 adaptive_aggregator_freeze_threshold_,
             UInt64 adaptive_aggregator_freeze_threshold_bytes_,
             bool adaptive_aggregator_disable_thaw_,
-            bool adaptive_aggregator_combine_arg_min_max_,
+            bool adaptive_aggregator_combine_rows_,
             bool use_aggregation_memory_tracker_);
 
         /// Only parameters that matter during merge.
@@ -429,7 +427,6 @@ public:
             size_t max_threads_,
             size_t max_block_size_,
             float min_hit_rate_to_use_consecutive_keys_optimization_,
-            bool serialize_string_with_zero_byte_,
             bool enable_packed_string_keys_,
             bool enable_fixed_and_packed_string_keys_);
 
@@ -639,6 +636,8 @@ public:
         bool can_optimize_equal_keys_ranges = true;
         /// The only argument is a `LowCardinality` column whose used values are added once (aggregation without keys).
         bool has_low_cardinality_argument = false;
+        /// The only argument is a `ColumnReplicated` whose used values are added once (aggregation without keys).
+        bool has_replicated_argument = false;
         /// The arguments are copies of constants with this many rows, added repeatedly to cover the rows (aggregation without keys); 0 otherwise.
         size_t constant_argument_rows = 0;
     };
@@ -849,9 +848,13 @@ private:
     /// The record layout of the staged aggregate arguments; set when the adaptive aggregation is engaged and the
     /// query has aggregate functions.
     std::unique_ptr<const AdaptiveArgumentLayout> adaptive_argument_layout;
-    /// Set with the layout when every aggregate selects one row of its group by one ordering column, so the
-    /// misses of a key combine into one record (see `AdaptiveRowSelection`).
+    /// Set with the layout when every aggregate depends on only some rows of its group, so the misses of a
+    /// key combine into one record (see `AdaptiveRowSelection`).
     std::unique_ptr<const AdaptiveRowSelection> adaptive_row_selection;
+    /// Whether every aggregate takes any one row of its group, as `any` does (see
+    /// `AggregateFunctionRowSelection::Kind::AnyRow`). The drain then applies only the record that creates
+    /// a key (see `drainAdaptivePartition`).
+    bool adaptive_aggregates_take_any_row = false;
     /// The sum of `key_sizes`, from which the staged records take the stored width of a packed key (see
     /// `stagedFixedKeyBytes`).
     size_t adaptive_packed_key_bytes = 0;
@@ -1058,6 +1061,34 @@ private:
         AggregateDataPtr overflow_row,
         AdaptiveDistinctKeyCounter * distinct_key_counter) const;
 
+    /// Aggregates the rows of a block whose key columns are replicated with common indexes (see `groupRowsOfReplicatedColumns`):
+    /// `key_columns` hold the keys of the groups of rows, one row per group, and every key is looked up once for its group.
+    /// The aggregate functions get the rows of the block as usual, with the states of their groups.
+    /// Only for a method that `looksKeysUpByGroups`, and while the table takes new keys.
+    void executeImplByGroups(
+        AggregatedDataVariants & result,
+        const ReplicatedRowsGroups & groups,
+        ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions,
+        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
+
+    template <typename Method>
+    void executeImplByGroups(
+        Method & method,
+        Arena * aggregates_pool,
+        const ReplicatedRowsGroups & groups,
+        ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions,
+        AdaptiveDistinctKeyCounter * distinct_key_counter) const;
+
+    /// Whether the method of the variant looks a key up once for the rows of a block that share it (see
+    /// `AggregationMethodOfKeyGroups`).
+    [[nodiscard]] static bool looksKeysUpByGroups(AggregatedDataVariants::Type type);
+
+    /// The kernels of the groups of rows are not compiled for the other methods. If one of them gets the groups, it
+    /// throws, out of line.
+    [[noreturn]] static void throwMethodTakesNoKeyGroups();
+
     /// The learning consume path of the adaptive aggregation, taken for a block that can push
     /// the table past the freeze threshold: aggregates like `executeImpl`, but in slices, and
     /// stops at the first row where the table stands at or past the threshold (the slicing
@@ -1255,6 +1286,29 @@ private:
         bool all_keys_are_const,
         MemoryTracker * local_memory_tracker) const;
 
+    /// The frozen path of a lone `count` for a block whose key columns are replicated with common indexes
+    /// (see `groupRowsOfReplicatedColumns`): `key_columns` hold the keys of the groups of rows, one row per
+    /// group. Every key is looked up once: a key of the local table gets the rows of its group, and any
+    /// other key stages one record that counts them.
+    void executeFrozenCountOfGroups(
+        const Columns & columns,
+        const ReplicatedRowsGroups & groups,
+        AggregatedDataVariants & result,
+        ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions,
+        AdaptiveAggregationProducer & adaptive) const;
+
+    /// `rows_in_group` are the rows of the block in every group.
+    template <typename LocalMethod, typename SharedMethod>
+    void executeFrozenCountOfGroupsImpl(
+        LocalMethod & local_method,
+        std::type_identity<SharedMethod>,
+        const Columns & columns,
+        ColumnRawPtrs & key_columns,
+        AggregateFunctionInstruction * aggregate_instructions,
+        AdaptiveAggregationProducer & adaptive,
+        const PaddedPODArray<UInt32> & rows_in_group) const;
+
     /// Stages a frozen block without the frozen kernel when every row misses: the probe is bypassed and the
     /// tails are closed. Only for a key-only aggregation or a lone `count` by a fixed-width key without a
     /// slot for the `NULL` key, whose rows then do nothing but stage. The block gets the records of an
@@ -1339,8 +1393,8 @@ private:
     /// `collectCombinedMisses`. With `record_places` it stores the place of every row in `places_data`, null
     /// for a miss. A NULL key goes to its slot (`emplace_null_key`) without a lookup and needs a place, so
     /// without `record_places` the block has no such rows. Under a row selection (`adaptive_row_selection`) a
-    /// miss of the key of its partition's tail combines into the tail, whose record keeps the best of their
-    /// rows (see `AdaptiveMissCombiner`); otherwise every miss is a record.
+    /// miss of the key of its partition's tail combines into the tail by the rules of the selection (see
+    /// `AdaptiveRowSelection`); otherwise every miss is a record.
     template <bool record_places, typename RecordKey, typename LocalMethod, typename State, typename EmplaceNullKey, typename StageMisses>
     AdaptiveLocalProbes collectArgumentMisses(
         LocalMethod & local_method,
@@ -1359,11 +1413,13 @@ private:
     /// a multiplicity (an aggregation by a lone `count`), no payload (no aggregates), or the row's aggregate
     /// arguments laid out by `adaptive_argument_layout`, read from the argument columns of the block's
     /// `aggregate_instructions`, with the multiplicity of the combined rows when the layout has one (see
-    /// `AdaptiveRowSelection`). The records of byte-staged keys also carry a hash and lengths; those of
-    /// fixed-width keys recover the hash from the key when drained. The tails of the producer's partitions
-    /// learn where the records went while they are open, and their gate watches the batch while they are
-    /// closed (see `AdaptivePartitionTails::startBatch`). Returns what it staged for the accounting of the
-    /// batch (see `accountStagedBatch`).
+    /// `AdaptiveRowSelection`). A record of several ordering groups reads each field at the row of its slot,
+    /// and a diverged record carries the slot fields (see `AdaptiveArgumentLayout`). The records of
+    /// byte-staged keys also carry a hash and lengths; those of fixed-width keys recover the hash from the
+    /// key when drained. The tails of the producer's partitions learn where the records went while they are
+    /// open, and their gate watches the batch while they are closed (see
+    /// `AdaptivePartitionTails::startBatch`). Returns what it staged for the accounting of the batch (see
+    /// `accountStagedBatch`).
     template <typename Method, typename State>
     AdaptiveStagedBytes appendDelayedRecords(
         const AggregateFunctionInstruction * aggregate_instructions,
@@ -1406,7 +1462,9 @@ private:
     /// pointing into the records, which are freed only after the table is converted or written, unless `copy_keys`:
     /// records read back from a spill go before, so their new keys are copied into `arena` too. The rows
     /// that an argument record stands for beyond its own go to the `count` states here (see
-    /// `AdaptiveArgumentLayout::multiplicity_offset`). Returns how many records it skipped.
+    /// `AdaptiveArgumentLayout::multiplicity_offset`). `places`, `records` and `diverged_records` are the
+    /// working memory of the walk of argument records (see `AdaptiveMergeTask`). Returns how many records
+    /// it skipped.
     template <typename Method, bool copy_keys, typename Table, typename Filter>
     size_t drainAdaptivePartition(
         Table & table,
@@ -1414,7 +1472,8 @@ private:
         const AdaptiveRecordRanges & ranges,
         const Filter & filter,
         PaddedPODArray<AggregateDataPtr> & places,
-        RowPointers & records) const;
+        RowPointers & records,
+        PaddedPODArray<UInt32> & diverged_records) const;
 
     /// Counts the groups of one partition's argument records into `counting_table`, only those whose routing
     /// hash `filter` takes: a record adds the rows it stands for to the count its group keeps in the mapped
@@ -1502,20 +1561,43 @@ private:
         AdaptiveMergeTask & task,
         size_t & pruned_records) const;
 
-    /// Rebuilds the aggregate arguments of drained argument records of `format` (see `visitStagedRecordFormat`) into
-    /// dense columns and applies them to the places of their groups (see `executeStagedArguments`).
+    /// Rebuilds the aggregate arguments of drained argument records of `format` (see `visitStagedRecordFormat`)
+    /// into dense columns and applies them to the places of their groups (see `executeStagedArguments`).
+    /// The caller guarantees that the first `places.size()` entries of `records` are the records of `places`;
+    /// the entries after them are left over from earlier drains. `diverged_records` lists, in ascending order,
+    /// the records that carry slot fields: their slot fields go to the slot aggregates first (see
+    /// `executeStagedSlotArguments`).
     template <typename Record>
     void executeStagedArgumentRecords(
         const Record & format,
         Arena * arena,
         PaddedPODArray<AggregateDataPtr> & places,
         const RowPointers & records,
+        const PaddedPODArray<UInt32> & diverged_records,
         bool use_compiled_functions) const;
 
     /// Applies the argument columns rebuilt from drained records to the places of their groups, as the batch executor
     /// applies a block.
     void executeStagedArguments(
         Arena * arena, PaddedPODArray<AggregateDataPtr> & places, const Columns & arguments, bool use_compiled_functions) const;
+
+    /// Applies the rows of the slots of drained records to the slot aggregates of their groups (see
+    /// `AdaptiveArgumentLayout::SharingSlot::aggregates`), before `executeStagedArguments` applies the fields of
+    /// all the records to `places`. `slot_records[k]` holds, in ascending order, the records that carry the slot
+    /// fields of sharing slot `k`. `arguments` holds the arguments rebuilt from the records: the fields of every
+    /// record at the header's positions, of which the slot aggregates read the columns that every row of a
+    /// record repeats, and the slot fields of each sharing slot, one row per record of `slot_records[k]`, at
+    /// their staged positions. The fields then give a slot aggregate the row of its slot's base, which is no
+    /// better in its group and, on a tie, a later row of the record, so a function that selects the best row
+    /// keeps the row of its slot, as it keeps the earlier of two tied rows. Only a tie with the fields of an
+    /// earlier record that carries no slot fields of the slot keeps the later row, also within one producer.
+    /// `argMin` and `argMax` do not define which row of a tie they return, and a tie between the states of two
+    /// producers may keep the later row as well.
+    void executeStagedSlotArguments(
+        Arena * arena,
+        const PaddedPODArray<AggregateDataPtr> & places,
+        std::span<const PaddedPODArray<UInt32>> slot_records,
+        const Columns & arguments) const;
 
     /// Estimates the work of the selected aggregate states and, when requested, adds rank counts to the
     /// producer's top-K bins, or, with `max_count_per_bucket`, raises its largest rank count of each bucket, or,
@@ -2229,8 +2311,8 @@ private:
         Columns & key_columns, size_t key_row,
         MutableColumns & final_key_columns) const;
 
-    /// Additionally creates a state in `data_variants.without_key`. The caller must transfer its
-    /// ownership with `addSingleKeyToAggregateColumns`, or the state is leaked.
+    /// Additionally creates a state in `data_variants.without_key`, owned by `data_variants` until
+    /// `addSingleKeyToAggregateColumns` transfers it to the result columns.
     void createStatesAndFillKeyColumnsWithSingleKey(
         AggregatedDataVariants & data_variants,
         Columns & key_columns, size_t key_row,

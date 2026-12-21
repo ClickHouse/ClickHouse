@@ -288,7 +288,7 @@ void MultiplexedConnections::disconnect()
     }
 }
 
-void MultiplexedConnections::sendCancel()
+void MultiplexedConnections::sendCancel(bool no_wait)
 {
     std::lock_guard lock(cancel_mutex);
 
@@ -298,7 +298,11 @@ void MultiplexedConnections::sendCancel()
     for (ReplicaState & state : replica_states)
     {
         Connection * connection = state.connection;
-        if (connection != nullptr)
+        if (connection == nullptr)
+            continue;
+        if (no_wait)
+            connection->sendCancelNoWait();
+        else
             connection->sendCancel();
     }
 
@@ -440,6 +444,9 @@ Packet MultiplexedConnections::receivePacketUnlocked(AsyncCallback async_callbac
     }
 
     server_revision_of_last_packet = state.server_revision;
+    if (packet.type == Protocol::Server::Data && packet.block.columns() > 0)
+        state.sent_columns = true;
+    columns_from_sender_of_last_packet = state.sent_columns;
 
     switch (packet.type)
     {
