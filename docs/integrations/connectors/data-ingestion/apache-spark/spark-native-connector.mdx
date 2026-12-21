@@ -1412,7 +1412,7 @@ The connector waits on each Java client `query(...)` call it makes (reads, DDL a
 returns only after the server has answered, so the timeout is checked too late to stop a slow or stuck query, and a
 query that runs longer than the timeout still succeeds. Reading the response is also outside the timeout. To bound
 queries, use the server-side `max_execution_time` setting and the Java client's `socket_timeout` (both below). This
-is tracked in [ClickHouse/ClickHouse#141264](https://github.com/ClickHouse/ClickHouse/issues/141264).
+is tracked in [#653](https://github.com/ClickHouse/spark-clickhouse-connector/issues/653).
 
 Before 0.10.1 the value was hard-coded at 60 seconds. From 0.10.1, override it in the Spark session configuration, for
 example `spark.conf.set("spark.clickhouse.client.queryTimeout", "300s")`. The value uses Spark's `TimeUnit` syntax
