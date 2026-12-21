@@ -28,6 +28,9 @@ DROP TABLE IF EXISTS t_06321;
 CREATE TABLE t_06321 (a UInt8) ENGINE = Memory;
 INSERT INTO t_06321 SETTINGS param_p = 9 SELECT {p:UInt8};
 INSERT INTO t_06321 SETTINGS param_q = 8 SELECT {q:UInt8};
+-- The `param_` of an explained `INSERT` does not stay for the next queries of the client.
+EXPLAIN AST INSERT INTO t_06321 SETTINGS param_p = 7 SELECT 1;
+INSERT INTO t_06321 VALUES ({p:UInt8});
 SELECT a FROM t_06321 ORDER BY a;
 DROP TABLE t_06321;
 

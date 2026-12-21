@@ -271,6 +271,16 @@ std::optional<EngineSettingsSupport> getEngineSettingsSupport(const ASTCreateQue
 }
 
 
+bool InterpreterSetQuery::queryAddsQueryParameters(const ASTPtr & ast)
+{
+    if (!ast)
+        return false;
+    if (const auto * explain_query = ast->as<ASTExplainQuery>())
+        return queryAddsQueryParameters(explain_query->getExplainedQuery());
+    const auto * insert_query = ast->as<ASTInsertQuery>();
+    return insert_query && insert_query->settings_ast && !insert_query->settings_ast->as<const ASTSetQuery &>().query_parameters.empty();
+}
+
 void InterpreterSetQuery::applySettingsFromQuery(const ASTPtr & ast, ContextMutablePtr context_)
 {
     if (!ast)

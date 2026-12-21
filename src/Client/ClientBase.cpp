@@ -3613,8 +3613,7 @@ void ClientBase::processParsedSingleQuery(
         const ConnectionTimeouts old_timeouts = connection_parameters.timeouts;
         /// `applySettingsFromQuery` adds the `param_x` of `INSERT ... SETTINGS` for this query only.
         std::optional<NameToNameMap> old_query_parameters;
-        if (const auto * insert = parsed_query->as<ASTInsertQuery>();
-            insert && insert->settings_ast && !insert->settings_ast->as<const ASTSetQuery &>().query_parameters.empty())
+        if (InterpreterSetQuery::queryAddsQueryParameters(parsed_query))
             old_query_parameters = client_context->getQueryParameters();
         SCOPE_EXIT_SAFE({
             connection_parameters.timeouts = old_timeouts;
