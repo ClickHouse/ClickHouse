@@ -47,17 +47,6 @@ enum JSONOptions
 
 
 //@ deprecated
-void Foundation_API toJSON(const std::string & value, std::ostream & out, bool wrap = true);
-/// Formats string value into the supplied output stream by
-/// escaping control and ALL Unicode characters.
-/// If wrap is true, the resulting string is enclosed in double quotes.
-///
-/// This function is deprecated, please use
-///
-/// void Poco::toJSON(const std::string&, std::ostream&, int)
-
-
-//@ deprecated
 std::string Foundation_API toJSON(const std::string & value, bool wrap = true);
 /// Formats string value by escaping control and ALL Unicode characters.
 /// If wrap is true, the resulting string is enclosed in double quotes
@@ -69,9 +58,9 @@ std::string Foundation_API toJSON(const std::string & value, bool wrap = true);
 /// std::string Poco::toJSON(const std::string&, int)
 
 
-void Foundation_API toJSON(const std::string & value, std::ostream & out, int options);
-/// Formats string value into the supplied output stream by
-/// escaping control characters.
+void Foundation_API toJSON(const std::string & value, std::string & out, int options);
+/// Formats string value and appends it to the supplied string by
+/// escaping control characters. The value may be the same object as out.
 /// If JSON_WRAP_STRINGS is in options, the resulting strings is enclosed in double quotes
 /// If JSON_ESCAPE_UNICODE is in options, all unicode characters will be escaped, otherwise
 /// only the compulsory ones.

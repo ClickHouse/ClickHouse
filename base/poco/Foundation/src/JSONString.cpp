@@ -13,31 +13,26 @@
 
 #include "Poco/JSONString.h"
 #include "Poco/UTF8String.h"
-#include <ostream>
 
 
 namespace {
 
 
-/// `write` is a callable rather than a pointer to a member function: Clang CFI (`cfi-mfcall`) rejected the call
-/// through `&std::ostream::write`.
-template<typename Write>
-void writeString(const std::string &value, Write && write, int options)
+void appendString(const std::string &value, std::string &out, int options)
 {
 	bool wrap = ((options & Poco::JSON_WRAP_STRINGS) != 0);
 	bool escapeAllUnicode = ((options & Poco::JSON_ESCAPE_UNICODE) != 0);
 
 	if (value.size() == 0)
 	{
-		if(wrap) write("\"\"", 2);
+		if(wrap) out.append("\"\"", 2);
 		return;
 	}
 
-	if(wrap) write("\"", 1);
+	if(wrap) out.push_back('"');
 	if(escapeAllUnicode)
 	{
-		std::string str = Poco::UTF8::escape(value.begin(), value.end(), true);
-		write(str.c_str(), str.size());
+		out.append(Poco::UTF8::escape(value.begin(), value.end(), true));
 	}
 	else
 	{
@@ -46,13 +41,12 @@ void writeString(const std::string &value, Write && write, int options)
 			// Forward slash isn't strictly required by JSON spec, but some parsers expect it
 			if((*it >= 0 && *it <= 31) || (*it == '"') || (*it == '\\') || (*it == '/'))
 			{
-				std::string str = Poco::UTF8::escape(it, it + 1, true);
-				write(str.c_str(), str.size());
-			}else write(&(*it), 1);
+				out.append(Poco::UTF8::escape(it, it + 1, true));
+			}else out.push_back(*it);
 		}
 	}
-	if(wrap) write("\"", 1);
-};
+	if(wrap) out.push_back('"');
+}
 
 
 }
@@ -61,32 +55,32 @@ void writeString(const std::string &value, Write && write, int options)
 namespace Poco {
 
 
-void toJSON(const std::string& value, std::ostream& out, bool wrap)
-{
-	int options = (wrap ? Poco::JSON_WRAP_STRINGS : 0);
-	writeString(value, [&out](const char * s, size_t n) { out.write(s, static_cast<std::streamsize>(n)); }, options);
-}
-
-
 std::string toJSON(const std::string& value, bool wrap)
 {
 	int options = (wrap ? Poco::JSON_WRAP_STRINGS : 0);
 	std::string ret;
-	writeString(value, [&ret](const char * s, size_t n) { ret.append(s, n); }, options);
+	appendString(value, ret, options);
 	return ret;
 }
 
 
-void toJSON(const std::string& value, std::ostream& out, int options)
+void toJSON(const std::string& value, std::string& out, int options)
 {
-	writeString(value, [&out](const char * s, size_t n) { out.write(s, static_cast<std::streamsize>(n)); }, options);
+	if (&value == &out)
+	{
+		/// `appendString` grows `out` while iterating over `value`, so they must not alias.
+		const std::string copy = value;
+		appendString(copy, out, options);
+		return;
+	}
+	appendString(value, out, options);
 }
 
 
 std::string toJSON(const std::string& value, int options)
 {
 	std::string ret;
-	writeString(value, [&ret](const char * s, size_t n) { ret.append(s, n); }, options);
+	appendString(value, ret, options);
 	return ret;
 }
 
