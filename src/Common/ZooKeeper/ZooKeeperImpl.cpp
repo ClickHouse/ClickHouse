@@ -526,7 +526,20 @@ ZooKeeper::ZooKeeper(
     }
 
     if (!args.auth_scheme.empty())
-        sendAuth(args.auth_scheme, String(args.identity));
+    {
+        try
+        {
+            sendAuth(args.auth_scheme, String(args.identity));
+        }
+        catch (const Exception &)
+        {
+            throw;
+        }
+        catch (...)
+        {
+            throw Exception(Error::ZCONNECTIONLOSS, "Cannot authenticate to ZooKeeper: {}", DB::getCurrentExceptionMessage(/* with_stacktrace */ false));
+        }
+    }
 
     /// From now on, one thread writes to the socket and another one reads from it.
     if (socket.secure())
