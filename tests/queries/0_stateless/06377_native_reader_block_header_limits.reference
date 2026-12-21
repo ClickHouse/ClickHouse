@@ -1,0 +1,10 @@
+-- a block header that declares more columns than Native accepts
+TOO_LARGE_ARRAY_SIZE
+-- a NULL where the header has no Nullable type, input_format_null_as_default = 0
+CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN
+-- the same block, input_format_null_as_default = 1
+4	[0,7,0,9]
+-- a StripeLog whose data file holds every block of its index
+3
+-- the data file is empty while the index still names its blocks
+CANNOT_READ_ALL_DATA

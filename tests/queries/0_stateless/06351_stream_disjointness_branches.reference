@@ -1,0 +1,22 @@
+distinct-off	1	1	1
+distinct-on	1	0	0
+12
+12
+distinct-unrelated	2	0	0
+3
+window-off	2
+window-on	1
+12	24	24
+12	24	24
+window-over-all	1	1	1
+4	96
+limit-by-off	1	1
+limit-by-on	0	0
+12	24
+grouping-sets	1	1
+7
+set-off	0
+set-on	1
+set-unrelated	0
+4
+3

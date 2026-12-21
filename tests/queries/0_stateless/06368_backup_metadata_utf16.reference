@@ -1,0 +1,12 @@
+--- a byte order mark of UTF-16, little endian
+5	15
+--- a byte order mark of UTF-16, big endian
+5	15
+--- the name of the base backup with another character in the place of U+1F600
+BACKUP_NOT_FOUND
+--- a high surrogate that no low surrogate follows
+POCO_EXCEPTION
+--- a low surrogate that no high surrogate precedes
+POCO_EXCEPTION
+--- the end of the document in the middle of a surrogate pair
+POCO_EXCEPTION

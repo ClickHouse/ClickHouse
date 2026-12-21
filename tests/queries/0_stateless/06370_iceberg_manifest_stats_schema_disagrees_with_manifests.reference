@@ -1,0 +1,18 @@
+--- T1 as written: 2 identity partition values of big, the 20 values of mixed, the 5 of lo
+__table1.big: 2
+__table1.k: 10
+__table1.lo: 5
+__table1.mixed: 20
+--- T1 narrowed to int: big and mixed fall back to the guess of 10, lo keeps its 5
+__table1.big: 10
+__table1.k: 10
+__table1.lo: 5
+__table1.mixed: 10
+--- T2 as written: 3 non-NULL identity partition values of p, the 5 values of q
+__table1.k: 10
+__table1.p: 3 [null 0.25]
+__table1.q: 5
+--- T2 widened to long: q falls back to the guess of 4, p keeps its 3 values and its NULL quarter
+__table1.k: 10
+__table1.p: 3 [null 0.25]
+__table1.q: 4

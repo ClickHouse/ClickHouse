@@ -1,0 +1,9 @@
+two input streams INCORRECT_DATA
+merge-only aggregation with grouping sets INCORRECT_DATA
+top-K k over the maximum INCORRECT_DATA
+top-K without key columns INCORRECT_DATA
+top-K direction count mismatch INCORRECT_DATA
+top-K sort direction zero INCORRECT_DATA
+top-K nulls direction zero INCORRECT_DATA
+plan without the step accepted
+5

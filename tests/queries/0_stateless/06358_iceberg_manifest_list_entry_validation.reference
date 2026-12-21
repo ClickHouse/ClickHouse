@@ -1,0 +1,9 @@
+added_snapshot_id is null
+ICEBERG_SPECIFICATION_VIOLATION
+manifest_length is negative
+ICEBERG_SPECIFICATION_VIOLATION
+partition_spec_id is missing
+ICEBERG_SPECIFICATION_VIOLATION
+the file counts of format version 1 are optional
+1
+2

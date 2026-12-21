@@ -1,0 +1,23 @@
+SELECT 1;
+1
+SELECT 2;
+2
+SELECT 3;
+3
+SELECT 4;
+4
+SELECT 5;
+5
+SELECT 6;
+6
+SELECT 7;
+7
+SELECT 8;
+8
+-- Note: a
+SELECT 9;
+9
+-- a comment
+-- Tags: a
+SELECT 10;
+10

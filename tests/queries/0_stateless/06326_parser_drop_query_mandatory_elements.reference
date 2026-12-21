@@ -1,0 +1,16 @@
+DROP DATABASE IF EXISTS db
+DROP DATABASE db ON CLUSTER c
+DETACH DATABASE db SYNC
+TRUNCATE TABLES FROM db
+TRUNCATE ALL TABLES FROM IF EXISTS db LIKE \'a%\'
+TRUNCATE TABLES FROM db NOT LIKE \'a%\'
+TRUNCATE TABLES FROM db ILIKE \'a%\'
+TRUNCATE TABLES FROM db NOT ILIKE \'a%\'
+DROP TABLE IF EXISTS db.t1, db.t2
+DROP TABLE t ON CLUSTER c
+database_name_not_identifier	1
+tables_from_name_not_identifier	1
+like_pattern_not_string_literal	1
+ilike_pattern_not_string_literal	1
+table_list_not_identifier	1
+cluster_name_not_identifier	1

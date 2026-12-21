@@ -1,0 +1,15 @@
+rewrite enabled
+countIf	4
+sumIf native	28
+sumIf lowcardinality	28
+sum if native	28
+sum if then lowcardinality	28
+sum if else lowcardinality	28
+types	UInt64	UInt64	UInt64
+rewrite disabled
+countIf	4
+sumIf native	28
+sumIf lowcardinality	28
+sum if native	28
+sum if then lowcardinality	28
+sum if else lowcardinality	28

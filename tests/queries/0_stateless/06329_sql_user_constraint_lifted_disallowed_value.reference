@@ -1,0 +1,10 @@
+-- the constraint of the user replaces the one of the system profile
+CONST
+1000	\N	1
+BOUNDS
+SETTING_CONSTRAINT_VIOLATION
+-- the disallowed value of the system profile is taken over
+CONST
+1000	100000	1
+BOUNDS
+1000	100000	0

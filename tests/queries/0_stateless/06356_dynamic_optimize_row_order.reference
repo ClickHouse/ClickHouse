@@ -1,0 +1,27 @@
+ascending inside each equal primary key range
+1	1	Int64
+1	2	Int64
+1	3	Int64
+1	a	String
+1	b	String
+2	5	Int64
+2	y	String
+2	z	String
+control: optimizer disabled keeps the insert order
+1	b	String
+1	3	Int64
+1	a	String
+1	1	Int64
+1	2	Int64
+2	z	String
+2	5	Int64
+2	y	String
+refinement inside the equal ranges left by the previous column
+1	1	6	Int64
+1	1	7	Int64
+1	1	p	String
+1	1	q	String
+1	2	4	Int64
+1	2	5	Int64
+1	2	a	String
+1	2	b	String

@@ -1,0 +1,7 @@
+threshold above the part size	100	1
+decision of case 1	0	0	0
+no scale threshold below the part size	100	1
+decision of case 2	1	1	0
+log scale threshold below the part size	100	1
+decision of case 3	1	0	1
+all cases	300	3	14850
