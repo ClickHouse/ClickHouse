@@ -16,8 +16,11 @@
 #include <Analyzer/Utils.h>
 #include <Analyzer/WindowFunctionsUtils.h>
 
+#include <Storages/IStorage.h>
+
 #include <Core/Settings.h>
 
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 
 #include <Interpreters/Context.h>
@@ -29,6 +32,8 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool optimize_cross_join_to_exists;
+    extern const SettingsBool optimize_cross_join_to_in;
+    extern const SettingsUInt64 optimize_cross_join_to_in_max_rows;
 }
 
 namespace
@@ -261,7 +266,12 @@ public:
                     is_candidate[entry] = false;
         }
 
-        /// The conditions of `WHERE` that use the columns of a single candidate entry can be moved into its `EXISTS` subquery.
+        /// The conditions of `WHERE` that use the columns of a single candidate entry can be moved into its subquery.
+        /// A condition `a = b`, where `a` uses the columns of one entry and `b` of another, links them.
+        /// An entry linked to the others by a single such condition can be replaced with a semi-join `b IN (SELECT a FROM entry)`.
+        const bool semi_join_enabled = getSettings()[Setting::optimize_cross_join_to_in];
+        std::vector<Link> links;
+
         QueryTreeNodes conjuncts;
         std::vector<size_t> conjunct_entry;
         if (where_node)
@@ -291,25 +301,71 @@ public:
                     continue;
                 }
 
+                if (semi_join_enabled && entries.size() == 2 && !has_other_source && !info.has_subquery)
+                {
+                    if (auto link = tryGetLink(conjuncts[i], find_entry))
+                    {
+                        link->conjunct = i;
+                        links.push_back(std::move(*link));
+                        continue;
+                    }
+                }
+
                 for (size_t entry : entries)
                     is_candidate[entry] = false;
             }
         }
 
-        /// At least one entry must stay in the join tree.
-        if (std::ranges::all_of(is_candidate, [](bool value) { return value; }))
-            is_candidate[0] = false;
+        std::vector<size_t> links_count(entries_size, 0);
+        for (const auto & link : links)
+        {
+            ++links_count[link.entries[0]];
+            ++links_count[link.entries[1]];
+        }
 
-        if (std::ranges::none_of(is_candidate, [](bool value) { return value; }))
+        std::vector<Replacement> replacements(entries_size, Replacement::Keep);
+        for (size_t i = 0; i < entries_size; ++i)
+            if (is_candidate[i] && links_count[i] == 0)
+                replacements[i] = Replacement::Exists;
+
+        /// At least one entry must stay in the join tree.
+        if (std::ranges::all_of(replacements, [](Replacement value) { return value == Replacement::Exists; }))
+            replacements[0] = Replacement::Keep;
+
+        /// An entry with a single link is replaced with a semi-join, unless the entry on the other side of the link is replaced.
+        /// The entries are visited from the last one, to keep the first entries in the join tree, like for `EXISTS`.
+        std::vector<size_t> entry_link(entries_size, no_entry);
+        std::vector<bool> is_link_partner(entries_size, false);
+        for (size_t i = entries_size; i-- > 0;)
+        {
+            if (!is_candidate[i] || links_count[i] != 1 || is_link_partner[i] || !isSmallEnoughForSemiJoin(table_expressions[i]))
+                continue;
+
+            size_t link_index = 0;
+            while (links[link_index].entries[0] != i && links[link_index].entries[1] != i)
+                ++link_index;
+
+            const auto & link = links[link_index];
+            size_t partner = link.entries[0] == i ? link.entries[1] : link.entries[0];
+            if (replacements[partner] != Replacement::Keep)
+                continue;
+
+            replacements[i] = Replacement::SemiJoin;
+            entry_link[i] = link_index;
+            is_link_partner[partner] = true;
+        }
+
+        if (std::ranges::all_of(replacements, [](Replacement value) { return value == Replacement::Keep; }))
             return;
 
         QueryTreeNodes kept_table_expressions;
         CrossJoinNode::JoinTypes kept_join_types;
         QueryTreeNodes new_where_conjuncts;
+        std::vector<bool> is_conjunct_consumed(conjuncts.size(), false);
 
         for (size_t i = 0; i < entries_size; ++i)
         {
-            if (!is_candidate[i])
+            if (replacements[i] == Replacement::Keep)
             {
                 if (!kept_table_expressions.empty())
                     kept_join_types.push_back(join_types[i - 1]);
@@ -319,18 +375,29 @@ public:
 
             QueryTreeNodes subquery_conjuncts;
             for (size_t j = 0; j < conjuncts.size(); ++j)
+            {
                 if (conjunct_entry[j] == i)
+                {
                     subquery_conjuncts.push_back(conjuncts[j]);
+                    is_conjunct_consumed[j] = true;
+                }
+            }
 
-            auto exists_node = buildExists(table_expressions[i], std::move(subquery_conjuncts));
-            if (!exists_node)
-                return;
+            if (replacements[i] == Replacement::Exists)
+            {
+                new_where_conjuncts.push_back(buildExists(table_expressions[i], std::move(subquery_conjuncts)));
+                continue;
+            }
 
-            new_where_conjuncts.push_back(std::move(exists_node));
+            const auto & link = links[entry_link[i]];
+            size_t side = link.entries[0] == i ? 0 : 1;
+            is_conjunct_consumed[link.conjunct] = true;
+            new_where_conjuncts.push_back(buildSemiJoin(
+                table_expressions[i], link.expressions[side], link.expressions[1 - side], link.in_function_names[1 - side], std::move(subquery_conjuncts)));
         }
 
         for (size_t j = 0; j < conjuncts.size(); ++j)
-            if (conjunct_entry[j] == no_entry || !is_candidate[conjunct_entry[j]])
+            if (!is_conjunct_consumed[j])
                 new_where_conjuncts.push_back(conjuncts[j]);
 
         auto new_where_node = makeConjunction(std::move(new_where_conjuncts));
@@ -344,6 +411,124 @@ public:
     }
 
 private:
+    enum class Replacement : uint8_t
+    {
+        Keep,
+        Exists,
+        SemiJoin,
+    };
+
+    /// A condition `expressions[0] = expressions[1]` where each expression uses the columns of a single entry.
+    struct Link
+    {
+        size_t conjunct = 0;
+        size_t entries[2] = {0, 0};
+        QueryTreeNodePtr expressions[2];
+        /// The name of `IN` for each expression as its left argument, e.g. `nullIn` with `transform_null_in`.
+        String in_function_names[2];
+    };
+
+    /// Whether `IN` with the values of one side matches exactly the rows that `equals` matches.
+    /// `equals` converts the arguments to a common type, while `IN` converts the elements of the set to the type of the left argument,
+    /// so the types must be the same. Floats are excluded, because the set compares the bits, and `-0.0` differs from `0.0`.
+    static bool isTypeSuitableForSemiJoin(const DataTypePtr & type)
+    {
+        if (type->lowCardinality())
+            return false;
+
+        WhichDataType which(removeNullable(type));
+        return which.isNativeInteger() || which.isString() || which.isFixedString() || which.isDate() || which.isDate32()
+            || which.isDateTime() || which.isUUID() || which.isIPv4() || which.isIPv6();
+    }
+
+    /// A large table with a selective filter is better kept in the join: the join order optimizer estimates the filter
+    /// and can start from that table, while it does not estimate `IN (subquery)`.
+    bool isSmallEnoughForSemiJoin(const QueryTreeNodePtr & table_expression) const
+    {
+        UInt64 max_rows = getSettings()[Setting::optimize_cross_join_to_in_max_rows];
+        if (max_rows == 0)
+            return true;
+
+        const auto * table_node = table_expression->as<TableNode>();
+        if (!table_node)
+            return false;
+
+        auto total_rows = table_node->getStorage()->totalRowsInSnapshot(table_node->getStorageSnapshot(), getContext());
+        return total_rows && *total_rows <= max_rows;
+    }
+
+    template <typename FindEntry>
+    std::optional<Link> tryGetLink(const QueryTreeNodePtr & conjunct, FindEntry & find_entry)
+    {
+        const auto * function_node = conjunct->as<FunctionNode>();
+        if (!function_node || function_node->getFunctionName() != "equals" || function_node->getArguments().getNodes().size() != 2)
+            return {};
+
+        Link link;
+        for (size_t side = 0; side < 2; ++side)
+        {
+            const auto & expression = function_node->getArguments().getNodes()[side];
+
+            ColumnSourcesInfo info;
+            collectColumnSources(expression, info);
+            if (info.sources.empty())
+                return {};
+
+            size_t entry = find_entry(info.sources.front());
+            if (entry == std::numeric_limits<size_t>::max())
+                return {};
+
+            for (const auto & source : info.sources)
+                if (find_entry(source) != entry)
+                    return {};
+
+            if (!isTypeSuitableForSemiJoin(expression->getResultType()))
+                return {};
+
+            auto in_function_name = getInFunctionNameForPassCreatedNode("in", expression->getResultType(), getContext());
+            if (!in_function_name)
+                return {};
+
+            link.entries[side] = entry;
+            link.expressions[side] = expression;
+            link.in_function_names[side] = std::move(*in_function_name);
+        }
+
+        if (link.entries[0] == link.entries[1])
+            return {};
+
+        if (!removeNullable(link.expressions[0]->getResultType())->equals(*removeNullable(link.expressions[1]->getResultType())))
+            return {};
+
+        return link;
+    }
+
+    /// Build `probe IN (SELECT key FROM table_expression WHERE conjuncts)`.
+    QueryTreeNodePtr buildSemiJoin(
+        const QueryTreeNodePtr & table_expression,
+        const QueryTreeNodePtr & key,
+        const QueryTreeNodePtr & probe,
+        const String & in_function_name,
+        QueryTreeNodes subquery_conjuncts)
+    {
+        auto subquery_context = Context::createCopy(getContext());
+        updateContextForSubqueryExecution(subquery_context);
+
+        auto subquery_node = std::make_shared<QueryNode>(std::move(subquery_context));
+        subquery_node->setIsSubquery(true);
+        subquery_node->getProjection().getNodes().push_back(key);
+        subquery_node->resolveProjectionColumns({NameAndTypePair{"key", key->getResultType()}});
+        subquery_node->getJoinTreeNode() = table_expression;
+        subquery_node->getWhere() = makeConjunction(std::move(subquery_conjuncts));
+
+        auto in_function_node = std::make_shared<FunctionNode>(in_function_name);
+        in_function_node->markAsOperator();
+        in_function_node->getArguments().getNodes() = {probe, std::move(subquery_node)};
+        resolveOrdinaryFunctionNodeByName(*in_function_node, in_function_name, getContext());
+
+        return in_function_node;
+    }
+
     static bool canBeReplacedWithExists(const QueryTreeNodePtr & table_expression, JoinLocality locality)
     {
         /// `GLOBAL` would need `GLOBAL IN`.
@@ -371,9 +556,8 @@ private:
     {
         auto constant_data_type = make_intrusive<DataTypeUInt64>();
 
+        /// `UInt64` is not `Nullable`, so a name is always returned.
         auto in_function_name = getInFunctionNameForPassCreatedNode("in", constant_data_type, getContext());
-        if (!in_function_name)
-            return nullptr;
 
         auto subquery_context = Context::createCopy(getContext());
         updateContextForSubqueryExecution(subquery_context);

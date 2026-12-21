@@ -8162,6 +8162,14 @@ Rewrite `length(arrayFilter(func, arr))` to `arrayCount(func, arr)`. `arrayFilte
 Replace the tables of a `CROSS JOIN` that do not contribute any column to the result with `EXISTS` subqueries, which read at most one row, if the query only computes `min`, `max` or distinct values (`DISTINCT` or `GROUP BY` without other aggregate functions). The result of such a query does not depend on how many times each row is repeated. For example, `SELECT max(t1.k) FROM t1, t2 WHERE t2.x > 0` is rewritten to `SELECT max(t1.k) FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.x > 0 LIMIT 1)`.
 )", 0, \
         {"27.1", false, true, "New setting to replace the tables of a `CROSS JOIN` that do not contribute to the result of `min`, `max` or `DISTINCT` with `EXISTS` subqueries."}) \
+    DECLARE(Bool, optimize_cross_join_to_in, false, R"(
+With `optimize_cross_join_to_exists`, also replace a table of a `CROSS JOIN` that is linked to the other tables by a single condition `a = b` of `WHERE`, and does not contribute any other column to the result, with a semi-join `b IN (SELECT a FROM t)`. For example, `SELECT min(t1.x) FROM t1, t2 WHERE t1.id = t2.id AND t2.y > 0` is rewritten to `SELECT min(t1.x) FROM t1 WHERE t1.id IN (SELECT t2.id FROM t2 WHERE t2.y > 0)`.
+)", 0, \
+        {"27.1", false, false, "New setting to replace the tables of a `CROSS JOIN` that only filter the result of `min`, `max` or `DISTINCT` with semi-joins."}) \
+    DECLARE(UInt64, optimize_cross_join_to_in_max_rows, 1000, R"(
+The maximum number of rows in a table that `optimize_cross_join_to_in` replaces with a semi-join. A larger table stays in the join, where the join order optimizer can use its filters, while it does not estimate the selectivity of `IN (subquery)`. 0 means no limit.
+)", 0, \
+        {"27.1", 1000, 1000, "New setting to limit the size of the tables that `optimize_cross_join_to_in` replaces with semi-joins."}) \
     DECLARE(Bool, optimize_rewrite_has_to_in, true, R"(
 Rewrite `has` functions to `IN` when the first argument is a constant array. For example, `has([1, 2, 3], x)` can be rewritten to `x IN [1, 2, 3]` for better performance with constant arrays
 )", 0, \
