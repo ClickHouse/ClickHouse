@@ -3,10 +3,12 @@
 #include <Columns/ColumnString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Common/Arena.h>
 #include <Common/NaNUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/findExtreme.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/TypeTree.h>
 
 #if USE_EMBEDDED_COMPILER
@@ -15,6 +17,7 @@
 #    include <base/extended_types.h>
 #endif
 
+#include <cmath>
 #include <cstring>
 #include <type_traits>
 
@@ -177,14 +180,6 @@ void SingleValueDataFixed<T>::insertResultInto(IColumn & to, const DataTypePtr &
 }
 
 template <typename T>
-void SingleValueDataFixed<T>::read(ReadBuffer & buf, const ISerialization &, const DataTypePtr &, Arena *)
-{
-    readBinary(has_value, buf);
-    if (has())
-        readBinaryLittleEndian(value, buf);
-}
-
-template <typename T>
 bool SingleValueDataFixed<T>::isEqualTo(const IColumn & column, size_t index) const
 {
     return has() && assert_cast<const ColVecType &>(column).getData()[index] == value;
@@ -307,50 +302,15 @@ bool SingleValueDataFixed<T>::setIfGreater(const SingleValueDataFixed<T> & to, A
 }
 
 template <typename T>
-bool SingleValueDataFixed<T>::setIfSmaller(const IColumn & column, size_t row_num, Arena * arena)
+bool SingleValueDataFixed<T>::setIfSmaller(const IColumn & column, size_t row_num, Arena *)
 {
-    if constexpr (is_floating_point<T>)
-    {
-        /// Same IEEE 754 trick as setIfSmaller(const T &) — see comment there.
-        T candidate = assert_cast<const ColVecType &>(column).getData()[row_num];
-        if (!has_value || (!isNaN(candidate) && !(value <= candidate)))
-        {
-            has_value = true;
-            value = candidate;
-            return true;
-        }
-        return false;
-    }
-
-    if (!has() || assert_cast<const ColVecType &>(column).getData()[row_num] < value)
-    {
-        set(column, row_num, arena);
-        return true;
-    }
-    return false;
+    return setIfSmaller(assert_cast<const ColVecType &>(column).getData()[row_num]);
 }
 
 template <typename T>
-bool SingleValueDataFixed<T>::setIfGreater(const IColumn & column, size_t row_num, Arena * arena)
+bool SingleValueDataFixed<T>::setIfGreater(const IColumn & column, size_t row_num, Arena *)
 {
-    if constexpr (is_floating_point<T>)
-    {
-        T candidate = assert_cast<const ColVecType &>(column).getData()[row_num];
-        if (!has_value || (!isNaN(candidate) && !(value >= candidate)))
-        {
-            has_value = true;
-            value = candidate;
-            return true;
-        }
-        return false;
-    }
-
-    if (!has() || assert_cast<const ColVecType &>(column).getData()[row_num] > value)
-    {
-        set(column, row_num, arena);
-        return true;
-    }
-    return false;
+    return setIfGreater(assert_cast<const ColVecType &>(column).getData()[row_num]);
 }
 
 template <typename T>
@@ -1092,6 +1052,7 @@ void SingleValueDataFixed<T>::compileMaxMerge(
 #define DISPATCH(TYPE) template struct SingleValueDataFixed<TYPE>;
 
 FOR_SINGLE_VALUE_NUMERIC_TYPES(DISPATCH)
+FOR_SINGLE_VALUE_WIDE_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
 
 
@@ -1512,7 +1473,7 @@ void SingleValueDataGeneric::write(WriteBuffer & buf, const ISerialization & ser
     if (!value.isNull())
     {
         writeBinary(true, buf);
-        serialization.serializeBinary(value, buf, {});
+        serialization.serializeBinary(value, buf, getDefaultFormatSettings());
     }
     else
         writeBinary(false, buf);
@@ -1524,7 +1485,7 @@ void SingleValueDataGeneric::read(ReadBuffer & buf, const ISerialization & seria
     readBinary(is_not_null, buf);
 
     if (is_not_null)
-        serialization.deserializeBinary(value, buf, {});
+        serialization.deserializeBinary(value, buf, getDefaultFormatSettings());
 }
 
 bool SingleValueDataGeneric::isEqualTo(const IColumn & column, size_t row_num) const
@@ -1550,6 +1511,70 @@ void SingleValueDataGeneric::set(const SingleValueDataBase & other, Arena *)
         value = to.value;
 }
 
+namespace
+{
+
+/// Orders `Field`s like `IColumn::compareAt` does with `nan_null_direction_hint`: a `NULL` or a `NaN` is placed at the end
+/// for the hint `1` and at the start for `-1`, also inside arrays, tuples and maps. `Field::operator<` is a single order
+/// (`NULL` first, `NaN` last), so it cannot say that a `NULL` or `NaN` never wins, which `min` and `max` apply to the rows of one block.
+int compareFieldsWithDirectionHint(const Field & lhs, const Field & rhs, int nan_null_direction_hint)
+{
+    if (lhs.isNull() || rhs.isNull())
+    {
+        if (lhs.isNull() && rhs.isNull())
+            return 0;
+        return lhs.isNull() ? nan_null_direction_hint : -nan_null_direction_hint;
+    }
+
+    if (lhs.getType() == rhs.getType())
+    {
+        auto compare_vectors = [&](const auto & lhs_elements, const auto & rhs_elements)
+        {
+            const size_t common_size = std::min(lhs_elements.size(), rhs_elements.size());
+            for (size_t i = 0; i < common_size; ++i)
+                if (int result = compareFieldsWithDirectionHint(lhs_elements[i], rhs_elements[i], nan_null_direction_hint); result != 0)
+                    return result;
+            if (lhs_elements.size() == rhs_elements.size())
+                return 0;
+            return lhs_elements.size() < rhs_elements.size() ? -1 : 1;
+        };
+
+        switch (lhs.getType())
+        {
+            case Field::Types::Float64:
+            {
+                const Float64 lhs_value = lhs.safeGet<Float64>();
+                const Float64 rhs_value = rhs.safeGet<Float64>();
+                if (std::isnan(lhs_value) || std::isnan(rhs_value))
+                {
+                    if (std::isnan(lhs_value) && std::isnan(rhs_value))
+                        return 0;
+                    return std::isnan(lhs_value) ? nan_null_direction_hint : -nan_null_direction_hint;
+                }
+                return lhs_value < rhs_value ? -1 : (rhs_value < lhs_value ? 1 : 0);
+            }
+            case Field::Types::Array:
+                return compare_vectors(lhs.safeGet<Array>(), rhs.safeGet<Array>());
+            case Field::Types::Tuple:
+                return compare_vectors(lhs.safeGet<Tuple>(), rhs.safeGet<Tuple>());
+            case Field::Types::Map:
+                return compare_vectors(lhs.safeGet<Map>(), rhs.safeGet<Map>());
+            default:
+                break;
+        }
+    }
+
+    if (lhs < rhs)
+        return -1;
+    return rhs < lhs ? 1 : 0;
+}
+
+/// The direction of `SingleValueDataBase::getSmallestIndex` and `getGreatestIndex`.
+constexpr int NULL_NAN_LAST = 1;
+constexpr int NULL_NAN_FIRST = -1;
+
+}
+
 bool SingleValueDataGeneric::setIfSmaller(const IColumn & column, size_t row_num, Arena * arena)
 {
     if (!has())
@@ -1560,7 +1585,7 @@ bool SingleValueDataGeneric::setIfSmaller(const IColumn & column, size_t row_num
 
     Field new_value;
     column.get(row_num, new_value);
-    if (new_value < value)
+    if (compareFieldsWithDirectionHint(new_value, value, NULL_NAN_LAST) < 0)
     {
         value = new_value;
         return true;
@@ -1571,7 +1596,7 @@ bool SingleValueDataGeneric::setIfSmaller(const IColumn & column, size_t row_num
 bool SingleValueDataGeneric::setIfSmaller(const SingleValueDataBase & other, Arena *)
 {
     auto const & to = assert_cast<const Self &>(other);
-    if (to.has() && (!has() || to.value < value))
+    if (to.has() && (!has() || compareFieldsWithDirectionHint(to.value, value, NULL_NAN_LAST) < 0))
     {
         value = to.value;
         return true;
@@ -1589,7 +1614,7 @@ bool SingleValueDataGeneric::setIfGreater(const IColumn & column, size_t row_num
 
     Field new_value;
     column.get(row_num, new_value);
-    if (new_value > value)
+    if (compareFieldsWithDirectionHint(new_value, value, NULL_NAN_FIRST) > 0)
     {
         value = new_value;
         return true;
@@ -1600,7 +1625,7 @@ bool SingleValueDataGeneric::setIfGreater(const IColumn & column, size_t row_num
 bool SingleValueDataGeneric::setIfGreater(const SingleValueDataBase & other, Arena *)
 {
     auto const & to = assert_cast<const Self &>(other);
-    if (to.has() && (!has() || to.value > value))
+    if (to.has() && (!has() || compareFieldsWithDirectionHint(to.value, value, NULL_NAN_FIRST) > 0))
     {
         value = to.value;
         return true;
@@ -1611,13 +1636,13 @@ bool SingleValueDataGeneric::setIfGreater(const SingleValueDataBase & other, Are
 bool SingleValueDataGeneric::wouldSetIfSmaller(const SingleValueDataBase & other) const
 {
     auto const & to = assert_cast<const Self &>(other);
-    return to.has() && (!has() || to.value < value);
+    return to.has() && (!has() || compareFieldsWithDirectionHint(to.value, value, NULL_NAN_LAST) < 0);
 }
 
 bool SingleValueDataGeneric::wouldSetIfGreater(const SingleValueDataBase & other) const
 {
     auto const & to = assert_cast<const Self &>(other);
-    return to.has() && (!has() || to.value > value);
+    return to.has() && (!has() || compareFieldsWithDirectionHint(to.value, value, NULL_NAN_FIRST) > 0);
 }
 
 /// GenericWithColumn
@@ -1635,7 +1660,7 @@ void SingleValueDataGenericWithColumn::write(WriteBuffer & buf, const ISerializa
     if (value)
     {
         writeBinary(true, buf);
-        serialization.serializeBinary(*value, 0, buf, {});
+        serialization.serializeBinary(*value, 0, buf, getDefaultFormatSettings());
     }
     else
         writeBinary(false, buf);
@@ -1650,7 +1675,7 @@ void SingleValueDataGenericWithColumn::read(ReadBuffer & buf, const ISerializati
     {
         auto new_value = type->createColumn();
         new_value->reserve(1);
-        serialization.deserializeBinary(*new_value, buf, {});
+        serialization.deserializeBinary(*new_value, buf, getDefaultFormatSettings());
         value = std::move(new_value);
     }
 }
@@ -1888,6 +1913,13 @@ void generateSingleValueFromType(const DataTypePtr & type, SingleValueDataBaseMe
     static_assert(sizeof(SingleValueDataGenericWithColumn) <= sizeof(SingleValueDataBaseMemoryBlock::memory));
     static_assert(alignof(SingleValueDataGenericWithColumn) <= alignof(SingleValueDataBaseMemoryBlock));
     new (&data.memory) SingleValueDataGenericWithColumn;
+}
+
+bool singleValueTypeIsTotallyOrdered(const DataTypePtr & type)
+{
+    const auto value_type = removeLowCardinality(type);
+    const WhichDataType which(value_type);
+    return !which.isFloat() && (value_type->isValueRepresentedByNumber() || which.isStringOrFixedString());
 }
 
 bool singleValueTypeAllocatesMemoryInArena(TypeIndex idx)
