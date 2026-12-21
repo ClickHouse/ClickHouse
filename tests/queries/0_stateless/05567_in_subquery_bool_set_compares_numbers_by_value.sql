@@ -51,6 +51,11 @@ INSERT INTO t_bool_byte SELECT reinterpret(toUInt8(2), 'Bool');
 SELECT b IN (SELECT true), b IN (SELECT anySimpleState(true)), b NOT IN (SELECT true), b NOT IN (SELECT anySimpleState(true)) FROM t_bool_byte;
 SELECT b IN (SELECT anySimpleState(true)), b NOT IN (SELECT anySimpleState(true)), (b, 1) IN (SELECT anySimpleState(true), 1)
     FROM t_bool_byte SETTINGS rewrite_in_to_join = 1, allow_correlated_subqueries = 1;
+DROP TABLE IF EXISTS t_saf_bool_byte;
+CREATE TABLE t_saf_bool_byte (b SimpleAggregateFunction(any, Bool)) ENGINE = Memory;
+INSERT INTO t_saf_bool_byte SELECT reinterpret(toUInt8(2), 'Bool');
+SELECT count() FROM t_saf_bool_byte WHERE b IN (SELECT anySimpleState(true)) SETTINGS rewrite_in_to_join = 1, allow_correlated_subqueries = 1;
+SELECT count() FROM t_saf_bool_byte WHERE b NOT IN (SELECT anySimpleState(true)) SETTINGS rewrite_in_to_join = 1, allow_correlated_subqueries = 1;
 
 -- A JOIN compares the bytes, also through the `Set` of its exact runtime filter.
 DROP TABLE IF EXISTS t_bool_join_left;
@@ -73,6 +78,7 @@ DROP TABLE t_bool_set;
 DROP TABLE t_bool_in_key;
 DROP TABLE t_bool_in_variant;
 DROP TABLE t_bool_byte;
+DROP TABLE t_saf_bool_byte;
 DROP TABLE t_bool_join_left;
 DROP TABLE t_bool_join_right;
 DROP TABLE t_bool_join_canonical;
