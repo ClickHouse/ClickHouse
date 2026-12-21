@@ -230,6 +230,7 @@ constexpr auto OUTPUT_CAN_BE_TRUE = "__minmax_can_be_true";
 KeyCondition buildCondition(const IndexDescription & index, const ActionsDAGWithInversionPushDown & filter_dag, ContextPtr context)
 {
     const bool preserve_direct_comparisons = context->getSettingsRef()[Setting::use_minmax_index_bulk_filtering];
+    /// A `NOT IN` atom can skip only a granule that holds one value.
     return KeyCondition{
         filter_dag,
         context,
@@ -238,7 +239,8 @@ KeyCondition buildCondition(const IndexDescription & index, const ActionsDAGWith
         /* single_point_ = */ false,
         /* skip_analysis_ = */ false,
         /* require_ready_sets_ = */ false,
-        preserve_direct_comparisons};
+        /* require_ready_sets_for_not_in_ = */ true,
+        /* preserve_direct_comparisons_ = */ preserve_direct_comparisons};
 }
 
 using Function = KeyCondition::RPNElement::Function;

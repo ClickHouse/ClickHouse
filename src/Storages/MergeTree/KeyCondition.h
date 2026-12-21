@@ -83,6 +83,7 @@ public:
         bool single_point_ = false,
         bool skip_analysis_ = false, /// Toggled by `use_primary_key` and `use_partition_key`; useful for testing.
         bool require_ready_sets_ = false, /// Analyse only already-built `IN` sets; never execute a subquery.
+        bool require_ready_sets_for_not_in_ = false, /// The same, for `NOT IN` atoms only.
         bool preserve_direct_comparisons_ = false);
 
     /// Same as above, but takes the key's KeyDescription. The condition honors the key's per-column
@@ -630,6 +631,8 @@ private:
         /// If true, an `IN` atom whose set is not built yet is declined instead of building it.
         /// Analysis passes that are not allowed to execute a user subquery set this.
         const bool require_ready_sets = false;
+        /// The same, for `NOT IN` atoms only.
+        const bool require_ready_sets_for_not_in = false;
     };
 
     /** Atom extraction maps predicates onto key columns in two opposite directions,
