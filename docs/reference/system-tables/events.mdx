@@ -86,6 +86,10 @@ How many times a thread of the adaptive aggregation wrote its staged records to 
 
 How many key bytes the adaptive aggregation staged into its partition buffers.
 
+### AdaptiveAggregationStagedRecordBytes {#adaptiveaggregationstagedrecordbytes}
+
+How many bytes of records the adaptive aggregation wrote into its partition buffers: keys, argument values, and the extra copies of argument values that a record keeps when functions such as `argMin` and `argMax` choose different rows. A record that a later row of the same key replaces leaves the buffer, but its bytes stay counted.
+
 ### AdaptiveAggregationStagedRecords {#adaptiveaggregationstagedrecords}
 
 How many delayed records the adaptive aggregation staged into its partition buffers.
@@ -3324,6 +3328,18 @@ Number of skipped files during Iceberg partition pruning
 
 Number of Iceberg manifest files skipped without being read, using the partition summaries of the manifest list
 
+### IcebergRESTCatalogCommitConflicts {#icebergrestcatalogcommitconflicts}
+
+Number of table commits that the Iceberg REST catalog server rejected with 409 `CommitFailedException`, because another commit changed the table first.
+
+### IcebergRESTCatalogRequests {#icebergrestcatalogrequests}
+
+Number of requests to the Iceberg REST catalog server, including requests that fail.
+
+### IcebergRESTCatalogServerErrors {#icebergrestcatalogservererrors}
+
+Number of requests to the Iceberg REST catalog server that got a response with a 5xx status.
+
 ### IcebergRuntimeFilterPrunedFiles {#icebergruntimefilterprunedfiles}
 
 Number of Iceberg data files skipped because their manifest bounds cannot contain a key of a JOIN runtime filter
@@ -3668,6 +3684,14 @@ Time spent in fsync for Keeper changelog (uncompressed logs only)
 
 Time spent waiting for acquiring Keeper changelog lock
 
+### KeeperChangelogPrefilledFileNotReady {#keeperchangelogprefilledfilenotready}
+
+Number of rotations of the Keeper changelog that wanted a prefilled file and found none ready
+
+### KeeperChangelogPrefilledFiles {#keeperchangelogprefilledfiles}
+
+Number of new Keeper changelog files that were a prefilled file at the rotation
+
 ### KeeperChangelogStartupReadBytes {#keeperchangelogstartupreadbytes}
 
 Number of physical bytes (checksum + header + blob) read from changelog files by the parallel Keeper startup reader
@@ -3687,6 +3711,18 @@ Wall time spent stitching per-file parallel startup read results into LogEntrySt
 ### KeeperChangelogWrittenBytes {#keeperchangelogwrittenbytes}
 
 Number of bytes written to the changelog in Keeper
+
+### KeeperChangelogZeroFillBytes {#keeperchangelogzerofillbytes}
+
+Number of zero bytes that the Keeper thread wrote into the prefilled changelog files
+
+### KeeperChangelogZeroFillMicroseconds {#keeperchangelogzerofillmicroseconds}
+
+Time the Keeper thread spent in preparing prefilled changelog files (preallocation, zeros, sync)
+
+### KeeperChangelogZeroTailTruncations {#keeperchangelogzerotailtruncations}
+
+Number of Keeper changelog files truncated at startup because they ended with zero bytes after the last record (left by a crash in a prefilled file, see changelog_prefill_next_file)
 
 ### KeeperCheckRequest {#keepercheckrequest}
 
@@ -4851,6 +4887,10 @@ Number of attempts to acquire an exclusive lease in object storage given up beca
 ### ObjectStorageExpiredLeasesRemoved {#objectstorageexpiredleasesremoved}
 
 Number of expired lease objects and condemned markers removed from object storage.
+
+### ObjectStorageFinishedObjectsBytes {#objectstoragefinishedobjectsbytes}
+
+Total size of the objects the object storage source is done with: read to the end, or skipped without reading (e.g. by the query condition cache). It is the size of the whole objects as stored, whatever part of them was read, so it grows up to the total size of the objects of the query: compare it with `total_bytes_approx` of `system.processes` for the progress of a query whose total number of rows is not known.
 
 ### ObjectStorageGlobFilteredObjects {#objectstorageglobfilteredobjects}
 
@@ -6166,11 +6206,15 @@ Number of granules examined for read time pruning by JOIN Runtime Filters
 
 ### RuntimeFilterGranulesDropped {#runtimefiltergranulesdropped}
 
-Number of granules pruned at read time by JOIN Runtime Filters
+Number of granules pruned at read time by JOIN Runtime Filters. For a part whose index read result was built again because the filters became ready after it was built, it also counts the granules that the tasks of the part which started before had read
 
 ### RuntimeFilterIndexAnalysisReads {#runtimefilterindexanalysisreads}
 
 Number of reads set up to prune granules with a JOIN runtime filter at read time. Counted when the read reaches its pipeline carrying the descriptors and has a primary key or skip index to prune them with, whether or not a granule is later examined, so it shows that the descriptors survived every rebuild of the read step.
+
+### RuntimeFilterIndexReadResultRebuilds {#runtimefilterindexreadresultrebuilds}
+
+Number of times the index read result of a part was built again because the JOIN Runtime Filters became ready after it was built
 
 ### RuntimeFilterLookupsBeforeBuildFinished {#runtimefilterlookupsbeforebuildfinished}
 
@@ -6434,7 +6478,7 @@ Number of times the number of rows is found in schema cache during count from fi
 
 ### SchemaInferenceCacheNumRowsMisses {#schemainferencecachenumrowsmisses}
 
-Number of times the requested source is in cache but the number of rows is not in cache or was counted with other column names while count from files
+Number of times the requested source is in cache but the number of rows is not in cache or was counted with other column names or types while count from files
 
 ### SchemaInferenceCacheSchemaHits {#schemainferencecacheschemahits}
 
@@ -7284,6 +7328,10 @@ Total time spent in processing (queries and other tasks) threads executing CPU i
 
 Number of table function calls.
 
+### TextFormatRowsParsedInBatches {#textformatrowsparsedinbatches}
+
+Number of rows of the text formats (`CSV`, `TabSeparated`) parsed in batches of rows, column by column (see the setting `input_format_text_batch_parsing`), instead of row by row.
+
 ### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
 
 Number of array containers created in the bitmaps of `bitpacking` or `pfor` text index posting lists decoded from disk.
@@ -7378,7 +7426,7 @@ Number of times a text index pattern dictionary scan was skipped because an earl
 
 ### TextIndexPatternScanSkippedByCost {#textindexpatternscanskippedbycost}
 
-Number of times a text index pattern dictionary scan of a part was skipped because the dictionary blocks to scan take more bytes than the rows still readable after the primary key and prior skip indexes take in the indexed columns.
+Number of times a text index pattern dictionary scan of a part was skipped, or stopped once the decoded tokens exceeded the budget, because matching the tokens of the dictionary blocks to scan costs more than filtering the rows of the indexed columns still readable after the primary key and prior skip indexes.
 
 ### TextIndexPhraseCandidates {#textindexphrasecandidates}
 
