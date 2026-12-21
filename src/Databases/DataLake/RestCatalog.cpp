@@ -282,6 +282,9 @@ std::string RestCatalog::Config::toString() const
     if (!uri.empty())
         wb << "uri: " << uri.string() << ", ";
 
+    if (!storage_endpoint.empty())
+        wb << "storage_endpoint: " << storage_endpoint << ", ";
+
     return wb.str();
 }
 
@@ -418,6 +421,10 @@ void RestCatalog::parseCatalogConfigurationSettings(
 
     if (object->has("default-base-location"))
         result.default_base_location = object->get("default-base-location").extract<String>();
+
+    /// An empty or `null` value in `overrides` unsets the endpoint from `defaults`.
+    if (object->has("s3.endpoint"))
+        result.storage_endpoint = object->optValue<std::string>("s3.endpoint", "");
 
     snapshot_loading_mode = Poco::toLower(object->optValue<std::string>("snapshot-loading-mode", ""));
 }
@@ -1320,6 +1327,11 @@ std::optional<StorageType> RestCatalog::getStorageType() const
     return parseStorageTypeFromLocation(state_snapshot->config.default_base_location);
 }
 
+std::string RestCatalog::getStorageEndpoint() const
+{
+    return state.get()->config.storage_endpoint;
+}
+
 std::unique_ptr<DB::ReadBuffer> RestCatalog::createReadBuffer(
     const CatalogState & catalog_state,
     const std::string & endpoint,
@@ -1969,10 +1981,7 @@ bool RestCatalog::getTableMetadataImpl(
 
 String RestCatalog::sendRequest(const CatalogState & catalog_state, const String & endpoint, Poco::JSON::Object::Ptr request_body, const String & method, bool ignore_result, bool allow_retries) const
 {
-    std::ostringstream oss;  // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    if (request_body)
-        request_body->stringify(oss);
-    const std::string body_str = DB::removeEscapedSlashes(oss.str());
+    const std::string body_str = request_body ? DB::removeEscapedSlashes(request_body->stringify()) : std::string{};
 
     LOG_TEST(log, "REST catalog {} {} body ({} bytes): {}", method, endpoint, body_str.size(), body_str);
 
