@@ -143,8 +143,7 @@ namespace
             const auto * data = reinterpret_cast<const uint8_t *>(in.data());
 
             /// `count` is never zero here, so a zero return means malformed input or row ids out of order, not an empty block.
-            const size_t consumed
-                = PFor::decodeBlocks<uint32_t>(data, count, PFor::DecodeMode::d0_strict, out.data(), data + in.size(), base);
+            const size_t consumed = PFor::decodeBlocks<uint32_t>(data, count, PFor::DecodeMode::d0_strict, out.data(), data + in.size(), base);
 
             /// The decode lets the first row id equal `base`, which only the first block of a segment does: a later block
             /// continues the strictly increasing row ids of the block before it.

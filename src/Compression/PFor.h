@@ -28,15 +28,13 @@ inline size_t encodeBlocks(std::span<const T> in, Delta mode, uint8_t * out) noe
     return detail::bulkEncode<T>(in.data(), in.size(), mode, out);
 }
 
-/// Inverse of encodeBlocks for a stream written in a `Delta` mode that `mode` reads (see `decodeModeOf`); returns bytes consumed. Pass `end` to decode fail-closed (reads bounded, returns 0 on corrupt input); nullptr keeps the unchecked fast path.
-/// With a delta mode, `prev` is the value before the stream: the first residual is a delta from it. The values must keep
-/// the order of `mode` from `prev` (see `DecodeMode`), or the decode returns 0, with or without `end`.
+/// Inverse of encodeBlocks for a stream written in a `Delta` mode that `mode` reads (see `decodeModeOf`); returns bytes consumed.
+/// Pass `end` to decode fail-closed (reads bounded, returns 0 on corrupt input); nullptr keeps the unchecked fast path.
+/// With a delta mode, `prev` is the value before the stream: the first residual is a delta from it.
+/// The values must keep the order of `mode` from `prev` (see `DecodeMode`), or the decode returns 0, with or without `end`.
 template <typename T>
 inline ALWAYS_INLINE size_t decodeBlocks(const uint8_t * in, size_t count, DecodeMode mode, T * out, const uint8_t * end = nullptr, T prev = 0) noexcept
 {
-    /// The mode is a template parameter of the decode, so that a caller with a constant one compiles only its own one:
-    /// always inlined, as the switch is too large for the compiler to inline it on its own, which would cost a call and the
-    /// dispatch per block.
     switch (mode)
     {
         case DecodeMode::none:

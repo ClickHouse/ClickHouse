@@ -11,26 +11,21 @@
 namespace DB::PFor
 {
 
-/// Delta mode applied before block encoding, which `compress` stores in its header: none = as-is, d0 = gaps v[i]-v[i-1]
-/// (non-decreasing), d1 = gaps-1 (strictly increasing).
+/// Delta mode applied before block encoding, which `compress` stores in its header:
+/// none = as-is, d0 = gaps v[i]-v[i-1] (non-decreasing), d1 = gaps-1 (strictly increasing).
 enum class Delta : uint8_t { none = 0, d0 = 1, d1 = 2 };
 
-/// How `decodeBlocks` restores the values from the residuals, and the order of the values that it checks besides
-/// well-formed bytes: a corrupted stream out of order is rejected instead of being decoded. The prefix sum of the deltas
-/// restores the values, and it breaks the order if it overflows T, or if a delta is zero in strictly increasing values.
-/// A stream is written in a `Delta` mode, never in `d0_strict`, which reads a stream of `d0` whose values the caller
-/// knows to strictly increase.
+/// How `decodeBlocks` restores the values and which order it checks to reject a corrupted stream.
+/// Streams are written only in a `Delta` mode: `d0_strict` decodes a `d0` stream that the caller knows to strictly increase.
 enum class DecodeMode : uint8_t
 {
     /// The residuals as they are, in no order.
     none = 0,
-    /// The gaps of `d0`: `prev <= v[0] <= v[1] <= ...`. The check of the order in `d0` and `d1` costs a bound on the sum of
-    /// the deltas from the block header and a comparison of the last value per block.
+    /// The gaps of `d0`: `prev <= v[0] <= v[1] <= ...`.
     d0 = 1,
     /// The gaps minus one of `d1`: `prev < v[0] < v[1] < ...`.
     d1 = 2,
-    /// The gaps of `d0`, of strictly increasing values: `prev <= v[0] < v[1] < ...`, which also costs a vector minimum of
-    /// the deltas. The first value may equal `prev`, which suits a stream with a leading zero delta.
+    /// The gaps of `d0`, of strictly increasing values: `prev <= v[0] < v[1] < ...`.
     d0_strict = 3,
 };
 

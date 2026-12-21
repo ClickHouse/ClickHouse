@@ -273,12 +273,14 @@ inline bool isOrderedFrom(const T * out, unsigned cnt, T prev) noexcept
         bool non_decreasing = out[0] >= prev;
         for (unsigned i = 1; i < cnt; ++i)
             non_decreasing &= out[i] >= out[i - 1];
+
         return non_decreasing;
     }
 
     bool increasing = mode == DecodeMode::d0_strict ? out[0] >= prev : out[0] > prev;
     for (unsigned i = 1; i < cnt; ++i)
         increasing &= out[i] > out[i - 1];
+
     return increasing;
 }
 
@@ -289,9 +291,8 @@ inline ALWAYS_INLINE Wide<T> maxDeltaSum(unsigned cnt, unsigned width, uint32_t 
     return ((Wide<T>(1) << width) - 1 + plus) * cnt;
 }
 
-/// Checks the order of a block restored from `prev` up to `last`. If the bound on the sum of the deltas from the block
-/// header fits in T, the prefix sum overflows at most once, which leaves `last` below `prev`, and no delta of `d1` is zero.
-/// Otherwise (deltas of at least 2^25 in a full uint32 block), the values are compared one by one.
+/// Checks the order of a block restored from `prev` up to `last`. If the header's bound on the sum of the deltas fits
+/// in T, the prefix sum wraps at most once, so `last >= prev` is enough; otherwise the values are compared one by one.
 template <typename T, DecodeMode mode>
 inline ALWAYS_INLINE bool checkRestoredOrder(const T * out, unsigned cnt, T prev, T last, bool has_zero_delta, Wide<T> max_delta_sum) noexcept
 {
@@ -301,10 +302,9 @@ inline ALWAYS_INLINE bool checkRestoredOrder(const T * out, unsigned cnt, T prev
     return isOrderedFrom<T, mode>(out, cnt, prev);
 }
 
-// Decodes one block. With non-null `end` it is fail-closed: reads are bounded and every header field validated; returns 0 on any violation (a valid block is >= 1 byte) so the caller can report corruption. nullptr keeps the fast path (field validation still runs).
-// In a delta mode, also returns 0 unless the values keep the order of `mode` from `prev` (see `DecodeMode`), with or
-// without `end`. In `d0_strict`, the first value of every block may equal `prev`: `bulkDecode` checks that a later block
-// does not repeat the last value of the block before it.
+// Decodes one block, or returns 0 on corruption (a valid block is >= 1 byte). A non-null `end` bounds the reads;
+// header fields are always validated. In a delta mode, the values must keep the order of `mode` from `prev`; in
+// `d0_strict` the first value may equal `prev`, and `bulkDecode` checks the boundary between blocks.
 template <typename T, DecodeMode mode>
 inline size_t blockDecode(const uint8_t * in, unsigned cnt, T * out, T & prev, const uint8_t * end) noexcept
 {
@@ -328,9 +328,11 @@ inline size_t blockDecode(const uint8_t * in, unsigned cnt, T * out, T & prev, c
         const unsigned k = b0 & 0x7Fu;
         if (k > sizeof(T) || !need(in + 1, k)) // loadLE reads k bytes
             return 0;
+
         const T c = static_cast<T>(loadLE(in + 1, k));
         for (unsigned i = 0; i < cnt; ++i)
             out[i] = c;
+
         if constexpr (mode != DecodeMode::none)
         {
             /// Every delta is `c + plus`, so their sum is known exactly.
@@ -342,6 +344,7 @@ inline size_t blockDecode(const uint8_t * in, unsigned cnt, T * out, T & prev, c
 
             deltaApply<T, plus>(out, cnt, prev);
         }
+
         return 1u + k;
     }
 
@@ -370,15 +373,19 @@ inline size_t blockDecode(const uint8_t * in, unsigned cnt, T * out, T & prev, c
     // Fused single pass: a full uint32 delta block with no exceptions unpacks and prefix-sums in one sweep.
 #if PFOR_HAS_VERTICAL
     if constexpr (sizeof(T) == 4 && mode != DecodeMode::none)
+    {
         if (e == 0 && cnt == BLOCK && b >= 1 && b <= 31)
         {
             uint32_t carry = static_cast<uint32_t>(prev);
             const bool has_zero_delta = unpackVertical32FusedDelta<plus, check_zero_delta>(p, b, reinterpret_cast<uint32_t *>(out), carry);
+
             if (!checkRestoredOrder<T, mode>(out, cnt, prev_before_block, carry, has_zero_delta, maxDeltaSum<T>(BLOCK, b, plus)))
                 return 0;
+
             prev = static_cast<T>(carry);
             return static_cast<size_t>((p + base_bytes) - in);
         }
+    }
 #endif
 
     unpackBase<T>(p, cnt, b, out);
@@ -391,14 +398,18 @@ inline size_t blockDecode(const uint8_t * in, unsigned cnt, T * out, T & prev, c
     {
         if (!need(p, e))
             return 0;
+
         const uint8_t * pos = p;
         p += e;
         const size_t patch_bytes = packedBytes(e, hb);
+
         if (!need(p, patch_bytes))
             return 0;
+
         T patches[BLOCK];
         unpackBits<T>(p, e, hb, patches);
         p += patch_bytes;
+
         for (unsigned j = 0; j < e; ++j)
         {
             // blockEncode emits strictly increasing positions; a duplicate would OR two patches into one value.

@@ -182,12 +182,14 @@ inline ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW bool deltaDecode32(uint32_t *
             i = 1;
         }
     }
+
     for (; i < cnt; ++i) // tail of at most 7 values
     {
         const uint32_t delta = out[i] + plus;
         /// Not a minimum: the compiler may turn it into a branch on the data.
         if constexpr (check_zero_delta)
             has_zero_delta |= delta == 0;
+
         c += delta;
         out[i] = c;
     }
