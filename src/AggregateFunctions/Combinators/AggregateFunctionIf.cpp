@@ -2,10 +2,9 @@
 #include <AggregateFunctions/Combinators/AggregateFunctionIf.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionNull.h>
 
+#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/DataTypeTuple.h>
-
-#include <absl/container/inlined_vector.h>
 
 namespace DB
 {
@@ -330,7 +329,7 @@ public:
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
         /// This container stores the columns we really pass to the nested function.
-        absl::InlinedVector<const IColumn *, 5> nested_columns(number_of_arguments);
+        InlinedVectorWithMemoryTracking<const IColumn *, 5> nested_columns(number_of_arguments);
 
         for (size_t i = 0; i < number_of_arguments; ++i)
         {
@@ -364,7 +363,7 @@ public:
 
         if (num_nullable_arguments == 1)
         {
-            absl::InlinedVector<const IColumn *, 5> nested_columns(number_of_arguments);
+            InlinedVectorWithMemoryTracking<const IColumn *, 5> nested_columns(number_of_arguments);
             const UInt8 * null_map = nullptr;
             for (size_t arg = 0; arg < number_of_arguments; ++arg)
             {
@@ -413,7 +412,7 @@ public:
                 final_null_flags[i] = !filter_values[i];
         }
 
-        absl::InlinedVector<const IColumn *, 5> nested_columns(number_of_arguments);
+        InlinedVectorWithMemoryTracking<const IColumn *, 5> nested_columns(number_of_arguments);
         for (size_t arg = 0; arg < number_of_arguments; arg++)
         {
             if (is_nullable[arg])
@@ -456,7 +455,7 @@ public:
         auto final_null_flags = std::make_unique_for_overwrite<UInt8[]>(row_end);
         std::copy(null_map + row_begin, null_map + row_end, final_null_flags.get() + row_begin);
 
-        absl::InlinedVector<const IColumn *, 5> nested_columns(number_of_arguments);
+        InlinedVectorWithMemoryTracking<const IColumn *, 5> nested_columns(number_of_arguments);
         for (size_t arg = 0; arg < number_of_arguments; ++arg)
         {
             if (is_nullable[arg])
@@ -631,7 +630,7 @@ private:
                 condition[i] = filter_values[i] != 0;
         }
 
-        absl::InlinedVector<const IColumn *, 5> nested_columns(number_of_arguments);
+        InlinedVectorWithMemoryTracking<const IColumn *, 5> nested_columns(number_of_arguments);
         for (size_t arg = 0; arg < filter_column_num; ++arg)
         {
             if (is_nullable[arg])

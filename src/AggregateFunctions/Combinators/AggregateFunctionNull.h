@@ -10,11 +10,10 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <Common/InlinedVectorWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <base/find_symbols.h>
-
-#include <absl/container/inlined_vector.h>
 
 #include <array>
 #include <cstring>
@@ -1135,7 +1134,7 @@ public:
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
         /// This container stores the columns we really pass to the nested function.
-        absl::InlinedVector<const IColumn *, 5> nested_columns(number_of_arguments);
+        InlinedVectorWithMemoryTracking<const IColumn *, 5> nested_columns(number_of_arguments);
 
         for (size_t i = 0; i < number_of_arguments; ++i)
         {
@@ -1168,7 +1167,7 @@ public:
     {
         /// We are going to merge all the flags into a single one to be able to call the nested batching functions
         VectorWithMemoryTracking<const UInt8 *> nullable_filters;
-        absl::InlinedVector<const IColumn *, 5> nested_columns(number_of_arguments);
+        InlinedVectorWithMemoryTracking<const IColumn *, 5> nested_columns(number_of_arguments);
 
         std::unique_ptr<UInt8[]> final_flags;
         const UInt8 * final_flags_ptr = nullptr;
