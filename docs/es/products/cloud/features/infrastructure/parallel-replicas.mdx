@@ -362,12 +362,16 @@ las principales.
   ## Configuración relacionada con las réplicas paralelas {#settings-related-to-parallel-replicas}
 </div>
 
-| Setting                                            | Description                                                                                                                                                                                                                                                                              |
+| Setting                                            | Descripción                                                                                                                                                                                                                                                                              |
 | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `enable_parallel_replicas`                         | `0`: deshabilitado<br /> `1`: habilitado <br />`2`: Fuerza el uso de réplicas paralelas; lanzará una excepción si no se utilizan.                                                                                                                                                        |
 | `cluster_for_parallel_replicas`                    | El nombre del clúster que se usará para las réplicas paralelas; si usas ClickHouse Cloud, utiliza `default`.                                                                                                                                                                             |
 | `max_parallel_replicas`                            | Número máximo de réplicas que se usarán para ejecutar la consulta en múltiples réplicas; si se especifica un número inferior al de réplicas del clúster, los nodos se seleccionarán aleatoriamente. Este valor también puede sobreasignarse para tener en cuenta el escalado horizontal. |
 | `parallel_replicas_min_number_of_rows_per_replica` | Ayuda a limitar el número de réplicas utilizadas en función del número de filas que deben procesarse; el número de réplicas utilizadas se define mediante: <br /> `estimated rows to read` / `min_number_of_rows_per_replica`.                                                           |
+
+<Note>
+  Para que ClickHouse decida en cada consulta si debe usar réplicas paralelas, consulta [Réplicas paralelas automáticas](/es/cloud/features/automatic-parallel-replicas).
+</Note>
 
 ## Investigar problemas con las réplicas paralelas {#investigating-issues-with-parallel-replicas}
 

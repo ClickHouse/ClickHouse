@@ -13,7 +13,6 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
-#include <sstream>
 #include <Core/NamesAndTypes.h>
 #include <Storages/ObjectStorage/DataLakes/DeltaLake/DeltaSchemaJSON.h>
 #include <Databases/DataLake/StorageCredentials.h>
@@ -122,11 +121,7 @@ Poco::JSON::Object::Ptr UnityCatalog::requestCredentials(const String & table_id
     request_body.set("table_id", table_id);
     request_body.set("operation", operation);
 
-    std::ostringstream request_body_str; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    request_body_str.exceptions(std::ios::failbit);
-    request_body.stringify(request_body_str);
-
-    auto callback = [body = request_body_str.str()](DB::WriteBuffer & out) { DB::writeString(body, out); };
+    auto callback = [body = request_body.stringify()](DB::WriteBuffer & out) { DB::writeString(body, out); };
     auto [json, _] = postJSONRequest(TEMPORARY_CREDENTIALS_ENDPOINT, callback);
     return json.extract<Poco::JSON::Object::Ptr>();
 }
@@ -324,15 +319,13 @@ void UnityCatalog::createTable(
 
     LOG_DEBUG(log, "Creating table {}.{}.{} at `{}` in Unity catalog", warehouse, namespace_name, table_name, table_location);
 
-    std::ostringstream body_str; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    body_str.exceptions(std::ios::failbit);
-    body->stringify(body_str);
+    String body_str = body->stringify();
 
     try
     {
         auto response = postJSONRequest(
             TABLES_ENDPOINT,
-            [body_serialized = body_str.str()](DB::WriteBuffer & out) { DB::writeString(body_serialized, out); });
+            [body_serialized = std::move(body_str)](DB::WriteBuffer & out) { DB::writeString(body_serialized, out); });
         LOG_TEST(log, "Unity createTable response: {}", response.second);
     }
     catch (...)
@@ -467,24 +460,25 @@ CatalogTables UnityCatalog::getTablesForSchema(const std::string & schema, size_
             std::tie(json, json_str) = getJSONRequest(TABLES_ENDPOINT, params);
             const Poco::JSON::Object::Ptr & object = json.extract<Poco::JSON::Object::Ptr>();
 
-            if (!hasValueAndItsNotNone("tables", object))
-                return tables;
-
-            auto tables_object = object->get("tables").extract<Poco::JSON::Array::Ptr>();
-            if (!tables_object)
-                throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot parse result");
-
-            for (size_t i = 0; i < tables_object->size(); ++i)
+            /// A page may omit "tables" and still carry next_page_token, so fall through to the token check.
+            if (hasValueAndItsNotNone("tables", object))
             {
-                const auto current_table_json = tables_object->get(static_cast<int>(i)).extract<Poco::JSON::Object::Ptr>();
-                const auto table_name = current_table_json->get("name").extract<String>();
+                auto tables_object = object->get("tables").extract<Poco::JSON::Array::Ptr>();
+                if (!tables_object)
+                    throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot parse result");
 
-                tables.push_back(CatalogTable{
-                    .name = schema + "." + table_name,
-                    .is_readable = isReadableUnityTable(current_table_json),
-                });
-                if (limit && tables.size() >= limit)
-                    break;
+                for (size_t i = 0; i < tables_object->size(); ++i)
+                {
+                    const auto current_table_json = tables_object->get(static_cast<int>(i)).extract<Poco::JSON::Object::Ptr>();
+                    const auto table_name = current_table_json->get("name").extract<String>();
+
+                    tables.push_back(CatalogTable{
+                        .name = schema + "." + table_name,
+                        .is_readable = isReadableUnityTable(current_table_json),
+                    });
+                    if (limit && tables.size() >= limit)
+                        break;
+                }
             }
 
             if (limit && tables.size() >= limit)
@@ -537,22 +531,26 @@ DataLake::ICatalog::Namespaces UnityCatalog::getSchemas(const std::string & base
             std::tie(json, json_str) = getJSONRequest(SCHEMAS_ENDPOINT, params);
             const Poco::JSON::Object::Ptr & object = json.extract<Poco::JSON::Object::Ptr>();
 
-            auto schemas_object = object->get("schemas").extract<Poco::JSON::Array::Ptr>();
-            if (!schemas_object)
-                throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot parse result");
-
-            for (size_t i = 0; i < schemas_object->size(); ++i)
+            /// A page may omit "schemas" and still carry next_page_token, so fall through to the token check.
+            if (hasValueAndItsNotNone("schemas", object))
             {
-                auto schema_info = schemas_object->get(static_cast<int>(i)).extract<Poco::JSON::Object::Ptr>();
-                if (!isUnitySchemaOfCatalog(schema_info, warehouse))
-                    continue;
-                UnityCatalogFullSchemaName schema_name = parseFullSchemaName(schema_info->get("full_name").extract<String>());
+                auto schemas_object = object->get("schemas").extract<Poco::JSON::Array::Ptr>();
+                if (!schemas_object)
+                    throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Cannot parse result");
 
-                if (schema_name.schema_name.starts_with(base_prefix))
-                    schemas.push_back(schema_name.schema_name);
+                for (size_t i = 0; i < schemas_object->size(); ++i)
+                {
+                    auto schema_info = schemas_object->get(static_cast<int>(i)).extract<Poco::JSON::Object::Ptr>();
+                    if (!isUnitySchemaOfCatalog(schema_info, warehouse))
+                        continue;
+                    UnityCatalogFullSchemaName schema_name = parseFullSchemaName(schema_info->get("full_name").extract<String>());
 
-                if (limit && schemas.size() > limit)
-                    break;
+                    if (schema_name.schema_name.starts_with(base_prefix))
+                        schemas.push_back(schema_name.schema_name);
+
+                    if (limit && schemas.size() > limit)
+                        break;
+                }
             }
 
             if (limit && schemas.size() > limit)

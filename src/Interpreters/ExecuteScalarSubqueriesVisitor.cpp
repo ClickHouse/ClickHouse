@@ -13,7 +13,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/ProcessList.h>
-#include <Interpreters/ProcessorsProfileLog.h>
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTFunction.h>
@@ -282,17 +281,17 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
             {
                 auto types = interpreter->getSampleBlock()->getDataTypes();
                 if (types.size() != 1)
-                    types = {std::make_shared<DataTypeTuple>(types)};
+                    types = {make_intrusive<DataTypeTuple>(types)};
 
                 auto & type = types[0];
-                if (!type->isNullable())
+                if (!canContainNull(*type))
                 {
-                    if (!type->canBeInsideNullable())
+                    if (!removeLowCardinality(type)->canBeInsideNullable())
                         throw Exception(ErrorCodes::INCORRECT_RESULT_OF_SCALAR_SUBQUERY,
                                         "Scalar subquery returned empty result of type {} which cannot be Nullable",
                                         type->getName());
 
-                    type = makeNullable(type);
+                    type = makeNullableOrLowCardinalityNullable(type);
                 }
 
                 ASTPtr ast_new = make_intrusive<ASTLiteral>(Null());
@@ -320,8 +319,6 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
             if (tmp_block.rows() != 0)
                 throw Exception(ErrorCodes::INCORRECT_RESULT_OF_SCALAR_SUBQUERY, "Scalar subquery returned more than one row");
 
-            logProcessorProfile(data.getContext(), io.pipeline);
-
             /// Finalize write in query cache to save scalar subquery result (no-op if no cache writers exist in the pipeline)
             io.pipeline.finalizeWriteInQueryResultCache();
         }
@@ -335,10 +332,10 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
             /// Here we wrap type to nullable if we can.
             /// It is needed cause if subquery return no rows, it's result will be Null.
             /// In case of many columns, do not check it cause tuple can't be nullable.
-            if (!column.type->isNullable() && column.type->canBeInsideNullable())
+            if (!canContainNull(*column.type) && removeLowCardinality(column.type)->canBeInsideNullable())
             {
-                column.type = makeNullable(column.type);
-                column.column = makeNullable(column.column);
+                column.type = makeNullableOrLowCardinalityNullable(column.type);
+                column.column = makeNullableOrLowCardinalityNullable(column.column);
             }
             scalar = block;
         }
@@ -346,7 +343,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
         {
             scalar.insert({
                 ColumnTuple::create(block.getColumns()),
-                std::make_shared<DataTypeTuple>(block.getDataTypes()),
+                make_intrusive<DataTypeTuple>(block.getDataTypes()),
                 "tuple"});
         }
     }
