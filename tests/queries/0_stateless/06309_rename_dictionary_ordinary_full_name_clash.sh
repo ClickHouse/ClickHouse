@@ -19,6 +19,8 @@ cleanup()
     ${CLICKHOUSE_CLIENT} --query "
         DROP DATABASE IF EXISTS \`${ordinary}\` SYNC;
         DROP DATABASE IF EXISTS \`${ordinary_dot}\` SYNC;
+        DROP TABLE IF EXISTS t1;
+        DROP TABLE IF EXISTS t2;
     "
 }
 
