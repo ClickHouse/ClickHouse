@@ -3884,6 +3884,7 @@ If a table has a space-filling curve in its index, e.g. `ORDER BY mortonEncode(x
 )", 0) \
     DECLARE(Bool, allow_key_condition_coalesce_rewrite, true, R"(
 Rewrite predicates of the form `coalesce(a_1, ..., a_N) <op> const` (and equivalently `ifNull`, or with the constant on the left) into the disjunction `(a_1 <op> const) OR (a_1 IS NULL AND a_2 <op> const) OR ... OR (a_1 IS NULL AND ... AND a_{N-1} IS NULL AND a_N <op> const)` before index analysis, so per-column primary key and skip indexes on each `a_i` can be used. Partial-constant forms such as `coalesce(a, 42, b)` and `coalesce(a, b, 42)` are handled: the argument list is normalized like `coalesce` itself (`NULL` literals dropped, arguments after the first non-`Nullable` one dropped), and a trailing non-`NULL` constant, if any, is emitted as the final branch. The rewrite is strictly additive for index pruning; runtime filtering still uses the original predicate.
+When a condition cannot use the primary key, the partition key or a `minmax` index as it is, index analysis also tries it with `ifNull(x, ...)` and `coalesce(x, ...)` replaced by `x` when `x` cannot be `NULL`, so that `sipHash64(ifNull(p, 0)) = ...` can use `PARTITION BY sipHash64(p)`.
 Additionally, exact equality predicates of the form `nullIf(key, sentinel) = const` (where `sentinel != const` and types match exactly) are rewritten to `key = const` so primary key, partition, and skip indexes on `key` can prune granules directly. Range and disjunctive nullIf pruning is not supported.
 )", 0, \
         {"26.5", false, true, "New setting to rewrite predicates of the form `coalesce(a_1, ..., a_N) <op> const` (and equivalently `ifNull`, or with the constant on the left) into a disjunction before index analysis, so per-column primary key and skip indexes on each `a_i` can be used. Partial-constant forms such as `coalesce(a, 42, b)` and `coalesce(a, b, 42)` are also handled."}) \
@@ -7255,6 +7256,19 @@ With `aggregate_functions_null_for_empty = 1` the result would be:
 └───────────────┴──────────────┘
 ```
 )", 0) \
+    DECLARE(Bool, lag_lead_use_nulls, false, R"(
+Changes what the window functions [`lag`](/reference/functions/window-functions/lag) and [`lead`](/reference/functions/window-functions/lead) return for a row outside the partition when they are called without the `default` argument.
+
+Possible values:
+
+- 0 - The default value of the argument type is returned.
+- 1 - The functions behave as the SQL standard says: the result type is converted to [Nullable](/reference/data-types/nullable) and [NULL](/reference/syntax#null) is returned. A type that cannot be inside `Nullable`, such as `Array` or `Map`, keeps the default value of the type.
+
+An explicit `default` argument and the functions `lagInFrame` and `leadInFrame` are not affected.
+
+Available since version 27.1.
+)", IMPORTANT, \
+        {"27.1", false, false, "New setting to make `lag` and `lead` without the `default` argument return `NULL` for a row outside the partition, as the SQL standard requires."}) \
     DECLARE(AggregateFunctionInputFormat, aggregate_function_input_format, "state", R"(
 How the input formats read columns of the `AggregateFunction` type.
 
@@ -10489,7 +10503,7 @@ When the ratio of rows containing NULL values to the total number of rows exceed
     DECLARE(Bool, short_circuit_function_evaluation_reorder_arguments, true, R"(
 Allows changing the order in which the arguments of the [and](/reference/functions/regular-functions/logical-functions#and) and [or](/reference/functions/regular-functions/logical-functions#or) functions are evaluated with [short-circuit evaluation](#short_circuit_function_evaluation), when it does not change the result and does not introduce exceptions.
 
-- If the first argument is computationally heavy and another argument is cheap, the cheap argument is evaluated first, and the heavy one is evaluated only on the rows where the result is not yet decided. For example, in `WHERE JSONExtractString(json, 'a') = 'x' AND id < 100` the JSON is parsed only for the rows with `id < 100`.
+- If the first argument is computationally heavy and another argument is cheap, the cheap argument is evaluated first, and the heavy one is evaluated only on the rows where the result is not yet decided. For example, in `WHERE JSONExtractString(json, 'a') = 'x' AND id < 100` the JSON is parsed only for the rows with `id < 100`. If the heavy argument, or a part of it, is also used elsewhere in the query, for example in several `countIf` conditions, the order is kept when that avoids evaluating it once per use.
 - The arguments that are evaluated lazily and cannot throw an exception are evaluated in the order of increasing time per row they decide, as measured on the previous blocks. The arguments that can throw an exception keep all the arguments that precede them in front of them, so that, for example, `x != 0 AND intDiv(1, x) > 0` never divides by zero.
 )", 0, \
         {"26.10", false, true, "New setting."}) \
@@ -12612,6 +12626,13 @@ Consider pushing partial aggregation below a join (eager aggregation) as a cost-
 Takes effect only together with `enable_cascades_optimizer = 1` and `make_distributed_plan = 1`.
 )", BETA, \
         {"26.9", false, true, "New setting to consider pushing partial aggregation below a join (eager aggregation) in the Cascades optimizer."}) \
+    DECLARE(Bool, cascades_distinct_aggregation_split, true, R"(
+Consider computing a `uniqExact(x)` without `GROUP BY` (so also a `count(DISTINCT x)`) as a count over an aggregation by `x`, as a cost-based alternative in the Cascades optimizer. The nodes then shuffle the distinct values by their hash and each node counts its own, so no single node merges all the values.
+Applies to arguments that are integers, `Date`, `Date32`, `DateTime`, enums, `UUID` or `IPv4`.
+The query can have the aggregate functions `count`, `sum`, `min`, `max` and `avg` of numbers beside the `uniqExact`, also with the `-If` combinator. The aggregation by `x` then computes their states for each value of `x`.
+Takes effect only together with `enable_cascades_optimizer = 1` and `make_distributed_plan = 1`.
+)", BETA, \
+        {"27.1", false, true, "New setting to compute a `uniqExact` without `GROUP BY` as a count over an aggregation by its argument in the Cascades optimizer."}) \
     DECLARE(Bool, enable_join_runtime_filters, true, R"(
 Filter left side by set of JOIN keys collected from the right side at runtime.
 )", 0, \
@@ -12620,6 +12641,8 @@ Filter left side by set of JOIN keys collected from the right side at runtime.
         {"25.10", false, false, "New setting"}) \
     DECLARE(UInt64, join_runtime_filter_exact_values_limit, 10000, R"(
 Maximum number of elements in runtime filter that are stored as is in a set. When this threshold is exceeded, it switches to a dense bitset for (U)Int8 and (U)Int16 keys, and to a bloom filter otherwise.
+
+The join can build that bloom filter itself, see `join_runtime_bloom_filter_built_by_join`.
 )", 0, \
         {"26.9", 10000, 10000, "The JOIN runtime filters became a Production tier feature."}, \
         {"25.10", 10000, 10000, "New setting"}) \
@@ -12627,6 +12650,8 @@ Maximum number of elements in runtime filter that are stored as is in a set. Whe
 Size in bytes of a bloom filter used as JOIN runtime filter (see enable_join_runtime_filters setting).
 
 A runtime filter that is not sent between servers rounds the size down to a multiple of 32 bytes, but not below 32 bytes.
+
+A bloom filter that the join builds itself is sized for its build side, see `join_runtime_bloom_filter_built_by_join`.
 )", 0, \
         {"26.9", 512_KiB, 512_KiB, "The JOIN runtime filters became a Production tier feature."}, \
         {"25.10", 512_KiB, 512_KiB, "New setting"}) \
@@ -12651,6 +12676,8 @@ Number of blocks that are skipped before trying to dynamically re-enable a runti
 If the number of set bits in a runtime bloom filter exceeds this ratio the filter is completely disabled to reduce the overhead.
 
 A runtime filter that is not sent between servers sets 8 bits per key, so it is disabled at about the same false positive rate instead: when its ratio of set bits exceeds this ratio to the power of `join_runtime_bloom_filter_hash_functions` / 8 (0.875 with the default settings).
+
+A bloom filter that the join builds itself uses the same limit, see `join_runtime_bloom_filter_built_by_join`.
 )", 0, \
         {"26.9", 0.7, 0.7, "The JOIN runtime filters became a Production tier feature."}, \
         {"26.1", 0.7, 0.7, "New setting"}) \
@@ -12663,6 +12690,26 @@ If, at query planning time, the probe side of a JOIN is estimated to produce no 
 When the hash join build side was converted to a FixedHashMap (see `enable_join_fixed_hash_table_conversion`), use that hash map directly as the runtime filter.
 )", 0, \
         {"26.6", false, true, "New setting."}) \
+    DECLARE(JoinRuntimeBloomFilterBuiltByJoin, join_runtime_bloom_filter_built_by_join, JoinRuntimeBloomFilterBuiltByJoin::AUTO, R"(
+Controls whether a `hash`, `parallel_hash` or `grace_hash` join builds the runtime Bloom filter of one key column itself, at the size its build side needs. Otherwise the build streams fill a filter of `join_runtime_bloom_filter_bytes`, which hash table statistics can grow to at most 4 MiB (see `join_runtime_filter_size_from_hash_table_stats`). The join builds its filter when the exact set of the key overflows (see `join_runtime_filter_exact_values_limit`).
+
+Possible values:
+
+- `auto` (default) — The build streams keep their filter if the estimated build keys fit it (see `join_runtime_bloom_filter_max_ratio_of_set_bits`). The estimate comes from the cached hash table statistics (`join_runtime_filter_size_from_hash_table_stats`) when available, otherwise from the estimated build rows. A `hash` or `parallel_hash` join builds its own filter only when the match rate of its probed rows shows that the savings cover the build cost. If the rows probed so far do not justify the build, the join checks again later in the probe.
+- `forced` — The join builds its own filter even if the estimated build keys fit the stream filter. A `hash` or `parallel_hash` join builds it after the first nonempty probe batch, whatever the match rate.
+- `off` — The build streams fill the Bloom filter.
+
+A `hash` or `parallel_hash` join builds the filter from its finished hash table while it probes. The filter passes every row until the join publishes it.
+
+A `grace_hash` join fills its filter while it reads the build side, so the filter also covers the spilled buckets. A `hash` join that spills to `grace_hash` does the same. The join allocates the filter for the estimated build rows at half fill, at most half the spill threshold (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`) but not less than the stream filter. After the build, it shrinks the filter if fewer keys arrived. This allocation can bring the query to its memory limit earlier.
+
+The join builds its own filter only if it has a single `ON` disjunct, does not use `ASOF` strictness and runs locally: a join step received from another server keeps the stream filter. A `hash` or `parallel_hash` join also needs a hash table that keeps the key values, not only their hashes, and its filter must check the rows that reach the join: a filter pushed below another join or an aggregation, for example, stays in the build streams. A `hash` or `parallel_hash` join whose hash table is direct-addressed builds no filter. Exact sets, dense bitsets and shared fixed hash tables (`join_runtime_filter_from_fixed_hash_table`) keep their usual behavior.
+
+With several keys, the join builds the filter of one key column. When all candidates have distinct-value counts on both sides (see `use_statistics`), it chooses the column with the lowest estimated pass ratio, otherwise the first candidate in the `ON` clause. A `hash` or `parallel_hash` join chooses among the columns whose exact sets overflowed. A `grace_hash` join chooses before it reads the build side, and publishes the filter only if the exact set of that column overflows.
+
+A `hash` or `parallel_hash` join sizes its filter to stay within the limit of `join_runtime_bloom_filter_max_ratio_of_set_bits`, and a `grace_hash` join discards its filter if its ratio of set bits exceeds that limit. If the limit is so low that the filter would need more than 16 bits per key, the build streams keep their filter.
+)", 0, \
+        {"27.1", "off", "auto", "New setting. A join can build the runtime Bloom filter at the size its build side needs."}) \
     DECLARE(Bool, enable_join_runtime_filters_index_analysis, true, R"(
 Prune granules on the probe side of a JOIN with the runtime filter collected from the build side, see `enable_join_runtime_filters`.
 Only has an effect if `use_skip_indexes_on_data_read = 1`.
@@ -12684,6 +12731,8 @@ The granule pruning is also skipped for a table with pending data or `ALTER` mut
         {"26.7", false, false, "New setting to enable join filtering using dynamic index analysis"}) \
     DECLARE(Bool, join_runtime_filter_size_from_hash_table_stats, true, R"(
 Use hash table size statistics collected from previous executions to size the JOIN runtime filter. When disabled, fall back to the fixed `join_runtime_bloom_filter_bytes`.
+
+With `join_runtime_bloom_filter_built_by_join = 'auto'`, the same statistics decide whether the build streams keep the bloom filter.
 )", 0, \
         {"26.7", false, true, "Use hash table size statistics collected from previous executions to size the JOIN runtime filter. When disabled, fall back to the fixed `join_runtime_bloom_filter_bytes`."}) \
     DECLARE(Bool, rewrite_in_to_join, false, R"(
