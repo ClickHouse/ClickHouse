@@ -67,8 +67,8 @@ constexpr std::string_view fragment_dummy_result_name = "__parallel_replicas_fra
 
 /// Plan-wide collector of the MergeTree reads to distribute (defined below; used by buildPlanFragment).
 /// A `MergeTree` read the pass would distribute, and the table it reads. A `Merge` read contributes one
-/// entry per underlying table while `consider_merges` is set - all sharing that one node - which is what the
-/// duplicate check of a union needs in order to judge a plan before any `Merge` is expanded.
+/// entry per underlying table while `consider_merges` is set - all sharing that one node - so a plan is
+/// judged before any `Merge` is expanded.
 struct ReadToDistribute
 {
     QueryPlan::Node * node;
@@ -434,7 +434,9 @@ public:
     /// union (the union then operates on the reads directly). `node` becomes that split, so the split
     /// keeps lifting through the code below (e.g. to a partial aggregation above the union) and the whole
     /// union ships as one fragment. Branches are left untouched if not all of them are split markers
-    /// (e.g. a mixed view over MergeTree + non-MergeTree), so those distribute per branch instead.
+    /// (e.g. a mixed view over MergeTree + non-MergeTree), or if two of them read the same table: all reads
+    /// of a fragment share one coordinator, which keeps a stream per table. Such branches distribute per
+    /// branch instead, each with its own coordinator.
     void liftSplitsAboveUnion(QueryPlan::Node * node)
     {
         if (!typeid_cast<UnionStep *>(node->step.get()) || node->children.empty())
@@ -443,6 +445,12 @@ public:
         for (const auto * child : node->children)
             if (!typeid_cast<const ParallelReplicasSplitStep *>(child->step.get()))
                 return;
+
+        UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> tables;
+        for (auto * child : node->children)
+            for (const auto & read : collectReadsToDistribute(child->children.front()))
+                if (!tables.insert(read.storage_id).second)
+                    return;
 
         auto & union_node = nodes.emplace_back();
         union_node.step = std::move(node->step);
@@ -840,10 +848,7 @@ private:
 /// Plan-wide collector of the MergeTree reads to distribute. Unlike findReadingSteps (the
 /// view-expansion helper), this descends into every UnionStep -- including one at the plan root (a
 /// top-level UNION ALL) -- so all of its branches ship as a single fragment. For a JOIN it follows the
-/// single parallelized side. A union whose branches read the same table more than once is rejected (its
-/// reads are left local): the parallel-replicas coordinator drives every read of a shipped fragment and
-/// cannot distinguish duplicate announcements for one table, so such a union must not become a single
-/// distributed fragment (mirrors StorageView::getUnderlyingMergeTreeStorageForParallelReplicas).
+/// single parallelized side.
 static VectorWithMemoryTracking<ReadToDistribute> collectReadsToDistribute(QueryPlan::Node * node, bool consider_merges)
 {
     if (!node)
@@ -889,12 +894,6 @@ static VectorWithMemoryTracking<ReadToDistribute> collectReadsToDistribute(Query
             auto child_reads = collectReadsToDistribute(child, consider_merges);
             reads.insert(reads.end(), child_reads.begin(), child_reads.end());
         }
-
-        UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> seen;
-        for (const auto & read : reads)
-            if (!seen.insert(read.storage_id).second)
-                return {};
-
         return reads;
     }
 
@@ -986,10 +985,8 @@ static void insertParallelReplicasSplit(QueryPlan & query_plan, QueryPlan::Nodes
 
     /// Ask first whether anything would be distributed once the `Merge` reads are expanded into unions of
     /// the reads of their underlying tables. The answer is not a property of one read: a `FULL`/`CROSS` join
-    /// yields nothing, and a union is rejected outright when two of its branches read the same table - which
-    /// the expansion itself can cause, by turning a `Merge` into a union of the very tables a sibling branch
-    /// reads. Deciding up front is what keeps a query which is not distributed on the plan it would have
-    /// without the feature, instead of on a union nothing distributes.
+    /// yields nothing. Deciding up front is what keeps a query which is not distributed on the plan it would
+    /// have without the feature, instead of on a union nothing distributes.
     if (collectReadsToDistribute(root, /*consider_merges=*/ true).empty())
         return;
 
