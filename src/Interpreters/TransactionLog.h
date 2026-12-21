@@ -1,6 +1,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <mutex>
@@ -37,6 +38,11 @@ public:
         const String & zookeeper_path_,
         const TransactionSession & session_,
         const std::atomic_bool & stop_flag_,
+        size_t csn_log_retention_,
+        Int64 stamp_cleanup_interval_seconds_,
+        size_t prune_probe_batch_size_,
+        size_t load_batch_size_,
+        UInt64 log_gap_check_interval_seconds_,
         LoggerPtr log_);
 
     const String & logPath() const { return zookeeper_path_log; }
@@ -64,36 +70,68 @@ public:
 
     /// Waits for `csn` and everything before it. False if interrupted by shutdown or a cancelled query.
     bool waitForCSNLoaded(CSN csn) const;
-    void sync(const GetZooKeeper & get_zookeeper) const;
+    bool waitForWatermark(CSN csn, UInt64 timeout_ms) const;
+    CSN sync(const GetZooKeeper & get_zookeeper) const;
 
     CSN lookupCSNInMap(const TIDHash & tid_hash) const;
     /// A CSN an earlier gap read already resolved. `UnknownCSN` on miss.
     CSN lookupGapCSN(const TIDHash & tid_hash) const;
+    /// For our own commit, once its Multi landed: `/log` already holds this pair, so a read right
+    /// after `COMMIT` resolves it without Keeper. `publishSnapshot` drops it once `tid_to_csn` has it.
+    void rememberCommittedCSN(const TIDHash & tid_hash, CSN csn);
     /// For a TID newer than `latest_snapshot`: read it from Keeper rather than waiting for the
     /// updating thread, which may be blocked on a lock the caller holds.
     CSN resolveGapCSNFromKeeper(const GetZooKeeper & get_zookeeper, const TIDHash & tid_hash);
 
+    /// The snapshot that a new transaction on this replica gets: the CSN just below the oldest commit,
+    /// on any table, whose parts this replica has not picked up yet.
+    CSN getGlobalWatermark() const;
+    /// Restore `table_stamp_csns` from the `stamp_csn/<id>` znodes. Call after the log load and
+    /// before the first `advanceOwnTailPtr`. Without it, the watermark after a restart drops to
+    /// the first affected CSN - 1, below the persisted `_tail_ptr`.
+    void seedTableStampsFromKeeper(const zkutil::ZooKeeperPtr & zookeeper);
     void updateTableStamp(Int64 cross_replica_id, CSN stamp_csn);
     void updateTableProcessedCSN(Int64 cross_replica_id, CSN processed_csn);
-    void advanceAffectedTablesStamps(const std::vector<MergeTreeTransaction::AffectedSMTTable> & affected_tables, CSN csn);
     void forgetDroppedTable(const zkutil::ZooKeeperPtr & zookeeper, Int64 cross_replica_id);
 
-    /// The caller supplies the clamps only it knows.
-    void advanceOwnTailPtr(const zkutil::ZooKeeperPtr & zookeeper, CSN oldest_snapshot, CSN oldest_unfinalized_start_csn);
+    /// The caller supplies the two clamps only it knows; this applies the stamp watermark on top.
+    void advanceOwnTailPtr(
+        const zkutil::ZooKeeperPtr & zookeeper, CSN oldest_snapshot, CSN oldest_unfinalized_start_csn, size_t unfinalized_count);
 
     /// Cleanup-lease holder only. `lease_czxid` guards every write, so a lost lease cannot trim.
     void removeOldEntries(const zkutil::ZooKeeperPtr & zookeeper, const String & lease_path, int64_t lease_czxid);
+    void cleanupOrphanStampZnodes(const zkutil::ZooKeeperPtr & zookeeper);
+    void pruneInMemoryStampOrphans(const zkutil::ZooKeeperPtr & zookeeper);
+    bool stampCleanupDue();
+    bool stampOrphanPruneDue();
 
     /// Drop `tid_to_csn` entries whose CSN is already gone from `/log`. Runs on every replica, or
     /// a peer's map grows forever. Prunes by what Keeper no longer holds, never by a floor of our
     /// own: the map has to stay a superset of `/log`.
     void pruneInMemoryEntriesRemovedFromLog(const zkutil::ZooKeeperPtr & zookeeper);
+    /// The oldest CSN in `/log` at the last `pruneInMemoryEntriesRemovedFromLog`: every entry below it was
+    /// trimmed. `UnknownCSN` before the first read. Updating thread only. Set even when nothing is pruned:
+    /// the cleanup-lease holder already evicts what it trims in `removeOldEntries`.
+    CSN getOldestLogEntryCSN() const { return last_pruned_below; }
 
 private:
+    /// CSNs in `tid_to_csn`, unordered.
+    std::vector<CSN> getLoadedCSNs() const;
+    /// Set `TransactionLogEntries` from `tid_to_csn`, without listing `/log`.
+    void updateLogEntriesMetric() const;
+    /// Read `csn-<from>`, `csn-<from + 1>`, ... until the first missing one, and return it. Relies on Keeper
+    /// numbering `/log` children without gaps.
+    CSN readLogForward(const zkutil::ZooKeeperPtr & zookeeper, CSN from, Strings & names, Strings & data) const;
     std::optional<CSN> loadEntries(const zkutil::ZooKeeperPtr & zookeeper, Strings::const_iterator beg, Strings::const_iterator end);
     std::optional<CSN> processCSNLogs(const Strings & names, const Strings & data);
     std::optional<CSN> computeGlobalMinTailPtr(const zkutil::ZooKeeperPtr & zookeeper) const;
     void notifySnapshotWaiters();
+    void refreshTableProcessedCSNsFromKeeper(const zkutil::ZooKeeperPtr & zookeeper);
+    /// The lowest CSN `/log` cleanup must keep: the first commit that some table has not processed
+    /// yet (`processed_csn + 1`, or its first commit without `processed_csn`).
+    /// A table that processed all its commits sets no limit.
+    CSN getOldestProcessedCSNAcrossTables() const;
+    CSN computeWatermarkForTable(Int64 cross_replica_id) const TSA_REQUIRES(mutex);
 
     const String zookeeper_path_log;
     const String zookeeper_path_tables;
@@ -101,6 +139,11 @@ private:
     const String zookeeper_path_tables_processed;
     const TransactionSession & session;
     const std::atomic_bool & stop_flag;
+    const size_t csn_log_retention;
+    const Int64 stamp_cleanup_interval_seconds;
+    const size_t prune_probe_batch_size;
+    const size_t load_batch_size;
+    const std::chrono::seconds log_gap_check_interval;
     LoggerPtr log;
 
     std::atomic<CSN> latest_snapshot;
@@ -109,6 +152,8 @@ private:
     Coordination::EventPtr log_updated_event = std::make_shared<Poco::Event>();
 
     mutable std::mutex mutex;
+    /// Signalled when a `table_stamp_csns` entry grows, which lifts the watermark.
+    mutable std::condition_variable stamp_advanced;
 
     /// `csn` is separate from the payload because the log entry carries it in the znode name.
     struct CSNEntry
@@ -117,6 +162,7 @@ private:
         Tx::CSNEntryData data;
     };
     using TIDMap = std::unordered_map<TIDHash, CSNEntry>;
+    /// Commit entries only: reserved CSNs are not loaded, so cleanup never trims them.
     TIDMap tid_to_csn TSA_GUARDED_BY(mutex);
     /// Highest CSN absorbed into `tid_to_csn`. A number, not a znode name (see `serializeCSN`).
     CSN last_loaded_csn TSA_GUARDED_BY(mutex) = Tx::UnknownCSN;
@@ -156,9 +202,11 @@ private:
         CSN new_watermark = Tx::UnknownCSN;
     };
 
-    /// Walks `tid_to_csn` ascending by CSN, stopping at the first ineligible entry. Ascending
-    /// order matters: the Multi removes a `/log/csn-N` prefix and a retry replays that prefix.
+    /// Returns the entries that `/log` cleanup can remove, oldest first. Stops at the first entry that
+    /// must stay: its CSN is `>= global_min`, or it is the last commit (`latest_entry_csn`).
+    /// Remove only from the oldest end: other replicas take the oldest entry left in `/log` as the trim point.
     std::vector<RemovableEntry> collectRemovableEntries(CSN global_min, CSN latest_entry_csn);
+    /// Keeps the newest `csn_log_retention` entries; emits removes for the older rest.
     CleanupPlan computeCleanupPlan(const std::vector<RemovableEntry> & removable_list) const;
     /// Drop the in-memory entries matching the prefix the Multi just removed, and no more, so the
     /// mirror stays consistent with Keeper.
@@ -168,6 +216,11 @@ private:
     /// min(`tail_ptr`) over live replicas — what cleanup may trim below.
     std::atomic<CSN> global_tail_ptr = Tx::UnknownCSN;
     CSN last_pruned_below = Tx::UnknownCSN;
+
+    /// Updating thread only.
+    std::chrono::steady_clock::time_point last_log_gap_check_time{};
+    std::chrono::steady_clock::time_point last_stamp_cleanup_time{};
+    std::chrono::steady_clock::time_point last_stamp_orphan_prune_time{};
 };
 
 }

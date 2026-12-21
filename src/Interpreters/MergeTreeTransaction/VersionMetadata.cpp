@@ -45,6 +45,22 @@ extern const int CORRUPTED_DATA;
 extern const int NO_SUCH_DATA_PART;
 }
 
+LockOperation getLockOperation(LockKind kind)
+{
+    const auto value = static_cast<uint8_t>(kind);
+    if (value > NONTX_LOCK_KIND_BASE)
+        return static_cast<LockOperation>(value - NONTX_LOCK_KIND_BASE);
+    if (value > TX_LOCK_KIND_BASE)
+        return static_cast<LockOperation>(value - TX_LOCK_KIND_BASE);
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "Lock kind {} has no operation", static_cast<int>(value));
+}
+
+LockKind makeLockKind(LockOperation operation, bool in_user_transaction)
+{
+    const auto base = in_user_transaction ? TX_LOCK_KIND_BASE : NONTX_LOCK_KIND_BASE;
+    return static_cast<LockKind>(base + static_cast<uint8_t>(operation));
+}
+
 VersionMetadata::VersionMetadata(String part_name_, const IStorage * storage_)
     : part_name(std::move(part_name_))
     , storage(storage_)
@@ -156,16 +172,20 @@ void VersionMetadata::setAndStoreCreationCSN(CSN csn)
 {
     LOG_DEBUG(log, "Object {}, setAndStoreCreationCSN {}", getObjectName(), csn);
 
-    auto update_function = [csn](VersionInfo & info)
+    auto update_function = [this, csn](VersionInfo & info)
     {
         if (info.creation_csn == csn)
             return false;
         /// In ReplicatedMergeTree, executeDropRange creates a temporary empty part with NO_TRANSACTION_PTR,
         /// which gives it creation_csn = NonTransactionalCSN. The part is then added to a Transaction
         /// and immediately rolled back to move it to Outdated state. Allow that transition here.
-        chassert(
-            info.creation_csn == 0 || (csn == Tx::RolledBackCSN && info.creation_csn == Tx::NonTransactionalCSN),
-            fmt::format("creation_csn {}, csn {}", info.creation_csn, csn));
+        if (info.creation_csn != 0 && !(csn == Tx::RolledBackCSN && info.creation_csn == Tx::NonTransactionalCSN))
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Object {}, refusing to overwrite creation_csn {} with {}",
+                getObjectName(),
+                info.creation_csn,
+                csn);
         info.creation_csn = csn;
         return true;
     };
@@ -180,9 +200,10 @@ bool VersionMetadata::isCreatedByUncommittedTransaction() const
         return false;
 
     /// `creation_csn` is written lazily, so a missing one does not mean the creating transaction
-    /// is still running. Ask the transaction log: it returns `Tx::UnknownCSN` only while the
-    /// transaction is in flight (a rolled back one answers `Tx::RolledBackCSN`).
-    return !TransactionManager::getCSN(current_info.creation_tid);
+    /// is still running. Ask the transaction log: `tryGetCSN` answers `Tx::UnknownCSN` only while
+    /// the transaction is in flight (a rolled back one, or one whose session died, answers
+    /// `Tx::RolledBackCSN`).
+    return !tryGetCSN(current_info.creation_tid);
 }
 
 bool VersionMetadata::isCreationCommitted() const
@@ -191,9 +212,36 @@ bool VersionMetadata::isCreationCommitted() const
 
     CSN creation_csn = current_info.creation_csn;
     if (!creation_csn && !current_info.creation_tid.isNonTransactional())
-        creation_csn = TransactionManager::getCSN(current_info.creation_tid);
+        creation_csn = tryGetCSN(current_info.creation_tid);
 
     return creation_csn && creation_csn != Tx::RolledBackCSN;
+}
+
+void VersionMetadata::storeNonTransactionalRemovalWithHeldLock(
+    LockKind kind, const TransactionInfoContext & transaction_context, LockFingerprint acquired)
+{
+    bool release = false;
+    try
+    {
+        release = finalizeNonTransactionalRemoval(Tx::NonTransactionalTID, kind, acquired);
+    }
+    catch (...)
+    {
+        /// The removal did not land, so the lock is still ours, and `NonTransactionalRemovalLocks`
+        /// has already dropped this part from the list its destructor releases.
+        try
+        {
+            unlockRemovalTID(Tx::NonTransactionalTID, transaction_context, acquired);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, "Failed to release removal_lock");
+        }
+        throw;
+    }
+
+    if (release)
+        unlockRemovalTID(Tx::NonTransactionalTID, transaction_context, acquired);
 }
 
 void VersionMetadata::setAndStoreRemovalTID(const TransactionID & tid, const LockFingerprint & lock_fingerprint)
@@ -358,35 +406,21 @@ bool VersionMetadata::canBeRemoved() const
     auto fresh_creation_csn = current_info.creation_csn;
     if (!current_info.creation_csn)
     {
-        /// Keep the part unless creation is committed. `getCSN`, not `tryGetCSN`: inferring rollback
-        /// from a missing CSN is safe only with `csn_log_retention`, which this branch lacks.
-        fresh_creation_csn = TransactionManager::getCSN(current_info.creation_tid);
+        fresh_creation_csn = tryGetCSN(current_info.creation_tid);
+        if (fresh_creation_csn == Tx::RolledBackCSN)
+            return true;
         if (!fresh_creation_csn)
             return false;
     }
 
-    auto oldest_snapshot_version = TransactionManager::instance().getOldestSnapshot();
-
-    /// Part is probably visible for some transactions (part is too new or the oldest snapshot is too old)
-    if (oldest_snapshot_version < fresh_creation_csn)
+    auto fresh_removal_csn = current_info.removal_csn;
+    if (!fresh_removal_csn)
+        fresh_removal_csn = TransactionManager::getCSN(current_info.removal_tid);
+    /// Removal not committed yet, or rolled back: the part is still alive.
+    if (!Tx::isCommittedCSN(fresh_removal_csn))
         return false;
 
-    if (current_info.removal_csn && current_info.removal_csn <= oldest_snapshot_version)
-        return true;
-
-    auto fresh_removal_csn = current_info.removal_csn;
-    if (!current_info.removal_csn && !current_info.removal_tid.isEmpty())
-    {
-        /// Removal not committed yet. A `RolledBackCSN` result here means the part is
-        /// still alive — the `<=` check at the return falls through to false, so no
-        /// explicit branch.
-        fresh_removal_csn = TransactionManager::getCSN(current_info.removal_tid);
-        if (!fresh_removal_csn)
-            return false;
-    }
-
-    /// We can safely remove part if all running transactions were started after part removal was committed
-    return fresh_removal_csn && fresh_removal_csn <= oldest_snapshot_version;
+    return TransactionManager::instance().isSnapshotRangeUnused(fresh_creation_csn, fresh_removal_csn);
 }
 
 VersionInfo VersionMetadata::getInfo() const
@@ -471,76 +505,87 @@ std::optional<bool> VersionMetadata::updateCSNIfNeeded(VersionInfo & current_inf
         !current_info.creation_tid.isEmpty(),
         fmt::format("Object {}, invalid info {}", getObjectName(), current_info.toString(/*one_line=*/true)));
 
-    if (!current_info.creation_csn)
+    CSN csn_of_creation_tid = current_info.creation_csn;
+    if (!csn_of_creation_tid)
     {
         LOG_TRACE(log, "Object {} has no creation_csn {}", getObjectName(), current_info.creation_tid);
-        auto csn_of_creation_tid = tryGetCSN(current_info.creation_tid);
-
-        if (csn_of_creation_tid)
-        {
-            current_info.creation_csn = csn_of_creation_tid;
-            info_updated = true;
-        }
+        csn_of_creation_tid = tryGetCSN(current_info.creation_tid);
     }
 
-    if (!current_info.removal_csn)
+    CSN csn_of_removal_tid = current_info.removal_csn;
+    if (!csn_of_removal_tid && !current_info.removal_tid.isEmpty())
     {
-        if (!current_info.removal_tid.isEmpty())
+        LOG_TRACE(
+            log, "Object {} does not have removal_csn, try to get it from removal_tid {}", getObjectName(), current_info.removal_tid);
+
+        /// In production this lookup is a Keeper round-trip, long enough for a concurrent
+        /// rollback to land inside it. Locally it is sub-millisecond, so widen it.
+        fiu_do_on(FailPoints::transaction_slow_resolve_removal_csn, { sleepForMilliseconds(2000); });
+
+        csn_of_removal_tid = tryGetCSN(current_info.removal_tid);
+    }
+
+    /// The same transaction created and removed the part, so use one for both.
+    if (current_info.removal_tid == current_info.creation_tid)
+    {
+        if (!csn_of_creation_tid)
+            csn_of_creation_tid = csn_of_removal_tid;
+        else if (!csn_of_removal_tid)
+            csn_of_removal_tid = csn_of_creation_tid;
+    }
+
+    if (!current_info.creation_csn && csn_of_creation_tid)
+    {
+        current_info.creation_csn = csn_of_creation_tid;
+        info_updated = true;
+    }
+
+    if (!current_info.removal_csn && !current_info.removal_tid.isEmpty())
+    {
+        if (csn_of_removal_tid == Tx::RolledBackCSN)
         {
-            LOG_TRACE(
-                log, "Object {} does not have removal_csn, try to get it from removal_tid {}", getObjectName(), current_info.removal_tid);
+            LOG_TRACE(log, "Object {}, tid {} is rolled back, resetting removal_tid", getObjectName(), current_info.removal_tid);
+            if (!current_info.removal_tid.isEmpty())
+                current_info.removal_tid = Tx::EmptyTID;
+            info_updated = true;
+        }
+        else if (csn_of_removal_tid)
+        {
+            current_info.removal_csn = csn_of_removal_tid;
+            info_updated = true;
+        }
+        else
+        {
+            LOG_TRACE(log, "Object {}, unable to find removal_csn of removal_tid {}", getObjectName(), current_info.removal_tid);
+            TIDHash current_removal_tid_lock_hash = getRemovalTIDLockHash();
+            TIDHash current_removal_tid_hash = current_info.removal_tid.getHash();
 
-            /// In production this lookup is a Keeper round-trip, long enough for a concurrent
-            /// rollback to land inside it. Locally it is sub-millisecond, so widen it.
-            fiu_do_on(FailPoints::transaction_slow_resolve_removal_csn, { sleepForMilliseconds(2000); });
-
-            auto csn_of_removal_tid = tryGetCSN(current_info.removal_tid);
-
-            if (csn_of_removal_tid == Tx::RolledBackCSN)
+            if (!current_removal_tid_lock_hash)
             {
-                LOG_TRACE(log, "Object {}, tid {} is rolled back, resetting removal_tid", getObjectName(), current_info.removal_tid);
-                if (!current_info.removal_tid.isEmpty())
-                    current_info.removal_tid = Tx::EmptyTID;
-                info_updated = true;
+                LOG_TRACE(log, "Object {}, no removal_tid_lock, the transaction was not committed", getObjectName());
             }
-            else if (csn_of_removal_tid)
+            else if (current_removal_tid_lock_hash == current_removal_tid_hash)
             {
-                current_info.removal_csn = csn_of_removal_tid;
-                info_updated = true;
+                LOG_TRACE(
+                    log,
+                    "Object {}, removal_tid_lock hash {} is matched to removal_tid hash",
+                    getObjectName(),
+                    current_removal_tid_lock_hash);
             }
             else
             {
-                LOG_TRACE(log, "Object {}, unable to find removal_csn of removal_tid {}", getObjectName(), current_info.removal_tid);
-                TIDHash current_removal_tid_lock_hash = getRemovalTIDLockHash();
-                TIDHash current_removal_tid_hash = current_info.removal_tid.getHash();
-
-                if (!current_removal_tid_lock_hash)
-                {
-                    LOG_TRACE(log, "Object {}, no removal_tid_lock, the transaction was not committed", getObjectName());
-                }
-                else if (current_removal_tid_lock_hash == current_removal_tid_hash)
-                {
-                    LOG_TRACE(
-                        log,
-                        "Object {}, removal_tid_lock hash {} is matched to removal_tid hash",
-                        getObjectName(),
-                        current_removal_tid_lock_hash);
-                }
-                else
-                {
-                    /// The lock hash belongs to a different transaction than the one recorded in `current_info`.
-                    /// This is a normal race: the removal lock was updated by another transaction between the
-                    /// time `current_info` was read and `getRemovalTIDLockHash` was called.
-                    /// Signal the caller to reload metadata and retry rather than treating it as a hard error.
-                    LOG_TRACE(
-                        log,
-                        "Object {}, removal_tid_lock hash {} does not match removal_tid hash {} — "
-                        "metadata is stale, will reload and retry",
-                        getObjectName(),
-                        current_removal_tid_lock_hash,
-                        current_removal_tid_hash);
-                    return std::nullopt;
-                }
+                /// The lock hash belongs to a different transaction than the one recorded in `current_info`.
+                /// This is a normal race: the removal lock was updated by another transaction between the
+                /// time `current_info` was read and `getRemovalTIDLockHash` was called.
+                /// Signal the caller to reload metadata and retry rather than treating it as a hard error.
+                LOG_TRACE(
+                    log,
+                    "Object {}, removal_tid_lock hash {} does not match removal_tid hash {} — "
+                    "metadata is stale, will reload and retry",
+                    getObjectName(),
+                    current_removal_tid_lock_hash,
+                    current_removal_tid_hash);
+                return std::nullopt;
             }
         }
     }
@@ -560,9 +605,9 @@ CSN VersionMetadata::tryGetCSN(TransactionID tid) const
         return csn;
     }
 
-    /// No CSN yet. Treat as rolled back only once `isTIDInvalid` says the writer session is dead
-    /// (single-replica: the TID is no longer in the running list — see the NOTE on `isTIDInvalid`).
-    if (!TransactionManager::instance().isTIDInvalid(tid, Tx::MainJobId))
+    /// No CSN yet. Treat as rolled back only once the TID is invalid — either it was explicitly
+    /// invalidated, or its replica is no longer on the session that created it.
+    if (!TransactionManager::instance().isTIDInvalid(tid))
     {
         LOG_TRACE(log, "Object {}, tid {} not invalid yet, CSN unknown", getObjectName(), tid);
         return Tx::UnknownCSN;

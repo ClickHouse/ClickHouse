@@ -1,3 +1,5 @@
+#include "config.h"
+
 #include <Interpreters/TransactionLog.h>
 
 #include <algorithm>
@@ -8,11 +10,16 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <base/defines.h>
+#include <base/scope_guard.h>
 #include <base/sort.h>
 #include <fmt/ranges.h>
+#include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 #include <Common/ThreadStatus.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
@@ -23,8 +30,37 @@
 #include <Common/iota.h>
 #include <Common/timespanFromSeconds.h>
 
+namespace CurrentMetrics
+{
+    extern const Metric TransactionLatestSnapshot;
+    extern const Metric TransactionWatermark;
+    extern const Metric TransactionWatermarkLag;
+    extern const Metric TransactionLogEntries;
+}
+
+namespace ProfileEvents
+{
+    extern const Event TransactionLogLoadMicroseconds;
+    extern const Event TransactionLogLoads;
+    extern const Event TransactionLogLoadedEntries;
+    extern const Event TransactionWaitCSNLoaded;
+    extern const Event TransactionWaitCSNLoadedMicroseconds;
+    extern const Event TransactionWaitWatermark;
+    extern const Event TransactionWaitWatermarkMicroseconds;
+}
+
+namespace fs = std::filesystem;
+
 namespace DB
 {
+
+/// Only `SharedMergeTree` tables are stamped, so only a Cloud build holds the watermark for the tables of a CSN entry.
+static constexpr bool hold_watermark_for_affected_tables = CLICKHOUSE_CLOUD;
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
 
 namespace FailPoints
 {
@@ -35,6 +71,11 @@ TransactionLog::TransactionLog(
     const String & zookeeper_path_,
     const TransactionSession & session_,
     const std::atomic_bool & stop_flag_,
+    size_t csn_log_retention_,
+    Int64 stamp_cleanup_interval_seconds_,
+    size_t prune_probe_batch_size_,
+    size_t load_batch_size_,
+    UInt64 log_gap_check_interval_seconds_,
     LoggerPtr log_)
     : zookeeper_path_log(zookeeper_path_ + "/log")
     , zookeeper_path_tables(zookeeper_path_ + "/tables")
@@ -42,6 +83,11 @@ TransactionLog::TransactionLog(
     , zookeeper_path_tables_processed(zookeeper_path_ + "/tables/processed_csn")
     , session(session_)
     , stop_flag(stop_flag_)
+    , csn_log_retention(csn_log_retention_)
+    , stamp_cleanup_interval_seconds(stamp_cleanup_interval_seconds_)
+    , prune_probe_batch_size(prune_probe_batch_size_)
+    , load_batch_size(load_batch_size_)
+    , log_gap_check_interval(std::chrono::seconds(log_gap_check_interval_seconds_))
     , log(std::move(log_))
 {
 }
@@ -61,35 +107,35 @@ void TransactionLog::notifySnapshotWaiters()
 
 void TransactionLog::initLogRoot(const zkutil::ZooKeeperPtr & zookeeper)
 {
+    auto component_guard = Coordination::setCurrentComponent("TransactionLog::initLogRoot");
     {
         std::lock_guard lock{mutex};
         chassert(tid_to_csn.empty());
         chassert(last_loaded_csn == Tx::UnknownCSN);
     }
 
-    /// The local-TID counter lives only in memory, so allocate a fresh CSN to start counting from
-    /// and avoid duplicating TIDs of a previous run.
-    Coordination::Error code = zookeeper->tryCreate(zookeeper_path_log + "/csn-", "", zkutil::CreateMode::PersistentSequential);
-    if (code != Coordination::Error::ZOK)
-    {
-        /// Log probably does not exist, create it
-        chassert(code == Coordination::Error::ZNONODE);
-        zookeeper->createAncestors(zookeeper_path_log);
-        Coordination::Requests ops;
-        ops.emplace_back(zkutil::makeCreateRequest(zookeeper_path_log, "", zkutil::CreateMode::Persistent));
+    /// No fresh CSN at startup: `session_node_version` in the TID already keeps TIDs of a
+    /// previous run apart.
+    if (zookeeper->exists(zookeeper_path_log))
+        return;
 
-        /// Fast-forward sequential counter to skip reserved CSNs
-        for (size_t i = 0; i <= Tx::MaxReservedCSN; ++i)
-            ops.emplace_back(zkutil::makeCreateRequest(zookeeper_path_log + "/csn-", "", zkutil::CreateMode::PersistentSequential));
-        Coordination::Responses res;
-        code = zookeeper->tryMulti(ops, res);
-        if (code != Coordination::Error::ZNODEEXISTS)
-            zkutil::KeeperMultiException::check(code, ops, res);
-    }
+    zookeeper->createAncestors(zookeeper_path_log);
+    Coordination::Requests ops;
+    ops.emplace_back(zkutil::makeCreateRequest(zookeeper_path_log, "", zkutil::CreateMode::Persistent));
+
+    /// Fast-forward sequential counter to skip reserved CSNs
+    for (size_t i = 0; i <= Tx::MaxReservedCSN; ++i)
+        ops.emplace_back(zkutil::makeCreateRequest(zookeeper_path_log + "/csn-", "", zkutil::CreateMode::PersistentSequential));
+    Coordination::Responses res;
+    auto code = zookeeper->tryMulti(ops, res);
+    /// A peer created `/log` first.
+    if (code != Coordination::Error::ZNODEEXISTS)
+        zkutil::KeeperMultiException::check(code, ops, res);
 }
 
 void TransactionLog::initTableNodes(const zkutil::ZooKeeperPtr & zookeeper)
 {
+    auto component_guard = Coordination::setCurrentComponent("TransactionLog::initTableNodes");
     zookeeper->createAncestors(zookeeper_path_tables_stamp + "/");
     zookeeper->createAncestors(zookeeper_path_tables_processed + "/");
 }
@@ -108,6 +154,7 @@ CSN TransactionLog::lookupGapCSN(const TIDHash & tid_hash) const
 
 void TransactionLog::restoreOwnTailPtr(const zkutil::ZooKeeperPtr & zookeeper)
 {
+    auto component_guard = Coordination::setCurrentComponent("TransactionLog::restoreOwnTailPtr");
     /// Do NOT seed `global_tail_ptr` here; it is computed from the live replica set.
     String own_tail_str;
     if (zookeeper->tryGet(session.replicaTailPtrPath(), own_tail_str))
@@ -119,6 +166,18 @@ void TransactionLog::publishSnapshot(CSN csn)
     latest_snapshot = csn;
     /// Wakes `waitForCSNLoaded`, which a synchronous COMMIT blocks on.
     notifySnapshotWaiters();
+
+    /// CSNs up to `csn` are in `tid_to_csn` now.
+    std::lock_guard lock{gap_csn_cache_mutex};
+    std::erase_if(gap_csn_cache, [csn](const auto & kv) { return kv.second <= csn; });
+}
+
+void TransactionLog::rememberCommittedCSN(const TIDHash & tid_hash, CSN csn)
+{
+    if (csn <= latest_snapshot.load())
+        return;
+    std::lock_guard lock{gap_csn_cache_mutex};
+    gap_csn_cache[tid_hash] = csn;
 }
 
 void TransactionLog::assertLoaded() const
@@ -126,6 +185,24 @@ void TransactionLog::assertLoaded() const
     std::lock_guard lock{mutex};
     chassert(last_loaded_csn != Tx::UnknownCSN);
     chassert(latest_snapshot == last_loaded_csn);
+}
+
+bool TransactionLog::stampCleanupDue()
+{
+    auto now = std::chrono::steady_clock::now();
+    if (now - last_stamp_cleanup_time < std::chrono::seconds(stamp_cleanup_interval_seconds))
+        return false;
+    last_stamp_cleanup_time = now;
+    return true;
+}
+
+bool TransactionLog::stampOrphanPruneDue()
+{
+    auto now = std::chrono::steady_clock::now();
+    if (now - last_stamp_orphan_prune_time < std::chrono::seconds(stamp_cleanup_interval_seconds))
+        return false;
+    last_stamp_orphan_prune_time = now;
+    return true;
 }
 
 String TransactionLog::tableLastCommittedTidPath(Int64 cross_replica_id) const { return zkutil::joinZooKeeperPath(zookeeper_path_tables_stamp, std::to_string(cross_replica_id)); }
@@ -153,8 +230,190 @@ void TransactionLog::forgetDroppedTable(const zkutil::ZooKeeperPtr & zookeeper, 
     table_processed_csns.erase(cross_replica_id);
 }
 
+void TransactionLog::cleanupOrphanStampZnodes(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    auto component_guard = Coordination::setCurrentComponent("TransactionLog::cleanupOrphanStampZnodes");
+    const auto & zk = zookeeper;
+    auto responses = zk->tryGetChildren(
+        std::vector<std::string>{zookeeper_path_tables_stamp, zookeeper_path_tables_processed},
+        Coordination::ListRequestType::ALL,
+        /*with_stat=*/true,
+        /*with_data=*/true);
+    const auto & stamp_list = responses[0];
+    const auto & processed_list = responses[1];
+    if (stamp_list.error == Coordination::Error::ZNONODE)
+        return;
+    if (stamp_list.error != Coordination::Error::ZOK)
+    {
+        LOG_WARNING(log, "Stamp cleanup: failed to list children of {} ({})", zookeeper_path_tables_stamp, stamp_list.error);
+        return;
+    }
+
+    struct StampOrphan { String stamp_path; Int32 stamp_version; Int64 cross_replica_id; String zk_path; bool path_exists; Int64 current_czxid; };
+    std::vector<StampOrphan> stamp_orphans;
+    std::unordered_set<Int64> alive_stamp_ids;
+    alive_stamp_ids.reserve(stamp_list.names.size());
+
+    for (size_t i = 0; i < stamp_list.names.size(); ++i)
+    {
+        const String & child = stamp_list.names[i];
+        Int64 stamp_cross_replica_id = 0;
+        if (!tryParse(stamp_cross_replica_id, child))
+        {
+            LOG_WARNING(log, "Stamp cleanup: unparsable child {} in {}", child, zookeeper_path_tables_stamp);
+            continue;
+        }
+        alive_stamp_ids.insert(stamp_cross_replica_id);
+
+        const Tx::StampData parsed = Tx::StampData::deserialize(stamp_list.data[i]);
+        if (parsed.zk_path.empty())
+            continue;
+
+        Coordination::Stat path_stat;
+        const bool path_exists = zk->exists(parsed.zk_path, &path_stat);
+        const bool orphan = !path_exists || path_stat.czxid != stamp_cross_replica_id;
+        if (!orphan)
+            continue;
+
+        stamp_orphans.push_back({
+            fs::path(zookeeper_path_tables_stamp) / child,
+            stamp_list.stats[i].version,
+            stamp_cross_replica_id,
+            parsed.zk_path,
+            path_exists,
+            path_exists ? path_stat.czxid : -1,
+        });
+    }
+
+    /// A peer can write `processed_csn/<id>` after `stamp_csn/<id>` was removed. Remove those too.
+    std::vector<Int64> processed_orphans;
+    if (processed_list.error == Coordination::Error::ZOK)
+    {
+        for (const auto & child : processed_list.names)
+        {
+            Int64 id = 0;
+            if (!tryParse(id, child))
+                continue;
+            if (alive_stamp_ids.contains(id))
+                continue;
+            processed_orphans.push_back(id);
+        }
+    }
+    else if (processed_list.error != Coordination::Error::ZNONODE)
+    {
+        LOG_DEBUG(log, "Stamp cleanup: failed to list children of {} ({}); skipping orphan processed_csn sweep this pass",
+            zookeeper_path_tables_processed, processed_list.error);
+    }
+
+    if (stamp_orphans.empty() && processed_orphans.empty())
+        return;
+
+    constexpr size_t MAX_ORPHANS_PER_MULTI = 50;
+    size_t stamp_idx = 0;
+    size_t processed_idx = 0;
+    size_t submitted_stamps = 0;
+    size_t submitted_processed_only = 0;
+    while (stamp_idx < stamp_orphans.size() || processed_idx < processed_orphans.size())
+    {
+        Coordination::Requests ops;
+        size_t added = 0;
+        for (; stamp_idx < stamp_orphans.size() && added < MAX_ORPHANS_PER_MULTI; ++stamp_idx, ++added)
+        {
+            const auto & o = stamp_orphans[stamp_idx];
+            ops.emplace_back(zkutil::makeRemoveRequest(o.stamp_path, o.stamp_version, /*try_remove=*/true));
+            ops.emplace_back(zkutil::makeRemoveRequest(
+                tableProcessedCSNPath(o.cross_replica_id), -1, /*try_remove=*/true));
+            ++submitted_stamps;
+            LOG_DEBUG(log, "Stamp cleanup: scheduling orphan stamp {} (zk_path={}, path_exists={}, current_czxid={})",
+                o.stamp_path, o.zk_path, o.path_exists, o.current_czxid);
+        }
+        for (; processed_idx < processed_orphans.size() && added < MAX_ORPHANS_PER_MULTI; ++processed_idx, ++added)
+        {
+            ops.emplace_back(zkutil::makeRemoveRequest(
+                tableProcessedCSNPath(processed_orphans[processed_idx]), -1, /*try_remove=*/true));
+            ++submitted_processed_only;
+        }
+
+        Coordination::Responses resp;
+        const auto err = zk->tryMulti(ops, resp);
+        if (err != Coordination::Error::ZOK)
+            LOG_WARNING(log, "Stamp cleanup Multi failed ({} ops): {}; will retry next pass", ops.size(), err);
+    }
+
+    if (submitted_stamps > 0 || submitted_processed_only > 0)
+        LOG_INFO(log, "Stamp cleanup: submitted removal of {} stamp orphan(s) and {} stamp-less processed_csn orphan(s)",
+            submitted_stamps, submitted_processed_only);
+}
+
+void TransactionLog::pruneInMemoryStampOrphans(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    auto component_guard = Coordination::setCurrentComponent("TransactionLog::pruneInMemoryStampOrphans");
+    Strings children;
+    auto err = zookeeper->tryGetChildren(zookeeper_path_tables_stamp, children);
+    if (err == Coordination::Error::ZNONODE)
+        children.clear(); /// No `stamp_csn/<id>` znode exists, so every entry is an orphan.
+    else if (err != Coordination::Error::ZOK)
+    {
+        LOG_DEBUG(log, "Stamp orphan prune: failed to list {} ({}); will retry next pass", zookeeper_path_tables_stamp, err);
+        return;
+    }
+
+    std::unordered_set<Int64> alive_ids;
+    alive_ids.reserve(children.size());
+    for (const auto & child : children)
+    {
+        Int64 id = 0;
+        if (tryParse(id, child))
+            alive_ids.insert(id);
+    }
+
+    std::vector<Int64> pruned_ids;
+    std::vector<Int64> pruned_stamp_only_ids;
+    std::lock_guard lock{mutex};
+    for (auto it = table_affected_csns.begin(); it != table_affected_csns.end();)
+    {
+        if (alive_ids.contains(it->first))
+        {
+            ++it;
+            continue;
+        }
+        pruned_ids.push_back(it->first);
+        table_stamp_csns.erase(it->first);
+        table_processed_csns.erase(it->first);
+        it = table_affected_csns.erase(it);
+    }
+    /// The entries below hold nothing back. Clear them to keep the maps consistent.
+    for (auto it = table_stamp_csns.begin(); it != table_stamp_csns.end();)
+    {
+        if (alive_ids.contains(it->first))
+        {
+            ++it;
+        }
+        else
+        {
+            pruned_stamp_only_ids.push_back(it->first);
+            it = table_stamp_csns.erase(it);
+        }
+    }
+    for (auto it = table_processed_csns.begin(); it != table_processed_csns.end();)
+    {
+        if (alive_ids.contains(it->first))
+            ++it;
+        else
+            it = table_processed_csns.erase(it);
+    }
+
+    if (!pruned_ids.empty())
+        LOG_INFO(log, "Stamp orphan prune: cleared {} in-memory blocker(s) for tables no longer in {}: cross_replica_ids=[{}]",
+            pruned_ids.size(), zookeeper_path_tables, fmt::join(pruned_ids, ", "));
+    if (!pruned_stamp_only_ids.empty())
+        LOG_DEBUG(log, "Stamp orphan prune: cleared {} stamp-only entries: cross_replica_ids=[{}]",
+            pruned_stamp_only_ids.size(), fmt::join(pruned_stamp_only_ids, ", "));
+}
+
 std::optional<CSN> TransactionLog::loadEntries(const zkutil::ZooKeeperPtr & zookeeper, Strings::const_iterator beg, Strings::const_iterator end)
 {
+    auto component_guard = Coordination::setCurrentComponent("TransactionLog::loadEntries");
     size_t entries_count = std::distance(beg, end);
     if (!entries_count)
         return {};
@@ -183,6 +442,7 @@ std::optional<CSN> TransactionLog::processCSNLogs(const Strings & names, const S
         return {};
 
     const String & last_entry = names.back();
+    const CSN last_csn = Tx::deserializeCSN(last_entry);
     LOG_TRACE(log, "Loading {} entries from {}: {}..{}", entries_count, zookeeper_path_log, names.front(), last_entry);
 
     std::vector<std::pair<TIDHash, CSNEntry>> loaded;
@@ -190,6 +450,9 @@ std::optional<CSN> TransactionLog::processCSNLogs(const Strings & names, const S
     for (size_t i = 0; i < entries_count; ++i)
     {
         CSN csn = Tx::deserializeCSN(names[i]);
+        /// Reserved CSNs hold no transaction.
+        if (csn <= Tx::MaxReservedCSN)
+            continue;
         auto entry_data = Tx::CSNEntryData::deserialize(data[i]);
         const TIDHash tid_hash = entry_data.tid.getHash();
         LOG_TEST(log, "Got entry {} -> {}", entry_data.tid, csn);
@@ -200,20 +463,35 @@ std::optional<CSN> TransactionLog::processCSNLogs(const Strings & names, const S
         std::lock_guard lock{mutex};
         for (const auto & entry : loaded)
         {
-            if (entry.first == Tx::EmptyTID.getHash())
+            auto [_, inserted] = tid_to_csn.emplace(entry.first, entry.second);
+            if (!inserted)
                 continue;
 
-            tid_to_csn.emplace(entry.first, entry.second);
+            if (!hold_watermark_for_affected_tables)
+                continue;
+
+            /// CSNs must arrive in increasing order per table, or `getGlobalWatermark` is wrong.
+            for (const auto & smt_row : entry.second.data.smt)
+            {
+                auto & csn_set = table_affected_csns[smt_row.cross_replica_id];
+                if (!csn_set.empty() && entry.second.csn <= *csn_set.rbegin())
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "table_affected_csns[{}] received CSN {} out of order; existing max is {} (processCSNLogs)",
+                        smt_row.cross_replica_id, entry.second.csn, *csn_set.rbegin());
+                csn_set.insert(entry.second.csn);
+            }
         }
-        last_loaded_csn = loaded.back().second.csn;
+        last_loaded_csn = last_csn;
     });
 
-    return loaded.back().second.csn;
+    return last_csn;
 }
 std::optional<CSN> TransactionLog::reloadCSNLogs(const zkutil::ZooKeeperPtr & zookeeper)
 {
+    auto component_guard = Coordination::setCurrentComponent("TransactionLog::reloadCSNLogs");
     /// `sync` first: a full reload published unconditionally, so a node trailing the leader would
     /// move `latest_snapshot` backwards. Pipelined with the read, so the fence is one round trip.
+    Stopwatch watch;
     auto log_sync = zookeeper->asyncSync(zookeeper_path_log);
     auto log_children = zookeeper->asyncTryGetChildren(
         zookeeper_path_log,
@@ -244,15 +522,41 @@ std::optional<CSN> TransactionLog::reloadCSNLogs(const zkutil::ZooKeeperPtr & zo
         sorted_data.push_back(std::move(log_resp.data[i]));
     }
 
-    return processCSNLogs(sorted_names, sorted_data);
+    auto result = processCSNLogs(sorted_names, sorted_data);
+    updateLogEntriesMetric();
+    ProfileEvents::increment(ProfileEvents::TransactionLogLoadMicroseconds, watch.elapsedMicroseconds());
+    ProfileEvents::increment(ProfileEvents::TransactionLogLoads);
+    ProfileEvents::increment(ProfileEvents::TransactionLogLoadedEntries, sorted_names.size());
+    return result;
 }
 
 void TransactionLog::advanceOwnTailPtr(
-    const zkutil::ZooKeeperPtr & zookeeper, CSN oldest_snapshot, CSN oldest_unfinalized_start_csn)
+    const zkutil::ZooKeeperPtr & zookeeper, CSN oldest_snapshot, CSN oldest_unfinalized_start_csn, size_t unfinalized_count)
 {
-    CSN new_tail = std::min(oldest_snapshot, oldest_unfinalized_start_csn);
+    auto component_guard = Coordination::setCurrentComponent("TransactionLog::advanceOwnTailPtr");
+    /// Runs once per updating-thread iteration.
+    const CSN snapshot = latest_snapshot.load();
+    const CSN watermark = getGlobalWatermark();
+    CurrentMetrics::set(CurrentMetrics::TransactionLatestSnapshot, snapshot);
+    CurrentMetrics::set(CurrentMetrics::TransactionWatermark, watermark);
+    CurrentMetrics::set(CurrentMetrics::TransactionWatermarkLag, snapshot > watermark ? snapshot - watermark : 0);
+
+    CSN new_tail = std::min({
+        oldest_snapshot,
+        getGlobalWatermark(),
+        oldest_unfinalized_start_csn});
+    /// An unfinalized transaction blocks `/log` cleanup on every replica.
+    if (unfinalized_count != 0)
+        LOG_WARNING(log, "Own tail_ptr is held at {} while {} transaction(s) are unfinalized, {} CSNs behind the "
+                         "latest snapshot; cluster-wide CSN log cleanup cannot advance past it",
+            new_tail, unfinalized_count, latest_snapshot.load() - new_tail);
+
+    /// Every term above is monotonically non-decreasing, so the floor can only rise or hold.
     CSN old_tail = tail_ptr.load();
-    if (new_tail <= old_tail)
+    if (new_tail < old_tail)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Own tail_ptr went backwards, from {} to {}", old_tail, new_tail);
+    if (new_tail == old_tail)
         return;
 
     LOG_TRACE(log, "Updating own tail_ptr from {} to {}", old_tail, new_tail);
@@ -269,11 +573,14 @@ void TransactionLog::advanceOwnTailPtr(
 
 void TransactionLog::removeOldEntries(const zkutil::ZooKeeperPtr & zookeeper, const String & lease_path, int64_t lease_czxid)
 {
+    auto component_guard = Coordination::setCurrentComponent("TransactionLog::removeOldEntries");
     auto global_min_opt = computeGlobalMinTailPtr(zookeeper);
     if (!global_min_opt)
         return;
 
-    const CSN global_min = *global_min_opt;
+    /// Also keep CSNs that some table has not processed yet (`processed_csn`).
+    refreshTableProcessedCSNsFromKeeper(zookeeper);
+    const CSN global_min = std::min(*global_min_opt, getOldestProcessedCSNAcrossTables());
 
     const CSN prev_global_tail = global_tail_ptr.load();
     if (global_min <= prev_global_tail)
@@ -281,24 +588,8 @@ void TransactionLog::removeOldEntries(const zkutil::ZooKeeperPtr & zookeeper, co
 
     const CSN latest_entry_csn = latest_snapshot.load();
     auto removable_list = collectRemovableEntries(global_min, latest_entry_csn);
-    if (removable_list.empty())
+    if (removable_list.size() <= csn_log_retention)
         return;
-
-
-    /// List `/log` children so we can skip csn-N entries another replica's
-    /// cleanup already removed, which would otherwise trip ZNONODE in the Multi.
-    auto list_responses = zookeeper->tryGetChildren(
-        std::vector<std::string>{zookeeper_path_log},
-        Coordination::ListRequestType::ALL,
-        /*with_stat=*/false,
-        /*with_data=*/false);
-    const auto & log_list = list_responses[0];
-    if (log_list.error != Coordination::Error::ZOK)
-    {
-        LOG_WARNING(log, "removeOldEntries: failed to list /log ({}); will retry next pass", log_list.error);
-        return;
-    }
-    std::unordered_set<String> existing_log_entries(log_list.names.begin(), log_list.names.end());
 
     const CleanupPlan plan = computeCleanupPlan(removable_list);
     if (plan.log_removes.empty())
@@ -324,13 +615,9 @@ void TransactionLog::removeOldEntries(const zkutil::ZooKeeperPtr & zookeeper, co
 
     for (const CSN csn : plan.log_removes)
     {
-        const String name = Tx::serializeCSN(csn);
-        /// Already removed by another replica's cleanup — `evictInMemoryPrefix`
-        /// still drops the in-memory `tid_to_csn` entry after the Multi succeeds.
-        if (!existing_log_entries.contains(name))
-            continue;
+        /// Another replica's cleanup may have removed it already.
         requests.emplace_back(zkutil::makeRemoveRequest(
-            zookeeper_path_log + "/" + name, -1));
+            zookeeper_path_log + "/" + Tx::serializeCSN(csn), -1, /*try_remove=*/true));
     }
 
     /// Test-only: simulate Multi abort so the next pass retries cleanly.
@@ -363,31 +650,66 @@ void TransactionLog::removeOldEntries(const zkutil::ZooKeeperPtr & zookeeper, co
     /// `assertTIDIsNotOutdated` accept outdated TIDs.
     global_tail_ptr.store(std::max(prev_global_tail, plan.new_watermark));
 
-    LOG_INFO(log, "removeOldEntries: removed {} entries from /log, watermark {} -> {}",
-        plan.log_removes.size(), prev_global_tail, global_tail_ptr.load());
+    const size_t deferred = removable_list.size() - csn_log_retention - plan.log_removes.size();
+    LOG_INFO(log, "removeOldEntries: removed {} entries from /log, watermark {} -> {}, {} deferred to the next pass",
+        plan.log_removes.size(), prev_global_tail, global_tail_ptr.load(), deferred);
+}
+
+std::vector<CSN> TransactionLog::getLoadedCSNs() const
+{
+    std::vector<CSN> csns;
+    std::lock_guard lock{mutex};
+    csns.reserve(tid_to_csn.size());
+    for (const auto & [_, entry] : tid_to_csn)
+        csns.push_back(entry.csn);
+    return csns;
+}
+
+void TransactionLog::updateLogEntriesMetric() const
+{
+    std::lock_guard lock{mutex};
+    CurrentMetrics::set(CurrentMetrics::TransactionLogEntries, tid_to_csn.size());
 }
 
 void TransactionLog::pruneInMemoryEntriesRemovedFromLog(const zkutil::ZooKeeperPtr & zookeeper)
 {
-    Strings entries;
-    if (zookeeper->tryGetChildren(zookeeper_path_log, entries) != Coordination::Error::ZOK)
+    auto component_guard = Coordination::setCurrentComponent("TransactionLog::pruneInMemoryEntriesRemovedFromLog");
+    SCOPE_EXIT(updateLogEntriesMetric());
+    /// `/log` is trimmed from the front: the oldest loaded entry still there is the boundary.
+    auto csns = getLoadedCSNs();
+    if (csns.empty())
         return;
-    if (entries.empty())
-        return;
-
-    /// `/log` is only trimmed from the front, so the oldest surviving entry is the boundary. The
-    /// reserved `csn-*` nodes are never removed, so counting them would pin the boundary at zero.
-    CSN min_present = Tx::UnknownCSN;
-    for (const auto & entry : entries)
+    auto log_path = [&](CSN csn) { return String(fs::path(zookeeper_path_log) / Tx::serializeCSN(csn)); };
+    const CSN min_loaded = *std::min_element(csns.begin(), csns.end());
+    if (zookeeper->exists(log_path(min_loaded)))
     {
-        const CSN csn = Tx::deserializeCSN(entry);
-        if (csn > Tx::MaxReservedCSN && (min_present == Tx::UnknownCSN || csn < min_present))
-            min_present = csn;
+        last_pruned_below = std::max(last_pruned_below, min_loaded);
+        return;
     }
 
-    /// Only reserved nodes, so nothing has been trimmed yet.
-    if (min_present == Tx::UnknownCSN || min_present <= last_pruned_below)
-        return;
+    ::sort(csns.begin(), csns.end());
+    std::optional<CSN> first_present;
+    for (size_t begin = 0; begin < csns.size() && !first_present; begin += prune_probe_batch_size)
+    {
+        const size_t end = std::min(begin + prune_probe_batch_size, csns.size());
+        std::vector<std::string> paths;
+        paths.reserve(end - begin);
+        for (size_t i = begin; i < end; ++i)
+            paths.push_back(log_path(csns[i]));
+        auto responses = zookeeper->exists(paths);
+        for (size_t i = 0; i < paths.size(); ++i)
+        {
+            if (responses[i].error == Coordination::Error::ZOK)
+            {
+                first_present = csns[begin + i];
+                break;
+            }
+            if (responses[i].error != Coordination::Error::ZNONODE)
+                throw zkutil::KeeperException::fromPath(responses[i].error, paths[i]);
+        }
+    }
+    /// None found: every loaded entry was trimmed.
+    const CSN min_present = first_present.value_or(csns.back() + 1);
 
     {
         std::lock_guard lock{mutex};
@@ -413,6 +735,11 @@ void TransactionLog::pruneInMemoryEntriesRemovedFromLog(const zkutil::ZooKeeperP
     }
 
     last_pruned_below = min_present;
+
+    /// A replica without the cleanup lease learns the trim here, for `assertTIDIsNotOutdated`.
+    CSN prev = global_tail_ptr.load();
+    while (prev < min_present && !global_tail_ptr.compare_exchange_weak(prev, min_present))
+        ;
 }
 
 std::optional<CSN> TransactionLog::computeGlobalMinTailPtr(const zkutil::ZooKeeperPtr & zookeeper) const
@@ -515,13 +842,13 @@ std::optional<CSN> TransactionLog::computeGlobalMinTailPtr(const zkutil::ZooKeep
 std::vector<TransactionLog::RemovableEntry>
 TransactionLog::collectRemovableEntries(CSN global_min, CSN latest_entry_csn)
 {
-    /// Walk in CSN-ascending order, stop at the first non-removable entry.
-    /// Removing a higher CSN past a lower live one would break the per-table
-    /// monotonic invariant on the next restart.
     std::vector<std::pair<TIDHash, CSNEntry>> sorted;
     {
         std::lock_guard lock{mutex};
-        sorted.assign(tid_to_csn.begin(), tid_to_csn.end());
+        /// Only entries below the floor can be removed.
+        for (const auto & kv : tid_to_csn)
+            if (kv.second.csn < global_min)
+                sorted.push_back(kv);
     }
     std::sort(sorted.begin(), sorted.end(),
         [](const auto & a, const auto & b) { return a.second.csn < b.second.csn; });
@@ -530,9 +857,6 @@ TransactionLog::collectRemovableEntries(CSN global_min, CSN latest_entry_csn)
     std::string_view stop_reason;
     for (const auto & [hash, entry] : sorted)
     {
-        /// Gate removal by commit CSN, not TID `start_csn`: a long-lived transaction
-        /// with `start_csn << csn` would otherwise get removed while its commit CSN is
-        /// still above some live replica's floor.
         if (global_min <= entry.csn)
         {
             stop_reason = "above_floor";
@@ -559,9 +883,13 @@ TransactionLog::CleanupPlan TransactionLog::computeCleanupPlan(
 {
     CleanupPlan plan;
 
-    if (removable_list.empty())
+    /// Bounded: one Multi carries every removal, and Keeper caps the request size.
+    constexpr size_t MAX_LOG_REMOVES_PER_MULTI = 1000;
+
+    if (removable_list.size() <= csn_log_retention)
         return plan;
-    const size_t remove_count = removable_list.size();
+    const size_t remove_count
+        = std::min(removable_list.size() - csn_log_retention, MAX_LOG_REMOVES_PER_MULTI);
 
     plan.log_removes.reserve(remove_count);
     for (size_t i = 0; i < remove_count; ++i)
@@ -580,23 +908,90 @@ void TransactionLog::evictInMemoryPrefix(const std::vector<RemovableEntry> & rem
         auto it = tid_to_csn.find(removable_list[i].hash);
         if (it == tid_to_csn.end())
             continue;
-        /// The CSN is now below `global_tail_ptr`. Aged-out TIDs are reported as
-        /// removed by `assertTIDIsNotOutdated`.
+        /// The entry is gone from `/log`: drop it from both maps.
+        for (const auto & smt_row : it->second.data.smt)
+        {
+            auto map_it = table_affected_csns.find(smt_row.cross_replica_id);
+            if (map_it == table_affected_csns.end())
+                continue;
+            map_it->second.erase(it->second.csn);
+            if (map_it->second.empty())
+                table_affected_csns.erase(map_it);
+        }
         tid_to_csn.erase(it);
+    }
+}
+
+CSN TransactionLog::readLogForward(const zkutil::ZooKeeperPtr & zookeeper, CSN from, Strings & names, Strings & data) const
+{
+    auto component_guard = Coordination::setCurrentComponent("TransactionLog::readLogForward");
+    CSN next = from;
+    while (true)
+    {
+        std::vector<std::string> paths;
+        paths.reserve(load_batch_size);
+        for (size_t i = 0; i < load_batch_size; ++i)
+            paths.push_back(fs::path(zookeeper_path_log) / Tx::serializeCSN(next + i));
+        auto responses = zookeeper->tryGet(paths);
+        size_t found = 0;
+        for (; found < paths.size() && responses[found].error == Coordination::Error::ZOK; ++found)
+        {
+            names.push_back(Tx::serializeCSN(next + found));
+            data.push_back(std::move(responses[found].data));
+        }
+        next += found;
+        if (found == paths.size())
+            continue;
+        if (responses[found].error != Coordination::Error::ZNONODE)
+            throw zkutil::KeeperException::fromPath(responses[found].error, paths[found]);
+        return next;
     }
 }
 
 std::optional<CSN> TransactionLog::loadNewEntries(const zkutil::ZooKeeperPtr & zookeeper)
 {
-    Strings entries_list = zookeeper->getChildren(zookeeper_path_log, nullptr, log_updated_event);
-    chassert(!entries_list.empty());
-    /// Order and boundary both by CSN, not by name (see `serializeCSN`).
-    ::sort(entries_list.begin(), entries_list.end(), [](const String & a, const String & b)
-        { return Tx::deserializeCSN(a) < Tx::deserializeCSN(b); });
-    auto it = std::upper_bound(entries_list.begin(), entries_list.end(),
-        TSA_READ_ONE_THREAD(last_loaded_csn),
-        [](CSN csn, const String & name) { return csn < Tx::deserializeCSN(name); });
-    return loadEntries(zookeeper, it, entries_list.end());
+    auto component_guard = Coordination::setCurrentComponent("TransactionLog::loadNewEntries");
+    Stopwatch watch;
+    Strings names;
+    Strings data;
+    const CSN next = readLogForward(zookeeper, TSA_READ_ONE_THREAD(last_loaded_csn) + 1, names, data);
+
+    /// Watch the next entry; if it already exists, wake at once.
+    if (zookeeper->exists(fs::path(zookeeper_path_log) / Tx::serializeCSN(next), nullptr, log_updated_event))
+        log_updated_event->set();
+
+    size_t new_entries = names.size();
+    auto result = processCSNLogs(names, data);
+
+    /// A gap would stop the forward reads for good: check with a full listing.
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_log_gap_check_time >= log_gap_check_interval)
+    {
+        last_log_gap_check_time = now;
+        Strings entries_list = zookeeper->getChildren(zookeeper_path_log);
+
+        const CSN last_loaded = TSA_READ_ONE_THREAD(last_loaded_csn);
+        auto it = std::partition(entries_list.begin(), entries_list.end(),
+            [last_loaded](const String & name) { return Tx::deserializeCSN(name) <= last_loaded; });
+        /// `csn-<last + 1>` in the list is a commit made after the reads, not a gap.
+        const bool gap = it != entries_list.end()
+            && std::none_of(it, entries_list.end(), [last_loaded](const String & name) { return Tx::deserializeCSN(name) == last_loaded + 1; });
+        if (gap)
+        {
+            ::sort(it, entries_list.end(), [](const String & a, const String & b)
+                { return Tx::deserializeCSN(a) < Tx::deserializeCSN(b); });
+            LOG_ERROR(log, "`/log` has no entry csn-{}, but has {} newer entries from {}: loading them from the listing",
+                last_loaded + 1, std::distance(it, entries_list.end()), *it);
+            new_entries += std::distance(it, entries_list.end());
+            if (auto loaded = loadEntries(zookeeper, it, entries_list.end()))
+                result = loaded;
+        }
+    }
+
+    ProfileEvents::increment(ProfileEvents::TransactionLogLoadMicroseconds, watch.elapsedMicroseconds());
+    ProfileEvents::increment(ProfileEvents::TransactionLogLoads);
+    ProfileEvents::increment(ProfileEvents::TransactionLogLoadedEntries, new_entries);
+    return result;
 }
 
 CSN TransactionLog::getLatestSnapshot() const
@@ -604,15 +999,114 @@ CSN TransactionLog::getLatestSnapshot() const
     return latest_snapshot.load();
 }
 
-void TransactionLog::updateTableStamp(Int64 cross_replica_id, CSN stamp_csn)
+CSN TransactionLog::computeWatermarkForTable(Int64 cross_replica_id) const
+{
+    const CSN current_horizon = latest_snapshot.load();
+
+    auto affected_it = table_affected_csns.find(cross_replica_id);
+    if (affected_it == table_affected_csns.end())
+        return current_horizon;
+
+    // A missing `table_stamp_csns` entry counts as 0 — this replica hasn't absorbed any commit on
+    // the table, so every affected CSN constrains the walk.
+    CSN stamp_csn = 0;
+    auto stamp_it = table_stamp_csns.find(cross_replica_id);
+    if (stamp_it != table_stamp_csns.end())
+        stamp_csn = stamp_it->second;
+
+    // Watermark sits just below the first unabsorbed commit on this table.
+    auto blocker = affected_it->second.upper_bound(stamp_csn);
+    if (blocker == affected_it->second.end())
+        return current_horizon;
+    return *blocker - 1;
+}
+
+CSN TransactionLog::getGlobalWatermark() const
 {
     std::lock_guard lock{mutex};
-    auto [it, inserted] = table_stamp_csns.emplace(cross_replica_id, stamp_csn);
-    /// Monotonic advancement: never move the stamp backwards. A later
-    /// discovery may pick up a fresher stamp; an older fetch racing in
-    /// must not undo that progress.
-    if (!inserted && stamp_csn > it->second)
-        it->second = stamp_csn;
+    CSN min_watermark = latest_snapshot.load();
+    for (const auto & [cross_replica_id, _] : table_affected_csns)
+        min_watermark = std::min(min_watermark, computeWatermarkForTable(cross_replica_id));
+    return min_watermark;
+}
+
+void TransactionLog::seedTableStampsFromKeeper(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    auto component_guard = Coordination::setCurrentComponent("TransactionLog::seedTableStampsFromKeeper");
+    auto responses = zookeeper->tryGetChildren(
+        std::vector<std::string>{zookeeper_path_tables_stamp},
+        Coordination::ListRequestType::ALL,
+        /*with_stat=*/false,
+        /*with_data=*/true);
+    const auto & list = responses[0];
+    if (list.error == Coordination::Error::ZNONODE)
+        return;
+    if (list.error != Coordination::Error::ZOK)
+        throw Coordination::Exception::fromMessage(list.error,
+            "seedTableStampsFromKeeper: failed to list " + zookeeper_path_tables_stamp);
+
+    size_t seeded = 0;
+    for (size_t i = 0; i < list.names.size(); ++i)
+    {
+        Int64 cross_replica_id = 0;
+        if (!tryParse(cross_replica_id, list.names[i]))
+        {
+            LOG_WARNING(log, "seedTableStampsFromKeeper: unparsable child {}", list.names[i]);
+            continue;
+        }
+
+        const TransactionID stamp_tid = Tx::StampData::deserialize(list.data[i]).tid;
+        if (stamp_tid == Tx::EmptyTID)
+            continue;
+
+        CSN stamp_csn = Tx::NonTransactionalCSN;
+        if (stamp_tid != Tx::NonTransactionalTID)
+        {
+            /// Its commit was trimmed from `/log`, and so were the table's older commits: skipping it changes nothing.
+            stamp_csn = lookupCSNInMap(stamp_tid.getHash());
+            if (stamp_csn == Tx::UnknownCSN)
+                continue;
+        }
+        updateTableStamp(cross_replica_id, stamp_csn);
+        ++seeded;
+    }
+    if (seeded)
+        LOG_DEBUG(log, "Seeded {} per-table stamp(s) from Keeper", seeded);
+}
+
+void TransactionLog::updateTableStamp(Int64 cross_replica_id, CSN stamp_csn)
+{
+    {
+        std::lock_guard lock{mutex};
+        auto [it, inserted] = table_stamp_csns.emplace(cross_replica_id, stamp_csn);
+        /// Never move backwards: an older discovery racing in must not undo a newer one.
+        if (!inserted && stamp_csn > it->second)
+            it->second = stamp_csn;
+        else if (!inserted)
+            return;
+    }
+    stamp_advanced.notify_all();
+}
+
+bool TransactionLog::waitForWatermark(CSN csn, UInt64 timeout_ms) const
+{
+    ProfileEvents::increment(ProfileEvents::TransactionWaitWatermark);
+    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::TransactionWaitWatermarkMicroseconds);
+    static constexpr auto slice = std::chrono::milliseconds(100);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+
+    while (!stop_flag)
+    {
+        if (getGlobalWatermark() >= csn)
+            return true;
+        if (std::chrono::steady_clock::now() >= deadline)
+            return false;
+        CurrentThread::checkIfNotCancelled();
+
+        std::unique_lock lock{mutex};
+        stamp_advanced.wait_for(lock, slice);
+    }
+    return false;
 }
 
 void TransactionLog::updateTableProcessedCSN(Int64 cross_replica_id, CSN processed_csn)
@@ -624,15 +1118,68 @@ void TransactionLog::updateTableProcessedCSN(Int64 cross_replica_id, CSN process
         it->second = processed_csn;
 }
 
-void TransactionLog::advanceAffectedTablesStamps(const std::vector<MergeTreeTransaction::AffectedSMTTable> & affected_tables, CSN csn)
+void TransactionLog::refreshTableProcessedCSNsFromKeeper(const zkutil::ZooKeeperPtr & zookeeper)
 {
-    for (const auto & at : affected_tables)
-        updateTableStamp(at.cross_replica_id, csn);
+    auto component_guard = Coordination::setCurrentComponent("TransactionLog::refreshTableProcessedCSNsFromKeeper");
+    auto responses = zookeeper->tryGetChildren(
+        std::vector<std::string>{zookeeper_path_tables_processed},
+        Coordination::ListRequestType::ALL,
+        /*with_stat=*/false,
+        /*with_data=*/true);
+    const auto & list_resp = responses[0];
+    if (list_resp.error == Coordination::Error::ZNONODE)
+        return;
+    if (list_resp.error != Coordination::Error::ZOK)
+    {
+        LOG_DEBUG(log, "Failed to list {} ({}); will retry next cleanup cycle", zookeeper_path_tables_processed, list_resp.error);
+        return;
+    }
+    for (size_t i = 0; i < list_resp.names.size(); ++i)
+    {
+        Int64 cross_replica_id = 0;
+        if (!tryParse(cross_replica_id, list_resp.names[i]))
+            continue;
+        try
+        {
+            const Tx::ProcessedData parsed = Tx::ProcessedData::deserialize(list_resp.data[i]);
+            updateTableProcessedCSN(cross_replica_id, parsed.csn);
+        }
+        catch (...)
+        {
+            LOG_WARNING(log, "Failed to deserialize processed_csn data for cross_replica_id={}", cross_replica_id);
+        }
+    }
+}
+
+CSN TransactionLog::getOldestProcessedCSNAcrossTables() const
+{
+    std::lock_guard lock{mutex};
+    CSN floor = latest_snapshot.load();
+    for (const auto & [cross_replica_id, affected] : table_affected_csns)
+    {
+        if (affected.empty())
+            continue;
+        auto proc_it = table_processed_csns.find(cross_replica_id);
+        if (proc_it == table_processed_csns.end())
+        {
+            floor = std::min(floor, *affected.begin());
+            LOG_TRACE(log, "Table {} has no processed_csn yet, pins the log cleanup floor at {}",
+                cross_replica_id, *affected.begin());
+            continue;
+        }
+        if (*affected.rbegin() <= proc_it->second)
+            continue;
+        floor = std::min(floor, proc_it->second + 1);
+        LOG_TRACE(log, "Table {} processed up to {} of affected up to {}, pins the log cleanup floor at {}",
+            cross_replica_id, proc_it->second, *affected.rbegin(), proc_it->second + 1);
+    }
+    return floor;
 }
 
 bool TransactionLog::waitForCSNLoaded(CSN csn) const
 {
-    /// KILL QUERY has no notifier, so poll for it.
+    ProfileEvents::increment(ProfileEvents::TransactionWaitCSNLoaded);
+    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::TransactionWaitCSNLoadedMicroseconds);
     static constexpr auto poll_interval = std::chrono::milliseconds(100);
     const auto loaded_or_stopped = [&] { return csn <= latest_snapshot.load() || stop_flag.load(); };
     while (true)
@@ -676,43 +1223,31 @@ CSN TransactionLog::resolveGapCSNFromKeeper(const GetZooKeeper & get_zookeeper, 
 
         /// `sync` first: a node that trails the leader reports a committed TID as absent, and this
         /// function turns absence into `RolledBackCSN`. Presence needs no fence - the log only grows.
-        /// Pipelined with the read, so the fence costs one round trip.
+        /// Sent first, so the reads below are ordered after it.
         auto log_sync = zk->asyncSync(zookeeper_path_log);
-        auto log_children = zk->asyncGetChildren(zookeeper_path_log);
-        [[maybe_unused]] const auto log_synced = log_sync.get();
-        Strings entries_list = log_children.get().names;
-        chassert(!entries_list.empty());
 
         /// The gap is everything newer than what `runUpdatingThread` has absorbed. Entries at or
         /// below `latest_snapshot` are already in `tid_to_csn`, which the fast path checked.
         const CSN snapshot = latest_snapshot.load();
-        std::vector<std::string> gap_paths;
-        std::vector<CSN> gap_csns;
-        for (const auto & name : entries_list)
-        {
-            CSN csn = Tx::deserializeCSN(name);
-            if (csn > snapshot)
-            {
-                gap_paths.emplace_back(zkutil::joinZooKeeperPath(zookeeper_path_log, name));
-                gap_csns.push_back(csn);
-            }
-        }
+        Strings names;
+        Strings data;
+        readLogForward(zk, snapshot + 1, names, data);
+        [[maybe_unused]] const auto log_synced = log_sync.get();
 
         result = Tx::UnknownCSN;
-        if (!gap_paths.empty())
+        if (!names.empty())
         {
-            auto entries = zk->get(gap_paths);
             std::lock_guard lock{gap_csn_cache_mutex};
             /// Drop entries `tid_to_csn` now owns, so the cache stays about the size of the gap.
             std::erase_if(gap_csn_cache, [snapshot](const auto & kv) { return kv.second <= snapshot; });
-            for (size_t i = 0; i < gap_paths.size(); ++i)
+            for (size_t i = 0; i < names.size(); ++i)
             {
-                TIDHash entry_tid_hash = Tx::CSNEntryData::deserialize(entries[i].data).tid.getHash();
-                if (entry_tid_hash == Tx::EmptyTID.getHash())
-                    continue;
-                gap_csn_cache[entry_tid_hash] = gap_csns[i];
+                /// `readLogForward` returns consecutive CSNs.
+                const CSN csn = snapshot + 1 + i;
+                TIDHash entry_tid_hash = Tx::CSNEntryData::deserialize(data[i]).tid.getHash();
+                gap_csn_cache[entry_tid_hash] = csn;
                 if (entry_tid_hash == tid_hash)
-                    result = gap_csns[i];
+                    result = csn;
             }
         }
 
@@ -722,9 +1257,9 @@ CSN TransactionLog::resolveGapCSNFromKeeper(const GetZooKeeper & get_zookeeper, 
         if (result == Tx::UnknownCSN)
         {
             /// Sync the parent, which always exists - the record we are asking about may not.
-            auto invalidation_sync = zk->asyncSync(session.invalidTidsPath());
+            auto invalidation_sync = zk->asyncSync(session.invalidJobsPath());
             auto invalidation_exists
-                = zk->asyncTryExistsNoThrow(session.invalidTidsPath() + "/" + toString(tid_hash));
+                = zk->asyncTryExistsNoThrow(session.invalidJobsPath() + "/" + toString(tid_hash));
             [[maybe_unused]] const auto invalidation_synced = invalidation_sync.get();
             if (invalidation_exists.get().error == Coordination::Error::ZOK)
                 result = Tx::RolledBackCSN;
@@ -736,13 +1271,10 @@ CSN TransactionLog::resolveGapCSNFromKeeper(const GetZooKeeper & get_zookeeper, 
     return result;
 }
 
-void TransactionLog::sync(const GetZooKeeper & get_zookeeper) const
+CSN TransactionLog::sync(const GetZooKeeper & get_zookeeper) const
 {
     auto component_guard = Coordination::setCurrentComponent("TransactionLog::sync");
 
-    /// Retry the Keeper `getChildren` on transient hardware errors. The retry policy
-    /// mirrors the general-purpose Keeper read defaults used elsewhere in the codebase
-    /// (e.g. `StorageKeeperMap`): up to 10 retries with 100ms→5000ms exponential backoff.
     Strings entries_list;
     ZooKeeperRetriesControl retries{
         "TransactionLog::sync",
@@ -750,6 +1282,7 @@ void TransactionLog::sync(const GetZooKeeper & get_zookeeper) const
         ZooKeeperRetriesInfo{/*max_retries=*/10, /*initial_backoff_ms=*/100, /*max_backoff_ms=*/5000, /*query_status=*/nullptr}};
     retries.retryLoop([&]
     {
+        CurrentThread::checkIfNotCancelled();
         entries_list = get_zookeeper()->getChildren(zookeeper_path_log);
     });
 
@@ -760,6 +1293,7 @@ void TransactionLog::sync(const GetZooKeeper & get_zookeeper) const
         newest_csn = std::max(newest_csn, Tx::deserializeCSN(name));
     if (!waitForCSNLoaded(newest_csn))
         CurrentThread::checkIfNotCancelled();
+    return newest_csn;
 }
 
 

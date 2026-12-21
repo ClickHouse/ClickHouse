@@ -3492,7 +3492,7 @@ static void preparePartForRemoval(const MergeTreeMutableDataPartPtr & part)
     if (!current_version_info.isRemoved())
     {
         TransactionInfoContext transaction_context{part->storage.getStorageID(), part->name};
-        part->version->setAndStoreNonTransactionalRemovalTID(LockKind::REMOVAL, transaction_context);
+        part->version->setAndStoreNonTransactionalRemovalTID(transaction_context);
     }
 }
 
@@ -3527,7 +3527,7 @@ static void completeRemovalOfCoveredPart(
         current_version_info.toString(/*one_line=*/true));
 
     TransactionInfoContext transaction_context{part->storage.getStorageID(), part->name};
-    part->version->setAndStoreNonTransactionalRemovalTID(LockKind::REMOVAL, transaction_context);
+    part->version->setAndStoreNonTransactionalRemovalTID(transaction_context);
 }
 
 static constexpr size_t loading_parts_initial_backoff_ms = 100;
@@ -9419,7 +9419,7 @@ void MergeTreeData::removePartsFromWorkingSet(MergeTreeTransaction * txn, const 
     NonTransactionalRemovalLocks removal_locks;
     for (const DataPartPtr & part : remove)
         if (part->version->getInfo().creation_csn != Tx::RolledBackCSN)
-            MergeTreeTransaction::removeOldPart(shared_from_this(), part, txn, LockKind::REMOVAL, &removal_locks);
+            MergeTreeTransaction::removeOldPart(shared_from_this(), part, txn, &removal_locks);
     removal_locks.store();
 
     for (const DataPartPtr & part : remove)
@@ -14685,7 +14685,7 @@ MergeTreeData::DataPartsVector MergeTreeData::Transaction::commit(DataPartsLock 
             {
                 if (!covering_parts[idx])
                     MergeTreeTransaction::addNewPartAndRemoveCovered(
-                        data.shared_from_this(), part, covered_parts_for_commit[idx], txn, LockKind::REMOVAL, &removal_locks);
+                        data.shared_from_this(), part, covered_parts_for_commit[idx], txn, &removal_locks);
                 ++idx;
             }
             removal_locks.store();

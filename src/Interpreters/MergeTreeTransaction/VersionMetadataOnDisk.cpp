@@ -128,7 +128,7 @@ VersionInfo VersionMetadataOnDisk::loadMetadata()
     return new_info;
 }
 
-void VersionMetadataOnDisk::setAndStoreNonTransactionalRemovalTID(LockKind kind, const TransactionInfoContext & transaction_context)
+void VersionMetadataOnDisk::setAndStoreNonTransactionalRemovalTID(const TransactionInfoContext & transaction_context)
 {
     if (getInfo().isRemoved())
     {
@@ -143,17 +143,18 @@ void VersionMetadataOnDisk::setAndStoreNonTransactionalRemovalTID(LockKind kind,
     });
 
     /// Disk-backed parts never vanish while locking, so this always returns true.
-    lockRemovalTID(Tx::NonTransactionalTID, kind, transaction_context);
+    lockRemovalTID(Tx::NonTransactionalTID, LockKind::NONE, transaction_context);
     is_locked = true;
 
-    finalizeNonTransactionalRemoval(Tx::NonTransactionalTID, kind, {});
+    finalizeNonTransactionalRemoval(Tx::NonTransactionalTID, LockKind::NONE, {});
 }
 
-void VersionMetadataOnDisk::finalizeNonTransactionalRemoval(
+bool VersionMetadataOnDisk::finalizeNonTransactionalRemoval(
     const TransactionID & tid, LockKind /*kind*/, LockFingerprint /*acquired_fp*/)
 {
-    /// Only writes the removal TID; the caller releases the lock.
     setAndStoreRemovalTID(tid);
+    /// The in-process lock is untouched, so the caller releases it.
+    return true;
 }
 
 bool VersionMetadataOnDisk::tryLockRemovalTID(

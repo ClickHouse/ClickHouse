@@ -160,7 +160,7 @@ NonTransactionalRemovalLocks::~NonTransactionalRemovalLocks()
     {
         try
         {
-            locked.part->version->unlockRemovalTID(Tx::NonTransactionalTID, locked.context, {});
+            locked.part->version->unlockRemovalTID(Tx::NonTransactionalTID, locked.context, locked.acquired);
         }
         catch (...)
         {
@@ -170,8 +170,7 @@ NonTransactionalRemovalLocks::~NonTransactionalRemovalLocks()
 }
 
 void NonTransactionalRemovalLocks::lock(
-    const StoragePtr & storage, const DataPartPtr & covering_part, const DataPartsVector & parts_to_remove,
-    LockKind kind)
+    const StoragePtr & storage, const DataPartPtr & covering_part, const DataPartsVector & parts_to_remove)
 {
     TransactionInfoContext transaction_context{storage->getStorageID(), ""};
     if (covering_part)
@@ -180,6 +179,27 @@ void NonTransactionalRemovalLocks::lock(
     for (const auto & part : parts_to_remove)
     {
         auto & version = *part->version;
+
+        /// A non-transactional part has no removal record and no `removal_lock` to take. The
+        /// per-part path marks it removed in memory, which `grabOldParts` needs.
+        if (!storage->supportsTransactions())
+        {
+            transaction_context.part_name = part->name;
+            version.setAndStoreNonTransactionalRemovalTID(transaction_context);
+            continue;
+        }
+
+        /// Re-read: the removal can already be recorded, with its lock sealed, outside our memory.
+        try
+        {
+            version.loadAndUpdateMetadata();
+        }
+        catch (const Exception & e)
+        {
+            if (e.code() != ErrorCodes::NO_SUCH_DATA_PART)
+                throw;
+            continue;
+        }
 
         if (version.getInfo().isRemoved())
         {
@@ -195,8 +215,13 @@ void NonTransactionalRemovalLocks::lock(
                 version.getObjectName(), version.getInfo().creation_tid);
 
         transaction_context.part_name = part->name;
-        version.lockRemovalTID(Tx::NonTransactionalTID, kind, transaction_context);
-        locked_parts.push_back({part, transaction_context});
+
+        /// Disk parts only, see the class comment.
+        LockFingerprint acquired;
+        if (!version.lockRemovalTID(Tx::NonTransactionalTID, LockKind::NONE, transaction_context, &acquired))
+            continue;
+
+        locked_parts.push_back({part, transaction_context, acquired});
     }
 }
 
@@ -208,15 +233,13 @@ void NonTransactionalRemovalLocks::store()
         LockedPart locked = std::move(locked_parts.back());
         locked_parts.pop_back();
 
-        /// Release via `unlockRemovalTID` so `UNLOCK_PART` pairs with the acquire's `LOCK_PART`.
-        SCOPE_EXIT({ locked.part->version->unlockRemovalTID(Tx::NonTransactionalTID, locked.context, {}); });
-        locked.part->version->setAndStoreRemovalTID(Tx::NonTransactionalTID);
+        locked.part->version->storeNonTransactionalRemovalWithHeldLock(LockKind::NONE, locked.context, locked.acquired);
     }
 }
 
 void MergeTreeTransaction::removeOldPart(
     const StoragePtr & storage, const DataPartPtr & part_to_remove, MergeTreeTransaction * txn,
-    LockKind kind, NonTransactionalRemovalLocks * removal_locks)
+    NonTransactionalRemovalLocks * removal_locks)
 {
     TransactionInfoContext transaction_context{storage->getStorageID(), part_to_remove->name};
 
@@ -225,19 +248,20 @@ void MergeTreeTransaction::removeOldPart(
         /// Lock part for removal and write current TID into version metadata file.
         /// If server crash just after committing transactions
         /// we will find this TID in version metadata and will finally remove part.
-        txn->removeOldPart(storage, part_to_remove, transaction_context, kind);
+        /// Plain `MergeTree` only, see the declaration.
+        txn->removeOldPart(storage, part_to_remove, transaction_context, LockKind::NONE);
         return;
     }
 
     if (removal_locks)
-        removal_locks->lock(storage, /*covering_part=*/ nullptr, {part_to_remove}, kind);
+        removal_locks->lock(storage, /*covering_part=*/ nullptr, {part_to_remove});
     else
-        part_to_remove->version->setAndStoreNonTransactionalRemovalTID(kind, transaction_context);
+        part_to_remove->version->setAndStoreNonTransactionalRemovalTID(transaction_context);
 }
 
 void MergeTreeTransaction::addNewPartAndRemoveCovered(
     const StoragePtr & storage, const DataPartPtr & new_part, const DataPartsVector & covered_parts,
-    MergeTreeTransaction * txn, LockKind kind, NonTransactionalRemovalLocks * removal_locks)
+    MergeTreeTransaction * txn, NonTransactionalRemovalLocks * removal_locks)
 {
     TransactionID tid = txn ? txn->tid : Tx::NonTransactionalTID;
     TransactionInfoContext transaction_context{storage->getStorageID(), new_part->name};
@@ -260,24 +284,22 @@ void MergeTreeTransaction::addNewPartAndRemoveCovered(
         for (const auto & covered : covered_parts)
         {
             transaction_context.part_name = covered->name;
-            /// This path serves plain MergeTree's `commit()` (no held lock): `removeOldPart` acquires
-            /// a fresh lock and stamps. The SMT merge instead calls `removeOldPart` directly with the
-            /// intention's held fingerprint (record-only), bypassing this function.
-            txn->removeOldPart(storage, covered, transaction_context, kind);
+            /// Plain `MergeTree` only: a SharedMergeTree insert covers no part.
+            txn->removeOldPart(storage, covered, transaction_context, LockKind::NONE);
         }
     }
     else
     {
         if (removal_locks)
         {
-            removal_locks->lock(storage, new_part, covered_parts, kind);
+            removal_locks->lock(storage, new_part, covered_parts);
         }
         else
         {
             for (const auto & covered : covered_parts)
             {
                 transaction_context.part_name = covered->name;
-                covered->version->setAndStoreNonTransactionalRemovalTID(kind, transaction_context);
+                covered->version->setAndStoreNonTransactionalRemovalTID(transaction_context);
             }
         }
     }
@@ -302,20 +324,13 @@ void MergeTreeTransaction::removeOldPart(
         std::lock_guard lock{mutex};
         checkIsNotCancelled();
 
-        /// A source that already holds its removal lock, with `removal_tid` stamped under it by the
-        /// caller's Multi: record the part against the held fingerprint and stop — no fresh lock, no
-        /// re-stamp, no seal (the caller seals in its own commit Multi). Commit finalizes the removal;
-        /// rollback clears `removal_tid` and releases the lock.
-        ///
-        /// The fingerprint alone selects this path. Only Keeper-backed metadata can produce one, and
-        /// every caller of this protocol passes it — a merge / mutation / optimize source, or a
-        /// `DROP PARTITION` committed part from `dropPartitionInTx`. A single `DROP PART` passes none
-        /// and takes the plain path below.
+        /// The caller holds the removal lock and already wrote `removal_tid` under it, so only record the
+        /// part. The lock is sealed at commit; rollback clears `removal_tid` and releases the lock.
+        /// Callers: merge / mutation / optimize sources, `DROP PART` and `DROP PARTITION` in a transaction.
         if (held_lock_fingerprint.hasFingerprint())
         {
-            chassert(kind == LockKind::BG_MERGE || kind == LockKind::MUTATION || kind == LockKind::OPTIMIZE
-                    || kind == LockKind::OPTIMIZE_FINAL || kind == LockKind::DROP,
-                "Only a merge / mutation / optimize / DROP PARTITION source arrives holding its removal lock");
+            chassert(kind != LockKind::NONE && getLockOperation(kind) != LockOperation::TRUNCATE,
+                "Only a merge / mutation / optimize / DROP PART / DROP PARTITION source arrives holding its removal lock");
             NOEXCEPT_SCOPE({
                 storages.insert(storage);
                 removing_parts.push_back({storage, part_to_remove, kind, held_lock_fingerprint});
@@ -423,7 +438,56 @@ void MergeTreeTransaction::addRequestOnRollback(Coordination::RequestPtr request
 Coordination::Requests MergeTreeTransaction::getRequestsOnRollback() const
 {
     std::lock_guard lock{mutex};
-    return requests_on_rollback;
+    Coordination::Requests requests = requests_on_rollback;
+    for (const auto & job : unresolved_jobs)
+        for (const auto & locked : job.locks)
+            requests.insert(requests.end(), locked.on_rollback.begin(), locked.on_rollback.end());
+    return requests;
+}
+
+void MergeTreeTransaction::addUnresolvedJob(UnresolvedJob job)
+{
+    std::lock_guard lock{mutex};
+    checkIsNotCancelled();
+    unresolved_jobs.push_back(std::move(job));
+}
+
+std::vector<MergeTreeTransaction::UnresolvedJob> MergeTreeTransaction::getUnresolvedJobs() const
+{
+    std::lock_guard lock{mutex};
+    return unresolved_jobs;
+}
+
+void MergeTreeTransaction::setJobCommitted(JobId job_id)
+{
+    std::lock_guard lock{mutex};
+    for (auto & job : unresolved_jobs)
+        if (job.job_id == job_id)
+            job.outcome = UnresolvedJob::Outcome::Committed;
+}
+
+std::vector<Coordination::Requests> MergeTreeTransaction::setJobNotCommitted(JobId job_id)
+{
+    std::vector<Coordination::Requests> releases;
+    std::lock_guard lock{mutex};
+    for (auto & job : unresolved_jobs)
+    {
+        if (job.job_id != job_id)
+            continue;
+        job.outcome = UnresolvedJob::Outcome::NotCommitted;
+        for (auto & locked : job.locks)
+            releases.push_back(std::move(locked.on_not_committed));
+        job.locks.clear();
+    }
+    return releases;
+}
+
+void MergeTreeTransaction::forgetUnresolvedLocks(const std::vector<String> & lock_paths)
+{
+    std::lock_guard lock{mutex};
+    for (auto & job : unresolved_jobs)
+        std::erase_if(job.locks, [&](const UnresolvedJob::Lock & locked)
+            { return std::find(lock_paths.begin(), lock_paths.end(), locked.path) != lock_paths.end(); });
 }
 
 std::vector<MergeTreeTransaction::AffectedSMTTable> MergeTreeTransaction::getAffectedSMTTables() const
@@ -432,8 +496,6 @@ std::vector<MergeTreeTransaction::AffectedSMTTable> MergeTreeTransaction::getAff
     std::vector<AffectedSMTTable> result;
 #if CLICKHOUSE_CLOUD
     /// Only `SharedMergeTree` (cloud-only) is stamped; public builds leave this empty.
-    /// Replicas of one table share a `cross_replica_id`, so collapse them into one row:
-    /// the fan-out is per table and `processCSNLogs` rejects the same id twice.
     std::unordered_map<Int64, size_t> row_index_by_cross_replica_id;
     for (const auto & storage : storages)
     {
@@ -504,6 +566,22 @@ scope_guard MergeTreeTransaction::beforeCommit()
     };
 }
 
+/// A committed removal lets the background parts update delete the part znode, and `getCSN` then
+/// recovers the CSN from the log. So a vanished part needs no stamp; any other error still escapes.
+static void stampIgnoringVanishedPart(LoggerPtr log, const String & part_name, const std::function<void()> & stamp)
+{
+    try
+    {
+        stamp();
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::NO_SUCH_DATA_PART)
+            throw;
+        LOG_DEBUG(log, "Part {} left the catalog before its CSN was stamped", part_name);
+    }
+}
+
 /// `noexcept` is intentional. The commit CSN is already durable by now; the work below
 /// only finalizes per-part state (`VersionMetadata` on disk or in Keeper, mutation CSNs,
 /// table stamps). An exception escaping any of these means in-memory and durable state
@@ -545,7 +623,8 @@ void MergeTreeTransaction::afterCommit(CSN assigned_csn) noexcept
     /// answer after restart.
     for (const auto & part : created_parts)
     {
-        part->version->setAndStoreCreationCSN(assigned_csn);
+        stampIgnoringVanishedPart(
+            part->version->getLogger(), part->name, [&] { part->version->setAndStoreCreationCSN(assigned_csn); });
     }
 
     for (const auto & removed : removed_parts)
@@ -553,7 +632,8 @@ void MergeTreeTransaction::afterCommit(CSN assigned_csn) noexcept
         /// The removal lock was already committed in the commit Multi (kept parts) or removed by
         /// the merge commit (merge sources), so there is no lock to release here — just stamp
         /// the committed CSN onto the part.
-        removed.part->version->setAndStoreRemovalCSN(assigned_csn);
+        stampIgnoringVanishedPart(
+            removed.part->version->getLogger(), removed.part->name, [&] { removed.part->version->setAndStoreRemovalCSN(assigned_csn); });
     }
 
     /// Test-only pause point: lets `KILL MUTATION` erase a committed mutation before its CSN is stored.

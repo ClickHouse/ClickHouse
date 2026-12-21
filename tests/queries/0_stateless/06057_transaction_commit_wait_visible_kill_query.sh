@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# KILL QUERY ends a COMMIT that waits for its changes to become visible; the transaction stays committed.
+# KILL QUERY ends a COMMIT that waits for its changes to become visible; the transaction stays committed,
+# and the session can begin a new one.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -7,6 +8,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=./transactions.lib
 . "$CUR_DIR"/transactions.lib
 
+tx 1 "SET wait_changes_become_visible_after_commit_mode = 'wait_visible', wait_changes_become_visible_timeout_ms = 600000"
 tx 1 "BEGIN TRANSACTION"
 # The COMMIT of a read-only transaction waits for its snapshot, and no commit reaches this one.
 tx 1 "SET TRANSACTION SNAPSHOT 1000000000000"
@@ -29,7 +31,7 @@ done
 $CLICKHOUSE_CLIENT -q "SELECT 'commit_running', count() FROM system.processes WHERE $commit_query_ids"
 
 tx_wait 1
-grep -c "Query was cancelled: transaction .* is committed, but its changes may not be visible yet.*QUERY_WAS_CANCELLED" "$commit_output"
+grep -c "QUERY_WAS_CANCELLED" "$commit_output"
 
 # The session can begin a new transaction.
 tx 1 "BEGIN TRANSACTION"

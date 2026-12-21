@@ -4,13 +4,13 @@
 #include <Interpreters/TransactionManager.h>
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
-#include <Common/CurrentThread.h>
 
 namespace DB
 {
 namespace Setting
 {
     extern const SettingsTransactionsWaitCSNMode wait_changes_become_visible_after_commit_mode;
+    extern const SettingsUInt64 wait_changes_become_visible_timeout_ms;
 }
 
 namespace ErrorCodes
@@ -84,7 +84,7 @@ BlockIO InterpreterTransactionControlQuery::executeCommit(ContextMutablePtr sess
     CSN csn = 0;
     try
     {
-        csn = TransactionManager::instance().commitTransaction(txn, /* throw_on_unknown_status */ mode != TransactionsWaitCSNMode::WAIT_UNKNOWN);
+        csn = TransactionManager::instance().commitTransaction(txn, mode);
     }
     catch (const Exception & e)
     {
@@ -96,49 +96,11 @@ BlockIO InterpreterTransactionControlQuery::executeCommit(ContextMutablePtr sess
         }
         throw;
     }
-
-    if (csn == Tx::CommittingCSN)
-    {
-        chassert(mode == TransactionsWaitCSNMode::WAIT_UNKNOWN);
-
-        /// Try to wait for connection to be restored and its status to be loaded.
-        /// It's useful for testing. It allows to enable fault injection (after commit) without breaking tests.
-        using StateWaitResult = MergeTreeTransaction::StateWaitResult;
-        auto wait_result = txn->waitForCommitOutcome();
-
-        if (wait_result != StateWaitResult::Changed)
-        {
-            session_context->setCurrentTransaction(NO_TRANSACTION_PTR);
-            throw Exception(ErrorCodes::UNKNOWN_STATUS_OF_TRANSACTION,
-                "Stopped waiting for the status of transaction {} because {}, will finalize it later",
-                txn->tid, wait_result == StateWaitResult::ShuttingDown ? "the server is shutting down" : "the query was cancelled");
-        }
-
-        if (txn->getState() == MergeTreeTransaction::ROLLED_BACK)
-            throw Exception(ErrorCodes::INVALID_TRANSACTION, "Transaction {} was rolled back", txn->tid);
-        if (txn->getState() != MergeTreeTransaction::COMMITTED)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Transaction {} has invalid state {}", txn->tid, txn->getState());
-
-        csn = txn->getCSN();
-    }
-
-    /// Committed, so detach it even if the wait below is cancelled.
+    /// Detach before the wait, so a timeout does not leave the committed transaction in the session.
     session_context->setCurrentTransaction(NO_TRANSACTION_PTR);
 
-    /// Wait for committed changes to become actually visible, so the next transaction in this session will see the changes
-    if (mode != TransactionsWaitCSNMode::ASYNC && !TransactionManager::instance().waitForCSNLoaded(csn))
-    {
-        try
-        {
-            CurrentThread::checkIfNotCancelled();
-        }
-        catch (Exception & e)
-        {
-            e.addMessage("transaction {} is committed, but its changes may not be visible yet", txn->tid);
-            throw;
-        }
-    }
-
+    TransactionManager::instance().waitForCSN(
+        csn, mode, query_context->getSettingsRef()[Setting::wait_changes_become_visible_timeout_ms]);
     return {};
 }
 
@@ -171,7 +133,7 @@ BlockIO InterpreterTransactionControlQuery::executeSetSnapshot(ContextMutablePtr
     if (snapshot <= Tx::MaxReservedCSN && snapshot != Tx::NonTransactionalCSN && snapshot != Tx::EverythingVisibleCSN)
         throw Exception(ErrorCodes::INVALID_TRANSACTION, "Cannot set snapshot to reserved CSN");
 
-    txn->setSnapshot(snapshot);
+    TransactionManager::instance().setTransactionSnapshot(*txn, snapshot);
     return {};
 }
 

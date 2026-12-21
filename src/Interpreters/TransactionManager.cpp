@@ -8,8 +8,8 @@
 #include <filesystem>
 #include <numeric>
 #include <unordered_set>
-#include <fmt/ranges.h>
 #include <Core/ServerUUID.h>
+#include <Core/SettingsFields.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
@@ -17,10 +17,18 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/TransactionManager.h>
 #include <Interpreters/TransactionsInfoLog.h>
+#if CLICKHOUSE_CLOUD
+#include <Storages/StorageSharedMergeTree.h>
+#endif
 #include <base/defines.h>
 #include <base/sort.h>
+#include <fmt/ranges.h>
+#include <Common/CurrentMetrics.h>
+#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 #include <Common/ThreadPool_fwd.h>
 #include <Common/ThreadStatus.h>
 #include <Common/ZooKeeper/KeeperException.h>
@@ -33,6 +41,31 @@
 
 #include <Poco/Util/LayeredConfiguration.h>
 
+
+namespace ProfileEvents
+{
+    extern const Event TransactionBeginMicroseconds;
+    extern const Event TransactionBegins;
+    extern const Event TransactionBeginSnapshotBehindLatest;
+    extern const Event TransactionCommitMicroseconds;
+    extern const Event TransactionCommits;
+    extern const Event TransactionCommitsWithCSN;
+    extern const Event TransactionCommitAllocateCSNMicroseconds;
+    extern const Event TransactionCommitAfterCSNMicroseconds;
+    extern const Event TransactionCommitUnknownStatus;
+    extern const Event TransactionCommitUnknownStatusWaitMicroseconds;
+    extern const Event TransactionsCommitted;
+    extern const Event TransactionsRolledBack;
+    extern const Event TransactionCommitConflicts;
+}
+
+namespace CurrentMetrics
+{
+    extern const Metric TransactionsRunning;
+}
+
+namespace fs = std::filesystem;
+
 namespace DB
 {
 
@@ -41,10 +74,13 @@ std::atomic<bool> TransactionManager::transactions_allowed{false};
 
 namespace ErrorCodes
 {
+    extern const int INVALID_TRANSACTION;
+    extern const int KEEPER_EXCEPTION;
     extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNKNOWN_STATUS_OF_TRANSACTION;
     extern const int SERIALIZATION_ERROR;
+    extern const int TIMEOUT_EXCEEDED;
 }
 
 namespace FailPoints
@@ -53,6 +89,8 @@ namespace FailPoints
     extern const char smt_force_txn_rollback_invalidation[];
     extern const char transaction_hold_unknown_state[];
 }
+
+static constexpr size_t SUCCEEDED_JOBS_REMOVE_BATCH_SIZE = 1000;
 
 static void tryWriteEventToSystemLog(LoggerPtr log, ContextPtr context,
                                      TransactionsInfoLogElement::Type type, const TransactionID & tid, CSN csn = Tx::UnknownCSN)
@@ -75,41 +113,54 @@ catch (...)
     tryLogCurrentException(log);
 }
 
+
 TransactionManager::TransactionManager()
     : global_context(Context::getGlobalContextInstance())
     , log(getLogger("TransactionManager"))
     , zookeeper_path(global_context->getConfigRefSlow().getString("transaction_log.zookeeper_path", "/clickhouse/txn"))
     , zookeeper_path_replicas(zookeeper_path + "/replicas")
-    , zookeeper_path_invalid_tids(zookeeper_path + "/invalid_tids")
+    , zookeeper_path_invalid_jobs(zookeeper_path + "/invalid_jobs")
+    , zookeeper_path_succeeded_jobs(zookeeper_path + "/succeeded_jobs")
     , my_replica_id(ServerUUID::get())
     , session(
           zookeeper_path_replicas,
-          zookeeper_path_invalid_tids,
+          zookeeper_path_invalid_jobs,
+          zookeeper_path_succeeded_jobs,
           my_replica_id,
           global_context->getConfigRefSlow().getInt64("transaction_log.dead_replica_threshold_ms", 30'000),
           log)
-    , txn_log(zookeeper_path, session, stop_flag, log)
+    , txn_log(
+          zookeeper_path,
+          session,
+          stop_flag,
+          global_context->getConfigRefSlow().getUInt64("transaction_log.csn_log_retention", 1000),
+          global_context->getConfigRefSlow().getInt64("transaction_log.stamp_cleanup_interval_seconds", 600),
+          SettingFieldNonZeroUInt64(global_context->getConfigRefSlow().getUInt64("transaction_log.prune_probe_batch_size", 100)),
+          SettingFieldNonZeroUInt64(global_context->getConfigRefSlow().getUInt64("transaction_log.load_batch_size", 100)),
+          global_context->getConfigRefSlow().getUInt64("transaction_log.log_gap_check_interval_seconds", 180),
+          log)
     , fault_probability_before_commit(global_context->getConfigRefSlow().getDouble("transaction_log.fault_probability_before_commit", 0))
     , fault_probability_after_commit(global_context->getConfigRefSlow().getDouble("transaction_log.fault_probability_after_commit", 0))
+    , update_interval_ms(SettingFieldNonZeroUInt64(global_context->getConfigRefSlow().getUInt64("transaction_log.update_interval_ms", 1000)))
 {
     auto component_guard = Coordination::setCurrentComponent("TransactionManager::TransactionManager");
 
-    /// Fail-close before any list-with-data, multi-read or check-stat call runs. Without
-    /// `CHECK_STAT` Keeper answers `Unsupported operation: CheckStat` and drops the session, which
-    /// surfaces as a lost commit rather than a clear error.
     auto zk = global_context->getZooKeeper();
     if (!zk->isFeatureEnabled(KeeperFeatureFlag::LIST_WITH_STAT_AND_DATA)
         || !zk->isFeatureEnabled(KeeperFeatureFlag::FILTERED_LIST)
         || !zk->isFeatureEnabled(KeeperFeatureFlag::MULTI_READ)
-        || !zk->isFeatureEnabled(KeeperFeatureFlag::CHECK_STAT))
+        || !zk->isFeatureEnabled(KeeperFeatureFlag::CHECK_STAT)
+        || !zk->isFeatureEnabled(KeeperFeatureFlag::CREATE_IF_NOT_EXISTS))
     {
         throw Exception(
             ErrorCodes::SUPPORT_IS_DISABLED,
             "Transactions require Keeper to advertise `LIST_WITH_STAT_AND_DATA`, "
-            "`FILTERED_LIST`, `MULTI_READ` and `CHECK_STAT` feature flags. Upgrade the Keeper cluster.");
+            "`FILTERED_LIST`, `MULTI_READ`, `CHECK_STAT` and `CREATE_IF_NOT_EXISTS` feature flags. Upgrade the Keeper cluster.");
     }
 
     loadLogFromZooKeeper();
+    /// `reloadCSNLogs` sets no watch on `/log`: run the first pass at once, it sets one.
+    txn_log.notifyUpdated();
 
     updating_thread = std::make_unique<ThreadFromGlobalPool>(&TransactionManager::runUpdatingThread, this);
 }
@@ -152,8 +203,28 @@ ZooKeeperPtr TransactionManager::getZooKeeper() const
 
 String TransactionManager::cleanupLockPath() const { return zookeeper_path + "/cleanup_lock"; }
 
-void TransactionManager::tryAcquireCleanupLock()
+#if CLICKHOUSE_CLOUD
+TransactionID TransactionManager::readLastCommittedTidStamp(const zkutil::ZooKeeperPtr & zookeeper, const StorageSharedMergeTree & storage)
 {
+    if (!storage.supportsTransactions())
+        return Tx::EmptyTID;
+
+    String data;
+    if (!zookeeper->tryGet(instance().tableLastCommittedTidPath(storage.getCrossReplicaId()), data))
+        return Tx::EmptyTID;
+
+    return Tx::StampData::deserialize(data).tid;
+}
+#endif
+
+bool TransactionManager::tryAcquireCleanupLock(const ZooKeeperPtr & current_zookeeper)
+{
+    if (current_zookeeper->exists(cleanupLockPath()))
+    {
+        LOG_TEST(log, "Another replica holds the cleanup lease — skipping cleanup on this replica");
+        return false;
+    }
+
     /// Single Multi with plain Create — the Multi's transaction zxid (echoed
     /// on each sub-response) equals the created znode's czxid, which we use
     /// to detect a peer's later re-create. Avoids the Create2 feature flag.
@@ -163,37 +234,39 @@ void TransactionManager::tryAcquireCleanupLock()
     Coordination::Responses responses;
     /// Only a user error reaches here: `tryMulti` throws on hardware errors. A lost reply needs no
     /// recovery either — the session is finalized, so Keeper reaps the lease it may have created.
-    const auto err = TSA_READ_ONE_THREAD(zookeeper)->tryMulti(requests, responses);
+    const auto err = current_zookeeper->tryMulti(requests, responses);
     if (err == Coordination::Error::ZNODEEXISTS)
     {
         LOG_DEBUG(log, "Another replica holds the cleanup lease — skipping cleanup on this replica");
-        return;
+        return false;
     }
     if (err != Coordination::Error::ZOK)
     {
         LOG_WARNING(log, "Could not acquire the cleanup lease ({}) — skipping cleanup on this replica", err);
-        return;
+        return false;
     }
 
     cleanup_lock_czxid = responses[0]->zxid;
     cleanup_lock_holder = zkutil::EphemeralNodeHolder::existing(cleanupLockPath(), *TSA_READ_ONE_THREAD(zookeeper));
     LOG_INFO(log, "Acquired cleanup lease — this replica will run dead-replica detection and log cleanup");
+    return true;
 }
 
 void TransactionManager::initReplicaNodes()
 {
     txn_log.initTableNodes(zookeeper);
-    session.initInvalidTidsNode(zookeeper);
+    session.initJobStatusNodes(zookeeper);
 
     /// Its disappearance is what signals session loss to peers.
     session.createActiveNode(zookeeper);
+
 
     /// Initialize our own tail_ptr in Keeper if absent.
     zookeeper->tryCreate(session.replicaTailPtrPath(), Tx::serializeCSN(Tx::MaxReservedCSN), zkutil::CreateMode::Persistent);
 
     /// Try to become the designated cleaner. Exactly one replica holds the cleanup_lock
     /// ephemeral node at any time; others skip markDeadReplicas/removeOldEntries.
-    tryAcquireCleanupLock();
+    tryAcquireCleanupLock(zookeeper);
 }
 
 void TransactionManager::initOwnReplicaState()
@@ -211,15 +284,6 @@ void TransactionManager::initOwnReplicaState()
         session.setVersion(*new_version);
 }
 
-void TransactionManager::publishLoadedSnapshot(std::optional<CSN> new_snapshot)
-{
-    if (!new_snapshot)
-        return;
-    std::lock_guard lock{running_list_mutex};
-    txn_log.publishSnapshot(*new_snapshot);
-    local_tid_counter = Tx::MaxReservedLocalTID;
-}
-
 void TransactionManager::loadLogFromZooKeeper()
 {
     chassert(!zookeeper);
@@ -231,6 +295,9 @@ void TransactionManager::loadLogFromZooKeeper()
 
     publishLoadedSnapshot(txn_log.reloadCSNLogs(zookeeper));
     txn_log.assertLoaded();
+    /// Both before the first `advanceOwnTailPtr`: seed live tables, drop blockers of dropped ones.
+    txn_log.seedTableStampsFromKeeper(zookeeper);
+    txn_log.pruneInMemoryStampOrphans(zookeeper);
 }
 
 std::optional<ZooKeeperNodeVersion> TransactionManager::handleReconnection()
@@ -249,6 +316,15 @@ std::optional<ZooKeeperNodeVersion> TransactionManager::handleReconnection()
     return session.renewSession(zookeeper);
 }
 
+void TransactionManager::publishLoadedSnapshot(std::optional<CSN> new_snapshot)
+{
+    if (!new_snapshot)
+        return;
+    std::lock_guard lock{running_list_mutex};
+    txn_log.publishSnapshot(*new_snapshot);
+    local_tid_counter = Tx::MaxReservedLocalTID;
+}
+
 void TransactionManager::updateOwnTailPtr()
 {
     if (!global_context->isServerCompletelyStarted())
@@ -261,19 +337,20 @@ void TransactionManager::updateOwnTailPtr()
     }
     updated_tail_ptr.store(true, std::memory_order_relaxed);
 
-    /// Clamp by the oldest unfinalized-transaction start_csn so
-    /// `assertTIDIsNotOutdated` in `tryFinalizeUnknownStateTransactions` cannot
-    /// fire on entries that are still waiting to be processed.
+    /// Clamp by the oldest unfinalized-transaction start_csn so `assertTIDIsNotOutdated` in
+    /// `tryFinalizeUnknownStateTransactions` cannot fire on entries still waiting to be processed.
     CSN oldest_unfinalized_start_csn = std::numeric_limits<CSN>::max();
+    size_t unfinalized_count = 0;
     {
         std::lock_guard rlock{running_list_mutex};
+        unfinalized_count = unknown_state_list.size() + unknown_state_list_loaded.size();
         for (const auto & [txn, _] : unknown_state_list)
             oldest_unfinalized_start_csn = std::min(oldest_unfinalized_start_csn, txn->tid.start_csn);
         for (const auto & [txn, _] : unknown_state_list_loaded)
             oldest_unfinalized_start_csn = std::min(oldest_unfinalized_start_csn, txn->tid.start_csn);
     }
 
-    txn_log.advanceOwnTailPtr(TSA_READ_ONE_THREAD(zookeeper), getOldestSnapshot(), oldest_unfinalized_start_csn);
+    txn_log.advanceOwnTailPtr(TSA_READ_ONE_THREAD(zookeeper), getOldestSnapshot(), oldest_unfinalized_start_csn, unfinalized_count);
 }
 
 void TransactionManager::advanceSessionVersionAndRollbackStaleTxns(ZooKeeperNodeVersion new_session_v)
@@ -307,12 +384,10 @@ void TransactionManager::runUpdatingThread()
     {
         try
         {
-            /// Do not wait if we have some transactions to finalize.
-            /// On an idle cluster (no commits ever poke `log_updated_event`) the periodic
-            /// tasks below — `updateOwnTailPtr`, dead-replica detection — would otherwise
-            /// sit forever. Use a bounded `tryWait` so the loop wakes about once per second.
+            /// Do not wait if we have some transactions to finalize. The wait is bounded, so the
+            /// periodic tasks below still run on an idle cluster.
             if (TSA_READ_ONE_THREAD(unknown_state_list_loaded).empty())
-                txn_log.waitForUpdate(1000);
+                txn_log.waitForUpdate(update_interval_ms);
 
             if (stop_flag.load())
                 return;
@@ -325,14 +400,28 @@ void TransactionManager::runUpdatingThread()
                 {
                     advanceSessionVersionAndRollbackStaleTxns(*new_session_ver);
                     /// Log cleanup may have advanced past our `_tail_ptr` while dead.
-                    publishLoadedSnapshot(txn_log.reloadCSNLogs(getZooKeeper()));
+                    publishLoadedSnapshot(txn_log.reloadCSNLogs(TSA_READ_ONE_THREAD(zookeeper)));
+                    last_housekeeping_time = {};
                 }
             }
 
-            publishLoadedSnapshot(txn_log.loadNewEntries(getZooKeeper()));
-            session.loadReplicaMap(getZooKeeper());
-            session.loadInvalidTids(getZooKeeper());
+            publishLoadedSnapshot(txn_log.loadNewEntries(TSA_READ_ONE_THREAD(zookeeper)));
             tryFinalizeUnknownStateTransactions();
+
+            /// Runs on every replica — durably persist locally-queued TID invalidations.
+            session.storePendingInvalidTids(TSA_READ_ONE_THREAD(zookeeper));
+            settlePendingJobs();
+            session.removeForgottenSucceededJobs(TSA_READ_ONE_THREAD(zookeeper));
+            removeEndedTransactionsJobs();
+
+            /// The rest runs at most once per `update_interval_ms`.
+            const auto now = std::chrono::steady_clock::now();
+            if (now - last_housekeeping_time < std::chrono::milliseconds(update_interval_ms))
+                continue;
+            last_housekeeping_time = now;
+
+            session.loadReplicaMap(TSA_READ_ONE_THREAD(zookeeper));
+            session.loadInvalidTids(TSA_READ_ONE_THREAD(zookeeper));
             updateOwnTailPtr();
 
             /// Only the replica holding the cleanup_lock ephemeral runs dead-replica detection
@@ -341,25 +430,29 @@ void TransactionManager::runUpdatingThread()
             bool is_cleanup_owner{false};
             {
                 std::lock_guard lock{mutex};
-                if (!cleanup_lock_holder)
-                    tryAcquireCleanupLock();
-                is_cleanup_owner = cleanup_lock_holder != nullptr;
+                is_cleanup_owner = cleanup_lock_holder != nullptr || tryAcquireCleanupLock(zookeeper);
             }
-
-            /// Runs on every replica — durably persist locally-queued TID invalidations.
-            session.storePendingInvalidTids(getZooKeeper());
 
             if (is_cleanup_owner)
             {
-                session.markDeadReplicas(getZooKeeper());
+                session.markDeadReplicas(TSA_READ_ONE_THREAD(zookeeper));
+                int64_t lease_czxid = 0;
                 {
                     std::lock_guard lock{mutex};
-                    txn_log.removeOldEntries(zookeeper, cleanupLockPath(), cleanup_lock_czxid);
+                    lease_czxid = cleanup_lock_czxid;
                 }
-                session.evictInvalidTids(getZooKeeper());
+                txn_log.removeOldEntries(TSA_READ_ONE_THREAD(zookeeper), cleanupLockPath(), lease_czxid);
+                session.evictInvalidTids(TSA_READ_ONE_THREAD(zookeeper));
+
+                if (txn_log.stampCleanupDue())
+                    txn_log.cleanupOrphanStampZnodes(TSA_READ_ONE_THREAD(zookeeper));
             }
 
-            /// Same reason as the orphan prune above, for `tid_to_csn`.
+            /// On every replica: each one has its own in-memory maps.
+            if (txn_log.stampOrphanPruneDue())
+                txn_log.pruneInMemoryStampOrphans(TSA_READ_ONE_THREAD(zookeeper));
+
+            /// Same, for `tid_to_csn`.
             txn_log.pruneInMemoryEntriesRemovedFromLog(TSA_READ_ONE_THREAD(zookeeper));
         }
         catch (const Coordination::Exception &)
@@ -423,8 +516,6 @@ void TransactionManager::tryFinalizeUnknownStateTransactions()
                            : txn_log.lookupCSNInMap(txn->tid.getHash()));
             if (csn != Tx::UnknownCSN)
             {
-                /// Snapshot before finalizing: `finalizeCommittedTransaction` clears the
-                /// txn's contents, so a later `getAffectedSMTTables` would return nothing.
                 finalizeCommittedTransaction(txn.get(), csn, state_guard);
             }
             else
@@ -478,17 +569,38 @@ void TransactionManager::updateTableStampFromTID(Int64 cross_replica_id, const T
 
 MergeTreeTransactionPtr TransactionManager::beginTransaction()
 {
+    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::TransactionBeginMicroseconds);
+    ProfileEvents::increment(ProfileEvents::TransactionBegins);
     MergeTreeTransactionPtr txn;
     {
         std::lock_guard lock{running_list_mutex};
-        CSN snapshot = txn_log.getLatestSnapshot();
+
+        /// Under the lock, so `updateOwnTailPtr` cannot move `_tail_ptr` past it before it is
+        /// in `snapshots_in_use`.
+        const CSN bounded_snapshot = getGlobalWatermark();
+
+        /// `start_csn` must be `latest_snapshot`, not `bounded_snapshot`: `publishLoadedSnapshot`
+        /// resets `local_tid_counter` whenever `latest_snapshot` advances. An older `start_csn`
+        /// with a reset counter gives a TID that already exists.
+        const CSN snapshot_for_tid = txn_log.getLatestSnapshot();
         LocalTID ltid = 1 + local_tid_counter.fetch_add(1);
-        auto snapshot_lock = snapshots_in_use.insert(snapshots_in_use.end(), snapshot);
+        /// The bounded snapshot, so log cleanup keeps what this transaction can read. Appending
+        /// keeps the list sorted because `getGlobalWatermark` never decreases:
+        ///   * `table_affected_csns` receives CSNs in increasing order (checked in `processCSNLogs`);
+        ///   * `table_stamp_csns` only grows, through `updateTableStamp`;
+        ///   * cleanup only removes entries, so the first blocker can only move forward.
+        auto snapshot_lock = snapshots_in_use.insert(snapshots_in_use.end(), bounded_snapshot);
         txn = std::make_shared<MergeTreeTransaction>(
-            snapshot, ltid, ServerUUID::get(), session.getVersion().toInt64(), snapshot_lock);
+            snapshot_for_tid, ltid, ServerUUID::get(), session.getVersion().toInt64(), snapshot_lock);
+        if (bounded_snapshot != snapshot_for_tid)
+        {
+            txn->setSnapshot(bounded_snapshot);
+            ProfileEvents::increment(ProfileEvents::TransactionBeginSnapshotBehindLatest);
+        }
         bool inserted = running_list.try_emplace(txn->tid.getHash(), txn).second;
         if (!inserted)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "It's a bug: TID {} {} exists", txn->tid.getHash(), txn->tid);
+        CurrentMetrics::add(CurrentMetrics::TransactionsRunning);
     }
 
     LOG_TEST(log, "Beginning transaction {} ({})", txn->tid, txn->tid.getHash());
@@ -500,107 +612,192 @@ MergeTreeTransactionPtr TransactionManager::beginTransaction()
 CSN TransactionManager::commitTransaction(const MergeTreeTransactionPtr & txn, bool throw_on_unknown_status)
 {
     auto component_guard = Coordination::setCurrentComponent("TransactionManager::commitTransaction");
+    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::TransactionCommitMicroseconds);
+    ProfileEvents::increment(ProfileEvents::TransactionCommits);
+    Stopwatch allocate_csn_watch;
     /// Some precommit checks, may throw. Sets the transaction to COMMITTING under `commit_gate`,
     /// which makes `isRunning` reject new background operation commits.
     auto state_guard = txn->beforeCommit();
 
     CSN allocated_csn = Tx::UnknownCSN;
     auto requests = txn->getRequestsOnCommit();
-    std::vector<MergeTreeTransaction::AffectedSMTTable> affected_smt_tables;
     if (txn->isReadOnly())
     {
         chassert(requests.empty());
         /// Don't need to allocate CSN in ZK for readonly transactions, it's safe to use snapshot/start_csn as "commit" timestamp
         LOG_TEST(log, "Closing readonly transaction {}", txn->tid);
+        return finalizeCommittedTransaction(txn.get(), allocated_csn, state_guard);
     }
-    else
+
+    LOG_TEST(log, "Committing transaction {}", txn->dumpDescription());
+    /// TODO support batching
+    auto current_zookeeper = getZooKeeper();
+    /// Jobs with an unknown commit outcome: settle the ones still unknown. A committed job's requests go into
+    /// this commit; one that did not commit releases its locks now. On a throw, the failed query rolls back.
+    for (const auto & job : txn->getUnresolvedJobs())
     {
-        LOG_TEST(log, "Committing transaction {}", txn->dumpDescription());
-        /// TODO support batching
-        auto current_zookeeper = getZooKeeper();
-        String csn_path_created;
-        affected_smt_tables = txn->getAffectedSMTTables();
-        try
+        using Outcome = MergeTreeTransaction::UnresolvedJob::Outcome;
+        bool committed = job.outcome == Outcome::Committed;
+        if (job.outcome == Outcome::Unknown)
         {
-            Coordination::SimpleFaultInjection fault(fault_probability_before_commit, fault_probability_after_commit, "commit");
-
-            /// Guard against ghost commits: if a peer declared this replica dead and bumped _session,
-            /// this check will fail atomically, preventing the stale session from committing.
-            requests.push_back(zkutil::makeCheckRequest(
-                session.replicaSessionPath(),
-                static_cast<int32_t>(txn->tid.session_node_version)));
-
-            /// CSN log entry — MUST be the last request: `res.back()` below is read
-            /// as its CreateResponse to recover the allocated CSN.
-            requests.push_back(zkutil::makeCreateRequest(
-                txn_log.logPath() + "/csn-",
-                Tx::CSNEntryData{.tid = txn->tid, .replica_id = my_replica_id, .smt = affected_smt_tables}.serialize(),
-                zkutil::CreateMode::PersistentSequential));
-
-            /// Commit point
-            auto res = current_zookeeper->multi(requests, /* check_session_valid */ true);
-
-            csn_path_created = dynamic_cast<const Coordination::CreateResponse *>(res.back().get())->path_created;
-
-            fiu_do_on(FailPoints::transaction_force_unknown_state_after_commit,
-            {
-                /// CSN znode is already created in ZK; simulate the response being lost.
-                /// The catch block below will postpone finalization to runUpdatingThread,
-                /// reproducing the fault_probability_after_commit code path deterministically.
-                throw Coordination::Exception::fromMessage(Coordination::Error::ZOPERATIONTIMEOUT,
-                    "Fault injected: forced unknown state after commit");
-            });
+            const auto settled = tryInvalidateJob(txn->tid, job.job_id, "merge commit outcome unknown at commit");
+            if (settled == TransactionSession::JobOutcome::Unknown)
+                throw Exception(ErrorCodes::KEEPER_EXCEPTION,
+                    "Transaction {} cannot commit: the outcome of its job {} is unknown", txn->tid, job.job_id);
+            committed = settled == TransactionSession::JobOutcome::Succeeded;
+            if (!committed)
+                releaseNotCommittedJob(*txn, job.job_id);
         }
-        catch (const Coordination::Exception & e)
+        if (!committed)
+            continue;
+        for (const auto & locked : job.locks)
+            requests.insert(requests.end(), locked.on_commit.begin(), locked.on_commit.end());
+        requests.insert(requests.end(), job.remove_blocking_parts.begin(), job.remove_blocking_parts.end());
+    }
+    String csn_path_created;
+    const Tx::CSNEntryData log_entry{.tid = txn->tid, .replica_id = my_replica_id, .smt = txn->getAffectedSMTTables()};
+    try
+    {
+        Coordination::SimpleFaultInjection fault(fault_probability_before_commit, fault_probability_after_commit, "commit");
+
+        /// Guard against ghost commits: if a peer declared this replica dead and bumped _session,
+        /// this check will fail atomically, preventing the stale session from committing.
+        requests.push_back(zkutil::makeCheckRequest(session.replicaSessionPath(), static_cast<int32_t>(txn->tid.session_node_version)));
+        /// Once this lands a peer's takeover cannot invalidate T; if the takeover came first, this fails.
+        session.addSucceededRequests(requests, *current_zookeeper, txn->tid, Tx::MainJobId);
+
+        /// Write this TID to `stamp_csn/<id>` of each affected table in the commit Multi. The first commit
+        /// creates the znode, later ones overwrite it. See "Bounded read snapshots" in `TransactionManager.h`.
+        for (const auto & at : log_entry.smt)
         {
-            if (!Coordination::isHardwareError(e.code))
-            {
-                /// A commit request lost a conflict (lock taken over, marker collision, part gone).
-                /// Report a clear transaction error instead of the raw Keeper code, then roll back.
-                if (e.code == Coordination::Error::ZNODEEXISTS
-                    || e.code == Coordination::Error::ZBADVERSION
-                    || e.code == Coordination::Error::ZNONODE)
-                {
-                    String failed_path;
-                    if (const auto * multi_ex = dynamic_cast<const zkutil::KeeperMultiException *>(&e))
-                        failed_path = multi_ex->getPathForFirstFailedOp();
-                    LOG_INFO(log, "Transaction {} cannot commit: commit request on path '{}' failed with {}",
-                        txn->tid, failed_path, e.code);
-                    throw Exception(ErrorCodes::SERIALIZATION_ERROR,
-                        "Transaction {} cannot commit because a concurrent operation changed a part it modified "
-                        "(path '{}', {})", txn->tid, failed_path, e.code);
-                }
-                throw;
-            }
+            const auto path = tableLastCommittedTidPath(at.cross_replica_id);
+            requests.push_back(
+                zkutil::makeCreateRequest(
+                    path,
+                    Tx::StampData{.tid = Tx::NonTransactionalTID, .zk_path = at.zk_path}.serialize(),
+                    zkutil::CreateMode::Persistent,
+                    /*ignore_if_exists=*/true));
+            requests.push_back(zkutil::makeSetRequest(path, Tx::StampData{.tid = txn->tid, .zk_path = at.zk_path}.serialize(), -1));
 
-            /// We don't know if transaction has been actually committed or not.
-            /// The only thing we can do is to postpone its finalization.
-            {
-                std::lock_guard lock{running_list_mutex};
-                unknown_state_list.emplace_back(txn, std::move(state_guard));
-            }
-            txn_log.notifyUpdated();
-            if (throw_on_unknown_status)
-                throw Exception(ErrorCodes::UNKNOWN_STATUS_OF_TRANSACTION,
-                                "Connection lost on attempt to commit transaction {}, will finalize it later: {}",
-                                txn->tid, e.message());
-
-            LOG_INFO(log, "Connection lost on attempt to commit transaction {}, will finalize it later: {}", txn->tid, e.message());
-            return Tx::CommittingCSN;
+            /// Wake parts discovery: it reads this TID and advances `table_stamp_csns`.
+            if (!at.added_part_names.empty() || !at.removed_part_names.empty())
+                requests.push_back(zkutil::makeSetRequest(fs::path(at.zk_path) / "virtual_parts", "", -1));
         }
 
-        /// Do not allow exceptions between the commit point and the end of transaction finalization
-        /// (otherwise it may get stuck in COMMITTING state holding snapshot).
-        NOEXCEPT_SCOPE_STRICT({
-            allocated_csn = Tx::deserializeCSN(csn_path_created.substr(txn_log.logPath().size() + 1));
+        /// CSN log entry — MUST be the last request: `res.back()` below is read
+        /// as its CreateResponse to recover the allocated CSN.
+        requests.push_back(
+            zkutil::makeCreateRequest(txn_log.logPath() + "/csn-", log_entry.serialize(), zkutil::CreateMode::PersistentSequential));
+
+        /// Commit point
+        auto res = current_zookeeper->multi(requests, /* check_session_valid */ true);
+
+        csn_path_created = dynamic_cast<const Coordination::CreateResponse *>(res.back().get())->path_created;
+
+        fiu_do_on(FailPoints::transaction_force_unknown_state_after_commit, {
+            /// CSN znode is already created in ZK; simulate the response being lost.
+            /// The catch block below will postpone finalization to runUpdatingThread,
+            /// reproducing the fault_probability_after_commit code path deterministically.
+            throw Coordination::Exception::fromMessage(
+                Coordination::Error::ZOPERATIONTIMEOUT, "Fault injected: forced unknown state after commit");
         });
     }
+    catch (const Coordination::Exception & e)
+    {
+        if (!Coordination::isHardwareError(e.code))
+        {
+            /// A commit request lost a conflict (lock taken over, marker collision, part gone).
+            /// Report a clear transaction error instead of the raw Keeper code, then roll back.
+            if (e.code == Coordination::Error::ZNODEEXISTS || e.code == Coordination::Error::ZBADVERSION
+                || e.code == Coordination::Error::ZNONODE)
+            {
+                String failed_path;
+                if (const auto * multi_ex = dynamic_cast<const zkutil::KeeperMultiException *>(&e))
+                    failed_path = multi_ex->getPathForFirstFailedOp();
+                LOG_INFO(log, "Transaction {} cannot commit: commit request on path '{}' failed with {}", txn->tid, failed_path, e.code);
+                ProfileEvents::increment(ProfileEvents::TransactionCommitConflicts);
+                throw Exception(
+                    ErrorCodes::SERIALIZATION_ERROR,
+                    "Transaction {} cannot commit because a concurrent operation changed a part it modified "
+                    "(path '{}', {})",
+                    txn->tid,
+                    failed_path,
+                    e.code);
+            }
+            throw;
+        }
+
+        /// We don't know if transaction has been actually committed or not.
+        /// The only thing we can do is to postpone its finalization.
+        ProfileEvents::increment(ProfileEvents::TransactionCommitUnknownStatus);
+        {
+            std::lock_guard lock{running_list_mutex};
+            unknown_state_list.emplace_back(txn, std::move(state_guard));
+        }
+        txn_log.notifyUpdated();
+        if (throw_on_unknown_status)
+            throw Exception(
+                ErrorCodes::UNKNOWN_STATUS_OF_TRANSACTION,
+                "Connection lost on attempt to commit transaction {}, will finalize it later: {}",
+                txn->tid,
+                e.message());
+
+        LOG_INFO(log, "Connection lost on attempt to commit transaction {}, will finalize it later: {}", txn->tid, e.message());
+        return Tx::CommittingCSN;
+    }
+
+    /// Do not allow exceptions between the commit point and the end of transaction finalization
+    /// (otherwise it may get stuck in COMMITTING state holding snapshot).
+    NOEXCEPT_SCOPE_STRICT({
+        allocated_csn = Tx::deserializeCSN(csn_path_created.substr(txn_log.logPath().size() + 1));
+    });
+    ProfileEvents::increment(ProfileEvents::TransactionCommitAllocateCSNMicroseconds, allocate_csn_watch.elapsedMicroseconds());
+    ProfileEvents::increment(ProfileEvents::TransactionCommitsWithCSN);
 
     return finalizeCommittedTransaction(txn.get(), allocated_csn, state_guard);
 }
 
+CSN TransactionManager::commitTransaction(const MergeTreeTransactionPtr & txn, TransactionsWaitCSNMode mode)
+{
+    CSN csn = commitTransaction(txn, /*throw_on_unknown_status=*/ mode == TransactionsWaitCSNMode::WAIT_COMMIT);
+    if (csn != Tx::CommittingCSN)
+        return csn;
+
+    /// The connection was lost after the commit request. Wait for the updating thread to learn
+    /// the outcome; KILL QUERY or shutdown ends the wait early. It also allows enabling fault injection
+    /// (after commit) without breaking tests.
+    {
+        ProfileEventTimeIncrement<Microseconds> wait_watch(ProfileEvents::TransactionCommitUnknownStatusWaitMicroseconds);
+        using StateWaitResult = MergeTreeTransaction::StateWaitResult;
+        auto wait_result = txn->waitForCommitOutcome();
+
+        if (wait_result != StateWaitResult::Changed)
+            throw Exception(ErrorCodes::UNKNOWN_STATUS_OF_TRANSACTION,
+                "Stopped waiting for the status of transaction {} because {}, will finalize it later",
+                txn->tid, wait_result == StateWaitResult::ShuttingDown ? "the server is shutting down" : "the query was cancelled");
+    }
+
+    if (txn->getState() == MergeTreeTransaction::ROLLED_BACK)
+        throw Exception(ErrorCodes::INVALID_TRANSACTION, "Transaction {} was rolled back", txn->tid);
+    if (txn->getState() != MergeTreeTransaction::COMMITTED)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Transaction {} has invalid state {}", txn->tid, txn->getState());
+
+    return txn->getCSN();
+}
+
+void TransactionManager::waitForCSN(CSN csn, TransactionsWaitCSNMode mode, UInt64 timeout_ms) const
+{
+    if (mode != TransactionsWaitCSNMode::WAIT_VISIBLE)
+        return;
+    if (!waitForWatermark(csn, timeout_ms))
+        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
+            "The transaction is committed with CSN {}, but it did not become visible on this replica within {} ms "
+            "(see `wait_changes_become_visible_timeout_ms`)", csn, timeout_ms);
+}
+
 CSN TransactionManager::finalizeCommittedTransaction(MergeTreeTransaction * txn, CSN allocated_csn, scope_guard & state_guard) noexcept
 {
+    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::TransactionCommitAfterCSNMicroseconds);
     LockMemoryExceptionInThread memory_tracker_lock(VariableContext::Global);
     auto blocker = CannotAllocateThreadFaultInjector::blockFaultInjections();
     ThreadStatus::QueryCancellationBlocker cancellation_blocker;
@@ -608,6 +805,8 @@ CSN TransactionManager::finalizeCommittedTransaction(MergeTreeTransaction * txn,
     if (allocated_csn)
     {
         LOG_INFO(log, "Transaction {} committed with CSN={}", txn->tid, allocated_csn);
+        txn_log.rememberCommittedCSN(txn->tid.getHash(), allocated_csn);
+        rememberEndedTransaction(txn->tid, allocated_csn, txn->getLastJobId());
         tryWriteEventToSystemLog(log, global_context, TransactionsInfoLogElement::COMMIT, txn->tid, allocated_csn);
     }
     else
@@ -631,9 +830,11 @@ CSN TransactionManager::finalizeCommittedTransaction(MergeTreeTransaction * txn,
             LOG_ERROR(log, "It's a bug: TID {} {} doesn't exist", txn->tid.getHash(), txn->tid);
             abort();
         }
+        CurrentMetrics::sub(CurrentMetrics::TransactionsRunning);
     }
 
     txn->afterFinalize();
+    ProfileEvents::increment(ProfileEvents::TransactionsCommitted);
     return allocated_csn;
 }
 
@@ -659,11 +860,13 @@ void TransactionManager::rollbackTransaction(const MergeTreeTransactionPtr & txn
     /// aborted the server inside the catch — control does not reach here.
     /// See the comment in `MergeTreeTransaction::rollback` for why.
 
-    /// Invalidate this TID once for the whole rollback: on a `rollback()` failure or a
-    /// requests-on-rollback failure, `invalidateTID` (below) records the TID durably so every
+    /// Invalidate this TID once for the whole rollback: on a `rollback()` failure, a
+    /// requests-on-rollback failure, or untracked changes (`markUntrackedChanges`),
+    /// `invalidateTID` (below) records the TID durably so every
     /// replica resolves it to `RolledBackCSN` and reclaims its orphan locks/parts — without a
     /// replica-wide `_session` bump that would also roll back unrelated concurrent transactions.
-    bool needs_tid_invalidation = (rollback_result == MergeTreeTransaction::RollbackResult::Failed);
+    bool needs_tid_invalidation
+        = rollback_result == MergeTreeTransaction::RollbackResult::Failed || txn->hasUntrackedChanges();
 
     /// Test hook: simulate a failed-cleanup rollback so tests can drive the TID-invalidation path
     /// deterministically without a real Keeper fault.
@@ -675,7 +878,7 @@ void TransactionManager::rollbackTransaction(const MergeTreeTransactionPtr & txn
         {
             /// This function is `noexcept`; a Keeper error must not escape and terminate the
             /// server. On any failure, invalidate the TID so peers reclaim orphan
-            /// `<part>/removal_lock` znodes via `isTIDInvalid`.
+            /// `<part>/removal_lock` znodes via `isJobValid`.
             try
             {
                 Coordination::Responses responses;
@@ -706,7 +909,10 @@ void TransactionManager::rollbackTransaction(const MergeTreeTransactionPtr & txn
     }
 
     if (needs_tid_invalidation)
-        invalidateTID(txn->tid, Tx::MainJobId, "rollback cleanup failed");
+        invalidateTID(txn->tid, "rollback cleanup failed");
+    /// Only a job writes a `succeeded_jobs` record of a rolled-back transaction.
+    if (txn->hasJobs())
+        rememberEndedTransaction(txn->tid, Tx::RolledBackCSN, txn->getLastJobId());
 
     {
         std::lock_guard lock{running_list_mutex};
@@ -716,11 +922,13 @@ void TransactionManager::rollbackTransaction(const MergeTreeTransactionPtr & txn
             LOG_FATAL(log, "Transaction {} not found in running_list during rollback; aborting", txn->tid);
             abort();
         }
+        CurrentMetrics::sub(CurrentMetrics::TransactionsRunning);
         snapshots_in_use.erase(txn->snapshot_in_use_it);
     }
 
     tryWriteEventToSystemLog(log, global_context, TransactionsInfoLogElement::ROLLBACK, txn->tid);
     txn->afterFinalize();
+    ProfileEvents::increment(ProfileEvents::TransactionsRolledBack);
 }
 
 MergeTreeTransactionPtr TransactionManager::tryGetRunningTransaction(const TIDHash & tid)
@@ -741,6 +949,176 @@ std::vector<MergeTreeTransactionPtr> TransactionManager::getLocalRunningTransact
         if (txn->tid.host_id == my_replica_id && txn->getState() == MergeTreeTransaction::RUNNING)
             result.push_back(txn);
     return result;
+}
+
+CSN TransactionManager::tryResolveCSN(const TransactionID & tid) const
+{
+    if (const CSN csn = getCSN(tid))
+        return csn;
+
+    if (!isTIDInvalid(tid))
+        return Tx::UnknownCSN;
+
+    /// Re-read: the transaction may have committed just before `isTIDInvalid`.
+    if (const CSN csn = getCSN(tid))
+        return csn;
+
+    return Tx::RolledBackCSN;
+}
+
+TransactionSession::JobOutcome TransactionManager::tryInvalidateJob(const TransactionID & tid, JobId job_id, const String & reason) noexcept
+{
+    try
+    {
+        return session.tryInvalidateJob(getZooKeeper(), tid, job_id, reason);
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, fmt::format("Cannot settle TID {} (job {}): no Keeper session", tid, job_id));
+        return TransactionSession::JobOutcome::Unknown;
+    }
+}
+
+void TransactionManager::releaseNotCommittedJob(MergeTreeTransaction & txn, JobId job_id) noexcept
+{
+    try
+    {
+        const auto keeper = getZooKeeper();
+        for (const auto & release : txn.setJobNotCommitted(job_id))
+        {
+            Coordination::Responses responses;
+            const auto code = keeper->tryMulti(release, responses);
+            /// Taken over or gone since: not ours to release.
+            if (code != Coordination::Error::ZOK && code != Coordination::Error::ZBADVERSION && code != Coordination::Error::ZNONODE)
+                LOG_WARNING(log, "Failed to release a lock of TID {} (job {}): {}", txn.tid, job_id, code);
+        }
+    }
+    catch (...)
+    {
+        /// The job is invalid, so peers reclaim what is left.
+        tryLogCurrentException(log, fmt::format("Failed to release the locks of TID {} (job {})", txn.tid, job_id));
+    }
+}
+
+void TransactionManager::rememberEndedTransaction(const TransactionID & tid, CSN csn, JobId last_job_id) noexcept
+{
+    try
+    {
+        std::lock_guard lock{ended_transactions_mutex};
+        ended_transactions.push_back({tid, csn, last_job_id});
+    }
+    catch (...)
+    {
+        /// The session rule in `evictInvalidTids` removes its records later.
+        tryLogCurrentException(log, fmt::format("Failed to remember ended transaction {}", tid));
+    }
+}
+
+void TransactionManager::removeEndedTransactionsJobs()
+{
+    const CSN oldest_log_csn = txn_log.getOldestLogEntryCSN();
+    std::vector<EndedTransaction> ready;
+    {
+        std::lock_guard lock{ended_transactions_mutex};
+        /// Rolled back: nothing reads its records. Committed: once its `/log` entry is trimmed, so its
+        /// parts are stamped and a late invalidation cannot turn it into rolled back.
+        auto is_ready = [&](const EndedTransaction & ended)
+        { return ended.csn == Tx::RolledBackCSN || (oldest_log_csn != Tx::UnknownCSN && ended.csn < oldest_log_csn); };
+        for (auto it = ended_transactions.begin(); it != ended_transactions.end();)
+        {
+            if (is_ready(*it))
+            {
+                ready.push_back(std::move(*it));
+                it = ended_transactions.erase(it);
+            }
+            else
+                ++it;
+        }
+    }
+    if (ready.empty())
+        return;
+
+    std::vector<EndedTransaction> failed;
+    try
+    {
+        const auto keeper = getZooKeeper();
+        /// A failed batch is retried on the next pass.
+        Coordination::Requests ops;
+        std::vector<EndedTransaction> batch;
+        auto flush = [&]
+        {
+            if (ops.empty())
+                return;
+            Coordination::Responses responses;
+            const auto code = keeper->tryMulti(ops, responses);
+            LOG_DEBUG(log, "Removing succeeded_jobs records of {} ended transactions ({} ops), first TID {}: {}",
+                batch.size(), ops.size(), batch.front().tid, code);
+            if (code != Coordination::Error::ZOK)
+                failed.insert(failed.end(), batch.begin(), batch.end());
+            ops.clear();
+            batch.clear();
+        };
+        for (const auto & ended : ready)
+        {
+            const size_t records = ended.last_job_id + 1;
+            if (!ops.empty() && ops.size() + records > SUCCEEDED_JOBS_REMOVE_BATCH_SIZE)
+                flush();
+            /// A job that did not commit has no record: `try_remove` skips it.
+            for (JobId job_id = Tx::MainJobId; job_id <= ended.last_job_id; ++job_id)
+                ops.push_back(zkutil::makeRemoveRequest(session.getSucceededJobRecordPath(ended.tid, job_id), -1, /*try_remove=*/true));
+            batch.push_back(ended);
+        }
+        flush();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, "Failed to remove succeeded_jobs records of ended transactions");
+        failed = std::move(ready);
+    }
+
+    if (!failed.empty())
+    {
+        std::lock_guard lock{ended_transactions_mutex};
+        ended_transactions.insert(ended_transactions.end(), std::make_move_iterator(failed.begin()), std::make_move_iterator(failed.end()));
+    }
+}
+
+void TransactionManager::settleJobLater(const MergeTreeTransactionPtr & txn, JobId job_id)
+{
+    std::lock_guard lock{pending_job_settles_mutex};
+    pending_job_settles.push_back({txn, txn->tid, job_id});
+}
+
+void TransactionManager::settlePendingJobs()
+{
+    std::vector<PendingJobSettle> pending;
+    {
+        std::lock_guard lock{pending_job_settles_mutex};
+        pending.swap(pending_job_settles);
+    }
+    std::vector<PendingJobSettle> still_unknown;
+    for (auto & entry : pending)
+    {
+        /// A committing transaction settles its jobs itself; an ended one needs nothing.
+        const auto txn = entry.txn.lock();
+        if (!txn || txn->getState() != MergeTreeTransaction::RUNNING)
+            continue;
+        switch (tryInvalidateJob(entry.tid, entry.job_id, "merge commit outcome unknown"))
+        {
+            case TransactionSession::JobOutcome::Succeeded:
+                txn->setJobCommitted(entry.job_id);
+                break;
+            case TransactionSession::JobOutcome::Invalidated:
+                releaseNotCommittedJob(*txn, entry.job_id);
+                break;
+            case TransactionSession::JobOutcome::Unknown:
+                still_unknown.push_back(std::move(entry));
+                break;
+        }
+    }
+    std::lock_guard lock{pending_job_settles_mutex};
+    pending_job_settles.insert(
+        pending_job_settles.end(), std::make_move_iterator(still_unknown.begin()), std::make_move_iterator(still_unknown.end()));
 }
 
 TransactionID TransactionManager::getMyNonTransactionalTID() const
@@ -767,17 +1145,17 @@ TransactionID TransactionManager::getMyNonTransactionalTID(bool transactions_ena
     return Tx::NonTransactionalTID;
 }
 
-CSN TransactionManager::getCSN(const TransactionID & tid)
+CSN TransactionManager::getCSN(const TransactionID & tid, bool memory_only)
 {
     /// Avoid creation of the instance if transactions are not actually involved.
     /// `isNonTransactional()` covers both the sentinel `Tx::NonTransactionalTID` and a
     /// host-identified non-tx TID (`getMyNonTransactionalTID`).
     if (tid.isNonTransactional())
         return Tx::NonTransactionalCSN;
-    return instance().getCSNImpl(tid);
+    return instance().getCSNImpl(tid, memory_only);
 }
 
-CSN TransactionManager::getCSNImpl(const TransactionID & tid)
+CSN TransactionManager::getCSNImpl(const TransactionID & tid, bool memory_only)
 {
     const TIDHash tid_hash = tid.getHash();
 
@@ -794,17 +1172,20 @@ CSN TransactionManager::getCSNImpl(const TransactionID & tid)
     if (session.isInvalidated(tid_hash))
         return Tx::RolledBackCSN;
 
-    /// A RUNNING transaction of this server has written no `csn-*` znode, so its CSN is unknown. A COMMITTING one may
-    /// already have a durable znode that only the Keeper read below sees. `running_list` is keyed by hash, so compare the
-    /// full TID: a TID of another server with the same hash must not be answered from our list.
+    /// Our own running transaction has no CSN yet. No need to read Keeper.
+    if (tid.host_id == my_replica_id && ZooKeeperNodeVersion{tid.session_node_version} == session.getVersion())
     {
         std::lock_guard lock{running_list_mutex};
         auto it = running_list.find(tid_hash);
-        if (it != running_list.end() && it->second->tid == tid && it->second->getState() == MergeTreeTransaction::RUNNING)
+        if (it != running_list.end() && it->second->csn.load() == Tx::UnknownCSN)
             return Tx::UnknownCSN;
     }
 
-    /// Every local lookup missed. Read the TID from the Keeper `/log` tail instead of calling `sync()`:
+    /// Also our own commit in flight (`CommittingCSN`).
+    if (memory_only)
+        return Tx::UnknownCSN;
+
+    /// Miss in both. Read the TID from the Keeper `/log` tail instead of calling `sync()`:
     /// `sync()` waits for `runUpdatingThread`, which may itself be waiting for a data-parts
     /// lock the caller holds — the deadlock we are avoiding. A returned UnknownCSN is
     /// authoritative (the TID is not in the log up to the tip we read).
@@ -876,15 +1257,39 @@ CSN TransactionManager::getOldestSnapshot() const
 {
     std::lock_guard lock{running_list_mutex};
     if (snapshots_in_use.empty())
-        return getLatestSnapshot();
+        return getGlobalWatermark();
     chassert(running_list.size() == snapshots_in_use.size());
-    /// Full ascending-order check. `beginTransaction` appends at `end()`, but this
-    /// only stays sorted because `bounded_snapshot` is monotonically non-decreasing
-    /// across calls (see the comment at the insert site for the proof). Catching a
-    /// violation here pins the regression to the next out-of-order append instead
-    /// of letting `front()` silently return a non-minimum element.
+    /// `beginTransaction` appends, and the list stays sorted only because the watermark never decreases.
     chassert(std::is_sorted(snapshots_in_use.begin(), snapshots_in_use.end()));
     return snapshots_in_use.front();
+}
+
+bool TransactionManager::isSnapshotRangeUnused(CSN begin, CSN end) const
+{
+    /// Same lock as `beginTransaction` and `setTransactionSnapshot`: no snapshot below `end` appears meanwhile.
+    std::lock_guard lock{running_list_mutex};
+    if (end > getGlobalWatermark())
+        return false;
+    /// The current snapshot, not the pin from begin: `SET TRANSACTION SNAPSHOT` moves it.
+    for (const auto & [_, txn] : running_list)
+    {
+        const CSN snapshot = txn->getSnapshot();
+        if (begin <= snapshot && snapshot < end)
+            return false;
+    }
+    return true;
+}
+
+void TransactionManager::setTransactionSnapshot(MergeTreeTransaction & txn, CSN snapshot) const
+{
+    std::lock_guard lock{running_list_mutex};
+    if (snapshot > Tx::MaxReservedCSN)
+    {
+        const CSN watermark = getGlobalWatermark();
+        if (snapshot < watermark)
+            throw Exception(ErrorCodes::INVALID_TRANSACTION, "Cannot set snapshot {} below the watermark {}", snapshot, watermark);
+    }
+    txn.setSnapshot(snapshot);
 }
 
 TransactionManager::TransactionsList TransactionManager::getTransactionsList() const
@@ -892,6 +1297,7 @@ TransactionManager::TransactionsList TransactionManager::getTransactionsList() c
     std::lock_guard lock{running_list_mutex};
     return running_list;
 }
+
 
 void TransactionManager::increaseAsyncTablesLoadingJobNumber()
 {

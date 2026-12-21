@@ -6,6 +6,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include <Core/SettingsEnums.h>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/MergeTreeTransactionHolder.h>
 #include <Interpreters/TransactionLog.h>
@@ -60,6 +61,7 @@ private:
 };
 
 class TransactionsInfoLog;
+class StorageSharedMergeTree;
 using TransactionsInfoLogPtr = std::shared_ptr<TransactionsInfoLog>;
 using ZooKeeperPtr = std::shared_ptr<zkutil::ZooKeeper>;
 
@@ -78,7 +80,9 @@ using ZooKeeperPtr = std::shared_ptr<zkutil::ZooKeeper>;
 ///
 /// TransactionID consists of four parts: (start_csn, local_tid, host_id, session_node_version)
 ///   - start_csn is the newest CSN that existed when the transaction was started. Together with `local_tid` and `host_id`
-///     it gives the TID a globally unique identity.
+///     it gives the TID a globally unique identity. It is not the visibility snapshot. Visibility checks use
+///     `MergeTreeTransaction::getSnapshot`: `getGlobalWatermark` at `BEGIN`, which can be lower than `start_csn`,
+///     or the value of `SET TRANSACTION SNAPSHOT`. See "Bounded read snapshots" below.
 ///   - local_tid is local sequential number of the transaction, each server allocates local_tids independently without requests to ZK
 ///   - host_id is persistent UUID of host that has started the transaction, it's kind of tie-breaker that makes ID unique across all servers
 ///   - session_node_version is the Keeper version of `<host_id>_session` at begin time; lets peers detect ghost commits from a dead session
@@ -109,7 +113,50 @@ using ZooKeeperPtr = std::shared_ptr<zkutil::ZooKeeper>;
 /// rights to run `markDeadReplicas` and `removeOldEntries`. Lease passes automatically
 /// on session expiry and eliminates concurrent read-modify-write on `/log`.
 ///
+/// Bounded read snapshots for SharedMergeTree
+/// ------------------------------------------
+/// A transactional `SELECT` on an SMT replica must not use a snapshot CSN above what
+/// the local `virtual_parts` view can serve. Each SMT table is identified across
+/// replicas by a `cross_replica_id`: the `czxid` of its root znode at `zookeeper_path`,
+/// which is the same on every replica. `getStorageID().uuid` can differ across replicas
+/// in plain `Atomic` databases.
+///
+/// State, per SMT table (keyed by `cross_replica_id`):
+///   * `/clickhouse/txn/tables/stamp_csn/<cross_replica_id>` — `Tx::StampData`,
+///     the table stamp: the TID of the table's last commit. Written in the commit Multi.
+///   * `/clickhouse/txn/tables/processed_csn/<cross_replica_id>` — `Tx::ProcessedData`,
+///     written by `TransactionalPartsFinalizer`. The cleanup-lease holder reads it in
+///     `removeOldEntries` and keeps every CSN whose parts are not reconciled yet.
+///   * `table_affected_csns` (in-memory) — sorted CSNs that touched the table; filled by
+///     the CSN log consumer.
+///   * `table_stamp_csns` (in-memory) — the newest stamp CSN whose parts this replica has picked up;
+///     filled by parts discovery and, at startup, from the stamp znodes.
+///   * `table_processed_csns` (in-memory) — the `processed_csn` values; filled on the
+///     cleanup-lease holder from Keeper.
+///
+/// `BEGIN` uses `getGlobalWatermark`. A table's watermark is the CSN just below its first
+/// commit whose parts this replica has not picked up yet. A missing `table_stamp_csns` entry counts
+/// as 0, so a commit seen in the log but not yet discovered still counts. The snapshot is the minimum
+/// over all tables.
+///
+/// Orphan-stamp cleanup: the last replica's `DROP TABLE` removes the table's `stamp_csn` and
+/// `processed_csn` znodes. The cleanup-lease holder also runs `cleanupOrphanStampZnodes` every
+/// `transaction_log.stamp_cleanup_interval_seconds` (default 600). It removes stamps whose
+/// `zk_path` is missing or has a different `cross_replica_id`. At the same interval every
+/// replica runs `pruneInMemoryStampOrphans`.
+///
+/// `_tail_ptr`: `updateOwnTailPtr` writes
+/// `MIN(getOldestSnapshot, getGlobalWatermark, oldest_unfinalized_start_csn)`.
+/// The cluster-wide `processed_csn` limit is applied only in `removeOldEntries`.
+///
 /// On-Keeper payloads and their formats live in `TransactionPayloads.h`.
+///
+/// Log retention
+/// -------------
+/// `removeOldEntries` keeps the newest `transaction_log.csn_log_retention` entries (default 1000)
+/// below `global_min` (min live `_tail_ptr`, clamped by `processed_csn`) and removes older ones.
+/// So a part whose `setAndStoreCreationCSN` write was interrupted can still resolve its TID
+/// from `/log` for that many commits.
 class TransactionManager final : public SingletonHelper<TransactionManager>
 {
 public:
@@ -124,6 +171,12 @@ public:
     CSN getLatestSnapshot() const { return txn_log.getLatestSnapshot(); }
     /// Returns the oldest snapshot that is visible for some running transaction
     CSN getOldestSnapshot() const;
+    /// True if no running transaction reads at a snapshot in `[begin, end)`, and `end` is at or below
+    /// the watermark, which no later snapshot goes below.
+    bool isSnapshotRangeUnused(CSN begin, CSN end) const;
+    /// `SET TRANSACTION SNAPSHOT`, for introspection. Rejects a non-reserved snapshot below the
+    /// watermark: parts only it could see may be gone.
+    void setTransactionSnapshot(MergeTreeTransaction & txn, CSN snapshot) const;
 
     /// True while any transaction's outcome is undetermined -- `multi()` threw a hardware error
     /// and `tryFinalizeUnknownStateTransactions` has not resolved it yet. A caller that cannot
@@ -139,6 +192,14 @@ public:
     /// Returns CommittingCSN if throw_on_unknown_status is false and connection was lost.
     CSN commitTransaction(const MergeTreeTransactionPtr & txn, bool throw_on_unknown_status);
 
+    /// Commits following `wait_changes_become_visible_after_commit_mode`.
+    /// With `WAIT_UNKNOWN`, a lost commit response waits for the outcome instead of throwing.
+    CSN commitTransaction(const MergeTreeTransactionPtr & txn, TransactionsWaitCSNMode mode);
+
+    /// For `WAIT_VISIBLE`, waits until a new transaction on this replica sees `csn`; throws `TIMEOUT_EXCEEDED`
+    /// after `timeout_ms`. Other modes return at once.
+    void waitForCSN(CSN csn, TransactionsWaitCSNMode mode, UInt64 timeout_ms) const;
+
     /// Releases locks that were acquired by transaction, releases snapshot, removes transaction from the list of active transactions.
     /// Normally it should not throw, but if it does for some reason (global memory limit exceeded, disk failure, etc)
     /// then we should terminate server and reinitialize it to avoid corruption of data structures. That's why it's noexcept.
@@ -152,7 +213,8 @@ public:
     /// reporting UnknownCSN, so the returned UnknownCSN is authoritative ("not committed")
     /// rather than "consumer is behind Keeper". A RUNNING transaction of this server is answered UnknownCSN
     /// without the read. Throws on persistent Keeper error.
-    static CSN getCSN(const TransactionID & tid);
+    /// `memory_only`: no Keeper read, so `UnknownCSN` may mean "not loaded yet".
+    static CSN getCSN(const TransactionID & tid, bool memory_only = false);
 
     /// Ensures that getCSN returned UnknownCSN because transaction is not committed and not because entry was removed from the log.
     static void assertTIDIsNotOutdated(const TransactionID & tid);
@@ -168,7 +230,13 @@ public:
     std::vector<MergeTreeTransactionPtr> getLocalRunningTransactions() const;
 
     /// See `TransactionSession::isTIDInvalid`.
-    bool isTIDInvalid(const TransactionID & tid, JobId job_id) const { return session.isTIDInvalid(tid, job_id); }
+    bool isTIDInvalid(const TransactionID & tid) const { return session.isTIDInvalid(tid); }
+    /// See `TransactionSession::isJobValid`.
+    bool isJobValid(const TransactionID & tid, JobId job_id) const { return session.isJobValid(tid, job_id); }
+
+    /// Like `getCSN`, but also returns `RolledBackCSN` when there is no CSN and `isTIDInvalid` is
+    /// true. `getCSN` sees only an `invalid_jobs` record, and a dead session writes no record.
+    CSN tryResolveCSN(const TransactionID & tid) const;
 
     /// Non-transactional TID stamped with this replica's `host_id` and current
     /// `session_node_version`. Use it when a non-transactional op (on a transactions-
@@ -196,18 +264,32 @@ public:
     static void allowTransactions();
     static bool areTransactionsAllowed();
 
-    /// Mark a transaction, or one of its background operations, as invalid so every replica can
-    /// reclaim its locks and parts, while leaving other running transactions untouched. `job_id`
-    /// (`Tx::MainJobId` = the whole transaction) selects which. See `TransactionSession`.
-    void invalidateTID(const TransactionID & tid, JobId job_id, const String & reason = {}) noexcept
+    /// Mark a whole transaction, or one job of it, as invalid so every replica can reclaim its locks
+    /// and parts, while leaving other running transactions untouched. See `TransactionSession`.
+    void invalidateTID(const TransactionID & tid, const String & reason = {}) noexcept
     {
-        session.invalidateTID(tid, job_id, reason);
+        session.invalidateTID(tid, reason);
+    }
+    void invalidateJob(const TransactionID & tid, JobId job_id, const String & reason = {}) noexcept
+    {
+        session.invalidateJob(tid, job_id, reason);
     }
 
-    Coordination::RequestPtr makeInvalidateTIDRequest(const TransactionID & tid, JobId job_id, const String & reason) const
+    void addInvalidateRequests(
+        Coordination::Requests & ops, const zkutil::ZooKeeper & keeper, const TransactionID & tid, JobId job_id, const String & reason) const
     {
-        return session.makeInvalidateTIDRequest(tid, job_id, reason);
+        session.addInvalidateRequests(ops, keeper, tid, job_id, reason);
     }
+    void addSucceededRequests(Coordination::Requests & ops, const zkutil::ZooKeeper & keeper, const TransactionID & tid, JobId job_id) const
+    {
+        session.addSucceededRequests(ops, keeper, tid, job_id);
+    }
+    /// See `TransactionSession::tryInvalidateJob`. No Keeper session also gives `Unknown`.
+    TransactionSession::JobOutcome tryInvalidateJob(const TransactionID & tid, JobId job_id, const String & reason) noexcept;
+    /// Settles an unresolved job of `txn` in the background and stores the outcome on it.
+    void settleJobLater(const MergeTreeTransactionPtr & txn, JobId job_id);
+    /// See `TransactionSession::forgetSucceededJob`.
+    void forgetSucceededJob(const TransactionID & tid, JobId job_id) noexcept { session.forgetSucceededJob(tid, job_id); }
     String getInvalidTIDRecordPath(const TransactionID & tid, JobId job_id) const
     {
         return session.getInvalidTIDRecordPath(tid, job_id);
@@ -228,42 +310,20 @@ public:
     /// Waits for provided CSN (and all previous ones) to be loaded from the log.
     /// Returns false if waiting was interrupted by shutdown or a cancelled query.
     bool waitForCSNLoaded(CSN csn) const { return txn_log.waitForCSNLoaded(csn); }
+    bool waitForWatermark(CSN csn, UInt64 timeout_ms) const { return txn_log.waitForWatermark(csn, timeout_ms); }
 
     bool isShuttingDown() const { return stop_flag.load(); }
 
-    void sync() const { txn_log.sync([this] { return getZooKeeper(); }); }
+    CSN sync() const { return txn_log.sync([this] { return getZooKeeper(); }); }
 
     static void increaseAsyncTablesLoadingJobNumber();
     static void decreaseAsyncTablesLoadingJobNumber();
     static Int64 asyncTablesLoadingJobNumber();
 
-    String tableLastCommittedTidPath(Int64 cross_replica_id) const { return txn_log.tableLastCommittedTidPath(cross_replica_id); }
-    String tableProcessedCSNPath(Int64 cross_replica_id) const { return txn_log.tableProcessedCSNPath(cross_replica_id); }
-
-    /// Last-replica DROP cleanup: remove this table's stamp and processed_csn znodes and clear
-    /// the matching in-memory maps.
-    void forgetDroppedTable(Int64 cross_replica_id) { txn_log.forgetDroppedTable(getZooKeeper(), cross_replica_id); }
-
-    /// Discovery hooks that advance this replica's per-table stamp (monotonic).
-    void updateTableStamp(Int64 cross_replica_id, CSN stamp_csn) { txn_log.updateTableStamp(cross_replica_id, stamp_csn); }
-    /// Resolves the stamp's TID via `getCSN` first. A no-op if the log consumer has not caught
-    /// up yet — the next discovery cycle retries.
-    void updateTableStampFromTID(Int64 cross_replica_id, const TransactionID & stamp_tid);
-
-    void updateTableProcessedCSN(Int64 cross_replica_id, CSN processed_csn)
-    {
-        txn_log.updateTableProcessedCSN(cross_replica_id, processed_csn);
-    }
-
-    /// Advance our local stamp for every table the commit touched so a follow-up
-    /// `BEGIN` on this replica sees the commit (read-your-own-writes).
-    void advanceAffectedTablesStamps(const std::vector<MergeTreeTransaction::AffectedSMTTable> & affected_tables, CSN csn)
-    {
-        txn_log.advanceAffectedTablesStamps(affected_tables, csn);
-    }
-
 private:
     void loadLogFromZooKeeper() TSA_REQUIRES(mutex);
+    /// Background loop, woken by a new `/log` entry or after `update_interval_ms`. Loads new entries on
+    /// every pass; syncs other state with Keeper and runs cleanup at most once per `update_interval_ms`.
     void runUpdatingThread();
 
     /// Restore our `_tail_ptr` and claim our session.
@@ -279,8 +339,8 @@ private:
     /// `running_list_mutex` so post-bump txns can't slip into the rollback set
     /// (`beginTransaction` reads `session_node_version` under the same lock).
     void advanceSessionVersionAndRollbackStaleTxns(ZooKeeperNodeVersion new_session_v);
-    /// Apply what the log just loaded. Takes `running_list_mutex` because `beginTransaction` reads
-    /// the snapshot and the local-TID counter under it as one pair.
+    /// Publish the new snapshot and reset `local_tid_counter`. Under `running_list_mutex`, as
+    /// `beginTransaction` reads both together.
     void publishLoadedSnapshot(std::optional<CSN> new_snapshot);
 
     CSN finalizeCommittedTransaction(MergeTreeTransaction * txn, CSN allocated_csn, scope_guard & state_guard) noexcept;
@@ -288,13 +348,37 @@ private:
     void tryFinalizeUnknownStateTransactions();
 
 public:
+    /// The table's bounded-snapshot stamp, or `EmptyTID` with transactions off or no znode. Uses the
+    /// caller's Keeper session, so the caller can order it against its own reads.
+    static TransactionID readLastCommittedTidStamp(const zkutil::ZooKeeperPtr & zookeeper, const StorageSharedMergeTree & storage);
+
+    String tableLastCommittedTidPath(Int64 cross_replica_id) const { return txn_log.tableLastCommittedTidPath(cross_replica_id); }
+    String tableProcessedCSNPath(Int64 cross_replica_id) const { return txn_log.tableProcessedCSNPath(cross_replica_id); }
+
+    /// Last-replica DROP cleanup, so the cleanup floor can advance without waiting for the
+    /// orphan sweep.
+    void forgetDroppedTable(Int64 cross_replica_id) { txn_log.forgetDroppedTable(getZooKeeper(), cross_replica_id); }
+
+    /// Highest CSN this replica may use as a transactional visibility snapshot.
+    CSN getGlobalWatermark() const { return txn_log.getGlobalWatermark(); }
+
+    /// Discovery hooks that advance this replica's `table_stamp_csns` entry (monotonic).
+    void updateTableStamp(Int64 cross_replica_id, CSN stamp_csn) { txn_log.updateTableStamp(cross_replica_id, stamp_csn); }
+    /// Resolves `stamp_tid` via `getCSN` first. A no-op if the log consumer has not caught
+    /// up yet — the next discovery cycle retries.
+    void updateTableStampFromTID(Int64 cross_replica_id, const TransactionID & stamp_tid);
+
+    void updateTableProcessedCSN(Int64 cross_replica_id, CSN processed_csn)
+    {
+        txn_log.updateTableProcessedCSN(cross_replica_id, processed_csn);
+    }
+
     /// The default Keeper. Tx-enabled SMT tables are constrained to use it.
     ZooKeeperPtr getZooKeeper() const;
 
 private:
     String cleanupLockPath() const;
-    /// Best-effort claim of the cleanup lease ephemeral. No-op if another replica holds it.
-    void tryAcquireCleanupLock() TSA_REQUIRES(mutex);
+    bool tryAcquireCleanupLock(const ZooKeeperPtr & current_zookeeper) TSA_REQUIRES(mutex);
 
     /// Defined out of line: a definition in the header gives every shared object its own copy.
     static std::atomic<Int64> async_tables_loading_job_number;
@@ -311,7 +395,7 @@ private:
     /// replica is the host that minted `tid` (same `host_id` AND same
     /// `session_node_version`) and there's no `/log` entry for it, then
     /// absence from `running_list` is conclusive — the txn was rolled back.
-    CSN getCSNImpl(const TransactionID & tid);
+    CSN getCSNImpl(const TransactionID & tid, bool memory_only);
 
     const ContextPtr global_context;
     LoggerPtr const log;
@@ -328,6 +412,33 @@ private:
     using UnknownStateList = std::vector<std::pair<MergeTreeTransactionPtr, scope_guard>>;
     UnknownStateList unknown_state_list TSA_GUARDED_BY(running_list_mutex);
     UnknownStateList unknown_state_list_loaded TSA_GUARDED_BY(running_list_mutex);
+
+    void settlePendingJobs();
+    /// The job did not commit: release its locks, one `multi` each, skipping the ones taken over since.
+    void releaseNotCommittedJob(MergeTreeTransaction & txn, JobId job_id) noexcept;
+    struct PendingJobSettle
+    {
+        std::weak_ptr<MergeTreeTransaction> txn;
+        TransactionID tid;
+        JobId job_id = Tx::MainJobId;
+    };
+    std::mutex pending_job_settles_mutex;
+    std::vector<PendingJobSettle> pending_job_settles TSA_GUARDED_BY(pending_job_settles_mutex);
+
+    /// Transactions of this replica that ended, whose `succeeded_jobs` records are still to remove. Lost on
+    /// restart; the session rule removes those records then.
+    struct EndedTransaction
+    {
+        TransactionID tid;
+        CSN csn = Tx::UnknownCSN;
+        /// Its records belong to jobs `Tx::MainJobId` .. `last_job_id`.
+        JobId last_job_id = Tx::MainJobId;
+    };
+    void rememberEndedTransaction(const TransactionID & tid, CSN csn, JobId last_job_id) noexcept;
+    /// Removes the records of ready transactions in batched `multi`s, keeping each transaction's records in one.
+    void removeEndedTransactionsJobs();
+    std::mutex ended_transactions_mutex;
+    std::vector<EndedTransaction> ended_transactions TSA_GUARDED_BY(ended_transactions_mutex);
     /// Set while `tryFinalizeUnknownStateTransactions` holds the swapped-out list: those
     /// transactions are in neither list and are still undetermined, so a reader of
     /// `hasUnknownStateTransactions` would otherwise see a window where none exist.
@@ -339,7 +450,8 @@ private:
     const String zookeeper_path;
 
     const String zookeeper_path_replicas;          /// `/clickhouse/txn/replicas/`
-    const String zookeeper_path_invalid_tids;      /// `/clickhouse/txn/invalid_tids/`
+    const String zookeeper_path_invalid_jobs;      /// `/clickhouse/txn/invalid_jobs/`
+    const String zookeeper_path_succeeded_jobs;    /// `/clickhouse/txn/succeeded_jobs/`
     const UUID my_replica_id;                      /// = ServerUUID
 
     std::atomic_bool stop_flag = false;
@@ -351,7 +463,7 @@ private:
     TransactionLog txn_log;
 
     /// `local_tid` of transactional TIDs. Reset for each new snapshot by `publishLoadedSnapshot`.
-    std::atomic<LocalTID> local_tid_counter;
+    mutable std::atomic<LocalTID> local_tid_counter;
     /// Per-operation counter for the `local_tid` of non-transactional TIDs (`getMyNonTransactionalTID`).
     /// Makes each non-transactional operation's TID unique so its locks, removal stamp, and marker
     /// share one identity distinct from other operations. Starts above `MaxReservedLocalTID` so it
@@ -371,6 +483,10 @@ private:
 
     const Float64 fault_probability_before_commit = 0;
     const Float64 fault_probability_after_commit = 0;
+    /// `transaction_log.update_interval_ms`: the longest `runUpdatingThread` waits between passes.
+    const UInt64 update_interval_ms = 1000;
+    /// Updating thread only.
+    std::chrono::steady_clock::time_point last_housekeeping_time{};
 };
 
 template <typename Derived>

@@ -339,9 +339,9 @@ DECLARE_SETTING_ENUM(SnappyMode)
 
 enum class TransactionsWaitCSNMode : uint8_t
 {
-    ASYNC,
-    WAIT,
+    WAIT_COMMIT,
     WAIT_UNKNOWN,
+    WAIT_VISIBLE,
 };
 
 DECLARE_SETTING_ENUM(TransactionsWaitCSNMode)
