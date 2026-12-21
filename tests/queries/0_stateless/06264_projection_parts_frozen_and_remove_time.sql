@@ -21,12 +21,11 @@ SELECT 'projection_parts', active, is_frozen, remove_time > 0, count()
 FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_proj_parent_fields'
 GROUP BY ALL ORDER BY ALL;
 
--- The `*_parts_columns` tables show the `remove_time` of a part that was not removed as 4294967295.
-SELECT 'parts_columns', active, toUInt32(remove_time) < 4294967295, count()
+SELECT 'parts_columns', active, remove_time > 0, count()
 FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_proj_parent_fields' AND column IN ('k', 'v')
 GROUP BY ALL ORDER BY ALL;
 
-SELECT 'projection_parts_columns', active, toUInt32(remove_time) < 4294967295, count()
+SELECT 'projection_parts_columns', active, remove_time > 0, count()
 FROM system.projection_parts_columns WHERE database = currentDatabase() AND table = 't_proj_parent_fields'
 GROUP BY ALL ORDER BY ALL;
 
