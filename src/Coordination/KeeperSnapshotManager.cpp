@@ -55,6 +55,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_READ_ALL_DATA;
     extern const int CORRUPTED_DATA;
     extern const int KEEPER_EXCEPTION;
     extern const int UNKNOWN_FORMAT_VERSION;
@@ -1001,7 +1002,26 @@ namespace
                     return {};
 
                 if (!in)
-                    in = source.disk->readFile(source.path, getReadSettings(), n);
+                {
+                    auto settings = getReadSettings();
+                    /// The default `pread_threadpool` has no `readBigAt`.
+                    settings.local_fs_settings.method = LocalFSReadMethod::pread;
+                    in = source.disk->readFile(source.path, settings, n);
+                    read_at = in->supportsReadAt();
+                }
+                if (read_at)
+                {
+                    const size_t read_bytes = in->readBigAt(bytes.data(), n, offset, nullptr);
+                    if (read_bytes != n)
+                        throw Exception(
+                            ErrorCodes::CANNOT_READ_ALL_DATA,
+                            "Read {} of {} bytes at offset {} of the snapshot file {}",
+                            read_bytes,
+                            n,
+                            offset,
+                            source.path);
+                    return {bytes.data(), n};
+                }
                 /// A remote read buffer refuses a read-until position before the data that it has read, and
                 /// does not seek past its read-until position: so seek first backwards, set the bound first forwards.
                 if (offset < static_cast<size_t>(in->getPosition()))
@@ -1021,6 +1041,7 @@ namespace
         private:
             const DiskSnapshotSource & source;
             std::unique_ptr<ReadBufferFromFileBase> in;
+            bool read_at = false;
             std::string bytes;
         };
 
