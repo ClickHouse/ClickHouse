@@ -91,6 +91,8 @@ protected:
     ASTPtr getCreateDatabaseQueryImpl() const override TSA_REQUIRES(mutex);
 
 private:
+    void readTablesMetadata(ContextPtr local_context, ParsedTablesMetadata & database_metadata) const;
+
     const Configuration config;
 
     std::shared_ptr<IBackup> backup;

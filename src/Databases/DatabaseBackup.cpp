@@ -340,10 +340,14 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
     try
     {
         auto opened_backup = BackupFactory::instance().createBackup(backup_open_params);
+        /// Opens the base backups now, also for a database without the pin, rather than on the first read of a file
+        /// stored in one of them: that read happens while the tables load, where an unavailable base backup fails
+        /// the server start or leaves the tables empty.
+        auto chain = getBackupChain(*opened_backup);
         /// The locator is resolved again here, with no user, so it can name other backups than the authorized ones:
         /// a re-pointed named collection, a backup created again at the same path, or a `.backup` written over.
         if (!config.pinned_backup_chain.empty())
-            checkPinnedBackupChain(config.pinned_backup_chain, getBackupChain(*opened_backup), *opened_backup);
+            checkPinnedBackupChain(config.pinned_backup_chain, chain, *opened_backup);
         backup = std::move(opened_backup);
     }
     catch (...)
@@ -351,8 +355,8 @@ void DatabaseBackup::beforeLoadingMetadata(ContextMutablePtr local_context, Load
         if (!isLoadingFromExistingMetadata(mode))
             throw;
 
-        /// It's server startup: do not prevent the server from starting if the backup is
-        /// unavailable (e.g. the backup files were removed or the underlying storage is
+        /// It's server startup: do not prevent the server from starting if the backup or one of its
+        /// base backups is unavailable (e.g. the backup files were removed or the underlying storage is
         /// inaccessible). The database is loaded without any tables; restart the server once
         /// the backup becomes available again to access its tables.
         tryLogCurrentException(
@@ -384,7 +388,7 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
 {
     if (!backup)
     {
-        /// The backup could not be opened on server startup (see beforeLoadingMetadata).
+        /// The backup or one of its base backups could not be opened on server startup (see beforeLoadingMetadata).
         /// Load the database without any tables instead of failing the whole server.
         if (is_startup)
             return;
@@ -392,9 +396,46 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Backup is not initialized");
     }
 
-    size_t prev_tables_count = metadata.parsed_tables.size();
-    size_t prev_total_dictionaries = metadata.total_dictionaries;
+    /// All definitions are read before any is published: on server startup a failure to read one loads the
+    /// database without tables, and the definitions read before it must not load either.
+    ParsedTablesMetadata database_metadata;
+    try
+    {
+        readTablesMetadata(local_context, database_metadata);
+    }
+    catch (...)
+    {
+        if (!is_startup)
+            throw;
 
+        tryLogCurrentException(
+            log,
+            fmt::format("Cannot read the table definitions of database {} from the backup, it will be loaded without tables",
+                backQuoteIfNeed(getDatabaseName())));
+        return;
+    }
+
+    size_t dictionaries_in_database = database_metadata.total_dictionaries;
+    size_t tables_in_database = database_metadata.parsed_tables.size() - dictionaries_in_database;
+
+    {
+        std::lock_guard lock{table_name_to_create_query_mutex};
+        for (const auto & [qualified_name, table_metadata] : database_metadata.parsed_tables)
+            table_name_to_create_query[qualified_name.table] = table_metadata.ast;
+    }
+
+    {
+        std::lock_guard lock{metadata.mutex};
+        metadata.parsed_tables.merge(database_metadata.parsed_tables);
+        metadata.total_dictionaries += dictionaries_in_database;
+    }
+
+    LOG_INFO(log, "Metadata processed, database {} has {} tables and {} dictionaries in total.",
+        getDatabaseName(), tables_in_database, dictionaries_in_database);
+}
+
+void DatabaseBackup::readTablesMetadata(ContextPtr local_context, ParsedTablesMetadata & database_metadata) const
+{
     std::vector<std::string> metadata_files;
 
     /// Names of databases and tables are escaped in the paths inside a backup.
@@ -444,7 +485,7 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
     /// NOTE No concurrent writes are possible during database loading
     const std::string current_database_name = TSA_SUPPRESS_WARNING_FOR_READ(database_name);
 
-    auto process_metadata_file = [&metadata, &metadata_path_in_backup, &current_database_name, local_context, this](const String & file_name)
+    auto process_metadata_file = [&database_metadata, &metadata_path_in_backup, &current_database_name, local_context, this](const String & file_name)
     {
         /// A name inside the backup, which is `/`-separated on every platform, so it is assembled as a string:
         /// `std::filesystem::path` would join it with `\` on Windows.
@@ -508,16 +549,9 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
 
             QualifiedTableName qualified_name{current_database_name, create_query->getTable()};
 
-            {
-                std::lock_guard lock{metadata.mutex};
-                metadata.parsed_tables[qualified_name] = ParsedTableMetadata{metadata_file_path, ast};
-                metadata.total_dictionaries += create_query->is_dictionary;
-            }
-
-            {
-                std::lock_guard lock{table_name_to_create_query_mutex};
-                table_name_to_create_query[create_query->getTable()] = ast;
-            }
+            std::lock_guard lock{database_metadata.mutex};
+            database_metadata.parsed_tables[qualified_name] = ParsedTableMetadata{metadata_file_path, ast};
+            database_metadata.total_dictionaries += create_query->is_dictionary;
         }
         catch (Exception & e)
         {
@@ -551,13 +585,6 @@ void DatabaseBackup::loadTablesMetadata(ContextPtr local_context, ParsedTablesMe
         }
         runner.waitForAllToFinishAndRethrowFirstError();
     }
-
-    size_t objects_in_database = metadata.parsed_tables.size() - prev_tables_count;
-    size_t dictionaries_in_database = metadata.total_dictionaries - prev_total_dictionaries;
-    size_t tables_in_database = objects_in_database - dictionaries_in_database;
-
-    LOG_INFO(log, "Metadata processed, database {} has {} tables and {} dictionaries in total.",
-        current_database_name, tables_in_database, dictionaries_in_database);
 }
 
 ASTPtr DatabaseBackup::getCreateQueryFromMetadata(const String & table_name, bool throw_on_error) const
