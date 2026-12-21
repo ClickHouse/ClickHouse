@@ -12,7 +12,7 @@
 #include <IO/WriteHelpers.h>
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
-#include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
+#include <AggregateFunctions/TimeSeries/timeseriesMaxValueForDuplicateTimestamp.h>
 
 
 namespace DB
@@ -44,14 +44,14 @@ struct AggregateFunctionTimeseriesFirstToGridTraits
         return return_timestamp ? "timeSeriesTimestampOfFirstToGrid" : "timeSeriesFirstToGrid";
     }
 
-    /// The earliest sample. Samples at the same timestamp are collapsed by `TimeSeriesDuplicateTimestampRule::floatSampleWinner`.
+    /// The earliest sample. Samples at the same timestamp are collapsed by `timeseriesMaxValueForDuplicateTimestamp`.
     struct Summary
     {
         TimestampType timestamp{};
         ValueType value{};
         bool has_value = false;
 
-        [[nodiscard]] bool empty() const { return !has_value; }
+        bool empty() const { return !has_value; }
 
         void add(TimestampType sample_timestamp, ValueType sample_value)
         {
@@ -63,7 +63,7 @@ struct AggregateFunctionTimeseriesFirstToGridTraits
             }
             else if (sample_timestamp == timestamp)
             {
-                value = TimeSeriesDuplicateTimestampRule::floatSampleWinner(value, sample_value);
+                value = timeseriesMaxValueForDuplicateTimestamp(value, sample_value);
             }
         }
 
@@ -130,7 +130,7 @@ struct AggregateFunctionTimeseriesFirstToGridTraits
                 window.pop_front();
         }
 
-        [[nodiscard]] std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
+        std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
         {
             if (window.empty())
                 return std::nullopt;

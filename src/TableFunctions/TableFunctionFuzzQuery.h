@@ -21,7 +21,7 @@ public:
 
     ColumnsDescription getActualTableStructure(ContextPtr /* context */, bool /* is_insert_query */) const override
     {
-        return ColumnsDescription{{"query", make_intrusive<DataTypeString>()}};
+        return ColumnsDescription{{"query", std::make_shared<DataTypeString>()}};
     }
 
 private:

@@ -1,6 +1,4 @@
 #include <Common/ThreadStatus.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Optimizer.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/OptimizerContext.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
@@ -12,11 +10,9 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/ImplementationStrategy.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
-#include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
-#include <DataTypes/IDataType.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/Context_fwd.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
@@ -28,7 +24,6 @@
 #include <Common/typeid_cast.h>
 #include <IO/WriteBufferFromString.h>
 #include <fmt/format.h>
-#include <algorithm>
 #include <exception>
 #include <memory>
 #include <optional>
@@ -44,36 +39,6 @@ namespace ErrorCodes
     extern const int INVALID_SETTING_VALUE;
     extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
-}
-
-namespace QueryPlanOptimizations
-{
-    bool keyTypeBreaksHashSharding(const IDataType & type);
-}
-
-/// The partition keys of a partitioned sort as stream-disjointness columns, or empty when
-/// the split cannot be reproduced safely: the keys must be a prefix of the sort (so a
-/// rebuilt sort can split by them), be columns of the sort's input, and hash in agreement
-/// with `compareAt` (floats, `JSON`, `Dynamic` hash `-0.` and `0.` differently while they
-/// compare equal, so a hash split would tear one group apart).
-static DistributionColumns streamSplitColumns(const SortingStep & sorting_step)
-{
-    const auto & partition_by = sorting_step.getPartitionByDescription();
-    const auto & sort_description = sorting_step.getSortDescription();
-    if (sort_description.size() < partition_by.size()
-        || !std::equal(partition_by.begin(), partition_by.end(), sort_description.begin()))
-        return {};
-
-    const auto & input_header = sorting_step.getInputHeaders().front();
-    DistributionColumns columns;
-    for (const auto & partition_column : partition_by)
-    {
-        if (!input_header->has(partition_column.column_name)
-            || QueryPlanOptimizations::keyTypeBreaksHashSharding(*input_header->getByName(partition_column.column_name).type))
-            return {};
-        columns.push_back(NameSet{partition_column.column_name});
-    }
-    return columns;
 }
 
 static String dumpQueryPlanShort(const QueryPlan & query_plan)
@@ -136,9 +101,7 @@ static OptimizerContext buildContext(const ContextPtr & query_context, const Que
     context.distributed_plan_execute_locally = optimization_settings.distributed_plan_execute_locally;
     context.distributed_aggregation_memory_efficient = optimization_settings.distributed_aggregation_memory_efficient;
     context.distributed_plan_force_shuffle_aggregation = optimization_settings.distributed_plan_force_shuffle_aggregation;
-    context.distributed_plan_partial_aggregation_before_shuffle = optimization_settings.distributed_plan_partial_aggregation_before_shuffle;
     context.cascades_aggregation_pushdown = optimization_settings.cascades_aggregation_pushdown;
-    context.cascades_distinct_aggregation_split = optimization_settings.cascades_distinct_aggregation_split;
     context.exact_rows_before_limit = optimization_settings.exact_rows_before_limit;
 
     return context;
@@ -157,7 +120,6 @@ CascadesOptimizer::CascadesOptimizer(QueryPlan & query_plan_, const QueryPlanOpt
     addRule(createHashJoinImplementation());
     addRule(createDefaultImplementation());
     addRule(createDistributionPassthrough());
-    addRule(createUnionImplementation());
     addRule(createTwoStageAggregationTransformation());
     /// Registered conditionally: the rule can never apply when the setting is off,
     /// and the optimizer is built per query, so the gate belongs here.
@@ -165,18 +127,13 @@ CascadesOptimizer::CascadesOptimizer(QueryPlan & query_plan_, const QueryPlanOpt
     /// only the partial + merge split (variant A), which the rule skips itself.
     if (memo.getContext().cascades_aggregation_pushdown)
         addRule(createAggregationPushdown());
-    if (memo.getContext().cascades_distinct_aggregation_split)
-        addRule(createDistinctAggregationSplit());
     addRule(createAggregationImplementation());
-    addRule(createDistinctImplementation());
-    addRule(createMergingAggregationImplementation());
     addRule(createLocalReadImplementation());
     addRule(createParallelReadImplementation());
     addRule(createReplicatedReadImplementation());
     addRule(createReplicatedSubplanImplementation());
     addRule(createTopNImplementation());
     addRule(createTwoStageTopN());
-    addRule(createWindowImplementation());
     addEnforcerRule(createDistributionEnforcer());
     addEnforcerRule(createSortingEnforcer());
 }
@@ -214,18 +171,6 @@ std::pair<GroupId, ExpressionProperties> CascadesOptimizer::addGroup(QueryPlan::
         auto [child_group_id, _] = addGroup(*node.children.front());
         ExpressionProperties stripped_props;
         stripped_props.sorting = sorting_step->getSortDescription();
-        stripped_props.sorting_for_window = sorting_step->isWindowSorting();
-        /// The stream layout the sort produced is part of the requirement: a plain sort
-        /// merges each node's streams into one, a partitioned sort (the planner builds them
-        /// for windows) keeps streams disjoint on the partition keys. A partitioned sort
-        /// whose keys cannot split safely demands one stream, which keeps every group whole.
-        DistributionColumns disjoint_columns;
-        if (sorting_step->hasPartitions())
-            disjoint_columns = streamSplitColumns(*sorting_step);
-        if (!disjoint_columns.empty())
-            stripped_props.setDisjointStreams(std::move(disjoint_columns));
-        else
-            stripped_props.stream_layout = StreamLayout::Single;
         return {child_group_id, stripped_props};
     }
 
@@ -256,7 +201,14 @@ GroupPtr CascadesOptimizer::getGroup(GroupId group_id)
     return memo.getGroup(group_id);
 }
 
-void CascadesOptimizer::costAndUpdateBest(GroupExpressionPtr expression)
+void CascadesOptimizer::updateBestPlan(GroupExpressionPtr expression)
+{
+    /// No pruning: an expression that loses to the current best still keeps its cost, so the
+    /// enforcer-input selection can consider it as an acyclic fallback.
+    costAndUpdateBest(expression, /*prune_against_best=*/false);
+}
+
+bool CascadesOptimizer::costAndUpdateBest(GroupExpressionPtr expression, bool prune_against_best)
 {
     const auto & cost_config = memo.getContext().cost_config;
     auto group = memo.getGroup(expression->group_id);
@@ -268,13 +220,28 @@ void CascadesOptimizer::costAndUpdateBest(GroupExpressionPtr expression)
     {
         LOG_TEST(log, "Expression '{}' in group #{} has an unsatisfiable input, not a best-plan candidate",
             expression->getDescription(), expression->group_id);
-        return;
+        return false;
+    }
+
+    if (prune_against_best)
+    {
+        Float64 subtree_weighted = cost.subtree_cost.total(cost_config);
+        Float64 current_best = group->getBestCostForProperties(expression->properties, cost_config);
+        if (std::isfinite(current_best) && subtree_weighted >= current_best)
+        {
+            LOG_TEST(log, "Pruned expression '{}' in group #{}: "
+                "cost {} >= current best {}",
+                expression->getDescription(), expression->group_id,
+                subtree_weighted, current_best);
+            return false;
+        }
     }
 
     expression->cost = cost;
     LOG_TEST(log, "group #{} expression '{}' cost {}",
         expression->group_id, expression->getDescription(), cost.subtree_cost.total(cost_config));
     group->updateBestImplementation(expression, cost_config);
+    return true;
 }
 
 void CascadesOptimizer::deriveStatistics(GroupId group_id)
@@ -289,7 +256,7 @@ bool CascadesOptimizer::tryUpdateBestPlanDirectly(GroupExpressionPtr expression)
     /// Check if all inputs are fully optimized (all stages complete) and have
     /// a satisfying implementation.  A group can be fully done with no best if
     /// no rule could produce the required distribution (e.g. `ReadFromSystemOne`
-    /// at {N nodes}) - the expression is skipped.
+    /// at {N nodes}) - treat as pruned.
     for (const auto & input : expression->inputs)
     {
         auto child_group = getGroup(input.group_id);
@@ -301,13 +268,13 @@ bool CascadesOptimizer::tryUpdateBestPlanDirectly(GroupExpressionPtr expression)
                 "input group #{} has no implementation for {}",
                 expression->getDescription(), expression->group_id,
                 input.group_id, input.required_properties.dump());
-            return true;  /// Unsatisfiable input - nothing to cost
+            return true;  /// Unsatisfiable input - treat as pruned
         }
     }
 
     /// All inputs ready - compute cost directly, bypassing the `OptimizeInputsTask` chain.
     deriveStatistics(expression->group_id);
-    costAndUpdateBest(expression);
+    costAndUpdateBest(expression, /*prune_against_best=*/true);
     return true;
 }
 
@@ -409,39 +376,21 @@ static QueryPlanStepPtr cloneStepForBestPlan(const GroupExpression & expression)
     return step;
 }
 
-/// Puts a `LimitStep` above the per-node sort of a two-stage top-N when that sort is the root of the plan.
-/// The step makes the limit of each node explicit in the plan, so the part of the plan for a node has the same
-/// `Limit` over `Sorting` form as `ORDER BY ... LIMIT` on one node. It changes no rows and has the estimate of the sort.
-static void addLocalTopNLimitAbovePartialSort(QueryPlan & plan)
-{
-    const auto * sorting_step = typeid_cast<const SortingStep *>(plan.getRootNode()->step.get());
-    if (!sorting_step || !sorting_step->isPartialTopN())
-        return;
-
-    const auto sort_estimation = plan.getRootNode()->cost_estimation;
-    auto limit_step = std::make_unique<LimitStep>(plan.getCurrentHeader(), sorting_step->getLimit(), /*offset_=*/ 0);
-    limit_step->setStepDescription("local top-N");
-    plan.addStep(std::move(limit_step));
-    plan.getRootNode()->cost_estimation = sort_estimation;
-}
-
 QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, ExpressionProperties required_properties)
 {
     const auto & cost_config = memo.getContext().cost_config;
 
-    /// Single-input expressions on the current DFS path. An enforcer is not an answer to its own
-    /// input, but enforcers of one group can lead to each other through different required
-    /// properties (a gather from N nodes, a scatter from one node). Their costs prevent such a
-    /// cycle only while an exchange costs more than nothing, so the path excludes it by construction.
-    /// Path-local: added when a frame is pushed, removed when popped, so the same expression
+    /// Single-input expressions on the current DFS path, used to break enforcer self-reference
+    /// cycles. Path-local: added when a frame is pushed, removed when popped, so the same expression
     /// can still be reused in an independent sibling branch.
-    UnorderedSetWithMemoryTracking<GroupExpression *> active_path;
+    std::unordered_set<GroupExpression *> active_path;
 
-    /// Select the cheapest implementation of a group that is not on the current path.
-    auto select_best = [&](GroupId group_id, const ExpressionProperties & props) -> GroupExpressionPtr
+    /// Select the cheapest eligible (acyclic) implementation for a group. `input_is_self_referential`
+    /// is true when this selection is for the self-referential input of a same-group enforcer.
+    auto select_best = [&](GroupId group_id, const ExpressionProperties & props, bool input_is_self_referential) -> GroupExpressionPtr
     {
         auto group = memo.getGroup(group_id);
-        auto best = group->getBestImplementation(props, cost_config, active_path).expression;
+        auto best = group->selectInputImplementation(props, cost_config, active_path, input_is_self_referential).expression;
         if (!best)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
                 "Cascades optimizer: no acyclic implementation found for group #{} satisfying required properties {}.\n"
@@ -456,11 +405,11 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, Exp
         GroupId group_id;
         GroupExpressionPtr expression;
         size_t next_child = 0;
-        QueryPlanPtrs child_plans;
+        std::vector<QueryPlanPtr> child_plans;
         bool on_active_path = false;  /// whether this frame's expression was added to `active_path`
     };
 
-    VectorWithMemoryTracking<Frame> stack;
+    std::vector<Frame> stack;
     QueryPlanPtr result;
 
     /// Push a frame for `expression`, recording it on the active path if it is single-input.
@@ -478,7 +427,8 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, Exp
     /// guarantees its inputs are satisfiable.
     {
         auto root_group = memo.getGroup(subtree_root_group_id);
-        auto root_best = root_group->getBestImplementation(required_properties, cost_config, active_path).expression;
+        auto root_best = root_group->selectInputImplementation(
+            required_properties, cost_config, active_path, /*input_is_self_referential=*/false).expression;
         if (!root_best)
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
                 "make_distributed_plan cannot distribute this query: no plan satisfies {} at the root. "
@@ -497,7 +447,8 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, Exp
         {
             const auto & input = frame.expression->inputs[frame.next_child];
             ++frame.next_child;
-            auto child = select_best(input.group_id, input.required_properties);
+            const bool input_is_self_referential = input.group_id == frame.group_id;
+            auto child = select_best(input.group_id, input.required_properties, input_is_self_referential);
             push_frame(input.group_id, std::move(child));
             continue;
         }
@@ -529,7 +480,6 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, Exp
                 .cost = frame.expression->cost->subtree_cost.total(cost_config),
                 .rows = memo.getGroup(frame.group_id)->statistics->estimated_row_count
             };
-        addLocalTopNLimitAbovePartialSort(*result);
         LOG_TEST(getLogger("buildBestPlan"), "Plan for group #{}:\n{}", frame.group_id, dumpQueryPlanShort(*result));
 
         if (frame.on_active_path)
