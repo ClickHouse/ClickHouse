@@ -441,6 +441,9 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
             StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(table_id, context_, is_drop_or_detach_database);
 
+            /// `StorageView::shutdown` removes the edges from the sources of a plain view, so they are taken before it.
+            const auto plain_view_sources = table->isView() ? DatabaseCatalog::instance().getPlainViewSources(table_id) : std::vector<StorageID>{};
+
             context_->onQueryExecutionStarted();
             table->flushAndShutdown(true);
 
@@ -450,6 +453,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
 
             auto [removed_ref_deps, removed_loading_deps, removed_view_deps, removed_plain_view_deps]
                 = DatabaseCatalog::instance().removeDependencies(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database, table->isView());
+            removed_plain_view_deps.insert(removed_plain_view_deps.end(), plain_view_sources.begin(), plain_view_sources.end());
 
             /// What has to be done as soon as the table is gone, also when `dropTable` reports an error after that.
             auto on_table_gone = [&]

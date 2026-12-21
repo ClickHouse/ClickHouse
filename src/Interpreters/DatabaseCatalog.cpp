@@ -45,6 +45,7 @@
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 
 #include <algorithm>
+#include <ranges>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -1196,7 +1197,24 @@ std::optional<DatabaseCatalog::RecomputedDependencies> DatabaseCatalog::getDepen
 
         auto bind_execution_time_names = [&](TableNamesSet & names, const std::vector<StorageID> & old_edges, const TableNamesSet & old_names)
         {
-            TableNamesSet result;
+            /// An edge which the definition does not explain comes from an execution-time name, so it is kept as is.
+            /// Such a name can evaluate to another table name against the placeholder (e.g. through `currentDatabase`),
+            /// so an edge left unmatched by the names below is still its binding.
+            TableNamesSet unexplained;
+            TableNamesSet explained;
+            for (const auto & edge : old_edges)
+            {
+                auto edge_name = edge.getQualifiedName();
+                bool is_explained = old_names.contains(edge_name);
+                /// When the whole database is renamed, no session can have the old name as its current database anymore.
+                if (is_database_rename && edge_name.database == old_database)
+                    edge_name.database = new_name.database;
+                (is_explained ? explained : unexplained).insert(std::move(edge_name));
+            }
+
+            TableNamesSet result = unexplained;
+            TableNamesSet matched_unexplained;
+            NameSet unmatched_tables;
             for (const auto & name : names)
             {
                 if (name.database != unbound_database)
@@ -1205,28 +1223,32 @@ std::optional<DatabaseCatalog::RecomputedDependencies> DatabaseCatalog::getDepen
                     continue;
                 }
 
-                TableNamesSet unexplained;
-                TableNamesSet explained;
-                for (const auto & edge : old_edges)
+                auto has_table = [&](const QualifiedTableName & edge_name) { return edge_name.table == name.table; };
+                bool is_matched = false;
+                for (const auto & edge_name : unexplained | std::views::filter(has_table))
                 {
-                    auto edge_name = edge.getQualifiedName();
-                    if (edge_name.table != name.table)
-                        continue;
-                    /// When the whole database is renamed, no session can have the old name as its current database anymore.
-                    bool is_explained = old_names.contains(edge_name);
-                    if (is_database_rename && edge_name.database == old_database)
-                        edge_name.database = new_name.database;
-                    (is_explained ? explained : unexplained).insert(std::move(edge_name));
+                    matched_unexplained.insert(edge_name);
+                    is_matched = true;
                 }
+                if (is_matched)
+                    continue;
 
-                if (!unexplained.empty())
-                    result.insert(unexplained.begin(), unexplained.end());
-                else if (!explained.empty())
-                    result.insert(explained.begin(), explained.end());
-                else
-                    /// No edge is recorded for it (e.g. it named the view itself), so bind it as `CREATE` would.
-                    result.insert(QualifiedTableName{current_database, name.table});
+                for (const auto & edge_name : explained | std::views::filter(has_table))
+                {
+                    result.insert(edge_name);
+                    is_matched = true;
+                }
+                if (!is_matched)
+                    unmatched_tables.insert(name.table);
             }
+
+            /// No edge is recorded for such a name (e.g. it named the view itself), so bind it as `CREATE` would.
+            if (matched_unexplained.size() == unexplained.size())
+            {
+                for (const auto & unmatched_table : unmatched_tables)
+                    result.insert(QualifiedTableName{current_database, unmatched_table});
+            }
+
             names = std::move(result);
         };
 
