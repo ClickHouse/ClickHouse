@@ -25,6 +25,7 @@ from ci.jobs.scripts.integration_tests_configs import (
     PER_TEST_COVERAGE_SKIP_PREFIXES,
     force_exclusive_modules_sequential,
     get_optimal_test_batch,
+    split_targeted_batches,
 )
 from ci.jobs.scripts.workflow_hooks.pr_labels_and_category import Labels
 from ci.praktika.cidb import CIDBTimeoutError
@@ -43,6 +44,10 @@ RABBITMQ_RECREATE_TOKEN = "RABBITMQ_RECREATE"
 MAX_FAILS_BEFORE_DROP = 5
 # The merge-queue targeted check stops after this many failed tests (fail fast).
 MERGE_QUEUE_MAX_FAILURES = 3
+# The wall time of the tests one batch of the merge-queue targeted check is planned to run,
+# below `MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT` (10 minutes from the job start) by the setup
+# before the tests: the sessions of the capped runs get 485 to 540 seconds.
+MERGE_QUEUE_TARGETED_BATCH_CAPACITY_S = 8 * 60
 # The selection sources that are run whatever the coverage ranking (see `protect_selection`).
 MANDATORY_SELECTION_SOURCES = {"changed", "previously_failed"}
 # Flaky-check best-effort scope cap: the maximum number of changed test modules a single
@@ -2070,6 +2075,33 @@ tar -czf ./ci/tmp/logs.tar.gz \
 
         parallel_test_modules = sorted(parallel_test_modules, key=module_key)
         sequential_test_modules = sorted(sequential_test_modules, key=module_key)
+
+    if is_merge_queue_targeted_check and total_batches > 1:
+        # The merge-queue targeted check runs in `total_batches` jobs, each under
+        # `MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT`. Every job loads the same selection (it is
+        # pinned to the workflow start) and keeps its share of the modules, spread by their
+        # durations in priority order, so a large selection runs in parallel jobs instead of
+        # being cut after the first few minutes of one, and a small one uses only the first
+        # job: the others skip before running any test.
+        batches, needed = split_targeted_batches(
+            sorted(parallel_test_modules + sequential_test_modules, key=module_key),
+            set(sequential_test_modules),
+            total_batches,
+            workers,
+            MERGE_QUEUE_TARGETED_BATCH_CAPACITY_S,
+        )
+        print(
+            f"Targeted batches: the selection needs {needed} of {total_batches}: "
+            + "; ".join(f"{i + 1}: {len(b)} tests" for i, b in enumerate(batches))
+        )
+        mine = set(batches[batch_num - 1])
+        parallel_test_modules = [t for t in parallel_test_modules if t in mine]
+        sequential_test_modules = [t for t in sequential_test_modules if t in mine]
+        if not mine:
+            Result.create_from(
+                status=Result.Status.SKIPPED,
+                info=f"The targeted selection fits in {needed} of {total_batches} batches",
+            ).complete_job()
 
     # The export adds `Distributed` tables and materialized views to every
     # server. The targeted and flaky checks pack many modules (or many copies of
