@@ -430,10 +430,6 @@ def test_remote_write_unknown_fields():
         pytest.param(b"\x3b\x38\x01", id="group_not_ended"),
         pytest.param(b"\x3c", id="end_of_group_without_group"),
         pytest.param(b"\x3f\x00", id="unknown_wire_type"),
-        pytest.param(
-            encode_field(1, encode_field(1, encode_label(b"job", b"\xff"))),
-            id="label_not_utf8",
-        ),
     ],
 )
 def test_remote_write_malformed_request(garbage):
@@ -445,6 +441,40 @@ def test_remote_write_malformed_request(garbage):
     assert response.status_code == requests.codes.bad_request, response.text
     assert "Cannot parse WriteRequest" in response.text
     assert node.query("SELECT count() FROM timeSeriesTags(prometheus) WHERE metric_name = 'malformed_request_test'") == "0\n"
+
+
+def test_remote_write_invalid_utf8():
+    """Text that isn't valid UTF-8 (here "°C" in Latin-1) is stored as it is, like Prometheus does,
+    instead of failing the whole request."""
+    metric_name = f"invalid_utf8_{uuid.uuid4().hex}"
+    write_request = convert_time_series_to_protobuf([({"__name__": metric_name, "temperature": "~C"}, {1724117000: 1.0})])
+    write_request.metadata.append(
+        types_pb2.MetricMetadata(
+            metric_family_name=metric_name, type=types_pb2.MetricMetadata.MetricType.GAUGE, help="~C", unit="~C"
+        )
+    )
+    # The Python stubs refuse invalid UTF-8, so it's put into the serialized request.
+    serialized = write_request.SerializeToString()
+    assert serialized.count(b"~C") == 3
+    response = requests.post(
+        f"http://{node.ip_address}:9093/write",
+        data=compress_remote_write_request(serialized.replace(b"~C", b"\xb0C"), "snappy"),
+        headers={
+            "Content-Encoding": "snappy",
+            "Content-Type": "application/x-protobuf",
+            "User-Agent": requests.utils.default_user_agent(),
+            "X-Prometheus-Remote-Write-Version": "0.1.0",
+        },
+    )
+    assert response.status_code == requests.codes.no_content, response.text
+    assert (
+        node.query(f"SELECT hex(tags['temperature']) FROM timeSeriesTags(prometheus) WHERE metric_name = '{metric_name}'")
+        == "B043\n"
+    )
+    assert (
+        node.query(f"SELECT hex(help), hex(unit) FROM timeSeriesMetricFamilies(prometheus) WHERE metric_family = '{metric_name}'")
+        == "B043\tB043\n"
+    )
 
 
 def test_remote_read_undecodable_body():

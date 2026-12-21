@@ -3,7 +3,6 @@
 #if USE_PROMETHEUS_PROTOBUFS
 
 #include <Common/Exception.h>
-#include <Common/isValidUTF8.h>
 #include <base/unaligned.h>
 
 #include <google/protobuf/io/coded_stream.h>
@@ -49,21 +48,6 @@ namespace
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse WriteRequest");
     }
 
-    /// The names and the values of labels are short and almost always ASCII.
-    bool isValidUTF8(std::string_view str)
-    {
-        const char * pos = str.data();
-        const char * const end = pos + str.size();
-        UInt64 bits = 0;
-        for (; end - pos >= 8; pos += 8)
-            bits |= unalignedLoad<UInt64>(pos);
-        for (; pos != end; ++pos)
-            bits |= static_cast<UInt8>(*pos);
-        if (!(bits & 0x8080808080808080ULL))
-            return true;
-        return UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(str.data()), str.size());
-    }
-
     /// Reads a serialized protobuf message field by field. It accepts a message if and only if the generated parsers
     /// accept it, so it repeats their rules for the fields it doesn't know and their limits
     /// (see `ReadTagFallback`, `ReadSizeFallback`, `VarintParseSlow64` and `FieldParser` in google/protobuf/parse_context.*).
@@ -99,15 +83,6 @@ namespace
                 throwCannotParse();
             const std::string_view res{pos, size};
             pos += size;
-            return res;
-        }
-
-        /// Reads a field of the type `string`: it must be valid UTF-8.
-        std::string_view readString()
-        {
-            const auto res = readLengthDelimited();
-            if (!isValidUTF8(res))
-                throwCannotParse();
             return res;
         }
 
@@ -232,7 +207,7 @@ namespace
         int depth;
     };
 
-    /// message Label { string name = 1; string value = 2; }
+    /// message Label { bytes name = 1; bytes value = 2; }
     PrometheusRemoteWriteRequest::Label parseLabel(MessageReader reader)
     {
         PrometheusRemoteWriteRequest::Label label;
@@ -240,9 +215,9 @@ namespace
         {
             const UInt32 tag = reader.readTag();
             if (tag == makeTag(prometheus::Label::kNameFieldNumber, LENGTH_DELIMITED))
-                label.name = reader.readString();
+                label.name = reader.readLengthDelimited();
             else if (tag == makeTag(prometheus::Label::kValueFieldNumber, LENGTH_DELIMITED))
-                label.value = reader.readString();
+                label.value = reader.readLengthDelimited();
             else
                 reader.skipField(tag);
         }

@@ -494,7 +494,9 @@ struct TextIndexSerialization
 
     /// Deserializes tokens from a dictionary block.
     /// Returns the tokens column and the tokens format.
-    static std::pair<ColumnPtr, UInt64> deserializeTokens(ReadBuffer & istr);
+    /// Stops and returns a null column as soon as the decoded bytes of the tokens exceed `max_decoded_bytes`:
+    /// the rest of the block is not read, so `istr` is left in the middle of the block.
+    static std::pair<ColumnPtr, UInt64> deserializeTokens(ReadBuffer & istr, size_t max_decoded_bytes = std::numeric_limits<size_t>::max());
 
     /// Deserializes a dictionary block into a new DictionaryBlock.
     /// If `with_postings` is false, embedded postings (and their inline weights) are skipped.
