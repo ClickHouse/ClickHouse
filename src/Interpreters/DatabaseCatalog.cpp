@@ -1793,7 +1793,14 @@ void DatabaseCatalog::enqueueDroppedTableCleanup(
             /// shared data on a transient load failure.
             if (!table && create->storage && create->storage->settings)
             {
-                if (const Field * value = create->storage->settings->changes.tryGet("leader_election"))
+                /// The last occurrence of the setting: a definition may state it several times, and the last
+                /// one is the value that the table had.
+                const Field * value = nullptr;
+                for (const auto & change : create->storage->settings->changes)
+                    if (change.name == "leader_election")
+                        value = &change.value;
+
+                if (value)
                 {
                     try
                     {
