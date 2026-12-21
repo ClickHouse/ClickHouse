@@ -372,7 +372,7 @@ void optimizeTreeSecondPass(
     while (!stack.empty())
     {
         if (optimization_settings.query_plan_optimize_primary_key)
-            optimizePrimaryKeyConditionAndLimit(stack);
+            optimizePrimaryKeyConditionAndLimit(stack, optimization_settings);
 
         updateQueryConditionCache(stack, optimization_settings);
 
@@ -385,7 +385,8 @@ void optimizeTreeSecondPass(
             optimization_settings.direct_read_from_text_index,
             /*rewrite_read_filters=*/ false,
             optimization_settings.find_single_node_read,
-            extra_settings);
+            extra_settings,
+            /*stream_reads=*/ false);
 
         auto & frame = stack.back();
 
@@ -478,8 +479,10 @@ void optimizeTreeSecondPass(
     if (join_runtime_filters_were_added || predicates_were_propagated)
     {
         rerun_filter_push_down(/*rewrite_regardless_of_settings=*/join_runtime_filters_were_added);
+        if (join_runtime_filters_were_added)
+            traverseQueryPlan(stack, root, [](auto & frame_node) { markRuntimeFiltersCheckingProbedRows(frame_node); });
 
-        /// After the __applyFilter conjuncts settled, register them on the reading steps
+        /// After the `__applyFilter` conjuncts settled, register them on the reading steps
         /// (both the read-time index analysis and seal-gated reading consume them).
         if (join_runtime_filters_were_added
             && (optimization_settings.enable_join_runtime_filters_index_analysis
@@ -537,7 +540,8 @@ void optimizeTreeSecondPass(
                 optimization_settings.direct_read_from_text_index,
                 /*rewrite_read_filters=*/ true,
                 optimization_settings.find_single_node_read,
-                extra_settings);
+                extra_settings,
+                /*stream_reads=*/ false);
         });
 
     /// Do PREWHERE optimization after all possible filters including JOIN runtime filters were pushed down, and after the
@@ -561,6 +565,19 @@ void optimizeTreeSecondPass(
             for (auto * node : filters_above_final)
                 trySplitFilter(node, nodes, extra_settings);
     }
+
+    /// After PREWHERE optimization, so the conditions it moves into a stream read reach its read rounds as written.
+    traverseQueryPlan(stack, root, [&](auto &)
+    {
+        processAndOptimizeTextIndexFunctions(
+            stack,
+            nodes,
+            /*direct_read_from_text_index=*/ false,
+            /*rewrite_read_filters=*/ true,
+            optimization_settings.find_single_node_read,
+            extra_settings,
+            /*stream_reads=*/ true);
+    });
 
     /// Lazy materialization for plans with joins works on the join expressions, so it runs while the joins
     /// are still logical. That is after PREWHERE optimization, which needs a filter right above the read,
