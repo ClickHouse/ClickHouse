@@ -77,11 +77,13 @@ function compare()
     "
 }
 
-# Different strings: a row group takes in the file about as much as in memory, 105 KiB, and a file has 11 of them.
+# Different strings: a row group takes in the file about as much as in memory, 105 thousand bytes, and a file has
+# 11 of them.
 write_both different 1100000 5000 "repeat(hex(sipHash128(number)), 31)"
 
-# Ten different strings: a row group is encoded with a dictionary and takes 16 KiB instead of the 100 KiB in memory,
-# so the row groups that are being encoded would be far above the limit if counted by their memory. A file has 5 of them.
+# Ten different strings: a row group is encoded with a dictionary and takes 15 thousand bytes instead of the 100 thousand
+# in memory, so the row groups that are being encoded would be far above the limit if counted by their memory.
+# A file has 5 of them.
 write_both repeated 70000 3000 "repeat(toString(number % 10), 1000)"
 
 compare different

@@ -9,6 +9,7 @@
 #include <IO/WriteBufferFromVector.h>
 #include <Processors/Port.h>
 
+#include <cmath>
 #include <optional>
 
 
@@ -230,8 +231,9 @@ size_t ParquetBlockOutputFormat::getPendingDataBytes(double default_ratio) const
         ? static_cast<double>(written_output_bytes) / static_cast<double>(written_input_bytes)
         : default_ratio;
 
-    /// Capped, because the cast of a value that does not fit into the type is undefined behavior.
-    return static_cast<size_t>(std::min(static_cast<double>(pending_input_bytes) * ratio, 0x1p62));
+    /// The cast of a value that does not fit into the type is undefined behavior, and so is the cast of a NaN:
+    /// `fmin` and `fmax` return the other argument for a NaN, so a meaningless ratio gives the cap.
+    return static_cast<size_t>(std::fmax(0.0, std::fmin(static_cast<double>(pending_input_bytes) * ratio, 0x1p62)));
 }
 
 void ParquetBlockOutputFormat::finalizeImpl()
