@@ -1,6 +1,7 @@
 import os
 import shlex
 import time
+import uuid
 from contextlib import contextmanager
 
 ## sudo -H pip install PyMySQL
@@ -177,6 +178,65 @@ CREATE TABLE {table_name}(id UInt32, name String, age UInt32, money UInt32) ENGI
     conn.close()
 
 
+@pytest.mark.parametrize(
+    "replace_query, expected_replace",
+    [("true", True), ("false", False), ("1", True), ("0", False)],
+)
+@pytest.mark.parametrize("mode", ["positional", "stored", "override"])
+def test_replace_query_literals(started_cluster, replace_query, expected_replace, mode):
+    table_name = f"test_replace_query_{replace_query}_{mode}"
+    collection_name = f"{table_name}_collection"
+    node1.query(f"DROP TABLE IF EXISTS {table_name} SYNC")
+    node1.query(f"DROP NAMED COLLECTION IF EXISTS {collection_name}")
+
+    conn = get_mysql_conn(started_cluster, cluster.mysql8_ip)
+    try:
+        drop_mysql_table(conn, table_name)
+        create_mysql_table(conn, table_name)
+
+        if mode == "positional":
+            args = f"'mysql80:3306', 'clickhouse', '{table_name}', 'root', '{mysql_pass}', {replace_query}"
+        else:
+            # Use the opposite value in the collection when testing an override.
+            stored_replace_query = (
+                int(not expected_replace) if mode == "override" else replace_query
+            )
+            node1.query(
+                f"""
+                CREATE NAMED COLLECTION {collection_name} AS
+                    host = 'mysql80', port = 3306, database = 'clickhouse',
+                    table = '{table_name}', user = 'root', password = '{mysql_pass}',
+                    replace_query = {stored_replace_query} OVERRIDABLE
+                """
+            )
+            args = collection_name
+            if mode == "override":
+                args += f", replace_query = {replace_query}"
+
+        node1.query(
+            f"""
+            CREATE TABLE {table_name} (id UInt32, name String, age UInt32, money UInt32)
+            ENGINE = MySQL({args})
+            """
+        )
+        node1.query(f"INSERT INTO {table_name} (id, name) VALUES (1, 'original')")
+        duplicate = f"INSERT INTO {table_name} (id, name) VALUES (1, 'replacement')"
+        if expected_replace:
+            node1.query(duplicate)
+            expected_name = "replacement"
+        else:
+            assert "Duplicate entry '1'" in node1.query_and_get_error(duplicate)
+            expected_name = "original"
+
+        assert node1.query(f"SELECT name FROM {table_name}") == f"{expected_name}\n"
+        assert node1.query(f"SELECT name FROM mysql({args})") == f"{expected_name}\n"
+    finally:
+        node1.query(f"DROP TABLE IF EXISTS {table_name} SYNC")
+        node1.query(f"DROP NAMED COLLECTION IF EXISTS {collection_name}")
+        drop_mysql_table(conn, table_name)
+        conn.close()
+
+
 def test_insert_on_duplicate_select(started_cluster):
     table_name = "test_insert_on_duplicate_select"
     node1.query(f"DROP TABLE IF EXISTS {table_name}")
@@ -263,6 +323,64 @@ CREATE TABLE {table_name}(id UInt32, name String, age UInt32, money UInt32) ENGI
         ).rstrip()
         == "1"
     )
+    conn.close()
+
+
+def test_limit_pushdown(started_cluster):
+    table_name = "test_limit_pushdown"
+    conn = get_mysql_conn(started_cluster, cluster.mysql8_ip)
+    drop_mysql_table(conn, table_name)
+    create_mysql_table(conn, table_name)
+    node1.query(f"DROP TABLE IF EXISTS {table_name}")
+    node1.query(
+        f"CREATE TABLE {table_name} (id UInt32, name String) ENGINE = MySQL('mysql80:3306', 'clickhouse', '{table_name}', 'root', '{mysql_pass}')"
+    )
+    node1.query(
+        f"INSERT INTO {table_name} SELECT number + 1, toString(number) FROM numbers(100)"
+    )
+
+    def run(query, **settings):
+        """Return the query result and the queries that `StorageMySQL` sent to MySQL for it."""
+        query_id = uuid.uuid4().hex
+        result = node1.query(query, settings=settings, query_id=query_id)
+        node1.query("SYSTEM FLUSH LOGS text_log")
+        # The default profile's `max_block_size = 2` would read the whole log in two-row blocks.
+        sent = node1.query(
+            "SELECT message FROM system.text_log "
+            f"WHERE query_id = '{query_id}' AND message LIKE 'Query: SELECT%' ORDER BY event_time_microseconds",
+            settings={"max_block_size": 65536},
+        )
+        return result.strip(), sent.strip().splitlines()
+
+    # A plain LIMIT is sent to MySQL. The OFFSET is applied locally, so the rows it skips are read remotely as well.
+    result, queries = run(f"SELECT count() FROM (SELECT id FROM {table_name} LIMIT 5)")
+    assert result == "5"
+    assert len(queries) == 1 and queries[0].endswith("LIMIT 5")
+
+    result, queries = run(
+        f"SELECT count() FROM (SELECT id FROM {table_name} LIMIT 5 OFFSET 3)"
+    )
+    assert result == "5"
+    assert len(queries) == 1 and queries[0].endswith("LIMIT 8")
+
+    # `SHUFFLE` samples from all rows, so its LIMIT must stay local. InnoDB returns the rows in primary key order,
+    # so a sample of the first 10 rows would have `max(id) = 10`.
+    result, queries = run(
+        f"SELECT count(), max(id) > 10 FROM (SELECT id FROM {table_name} SHUFFLE LIMIT 10)",
+        allow_experimental_shuffle_query=1,
+    )
+    assert result == "10\t1"
+    assert len(queries) == 1 and "LIMIT" not in queries[0]
+
+    result, queries = run(
+        f"SELECT count() FROM (SELECT id FROM {table_name} SHUFFLE LIMIT 5 OFFSET 3)",
+        allow_experimental_shuffle_query=1,
+    )
+    assert result == "5"
+    assert len(queries) == 1 and "LIMIT" not in queries[0]
+
+    node1.query(f"DROP TABLE {table_name}")
+    drop_mysql_table(conn, table_name)
     conn.close()
 
 
@@ -2111,6 +2229,11 @@ def test_query_passing_table_function(started_cluster):
     q_func = f"mysql('mysql80:3306', 'clickhouse', query('SELECT * FROM {table_name} WHERE id % 2 = 0'), 'root', '{mysql_pass}')"
     assert node1.query(f"SELECT count() FROM {q_func}").rstrip() == "50"
     assert node1.query(f"SELECT sum(money) FROM {q_func}").rstrip() == "150"
+
+    # A query that ends with a comment.
+    for comment in ["-- the first rows", "# the first rows"]:
+        q_comment = f"mysql('mysql80:3306', 'clickhouse', query('SELECT id FROM {table_name} WHERE id < 3 {comment}'), 'root', '{mysql_pass}')"
+        assert node1.query(f"SELECT id FROM {q_comment} ORDER BY id").rstrip() == "0\n1\n2"
 
     # subquery form.
     q_subq = f"mysql('mysql80:3306', 'clickhouse', (SELECT id, name FROM {table_name} WHERE id < 10), 'root', '{mysql_pass}')"

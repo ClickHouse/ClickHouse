@@ -1,0 +1,5 @@
+any(x)	any(x) RESPECT NULLS	any(x) IGNORE NULLS
+42	\N	42
+first_value(x) RESPECT NULLS OVER (ORDER BY x ASC NULLS FIRST)
+\N
+\N

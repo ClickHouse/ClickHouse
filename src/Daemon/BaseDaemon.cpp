@@ -1,5 +1,6 @@
 #pragma clang diagnostic ignored "-Wreserved-identifier"
 
+#include <base/clickhouseGetEnv.h>
 #include <base/time.h>
 #include <base/pathToString.h>
 #include <base/defines.h>
@@ -90,7 +91,7 @@ using namespace DB;
 [[maybe_unused]] static bool getenvBool(const char * name)
 {
     bool res = false;
-    const char * env_var = getenv(name); // NOLINT(concurrency-mt-unsafe)
+    const char * env_var = clickhouseGetEnv(name);
     if (env_var && 0 == strcmp(env_var, "1"))
         res = true;
     return res;
@@ -560,6 +561,8 @@ void BaseDaemon::initializeTerminationAndSignalProcessing()
 
     /// We want to avoid SIGPIPE when working with sockets and pipes, and just handle return value/errno instead.
     blockSignals({SIGPIPE});
+    /// Inherited by every thread created from here on: only the signal listener unblocks them (see `SignalListener::run`).
+    blockSignals(processDirectedHandledSignals());
 
     /// Setup signal handlers.
     HandledSignals::instance().setupTerminateHandler();
@@ -597,7 +600,7 @@ void BaseDaemon::initializeTerminationAndSignalProcessing()
 void BaseDaemon::startSignalListener()
 {
 #if defined(OS_HAS_SIGNAL_HANDLERS)
-    /// The signal listener thread only drains the signal pipe; it must never run a signal handler itself.
+    /// The signal listener thread drains the signal pipe; it unblocks the process-directed signals only while it waits.
     /// Poco already blocks `SIGQUIT`, `SIGTERM` and `SIGPIPE` in every thread it starts, but not the rest
     /// of the asynchronously delivered handled signals. Block them here, so that the thread inherits the
     /// mask at creation (doing it inside `SignalListener::run` would leave a window right after the start),
@@ -677,7 +680,6 @@ void BaseDaemon::onTerminateRequestSignal()
 void BaseDaemon::waitForTerminationRequest()
 {
 #if defined(OS_HAS_SIGNAL_HANDLERS)
-    /// NOTE: as we already process signals via pipe, we don't have to block them with sigprocmask in threads
     signal_listener->waitForTerminationRequest();
 #else
     /// There is no listener without signals, and nothing could deliver a termination request to it
@@ -800,7 +802,7 @@ void BaseDaemon::setupWatchdog()
         if (config().getString("logger.stream_compress", "false") == "true")
         {
             Poco::AutoPtr<OwnPatternFormatter> pf = getFormatForChannel(config(), "console");
-            Poco::AutoPtr<OwnFormattingChannel> log = new OwnFormattingChannel(pf, new Poco::ConsoleChannel(std::cerr));
+            Poco::AutoPtr<OwnFormattingChannel> log = new OwnFormattingChannel(pf, new Poco::ConsoleChannel);
             logger().setChannel(log);
         }
 
@@ -933,7 +935,7 @@ void systemdNotify(const std::string_view & command)
     if (notifyFilesystemIsolationSupervisor(command))
         return;
 
-    const char * path = getenv("NOTIFY_SOCKET");  // NOLINT(concurrency-mt-unsafe)
+    const char * path = clickhouseGetEnv("NOTIFY_SOCKET");
 
     if (path == nullptr)
         return; /// not using systemd
