@@ -158,6 +158,8 @@ protected:
     std::atomic<size_t> tables_started{0};
     AtomicStopwatch startup_watch;
 
+    [[nodiscard]] bool loadsTablesLazily() const override;
+
     DatabaseMetadataDiskSettings database_metadata_disk_settings;
     DiskPtr metadata_disk_ptr;
 
