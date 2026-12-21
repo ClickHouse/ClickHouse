@@ -1,6 +1,6 @@
 ---
 description: 'ثبّت ClickHouse بسرعة باستخدام برنامج نصي للتثبيت عبر curl'
-keywords: ['ClickHouse', 'install', 'quick', 'curl']
+keywords: ['ClickHouse', 'install', 'quick', 'curl', 'windows']
 sidebarTitle: 'تثبيت سريع'
 slug: /install/quick-install
 title: 'تثبيت سريع'
@@ -40,8 +40,28 @@ doc_type: 'guide'
     curl https://clickhouse.com/ | CLICKHOUSE_ONLY=1 sh
     ```
 
+    على Windows، شغّل البرنامج النصي باستخدام `cmd` بدلًا من `sh` في Command Prompt أو PowerShell:
+
+    ```powershell
+    curl.exe https://clickhouse.com/ | cmd
+    ```
+
+    يجب أن يكون الأمر `curl.exe` وليس `curl`: ففي Windows PowerShell، يُعدّ `curl` اسمًا بديلًا لأمر آخر.
+    وفي Git Bash أو MSYS2 أو Cygwin، استخدم `curl https://clickhouse.com/ | sh` كما هو الحال على Linux.
+    يُنزّل كلا الأمرين `clickhouse.exe` إلى الدليل الحالي.
+
     <Note>
       لمستخدمي Mac: إذا ظهرت لك أخطاء تفيد بأنه لا يمكن التحقق من مطوّر الملف التنفيذي، فيُرجى الاطلاع [هنا](/ar/resources/support-center/knowledge-base/troubleshooting/fix-developer-verification-error-in-macos).
+    </Note>
+
+    <Note>
+      لمستخدمي Windows: يُعدّ `clickhouse.exe` إصدارًا أصليًا تجريبيًا من ClickHouse لنظام Windows، ولم يكتمل نقله إلى هذا النظام بعد.
+      وهو إصدار من الفرع `master`، من دون `clickhousectl`، مخصص لمعالجات x86-64 التي تدعم AVX2. ويعمل على Windows 11 لمعالجات ARM64 عبر المحاكاة.
+      ويتضمن `clickhouse-local` و`clickhouse-client`، لكنه لا يتضمن الخادم، وتنقصه معظم التكاملات.
+      راجع [البناء على Linux لنظام Windows](/ar/resources/develop-contribute/build/build-cross-windows#current-state) للاطلاع على حالة النقل.
+      لتشغيل خادم ClickHouse على Windows، استخدم الإصدار الخاص بـ Linux ضمن
+      [Windows Subsystem for Linux (WSL)](https://learn.microsoft.com/en-us/windows/wsl/about):
+      شغّل `wsl --install`، ثم شغّل `curl https://clickhouse.com/ | sh` في طرفية WSL.
     </Note>
   </Step>
 
@@ -56,6 +76,8 @@ doc_type: 'guide'
     ```bash
     ./clickhouse
     ```
+
+    في Windows، يكون الأمر `.\clickhouse.exe`.
   </Step>
 
   <Step title="ابدأ clickhouse-server" id="start-clickhouse-server">
@@ -65,6 +87,9 @@ doc_type: 'guide'
     ```bash
     ./clickhouse server
     ```
+
+    لا يتضمن الإصدار الأصلي لنظام Windows الخادم، لكن يمكنه الاتصال بخادم على جهاز آخر
+    باستخدام `.\clickhouse.exe client --host <host>`.
   </Step>
 
   <Step title="ابدأ clickhouse-client" id="start-clickhouse-client">
