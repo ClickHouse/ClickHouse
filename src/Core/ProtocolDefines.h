@@ -195,8 +195,10 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 ///   `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION` if it is not already set. The style check makes sure of both.
 /// - At the cut of a release, the release script makes the gates of `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION` literal
 ///   numbers and raises `DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION` on master. A PR that is open during the cut
-///   gets the version of the next release when it merges. A release branch never changes the version, so the formats of
-///   a released version never change.
+///   gets the version of the next release when it merges. On a release branch, no gate uses
+///   `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION`, and the version is `DBMS_LAST_RELEASED_QUERY_PLAN_SERIALIZATION_VERSION`.
+///   The style check makes sure of it. A release branch never changes the version, so the formats of a released version
+///   never change.
 /// - A backport of a change to a release branch gives the branch the version of master only if the branch then writes
 ///   the same bytes as master at that version. The gates on master that the backport does not take then move to the
 ///   next version.
