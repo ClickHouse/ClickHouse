@@ -541,6 +541,13 @@ bool parseComplexEscapeSequence(String & s, ReadBuffer & buf)
     return parseComplexEscapeSequence<String, bool>(s, buf);
 }
 
+/// Whether all four characters are hexadecimal digits. `unhex` maps any other character to `0xff`,
+/// so this costs four table lookups and a single comparison, without a branch per character.
+static inline bool isHex4(const char * data)
+{
+    return ((unhex(data[0]) | unhex(data[1]) | unhex(data[2]) | unhex(data[3])) & 0xF0) == 0;
+}
+
 template <typename Vector, typename ReturnType>
 static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool keep_bad_sequences)
 {
@@ -599,7 +606,7 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
             {
                 for (size_t i = 0; i != 4; ++i)
                 {
-                    if (buf.eof() || !isHexDigit(*buf.position()))
+                    if (buf.eof() || unhex(*buf.position()) > 0xF)
                     {
                         /// Save initial data without parsing of escape sequence.
                         s.push_back('\\');
@@ -615,7 +622,7 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
             }
             else
             {
-                if (4 != buf.read(hex_code, 4) || !std::all_of(hex_code, hex_code + 4, isHexDigit))
+                if (4 != buf.read(hex_code, 4) || !isHex4(hex_code))
                     return error(
                         "Cannot parse escape sequence: less than four hexadecimal digits after \\u. In JSON input formats you can "
                         "disable setting input_format_json_throw_on_bad_escape_sequence to save bad escape sequences as is",
@@ -685,7 +692,7 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
                     {
                         for (size_t i = 0; i != 4; ++i)
                         {
-                            if (buf.eof() || !isHexDigit(*buf.position()))
+                            if (buf.eof() || unhex(*buf.position()) > 0xF)
                             {
                                 /// Save initial data without parsing of escape sequence.
                                 restore_first_unicode();
@@ -702,7 +709,7 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
                     }
                     else
                     {
-                        if (4 != buf.read(second_hex_code, 4) || !std::all_of(second_hex_code, second_hex_code + 4, isHexDigit))
+                        if (4 != buf.read(second_hex_code, 4) || !isHex4(second_hex_code))
                             return error(
                                 "Cannot parse escape sequence: less than four hexadecimal digits after \\u of second part of surrogate "
                                 "pair. In JSON input formats you can disable setting input_format_json_throw_on_bad_escape_sequence to "
