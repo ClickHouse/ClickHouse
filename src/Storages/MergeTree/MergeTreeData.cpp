@@ -154,6 +154,7 @@
 #include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
 #include <Storages/MergeTree/Streaming/Subscription/SubscriptionEnrichment.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
+#include <Storages/MergeTree/DeferredPartsSync.h>
 #include <Storages/MergeTree/FutureMergedMutatedPart.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/MergeTreeDataMergerMutator.h>
@@ -14669,6 +14670,15 @@ MergeTreeData::DataPartsVector MergeTreeData::Transaction::commit(DataPartsLock 
         for (const auto & part : precommitted_parts)
             if (part->getDataPartStorage().hasActiveTransaction())
                 part->getDataPartStorage().commitTransaction();
+
+        /// Before `addNewPartAndRemoveCovered` records the removal of the parts they replace.
+        DeferredPartsSync parts_to_sync;
+        for (const auto & part : precommitted_parts)
+            if (part->sync_before_commit
+                && data.getStoragePolicy()->getDiskByName(part->getDataPartStorage().getDiskName())->getDataSourceDescription().type
+                    == DataSourceType::Local)
+                parts_to_sync.add(part);
+        parts_to_sync.syncAll();
 
         /// Collect covered parts and call addNewPartAndRemoveCovered before NOEXCEPT_SCOPE,
         /// because lockRemovalTID inside addNewPartAndRemoveCovered can throw SERIALIZATION_ERROR.
