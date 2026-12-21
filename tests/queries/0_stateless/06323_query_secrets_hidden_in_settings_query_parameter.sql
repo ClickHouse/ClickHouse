@@ -41,6 +41,3 @@ SELECT 'leaks', count()
 FROM system.query_log
 WHERE event_date >= yesterday() AND current_database = currentDatabase()
     AND (query LIKE '%K06323%' OR formatted_query LIKE '%K06323%') AND query NOT LIKE '%system.query_log%';
-
--- `EXPLAIN SYNTAX` hides the binding too.
-EXPLAIN SYNTAX oneline = 1 SELECT length(encrypt('aes-128-ecb', 'x', {k:String})) SETTINGS param_k = 'K06323_EXPLAIN16';

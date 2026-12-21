@@ -16,7 +16,6 @@
 #include <Interpreters/TableOverrideUtils.h>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Formats/FormatFactory.h>
-#include <Parsers/HiddenSecretsCollector.h>
 #include <Parsers/DumpASTNode.h>
 #include <Parsers/ASTExplainQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -936,8 +935,6 @@ bool explainQueryTree(
 
         IAST::FormatSettings format_settings(settings.ast_one_line);
         format_settings.show_secrets = canDisplaySecrets(query_context);
-        HiddenSecretsCollector hidden_secrets;
-        format_settings.hidden_secrets = &hidden_secrets;
 
         ConvertToASTOptions ast_options;
         /// `EXPLAIN SYNTAX` shows the query in a canonical, close-to-syntax form, so constants are
@@ -1205,8 +1202,6 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
             IAST::FormatSettings format_settings(settings.oneline);
             format_settings.show_secrets = canDisplaySecrets(query_context);
-            HiddenSecretsCollector hidden_secrets;
-            format_settings.hidden_secrets = &hidden_secrets;
             IAST::FormatState format_state;
             IAST::FormatStateStacked format_frame;
             format_frame.allow_operators = false;
