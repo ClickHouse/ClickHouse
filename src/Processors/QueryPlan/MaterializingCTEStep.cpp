@@ -9,6 +9,7 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/Logger.h>
 #include <Common/logger_useful.h>
+#include <base/scope_guard.h>
 
 #include <functional>
 #include <stack>
@@ -159,7 +160,17 @@ void DelayedMaterializingCTEsStep::optimizePlans(const QueryPlanOptimizationSett
         if (cte->is_plan_optimized.exchange(true))
             continue;
 
+        /// A plan whose optimize threw is unusable: drop it, so that the next reference plans the CTE again.
+        bool is_optimized = false;
+        SCOPE_EXIT({
+            if (!is_optimized)
+            {
+                cte->plan.reset();
+                cte->is_plan_optimized.store(false);
+            }
+        });
         cte->plan->optimize(optimization_settings);
+        is_optimized = true;
     }
 }
 

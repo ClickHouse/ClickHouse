@@ -94,7 +94,8 @@ struct MaterializedCTE
     /// optimize calls in pass 1 of `resolveMaterializingCTEs`. Logically
     /// parallel to `is_materialization_planned`, but for the optimize
     /// stage rather than the claim/move stage. Reset together with
-    /// `is_materialization_planned` by `MaterializedCTEClaim`.
+    /// `is_materialization_planned` by `MaterializedCTEClaim`, and reset
+    /// (with `plan` dropped) when `optimize` throws.
     std::atomic_bool is_plan_optimized{false};
     /// True once `MaterializingCTETransform::generate` has finished writing
     /// to `storage` and called `MemorySink::onFinish`. Set with

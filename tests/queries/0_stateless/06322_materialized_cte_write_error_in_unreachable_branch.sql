@@ -23,6 +23,11 @@ SELECT if(0, (SELECT x FROM c, c AS c2), 5) FROM c, c AS c2; -- { serverError FU
 WITH c AS MATERIALIZED (SELECT throwIf(number = 3, 'boom') AS x FROM numbers(10) WHERE number IN (SELECT number FROM numbers(5)))
 SELECT if(0, (SELECT max(x) FROM c, c AS c2), 5), (SELECT max(x) FROM c, c AS c2); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 
+-- The CTE plan fails while it is optimized: the query fails as it does without the unreachable branch.
+WITH c AS MATERIALIZED (SELECT number AS x FROM numbers(10) WHERE number IN (SELECT number FROM numbers(5)))
+SELECT if(0, (SELECT count() FROM c, c AS c2), 5), (SELECT sum(x) FROM c, c AS c2)
+SETTINGS query_plan_max_optimizations_to_apply = 1; -- { serverError TOO_MANY_QUERY_PLAN_OPTIMIZATIONS }
+
 -- The unreachable branch fails while its pipeline is built, before the CTE is written: the query succeeds.
 WITH c AS MATERIALIZED (SELECT 1 AS x)
 SELECT if(0, (SELECT max(x) FROM c, c AS c2, numbers(100)), 5), (SELECT count() FROM c, c AS c2)
