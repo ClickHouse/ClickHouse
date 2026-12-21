@@ -153,6 +153,26 @@ TEST(CoordinationSettingsValidation, SnapshotLoadThreads)
     EXPECT_THROW(load("257"), DB::Exception);
 }
 
+TEST(CoordinationSettingsValidation, NuraftThreadPoolSize)
+{
+    auto load = [](const std::string & value)
+    {
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(
+            "<clickhouse><keeper_server><coordination_settings><nuraft_thread_pool_size>" + value
+            + "</nuraft_thread_pool_size></coordination_settings></keeper_server></clickhouse>");
+        DB::CoordinationSettings settings;
+        settings.loadFromConfig("keeper_server.coordination_settings", *config);
+    };
+
+    /// 0 keeps the default size, max(16, number of CPU cores).
+    EXPECT_NO_THROW(load("0"));
+    EXPECT_NO_THROW(load("1"));
+    EXPECT_NO_THROW(load("256"));
+    /// Rejected instead of exhausting the thread limit, or wrapping to 0 in the `unsigned int` of NuRaft.
+    EXPECT_THROW(load("257"), DB::Exception);
+    EXPECT_THROW(load("4294967296"), DB::Exception);
+}
+
 TEST(CoordinationSettingsValidation, CommitProfilerRequiresSamplingProfiler)
 {
     auto load = [](const std::string & xml)
