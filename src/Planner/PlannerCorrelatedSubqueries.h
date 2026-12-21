@@ -5,6 +5,7 @@
 #include <vector>
 
 #include <Core/Joins.h>
+#include <Interpreters/Context_fwd.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
 namespace DB
@@ -63,5 +64,9 @@ void buildQueryPlanForCorrelatedSubquery(
     QueryPlan & query_plan,
     const CorrelatedSubquery & correlated_subquery,
     const SelectQueryOptions & select_query_options);
+
+/// Whether decorrelating a correlated subquery of the query planned with `context` always reads the outer input
+/// from an in-memory buffer. Otherwise the input plan may be cloned.
+bool correlatedSubqueryInputIsAlwaysBuffered(const ContextPtr & context);
 
 }
