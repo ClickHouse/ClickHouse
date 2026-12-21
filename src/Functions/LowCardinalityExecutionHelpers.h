@@ -1,6 +1,5 @@
 #pragma once
 
-#include <base/arithmeticOverflow.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
@@ -54,7 +53,7 @@ inline std::optional<size_t> adjustedIndexFromField(const Field & index, size_t 
     else if (index.getType() == Field::Types::Int64)
     {
         /// Cast to UInt64 before negation allows to avoid undefined behaviour for negation of the most negative number.
-        UInt64 index_from_end = common::negateIgnoreOverflow(static_cast<UInt64>(index.safeGet<Int64>()));
+        UInt64 index_from_end = -static_cast<UInt64>(index.safeGet<Int64>());
         if (index_from_end <= array_size)
             return array_size - index_from_end;
     }
@@ -71,12 +70,10 @@ struct FilterAndOffsets
 
 /// View of an Array(LowCardinality(T))-shaped column: LC element indexes plus row offsets.
 /// Keep this header-only so callers can compile the row loops down to the same code as local loops.
-/// It is an aggregate with a reference and a span, so it cannot be created without its members,
-/// while the check proposes to initialize them with `{}`.
-struct LowCardinalityArrayView /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+struct LowCardinalityArrayView
 {
     const ColumnLowCardinality & elements;
-    ColumnArray::OffsetsView offsets;
+    const ColumnArray::Offsets & offsets;
     size_t rows;
 
     template <typename Function>
@@ -92,7 +89,7 @@ struct LowCardinalityArrayView /// NOLINT(cppcoreguidelines-pro-type-member-init
 
     /// Build arrayElement(Array(LowCardinality), const) by selecting dictionary values through LC indexes,
     /// instead of materializing the whole nested array first.
-    [[nodiscard]] inline ColumnPtr arrayElementConst(const Field & index, const IDataType & result_type) const
+    inline ColumnPtr arrayElementConst(const Field & index, const IDataType & result_type) const
     {
         auto result = result_type.createColumn();
         result->reserve(rows);
@@ -110,7 +107,7 @@ struct LowCardinalityArrayView /// NOLINT(cppcoreguidelines-pro-type-member-init
     }
 
     /// Given a per-dictionary-entry predicate result, compute whether any element in each array row matches.
-    [[nodiscard]] inline ColumnUInt8::MutablePtr existsByDictionaryMatches(PaddedSpan<const UInt8> dictionary_matches) const
+    inline ColumnUInt8::MutablePtr existsByDictionaryMatches(const PaddedPODArray<UInt8> & dictionary_matches) const
     {
         auto result = ColumnUInt8::create();
         auto & result_data = result->getData();
@@ -131,39 +128,8 @@ struct LowCardinalityArrayView /// NOLINT(cppcoreguidelines-pro-type-member-init
         return result;
     }
 
-    /// Given a per-dictionary-entry match number in [1, matches_count] (0 for no match), compute whether each
-    /// array row holds an element of every match number. [matches_count] is in [1, 64].
-    [[nodiscard]] inline ColumnUInt8::MutablePtr allByDictionaryMatches(PaddedSpan<const UInt8> dictionary_matches, size_t matches_count) const
-    {
-        UInt64 all_matched = matches_count == 64 ? ~UInt64(0) : (UInt64(1) << matches_count) - 1;
-
-        auto result = ColumnUInt8::create();
-        auto & result_data = result->getData();
-        result_data.resize_fill(rows);
-
-        forEachRange([&](size_t row, size_t begin, size_t end)
-        {
-            UInt64 matched = 0;
-            for (size_t i = begin; i != end; ++i)
-            {
-                UInt8 match = dictionary_matches[elements.getIndexAt(i)];
-                if (!match)
-                    continue;
-
-                matched |= UInt64(1) << (match - 1);
-                if (matched == all_matched)
-                {
-                    result_data[row] = 1;
-                    break;
-                }
-            }
-        });
-
-        return result;
-    }
-
     /// Given a per-dictionary-entry predicate result, build a filter and offsets for matching array elements.
-    [[nodiscard]] inline FilterAndOffsets filterByDictionaryMatches(PaddedSpan<const UInt8> dictionary_matches) const
+    inline FilterAndOffsets filterByDictionaryMatches(const PaddedPODArray<UInt8> & dictionary_matches) const
     {
         FilterAndOffsets result{.filter = IColumn::Filter(elements.size()), .offsets = ColumnArray::ColumnOffsets::create()};
         auto & new_offsets = result.offsets->getData();
@@ -273,8 +239,9 @@ inline bool targetTypeRepresentsValue(
     }
 }
 
-/// Returns false if the constant value is not present in the dictionary. A NULL constant is present
-/// only in a dictionary that can hold one, and then it sits in slot 0, the LC null index.
+/// Returns false if the constant value is not present in the dictionary. If the constant is NULL,
+/// returns true and sets [dictionary_index] to the default LC null index, matching the existing
+/// Array(LowCardinality) index-function behavior.
 /// Keep this inlined: the Array(LowCardinality) index functions are sensitive to this setup codegen.
 inline __attribute__((always_inline)) bool dictionaryIndexForConstant(
     const ColumnLowCardinality & low_cardinality_data,
@@ -287,12 +254,7 @@ inline __attribute__((always_inline)) bool dictionaryIndexForConstant(
 
     auto value = recursiveRemoveLowCardinality(value_column);
     if (value->isNullAt(0))
-    {
-        /// Slot 0 is the NULL value only in a nullable dictionary. In a non-nullable one it holds the
-        /// nested type's default value, which a NULL needle does not equal, so answering from it would
-        /// report every default element as a NULL.
-        return low_cardinality_data.nestedIsNullable();
-    }
+        return true;
 
     auto value_type_without_low_cardinality = recursiveRemoveLowCardinality(value_type);
     auto original_value = value;
@@ -301,35 +263,26 @@ inline __attribute__((always_inline)) bool dictionaryIndexForConstant(
 
     if (value->isNullable())
     {
-        /// A cast whose target is nullable declines a value it cannot represent by returning NULL,
-        /// and the value under that NULL is the target type's default, which is some element's value.
-        if (value->isNullAt(0))
-            return false;
-
         value = assert_cast<const ColumnNullable &>(*value).getNestedColumnPtr();
         cast_type = removeNullable(cast_type);
     }
 
     const auto & dictionary = low_cardinality_data.getDictionary();
 
-    /// The cast narrows without reporting loss, so Int8(-1) reaches the dictionary as UInt8(255) and a
-    /// DateTime reaches a Date dictionary with its time of day dropped, and either would be answered
-    /// from an element that the comparison this function stands for tells apart. A constant that did
-    /// not survive the cast equals no element, whichever slot its image happens to hit -- the default
-    /// one, which holds its value whether or not any row references it, as much as any other -- so
-    /// decline before looking it up.
-    /// A String needle the cast accepted reached the dictionary zero-padded, which is how the
-    /// comparison pads it too, so nothing was lost. The round trip cannot tell that padding from a
-    /// zero byte of the needle's own, because a String and a FixedString meet as String.
-    const bool cast_only_padded = isString(removeNullable(value_type_without_low_cardinality))
-        && isFixedString(removeNullable(cast_type));
+    auto find_in_dictionary = [&](std::string_view elem) -> std::optional<UInt64>
+    {
+        /// The default slot holds its value whether or not any row references it, and the cast above
+        /// narrows without reporting loss, so UInt64(256) reaches it as UInt8(0). Answering from that
+        /// slot requires the constant to have survived the cast; one that did not equals no element.
+        if (elem == dictionary.getNestedNotNullableColumn()->getDataAt(dictionary.getNestedTypeDefaultValueIndex())
+            && !target_type->equals(*value_type_without_low_cardinality)
+            && !targetTypeRepresentsValue(original_value, value_type_without_low_cardinality, value, cast_type))
+            return {};
 
-    if (!cast_only_padded
-        && !target_type->equals(*value_type_without_low_cardinality)
-        && !targetTypeRepresentsValue(original_value, value_type_without_low_cardinality, value, cast_type))
-        return false;
+        return dictionary.getOrFindValueIndex(elem);
+    };
 
-    if (auto maybe_index = dictionary.getOrFindValueIndex(value->getDataAt(0)))
+    if (auto maybe_index = find_in_dictionary(value->getDataAt(0)))
     {
         dictionary_index = *maybe_index;
         return true;

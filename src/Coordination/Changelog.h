@@ -207,7 +207,7 @@ struct LogFileSettings
 struct FlushSettings
 {
     uint64_t max_flush_batch_size = 1000;
-    uint64_t min_time_between_fsyncs_ms = 0;
+    uint64_t min_time_between_fsyncs_ms = 5;
 };
 
 struct LogLocation
@@ -396,9 +396,6 @@ struct LogEntryStorage
     /// True when latest_logs_cache has no size or entry-count threshold (retains the whole live log, never evicts).
     bool isUnlimitedCacheMode() const { return latest_logs_cache.hasUnlimitedSpace(); }
 
-    /// Sets both latest_logs_cache thresholds to 0. Must be called before any entry is added.
-    void ignoreLatestLogsCacheLimits();
-
     void addLocation(uint64_t index, uint64_t term, int32_t value_type, const LogEntryPtr & log_entry, LogLocation log_location);
 
     void reserveLocations(size_t count);
@@ -420,19 +417,19 @@ private:
 
         void popOldestEntry();
 
-        [[nodiscard]] bool containsEntry(uint64_t index) const;
+        bool containsEntry(uint64_t index) const;
 
-        [[nodiscard]] LogEntryPtr getEntry(uint64_t index) const;
+        LogEntryPtr getEntry(uint64_t index) const;
 
         void cleanUpTo(uint64_t index);
         void cleanAfter(uint64_t index);
 
-        [[nodiscard]] bool empty() const;
-        [[nodiscard]] size_t numberOfEntries() const;
-        [[nodiscard]] bool hasSpaceAvailable(size_t entry_bytes) const;
+        bool empty() const;
+        size_t numberOfEntries() const;
+        bool hasSpaceAvailable(size_t entry_bytes) const;
         void clear();
 
-        [[nodiscard]] bool hasUnlimitedSpace() const;
+        bool hasUnlimitedSpace() const;
 
         /// Mapping log_id -> log_entry
         IndexToLogEntry cache;
@@ -441,8 +438,8 @@ private:
         size_t min_index_in_cache = 0;
         size_t max_index_in_cache = 0;
 
-        size_t size_threshold;
-        size_t count_threshold;
+        const size_t size_threshold;
+        const size_t count_threshold;
     };
 
     InMemoryCache latest_logs_cache;
@@ -578,8 +575,7 @@ public:
 
     /// Reads changelog files from disk (see computeStartToReadFrom for the start index), truncates
     /// broken entries, and removes files after them. Dispatches to the serial or parallel reader.
-    /// With `load_last_commited_entry`, the entry at `last_commited_log_index` is also read when `logs_to_keep` is 0.
-    void readChangelogAndInitWriter(uint64_t last_commited_log_index, uint64_t logs_to_keep, bool load_last_commited_entry = false);
+    void readChangelogAndInitWriter(uint64_t last_commited_log_index, uint64_t logs_to_keep);
 
     /// Add entry to log with index.
     void appendEntry(uint64_t index, const LogEntryPtr & log_entry);
@@ -589,9 +585,6 @@ public:
 
     /// Remove log files with to_log_index <= up_to_log_index.
     void compact(uint64_t up_to_log_index);
-
-    /// Remove all entries and log files; the next entry gets index last_log_index + 1.
-    void discardAllEntries(uint64_t last_log_index);
 
     uint64_t getNextEntryIndex() const;
 
@@ -644,8 +637,6 @@ public:
 
     std::shared_ptr<bool> flushAsync();
 
-    void shutdownWriteThreads();
-    void shutdownAppendCompletionThread();
     void shutdown();
 
     uint64_t size() const;
@@ -654,14 +645,6 @@ public:
     {
         std::lock_guard lock{durable_idx_mutex};
         return last_durable_idx;
-    }
-
-    /// Wait until all appended logs are durable. Does not request a flush: a flush must be
-    /// already requested (`flushAsync`), else it waits forever.
-    void waitAllLogsDurable()
-    {
-        std::unique_lock lock{durable_idx_mutex};
-        durable_idx_cv.wait(lock, [&] { return last_durable_idx == max_log_id.load(std::memory_order_relaxed); });
     }
 
     void setRaftServer(const nuraft::ptr<nuraft::raft_server> & raft_server_);
@@ -718,15 +701,12 @@ private:
 
     /// Serial startup read: files streamed one by one, each record inserted via addEntryWithLocation.
     /// Fallback for compression, a single in-scope file, streams=0, or forced testing.
-    void readChangelogAndInitWriterSerialLocked(uint64_t last_commited_log_index, uint64_t start_to_read_from, uint64_t reserved_logs_start)
-        TSA_REQUIRES(writer_mutex);
+    void readChangelogAndInitWriterSerialLocked(uint64_t last_commited_log_index, uint64_t start_to_read_from) TSA_REQUIRES(writer_mutex);
 
     /// Parallel metadata read (all in-scope files concurrently) + serial stitch.
     void readChangelogAndInitWriterParallelLocked(
-        uint64_t last_commited_log_index,
-        uint64_t start_to_read_from,
-        uint64_t reserved_logs_start,
-        std::vector<ChangelogFileDescriptionPtr> in_scope_files) TSA_REQUIRES(writer_mutex);
+        uint64_t last_commited_log_index, uint64_t start_to_read_from, std::vector<ChangelogFileDescriptionPtr> in_scope_files)
+        TSA_REQUIRES(writer_mutex);
 
     /// Outcome of reading the last in-scope changelog file, as needed by finalizeChangelogsAfterRead.
     /// A trimmed-down, header-visible stand-in for the serial/parallel readers' own (.cpp-local)
@@ -760,7 +740,6 @@ private:
     const String changelogs_detached_dir;
     const uint64_t rotate_interval;
     const bool compress_logs;
-    const bool force_sync;
     const uint64_t startup_read_max_streams;
     const uint64_t startup_read_buffer_size;
     LoggerPtr log;
@@ -786,8 +765,6 @@ private:
     {
         uint64_t index;
         std::shared_ptr<bool> failed;
-        /// `durable_idx_epoch` when the flush was requested
-        uint64_t epoch;
     };
 
     using WriteOperation = std::variant<AppendLog, Flush>;
@@ -810,8 +787,6 @@ private:
     mutable std::mutex durable_idx_mutex;
     std::condition_variable durable_idx_cv;
     uint64_t last_durable_idx{0};
-    /// Incremented where `writeAt` and `discardAllEntries` lower `last_durable_idx`: a flush requested before does not set it
-    uint64_t durable_idx_epoch{0};
 
     nuraft::wptr<nuraft::raft_server> raft_server;
 

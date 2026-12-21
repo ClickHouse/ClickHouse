@@ -8,7 +8,7 @@ namespace DB
 
 bool DataTypeUUID::equals(const IDataType & rhs) const
 {
-    return typeidEquals(typeid(rhs), typeid(*this));
+    return typeid(rhs) == typeid(*this);
 }
 
 SerializationPtr DataTypeUUID::doGetSerialization(const SerializationInfoSettings &) const
@@ -28,7 +28,7 @@ MutableColumnPtr DataTypeUUID::createColumn() const
 
 void registerDataTypeUUID(DataTypeFactory & factory)
 {
-    factory.registerSimpleDataType("UUID", [] { return DataTypePtr(make_intrusive<DataTypeUUID>()); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("UUID", [] { return DataTypePtr(std::make_shared<DataTypeUUID>()); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = R"DOCS_MD(
 A Universally Unique Identifier (UUID) is a 16-byte value used to identify records. For detailed information about UUIDs, see [Wikipedia](https://en.wikipedia.org/wiki/Universally_unique_identifier).
@@ -48,7 +48,7 @@ The default UUID is all-zero. It is used, for example, when a new record is inse
 00000000-0000-0000-0000-000000000000
 ```
 
-<Warning>
+:::warning
 Due to historical reasons, UUIDs are sorted by their second half.
 
 While this is fine for UUIDv4 values, this can deteriorate performance with UUIDv7 columns used in primary index definitions (usage in ordering keys or partition keys is fine).
@@ -56,7 +56,7 @@ More specifically, UUIDv7 values consist of a timestamp in the first half and a 
 UUIDv7 sorting in sparse primary key indexes (i.e., the first values of each index granule) will therefore be by counter field.
 Assuming UUIDs were sorted by the first half (timestamp), then the primary key index analysis step at the beginning of queries is expected to prune all marks in all but one part.
 However, with sorting by the second half (counter), at least one mark is expected to be returned for all parts, leading to unnecessary disk accesses.
-</Warning>
+:::
 
 Example:
 

@@ -1,5 +1,4 @@
 #include <base/getFQDNOrHostName.h>
-#include <Common/config_version.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
@@ -45,25 +44,16 @@ std::string getMetricName(size_t global_index)
     return fmt::format("CurrentMetric_{}", CurrentMetrics::getName(CurrentMetrics::Metric(global_index - ProfileEvents::end())));
 }
 
-std::string getMetricDocumentation(size_t global_index)
-{
-    if (global_index < ProfileEvents::end())
-        return std::string(ProfileEvents::getDocumentation(ProfileEvents::Event(global_index)));
-    return std::string(CurrentMetrics::getDocumentation(CurrentMetrics::Metric(global_index - ProfileEvents::end())));
-}
-
 }
 
 ColumnsDescription BucketedMetricLogElement::getColumnsDescription()
 {
     ColumnsDescription result;
 
-    result.add({"hostname", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Hostname of the server executing the query."});
-    result.add({"clickhouse_version", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "Version of the ClickHouse server that produced the row."});
-    result.add({"system_processor", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "CPU architecture of the ClickHouse server that produced the row."});
-    result.add({"event_date", make_intrusive<DataTypeDate>(), "Event date."});
-    result.add({"event_time", make_intrusive<DataTypeDateTime>(), "Event time."});
-    result.add({"event_time_microseconds", make_intrusive<DataTypeDateTime64>(6), "Event time with microseconds resolution."});
+    result.add({"hostname", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "Hostname of the server executing the query."});
+    result.add({"event_date", std::make_shared<DataTypeDate>(), "Event date."});
+    result.add({"event_time", std::make_shared<DataTypeDateTime>(), "Event time."});
+    result.add({"event_time_microseconds", std::make_shared<DataTypeDateTime64>(6), "Event time with microseconds resolution."});
 
     /// Enum16 values are the global metric indices.
     chassert(numberOfMetrics() <= static_cast<size_t>(std::numeric_limits<Int16>::max()));
@@ -73,20 +63,20 @@ ColumnsDescription BucketedMetricLogElement::getColumnsDescription()
     for (size_t i = 0, end = numberOfMetrics(); i < end; ++i)
         enum_values.emplace_back(getMetricName(i), static_cast<Int16>(i));
 
-    auto map_type = make_intrusive<DataTypeMap>(make_intrusive<DataTypeEnum16>(std::move(enum_values)), make_intrusive<DataTypeInt64>());
+    auto map_type = std::make_shared<DataTypeMap>(std::make_shared<DataTypeEnum16>(std::move(enum_values)), std::make_shared<DataTypeInt64>());
     result.add({"metrics", std::move(map_type),
         "All profile events (as increments during the collection interval) and current metrics (as values at the moment of collection), "
         "mapped from the metric name to its value. Zero values are not stored; reading a missing key returns 0."});
 
-    auto low_cardinality_string = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
-    auto labels_map_type = make_intrusive<DataTypeMap>(low_cardinality_string, low_cardinality_string);
-    auto histogram_map_type = make_intrusive<DataTypeMap>(make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeUInt64>());
+    auto low_cardinality_string = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+    auto labels_map_type = std::make_shared<DataTypeMap>(low_cardinality_string, low_cardinality_string);
+    auto histogram_map_type = std::make_shared<DataTypeMap>(std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeUInt64>());
 
-    result.add({"histograms.metric", make_intrusive<DataTypeArray>(low_cardinality_string), "Names of histogram families snapshotted in this row."});
-    result.add({"histograms.labels", make_intrusive<DataTypeArray>(labels_map_type), "Per-entry label maps."});
-    result.add({"histograms.histogram", make_intrusive<DataTypeArray>(histogram_map_type), "Per-entry cumulative bucket counts keyed by upper bound; +Inf is the final entry and equals count."});
-    result.add({"histograms.count", make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()), "Per-entry total observation counts."});
-    result.add({"histograms.sum", make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>()), "Per-entry sums of observed values."});
+    result.add({"histograms.metric", std::make_shared<DataTypeArray>(low_cardinality_string), "Names of histogram families snapshotted in this row."});
+    result.add({"histograms.labels", std::make_shared<DataTypeArray>(labels_map_type), "Per-entry label maps."});
+    result.add({"histograms.histogram", std::make_shared<DataTypeArray>(histogram_map_type), "Per-entry cumulative bucket counts keyed by upper bound; +Inf is the final entry and equals count."});
+    result.add({"histograms.count", std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), "Per-entry total observation counts."});
+    result.add({"histograms.sum", std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>()), "Per-entry sums of observed values."});
 
     return result;
 }
@@ -103,13 +93,10 @@ NamesAndAliases BucketedMetricLogElement::getNamesAndAliases()
     {
         auto name = getMetricName(i);
         DataTypePtr type = i < num_profile_events
-            ? DataTypePtr(make_intrusive<DataTypeUInt64>())
-            : DataTypePtr(make_intrusive<DataTypeInt64>());
+            ? DataTypePtr(std::make_shared<DataTypeUInt64>())
+            : DataTypePtr(std::make_shared<DataTypeInt64>());
         auto expression = fmt::format("metrics['{}']", name);
-        /// The alias columns are the per-metric interface of this table, so they carry the
-        /// documentation of the metric, the same way the columns of the `wide` schema do.
-        auto comment = getMetricDocumentation(i);
-        result.emplace_back(std::move(name), std::move(type), std::move(expression), std::move(comment));
+        result.emplace_back(std::move(name), std::move(type), std::move(expression));
     }
 
     return result;
@@ -121,8 +108,6 @@ void BucketedMetricLogElement::appendToBlock(MutableColumns & columns) const
     size_t column_idx = 0;
 
     columns[column_idx++]->insert(getFQDNOrHostName());
-    columns[column_idx++]->insert(VERSION_STRING);
-    columns[column_idx++]->insert(SYSTEM_PROCESSOR);
     columns[column_idx++]->insert(DateLUT::instance().toDayNum(event_time).toUnderType());
     columns[column_idx++]->insert(event_time);
     columns[column_idx++]->insert(event_time_microseconds);
