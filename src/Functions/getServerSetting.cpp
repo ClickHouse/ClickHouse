@@ -28,8 +28,6 @@ class FunctionGetServerSetting final : public IFunction
 public:
     static constexpr auto name = "getServerSetting";
 
-    /// The function is `SELECT value FROM system.server_settings WHERE name = ...`, so it requires the
-    /// grant that query needs, down to the columns it reads.
     static FunctionPtr create(ContextPtr context)
     {
         return std::make_shared<FunctionGetServerSetting>(context);
@@ -39,9 +37,13 @@ public:
 
     [[nodiscard]] String getName() const override { return name; }
 
+    /// The function is `SELECT value FROM system.server_settings WHERE name = ...`, so it requires the
+    /// grant that query needs, down to the columns it reads. It reads the settings directly and cannot apply
+    /// row policies on `system.server_settings`, so it is rejected if one applies.
     void checkAccessOnBuild() const override
     {
         access_check.check(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "server_settings", Strings{"name", "value"});
+        access_check.checkNoRowPolicy(name, DatabaseCatalog::SYSTEM_DATABASE, "server_settings");
     }
 
     [[nodiscard]] bool isDeterministic() const override { return false; }
@@ -120,7 +122,8 @@ REGISTER_FUNCTION(GetServerSetting)
     FunctionDocumentation::Description description = R"(
 Returns the currently set value, given a server setting name.
 
-Requires the `SELECT` privilege on `system.server_settings`, just like reading that table.
+Every user can call it, just as every user can read `system.server_settings`.
+Requires either no row policy on `system.server_settings` or one whose condition is the constant `1` (`true`), otherwise an `ACCESS_DENIED` error is returned.
     )";
     FunctionDocumentation::Syntax syntax = "getServerSetting(setting_name')";
     FunctionDocumentation::Arguments arguments = {
