@@ -937,11 +937,20 @@ def check_embedded_doc_snippets():
 
 
 def check_server_settings_reloadability():
-    # Every server setting must be explicitly classified as reloadable or restart-required
-    # (with a reason); a newly added, unclassified setting fails here instead of silently
-    # defaulting to "needs restart".
+    # A server setting newly ADDED by this change must be explicitly classified as reloadable or
+    # restart-required (with a reason) instead of silently defaulting to "needs restart". The gate
+    # is diff-aware. When ServerSettings.cpp did not change in this PR there are no added settings,
+    # so pass `--lists-only` to skip the base diff (which needs a base revision) and only validate
+    # the lists. `changed_files` comes from the store_data.py workflow hook (same source the
+    # settings-history check uses); when it is unavailable (e.g. local runs) the script resolves the
+    # base itself and fails closed if it cannot.
+    kv = Info().get_kv_data() or {}
+    changed_files = kv.get("changed_files")
+    extra = ""
+    if changed_files is not None and "src/Core/ServerSettings.cpp" not in changed_files:
+        extra = " --lists-only"
     res, out, err = Shell.get_res_stdout_stderr(
-        "python3 ./ci/jobs/scripts/check_style/check_server_settings_reloadability.py"
+        "python3 ./ci/jobs/scripts/check_style/check_server_settings_reloadability.py" + extra
     )
     if err:
         out += err

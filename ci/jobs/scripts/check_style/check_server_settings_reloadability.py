@@ -93,7 +93,9 @@ def _is_obsolete(chunk):
     flags = args[FLAGS_ARG_INDEX]
     for term in flags.split("|"):
         term = re.sub(r"\s+", "", term)  # tolerate whitespace, e.g. `SettingsTierType :: OBSOLETE`
-        if term == "SettingsTierType::OBSOLETE" or term.endswith("::OBSOLETE"):
+        # A tier term is the enum value itself (optionally namespace-qualified), not an expression
+        # that merely contains it (e.g. a comparison `A == SettingsTierType::OBSOLETE`).
+        if re.fullmatch(r"(?:\w+::)?OBSOLETE", term):
             return True
     return False
 
@@ -277,19 +279,19 @@ def _git(*args):
 
 
 def _resolve_base_ref():
-    """A base revision that exists, or None. Prefers the merge base with origin/master."""
-    candidates = []
+    """A VERIFIED base revision to diff against, or None.
+
+    Only an explicitly supplied base (BASE_SHA / BASE_REF) or the merge base with origin/master is
+    accepted - never the raw origin/master tip, which may have diverged from the PR's merge base and
+    would misreport settings added to or removed from master as changes of this PR."""
     env_base = os.environ.get("BASE_SHA") or os.environ.get("BASE_REF")
     if env_base:
-        candidates.append(env_base)
+        rc, _ = _git("rev-parse", "--verify", "--quiet", f"{env_base}^{{commit}}")
+        if rc == 0:
+            return env_base
     rc, out = _git("merge-base", "HEAD", "origin/master")
     if rc == 0 and out.strip():
-        candidates.append(out.strip())
-    candidates.append("origin/master")
-    for ref in candidates:
-        rc, _ = _git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
-        if rc == 0:
-            return ref
+        return out.strip()
     return None
 
 
@@ -297,18 +299,23 @@ def base_declared_names():
     """All setting names declared in `ServerSettings.cpp` at the base revision.
 
     Returns (names:set, None) on success, or (None, error_message). The gate fails closed on an
-    error, because without the base it cannot tell which settings this change adds."""
+    error, because without a reliable base it cannot tell which settings this change adds."""
     base = _resolve_base_ref()
     if base is None:
         return None, (
-            "Cannot resolve a base revision to diff against (git or origin/master unavailable); "
-            "the diff-aware gate cannot tell which settings this change adds. Fetch origin/master, "
-            "or set BASE_SHA, then re-run. (The CI checkout always has the base.)"
+            "Cannot resolve a reliable base revision to diff against (no verified BASE_SHA and no "
+            "merge base with origin/master); the diff-aware gate cannot tell which settings this "
+            "change adds. Fetch origin/master, or set BASE_SHA, then re-run. (The CI checkout has "
+            "the base; an unchanged ServerSettings.cpp is handled by the caller before this runs.)"
         )
     rc, out = _git("show", f"{base}:{SERVER_SETTINGS_REL}")
     if rc != 0:
-        # The file did not exist at the base: nothing pre-existing, so everything is "added".
-        return set(), None
+        # ServerSettings.cpp exists in any real base, so a failed read is a git error, not an
+        # empty baseline - fail closed rather than treating every current setting as "added".
+        return None, (
+            f"Could not read {SERVER_SETTINGS_REL} at the base revision {base}; cannot compute the "
+            "added settings. Ensure the base revision is fetched."
+        )
     try:
         non_obsolete, obsolete = parse_settings_text(out, f"{base}:{SERVER_SETTINGS_REL}")
     except ValueError as e:
@@ -316,36 +323,16 @@ def base_declared_names():
     return non_obsolete | obsolete, None
 
 
-def main():
+def _list_wellformedness_errors():
+    """Errors that depend only on the two lists (no source/base needed)."""
     errors = []
-
-    if not os.path.exists(SERVER_SETTINGS_CPP):
-        print(f"Cannot find {SERVER_SETTINGS_CPP}", file=sys.stderr)
-        return 1
-
-    try:
-        non_obsolete, _obsolete = parse_declared_settings(SERVER_SETTINGS_CPP)
-    except ValueError as e:
-        print(f"Failed to parse server settings: {e}", file=sys.stderr)
-        return 1
-    if not non_obsolete:
-        print(
-            "Parsed zero server settings - the parser or the file layout changed; refusing to pass.",
-            file=sys.stderr,
-        )
-        return 1
-
     without_restart = load_name_list(WITHOUT_RESTART_FILE)
     restart_entries = load_restart_required(RESTART_REQUIRED_FILE)
     without_restart_set = set(without_restart)
     restart_names = [name for (name, _reason, _ln, _sep) in restart_entries]
     restart_set = set(restart_names)
 
-    # --- list well-formedness (only a change that breaks a list trips these) ---
-    for label, seq in (
-        ("without_restart", without_restart),
-        ("restart_required", restart_names),
-    ):
+    for label, seq in (("without_restart", without_restart), ("restart_required", restart_names)):
         dups = sorted({n for n in seq if seq.count(n) > 1})
         if dups:
             errors.append(f"Duplicate entries in {label} list: {', '.join(dups)}")
@@ -360,8 +347,40 @@ def main():
     both = sorted(without_restart_set & restart_set)
     if both:
         errors.append(f"Classified in both lists: {', '.join(both)}")
+    return errors, without_restart_set | restart_set
 
-    classified = without_restart_set | restart_set
+
+def _report(errors):
+    if errors:
+        print("Server setting reloadability check failed:\n")
+        for e in errors:
+            print(f" * {e}")
+        return 1
+    return 0
+
+
+def main(lists_only=False):
+    # `lists_only` is set by the caller when it knows (from authoritative changed-file data) that
+    # ServerSettings.cpp did not change in this PR: then there are no added settings to classify, so
+    # only the list well-formedness is checked and no base revision is needed.
+    errors, classified = _list_wellformedness_errors()
+    if lists_only:
+        return _report(errors)
+
+    if not os.path.exists(SERVER_SETTINGS_CPP):
+        print(f"Cannot find {SERVER_SETTINGS_CPP}", file=sys.stderr)
+        return 1
+    try:
+        non_obsolete, _obsolete = parse_declared_settings(SERVER_SETTINGS_CPP)
+    except ValueError as e:
+        print(f"Failed to parse server settings: {e}", file=sys.stderr)
+        return 1
+    if not non_obsolete:
+        print(
+            "Parsed zero server settings - the parser or the file layout changed; refusing to pass.",
+            file=sys.stderr,
+        )
+        return 1
 
     # --- the diff-aware gate: only settings ADDED by this change must be classified ---
     base_names, base_err = base_declared_names()
@@ -382,13 +401,8 @@ def main():
                 f"    {os.path.relpath(RESTART_REQUIRED_FILE, REPO_ROOT)} explaining why."
             )
 
-    if errors:
-        print("Server setting reloadability check failed:\n")
-        for e in errors:
-            print(f" * {e}")
-        return 1
-    return 0
+    return _report(errors)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(lists_only="--lists-only" in sys.argv[1:]))
