@@ -1771,7 +1771,7 @@ CREATE TABLE trade (date Date32, sym LowCardinality(String), time DateTime64(9, 
 ENGINE = KDB('db', 'trade') PARTITION BY date ORDER BY (sym, time);
 ```
 
-The key of a table is a list of its columns: the rows of the table, or of every partition of it, are in the order of the first column, then of the second one, and so on, as kdb+ orders the values. The columns of the key are columns of symbols, numbers, dates and times, with the types that keep the order of the values of the files (see above); the column of the partitions is not one of them. Expressions and `DESC` are not supported, and neither is a key for a table in one file.
+The key of a table is a list of its columns: the rows of the table, or of every partition of it, are in the order of the first column, then of the second one, and so on, as kdb+ orders the values. The columns of the key are columns of symbols, numbers, dates and times, with the types that keep the order of the values of the files (see above); the column of the partitions is not one of them. Expressions and `DESC` are not supported, and neither is a key for a table in one file. A column that is declared as a `DateTime64` of a smaller precision than its file has is read with one value for many values of the file. The rows are searched for by such a column, and by the columns of the key after it only among the rows that have one value of it in the file: the other rows are in the order of its values in the file, which the conditions do not see.
 
 When rows are inserted into a table with a key:
 

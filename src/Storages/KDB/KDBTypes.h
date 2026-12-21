@@ -127,6 +127,11 @@ bool canBeOrdered(const ColumnKind & kind);
 /// or `declared` is a wider one. `Nullable` and `LowCardinality` do not matter.
 bool keepsOrder(const DataTypePtr & natural, const DataTypePtr & declared);
 
+/// True if such a conversion also gives different values for different values. A `DateTime64` of a smaller scale does not:
+/// many values of the file are one value of it. The values that are read with one value are then not rows with one value
+/// of the file, so they are not in the order of the next columns of a key.
+bool keepsDifferentValues(const DataTypePtr & natural, const DataTypePtr & declared);
+
 /// Compares two values of a fixed-width type with a known order, in the form of the file.
 int compareValues(UInt8 type, const char * left, const char * right);
 

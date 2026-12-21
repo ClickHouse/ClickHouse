@@ -1,0 +1,29 @@
+--- Three rows with different nanoseconds of one second
+1
+1
+2
+1
+2024-01-01 00:00:00	10
+2024-01-01 00:00:00	20
+2024-01-01 00:00:00	30
+--- Five groups of rows, each with one value of the first column in the file, in one second
+5	861725
+5	861725
+5	861725
+5	861725
+15
+0
+10	240100	240109
+--- The nulls of the first column, read as zeros, are not in the order of the zeros either
+0	30
+0	40
+0	10
+0	20
+1	5
+1
+1
+1
+1
+1
+1
+1

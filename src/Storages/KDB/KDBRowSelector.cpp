@@ -116,6 +116,10 @@ struct OrderedColumn
     bool null_is_null = false;
     bool null_is_least = false;
     bool null_is_elsewhere = false;
+    /// The type of the column in the table has one value for several values of the file (see `keepsDifferentValues`).
+    /// The rows are in the order of the values that they are read with, but rows with one such value can have different
+    /// values in the file, and then they are not in the order of the next columns.
+    bool merges_values = false;
 };
 
 /** Finds the rows that a condition can hold for in a table whose rows are in the order of some columns.
@@ -270,7 +274,29 @@ private:
                     right_bound[j] = POSITIVE_INFINITY;
             }
 
-            same_before = same_before && first[i]->compareAt(0, 0, *last[i], -1) == 0;
+            bool same = first[i]->compareAt(0, 0, *last[i], -1) == 0;
+
+            /// The rows between two rows with different values of this column in the file are in the order of this column.
+            /// If the column is read with one value for several values of the file, the rows that are read with the value
+            /// of the first row, or of the last one, are not only the rows with its value of the file: among them the next
+            /// columns are in no order. So the first and the last row tell nothing about the next columns.
+            if (!same && column.merges_values)
+            {
+                if (exact_left > i + 1)
+                {
+                    exact_left = i + 1;
+                    for (size_t j = i + 1; j < size; ++j)
+                        left_bound[j] = NEGATIVE_INFINITY;
+                }
+                if (exact_right > i + 1)
+                {
+                    exact_right = i + 1;
+                    for (size_t j = i + 1; j < size; ++j)
+                        right_bound[j] = POSITIVE_INFINITY;
+                }
+            }
+
+            same_before = same_before && same;
         }
     }
 
@@ -294,6 +320,7 @@ OrderedColumn makeOrderedColumn(const String & name, ColumnReader * reader, cons
     res.null_is_null = has_null && (type->isNullable() || type->isLowCardinalityNullable());
     res.null_is_least = has_null && !res.null_is_null && kdb_type == TypeCode::Symbol;
     res.null_is_elsewhere = has_null && !res.null_is_null && !res.null_is_least;
+    res.merges_values = !keepsDifferentValues(reader->getType(), type);
     return res;
 }
 
