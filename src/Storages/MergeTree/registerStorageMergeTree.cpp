@@ -46,6 +46,7 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/DDLTask.h>
 #include <Databases/IDatabase.h>
+#include <Poco/String.h>
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedCatalogIntentions.h>
 #include <Interpreters/SharedDatabaseCatalog.h>
@@ -1189,9 +1190,10 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                     /// policy of another category (or a disabled one) says nothing about this index.
                     String col_name = index_name.substr(strlen(IMPLICITLY_ADDED_MINMAX_INDEX_PREFIX));
                     bool is_legacy_implicit_index = false;
-                    /// The index is a `minmax` index of granularity 1 over a column of an eligible type, whatever the
-                    /// spelling of its type (`minmax` or `minmax()`), as an explicit declaration may have it.
-                    bool has_implicit_definition = false;
+                    /// The index is a `minmax` index over the column of the same name of an eligible type, whatever the
+                    /// spelling of its type (`minmax`, `MINMAX` or `minmax()`) and its granularity, as an explicit
+                    /// declaration may have them.
+                    bool has_minmax_definition = false;
                     if (columns.has(col_name))
                     {
                         const auto & col_type = columns.get(col_name).type;
@@ -1201,9 +1203,8 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                         const auto & declaration = index->as<ASTIndexDeclaration &>();
                         const auto index_type = declaration.getType();
                         const auto index_expression = declaration.getExpression();
-                        has_implicit_definition = (is_numeric || is_string || is_temporal)
-                            && declaration.granularity == ASTIndexDeclaration::DEFAULT_INDEX_GRANULARITY
-                            && index_type && index_type->name == "minmax"
+                        has_minmax_definition = (is_numeric || is_string || is_temporal)
+                            && index_type && Poco::toLower(index_type->name) == "minmax"
                             && (!index_type->arguments || index_type->arguments->children.empty())
                             && index_expression && index_expression->as<ASTIdentifier>() && getIdentifierName(index_expression) == col_name;
                         const auto stored_and_enabled = [&](std::string_view name, bool enabled)
@@ -1220,7 +1221,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                     /// A backup made before 25.12 has the implicit indices too. A table whose stored definition does
                     /// not prove the index implicit (its policy was inherited from the config defaults) keeps the
                     /// index as an explicit one on `ATTACH`, and so does its backup: restore it the same way.
-                    if (is_fresh_definition && (args.mode != LoadingStrictnessLevel::RESTORE || !has_implicit_definition))
+                    if (is_fresh_definition && (args.mode != LoadingStrictnessLevel::RESTORE || !has_minmax_definition))
                         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot create table because index {} uses a reserved index name", index_name);
 
                     if (is_legacy_implicit_index)

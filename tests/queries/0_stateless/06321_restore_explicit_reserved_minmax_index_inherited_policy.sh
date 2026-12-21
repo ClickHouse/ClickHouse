@@ -26,3 +26,20 @@ $CLICKHOUSE_LOCAL -q "
     SELECT name, expr, type FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't';
     SELECT value FROM system.merge_tree_settings WHERE name = 'add_minmax_index_for_numeric_columns';
     " --path="${dir}/new" -- --backups.allowed_path="${dir}/backup" --merge_tree.add_minmax_index_for_numeric_columns=1
+
+# The same with other spellings of an equivalent declaration: the type in upper case, and another granularity.
+for declaration in "x TYPE MINMAX GRANULARITY 1" "x TYPE minmax GRANULARITY 3"
+do
+    rm -rf "${dir:?}/old" "${dir:?}/new" "${dir:?}/backup"
+    $CLICKHOUSE_LOCAL -q "
+        CREATE TABLE t (x UInt64, INDEX auto_minmax_index_x ${declaration}) ENGINE = MergeTree ORDER BY tuple();
+        INSERT INTO t VALUES (8);
+        BACKUP TABLE t TO File('${dir}/backup/') FORMAT Null;
+        " --path="${dir}/old" -- --backups.allowed_path="${dir}/backup" --merge_tree.add_minmax_index_for_numeric_columns=0
+
+    $CLICKHOUSE_LOCAL -q "
+        RESTORE TABLE t FROM File('${dir}/backup/') FORMAT Null;
+        SELECT x FROM t WHERE x = 8;
+        SELECT name, expr, type, granularity FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 't';
+        " --path="${dir}/new" -- --backups.allowed_path="${dir}/backup" --merge_tree.add_minmax_index_for_numeric_columns=1
+done
