@@ -21,6 +21,7 @@
 
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Parser.h>
+#include <Poco/JSON/Stringifier.h>
 #include <Poco/String.h>
 
 #include <boost/algorithm/string/split.hpp>
@@ -207,7 +208,7 @@ Poco::JSON::Object tableIdentifierToJSON(const IcebergNamespaceName & ns, const 
 
 IcebergRESTResponse makeJSON(const Poco::JSON::Object & json, Poco::Net::HTTPResponse::HTTPStatus status)
 {
-    return {.status = status, .body = toJSONString(json)};
+    return {.status = status, .body = Poco::JSON::Stringifier::stringify(json)};
 }
 
 IcebergRESTResponse makeNoContent()
@@ -1570,7 +1571,7 @@ IcebergRESTCatalogWarehouse::CreateTableOutcome IcebergRESTCatalogService::write
     writeNewObject(
         *warehouse.object_storage,
         object_key,
-        toJSONString(*metadata, 4),
+        Poco::JSON::Stringifier::stringify(*metadata, 4),
         getContext()->getWriteSettings(),
         compression_method,
         static_cast<int>(getContext()->getSettingsRef()[Setting::output_format_compression_level]));
@@ -1672,7 +1673,7 @@ std::optional<IcebergRESTResponse> IcebergRESTCatalogService::commitPreparedTabl
                 writeNewObject(
                     *warehouse.object_storage,
                     object_key,
-                    toJSONString(*table_commit.metadata, 4),
+                    Poco::JSON::Stringifier::stringify(*table_commit.metadata, 4),
                     getContext()->getWriteSettings(),
                     table_commit.compression_method,
                     static_cast<int>(getContext()->getSettingsRef()[Setting::output_format_compression_level]));
