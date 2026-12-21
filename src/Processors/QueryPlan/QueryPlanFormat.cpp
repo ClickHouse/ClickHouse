@@ -253,7 +253,7 @@ namespace QueryPlanFormat
             if (hasNothingValue(*data_col))
                 return node->result_name;
 
-            if (data_col->byteSizeAt(0) > max_length)
+            if (data_col->byteSize() > max_length)
                 return "...";
 
             WhichDataType data_type(node->result_type);
