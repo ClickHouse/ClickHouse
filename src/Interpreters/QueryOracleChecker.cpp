@@ -603,6 +603,19 @@ bool hasWindowFunctionWithoutOrderByAnywhere(const ASTSelectQuery & select)
     return false;
 }
 
+/// True if a window function is anywhere in the subtree (a subquery or a CTE too). Its ORDER BY may have ties,
+/// and another plan (hash aggregation against aggregation in order, a PREWHERE, a skip index, ...) emits the tied
+/// rows in another legal order, which the window numbers differently: the oracles that compare one query under two
+/// plans cannot check it.
+bool hasWindowFunctionAnywhere(const ASTPtr & ast)
+{
+    if (!ast)
+        return false;
+    if (const auto * function = ast->as<ASTFunction>(); function && function->isWindowFunction())
+        return true;
+    return anyChild(ast, [](const ASTPtr & child) { return hasWindowFunctionAnywhere(child); });
+}
+
 /// True if the subtree contains at least one column identifier.
 /// Not `anyChild`: an `APPLY` lambda always holds its own parameter, which is not a column.
 bool containsIdentifier(const ASTPtr & ast)
@@ -2166,6 +2179,10 @@ bool QueryOracleChecker::checkDQP(const ASTSelectQuery & select, const ContextMu
     if (!isSafeForOracle(select, GateRelax::AllowGroupingModifiers))
         return false;
 
+    /// A window function anywhere (also in a subquery): its ties are numbered in the order a plan emits them.
+    if (hasWindowFunctionAnywhere(select.clone()))
+        return false;
+
     if (hasNonDeterministicFunctions(select.clone(), context))
         return false;
 
@@ -3006,7 +3023,8 @@ bool QueryOracleChecker::checkPrewhereEquivalence(const ASTSelectQuery & select,
     if (select.limitLength() || select.limitBy() || select.limitOffset()
         || select.limitAfter() || select.limitUntil())
         return false;
-    if (hasWindowFunctionWithoutOrderByAnywhere(select))
+    /// A window function anywhere, even with an ORDER BY: its ties are numbered in the order a plan emits them.
+    if (hasWindowFunctionAnywhere(select.clone()))
         return false;
 
     /// Reference: the query as-is (WHERE p), ORDER BY / LIMIT / SETTINGS stripped.
@@ -3156,7 +3174,8 @@ bool QueryOracleChecker::checkSkipIndexEquivalence(const ASTSelectQuery & select
     if (select.limitLength() || select.limitBy() || select.limitOffset()
         || select.limitAfter() || select.limitUntil())
         return false;
-    if (hasWindowFunctionWithoutOrderByAnywhere(select))
+    /// A window function anywhere, even with an ORDER BY: its ties are numbered in the order a plan emits them.
+    if (hasWindowFunctionAnywhere(select.clone()))
         return false;
     /// `stripOrderAndLimit` also removes ORDER BY, and an `arrayJoin` there multiplies the rows.
     if (expressionContainsArrayJoin(select.orderBy()))
@@ -3224,7 +3243,8 @@ bool QueryOracleChecker::checkSettingFlipSweep(const ASTSelectQuery & select, co
     if (select.limitLength() || select.limitBy() || select.limitOffset()
         || select.limitAfter() || select.limitUntil())
         return false;
-    if (hasWindowFunctionWithoutOrderByAnywhere(select))
+    /// A window function anywhere, even with an ORDER BY: its ties are numbered in the order a plan emits them.
+    if (hasWindowFunctionAnywhere(select.clone()))
         return false;
     /// `stripOrderAndLimit` also removes ORDER BY, and an `arrayJoin` there multiplies the rows.
     if (expressionContainsArrayJoin(select.orderBy()))

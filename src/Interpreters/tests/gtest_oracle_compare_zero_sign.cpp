@@ -42,8 +42,21 @@ TEST(OracleCompareZeroSign, StringsAreNotNormalized)
     /// The float of the tuple is a zero either way, its String is not.
     EXPECT_FALSE(equalUpToZeroSign({"(-0,'-0')"}, {"(0,'0')"}, {"Tuple(Float64, String)"}));
     EXPECT_TRUE(equalUpToZeroSign({"(-0,'-0')"}, {"(0,'-0')"}, {"Tuple(Float64, String)"}));
-    /// An escaped quote does not end the string: TSV escapes the backslash of `\'` once more.
-    EXPECT_FALSE(equalUpToZeroSign({"(-0,'a\\\\',-0')"}, {"(0,'a\\\\',0')"}, {"Tuple(Float64, String)"}));
+    /// An escaped quote does not end the string. These are the bytes the serializer writes (one backslash,
+    /// no TSV escaping inside a container), from
+    /// `SELECT tuple(toFloat64(1), concat('a', char(39), ',-0,'))` and the same with `,0,`.
+    EXPECT_FALSE(equalUpToZeroSign({"(1,'a\\',-0,')"}, {"(1,'a\\',0,')"}, {"Tuple(Float64, String)"}));
+    /// `SELECT [concat('x', char(39), ',-0,'), 'y']`
+    EXPECT_FALSE(equalUpToZeroSign({"['x\\',-0,','y']"}, {"['x\\',0,','y']"}, {"Array(String)"}));
+    /// `SELECT map(concat('k', char(39), ':-0'), -0.)`: the key is a String, the value a float zero.
+    EXPECT_TRUE(equalUpToZeroSign({"{'k\\':-0':-0}"}, {"{'k\\':-0':0}"}, {"Map(String, Float64)"}));
+    EXPECT_FALSE(equalUpToZeroSign({"{'k\\':-0':-0}"}, {"{'k\\':0':-0}"}, {"Map(String, Float64)"}));
+    /// `SELECT tuple(-0., concat('a', char(92), ',-0'))`: an escaped backslash, then the string goes on.
+    EXPECT_TRUE(equalUpToZeroSign({"(-0,'a\\\\,-0')"}, {"(0,'a\\\\,-0')"}, {"Tuple(Float64, String)"}));
+    EXPECT_FALSE(equalUpToZeroSign({"(-0,'a\\\\,-0')"}, {"(0,'a\\\\,0')"}, {"Tuple(Float64, String)"}));
+    /// `SELECT concat('a', char(39), ',-0'), toFloat64(-0.)`: a top-level String keeps its text.
+    EXPECT_TRUE(equalUpToZeroSign({"a\\',-0\t-0"}, {"a\\',-0\t0"}, {"String", "Float64"}));
+    EXPECT_FALSE(equalUpToZeroSign({"a\\',-0\t-0"}, {"a\\',0\t-0"}, {"String", "Float64"}));
 }
 
 /// Other values keep their sign, and the types are only a filter: without them every column is normalized,
