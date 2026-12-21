@@ -28,6 +28,8 @@ $CLICKHOUSE_CLIENT --query "
 $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT stateless_worker_status_reply_lost"
 $CLICKHOUSE_CLIENT --user "$user" --query_id "$query_id" --query "SELECT count() FROM t WHERE k % 3 = 1 SETTINGS $DISTRIBUTED_PLAN_SETTINGS" > /dev/null
 $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT stateless_worker_status_reply_lost"
+# The client can get the result before the query and its tasks end and are logged.
+wait_for "SELECT count() = 0 FROM system.processes WHERE query_id = '$query_id' OR initial_query_id = '$query_id'"
 
 $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log, text_log"
 echo "reply lost: $($CLICKHOUSE_CLIENT --query "

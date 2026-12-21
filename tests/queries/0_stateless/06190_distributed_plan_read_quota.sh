@@ -30,6 +30,8 @@ function check_charged()
 {
     $CLICKHOUSE_CLIENT --query "CREATE QUOTA $quota FOR INTERVAL 1 YEAR TRACKING ONLY TO $user"
     $CLICKHOUSE_CLIENT --user "$user" --query_id "$2" --query "$query SETTINGS $1" > /dev/null
+    # The client can get the result before the query and its tasks end and are logged.
+    wait_for "SELECT count() = 0 FROM system.processes WHERE query_id = '$2' OR initial_query_id = '$2'"
     $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
     # The tasks are queries of their own, `<id>::<task>`, with the query as their initial query. A dispatched task's row has
     # the worker's default database, so the tasks are found through the query's own row.

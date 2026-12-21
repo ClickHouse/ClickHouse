@@ -41,6 +41,8 @@ do
 
         $CLICKHOUSE_CLIENT --query "CREATE QUOTA $quota FOR INTERVAL 1 YEAR TRACKING ONLY TO $user"
         $CLICKHOUSE_CLIENT --user "$user" --query_id "$query_id" --query "$query SETTINGS $settings" 2>&1 | grep -o -m1 ILLEGAL_DIVISION
+        # The client gets the error of the task before the query ends: the query is charged and logged at its end.
+        wait_for "SELECT count() = 0 FROM system.processes WHERE query_id = '$query_id' OR initial_query_id = '$query_id'"
         $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS query_log"
         # The tasks are queries of their own, `<id>::<task>`, with the query as their initial query. A dispatched task's row
         # has the worker's default database, so the tasks are found through the query's own row.
