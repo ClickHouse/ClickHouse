@@ -38,3 +38,4 @@ SETTINGS serialize_query_plan = 0;
 CREATE TABLE remote_test (rid UInt64) ENGINE = Memory;
 INSERT INTO remote_test VALUES (1), (2);
 SELECT count() FROM remote('127.0.0.2', remote(remote1, database = currentDatabase()));
+DROP TABLE remote_test;
