@@ -1,5 +1,6 @@
 """Tests for the Prometheus /api/v1/format_query and /api/v1/features endpoints."""
 
+import json
 import time
 
 import pytest
@@ -171,18 +172,22 @@ def test_features_without_table(path, params):
 
     assert response.status_code == 200, response.text
     assert response.headers["Content-Type"].split(";")[0] == "application/json"
-    response_json = response.json()
+    # Reject duplicate feature names before JSON decoding would silently overwrite them.
+    def reject_duplicate_keys(pairs):
+        result = dict(pairs)
+        assert len(result) == len(pairs), "Duplicate JSON feature keys"
+        return result
+
+    response_json = json.loads(response.text, object_pairs_hook=reject_duplicate_keys)
     assert response_json["status"] == "success"
 
     features = response_json["data"]
     assert set(features) == {"api", "promql", "promql_functions", "promql_operators"}
 
-    # Parser support alone is not sufficient for capability discovery.
-    # histogram_quantile requires a constant phi; quantile cannot use a scalar grid;
-    # quantile_over_time cannot combine a varying phi with a fixed @ modifier.
-    assert "histogram_quantile" not in features["promql_functions"]
-    assert "quantile_over_time" not in features["promql_functions"]
-    assert "quantile" not in features["promql_operators"]
+    # A supported function may still have limitations on some argument forms.
+    assert "histogram_quantile" in features["promql_functions"]
+    assert "quantile_over_time" in features["promql_functions"]
+    assert "quantile" in features["promql_operators"]
 
     expected_api = {
         "label_values_match", "time_range_labels", "time_range_series",
@@ -195,31 +200,24 @@ def test_features_without_table(path, params):
     # Keep the experimental functions covered by 05995_promql_start_end.sql and
     # 05233_promql_min_max_of.sql discoverable.
     expected_functions = {
-        "abs", "absent", "absent_over_time", "acos", "acosh",
-        "asin", "asinh", "atan", "atanh", "avg_over_time",
-        "ceil", "changes", "clamp", "clamp_max", "clamp_min",
-        "cos", "cosh", "count_over_time", "day_of_month", "day_of_week",
-        "day_of_year", "days_in_month", "deg", "delta", "deriv", "end",
-        "exp", "first_over_time", "floor", "hour", "idelta",
-        "increase", "irate", "label_join", "label_replace", "last_over_time",
-        "ln", "log10", "log2", "mad_over_time", "max_of",
-        "max_over_time", "min_of", "min_over_time",
-        "minute", "month", "pi", "predict_linear", "present_over_time",
-        "rad", "range", "rate", "resets", "round",
-        "scalar", "sgn", "sin", "sinh", "sqrt",
-        "start", "stddev_over_time", "stdvar_over_time", "step", "sum_over_time",
-        "tan", "tanh", "time", "timestamp", "ts_of_first_over_time",
-        "ts_of_last_over_time", "ts_of_max_over_time",
-        "ts_of_min_over_time", "vector", "year",
+        "abs", "absent", "absent_over_time", "acos", "acosh", "asin", "asinh", "atan",
+        "atanh", "avg_over_time", "ceil", "changes", "clamp", "clamp_max", "clamp_min",
+        "cos", "cosh", "count_over_time", "day_of_month", "day_of_week", "day_of_year",
+        "days_in_month", "deg", "delta", "deriv", "double_exponential_smoothing", "end",
+        "exp", "first_over_time", "floor", "histogram_quantile", "hour", "idelta",
+        "increase", "integral", "irate", "label_join", "label_replace", "last_over_time",
+        "ln", "log10", "log2", "mad_over_time", "max_of", "max_over_time", "min_of",
+        "min_over_time", "minute", "month", "pi", "predict_linear", "present_over_time",
+        "quantile_over_time", "rad", "range", "rate", "resets", "round", "scalar", "sgn",
+        "sin", "sinh", "sort", "sort_by_label", "sort_by_label_desc", "sort_desc", "sqrt",
+        "start", "stddev_over_time", "stdvar_over_time", "step", "sum_over_time", "tan",
+        "tanh", "time", "timestamp", "ts_of_first_over_time", "ts_of_last_over_time",
+        "ts_of_max_over_time", "ts_of_min_over_time", "vector", "year",
     }
     expected_operators = {
-        "!=", "!~", "%", "*", "+",
-        "-", "/", "<", "<=", "==",
-        "=~", ">", ">=", "@", "^",
-        "and", "atan2", "avg", "bottomk", "count",
-        "count_values", "group", "limitk", "max", "min",
-        "or", "stddev", "stdvar", "sum",
-        "topk", "unless",
+        "!=", "!~", "%", "*", "+", "-", "/", "<", "<=", "==", "=~", ">", ">=", "@", "^",
+        "and", "atan2", "avg", "bottomk", "count", "count_values", "group", "limitk",
+        "max", "min", "or", "quantile", "stddev", "stdvar", "sum", "topk", "unless",
     }
 
     assert set(features["api"]) == expected_api

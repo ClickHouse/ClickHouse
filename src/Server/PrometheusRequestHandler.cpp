@@ -20,7 +20,7 @@
 #include <Common/maskSensitiveQueryParameters.h>
 #include <Common/SensitiveDataMasker.h>
 #include <Common/setThreadName.h>
-#include <initializer_list>
+#include <vector>
 
 #include "config.h"
 
@@ -47,6 +47,7 @@
 #include <Storages/TimeSeries/PrometheusRemoteReadProtocol.h>
 #include <Storages/TimeSeries/PrometheusRemoteWriteProtocol.h>
 #include <Storages/TimeSeries/PrometheusHTTPProtocolAPI.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/getSupportedFeatures.h>
 
 #if USE_PROMETHEUS_PROTOBUFS
 #include <google/protobuf/arena.h>
@@ -862,7 +863,7 @@ private:
     }
 
     /// Serialize capability names as JSON booleans, without manually escaping names or managing commas.
-    static void writeFeatureGroup(WriteBuffer & out, std::string_view category, std::initializer_list<std::string_view> capabilities)
+    static void writeFeatureGroup(WriteBuffer & out, std::string_view category, const std::vector<std::string_view> & capabilities)
     {
         const auto & format_settings = getDefaultFormatSettings();
         writeJSONString(category, out, format_settings);
@@ -882,39 +883,17 @@ private:
 
     static void writeFeatures(WriteBuffer & out)
     {
-        /// Keep this list aligned with the documented PromQL support in
-        /// src/TableFunctions/TableFunctionTimeSeries.cpp and its evaluator tests.
-        /// Prometheus treats omitted capability entries as unsupported. Do not advertise constructs
-        /// with known unsupported argument forms: histogram_quantile requires a constant phi,
-        /// quantile rejects a scalar grid, and quantile_over_time rejects a varying phi with a fixed @.
+        /// Supported features may have limitations on particular argument forms.
         writeString(R"({"status":"success","data":{)", out);
         writeFeatureGroup(out, "api", {
             "label_values_match", "time_range_labels", "time_range_series",
         });
         writeChar(',', out);
-        writeFeatureGroup(out, "promql", {
-            "at_modifier", "bool", "by", "group_left", "group_right", "ignoring", "negative_offset", "offset",
-            "on", "per_query_lookback_delta", "subqueries", "without",
-        });
+        writeFeatureGroup(out, "promql", PrometheusQueryToSQL::getSupportedSyntaxFeatures());
         writeChar(',', out);
-        writeFeatureGroup(out, "promql_functions", {
-            "abs", "absent", "absent_over_time", "acos", "acosh", "asin", "asinh", "atan", "atanh",
-            "avg_over_time", "ceil", "changes", "clamp", "clamp_max", "clamp_min", "cos", "cosh",
-            "count_over_time", "day_of_month", "day_of_week", "day_of_year", "days_in_month", "deg", "delta",
-            "deriv", "end", "exp", "first_over_time", "floor", "hour", "idelta", "increase", "irate", "label_join",
-            "label_replace", "last_over_time", "ln", "log10", "log2", "mad_over_time", "max_of", "max_over_time",
-            "min_of", "min_over_time", "minute", "month", "pi", "predict_linear", "present_over_time", "rad",
-            "range", "rate", "resets", "round", "scalar", "sgn", "sin", "sinh", "sqrt", "start",
-            "stddev_over_time", "stdvar_over_time", "step", "sum_over_time", "tan", "tanh", "time", "timestamp",
-            "ts_of_first_over_time", "ts_of_last_over_time", "ts_of_max_over_time", "ts_of_min_over_time",
-            "vector", "year",
-        });
+        writeFeatureGroup(out, "promql_functions", PrometheusQueryToSQL::getSupportedFunctions());
         writeChar(',', out);
-        writeFeatureGroup(out, "promql_operators", {
-            "!=", "!~", "%", "*", "+", "-", "/", "<", "<=", "==", "=~", ">", ">=", "@", "^", "and", "atan2", "avg",
-            "bottomk", "count", "count_values", "group", "limitk", "max", "min", "or", "stddev", "stdvar", "sum",
-            "topk", "unless",
-        });
+        writeFeatureGroup(out, "promql_operators", PrometheusQueryToSQL::getSupportedOperators());
         writeString("}}", out);
     }
 
