@@ -55,14 +55,7 @@ std::optional<Chunk> ReadFromDistributedPlanSource::tryGenerate()
             started = true;
             distributed_query_executor = createDistributedQueryExecutor(
                 unique_query_id, distributed_query_plan, task_to_host_map, CurrentThread::tryGetQueryContext(), cancellation, cancellation->getWakeup(),
-                [progress = task_progress, wakeup = cancellation->getWakeup()](const Progress & value)
-                {
-                    if (!value.read_rows && !value.read_bytes && !value.total_rows_to_read && !value.total_bytes_to_read)
-                        return;
-                    progress->incrementPiecewiseAtomically(value);
-                    /// Wake the source to report it at once, not at the end of its poll interval.
-                    notifyStageWakeup(wakeup);
-                });
+                [progress = task_progress](const Progress & value) { progress->incrementPiecewiseAtomically(value); });
             distributed_query_executor->start();
         }
 
