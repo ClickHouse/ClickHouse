@@ -11,7 +11,7 @@
 #   * clang_rt_tsan / tsan_cxx               — if SANITIZE = thread
 #   * clang_rt_ubsan_standalone / ubsan_standalone_cxx — if SANITIZE = undefined
 #   * clang_rt_xray                          — if ENABLE_XRAY
-#   * clang_rt_profile                       — if WITH_COVERAGE or ENABLE_CLICKHOUSE_PGO_GENERATE
+#   * clang_rt_profile                       — if WITH_COVERAGE
 
 set(COMPILER_RT_DIR     "${ClickHouse_SOURCE_DIR}/contrib/llvm-project/compiler-rt")
 set(BUILTINS_SOURCE_DIR "${COMPILER_RT_DIR}/lib/builtins")
@@ -29,18 +29,12 @@ if (NOT IS_DIRECTORY "${BUILTINS_SOURCE_DIR}")
     return()
 endif()
 
-# Only Linux, FreeBSD and Windows wire our in-tree compiler-rt into the link.
+# Only Linux and FreeBSD wire our in-tree compiler-rt into the link.
 # SunOS uses -lgcc_s (see cmake/sunos/default_libs.cmake), Darwin relies on
 # Apple's bundled compiler-rt. Building our targets unconditionally would
 # create unused archives on those platforms — and linking them via global-libs
 # would risk duplicate-runtime conflicts.
-#
-# Windows needs it for the same reason Linux does: cmake/windows/default_libs.cmake
-# links with -nodefaultlibs, which drops the -lgcc/-lgcc_s that clang's mingw driver
-# would otherwise add, so the builtins have to come from here. Building them
-# ourselves also keeps the cross-build from depending on a compiler-rt for the
-# mingw target being installed next to the host clang, which it usually is not.
-if (NOT (OS_LINUX OR OS_FREEBSD OR OS_WINDOWS))
+if (NOT (OS_LINUX OR OS_FREEBSD))
     return()
 endif()
 
@@ -65,7 +59,6 @@ endif()
 #   * -march= / -mcpu= / -mtune= (target microarchitecture from cmake/cpu_features.cmake)
 #   * -mpclmul / -maltivec (explicit ISA features added by cmake/cpu_features.cmake)
 #   * -mbranch-protection= (return address signing, so the RTL is protected like the rest of the binary)
-#   * -fdebug-compilation-dir= / -ffile-prefix-map= (ENABLE_BUILD_PATH_MAPPING: the objects do not depend on the checkout)
 # The --target= flag is applied automatically by cmake from CMAKE_<LANG>_COMPILER_TARGET.
 #
 # Keeping the -march/-m* ISA bits aligns the RTL with the rest of the build:
@@ -79,7 +72,7 @@ endif()
 # state in the caller (e.g. -fsanitize-memory-track-origins=1 for MSan
 # drops the hot __msan_chain_origin calls; see cmake/sanitize.cmake),
 # or LTO so the inserter can see across the call boundary.
-set(_compiler_rt_keep_re "(--gcc-toolchain=[^ ]+|--no-default-config|-isystem +[^ ]+|-nostdlibinc|-march=[^ ]+|-mcpu=[^ ]+|-mtune=[^ ]+|-mpclmul|-maltivec|-mbranch-protection=[^ ]+|-fdebug-compilation-dir=[^ ]+|-ffile-prefix-map=[^ ]+)")
+set(_compiler_rt_keep_re "(--gcc-toolchain=[^ ]+|--no-default-config|-isystem +[^ ]+|-nostdlibinc|-march=[^ ]+|-mcpu=[^ ]+|-mtune=[^ ]+|-mpclmul|-maltivec|-mbranch-protection=[^ ]+)")
 foreach (lang C CXX ASM)
     string(REGEX MATCHALL "${_compiler_rt_keep_re}" _kept "${CMAKE_${lang}_FLAGS}")
     string(JOIN " " CMAKE_${lang}_FLAGS ${_kept})
@@ -128,13 +121,6 @@ if (ARCH_AMD64)
         x86_64/floatdixf.c
         x86_64/floatundixf.S
     )
-    if (OS_WINDOWS)
-        # `___chkstk_ms`, the stack-probe helper for frames larger than a page. GCC emits calls
-        # to it and normally supplies it from libgcc, so mingw-w64's own CRT objects reference
-        # it; with -nodefaultlibs we provide it from compiler-rt instead. Matches what upstream
-        # compiler-rt does for WIN32 (see llvm-project/compiler-rt/lib/builtins/CMakeLists.txt).
-        list (APPEND BUILTINS_ARCH_SOURCES x86_64/chkstk.S)
-    endif ()
 elseif (ARCH_AARCH64)
     set(BUILTINS_ARCH_SOURCES
         ${BUILTINS_GENERIC_SOURCES}
@@ -288,7 +274,7 @@ target_link_libraries(global-libs INTERFACE clang_rt_builtins)
 
 # $CACHE{}: contrib/CMakeLists.txt shadows WITH_COVERAGE to OFF in this scope,
 # so read the cache-level option instead.
-if (NOT (SANITIZE OR ENABLE_XRAY OR ENABLE_CFI_DIAGNOSTICS OR $CACHE{WITH_COVERAGE} OR ENABLE_CLICKHOUSE_PGO_GENERATE))
+if (NOT (SANITIZE OR ENABLE_XRAY OR $CACHE{WITH_COVERAGE}))
     return()
 endif()
 
@@ -524,9 +510,6 @@ if (SANITIZE STREQUAL "memory")
         #                    functions that MSan needs to intercept)
         -fPIE
         -ffreestanding
-        # -ffreestanding also turns off clang's default asynchronous unwind tables, which an unwind
-        # started from a signal handler needs (musl-cmake pairs the two flags the same way).
-        -fasynchronous-unwind-tables
     )
     target_compile_definitions(clang_rt_msan PRIVATE ${SANITIZER_COMMON_DEFS})
     set_target_properties(clang_rt_msan PROPERTIES
@@ -537,7 +520,7 @@ if (SANITIZE STREQUAL "memory")
     add_library(clang_rt_msan_cxx STATIC "${MSAN_DIR}/${MSAN_CXX_SOURCES}")
     target_include_directories(clang_rt_msan_cxx PRIVATE ${SANITIZER_INCLUDE_DIRS})
     target_compile_options(clang_rt_msan_cxx PRIVATE
-        ${SANITIZER_COMMON_FLAGS} -fPIE -ffreestanding -fasynchronous-unwind-tables
+        ${SANITIZER_COMMON_FLAGS} -fPIE -ffreestanding
     )
     set_target_properties(clang_rt_msan_cxx PROPERTIES
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
@@ -622,7 +605,7 @@ endif()
 # 6. UBSan (standalone)
 # ============================================================
 #
-if (SANITIZE STREQUAL "undefined" OR ENABLE_CFI_DIAGNOSTICS)
+if (SANITIZE STREQUAL "undefined")
     # UBSan standalone archive: ubsan + ubsan_standalone + preinit +
     # sanitizer_common + interception. Bundle list matches the OBJECT_LIBS for
     # clang_rt.ubsan_standalone (STATIC) in
@@ -741,19 +724,14 @@ endif()
 
 #
 # ============================================================
-# 8. Profile (coverage and PGO instrumentation runtime)
+# 8. Profile (coverage instrumentation runtime)
 # ============================================================
 #
 # Source list mirrors PROFILE_SOURCES in
 # contrib/llvm-project/compiler-rt/lib/profile/CMakeLists.txt (the
 # non-baremetal, non-Windows branch). The COMPILER_RT_HAS_* defines replace
 # upstream's configure-time probes - all four hold on Linux.
-#
-# The instrumented build for PGO (ENABLE_CLICKHOUSE_PGO_GENERATE) uses the same
-# runtime. It puts -fprofile-generate into the flags of every target, and the
-# runtime must not be instrumented itself (upstream does the same for an
-# instrumented build of LLVM), hence -fno-profile-generate.
-if ($CACHE{WITH_COVERAGE} OR ENABLE_CLICKHOUSE_PGO_GENERATE)
+if ($CACHE{WITH_COVERAGE})
     add_compiler_rt_runtime(profile
         SOURCE_DIR "${COMPILER_RT_DIR}/lib/profile"
         SOURCES
@@ -776,23 +754,11 @@ if ($CACHE{WITH_COVERAGE} OR ENABLE_CLICKHOUSE_PGO_GENERATE)
             InstrProfilingRuntime.cpp
             InstrProfilingUtil.c
             InstrProfilingValue.c
-        CFLAGS
-            -fno-profile-generate
         DEFS
             COMPILER_RT_HAS_ATOMICS=1
             COMPILER_RT_HAS_FCNTL_LCK=1
             COMPILER_RT_HAS_FLOCK=1
             COMPILER_RT_HAS_UNAME=1
-    )
-
-    # `LLVM_PROFILE_FILE`: where the profile is written. Every coverage job in CI and the collection of
-    # the profiles for PGO set it, and without it all processes write to `default.profraw` (`default_%m.profraw`
-    # for PGO) in their current directory. Also `LLVM_PROFILE_VERBOSE`,
-    # `LLVM_VP_*`, `GCOV_PREFIX` and `TMPDIR` for the `%t` pattern.
-    clickhouse_allow_getenv(
-        "${COMPILER_RT_DIR}/lib/profile/InstrProfilingFile.c"
-        "${COMPILER_RT_DIR}/lib/profile/InstrProfilingUtil.c"
-        "${COMPILER_RT_DIR}/lib/profile/InstrProfilingValue.c"
     )
 endif()
 
@@ -871,11 +837,7 @@ if (USE_MUSL AND _interceptor_runtime)
             sed -e 's/.*/& __real_&/' names.txt > ${_musl_renames};\
             { echo '.section .rodata.musl_real_refs,\"a\"'; sed -e 's/.*/.quad __real_&/' names.txt; echo '.quad __real_sincos'; } > musl_real_refs.s;\
             ${CMAKE_C_COMPILER} --target=${CMAKE_C_COMPILER_TARGET} -c musl_real_refs.s -o ${_musl_real_refs}"
-        # llvm-objcopy writes the members of a thin archive back to the files they point to, so it renames a regular copy.
-        COMMAND ${CMAKE_COMMAND} -E rm -f musl_regular.a
-        COMMAND ${CMAKE_AR} qcL musl_regular.a $<TARGET_FILE:musl>
-        COMMAND ${CMAKE_OBJCOPY} --redefine-syms=${_musl_renames} musl_regular.a ${_musl_intercepted}
-        COMMAND ${CMAKE_COMMAND} -E rm -f musl_regular.a
+        COMMAND ${CMAKE_OBJCOPY} --redefine-syms=${_musl_renames} $<TARGET_FILE:musl> ${_musl_intercepted}
         DEPENDS musl ${_interceptor_runtime}
         WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
         COMMENT "Renaming intercepted libc functions to __real_* in the musl archive"

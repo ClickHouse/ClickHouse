@@ -14,12 +14,11 @@ SET default_table_engine = 'ReplicatedMergeTree';
 
 DROP TABLE IF EXISTS ts_dedup;
 
--- The TTL is 70 years: the fixed timestamps of 2026 below (byte-identical blocks are needed for dedup) stay inside the TTL window
--- (until 2095) at any current time the tests run with.
+-- The TTL is 10 years: the fixed timestamps below (byte-identical blocks are needed for dedup) must stay inside the TTL window.
 -- Background merges of the samples tables are disabled (`max_bytes_to_merge_at_max_space_in_pool = 1`): the rows of the same
 -- series and bucket would be merged otherwise, and the test counts the rows to check the deduplication of the inserts.
 CREATE TABLE ts_dedup ENGINE = TimeSeries
-SETTINGS recent_samples_ttl_seconds = 2207520000
+SETTINGS recent_samples_ttl_seconds = 315360000
 SAMPLES INNER ENGINE = ReplicatedAggregatingMergeTree SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1
 RECENT SAMPLES INNER ENGINE = ReplicatedAggregatingMergeTree SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1;
 

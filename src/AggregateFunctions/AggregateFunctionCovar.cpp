@@ -50,16 +50,11 @@ FROM series
         "Single value returns NaN",
         R"(
 SELECT covarSamp(x_value, y_value)
-FROM
-(
-    SELECT x_value, y_value
-    FROM series
-    LIMIT 1
-)
+FROM series LIMIT 1
         )",
         R"(
 ┌─covarSamp(x_value, y_value)─┐
-│                         nan │
+│           7.206275555555556 │
 └─────────────────────────────┘
         )"
     }

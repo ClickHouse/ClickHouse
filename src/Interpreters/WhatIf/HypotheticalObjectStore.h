@@ -38,13 +38,10 @@ struct HypotheticalBinding
 
     std::map<String, Column> columns;
     std::vector<std::pair<ASTPtr, Names>> expansions;
-    /// the storage columns of `expansions` as bound
-    NameSet expanded_columns;
     String settings;
 
-    static HypotheticalBinding of(const IndexDescription & index, const StorageInMemoryMetadata & metadata, const ContextPtr & context);
-    static HypotheticalBinding
-    of(const ProjectionDescription & projection, const StorageInMemoryMetadata & metadata, const ContextPtr & context);
+    static HypotheticalBinding of(const IndexDescription & index, const StorageInMemoryMetadata & metadata);
+    static HypotheticalBinding of(const ProjectionDescription & projection, const StorageInMemoryMetadata & metadata);
 
     /// empty when nothing changed, otherwise what changed; a change needs SELECT on the columns it names
     [[nodiscard]] String changeIn(const StorageInMemoryMetadata & metadata, const ContextPtr & context, const StorageID & table_id) const;
@@ -86,12 +83,9 @@ public:
     std::vector<ProjectionEntry> getAllProjections() const;
 
 private:
-    /// erases the entries whose table the catalog no longer has, such as a dropped or detached table; under `mutex`
-    void forgetObjectsOfGoneTables() const;
-
     mutable std::mutex mutex;
-    mutable std::vector<Entry> entries;
-    mutable std::vector<ProjectionEntry> projection_entries;
+    std::vector<Entry> entries;
+    std::vector<ProjectionEntry> projection_entries;
 };
 
 }

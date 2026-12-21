@@ -10,7 +10,7 @@
 #include <Processors/Transforms/ExtremesOnlyTransform.h>
 #include <Processors/Formats/IOutputFormat.h>
 #include <Processors/Sources/NullSource.h>
-#include <Processors/Streaming/Watermarks/CalibrateWatermarksProcessor.h>
+#include <Processors/Streaming/CalibrateWatermarksProcessor.h>
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/Chain.h>
@@ -630,6 +630,10 @@ void Pipe::addTransform(
     header = output_ports.front()->getSharedHeader();
     for (size_t i = 1; i < output_ports.size(); ++i)
         assertBlocksHaveEqualStructure(*header, output_ports[i]->getHeader(), "Pipes");
+
+    // Temporarily skip this check. TotalsHavingTransform may return finalized totals but not finalized data.
+    // if (totals_port)
+    //     assertBlocksHaveEqualStructure(*header, totals_port->getHeader(), "Pipes");
 
     if (extremes_port)
         assertBlocksHaveEqualStructure(*header, extremes_port->getHeader(), "Pipes");

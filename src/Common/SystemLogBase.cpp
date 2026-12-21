@@ -36,13 +36,11 @@
 #include <Interpreters/PredicateStatisticsLog.h>
 #include <Common/BlobStorageLogWriter.h>
 
-#include <Common/DimensionalMetrics.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/SelfContained.h>
 #include <Common/SystemLogBase.h>
 #include <Common/ThreadPool.h>
-#include <Common/assert_cast.h>
 #include <Core/Field.h>
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/StorageID.h>
@@ -50,13 +48,6 @@
 
 #include <Common/logger_useful.h>
 
-
-namespace DimensionalMetrics
-{
-    extern MetricFamily & SystemLogFlushes;
-    extern MetricFamily & SystemLogFlushedRows;
-    extern MetricFamily & SystemLogDroppedRows;
-}
 
 namespace DB
 {
@@ -92,64 +83,17 @@ namespace ErrorCodes
 
 ISystemLog::~ISystemLog() = default;
 
-namespace SystemLogMetrics
-{
 
-void createQueueCounters(const String & database, const String & table)
-{
-    DimensionalMetrics::add(DimensionalMetrics::SystemLogDroppedRows, {database, table, "queue_full"}, 0);
-}
-
-void createFlushCounters(const String & database, const String & table)
-{
-    DimensionalMetrics::add(DimensionalMetrics::SystemLogFlushes, {database, table, "success"}, 0);
-    DimensionalMetrics::add(DimensionalMetrics::SystemLogFlushes, {database, table, "failure"}, 0);
-    DimensionalMetrics::add(DimensionalMetrics::SystemLogFlushedRows, {database, table}, 0);
-    DimensionalMetrics::add(DimensionalMetrics::SystemLogDroppedRows, {database, table, "flush_failed"}, 0);
-}
-
-void onFlushSuccess(const String & database, const String & table, size_t rows)
-{
-    DimensionalMetrics::add(DimensionalMetrics::SystemLogFlushes, {database, table, "success"});
-    DimensionalMetrics::add(DimensionalMetrics::SystemLogFlushedRows, {database, table}, static_cast<DimensionalMetrics::Value>(rows));
-}
-
-void onFlushFailure(const String & database, const String & table, size_t rows)
-{
-    DimensionalMetrics::add(DimensionalMetrics::SystemLogFlushes, {database, table, "failure"});
-    DimensionalMetrics::add(
-        DimensionalMetrics::SystemLogDroppedRows, {database, table, "flush_failed"}, static_cast<DimensionalMetrics::Value>(rows));
-}
-
-void onQueueFull(const String & database, const String & table, size_t rows)
-{
-    DimensionalMetrics::add(
-        DimensionalMetrics::SystemLogDroppedRows, {database, table, "queue_full"}, static_cast<DimensionalMetrics::Value>(rows));
-}
-
-}
-
-
-SystemLogQueueBase::SystemLogQueueBase(const SystemLogQueueSettings & settings_)
+template <typename LogElement>
+SystemLogQueue<LogElement>::SystemLogQueue(const SystemLogQueueSettings & settings_)
     : log(getLogger("SystemLogQueue (" + settings_.database + "." +settings_.table + ")"))
     , settings(settings_)
 
 {
+    queue.reserve(settings.reserved_size_rows);
+
     if (settings.turn_off_logger)
         log->setLevel(0);
-
-    SystemLogMetrics::createQueueCounters(settings.database, settings.table);
-}
-
-SystemLogQueueBase::~SystemLogQueueBase() = default;
-
-SystemLogQueueBase::Batch::~Batch() = default;
-
-template <typename LogElement>
-SystemLogQueue<LogElement>::SystemLogQueue(const SystemLogQueueSettings & settings_)
-    : SystemLogQueueBase(settings_)
-{
-    queue.reserve(settings.reserved_size_rows);
 }
 
 static thread_local bool recursive_push_call = false;
@@ -164,7 +108,7 @@ void SystemLogQueue<LogElement>::push(LogElement && element)
     recursive_push_call = true;
     SCOPE_EXIT({ recursive_push_call = false; });
 
-    /// The element is built and this method is called from SystemLogQueue::add() while a
+    /// The element is built and this method is called from SystemLogBase::add() while a
     /// MemoryTrackerBlockerInThread / MemoryTrackerUntrackedAllocationsBlockerInThread are held, so the
     /// element and the queue growth below are already excluded from the query/user memory accounting.
 
@@ -205,17 +149,12 @@ void SystemLogQueue<LogElement>::push(LogElement && element)
     }
 
     if (buffer_size_rows_flush_threshold_exceeded)
-        logFlushThresholdReached();
+        LOG_INFO(log, "Queue is half full for system log '{}'. buffer_size_rows_flush_threshold {}",
+                 demangle(typeid(*this).name()), settings.buffer_size_rows_flush_threshold);
 }
 
-/// `typeid(*this)` is the type of the queue of a particular system log, such as `DB::SystemLogQueue<DB::QueryLogElement>`.
-void SystemLogQueueBase::logFlushThresholdReached()
-{
-    LOG_INFO(log, "Queue is half full for system log '{}'. buffer_size_rows_flush_threshold {}",
-             demangle(typeid(*this).name()), settings.buffer_size_rows_flush_threshold);
-}
-
-void SystemLogQueueBase::handleCrash()
+template <typename LogElement>
+void SystemLogQueue<LogElement>::handleCrash()
 {
     if (settings.notify_flush_on_crash)
     {
@@ -223,7 +162,8 @@ void SystemLogQueueBase::handleCrash()
     }
 }
 
-void SystemLogQueueBase::notifyFlushUnlocked(Index expected_flushed_index, bool should_prepare_tables_anyway)
+template <typename LogElement>
+void SystemLogQueue<LogElement>::notifyFlushUnlocked(Index expected_flushed_index, bool should_prepare_tables_anyway)
 {
     if (should_prepare_tables_anyway)
         requested_prepare_tables = std::max(requested_prepare_tables, expected_flushed_index);
@@ -233,13 +173,15 @@ void SystemLogQueueBase::notifyFlushUnlocked(Index expected_flushed_index, bool 
     flush_event.notify_all();
 }
 
-void SystemLogQueueBase::notifyFlush(Index expected_flushed_index, bool should_prepare_tables_anyway)
+template <typename LogElement>
+void SystemLogQueue<LogElement>::notifyFlush(SystemLogQueue<LogElement>::Index expected_flushed_index, bool should_prepare_tables_anyway)
 {
     std::lock_guard lock(mutex);
     notifyFlushUnlocked(expected_flushed_index, should_prepare_tables_anyway);
 }
 
-void SystemLogQueueBase::waitFlush(Index expected_flushed_index, bool should_prepare_tables_anyway)
+template <typename LogElement>
+void SystemLogQueue<LogElement>::waitFlush(SystemLogQueue<LogElement>::Index expected_flushed_index, bool should_prepare_tables_anyway)
 {
     LOG_DEBUG(log, "Requested flush up to offset {}", expected_flushed_index);
 
@@ -279,13 +221,15 @@ void SystemLogQueueBase::waitFlush(Index expected_flushed_index, bool should_pre
     }
 }
 
-SystemLogQueueBase::Index SystemLogQueueBase::getLastLogIndex()
+template <typename LogElement>
+SystemLogQueue<LogElement>::Index SystemLogQueue<LogElement>::getLastLogIndex()
 {
     std::lock_guard lock(mutex);
-    return queue_front_index + sizeUnlocked();
+    return queue_front_index + queue.size();
 }
 
-void SystemLogQueueBase::confirm(Index last_flashed_index)
+template <typename LogElement>
+void SystemLogQueue<LogElement>::confirm(SystemLogQueue<LogElement>::Index last_flashed_index)
 {
     std::lock_guard lock(mutex);
     prepared_tables = std::max(prepared_tables, last_flashed_index);
@@ -293,12 +237,12 @@ void SystemLogQueueBase::confirm(Index last_flashed_index)
     confirm_event.notify_all();
 }
 
-SystemLogQueueBase::PopResult SystemLogQueueBase::pop()
+template <typename LogElement>
+typename SystemLogQueue<LogElement>::PopResult SystemLogQueue<LogElement>::pop()
 {
     [[maybe_unused]] MemoryTrackerUntrackedAllocationsBlockerInThread blocker;
 
     PopResult result;
-    size_t queue_size = 0;
     size_t prev_ignored_logs = 0;
 
     {
@@ -314,45 +258,39 @@ SystemLogQueueBase::PopResult SystemLogQueueBase::pop()
 
         /// Allocate the next batch's buffer outside the lock so a large reallocation
         /// does not block producers, then hand it over with a cheap swap below.
-        if (sizeUnlocked() != 0)
+        if (!queue.empty())
         {
-            const auto next_capacity = std::max(settings.reserved_size_rows, sizeUnlocked());
+            const auto next_capacity = std::max(settings.reserved_size_rows, queue.size());
             lock.unlock();
-            result.logs = createBatch(next_capacity);
+            result.logs.reserve(next_capacity);
             lock.lock();
 
             if (is_shutdown)
                 return PopResult{.is_shutdown = true};
         }
 
-        /// Only this thread takes elements out of the queue, so a queue that was not empty before
-        /// the allocation of the batch is not empty now, and the batch is there for it.
-        queue_size = sizeUnlocked();
+        const auto queue_size = queue.size();
         queue_front_index += queue_size;
         prev_ignored_logs = ignored_logs;
         ignored_logs = 0;
 
         result.last_log_index = queue_front_index;
-        if (queue_size != 0)
-            moveToBatchUnlocked(*result.logs);
+        if (!queue.empty())
+            result.logs.swap(queue);
         result.create_table_force = requested_prepare_tables > prepared_tables;
     }
 
     if (prev_ignored_logs)
-    {
         LOG_ERROR(log, "Queue had been full at {}, accepted {} logs, ignored {} logs.",
-                    result.last_log_index - queue_size,
-                    queue_size,
+                    result.last_log_index - result.logs.size(),
+                    result.logs.size(),
                     prev_ignored_logs);
-
-        /// The whole batch is added here and not one row at a time in `push`, which is a hot path.
-        SystemLogMetrics::onQueueFull(settings.database, settings.table, prev_ignored_logs);
-    }
 
     return result;
 }
 
-void SystemLogQueueBase::shutdown()
+template <typename LogElement>
+void SystemLogQueue<LogElement>::shutdown()
 {
     std::unique_lock lock(mutex);
     is_shutdown = true;
@@ -360,7 +298,8 @@ void SystemLogQueueBase::shutdown()
     flush_event.notify_all();
 }
 
-void SystemLogQueueBase::restart()
+template <typename LogElement>
+void SystemLogQueue<LogElement>::restart()
 {
     std::unique_lock lock(mutex);
 
@@ -378,7 +317,7 @@ void SystemLogQueueBase::restart()
     /// front index would make its first SYSTEM FLUSH LOGS report success without creating
     /// anything. Hand back a queue in exactly its constructed state. Nothing is lost: while the
     /// latch was set every push was dropped anyway.
-    clearUnlocked();
+    queue.clear();
     queue_front_index = 0;
     requested_flush_index = std::numeric_limits<Index>::min();
     flushed_index = 0;
@@ -388,84 +327,47 @@ void SystemLogQueueBase::restart()
     is_shutdown = false;
 }
 
-namespace
-{
-
 template <typename LogElement>
-class SystemLogBatch final : public SystemLogQueueBase::Batch
+SystemLogBase<LogElement>::SystemLogBase(
+    const SystemLogQueueSettings & settings_,
+    std::shared_ptr<SystemLogQueue<LogElement>> queue_)
+    : queue(queue_ ? queue_ : std::make_shared<SystemLogQueue<LogElement>>(settings_))
 {
-public:
-    std::vector<LogElement> logs;
-
-    [[nodiscard]] size_t size() const override { return logs.size(); }
-
-    void appendToBlock(MutableColumns & columns) const override
-    {
-        for (const auto & elem : logs)
-            elem.appendToBlock(columns);
-    }
-};
-
 }
 
 template <typename LogElement>
-size_t SystemLogQueue<LogElement>::sizeUnlocked() const
-{
-    return queue.size();
-}
-
-template <typename LogElement>
-void SystemLogQueue<LogElement>::clearUnlocked()
-{
-    queue.clear();
-}
-
-template <typename LogElement>
-std::unique_ptr<SystemLogQueueBase::Batch> SystemLogQueue<LogElement>::createBatch(size_t capacity) const
-{
-    auto batch = std::make_unique<SystemLogBatch<LogElement>>();
-    batch->logs.reserve(capacity);
-    return batch;
-}
-
-template <typename LogElement>
-void SystemLogQueue<LogElement>::moveToBatchUnlocked(Batch & batch)
-{
-    assert_cast<SystemLogBatch<LogElement> &>(batch).logs.swap(queue);
-}
-
-SystemLogBase::SystemLogBase(std::shared_ptr<SystemLogQueueBase> queue_)
-    : queue(std::move(queue_))
-{
-}
-
-SystemLogBase::Index SystemLogBase::getLastLogIndex()
+SystemLogBase<LogElement>::Index SystemLogBase<LogElement>::getLastLogIndex()
 {
     return queue->getLastLogIndex();
 }
 
-void SystemLogBase::notifyFlush(Index expected_flushed_index, bool should_prepare_tables_anyway)
+template <typename LogElement>
+void SystemLogBase<LogElement>::notifyFlush(Index expected_flushed_index, bool should_prepare_tables_anyway)
 {
     queue->notifyFlush(expected_flushed_index, should_prepare_tables_anyway);
 }
 
-void SystemLogBase::flush(Index expected_flushed_index, bool should_prepare_tables_anyway)
+template <typename LogElement>
+void SystemLogBase<LogElement>::flush(Index expected_flushed_index, bool should_prepare_tables_anyway)
 {
     queue->waitFlush(expected_flushed_index, should_prepare_tables_anyway);
 }
 
-void SystemLogBase::handleCrash()
+template <typename LogElement>
+void SystemLogBase<LogElement>::handleCrash()
 {
     queue->handleCrash();
 }
 
-void SystemLogBase::startup()
+template <typename LogElement>
+void SystemLogBase<LogElement>::startup()
 {
     std::lock_guard lock(thread_mutex);
     saving_thread = std::make_unique<ThreadFromGlobalPool>([this] { savingThreadFunction(); });
 }
 
-void SystemLogBase::stopFlushThread()
+template <typename LogElement>
+void SystemLogBase<LogElement>::stopFlushThread()
 {
     {
         std::lock_guard lock(thread_mutex);
@@ -483,9 +385,16 @@ void SystemLogBase::stopFlushThread()
     saving_thread->join();
 }
 
-#define INSTANTIATE_SYSTEM_LOG_QUEUE(ELEMENT) \
+#define INSTANTIATE_SYSTEM_LOG_BASE(ELEMENT) \
     ASSERT_SELF_CONTAINED_LOG_ELEMENT(ELEMENT); \
-    template class SystemLogQueue<ELEMENT>;
+    template class SystemLogBase<ELEMENT>;
+SYSTEM_LOG_ELEMENTS(INSTANTIATE_SYSTEM_LOG_BASE)
+#if CLICKHOUSE_CLOUD
+    SYSTEM_LOG_ELEMENTS_CLOUD(INSTANTIATE_SYSTEM_LOG_BASE)
+#endif
+SYSTEM_PERIODIC_LOG_ELEMENTS(INSTANTIATE_SYSTEM_LOG_BASE)
+
+#define INSTANTIATE_SYSTEM_LOG_QUEUE(ELEMENT) template class SystemLogQueue<ELEMENT>;
 SYSTEM_LOG_ELEMENTS(INSTANTIATE_SYSTEM_LOG_QUEUE)
 #if CLICKHOUSE_CLOUD
 SYSTEM_LOG_ELEMENTS_CLOUD(INSTANTIATE_SYSTEM_LOG_QUEUE)

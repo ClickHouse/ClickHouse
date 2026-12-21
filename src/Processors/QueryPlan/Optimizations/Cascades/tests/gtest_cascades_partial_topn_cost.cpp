@@ -27,7 +27,7 @@ SharedHeader makeHeader()
 {
     ColumnWithTypeAndName column;
     column.name = "x";
-    column.type = DB::make_intrusive<DataTypeUInt64>();
+    column.type = std::make_shared<DataTypeUInt64>();
     column.column = column.type->createColumn();
     return std::make_shared<const Block>(Block{{column}});
 }
@@ -101,11 +101,10 @@ TEST(CascadesPartialTopNCost, GatherPricedOnPhysicalRowsOfSelectedChild)
     EXPECT_DOUBLE_EQ(gather_cost.cost.network, physical_rows * bytes_per_row);
     /// The limit above stops the receiver after the trimmed L rows, so the funnel and the
     /// receive merge are priced on L; the sender merge sees its node's share of the
-    /// shipped rows. The fixed cost has the start of one task for each sender node.
+    /// shipped rows.
     const auto & config = memo.getContext().cost_config;
     EXPECT_DOUBLE_EQ(gather_cost.cost.sequential,
         config.exchange_fixed_overhead
-        + config.task_start_overhead * node_count
         + config.funnel_sequential_cost_per_row * limit
         + config.merge_sequential_cost_per_row * limit
         + config.merge_sequential_cost_per_row * physical_rows / node_count);

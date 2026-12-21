@@ -107,6 +107,7 @@ RUN apt-get update \
         gperf \
         moreutils \
         less \
+        nasm \
         pigz \
         rename \
         tzdata \

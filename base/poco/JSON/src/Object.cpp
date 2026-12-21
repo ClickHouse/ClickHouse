@@ -13,6 +13,7 @@
 
 
 #include "Poco/JSON/Object.h"
+#include <iostream>
 
 
 using Poco::Dynamic::Var;
@@ -173,7 +174,7 @@ Object::NameList Object::getNames() const
 }
 
 
-void Object::stringify(std::string& out, unsigned int indent, int step) const
+void Object::stringify(std::ostream& out, unsigned int indent, int step) const
 {
 	if (step < 0) step = indent;
 
