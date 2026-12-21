@@ -100,6 +100,7 @@ public:
     static constexpr bool preserve_nested_low_cardinality = Adapter::preserve_low_cardinality && !std::is_same_v<Impl, FunctionArrayMap>;
 
     [[nodiscard]] bool isVariadic() const override { return impl.isVariadic(); }
+    [[nodiscard]] bool isBooleanValued() const override { return impl.isBooleanValued(); }
     [[nodiscard]] size_t getNumberOfArguments() const override { return impl.getNumberOfArguments(); }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return impl.useDefaultImplementationForNulls(); }
     [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override
@@ -213,13 +214,26 @@ public:
                     "Expected Array(Tuple(key, value)) type, got {}", nested_type->getName());
 
             /// Recreate nested type with explicitly named tuple.
-            return Adapter::wrapType(std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{type_tuple->getElement(0), type_tuple->getElement(1)}, Names{"keys", "values"})));
+            return Adapter::wrapType(make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{type_tuple->getElement(0), type_tuple->getElement(1)}, Names{"keys", "values"})));
         }
         else
             return Adapter::wrapType(nested_type);
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    {
+        return executeImplCommon(arguments, result_type, input_rows_count, /*dry_run=*/ false);
+    }
+
+    /// `impl` can be a higher-order function that evaluates a user lambda, and a lambda body may
+    /// reference a set that the plan has not built yet, so a dry run must reach `impl` as a dry run.
+    [[nodiscard]] ColumnPtr executeImplDryRun(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    {
+        return executeImplCommon(arguments, result_type, input_rows_count, /*dry_run=*/ true);
+    }
+
+private:
+    [[nodiscard]] ColumnPtr executeImplCommon(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, bool dry_run) const
     {
         auto nested_arguments = arguments;
         extractNestedTypesAndColumns(nested_arguments);
@@ -240,15 +254,22 @@ public:
                 argument.type = recursiveRemoveLowCardinality(argument.type);
             }
 
-            auto nested_result = impl.executeImpl(nested_arguments, nested_result_type_no_lc, input_rows_count);
+            auto nested_result = dry_run
+                ? impl.executeImplDryRun(nested_arguments, nested_result_type_no_lc, input_rows_count)
+                : impl.executeImpl(nested_arguments, nested_result_type_no_lc, input_rows_count);
             nested_result = recursiveLowCardinalityTypeConversion(nested_result, nested_result_type_no_lc, nested_result_type);
             return Adapter::wrapColumn(std::move(nested_result));
         }
         else
-            return Adapter::wrapColumn(impl.executeImpl(nested_arguments, Adapter::extractResultType(result_type), input_rows_count));
+        {
+            const auto nested_result_type = Adapter::extractResultType(result_type);
+            auto nested_result = dry_run
+                ? impl.executeImplDryRun(nested_arguments, nested_result_type, input_rows_count)
+                : impl.executeImpl(nested_arguments, nested_result_type, input_rows_count);
+            return Adapter::wrapColumn(std::move(nested_result));
+        }
     }
 
-private:
     /// Adapters that synthesize a lambda-like ColumnFunction take the lazy replication flag
     /// to defer the physical replication of the captured column: the capture stays lazy
     /// (ColumnReplicated) until the lambda is executed.
@@ -341,7 +362,7 @@ struct MapToNestedAdapter : public MapAdapterBase<MapToNestedAdapter<Name, retur
     static DataTypePtr wrapType(DataTypePtr type)
     {
         if constexpr (returns_map)
-            return std::make_shared<DataTypeMap>(std::move(type));
+            return make_intrusive<DataTypeMap>(std::move(type));
         return type;
     }
 
@@ -366,8 +387,8 @@ struct MapEntriesAdapter : public MapAdapterBase<MapEntriesAdapter<Name>, Name>
 
     static DataTypePtr extractNestedType(const DataTypeMap & type_map)
     {
-        return std::make_shared<DataTypeArray>(
-            std::make_shared<DataTypeTuple>(type_map.getKeyValueTypes(), Names{"key", "value"}));
+        return make_intrusive<DataTypeArray>(
+            make_intrusive<DataTypeTuple>(type_map.getKeyValueTypes(), Names{"key", "value"}));
     }
 
     static ColumnPtr extractNestedColumn(const ColumnMap & column_map)
@@ -421,7 +442,7 @@ struct MapToSubcolumnAdapter
     {
         const auto & array_type = assert_cast<const DataTypeArray &>(*type_map.getNestedType());
         const auto & tuple_type = assert_cast<const DataTypeTuple &>(*array_type.getNestedType());
-        return std::make_shared<DataTypeArray>(tuple_type.getElement(position));
+        return make_intrusive<DataTypeArray>(tuple_type.getElement(position));
     }
 
     static ColumnPtr extractNestedColumn(const ColumnMap & column_map)
@@ -447,6 +468,8 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const override { return 3; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    /// The value of the map is not used, so it can be of any type, including `Nothing`, and the result is still `UInt8`.
+    [[nodiscard]] bool useDefaultImplementationForNothing() const override { return false; }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
@@ -475,6 +498,8 @@ FunctionMapValueLike() : impl(/*context*/ nullptr) {} /// nullptr because gettin
     [[nodiscard]] size_t getNumberOfArguments() const override { return 3; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    /// The key of the map is not used, so it can be of any type, including `Nothing`, and the result is still `UInt8`.
+    [[nodiscard]] bool useDefaultImplementationForNothing() const override { return false; }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
@@ -549,9 +574,9 @@ struct MapLikeAdapter
             result_type = FunctionMapValueLike().getReturnTypeImpl(lambda_argument_types);
 
         DataTypes argument_types{key_type, value_type};
-        auto function_type = std::make_shared<DataTypeFunction>(argument_types, result_type);
+        auto function_type = make_intrusive<DataTypeFunction>(argument_types, result_type);
 
-        types = {function_type, std::make_shared<DataTypeMap>(key_type, value_type)};
+        types = {function_type, make_intrusive<DataTypeMap>(key_type, value_type)};
         MapToNestedAdapter<Name, returns_map>::extractNestedTypes(types);
     }
 
@@ -576,7 +601,7 @@ struct MapLikeAdapter
         auto result_type = function->getReturnTypeImpl(lambda_argument_types);
 
         DataTypes argument_types{map_type.getKeyType(), map_type.getValueType()};
-        auto function_type = std::make_shared<DataTypeFunction>(argument_types, result_type);
+        auto function_type = make_intrusive<DataTypeFunction>(argument_types, result_type);
 
         if (pattern_arg.column)
         {

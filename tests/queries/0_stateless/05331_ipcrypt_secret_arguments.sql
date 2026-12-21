@@ -1,5 +1,5 @@
 -- Tags: no-fasttest
--- Tag no-fasttest: `ipcrypt2` is not built in the fast test
+-- Tag no-fasttest: Depends on OpenSSL
 
 -- The key argument of the `ipcrypt*` functions must be hidden in `system.query_log`.
 

@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import re
 import shlex
@@ -9,6 +10,8 @@ import traceback
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
+from ci.jobs.ci_utils import SANITIZERS
+from ci.jobs.scripts import log_export
 from ci.jobs.scripts.bugfix_validation import (
     bugfix_build_types,
     download_master_builds,
@@ -20,7 +23,6 @@ from ci.jobs.scripts.integration_coverage_export import IntegrationCoverageExpor
 from ci.jobs.scripts.integration_tests_configs import (
     IMAGES_ENV,
     LLVM_COVERAGE_SKIP_PREFIXES,
-    PER_TEST_COVERAGE_KEEP_PREFIXES,
     PER_TEST_COVERAGE_SKIP_PREFIXES,
     force_exclusive_modules_sequential,
     get_optimal_test_batch,
@@ -43,7 +45,7 @@ MAX_FAILS_BEFORE_DROP = 5
 # The merge-queue targeted check stops after this many failed tests (fail fast).
 MERGE_QUEUE_MAX_FAILURES = 3
 # The selection sources that are run whatever the coverage ranking (see `protect_selection`).
-MANDATORY_SELECTION_SOURCES = {"changed", "previously_failed", "merge_queue_drift"}
+MANDATORY_SELECTION_SOURCES = {"changed", "previously_failed"}
 # Flaky-check best-effort scope cap: the maximum number of changed test modules a single
 # flaky-check run will execute. A PR can mechanically touch a large number of integration
 # test modules (e.g. a repo-wide lint/format change), and running every one of them
@@ -53,6 +55,9 @@ MANDATORY_SELECTION_SOURCES = {"changed", "previously_failed", "merge_queue_drif
 # flakiness coverage instead of a truncated run. See FLAKY_CHECK_TIME_LIMIT for the hard
 # time guarantee that backstops this.
 MAX_FLAKY_CHECK_MODULES = 10
+# The limit on one run of a test in the flaky check, the same as `TEST_MAX_RUN_TIME_IN_SECONDS`
+# in `tests/clickhouse-test`.
+FLAKY_CHECK_MAX_TEST_RUN_TIME_S = 180
 OOM_IN_DMESG_TEST_NAME = "OOM in dmesg"
 
 # The post-coverage-merge dmesg scan's own file. Distinct from `./ci/tmp/dmesg.log`, which the
@@ -1354,18 +1359,11 @@ def get_parallel_sequential_tests_to_run(
     ]
 
     if "amd_llvm_coverage" in (job_options or ""):
-        skip_prefixes = LLVM_COVERAGE_SKIP_PREFIXES
-        if "per_test_coverage" in (job_options or ""):
-            # The targeted jobs need the per-module coverage of these modules, see
-            # `PER_TEST_COVERAGE_KEEP_PREFIXES`.
-            skip_prefixes = [
-                p for p in skip_prefixes if p not in PER_TEST_COVERAGE_KEEP_PREFIXES
-            ]
         before = len(test_files)
         test_files = [
             f
             for f in test_files
-            if not any(f.startswith(prefix) for prefix in skip_prefixes)
+            if not any(f.startswith(prefix) for prefix in LLVM_COVERAGE_SKIP_PREFIXES)
         ]
         print(
             f"LLVM coverage: skipped {before - len(test_files)} test files matching LLVM_COVERAGE_SKIP_PREFIXES"
@@ -1486,6 +1484,88 @@ def tail(filepath: str, buff_len: int = 1024) -> List[str]:
         return data.decode(errors="replace")
 
 
+def pytest_report_file(report_name: str) -> str:
+    return f"{temp_path}/pytest_{report_name}.jsonl"
+
+
+def pytest_run_times(report_file: str) -> Optional[Dict[Tuple[str, str], float]]:
+    """
+    Returns the time of each completed run of a test in a pytest report-log, keyed by
+    `(worker_id, nodeid)`: under `--dist=each` every worker runs every test. A run counts only if
+    its call and its teardown passed. Returns None if a test report has no `worker_id`.
+    """
+    durations: Dict[Tuple[str, str], float] = {}
+    passed_phases: Dict[Tuple[str, str], Set[str]] = {}
+    try:
+        with open(report_file, "r") as f:
+            lines = f.readlines()
+    except (OSError, ValueError) as e:
+        print(f"WARNING: cannot read {report_file} ({e})")
+        return {}
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("$report_type") != "TestReport":
+            continue
+        # The controller's report of a crashed worker (`when` "???") has no `worker_id`.
+        if entry.get("when") not in ("setup", "call", "teardown"):
+            continue
+        if "worker_id" not in entry:
+            print(f"WARNING: {report_file} has a test report without worker_id")
+            return None
+        key = (entry["worker_id"], entry.get("nodeid"))
+        duration = entry.get("duration")
+        if isinstance(duration, (int, float)):
+            durations[key] = durations.get(key, 0.0) + duration
+        if entry.get("outcome") == "passed":
+            passed_phases.setdefault(key, set()).add(entry.get("when"))
+    return {
+        key: duration
+        for key, duration in durations.items()
+        if {"call", "teardown"} <= passed_phases.get(key, set())
+    }
+
+
+def apply_run_time_limit(
+    test_results: List[Result], runs: List[Optional[Dict[Tuple[str, str], float]]]
+) -> None:
+    """
+    Fails each test that has not already failed (passed, skipped, xfailed, or relabelled as an
+    infrastructure error) whose fastest completed run took over `FLAKY_CHECK_MAX_TEST_RUN_TIME_S`,
+    like the stateless "Test runs too long". `runs`: the `pytest_run_times` of each pytest session.
+    """
+    if any(run is None for run in runs):
+        test_results.append(
+            Result(
+                name="Run time check",
+                status=Result.Status.FAIL,
+                info=f"A pytest report has no worker_id, so the {FLAKY_CHECK_MAX_TEST_RUN_TIME_S}s "
+                "limit on one run of a test cannot be checked",
+            )
+        )
+    fastest: Dict[str, Tuple[float, int]] = {}
+    for run in runs:
+        for (_, nodeid), duration in (run or {}).items():
+            best, count = fastest.get(nodeid, (duration, 0))
+            fastest[nodeid] = (min(best, duration), count + 1)
+    for r in test_results:
+        if not r.is_ok() or "::" not in r.name or r.name not in fastest:
+            continue
+        best, count = fastest[r.name]
+        if best <= FLAKY_CHECK_MAX_TEST_RUN_TIME_S:
+            continue
+        too_long = (
+            f"Test runs too long (> {FLAKY_CHECK_MAX_TEST_RUN_TIME_S}s). Make it faster. "
+            f"Its fastest run in this check took {best:.1f}s ({count} run{'s' if count != 1 else ''})."
+        )
+        r.status = Result.Status.FAIL
+        r.remove_label(Result.Label.INFRA)
+        r.info = f"{too_long}\n{r.info}" if r.info else too_long
+        print(f"Flaky check: {r.name}: {too_long}")
+
+
 def run_pytest_and_collect_results(
     command: str, env: str, report_name: str, timeout: int = None
 ) -> Tuple[Result, bool, bool]:
@@ -1517,7 +1597,7 @@ def run_pytest_and_collect_results(
         command=command,
         env=env,
         cwd="./tests/integration/",
-        pytest_report_file=f"{temp_path}/pytest_{report_name}.jsonl",
+        pytest_report_file=pytest_report_file(report_name),
         pytest_logfile=f"{temp_path}/pytest_{report_name}.log",
         logfile=f"{temp_path}/{report_name}.log",
         timeout=timeout,
@@ -1571,6 +1651,46 @@ def is_empty_best_effort_skip(
     return (is_flaky_check or is_targeted_check) and not has_results and timed_out
 
 
+def setup_ci_logs_export_env(check_start_time: float) -> None:
+    """
+    Enable the export of system log tables to the CI Logs cluster for the
+    ClickHouse servers started by the integration tests, see
+    tests/integration/helpers/ci_logs_export.py. The credentials are read from
+    the file the `fetch_ci_logs_credentials` pre-hook writes into `ci/tmp`, and
+    passed to pytest (and further into the server containers) through the
+    process environment only: they must never be written into the instance
+    directories, since those are collected as CI artifacts. Best effort: if the
+    credentials cannot be fetched, the tests run without the export.
+    """
+    try:
+        host, password = log_export.get_credentials()
+    except Exception as e:
+        print(
+            f"WARNING: Failed to fetch the CI Logs cluster credentials, the tests will run without logs export: {e}"
+        )
+        return
+    if not host or not password:
+        print(
+            "WARNING: Empty CI Logs cluster credentials, the tests will run without logs export"
+        )
+        return
+    os.environ["CLICKHOUSE_CI_LOGS_HOST"] = host
+    os.environ["CLICKHOUSE_CI_LOGS_USER"] = log_export.CLICKHOUSE_CI_LOGS_USER
+    os.environ["CLICKHOUSE_CI_LOGS_PASSWORD"] = password
+    # Values for the extra columns of the destination tables, in two parts: the
+    # test framework fills in `test_name` and `node_name` per server, and the
+    # expression has to follow the EXTRA_COLUMNS order, see
+    # ci/jobs/scripts/log_export.py and
+    # tests/integration/helpers/ci_logs_export.py.
+    os.environ["EXTRA_COLUMNS_EXPRESSION_HEAD"] = (
+        log_export.extra_columns_expression_head(check_start_time)
+    )
+    os.environ["EXTRA_COLUMNS_EXPRESSION_TAIL"] = (
+        log_export.extra_columns_expression_tail()
+    )
+    print("Export of system logs to the CI Logs cluster is enabled")
+
+
 def finalize_llvm_coverage_status(R: Result, has_error: bool) -> bool:
     """Apply the coverage job's status rules to `R` and return the surviving `has_error`.
 
@@ -1599,6 +1719,14 @@ def finalize_llvm_coverage_status(R: Result, has_error: bool) -> bool:
     return has_error
 
 
+def sequential_session_timeout(
+    session_timeout_sequential: int, session_timeout_parallel: int, parallel_elapsed_s: float
+) -> int:
+    # `get_optimal_test_batch` balances `sequential + parallel / workers` across the batches, so the
+    # batch with the most sequential work has the least parallel work.
+    return session_timeout_sequential + max(session_timeout_parallel - int(parallel_elapsed_s), 0)
+
+
 def main():
     sw = Utils.Stopwatch()
     info = Info()
@@ -1613,6 +1741,7 @@ def main():
     is_sequential = False
     is_targeted_check = False
     is_llvm_coverage = False
+    is_sanitizer_build = False
     is_per_test_coverage = False
     llvm_profdata_cmd = None
 
@@ -1660,6 +1789,8 @@ tar -czf ./ci/tmp/logs.tar.gz \
         elif any(build in to for build in ("amd_", "arm_")):
             if "amd_llvm_coverage" in to:
                 is_llvm_coverage = True
+            if any(san in to for san in SANITIZERS):
+                is_sanitizer_build = True
         elif to == "distributed plan":
             use_distributed_plan = True
         elif to == "db disk":
@@ -1820,7 +1951,11 @@ tar -czf ./ci/tmp/logs.tar.gz \
         assert not args.test, "--test not supposed to be used for targeted check ???"
         targeter = Targeting(info=info)
         try:
-            tests, results_with_info = targeter.get_all_relevant_tests_with_info()
+            # The CIDB-backed selection runs host-side in the targeted-selection
+            # pre-hook (`job_hooks/select_tests_hook.py`), where the CIDB secret
+            # is reachable; this job only loads its result. The loader fails the
+            # job when the pre-hook left no manifest.
+            tests, results_with_info = targeter.load_prehook_selection()
         except (CIDBTimeoutError, GitHubUnavailableError) as ex:
             # CIDB is overloaded (typically while the coverage export inserts),
             # or the GitHub API keeps failing.
@@ -1932,8 +2067,8 @@ tar -czf ./ci/tmp/logs.tar.gz \
         and not is_llvm_coverage
         and not args.test
     ):
-        changed_files = info.get_changed_files()
-        # The `arm_binary` jobs replacing the LLVM coverage jobs in pull requests must run in full
+        changed_files = info.get_changed_files() or []
+        # The `arm_release` jobs replacing the LLVM coverage jobs in pull requests must run in full
         # when a CI job script changes: `filter_job.py` lets them through for that very reason.
         is_coverage_replacement_with_ci_script_changes = False
         if info.pr_number > 0 and any(
@@ -1943,7 +2078,7 @@ tar -czf ./ci/tmp/logs.tar.gz \
             from ci.defs.job_configs import JobConfigs
 
             is_coverage_replacement_with_ci_script_changes = info.job_name in [
-                j.name for j in JobConfigs.integration_test_arm_binary_coverage_replacement_pr_jobs
+                j.name for j in JobConfigs.integration_test_arm_release_coverage_replacement_pr_jobs
             ]
         if (
             changed_files
@@ -1999,12 +2134,12 @@ tar -czf ./ci/tmp/logs.tar.gz \
         # cluster.add_instance() inside the fixture.
         # For regular jobs, preserve the duration-aware ordering from get_optimal_test_batch.
         #
-        # The merge-queue targeted check runs under a 30-minute cap that ends the run
-        # without failing it, so the order decides what is cut off. Keep the priority
+        # The merge-queue targeted check runs under a cap of
+        # `MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT` that ends the run without failing it,
+        # so the order decides what is cut off. Keep the priority
         # order of the selection there (the changed modules, the modules owning changed
-        # files, the modules `master` changed since the PR CI, then the coverage
-        # ranking): sorting by name would let a large coverage selection starve the
-        # mandatory modules and report OK without running them.
+        # files, then the coverage ranking): sorting by name would let a large coverage
+        # selection starve the mandatory modules and report OK without running them.
         if is_merge_queue_targeted_check:
             priority = {}
             for t in targeted_tests:
@@ -2021,6 +2156,24 @@ tar -czf ./ci/tmp/logs.tar.gz \
 
         parallel_test_modules = sorted(parallel_test_modules, key=module_key)
         sequential_test_modules = sorted(sequential_test_modules, key=module_key)
+
+    # The export adds `Distributed` tables and materialized views to every
+    # server. The targeted and flaky checks pack many modules (or many copies of
+    # a module) into one job with higher parallelism, and with the export on, the
+    # `Integration tests (amd_asan_ubsan, db disk, targeted)` job hit its memory
+    # budget for `/docker` once `helpers/cluster.py` made it run about 1000
+    # tests. The regular shards already cover every test, so the logs are not
+    # lost.
+    # The sanitizer and LLVM coverage builds are left out too: there the export
+    # overruns the `/docker` budget and the timeout of fixtures that start many servers.
+    if (
+        not info.is_local_run
+        and not is_targeted_check
+        and not is_flaky_check
+        and not is_sanitizer_build
+        and not is_llvm_coverage
+    ):
+        setup_ci_logs_export_env(sw.start_time)
 
     # Setup environment variables for tests
     for image_name, env_name in IMAGES_ENV.items():
@@ -2101,6 +2254,7 @@ tar -czf ./ci/tmp/logs.tar.gz \
             print(f"Using {llvm_profdata_cmd} to merge coverage files")
 
     test_results = []
+    flaky_run_times = []
     failed_tests_files = []
 
     has_error = False
@@ -2117,6 +2271,15 @@ tar -czf ./ci/tmp/logs.tar.gz \
     if is_llvm_coverage:
         session_timeout_parallel = 7200
         session_timeout_sequential = 7200
+
+    # The export of the system logs costs a couple of seconds of setup and a
+    # `SYSTEM FLUSH LOGS` per server, and a shard starts hundreds of them, so a
+    # shard that exports runs about 10% longer (measured on this branch:
+    # 6.9-7.4 ks against a master p50 of 6.2 ks). Give the parallel phase that
+    # back: without it the shards which were already close to the budget are cut
+    # short by the session-timeout instead of finishing their tests.
+    if os.environ.get("CLICKHOUSE_CI_LOGS_HOST"):
+        session_timeout_parallel += 900
 
     if args.session_timeout:
         session_timeout_parallel = args.session_timeout * 2
@@ -2138,11 +2301,20 @@ tar -czf ./ci/tmp/logs.tar.gz \
     FLAKY_CHECK_TIME_LIMIT = 45 * 60  # 45 min - kept below the external job-cancellation ceiling
     # The merge-queue targeted check delays merges directly, and the queue is meant to
     # fail fast, so it gets a tight soft budget, counted from the job start like the
-    # flaky one and equal to the one of the merge-queue stateless targeted check. It
-    # runs the selection once, and a session-timeout of a targeted check is not a job
-    # failure (see below), so a selection that does not fit is cut short rather than
-    # holding the queue.
-    MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT = 30 * 60
+    # flaky one. It runs the selection once, and a session-timeout of a targeted check
+    # is not a job failure (see below), so a selection that does not fit is cut short
+    # rather than holding the queue.
+    #
+    # With a budget of 30 minutes this job was the longest one of a merge group: over
+    # 2026-12-17 to 2026-12-20 the selection was 500 tests in the median (1551 at the
+    # 90th percentile), 30% of the successful jobs ran into the budget, and the job
+    # was the last to finish in 48% of the successful merge groups. The targeted
+    # check of the pull request runs its selection without this budget; what the
+    # queue adds is the merge group state, and the modules that matter most for it
+    # (the changed ones, the ones owning changed files) are the first in the order
+    # (see the sort of the modules above), so the budget cuts the tail of the
+    # coverage ranking.
+    MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT = 10 * 60
     check_time_limit = 0
     if is_flaky_check:
         check_time_limit = FLAKY_CHECK_TIME_LIMIT
@@ -2230,6 +2402,7 @@ tar -czf ./ci/tmp/logs.tar.gz \
         parallel_workers = workers
         sequential_repeat_cnt = 1
 
+    parallel_start_s = sw.duration
     if parallel_test_modules:
         log_file = f"{temp_path}/pytest_parallel.log"
         (
@@ -2245,6 +2418,8 @@ tar -czf ./ci/tmp/logs.tar.gz \
         timed_out = timed_out or parallel_timed_out
         hard_killed = hard_killed or parallel_hard_killed
         test_results.extend(test_result_parallel.results)
+        if is_flaky_check:
+            flaky_run_times.append(pytest_run_times(pytest_report_file("parallel")))
         _mark_infrastructure_errors(test_result_parallel.results)
         failed_test_cases.extend(
             [t.name for t in test_result_parallel.results if t.is_failure()]
@@ -2288,6 +2463,12 @@ tar -czf ./ci/tmp/logs.tar.gz \
                 iter_session_timeout_sequential = min(
                     session_timeout_sequential, remaining_s
                 )
+            elif total_batches > 1 and parallel_test_modules:
+                iter_session_timeout_sequential = sequential_session_timeout(
+                    session_timeout_sequential,
+                    session_timeout_parallel,
+                    sw.duration - parallel_start_s,
+                )
             (
                 test_result_sequential,
                 sequential_timed_out,
@@ -2301,6 +2482,9 @@ tar -czf ./ci/tmp/logs.tar.gz \
             timed_out = timed_out or sequential_timed_out
             hard_killed = hard_killed or sequential_hard_killed
             test_results.extend(test_result_sequential.results)
+            # Read before the next attempt overwrites the report.
+            if is_flaky_check:
+                flaky_run_times.append(pytest_run_times(pytest_report_file("sequential")))
             _mark_infrastructure_errors(test_result_sequential.results)
             failed_test_cases.extend(
                 [t.name for t in test_result_sequential.results if t.is_failure()]
@@ -2322,6 +2506,9 @@ tar -czf ./ci/tmp/logs.tar.gz \
                     f"Flaky check: sequential test run fails after attempt [{attempt+1}/{sequential_repeat_cnt}] - break"
                 )
                 break
+
+    if is_flaky_check:
+        apply_run_time_limit(test_results, flaky_run_times)
 
     # Run additional build types for bugfix validation.
     # Exit early on first failure to avoid duplicate test names and workspace pollution.

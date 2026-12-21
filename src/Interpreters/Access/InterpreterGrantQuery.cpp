@@ -11,8 +11,7 @@
 #include <Interpreters/removeOnClusterClauseIfNeeded.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
-#include <boost/range/algorithm/copy.hpp>
-#include <boost/range/algorithm/set_algorithm.hpp>
+#include <algorithm>
 #include <Storages/StorageFactory.h>
 
 namespace DB
@@ -254,7 +253,7 @@ namespace
 
         const auto & all_granted_roles_set = admin_option ? all_granted_roles.getGrantedWithAdminOption() : all_granted_roles.getGranted();
         if (roles_to_revoke.all)
-            boost::range::set_difference(all_granted_roles_set, roles_to_revoke.except_ids, std::back_inserter(roles_to_revoke_ids));
+            std::ranges::set_difference(all_granted_roles_set, roles_to_revoke.except_ids, std::back_inserter(roles_to_revoke_ids), std::less{});
         else
             std::erase_if(roles_to_revoke_ids, [&](const UUID & id) { return !all_granted_roles_set.count(id); });
 
@@ -401,7 +400,7 @@ namespace
         std::shared_ptr<const ContextAccessWrapper> current_user_access,
         const AccessRightsElements & elements_to_grant)
     {
-        auto current_user_grantable_rights = current_user_access->getAccessRights()->getGrantableRights();
+        auto current_user_grantable_rights = current_user_access->getGrantableRights();
         rights.grant(elements_to_grant);
         rights.makeIntersection(current_user_grantable_rights);
     }
@@ -429,7 +428,9 @@ BlockIO InterpreterGrantQuery::execute()
     const auto updated_query = removeOnClusterClauseIfNeeded(query_ptr, getContext());
     auto & query = updated_query->as<ASTGrantQuery &>();
 
-    query.replaceCurrentUserTag(getContext()->getUserName());
+    if (!getContext()->getUserID() && query.grantees && (query.grantees->current_user || query.grantees->except_current_user))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "CURRENT_USER requires a user in the current context");
+
     query.access_rights_elements.eraseNotGrantable();
 
     if (!query.access_rights_elements.sameOptions())
@@ -490,12 +491,18 @@ BlockIO InterpreterGrantQuery::execute()
     /// Executing on cluster.
     if (!query.cluster.empty())
     {
+        /// Other hosts receive the query text, so `CURRENT_USER` is sent as a name.
+        query.replaceCurrentUserTag(getContext()->getUserName());
+
         if (query.current_grants)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "GRANT CURRENT GRANTS can't be executed on cluster.");
 
         auto required_access = getRequiredAccessForExecutingOnCluster(elements_to_grant, elements_to_revoke);
         checkAdminOptionForExecutingOnCluster(*current_user_access, roles_to_grant, roles_to_revoke);
         current_user_access->checkGranteesAreAllowed(grantees);
+        /// executeDDLQueryOnCluster's access check grants some elements (e.g. the temporary database) before checking readonly.
+        if (!elements_to_grant.empty() || !elements_to_revoke.empty())
+            current_user_access->checkCanChangeGrants();
         DDLQueryOnClusterParams params;
         params.access_to_check = std::move(required_access);
         return executeDDLQueryOnCluster(updated_query, getContext(), params);
@@ -514,6 +521,10 @@ BlockIO InterpreterGrantQuery::execute()
         AccessRightsElements no_elements_to_grant;
         checkGrantOption(access_control, *current_user_access, grantees, need_check_grantees_are_allowed, no_elements_to_grant, elements_to_revoke);
     }
+
+    /// The REVOKE fallback in checkGrantOption and GRANT CURRENT GRANTS bypass the readonly check of ContextAccess.
+    if (!elements_to_grant.empty() || !elements_to_revoke.empty())
+        current_user_access->checkCanChangeGrants();
 
     /// Check if the current user has corresponding roles granted with admin option.
     checkAdminOption(access_control, *current_user_access, grantees, need_check_grantees_are_allowed, roles_to_grant, roles_to_revoke, query.admin_option);
