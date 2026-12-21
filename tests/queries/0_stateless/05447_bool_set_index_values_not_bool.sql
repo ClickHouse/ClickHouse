@@ -6,6 +6,7 @@ DROP TABLE IF EXISTS t_nb_part;
 DROP TABLE IF EXISTS t_lcnb_part;
 DROP TABLE IF EXISTS t_nb_skip;
 DROP TABLE IF EXISTS t_bool_tostring;
+DROP TABLE IF EXISTS t_bool_bytes;
 
 -- One part per value, so each part's key range is a single point.
 CREATE TABLE t_nb_part (b Nullable(Bool)) ENGINE = MergeTree PARTITION BY b ORDER BY b SETTINGS allow_nullable_key = 1;
@@ -22,6 +23,10 @@ INSERT INTO t_nb_skip VALUES (1, true), (2, false);
 CREATE TABLE t_bool_tostring (b Bool) ENGINE = MergeTree ORDER BY toString(b);
 INSERT INTO t_bool_tostring VALUES (true);
 INSERT INTO t_bool_tostring VALUES (false);
+
+-- A `Bool` key can hold other bytes, which a `UInt8` set element still matches.
+CREATE TABLE t_bool_bytes (x Bool, INDEX ix x TYPE set(0) GRANULARITY 1) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 16;
+INSERT INTO t_bool_bytes SELECT reinterpret(toUInt8(intDiv(number, 16)), 'Bool') FROM numbers(64);
 
 SELECT 'nb literal', groupArray(b) FROM (SELECT b FROM t_nb_part WHERE b NOT IN (10) ORDER BY b);
 SELECT 'nb global', groupArray(b) FROM (SELECT b FROM t_nb_part WHERE b GLOBAL NOT IN (NULL, 1024, 10) ORDER BY b);
@@ -42,8 +47,13 @@ SELECT 'lcnb literal', groupArray(b) FROM (SELECT b FROM t_lcnb_part WHERE b NOT
 SELECT 'skip literal', groupArray(b) FROM (SELECT b FROM t_nb_skip WHERE b NOT IN (10) ORDER BY b);
 SELECT 'skip subquery', groupArray(b) FROM (SELECT b FROM t_nb_skip WHERE b NOT IN (SELECT 10) ORDER BY b);
 SELECT 'tostring literal', groupArray(b) FROM (SELECT b FROM t_bool_tostring WHERE b NOT IN (2) ORDER BY b);
+SELECT 'bytes subquery', count() FROM t_bool_bytes WHERE x IN (SELECT toUInt8(2));
+SELECT 'bytes has', count() FROM t_bool_bytes WHERE has([toUInt8(2)], x);
+SELECT 'bytes set index', count() FROM t_bool_bytes WHERE x IN (SELECT toUInt8(2))
+SETTINGS use_primary_key = 0, secondary_indices_enable_bulk_filtering = 0;
 
 DROP TABLE t_nb_part;
 DROP TABLE t_lcnb_part;
 DROP TABLE t_nb_skip;
 DROP TABLE t_bool_tostring;
+DROP TABLE t_bool_bytes;
