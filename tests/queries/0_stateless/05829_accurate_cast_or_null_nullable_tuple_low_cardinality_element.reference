@@ -30,3 +30,4 @@ Nullable(Tuple(LowCardinality(FixedString(2)))), Nullable(size = 1, Tuple(size =
 \N	\N
 ('a')	('a')
 \N	\N
+33587200

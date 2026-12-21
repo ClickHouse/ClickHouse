@@ -40,3 +40,9 @@ FROM (SELECT CAST(arrayJoin([tuple('a'::Enum8('a' = 1)), arrayElementOrNull([tup
 -- A LowCardinality element converts its dictionary, which is smaller than the tuple.
 SELECT accurateCastOrNull(t, 'Nullable(Tuple(LowCardinality(String)))'), CAST(t, 'Nullable(Tuple(String))')
 FROM (SELECT CAST(arrayElementOrNull([tuple(materialize('a'))], number % 3), 'Nullable(Tuple(LowCardinality(Nullable(String))))') AS t FROM numbers(6));
+
+-- A non-nullable `Enum` element converts to `LowCardinality(String)` by its names, without a string per row.
+WITH concat('Enum8(\'a\' = 0, \'', repeat('b', 1024), '\' = 1)') AS typ
+SELECT sum(length(tupleElement(accurateCastOrNull(tuple(CAST(number % 2, typ)), 'Nullable(Tuple(LowCardinality(String)))'), 1)))
+FROM numbers(65536)
+SETTINGS max_threads = 1, max_block_size = 65536, max_memory_usage = 24000000;

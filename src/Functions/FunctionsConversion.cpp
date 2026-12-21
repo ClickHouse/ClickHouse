@@ -1355,9 +1355,12 @@ FunctionCast::WrapperType FunctionCast::createTupleWrapper(
         }
 
         const auto & from_element_type = from_element_types[*source_positions[i]];
-        /// A `T` or `LowCardinality(T)` source converts by identity and cannot fail.
-        if (reports_failures && conversion_types[i]->lowCardinality()
-            && !removeLowCardinality(from_element_type)->equals(*removeLowCardinality(conversion_types[i])))
+        const auto to_dictionary_type = removeLowCardinality(conversion_types[i]);
+        /// These cannot fail: an identity conversion from `T` or `LowCardinality(T)`, and `Enum` to `String`, which
+        /// keeps the declared type for `createEnumToLowCardinalityStringWrapper`.
+        const bool cannot_fail = removeLowCardinality(from_element_type)->equals(*to_dictionary_type)
+            || (isEnum(from_element_type) && isString(to_dictionary_type));
+        if (reports_failures && conversion_types[i]->lowCardinality() && !cannot_fail)
             conversion_types[i] = makeNullableOrLowCardinalityNullable(conversion_types[i]);
 
         element_wrappers.emplace_back(prepareUnpackDictionaries(from_element_type, conversion_types[i], reports_failures));
