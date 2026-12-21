@@ -1772,6 +1772,111 @@ void foldBloomFilter(ColumnChunkIndexes & indexes, BloomFilterData && unfolded_d
     header.__set_compression(comp);
 }
 
+/// With XXH_INLINE_ALL (from contrib/xxHash) every XXH function is marked as unused,
+/// so any actual use triggers this warning.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wused-but-marked-unused"
+
+/// Hash the value into its block of the split block bloom filter: 8 bits per value, one in each
+/// of the 8 words of the block, at positions derived from the lower 32 bits of the hash and the salt.
+/// Format documentation: https://parquet.apache.org/docs/file-format/bloomfilter/
+template <typename ParquetDType>
+ALWAYS_INLINE void addToBloomFilter(
+    const typename ParquetDType::c_type & value, size_t fixed_string_size, UInt32 * bloom_filter_data, size_t num_blocks)
+{
+    static constexpr UInt32 salt[8] = {
+        0x47b6137bU, 0x44974d91U, 0x8824ad5bU, 0xa2b7289dU, 0x705495c7U, 0x2df1424bU, 0x9efc4947U, 0x5c6bfb31U};
+
+    /// The hash of a string is inlined explicitly. Otherwise it is a call for every value in the functions below:
+    /// the compiler inlines a function of this size only where it expects the call to be frequent, and it expects
+    /// that inside nested loops, but not inside the single loop of a small function.
+    UInt64 h = 0;
+    constexpr UInt64 seed = 0;
+    if constexpr (std::is_same_v<ParquetDType, FLBAType>)
+    {
+        [[clang::always_inline]] h = XXH_INLINE_XXH64(value.ptr, fixed_string_size, seed);
+    }
+    else if constexpr (std::is_same_v<ParquetDType, ByteArrayType>)
+    {
+        [[clang::always_inline]] h = XXH_INLINE_XXH64(value.ptr, value.len, seed);
+    }
+    else
+    {
+        /// Parquet bloom filters hash the `PLAIN`-encoded (little-endian) bytes of the value,
+        /// so hash a little-endian copy to produce the same digest on big-endian hosts.
+        using Value = typename ParquetDType::c_type;
+        static_assert(sizeof(Value) <= 12, "unexpected non-primitive type");
+        char le_bytes[sizeof(Value)];
+        unalignedStoreLittleEndian<Value>(le_bytes, value);
+        h = XXH_INLINE_XXH64(le_bytes, sizeof(Value), seed);
+    }
+    const size_t block_idx = ((h >> 32) * num_blocks) >> 32;
+    chassert(block_idx < num_blocks);
+    const UInt32 x = UInt32(h); // overflow to take the lower 32 bits
+    for (size_t word_idx = 0; word_idx < 8; ++word_idx)
+    {
+        /// The wrap is what the Parquet split-block bloom filter is specified to do;
+        /// `mulIgnoreOverflow` says so and keeps the check off this one multiply.
+        const UInt32 y = common::mulIgnoreOverflow(x, salt[word_idx]);
+        const size_t bit_idx = y >> 27;
+        bloom_filter_data[block_idx * 8 + word_idx] |= 1u << bit_idx;
+    }
+}
+
+/// Hash `count` values into the bloom filter.
+/// This loop runs for every value of a column, so it is a function of its own and is not inlined into
+/// `writeColumnImpl`: the code of the loop must not depend on what else that function does. As a part of it,
+/// the loop was compiled with the constants of the hash computed again for every value whenever the code around
+/// it needed more registers (55 instructions per value instead of 31 on AArch64).
+template <typename ParquetDType>
+NO_INLINE void addBatchToBloomFilter(
+    const typename ParquetDType::c_type * values, size_t count, size_t fixed_string_size, UInt32 * bloom_filter_data, size_t num_blocks)
+{
+    auto add = [&](size_t size) ALWAYS_INLINE
+    {
+        for (size_t i = 0; i < count; ++i)
+            addToBloomFilter<ParquetDType>(values[i], size, bloom_filter_data, num_blocks);
+    };
+
+    if constexpr (std::is_same_v<ParquetDType, FLBAType>)
+    {
+        /// The sizes of `UUID`, `IPv6`, wide integers and `Decimal` get a loop of their own, where the size is
+        /// a constant, so the hash is computed without the branches on it.
+        switch (fixed_string_size)
+        {
+            case 4: add(4); return;
+            case 8: add(8); return;
+            case 16: add(16); return;
+            case 32: add(32); return;
+            case 64: add(64); return;
+            default: break;
+        }
+    }
+
+    add(fixed_string_size);
+}
+
+/// The same for values that are entries of a dictionary: `values[i]` is the entry `entries[i]`,
+/// and `entry_is_added` tells, by entry, whether it is in the filter already.
+/// Hashing a value into the filter again changes nothing, so every entry is hashed once.
+template <typename ParquetDType>
+NO_INLINE void addBatchOfEntriesToBloomFilter(
+    const typename ParquetDType::c_type * values, const UInt32 * entries, size_t count, UInt8 * entry_is_added,
+    size_t fixed_string_size, UInt32 * bloom_filter_data, size_t num_blocks)
+{
+    for (size_t i = 0; i < count; ++i)
+    {
+        UInt8 & is_added = entry_is_added[entries[i]];
+        if (!is_added)
+        {
+            is_added = 1;
+            addToBloomFilter<ParquetDType>(values[i], fixed_string_size, bloom_filter_data, num_blocks);
+        }
+    }
+}
+
+#pragma clang diagnostic pop
+
 template <typename ParquetDType, typename Converter>
 void writeColumnImpl(
     ColumnChunkWriteState & s, const WriteOptions & options, WriteBuffer & out, Converter && converter)
@@ -2483,67 +2588,14 @@ void writeColumnImpl(
 
             if (bloom_data.has_value())
             {
-/// With XXH_INLINE_ALL (from contrib/xxHash) every XXH function is marked as unused,
-/// so any actual use triggers this warning.
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wused-but-marked-unused"
-                /// Hash the value into its block of the split block bloom filter: 8 bits per value, one in each
-                /// of the 8 words of the block, at positions derived from the lower 32 bits of the hash and the salt.
-                /// Format documentation: https://parquet.apache.org/docs/file-format/bloomfilter/
-                auto & bd = *bloom_data;
-                const size_t num_blocks = bd.size() / 8;
-                static constexpr UInt32 salt[8] = {
-                    0x47b6137bU, 0x44974d91U, 0x8824ad5bU, 0xa2b7289dU, 0x705495c7U, 0x2df1424bU, 0x9efc4947U, 0x5c6bfb31U};
-
-                auto add_to_bloom_filter = [&](const Value & value) ALWAYS_INLINE
-                {
-                    UInt64 h = 0;
-                    constexpr UInt64 seed = 0;
-                    if constexpr (std::is_same_v<ParquetDType, FLBAType>)
-                        h = XXH_INLINE_XXH64(value.ptr, converter.fixedStringSize(), seed);
-                    else if constexpr (std::is_same_v<ParquetDType, ByteArrayType>)
-                        h = XXH_INLINE_XXH64(value.ptr, value.len, seed);
-                    else
-                    {
-                        /// Parquet bloom filters hash the `PLAIN`-encoded (little-endian) bytes of the value,
-                        /// so hash a little-endian copy to produce the same digest on big-endian hosts.
-                        static_assert(sizeof(Value) <= 12, "unexpected non-primitive type");
-                        char le_bytes[sizeof(Value)];
-                        unalignedStoreLittleEndian<Value>(le_bytes, value);
-                        h = XXH_INLINE_XXH64(le_bytes, sizeof(Value), seed);
-                    }
-                    const size_t block_idx = ((h >> 32) * num_blocks) >> 32;
-                    chassert(block_idx < num_blocks);
-                    const UInt32 x = UInt32(h); // overflow to take the lower 32 bits
-                    for (size_t word_idx = 0; word_idx < 8; ++word_idx)
-                    {
-                        /// The wrap is what the Parquet split-block bloom filter is specified to do;
-                        /// `mulIgnoreOverflow` says so and keeps the check off this one multiply.
-                        const UInt32 y = common::mulIgnoreOverflow(x, salt[word_idx]);
-                        const size_t bit_idx = y >> 27;
-                        bd[block_idx * 8 + word_idx] |= 1u << bit_idx;
-                    }
-                };
-
+                UInt32 * bloom_filter_data = bloom_data->data();
+                const size_t num_blocks = bloom_data->size() / 8;
                 if (low_cardinality)
-                {
-                    /// Hashing a value into the filter again changes nothing.
-                    for (size_t i = 0; i < data_count; ++i)
-                    {
-                        UInt8 & in_bloom_filter = entry_in_bloom_filter[batch_entries[i]];
-                        if (!in_bloom_filter)
-                        {
-                            in_bloom_filter = 1;
-                            add_to_bloom_filter(converted[i]);
-                        }
-                    }
-                }
+                    addBatchOfEntriesToBloomFilter<ParquetDType>(
+                        converted, batch_entries.data(), data_count, entry_in_bloom_filter.data(),
+                        fixed_string_size, bloom_filter_data, num_blocks);
                 else
-                {
-                    for (size_t i = 0; i < data_count; ++i)
-                        add_to_bloom_filter(converted[i]);
-                }
-#pragma clang diagnostic pop
+                    addBatchToBloomFilter<ParquetDType>(converted, data_count, fixed_string_size, bloom_filter_data, num_blocks);
             }
 
             if (use_dictionary && would_overflow_dict(batch_size.encoded))
