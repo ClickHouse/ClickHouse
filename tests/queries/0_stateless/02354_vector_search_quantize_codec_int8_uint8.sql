@@ -1,6 +1,4 @@
 -- Tags: no-parallel-replicas
--- (the two-stage codes rewrite is deliberately disabled under parallel replicas, so the plan-shape assertions below
---  cannot hold there.)
 -- The `Quantized(...)` codec on `Array(Int8)` and `Array(UInt8)` columns. Methods `int8` and `prefix` with format `int8`
 -- are rejected for them. For `rabitq` and `turboquant`, the elements of an `Array(UInt8)` column and of the reference
 -- vector are shifted by -128 before encoding.

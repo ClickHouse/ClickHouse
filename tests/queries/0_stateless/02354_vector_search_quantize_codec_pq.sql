@@ -1,6 +1,4 @@
 -- Tags: no-parallel-replicas
--- (the two-stage codes rewrite is deliberately disabled under parallel replicas, so the plan-shape assertion below
---  cannot hold there; the query still returns exact results in that case.)
 -- The `product` (trained Product Quantization) method of the `Quantized(...)` column codec learns a per-part codebook with
 -- k-means and stores one m-byte code per vector, exposed as the readable subcolumn `<column>.quantized`, plus the
 -- per-part codebook as the subcolumn `<column>.product_quantization_codebook`. The full-precision data is stored verbatim, so reading the
