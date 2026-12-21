@@ -13,6 +13,7 @@
 #include <atomic>
 #include <set>
 #include <string_view>
+#include <Common/SetWithMemoryTracking.h>
 
 class SipHash;
 
@@ -26,7 +27,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-using IdentifierNameSet = std::set<String>;
+using IdentifierNameSet = SetWithMemoryTracking<String>;
 
 class WriteBuffer;
 
@@ -158,7 +159,12 @@ public:
     /** Get hash code, identifying this element and its subtree.
      *  Hashing by default ignores aliases (e.g. identifier aliases, function aliases, literal aliases) which is
      *  useful for common subexpression elimination. Set 'ignore_aliases = false' if you don't want that behavior.
-      */
+     *
+     *  The default implementation only hashes `getID` and `children`. When adding a member that is
+     *  not a child and is part of the element's meaning, hash it here as well, otherwise two
+     *  elements that differ only in that member get the same hash, and the callers that use the
+     *  hash as an identity of the expression treat them as the same expression.
+     */
     IASTHash getTreeHash(bool ignore_aliases) const;
     void updateTreeHash(SipHash & hash_state, bool ignore_aliases) const;
     virtual void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const;
@@ -412,7 +418,6 @@ public:
         const IAST * current_function = nullptr;  /// Pointer to the function whose arguments are being formatted
         bool parent_has_trailing_settings = false; /// A parent ASTQueryWithOutput will append SETTINGS after this node's output.
         bool has_trailing_output_options = false; /// A parent ASTQueryWithOutput has trailing output options (SETTINGS, FORMAT, INTO OUTFILE).
-        bool disable_from_first_syntax = false; /// Disable FROM-first syntax for SELECTs inside INSERT (to avoid parsing ambiguity).
         /// Set by a parent formatter that has explicitly emitted `(` around this child to indicate
         /// that the child should not emit its own `parenthesized` parens (which would duplicate the parent's).
         /// Consumed (cleared) by `IAST::format` so it only applies one level deep.
@@ -456,7 +461,8 @@ public:
       */
     String formatForLogging(size_t max_length = 0) const;
     String formatForErrorMessage() const;
-    String formatWithSecretsOneLine() const;
+    template <typename StringType = String>
+    StringType formatWithSecretsOneLine() const;
     String formatWithSecretsMultiLine() const;
 
     /** Same as `formatWithSecretsOneLine`, but the redundant parentheses that the user has written

@@ -1,0 +1,124 @@
+---
+title: 'Cómo solucionar "CREATE AS SELECT is not supported with Replicated databases"'
+sidebarTitle: 'CREATE AS SELECT en bases de datos Replicated'
+slug: /resources/support-center/knowledge-base/troubleshooting/create-table-as-select-replicated-database
+description: 'En una base de datos Replicated, se rechaza CREATE TABLE ... AS SELECT con un motor de tabla replicado. En su lugar, cree la tabla con EMPTY AS SELECT y rellénela con INSERT ... SELECT.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Troubleshooting']
+keywords: ['CREATE TABLE AS SELECT', 'CTAS', 'Replicated database', 'SUPPORT_IS_DISABLED', 'EMPTY AS SELECT', 'database_replicated_allow_heavy_create']
+---
+
+En una base de datos con el motor [`Replicated`](/es/reference/engines/database-engines/replicated), `CREATE TABLE ... AS SELECT` falla con `SUPPORT_IS_DISABLED` cuando la nueva tabla usa un motor de tabla replicado, como `ReplicatedMergeTree`. Divida la sentencia en dos: cree primero una tabla vacía con `CREATE TABLE ... EMPTY AS SELECT`, que obtiene los nombres de columnas y sus tipos a partir de la consulta, y después cargue los datos con `INSERT ... SELECT`.
+
+## El error {#the-error}
+
+Los ejemplos usan esta table en una base de datos `Replicated`:
+
+```sql
+CREATE TABLE events
+(
+    event_time DateTime,
+    user_id UInt32,
+    amount Decimal(10, 2)
+)
+ENGINE = ReplicatedMergeTree
+ORDER BY (user_id, event_time);
+
+INSERT INTO events VALUES
+    ('2026-11-01 10:00:00', 1, 10.50),
+    ('2026-11-01 11:30:00', 2, 4.25),
+    ('2026-11-02 09:15:00', 1, 7.00),
+    ('2026-11-02 18:45:00', 3, 12.75),
+    ('2026-11-03 08:05:00', 2, 3.50);
+```
+
+Se rechaza la creación de una segunda tabla replicada a partir de una consulta:
+
+```sql
+CREATE TABLE daily_totals
+ENGINE = ReplicatedMergeTree
+ORDER BY day
+AS SELECT
+    toDate(event_time) AS day,
+    count() AS events,
+    sum(amount) AS total
+FROM events
+GROUP BY day;
+```
+
+```text
+Code: 344. DB::Exception: CREATE AS SELECT is not supported with Replicated databases. Consider using separate CREATE and INSERT queries.. (SUPPORT_IS_DISABLED)
+```
+
+## Crear la tabla vacía y luego insertar datos {#create-the-table-empty-then-insert}
+
+Agregue la palabra clave `EMPTY` antes de `AS SELECT`. La tabla toma su estructura de la consulta y no se carga ningún dato:
+
+```sql
+CREATE TABLE daily_totals
+ENGINE = ReplicatedMergeTree
+ORDER BY day
+EMPTY AS SELECT
+    toDate(event_time) AS day,
+    count() AS events,
+    sum(amount) AS total
+FROM events
+GROUP BY day;
+
+SELECT name, type
+FROM system.columns
+WHERE database = currentDatabase() AND table = 'daily_totals';
+```
+
+```text
+   ┌─name───┬─type───────────┐
+1. │ day    │ Date           │
+2. │ events │ UInt64         │
+3. │ total  │ Decimal(38, 2) │
+   └────────┴────────────────┘
+```
+
+A continuación, ejecuta la misma consulta como `INSERT ... SELECT`:
+
+```sql
+INSERT INTO daily_totals
+SELECT
+    toDate(event_time) AS day,
+    count() AS events,
+    sum(amount) AS total
+FROM events
+GROUP BY day;
+
+SELECT *
+FROM daily_totals
+ORDER BY day;
+```
+
+```text
+   ┌────────day─┬─events─┬─total─┐
+1. │ 2026-11-01 │      2 │ 14.75 │
+2. │ 2026-11-02 │      2 │ 19.75 │
+3. │ 2026-11-03 │      1 │   3.5 │
+   └────────────┴────────┴───────┘
+```
+
+Estas dos sentencias no son atómicas. Si el `INSERT` falla, la tabla queda vacía o parcialmente rellenada, y deberá truncarla o eliminarla antes de volver a intentarlo.
+
+`CREATE TABLE ... EMPTY AS SELECT` está disponible desde ClickHouse 22.7. También puede escribir usted mismo la lista de columnas en una sentencia `CREATE TABLE` normal y, a continuación, ejecutar el `INSERT ... SELECT`.
+
+## Qué se ve afectado y qué no {#what-is-and-is-not-affected}
+
+Una base de datos `Replicated` escribe cada sentencia DDL en un log de ClickHouse Keeper, y cada réplica de la base de datos la ejecuta. Una sentencia `CREATE TABLE ... AS SELECT` dura lo mismo que su carga de datos, por lo que ClickHouse no admite allí una sentencia de ejecución prolongada como esta para una tabla replicada, ya que bloquearía la cola DDL de la base de datos.
+
+* La comprobación se aplica a las bases de datos cuyo motor es `Replicated`. Para ver el motor, ejecute `SELECT name, engine FROM system.databases`.
+* Las tablas con un motor no replicado, como `MergeTree` o `Memory`, pueden crearse con `AS SELECT` en una base de datos `Replicated`. La base de datos solo replica la definición de la tabla, por lo que los datos de dicha tabla no se replican.
+* `CREATE VIEW` y `CREATE MATERIALIZED VIEW` sin `POPULATE` no se ven afectados.
+* El parámetro de configuración [`database_replicated_allow_heavy_create`](/es/reference/settings/session-settings/database-replicated#database_replicated_allow_heavy_create) no elimina esta restricción. Solo permite `CREATE MATERIALIZED VIEW ... POPULATE` con un motor replicado.
+* Las bases de datos de ClickHouse Cloud usan el motor `Shared`, que admite `CREATE TABLE ... AS SELECT`: consulte [Catálogo compartido y motor de base de datos Shared](/es/products/cloud/features/infrastructure/shared-catalog#shared-database-engine).
+
+## Páginas relacionadas {#related-pages}
+
+* [Motor de base de datos `Replicated`](/es/reference/engines/database-engines/replicated)
+* [Crear una tabla con una consulta `SELECT`](/es/reference/statements/create/table#from-select-query)
+* [`INSERT INTO ... SELECT`](/es/reference/statements/insert-into#inserting-the-results-of-select)
