@@ -1,0 +1,7 @@
+<clickhouse>
+    <proxy>
+        <http>
+            <uri>http://127.0.0.1:1</uri>
+        </http>
+    </proxy>
+</clickhouse>
