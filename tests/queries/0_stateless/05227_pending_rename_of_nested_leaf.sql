@@ -132,6 +132,25 @@ ALTER TABLE t_pending_rename_missing_wide DELETE WHERE 0 SETTINGS mutations_sync
 SELECT 'after it materialized', `n.t`, `n.a`, `n.b` FROM t_pending_rename_missing_wide ORDER BY k;
 DROP TABLE t_pending_rename_missing_wide;
 
+SELECT 'the missing leaf renamed away and a stored leaf renamed into its name, wide part';
+-- `n.c` is the new name of the stored `n.a`: it must be read from `n.a`, not filled as the `n.c` the part does not store.
+DROP TABLE IF EXISTS t_pending_rename_missing_wide;
+CREATE TABLE t_pending_rename_missing_wide (k UInt8, `n.a` Array(UInt8), `n.b` Array(UInt8))
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1, min_bytes_for_wide_part = 0;
+INSERT INTO t_pending_rename_missing_wide VALUES (1, [1, 4], [2, 5]), (2, [6], [7]);
+ALTER TABLE t_pending_rename_missing_wide ADD COLUMN `n.c` Array(UInt8);
+SYSTEM STOP MERGES t_pending_rename_missing_wide;
+ALTER TABLE t_pending_rename_missing_wide RENAME COLUMN `n.c` TO `n.t`, RENAME COLUMN `n.a` TO `n.c` SETTINGS mutations_sync = 0, alter_sync = 0;
+SELECT 'while the rename is pending', `n.c`, `n.t`, `n.b` FROM t_pending_rename_missing_wide ORDER BY k;
+SELECT 'while the rename is pending', `n.t` FROM t_pending_rename_missing_wide ORDER BY k;
+SELECT 'while the rename is pending', `n.c` FROM t_pending_rename_missing_wide ORDER BY k;
+SYSTEM START MERGES t_pending_rename_missing_wide;
+ALTER TABLE t_pending_rename_missing_wide DELETE WHERE 0 SETTINGS mutations_sync = 2;
+SELECT 'after it materialized', `n.c`, `n.t`, `n.b` FROM t_pending_rename_missing_wide ORDER BY k;
+SELECT 'after it materialized', `n.t` FROM t_pending_rename_missing_wide ORDER BY k;
+SELECT 'after it materialized', `n.c` FROM t_pending_rename_missing_wide ORDER BY k;
+DROP TABLE t_pending_rename_missing_wide;
+
 SELECT 'a renamed leaf that a compact part does not store';
 -- The part was written before the leaves were added, so the reader keeps their old names and finds nothing
 -- under them: the leaves are read as defaults with the sizes of the other leaves.
@@ -182,4 +201,23 @@ SELECT 'while the rename is pending', `n.t`, `n.a`, `n.b` FROM t_pending_rename_
 SYSTEM START MERGES t_pending_rename_missing_compact;
 ALTER TABLE t_pending_rename_missing_compact DELETE WHERE 0 SETTINGS mutations_sync = 2;
 SELECT 'after it materialized', `n.t`, `n.a`, `n.b` FROM t_pending_rename_missing_compact ORDER BY k;
+DROP TABLE t_pending_rename_missing_compact;
+
+SELECT 'the missing leaf renamed away and a stored leaf renamed into its name, compact part';
+-- `n.c` is the new name of the stored `n.a`: it must be read from `n.a`, not filled as the `n.c` the part does not store.
+DROP TABLE IF EXISTS t_pending_rename_missing_compact;
+CREATE TABLE t_pending_rename_missing_compact (k UInt8, `n.a` Array(UInt8), `n.b` Array(UInt8))
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1, min_rows_for_wide_part = 1000000000, min_bytes_for_wide_part = 1000000000;
+INSERT INTO t_pending_rename_missing_compact VALUES (1, [1, 4], [2, 5]), (2, [6], [7]);
+ALTER TABLE t_pending_rename_missing_compact ADD COLUMN `n.c` Array(UInt8);
+SYSTEM STOP MERGES t_pending_rename_missing_compact;
+ALTER TABLE t_pending_rename_missing_compact RENAME COLUMN `n.c` TO `n.t`, RENAME COLUMN `n.a` TO `n.c` SETTINGS mutations_sync = 0, alter_sync = 0;
+SELECT 'while the rename is pending', `n.c`, `n.t`, `n.b` FROM t_pending_rename_missing_compact ORDER BY k;
+SELECT 'while the rename is pending', `n.t` FROM t_pending_rename_missing_compact ORDER BY k;
+SELECT 'while the rename is pending', `n.c` FROM t_pending_rename_missing_compact ORDER BY k;
+SYSTEM START MERGES t_pending_rename_missing_compact;
+ALTER TABLE t_pending_rename_missing_compact DELETE WHERE 0 SETTINGS mutations_sync = 2;
+SELECT 'after it materialized', `n.c`, `n.t`, `n.b` FROM t_pending_rename_missing_compact ORDER BY k;
+SELECT 'after it materialized', `n.t` FROM t_pending_rename_missing_compact ORDER BY k;
+SELECT 'after it materialized', `n.c` FROM t_pending_rename_missing_compact ORDER BY k;
 DROP TABLE t_pending_rename_missing_compact;
