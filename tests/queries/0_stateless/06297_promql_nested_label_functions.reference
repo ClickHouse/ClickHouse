@@ -1,0 +1,12 @@
+-- each function sees the labels set by the previous one
+{'__name__':'a','dc':'x','host':'1','id':'x/n1!','node':'n1'}	[('1970-01-01 00:01:40.000',1)]
+{'__name__':'a','dc':'x','host':'2','id':'x/n2!','node':'n2'}	[('1970-01-01 00:03:20.000',2)]
+-- series which get the same tags in the inner function are merged if they have values at different steps
+{'__name__':'a','dc':'x','host':'all','id':'x-all'}	[('1970-01-01 00:01:40.000',1),('1970-01-01 00:03:20.000',2)]
+-- series which get the same tags in the inner function are reported if they have values at the same step
+-- nested functions over a scalar
+{'a':'x','b':'x-x'}	[('1970-01-01 00:01:40.000',100),('1970-01-01 00:03:20.000',200)]
+-- the arguments of every nested function are checked
+-- eight nested functions need the same depth of subqueries as one function
+{'__name__':'a','dc':'x','host':'1','l1':'x-1','l2':'x-1','l3':'x-1-1','l4':'x-1-1','l5':'x-1-1-1','l6':'x-1-1-1','l7':'x-1-1-1-1','l8':'x-1-1-1-1'}	[('1970-01-01 00:01:40.000',1)]
+{'__name__':'a','dc':'x','host':'2','l1':'x-2','l2':'x-2','l3':'x-2-2','l4':'x-2-2','l5':'x-2-2-2','l6':'x-2-2-2','l7':'x-2-2-2-2','l8':'x-2-2-2-2'}	[('1970-01-01 00:03:20.000',2)]

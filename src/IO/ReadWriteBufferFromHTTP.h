@@ -19,7 +19,6 @@
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
 #include <Poco/URI.h>
-#include <Poco/URIStreamFactory.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/config_version.h>
 
@@ -166,6 +165,9 @@ private:
 
     const Poco::Net::HTTPBasicCredentials & credentials;
     const RemoteHostFilter * remote_host_filter;
+    /// When set, every request checks `headers_to_check` and `credentials` against it: a config reload can change it during a read.
+    const HTTPHeaderFilter * http_header_filter;
+    HTTPHeaderEntries headers_to_check;
 
     const size_t buffer_size;
     const size_t max_redirects;
@@ -173,6 +175,8 @@ private:
 
     const bool use_external_buffer;
     const bool http_skip_not_found_url;
+    /// See `BuilderRWBufferFromHTTP::withoutQueryCancellationCheck`.
+    const bool check_query_cancellation;
     bool has_not_found_url = false;
 
     OutStreamCallback out_stream_callback;
@@ -203,6 +207,8 @@ private:
     /// than the one that the caller has seen (and e.g. keys a cache on). An `ETag` identifies a generation only of
     /// one resource, so it cannot validate the bytes of another resource that a redirect leads to.
     String expected_etag;
+    std::optional<size_t> expected_range_object_size = std::nullopt;
+    bool require_exact_range = false;
 
     size_t offset_from_begin_pos = 0;
     HTTPRange read_range;
@@ -236,7 +242,7 @@ private:
 
     /// Throws `ReadInterruptedException` for a read that is cancelled or whose query reached its soft time limit; the
     /// deadline exits call it first.
-    static void throwIfInterrupted(const CancellationPtr & cancellation, std::exception_ptr exception);
+    static void throwIfInterrupted(const CancellationPtr & cancellation, std::exception_ptr exception, bool check_query_cancellation);
 
     /// Whether the code that reads from this buffer has cancelled the read, see doWithRetries.
     bool isReadCancelled() const;
@@ -259,7 +265,7 @@ private:
         const String & method_,
         const std::optional<HTTPRange> & range);
 
-    std::unique_ptr<ReadBuffer> initialize();
+    [[nodiscard]] std::unique_ptr<ReadBuffer> initialize();
 
     std::optional<size_t> tryGetFileSize() override;
 
@@ -288,6 +294,7 @@ private:
         std::optional<std::chrono::steady_clock::time_point> deadline_,
         const Poco::Net::HTTPBasicCredentials & credentials_,
         const RemoteHostFilter * remote_host_filter_,
+        const HTTPHeaderFilter * http_header_filter_,
         size_t buffer_size_,
         size_t max_redirects_,
         bool enable_url_encoding_,
@@ -299,11 +306,20 @@ private:
         HTTPHeaderEntries http_header_entries_,
         RedirectCallback redirect_callback_,
         bool delay_initialization,
+        bool check_query_cancellation_,
         std::optional<HTTPFileInfo> file_info_,
         String expected_etag_);
 
 public:
     bool nextImpl() override;
+
+    /// Validate `Content-Range` on every `206` response, including retries. A server may ignore a range
+    /// starting at zero unless the caller requires exactly the requested bytes.
+    void setExpectedRangeObjectSize(size_t size, bool require_exact_range_)
+    {
+        expected_range_object_size = size;
+        require_exact_range = require_exact_range_;
+    }
 
     size_t readBigAt(char * to, size_t n, size_t offset, const std::function<bool(size_t)> & progress_callback) const override;
 
@@ -354,6 +370,7 @@ class BuilderRWBufferFromHTTP
     ConnectionTimeouts timeouts{};
     std::optional<std::chrono::steady_clock::time_point> deadline{};
     const RemoteHostFilter * remote_host_filter = nullptr;
+    const HTTPHeaderFilter * http_header_filter = nullptr;
     size_t buffer_size = DBMS_DEFAULT_BUFFER_SIZE;
     size_t max_redirects = 0;
     bool enable_url_encoding = false;
@@ -366,6 +383,7 @@ class BuilderRWBufferFromHTTP
     ReadWriteBufferFromHTTP::CancellationPtr cancellation;
     bool delay_initialization = true;
     String expected_etag;
+    bool check_query_cancellation = true;
 
 public:
     explicit BuilderRWBufferFromHTTP(Poco::URI uri_)
@@ -387,6 +405,7 @@ public:
     setterMember(withTimeouts, timeouts)
     setterMember(withDeadline, deadline)
     setterMember(withHostFilter, remote_host_filter)
+    setterMember(withHeaderFilter, http_header_filter)
     setterMember(withBufSize, buffer_size)
     setterMember(withRedirects, max_redirects)
     setterMember(withEnableUrlEncoding, enable_url_encoding)
@@ -399,6 +418,13 @@ public:
     setterMember(withDelayInit, delay_initialization)
     setterMember(withSkipNotFound, http_skip_not_found_url)
     setterMember(withExpectedETag, expected_etag)
+
+    /// Sends the request even when the thread's query is killed or past its time limit, which otherwise stops it before it is sent.
+    BuilderRWBufferFromHTTP & withoutQueryCancellationCheck()
+    {
+        check_query_cancellation = false;
+        return *this;
+    }
 #undef setterMember
 /// NOLINTEND(bugprone-macro-parentheses)
 

@@ -23,16 +23,16 @@ SELECT * FROM file(currentDatabase() || '_05618.{{ format }}', '{{ format }}', '
 SELECT * FROM file(currentDatabase() || '_05618.{{ format }}', '{{ format }}', 'id UInt64, t Tuple(b Nullable(Int32), a Int32, e Enum8(\'x\' = 5, \'y\' = 7))') ORDER BY id;
 SELECT * FROM file(currentDatabase() || '_05618.{{ format }}', '{{ format }}', 'id UInt64, t Tuple(b Int32), mb Map(Tuple(b Tuple(q Int32)), String)') ORDER BY id SETTINGS input_format_null_as_default = 1;
 SELECT * FROM file(currentDatabase() || '_05618.{{ format }}', '{{ format }}', 'id UInt64, t Tuple(b Int32)') ORDER BY id SETTINGS input_format_null_as_default = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
-{% if format != 'Parquet' -%}
 SELECT * FROM file(currentDatabase() || '_05618.{{ format }}', '{{ format }}', 'id UInt64, mb Map(Tuple(b Tuple(q Int32)), String)') ORDER BY id SETTINGS input_format_null_as_default = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+SELECT * FROM file(currentDatabase() || '_05618.{{ format }}', '{{ format }}', 'id UInt64, mb Map(Tuple(b Nullable(Tuple(q Nullable(Int32)))), String)') ORDER BY id;
+SELECT * FROM file(currentDatabase() || '_05618.{{ format }}', '{{ format }}', 'id UInt64, mb Map(Tuple(b Tuple(a Nullable(Int32))), String)') ORDER BY id SETTINGS input_format_null_as_default = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+{% if format != 'Parquet' -%}
 SELECT * FROM file(currentDatabase() || '_05618.{{ format }}', '{{ format }}', 'id UInt64, l Array(Tuple(q Nullable(Int32)))') ORDER BY id;
 SELECT * FROM file(currentDatabase() || '_05618.{{ format }}', '{{ format }}', 'id UInt64, p Tuple(s Int32)') ORDER BY id SETTINGS input_format_null_as_default = 1;
 SELECT * FROM file(currentDatabase() || '_05618.{{ format }}', '{{ format }}', 'id UInt64, p Nullable(Tuple(s String))') ORDER BY id SETTINGS input_format_null_as_default = 0;
 {% endif -%}
-{% if format != 'Vortex' -%}
 SELECT * FROM file(currentDatabase() || '_05618.{{ format }}', '{{ format }}', 'id UInt64, T Tuple(A Int32)') ORDER BY id SETTINGS {{ ci }};
 SELECT * FROM file(currentDatabase() || '_05618.{{ format }}', '{{ format }}', 'id UInt64, t Tuple(b Nullable(Int32), B Int32)') ORDER BY id SETTINGS {{ ci }}, input_format_null_as_default = 1;
-{% endif -%}
 {% if format in ['ORC', 'Arrow'] -%}
 INSERT INTO FUNCTION file(currentDatabase() || '_05618_ci.{{ format }}', '{{ format }}')
 SELECT id, c0, (toDate32('2000-01-01'), toDate32('2200-01-01'))::Tuple(A Date32, a Date32) AS c1, (toInt128(id), toInt256(id + 10))::Tuple(A Int128, a Int256) AS c2,
