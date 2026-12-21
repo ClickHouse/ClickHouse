@@ -250,6 +250,8 @@ Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & 
     const SerializationPtr & serialization = data_type->getDefaultSerialization();
     try
     {
+        /// The messages of the parser, recorded in `system.errors`, may contain the value.
+        Exception::SuppressErrorCodesScope suppress_error_codes;
         if (name == "_request_body")
             serialization->deserializeWholeText(temp_column, read_buffer, format_settings);
         else
