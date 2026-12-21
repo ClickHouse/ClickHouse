@@ -14,4 +14,18 @@ PARTITION BY ({p:UInt8} + 1) VALUES (4);
 INSERT INTO FUNCTION file(currentDatabase() || '/06321_{_partition_id}.csv', 'CSV', 'a UInt8')
 PARTITION BY 7 VALUES (5);
 
+-- A `param_` binding in the `SETTINGS` of the `INSERT` overrides the session one, and works alone.
+INSERT INTO FUNCTION file(currentDatabase() || '/06321_{_partition_id}.csv', 'CSV', 'a UInt8')
+PARTITION BY {p:UInt8} SETTINGS param_p = 9 VALUES (6);
+
+INSERT INTO FUNCTION file(currentDatabase() || '/06321_{_partition_id}.csv', 'CSV', 'a UInt8')
+PARTITION BY {q:UInt8} SETTINGS param_q = 8 VALUES (7);
+
 SELECT _file, a FROM file(currentDatabase() || '/06321_*.csv', 'CSV', 'a UInt8') ORDER BY a;
+
+DROP TABLE IF EXISTS t_06321;
+CREATE TABLE t_06321 (a UInt8) ENGINE = Memory;
+INSERT INTO t_06321 SETTINGS param_p = 9 SELECT {p:UInt8};
+INSERT INTO t_06321 SETTINGS param_q = 8 SELECT {q:UInt8};
+SELECT a FROM t_06321 ORDER BY a;
+DROP TABLE t_06321;

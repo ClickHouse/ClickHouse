@@ -13,6 +13,7 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTCreateHandlerQuery.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTQueryWithOutput.h>
@@ -69,6 +70,13 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
                  if (const auto * select_query = ast->as<ASTSelectQuery>())
                  {
                      add_clause(select_query->settings());
+                     return clauses;
+                 }
+
+                 /// `INSERT ... SETTINGS param_x = ...` binds `x` for the whole statement, also for `PARTITION BY`.
+                 if (const auto * insert_query = ast->as<ASTInsertQuery>())
+                 {
+                     add_clause(insert_query->settings_ast);
                      return clauses;
                  }
 

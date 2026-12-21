@@ -85,7 +85,16 @@ public:
 protected:
     void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
     {
+        f(nullptr, &database);
+        f(nullptr, &table);
+        f(nullptr, &columns);
+        f(nullptr, &table_function);
         f(nullptr, &partition_by);
+        f(nullptr, &settings_ast);
+        f(nullptr, &select);
+        f(nullptr, &returning);
+        f(nullptr, &infile);
+        f(nullptr, &compression);
     }
 
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
