@@ -7,7 +7,7 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/assert_cast.h>
 #include <Common/quoteString.h>
-#include <Common/maskURIPassword.h>
+#include <Common/SensitiveDataMasker.h>
 #include <Common/UTF8Helpers.h>
 #include <Parsers/ASTConstraintDeclaration.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -194,7 +194,7 @@ void CheckConstraintsTransform::onConsume(Chunk chunk)
                     static constexpr size_t max_value_length = 100;
                     /// Masked before it is cut: the masking of the whole message does not find a cut secret.
                     if (value.size() > max_value_length)
-                        maskSecretsInText(value);
+                        maskMessageText(value);
                     size_t value_max_bytes = UTF8::computeBytesBeforeWidth(
                         reinterpret_cast<const UInt8 *>(value.data()), value.size(), 0, max_value_length);
                     if (value_max_bytes < value.size())

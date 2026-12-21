@@ -26,7 +26,7 @@
 #include <base/scope_guard.h>
 #include <base/sort.h>
 #include <Common/JSONBuilder.h>
-#include <Common/maskURIPassword.h>
+#include <Common/SensitiveDataMasker.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Storages/ColumnSize.h>
 
@@ -842,8 +842,9 @@ std::string ExpressionActions::Action::toString() const
             return;
         }
         /// Masked before it is cut: the masking of the whole message does not find a cut secret.
-        auto masked = maskSecretsInText(name);
-        std::string_view shown = masked ? std::string_view(*masked) : name;
+        String masked(name);
+        maskMessageText(masked);
+        std::string_view shown = masked;
         if (shown.size() <= max_length_to_display)
             out << shown;
         else
