@@ -1989,10 +1989,22 @@ void InterpreterCreateQuery::validateTableStructure(const ASTCreateQuery & creat
         DataTypeValidationSettings version_0_settings;
         version_0_settings.allow_suspicious_aggregate_function_version_0 = validation_settings.allow_suspicious_aggregate_function_version_0;
         version_0_settings.validate_nested_types = validation_settings.validate_nested_types;
+        /// Their values introduce the experimental `Nullable(Array)` as much as those of a stored column.
+        version_0_settings.allow_experimental_nullable_array_type = validation_settings.allow_experimental_nullable_array_type;
         for (const auto & name_and_type_pair : properties.columns.getAliases())
             validateDataType(name_and_type_pair.type, version_0_settings);
         for (const auto & name_and_type_pair : properties.columns.getEphemeral())
             validateDataType(name_and_type_pair.type, version_0_settings);
+    }
+
+    /// A view stores no data, but its columns are what its queries return: the experimental `Nullable(Array)` needs its
+    /// setting there too.
+    if (isFreshDefinition(mode) && create.isView() && !settings[Setting::allow_experimental_nullable_array_type])
+    {
+        DataTypeValidationSettings nullable_array_settings;
+        nullable_array_settings.allow_experimental_nullable_array_type = false;
+        for (const auto & column : properties.columns.getAll())
+            validateDataType(column.type, nullable_array_settings);
     }
 }
 

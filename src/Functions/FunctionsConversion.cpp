@@ -4969,6 +4969,13 @@ static FunctionCast::WrapperType createEnumToLowCardinalityStringWrapper(const D
 FunctionCast::WrapperType FunctionCast::prepareUnpackDictionaries(
     const DataTypePtr & from_type, const DataTypePtr & to_type, bool report_failures_as_null, bool result_nulls_from_source_only) const
 {
+    /// `Dynamic` and `JSON` choose the types of the values they store by themselves, so the experimental `Nullable(Array)` would
+    /// reach the storages that do not support it yet, such as `MergeTree`, past the checks of the declared types.
+    if ((isDynamic(to_type) || isObject(to_type)) && hasNullableArray(*from_type))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Conversion of the experimental type Nullable(Array) to {} is not supported yet, but the type is {}",
+            to_type->getName(), from_type->getName());
+
     /// A `Nothing` column carries no values, so it converts trivially to any target, which is what
     /// `createNothingWrapper` does. `Variant` and `Dynamic` instead resolve the source against their
     /// member list, which cannot name `Nothing`, so they need that path rather than the one below.

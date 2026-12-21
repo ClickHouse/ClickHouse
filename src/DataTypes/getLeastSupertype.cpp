@@ -437,6 +437,38 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
             return getLeastSupertype<on_error>(non_nothing_types);
     }
 
+    /// The experimental `Nullable(Array)` among arrays and `NULL`s: the common type is a `Nullable(Array)` too. It takes a
+    /// `Nullable(Array)` among the types: an `Array` with a `NULL` keeps having no nullable common type, as
+    /// `canBeInsideNullable` of `Array` says.
+    if (std::ranges::any_of(types, [](const DataTypePtr & type) { return isNullableArray(*type); }))
+    {
+        DataTypes array_types;
+        array_types.reserve(types.size());
+        bool only_arrays_and_nulls = true;
+        for (const auto & type : types)
+        {
+            if (isNullableArray(*type))
+                array_types.emplace_back(removeNullable(type));
+            else if (isArray(type))
+                array_types.emplace_back(type);
+            else if (!type->onlyNull())
+            {
+                only_arrays_and_nulls = false;
+                break;
+            }
+        }
+
+        if (only_arrays_and_nulls)
+        {
+            auto array_type = getLeastSupertype<on_error>(array_types);
+            /// When on_error == LeastSupertypeOnError::Null and we cannot get least supertype,
+            /// array_type will be nullptr, we should return nullptr in this case.
+            if (!array_type)
+                return nullptr;
+            return makeNullableAllowingArray(array_type);
+        }
+    }
+
     /// For Arrays
     {
         bool have_array = false;
@@ -573,7 +605,6 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
     /// For Nullable
     {
         bool have_nullable = false;
-        bool have_nullable_array = false;
 
         DataTypes nested_types;
         nested_types.reserve(types.size());
@@ -583,7 +614,6 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
             if (const DataTypeNullable * type_nullable = typeid_cast<const DataTypeNullable *>(type.get()))
             {
                 have_nullable = true;
-                have_nullable_array |= isArray(type_nullable->getNestedType());
 
                 if (!type_nullable->onlyNull())
                     nested_types.emplace_back(type_nullable->getNestedType());
@@ -602,10 +632,6 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
             /// Common type for Nullable(Nothing) and Variant(...) is Variant(...)
             if (isVariant(nested_type))
                 return nested_type;
-            /// One of the types is the experimental `Nullable(Array)`, so the common type may be one too. Without one,
-            /// an `Array` keeps not having a nullable common type, as `canBeInsideNullable` says.
-            if (have_nullable_array && isArray(nested_type))
-                return makeNullableAllowingArray(nested_type);
             return make_intrusive<DataTypeNullable>(nested_type);
         }
     }

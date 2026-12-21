@@ -168,6 +168,31 @@ public:
             maskedExecute(arguments[1], mask, mask_info);
         }
 
+        /// `if` does not support the experimental `Nullable(Array)` yet. A replacement of that type is selected from its nested
+        /// arrays, and a row is NULL where the replacement is NULL too.
+        if (isNullableArray(*arguments[1].type) && isNullableArray(*result_type))
+        {
+            executeColumnIfNeeded(arguments[1]);
+            const auto replacement_column = arguments[1].column->convertToFullColumnIfConst();
+            const auto & replacement = assert_cast<const ColumnNullable &>(*replacement_column);
+            ColumnsWithTypeAndName nested_if_columns
+            {
+                {is_not_null_res, is_not_null_type, ""},
+                {assume_not_null_res, assume_not_null_type, ""},
+                {replacement.getNestedColumnPtr(), removeNullable(arguments[1].type), ""},
+            };
+            auto nested_result = if_function->build(nested_if_columns)->execute(
+                nested_if_columns, removeNullable(result_type), input_rows_count, /* dry_run = */ false);
+
+            const auto is_not_null_column = recursiveRemoveSparse(is_not_null_res)->convertToFullColumnIfConst();
+            const auto & first_is_not_null = assert_cast<const ColumnUInt8 &>(*is_not_null_column).getData();
+            auto null_map = ColumnUInt8::create(input_rows_count);
+            auto & null_map_data = null_map->getData();
+            for (size_t row = 0; row < input_rows_count; ++row)
+                null_map_data[row] = !first_is_not_null[row] && replacement.isNullAt(row);
+            return wrapArrayInNullable(nested_result, std::move(null_map));
+        }
+
         ColumnsWithTypeAndName if_columns
         {
                 {is_not_null_res, is_not_null_type, ""},

@@ -48,6 +48,11 @@ SELECT groupArray(a) FROM t_nullable_array; -- { serverError NOT_IMPLEMENTED }
 SELECT uniqExact(a) FROM t_nullable_array; -- { serverError NOT_IMPLEMENTED }
 SELECT id, lagInFrame(a) OVER (ORDER BY id) FROM t_nullable_array; -- { serverError NOT_IMPLEMENTED }
 
+SELECT '-- Dynamic and JSON choose the types they store, and would store this one in any engine';
+SELECT CAST(CAST([1] AS Nullable(Array(UInt8))) AS Dynamic); -- { serverError NOT_IMPLEMENTED }
+SELECT CAST([CAST(NULL AS Nullable(Array(UInt8)))] AS Dynamic); -- { serverError NOT_IMPLEMENTED }
+SELECT CAST(CAST(([1], 'a') AS Tuple(x Nullable(Array(UInt8)), y String)) AS JSON); -- { serverError NOT_IMPLEMENTED }
+
 SELECT '-- Functions that take a type by name';
 SELECT JSONExtract('[1]', 'Nullable(Array(UInt8))'); -- { serverError NOT_IMPLEMENTED }
 SELECT defaultValueOfTypeName('Nullable(Array(UInt8))'); -- { serverError NOT_IMPLEMENTED }

@@ -30,6 +30,13 @@ SELECT '-- assumeNotNull, ifNull';
 SELECT assumeNotNull(CAST([1] AS Nullable(Array(UInt8)))) AS a, toTypeName(a);
 SELECT ifNull(CAST(NULL AS Nullable(Array(UInt8))), [42]) AS a, toTypeName(a);
 SELECT ifNull(CAST([1] AS Nullable(Array(UInt8))), [42]) AS a, toTypeName(a);
+-- A replacement that can be NULL too: the result is NULL only where both are.
+SELECT n, ifNull(a, b) AS c, toTypeName(c)
+FROM values('n UInt8, a Nullable(Array(UInt8)), b Nullable(Array(UInt8))', (1, NULL, [1]), (2, NULL, NULL), (3, [2], NULL), (4, [], [3]))
+ORDER BY n;
+SELECT n, ifNull(a, b) AS c, toTypeName(c)
+FROM values('n UInt8, a Nullable(Array(UInt8)), b Nullable(Array(UInt16))', (1, NULL, [300]), (2, [2], NULL))
+ORDER BY n;
 
 DROP TABLE IF EXISTS t_nullable_array;
 CREATE TABLE t_nullable_array (id UInt32, a Nullable(Array(UInt8)), b Array(Nullable(Array(String)))) ENGINE = Memory;
@@ -51,13 +58,32 @@ SELECT a, count() FROM t_nullable_array GROUP BY a ORDER BY a;
 SELECT DISTINCT a FROM t_nullable_array ORDER BY a;
 SELECT id, a FROM t_nullable_array ORDER BY id LIMIT 1 BY a;
 
-SELECT '-- UNION ALL finds a nullable common type';
+SELECT '-- UNION ALL finds a nullable common type, also with a plain array';
+SELECT a, toTypeName(a) FROM (SELECT [1]::Array(UInt8) AS a UNION ALL SELECT CAST(NULL AS Nullable(Array(UInt8)))) ORDER BY a;
 SELECT a, toTypeName(a) FROM (SELECT a FROM t_nullable_array WHERE id = 1 UNION ALL SELECT NULL) ORDER BY a;
 SELECT a, toTypeName(a) FROM (SELECT a FROM t_nullable_array WHERE id = 1 UNION ALL SELECT CAST([300] AS Nullable(Array(UInt16)))) ORDER BY a;
 
 SELECT '-- JOIN carries the column; an unmatched row of a Nullable column is NULL';
 SELECT l.id, l.a, r.id, r.a FROM t_nullable_array AS l LEFT JOIN t_nullable_array AS r ON l.id = r.id + 1 ORDER BY l.id;
 SELECT l.id, r.id, r.a, toTypeName(r.a) FROM t_nullable_array AS l LEFT JOIN t_nullable_array AS r ON l.id = r.id + 1 ORDER BY l.id SETTINGS join_use_nulls = 1;
+
+SELECT '-- Subcolumns keep the NULLs of the column';
+DROP TABLE IF EXISTS t_nullable_array_subcolumns;
+CREATE TABLE t_nullable_array_subcolumns
+(
+    n UInt8,
+    a Nullable(Array(UInt8)),
+    b Nullable(Array(Array(UInt8))),
+    c Nullable(Array(Tuple(x UInt8, y String))),
+    d Nullable(Tuple(x Array(UInt8)))
+)
+ENGINE = Memory;
+INSERT INTO t_nullable_array_subcolumns VALUES (1, NULL, NULL, NULL, NULL), (2, [], [], [], ([])), (3, [1, 2], [[1], []], [(7, 'z')], ([3]));
+SELECT n, a.null, a.size0, toTypeName(a.size0), b.size1, toTypeName(b.size1), c.x, toTypeName(c.x), c.y
+FROM t_nullable_array_subcolumns ORDER BY n;
+-- Below `Nullable(Tuple(...))`, an array subcolumn stays an `Array`, as before the type existed.
+SELECT n, d.x, toTypeName(d.x) FROM t_nullable_array_subcolumns ORDER BY n;
+DROP TABLE t_nullable_array_subcolumns;
 
 SELECT '-- Subqueries and views';
 SELECT id, a FROM (SELECT * FROM t_nullable_array WHERE id <= 3) ORDER BY id;

@@ -21,6 +21,12 @@
 [1]	Array(UInt8)
 [42]	Array(UInt8)
 [1]	Array(UInt8)
+1	[1]	Nullable(Array(UInt8))
+2	\N	Nullable(Array(UInt8))
+3	[2]	Nullable(Array(UInt8))
+4	[]	Nullable(Array(UInt8))
+1	[300]	Nullable(Array(UInt16))
+2	[2]	Nullable(Array(UInt16))
 -- Memory engine
 1	[1,2]	0	[['x'],NULL]	Nullable(Array(UInt8))	Array(Nullable(Array(String)))
 2	\N	1	[]	Nullable(Array(UInt8))	Array(Nullable(Array(String)))
@@ -66,7 +72,9 @@
 2	\N
 3	[]
 6	[3]
--- UNION ALL finds a nullable common type
+-- UNION ALL finds a nullable common type, also with a plain array
+[1]	Nullable(Array(UInt8))
+\N	Nullable(Array(UInt8))
 [1,2]	Nullable(Array(UInt8))
 \N	Nullable(Array(UInt8))
 [1,2]	Nullable(Array(UInt16))
@@ -84,6 +92,13 @@
 4	3	[]	Nullable(Array(UInt8))
 5	4	\N	Nullable(Array(UInt8))
 6	5	\N	Nullable(Array(UInt8))
+-- Subcolumns keep the NULLs of the column
+1	1	\N	Nullable(UInt64)	\N	Nullable(Array(UInt64))	\N	Nullable(Array(UInt8))	\N
+2	0	0	Nullable(UInt64)	[]	Nullable(Array(UInt64))	[]	Nullable(Array(UInt8))	[]
+3	0	2	Nullable(UInt64)	[1,0]	Nullable(Array(UInt64))	[7]	Nullable(Array(UInt8))	['z']
+1	[]	Array(UInt8)
+2	[]	Array(UInt8)
+3	[3]	Array(UInt8)
 -- Subqueries and views
 1	[1,2]
 2	\N

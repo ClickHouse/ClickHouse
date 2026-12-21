@@ -306,6 +306,10 @@ TEST(NullableArrayFoundation, LeastSupertype)
     EXPECT_EQ(getLeastSupertype(DataTypes{nullableArrayOfUInt8(), makeNullable(make_intrusive<DataTypeNothing>())})->getName(),
         "Nullable(Array(UInt8))");
 
+    EXPECT_EQ(getLeastSupertype(DataTypes{arrayOfUInt8(), factory.get("Nullable(Array(UInt16))")})->getName(),
+        "Nullable(Array(UInt16))");
+    EXPECT_EQ(tryGetLeastSupertype(DataTypes{nullableArrayOfUInt8(), factory.get("UInt8")}), nullptr);
+
     auto from_array_and_null = tryGetLeastSupertype(DataTypes{arrayOfUInt8(), makeNullable(make_intrusive<DataTypeNothing>())});
     EXPECT_TRUE(!from_array_and_null || !hasNullableArray(*from_array_and_null));
 }

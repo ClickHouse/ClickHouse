@@ -21,6 +21,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool cast_keep_nullable;
+    extern const SettingsBool allow_experimental_nullable_array_type;
 }
 
 namespace ErrorCodes
@@ -248,7 +249,16 @@ public:
     static FunctionOverloadResolverPtr create(ContextPtr context_, CastType cast_type, bool internal, std::optional<CastDiagnostic> diagnostic)
     {
         if (internal)
-            return std::make_unique<CastOverloadResolverImpl>(context_, cast_type, internal, diagnostic, false /*keep_nullable*/, DataTypeValidationSettings{});
+        {
+            /// An internal cast converts to a type that was validated where it was introduced. The exception is the experimental
+            /// `Nullable(Array)`, reachable only with its setting: `_CAST` can be called from a query, too.
+            DataTypeValidationSettings internal_validation_settings;
+            if (context_)
+                internal_validation_settings.allow_experimental_nullable_array_type
+                    = context_->getSettingsRef()[Setting::allow_experimental_nullable_array_type];
+            return std::make_unique<CastOverloadResolverImpl>(
+                context_, cast_type, internal, diagnostic, false /*keep_nullable*/, internal_validation_settings);
+        }
 
         const auto & settings_ref = context_->getSettingsRef();
         DataTypeValidationSettings validation_settings(settings_ref);

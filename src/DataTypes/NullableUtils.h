@@ -66,8 +66,13 @@ void applyParentNullMapToExtractedSubcolumn(
 struct NullableSubcolumnCreator : public ISerialization::ISubcolumnCreator
 {
     const ColumnPtr null_map;
+    /// Set for the experimental `Nullable(Array)`: an array subcolumn below it becomes a `Nullable(Array)` too, so that it
+    /// keeps the NULLs of the outer column. Below any other `Nullable`, such as `Nullable(Tuple(...))`, an array subcolumn
+    /// stays an `Array`, as before the type existed.
+    const bool allow_array;
 
-    explicit NullableSubcolumnCreator(const ColumnPtr & null_map_) : null_map(null_map_) {}
+    explicit NullableSubcolumnCreator(const ColumnPtr & null_map_, bool allow_array_ = false)
+        : null_map(null_map_), allow_array(allow_array_) {}
 
     [[nodiscard]] DataTypePtr create(const DataTypePtr & prev) const override;
     [[nodiscard]] SerializationPtr create(const SerializationPtr & prev_serialization, const DataTypePtr & prev_type) const override;

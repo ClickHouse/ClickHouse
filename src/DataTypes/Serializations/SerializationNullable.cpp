@@ -76,8 +76,15 @@ void SerializationNullable::enumerateStreams(
     }
 
     settings.path.push_back(Substream::NullableElements);
-    if (type_nullable && type_nullable->getNestedType()->canBeInsideNullable())
-        settings.path.back().creator = std::make_shared<NullableSubcolumnCreator>(column_null_map);
+    if (type_nullable)
+    {
+        /// `Array` reports that it cannot be inside `Nullable`, but the subcolumns of the experimental `Nullable(Array)`, such
+        /// as the sizes or the elements of a tuple, must keep the NULLs of the column too.
+        const auto & nested_type = type_nullable->getNestedType();
+        const bool nested_is_array = isArray(nested_type);
+        if (nested_type->canBeInsideNullable() || nested_is_array)
+            settings.path.back().creator = std::make_shared<NullableSubcolumnCreator>(column_null_map, nested_is_array);
+    }
     settings.path.back().data = data;
 
     auto next_data = SubstreamData(nested)
