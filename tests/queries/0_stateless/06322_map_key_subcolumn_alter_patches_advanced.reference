@@ -1,0 +1,45 @@
+=== 14. Mixed pre/post-ALTER patches on added Map, added Nested Map patch, and LowCardinality prefix ===
+1	10	
+2	20	
+3	1	
+1	10	
+2	20	
+3	1	
+1	['10']	['']	[{'a':'10'}]
+2	['20']	['']	[{'a':'20'}]
+3	['1']	['']	[{'a':'1'}]
+1	['10']	['']	[{'a':'10'}]
+2	['20']	['']	[{'a':'20'}]
+3	['1']	['']	[{'a':'1'}]
+1	x		y	
+2				
+1	x		y	
+2				
+1	x		y	
+2				
+1	x		y	
+2				
+=== 17. Added Map/Tuple supplied by pre-ALTER lightweight UPDATE patch with unconvertible unread entries ===
+1	10	0
+2	1	0
+3	300	0
+1	10	0
+2	1	0
+1	10	\N
+2	1	\N
+1	10	\N
+2	1	\N
+=== 19. Obsolete / PREWHERE-filtered pre-ALTER patches, metadata-only ALTER + LWU, and 3-schema chain ===
+1	10	0
+2	2	0
+2	2
+1	10	0
+2	1	0
+3	300	0
+2	1
+1	10	\N
+2	2	\N
+1	10	\N
+2	2	\N
+1	10	0
+2	2	0

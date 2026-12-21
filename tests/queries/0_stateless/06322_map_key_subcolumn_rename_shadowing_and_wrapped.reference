@@ -1,0 +1,23 @@
+=== 6. Pending DROP/RENAME shadowing physical column named m.key_x (Wide & Compact) ===
+1	0	0
+2	0	0
+1	0	0
+2	0	0
+1	10	10
+2	0	0
+1	10	10
+2	0	0
+1	10	10
+2	0	0
+1	10	10
+2	0	0
+1	10
+2	20
+1	10
+2	20
+=== 10. Wrapped ColumnReplicated / ColumnConst Map key subcolumn extraction ===
+1	42	0
+2	42	0
+3	42	0
+1	42	0
+2	42	0

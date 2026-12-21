@@ -1,0 +1,45 @@
+=== 4. Lightweight UPDATE patch parts + cross-type ALTER MODIFY COLUMN ===
+1	1	
+2	99	
+1	1	
+2	99	
+1	10	0
+2	777	0
+1	10	0
+2	777	0
+=== 8. Pre-ALTER MODIFY DELETE, on-fly UPDATE, LWU, multi-patch, ADD COLUMN + LWU, and PREWHERE projection ===
+1	100	0
+2	42	0
+3	300	0
+1	100	0
+2	42	0
+3	300	0
+2	42	0
+2	42	0
+2	42	0
+2	42	0
+1	77	0
+2	77	0
+1	77	0
+2	77	0
+1	10	
+2		
+1	10	
+2		
+1	1	20	
+2	1	2	
+1	1	20	
+2	1	2	
+1	20	
+2	2	
+1	20	
+2	2	
+1	10	
+3	30	
+1	10	
+3	30	
+=== 13. On-fly ALTER UPDATE -> lightweight UPDATE -> ALTER MODIFY COLUMN ===
+1	99		10
+2	20		20
+1	99		10
+2	20		20
