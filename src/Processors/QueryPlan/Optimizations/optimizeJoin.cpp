@@ -726,6 +726,16 @@ static BitSet predicateNullRejectingRelations(const ActionsDAG::Node * node, con
     return strictOnRelations(node, actions);
 }
 
+/// `buildQueryGraph` binds the inputs of a join to the outputs of the graph by name. A left side that stays one relation
+/// has no output there, so its input would take the output of the same name of a flattened right side.
+/// Such a right side is not flattened.
+static bool inputHeadersShareColumnName(const JoinStepLogical & join_step)
+{
+    const auto & left_header = *join_step.getInputHeaders().front();
+    const auto & right_header = *join_step.getInputHeaders().back();
+    return std::ranges::any_of(left_header, [&](const auto & column) { return right_header.has(column.name); });
+}
+
 void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, QueryPlan::Nodes & nodes, int join_steps_limit)
 {
     /// Recurses through `addChildQueryGraph` and `optimizeJoinLogicalImpl` once per JOIN of a chain.
@@ -794,6 +804,10 @@ void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, Qu
 
     size_t lhs_count = addChildQueryGraph(
         query_graph, lhs_plan, nodes, lhs_label, allow_left_subgraph ? join_steps_limit - 1 : 0, lhs_below_null_supplying);
+
+    if (lhs_count == 1 && inputHeadersShareColumnName(*join_step))
+        allow_right_subgraph = false;
+
     size_t rhs_count = addChildQueryGraph(
         query_graph, rhs_plan, nodes, rhs_label, allow_right_subgraph ? static_cast<int>(join_steps_limit - lhs_count) : 0, rhs_below_null_supplying);
 
@@ -1679,7 +1693,8 @@ static void collectJoinGraphRelationHeadersForJoin(
     const size_t lhs_count = columns.relation_headers.size() - lhs_before;
 
     const bool allow_right_subgraph = !type_changing_sides.contains(JoinTableSide::Right)
-        && isFlattenableJoinSide(join_kind, JoinTableSide::Right, allow_semi_anti_children);
+        && isFlattenableJoinSide(join_kind, JoinTableSide::Right, allow_semi_anti_children)
+        && !(lhs_count == 1 && inputHeadersShareColumnName(*join_step));
     collectJoinGraphRelationHeaders(
         join_node.children[1], allow_right_subgraph ? static_cast<int>(join_steps_limit - lhs_count) : 0, join_settings, merge_expression_into_join, columns,
         allow_semi_anti_children, below_null_supplying || isNullSupplyingSide(join_kind, JoinTableSide::Right));
