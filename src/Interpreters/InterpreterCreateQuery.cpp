@@ -1493,6 +1493,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
     TableProperties properties;
     TableLockHolder as_storage_lock;
+    if (!create.as_table.empty() && create.as_table_function)
+        properties.as_table_function_inherited = true;
 
     /// Whether the table definition is fresh user input, as opposed to metadata read back from disk.
     /// A full-definition `ATTACH TABLE t (...) ENGINE = ...` (with or without `FROM '/path/'`) is CREATE-like
@@ -1522,7 +1524,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         /// function is not parsed until the table is constructed. Validate its declarations on the
         /// initiator, before a Replicated/ON CLUSTER query is sent to a DDL worker where the definition
         /// is treated as already validated.
-        if (create.as_table_function && !create.isTemporary() && isFreshDefinition(mode) && !is_restore_from_backup
+        if (create.as_table_function && !properties.as_table_function_inherited && !create.isTemporary()
+            && isFreshDefinition(mode) && !is_restore_from_backup
             && !getContext()->isDDLOrOnClusterInternal() && !internal)
         {
             const ASTPtr validation_ast = create.as_table_function->clone();
@@ -2716,7 +2719,8 @@ void InterpreterCreateQuery::rewriteTableFunctionToTableEngine(ASTCreateQuery & 
 
     /// A copy is parsed, because parsing may change the arguments.
     auto table_function = TableFunctionFactory::instance().get(
-        create.as_table_function->clone(), getContext(), /*is_replayed_definition=*/ false, /*creates_table=*/ true);
+        create.as_table_function->clone(), getContext(),
+        /*is_replayed_definition=*/ properties.as_table_function_inherited, /*creates_table=*/ true);
 
     ASTPtr storage = table_function->getTableEngineDefinition();
     if (!storage)
@@ -4053,8 +4057,8 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         auto table_function = TableFunctionFactory::instance().get(
             table_function_ast,
             table_function_context,
-            isReplayedTableDefinition(mode, create, getContext()) || is_restore_from_backup || internal
-                || getContext()->isDDLOrOnClusterInternal(),
+            isReplayedTableDefinition(mode, create, getContext()) || properties.as_table_function_inherited
+                || is_restore_from_backup || internal || getContext()->isDDLOrOnClusterInternal(),
             /* creates_table = */ true);
 
         /// Already checked in `getTablePropertiesAndNormalizeCreateQuery` when the structure was inferred

@@ -165,6 +165,9 @@ private:
         ProjectionsDescription projections;
         bool columns_inferred_from_select_query = false;
         bool columns_copied_from_as_table = false;
+        /// The query was `CREATE TABLE ... AS source` and inherited the table function backing
+        /// `source`, so the function arguments are a stored definition rather than fresh user input.
+        bool as_table_function_inherited = false;
     };
 
     BlockIO createDatabase(ASTCreateQuery & create);
