@@ -30,7 +30,10 @@ cleanup() { [ -n "$pid" ] && kill "$pid" 2>/dev/null; wait 2>/dev/null; rm -rf "
 trap cleanup EXIT
 
 # A key and a certificate request. $1: the name of the files, $2: the subject. Elliptic-curve keys
-# keep the whole generation below a tenth of a second.
+# keep the whole generation below a tenth of a second. The certificates are valid for a hundred
+# years: the server reads the clock of the bundled musl, which the clock offset job shifts to a time
+# between 2038 and 2080 (`choose_clock_offset`, ci/jobs/functional_tests.py), and it alerts
+# `certificate expired` for an earlier `notAfter`.
 function request()
 {
     openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "$2" \
@@ -42,10 +45,10 @@ function sign()
 {
     printf '%s\n' "$2" > "$work/$1.ext"
     openssl x509 -req -in "$work/$1.csr" -CA "$work/ca.crt" -CAkey "$work/ca.key" -set_serial 1 \
-        -days 3650 -extfile "$work/$1.ext" -out "$work/$1.crt" 2>/dev/null
+        -days 36500 -extfile "$work/$1.ext" -out "$work/$1.crt" 2>/dev/null
 }
 
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 \
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 36500 \
     -subj "/CN=covgap_authority" -keyout "$work/ca.key" -out "$work/ca.crt" 2>/dev/null
 request server "/CN=localhost"
 request with_cn "/CN=covgap_cn"
