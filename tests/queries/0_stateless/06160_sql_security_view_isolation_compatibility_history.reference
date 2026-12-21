@@ -1,0 +1,19 @@
+default
+opaque	0
+before 26.10
+transparent
+transparent
+transparent
+26.10 and later
+opaque
+opaque
+opaque
+back to no compatibility
+opaque
+an explicit value wins
+key_lookup
+opaque
+transparent
+the history
+26.10	transparent	opaque
+26.12	opaque	opaque
