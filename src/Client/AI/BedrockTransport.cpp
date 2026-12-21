@@ -222,7 +222,11 @@ private:
 
         /// The endpoint can have a path of its own. A segment is escaped as a whole, the colon and the slash
         /// of a model identifier too: the ARN of an inference profile stays one segment.
-        String path = http_request.path == "/" ? String{} : http_request.path;
+        /// The trailing slashes of the path of the endpoint are removed, as the AWS SDK did: an endpoint
+        /// `http://gateway/prefix/` gives `/prefix/model/...`, not `/prefix//model/...`.
+        String path = http_request.path;
+        while (path.ends_with('/'))
+            path.pop_back();
         for (const auto & segment : request.path)
         {
             path += '/';

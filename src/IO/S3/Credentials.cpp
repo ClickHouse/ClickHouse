@@ -424,8 +424,17 @@ bool CredentialsRefreshState::isTimeToRefresh(Int64 reload_frequency_ms) const
     return getCurrentTimeMs() - last_loaded_ms > reload_frequency_ms;
 }
 
+/// The paths of the resources begin with a slash. The AWS SDK dropped the empty segments of a path,
+/// so an endpoint with a trailing slash, such as `http://metadata-proxy:8080/`, worked, and it still has to.
+static String removeTrailingSlashes(std::string_view endpoint)
+{
+    while (endpoint.ends_with('/'))
+        endpoint.remove_suffix(1);
+    return String(endpoint);
+}
+
 AWSEC2MetadataClient::AWSEC2MetadataClient(const PocoHTTPClientConfiguration & client_configuration, const char * endpoint_)
-    : endpoint(endpoint_)
+    : endpoint(removeTrailingSlashes(endpoint_))
     , client(std::make_shared<PocoHTTPClient>(client_configuration), getRetryStrategy(client_configuration), client_configuration.user_agent)
     , logger(getLogger("AWSEC2InstanceProfileConfigLoader"))
 {

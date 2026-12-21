@@ -3248,6 +3248,34 @@ TEST(IOTestAwsS3Client, InstanceProfileCredentialsInConcurrentFibers)
     EXPECT_EQ(requests_without_token, 0);
 }
 
+/// The AWS SDK dropped the empty segments of a path, so an IMDS endpoint with a trailing slash worked:
+/// the resources are requested as `/latest/...`, not as `//latest/...`.
+TEST(IOTestAwsS3Client, InstanceProfileEndpointWithTrailingSlash)
+{
+    std::atomic<size_t> unknown_requests = 0;
+    const std::string credentials_resource = DB::S3::AWSEC2MetadataClient::EC2_SECURITY_CREDENTIALS_RESOURCE;
+
+    FunctionHTTPServer imds([&](DB::HTTPServerRequest & request, DB::HTTPServerResponse & response)
+    {
+        const std::string path = Poco::URI(request.getURI()).getPath();
+        if (path == DB::S3::AWSEC2MetadataClient::EC2_IMDS_TOKEN_RESOURCE)
+            sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_OK, "imds_token");
+        else if (path == credentials_resource)
+            sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_OK, "fiber-role");
+        else if (path == credentials_resource + "/fiber-role")
+            sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_OK, FIBER_TEST_CREDENTIALS_JSON);
+        else
+        {
+            ++unknown_requests;
+            sendHTTPBody(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, "");
+        }
+    });
+
+    auto provider = createInstanceProfileTestProvider(imds.getUrl() + "/");
+    EXPECT_EQ(provider->getCredentials().access_key_id, "fiber_access_key");
+    EXPECT_EQ(unknown_requests, 0);
+}
+
 namespace
 {
 
