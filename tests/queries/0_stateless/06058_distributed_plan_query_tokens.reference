@@ -1,0 +1,21 @@
+-- Every worker the query was opened on gets cleanup_query (cleanups = opens), and every entry a worker made is gone in the
+-- end, at its cleanup or after its expiry (worker_gone = worker_entries). open_reply_lost: the first open's reply is
+-- lost after the worker made its entry, so the retry makes a second entry (worker_entries = opens + 1) and the query runs
+-- under the second token; the unused entry expires (worker_expired = 1). The results equal local.
+┌─case────────────┬─opens─┬─cleanups─┬─worker_entries─┬─worker_expired─┬─worker_gone─┬─result_same─┐
+│ open_reply_lost │     2 │        2 │              3 │              1 │           3 │           1 │
+│ plain           │     2 │        2 │              2 │              0 │           2 │           1 │
+└─────────────────┴───────┴──────────┴────────────────┴────────────────┴─────────────┴─────────────┘
+-- renewed_while_waiting: the query runs longer than its lease of 3 s (longer_than_lease = 1) and nothing expires.
+┌─case──────────────────┬─opens─┬─cleanups─┬─worker_entries─┬─worker_expired─┬─worker_gone─┬─result_same─┐
+│ renewed_while_waiting │     2 │        2 │              2 │              0 │           2 │           1 │
+└───────────────────────┴───────┴──────────┴────────────────┴────────────────┴─────────────┴─────────────┘
+┌─longer_than_lease─┐
+│                 1 │
+└───────────────────┘
+-- cancel_query_lost: no worker gets cancel_query (cancelled = 0), so the readers still run at the cleanup on every worker
+-- (cleaned_up_while_running = opened); the cleanup cancels them, so they stop long before their 25 s (readers_cut_short = 1),
+-- and each worker drops the query once they have ended (ended_after_cleanup = opened).
+┌─opened─┬─cancelled─┬─cleaned_up_while_running─┬─ended_after_cleanup─┬─readers_cut_short─┐
+│      2 │         0 │                        2 │                   2 │                 1 │
+└────────┴───────────┴──────────────────────────┴─────────────────────┴───────────────────┘

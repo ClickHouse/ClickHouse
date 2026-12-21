@@ -300,7 +300,7 @@ void SerializationSparse::enumerateStreams(
         settings.path.back() = Substream::SparseNullMap;
         settings.path.back().creator = std::make_shared<NullMapSubcolumnCreator>(offsets_data.column, column_size);
         auto null_map_data = SubstreamData(sparse_null_map)
-                                 .withType(type_nullable ? std::make_shared<DataTypeUInt8>() : nullptr)
+                                 .withType(type_nullable ? make_intrusive<DataTypeUInt8>() : nullptr)
                                  .withColumn(nullptr) /// subcolumn will be created in NullMapSubcolumnCreator based on offsets
                                  .withSerializationInfo(data.serialization_info);
         settings.path.back().data = null_map_data;
@@ -575,6 +575,12 @@ void SerializationSparse::serializeTextXML(const IColumn & column, size_t row_nu
 {
     const auto & column_sparse = assert_cast<const ColumnSparse &>(column);
     nested->serializeTextXML(column_sparse.getValuesColumn(), column_sparse.getValueIndex(row_num), ostr, settings);
+}
+
+void SerializationSparse::serializeTextMarkdown(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    const auto & column_sparse = assert_cast<const ColumnSparse &>(column);
+    nested->serializeTextMarkdown(column_sparse.getValuesColumn(), column_sparse.getValueIndex(row_num), ostr, settings);
 }
 
 
