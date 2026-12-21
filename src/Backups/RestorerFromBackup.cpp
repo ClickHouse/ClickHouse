@@ -665,7 +665,22 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
 
             /// The defaults of the columns come from the backup and are computed later without the user.
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist && !database_skipped)
-                InterpreterCreateQuery::checkAccessForColumnDefaults(create, context);
+            {
+                /// A default that the existing table already has is not created here. The hosts of `ON CLUSTER` can have no such
+                /// table, and the columns of a table that the user cannot see are not compared. The restore does not require this right.
+                StoragePtr existing_table;
+                if (mode != Mode::CHECK_ACCESS_ONLY && !is_temporary
+                    && context->getAccess()->getAccessRightsWithImplicit()->isGranted(AccessType::SHOW_COLUMNS, table_name.database, table_name.table))
+                    existing_table = DatabaseCatalog::instance().tryGetTable({table_name.database, table_name.table}, context);
+
+                if (existing_table)
+                {
+                    const auto existing_metadata = existing_table->getInMemoryMetadataPtr(context, false);
+                    InterpreterCreateQuery::checkAccessForColumnDefaults(create, context, &existing_metadata->getColumns());
+                }
+                else
+                    InterpreterCreateQuery::checkAccessForColumnDefaults(create, context);
+            }
 
             /// The restored `CREATE` runs as internal, so `getRequiredAccess` imposes nothing; targets are authorized here.
             if (restore_settings.create_table != RestoreTableCreationMode::kMustExist && create.targets && !database_skipped)

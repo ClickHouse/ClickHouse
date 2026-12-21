@@ -93,6 +93,7 @@
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Interpreters/misc.h>
+#include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <Interpreters/QueryConstructionSettings.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/InterpreterFactory.h>
@@ -255,7 +256,6 @@ namespace ErrorCodes
     extern const int CANNOT_RESTORE_TABLE;
     extern const int FAULT_INJECTED;
     extern const int THERE_IS_NO_DEFAULT_VALUE;
-    extern const int UNKNOWN_FUNCTION;
 }
 
 namespace fs = std::filesystem;
@@ -1338,8 +1338,39 @@ bool hasIdentifiers(const ASTPtr & ast)
     return dynamic_cast<const ASTIdentifier *>(ast.get()) || std::ranges::any_of(ast->children, hasIdentifiers);
 }
 
+/// Whether an expression can take a name from itself: from an alias or from an argument of a lambda function.
+bool hasNameInExpression(const ASTPtr & ast, const String & name)
+{
+    const auto * identifier = dynamic_cast<const ASTIdentifier *>(ast.get());
+    return (identifier && identifier->name_parts.size() == 1 && identifier->name() == name) || ast->tryGetAlias() == name
+        || std::ranges::any_of(ast->children, [&](const ASTPtr & child) { return hasNameInExpression(child, name); });
+}
+
+/// The expression of a default and the columns of the table that it belongs to.
+struct DefaultExpressionScope
+{
+    const ASTPtr & expression;
+    const ASTExpressionList & columns;
+};
+
+/// `dictGet(db.dict, ...)` and `joinGet(db.table, ...)` name the object by an identifier only if nothing else has this name.
+bool isIdentifierOfObject(const ASTIdentifier & identifier, const DefaultExpressionScope & scope)
+{
+    const auto & parts = identifier.name_parts;
+    if (parts.size() != 2 || hasNameInExpression(scope.expression, parts[0]))
+        return false;
+
+    const String prefix = parts[0] + ".";
+    return std::ranges::none_of(scope.columns.children, [&](const ASTPtr & child)
+    {
+        const auto * column = child->as<ASTColumnDeclaration>();
+        return column && (column->name == parts[0] || column->name == parts[1] || column->name.starts_with(prefix));
+    });
+}
+
 /// Only a string literal with a database names the same object wherever the expression is computed.
-void checkAccessForNameInExpression(AccessType access_type, const ASTs & arguments, size_t position, const ContextPtr & context)
+void checkAccessForNameInExpression(
+    AccessType access_type, const ASTs & arguments, size_t position, bool allow_identifier, const DefaultExpressionScope & scope, const ContextPtr & context)
 {
     if (position >= arguments.size())
         return;
@@ -1347,6 +1378,9 @@ void checkAccessForNameInExpression(AccessType access_type, const ASTs & argumen
     Field name_field;
     if (const auto * literal = arguments[position]->as<ASTLiteral>())
         name_field = literal->value;
+    else if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(arguments[position].get());
+        allow_identifier && identifier && isIdentifierOfObject(*identifier, scope))
+        name_field = identifier->name();
     else
     {
         /// The server can compute another name later, for example with `currentDatabase`, so the right for every database
@@ -1380,39 +1414,74 @@ void checkAccessForNameInExpression(AccessType access_type, const ASTs & argumen
 }
 
 /// Whether a name is a column or a subcolumn of the table itself, which `IN` reads in preference to a table of this name.
-bool isColumnOfTable(const ASTCreateQuery & create, const String & name)
+bool isColumnOfTable(const ASTExpressionList & columns_of_table, const String & name)
 {
     ColumnsDescription columns;
-    for (const auto & child : create.columns_list->columns->children)
+    for (const auto & child : columns_of_table.children)
         if (const auto * column = child->as<ASTColumnDeclaration>(); column && column->getType() && !columns.has(column->name))
             columns.add(ColumnDescription(column->name, DataTypeFactory::instance().get(column->getType())));
     return columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name).has_value();
 }
 
+/// Apart from a privilege, the creator of a function checks only that the settings of the session allow the function.
+FunctionOverloadResolverPtr tryGetFunctionResolver(const String & name, const ContextPtr & context)
+{
+    try
+    {
+        return FunctionFactory::instance().tryGet(name, context);
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() == ErrorCodes::ACCESS_DENIED)
+            throw;
+        return nullptr;
+    }
+}
+
+/// A function created later under this name would be computed without the user. It can read any object by its name
+/// and call any function, so the rights for all of that are needed.
+void checkAccessForUnknownFunction(const String & name, const ContextPtr & context)
+{
+    try
+    {
+        context->checkAccess(AccessType::dictGet);
+        context->checkAccess(AccessType::SELECT);
+        context->checkAccess(AccessType::SHOW_COLUMNS);
+
+        for (const auto & existing_name : FunctionFactory::instance().getAllRegisteredNames())
+        {
+            try
+            {
+                if (const auto resolver = tryGetFunctionResolver(existing_name, context))
+                    resolver->checkAccessOnBuild();
+            }
+            catch (const Exception & e)
+            {
+                if (e.code() == ErrorCodes::ACCESS_DENIED)
+                    throw;
+            }
+        }
+    }
+    catch (Exception & e)
+    {
+        e.addMessage("While checking the rights for function {}, which does not exist and can be created later", backQuoteIfNeed(name));
+        throw;
+    }
+}
+
 /// Checks the rights by the names of the functions and of the objects that they read, without an analysis of the expression.
-void checkAccessForExpression(const ASTPtr & ast, const ASTCreateQuery & create, const ContextPtr & context)
+void checkAccessForExpression(const ASTPtr & ast, const DefaultExpressionScope & scope, const ContextPtr & context)
 {
     if (ast->as<ASTSubquery>() || ast->as<ASTSelectQuery>() || ast->as<ASTSelectWithUnionQuery>())
         throw Exception(ErrorCodes::THERE_IS_NO_DEFAULT_VALUE, "Select query is not allowed in columns DEFAULT expression");
 
-    if (const auto * function = ast->as<ASTFunction>(); function && function->name != "lambda")
+    /// `lambda` and the `f | g` operator are not functions. Their arguments are checked as the rest of the expression.
+    if (const auto * function = ast->as<ASTFunction>(); function && function->name != "lambda" && !isFunctionComposition(*function))
     {
         const auto & function_factory = FunctionFactory::instance();
         if (function_factory.has(function->name))
         {
-            FunctionOverloadResolverPtr resolver;
-            try
-            {
-                resolver = function_factory.tryGet(function->name, context);
-            }
-            catch (const Exception & e)
-            {
-                /// Apart from a privilege, the creator checks only that the settings of the session allow the function.
-                if (e.code() == ErrorCodes::ACCESS_DENIED)
-                    throw;
-            }
-
-            if (resolver)
+            if (const auto resolver = tryGetFunctionResolver(function->name, context))
                 resolver->checkAccessOnBuild();
 
             const String function_name = function_factory.getCanonicalNameIfAny(function_factory.getAliasToOrName(function->name));
@@ -1420,9 +1489,9 @@ void checkAccessForExpression(const ASTPtr & ast, const ASTCreateQuery & create,
             const ASTs & arguments = function->arguments ? function->arguments->children : no_arguments;
 
             if (const auto position = getPositionOfDictionaryName(function_name))
-                checkAccessForNameInExpression(AccessType::dictGet, arguments, *position, context);
+                checkAccessForNameInExpression(AccessType::dictGet, arguments, *position, functionIsDictGet(function_name), scope, context);
             else if (functionIsJoinGet(function_name))
-                checkAccessForNameInExpression(AccessType::SELECT, arguments, 0, context);
+                checkAccessForNameInExpression(AccessType::SELECT, arguments, 0, true, scope, context);
             else if (function_name == "hasColumnInTable" && arguments.size() == 3)
                 checkAccessForHasColumnInTable(arguments, context);
             else if (functionIsInOrGlobalInOperator(function_name) && arguments.size() > 1)
@@ -1432,7 +1501,7 @@ void checkAccessForExpression(const ASTPtr & ast, const ASTCreateQuery & create,
                 {
                     /// A name with one part gets the current database when the table is created, so it is not a column.
                     const auto & parts = identifier->name_parts;
-                    if (parts.size() < 2 || !isColumnOfTable(create, identifier->name()))
+                    if (parts.size() < 2 || !isColumnOfTable(scope.columns, identifier->name()))
                         checkAccessForTableInExpression(parts.size() == 2 ? parts[0] : String{}, parts.back(), nullptr, context);
                 }
             }
@@ -1442,27 +1511,26 @@ void checkAccessForExpression(const ASTPtr & ast, const ASTCreateQuery & create,
             && !UserDefinedExecutableFunctionFactory::has(function->name, context)
             && !UserDefinedSQLFunctionFactory::instance().has(function->name))
         {
-            /// A function created later under this name would be computed without the user.
-            throw Exception(ErrorCodes::UNKNOWN_FUNCTION,
-                "Cannot check the rights for function {}, because it does not exist", backQuoteIfNeed(function->name));
+            checkAccessForUnknownFunction(function->name, context);
         }
     }
 
     for (const auto & child : ast->children)
-        checkAccessForExpression(child, create, context);
+        checkAccessForExpression(child, scope, context);
 }
 
-}
-
-void InterpreterCreateQuery::checkAccessForColumnDefaults(const ASTCreateQuery & create, const ContextPtr & context_)
+void checkAccessForDefaultsOfColumns(const ASTExpressionList & columns, const ColumnsDescription * existing_columns, const ContextPtr & context)
 {
-    if (!create.columns_list || !create.columns_list->columns)
-        return;
-
-    for (const auto & child : create.columns_list->columns->children)
+    for (const auto & child : columns.children)
     {
         const auto * column = child->as<ASTColumnDeclaration>();
         if (!column || !column->getDefaultExpression())
+            continue;
+
+        /// A default that the existing table already has is not created by the restore.
+        const auto * existing_column = existing_columns ? existing_columns->tryGet(column->name) : nullptr;
+        if (existing_column && existing_column->default_desc.expression
+            && existing_column->default_desc.expression->getTreeHash(/*ignore_aliases=*/ false) == column->getDefaultExpression()->getTreeHash(/*ignore_aliases=*/ false))
             continue;
 
         try
@@ -1470,14 +1538,34 @@ void InterpreterCreateQuery::checkAccessForColumnDefaults(const ASTCreateQuery &
             /// The table is created with the functions defined in SQL replaced by their definitions.
             ASTPtr default_expression = column->getDefaultExpression()->clone();
             if (!UserDefinedSQLFunctionFactory::instance().empty())
-                UserDefinedSQLFunctionVisitor::visit(default_expression, context_);
-            checkAccessForExpression(default_expression, create, context_);
+                UserDefinedSQLFunctionVisitor::visit(default_expression, context);
+            checkAccessForExpression(default_expression, {default_expression, columns}, context);
         }
         catch (Exception & e)
         {
             e.addMessage("While checking the default expression of column {}", backQuoteIfNeed(column->name));
             throw;
         }
+    }
+}
+
+}
+
+void InterpreterCreateQuery::checkAccessForColumnDefaults(
+    const ASTCreateQuery & create, const ContextPtr & context_, const ColumnsDescription * existing_columns)
+{
+    if (create.columns_list && create.columns_list->columns)
+        checkAccessForDefaultsOfColumns(*create.columns_list->columns, existing_columns, context_);
+
+    /// The inner tables of a `TimeSeries` table are created from these declarations.
+    if (!create.targets)
+        return;
+
+    for (const auto & target : create.targets->targets)
+    {
+        const auto * inner_columns = target.inner_columns ? target.inner_columns->as<ASTColumns>() : nullptr;
+        if (inner_columns && inner_columns->columns)
+            checkAccessForDefaultsOfColumns(*inner_columns->columns, nullptr, context_);
     }
 }
 

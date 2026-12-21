@@ -2,7 +2,13 @@
 t_dict AS dict_1
 ACCESS_DENIED
 0
+t_dict_identifier AS dict_identifier_1
+ACCESS_DENIED
+0
 t_join AS join_1
+ACCESS_DENIED
+0
+t_time_series AS time_series_1
 ACCESS_DENIED
 0
 t_in AS in_1
@@ -24,6 +30,13 @@ t_plain AS plain_1
 1
 t_in_column AS in_column_1
 1
+t_compose AS compose_1
+1
+t_dict_existing INTO t_dict_existing
+2
+t_dict_existing INTO t_plain
+ACCESS_DENIED
+0
 --- with grants for columns
 t_join AS join_2
 ACCESS_DENIED
@@ -36,6 +49,10 @@ t_in_mt AS in_mt_2
 1
 --- with grants
 t_dict AS dict_3
+1
+t_dict_identifier AS dict_identifier_3
+1
+t_time_series AS time_series_3
 1
 t_bayes AS bayes_3
 1
@@ -71,5 +88,7 @@ t_dict AS dict_5
 THERE_IS_NO_DEFAULT_VALUE
 0
 1
-UNKNOWN_FUNCTION
+ACCESS_DENIED
 0
+1
+1

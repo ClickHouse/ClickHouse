@@ -16,13 +16,18 @@ backup="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}')"
 ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS $user"
 ${CLICKHOUSE_CLIENT} <<EOL
 SET allow_deprecated_error_prone_window_functions = 1;
+SET enable_time_series_table = 1;
 CREATE TABLE $db.src (id UInt64, value String) ENGINE = MergeTree ORDER BY id;
 INSERT INTO $db.src VALUES (1, 'secret');
 CREATE DICTIONARY $db.d (id UInt64, value String) PRIMARY KEY id SOURCE(CLICKHOUSE(DB '$db' TABLE 'src')) LAYOUT(FLAT()) LIFETIME(0);
 CREATE TABLE $db.j (id UInt64, value String, other String) ENGINE = Join(ANY, LEFT, id);
 INSERT INTO $db.j VALUES (1, 'secret', 'other');
 CREATE TABLE $db.t_dict (id UInt64, v String DEFAULT dictGetString('$db.d', 'value', id)) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE $db.t_dict_identifier (id UInt64, v String DEFAULT dictGetString($db.d, 'value', id)) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE $db.t_dict_existing (id UInt64, v String DEFAULT dictGetString('$db.d', 'value', id)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO $db.t_dict_existing VALUES (1, 'a');
 CREATE TABLE $db.t_join (id UInt64, v String DEFAULT joinGet('$db.j', 'value', id)) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE $db.t_time_series ENGINE = TimeSeries TAGS INNER COLUMNS (id UInt64 DEFAULT sipHash64(joinGet('$db.j', 'value', toUInt64(1))));
 CREATE TABLE $db.t_join_folded (id UInt64, v String DEFAULT joinGet(concat('$db', '.j'), 'value', id)) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.t_has_column (id UInt64, v UInt8 DEFAULT hasColumnInTable(currentDatabase(), 'src', 'value')) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE $db.t_unqualified (id UInt64, v String DEFAULT joinGet('j', 'value', id)) ENGINE = MergeTree ORDER BY id;
@@ -36,7 +41,8 @@ CREATE DICTIONARY $db.nb (ngram String, class_id UInt32 DEFAULT 0, count UInt64 
 CREATE TABLE $db.t_bayes (text String, cls UInt32 DEFAULT naiveBayesClassifier('$db.nb', text)) ENGINE = MergeTree ORDER BY text;
 CREATE TABLE $db.t_ai (x String, y String DEFAULT aiGenerate(x)) ENGINE = MergeTree ORDER BY x;
 CREATE TABLE $db.t_plain (id UInt64, v String DEFAULT concat('id ', toString(id)), d Int64 MATERIALIZED runningDifference(id)) ENGINE = MergeTree ORDER BY id;
-BACKUP TABLE $db.t_dict, TABLE $db.t_join, TABLE $db.t_unqualified, TABLE $db.t_in, TABLE $db.t_in_mt, TABLE $db.t_in_column, TABLE $db.t_bayes, TABLE $db.t_ai, TABLE $db.t_join_folded, TABLE $db.t_has_column, TABLE $db.t_plain TO $backup FORMAT Null;
+CREATE TABLE $db.t_compose (a Array(UInt64), v Array(UInt64) DEFAULT arrayMap(plus(_, 1) | multiply(_, 2), a)) ENGINE = MergeTree ORDER BY a;
+BACKUP TABLE $db.t_dict, TABLE $db.t_dict_identifier, TABLE $db.t_dict_existing, TABLE $db.t_time_series, TABLE $db.t_compose, TABLE $db.t_join, TABLE $db.t_unqualified, TABLE $db.t_in, TABLE $db.t_in_mt, TABLE $db.t_in_column, TABLE $db.t_bayes, TABLE $db.t_ai, TABLE $db.t_join_folded, TABLE $db.t_has_column, TABLE $db.t_plain TO $backup FORMAT Null;
 CREATE USER $user;
 GRANT CREATE TABLE, SHOW TABLES, SHOW COLUMNS, INSERT ON $db.* TO $user;
 GRANT TABLE ENGINE ON * TO $user;
@@ -47,13 +53,24 @@ EOL
 function restore()
 {
     echo "$1 AS $2${3:+ $3}"
-    ${CLICKHOUSE_CLIENT} --user "$user" -q "RESTORE TABLE $db.$1 AS $db.$2 $3 FROM $backup FORMAT Null" 2>&1 | grep -o -m1 "ACCESS_DENIED"
+    ${CLICKHOUSE_CLIENT} --user "$user" --enable_time_series_table 1 -q "RESTORE TABLE $db.$1 AS $db.$2 $3 FROM $backup FORMAT Null" 2>&1 | grep -o -m1 "ACCESS_DENIED"
     ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.tables WHERE database = '$db' AND name = '$2'"
+}
+
+# Restores into a table that already exists.
+function restore_into()
+{
+    echo "$1 INTO $2"
+    ${CLICKHOUSE_CLIENT} --user "$user" -q "RESTORE TABLE $db.$1 AS $db.$2 FROM $backup SETTINGS allow_non_empty_tables = 1, allow_different_table_def = 1 FORMAT Null" 2>&1 | grep -o -m1 "ACCESS_DENIED"
+    ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM $db.$2"
 }
 
 echo "--- no grants"
 restore t_dict dict_1
+restore t_dict_identifier dict_identifier_1
 restore t_join join_1
+# The inner tables of a `TimeSeries` table have defaults too.
+restore t_time_series time_series_1
 restore t_in in_1
 restore t_bayes bayes_1
 # A function can check a privilege when it is created.
@@ -65,6 +82,11 @@ restore t_dict dict_2 "ON CLUSTER test_shard_localhost"
 restore t_plain plain_1
 # A name on the right side of `IN` that is a column of the table itself reads no table.
 restore t_in_column in_column_1
+# The `f | g` operator is not a function.
+restore t_compose compose_1
+# A default that the existing table already has is not created by the restore.
+restore_into t_dict_existing t_dict_existing
+restore_into t_dict_existing t_plain
 
 # The columns that the function reads in an existing table are enough, as they are for `CREATE`.
 echo "--- with grants for columns"
@@ -84,6 +106,9 @@ ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON $db.j TO $user"
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON $db.ids TO $user"
 ${CLICKHOUSE_CLIENT} -q "GRANT dictGet ON $db.nb TO $user"
 restore t_dict dict_3
+# The name of a dictionary or of a `Join` table can be an identifier.
+restore t_dict_identifier dict_identifier_3
+restore t_time_series time_series_3
 restore t_bayes bayes_3
 restore t_join join_3
 restore t_in in_3
@@ -110,7 +135,10 @@ EOL
 echo "--- missing dictionary"
 ${CLICKHOUSE_CLIENT} <<EOL
 DROP TABLE $db.t_dict;
+DROP TABLE $db.t_dict_identifier;
+DROP TABLE $db.t_dict_existing;
 DROP TABLE $db.dict_3;
+DROP TABLE $db.dict_identifier_3;
 DROP TABLE $db.dict_4;
 DROP DICTIONARY $db.d;
 EOL
@@ -118,8 +146,8 @@ restore t_dict dict_5
 
 ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS $user"
 
-# A subquery and a function that does not exist cannot be checked. `BACKUP` never writes them, so they are emulated by
-# editing the metadata.
+# A subquery cannot be checked. A function that does not exist can be created later and read anything, so it needs
+# the rights for everything. `BACKUP` never writes them, so they are emulated by editing the metadata.
 echo "--- edited backup"
 dir="${CLICKHOUSE_TMP:?}/${CLICKHOUSE_TEST_UNIQUE_NAME:?}"
 rm -rf "${dir:?}"
@@ -127,20 +155,54 @@ mkdir -p "${dir}"
 trap 'rm -rf "${dir:?}"' EXIT
 local_args=(--path="${dir}/data" -- --backups.allowed_path="${dir}/backup")
 
+cat > "${dir}/limited.xml" <<EOL
+<clickhouse>
+    <profiles><default/></profiles>
+    <quotas><default/></quotas>
+    <users>
+        <default>
+            <password/>
+            <profile>default</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT CREATE TABLE, SHOW TABLES, INSERT ON default.*</query>
+                <query>GRANT dictGet, SELECT, SHOW COLUMNS ON *.*</query>
+                <query>GRANT TABLE ENGINE ON *</query>
+                <query>GRANT READ ON FILE</query>
+            </grants>
+        </default>
+    </users>
+</clickhouse>
+EOL
+
 $CLICKHOUSE_LOCAL -q "
-    CREATE TABLE t (x UInt64, v UInt64 DEFAULT sipHash64(x)) ENGINE = Memory;
+    CREATE TABLE t (x UInt64, v UInt64 DEFAULT sipHash64(x)) ENGINE = MergeTree ORDER BY x;
+    INSERT INTO t (x) VALUES (1);
     BACKUP TABLE t TO File('${dir}/backup/') FORMAT Null;
     " "${local_args[@]}"
 
 cp "${dir}/backup/metadata/default/t.sql" "${dir}/t.sql.orig"
-for expression in 'sipHash64((SELECT 1))' 'functionCreatedLater(x)'; do
-    $CLICKHOUSE_LOCAL --param_metadata="${dir}/backup/metadata/default/t.sql" --param_orig="${dir}/t.sql.orig" --param_expression="$expression" -q "
+
+function edit_default()
+{
+    $CLICKHOUSE_LOCAL --param_metadata="${dir}/backup/metadata/default/t.sql" --param_orig="${dir}/t.sql.orig" --param_expression="$1" -q "
         SET engine_file_truncate_on_insert = 1;
         INSERT INTO FUNCTION file({metadata:String}, 'RawBLOB')
             SELECT replaceOne(raw_blob, 'sipHash64(x)', {expression:String}) FROM file({orig:String}, 'RawBLOB')"
-    grep -c -F "DEFAULT $expression" "${dir}/backup/metadata/default/t.sql"
+    grep -c -F "DEFAULT $1" "${dir}/backup/metadata/default/t.sql"
+}
 
-    $CLICKHOUSE_LOCAL -q "RESTORE TABLE t AS restored FROM File('${dir}/backup/') SETTINGS structure_only = 1 FORMAT Null" "${local_args[@]}" 2>&1 \
-        | grep -o -m1 -E "THERE_IS_NO_DEFAULT_VALUE|UNKNOWN_FUNCTION"
-    $CLICKHOUSE_LOCAL -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'restored'" "${local_args[@]}"
-done
+function restore_edited()
+{
+    $CLICKHOUSE_LOCAL -q "RESTORE TABLE t AS $1 FROM File('${dir}/backup/') FORMAT Null" "${local_args[@]}" "${@:2}" 2>&1 \
+        | grep -o -m1 -E "THERE_IS_NO_DEFAULT_VALUE|ACCESS_DENIED"
+    $CLICKHOUSE_LOCAL -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = '$1'" "${local_args[@]}"
+}
+
+edit_default 'sipHash64((SELECT 1))'
+restore_edited restored_subquery
+
+edit_default 'functionCreatedLater(x)'
+restore_edited restored_limited --users_config="${dir}/limited.xml"
+restore_edited restored_all
+$CLICKHOUSE_LOCAL -q "SELECT x FROM restored_all" "${local_args[@]}"
