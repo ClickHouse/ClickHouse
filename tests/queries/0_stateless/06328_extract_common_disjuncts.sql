@@ -1,0 +1,65 @@
+-- Disjuncts that several conjuncts of a filter share are taken out of them when what is left cannot be true together:
+-- `(A OR C) AND (B OR C)` is `C OR (A AND B)`, which is `C` if `A AND B` is always false.
+
+SET enable_analyzer = 1;
+-- These change the form of the printed conditions and are randomized by the test runner.
+SET optimize_extract_common_expressions = 1, optimize_and_compare_chain = 1, optimize_using_constraints = 0, optimize_move_to_prewhere = 1;
+
+DROP TABLE IF EXISTS t_common_disjuncts;
+CREATE TABLE t_common_disjuncts (id UInt32, x Int32, y Int32, w Int32, n Nullable(Int32), s String) ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 8;
+INSERT INTO t_common_disjuncts SELECT number, number % 10, number % 7, number % 10, if(number % 5 = 0, NULL, number % 10), toString(number) FROM numbers(1000);
+
+SELECT '-- the rest of the conjuncts is a contradiction';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (x > 5 OR id = 7) AND (x < 3 OR id = 7)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (id = 7 OR x = 1) AND (x = 2 OR id = 7) AND y > 0) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (x > 5 OR id = 7 OR s = 'a') AND y >= 0 AND (s = 'a' OR x < 3 OR id = 7)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (x > 5 OR id = 7) AND (x < 3 OR id = 7) AND (x = 4 OR id = 7)) WHERE explain LIKE 'WHERE%';
+SELECT '-- the contradiction follows from a chain of comparisons';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE ((w > 5 AND x = w) OR id = 7) AND (x < 3 OR id = 7)) WHERE explain LIKE 'WHERE%';
+SELECT '-- the factored disjunct contradicts another conjunct';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (x = 1 OR y = 1) AND (x = 1 OR y != 1) AND x != 1) WHERE explain LIKE 'WHERE%';
+SELECT '-- a conjunct that is the shared disjunct implies the others';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE id = 7 AND (x > 3 OR id = 7) AND y = 0) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (id = 7 OR s = 'a') AND (x > 3 OR id = 7 OR s = 'a')) WHERE explain LIKE 'WHERE%';
+SELECT '-- PREWHERE';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts PREWHERE (x > 5 OR id = 7) AND (x < 3 OR id = 7)) WHERE explain LIKE 'PREWHERE%';
+SELECT '-- the shared disjunct can be NULL: the filter is NULL for the same rows as before';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (x > 5 OR n = 7) AND (x < 3 OR n = 7)) WHERE explain LIKE 'WHERE%';
+
+SELECT '-- kept: the rest can be true together, can be NULL, has a non-deterministic function, or the shared disjunct has one';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (x > 5 OR id = 7) AND (x > 3 OR id = 7)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (n > 5 OR id = 7) AND (n < 3 OR id = 7)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (rand() % 9 > 5 OR id = 7) AND (rand() % 9 < 3 OR id = 7)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (x > 5 OR rand() = 7) AND (x < 3 OR rand() = 7)) WHERE explain LIKE 'WHERE%';
+SELECT '-- kept without the setting';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_common_disjuncts WHERE (x > 5 OR id = 7) AND (x < 3 OR id = 7) SETTINGS optimize_extract_common_expressions = 0) WHERE explain LIKE 'WHERE%';
+
+SELECT '-- the primary key is used for the factored disjunct';
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_common_disjuncts WHERE (x > 5 OR id = 7) AND (x < 3 OR id = 7) SETTINGS enable_parallel_replicas = 0) WHERE explain LIKE '%Condition: %';
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT count() FROM t_common_disjuncts WHERE (x > 5 OR id = 7) AND (x < 3 OR id = 7) SETTINGS enable_parallel_replicas = 0, optimize_extract_common_expressions = 0) WHERE explain LIKE '%Condition: %';
+
+SELECT '-- the results are the same with and without the optimization';
+SELECT
+    (SELECT count() FROM t_common_disjuncts WHERE (x > 5 OR id = 7) AND (x < 3 OR id = 7)),
+    (SELECT count() FROM t_common_disjuncts WHERE (x > 5 OR id = 7 OR s = 'a') AND y >= 0 AND (s = 'a' OR x < 3 OR id = 7)),
+    (SELECT count() FROM t_common_disjuncts WHERE ((w > 5 AND x = w) OR id = 7) AND (x < 3 OR id = 7)),
+    (SELECT count() FROM t_common_disjuncts WHERE (x = 1 OR y = 1) AND (x = 1 OR y != 1) AND x != 1),
+    (SELECT count() FROM t_common_disjuncts WHERE id = 7 AND (x > 3 OR id = 7) AND y = 0),
+    (SELECT count() FROM t_common_disjuncts WHERE (id = 7 OR s = 'a') AND (x > 3 OR id = 7 OR s = 'a')),
+    (SELECT count() FROM t_common_disjuncts WHERE (x > 5 OR n = 7) AND (x < 3 OR n = 7)),
+    (SELECT count() FROM t_common_disjuncts WHERE NOT ((x > 5 OR n = 7) AND (x < 3 OR n = 7))),
+    (SELECT count() FROM t_common_disjuncts WHERE (n > 5 OR id = 7) AND (n < 3 OR id = 7))
+SETTINGS optimize_extract_common_expressions = 1;
+SELECT
+    (SELECT count() FROM t_common_disjuncts WHERE (x > 5 OR id = 7) AND (x < 3 OR id = 7)),
+    (SELECT count() FROM t_common_disjuncts WHERE (x > 5 OR id = 7 OR s = 'a') AND y >= 0 AND (s = 'a' OR x < 3 OR id = 7)),
+    (SELECT count() FROM t_common_disjuncts WHERE ((w > 5 AND x = w) OR id = 7) AND (x < 3 OR id = 7)),
+    (SELECT count() FROM t_common_disjuncts WHERE (x = 1 OR y = 1) AND (x = 1 OR y != 1) AND x != 1),
+    (SELECT count() FROM t_common_disjuncts WHERE id = 7 AND (x > 3 OR id = 7) AND y = 0),
+    (SELECT count() FROM t_common_disjuncts WHERE (id = 7 OR s = 'a') AND (x > 3 OR id = 7 OR s = 'a')),
+    (SELECT count() FROM t_common_disjuncts WHERE (x > 5 OR n = 7) AND (x < 3 OR n = 7)),
+    (SELECT count() FROM t_common_disjuncts WHERE NOT ((x > 5 OR n = 7) AND (x < 3 OR n = 7))),
+    (SELECT count() FROM t_common_disjuncts WHERE (n > 5 OR id = 7) AND (n < 3 OR id = 7))
+SETTINGS optimize_extract_common_expressions = 0;
+
+DROP TABLE t_common_disjuncts;
