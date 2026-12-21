@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import random
 import threading
 import time
 import nats
@@ -554,6 +555,7 @@ def test_nats_mv_combo(nats_cluster):
     for _ in range(threads_num):
         threads.append(threading.Thread(target=produce))
     for thread in threads:
+        time.sleep(random.uniform(0, 1))
         thread.start()
 
     for thread in threads:
@@ -832,6 +834,7 @@ def test_nats_many_inserts(nats_cluster):
     for _ in range(threads_num):
         threads.append(threading.Thread(target = lambda: instance.query_with_retry("INSERT INTO test.nats_many VALUES {}".format(values))))
     for thread in threads:
+        time.sleep(random.uniform(0, 1))
         thread.start()
 
     for thread in threads:
@@ -901,6 +904,7 @@ def test_nats_overloaded_insert(nats_cluster):
     for _ in range(threads_num):
         threads.append(threading.Thread(target=insert))
     for thread in threads:
+        time.sleep(random.uniform(0, 1))
         thread.start()
 
     result = instance.query_with_retry(
@@ -1106,6 +1110,7 @@ def test_nats_many_consumers_to_each_queue(nats_cluster):
     for _ in range(threads_num):
         threads.append(threading.Thread(target=produce))
     for thread in threads:
+        time.sleep(random.uniform(0, 1))
         thread.start()
     for thread in threads:
         thread.join()
