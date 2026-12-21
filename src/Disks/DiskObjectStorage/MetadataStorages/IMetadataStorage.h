@@ -369,11 +369,6 @@ public:
         return false;
     }
 
-    /// Whether this process publishes a snapshot of the whole metadata of the disk to the object storage for the readers of
-    /// the disk (see `metadata_snapshot_enabled` of `plain_rewritable`). The publication is not coordinated with other
-    /// processes that write to the same disk.
-    [[nodiscard]] virtual bool writesMetadataSnapshot() const { return false; }
-
     /// Declares that other servers write under the directory `path` of this storage as well, and that the servers
     /// coordinate these writes among themselves (a `MergeTree` table with `leader_election` does it with a lease).
     /// `writer` tells whether this server is the one that writes under `path` now; it replaces the one of an earlier
@@ -391,7 +386,9 @@ public:
     ///   server declares `path` before it calls `dropCache` to take over the writes;
     /// - a transaction under `path` that failed is reversed only while this server is still the writer in the same
     ///   epoch, and only if it has not renamed a directory (see `ISharedPathWriter`); otherwise it is left as it is
-    ///   (see `IMetadataTransaction::hasAbandonedRollback`).
+    ///   (see `IMetadataTransaction::hasAbandonedRollback`);
+    /// - the copy of the whole metadata that the storage publishes for its readers, if any, is published only when it
+    ///   is known to be not older than the copy it replaces.
     /// A storage that cannot do this must not be used by several writers, so the default refuses.
     virtual void registerPathSharedWithOtherServers(const std::string & /*path*/, SharedPathWriterPtr /*writer*/) { throwNotImplemented(); }
 

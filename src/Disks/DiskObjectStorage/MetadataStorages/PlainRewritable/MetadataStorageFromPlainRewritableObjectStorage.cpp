@@ -29,6 +29,7 @@
 #include <IO/WriteSettings.h>
 #include <IO/S3Common.h>
 #include <IO/WriteBufferFromFileBase.h>
+#include <IO/WriteBufferFromString.h>
 #include <IO/SharedThreadPools.h>
 #include <Poco/Timestamp.h>
 #include <Common/CurrentMetrics.h>
@@ -38,6 +39,7 @@
 #include <Common/ObjectStorageKey.h>
 #include <Common/ProfileEvents.h>
 #include <Common/getRandomASCIIString.h>
+#include <Common/randomSeed.h>
 #include <Common/logger_useful.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/setThreadName.h>
@@ -63,15 +65,18 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ABORTED;
+    extern const int AZURE_BLOB_STORAGE_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int FILE_DOESNT_EXIST;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
+    extern const int S3_ERROR;
 }
 
 namespace FailPoints
 {
+    extern const char plain_object_storage_pause_before_first_conditional_snapshot_write[];
     extern const char plain_rewritable_object_storage_azure_not_found_on_init[];
 }
 
@@ -195,6 +200,47 @@ bool isEmptyLayout(const PlainRewritableRemoteLayout & remote_layout)
 /// How soon a failed snapshot write is retried, unless the configured delay is larger.
 constexpr UInt64 SNAPSHOT_WRITE_RETRY_DELAY_MS = 1000;
 
+/// The attribute of the snapshot file with the token of the object that wrote it, see `SnapshotBase`.
+constexpr auto SNAPSHOT_WRITER_ATTRIBUTE = "writer";
+
+/// The value of that attribute in a file without the state is the token with this prefix. Such a file is never the state
+/// that a writer confirms after its publication (see `confirmSnapshotBase`): only the presence of the attribute matters.
+constexpr std::string_view SNAPSHOT_WITHOUT_STATE_WRITER_PREFIX = "without_state.";
+
+/// How many times a file without the state is written on the condition of the file that is there, when other servers
+/// keep replacing the file (see `writeSnapshotWithoutState`).
+constexpr size_t SNAPSHOT_WITHOUT_STATE_MAX_ATTEMPTS = 10;
+
+/// After a listing of the whole storage that was needed to publish the snapshot, the next one starts not sooner than
+/// in this many durations of it.
+constexpr int SNAPSHOT_RELIST_PAUSE_FACTOR = 10;
+
+/// The pause between such listings is doubled while they keep being needed, up to this one.
+constexpr std::chrono::steady_clock::duration SNAPSHOT_RELIST_MAX_PAUSE = std::chrono::hours(1);
+
+/// The token of a snapshot writer, see `SnapshotBase`. It has a generator of its own: `thread_local_rng` gives the
+/// names of the directories in the object storage, and the token of a new storage must not change which names follow.
+std::string generateSnapshotWriterToken()
+{
+    pcg64 rng(randomSeed());
+    return getRandomASCIIString(32, rng);
+}
+
+/// Whether the current exception is the object storage refusing a conditional write because the object is not the
+/// expected one. It only tells an expected outcome from a failure in the log: both are handled in the same way.
+bool isCurrentExceptionFailedWriteCondition()
+{
+    const auto code = getCurrentExceptionCode();
+    if (code != ErrorCodes::S3_ERROR && code != ErrorCodes::AZURE_BLOB_STORAGE_ERROR)
+        return false;
+
+    /// `NoSuchKey` is the answer when the object that the write is conditional on was removed,
+    /// `ConditionalRequestConflict` when another conditional request to the object is in progress.
+    const auto message = getCurrentExceptionMessage(/*with_stacktrace=*/ false);
+    return message.contains("PreconditionFailed") || message.contains("ConditionNotMet")
+        || message.contains("ConditionalRequestConflict") || message.contains("NoSuchKey");
+}
+
 }
 
 PlainRewritableRemoteLayout MetadataStorageFromPlainRewritableObjectStorage::getCurrentLayout() const
@@ -245,10 +291,30 @@ MetadataStorageFromPlainRewritableObjectStorage::SnapshotFileContents MetadataSt
     if (metadata->isEtagUsableAsCacheKey())
         result.etag = metadata->etag;
 
+    /// A file without the token of its writer was written by a server that did not know that other servers write to the
+    /// storage (see the comment on the class), so it may have replaced a newer file of one of them. The marker is looked
+    /// at after the file: if there is no marker by now, nobody has written under the rules of such a storage before the
+    /// file was seen, so there was no newer file to replace.
+    auto may_have_replaced_newer_file = [&]
+    {
+        if (metadata->attributes.contains(SNAPSHOT_WRITER_ATTRIBUTE) || !hasMarkerOfStorageSharedWithOtherServers())
+            return false;
+
+        LOG_DEBUG(log, "The snapshot file '{}' was written by a server that did not know that other servers write to the storage, "
+            "so the state will be loaded by listing the object storage", key);
+        return true;
+    };
+
     /// The same snapshot was already applied, there is nothing new to read.
     /// Only a strong ETag proves that: a weak or missing one may stay the same after a rewrite.
     if (skip_if_unchanged && !result.etag.empty() && result.etag == applied_snapshot_etag)
     {
+        /// The ETag tells the content of the file, but neither the token nor the marker: such a server can write
+        /// the content that was applied here once more, over a newer file. So the file that was applied is checked
+        /// as well, also when it had the token, or there was no marker, at the time it was applied.
+        if (may_have_replaced_newer_file())
+            return result;
+
         result.unchanged = true;
         return result;
     }
@@ -264,6 +330,9 @@ MetadataStorageFromPlainRewritableObjectStorage::SnapshotFileContents MetadataSt
     if (!read_contents)
         return result;
 
+    if (may_have_replaced_newer_file())
+        return result;
+
     try
     {
         auto read_settings = getReadSettings();
@@ -276,7 +345,10 @@ MetadataStorageFromPlainRewritableObjectStorage::SnapshotFileContents MetadataSt
         object.etag = result.etag;
         auto in = object_storage->readObject(object, read_settings, metadata->size_bytes);
         result.layout = readPlainRewritableSnapshot(*in);
-        LOG_DEBUG(log, "Read the snapshot file '{}' ({} bytes) with {} directories", key, metadata->size_bytes, result.layout->size());
+        if (result.layout)
+            LOG_DEBUG(log, "Read the snapshot file '{}' ({} bytes) with {} directories", key, metadata->size_bytes, result.layout->size());
+        else
+            LOG_DEBUG(log, "The snapshot file '{}' has no state: a server could not write its changes to it, so the state will be loaded by listing the object storage", key);
     }
     catch (...)
     {
@@ -386,6 +458,8 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
     auto settings = getReadSettings();
     settings.enable_filesystem_cache = false;
     settings.useForSmallRemoteRead(1024);  /// These files are small.
+
+    last_listing_skipped_pending_removal.store(false);
 
     /// This method can do both initial loading and incremental refresh of the metadata.
     ///
@@ -854,6 +928,8 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
                         if (!resolves_marker && !is_read_only_disk)
                         {
                             LOG_TRACE(log, "The directory '{}' with the key '{}' is being removed, skipping", local_path, object_path);
+                            /// The removal may be rolled back yet: see `state_lacks_directories_of_pending_removals`.
+                            last_listing_skipped_pending_removal.store(true);
                             return;
                         }
 
@@ -1147,7 +1223,8 @@ bool MetadataStorageFromPlainRewritableObjectStorage::loadRemoteLayout(
     return is_empty;
 }
 
-void MetadataStorageFromPlainRewritableObjectStorage::load(LoadMode mode, bool resolve_unfinished_operations_of_this_writer)
+void MetadataStorageFromPlainRewritableObjectStorage::load(
+    LoadMode mode, bool schedule_snapshot_write, bool resolve_unfinished_operations_of_this_writer)
 {
     LoggerPtr log = getLogger("MetadataStorageFromPlainObjectStorage");
     LOG_DEBUG(log, "Loading metadata");
@@ -1286,6 +1363,10 @@ void MetadataStorageFromPlainRewritableObjectStorage::load(LoadMode mode, bool r
             remote_layout[""] = makeRootDirectoryInfo();
             fs.applyLayout(std::move(remote_layout));
             listed_state_time.store(load_started, std::memory_order_release);
+            {
+                std::lock_guard lock(snapshot_write_mutex);
+                state_lacks_directories_of_pending_removals = false;
+            }
             return;
         }
     }
@@ -1297,6 +1378,39 @@ void MetadataStorageFromPlainRewritableObjectStorage::load(LoadMode mode, bool r
     if (mode == LoadMode::Incremental && !state_loaded_from_snapshot)
         base = getCurrentLayout();
 
+    /// See `SnapshotBase`. Only a listing that takes nothing from the memory proves that the state includes the snapshot
+    /// file that was there before it: a listing with a base keeps the files of a directory whose `prefix.path` did not
+    /// change, and another server may have changed them. The lock is held from the moment the file is looked at until
+    /// the base is recorded, so that a snapshot is never written with the new base and the state from before the listing.
+    std::unique_lock snapshot_base_lock(snapshot_write_mutex, std::defer_lock);
+    std::optional<SnapshotBase> observed_snapshot_base;
+    if (isSnapshotWriter() && !base && (mode == LoadMode::Initial || shared_with_other_servers.load()))
+    {
+        snapshot_base_lock.lock();
+        bool written_for_storage_shared_with_other_servers = false;
+        auto observed = observeSnapshotBase(written_for_storage_shared_with_other_servers);
+
+        /// A server that starts finds out that the storage is written by other servers before a table declares it
+        /// (see `registerPathSharedWithOtherServers`), which is after the first snapshot would have been written.
+        if (mode == LoadMode::Initial && (written_for_storage_shared_with_other_servers || hasMarkerOfStorageSharedWithOtherServers()))
+        {
+            LOG_INFO(log, "Several servers write to the storage, so this server writes the snapshot file under the rules of such a storage");
+            ensureMarkerOfStorageSharedWithOtherServers();
+            shared_with_other_servers.store(true);
+        }
+
+        if (shared_with_other_servers.load())
+        {
+            /// The write of the state will be conditional on this file, so it must be a file that cannot come back
+            /// after it is replaced, and only a file with the token of its writer is such.
+            if (observed.known && !written_for_storage_shared_with_other_servers)
+                observed = replaceSnapshotThatMayComeBack(std::move(observed), log);
+            observed_snapshot_base = std::move(observed);
+        }
+        else
+            snapshot_base_lock.unlock();
+    }
+
     const bool empty = loadRemoteLayout(
         base ? &base.value() : nullptr,
         /*is_initial_load=*/ mode == LoadMode::Initial,
@@ -1305,6 +1419,22 @@ void MetadataStorageFromPlainRewritableObjectStorage::load(LoadMode mode, bool r
     state_loaded_from_snapshot = false;
     listed_state_time.store(load_started, std::memory_order_release);
 
+    /// See `state_lacks_directories_of_pending_removals`. An incremental listing loses such a directory as well.
+    const bool lacks_directories_of_pending_removals = last_listing_skipped_pending_removal.load() && shared_with_other_servers.load();
+    if (observed_snapshot_base)
+    {
+        snapshot_base = std::move(*observed_snapshot_base);
+        state_lacks_directories_of_pending_removals = lacks_directories_of_pending_removals;
+        snapshot_base_lock.unlock();
+    }
+    else
+    {
+        if (snapshot_base_lock.owns_lock())
+            snapshot_base_lock.unlock();
+        std::lock_guard lock(snapshot_write_mutex);
+        state_lacks_directories_of_pending_removals = lacks_directories_of_pending_removals;
+    }
+
     if (isSnapshotReader())
         superseded_snapshot_etag = std::move(snapshot_etag_to_supersede);
 
@@ -1312,11 +1442,48 @@ void MetadataStorageFromPlainRewritableObjectStorage::load(LoadMode mode, bool r
     /// readers: they would trust the stale state forever instead of listing the object storage.
     if (mode == LoadMode::Initial && has_metadata && snapshot_role == SnapshotRole::None && !isReadOnlyDisk())
     {
-        const StoredObject snapshot_object(layout->constructSnapshotObjectKey());
-        if (object_storage->exists(snapshot_object))
+        const auto snapshot_key = layout->constructSnapshotObjectKey();
+        const auto metadata = object_storage->tryGetObjectMetadata(snapshot_key, /*with_tags=*/ false);
+
+        /// The file of a storage that several servers write to is not removed (see the comment on the class):
+        /// it is replaced with a file without the state, now and after every change of this server.
+        auto replace_instead_of_removing = [&]
         {
-            object_storage->removeObjectIfExists(snapshot_object);
-            LOG_INFO(log, "Removed the snapshot file '{}' as snapshots are disabled", snapshot_object.remote_path);
+            {
+                std::lock_guard lock(snapshot_write_mutex);
+                shared_with_other_servers.store(true);
+            }
+            onLayoutChanged();
+        };
+
+        if (onlyInvalidatesSnapshot()
+            && ((metadata && metadata->attributes.contains(SNAPSHOT_WRITER_ATTRIBUTE)) || hasMarkerOfStorageSharedWithOtherServers()))
+        {
+            ensureMarkerOfStorageSharedWithOtherServers();
+            if (metadata)
+            {
+                LOG_INFO(log, "Several servers write to the storage, so the snapshot file '{}' will be replaced with a file without the state "
+                    "as snapshots are disabled", snapshot_key);
+                replace_instead_of_removing();
+            }
+            else
+            {
+                /// Nothing to replace now: only the changes of this server will do that.
+                std::lock_guard lock(snapshot_write_mutex);
+                shared_with_other_servers.store(true);
+            }
+        }
+        else if (metadata)
+        {
+            object_storage->removeObjectIfExists(StoredObject(snapshot_key));
+            LOG_INFO(log, "Removed the snapshot file '{}' as snapshots are disabled", snapshot_key);
+
+            /// The marker is looked at again after the removal, as in `writeSnapshotIfDirty`.
+            if (onlyInvalidatesSnapshot() && hasMarkerOfStorageSharedWithOtherServers())
+            {
+                LOG_INFO(log, "Several servers write to the storage, so the removed snapshot file '{}' is replaced with a file without the state", snapshot_key);
+                replace_instead_of_removing();
+            }
         }
     }
 
@@ -1324,30 +1491,265 @@ void MetadataStorageFromPlainRewritableObjectStorage::load(LoadMode mode, bool r
     /// write to a storage that is only looked at. An empty disk with metadata may have a snapshot left (e.g. it was
     /// emptied by a server with snapshots disabled), which is removed then.
     if (isSnapshotWriter() && (!empty || has_metadata))
-        onLayoutChanged();
+    {
+        if (!shared_with_other_servers.load())
+        {
+            onLayoutChanged();
+        }
+        else if (mode != LoadMode::Incremental)
+        {
+            /// A server lists a storage shared with other servers in full when it starts (and has found that the
+            /// storage is shared), when it takes over the writes of another server, or when it could not publish its
+            /// own changes (see `tryReloadToPublishSnapshot`). What it has listed is published: the file may lack the
+            /// changes that nobody else is going to publish, e.g. the last ones of a server that was killed (which may
+            /// be this server before it was restarted), or the ones of the startup recovery of this server.
+            if (schedule_snapshot_write)
+                onLayoutChanged();
+            else
+                markSnapshotDirty();
+        }
+        /// What a periodic refresh of such a storage picks up is what the other servers changed, and each of them
+        /// publishes its own changes. Publishing the same from here would replace the snapshot of the server that made
+        /// the changes, and that server would have to list the object storage again before its next publication.
+    }
 }
 
-void MetadataStorageFromPlainRewritableObjectStorage::onLayoutChanged()
+bool MetadataStorageFromPlainRewritableObjectStorage::hasMarkerOfStorageSharedWithOtherServers() const
 {
-    if (!isSnapshotWriter())
+    /// The marker is never removed, so it is looked for until it is found.
+    if (marker_of_storage_shared_with_other_servers_found.load(std::memory_order_relaxed))
+        return true;
+
+    if (!object_storage->exists(StoredObject(layout->constructSharedWithOtherServersMarkerKey())))
+        return false;
+
+    marker_of_storage_shared_with_other_servers_found.store(true, std::memory_order_relaxed);
+    return true;
+}
+
+void MetadataStorageFromPlainRewritableObjectStorage::ensureMarkerOfStorageSharedWithOtherServers()
+{
+    if (hasMarkerOfStorageSharedWithOtherServers())
         return;
 
+    /// Only the presence of the object matters, and several servers may write it at once.
+    const auto key = layout->constructSharedWithOtherServersMarkerKey();
+    auto out = object_storage->writeObject(StoredObject(key), WriteMode::Rewrite, /*attributes=*/ {}, DBMS_DEFAULT_BUFFER_SIZE, getWriteSettings());
+    try
+    {
+        writeString("Several servers write to this storage, see `leader_election` of `MergeTree` tables.\n", *out);
+        out->finalize();
+    }
+    catch (...)
+    {
+        out->cancel();
+        throw;
+    }
+
+    marker_of_storage_shared_with_other_servers_found.store(true, std::memory_order_relaxed);
+    LOG_INFO(getLogger("MetadataStorageFromPlainObjectStorage"), "Written the marker '{}' of a storage that several servers write to", key);
+}
+
+MetadataStorageFromPlainRewritableObjectStorage::SnapshotBase MetadataStorageFromPlainRewritableObjectStorage::observeSnapshotBase(
+    bool & written_for_storage_shared_with_other_servers) const
+{
+    written_for_storage_shared_with_other_servers = false;
+
+    const auto metadata = object_storage->tryGetObjectMetadata(layout->constructSnapshotObjectKey(), /*with_tags=*/ false);
+    if (!metadata)
+        return {.known = true, .write_not_confirmed = false, .etag = {}};
+
+    /// Only a server that writes the file under the rules of a shared storage puts its token there.
+    written_for_storage_shared_with_other_servers = metadata->attributes.contains(SNAPSHOT_WRITER_ATTRIBUTE);
+
+    /// Only a strong ETag identifies the file: a weak or missing one may stay the same after a rewrite.
+    if (!metadata->isEtagUsableAsCacheKey())
+        return {};
+
+    return {.known = true, .write_not_confirmed = false, .etag = metadata->etag};
+}
+
+MetadataStorageFromPlainRewritableObjectStorage::SnapshotBase MetadataStorageFromPlainRewritableObjectStorage::confirmSnapshotBase(
+    const SnapshotBase & base_before_write) const
+{
+    const auto metadata = object_storage->tryGetObjectMetadata(layout->constructSnapshotObjectKey(), /*with_tags=*/ false);
+    if (!metadata)
+    {
+        /// The write was not applied. If there was no file before it, there is still none: the file is never removed
+        /// (see the comment on the class).
+        if (base_before_write.etag.empty())
+            return {.known = true, .write_not_confirmed = false, .etag = {}};
+        return {};
+    }
+
+    if (!metadata->isEtagUsableAsCacheKey())
+        return {};
+
+    /// The write was not applied, and the file is still the one that the state is known to include.
+    if (!base_before_write.etag.empty() && metadata->etag == base_before_write.etag)
+        return {.known = true, .write_not_confirmed = false, .etag = metadata->etag};
+
+    /// The write was applied, and no other server has replaced the file since then. The ETag alone does not tell that,
+    /// the token does. An object storage that does not keep the attributes never confirms the write, and then the
+    /// object storage is listed again before every publication. A file without the state that this server has written
+    /// has another value of the attribute (see `getSnapshotWithoutStateAttributes`), so it is not taken for the state.
+    const auto writer = metadata->attributes.find(SNAPSHOT_WRITER_ATTRIBUTE);
+    if (writer != metadata->attributes.end() && writer->second == snapshot_writer_token)
+        return {.known = true, .write_not_confirmed = false, .etag = metadata->etag};
+
+    return {};
+}
+
+ObjectAttributes MetadataStorageFromPlainRewritableObjectStorage::getSnapshotWithoutStateAttributes() const
+{
+    return ObjectAttributes{{SNAPSHOT_WRITER_ATTRIBUTE, fmt::format("{}{}", SNAPSHOT_WITHOUT_STATE_WRITER_PREFIX, snapshot_writer_token)}};
+}
+
+bool MetadataStorageFromPlainRewritableObjectStorage::isSnapshotFileWithContent(const std::string & etag, const std::string & content) const
+{
+    if (etag.empty())
+        return false;
+
+    /// The read is pinned to the ETag that was seen. A file without the state is random and never comes back after it is
+    /// replaced, so if it is read now, the ETag is its ETag.
+    auto read_settings = getReadSettings();
+    read_settings.enable_filesystem_cache = false;
+
+    StoredObject object(layout->constructSnapshotObjectKey(), /*local_path*/ "", content.size());
+    object.etag = etag;
+    auto in = object_storage->readObject(object, read_settings, content.size());
+
+    std::string read_content(content.size() + 1, '\0');
+    const size_t read_bytes = in->read(read_content.data(), read_content.size());
+    return read_bytes == content.size() && read_content.compare(0, read_bytes, content) == 0;
+}
+
+MetadataStorageFromPlainRewritableObjectStorage::SnapshotBase MetadataStorageFromPlainRewritableObjectStorage::replaceSnapshotThatMayComeBack(
+    SnapshotBase observed, const LoggerPtr & log) const
+{
+    /// The file is replaced by other servers at any moment, so the condition may be refused. A few attempts are enough:
+    /// the base is only needed to publish the state, and a listing that has no base is repeated for that later.
+    static constexpr size_t MAX_ATTEMPTS = 3;
+    const auto key = layout->constructSnapshotObjectKey();
+
+    try
+    {
+        for (size_t attempt = 0; attempt < MAX_ATTEMPTS; ++attempt)
+        {
+            /// A file without the state is random, so no other file has its ETag (see `SNAPSHOT_FORMAT_VERSION_WITHOUT_STATE`).
+            WriteBufferFromOwnString content_buffer;
+            writePlainRewritableSnapshotWithoutState(content_buffer);
+            const std::string content = content_buffer.str();
+
+            /// The readers may read the file at any moment, as in `writeSnapshotIfDirty`.
+            auto write_settings = getWriteSettings();
+            write_settings.object_storage_write_atomically = true;
+            if (observed.etag.empty())
+                write_settings.object_storage_write_if_none_match = "*";
+            else
+                write_settings.object_storage_write_if_match = observed.etag;
+
+            /// What the condition names can come back, and the condition holds again then. The client sends a request
+            /// again after a timeout, with the same content, while the first one may still be in flight: if the object
+            /// storage applied that one after the file of this attempt was replaced and the named file was back, this
+            /// file would come back too, although a server may have taken it for the base of a listing. So the request
+            /// is sent once. If it fails, the outcome is not known, and the next attempt writes another file.
+            write_settings.object_storage_write_single_request = true;
+
+            bool refused = false;
+            auto out = object_storage->writeObject(
+                StoredObject(key), WriteMode::Rewrite, getSnapshotWithoutStateAttributes(), DBMS_DEFAULT_BUFFER_SIZE, write_settings);
+            try
+            {
+                out->write(content.data(), content.size());
+                out->finalize();
+            }
+            catch (...)
+            {
+                out->cancel();
+                if (!isCurrentExceptionFailedWriteCondition())
+                    throw;
+                refused = true;
+            }
+
+            bool has_token = false;
+            auto current = observeSnapshotBase(has_token);
+            if (!current.known)
+                return {};
+
+            /// The file that was written, or a file that another server has written under the same rules since then.
+            if (has_token)
+            {
+                LOG_DEBUG(log, "The snapshot file '{}' was a file of a server that did not know that other servers write to the storage, "
+                    "or there was no file: the state will be written on the condition of the file that has replaced it", key);
+                return current;
+            }
+
+            /// The object storage does not keep the attributes, or a server that does not know has replaced the file
+            /// again. The file that was written is told by its content then.
+            if (!refused && isSnapshotFileWithContent(current.etag, content))
+                return current;
+
+            /// Another file without a token, or no file again: it is replaced in its turn.
+            observed = std::move(current);
+        }
+    }
+    catch (...)
+    {
+        /// The outcome of the write is not known then, so neither is the file. Nothing is lost: the state is not written
+        /// until a listing has a base.
+        tryLogCurrentException(log, fmt::format("Cannot replace the snapshot file '{}' with a file without the state", key));
+    }
+
+    return {};
+}
+
+bool MetadataStorageFromPlainRewritableObjectStorage::tryReloadToPublishSnapshot()
+{
+    /// The same as a periodic `refresh`: waiting for the transactions in flight would stall every new transaction.
+    std::unique_lock load_lock(load_mutex, std::try_to_lock);
+    if (!load_lock)
+        return false;
+
+    const auto tx_lock = path_locks.tryLockAll();
+    if (!tx_lock)
+        return false;
+
+    /// In full: a listing with a base does not prove that the state includes the snapshot file (see `load`).
+    /// The caller writes the snapshot itself, so the load does not schedule it.
+    load(LoadMode::Full, /*schedule_snapshot_write=*/ false);
+    return true;
+}
+
+UInt64 MetadataStorageFromPlainRewritableObjectStorage::markSnapshotDirty()
+{
     /// The change was already applied to `fs`, so its version is not greater than the current one.
     const UInt64 generation = fs.getVersion();
     UInt64 dirty_generation = snapshot_dirty_generation.load();
     while (dirty_generation < generation && !snapshot_dirty_generation.compare_exchange_weak(dirty_generation, generation))
     {
     }
+    return generation;
+}
+
+void MetadataStorageFromPlainRewritableObjectStorage::onLayoutChanged()
+{
+    const bool shared = shared_with_other_servers.load();
+    if (!isSnapshotWriter() && !(shared && onlyInvalidatesSnapshot()))
+        return;
+
+    const UInt64 generation = markSnapshotDirty();
 
     /// When everything was removed from the disk, the snapshot is removed right away regardless of the delay:
     /// this is a single cheap request, and nothing should be left behind in the object storage after the last `DROP`.
-    if (snapshot_settings.write_delay_ms == 0 || fs.takeReadOnlySnapshot()->listDirectory("").empty())
+    /// The file of a storage shared with other servers is not removed (see `writeSnapshotIfDirty`).
+    if (snapshot_settings.write_delay_ms == 0 || (!shared && fs.takeReadOnlySnapshot()->listDirectory("").empty()))
         writeSnapshotIfDirty(generation);
     else
         snapshot_write_task->scheduleAfter(snapshot_settings.write_delay_ms, /*overwrite=*/ false);
 }
 
-void MetadataStorageFromPlainRewritableObjectStorage::writeSnapshotIfDirty(UInt64 required_generation)
+void MetadataStorageFromPlainRewritableObjectStorage::writeSnapshotIfDirty(UInt64 required_generation, bool is_snapshot_task)
 {
     std::lock_guard lock(snapshot_write_mutex);
 
@@ -1358,34 +1760,132 @@ void MetadataStorageFromPlainRewritableObjectStorage::writeSnapshotIfDirty(UInt6
 
     /// Nothing changed since the last write. A change applied while the previous write was in progress may have been
     /// included in it already, then the delayed write that it scheduled does nothing.
-    if (snapshot_written_generation >= snapshot_dirty_generation.load())
+    if (!isSnapshotDirty())
         return;
 
     LoggerPtr log = getLogger("MetadataStorageFromPlainObjectStorage");
     const auto key = layout->constructSnapshotObjectKey();
 
+    /// See `SnapshotBase`.
+    const bool shared = shared_with_other_servers.load();
+
+    bool file_written = false;
+    bool conditional_write_started = false;
     std::unique_ptr<WriteBufferFromFileBase> out;
     try
     {
+        if (shared)
+        {
+            /// The outcome of the previous write is not known: the file is looked at before anything else. If that
+            /// fails as well, it is retried, and neither the object storage is listed nor the file is replaced until then.
+            if (snapshot_base.write_not_confirmed)
+                snapshot_base = confirmSnapshotBase(snapshot_base);
+
+            /// The state is not known to include the current snapshot file, so it must not replace it. It is checked
+            /// before the state is copied, because the task comes here again and again until it lists the object storage.
+            /// The same for a state that lacks a directory whose removal is not committed: it is not the state of the
+            /// storage if the removal is rolled back.
+            if (!snapshot_base.known || state_lacks_directories_of_pending_removals)
+            {
+                /// The background task lists the object storage again first (see `snapshotWriteTask`).
+                if (!is_snapshot_task)
+                {
+                    snapshot_write_task->schedule();
+                    return;
+                }
+
+                /// The task could not list it this time (and never does it on a disk with the snapshots disabled),
+                /// or the removal is still not committed, so the file lacks the changes of this server.
+                const UInt64 generation = snapshot_dirty_generation.load();
+                writeSnapshotWithoutState(log, generation);
+
+                /// That is all that a disk with the snapshots disabled does. A writer still has to publish the state.
+                if (!isSnapshotWriter())
+                    snapshot_written_generation = generation;
+                return;
+            }
+        }
+
         /// The tree and its version are taken together, so the recorded generation is exactly the state that is written.
         auto [tree, generation] = fs.takeReadOnlySnapshotWithVersion();
         auto remote_layout = getLayoutOf(*tree);
-        if (isEmptyLayout(remote_layout))
+        if (!shared && isEmptyLayout(remote_layout))
         {
-            /// Everything was removed from the disk: do not leave the snapshot behind.
-            object_storage->removeObjectIfExists(StoredObject(key));
-            LOG_DEBUG(log, "Removed the snapshot file '{}' as the disk is empty", key);
+            /// Everything was removed from the disk: do not leave the snapshot behind. The file of a storage shared
+            /// with other servers is not removed: an empty state is written to it like any other (see the comment on
+            /// the class). This server may not know yet that the storage is such (no table has declared it), and
+            /// the marker tells that.
+            bool found_marker = hasMarkerOfStorageSharedWithOtherServers();
+            if (!found_marker)
+            {
+                object_storage->removeObjectIfExists(StoredObject(key));
+                LOG_DEBUG(log, "Removed the snapshot file '{}' as the disk is empty", key);
+
+                /// The marker is looked at again: a check that is followed by a removal does not exclude a server that
+                /// has started to write under the rules of a shared storage in between. If there is still no marker,
+                /// no server has looked at the snapshot file under these rules before the removal.
+                found_marker = hasMarkerOfStorageSharedWithOtherServers();
+            }
+
+            if (found_marker)
+            {
+                /// From now on this server writes the file as the other servers do. What it has published so far, it
+                /// published without the condition, so it lists the object storage and publishes again, as when a
+                /// table declares its directory (see `registerPathSharedWithOtherServers`).
+                LOG_INFO(log, "Several servers write to the storage, so this server writes the snapshot file '{}' under the rules of such a storage", key);
+                shared_with_other_servers.store(true);
+                snapshot_base = {};
+                snapshot_written_generation = 0;
+                snapshot_write_task->schedule();
+
+                /// Until then the file lacks the changes of this server, as when a server cannot publish its changes.
+                /// And if the file was removed, also by an attempt that failed after that, the file without the state
+                /// takes its place: a removal lets a server that saw no file publish a state from before whatever was
+                /// published in between, because such a server writes on the condition that there is no file.
+                writeSnapshotWithoutState(log, generation);
+                return;
+            }
         }
         else
         {
             /// The readers may read the snapshot at any moment, so they must never see it partially written.
             auto write_settings = getWriteSettings();
             write_settings.object_storage_write_atomically = true;
-            out = object_storage->writeObject(StoredObject(key), WriteMode::Rewrite, /*object_attributes*/ std::nullopt, DBMS_DEFAULT_BUFFER_SIZE, write_settings);
-            writePlainRewritableSnapshot(remote_layout, *out);
+
+            std::optional<ObjectAttributes> attributes;
+            std::string publication_id;
+            if (shared)
+            {
+                /// The file is replaced only if it is still the one that the state is known to include.
+                if (snapshot_base.etag.empty())
+                    write_settings.object_storage_write_if_none_match = "*";
+                else
+                    write_settings.object_storage_write_if_match = snapshot_base.etag;
+                attributes = ObjectAttributes{{SNAPSHOT_WRITER_ATTRIBUTE, snapshot_writer_token}};
+
+                /// The condition tells one file from another only if no two files have the same ETag, and two files
+                /// with the same state would have (see `SNAPSHOT_FORMAT_VERSION_WITH_PUBLICATION_ID`). The token is
+                /// unique among the writers, and the number among the files of this one.
+                publication_id = fmt::format("{}.{}", snapshot_writer_token, ++snapshot_publication_number);
+
+                /// Whatever happens to the request, the file is not known until it is looked at again: the request may
+                /// fail because another server replaced the file, or fail after the object storage has applied it.
+                snapshot_base.known = false;
+                snapshot_base.write_not_confirmed = true;
+                conditional_write_started = true;
+
+                /// Test hook: a server that has just started has taken the state it listed, and the storage and
+                /// the snapshot file change before its request gets to the object storage.
+                if (snapshot_publication_number == 1)
+                    FailPointInjection::pauseFailPoint(FailPoints::plain_object_storage_pause_before_first_conditional_snapshot_write);
+            }
+
+            out = object_storage->writeObject(StoredObject(key), WriteMode::Rewrite, attributes, DBMS_DEFAULT_BUFFER_SIZE, write_settings);
+            writePlainRewritableSnapshot(remote_layout, *out, publication_id);
             out->finalize();
             ProfileEvents::increment(ProfileEvents::DiskPlainRewritableSnapshotWritten);
             LOG_DEBUG(log, "Written the snapshot file '{}' ({} bytes) with {} directories", key, out->count(), remote_layout.size());
+            file_written = true;
         }
         snapshot_written_generation = generation;
     }
@@ -1396,19 +1896,183 @@ void MetadataStorageFromPlainRewritableObjectStorage::writeSnapshotIfDirty(UInt6
 
         /// The state in memory is correct, only its copy in the object storage is stale, so a transaction commit
         /// must not fail because of this. The write is retried later: `snapshot_written_generation` is not advanced.
-        ProfileEvents::increment(ProfileEvents::DiskPlainRewritableSnapshotWriteFailed);
-        tryLogCurrentException(log, fmt::format("Cannot write the snapshot file '{}', will retry", key));
+        if (conditional_write_started && isCurrentExceptionFailedWriteCondition())
+        {
+            /// Not a failure: this is how a server learns that its state may be older than the file (see `SnapshotBase`).
+            /// The object storage has refused the write, so there is nothing to confirm.
+            snapshot_base = {};
+
+            /// The background task takes it from here.
+            LOG_INFO(log, "The snapshot file '{}' was replaced by another server, it will be written after the object storage is listed again", key);
+        }
+        else
+        {
+            ProfileEvents::increment(ProfileEvents::DiskPlainRewritableSnapshotWriteFailed);
+            tryLogCurrentException(log, fmt::format("Cannot write the snapshot file '{}', will retry", key));
+        }
         snapshot_write_task->scheduleAfter(std::max(snapshot_settings.write_delay_ms, SNAPSHOT_WRITE_RETRY_DELAY_MS), /*overwrite=*/ false);
+        return;
     }
+
+    if (!shared || !file_written)
+        return;
+
+    /// The next publication is conditional on the file that was just written, if it is still there.
+    try
+    {
+        snapshot_base = confirmSnapshotBase(snapshot_base);
+    }
+    catch (...)
+    {
+        /// The file was written. It is looked at again before the next publication.
+        tryLogCurrentException(log, fmt::format("Cannot look at the snapshot file '{}' after writing it", key));
+    }
+}
+
+void MetadataStorageFromPlainRewritableObjectStorage::writeSnapshotWithoutState(const LoggerPtr & log, UInt64 generation)
+{
+    /// A file that was written after the latest change of this server is enough, whatever has replaced it since then:
+    /// a state is published over it only after a listing that started when it was already there (see `SnapshotBase`),
+    /// so that state includes the change.
+    if (snapshot_without_state_generation >= generation)
+        return;
+
+    const auto key = layout->constructSnapshotObjectKey();
+
+    /// The file is replaced whatever it is: it lacks the changes of this server. And it is not removed: a server that
+    /// saw no file writes on the condition that there is still none, the server that wrote the file writes the next one
+    /// on the condition of its ETag, and an object storage may apply such a write to a file that does not exist.
+    snapshot_base = {};
+
+    /// Still, the write is conditional on the file that is there. The object storage may apply a request more than once,
+    /// or late: the client repeats it with the same content after a timeout, and the first one may still be in flight.
+    /// Without the condition, such a request would put this file back after another server has replaced it, and then
+    /// a server that has seen this file before a listing would publish the state of that listing over a newer one on the
+    /// condition of its ETag (see `SnapshotBase`). With the condition, a request is refused once the file it names is gone,
+    /// so this file never comes back, as `replaceSnapshotThatMayComeBack` expects as well, provided that the named file
+    /// does not come back itself. A file with the token of its writer does not. A file without the token, and the absence
+    /// of the file, can (see the comment on the class), so a request that names one of them is sent only once: the client
+    /// does not repeat it, a failure of it is the failure of this write, and the callers write another file later. Only
+    /// when the file has no strong ETag, it cannot be named, and the file is replaced without the condition: no server
+    /// publishes on the condition of such a file, and the file that replaces it has no strong ETag either.
+    for (size_t attempt = 0;; ++attempt)
+    {
+        /// A file without the state is random, so no other file has its ETag (see `SNAPSHOT_FORMAT_VERSION_WITHOUT_STATE`).
+        WriteBufferFromOwnString content_buffer;
+        writePlainRewritableSnapshotWithoutState(content_buffer);
+        const std::string content = content_buffer.str();
+
+        bool has_token = false;
+        const auto observed = observeSnapshotBase(has_token);
+
+        /// The readers may read the file at any moment, as in `writeSnapshotIfDirty`.
+        auto write_settings = getWriteSettings();
+        write_settings.object_storage_write_atomically = true;
+        if (observed.known && observed.etag.empty())
+            write_settings.object_storage_write_if_none_match = "*";
+        else if (observed.known)
+            write_settings.object_storage_write_if_match = observed.etag;
+        write_settings.object_storage_write_single_request = observed.known && !has_token;
+
+        auto out = object_storage->writeObject(StoredObject(key), WriteMode::Rewrite, getSnapshotWithoutStateAttributes(), DBMS_DEFAULT_BUFFER_SIZE, write_settings);
+        try
+        {
+            out->write(content.data(), content.size());
+            out->finalize();
+            break;
+        }
+        catch (...)
+        {
+            out->cancel();
+            if (!observed.known || !isCurrentExceptionFailedWriteCondition())
+                throw;
+        }
+
+        /// The request was refused: either another server has replaced the file, or the object storage has applied
+        /// the request and then refused it when it was repeated. The file is this one in the latter case.
+        bool has_token_after_write = false;
+        const auto current = observeSnapshotBase(has_token_after_write);
+        if (current.known && isSnapshotFileWithContent(current.etag, content))
+            break;
+
+        if (attempt + 1 >= SNAPSHOT_WITHOUT_STATE_MAX_ATTEMPTS)
+            throw Exception(ErrorCodes::ABORTED,
+                "Cannot replace the snapshot file '{}' with a file without the state: other servers keep replacing it", key);
+    }
+
+    snapshot_without_state_generation = generation;
+    LOG_DEBUG(log, "Replaced the snapshot file '{}' with a file without the state: the changes of this server cannot be "
+        "written to it until the object storage is listed again", key);
 }
 
 void MetadataStorageFromPlainRewritableObjectStorage::snapshotWriteTask()
 {
-    writeSnapshotIfDirty();
+    /// Only a disk that writes the state lists the object storage for that, and not while the outcome of its previous
+    /// write is not known (see `SnapshotBase`).
+    bool base_unknown = false;
+    if (isSnapshotWriter() && shared_with_other_servers.load())
+    {
+        std::lock_guard lock(snapshot_write_mutex);
+        /// A state that lacks a directory whose removal is not committed needs another listing as well.
+        base_unknown = isSnapshotDirty() && !snapshot_base.write_not_confirmed
+            && (!snapshot_base.known || state_lacks_directories_of_pending_removals);
+    }
 
-    /// The changes that happened during the write are written after the next delay.
-    if (snapshot_written_generation < snapshot_dirty_generation.load() && snapshot_settings.write_delay_ms > 0)
+    /// See `SnapshotBase`: the state has to be built by a listing that starts after the snapshot file is looked at.
+    /// Such a listing reads the whole storage under every path lock, so it takes only a small part of the time.
+    ///
+    /// While one server makes all the changes, the listing is needed rarely (e.g. when the server that made the changes
+    /// before publishes the last of them late), and the file is published right after it. But when several servers make
+    /// changes all the time, every publication of one of them makes the others list the storage, and what they publish
+    /// is replaced within moments. So the pause is doubled while the listings keep being needed, and the file has no
+    /// state meanwhile (see `writeSnapshotWithoutState`).
+    const UInt64 retry_period_ms = std::max(snapshot_settings.write_delay_ms, SNAPSHOT_WRITE_RETRY_DELAY_MS);
+    const auto started = std::chrono::steady_clock::now();
+    if (base_unknown && started >= snapshot_relist_finished + snapshot_relist_pause)
+    {
+        /// A listing that failed took its time as well, so the pause follows it the same.
+        bool attempted = true;
+        try
+        {
+            attempted = tryReloadToPublishSnapshot();
+        }
+        catch (...)
+        {
+            tryLogCurrentException(getLogger("MetadataStorageFromPlainObjectStorage"), "Cannot list the object storage to publish the snapshot file, will retry after a pause");
+        }
+
+        if (attempted)
+        {
+            const auto finished = std::chrono::steady_clock::now();
+            /// Not shorter than the period of this task: otherwise a listing that is needed again at the next run of
+            /// the task would not count as needed again soon, and the pause would never grow.
+            const auto minimal_pause = std::max<std::chrono::steady_clock::duration>(
+                SNAPSHOT_RELIST_PAUSE_FACTOR * (finished - started), std::chrono::milliseconds(retry_period_ms));
+            const bool needed_again_soon
+                = snapshot_relist_pause > std::chrono::steady_clock::duration::zero() && started - snapshot_relist_finished < 2 * snapshot_relist_pause;
+
+            snapshot_relist_pause = needed_again_soon
+                ? std::max(minimal_pause, std::min(2 * snapshot_relist_pause, SNAPSHOT_RELIST_MAX_PAUSE))
+                : minimal_pause;
+            snapshot_relist_finished = finished;
+        }
+    }
+
+    writeSnapshotIfDirty(/*required_generation=*/ 0, /*is_snapshot_task=*/ true);
+
+    if (!isSnapshotDirty())
+        return;
+
+    /// A state that could not be published is tried again, and the changes that happened during the write are written
+    /// after the next delay. Without a delay, the changes are written at once by `onLayoutChanged`, so the writer is
+    /// still dirty here only when its state could not be published (e.g. the previous write with an unknown outcome turned
+    /// out to be replaced by another server, and a file without the state was written): nothing else schedules the task then.
+    if (base_unknown)
+        snapshot_write_task->scheduleAfter(retry_period_ms, /*overwrite=*/ false);
+    else if (snapshot_settings.write_delay_ms > 0)
         snapshot_write_task->scheduleAfter(snapshot_settings.write_delay_ms, /*overwrite=*/ false);
+    else
+        snapshot_write_task->scheduleAfter(SNAPSHOT_WRITE_RETRY_DELAY_MS, /*overwrite=*/ false);
 }
 
 MetadataStorageFromPlainRewritableObjectStorage::MetadataStorageFromPlainRewritableObjectStorage(
@@ -1427,15 +2091,17 @@ MetadataStorageFromPlainRewritableObjectStorage::MetadataStorageFromPlainRewrita
     , snapshot_role(chooseSnapshotRole())
     , fs(metrics->directory_map_size, metrics->file_count)
     , layout(std::make_shared<PlainRewritableLayout>(object_storage->getCommonKeyPrefix()))
+    , snapshot_writer_token(generateSnapshotWriterToken())
 {
-    if (isSnapshotWriter())
-    {
-        auto context = Context::getGlobalContextInstance();
-        if (!context)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "The global context is required to write the snapshots of the plain_rewritable metadata");
+    auto context = Context::getGlobalContextInstance();
+    if (isSnapshotWriter() && !context)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The global context is required to write the snapshots of the plain_rewritable metadata");
 
+    /// See `onlyInvalidatesSnapshot`. Where the snapshot file cannot be replaced atomically, nobody reads it.
+    const bool may_invalidate_snapshot = snapshot_role == SnapshotRole::None && !read_only_disk && object_storage->supportsAtomicWrite();
+
+    if (context && (isSnapshotWriter() || may_invalidate_snapshot))
         snapshot_write_task = context->getSchedulePool()->createTask(StorageID::createEmpty(), "PlainRewritableSnapshotWriter", [this] { snapshotWriteTask(); });
-    }
 
     std::lock_guard lock(load_mutex);
     load(LoadMode::Initial);
@@ -1452,7 +2118,7 @@ void MetadataStorageFromPlainRewritableObjectStorage::dropCache()
     const auto tx_lock = path_locks.lockAll();
     /// A table that takes over the writes of another server calls this, and it is when the operations that the
     /// previous writer did not finish are resolved (see `loadRemoteLayout`).
-    load(LoadMode::Full, /*resolve_unfinished_operations_of_this_writer=*/ true);
+    load(LoadMode::Full, /*schedule_snapshot_write=*/ true, /*resolve_unfinished_operations_of_this_writer=*/ true);
 }
 
 void MetadataStorageFromPlainRewritableObjectStorage::refresh(UInt64 not_sooner_than_milliseconds)
@@ -1500,10 +2166,32 @@ void MetadataStorageFromPlainRewritableObjectStorage::shutdown()
     /// Stop the background writes and write the latest state synchronously: the next start loads it.
     snapshot_write_task->deactivate();
     writeSnapshotIfDirty();
+
+    /// A server that stops with changes that it could not publish (see `SnapshotBase`) leaves a file without the state
+    /// behind: the file that another server wrote meanwhile lacks these changes, and nothing else would tell the readers.
+    if (!shared_with_other_servers.load() || !isSnapshotDirty())
+        return;
+
+    LoggerPtr log = getLogger("MetadataStorageFromPlainObjectStorage");
+    std::lock_guard lock(snapshot_write_mutex);
+    try
+    {
+        writeSnapshotWithoutState(log, snapshot_dirty_generation.load());
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, fmt::format(
+            "Cannot replace the snapshot file '{}' that lacks the latest changes of this server", layout->constructSnapshotObjectKey()));
+    }
 }
 
 void MetadataStorageFromPlainRewritableObjectStorage::registerPathSharedWithOtherServers(const std::string & path, SharedPathWriterPtr writer)
 {
+    /// Before this server writes anything under the rules of a storage shared with other servers (see the comment
+    /// on the class). If the marker cannot be written, the path is not registered.
+    if (!isReadOnlyDisk())
+        ensureMarkerOfStorageSharedWithOtherServers();
+
     {
         auto normalized_path = pathToGenericString(normalizePath(path));
         std::lock_guard lock(shared_paths_mutex);
@@ -1514,7 +2202,35 @@ void MetadataStorageFromPlainRewritableObjectStorage::registerPathSharedWithOthe
             it->writer = std::move(writer);
     }
 
-    shared_with_other_servers.store(true);
+    {
+        /// A snapshot write in progress finishes first, and every next one is conditional (see `SnapshotBase`).
+        std::lock_guard lock(snapshot_write_mutex);
+        if (shared_with_other_servers.exchange(true))
+            return;
+
+        /// A read-only disk, or an object storage where the snapshot file is not used.
+        if (!snapshot_write_task)
+            return;
+
+        if (isSnapshotWriter())
+        {
+            /// A server that has not written the file has nothing to correct.
+            if (snapshot_written_generation == 0 && !isSnapshotDirty())
+                return;
+
+            /// What this server has published so far, it published without the condition: possibly over a newer snapshot
+            /// of another server, and from a state that is not known to include what the other servers changed. So it
+            /// publishes the state again, after it has listed the object storage (see `snapshotWriteTask`).
+            snapshot_base = {};
+            snapshot_written_generation = 0;
+        }
+
+        /// A disk with the snapshots disabled may have changed the storage after another server wrote the file,
+        /// so it replaces the file with a file without the state (see `onlyInvalidatesSnapshot`).
+    }
+
+    markSnapshotDirty();
+    snapshot_write_task->schedule();
 }
 
 std::optional<std::string> MetadataStorageFromPlainRewritableObjectStorage::getPathSharedWithOtherServers(const NormalizedPath & path) const

@@ -205,15 +205,23 @@ static std::vector<std::string> sorted(std::vector<std::string> array)
 
 /// All objects of the disk except the snapshot of the metadata (`__meta/snapshot.bin`): it is a derived copy of
 /// the state, rewritten after every commit, and the tests check the layout of the data and the `prefix.path` objects.
+/// A storage that is shared with other servers writes the snapshot in the background as well, and the local object
+/// storage writes it to a temporary file first, which is not listed either.
 static std::vector<std::string> listAllBlobs(std::string test)
 {
     if (!std::filesystem::exists(fmt::format("./{}", test)))
         return {};
 
+    auto is_snapshot = [](const std::string & path)
+    {
+        return path.ends_with("/__meta/" + PlainRewritableLayout::SNAPSHOT_FILE_NAME)
+            || path.contains("/__meta/.tmp_" + PlainRewritableLayout::SNAPSHOT_FILE_NAME + "_");
+    };
+
     return sorted(std::filesystem::recursive_directory_iterator(fmt::format("./{}", test))
                     | std::views::filter([](const auto & inode) { return inode.is_regular_file(); })
                     | std::views::transform([](const auto & file) { return file.path(); })
-                    | std::views::filter([](const std::string & path) { return !path.ends_with("/__meta/" + PlainRewritableLayout::SNAPSHOT_FILE_NAME); })
+                    | std::views::filter([&](const std::string & path) { return !is_snapshot(path); })
                     | std::ranges::to<std::vector<std::string>>());
 }
 
@@ -5666,7 +5674,10 @@ TEST_F(MetadataPlainRewritableDiskTest, UnfinishedRemovalUnderPathSharedWithOthe
         tx->commit(DB::NoCommitOptions{});
     }
 
-    EXPECT_EQ(listAllBlobs(test), std::vector<std::string>());
+    /// Nothing is left but the marker of a storage that several servers write to, which is never removed.
+    EXPECT_EQ(
+        listAllBlobs(test),
+        std::vector<std::string>{fmt::format("./{}/__meta/{}", test, PlainRewritableLayout::SHARED_WITH_OTHER_SERVERS_MARKER_FILE_NAME)});
 }
 
 /// A server dies in the middle of a removal under a directory that other servers write to as well: the directory is
@@ -5732,14 +5743,31 @@ TEST_F(MetadataPlainRewritableDiskTest, RemovalUnderPathSharedWithOtherServersTh
         EXPECT_EQ(leftover.kept_files.front().name, "linked");
     }
 
-    /// A read-only disk that lists the object storage shows the directory where it was, with all its files.
+    /// A read-only disk shows the directory where it was, with all its files.
     {
         LocalObjectStorageSettings read_only_settings("test", "./" + test, /*read_only_=*/true);
         auto read_only_object_storage = std::make_shared<LocalObjectStorage>(std::move(read_only_settings));
-        auto read_only_metadata = std::make_shared<MetadataStorageFromPlainRewritableObjectStorage>(
-            read_only_object_storage, "", hard_links_enabled, PlainRewritableSnapshotSettings{.enabled = false});
+        auto read_only_metadata = std::make_shared<MetadataStorageFromPlainRewritableObjectStorage>(read_only_object_storage, "", hard_links_enabled);
         EXPECT_EQ(sorted(read_only_metadata->listDirectory("table/part_1")), (std::vector<std::string>{"linked", "own"}));
         EXPECT_EQ(read_only_metadata->getStorageObjects("table/part_1/linked").front().remote_path, linked_blob);
+    }
+
+    /// Another server that starts does not write under the path, so it leaves the removal alone, and its state has no
+    /// such directory. It does not publish this state: the removal may be rolled back yet (as it is below), and nothing
+    /// would tell the readers of the snapshot file about the directory then.
+    {
+        MetadataStorageFromPlainRewritableObjectStorage other(object_storage, "", hard_links_enabled);
+        EXPECT_EQ(sorted(other.listDirectory("table")), (std::vector<std::string>{"part_2"}));
+        other.shutdown();
+    }
+
+    /// So a read-only disk that starts after that still shows the directory.
+    {
+        LocalObjectStorageSettings read_only_settings("test", "./" + test, /*read_only_=*/true);
+        auto read_only_object_storage = std::make_shared<LocalObjectStorage>(std::move(read_only_settings));
+        auto read_only_metadata = std::make_shared<MetadataStorageFromPlainRewritableObjectStorage>(read_only_object_storage, "", hard_links_enabled);
+        EXPECT_EQ(sorted(read_only_metadata->listDirectory("table")), (std::vector<std::string>{"part_1", "part_2"}));
+        EXPECT_EQ(sorted(read_only_metadata->listDirectory("table/part_1")), (std::vector<std::string>{"linked", "own"}));
     }
 
     /// The server that takes over the writes gives the directory its path back.
@@ -5787,7 +5815,10 @@ TEST_F(MetadataPlainRewritableDiskTest, RemovalUnderPathSharedWithOtherServersTh
         tx->commit(DB::NoCommitOptions{});
     }
 
-    EXPECT_EQ(listAllBlobs(test), std::vector<std::string>());
+    /// Nothing is left but the marker of a storage that several servers write to, which is never removed.
+    EXPECT_EQ(
+        listAllBlobs(test),
+        std::vector<std::string>{fmt::format("./{}/__meta/{}", test, PlainRewritableLayout::SHARED_WITH_OTHER_SERVERS_MARKER_FILE_NAME)});
 }
 
 /// What an operation under a directory that other servers write to as well has left (its marker and the copies of the
@@ -5987,4 +6018,62 @@ TEST_F(MetadataPlainRewritableDiskTest, DirectoryIdentity)
 
     /// There is no directory under the path anymore.
     EXPECT_NE(remove_expecting("table/clone", *identity_of_third_clone), 0);
+}
+
+/// The only writer of a storage removes the snapshot file when nothing is left in the storage. A server that has not
+/// learned yet that other servers write to the storage (no table has declared a directory) would do the same when the
+/// storage looks empty to it, and the servers that write the file under the rules of a shared storage rely on the file
+/// being never removed. The marker of such a storage tells it before the removal.
+TEST_F(MetadataPlainRewritableDiskTest, SnapshotOfStorageSharedWithOtherServersIsNotRemoved)
+{
+    const std::string test = "SnapshotOfStorageSharedWithOtherServersIsNotRemoved";
+    auto metadata = getMetadataStorage(test);
+    auto object_storage = getObjectStorage(test);
+
+    const StoredObject snapshot(fmt::format("{}/__meta/{}", object_storage->getCommonKeyPrefix(), PlainRewritableLayout::SNAPSHOT_FILE_NAME));
+    const StoredObject marker(fmt::format(
+        "{}/__meta/{}", object_storage->getCommonKeyPrefix(), PlainRewritableLayout::SHARED_WITH_OTHER_SERVERS_MARKER_FILE_NAME));
+
+    auto create_directory = [&]
+    {
+        auto tx = metadata->createTransaction();
+        tx->createDirectory("A");
+        tx->commit(DB::NoCommitOptions{});
+    };
+
+    auto remove_directory = [&]
+    {
+        auto tx = metadata->createTransaction();
+        tx->removeDirectory("A");
+        tx->commit(DB::NoCommitOptions{});
+    };
+
+    create_directory();
+    EXPECT_TRUE(object_storage->exists(snapshot));
+    remove_directory();
+    EXPECT_FALSE(object_storage->exists(snapshot));
+    EXPECT_FALSE(object_storage->exists(marker));
+
+    create_directory();
+    EXPECT_TRUE(object_storage->exists(snapshot));
+
+    /// Another server starts to write under the rules of a storage shared with other servers.
+    {
+        MetadataStorageFromPlainRewritableObjectStorage other(object_storage, "", hard_links_enabled);
+        SCOPE_EXIT(other.shutdown());
+        other.registerPathSharedWithOtherServers("table/", std::make_shared<SharedPathWriterForTest>());
+        EXPECT_TRUE(object_storage->exists(marker));
+    }
+
+    /// This server was not told. It finds the marker when it is about to remove the file.
+    remove_directory();
+    EXPECT_TRUE(object_storage->exists(snapshot));
+    EXPECT_TRUE(object_storage->exists(marker));
+
+    /// A server that starts finds the marker with its first load.
+    metadata = restartMetadataStorage(test);
+    create_directory();
+    remove_directory();
+    EXPECT_TRUE(object_storage->exists(snapshot));
+    EXPECT_TRUE(object_storage->exists(marker));
 }

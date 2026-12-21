@@ -15,7 +15,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 disk_name="${CLICKHOUSE_TEST_UNIQUE_NAME}"
-disk="disk(name = '${disk_name}', type = s3_plain_rewritable, metadata_snapshot_enabled = 0, endpoint = 'http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}/', access_key_id = clickhouse, secret_access_key = clickhouse)"
+disk="disk(name = '${disk_name}', type = s3_plain_rewritable, endpoint = 'http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}/', access_key_id = clickhouse, secret_access_key = clickhouse)"
 
 # The parts are wide and are not packed into one file, so that a mutation links the files that it does not change.
 # The files keep the names of their columns (`replace_long_file_name_to_hash`): the test finds the file of a column

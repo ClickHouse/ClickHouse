@@ -3297,14 +3297,17 @@ The lease is kept on one of these disks, and the choice does not depend on the o
 it is the disk that already has the lease of the table, or, for a table without a lease, the disk whose path in the
 object storage is the least one. So the nodes of the table must have the same disks in the storage policy, while the
 priorities of its volumes may be changed.
-The disks must also have the metadata snapshot disabled (`metadata_snapshot_enabled = false`, which is not the default),
-because every node that writes to the disk publishes the snapshot of the whole disk without coordination.
-The disks need no other settings. The number of links to a blob, which such a disk keeps only in the memory of one
-server, is handled for the directory of the table, because the lease does not coordinate it between the nodes.
+The disks need no other settings. Two things that such a disk keeps only in the memory of one server are handled
+for the directory of the table, because the lease does not coordinate them between the nodes.
 With `enable_hard_links` (the default), a hard link between two files of the table is a hard link: a mutation links
 the files that it does not change. The links are stored on the object storage, and only the leader changes them.
 A hard link that crosses the directory of the table (for example, to a part of another table) is made as a copy of
 the file on the object storage, because the other file is not written under the lease of the table.
+With `metadata_snapshot_enabled` (the default), a node replaces the snapshot of the disk only with a state that is
+known to be not older than the snapshot. While one node makes all the changes on the disk, it keeps the snapshot up
+to date. When several nodes change the disk at the same time (they lead different tables), the snapshot is marked as
+not up to date most of the time, and the read-only disks list the object storage, as without the snapshot.
+A node with `metadata_snapshot_enabled = false` only marks the snapshot as not up to date after its changes.
 Tables on disks with any other metadata layout, including the default per-replica
 `metadata_type = local`, are rejected at creation.
 (`Azure` object storage is implemented but not yet test-covered, so it is rejected for now.)

@@ -209,11 +209,6 @@ bool MetadataStorageFromCacheObjectStorage::isWriteOnce() const
     return underlying->isWriteOnce();
 }
 
-bool MetadataStorageFromCacheObjectStorage::writesMetadataSnapshot() const
-{
-    return underlying->writesMetadataSnapshot();
-}
-
 void MetadataStorageFromCacheObjectStorage::registerPathSharedWithOtherServers(const std::string & path, SharedPathWriterPtr writer)
 {
     underlying->registerPathSharedWithOtherServers(path, std::move(writer));

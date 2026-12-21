@@ -28,7 +28,7 @@ function cleanup()
 trap cleanup EXIT
 
 disk_name="${CLICKHOUSE_TEST_UNIQUE_NAME}"
-disk="disk(name = '${disk_name}', type = s3_plain_rewritable, metadata_snapshot_enabled = 0, endpoint = 'http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}/', access_key_id = clickhouse, secret_access_key = clickhouse)"
+disk="disk(name = '${disk_name}', type = s3_plain_rewritable, endpoint = 'http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}/', access_key_id = clickhouse, secret_access_key = clickhouse)"
 
 $CLICKHOUSE_CLIENT -m -q "
 DROP TABLE IF EXISTS elected;

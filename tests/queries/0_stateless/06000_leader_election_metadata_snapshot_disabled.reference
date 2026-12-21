@@ -1,0 +1,8 @@
+snapshot format version after an insert into the table with leader election: 2
+other server	100	4950
+snapshot format version after the changes of a server with the snapshots disabled: 0
+snapshot format version after an insert into the table with leader election: 2
+other server	50	1225
+snapshot format version after the changes of a server with the snapshots disabled: 0
+snapshot format version after an insert into the table with leader election: 2
+with_election	300	44850
