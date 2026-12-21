@@ -38,8 +38,11 @@ FROM (SELECT initializeAggregation('sum', v) AS s FROM tab)
 SETTINGS max_block_size = 1000;
 
 -- Every state receives its rows in order, also with a UInt8 key: deltaSum of an increasing value is max - min.
--- deltaSum is order-dependent, so pin single-level in-memory aggregation (no two-level, no external group by)
--- on its queries, so that randomized settings cannot merge a key's partial states out of arrival order
+-- deltaSum is order-dependent, so pin single-level in-memory aggregation on its queries, so that randomized
+-- settings cannot merge a key's partial states out of arrival order. Each of the two aggregation splitters is
+-- disabled through both of its knobs: two-level by group_by_two_level_threshold (key count) and
+-- group_by_two_level_threshold_bytes (size), external group by by max_bytes_before_external_group_by (absolute)
+-- and max_bytes_ratio_before_external_group_by (memory fraction)
 SELECT toUInt8(k) AS key, deltaSum(toUInt32(v)), max(v) - min(v)
 FROM tab GROUP BY key ORDER BY key
 SETTINGS max_block_size = 1000, max_threads = 1, group_by_two_level_threshold = 0, group_by_two_level_threshold_bytes = 0, max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
