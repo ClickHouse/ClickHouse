@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
-# no-fasttest: the fast test build is without bzip2
 
 # The methods of zip archives that `06037_zip_archives_python_interop` does not have:
 # `bzip2`, against the `zipfile` module of Python in both directions,
