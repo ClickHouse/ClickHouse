@@ -2,7 +2,6 @@
 
 #include <Common/FieldVisitorToString.h>
 #include <Common/HiddenSecret.h>
-#include <Formats/FormatSettings.h>
 #include "config.h"
 #if USE_SIMDJSON
 #include <Common/JSONParsers/SimdJSONParser.h>
@@ -69,14 +68,12 @@ void HiddenSecretsCollector::addJSONString(std::string_view value)
 {
     addEscaped(String(value), quoteString);
     /// As JSON output writes it, with and without escaping the forward slashes.
-    FormatSettings settings;
     for (const bool escape_forward_slashes : {true, false})
     {
         if (!escape_forward_slashes && !value.contains('/'))
             break;
-        settings.json.escape_forward_slashes = escape_forward_slashes;
         WriteBufferFromOwnString json;
-        writeJSONString(value, json, settings);
+        writeJSONString(value, json, escape_forward_slashes);
         addValue(std::string_view(json.str()).substr(1, json.str().size() - 2));
     }
 }

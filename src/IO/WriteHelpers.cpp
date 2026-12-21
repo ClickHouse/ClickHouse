@@ -682,7 +682,12 @@ constexpr auto json_string_stop_sets = []
 
 void writeJSONString(const char * begin, const char * end, WriteBuffer & buf, const FormatSettings & settings)
 {
-    const auto & stop = json_string_stop_sets[settings.json.escape_forward_slashes];
+    writeJSONString(begin, end, buf, settings.json.escape_forward_slashes);
+}
+
+void writeJSONString(const char * begin, const char * end, WriteBuffer & buf, bool escape_forward_slashes)
+{
+    const auto & stop = json_string_stop_sets[escape_forward_slashes];
 
     writeChar('"', buf);
 
@@ -722,7 +727,7 @@ void writeJSONString(const char * begin, const char * end, WriteBuffer & buf, co
                 buf.write("\\\\", 2);
                 break;
             case '/':
-                if (settings.json.escape_forward_slashes)
+                if (escape_forward_slashes)
                     buf.write("\\/", 2);
                 else
                     writeChar('/', buf);

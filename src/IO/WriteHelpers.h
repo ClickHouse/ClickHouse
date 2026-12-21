@@ -346,6 +346,7 @@ inline void writeString(std::string_view ref, WriteBuffer & buf)
  *  - all other non-ASCII characters remain as is
  */
 void writeJSONString(const char * begin, const char * end, WriteBuffer & buf, const FormatSettings & settings);
+void writeJSONString(const char * begin, const char * end, WriteBuffer & buf, bool escape_forward_slashes);
 
 
 /** Will escape quote_character and a list of special characters('\b', '\f', '\n', '\r', '\t', '\0', '\\').
@@ -565,6 +566,11 @@ inline void writeAnyMarkdownEscapedString(const char * begin, const char * end, 
 inline void writeJSONString(std::string_view s, WriteBuffer & buf, const FormatSettings & settings)
 {
     writeJSONString(s.data(), s.data() + s.size(), buf, settings);
+}
+
+inline void writeJSONString(std::string_view s, WriteBuffer & buf, bool escape_forward_slashes)
+{
+    writeJSONString(s.data(), s.data() + s.size(), buf, escape_forward_slashes);
 }
 
 
