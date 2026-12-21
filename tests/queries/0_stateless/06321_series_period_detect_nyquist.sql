@@ -18,3 +18,6 @@ SELECT seriesPeriodDetectFFT([9e153, -4e153, -1e153, -4e153]);
 SELECT seriesPeriodDetectFFT([9e-170, -4e-170, -1e-170, -4e-170]);
 SELECT seriesPeriodDetectFFT(arrayMap(x -> x * 1e200, [1, 4, 6, 1, 4, 6, 1, 4, 6, 1, 4, 6]));
 SELECT seriesPeriodDetectFFT(arrayMap(x -> x * 1e-200, [1, 4, 6, 1, 4, 6, 1, 4, 6, 1, 4, 6]));
+
+-- The unscaled Nyquist coefficient overflows before it can be halved.
+SELECT seriesPeriodDetectFFT([1.35e308, -6e307, -1.5e307, -6e307]);

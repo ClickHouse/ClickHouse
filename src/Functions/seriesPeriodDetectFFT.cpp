@@ -123,8 +123,23 @@ public:
 
         VectorWithMemoryTracking<Float64> src;
         src.reserve(len);
+        double peak = 0;
         for (size_t i = start; i < end; ++i)
+        {
             src.push_back(static_cast<Float64>(src_vec[i]));
+            if (std::abs(src.back()) > peak)
+                peak = std::abs(src.back());
+        }
+
+        /// Scale extreme inputs by a common power of two before FFT butterflies can overflow
+        /// or the Nyquist adjustment can underflow. Only relative amplitudes matter.
+        if (peak > 0 && std::isfinite(peak) && (peak > 0x1p500 || peak < 0x1p-500))
+        {
+            const int exponent = std::ilogb(peak);
+            for (auto & value : src)
+                value = std::scalbn(value, -exponent);
+        }
+
         VectorWithMemoryTracking<std::complex<double>> out((len / 2) + 1);
 
         pocketfft::shape_t shape{len};
