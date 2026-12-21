@@ -6,6 +6,7 @@
 #include <Parsers/IAST.h>
 #include <Parsers/ASTLiteral.h>
 #include <Common/SipHash.h>
+#include <Common/transformEndianness.h>
 
 #include <span>
 #include <bit>
@@ -258,7 +259,6 @@ class FPCOperation
     static constexpr std::byte DFCM_BIT_1 = DFCM_BIT << 4;
     static constexpr std::byte DFCM_BIT_2 = DFCM_BIT;
     static constexpr UInt32 MAX_ZERO_BYTE_COUNT = 0b111u;
-    static constexpr std::endian ENDIAN = std::endian::little;
     static constexpr size_t CHUNK_SIZE = 64;
 
 public:
@@ -304,22 +304,39 @@ private:
         return values_count % 2 == 0 ? values_count : values_count + 1;
     }
 
+    /// The values are little-endian in the data, compressed or not, on every platform.
+    static void toNativeEndian(std::span<TUInt> values)
+    {
+        for (TUInt & value : values)
+            transformEndianness<std::endian::native, std::endian::little>(value);
+    }
+
+    static void toLittleEndian(std::span<TUInt> values)
+    {
+        for (TUInt & value : values)
+            transformEndianness<std::endian::little, std::endian::native>(value);
+    }
+
     size_t importChunk(std::span<const std::byte> values, std::span<TUInt> current_chunk)
     {
         auto chunk_view = std::as_writable_bytes(current_chunk);
         if (chunk_view.size() <= values.size())
         {
             memcpy(chunk_view.data(), values.data(), chunk_view.size());
+            toNativeEndian(current_chunk);
             return chunk_view.size() / VALUE_SIZE;
         }
 
         memset(chunk_view.data(), 0, chunk_view.size());
         memcpy(chunk_view.data(), values.data(), values.size());
+        toNativeEndian(current_chunk);
         return ceilBytesToEvenValues(values.size());
     }
 
-    void exportChunk(std::span<const TUInt> current_chunk)
+    /// Changes the byte order of the values in the chunk: the next chunk is decoded over it.
+    void exportChunk(std::span<TUInt> current_chunk)
     {
+        toLittleEndian(current_chunk);
         auto chunk_view = std::as_bytes(current_chunk).first(std::min(result.size(), current_chunk.size_bytes()));
         memcpy(result.data(), chunk_view.data(), chunk_view.size());
         result = result.subspan(chunk_view.size());
@@ -389,8 +406,11 @@ private:
         auto tail_size1 = VALUE_SIZE - zero_byte_count1;
         auto tail_size2 = VALUE_SIZE - zero_byte_count2;
 
-        memcpy(result.data() + 1, valueTail(compressed_value1, zero_byte_count1), tail_size1);
-        memcpy(result.data() + 1 + tail_size1, valueTail(compressed_value2, zero_byte_count2), tail_size2);
+        /// The leading zero bytes of a value are dropped: they are the last bytes of its little-endian form.
+        transformEndianness<std::endian::little, std::endian::native>(compressed_value1);
+        transformEndianness<std::endian::little, std::endian::native>(compressed_value2);
+        memcpy(result.data() + 1, &compressed_value1, tail_size1);
+        memcpy(result.data() + 1 + tail_size1, &compressed_value2, tail_size2);
         result = result.subspan(1 + tail_size1 + tail_size2);
     }
 
@@ -447,8 +467,10 @@ private:
         TUInt value1 = 0;
         TUInt value2 = 0;
 
-        memcpy(valueTail(value1, zero_byte_count1), bytes.data() + 1, tail_size1);
-        memcpy(valueTail(value2, zero_byte_count2), bytes.data() + 1 + tail_size1, tail_size2);
+        memcpy(&value1, bytes.data() + 1, tail_size1);
+        memcpy(&value2, bytes.data() + 1 + tail_size1, tail_size2);
+        transformEndianness<std::endian::native, std::endian::little>(value1);
+        transformEndianness<std::endian::native, std::endian::little>(value2);
 
         auto is_dfcm_predictor1 = std::to_integer<unsigned char>(bytes.front() & DFCM_BIT_1) != 0;
         auto is_dfcm_predictor2 = std::to_integer<unsigned char>(bytes.front() & DFCM_BIT_2) != 0;
@@ -456,18 +478,6 @@ private:
         second = decompressValue(value2, is_dfcm_predictor2);
 
         return expected_size;
-    }
-
-    static void* valueTail(TUInt& value, UInt32 compressed_size)
-    {
-        if constexpr (ENDIAN == std::endian::little)
-        {
-            return &value;
-        }
-        else
-        {
-            return reinterpret_cast<std::byte*>(&value) + compressed_size;
-        }
     }
 
     DfcmPredictor<TUInt> dfcm_predictor;
