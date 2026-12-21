@@ -189,7 +189,7 @@ cycle "CREATE HYPOTHETICAL PROJECTION p2 ON t2 (SELECT a, b + (SELECT count() FR
 
 echo "--- without a cycle the same EXPLAIN WHATIF in a scalar subquery is valid, also twice in a session ---"
 $CLICKHOUSE_CLIENT -n -q "
-    SET enable_parallel_replicas = 0;
+    SET enable_parallel_replicas = 0, optimize_use_projections = 1;
     DROP TABLE IF EXISTS t; DROP TABLE IF EXISTS t2;
     CREATE TABLE t (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a SETTINGS ${table_settings};
     CREATE TABLE t2 AS t;
@@ -202,7 +202,7 @@ $CLICKHOUSE_CLIENT -n -q "
 
 echo "--- force_data_skipping_indices of the statement does not apply to the scalar subqueries of a projection ---"
 $CLICKHOUSE_CLIENT -n -q "
-    SET enable_parallel_replicas = 0;
+    SET enable_parallel_replicas = 0, optimize_use_projections = 1;
     DROP TABLE IF EXISTS t; DROP TABLE IF EXISTS t2; DROP TABLE IF EXISTS lookup;
     CREATE TABLE t (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a SETTINGS ${table_settings};
     INSERT INTO t SELECT number, number FROM numbers(1000);

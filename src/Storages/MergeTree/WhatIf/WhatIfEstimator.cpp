@@ -64,6 +64,7 @@ namespace ErrorCodes
     extern const int INDEX_NOT_USED;
     extern const int INFINITE_LOOP;
     extern const int NOT_IMPLEMENTED;
+    extern const int QUOTA_EXCEEDED;
     extern const int TOO_MANY_BYTES;
     extern const int TOO_MANY_ROWS;
     extern const int TOO_MANY_ROWS_OR_BYTES;
@@ -195,12 +196,12 @@ String getTableNameForUser(const StorageID & table_id, const ContextPtr & contex
     return table_id.getFullTableName();
 }
 
-/// The rights, the read limits and the outer guards of the statement do not depend on the declaration,
+/// The rights, the read limits, the quotas and the outer guards of the statement do not depend on the declaration,
 /// for example in its scalar subqueries, so dropping the object does not help.
 bool isDefinitionError(int code)
 {
-    return !isQueryOuterGuardError(code) && code != ErrorCodes::ACCESS_DENIED && code != ErrorCodes::TOO_MANY_ROWS
-        && code != ErrorCodes::TOO_MANY_BYTES && code != ErrorCodes::TOO_MANY_ROWS_OR_BYTES;
+    return !isQueryOuterGuardError(code) && code != ErrorCodes::ACCESS_DENIED && code != ErrorCodes::QUOTA_EXCEEDED
+        && code != ErrorCodes::TOO_MANY_ROWS && code != ErrorCodes::TOO_MANY_BYTES && code != ErrorCodes::TOO_MANY_ROWS_OR_BYTES;
 }
 
 HypotheticalObjects validateHypotheticalObjects(
