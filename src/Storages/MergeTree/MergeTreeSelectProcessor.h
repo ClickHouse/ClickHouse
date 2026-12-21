@@ -202,11 +202,6 @@ public:
     void setQueryConditionCacheSink(
         QueryConditionCacheSinkPtr sink, const UUID & table_uuid, std::optional<std::pair<UInt64, String>> prewhere_condition);
 
-    /// The key under which the granules PREWHERE filters out entirely are recorded in the query condition cache,
-    /// without the key of a runtime-filtered PREWHERE (`MergeTreeReaderSettings::query_condition_cache_key_for_runtime_filtered_prewhere`).
-    static std::optional<std::pair<UInt64, String>> getPrewhereConditionForQueryConditionCache(
-        const PrewhereInfoPtr & prewhere_info, const MergeTreeReaderSettings & reader_settings);
-
 private:
     friend class SingleProjectionIndexReader;
 
