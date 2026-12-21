@@ -2736,13 +2736,13 @@ bool ActionsDAG::hasArrayJoin() const noexcept
     return false;
 }
 
-/// Whether the node is not deterministic within the query (`rand`) or is stateful (`rowNumberInAllBlocks`),
+/// Whether the node is not deterministic within one execution (`rand`) or is stateful (`rowNumberInAllBlocks`),
 /// so that evaluating it a different number of times changes the result. A lambda counts as such when its
 /// body has such a function.
 static bool isNonDeterministicOrStateful(const ActionsDAG::Node & node)
 {
     return !allNodeFunctions(
-        node, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfQuery() && !function.isStateful(); });
+        node, [](const IFunctionBase & function) { return function.isDeterministicInScopeOfExecution() && !function.isStateful(); });
 }
 
 bool ActionsDAG::hasStatefulFunctions() const
