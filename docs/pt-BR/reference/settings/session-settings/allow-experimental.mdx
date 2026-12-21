@@ -62,6 +62,8 @@ Ativa funções experimentais de processamento de linguagem natural.
 
 Use até `max_parallel_replicas` réplicas de cada shard para a execução de consultas SELECT. A leitura é paralelizada e coordenada dinamicamente. 0 - desabilitado, 1 - habilitado, desabilita silenciosamente em caso de falha, 2 - habilitado, gera uma exceção em caso de falha
 
+Com [parallel&#95;replicas&#95;plan&#95;based](/pt-BR/reference/settings/session-settings/parallel-replicas#parallel_replicas_plan_based), as réplicas só aceitam os fragmentos de plano do iniciador se o cluster definido em [cluster&#95;for&#95;parallel&#95;replicas](/pt-BR/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) tiver um `secret`, igual em todos os seus servidores, ou se as réplicas habilitarem a configuração do servidor `process_query_plan_packet`. Caso contrário, qualquer consulta que use réplicas paralelas falhará. No caso de uma tabela `Distributed` ou das funções de tabela `cluster` e `remote` aplicadas a um cluster nomeado, as réplicas são as desse cluster, e é ele que precisa ter o `secret`.
+
 ## allow_experimental_shuffle_query {#allow_experimental_shuffle_query}
 
 <ExperimentalBadge />

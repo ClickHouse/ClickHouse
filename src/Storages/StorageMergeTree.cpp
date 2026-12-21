@@ -59,6 +59,7 @@
 #include <Storages/MergeTree/PartitionOfAdoptedParts.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/MergeTree/checkDataPart.h>
+#include <Storages/MergeTree/checkProjectionContents.h>
 #include <Storages/MergeTree/retryTransientStoreError.h>
 #include <Storages/PartitionCommands.h>
 #include <Storages/buildQueryTreeForShard.h>
@@ -131,6 +132,7 @@ namespace FailPoints
 namespace Setting
 {
     extern const SettingsBool allow_replace_partition_from_empty_source;
+    extern const SettingsBool check_query_verify_projection_deleted_rows;
     extern const SettingsBool allow_suspicious_primary_key;
     extern const SettingsUInt64 alter_sync;
     extern const SettingsBool drop_partition_removes_parts_immediately;
@@ -1129,9 +1131,12 @@ void StorageMergeTree::alter(
             /// sanityCheck must work event without storage.
             if ((*new_storage_settings)[MergeTreeSetting::non_replicated_deduplication_window] != 0 && format_version < MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Deduplication for non-replicated MergeTree in old syntax is not supported");
-
-            deduplication_log->setDeduplicationWindowSize((*new_storage_settings)[MergeTreeSetting::non_replicated_deduplication_window]);
         }
+
+        /// Called even if the setting did not change: the settings are committed before this call, so after a failed
+        /// call the retried `ALTER` has to apply the window to the log again. It does nothing if the window is the same.
+        if (deduplication_log)
+            deduplication_log->setDeduplicationWindowSize((*new_storage_settings)[MergeTreeSetting::non_replicated_deduplication_window]);
     }
 }
 
@@ -1245,6 +1250,10 @@ MergeMutateSelectedEntry::~MergeMutateSelectedEntry()
 StorageMergeTree::PreparedMutationEntry StorageMergeTree::prepareMutationEntry(
     const MutationCommands & commands, ContextPtr query_context)
 {
+    /// Before the entry is written: the background task would refuse it and leave it queued.
+    if (hasUniqueKey())
+        throwIfInsideTransaction(query_context->getCurrentTransaction(), "A mutation");
+
     /// Choose any disk, because when we load mutations we search them at each disk
     /// where storage can be placed. See `loadMutations`.
     auto disk = getStoragePolicy()->getAnyDisk();
@@ -1844,6 +1853,9 @@ std::optional<MergeTreeMutationStatus> StorageMergeTree::getIncompleteMutationsS
 std::map<std::string, MutationCommands> StorageMergeTree::getUnfinishedMutationCommands() const
 {
     std::lock_guard lock(currently_processing_in_background_mutex);
+    if (current_mutations_by_version.empty())
+        return {};
+
     std::vector<PartVersionWithName> part_versions_with_names;
     auto data_parts = getDataPartsVectorForInternalUsage();
     part_versions_with_names.reserve(data_parts.size());
@@ -2159,17 +2171,11 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
     bool optimize_skip_merged_partitions,
     const std::function<void()> & on_wait_for_running_merges)
 {
-    /// Merges are disabled for UNIQUE KEY tables: a background merge can outdate
-    /// a DELETE's target part between part-resolution and marker publish (the
-    /// per-partition UK mutex guards DELETE but not merges), silently dropping the
-    /// delete. Until merge-side bitmap forwarding + late-kill lands, gate every
-    /// merge here — the single chokepoint for both background selection and the
-    /// OPTIMIZE -> merge() path. Marker + data parts simply accumulate for now.
-    /// TODO(unique-key): remove when merge-side bitmap forwarding + late-kill (PR-14) lands.
-    if (metadata_snapshot->hasUniqueKey())
+    /// TODO(unique-key): support TTL; see `MergeTreeData::checkProperties`.
+    if (metadata_snapshot->hasUniqueKey() && metadata_snapshot->hasAnyTTL())
         return std::unexpected(SelectMergeFailure{
             .reason = SelectMergeFailure::Reason::CANNOT_SELECT,
-            .explanation = PreformattedMessage::create("Merges are disabled for UNIQUE KEY tables"),
+            .explanation = PreformattedMessage::create("Merges are disabled for UNIQUE KEY tables with TTL"),
         });
 
     auto merge_predicate = std::make_shared<MergeTreeMergePredicate>(*this, txn, lock);
@@ -2516,6 +2522,17 @@ bool StorageMergeTree::merge(
                     merger_mutator.rollbackTTLMergeTime(
                         merge_entry->future_part->part_info.getPartitionId(), merge_entry->future_part->merge_type);
                 }
+
+                /// The query is going to wait for a slot, possibly for long. Show the merge it has selected in
+                /// `system.merges` as waiting for a slot of the pool for that time: it holds neither parts nor
+                /// disk space, so otherwise nothing but the `OPTIMIZE` query itself would tell about it.
+                /// The parts are selected again once the slot is there, and the merge is listed anew then.
+                auto waiting_merge_context = Context::createCopy(getContext()->getBackgroundContext());
+                waiting_merge_context->makeQueryContextForMerge(*getSettings());
+                auto waiting_merge_list_entry = getContext()->getMergeList().insert(
+                    getStorageID(), merge_entry->future_part, waiting_merge_context);
+                (*waiting_merge_list_entry)->setAssigned();
+                (*waiting_merge_list_entry)->setWaitingForPoolSlot(true);
 
                 /// Untag the parts and release the disk reservation of the discarded selection;
                 /// dropping `merge_entry` gives its TTL merge slot back.
@@ -3396,14 +3413,7 @@ bool StorageMergeTree::optimize(
 
     auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
 
-    /// Merges are disabled for UNIQUE KEY tables (see selectPartsToMerge). Reject
-    /// explicit OPTIMIZE up front with an actionable message rather than letting it
-    /// fall through to a no-op merge.
-    /// TODO(unique-key): remove when merge-side bitmap forwarding + late-kill (PR-14) lands.
-    if (metadata_snapshot->hasUniqueKey())
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                        "OPTIMIZE is not supported for UNIQUE KEY tables: merges are currently disabled "
-                        "to preserve DELETE correctness. Parts will not be compacted.");
+    checkUniqueKeyOptimizeIsPossible(*metadata_snapshot, deduplicate);
 
     const auto mode = (*getSettings())[MergeTreeSetting::deduplicate_merge_projection_mode];
     if (deduplicate && metadata_snapshot->hasProjections()
@@ -4009,6 +4019,12 @@ void StorageMergeTree::clonePartsToDetached(const DataPartsVector & parts, Conte
     }
 }
 
+void StorageMergeTree::checkPartsCanBeClonedToDetached(const DataPartsVector & parts)
+{
+    for (const auto & part : parts)
+        part->checkCanPickNameInDetached("");
+}
+
 void StorageMergeTree::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr query_context, TableExclusiveLockHolder &)
 {
     auto component_guard = Coordination::setCurrentComponent("StorageMergeTree::truncate");
@@ -4121,6 +4137,8 @@ void StorageMergeTree::dropPart(const String & part_name, bool detach, ContextPt
             /// It is only a fast path, not a reservation: the removal itself is what decides, so the
             /// clone to `detached/` is made after it, out of `covered_parts`.
             checkPartsCanBeRemovedNonTransactionally({part}, NonTransactionalRemovalKind::Discard);
+            if (detach)
+                checkPartsCanBeClonedToDetached({part});
 
             {
                 auto future_parts = initCoverageWithNewEmptyParts({part});
@@ -4247,6 +4265,8 @@ void StorageMergeTree::dropPartition(const ASTPtr & partition, bool detach, Cont
             /// Same as in `dropPart`: refuse before anything is written, and clone to `detached/`
             /// only once the removal has gone through.
             checkPartsCanBeRemovedNonTransactionally(parts, NonTransactionalRemovalKind::Discard);
+            if (detach)
+                checkPartsCanBeClonedToDetached(parts);
 
             auto future_parts = initCoverageWithNewEmptyParts(parts);
 
@@ -4944,6 +4964,7 @@ std::optional<CheckResult> StorageMergeTree::checkDataNext(DataValidationTasksPt
         /// If the checksums file is not present, calculate the checksums and write them to disk.
         static constexpr auto checksums_path = "checksums.txt";
         bool noop = false;
+        CheckResult result(part->name, true, "");
         if (!part->getDataPartStorage().existsFile(checksums_path))
         {
             try
@@ -4954,7 +4975,7 @@ std::optional<CheckResult> StorageMergeTree::checkDataNext(DataValidationTasksPt
                 auto & part_mutable = const_cast<IMergeTreeDataPart &>(*part);
                 part_mutable.writeChecksums(part->checksums, local_context->getWriteSettings());
 
-                return CheckResult(part->name, true, "Checksums recounted and written to disk.");
+                result = CheckResult(part->name, true, "Checksums recounted and written to disk.");
             }
             catch (...)
             {
@@ -4962,7 +4983,7 @@ std::optional<CheckResult> StorageMergeTree::checkDataNext(DataValidationTasksPt
                     throw;
 
                 tryLogCurrentException(log, __PRETTY_FUNCTION__);
-                return CheckResult(part->name, false, "Check of part finished with error: '" + getCurrentExceptionMessage(false) + "'");
+                result = CheckResult(part->name, false, "Check of part finished with error: '" + getCurrentExceptionMessage(false) + "'");
             }
         }
         else
@@ -4970,16 +4991,20 @@ std::optional<CheckResult> StorageMergeTree::checkDataNext(DataValidationTasksPt
             try
             {
                 checkDataPart(part, true, noop, /* is_cancelled */[]{ return false; }, /* throw_on_broken_projection */true);
-                return CheckResult(part->name, true, "");
             }
             catch (...)
             {
                 if (isRetryableException(std::current_exception()))
                     throw;
 
-                return CheckResult(part->name, false, getCurrentExceptionMessage(false));
+                result = CheckResult(part->name, false, getCurrentExceptionMessage(false));
             }
         }
+
+        /// The checksums say only that the files are the ones that were written, so the projections are verified in both cases.
+        if (local_context->getSettingsRef()[Setting::check_query_verify_projection_deleted_rows])
+            result = addProjectionContentsCheck(part, local_context, std::move(result));
+        return result;
     }
 
     return {};
@@ -5043,6 +5068,8 @@ void StorageMergeTree::attachRestoredParts(MutableDataPartsVector && parts, cons
         MergeTreeData::Transaction transaction(*this, NO_TRANSACTION_RAW);
         {
             auto lock = lockParts();
+            /// Mutation versions are numbered per table, so a carried-over one would name a version this table never reached.
+            part->info.mutation = 0;
             auto block_holder = fillNewPartName(part, lock);
             renameTempPartAndAdd(part, transaction, lock, /*rename_in_transaction=*/ false);
             transaction.commit(lock);
@@ -5308,8 +5335,10 @@ std::unique_ptr<PlainCommittingBlockHolder> StorageMergeTree::fillNewPartNameAnd
     part->info.max_block = block_holder->block.number;
     part->info.mutation = 0;
 
-    bool keep_non_zero_level = merging_params.mode != MergeTreeData::MergingParams::Ordinary;
-    part->info.level = (keep_non_zero_level && part->info.level > 0) ? 1 : 0;
+    /// A part adopted from detached/ may have been merged under other semantics, so a non-zero
+    /// level would wrongly mark its ORDER BY keys as collapsed and let FINAL skip collapsing them.
+    part->info.level = 0;
+    part->info.use_legacy_max_level = false;
     part->setName(part->getNewName(part->info));
 
     return block_holder;

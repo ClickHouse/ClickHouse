@@ -75,7 +75,9 @@ namespace DB
         /// A column of the data file with the same name can hold other values, so they must not be used by the format.
         NameSet columns_added_after_format;
         /// The filter without the conjuncts on hive partition, virtual columns and `columns_added_after_format`:
-        /// they are added after the format, and a column of the data file with the same name holds other values.
+        /// they are added after the format, and a column of the data file with the same name holds other values. Also without
+        /// the conjuncts on columns with a `DEFAULT` expression: `AddingDefaultsTransform` rewrites the values the format
+        /// reports as missing (e.g. `NULL`s read into a non-`Nullable` column) after the format pruned by the filter.
         std::shared_ptr<const ActionsDAG> getFormatFilter(const std::shared_ptr<const ActionsDAG> & filter_actions_dag) const;
         /// Whether the format reads `column` as stored and its bounds cover every value: a default is computed after
         /// skipping, float bounds omit NaN, `String` bounds of a fixed-length array keep padding, other types may lack bounds.
@@ -102,6 +104,12 @@ namespace DB
     bool formatNeedsEagerKeyConditionSets(const String & format_name);
 
     bool formatSkipsDataByStatistics(const String & format_name, const FormatSettings & format_settings);
+
+    /// Whether the reader of `format_name` drops the rows beyond the threshold of `ORDER BY ... LIMIT` on a column of
+    /// `sort_column_type` (`FormatFilterInfo::top_k_filter`). The sort stops filtering by its own threshold once the
+    /// reader does. The Vortex scan does it for these types with the filter pushdown, see
+    /// `VortexExpressionConverter::tryConvertTopKThreshold`.
+    bool formatSupportsTopKDynamicFilter(const String & format_name, const DataTypePtr & sort_column_type, const FormatSettings & format_settings);
 
     /// Eagerly materialise IN-subquery sets that a format-level KeyCondition can consume.
     void prepareEagerKeyConditionSets(

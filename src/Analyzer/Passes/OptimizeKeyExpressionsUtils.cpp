@@ -1,16 +1,22 @@
 #include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 
 #include <algorithm>
+#include <array>
+#include <limits>
 #include <queue>
 #include <vector>
 
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/Utils.h>
 #include <Analyzer/ValidationUtils.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
+#include <DataTypes/hasNullable.h>
 #include <Functions/IFunction.h>
 
 namespace DB
@@ -24,6 +30,35 @@ struct NodeWithInfo
     QueryTreeNodePtr node;
     bool parents_are_only_deterministic = false;
 };
+
+/// tree size of every visited node, each node computed once
+size_t subtreeSize(const IQueryTreeNode & root, UnorderedMapWithMemoryTracking<const IQueryTreeNode *, size_t> & sizes)
+{
+    std::vector<std::pair<const IQueryTreeNode *, bool>> nodes{{&root, false}};
+    while (!nodes.empty())
+    {
+        const auto [node, children_done] = nodes.back();
+        nodes.pop_back();
+        if (sizes.contains(node))
+            continue;
+
+        if (!children_done)
+        {
+            nodes.emplace_back(node, true);
+            for (const auto & child : node->getChildren())
+                if (child && !sizes.contains(child.get()))
+                    nodes.emplace_back(child.get(), false);
+            continue;
+        }
+
+        size_t size = 1;
+        for (const auto & child : node->getChildren())
+            if (child)
+                size = std::min(size + sizes.at(child.get()), std::numeric_limits<size_t>::max() / 2);
+        sizes.emplace(node, size);
+    }
+    return sizes.at(&root);
+}
 
 bool keyArgumentTypesAreAllowed(const ColumnsWithTypeAndName & columns, bool allow_suspicious_types)
 {
@@ -42,6 +77,11 @@ bool keyArgumentTypesAreAllowed(const ColumnsWithTypeAndName & columns, bool all
 
 }
 
+bool equalKeysCanDiffer(const DataTypePtr & type)
+{
+    return hasTypeThatCanContainFloat(type) || hasRuntimeTypedType(type);
+}
+
 bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNodePtrWithLocalHashSet & keys)
 {
     auto * function = node->as<FunctionNode>();
@@ -56,7 +96,7 @@ bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNo
 
     std::vector<NodeWithInfo> candidates;
     auto & function_arguments = function->getArguments().getNodes();
-    bool is_deterministic = function_base->isDeterministicInScopeOfQuery();
+    bool is_deterministic = function_base->isDeterministicInScopeOfQuery() && !function_base->isStateful();
     for (auto it = function_arguments.rbegin(); it != function_arguments.rend(); ++it)
         candidates.push_back({ *it, is_deterministic });
 
@@ -69,6 +109,12 @@ bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNo
 
         bool found = keys.contains(candidate);
 
+        /// Such a key does not determine a function of it: `0.` and `-0.` are one group, but `1 / x` of them differ.
+        const auto node_type = candidate->getNodeType();
+        if (found && (node_type == QueryTreeNodeType::COLUMN || node_type == QueryTreeNodeType::FUNCTION)
+            && equalKeysCanDiffer(candidate->getResultType()))
+            found = false;
+
         /// A key reached through a non-deterministic function is not determined by the keys, so the
         /// expression is not a function of them (for example rand64(g) takes the key g but is random).
         if (found && !parents_are_only_deterministic)
@@ -76,7 +122,7 @@ bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNo
 
         found_at_least_one_usage |= found;
 
-        switch (candidate->getNodeType())
+        switch (node_type)
         {
             case QueryTreeNodeType::FUNCTION:
             {
@@ -92,7 +138,7 @@ bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNo
                         return false;
 
                     bool is_deterministic_function = parents_are_only_deterministic &&
-                        func_base->isDeterministicInScopeOfQuery();
+                        func_base->isDeterministicInScopeOfQuery() && !func_base->isStateful();
                     for (auto it = arguments.rbegin(); it != arguments.rend(); ++it)
                         candidates.push_back({ *it, is_deterministic_function });
                 }
@@ -204,6 +250,68 @@ bool isGroupByKeyAfterAggregation(const QueryTreeNodePtr & node, const QueryTree
     if (const auto * function_node = node->as<FunctionNode>(); function_node && function_node->isConvertedToNullable())
         return true;
     return std::ranges::any_of(group_by_keys, [&](const auto & key) { return compareGroupByKeys(node, key); });
+}
+
+std::unordered_set<QueryTreeNodePtr> collectGroupByKeyReaders(QueryNode & query_node)
+{
+    auto function_keys = getGroupByKeys(query_node);
+    std::erase_if(function_keys, [](const auto & key) { return key->getNodeType() != QueryTreeNodeType::FUNCTION; });
+    if (function_keys.empty())
+        return {};
+
+    /// otherwise a reader shared with where would stop the rewrite there too
+    if (query_node.hasPrewhere() || query_node.hasWhere())
+        copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ true);
+
+    /// compare slots, not nodes: two clauses can share a node
+    const std::array clauses_before_aggregation{&query_node.getJoinTreeNode(), &query_node.getPrewhere(), &query_node.getWhere()};
+    const UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases> function_key_set(function_keys.begin(), function_keys.end());
+    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, size_t> sizes;
+    UnorderedSetWithMemoryTracking<size_t> key_sizes;
+    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> key_matches;
+    for (const auto & key : function_keys)
+    {
+        key_sizes.insert(subtreeSize(*key, sizes));
+        key_matches.emplace(key.get(), true);
+    }
+    /// the hash reads the whole subtree, so hash only nodes of a key's size and only once, or deep expressions get quadratic
+    const auto is_key = [&](const QueryTreeNodePtr & node)
+    {
+        const auto * function = node->as<FunctionNode>();
+        if (!function || function->isConvertedToNullable())
+            return function != nullptr;
+        if (!key_sizes.contains(subtreeSize(*node, sizes)))
+            return false;
+        auto [it, inserted] = key_matches.try_emplace(node.get());
+        if (inserted)
+            it->second = function_key_set.contains(node);
+        return it->second;
+    };
+
+    std::unordered_set<QueryTreeNodePtr> readers;
+    std::vector<const IQueryTreeNode *> nodes{&query_node};
+    while (!nodes.empty())
+    {
+        const auto * node = nodes.back();
+        nodes.pop_back();
+        for (const auto & child : node->getChildren())
+        {
+            if (!child || isQueryOrUnionNode(child) || std::ranges::contains(clauses_before_aggregation, &child))
+                continue;
+
+            const auto * function = child->as<FunctionNode>();
+            if (function && function->isAggregationCall())
+                continue;
+
+            if (function && std::ranges::any_of(function->getArguments().getNodes(), is_key))
+                readers.insert(child);
+
+            /// a key is read as a column, nothing inside it runs after aggregation
+            if (!is_key(child))
+                nodes.push_back(child.get());
+        }
+    }
+    return readers;
 }
 
 }
