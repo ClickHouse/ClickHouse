@@ -142,11 +142,15 @@ void PaneAggregationTransform::work()
     if (const auto marker = pending_input->getChunkInfos().get<WatermarkMarker>())
     {
         const Int64 watermark = toTimeUnits(marker->watermark, *time_attribute_type);
-        while (auto closed_pane = pane_states.tryCloseOldestPane(watermark))
+        if (auto closed_pane = pane_states.tryCloseOldestPane(watermark))
+        {
             pushClosedPane(std::move(*closed_pane), pending_outputs);
-
-        pending_outputs.push_back(convertMarker(std::move(*pending_input), outputs.front().getHeader()));
-        pending_input.reset();
+        }
+        else
+        {
+            pending_outputs.push_back(convertMarker(std::move(*pending_input), outputs.front().getHeader()));
+            pending_input.reset();
+        }
     }
     else if (pending_input->getChunkInfos().has<IdleMarker>())
     {
@@ -157,9 +161,6 @@ void PaneAggregationTransform::work()
     else
     {
         addRowsToPanes(std::move(*pending_input), pane_states);
-        if (pane_states.getNumKeys() > max_buffered_keys)
-            flushAllPanes(pane_states, pending_outputs);
-
         pending_input.reset();
     }
 }
@@ -167,7 +168,6 @@ void PaneAggregationTransform::work()
 PaneAggregationTransform::PaneAggregationTransform(SharedHeader input_header_, SharedHeader output_header_, const StreamingAggregationParams & params_, const PaneGrid & grid_)
     : IProcessor({input_header_}, {output_header_})
     , time_attribute_type(input_header_->getByName(getStreamColumnName(StreamColumn::TimeAttribute)).type)
-    , max_buffered_keys(params_.max_block_size)
     , pane_states(params_, grid_)
 {
     validateHeaderHasPaneStartColumn(*input_header_);

@@ -48,13 +48,4 @@ bool PaneStates::isPaneClosed(Int64 pane, Int64 watermark) const
     return addTimeUnits(pane, grid.pane) <= watermark;
 }
 
-size_t PaneStates::getNumKeys() const
-{
-    size_t num_keys = 0;
-    for (const auto & [pane, table] : panes)
-        num_keys += table->getNumKeys();
-
-    return num_keys;
-}
-
 }

@@ -14,6 +14,8 @@ namespace DB
 namespace
 {
 
+using PendingChunks = DequeWithMemoryTracking<Chunk>;
+
 VectorWithMemoryTracking<size_t> findFinalizedPositions(const Block & finalized_header, const Block & output_header)
 {
     return output_header.getNames()
@@ -67,6 +69,21 @@ void finalizeWindowChunk(
 
     columns.append_range(makeStreamColumns(time_attribute_type, time_attribute, window_start, window_end, rows));
     chunk.setColumns(std::move(columns), rows);
+}
+
+void pushClosedWindow(
+    const StreamingAggregationParams & params,
+    const PaneGrid & grid,
+    const DataTypePtr & time_attribute_type,
+    const ColumnsMask & aggregates_mask,
+    const VectorWithMemoryTracking<size_t> & finalized_positions,
+    ClosedWindow closed_window,
+    PendingChunks & pending_outputs)
+{
+    for (auto & chunk : closed_window.chunks)
+        finalizeWindowChunk(params, grid, time_attribute_type, aggregates_mask, finalized_positions, closed_window.window_start, chunk);
+
+    pending_outputs.append_range(closed_window.chunks | std::views::as_rvalue);
 }
 
 Chunk convertMarker(Chunk marker, const Block & output_header)
@@ -130,10 +147,7 @@ void WindowAggregationTransform::work()
         const Int64 watermark = toTimeUnits(marker->watermark, *time_attribute_type);
         if (auto closed_window = window_states.tryCloseOldestWindow(watermark))
         {
-            for (auto & chunk : closed_window->chunks)
-                finalizeWindowChunk(params, grid, time_attribute_type, aggregates_mask, finalized_positions, closed_window->window_start, chunk);
-
-            pending_outputs.append_range(closed_window->chunks | std::views::as_rvalue);
+            pushClosedWindow(params, grid, time_attribute_type, aggregates_mask, finalized_positions, std::move(*closed_window), pending_outputs);
         }
         else
         {

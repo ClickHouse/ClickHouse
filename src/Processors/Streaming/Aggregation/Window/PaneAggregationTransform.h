@@ -26,7 +26,6 @@ public:
 
 private:
     const DataTypePtr time_attribute_type;
-    const UInt64 max_buffered_keys;
 
     std::optional<Chunk> pending_input;
     DequeWithMemoryTracking<Chunk> pending_outputs;
