@@ -75,6 +75,8 @@ public:
         const Block & sample_block_,
         const MySQLStreamSettings & settings_);
 
+    ~MySQLWithFailoverSource() override;
+
     Chunk generate() override;
 
 protected:

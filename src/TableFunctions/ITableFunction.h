@@ -86,6 +86,11 @@ public:
 
     virtual bool canBeUsedToCreateTable() const { return true; }
 
+    /// Whether the function cannot appear anywhere in a persisted table definition, not even nested in an argument of
+    /// another table function such as `remote`: the persisted definition is later resolved with no user or under the
+    /// connection's credentials, and not with the access rights of the user who reads the table.
+    virtual bool dependsOnCurrentUserGrants() const { return false; }
+
     /// The name of the named collection the table function arguments were resolved from, or an empty
     /// string. When a permanent table is created from the table function (`CREATE TABLE ... AS f(...)`),
     /// the table is registered as a dependency of the collection so that `DROP NAMED COLLECTION` is
@@ -127,17 +132,17 @@ public:
 
     /// The URI of the function for permission checking. Can be an empty string if not applicable.
     /// For example, for url('https://foo.bar') the URI would be 'https://foo.bar'.
-    virtual const String & getFunctionURI() const
-    {
-        static const String empty;
-        return empty;
-    }
+    virtual String getFunctionURI() const { return {}; }
 
     /// Check the `TABLE ENGINE` grant, for engines that opt in via `requiresTableEngineGrant`.
     void checkEngineAccess(ContextPtr context) const;
 
     /// `uri` normalized by Poco; an unparsable URI becomes empty.
     static String normalizeURIForAccessCheck(const String & uri);
+
+    /// The subject of an `AZURE` filter: `container_url`, from which the caller removed the query, and the blob path.
+    /// Empty when it may not be the accessed location, e.g. when `container_url` still has a query.
+    static String getAzureURIForAccessCheck(const String & container_url, const String & blob_path);
 
     /// Checks the source grant for `uri`; a location that no filter would see as accessed needs the whole-source grant.
     static void checkSourceAccessForURI(

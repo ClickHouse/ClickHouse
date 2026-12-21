@@ -246,7 +246,7 @@ protected:
     void findRemoteFunctionSecretArguments();
 
     /// Tries to get either a database name or a qualified table name from an argument.
-    /// Empty string is also allowed (it means the default database).
+    /// An empty string fails: it means the current database, whose name can have a dot.
     /// The function is used by findRemoteFunctionSecretArguments() to determine how many arguments to skip before a password.
     bool tryGetDatabaseNameOrQualifiedTableName(
         size_t arg_idx,

@@ -842,7 +842,7 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
                         /// would cause inconsistent formatting when re-parsed, because the parser's fast path
                         /// creates ASTLiteral (size=1, no parens) while ASTFunction has size>1.
                         const auto * left_func = arguments->children[0]->as<ASTFunction>();
-                        bool left_needs_parens = arguments->children[0]->size() > 1
+                        bool left_needs_parens = !arguments->children[0]->children.empty()
                             && !(left_func && (left_func->name == "array" || left_func->name == "tuple"));
 
                         if (left_needs_parens)
