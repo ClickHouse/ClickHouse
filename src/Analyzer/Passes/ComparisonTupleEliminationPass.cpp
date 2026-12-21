@@ -77,6 +77,7 @@ class ComparisonTupleEliminationPassVisitor : public InDepthQueryTreeVisitorWith
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<ComparisonTupleEliminationPassVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
     using Base::Base;
 
     static bool needChildVisit(QueryTreeNodePtr & parent, QueryTreeNodePtr & child)
@@ -113,6 +114,10 @@ public:
         const auto & rhs_argument = arguments[1];
         const auto & rhs_argument_result_type = rhs_argument->getResultType();
         if (!isTuple(rhs_argument_result_type))
+            return;
+
+        /// a tuple that reads a key stays too: splitting it would leave a comparison of the key itself
+        if (readsGroupByKey(node) || readsGroupByKey(lhs_argument) || readsGroupByKey(rhs_argument))
             return;
 
         if (function_node->getResultType()->equals(DataTypeNullable(std::make_shared<DataTypeNothing>())))
@@ -158,7 +163,7 @@ public:
     }
 
 private:
-    [[nodiscard]] QueryTreeNodePtr tryOptimizeComparisonTupleFunctions(
+    QueryTreeNodePtr tryOptimizeComparisonTupleFunctions(
         const QueryTreeNodePtr & lhs_function_node,
         const QueryTreeNodePtr & rhs_function_node,
         const std::string & comparison_function_name) const
@@ -195,7 +200,7 @@ private:
         return makeEquivalentTupleComparisonFunction(std::move(tuple_arguments_equals_functions), comparison_function_name);
     }
 
-    [[nodiscard]] QueryTreeNodePtr tryOptimizeComparisonTupleFunctionAndConstant(
+    QueryTreeNodePtr tryOptimizeComparisonTupleFunctionAndConstant(
         const QueryTreeNodePtr & function_node,
         const QueryTreeNodePtr & constant_node,
         const std::string & comparison_function_name) const
@@ -244,7 +249,7 @@ private:
         return makeEquivalentTupleComparisonFunction(std::move(tuple_arguments_equals_functions), comparison_function_name);
     }
 
-    [[nodiscard]] QueryTreeNodePtr makeEquivalentTupleComparisonFunction(QueryTreeNodes tuple_arguments_equals_functions,
+    QueryTreeNodePtr makeEquivalentTupleComparisonFunction(QueryTreeNodes tuple_arguments_equals_functions,
         const std::string & comparison_function_name) const
     {
         /// A remote server analyzes the query again and names a folded constant that depends on a column differently.
@@ -277,12 +282,12 @@ private:
         return result_function;
     }
 
-    [[nodiscard]] QueryTreeNodePtr makeEqualsFunction(QueryTreeNodePtr lhs_argument, QueryTreeNodePtr rhs_argument) const
+    QueryTreeNodePtr makeEqualsFunction(QueryTreeNodePtr lhs_argument, QueryTreeNodePtr rhs_argument) const
     {
         return makeComparisonFunction(std::move(lhs_argument), std::move(rhs_argument), "equals");
     }
 
-    [[nodiscard]] QueryTreeNodePtr makeComparisonFunction(QueryTreeNodePtr lhs_argument,
+    QueryTreeNodePtr makeComparisonFunction(QueryTreeNodePtr lhs_argument,
         QueryTreeNodePtr rhs_argument,
         const std::string & comparison_function_name) const
     {
@@ -296,7 +301,7 @@ private:
         return comparison_function;
     }
 
-    [[nodiscard]] QueryTreeNodePtr makeNonFoldingComparisonFunction(QueryTreeNodePtr lhs_argument, QueryTreeNodePtr rhs_argument,
+    QueryTreeNodePtr makeNonFoldingComparisonFunction(QueryTreeNodePtr lhs_argument, QueryTreeNodePtr rhs_argument,
         const std::string & comparison_function_name) const
     {
         auto comparison_function = makeComparisonFunction(std::move(lhs_argument), std::move(rhs_argument), comparison_function_name);

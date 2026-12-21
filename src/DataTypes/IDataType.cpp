@@ -127,8 +127,6 @@ MutableColumnPtr IDataType::createColumn(const ISerialization & serialization) c
 MutableColumnConstPtr IDataType::createColumnConst(size_t size, const Field & field) const
 {
     auto column = createColumn();
-    /// The first push_back into an empty PODArray allocates 4 KiB; a constant needs one row.
-    column->reserve(1);
     column->insert(field);
     return ColumnConst::create(std::move(column), size);
 }
@@ -489,6 +487,9 @@ SerializationPtr IDataType::getDefaultSerialization() const
 
 SerializationPtr IDataType::wrapSerializationBasedOnKindStack(SerializationPtr serialization, const ISerialization::KindStack & kind_stack, const SerializationInfoSettings & settings) const
 {
+    /// The loop below builds a wrapper for each kind. A stack with a wrong order or a repeat gives wrappers that no reader can unwrap.
+    ISerialization::checkKindStack(kind_stack, ISerialization::KindSet::all());
+
     for (auto kind : kind_stack)
     {
         if (settings.canUseSparseSerialization(*this) && kind == ISerialization::Kind::SPARSE)

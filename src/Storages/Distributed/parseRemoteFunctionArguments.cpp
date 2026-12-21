@@ -2,6 +2,7 @@
 
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/NamedCollectionsHelpers.h>
+#include <Storages/StorageDistributed.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
@@ -10,10 +11,12 @@
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
 #include <TableFunctions/TableFunctionFactory.h>
+#include <IO/ReadBufferFromString.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Common/typeid_cast.h>
 #include <Common/parseRemoteDescription.h>
-#include <Common/parseAddress.h>
+#include <Common/quoteString.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Defines.h>
@@ -31,8 +34,36 @@ namespace ErrorCodes
 {
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
+    extern const int SYNTAX_ERROR;
+    extern const int LOGICAL_ERROR;
 }
 
+
+std::optional<QualifiedTableName> tryParseRemoteDatabaseArgument(const String & argument, bool is_string_literal)
+{
+    /// Every string accepted before keeps its meaning, so stored definitions are read as they were written.
+    if (auto name = QualifiedTableName::tryParseFromString(argument); name || !is_string_literal)
+        return name;
+
+    /// A name with a dot has no other spelling. Such a string has two dots, so it was rejected before.
+    ReadBufferFromString buf(argument);
+    QualifiedTableName name;
+    if (!tryReadBackQuotedString(name.database, buf) || !checkChar('.', buf) || !tryReadBackQuotedString(name.table, buf)
+        || !buf.eof() || name.database.empty() || name.table.empty())
+        return {};
+    return name;
+}
+
+ASTs formatRemoteTableArguments(const String & database, const String & table)
+{
+    if (QualifiedTableName::tryParseFromString(database) == QualifiedTableName{.database = {}, .table = database})
+        return {make_intrusive<ASTLiteral>(database), make_intrusive<ASTLiteral>(table)};
+
+    String qualified_name = backQuote(database) + '.' + backQuote(table);
+    if (tryParseRemoteDatabaseArgument(qualified_name, /* is_string_literal= */ true) != QualifiedTableName{.database = database, .table = table})
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot write the remote table {}.{} as an argument", backQuote(database), backQuote(table));
+    return {make_intrusive<ASTLiteral>(qualified_name)};
+}
 
 ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
     ASTs & all_args,
@@ -41,9 +72,7 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
     bool is_cluster_function,
     bool secure,
     const PreformattedMessage & help_message,
-    const StorageID * dependent_table_id,
-    const RemoteDescriptionCaller & caller,
-    bool limit_total_addresses)
+    const StorageID * dependent_table_id)
 {
     ParsedRemoteFunctionArguments result;
     ClusterPtr & cluster = result.cluster;
@@ -97,7 +126,7 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
     const auto * second_arg_function = args.size() >= 2 ? args[1]->as<ASTFunction>() : nullptr;
     const bool throw_unknown_collection = second_arg_function && second_arg_function->name == "equals";
     if (!is_cluster_function)
-        named_collection = tryGetNamedCollectionWithOverrides(args, context, throw_unknown_collection, &complex_args, dependent_table_id);
+        named_collection = tryGetNamedCollectionWithOverrides(args, context, remoteSecretArguments(), throw_unknown_collection, &complex_args, dependent_table_id);
 
     if (named_collection)
     {
@@ -243,12 +272,19 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
             }
             else
             {
+                /// `''` is a string literal too, but it is replaced with the name of the current database.
+                const auto * written_literal = args[arg_num]->as<ASTLiteral>();
+                const bool is_string_literal = written_literal && written_literal->value.getType() == Field::Types::String
+                    && !written_literal->value.safeGet<String>().empty();
                 args[arg_num] = evaluateConstantExpressionForDatabaseName(args[arg_num], context);
                 database = checkAndGetLiteralArgument<String>(args[arg_num], "database");
 
                 ++arg_num;
 
-                auto qualified_name = QualifiedTableName::parseFromString(database);
+                auto parsed_name = tryParseRemoteDatabaseArgument(database, is_string_literal);
+                if (!parsed_name)
+                    throw Exception(ErrorCodes::SYNTAX_ERROR, "Invalid qualified name: {}", database);
+                auto qualified_name = std::move(*parsed_name);
                 if (qualified_name.database.empty())
                 {
                     if (arg_num >= args.size())
@@ -341,16 +377,16 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
     {
         /// Create new cluster from the scratch
         size_t max_addresses = context->getSettingsRef()[Setting::table_function_remote_max_addresses];
-        /// The limit applies to the total number of addresses, over both the shards and their replicas.
-        auto shards = parseRemoteDescriptionWithFailover(cluster_description, max_addresses, caller, limit_total_addresses);
+        Strings shards = parseRemoteDescription(cluster_description, 0, cluster_description.size(), ',', max_addresses);
 
         HostsByShard names;
         names.reserve(shards.size());
-        for (auto & shard : shards)
+        for (const auto & shard : shards)
         {
-            if (shard.replicas.empty())
+            auto replicas = parseRemoteDescription(shard, 0, shard.size(), '|', max_addresses);
+            if (replicas.empty())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Shard contains zero number of replicas");
-            names.push_back(std::move(shard.replicas));
+            names.push_back(std::move(replicas));
         }
 
         if (names.empty())
@@ -358,21 +394,18 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
 
         auto maybe_secure_port = context->getTCPPortSecure();
 
-        const UInt16 default_port
-            = secure ? (maybe_secure_port ? *maybe_secure_port : DBMS_DEFAULT_SECURE_PORT) : context->getTCPPort();
-
-        /// Check host and port against the allowed hosts filter. The address is split with `parseAddress`,
-        /// the same helper that `Cluster` uses, because a naive split at the first `:` would tear a
-        /// bracketed IPv6 literal such as `[2001:db8::1]:9440` apart and check the nonsensical host `[2001`.
-        /// The brackets are stripped, so the filter sees the bare address, as it does for a URL.
+        /// Check host and port on affiliation allowed hosts.
         for (const auto & hosts : names)
         {
             for (const auto & host : hosts)
             {
-                auto [host_name, port] = parseAddress(host, default_port);
-                if (host_name.size() >= 2 && host_name.front() == '[' && host_name.back() == ']')
-                    host_name = host_name.substr(1, host_name.size() - 2);
-                context->getRemoteHostFilter().checkHostAndPort(host_name, toString(port));
+                size_t colon = host.find(':');
+                if (colon == String::npos)
+                    context->getRemoteHostFilter().checkHostAndPort(
+                        host,
+                        toString((secure ? (maybe_secure_port ? *maybe_secure_port : DBMS_DEFAULT_SECURE_PORT) : context->getTCPPort())));
+                else
+                    context->getRemoteHostFilter().checkHostAndPort(host.substr(0, colon), host.substr(colon + 1));
             }
         }
 
@@ -381,7 +414,7 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
         ClusterConnectionParameters params{
             username,
             password,
-            default_port,
+            static_cast<UInt16>(secure ? (maybe_secure_port ? *maybe_secure_port : DBMS_DEFAULT_SECURE_PORT) : context->getTCPPort()),
             treat_local_as_remote,
             treat_local_port_as_remote,
             secure,

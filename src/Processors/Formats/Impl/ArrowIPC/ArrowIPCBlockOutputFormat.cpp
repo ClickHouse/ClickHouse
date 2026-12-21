@@ -22,6 +22,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <IO/WriteBuffer.h>
 #include <IO/NetUtils.h>
 
@@ -273,6 +274,8 @@ std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::encodeDictionaryCol
 std::pair<ColumnPtr, DataTypePtr> ArrowIPCBlockOutputFormat::substituteDictionaries(
     const ColumnPtr & column, const DataTypePtr & type, const ArrowIPC::DictPlan & plan)
 {
+    checkStackSize();
+
     if (!plan.hasAnyDictionary())
         return {column, type};
 
@@ -434,8 +437,7 @@ void ArrowIPCBlockOutputFormat::writeChunk(Chunk chunk)
             offset,
             num_rows,
             format_settings.arrow.output_fixed_string_as_fixed_byte_array,
-            format_settings.arrow.output_max_record_batch_bytes,
-            format_settings.arrow.output_variant_as_json_string ? &format_settings : nullptr);
+            format_settings.arrow.output_max_record_batch_bytes);
         /// A row that does not fit on its own cannot be represented at all; let the encoder reject it.
         rows = std::min(std::max<size_t>(rows, 1), num_rows - offset);
 

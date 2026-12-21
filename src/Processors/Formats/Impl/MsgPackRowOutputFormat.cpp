@@ -4,6 +4,7 @@
 #if USE_MSGPACK
 
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 
 #include <Core/UUID.h>
 
@@ -179,11 +180,12 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
         }
         case TypeIndex::Array:
         {
+            checkStackSize();
             auto nested_type = assert_cast<const DataTypeArray &>(*data_type).getNestedType();
             const ColumnArray & column_array = assert_cast<const ColumnArray &>(column);
             const IColumn & nested_column = column_array.getData();
             const ColumnArray::Offsets & offsets = column_array.getOffsets();
-            size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
+            size_t offset = offsets[row_num - 1];
             size_t size = offsets[row_num] - offset;
             packer.pack_array(static_cast<unsigned>(size));
             for (size_t i = 0; i < size; ++i)
@@ -194,6 +196,7 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
         }
         case TypeIndex::Tuple:
         {
+            checkStackSize();
             const auto & tuple_type = assert_cast<const DataTypeTuple &>(*data_type);
             const auto & nested_types = tuple_type.getElements();
             const ColumnTuple & column_tuple = assert_cast<const ColumnTuple &>(column);
@@ -220,6 +223,7 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
         }
         case TypeIndex::Map:
         {
+            checkStackSize();
             const auto & map_column = assert_cast<const ColumnMap &>(column);
             const auto & nested_column = map_column.getNestedColumn();
             const auto & key_value_columns = map_column.getNestedData().getColumns();
@@ -228,7 +232,7 @@ void MsgPackRowOutputFormat::serializeField(const IColumn & column, DataTypePtr 
 
             const auto & map_type = assert_cast<const DataTypeMap &>(*data_type);
             const auto & offsets = nested_column.getOffsets();
-            size_t offset = offsets[static_cast<ssize_t>(row_num) - 1];
+            size_t offset = offsets[row_num - 1];
             size_t size = offsets[row_num] - offset;
             packer.pack_map(static_cast<unsigned>(size));
             for (size_t i = 0; i < size; ++i)

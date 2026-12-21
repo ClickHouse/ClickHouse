@@ -216,11 +216,6 @@ void throwNumberWithoutDigits()
     throw Exception(ErrorCodes::CANNOT_PARSE_NUMBER, "Cannot parse number without any digits");
 }
 
-void throwIntegerTextOverflow()
-{
-    throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Integer is out of range of the destination type");
-}
-
 
 void assertStringCaseInsensitive(const char * s, ReadBuffer & buf)
 {
@@ -763,7 +758,7 @@ static ReturnType parseJSONEscapeSequence(Vector & s, ReadBuffer & buf, bool kee
 
 
 template <typename Vector, bool parse_complex_escape_sequence, bool support_crlf>
-NO_INLINE static void readEscapedStringIntoImplSlow(Vector & s, ReadBuffer & buf)
+void readEscapedStringIntoImpl(Vector & s, ReadBuffer & buf)
 {
     while (!buf.eof())
     {
@@ -816,30 +811,6 @@ NO_INLINE static void readEscapedStringIntoImplSlow(Vector & s, ReadBuffer & buf
             }
         }
     }
-}
-
-/// Most fields are short: find their end without calling `find_first_symbols`. The rest is a tail call, so this
-/// function needs no stack frame - with pointer authentication, no return address to sign for every field.
-template <typename Vector, bool parse_complex_escape_sequence, bool support_crlf>
-void readEscapedStringIntoImpl(Vector & s, ReadBuffer & buf)
-{
-    if (buf.hasPendingData())
-    {
-        char * end = buf.position() + std::min<size_t>(buf.available(), 16);
-        for (char * pos = buf.position(); pos < end; ++pos)
-        {
-            if (*pos == '\t' || *pos == '\n')
-            {
-                appendToStringOrVector(s, buf, pos);
-                buf.position() = pos;
-                return;
-            }
-            if (*pos == '\\' || (support_crlf && *pos == '\r'))
-                break;
-        }
-    }
-
-    readEscapedStringIntoImplSlow<Vector, parse_complex_escape_sequence, support_crlf>(s, buf);
 }
 
 template <typename Vector, bool support_crlf>
@@ -1152,6 +1123,12 @@ void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV &
             return;
         }
 
+        /// The vector can already have other values, as the characters of a `ColumnString` do:
+        /// the trailing whitespace is trimmed only from what is appended here.
+        [[maybe_unused]] size_t size_before = 0;
+        if constexpr (WithResize<Vector>)
+            size_before = s.size();
+
         /// Unquoted case. Look for delimiter or \r (followed by '\n') or \n.
         while (!buf.eof())
         {
@@ -1222,7 +1199,7 @@ void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV &
                     * But in this case, it will be difficult to do this, so remove the trailing whitespace by ourself.
                     */
                     size_t size = s.size();
-                    while (size > 0 && (s[size - 1] == ' ' || s[size - 1] == '\t'))
+                    while (size > size_before && (s[size - 1] == ' ' || s[size - 1] == '\t'))
                         --size;
 
                     s.resize(size);

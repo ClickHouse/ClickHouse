@@ -44,15 +44,16 @@ http_headers_read_timeout	0
 http_max_field_name_size	131072
 http_max_fields	1000000
 http_max_request_header_size	0
+no pin turns on the Robin Hood join hash tables
+0
+0
+0
+0
 backported to 26.3 and 26.5, not to 26.4
 1000
 60000
 1000
 60000
-backported to 26.10
-query_plan_join_order_use_interesting_orders	1
-query_plan_optimize_join_order_algorithm	dpsub,greedy
-query_plan_optimize_join_order_conflict_detector	c
-query_plan_join_order_use_interesting_orders	0
-query_plan_optimize_join_order_algorithm	greedy
-query_plan_optimize_join_order_conflict_detector	
+iceberg_manifest_decode_concurrency backported to 26.8
+4
+2

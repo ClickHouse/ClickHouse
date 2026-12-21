@@ -3,7 +3,6 @@
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <TableFunctions/ITableFunction.h>
-#include <Storages/StorageAlias.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageTableFunction.h>
 #include <Access/Common/AccessFlags.h>
@@ -11,7 +10,6 @@
 #include <Common/StringUtils.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Interpreters/Context.h>
-#include <Poco/URI.h>
 
 #include <algorithm>
 
@@ -21,14 +19,13 @@ namespace ProfileEvents
     extern const Event TableFunctionExecute;
 }
 
-namespace DB
-{
-
 namespace ErrorCodes
 {
-    extern const int LOGICAL_ERROR;
-    extern const int ACCESS_DENIED;
+    extern const int LOGICAL_ERROR;;
 }
+
+namespace DB
+{
 
 const char * ITableFunction::getNonClusteredStorageEngineName() const
 {
@@ -50,13 +47,8 @@ void ITableFunction::checkSourceAccess(ContextPtr context, bool is_insert_query)
         if (is_insert_query)
             type_to_check = AccessType::WRITE;
 
-        checkSourceAccessForURI(context, type_to_check, *access_object, String(getFunctionURI()));
+        checkSourceAccessForURI(context, type_to_check, *access_object, getFunctionURI());
     }
-}
-
-void ITableFunction::checkSourceTableAccess(const ContextPtr & context, const StorageID & table_id, AccessType access_type) const
-{
-    context->checkAccess(access_type, table_id);
 }
 
 void ITableFunction::checkCreateTemporaryTableAccess(ContextPtr context, bool is_insert_query) const
@@ -64,15 +56,6 @@ void ITableFunction::checkCreateTemporaryTableAccess(ContextPtr context, bool is
     auto table_function_properties = TableFunctionFactory::instance().tryGetProperties(getName());
     if (is_insert_query || !(table_function_properties && table_function_properties->allow_readonly))
         context->checkAccess(AccessType::CREATE_TEMPORARY_TABLE);
-}
-
-void ITableFunction::checkSourceStorageAccess(
-    const ContextPtr & context, const StoragePtr & storage, const StorageID & table_id, AccessType access_type) const
-{
-    if (const auto * alias = storage ? storage->as<StorageAlias>() : nullptr;
-        alias && !alias->isTargetTableGranted(context, access_type, {}))
-        throw Exception(
-            ErrorCodes::ACCESS_DENIED, "Not enough privileges to access the table that {} points to", table_id.getNameForLogs());
 }
 
 void ITableFunction::checkEngineAccess(ContextPtr context) const
@@ -96,7 +79,6 @@ ColumnsDescription ITableFunction::getActualTableStructureWithAccess(ContextPtr 
     /// Resolving table structure is always a read operation.
     checkSourceAccess(context, /*is_insert_query*/ false);
     checkEngineAccess(context);
-    checkSourceObjectAccess(context, /*for_structure=*/ true);
     /// Resolving the structure may access the source (e.g. schema inference fetches a URL), so it must be
     /// gated in the same way as `execute`: otherwise `DESCRIBE TABLE url(...)` would let a user who cannot
     /// run the table function (e.g. under `readonly = 1`) make the server request an endpoint.
@@ -112,9 +94,8 @@ StoragePtr ITableFunction::execute(const ASTPtr & ast_function, ContextPtr conte
     if (check_source_access)
         checkSourceAccess(context, is_insert_query);
 
-    /// Deliberately not under `check_source_access`: no caller takes over these checks.
+    /// Deliberately not under `check_source_access`: no caller takes over the engine check.
     checkEngineAccess(context);
-    checkSourceObjectAccess(context, /*for_structure=*/ false);
 
     if (check_create_temporary_table)
         checkCreateTemporaryTableAccess(context, is_insert_query);
@@ -122,7 +103,7 @@ StoragePtr ITableFunction::execute(const ASTPtr & ast_function, ContextPtr conte
     auto context_to_use = use_global_context ? context->getGlobalContext() : context;
 
     StoragePtr storage;
-    if (!isTableDefinition(cached_columns))
+    if (cached_columns.empty())
     {
         storage = executeImpl(ast_function, context, table_name, std::move(cached_columns), is_insert_query);
     }
@@ -140,8 +121,7 @@ StoragePtr ITableFunction::execute(const ASTPtr & ast_function, ContextPtr conte
 
         /// It will request actual table structure and create underlying storage lazily
         storage = std::make_shared<StorageTableFunctionProxy>(StorageID(getDatabaseName(), table_name), std::move(get_storage),
-                                                              std::move(cached_columns), needStructureConversion(),
-                                                              hasUnreplicatedTableDataOnDisk());
+                                                              std::move(cached_columns), needStructureConversion());
     }
 
     /// The source access check covered only the URI as typed, but a write can go to a destination computed at write time:
@@ -265,8 +245,16 @@ String escapeGlobCharacters(const String & name)
 /// Filter subjects for `uri`: glob characters as written and escaped. Both empty: only the whole-source grant passes.
 std::pair<String, String> getSourceAccessSubjects(AccessTypeObjects::Source source, const String & uri)
 {
-    /// A blob path and a local path are names, used as written, but their dot and empty segments may be resolved on access.
-    if (source == AccessTypeObjects::Source::AZURE || source == AccessTypeObjects::Source::FILE)
+    /// Composed and checked by `getAzureURIForAccessCheck`.
+    if (source == AccessTypeObjects::Source::AZURE)
+    {
+        if (!uri.contains("://"))
+            return {};
+        return {uri, escapeGlobCharacters(uri)};
+    }
+
+    /// A local path is a name, used as written, but its dot and empty segments may be resolved on access.
+    if (source == AccessTypeObjects::Source::FILE)
     {
         if (hasDotSegment(uri) || uri.contains("//"))
             return {};
@@ -284,8 +272,7 @@ std::pair<String, String> getSourceAccessSubjects(AccessTypeObjects::Source sour
         if (hasDotSegment(path) || path.contains("//"))
             return {};
         /// `url` expands `{}` and splits `|` failover across the whole URI, but the subject escapes them only in the path.
-        if ((decoded.getScheme() + decoded.getAuthority()).find_first_of("{}|") != String::npos
-            || decoded.getRawQuery().find_first_of("{}|") != std::string_view::npos)
+        if ((decoded.getScheme() + decoded.getAuthority() + decoded.getRawQuery()).find_first_of("{}|") != String::npos)
             return {};
         if (source == AccessTypeObjects::Source::S3)
         {
@@ -314,9 +301,7 @@ std::pair<String, String> getSourceAccessSubjects(AccessTypeObjects::Source sour
     return {std::move(as_written), std::move(escaped)};
 }
 
-}
-
-void ITableFunction::checkSourceAccessForURI(
+bool isSourceAccessGrantedForURI(
     const ContextPtr & context, const AccessFlags & flags, AccessTypeObjects::Source source, const String & uri)
 {
     const auto access = context->getAccess();
@@ -325,7 +310,46 @@ void ITableFunction::checkSourceAccessForURI(
     /// Globs expand after the check, so they must match as written and escaped: `.` in `report.csv` matches `*`, not its expansion.
     if (subject != escaped_subject && !access->isGrantedWithFilter(flags, source_name, escaped_subject))
         subject.clear();
-    access->checkAccessWithFilter(flags, source_name, subject);
+    return access->isGrantedWithFilter(flags, source_name, subject);
+}
+
+}
+
+String ITableFunction::getAzureURIForAccessCheck(const String & container_url, const String & blob_path)
+{
+    /// A container URL is requested as a URL: any other character, a dot or an empty segment can change where it points.
+    const String prefix = container_url + "/";
+    static constexpr std::string_view scheme_delimiter = "://";
+    const size_t scheme_end = prefix.find(scheme_delimiter);
+    if (scheme_end == String::npos)
+        return {};
+    const std::string_view path = std::string_view(prefix).substr(scheme_end + scheme_delimiter.size());
+    if (path.empty() || !std::ranges::all_of(path, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:/$").contains(c); })
+        || hasDotSegment(path) || path.contains("//"))
+        return {};
+    /// A blob path is a name, used as written, but its dot and empty segments, and `\` as a separator, may be resolved on access.
+    if (blob_path.starts_with('/') || hasDotSegment(blob_path) || blob_path.contains("//") || blob_path.contains('\\'))
+        return {};
+    /// The scheme and the host are case-insensitive, so they are matched in lower case.
+    String uri = prefix + blob_path;
+    const size_t authority_end = uri.find('/', scheme_end + scheme_delimiter.size());
+    std::transform(uri.begin(), uri.begin() + authority_end, uri.begin(), toLowerIfAlphaASCII);
+    return uri;
+}
+
+void ITableFunction::checkSourceAccessForURI(
+    const ContextPtr & context, const AccessFlags & flags, AccessTypeObjects::Source source, const String & uri)
+{
+    if (!isSourceAccessGrantedForURI(context, flags, source, uri))
+        context->getAccess()->checkAccess(flags, toStringSource(source));
+}
+
+bool ITableFunction::isSourceAccessGranted(ContextPtr context, bool is_insert_query) const
+{
+    const auto access_object = getSourceAccessObject();
+    return !access_object
+        || isSourceAccessGrantedForURI(
+            context, is_insert_query ? AccessType::WRITE : AccessType::READ, *access_object, getFunctionURI());
 }
 
 void ITableFunction::appendNamedArgumentIndexes(
@@ -339,9 +363,8 @@ void ITableFunction::appendNamedArgumentIndexes(
         if (is_wrapper(arguments[i]->as<FunctionNode>()))
             result.push_back(i);
 
-    for (size_t i = arguments.size(); i > 0;)
+    for (size_t i = arguments.size(); i-- > 0;)
     {
-        --i;
         const auto * function_node = arguments[i]->as<FunctionNode>();
         if (!function_node)
             break;

@@ -240,7 +240,7 @@ VirtualColumnsDescription StorageRedis::createVirtuals()
 class ReadFromRedis : public SourceStepWithFilter
 {
 public:
-    [[nodiscard]] std::string getName() const override { return "ReadFromRedis"; }
+    std::string getName() const override { return "ReadFromRedis"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
     void applyFilters(ActionDAGNodes added_filter_nodes) override;
     void describeActions(FormatSettings & format_settings) const override;
@@ -369,6 +369,11 @@ void ReadFromRedis::describeActions(JSONBuilder::JSONMap & map) const
 
 namespace
 {
+    SecretArgumentsSpec redisSecretArguments()
+    {
+        return {.positional_secret_slots = {2}, .secret_keys = {"password"}, .destination_keys = {"host", "port"}};
+    }
+
     RedisConfiguration getRedisConfiguration(ASTs & engine_args, ContextPtr context, const StorageID & table_id)
     {
         RedisConfiguration configuration;
@@ -376,7 +381,7 @@ namespace
         if (engine_args.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Bad arguments count when creating Redis table engine");
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, true, nullptr, &table_id))
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, redisSecretArguments(), true, nullptr, &table_id))
         {
             validateNamedCollection(
                 *named_collection,
@@ -385,7 +390,7 @@ namespace
 
             configuration.host = named_collection->getAny<String>({"host", "hostname"});
             configuration.port = static_cast<uint32_t>(named_collection->getOrDefault<UInt64>("port", 6379));
-            configuration.password = named_collection->getOrDefault<SecretString>("password", SecretString());
+            configuration.password = named_collection->getOrDefault<String>("password", DEFAULT_REDIS_PASSWORD);
             configuration.db_index = static_cast<uint32_t>(named_collection->getOrDefault<UInt64>("db_index", DEFAULT_REDIS_DB_INDEX));
             configuration.pool_size = static_cast<uint32_t>(named_collection->getOrDefault<UInt64>("pool_size", DEFAULT_REDIS_POOL_SIZE));
         }
@@ -406,7 +411,7 @@ namespace
             if (engine_args.size() > 2)
                 configuration.password = checkAndGetLiteralArgument<String>(engine_args[2], "password");
             else
-                configuration.password.clear();
+                configuration.password = DEFAULT_REDIS_PASSWORD;
             if (engine_args.size() > 3)
                 configuration.pool_size = static_cast<uint32_t>(checkAndGetLiteralArgument<UInt64>(engine_args[3], "pool_size"));
             else
@@ -717,7 +722,7 @@ void registerStorageRedis(StorageFactory & factory)
     };
 
     /// Redis('host:port', 'db_index', 'password', 'pool_size')
-    factory.registerStorage("Redis", createStorageRedis, SecretArgumentsSpec{.positional_secret_slots = {2}, .secret_keys = {"password"}}, features, Documentation{
+    factory.registerStorage("Redis", createStorageRedis, redisSecretArguments(), features, Documentation{
         .description = R"DOCS_MD(
 This engine allows integrating ClickHouse with [Redis](https://redis.io/). For Redis takes kv model, we strongly recommend you only query it in a point way, such as `where k=xx` or `where k in (xx, xx)`.
 

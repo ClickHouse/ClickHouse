@@ -1,4 +1,3 @@
-#include <Common/VectorWithMemoryTracking.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Core/Block.h>
@@ -16,7 +15,6 @@
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/WindowTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
-#include <WindowFunctions/WindowFunctionFactory.h>
 #include <Common/JSONBuilder.h>
 
 namespace DB
@@ -44,7 +42,7 @@ static ITransformingStep::Traits getTraits(bool preserves_sorting)
 }
 
 static Block addWindowFunctionResultColumns(const Block & block,
-    VectorWithMemoryTracking<WindowFunctionDescription> window_functions)
+    std::vector<WindowFunctionDescription> window_functions)
 {
     auto result = block;
 
@@ -52,7 +50,7 @@ static Block addWindowFunctionResultColumns(const Block & block,
     {
         ColumnWithTypeAndName column_with_type;
         column_with_type.name = f.column_name;
-        column_with_type.type = f.getResultType();
+        column_with_type.type = f.aggregate_function->getResultType();
         column_with_type.column = column_with_type.type->createColumn();
 
         result.insert(column_with_type);
@@ -64,7 +62,7 @@ static Block addWindowFunctionResultColumns(const Block & block,
 WindowStep::WindowStep(
     const SharedHeader & input_header_,
     const WindowDescription & window_description_,
-    const VectorWithMemoryTracking<WindowFunctionDescription> & window_functions_,
+    const std::vector<WindowFunctionDescription> & window_functions_,
     bool streams_fan_out_,
     const SortingStep::Settings & sort_settings_)
     : ITransformingStep(input_header_, std::make_shared<const Block>(addWindowFunctionResultColumns(*input_header_, window_functions_)), getTraits(!streams_fan_out_))
@@ -213,6 +211,13 @@ static void serializeWindowFrame(const WindowFrame & frame, WriteBuffer & out)
     writeFieldBinary(frame.end_offset, out);
 }
 
+static void writeIntervalKindForCacheKey(const std::optional<IntervalKind> & kind, WriteBuffer & out)
+{
+    writeBinary(kind.has_value(), out);
+    if (kind)
+        writeStringBinary(std::string_view{kind->toKeyword()}, out);
+}
+
 static WindowFrame deserializeWindowFrame(ReadBuffer & in)
 {
     WindowFrame frame;
@@ -251,7 +256,7 @@ static WindowFrame deserializeWindowFrame(ReadBuffer & in)
 }
 
 static void serializeWindowFunctions(
-    const VectorWithMemoryTracking<WindowFunctionDescription> & window_functions, const IQueryPlanStep::Serialization & ctx)
+    const std::vector<WindowFunctionDescription> & window_functions, const IQueryPlanStep::Serialization & ctx)
 {
     WriteBuffer & out = ctx.out;
     writeVarUInt(window_functions.size(), out);
@@ -274,7 +279,7 @@ static void serializeWindowFunctions(
         for (const auto & argument_name : func.argument_names)
             ctx.writeColumnName(argument_name);
 
-        writeStringBinary(func.getFunctionName(), out);
+        writeStringBinary(func.aggregate_function->getName(), out);
 
         /// Serialize the parameters the planner preserved, not `aggregate_function->getParameters()`:
         /// some parametric aggregates (e.g. `groupArrayMovingSum`, `groupArrayMovingAvg`,
@@ -287,13 +292,13 @@ static void serializeWindowFunctions(
     }
 }
 
-static VectorWithMemoryTracking<WindowFunctionDescription>
+static std::vector<WindowFunctionDescription>
 deserializeWindowFunctions(ReadBuffer & in, const Block & input_header)
 {
     UInt64 num_functions = 0;
     readVarUInt(num_functions, in);
 
-    VectorWithMemoryTracking<WindowFunctionDescription> window_functions(num_functions);
+    std::vector<WindowFunctionDescription> window_functions(num_functions);
     for (auto & func : window_functions)
     {
         readStringBinary(func.column_name, in);
@@ -329,25 +334,14 @@ deserializeWindowFunctions(ReadBuffer & in, const Block & input_header)
         for (auto & param : func.function_parameters)
             param = readFieldBinary(in);
 
-        if (WindowFunctionFactory::instance().isWindowFunctionName(function_name))
-        {
-            func.general_function = WindowFunctionFactory::instance().get(
-                function_name,
-                NullsAction::EMPTY,
-                func.argument_types,
-                func.function_parameters);
-        }
-        else
-        {
-            AggregateFunctionProperties properties;
-            func.aggregate_function = AggregateFunctionFactory::instance().get(
-                function_name,
-                NullsAction::EMPTY,
-                func.argument_types,
-                func.function_parameters,
-                properties,
-                AggregateFunctionStateVariant::Window);
-        }
+        AggregateFunctionProperties properties;
+        func.aggregate_function = AggregateFunctionFactory::instance().get(
+            function_name,
+            NullsAction::EMPTY,
+            func.argument_types,
+            func.function_parameters,
+            properties,
+            AggregateFunctionStateVariant::Window);
     }
 
     return window_functions;
@@ -369,6 +363,14 @@ void WindowStep::serialize(Serialization & ctx) const
             "make_distributed_plan: serializing a WindowStep requires query plan serialization "
             "version >= {}; all nodes must run the same version", DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_STEP);
 
+    const auto & frame = window_description.frame;
+    const bool has_interval_kind = frame.begin_offset_interval_kind || frame.end_offset_interval_kind;
+    /// The query plan format of this release has no room for the `IntervalKind` of a window frame offset, and a peer
+    /// would apply the count of units as a plain offset. A cache key is only hashed in this process, so it gets the kinds.
+    if (has_interval_kind && !ctx.for_cache_key)
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "A Window step with an INTERVAL window frame offset cannot be sent in a serialized query plan in this version");
+
     UInt8 flags = 0;
     if (streams_fan_out)
         flags |= 1;
@@ -386,7 +388,12 @@ void WindowStep::serialize(Serialization & ctx) const
     serializeSortDescription(window_description.partition_by, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
     serializeSortDescription(window_description.order_by, ctx.out, ctx.version, ctx.for_cache_key, ctx.input_header);
 
-    serializeWindowFrame(window_description.frame, ctx.out);
+    serializeWindowFrame(frame, ctx.out);
+    if (has_interval_kind)
+    {
+        writeIntervalKindForCacheKey(frame.begin_offset_interval_kind, ctx.out);
+        writeIntervalKindForCacheKey(frame.end_offset_interval_kind, ctx.out);
+    }
 
     serializeWindowFunctions(window_functions, ctx);
 }

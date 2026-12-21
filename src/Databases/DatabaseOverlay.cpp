@@ -27,6 +27,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_database_overlay;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
 }
@@ -39,6 +40,7 @@ namespace ErrorCodes
     extern const int UNKNOWN_DATABASE;
     extern const int UNKNOWN_TABLE;
     extern const int NOT_IMPLEMENTED;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 DatabaseOverlay::DatabaseOverlay(const String & name_, ContextPtr context_)
@@ -149,18 +151,6 @@ StoragePtr DatabaseOverlay::detachTable(ContextPtr context_, const String & tabl
         getEngineName());
 }
 
-void DatabaseOverlay::waitDetachedTableNotInUse(const UUID & uuid, std::function<void()> throw_if_cancelled)
-{
-    for (auto & db : databases)
-        db->waitDetachedTableNotInUse(uuid, throw_if_cancelled);
-}
-
-void DatabaseOverlay::checkDetachedTableNotInUse(const UUID & uuid)
-{
-    for (auto & db : databases)
-        db->checkDetachedTableNotInUse(uuid);
-}
-
 DatabaseDetachedTablesSnapshotIteratorPtr DatabaseOverlay::getDetachedTablesIterator(
     ContextPtr context_, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const
 {
@@ -202,8 +192,6 @@ void DatabaseOverlay::renameTable(
 {
     for (auto & db : databases)
     {
-        /// A member database with the asynchronous loading attaches the table only in its load job.
-        db->waitTableStarted(name);
         if (db->isTableExist(name, current_context))
         {
             if (DatabaseOverlay * to_overlay_database = typeid_cast<DatabaseOverlay *>(&to_database))
@@ -370,12 +358,12 @@ void DatabaseOverlay::shutdown()
         db->shutdown();
 }
 
-DatabaseTablesIteratorPtr DatabaseOverlay::getTablesIterator(ContextPtr context_, const FilterByNameFunction & filter_by_table_name, bool skip_not_loaded) const
+DatabaseTablesIteratorPtr DatabaseOverlay::getTablesIterator(ContextPtr context_, const FilterByNameFunction & filter_by_table_name, bool /*skip_not_loaded*/) const
 {
     Tables tables;
     for (const auto & db : databases)
     {
-        for (auto table_it = db->getTablesIterator(context_, filter_by_table_name, skip_not_loaded); table_it->isValid(); table_it->next())
+        for (auto table_it = db->getTablesIterator(context_, filter_by_table_name); table_it->isValid(); table_it->next())
             tables.insert({table_it->name(), table_it->table()});
     }
     return std::make_unique<DatabaseTablesSnapshotIterator>(std::move(tables), getDatabaseName());
@@ -789,6 +777,13 @@ void registerDatabaseOverlay(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args)
     {
+        /// Startup and short `ATTACH DATABASE` reuse a stored definition that was accepted when the database was created.
+        const bool is_fresh_definition = !args.isLoadingFromExistingMetadata() && !args.create_query.attach_short_syntax;
+        if (is_fresh_definition && !args.context->getSettingsRef()[Setting::enable_database_overlay])
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "`Overlay` is an experimental database engine. Enable the setting `enable_database_overlay` to use it");
+
         Strings sources;
         for (auto & arg : args.engine_args)
         {
@@ -798,17 +793,33 @@ void registerDatabaseOverlay(DatabaseFactory & factory)
         if (sources.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Overlay database requires at least one source database");
 
-        if (args.mode <= LoadingStrictnessLevel::CREATE)
+        if (is_fresh_definition)
+        {
             for (const auto & source : sources)
+            {
+                /// `DatabaseCatalog::tryGetDatabase` does not accept an empty name.
+                if (source.empty())
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `Overlay` requires a non-empty source database name");
                 if (!tryGetOverlaySource(source))
                     throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} doesn't exist", backQuoteIfNeed(source));
+            }
+        }
 
         return std::make_shared<DatabaseOverlayReadOnly>(args.database_name, std::move(sources), args.context);
     };
 
     factory.registerDatabase("Overlay", create_fn, SecretArgumentsSpec{}, {.supports_arguments = true}, Documentation{
         .description = R"DOCS_MD(
+<ExperimentalBadge/>
+
 The `Overlay` database engine exposes the union of the tables of several existing databases.
+
+<Note>
+This database engine is experimental. To use it, set `enable_database_overlay` to 1 in your configuration files or by using the `SET` command:
+```sql
+SET enable_database_overlay=1
+```
+</Note>
 
 ## Creating a database {#creating-a-database}
 
@@ -835,6 +846,7 @@ A name is resolved in the first source database where the user can see a table w
         .examples = {{
             "Combining the tables of two databases",
             R"(
+SET enable_database_overlay = 1;
 CREATE DATABASE db1;
 CREATE DATABASE db2;
 CREATE TABLE db1.a (x UInt8) ENGINE = Memory;

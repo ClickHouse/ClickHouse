@@ -127,6 +127,7 @@ bool ParserGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     }
 
     AccessRightsElements elements;
+    Strings unknown_access_types;
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
 
     bool current_grants = false;
@@ -138,7 +139,9 @@ bool ParserGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     }
     else
     {
-        if (!parseAccessRightsElementsWithoutOptions(pos, expected, elements) && !parseRoles(pos, expected, is_revoke, attach_mode, roles))
+        bool parsed_elements = attach_mode ? parseStoredAccessRightsElements(pos, expected, is_revoke, elements, unknown_access_types)
+                                           : parseAccessRightsElementsWithoutOptions(pos, expected, elements);
+        if (!parsed_elements && !parseRoles(pos, expected, is_revoke, attach_mode, roles))
             return false;
     }
 
@@ -208,6 +211,7 @@ bool ParserGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     query->replace_access = replace_access;
     query->replace_granted_roles = replace_role;
     query->current_grants = current_grants;
+    query->unknown_access_types = std::move(unknown_access_types);
 
     return true;
 }
@@ -219,6 +223,8 @@ std::map<String, Documentation> ParserGrantQuery::getDocumentation() const
     documentation["GRANT"] =
     {
         .description = R"DOCS_MD(
+import { CloudNotSupportedBadge } from "/snippets/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
+
 - Grants [privileges](#privileges) to ClickHouse user accounts or roles.
 - Assigns roles to user accounts or to the other roles.
 
@@ -432,25 +438,26 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `CREATE DATABASE`
     - `CREATE DICTIONARY`
     - `CREATE FUNCTION`
+    - `CREATE RESOURCE`
     - `CREATE TABLE`
     - `CREATE VIEW`
-  - `CREATE RESOURCE`
-  - `CREATE WORKLOAD`
+    - `CREATE WORKLOAD`
   - [`dictGet`](#dictget)
   - [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect)
   - [`DROP`](#drop)
     - `DROP DATABASE`
     - `DROP DICTIONARY`
     - `DROP FUNCTION`
+    - `DROP RESOURCE`
     - `DROP TABLE`
     - `DROP VIEW`
-  - `DROP RESOURCE`
-  - `DROP WORKLOAD`
+    - `DROP WORKLOAD`
   - `HANDLER ADMIN`
     - `ALTER HANDLER`
     - `CREATE HANDLER`
     - `DROP HANDLER`
     - `SHOW HANDLERS`
+  - [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   - [`INSERT`](#insert)
   - [`INTROSPECTION`](#introspection)
     - `addressToLine`
@@ -885,7 +892,6 @@ Possible parameters:
 - `AZURE`
 - `BIGQUERY`
 - `DISK`
-- `ELASTICSEARCH`
 - `FILE`
 - `HDFS`
 - `HIVE`
@@ -947,6 +953,27 @@ GRANT READ ON S3('s3://foo/.*') TO john
 GRANT READ ON S3('s3://bar/.*') TO john
 ```
 
+For `AZURE`, the filter is matched against the URL of the blob, without the query.
+It is the storage account URL (for a connection string, its blob endpoint) with its scheme and host in lower case, then the container and the blob path.
+A port is part of the URL, and a `$`, as in the `$logs` container, has to be escaped in the filter.
+A filter written for the blob path alone has to be rewritten.
+If it starts with the path, like `data/.*`, it matches no blob.
+If it starts with a wildcard, like `.*reports.*`, it can match the storage account URL or the container instead, and then allows every blob of a container named `reports`.
+
+```sql
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/mycontainer/data/.*') TO john
+GRANT READ ON AZURE('http://localhost:10000/devstoreaccount1/mycontainer/.*') TO john
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/[$]logs/.*') TO john
+```
+
+An `abfss://` URL is matched as the URL of the blob endpoint of its account.
+For example, `url('abfss://sales@<account>.dfs.core.windows.net/data/a.csv')` is matched as `https://<account>.blob.core.windows.net/sales/data/a.csv`.
+
+A storage account URL or a container with a character other than an ASCII letter, a digit, `-`, `.`, `_`, `:`, `/` or `$`, or with a dot or empty segment, needs the grant on the whole source.
+So does a blob path that starts with `/` or has a `\`, a dot segment or an empty segment.
+So does a data lake function over an Azure `disk`, because the disk adds a key prefix that the URL does not name.
+So does a OneLake connection string whose `DfsEndpoint`, where writes go, is not the DFS host of its `BlobEndpoint`.
+
 <Warning>
 Source filter takes **regexp** as a parameter, so a grant
 `GRANT READ ON URL('http://www.google.com') TO john;`
@@ -975,19 +1002,8 @@ GRANT READ ON S3('s3://foo/.*') TO john WITH GRANT OPTION
 GRANT CURRENT GRANTS(READ ON S3) TO alice
 ```
 
-**Revoking:**
-
-```sql
--- Revokes only this filter, other filters on S3 are kept
-REVOKE READ ON S3('s3://foo/.*') FROM john
-
--- Revokes READ on S3, including all filters
-REVOKE READ ON S3 FROM john
-```
-
 **Important limitations:**
 
-- **Filters are compared as strings:** `REVOKE` removes only the filter that is exactly the same as the granted one. Revoking `S3('s3://foo/bar/.*')` throws an exception instead of narrowing a grant on `S3('s3://foo/.*')`.
 - **Partial revokes are not allowed:** You cannot revoke a subset of a granted filter pattern. You must revoke the entire grant and re-grant with new patterns if needed.
 - **Wildcard grants are not allowed:** You cannot use `GRANT READ ON *('regexp')` or similar wildcard-only patterns. Specific source must be provided.
 
@@ -1011,6 +1027,27 @@ Allows a user to view secrets in `SHOW` and `SELECT` queries if both
 and
 [`format_display_secrets_in_show_and_select` format setting](/reference/settings/formats/format#format_display_secrets_in_show_and_select)
 are turned on.
+
+### INHERIT TABLE SECRETS {#inherit-table-secrets}
+
+Allows a user to execute `CREATE TABLE ... AS source_table` when the definition of `source_table` has secrets,
+for example a password in the arguments or in the settings of its engine, or a key in an expression.
+`SHOW CREATE TABLE` shows such secrets as `[HIDDEN]`. The new table uses them, though the user cannot see them.
+The new table reads and writes everything these secrets give access to,
+whatever privileges and row policies the user has on `source_table`.
+
+The privilege is granted on the source table. A user who can see the secrets does not need it:
+such a user has the [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect) privilege, and both the
+[`display_secrets_in_show_and_select` server setting](/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
+and the
+[`format_display_secrets_in_show_and_select` format setting](/reference/settings/formats/format#format_display_secrets_in_show_and_select)
+are turned on for the query.
+
+The privilege is checked only if the
+[`inherit_table_secrets_requires_grant`](/reference/settings/server-settings/settings/access-control#access_control_improvements)
+server setting is turned on. Otherwise such a query requires `SELECT` on the source table and no row policies on it.
+
+- `GRANT INHERIT TABLE SECRETS ON db.source_table TO john`
 
 ### NAMED COLLECTION ADMIN {#named-collection-admin}
 
@@ -1087,13 +1124,13 @@ Revokes privileges from users or roles.
 
 ## Syntax {#syntax}
 
-**Revoking privileges**
+**Revoking privileges from users**
 
 ```sql
-REVOKE [ON CLUSTER cluster_name] privilege[(column_name [,...])] [,...] ON {db.table|db.*|*.*|table|*} FROM {user | role | CURRENT_USER} [,...] | ALL | ALL EXCEPT {user | role | CURRENT_USER} [,...]
+REVOKE [ON CLUSTER cluster_name] privilege[(column_name [,...])] [,...] ON {db.table|db.*|*.*|table|*} FROM {user | CURRENT_USER} [,...] | ALL | ALL EXCEPT {user | CURRENT_USER} [,...]
 ```
 
-**Revoking roles**
+**Revoking roles from users**
 
 ```sql
 REVOKE [ON CLUSTER cluster_name] [ADMIN OPTION FOR] role [,...] FROM {user | role | CURRENT_USER} [,...] | ALL | ALL EXCEPT {user_name | role_name | CURRENT_USER} [,...]
@@ -1126,7 +1163,7 @@ REVOKE SELECT(wage) ON accounts.staff FROM mira;
 [Original article](/reference/settings/session-settings)
 )DOCS_MD",
         .syntax = R"(
-REVOKE [ON CLUSTER cluster_name] privilege[(column_name [,...])] [,...] ON {db.table|db.*|*.*|table|*} FROM {user | role | CURRENT_USER} [,...] | ALL | ALL EXCEPT {user | role | CURRENT_USER} [,...]
+REVOKE [ON CLUSTER cluster_name] privilege[(column_name [,...])] [,...] ON {db.table|db.*|*.*|table|*} FROM {user | CURRENT_USER} [,...] | ALL | ALL EXCEPT {user | CURRENT_USER} [,...]
 REVOKE [ON CLUSTER cluster_name] [ADMIN OPTION FOR] role [,...] FROM {user | role | CURRENT_USER} [,...] | ALL | ALL EXCEPT {user_name | role_name | CURRENT_USER} [,...]
 )",
         .related = {"GRANT", "CHECK GRANT", "SHOW"},

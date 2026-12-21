@@ -65,6 +65,7 @@
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/ObjectStorageQueue/StorageObjectStorageQueue.h>
 #include <Storages/StorageFactory.h>
@@ -105,11 +106,6 @@
 #include <Common/SystemAllocatedMemoryHolder.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <base/sleep.h>
-#include <base/defines.h>
-
-#include <map>
-#include <mutex>
-#include <set>
 
 #include "config.h"
 
@@ -142,7 +138,7 @@
 #include <delta_kernel_ffi.hpp>
 namespace DB
 {
-    void tracingCallback(struct ::Event event);
+    void tracingCallback(struct ffi::Event event);
 }
 #endif
 
@@ -224,8 +220,6 @@ namespace ActionLocks
     extern const StorageActionBlockType ViewRefresh;
     extern const StorageActionBlockType ViewRefreshPause;
     extern const StorageActionBlockType StreamConsume;
-    extern const StorageActionBlockType VirtualPartsUpdate;
-    extern const StorageActionBlockType ReduceBlockingParts;
 }
 
 namespace
@@ -266,6 +260,8 @@ void executeCommandsAndThrowIfError(std::vector<std::function<void()>> commands)
 /// affects every database on the server that the command can target, so it requires `SYSTEM DROP REPLICA` for all of them.
 /// Instead of silently skipping the databases the user has no access to (and possibly doing nothing at all),
 /// check the permissions in advance and tell the user which databases they are missing the privilege for.
+/// The names of databases that `SHOW DATABASES` hides from the user must not be disclosed, and a list without them
+/// would be incomplete, so if the privilege is missing on such a database, the denial asks for the global privilege instead.
 /// When there is nothing to target at all, the server-wide command is still a privileged operation
 /// and must not succeed for a user without any privileges, so the global privilege is required in that case.
 void checkAccessForDropWholeReplica(const ContextPtr & context, const Strings & target_databases, std::string_view query_name)
@@ -279,8 +275,13 @@ void checkAccessForDropWholeReplica(const ContextPtr & context, const Strings & 
 
     std::vector<String> databases_without_access;
     for (const auto & database_name : target_databases)
-        if (!access->isGranted(AccessType::SYSTEM_DROP_REPLICA, database_name))
-            databases_without_access.emplace_back(database_name);
+    {
+        if (access->isGranted(AccessType::SYSTEM_DROP_REPLICA, database_name))
+            continue;
+        if (!access->isGranted(AccessType::SHOW_DATABASES, database_name))
+            context->checkAccess(AccessType::SYSTEM_DROP_REPLICA);
+        databases_without_access.emplace_back(database_name);
+    }
 
     if (!databases_without_access.empty())
         throw Exception(
@@ -317,11 +318,21 @@ AccessType getRequiredAccessType(StorageActionBlockType action_type)
         return AccessType::SYSTEM_VIEWS;
     if (action_type == ActionLocks::StreamConsume)
         return AccessType::SYSTEM_STREAMING_ENGINES;
-    if (action_type == ActionLocks::VirtualPartsUpdate)
-        return AccessType::SYSTEM_VIRTUAL_PARTS_UPDATE;
-    if (action_type == ActionLocks::ReduceBlockingParts)
-        return AccessType::SYSTEM_REDUCE_BLOCKING_PARTS;
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown action type: {}", std::to_string(action_type));
+}
+
+/// The databases whose tables a server-wide command goes over.
+/// Not the remote databases (`MySQL`, `PostgreSQL`, `Remote`): their tables have no background actions, and listing them
+/// connects to the remote server, so an unreachable server would fail the command and its address would be reported
+/// even to a user who cannot see the database. Nor an `Overlay` database: listing it lists its sources, which can be
+/// remote databases, and its sources are visited on their own.
+Databases getDatabasesOwningLocalTables()
+{
+    Databases result;
+    for (const auto & [name, database] : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false, .with_remote_databases = false}))
+        if (database->ownsTables())
+            result.emplace(name, database);
+    return result;
 }
 
 constexpr std::string_view table_is_not_replicated = "Table {} is not replicated";
@@ -348,6 +359,18 @@ void InterpreterSystemQuery::startStopAction(StorageActionBlockType action_type,
         auto table = DatabaseCatalog::instance().tryGetTable(table_id, getContext());
         if (table)
         {
+            /// An `Alias` forwards the action lock to its target, so the action needs the privilege on every table
+            /// the alias resolves through. `isTargetTableGranted` checks each table before looking it up, because
+            /// looking up a table of a remote database connects to its server, and the denial names only the alias,
+            /// because `system.tables` hides its target from a user without access to it.
+            if (const auto * alias = table->as<StorageAlias>();
+                alias && !alias->isTargetTableGranted(getContext(), required_access_type, {}))
+                throw Exception(
+                    ErrorCodes::ACCESS_DENIED,
+                    "Not enough privileges. To execute this query, it's necessary to have the grant {} on every table that {} points to",
+                    toString(required_access_type),
+                    table_id.getNameForLogs());
+
             if (start)
             {
                 manager->remove(table, action_type);
@@ -359,7 +382,7 @@ void InterpreterSystemQuery::startStopAction(StorageActionBlockType action_type,
     }
     else
     {
-        for (auto & elem : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false}))
+        for (const auto & elem : getDatabasesOwningLocalTables())
         {
             startStopActionInDatabase(action_type, start, elem.first, elem.second, getContext(), log);
         }
@@ -382,7 +405,17 @@ void InterpreterSystemQuery::startStopActionInDatabase(StorageActionBlockType ac
 
         if (!access->isGranted(required_access_type, database_name, iterator->name()))
         {
-            LOG_INFO(log, "Access {} denied, skipping {}.{}", toString(required_access_type), database_name, iterator->name());
+            /// The log is sent to the client with `send_logs_level`, so it must not name a table the user cannot see.
+            if (access->isGranted(AccessType::SHOW_TABLES, database_name, iterator->name()))
+                LOG_INFO(log, "Access {} denied, skipping {}.{}", toString(required_access_type), database_name, iterator->name());
+            continue;
+        }
+
+        /// See `startStopAction`: an `Alias` forwards the action lock to its target.
+        if (const auto * alias = table->as<StorageAlias>();
+            alias && !alias->isTargetTableGranted(local_context, required_access_type, {}))
+        {
+            LOG_INFO(log, "Access {} to the target denied, skipping {}.{}", toString(required_access_type), database_name, iterator->name());
             continue;
         }
 
@@ -399,12 +432,13 @@ void InterpreterSystemQuery::startStopActionInDatabase(StorageActionBlockType ac
 
 static void reloadDictionaryFromSystemQuery(ExternalDictionariesLoader & loader, const ASTSystemQuery & query, ContextPtr context)
 {
-    std::string resolved_name = query.database
-        ? loader.resolveDictionaryName(QualifiedTableName{query.getDatabase(), query.getTable()}, context)
-        : loader.resolveDictionaryName(query.getTable(), context);
+    if (query.database)
+    {
+        loader.reloadDictionary({query.getDatabase(), query.getTable()}, context);
+        return;
+    }
 
-    context->onQueryExecutionStarted();
-    loader.loadOrReload(resolved_name);
+    loader.reloadDictionary(query.getTable(), context);
 }
 
 static void unloadDictionaryFromSystemQuery(ExternalDictionariesLoader & loader, const ASTSystemQuery & query, ContextPtr context)
@@ -602,17 +636,8 @@ BlockIO InterpreterSystemQuery::execute()
             system_context->clearIndexUncompressedCache();
             break;
         case Type::CLEAR_VECTOR_SIMILARITY_INDEX_CACHE:
-            if (table_id.empty())
-            {
-                /// Clearing the whole cache evicts the entries of every table, so it requires the privilege on all tables.
-                getContext()->checkAccess(AccessType::SYSTEM_DROP_VECTOR_SIMILARITY_INDEX_CACHE);
-                system_context->clearVectorSimilarityIndexCache();
-            }
-            else
-            {
-                getContext()->checkAccess(AccessType::SYSTEM_DROP_VECTOR_SIMILARITY_INDEX_CACHE, table_id);
-                getContext()->clearVectorSimilarityIndexCache(table_id);
-            }
+            getContext()->checkAccess(AccessType::SYSTEM_DROP_VECTOR_SIMILARITY_INDEX_CACHE);
+            system_context->clearVectorSimilarityIndexCache();
             break;
         case Type::CLEAR_TEXT_INDEX_TOKENS_CACHE:
             getContext()->checkAccess(AccessType::SYSTEM_DROP_TEXT_INDEX_TOKENS_CACHE);
@@ -873,7 +898,6 @@ BlockIO InterpreterSystemQuery::execute()
         case Type::RELOAD_DICTIONARIES:
         {
             getContext()->checkAccess(AccessType::SYSTEM_RELOAD_DICTIONARY);
-            getContext()->onQueryExecutionStarted();
             executeCommandsAndThrowIfError({
                 [&] { system_context->getExternalDictionariesLoader().reloadAllTriedToLoadInOrder(); },
                 [&] { system_context->getEmbeddedDictionaries().reload(); }
@@ -942,23 +966,23 @@ BlockIO InterpreterSystemQuery::execute()
         {
 #if USE_PARQUET && USE_DELTA_KERNEL_RS
             const auto & level_str = query.delta_kernel_tracing_level;
-            ::Level level = {};
+            ffi::Level level = {};
 
             if (level_str == "ERROR")
-                level = ::Level::ERROR;
+                level = ffi::Level::ERROR;
             else if (level_str == "WARN")
-                level = ::Level::WARN;
+                level = ffi::Level::WARN;
             else if (level_str == "INFO")
-                level = ::Level::INFO;
+                level = ffi::Level::INFO;
             else if (level_str == "DEBUG")
-                level = ::Level::DEBUG;
+                level = ffi::Level::DEBUG;
             else if (level_str == "TRACE")
-                level = ::Level::TRACE;
+                level = ffi::Level::TRACE;
             else
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid delta kernel tracing level: {}", level_str);
 
             /// Reload tracing with the new level (can be called multiple times)
-            bool success = ::enable_event_tracing(tracingCallback, level);
+            bool success = ffi::enable_event_tracing(tracingCallback, level);
 
             if (success)
                 LOG_INFO(log, "Delta kernel tracing level reloaded to {}", level_str);
@@ -1012,12 +1036,6 @@ BlockIO InterpreterSystemQuery::execute()
         case Type::START_REPLICATION_QUEUES:
             startStopAction(ActionLocks::ReplicationQueue, true);
             break;
-        case Type::STOP_REPLICATED_DDL_QUERIES:
-            stopReplicatedDDLQueries();
-            break;
-        case Type::START_REPLICATED_DDL_QUERIES:
-            startReplicatedDDLQueries();
-            break;
         case Type::STOP_DISTRIBUTED_SENDS:
             startStopAction(ActionLocks::DistributedSend, false);
             break;
@@ -1060,30 +1078,14 @@ BlockIO InterpreterSystemQuery::execute()
             for (const auto & task : getRefreshTasks())
                 task->stopReplicated("SYSTEM STOP REPLICATED VIEW");
             break;
-        case Type::STOP_VIRTUAL_PARTS_UPDATE:
-            startStopAction(ActionLocks::VirtualPartsUpdate, false);
-            break;
-        case Type::START_VIRTUAL_PARTS_UPDATE:
-            startStopAction(ActionLocks::VirtualPartsUpdate, true);
-            break;
-        case Type::STOP_REDUCE_BLOCKING_PARTS:
-            startStopAction(ActionLocks::ReduceBlockingParts, false);
-            break;
-        case Type::START_REDUCE_BLOCKING_PARTS:
-            startStopAction(ActionLocks::ReduceBlockingParts, true);
-            break;
         case Type::REFRESH_VIEW:
             for (const auto & task : getRefreshTasks())
                 task->run();
             break;
         case Type::WAIT_VIEW:
-        {
-            auto tasks = getRefreshTasks();
-            getContext()->onQueryExecutionStarted();
-            for (const auto & task : tasks)
+            for (const auto & task : getRefreshTasks())
                 task->wait(getContext());
             break;
-        }
         case Type::CANCEL_VIEW:
             for (const auto & task : getRefreshTasks())
                 task->cancel();
@@ -1201,7 +1203,6 @@ BlockIO InterpreterSystemQuery::execute()
 
             /// We wait 2 times here because a background blob cleanup round may already be running
             /// and this query must guarantee that after it returns, all expected blobs have been cleaned up.
-            getContext()->onQueryExecutionStarted();
             object_disk->waitBlobsCleanup();
             object_disk->waitBlobsCleanup();
 
@@ -1216,7 +1217,6 @@ BlockIO InterpreterSystemQuery::execute()
         {
             getContext()->checkAccess(AccessType::SYSTEM_FLUSH_LOGS);
             auto system_logs = getContext()->getSystemLogs();
-            getContext()->onQueryExecutionStarted();
             system_logs.flush(query.tables);
             break;
         }
@@ -1247,7 +1247,6 @@ BlockIO InterpreterSystemQuery::execute()
                 getContext()->getQueryContext()->addQueryAccessInfo(tables.back(), {});
             }
 
-            getContext()->onQueryExecutionStarted();
             queue->flush(tables);
             break;
         }
@@ -1264,7 +1263,6 @@ BlockIO InterpreterSystemQuery::execute()
         case Type::UNFREEZE:
         {
             getContext()->checkAccess(AccessType::SYSTEM_UNFREEZE);
-            getContext()->onQueryExecutionStarted();
             /// The result contains information about deleted parts as a table. It is for compatibility with ALTER TABLE UNFREEZE query.
             result = Unfreezer(getContext()).systemUnfreeze(query.backup_name);
             break;
@@ -1315,7 +1313,6 @@ BlockIO InterpreterSystemQuery::execute()
         case Type::WAIT_FAILPOINT:
         {
             getContext()->checkAccess(AccessType::SYSTEM_FAILPOINT);
-            getContext()->onQueryExecutionStarted();
             if (query.fail_point_action == ASTSystemQuery::FailPointAction::PAUSE)
             {
                 LOG_TRACE(log, "Waiting for failpoint {} to pause", query.fail_point_name);
@@ -1498,7 +1495,6 @@ void InterpreterSystemQuery::restoreReplica()
 
     const auto & settings = getContext()->getSettingsRef();
 
-    getContext()->onQueryExecutionStarted();
     table_replicated_ptr->restoreMetadataInZooKeeper(
         ZooKeeperRetriesInfo{
             settings[Setting::keeper_max_retries],
@@ -1521,7 +1517,6 @@ void InterpreterSystemQuery::restoreDatabaseReplica(ASTSystemQuery & query)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Database {} is not Replicated", database_name);
     }
 
-    getContext()->onQueryExecutionStarted();
     replicated_db->restoreDatabaseInKeeper(getContext());
 
     LOG_TRACE(log, "Replicated database {} was restored.", database_name);
@@ -1529,7 +1524,6 @@ void InterpreterSystemQuery::restoreDatabaseReplica(ASTSystemQuery & query)
 
 StoragePtr InterpreterSystemQuery::doRestartReplica(const StorageID & replica, ContextMutablePtr system_context, bool throw_on_error)
 {
-    auto component_guard = Coordination::setCurrentComponent("InterpreterSystemQuery::doRestartReplica");
     LOG_TRACE(log, "Restarting replica {}", replica);
     auto table_ddl_guard = DatabaseCatalog::instance().getDDLGuard(replica.getDatabaseName(), replica.getTableName(), nullptr);
 
@@ -1540,6 +1534,7 @@ StoragePtr InterpreterSystemQuery::doRestartReplica(const StorageID & replica, C
 
     std::optional<Exception> exception;
     auto [database, table] = DatabaseCatalog::instance().getTableImpl(replica, getContext(), &exception);
+    ASTPtr create_ast;
 
     if (!table)
     {
@@ -1576,30 +1571,11 @@ StoragePtr InterpreterSystemQuery::doRestartReplica(const StorageID & replica, C
         return nullptr;
     }
 
-    /// Analyze the stored definition while the table is still attached and working, so that a failure
-    /// (e.g. a constraint's subquery reads a missing table) aborts the restart instead of losing the table.
-    /// Not under the exclusive lock below: such a subquery may need to lock a table that is being restarted.
-    /// The DDL guard held above keeps the definition from changing until the detach.
-    ASTPtr create_ast = database->getCreateTableQuery(replica_table_id.table_name, getContext());
-
-    /// getCreateTableQuery must return canonical CREATE query representation, there are no need for AST postprocessing
-    auto & create = create_ast->as<ASTCreateQuery &>();
-    create.attach = true;
-    /// The definition comes from metadata stored on this server, not from a user, so it must load the
-    /// same way a short `ATTACH TABLE t` does: storage creators read this flag to skip the validation
-    /// that only a freshly introduced definition needs.
-    create.attach_short_syntax = true;
-
-    auto columns = InterpreterCreateQuery::getColumnsDescription(*create.columns_list, system_context, LoadingStrictnessLevel::ATTACH);
-    auto constraints = InterpreterCreateQuery::getConstraintsDescription(create.columns_list->constraints, columns, system_context);
-    auto data_path = database->getTableDataPath(create);
-
     SCOPE_EXIT({
         if (table)
             table->is_being_restarted = false;
     });
     table->is_being_restarted = true;
-    getContext()->onQueryExecutionStarted();
     table->flushAndShutdown();
 
     /// The definition re-attached below was read back from this server's own metadata, so it must be
@@ -1617,9 +1593,32 @@ StoragePtr InterpreterSystemQuery::doRestartReplica(const StorageID & replica, C
     {
         /// If table was already dropped by anyone, an exception will be thrown
         auto table_lock = table->lockExclusively(getContext()->getCurrentQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
+        create_ast = database->getCreateTableQuery(replica_table_id.table_name, getContext());
+
         database->detachTable(system_context, replica_table_id.table_name);
     }
     table.reset();
+    {
+        QueryStatusPtr query_status = getContext()->getProcessListElementSafe();
+        database->waitDetachedTableNotInUse(replica_table_id.uuid, [&]()
+        {
+            if (query_status)
+                query_status->throwIfKilled();
+        });
+    }
+
+    /// Attach actions
+    /// getCreateTableQuery must return canonical CREATE query representation, there are no need for AST postprocessing
+    auto & create = create_ast->as<ASTCreateQuery &>();
+    create.attach = true;
+    /// The definition comes from metadata stored on this server, not from a user, so it must load the
+    /// same way a short `ATTACH TABLE t` does: storage creators read this flag to skip the validation
+    /// that only a freshly introduced definition needs.
+    create.attach_short_syntax = true;
+
+    auto columns = InterpreterCreateQuery::getColumnsDescription(*create.columns_list->columns, system_context, LoadingStrictnessLevel::ATTACH);
+    auto constraints = InterpreterCreateQuery::getConstraintsDescription(create.columns_list->constraints, columns, system_context);
+    auto data_path = database->getTableDataPath(create);
 
     /// After the table is detached, we must re-create and re-attach it.
     /// If table creation fails (e.g. due to memory allocation failure from fault injection),
@@ -1633,15 +1632,6 @@ StoragePtr InterpreterSystemQuery::doRestartReplica(const StorageID & replica, C
     StoragePtr new_table;
     try
     {
-        {
-            QueryStatusPtr query_status = getContext()->getProcessListElementSafe();
-            database->waitDetachedTableNotInUse(replica_table_id.uuid, [&]()
-            {
-                if (query_status)
-                    query_status->throwIfKilled();
-            });
-        }
-
         size_t non_zk_retries = 0;
         constexpr size_t max_non_zk_retries = 10;
         while (true)
@@ -1750,7 +1740,9 @@ void InterpreterSystemQuery::restartReplicas(ContextMutablePtr system_context)
 
         if (!access_is_granted_globally && !show_tables_is_granted_globally && !access->isGranted(AccessType::SHOW_TABLES, elem.first))
         {
-            LOG_INFO(log, "Access {} denied, skipping {}", "SHOW TABLES", elem.first);
+            /// The log is sent to the client with `send_logs_level`, so it must not name a database the user cannot see.
+            if (access->isGranted(AccessType::SHOW_DATABASES, elem.first))
+                LOG_INFO(log, "Access {} denied, skipping {}", "SHOW TABLES", elem.first);
             continue;
         }
 
@@ -1787,8 +1779,6 @@ void InterpreterSystemQuery::dropReplica(ASTSystemQuery & query)
     auto component_guard = Coordination::setCurrentComponent("InterpreterSystemQuery::dropReplica");
     if (query.replica.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Replica name is empty");
-    if (query.replica.contains('/'))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid replica name, '/' is not allowed: {}", query.replica);
 
     if (!table_id.empty())
     {
@@ -2201,8 +2191,6 @@ void InterpreterSystemQuery::dropDatabaseReplica(ASTSystemQuery & query)
     auto component_guard = Coordination::setCurrentComponent("InterpreterSystemQuery::dropDatabaseReplica");
     const String full_replica_name
         = query.shard.empty() ? query.replica : DatabaseReplicated::getFullReplicaName(query.shard, query.replica);
-    if (full_replica_name.contains('/'))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid replica name, '/' is not allowed: {}", full_replica_name);
     /// query.replica_zk_path keeps the legacy one-slash normalization so DatabaseReplicated::dropReplica
     /// below targets the same live znode a Replicated database stores. Collapse it here only for the
     /// self-protection comparison, so a self-drop spelled with extra trailing slashes still matches.
@@ -2340,12 +2328,12 @@ bool InterpreterSystemQuery::trySyncReplica(StoragePtr table, SyncReplicaMode sy
             break;
     }
 
-    auto log = getLogger("InterpreterSystemQuery");
+
     if (auto * storage_replicated = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Load).get())
     {
+        auto log = getLogger("InterpreterSystemQuery");
         LOG_TRACE(log, "Synchronizing entries in replica's queue with table's log and waiting for current last entry to be processed");
         auto sync_timeout = context_->getSettingsRef()[Setting::receive_timeout].totalMilliseconds();
-        context_->onQueryExecutionStarted();
         if (!storage_replicated->waitForProcessingQueue(sync_timeout, sync_replica_mode, src_replicas))
         {
             LOG_ERROR(log, "SYNC REPLICA {}: Timed out.", table_id_.getNameForLogs());
@@ -2384,102 +2372,6 @@ void InterpreterSystemQuery::syncReplica(ASTSystemQuery & query)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, table_is_not_replicated.data(), table_id.getNameForLogs());
 }
 
-namespace
-{
-
-/// Serializes `SYSTEM STOP/START REPLICATED DDL QUERIES`, so the in-memory flag and the flags in Keeper
-/// always correspond to the last completed command.
-std::mutex replicated_ddl_queries_mutex;
-
-/// Keeper name and path of the flag in Keeper, see `DatabaseReplicatedTask::getStopReplicatedDDLQueriesFlagPath`.
-using StopReplicatedDDLQueriesFlag = std::pair<String, String>;
-
-/// Flags that `SYSTEM STOP REPLICATED DDL QUERIES` has created, with the Keeper sessions that created them.
-/// `START` removes all of them, even if their `Replicated` databases were detached or dropped in the meantime.
-/// If the Keeper is still configured, `START` removes the flag through the current session: the expiration of the
-/// creating session on the client does not prove that Keeper has already removed its ephemeral nodes (e.g. after
-/// a broken connection they remain until the session timeout on the server), and the remaining flag would make
-/// the DDL queries fail after the database is attached again. The session is referenced weakly only for the Keepers
-/// that were removed from the configuration: their names cannot be resolved anymore, no database can be attached
-/// to them, and the flag is removed with the creating session if it is still alive.
-std::map<StopReplicatedDDLQueriesFlag, std::weak_ptr<zkutil::ZooKeeper>> created_stop_flags TSA_GUARDED_BY(replicated_ddl_queries_mutex);
-
-/// Flags for all `Replicated` databases: their initial DDL entries check the flag in their replica path.
-std::set<StopReplicatedDDLQueriesFlag> getStopFlagsOfReplicatedDatabases()
-{
-    std::set<StopReplicatedDDLQueriesFlag> flags;
-    for (const auto & [_, database] : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false, .with_remote_databases = false}))
-        if (const auto * replicated = dynamic_cast<const DatabaseReplicated *>(database.get()))
-            flags.emplace(replicated->getZooKeeperName(), DatabaseReplicatedTask::getStopReplicatedDDLQueriesFlagPath(*replicated));
-    return flags;
-}
-
-}
-
-void InterpreterSystemQuery::stopReplicatedDDLQueries()
-{
-    auto component_guard = Coordination::setCurrentComponent("InterpreterSystemQuery::stopReplicatedDDLQueries");
-    getContext()->checkAccess(AccessType::SYSTEM_REPLICATION_QUEUES);
-
-    std::lock_guard lock(replicated_ddl_queries_mutex);
-
-    /// Reject new DDL queries first, then fence the already queued entries that have passed the in-memory check
-    /// (see `DatabaseReplicatedTask::makeQueryContext`). The flag in Keeper is ephemeral, because the in-memory
-    /// flag does not survive a restart of the server either.
-    DatabaseCatalog::instance().stopReplicatedDDLQueries();
-
-    for (const auto & flag : getStopFlagsOfReplicatedDatabases())
-    {
-        const auto & [zookeeper_name, path] = flag;
-        auto zookeeper = getContext()->getDefaultOrAuxiliaryZooKeeper(zookeeper_name);
-        /// Remember the flag before creating it, so `START` removes it even if this command fails midway.
-        created_stop_flags[flag] = zookeeper;
-        auto code = zookeeper->tryCreate(path, "", zkutil::CreateMode::Ephemeral);
-        /// `ZNONODE` means that the replica was dropped from Keeper, so its DDL entries cannot be committed anyway.
-        if (code != Coordination::Error::ZOK && code != Coordination::Error::ZNODEEXISTS && code != Coordination::Error::ZNONODE)
-            throw zkutil::KeeperException::fromPath(code, path);
-    }
-}
-
-void InterpreterSystemQuery::startReplicatedDDLQueries()
-{
-    auto component_guard = Coordination::setCurrentComponent("InterpreterSystemQuery::startReplicatedDDLQueries");
-    getContext()->checkAccess(AccessType::SYSTEM_REPLICATION_QUEUES);
-
-    std::lock_guard lock(replicated_ddl_queries_mutex);
-
-    auto remove_flag = [](zkutil::ZooKeeper & zookeeper, const String & path)
-    {
-        auto code = zookeeper.tryRemove(path, -1);
-        if (code != Coordination::Error::ZOK && code != Coordination::Error::ZNONODE)
-            throw zkutil::KeeperException::fromPath(code, path);
-    };
-
-    /// The Keepers of the attached `Replicated` databases are configured, so remove their flags with the current sessions.
-    for (const auto & flag : getStopFlagsOfReplicatedDatabases())
-    {
-        const auto & [zookeeper_name, path] = flag;
-        remove_flag(*getContext()->getDefaultOrAuxiliaryZooKeeper(zookeeper_name), path);
-        created_stop_flags.erase(flag);
-    }
-
-    /// The flags of the detached or dropped databases.
-    for (auto it = created_stop_flags.begin(); it != created_stop_flags.end();)
-    {
-        const auto & [zookeeper_name, path] = it->first;
-        bool is_keeper_configured = zookeeper_name == zkutil::DEFAULT_ZOOKEEPER_NAME
-            ? getContext()->hasZooKeeper()
-            : getContext()->hasAuxiliaryZooKeeper(zookeeper_name);
-        if (is_keeper_configured)
-            remove_flag(*getContext()->getDefaultOrAuxiliaryZooKeeper(zookeeper_name), path);
-        else if (auto zookeeper = it->second.lock(); zookeeper && !zookeeper->expired())
-            remove_flag(*zookeeper, path);
-        it = created_stop_flags.erase(it);
-    }
-
-    DatabaseCatalog::instance().startReplicatedDDLQueries();
-}
-
 void InterpreterSystemQuery::waitLoadingParts()
 {
     getContext()->checkAccess(AccessType::SYSTEM_WAIT_LOADING_PARTS, table_id);
@@ -2488,7 +2380,6 @@ void InterpreterSystemQuery::waitLoadingParts()
     if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
     {
         LOG_TRACE(log, "Waiting for loading of parts of table {}", table_id.getFullTableName());
-        getContext()->onQueryExecutionStarted();
         merge_tree->waitForOutdatedPartsToBeLoaded();
         LOG_TRACE(log, "Finished waiting for loading of parts of table {}", table_id.getFullTableName());
     }
@@ -2505,10 +2396,7 @@ void InterpreterSystemQuery::waitQueryRunner()
     StoragePtr table = DatabaseCatalog::instance().getTable(table_id, getContext());
 
     if (auto * query_runner = dynamic_cast<StorageQueryRunner *>(table.get()))
-    {
-        getContext()->onQueryExecutionStarted();
         query_runner->waitForQueriesToFinish(getContext()->getProcessListElement());
-    }
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Command WAIT QUERY RUNNER is supported only for QueryRunner table, but got: {}", table->getName());
@@ -2613,13 +2501,8 @@ void InterpreterSystemQuery::syncMerges()
     StoragePtr table = DatabaseCatalog::instance().getTable(table_id, getContext());
     auto & merge_tree = getMergeTreeWithManualSelector(table, table_id, "SYNC MERGES");
 
-    getContext()->onQueryExecutionStarted();
     DynamicDelay poll_delay;
     poll_delay.setConfiguration(/*min_delay_=*/50, /*max_delay_=*/500, /*factor_up_=*/2.0, /*factor_lower_=*/1.0);
-
-    /// `CancellationChecker` measures `max_execution_time` from an earlier point than `start` below, so it may cancel
-    /// the query first. `throwIfKilled` then throws `TIMEOUT_EXCEEDED` too, not `QUERY_WAS_CANCELLED`.
-    QueryStatusPtr query_status = getContext()->getProcessListElementSafe();
 
     const auto start = std::chrono::steady_clock::now();
     const auto max_execution_time_us = getContext()->getSettingsRef()[Setting::max_execution_time].totalMicroseconds();
@@ -2635,9 +2518,7 @@ void InterpreterSystemQuery::syncMerges()
                 >= max_execution_time_us)
             break;
 
-        if (query_status)
-            query_status->throwIfKilled();
-        else if (CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled())
+        if (CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled())
             throw DB::Exception(DB::ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled");
 
         merge_tree.triggerBackgroundOperations();
@@ -2677,7 +2558,6 @@ void InterpreterSystemQuery::loadOrUnloadPrimaryKeysImpl(bool load)
         if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
         {
             LOG_TRACE(log, "{} primary keys for table {}", load ? "Loading" : "Unloading", table_id.getFullTableName());
-            getContext()->onQueryExecutionStarted();
             load ? merge_tree->loadPrimaryKeys() : merge_tree->unloadPrimaryKeys();
         }
         else
@@ -2691,7 +2571,6 @@ void InterpreterSystemQuery::loadOrUnloadPrimaryKeysImpl(bool load)
         getContext()->checkAccess(load ? AccessType::SYSTEM_LOAD_PRIMARY_KEY : AccessType::SYSTEM_UNLOAD_PRIMARY_KEY);
         LOG_TRACE(log, "{} primary keys for all tables", load ? "Loading" : "Unloading");
 
-        getContext()->onQueryExecutionStarted();
         for (auto & database : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false}))
         {
             for (auto it = database.second->getTablesIterator(getContext()); it->isValid(); it->next())
@@ -2794,7 +2673,6 @@ void InterpreterSystemQuery::syncReplicatedDatabase(ASTSystemQuery & query)
     if (auto * ptr = typeid_cast<DatabaseReplicated *>(database.get()))
     {
         LOG_TRACE(log, "Synchronizing entries in the database replica's (name: {}) queue with the log", database_name);
-        getContext()->onQueryExecutionStarted();
         if (!ptr->waitForReplicaToProcessAllEntries(getContext()->getSettingsRef()[Setting::receive_timeout].totalMilliseconds(), query.sync_replica_mode))
         {
             throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "SYNC DATABASE REPLICA {}: database is readonly or command timed out. " \
@@ -2811,7 +2689,6 @@ void InterpreterSystemQuery::syncTransactionLog()
 {
     getContext()->checkAccess(AccessType::SYSTEM_SYNC_TRANSACTION_LOG);
     getContext()->checkTransactionsAreAllowed(/* explicit_tcl_query */ true);
-    getContext()->onQueryExecutionStarted();
     TransactionManager::instance().sync();
 }
 
@@ -2830,10 +2707,7 @@ void InterpreterSystemQuery::flushDistributed(ASTSystemQuery & query)
     /// otherwise destroy the table while flushClusterNodesAllData is still running.
     auto table = DatabaseCatalog::instance().getTable(table_id, getContext());
     if (auto * storage_distributed = dynamic_cast<StorageDistributed *>(table.get()))
-    {
-        getContext()->onQueryExecutionStarted();
         storage_distributed->flushClusterNodesAllData(getContext(), settings_changes);
-    }
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table {} is not distributed", table_id.getNameForLogs());
 }
@@ -2852,7 +2726,6 @@ void InterpreterSystemQuery::flushObjectStorageQueue(ASTSystemQuery & query)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Table {} is not an S3Queue or AzureQueue table", table_id.getNameForLogs());
 
-    context->onQueryExecutionStarted();
     queue->waitForPathToBeProcessed(query.queue_path, context);
 }
 
@@ -2907,7 +2780,7 @@ std::vector<StoragePtr> InterpreterSystemQuery::getAccessibleStreamingStorages()
     auto ctx = getContext();
     auto access = ctx->getAccess();
     std::vector<StoragePtr> result;
-    for (const auto & elem : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_remote_databases = false}))
+    for (const auto & elem : getDatabasesOwningLocalTables())
     {
         const auto & database_name = elem.first;
         for (auto iterator = elem.second->getTablesIterator(ctx); iterator->isValid(); iterator->next())
@@ -3028,7 +2901,6 @@ void InterpreterSystemQuery::prewarmMarkCache()
     if (!merge_tree)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Command PREWARM MARK CACHE is supported only for MergeTree table, but got: {}", table_ptr->getName());
 
-    getContext()->onQueryExecutionStarted();
     ThreadPool pool(
         CurrentMetrics::MergeTreePartsLoaderThreads,
         CurrentMetrics::MergeTreePartsLoaderThreadsActive,
@@ -3057,7 +2929,6 @@ void InterpreterSystemQuery::prewarmPrimaryIndexCache()
     if (!index_cache)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Primary index cache is not configured or is not enabled for table {}", table_id.getFullTableName());
 
-    getContext()->onQueryExecutionStarted();
     ThreadPool pool(
         CurrentMetrics::MergeTreePartsLoaderThreads,
         CurrentMetrics::MergeTreePartsLoaderThreadsActive,
@@ -3146,13 +3017,8 @@ AccessRightsElements InterpreterSystemQuery::getRequiredAccessForDDLOnCluster() 
             required_access.emplace_back(AccessType::SYSTEM_DROP_UNCOMPRESSED_CACHE);
             break;
         case Type::CLEAR_VECTOR_SIMILARITY_INDEX_CACHE:
-        {
-            if (!query.table)
-                required_access.emplace_back(AccessType::SYSTEM_DROP_VECTOR_SIMILARITY_INDEX_CACHE);
-            else
-                required_access.emplace_back(AccessType::SYSTEM_DROP_VECTOR_SIMILARITY_INDEX_CACHE, query.getDatabase(), query.getTable());
+            required_access.emplace_back(AccessType::SYSTEM_DROP_VECTOR_SIMILARITY_INDEX_CACHE);
             break;
-        }
         case Type::CLEAR_TEXT_INDEX_TOKENS_CACHE:
             required_access.emplace_back(AccessType::SYSTEM_DROP_TEXT_INDEX_TOKENS_CACHE);
             break;
@@ -3403,10 +3269,7 @@ AccessRightsElements InterpreterSystemQuery::getRequiredAccessForDDLOnCluster() 
         }
         case Type::REPLICA_READY:
         case Type::REPLICA_UNREADY:
-        {
-            required_access.emplace_back(AccessType::SYSTEM_REPLICA_READINESS);
-            break;
-        }
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Not implemented");
         case Type::RESTART_REPLICA:
         {
             required_access.emplace_back(AccessType::SYSTEM_RESTART_REPLICA, query.getDatabase(), query.getTable());
@@ -3564,19 +3427,15 @@ AccessRightsElements InterpreterSystemQuery::getRequiredAccessForDDLOnCluster() 
             required_access.emplace_back(AccessType::SYSTEM);
             break;
         }
-        /// The parser cases of the failpoint statements, of SYSTEM SET COVERAGE TEST and of the Amber
-        /// statements never read an ON CLUSTER clause, so those cluster spellings do not parse and reach
-        /// no host. UNKNOWN and END are not statements.
+        /// The parser cases of the failpoint statements and of SYSTEM SET COVERAGE TEST never read an
+        /// ON CLUSTER clause, so those cluster spellings do not parse and reach no host. UNKNOWN and
+        /// END are not statements.
         case Type::ENABLE_FAILPOINT:
         case Type::WAIT_FAILPOINT:
         case Type::NOTIFY_FAILPOINT:
         case Type::DISABLE_FAILPOINT:
         case Type::DISABLE_ALL_FAILPOINTS:
         case Type::SET_COVERAGE_TEST:
-        case Type::DROP_AMBER_NODE:
-        case Type::ALLOCATE_AMBER_VOLUME:
-        case Type::CREATE_AMBER_VOLUME:
-        case Type::DROP_AMBER_VOLUME:
         case Type::UNKNOWN:
         case Type::END: break;
     }

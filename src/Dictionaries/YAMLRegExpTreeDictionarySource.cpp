@@ -43,13 +43,14 @@
 #include <Poco/Util/AbstractConfiguration.h>
 
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/checkStackSize.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/logger_useful.h>
 
 namespace DB
 {
 
-[[clang::no_destroy]] inline const String kYAMLRegExpTreeDictionarySource = "YAMLRegExpTreeDictionarySource";
+inline const String kYAMLRegExpTreeDictionarySource = "YAMLRegExpTreeDictionarySource";
 inline const String kYAMLRegExpTree = "yamlregexptree";
 
 namespace ErrorCodes
@@ -103,6 +104,8 @@ void registerDictionarySourceYAMLRegExpTree(DictionarySourceFactory & factory)
 
     factory.registerSource(kYAMLRegExpTree, create_table_source, SecretArgumentsSpec{}, Documentation{
         .description = R"DOCS_MD(
+import { CloudNotSupportedBadge } from "/snippets/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
+
 # YAMLRegExpTree dictionary source
 
 <CloudNotSupportedBadge/>
@@ -136,7 +139,7 @@ Setting fields:
 
 | Setting | Description |
 |---------|-------------|
-| `PATH`  | The absolute path to the YAML file containing the regular expression tree. When created via DDL, the file must be in the `user_files` directory. |
+| `PATH`  | The absolute path to the YAML file containing the regular expression tree. When created via DDL, the file must be in the `user_files` directory. Since version 26.12, creating it also needs the `READ ON FILE` grant. |
 
 ## YAML file structure {#yaml-file-structure}
 
@@ -330,6 +333,8 @@ static void parseMatchNode(UInt64 parent_id, UInt64 & id, const YAML::Node & nod
 
 void parseMatchList(UInt64 parent_id, UInt64 & id, const YAML::Node & node, ResultColumns & names_to_attributes, const String & key_name, const DictionaryStructure & structure)
 {
+    checkStackSize();
+
     if (!node.IsSequence())
     {
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Configuration must be a yaml list of match rules");

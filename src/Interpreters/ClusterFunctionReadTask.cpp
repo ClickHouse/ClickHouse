@@ -4,6 +4,7 @@
 #include <AggregateFunctions/AggregateFunctionGroupBitmapData.h>
 #include <Core/Settings.h>
 #include <Core/ProtocolDefines.h>
+#include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Common/Exception.h>
 #include <Common/logger_useful.h>
 #include <IO/WriteHelpers.h>
@@ -40,8 +41,6 @@ ClusterFunctionReadTaskResponse::ClusterFunctionReadTaskResponse(ObjectInfoPtr o
         iceberg_info = dynamic_cast<IcebergDataObjectInfo &>(*object).info;
     }
 #endif
-    if (!iceberg_info.has_value())
-        file_size_hint = object->getFileSizeHint();
 
     const bool send_over_whole_archive = !context->getSettingsRef()[Setting::cluster_function_process_archive_on_multiple_nodes];
     path = send_over_whole_archive ? object->getPathOrPathToArchiveIfArchive() : object->getPath();
@@ -72,10 +71,6 @@ ObjectInfoPtr ClusterFunctionReadTaskResponse::getObjectInfo() const
 #else
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Iceberg support is disabled");
 #endif
-    }
-    else if (file_size_hint)
-    {
-        object = std::make_shared<ObjectInfoWithFileSizeHint>(RelativePathWithMetadata{path}, *file_size_hint);
     }
     else
     {
@@ -119,7 +114,7 @@ void ClusterFunctionReadTaskResponse::serialize(WriteBuffer & out, size_t worker
         {
             /// Write format name so we can create appropriate file bucket info during deserialization.
             writeStringBinary(file_bucket_info->getFormatName(), out);
-            file_bucket_info->serialize(out, protocol_version);
+            file_bucket_info->serialize(out);
         }
         else
         {
@@ -177,23 +172,9 @@ void ClusterFunctionReadTaskResponse::serialize(WriteBuffer & out, size_t worker
             protocol_version,
             DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_ARCHIVE_ENTRY_INDEX);
     }
-
-    if (protocol_version >= DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_DATA_LAKE_NUM_ROWS)
-    {
-        writeVarUInt(data_lake_metadata.num_rows.has_value(), out);
-        if (data_lake_metadata.num_rows)
-            writeVarUInt(*data_lake_metadata.num_rows, out);
-    }
-
-    if (protocol_version >= DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_DATA_LAKE_FILE_SIZE)
-    {
-        writeVarUInt(file_size_hint.has_value(), out);
-        if (file_size_hint)
-            writeVarUInt(*file_size_hint, out);
-    }
 }
 
-void ClusterFunctionReadTaskResponse::deserialize(ReadBuffer & in)
+void ClusterFunctionReadTaskResponse::deserialize(ReadBuffer & in, const ContextPtr & context)
 {
     size_t protocol_version = 0;
     readVarUInt(protocol_version, in);
@@ -211,8 +192,8 @@ void ClusterFunctionReadTaskResponse::deserialize(ReadBuffer & in)
     if (protocol_version >= DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_DATA_LAKE_METADATA)
     {
         DeserializedSetsRegistry registry;
-        /// Trusted intra-cluster metadata: decode types without the input complexity limit.
-        auto transform = std::make_shared<ActionsDAG>(ActionsDAG::deserialize(in, registry, Context::getGlobalContextInstance(), 0));
+        auto transform = std::make_shared<ActionsDAG>(
+            ActionsDAG::deserialize(in, registry, context, getBinaryTypeDecodingComplexityLimit(context)));
 
         if (!path.empty() && !transform->getInputs().empty())
         {
@@ -232,7 +213,7 @@ void ClusterFunctionReadTaskResponse::deserialize(ReadBuffer & in)
         if (!format.empty())
         {
             file_bucket_info = FormatFactory::instance().getFileBucketInfo(format);
-            file_bucket_info->deserialize(in, protocol_version);
+            file_bucket_info->deserialize(in);
         }
     }
     if (protocol_version >= DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_ICEBERG_METADATA)
@@ -265,28 +246,6 @@ void ClusterFunctionReadTaskResponse::deserialize(ReadBuffer & in)
             UInt64 value = 0;
             readVarUInt(value, in);
             archive_entry_index = value;
-        }
-    }
-    if (protocol_version >= DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_DATA_LAKE_NUM_ROWS)
-    {
-        bool has_num_rows = false;
-        readVarUInt(has_num_rows, in);
-        if (has_num_rows)
-        {
-            UInt64 value = 0;
-            readVarUInt(value, in);
-            data_lake_metadata.num_rows = value;
-        }
-    }
-    if (protocol_version >= DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_DATA_LAKE_FILE_SIZE)
-    {
-        bool has_file_size_hint = false;
-        readVarUInt(has_file_size_hint, in);
-        if (has_file_size_hint)
-        {
-            UInt64 value = 0;
-            readVarUInt(value, in);
-            file_size_hint = value;
         }
     }
 }
