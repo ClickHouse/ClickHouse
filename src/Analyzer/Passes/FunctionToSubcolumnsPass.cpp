@@ -105,28 +105,6 @@ struct ColumnContext
     bool in_correlated_subquery = false;
 };
 
-/// A column source is either a TableNode (`FROM t`) or a TableFunctionNode (`FROM file(...)`).
-/// Returns nullptr for anything else, and for an unresolved table function, which carries no storage.
-StoragePtr getStorageForColumnSource(const QueryTreeNodePtr & column_source)
-{
-    if (const auto * table_node = column_source->as<TableNode>())
-        return table_node->getStorage();
-    if (const auto * table_function_node = column_source->as<TableFunctionNode>(); table_function_node && table_function_node->isResolved())
-        return table_function_node->getStorage();
-    return nullptr;
-}
-
-/// TableFunctionNode::getStorageSnapshot throws when the function is unresolved, so the
-/// isResolved check is required, not defensive.
-StorageSnapshotPtr getStorageSnapshotForColumnSource(const QueryTreeNodePtr & column_source)
-{
-    if (const auto * table_node = column_source->as<TableNode>())
-        return table_node->getStorageSnapshot();
-    if (const auto * table_function_node = column_source->as<TableFunctionNode>(); table_function_node && table_function_node->isResolved())
-        return table_function_node->getStorageSnapshot();
-    return nullptr;
-}
-
 bool columnSourceHasFinal(const QueryTreeNodePtr & column_source)
 {
     if (const auto * table_node = column_source->as<TableNode>())

@@ -85,10 +85,10 @@ public:
     bool supportsFinal() const override { return true; }
     bool supportsPrewhere() const override { return true; }
     bool supportsSubcolumns() const override { return true; }
-    /// Distributed only serializes the query to shards; it never reads columns locally, so rewriting
-    /// functions to subcolumns brings no benefit and breaks shard-side skip-index analysis (a rewritten
-    /// subcolumn no longer matches an index defined on the original expression). Same as IStorageCluster.
+    /// Rewriting functions to subcolumns can prevent shard-side skip indexes from matching the original expression.
     bool supportsOptimizationToSubcolumns() const override { return false; }
+    /// Shards skip query tree optimizations, so request only the required `QBit` planes on the initiator.
+    bool supportsOptimizationToQBitSubcolumns() const override { return true; }
     bool supportsColumnsWithDynamicStructure() const override { return true; }
     bool supportsQuantizedCodec() const override { return true; }
     StoragePolicyPtr getStoragePolicy() const override;
