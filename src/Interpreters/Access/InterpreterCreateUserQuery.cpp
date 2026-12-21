@@ -22,7 +22,7 @@
 #include <Parsers/Access/ASTCreateUserQuery.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ASTUserNameWithHost.h>
-#include <boost/range/algorithm/copy.hpp>
+#include <algorithm>
 
 
 namespace DB
@@ -512,6 +512,9 @@ BlockIO InterpreterCreateUserQuery::execute()
                 plaintext_password_allowed, getContext()->getServerSettings()[ServerSetting::max_authentication_methods_per_user]);
             new_users.emplace_back(std::move(new_user));
         }
+
+        if (query.grantees)
+            RolesOrUsersSet::throwIfAmbiguousNames(*query.grantees, access_control, names);
 
         std::vector<UUID> ids;
         if (query.or_replace)
