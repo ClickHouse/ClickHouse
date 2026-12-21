@@ -55,5 +55,6 @@ ${CLICKHOUSE_CLIENT} --query "INSERT INTO t_nested_leak VALUES (10, [30], ['!'],
 cache_size t_nested_leak
 
 echo "-- the entry of the detached part must be evicted once its object is gone"
-${CLICKHOUSE_CLIENT} --query "ALTER TABLE t_nested_leak DETACH PART 'all_1_1_0'"
+# Remove the detached part at once instead of after old_parts_lifetime.
+${CLICKHOUSE_CLIENT} --query "ALTER TABLE t_nested_leak DETACH PART 'all_1_1_0' SETTINGS drop_partition_removes_parts_immediately = 1"
 wait_for_cache_size t_nested_leak 1

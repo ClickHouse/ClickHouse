@@ -4,9 +4,7 @@
 #include <Access/ContextAccess.h>
 
 #include <TableFunctions/registerTableFunctions.h>
-#include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
-#include <Analyzer/IdentifierNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
@@ -23,8 +21,6 @@
 #include <Storages/ObjectStorage/Web/Configuration.h>
 #include <Storages/StorageURLCluster.h>
 #include <TableFunctions/TableFunctionFactory.h>
-
-#include <Poco/Net/HTTPRequest.h>
 
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromVector.h>
@@ -62,14 +58,6 @@ namespace
             ErrorCodes::SUPPORT_IS_DISABLED,
             "Wildcard expansion for `url` from HTTP index pages is experimental. "
             "Set `allow_url_wildcard_from_index_pages = 1` to enable it");
-    }
-
-    /// Index pages are read with `GET`. A named collection's method turns them off, as before.
-    bool canExpandIndexPages(const StorageURL::Configuration & configuration)
-    {
-        if (configuration.inline_http_method)
-            return IStorageURLBase::chooseReadMethod(configuration.http_method) == Poco::Net::HTTPRequest::HTTP_GET;
-        return configuration.http_method.empty();
     }
 
     /// The web object storage behind the index pages follows redirects without the per-hop check of `StorageURL`,
@@ -125,29 +113,6 @@ VectorWithMemoryTracking<size_t> TableFunctionURL::skipAnalysisForArguments(cons
 {
     VectorWithMemoryTracking<size_t> result;
     appendNamedArgumentIndexes(query_node_table_function, result, {"headers"});
-
-    /// `http_method` is recognized at any position and with a quoted key, see `StorageURL::evalArgsAndCollectHeaders`.
-    const auto & table_function_arguments_nodes = query_node_table_function->as<TableFunctionNode &>().getArguments().getNodes();
-    for (size_t i = 0; i < table_function_arguments_nodes.size(); ++i)
-    {
-        const auto * function_node = table_function_arguments_nodes[i]->as<FunctionNode>();
-        if (!function_node || function_node->getFunctionName() != "equals" || std::ranges::find(result, i) != result.end())
-            continue;
-
-        const auto & equals_arguments = function_node->getArguments().getNodes();
-        if (equals_arguments.size() != 2)
-            continue;
-
-        String key;
-        if (const auto * identifier_node = equals_arguments[0]->as<IdentifierNode>())
-            key = identifier_node->getIdentifier().getFullName();
-        else if (const auto * constant_node = equals_arguments[0]->as<ConstantNode>();
-                 constant_node && constant_node->getValue().getType() == Field::Types::Which::String)
-            key = constant_node->getValue().safeGet<String>();
-
-        if (key == "http_method" || key == "method")
-            result.push_back(i);
-    }
     return result;
 }
 
@@ -155,35 +120,11 @@ void TableFunctionURL::parseArguments(const ASTPtr & ast, ContextPtr context)
 {
     /// Clone ast function, because we can modify it's arguments like removing headers.
     ITableFunctionFileLike::parseArguments(ast->clone(), context);
-    keepEvaluatedHTTPMethod(ast);
-}
-
-void TableFunctionURL::keepEvaluatedHTTPMethod(const ASTPtr & ast) const
-{
-    if (!configuration.inline_http_method)
-        return;
-
-    for (const auto & arg : ast->as<ASTFunction &>().arguments->children)
-    {
-        auto * equals = arg->as<ASTFunction>();
-        if (!equals || equals->name != "equals" || equals->arguments->children.size() != 2)
-            continue;
-
-        String key;
-        if (const auto * key_identifier = equals->arguments->children[0]->as<ASTIdentifier>())
-            key = key_identifier->name();
-        else if (const auto * key_literal = equals->arguments->children[0]->as<ASTLiteral>();
-                 key_literal && key_literal->value.getType() == Field::Types::Which::String)
-            key = key_literal->value.safeGet<String>();
-
-        if (key == "http_method" || key == "method")
-            equals->arguments->children[1] = make_intrusive<ASTLiteral>(configuration.http_method);
-    }
 }
 
 void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & context)
 {
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context, urlSecretArguments(0)))
     {
         StorageURL::processNamedCollectionResult(configuration, *named_collection);
 
@@ -198,20 +139,24 @@ void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & contex
 
         /// Resolving the stored `url` against `url_base` replaces it, which could send the stored credentials to another host.
         if (StorageURL::resolveURLBase(filename, context->getSettingsRef()[Setting::url_base].value) != filename)
-            checkNamedCollectionOverride(*named_collection, "url", context);
+            checkNamedCollectionOverride(*named_collection, "url", context, urlSecretArguments(0));
     }
     else
     {
-        size_t count = StorageURL::evalArgsAndCollectHeaders(
-            args, configuration.headers, context, /*evaluate_arguments=*/ true, &configuration.http_method);
-        configuration.inline_http_method = !configuration.http_method.empty();
-
-        ASTs key_value_args(args.begin() + count, args.end());
-        args.resize(count);
+        size_t count = StorageURL::evalArgsAndCollectHeaders(args, configuration.headers, context);
+        /// ITableFunctionFileLike cannot parse headers argument, so remove it.
+        ASTPtr headers_ast;
+        if (count != args.size())
+        {
+            chassert(count + 1 == args.size());
+            headers_ast = args.back();
+            args.pop_back();
+        }
 
         ITableFunctionFileLike::parseArgumentsImpl(args, context);
 
-        args.insert(args.end(), key_value_args.begin(), key_value_args.end());
+        if (headers_ast)
+            args.push_back(headers_ast);
     }
 
     /// `url_base` is not persisted in `CREATE TABLE ... AS url(...)`, so a relative URL may resolve to a different
@@ -223,7 +168,7 @@ void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & contex
     filename = StorageURL::resolveURLBase(filename, url_base);
     configuration.url = filename;
 
-    /// Dispatch to another backend based on the URL scheme (file://, s3://, az://, hdfs://, ...).
+    /// Dispatch to another backend based on the URL scheme (file://, s3://, az://, hdfs://, sftp://, ...).
     /// http(s) and unrecognized schemes keep the plain StorageURL behavior below.
     if (const auto target = classifyURLScheme(filename); target != URLSchemeTarget::URL)
     {
@@ -243,12 +188,6 @@ void TableFunctionURL::parseArgumentsImpl(ASTs & args, const ContextPtr & contex
                 ErrorCodes::BAD_ARGUMENTS,
                 "The url table function does not support headers(...) when dispatching to the {} engine (URL '{}')",
                 storageEngineNameForURLScheme(target), filename);
-
-        if (configuration.inline_http_method)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "The url table function does not support http_method when dispatching to the {} engine",
-                storageEngineNameForURLScheme(target));
 
         buildDelegate(target, context);
         return;
@@ -299,7 +238,7 @@ void TableFunctionURL::buildDelegate(URLSchemeTarget target, const ContextPtr & 
         const String source = (target == URLSchemeTarget::File) ? getLocalPathFromFileURL(filename) : filename;
         args_list->children.push_back(make_intrusive<ASTLiteral>(source));
 
-        /// `file`, `s3` and `hdfs` share the (source, format, structure, compression) positional order.
+        /// `file`, `s3`, `hdfs` and `sftp` share the (source, format, structure, compression) positional order.
         const bool need_compression = compression_method != "auto";
         const bool need_structure = structure != "auto" || need_compression;
         const bool need_format = format != "auto" || need_structure;
@@ -316,11 +255,11 @@ void TableFunctionURL::buildDelegate(URLSchemeTarget target, const ContextPtr & 
     delegate_ast->arguments = args_list;
     delegate_ast->children.push_back(args_list);
 
-    delegate = TableFunctionFactory::instance().get(delegate_ast, context);
+    delegate = TableFunctionFactory::instance().get(delegate_ast, context, /* is_replayed_definition = */ false, creates_table);
 
     /// Use the delegate's own access URI for source-access filtering instead of approximating it
     /// from `filename`. This keeps filtered source grants consistent with calling the delegate
-    /// directly: e.g. `azureBlobStorage` filters on `blob_path.path` (not the full `az://...` URL),
+    /// directly: e.g. `azureBlobStorage` filters on the URL of the blob (not the `az://...` URL as typed),
     /// `file` reports an empty URI, while `s3`/`hdfs` report the full URL as before.
     delegate_function_uri = delegate->getFunctionURI();
 
@@ -427,13 +366,12 @@ StoragePtr TableFunctionURL::getStorage(
     const auto is_secondary_query = context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY;
     const auto parallel_replicas_cluster_name = settings[Setting::cluster_for_parallel_replicas].toString();
 
-    if ((!is_insert_query || columns.empty()) && urlPathHasListableGlobs(source)
-        && IStorageURLBase::chooseReadMethod(configuration.storageHTTPMethod()) == Poco::Net::HTTPRequest::HTTP_POST)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "http_method='POST' cannot be used with `*`/`**` wildcards expanded from HTTP index pages");
-
-    const bool use_web_wildcard = !is_insert_query && canExpandIndexPages(configuration) && urlPathHasListableGlobs(source);
+    /// Listable `*` / `**` path wildcards are expanded by listing HTTP index pages through
+    /// `StorageObjectStorage` (the branch below). `StorageURLCluster` still uses
+    /// `DisclosedGlobIterator` / `parseRemoteDescription` and cannot list index pages, so it must not
+    /// take over such queries via the parallel-replicas path — that would silently fall back to the
+    /// old literal/template expansion and read different (or no) files than the non-cluster path.
+    const bool use_web_wildcard = !is_insert_query && configuration.http_method.empty() && urlPathHasListableGlobs(source);
 
     const bool can_use_parallel_replicas = context->canReplaceClusterEngineWithClusterVariant()
         && !is_secondary_query
@@ -499,7 +437,7 @@ StoragePtr TableFunctionURL::getStorage(
         context,
         compression_method_,
         configuration.headers,
-        configuration.storageHTTPMethod(),
+        configuration.http_method,
         nullptr,
         /*distributed_processing=*/ false,
         globCaller(),
@@ -517,13 +455,7 @@ ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context,
         ColumnsDescription columns;
         String sample_path = filename;
 
-        if (urlPathHasListableGlobs(filename)
-            && IStorageURLBase::chooseReadMethod(configuration.storageHTTPMethod()) == Poco::Net::HTTPRequest::HTTP_POST)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "http_method='POST' cannot be used with `*`/`**` wildcards expanded from HTTP index pages");
-
-        if (canExpandIndexPages(configuration) && urlPathHasListableGlobs(filename))
+        if (configuration.http_method.empty() && urlPathHasListableGlobs(filename))
         {
             checkExperimentalURLWildcardFromIndexPages(context);
             checkWholeSourceAccessForURLWildcard(context);
@@ -552,7 +484,6 @@ ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context,
                 filename,
                 chooseCompressionMethod(parseURI(filename).getPath(), compression_method),
                 configuration.headers,
-                configuration.storageHTTPMethod(),
                 std::nullopt,
                 context,
                 globCaller(),
@@ -564,7 +495,6 @@ ColumnsDescription TableFunctionURL::getActualTableStructure(ContextPtr context,
                 filename,
                 chooseCompressionMethod(parseURI(filename).getPath(), compression_method),
                 configuration.headers,
-                configuration.storageHTTPMethod(),
                 std::nullopt,
                 context,
                 globCaller(),
@@ -610,18 +540,17 @@ void registerTableFunctionURL(TableFunctionFactory & factory)
 ## Syntax {#syntax}
 
 ```sql
-url(URL [,format] [,structure] [,headers] [,http_method='POST'])
+url(URL [,format] [,structure] [,headers])
 ```
 
 ## Parameters {#parameters}
 
 | Parameter   | Description                                                                                                                                            |
 |-------------|--------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `URL`       | A single-quoted URL whose scheme selects the backend. An `http`/`https` (or unrecognized) URL is a server address accepting `GET` or `POST` requests (for `SELECT` or `INSERT` queries correspondingly; the method can be overridden with the `http_method` argument); a recognized non-HTTP scheme (`file://`, `s3://`, `az://`, `hdfs://`, …) is delegated to the matching table function — see [Dispatching by URL scheme](#scheme-dispatch). Type: [String](/reference/data-types/string). |
+| `URL`       | A single-quoted URL whose scheme selects the backend. An `http`/`https` (or unrecognized) URL is a server address accepting `GET` or `POST` requests (for `SELECT` or `INSERT` queries correspondingly; the method can be overridden with the `http_method` argument); a recognized non-HTTP scheme (`file://`, `s3://`, `az://`, `hdfs://`, `sftp://`, …) is delegated to the matching table function — see [Dispatching by URL scheme](#scheme-dispatch). Type: [String](/reference/data-types/string). |
 | `format`    | [Format](/reference/formats/index) of the data. Type: [String](/reference/data-types/string).                                                  |
 | `structure` | Table structure in `'UserID UInt64, Name String'` format. Determines column names and types. Type: [String](/reference/data-types/string).     |
 | `headers`   | Headers in `'headers('key1'='value1', 'key2'='value2')'` format. You can set headers for HTTP call.                                                  |
-| `http_method` | Key-value argument overriding the HTTP method: `http_method='POST'` makes `SELECT` use `POST` instead of the default `GET`; for `INSERT`, `PUT` can be specified instead of `POST`. `PUT` applies to writes only. The `http_method`/`method` key of a [named collection](/reference/operations/named-collections), stored or passed with the call, applies to writes only, as before. |
 
 ## Returned value {#returned-value}
 
@@ -633,12 +562,6 @@ Getting the first 3 lines of a table that contains columns of `String` and [UInt
 
 ```sql
 SELECT * FROM url('http://127.0.0.1:12345/', CSV, 'column1 String, column2 UInt32', headers('Accept'='text/csv; charset=utf-8')) LIMIT 3;
-```
-
-Reading from an HTTP server that accepts only `POST` requests:
-
-```sql
-SELECT * FROM url('http://127.0.0.1:12345/', CSV, 'column1 String, column2 UInt32', http_method='POST') LIMIT 3;
 ```
 
 Inserting data from a `URL` into a table:
@@ -660,6 +583,7 @@ The `url` function acts as a unified wrapper on top of the other file- and objec
 | `s3`, `gs`, `gcs`, `oss`                            | the [`s3`](/reference/functions/table-functions/s3) function                                 |
 | `az`, `azure`, `abfss`, `abfs`                      | the [`azureBlobStorage`](/reference/functions/table-functions/azureBlobStorage) function     |
 | `hdfs`                                              | the [`hdfs`](/reference/functions/table-functions/hdfs) function                             |
+| `sftp`                                              | the [`sftp`](/reference/functions/table-functions/sftp) function                             |
 
 Only the S3 schemes that the S3 URI mapper resolves to a concrete endpoint without extra configuration (`s3`, plus `gs`/`gcs`/`oss`) are dispatched. Other S3-compatible vendor schemes (`cos`, `obs`, `eos`, …) are region-specific and have no default endpoint mapping, so a `cos://…` URL is treated as an unrecognized scheme and reported as an error; use the [`s3`](/reference/functions/table-functions/s3) function directly (with `url_scheme_mappers` configured) for those backends.
 
@@ -727,8 +651,6 @@ Notes:
 - An empty listing is allowed; HTTP errors (e.g. 404) for index pages raise exceptions.
 - The maximum index page size is limited by [max_http_index_page_size](/reference/settings/server-settings/settings/max#max_http_index_page_size).
 - The maximum number of directories read during recursive expansion is limited by [url_wildcard_max_directories_to_read](/reference/settings/session-settings/url#url_wildcard_max_directories_to_read).
-- Index pages are always fetched with `GET`, so `http_method='POST'` cannot be combined with them. `http_method='PUT'` applies to writes only, so a `SELECT` expands as usual.
-- `ENGINE = URL` chooses the wildcard or the plain URL backend once, when the table is defined, and therefore rejects any explicit `http_method` together with wildcards.
 
 Example:
 
@@ -793,6 +715,6 @@ SELECT * FROM url('tests/queries/0_stateless/data_csv/data.csv', CSV) LIMIT 3;
 ## Related {#related}
 
 - [Virtual columns](/reference/engines/table-engines/index#table_engines-virtual_columns)
-)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, urlSecretArguments(0));
+)DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, urlSecretArguments(0), {.named_collection_argument = 0});
 }
 }
