@@ -11276,9 +11276,18 @@ void MergeTreeData::checkAlterPartitionIsPossible(
     }
 }
 
+/// A replica replaying a `Replicated` database query follows the initiator's decision.
+static bool isDropSizeCheckedByInitiator(const ContextPtr & query_context)
+{
+    return isSecondaryDDLReplay(query_context) && !query_context->isRecoveryFromStoredMetadata();
+}
+
 void MergeTreeData::checkPartitionCanBeDropped(const ASTPtr & partition, ContextPtr local_context)
 {
     if (!supportsReplication() && isStaticStorage())
+        return;
+
+    if (isDropSizeCheckedByInitiator(local_context))
         return;
 
     DataPartsVector parts_to_remove;
@@ -11311,6 +11320,9 @@ void MergeTreeData::checkPartitionCanBeDropped(const ASTPtr & partition, Context
 void MergeTreeData::checkPartCanBeDropped(const String & part_name, ContextPtr local_context)
 {
     if (!supportsReplication() && isStaticStorage())
+        return;
+
+    if (isDropSizeCheckedByInitiator(local_context))
         return;
 
     auto part = getPartIfExists(part_name, {MergeTreeDataPartState::Active});
@@ -16050,8 +16062,7 @@ void MergeTreeData::checkTableSizeBelowDropLimit(ContextPtr query_context) const
     if (!supportsReplication() && isStaticStorage())
         return;
 
-    /// A replica replaying a `Replicated` database query follows the initiator, which checked the size.
-    if (isSecondaryDDLReplay(query_context) && !query_context->isRecoveryFromStoredMetadata())
+    if (isDropSizeCheckedByInitiator(query_context))
         return;
 
     auto table_id = getStorageID();
