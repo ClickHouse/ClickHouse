@@ -5,6 +5,8 @@
 
 #include <boost/noncopyable.hpp>
 
+#include <optional>
+
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -62,7 +64,9 @@ public:
     /// creation order on destruction, so an auxiliary created after its backing table is dropped
     /// first. Fail-close: returns false and queues nothing if the create fails, and creates nothing
     /// unless the caller may run `drop_sql`, which must be a DROP of a view, a dictionary or a row
-    /// policy: an object the teardown could not drop would outlive the fixture.
+    /// policy: an object the teardown could not drop would outlive the fixture. A view or a dictionary
+    /// is created only while its name is free (no table and no temporary table of the caller's session
+    /// has it), and its teardown names its database, so it cannot drop a temporary table instead.
     bool createAuxiliary(const std::string & create_sql, const std::string & drop_sql);
 
     /// Disarm all drops so the created tables survive for reproduction after a mismatch.
@@ -87,8 +91,9 @@ private:
     /// the caller is not allowed to drop.
     [[nodiscard]] bool canCreateTables(const std::string & sql) const;
 
-    /// Whether the caller is allowed to run `drop_sql`, the teardown of an auxiliary object.
-    [[nodiscard]] bool canRunTeardown(const std::string & drop_sql) const;
+    /// The teardown of an auxiliary object to queue for `drop_sql`: the same statement, with the database
+    /// of a view or a dictionary named. Empty if the caller may not run it or the name of the object is taken.
+    [[nodiscard]] std::optional<std::string> prepareTeardown(const std::string & drop_sql) const;
 };
 
 /// Whether `table_name` is a name a live fixture of this server holds (see `OracleFixture::allocName`).

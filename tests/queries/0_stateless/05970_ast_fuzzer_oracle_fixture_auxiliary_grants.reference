@@ -2,3 +2,7 @@ row-policy probe ran: 1
 row policies left	0
 dictionaries left	0
 fixture objects left	0
+view and dictGet probes ran: 1
+temporary tables changed: 0
+views and dictionaries left	0
+dictionaries left	0

@@ -14,6 +14,7 @@
 #include <Parsers/ParserQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Common/Hex.h>
+#include <Common/quoteString.h>
 #include <Common/SipHash.h>
 
 #include <mutex>
@@ -285,7 +286,7 @@ std::vector<std::string> OracleFixture::armDropsForCreate(const std::string & sq
     return armed_now;
 }
 
-bool OracleFixture::canRunTeardown(const std::string & drop_sql) const
+std::optional<std::string> OracleFixture::prepareTeardown(const std::string & drop_sql) const
 {
     try
     {
@@ -301,9 +302,20 @@ bool OracleFixture::canRunTeardown(const std::string & drop_sql) const
         {
             /// The access `InterpreterDropQuery` checks: a materialized view is a view.
             if (drop->kind != ASTDropQuery::Kind::Drop || !drop->table || !(drop->is_view || drop->is_dictionary))
-                return false;
+                return std::nullopt;
             const String database = drop->getDatabase().empty() ? current_database : drop->getDatabase();
-            return access->isGranted(drop->is_dictionary ? AccessType::DROP_DICTIONARY : AccessType::DROP_VIEW, database, drop->getTable());
+            const String name = drop->getTable();
+            if (!access->isGranted(drop->is_dictionary ? AccessType::DROP_DICTIONARY : AccessType::DROP_VIEW, database, name))
+                return std::nullopt;
+            /// The name must not resolve yet, neither to a table of the database nor to a temporary table of the caller's
+            /// session: an unqualified DROP of the object would drop that temporary table and leave the object behind.
+            const StorageID resolved = base_context->tryResolveStorageID(StorageID{drop->getDatabase(), name});
+            if (!resolved || resolved.database_name == DatabaseCatalog::TEMPORARY_DATABASE
+                || DatabaseCatalog::instance().isTableExist(resolved, base_context)
+                || DatabaseCatalog::instance().isDictionaryExist(StorageID{database, name}))
+                return std::nullopt;
+            return String(drop->is_dictionary ? "DROP DICTIONARY IF EXISTS " : "DROP VIEW IF EXISTS ") + backQuoteIfNeed(database) + "."
+                + backQuoteIfNeed(name);
         }
 
         if (const auto * drop = ast->as<ASTDropAccessEntityQuery>();
@@ -314,25 +326,29 @@ bool OracleFixture::canRunTeardown(const std::string & drop_sql) const
             {
                 const String database = name.database.empty() ? current_database : name.database;
                 if (!access->isGranted(AccessType::DROP_ROW_POLICY, database, name.table_name))
-                    return false;
+                    return std::nullopt;
             }
-            return !drop->row_policy_names->full_names.empty();
+            if (drop->row_policy_names->full_names.empty())
+                return std::nullopt;
+            return drop_sql;
         }
+        return std::nullopt;
     }
     catch (...)
     {
         /// Ok: fail-close: an unverifiable teardown means the object is not created.
+        return std::nullopt;
     }
-    return false;
 }
 
 bool OracleFixture::createAuxiliary(const std::string & create_sql, const std::string & drop_sql)
 {
-    if (!canRunTeardown(drop_sql))
+    auto teardown_sql = prepareTeardown(drop_sql);
+    if (!teardown_sql)
         return false;
     if (!OracleExec::executeStatement(create_sql, base_context))
         return false;
-    teardown.push_back(drop_sql);
+    teardown.push_back(std::move(*teardown_sql));
     return true;
 }
 

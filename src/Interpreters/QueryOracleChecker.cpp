@@ -5019,21 +5019,25 @@ bool QueryOracleChecker::checkDynamicSubcolumn(const ASTSelectQuery &, const Con
     ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
     LOG_TRACE(logger, "composite subcolumn oracle: {}", tbl);
 
-    /// Sum of per-row disagreements across every subcolumn == extraction-function identity; must be 0.
-    auto viol_opt = OracleExec::executeRows(
-        "SELECT countIf(tup.a != tupleElement(tup, 'a')) + countIf(tup.b != tupleElement(tup, 'b')) "
-        "+ countIf(arr.size0 != length(arr)) + countIf(mapKeys(m) != m.keys) "
-        "+ countIf(mapValues(m) != m.values) + countIf(n.null != isNull(n)) FROM " + tbl,
-        fixture.context(), ResultShape::SortedBag);
-    if (!viol_opt)
+    /// The subcolumns read as subcolumns, against the extraction functions over the whole columns, in
+    /// separate queries. With `optimize_functions_to_subcolumns` (on by default) `FunctionToSubcolumnsPass`
+    /// rewrites the functions into the same subcolumn reads, so that side runs with it off.
+    const String subcolumns_sql = "SELECT id, tup.a, tup.b, arr.size0, m.keys, m.values, n.null FROM " + tbl;
+    const String functions_sql
+        = "SELECT id, tupleElement(tup, 'a'), tupleElement(tup, 'b'), length(arr), mapKeys(m), mapValues(m), isNull(n) FROM " + tbl;
+    auto subcolumns_opt = OracleExec::executeRows(subcolumns_sql, fixture.context(), ResultShape::SortedBag);
+    auto functions_opt = OracleExec::executeRows(
+        functions_sql, fixture.context(), ResultShape::SortedBag, {{"optimize_functions_to_subcolumns", Field(false)}});
+    if (!subcolumns_opt || !functions_opt)
         return false;
 
-    if (viol_opt->size() != 1 || (*viol_opt)[0] != "0")
+    if (!OracleCompare::equal(*subcolumns_opt, *functions_opt))
         raiseOracleMismatch(
             fmt::format(
                 "composite subcolumn oracle mismatch!\n"
-                "{} rows on {} disagree between a subcolumn read and its extraction function",
-                viol_opt->empty() ? "?" : (*viol_opt)[0], tbl),
+                "subcolumn reads on {} disagree with the extraction functions over the whole columns\n"
+                "Subcolumns: {}\nFunctions (optimize_functions_to_subcolumns = 0): {}\n{}",
+                tbl, subcolumns_sql, functions_sql, OracleCompare::diffSummary(*subcolumns_opt, *functions_opt)),
             context, &fixture);
 
     LOG_TRACE(logger, "composite subcolumn oracle passed");

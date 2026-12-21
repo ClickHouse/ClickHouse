@@ -7,7 +7,8 @@
 #
 # A fixture creates an auxiliary object (a row policy, a dictionary, a materialized view) only if the
 # caller may also drop it: a caller that may create these objects but not drop them must not be left
-# with one after a probe.
+# with one after a probe. Nor may a temporary table of the session with the name of an auxiliary
+# object make the teardown drop that temporary table and leave the object behind.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -55,4 +56,50 @@ $CLICKHOUSE_CLIENT --query "
     SELECT 'fixture objects left', count() FROM system.tables
     WHERE database = currentDatabase() AND name LIKE '\\\\_\\\\_oracle\\\\_%';
     DROP USER $user;
+"
+
+# A session whose temporary tables have the names of the materialized view of the view probe and of the
+# dictionary of the dictGet probe. The names of the fixture objects are derived from the id of the query
+# (see `OracleFixture::allocName`), and the client gives each query of a session the same id.
+query_id="${CLICKHOUSE_DATABASE}_05970"
+tag=$($CLICKHOUSE_CLIENT --query "SELECT leftPad(lower(hex(sipHash64('$query_id'))), 16, '0')")
+mv="__oracle_mv_viewttl_${tag}_0_base"
+dict="__oracle_dict_dict_${tag}_0_src"
+
+# The number of times the view probe and the dictGet probe created their first table, right before the
+# view or the dictionary.
+shadowed_probes()
+{
+    $CLICKHOUSE_CLIENT --query "
+        SYSTEM FLUSH LOGS query_log;
+        SELECT countIf(startsWith(query, 'CREATE TABLE __oracle_fx_viewttl_${tag}_0_base ')) > 0
+            AND countIf(startsWith(query, 'CREATE TABLE __oracle_fx_dict_${tag}_0_src ')) > 0
+        FROM system.query_log
+        WHERE event_date >= yesterday() AND type = 'QueryFinish' AND is_internal AND current_database = currentDatabase()"
+}
+
+temporary_changed=0
+for _ in $(seq 1 10)
+do
+    output=$($CLICKHOUSE_CLIENT --query_id "$query_id" --ignore-error --query "
+        CREATE TEMPORARY TABLE $mv (saved UInt8) ENGINE = Memory;
+        CREATE TEMPORARY TABLE $dict (saved UInt8) ENGINE = Memory;
+        INSERT INTO $mv VALUES (1);
+        INSERT INTO $dict VALUES (1);
+        SET send_logs_level = 'none';
+        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1;
+        $rounds
+        SET ast_fuzzer_runs = 0, ast_fuzzer_oracle = 0;
+        SELECT 'temporary tables changed', (SELECT count() FROM $mv) != 1 OR (SELECT count() FROM $dict) != 1;
+    " 2>/dev/null)
+    grep -q $'temporary tables changed\t0' <<< "$output" || temporary_changed=1
+    [[ $(shadowed_probes) -eq 1 ]] && break
+done
+
+echo "view and dictGet probes ran: $(shadowed_probes)"
+echo "temporary tables changed: $temporary_changed"
+$CLICKHOUSE_CLIENT --query "
+    SELECT 'views and dictionaries left', count() FROM system.tables
+    WHERE database = currentDatabase() AND engine IN ('MaterializedView', 'View', 'Dictionary');
+    SELECT 'dictionaries left', count() FROM system.dictionaries WHERE database = currentDatabase();
 "
