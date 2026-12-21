@@ -8,6 +8,7 @@ DROP TABLE IF EXISTS foo;
 DROP TABLE IF EXISTS Foo;
 DROP TABLE IF EXISTS lowt;
 DROP TABLE IF EXISTS t2;
+DROP TABLE IF EXISTS dyn;
 
 CREATE TABLE t_lim (Id UInt64) ENGINE = MergeTree ORDER BY Id;
 INSERT INTO t_lim VALUES (1), (2);
@@ -106,6 +107,19 @@ SELECT countIf(name = 'A'), countIf(name = 'a') FROM lowt;
 SELECT countIf(name = 'A'), countIf(name = 'a') FROM remote('127.0.0.2', currentDatabase(), 'lowt'); -- { serverError MULTIPLE_EXPRESSIONS_FOR_ALIAS }
 SELECT * FROM remote('127.0.0.2', currentDatabase(), 't2'); -- { serverError AMBIGUOUS_IDENTIFIER }
 
+SELECT '-- a Dynamic typed subcolumn is case-sensitive, so it is unreachable through a shard (accepted limitation)';
+-- The written type name is kept for a query resolved locally, but the shard reads the lower-cased text.
+CREATE TABLE dyn (id UInt32, d Dynamic) ENGINE = MergeTree ORDER BY id;
+INSERT INTO dyn VALUES (1, 5::UInt64), (2, 7::UInt64);
+SELECT sum(d.UInt64) FROM dyn;
+SELECT sum(d.UInt64) FROM remote('127.0.0.2', currentDatabase(), 'dyn'); -- { serverError UNKNOWN_IDENTIFIER }
+
+SELECT '-- an unaliased function column with ORDER BY ... WITH FILL is unreachable through a shard (accepted limitation)';
+-- The shard lower-cases the function-derived result name, but the WITH FILL step still looks it up as written.
+SELECT * FROM cluster('test_cluster_two_shards', view(SELECT toDate(1), number AS x FROM numbers(2) ORDER BY x ASC WITH FILL FROM 0 TO 3 STEP 1)); -- { serverError THERE_IS_NO_COLUMN }
+-- A lower-case alias on the column is the workaround: its name does not change when lower-cased.
+SELECT * FROM cluster('test_cluster_two_shards', view(SELECT toDate(1) AS d0, number AS x FROM numbers(2) ORDER BY x ASC WITH FILL FROM 0 TO 3 STEP 1)) ORDER BY x, d0;
+
 DROP TABLE t_lim;
 DROP TABLE t_map;
 DROP TABLE t_both;
@@ -115,4 +129,5 @@ DROP TABLE r1_t;
 DROP TABLE t_dot;
 DROP TABLE lowt;
 DROP TABLE t2;
+DROP TABLE dyn;
 DROP TABLE foo;

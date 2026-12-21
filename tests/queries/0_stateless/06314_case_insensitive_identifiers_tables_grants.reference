@@ -35,6 +35,8 @@ ACCESS_DENIED
 UNKNOWN_DATABASE
 -- database-level ambiguity: two databases differ only in case and both hold the table
 AMBIGUOUS_IDENTIFIER
+-- with a sibling database that differs only in case, the shard read is ambiguous (accepted limitation)
+AMBIGUOUS_IDENTIFIER
 -- the shard query text carries the real table name, not the lower-cased one
 1	0
 -- real column name in query_log.columns
