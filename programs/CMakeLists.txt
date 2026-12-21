@@ -21,13 +21,8 @@ option (ENABLE_CLICKHOUSE_GIT_IMPORT "A tool to analyze Git repositories" ${ENAB
 
 # Three tools that are POSIX system administration and nothing else: `su` sets the user and group
 # ids and reads `/etc/passwd`, `docker-init` does the same plus `/etc/group`, and `install` creates
-# hard links and changes ownership. None has a Windows counterpart worth writing - the port there
-# covers `clickhouse-client` and `clickhouse-local`, which are not installed by `clickhouse install`.
-#
-# The server is *not* in this list: `clickhouse-local` links `clickhouse-server-lib`, so it has to
-# build regardless. The `server` mode itself cannot run on Windows (its startup goes through
-# `BaseDaemon`, which needs POSIX signals and `fork`), so `main.cpp` rejects it with a clear
-# message and the `clickhouse-server` alias is not installed there.
+# hard links and changes ownership. None has a Windows counterpart worth writing: the programs of
+# the port there are not installed by `clickhouse install`.
 option (ENABLE_CLICKHOUSE_INSTALL "Install ClickHouse without .deb/.rpm/.tgz packages" ${ENABLE_CLICKHOUSE_ALL})
 option (ENABLE_CLICKHOUSE_SU "A tool similar to 'su'" ${ENABLE_CLICKHOUSE_ALL})
 option (ENABLE_CLICKHOUSE_DOCKER_INIT "Entrypoint for the official Docker image" ${ENABLE_CLICKHOUSE_ALL})
@@ -263,13 +258,7 @@ clickhouse_program_link(clickhouse-local local chl ch)
 clickhouse_program_link(clickhouse-obfuscator obfuscator)
 clickhouse_program_link(clickhouse-oom-canary oom-canary)
 clickhouse_program_link(clickhouse-packed-io packed-io)
-if (OS_WINDOWS)
-    # The server does not run on Windows (see the comment at the top of this file), so only link
-    # `clickhouse-server-lib` (`clickhouse-local` needs it) without creating the alias.
-    clickhouse_target_link_split_lib(clickhouse server)
-else ()
-    clickhouse_program_link(clickhouse-server server)
-endif ()
+clickhouse_program_link(clickhouse-server server)
 clickhouse_program_link(clickhouse-static-files-disk-uploader static-files-disk-uploader)
 if (ENABLE_CLICKHOUSE_SU)
     clickhouse_program_link(clickhouse-su su)
@@ -287,8 +276,8 @@ if (TARGET ch_contrib::rapidjson AND TARGET ch_contrib::nuraft)
 endif ()
 
 if (ENABLE_CLICKHOUSE_KEEPER)
-    # `Keeper` uses `BaseDaemon` and cannot run on Windows. Keep building its libraries when needed,
-    # but do not create the multi-call `clickhouse-keeper` alias there.
+    # `Keeper` is not ported to Windows (see `ENABLE_NURAFT` in `cmake/target.cmake`), and `main.cpp`
+    # does not register it there, so do not create the multi-call `clickhouse-keeper` alias either.
     if (NOT BUILD_STANDALONE_KEEPER AND NOT OS_WINDOWS)
         add_custom_command (TARGET clickhouse POST_BUILD COMMAND ${CMAKE_COMMAND} -E create_symlink clickhouse clickhouse-keeper)
     endif()
