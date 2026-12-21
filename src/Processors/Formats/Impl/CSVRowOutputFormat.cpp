@@ -54,6 +54,47 @@ void CSVRowOutputFormat::writePrefix()
 }
 
 
+void CSVRowOutputFormat::consume(Chunk chunk)
+{
+    const size_t num_rows = chunk.getNumRows();
+    const auto & columns = chunk.getColumns();
+    updateSerializationsIfNeeded(columns);
+
+    chunk_columns.resize(num_columns);
+    bool has_number_columns = false;
+    for (size_t i = 0; i < num_columns; ++i)
+    {
+        chunk_columns[i] = getTextOutputColumn(*columns[i], *serializations[i], *types[i]);
+        has_number_columns |= chunk_columns[i].number_type != TypeIndex::Nothing;
+    }
+
+    if (has_number_columns)
+        writeRows<true>(num_rows);
+    else
+        writeRows<false>(num_rows);
+}
+
+template <bool with_number_columns>
+void CSVRowOutputFormat::writeRows(size_t num_rows)
+{
+    const TextOutputColumn * const begin = chunk_columns.data();
+    const TextOutputColumn * const end = begin + chunk_columns.size();
+    for (size_t row = 0; row < num_rows; ++row)
+    {
+        for (const TextOutputColumn * it = begin; it != end; ++it)
+        {
+            if (it != begin)
+                writeFieldDelimiter();
+
+            if (!with_number_columns || !writeNumberText(*it, row, out, format_settings))
+                writeField(*it->column, *it->serialization, row);
+        }
+
+        writeRowEndDelimiter();
+        first_row = false;
+    }
+}
+
 /// The body of `IRowOutputFormat::write`: in a final class the calls below are direct, without a virtual call per value.
 void CSVRowOutputFormat::write(const Columns & columns, size_t row_num)
 {

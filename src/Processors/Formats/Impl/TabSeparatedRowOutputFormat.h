@@ -3,6 +3,7 @@
 #include <span>
 #include <Formats/FormatSettings.h>
 #include <Processors/Formats/IRowOutputFormat.h>
+#include <Processors/Formats/Impl/TextOutputColumn.h>
 #include <IO/WriteBufferFromString.h>
 
 
@@ -32,6 +33,10 @@ public:
     bool supportsSpecialSerializationKinds() const override { return format_settings.allow_special_serialization_kinds; }
 
 protected:
+    void consume(Chunk chunk) override;
+    template <bool with_number_columns>
+    void writeRows(size_t num_rows);
+
     void write(const Columns & columns, size_t row_num) override;
     void writeField(const IColumn & column, const ISerialization & serialization, size_t row_num) override;
     void writeFieldDelimiter() final;
@@ -50,6 +55,7 @@ protected:
     bool with_types;
     bool is_raw;
     const FormatSettings format_settings;
+    VectorWithMemoryTracking<TextOutputColumn> chunk_columns;
 };
 
 }
