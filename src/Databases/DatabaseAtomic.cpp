@@ -299,7 +299,7 @@ void DatabaseAtomic::dropTableFailedToLoad(ContextPtr /*context*/, const String 
     DatabaseCatalog::instance().enqueueDroppedTableCleanup(table_id, nullptr, db_disk, table_metadata_path_drop, /*ignore_delay*/ true);
 }
 
-void DatabaseAtomic::detachTableFailedToLoad(ContextPtr /*context*/, const String & table_name, bool permanently)
+void DatabaseAtomic::detachTableFailedToLoad(ContextPtr query_context, const String & table_name, bool permanently)
 {
     if (permanently)
         waitDatabaseStarted();
@@ -320,7 +320,7 @@ void DatabaseAtomic::detachTableFailedToLoad(ContextPtr /*context*/, const Strin
     }
 
     if (permanently)
-        markTableDetachedPermanently(table_name);
+        markTableDetachedPermanently(query_context, table_name);
 }
 
 void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_name, IDatabase & to_database,

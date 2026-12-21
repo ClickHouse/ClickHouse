@@ -129,7 +129,7 @@ protected:
                                    const String & statement, ContextPtr query_context);
 
     /// Creates the `.detached` flag of a detached table, so it is not loaded at startup, and marks its snapshot as permanent.
-    void markTableDetachedPermanently(const String & table_name);
+    void markTableDetachedPermanently(ContextPtr query_context, const String & table_name);
 
     virtual void removeDetachedPermanentlyFlag(ContextPtr context, const String & table_name, const String & table_metadata_path, bool attach);
     virtual void setDetachedTableNotInUseForce(const UUID & /*uuid*/) {}
