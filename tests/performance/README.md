@@ -21,7 +21,14 @@ a commit and job with failures in 20 or more tests is excluded from this history
 Changes to included XML, query files and settings count as changes to their owning test. Tests that
 have no coverage, including shell tests, are included too. Every query in every
 selected XML runs, with the usual adaptive timing repetitions. These runs use six
-shards per enabled architecture.
+shards per enabled architecture. The selected tests are placed on the shards
+longest first, as in the shard assignment of the coverage collection, weighted by
+the median runtime of each test in the PR runs of the same architecture with its
+largest recorded number of queries, from 8 days to 1 day before the workflow run
+started, so that a rerun of some shards with the same selection keeps the
+placement of the others. A test without such a runtime gets the upper quartile, a
+test changed since, or absent from, the coverage timings at least that. When no
+test has such a runtime, the coverage timings are used instead.
 
 The `pr-performance` label runs the full test suite on eight ARM shards; AMD
 uses coverage selection on six shards. Changes that coverage cannot see use the
@@ -100,7 +107,7 @@ If your test takes more than 10 minutes, please, add tag `long` to have an oppor
 
 ### Queries whose time keeps growing with each run
 
-Every query runs several times on the same tables, with nothing reset between the runs. The check of a pull request that adds or changes a test fails when the time of a query of the test keeps growing with each run on the tested server (at least 5 runs, correlation of run number and time above 0.8, last run over first above 1.2). Usually each run reads what the previous runs changed, for example a table that grows with every timed `INSERT`. Make every run do the same work, for example write to `/dev/null` instead of a file, or make an `UPDATE` skip the rows it already rewrote.
+Every query runs several times on the same tables, with nothing reset between the runs. The check of a pull request that adds or changes a test fails when the time of a query of the test keeps growing with each run on the tested server (at least 5 runs, correlation of run number and time above 0.8, last run over first above 1.2). Queries that only read (no shell script and no `INSERT`, `ALTER`, `OPTIMIZE`, `SYSTEM` or other statement that writes) are not checked: their runs read the same data, so a slower run there comes from the host. Usually each run reads what the previous runs changed, for example a table that grows with every timed `INSERT`. Make every run do the same work, for example write to `/dev/null` instead of a file, or make an `UPDATE` skip the rows it already rewrote.
 
 ### Unstable queries in a new or changed test
 

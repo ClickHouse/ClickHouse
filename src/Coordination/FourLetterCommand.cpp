@@ -790,9 +790,7 @@ String ReconfigureCommand::runWithArgument(const std::string & argument)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Reconfiguration is not enabled on this keeper server");
 
     auto result = keeper_dispatcher.reconfigureClusterFromReconfigureCommand(json);
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    Poco::JSON::Stringifier::stringify(result, oss, 4);
-    return oss.str();
+    return Poco::JSON::Stringifier::stringify(result, 4);
 }
 
 }
