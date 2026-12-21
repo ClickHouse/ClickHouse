@@ -592,21 +592,26 @@ size_t MergeTreeReaderTextIndex::readRows(
                 continue;
 
             auto split = trySplitMapKeyValueSubcolumn(*orig_it->getTypeInStorage(), orig_it->getSubcolumnName());
-            if (!split)
-                continue;
-
-            String owner_name = split->owner_subcolumn_name.empty()
-                ? orig_it->getNameInStorage()
-                : Nested::concatenateName(orig_it->getNameInStorage(), split->owner_subcolumn_name);
+            String owner_name = (split && !split->owner_subcolumn_name.empty())
+                ? Nested::concatenateName(orig_it->getNameInStorage(), split->owner_subcolumn_name)
+                : orig_it->getNameInStorage();
             auto it = owner_pos_by_name.find(owner_name);
             if (it == owner_pos_by_name.end() || it->second >= physical_columns.size())
                 continue;
 
-            if (auto extracted = tryExtractAlteredMapKeySubcolumn(
-                    result_cols[it->second], physical_columns[it->second].type, split->owner_type, split->key_subcolumn_name))
+            ColumnPtr extracted;
+            if (split)
+                extracted = tryExtractAlteredMapKeySubcolumn(
+                    result_cols[it->second], physical_columns[it->second].type, split->owner_type, split->key_subcolumn_name);
+            if (!extracted)
             {
-                result_cols[pos] = std::move(extracted);
+                auto target_owner_type = split ? split->owner_type : orig_it->getTypeInStorage();
+                String subcol_name = split ? split->key_subcolumn_name : orig_it->getSubcolumnName();
+                auto cast_owner = castColumn({result_cols[it->second], physical_columns[it->second].type, ""}, target_owner_type);
+                extracted = target_owner_type->tryGetSubcolumn(subcol_name, cast_owner);
             }
+            if (extracted)
+                result_cols[pos] = std::move(extracted);
         }
 
         size_t col_idx = 0;

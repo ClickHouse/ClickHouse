@@ -695,12 +695,21 @@ bool isAlteredMapKeyValueSubcolumn(
         return false;
 
     if (!subcolumn_name_in_storage.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX)
-        && !subcolumn_name_in_storage.contains(map_key_marker))
+        && !subcolumn_name_in_storage.contains(map_key_marker)
+        && !subcolumn_name_in_part.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX)
+        && !subcolumn_name_in_part.contains(map_key_marker))
         return false;
 
     auto storage_info = type_in_storage.tryGetSubcolumnInfo(subcolumn_name_in_storage);
     if (!storage_info || !SerializationMap::isKeyValueSubcolumn(storage_info->substreams_path))
-        return false;
+    {
+        /// The part holds a `Map` key subcolumn (e.g. `m.key_a` on `Map(String, Int32)`), while
+        /// the table altered the column to a non-`Map` type that also accepts `key_a` (e.g. `JSON`):
+        /// reading `m.key_a` directly from the old `Map` would return `m['a']` instead of the
+        /// converted column's `key_a` subcolumn.
+        auto part_info = type_in_part.tryGetSubcolumnInfo(subcolumn_name_in_part);
+        return part_info && SerializationMap::isKeyValueSubcolumn(part_info->substreams_path);
+    }
 
     const auto & key_subcolumn_name = storage_info->substreams_path.back().name_of_substream;
     auto storage_map_owner_type = tryGetMapOwnerTypeAlongSubcolumn(type_in_storage, subcolumn_name_in_storage, key_subcolumn_name);

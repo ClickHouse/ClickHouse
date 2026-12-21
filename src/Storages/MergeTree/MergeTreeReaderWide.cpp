@@ -1337,9 +1337,13 @@ ReadBuffer * MergeTreeReaderWide::getStream(
     const auto & stream_name = resolved.stream_name;
     if (!stream_name)
     {
-        /// We allow missing streams only for columns/subcolumns that are not present in this part.
+        /// We allow missing streams only for columns/subcolumns that are not present in this part
+        /// (or whose stored physical type differs from the requested storage type, e.g. a flattened
+        /// `Nested` column altered to `JSON`).
         auto column = data_part_info_for_read->getColumnsDescription().tryGetColumn(GetColumnsOptions::AllPhysical, name_and_type.getNameInStorage());
-        if (column && (!name_and_type.isSubcolumn() || column->type->hasSubcolumn(name_and_type.getSubcolumnName())))
+        if (column
+            && column->type->equals(*name_and_type.getTypeInStorage())
+            && (!name_and_type.isSubcolumn() || column->type->hasSubcolumn(name_and_type.getSubcolumnName())))
         {
             throw Exception(
                 ErrorCodes::LOGICAL_ERROR,

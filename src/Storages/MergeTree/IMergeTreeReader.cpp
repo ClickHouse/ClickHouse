@@ -852,8 +852,10 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
         /// skipped from direct reads so `evaluateMissingDefaults` extracts it from the converted parent.
         if (required_column.isSubcolumn())
         {
-            if (auto parent_in_part = part_columns.tryGetPhysical(name_pair.first);
-                parent_in_part
+            auto parent_in_part = part_columns.tryGetPhysical(name_pair.first);
+            if (!parent_in_part)
+                parent_in_part = data_part_info_for_read->getColumnsDescription().tryGetPhysical(name_pair.first);
+            if (parent_in_part
                 && isAlteredMapKeyValueSubcolumn(
                     *parent_in_part->type,
                     *required_column.getTypeInStorage(),

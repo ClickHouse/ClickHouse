@@ -86,8 +86,10 @@ bool isMapKeyValueSubcolumn(const IDataType & type_in_storage, std::string_view 
 
 /// Returns true if `subcolumn_name_in_storage` is a dynamic `Map` key-value subcolumn (`key_<k>`)
 /// of `type_in_storage` whose specific enclosing `Map` (or its resolved subcolumn type along the path)
-/// differs from `type_in_part` at `subcolumn_name_in_part`. Unrelated sibling changes in an enclosing
-/// `Tuple` or `Nested` do not mark the `Map` key subcolumn as altered.
+/// differs from `type_in_part` at `subcolumn_name_in_part`, OR if `subcolumn_name_in_part` was a `Map`
+/// key-value subcolumn of `type_in_part` before `type_in_storage` was altered to a non-`Map` type
+/// (such as `JSON`). Unrelated sibling changes in an enclosing `Tuple` or `Nested` do not mark the
+/// `Map` key subcolumn as altered.
 bool isAlteredMapKeyValueSubcolumn(
     const IDataType & type_in_part,
     const IDataType & type_in_storage,

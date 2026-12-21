@@ -1536,12 +1536,11 @@ void MergeTreeReadersChain::applyAlteredMapKeyOwnerPatches(
             continue;
 
         auto split = trySplitMapKeyValueSubcolumn(*col_in_storage->getTypeInStorage(), col_in_storage->getSubcolumnName());
-        if (!split)
-            continue;
-
-        String owner_name = split->owner_subcolumn_name.empty()
-            ? col_in_storage->getNameInStorage()
-            : Nested::concatenateName(col_in_storage->getNameInStorage(), split->owner_subcolumn_name);
+        String owner_name = (split && !split->owner_subcolumn_name.empty())
+            ? Nested::concatenateName(col_in_storage->getNameInStorage(), split->owner_subcolumn_name)
+            : col_in_storage->getNameInStorage();
+        DataTypePtr target_owner_type = split ? split->owner_type : col_in_storage->getTypeInStorage();
+        String subcol_in_owner = split ? split->key_subcolumn_name : col_in_storage->getSubcolumnName();
 
         std::vector<OwnerPatchCandidate> candidates;
         for (size_t i = 0; i < patch_readers.size(); ++i)
@@ -1568,9 +1567,9 @@ void MergeTreeReadersChain::applyAlteredMapKeyOwnerPatches(
             if (alter_conversions && alter_conversions->isColumnRenamed(storage_name_in_patch))
             {
                 storage_name_in_patch = alter_conversions->getColumnOldName(storage_name_in_patch);
-                owner_name_in_patch = split->owner_subcolumn_name.empty()
-                    ? storage_name_in_patch
-                    : Nested::concatenateName(storage_name_in_patch, split->owner_subcolumn_name);
+                owner_name_in_patch = (split && !split->owner_subcolumn_name.empty())
+                    ? Nested::concatenateName(storage_name_in_patch, split->owner_subcolumn_name)
+                    : storage_name_in_patch;
             }
             if (patch.stored_sorting_key_columns.contains(owner_name_in_patch)
                 || patch.stored_sorting_key_columns.contains(storage_name_in_patch))
@@ -1578,6 +1577,9 @@ void MergeTreeReadersChain::applyAlteredMapKeyOwnerPatches(
 
             auto owner_type = tryGetPatchBlockColumnType(*patch_readers[i], owner_name);
             if (!owner_type)
+                continue;
+
+            if (!split && !isAlteredMapKeyValueSubcolumn(*owner_type, *col_in_storage->getTypeInStorage(), col_in_storage->getSubcolumnName()))
                 continue;
 
             candidates.push_back(OwnerPatchCandidate{
@@ -1658,13 +1660,15 @@ void MergeTreeReadersChain::applyAlteredMapKeyOwnerPatches(
                     winning_owner_mut->insertFrom(patched_owner, r);
 
                 ColumnPtr winning_owner = std::move(winning_owner_mut);
-                auto elem_type = split->owner_type->tryGetSubcolumnType(split->key_subcolumn_name);
-                ColumnPtr extracted = tryExtractAlteredMapKeySubcolumn(
-                    winning_owner, group_owner_type, split->owner_type, split->key_subcolumn_name);
+                auto elem_type = target_owner_type->tryGetSubcolumnType(subcol_in_owner);
+                ColumnPtr extracted;
+                if (split)
+                    extracted = tryExtractAlteredMapKeySubcolumn(
+                        winning_owner, group_owner_type, target_owner_type, subcol_in_owner);
                 if (!extracted)
                 {
-                    auto cast_owner = castColumn({winning_owner, group_owner_type, ""}, split->owner_type);
-                    extracted = split->owner_type->tryGetSubcolumn(split->key_subcolumn_name, cast_owner);
+                    auto cast_owner = castColumn({winning_owner, group_owner_type, ""}, target_owner_type);
+                    extracted = target_owner_type->tryGetSubcolumn(subcol_in_owner, cast_owner);
                 }
                 if (extracted && elem_type && !elem_type->equals(*col_header.type))
                     extracted = castColumn({extracted, elem_type, ""}, col_header.type);
