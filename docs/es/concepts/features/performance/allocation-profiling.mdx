@@ -238,7 +238,7 @@ También puedes obtener perfiles de heap globales y por consulta directamente de
   Esta sección se aplica a las versiones 26.2+.
 </Note>
 
-La tabla del sistema `system.jemalloc_profile_text` permite obtener y ver el perfil de heap actual de jemalloc directamente desde SQL, sin necesidad de herramientas externas ni de volcarlo antes a disco.
+La tabla del sistema `system.jemalloc_profile_text` permite obtener y ver el perfil de heap actual de jemalloc directamente desde SQL, sin necesidad de herramientas externas ni de realizar antes su vaciado a disco.
 
 La tabla tiene una sola columna:
 
@@ -246,21 +246,24 @@ La tabla tiene una sola columna:
 | ------- | ------ | ------------------------------------------------- |
 | `line`  | String | Línea del perfil de heap de jemalloc simbolizado. |
 
-Puede consultar la tabla directamente; no es necesario volcar antes un perfil de heap:
+Puede consultar la tabla directamente; no es necesario realizar antes el vaciado de un perfil de heap:
 
 ```sql
 SELECT * FROM system.jemalloc_profile_text
+SETTINGS allow_introspection_functions = 1
 ```
+
+Para leer la tabla se requiere el privilegio `SYSTEM JEMALLOC`. Los formatos `symbolized` y `collapsed` requieren además el privilegio `INTROSPECTION` y el parámetro de configuración [`allow_introspection_functions`](/es/reference/settings/session-settings/allow#allow_introspection_functions), ya que contienen nombres de símbolos.
 
 ### Formato de salida {#output-format}
 
 El formato de salida se controla mediante el parámetro de configuración `jemalloc_profile_text_output_format`, que admite tres valores:
 
-* `raw` — perfil de heap tal como lo genera jemalloc, salvo que no se publican las direcciones de tiempo de ejecución: las direcciones de la pila dentro del binario de ClickHouse se reemplazan por sus desplazamientos dentro de este, las demás direcciones (bibliotecas compartidas, código JIT) por `0`, y se elimina el mapa de memoria (`MAPPED_LIBRARIES`). `jeprof` lo analiza junto con el binario de ClickHouse: `jeprof /path/to/clickhouse profile.heap`.
+* `raw` — perfil de heap tal como lo genera jemalloc, salvo que no se publican las direcciones de tiempo de ejecución: las direcciones del stack dentro del binario de ClickHouse se reemplazan por sus desplazamientos dentro de este, las demás direcciones (bibliotecas compartidas, código JIT) por `0`, y se elimina el mapa de memoria (`MAPPED_LIBRARIES`). `jeprof` lo analiza junto con el binario de ClickHouse: `jeprof /path/to/clickhouse profile.heap`.
 * `symbolized` — formato compatible con jeprof con símbolos de función integrados. Como los símbolos ya están integrados, `jeprof` puede analizar la salida sin necesidad del binario de ClickHouse.
-* `collapsed` (predeterminado) — collapsed stacks compatibles con FlameGraph, una pila por línea con el recuento de bytes.
+* `collapsed` (predeterminado) — collapsed stacks compatibles con FlameGraph, un stack por línea con el recuento de bytes.
 
-Por ejemplo, para obtener el perfil en bruto:
+Por ejemplo, para obtener el perfil sin procesar:
 
 ```sql
 SELECT * FROM system.jemalloc_profile_text
@@ -271,7 +274,7 @@ Para obtener una salida simbolizada:
 
 ```sql
 SELECT * FROM system.jemalloc_profile_text
-SETTINGS jemalloc_profile_text_output_format = 'symbolized'
+SETTINGS jemalloc_profile_text_output_format = 'symbolized', allow_introspection_functions = 1
 ```
 
 ### Ajustes adicionales {#fetching-heap-profiles-settings}
@@ -284,13 +287,13 @@ SETTINGS jemalloc_profile_text_output_format = 'symbolized'
 Dado que el formato de salida predeterminado es `collapsed`, puedes redirigir la salida directamente a FlameGraph:
 
 ```sh
-clickhouse-client -q "SELECT * FROM system.jemalloc_profile_text" | flamegraph.pl --color=mem --title="Allocation Flame Graph" --width 2400 > result.svg
+clickhouse-client --allow_introspection_functions=1 -q "SELECT * FROM system.jemalloc_profile_text" | flamegraph.pl --color=mem --title="Allocation Flame Graph" --width 2400 > result.svg
 ```
 
 Para generar un flame graph según el recuento de asignaciones en lugar de por bytes:
 
 ```sh
-clickhouse-client -q "SELECT * FROM system.jemalloc_profile_text SETTINGS jemalloc_profile_text_collapsed_use_count = 1" | flamegraph.pl --color=mem --title="Allocation Count Flame Graph" --width 2400 > result.svg
+clickhouse-client --allow_introspection_functions=1 -q "SELECT * FROM system.jemalloc_profile_text SETTINGS jemalloc_profile_text_collapsed_use_count = 1" | flamegraph.pl --color=mem --title="Allocation Count Flame Graph" --width 2400 > result.svg
 ```
 
 ## Análisis de la fragmentación desde SQL {#analyzing-fragmentation-from-sql}

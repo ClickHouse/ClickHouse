@@ -232,25 +232,28 @@ ORDER BY per_trace_sum ASC
   </Tab>
 </Tabs>
 
-## جلب ملفات تعريف heap من SQL {#fetching-heap-profiles-from-sql}
+## جلب ملفات تعريف ذاكرة الكومة من SQL {#fetching-heap-profiles-from-sql}
 
 <Note>
   ينطبق هذا القسم على الإصدارات 26.2+.
 </Note>
 
-يتيح لك جدول النظام `system.jemalloc_profile_text` جلب ملف تعريف الكومة الحالي لـ jemalloc وعرضه مباشرةً من SQL، من دون الحاجة إلى أدوات خارجية أو إلى تفريغه إلى القرص أولًا.
+يتيح لك جدول النظام `system.jemalloc_profile_text` جلب ملف تعريف ذاكرة الكومة الحالي لـ jemalloc وعرضه مباشرةً من SQL، من دون الحاجة إلى أدوات خارجية أو إلى تفريغه إلى القرص أولًا.
 
 يحتوي الجدول على عمود واحد:
 
-| العمود | النوع  | الوصف                                               |
-| ------ | ------ | --------------------------------------------------- |
-| `line` | String | سطر من ملف تعريف الكومة لـ jemalloc بعد تحليل الرموز. |
+| العمود | النوع  | الوصف                                                 |
+| ------ | ------ | ----------------------------------------------------- |
+| `line` | String | سطر من ملف تعريف ذاكرة الكومة لـ jemalloc مُرمَّز بالرموز. |
 
-يمكنك الاستعلام عن الجدول مباشرةً — لا حاجة إلى تفريغ ملف تعريف الكومة مسبقًا:
+يمكنك الاستعلام عن الجدول مباشرةً — لا حاجة إلى تفريغ ملف تعريف ذاكرة الكومة مسبقًا:
 
 ```sql
 SELECT * FROM system.jemalloc_profile_text
+SETTINGS allow_introspection_functions = 1
 ```
+
+تتطلب قراءة الجدول امتياز `SYSTEM JEMALLOC`. كما تتطلب الصيغتان `symbolized` و`collapsed` امتياز `INTROSPECTION` وتفعيل الإعداد [`allow_introspection_functions`](/ar/reference/settings/session-settings/allow#allow_introspection_functions)، نظرًا لاحتوائهما على أسماء الرموز.
 
 ### تنسيق الإخراج {#output-format}
 
@@ -267,11 +270,11 @@ SELECT * FROM system.jemalloc_profile_text
 SETTINGS jemalloc_profile_text_output_format = 'raw'
 ```
 
-للحصول على مخرجات تتضمن الرموز المحلولة:
+للحصول على مخرجات مُرمَّزة بالرموز:
 
 ```sql
 SELECT * FROM system.jemalloc_profile_text
-SETTINGS jemalloc_profile_text_output_format = 'symbolized'
+SETTINGS jemalloc_profile_text_output_format = 'symbolized', allow_introspection_functions = 1
 ```
 
 ### إعدادات إضافية {#fetching-heap-profiles-settings}
@@ -284,13 +287,13 @@ SETTINGS jemalloc_profile_text_output_format = 'symbolized'
 بما أن تنسيق الإخراج الافتراضي هو `collapsed`، يمكنك تمرير الإخراج مباشرةً إلى FlameGraph:
 
 ```sh
-clickhouse-client -q "SELECT * FROM system.jemalloc_profile_text" | flamegraph.pl --color=mem --title="Allocation Flame Graph" --width 2400 > result.svg
+clickhouse-client --allow_introspection_functions=1 -q "SELECT * FROM system.jemalloc_profile_text" | flamegraph.pl --color=mem --title="Allocation Flame Graph" --width 2400 > result.svg
 ```
 
 لإنشاء مخطط اللهب حسب عدد التخصيصات بدلًا من البايتات:
 
 ```sh
-clickhouse-client -q "SELECT * FROM system.jemalloc_profile_text SETTINGS jemalloc_profile_text_collapsed_use_count = 1" | flamegraph.pl --color=mem --title="Allocation Count Flame Graph" --width 2400 > result.svg
+clickhouse-client --allow_introspection_functions=1 -q "SELECT * FROM system.jemalloc_profile_text SETTINGS jemalloc_profile_text_collapsed_use_count = 1" | flamegraph.pl --color=mem --title="Allocation Count Flame Graph" --width 2400 > result.svg
 ```
 
 ## تحليل تجزئة الذاكرة من SQL {#analyzing-fragmentation-from-sql}

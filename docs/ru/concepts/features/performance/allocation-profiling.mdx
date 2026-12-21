@@ -250,7 +250,10 @@ ClickHouse предоставляет встроенный веб-интерфе
 
 ```sql
 SELECT * FROM system.jemalloc_profile_text
+SETTINGS allow_introspection_functions = 1
 ```
+
+Для чтения таблицы требуется привилегия `SYSTEM JEMALLOC`. Для форматов `symbolized` и `collapsed` дополнительно требуются привилегия `INTROSPECTION` и включённая настройка [`allow_introspection_functions`](/ru/reference/settings/session-settings/allow#allow_introspection_functions), поскольку эти форматы содержат имена символов.
 
 ### Формат вывода {#output-format}
 
@@ -271,7 +274,7 @@ SETTINGS jemalloc_profile_text_output_format = 'raw'
 
 ```sql
 SELECT * FROM system.jemalloc_profile_text
-SETTINGS jemalloc_profile_text_output_format = 'symbolized'
+SETTINGS jemalloc_profile_text_output_format = 'symbolized', allow_introspection_functions = 1
 ```
 
 ### Дополнительные настройки {#fetching-heap-profiles-settings}
@@ -284,13 +287,13 @@ SETTINGS jemalloc_profile_text_output_format = 'symbolized'
 Поскольку формат вывода по умолчанию — `collapsed`, вы можете сразу передать вывод в FlameGraph:
 
 ```sh
-clickhouse-client -q "SELECT * FROM system.jemalloc_profile_text" | flamegraph.pl --color=mem --title="Allocation Flame Graph" --width 2400 > result.svg
+clickhouse-client --allow_introspection_functions=1 -q "SELECT * FROM system.jemalloc_profile_text" | flamegraph.pl --color=mem --title="Allocation Flame Graph" --width 2400 > result.svg
 ```
 
-Чтобы построить флеймграф по числу аллокаций, а не по байтам:
+Чтобы построить флеймграф по числу выделений, а не по байтам:
 
 ```sh
-clickhouse-client -q "SELECT * FROM system.jemalloc_profile_text SETTINGS jemalloc_profile_text_collapsed_use_count = 1" | flamegraph.pl --color=mem --title="Allocation Count Flame Graph" --width 2400 > result.svg
+clickhouse-client --allow_introspection_functions=1 -q "SELECT * FROM system.jemalloc_profile_text SETTINGS jemalloc_profile_text_collapsed_use_count = 1" | flamegraph.pl --color=mem --title="Allocation Count Flame Graph" --width 2400 > result.svg
 ```
 
 ## Анализ фрагментации из SQL {#analyzing-fragmentation-from-sql}
