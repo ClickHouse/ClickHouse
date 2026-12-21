@@ -1,5 +1,6 @@
 #include <Storages/TimeSeries/PrometheusHTTPProtocolAPI.h>
 
+#include <Access/Common/AccessFlags.h>
 #include <Common/Hex.h>
 #include <Common/StringUtils.h>
 #include <Common/UTF8Helpers.h>
@@ -546,7 +547,8 @@ ASTPtr PrometheusHTTPProtocolAPI::makeSeriesIDsQuery(
     const String & start_param,
     const String & end_param)
 {
-    /// Reads the inner tables directly, so refuses a row policy or a table filter on the source, like the selector.
+    /// Like the selector, check the source before reading its inner tables directly.
+    getContext()->checkAccess(AccessType::SELECT, time_series_storage->getStorageID());
     checkTimeSeriesSelectorSource(time_series_storage->getStorageID(), getContext());
 
     auto time_series_metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), false);

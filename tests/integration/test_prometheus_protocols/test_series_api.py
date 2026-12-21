@@ -268,6 +268,22 @@ def test_series_records_query_finish():
     )
 
 
+def test_series_requires_select_on_the_source():
+    node.query("CREATE USER series_reader IDENTIFIED BY 'password'")
+    try:
+        # Keep access to the inner tables, so only the grant on the source changes.
+        node.query("GRANT SELECT ON default.*, CREATE TEMPORARY TABLE ON *.* TO series_reader")
+        node.query("REVOKE SELECT ON default.prometheus FROM series_reader")
+        node.query("GRANT SHOW COLUMNS ON default.prometheus TO series_reader")
+        params = {"user": "series_reader", "password": "password", "match[]": "cpu_usage"}
+        error = get_bad_data_from_api("/api/v1/series", params=params)["error"]
+        assert "SELECT ON default.prometheus" in error, error
+        node.query("GRANT SELECT ON default.prometheus TO series_reader")
+        assert len(get_json_from_api("/api/v1/series", params=params)["data"]) == 2
+    finally:
+        node.query("DROP USER series_reader")
+
+
 def test_series_refuses_a_row_policy_on_the_table():
     node.query("CREATE ROW POLICY p_series ON prometheus USING 0 TO ALL")
     try:
