@@ -79,7 +79,11 @@ StorageSystemColumns::StorageSystemColumns(const StorageID & table_id_, ContextP
         { "datetime_precision",         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "Decimal precision of DateTime64 data type. For other data types, the NULL value is returned."},
         { "serialization_hint",         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "A hint for column to choose serialization on inserts according to statistics."},
-        { "statistics",                 make_intrusive<DataTypeString>(), "The types of statistics created in this columns."}};
+        { "serialization_hint",         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "A hint for column to choose serialization on inserts according to statistics."},
+        { "statistics",                 make_intrusive<DataTypeString>(), "The types of statistics created in this columns."},
+        { "is_nullable",                make_intrusive<DataTypeUInt8>(),
+            "Flag that indicates whether the column can contain NULL, i.e. whether its type is Nullable(...) or LowCardinality(Nullable(...))."}
+    };
 
     /// Appended at the end, so that the numeric positions that `ColumnsSource::generate` relies on do not shift.
     if (context->getServerSettings()[ServerSetting::enable_uuids_for_columns])
@@ -399,6 +403,10 @@ protected:
                     const ColumnStatisticsDescription & stats = column.statistics;
                     res_columns[res_index++]->insert(stats.getNameForLogs());
                 }
+
+                /// is_nullable
+                if (columns_mask[src_index++])
+                    res_columns[res_index++]->insert(isNullableOrLowCardinalityNullable(column.type));
 
                 /// uuid (the column exists only when `enable_uuids_for_columns` is enabled)
                 if (src_index < columns_mask.size())

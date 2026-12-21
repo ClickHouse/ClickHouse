@@ -11,6 +11,7 @@
 #include <Formats/FormatFactory.h>
 #include <Formats/ReadSchemaUtils.h>
 #include <Formats/EscapingRuleUtils.h>
+#include <Processors/Formats/DelimitedTextBatchReader.h>
 #include <Processors/Formats/Impl/CSVRowInputFormat.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -245,11 +246,11 @@ String CSVFormatReader::readCSVFieldIntoString()
     return field;
 }
 
-void CSVFormatReader::skipField()
+void CSVFormatReader::skipFieldFrom(ReadBuffer & istr)
 {
-    skipWhitespacesAndTabs(*buf, format_settings.csv.allow_whitespace_or_tab_as_delimiter);
+    skipWhitespacesAndTabs(istr, format_settings.csv.allow_whitespace_or_tab_as_delimiter);
     NullOutput out;
-    readCSVStringInto(out, *buf, format_settings.csv);
+    readCSVStringInto(out, istr, format_settings.csv);
 }
 
 void CSVFormatReader::skipRowEndDelimiter()
@@ -378,23 +379,23 @@ void CSVFormatReader::setDataTypes(const DataTypes & types)
     }
 }
 
-bool CSVFormatReader::readField(
+template <typename Buffer>
+ALWAYS_INLINE bool CSVFormatReader::readFieldFrom(
+    Buffer & istr,
     IColumn & column,
     const DataTypePtr & type,
     const SerializationPtr & serialization,
-    bool /*is_last_file_column*/,
-    const String & /*column_name*/,
     size_t column_index)
 {
     chassert(column_index < skip_whitespaces_before_field.size());
     if (skip_whitespaces_before_field[column_index]) [[likely]]
-        skipWhitespacesAndTabs(*buf, format_settings.csv.allow_whitespace_or_tab_as_delimiter);
+        skipWhitespacesAndTabs(istr, format_settings.csv.allow_whitespace_or_tab_as_delimiter);
 
     /// A field is empty if it is followed by the field delimiter or the end of the row.
     /// The row can end before the last file column with `input_format_csv_allow_variable_number_of_columns`.
-    const bool is_empty_field = buf->eof() || *buf->position() == format_settings.csv.delimiter
-        || *buf->position() == '\n'
-        || (*buf->position() == '\r' && (format_settings.csv.allow_cr_end_of_line || isCRAtEndOfRow(*buf)));
+    const bool is_empty_field = istr.eof() || *istr.position() == format_settings.csv.delimiter
+        || *istr.position() == '\n'
+        || (*istr.position() == '\r' && (format_settings.csv.allow_cr_end_of_line || isCRAtEndOfRow(istr)));
 
     /// Note: Tuples are serialized in CSV as separate columns, but with empty_as_default or null_as_default
     /// only one empty or NULL column will be expected
@@ -429,8 +430,120 @@ bool CSVFormatReader::readField(
     chassert(column_index < null_as_default_for_field.size());
     const bool null_as_default = null_as_default_for_field[column_index];
     if (format_settings.csv.use_default_on_bad_values)
-        return readFieldOrDefault(column, type, serialization, null_as_default);
-    return readFieldImpl(*buf, column, type, serialization, null_as_default);
+        return readFieldOrDefault(istr, column, type, serialization, null_as_default);
+    return readFieldImpl(istr, column, type, serialization, null_as_default);
+}
+
+bool CSVFormatReader::readField(
+    IColumn & column,
+    const DataTypePtr & type,
+    const SerializationPtr & serialization,
+    bool /*is_last_file_column*/,
+    const String & /*column_name*/,
+    size_t column_index)
+{
+    return readFieldFrom(*buf, column, type, serialization, column_index);
+}
+
+namespace
+{
+
+class CSVBatchFieldReader final : public DelimitedTextBatchReader::FieldReader
+{
+public:
+    CSVBatchFieldReader(CSVFormatReader & reader_, const DataTypes & data_types_, const Serializations & serializations_)
+        : reader(reader_), data_types(data_types_), serializations(serializations_)
+    {
+    }
+
+    /// The whitespace after a field is skipped before the delimiter is expected.
+    bool readField(ReadBuffer & istr, IColumn & column, size_t column_index) override
+    {
+        const bool res = reader.readFieldFrom(istr, column, data_types[column_index], serializations[column_index], column_index);
+        skipWhitespacesAndTabs(istr, false);
+        return res;
+    }
+
+    void skipField(ReadBuffer & istr) override
+    {
+        reader.skipFieldFrom(istr);
+        skipWhitespacesAndTabs(istr, false);
+    }
+
+private:
+    CSVFormatReader & reader;
+    const DataTypes & data_types;
+    const Serializations & serializations;
+};
+
+}
+
+bool CSVFormatReader::canReadRowsInBatches() const
+{
+    /// The readers of other formats that are based on this one can have other rules.
+    if (typeid(*this) != typeid(CSVFormatReader))
+        return false;
+
+    const auto & csv = format_settings.csv;
+
+    /// The boundaries of the fields are found for the usual dialect only: a single character as the delimiter,
+    /// double quotes, rows that end with `\n` or `\r\n`.
+    if (!csv.custom_delimiter.empty()
+        || !csv.allow_double_quotes
+        || csv.allow_single_quotes
+        || csv.allow_whitespace_or_tab_as_delimiter
+        || csv.allow_cr_end_of_line
+        || csv.skip_trailing_empty_lines
+        || csv.use_default_on_bad_values)
+        return false;
+
+    constexpr std::string_view special_characters = "\"\r\n \t";
+    const char delimiter = csv.delimiter;
+    if (special_characters.contains(delimiter))
+        return false;
+
+    /// A delimiter that can be a part of a number or of a date: the readers of the values do not stop at it.
+    if (isAlphaNumericASCII(delimiter) || delimiter == '+' || delimiter == '-' || delimiter == '.' || delimiter == ':')
+        return false;
+
+    /// The boundaries of the fields are found before it is known which of them are NULL.
+    const String & null_representation = csv.null_representation;
+    if (null_representation.contains(delimiter) || null_representation.find_first_of(special_characters) != String::npos)
+        return false;
+
+    /// The readers of fields compare the text with the representation of NULL as with a C string, up to its first zero byte
+    /// (see `checkString`), and the batches compare it as a whole.
+    return !null_representation.contains('\0');
+}
+
+std::unique_ptr<DelimitedTextBatchReader> CSVFormatReader::createBatchReader(
+    const DataTypes & data_types, const Serializations & serializations, const ColumnMapping & column_mapping)
+{
+    const auto & csv = format_settings.csv;
+
+    DelimitedTextBatchReader::Settings settings;
+    settings.format = DelimitedTextBatchReader::Format::CSV;
+    settings.csv_delimiter = csv.delimiter;
+    settings.empty_as_default = csv.empty_as_default;
+    settings.check_integer_overflow = format_settings.check_integer_text_overflow;
+    settings.saturate_date_time_overflow = !format_settings.throwOnDateTimeOverflow();
+    settings.date_time_best_effort = format_settings.date_time_input_format != FormatSettings::DateTimeInputFormat::Basic;
+    settings.null_representation = csv.null_representation;
+
+    VectorWithMemoryTracking<DelimitedTextBatchReader::ColumnSettings> column_settings(data_types.size());
+    for (size_t i = 0; i < column_settings.size(); ++i)
+    {
+        column_settings[i].null_as_default = null_as_default_for_field[i];
+        column_settings[i].keep_empty_value = keep_empty_value_for_field[i];
+    }
+
+    return std::make_unique<DelimitedTextBatchReader>(
+        settings,
+        std::make_unique<CSVBatchFieldReader>(*this, data_types, serializations),
+        data_types,
+        serializations,
+        column_mapping,
+        column_settings);
 }
 
 bool CSVFormatReader::readFieldImpl(
@@ -448,10 +561,10 @@ bool CSVFormatReader::readFieldImpl(
 }
 
 bool CSVFormatReader::readFieldOrDefault(
-    DB::IColumn & column, const DB::DataTypePtr & type, const DB::SerializationPtr & serialization, bool null_as_default)
+    ReadBuffer & istr, DB::IColumn & column, const DB::DataTypePtr & type, const DB::SerializationPtr & serialization, bool null_as_default)
 {
     String field;
-    readCSVField(field, *buf, format_settings.csv);
+    readCSVField(field, istr, format_settings.csv);
     ReadBufferFromString tmp_buf(field);
     bool is_bad_value = false;
     bool res = false;

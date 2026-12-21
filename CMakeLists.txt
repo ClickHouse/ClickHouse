@@ -575,6 +575,10 @@ elseif (OS_WINDOWS)
     # has no equivalent of the `.gnu_debuglink` arrangement the Linux packages use to carry it in a
     # separate file. A crash therefore symbolizes to module and offset rather than to file and line.
     set (DEBUG_INFO_FLAGS "-g0")
+elseif (ENABLE_FUZZING)
+    # Every fuzzer links its own copy of the debug info, and sanitizer and libFuzzer reports need
+    # only the line tables.
+    set (DEBUG_INFO_FLAGS "-g1")
 endif()
 
 # OMIT_HEAVY_DEBUG_SYMBOLS gives the heavy targets -g1, which comes after the build type's flags. In a build
@@ -766,6 +770,8 @@ if (ENABLE_THINLTO AND NOT ENABLE_TESTS AND NOT SANITIZE)
         if (ENABLE_MERGE_FUNCTIONS AND NOT ARCH_AARCH64)
             set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,-mllvm,-enable-merge-functions")
         endif ()
+        # lld runs one ThinLTO backend per physical core by default, which leaves the second thread of every core idle with SMT.
+        set(CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO} -Wl,--thinlto-jobs=all")
         # lld caches the native object of each ThinLTO backend job, so a later link optimizes only the modules whose inputs changed.
         option (ENABLE_THINLTO_CACHE "Cache the ThinLTO backend results of lld between links" ON)
         set (THINLTO_CACHE_DIR "${CMAKE_BINARY_DIR}/thinlto-cache" CACHE PATH "Directory of the ThinLTO cache")
@@ -1050,7 +1056,7 @@ endif()
 # Sets dummy launchers to suppress linking. Used for clang-tidy builds.
 enable_dummy_launchers_if_needed()
 
-if (NOT ENABLE_JEMALLOC)
+if (NOT ENABLE_JEMALLOC AND NOT SANITIZE)
     message (WARNING "Non default allocator is disabled. This is not recommended for production builds.")
 endif ()
 
@@ -1203,10 +1209,9 @@ if (FUZZER)
                 message(STATUS "${target} instrumented with fuzzer")
                 target_link_libraries(${target} PUBLIC ch_contrib::fuzzer)
                 # Every fuzzer statically links the whole of ClickHouse with its own copy of the
-                # ASan-instrumented DWARF: ~5 GiB per binary, more than 80% of it `.debug_*`. Thirty
-                # of them exceed the CI runner disk while linking the last ones, so keep the debug
-                # sections compressed in the linked binary (2.5-3x smaller; the object files are
-                # already `-gz=zlib`, gated by the same option). `llvm-symbolizer`, which ASan and
+                # DWARF (line tables, see `DEBUG_INFO_FLAGS`), so keep the debug sections compressed
+                # in the linked binary (the object files are already `-gz=zlib`, gated by the same
+                # option). `llvm-symbolizer`, which ASan and
                 # libFuzzer use for reports, reads compressed sections transparently; the in-process
                 # `Dwarf` reader skips them, which only costs line numbers in ClickHouse's own traces.
                 # Unlike the compiler, a linker built without zlib does not ignore the option, it fails:
