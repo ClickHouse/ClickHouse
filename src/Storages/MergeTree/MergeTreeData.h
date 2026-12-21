@@ -52,8 +52,9 @@
 #include <boost/multi_index_container.hpp>
 #include <boost/multi_index/ordered_index.hpp>
 #include <boost/multi_index/global_fun.hpp>
-#include <boost/range/iterator_range_core.hpp>
 #include <QueryPipeline/QueryPipeline.h>
+
+#include <ranges>
 
 namespace DB
 {
@@ -1220,12 +1221,14 @@ public:
     /// path may take it. The overload taking a lock is for a caller that already holds one.
     bool isPinnedByDeleteBitmap(const IMergeTreeDataPart & part) const;
     bool isPinnedByDeleteBitmap(const IMergeTreeDataPart & part, const DataPartsAnyLock & lock) const;
+    bool isVisibleToAnyReader(const MergeTreePartInfo & info, const DataPartsAnyLock & lock) const;
 
     /// Announce a part's directory to the bitmap store, which indexes the sidecars in it.
     void loadUniqueKeyBitmaps(const DataPartPtr & part);
 
     /// Forget the bitmap-store bookkeeping of parts that have left the part set.
     void dropUniqueKeyBitmaps(const DataPartsVector & parts);
+    void dropUniqueKeyBitmaps(const DataPartsVector & parts, const DataPartsAnyLock & lock);
 
     /// Moves to outdated state patch parts that do not need to be applied to regular parts.
     virtual size_t clearUnusedPatchParts();
@@ -1734,7 +1737,8 @@ public:
     std::shared_ptr<QueryIdHolder> getQueryIdHolder(const String & query_id, UInt64 max_concurrent_queries) const;
 
     /// Record current query id where querying the table. Throw if there are already `max_queries` queries accessing the same table.
-    /// Returns false if the `query_id` already exists in the running set, otherwise return true.
+    /// Returns false if the `query_id` already exists in the running set, otherwise return true. Either way the
+    /// caller owns a reference to the id and must release it with `removeQueryId`.
     bool insertQueryIdOrThrow(const String & query_id, size_t max_queries) const;
     bool insertQueryIdOrThrowNoLock(const String & query_id, size_t max_queries) const TSA_REQUIRES(query_id_set_mutex);
 
@@ -1894,7 +1898,15 @@ public:
 
     bool initializeDiskOnConfigChange(const std::set<String> & /*new_added_disks*/) override;
 
-    static VirtualColumnsDescription createVirtuals(const KeyDescription * partition_key);
+    /// `produced_partition_key`, when given, is the key that computes and persists the stored partition
+    /// values, which can differ from the declared `PARTITION BY` (@sa
+    /// `MergeTreePartition::adjustPartitionKey`); `_partition_value` is then typed so it can hold them.
+    static VirtualColumnsDescription createVirtuals(
+        const KeyDescription * partition_key, const KeyDescription * produced_partition_key = nullptr);
+
+    /// Same, deriving the produced key. Use wherever `_partition_value` is materialized from a part.
+    static VirtualColumnsDescription createVirtuals(
+        const KeyDescription * partition_key, const ColumnsDescription & columns, const ContextPtr & local_context);
 
     /// Load/unload primary keys of all data parts
     void loadPrimaryKeys() const;
@@ -1929,6 +1941,9 @@ protected:
     /// Relative path data, changes during rename for ordinary databases use
     /// under lockForShare if rename is possible.
     String relative_data_path;
+
+    /// Parts the replication queue says the table has or will have; `clearUnusedPatchParts` keeps the patches they need.
+    virtual std::vector<MergeTreePartInfo> getQueuedPartInfos() const { return {}; }
 
 private:
     /// Columns and secondary indices sizes can be calculated lazily.
@@ -2120,19 +2135,22 @@ protected:
     using DataPartIteratorByInfo = DataPartsIndexes::index<TagByInfo>::type::iterator;
     using DataPartIteratorByStateAndInfo = DataPartsIndexes::index<TagByStateAndInfo>::type::iterator;
 
-    boost::iterator_range<DataPartIteratorByStateAndInfo> getDataPartsStateRange(DataPartState state, DataPartKind kind) const
+    std::ranges::subrange<DataPartIteratorByStateAndInfo> getDataPartsStateRange(DataPartState state, DataPartKind kind) const
     {
-        return data_parts_by_state_and_info.equal_range(DataPartStateAndKind{state, kind}, LessStateDataPart());
+        auto [begin, end] = data_parts_by_state_and_info.equal_range(DataPartStateAndKind{state, kind}, LessStateDataPart());
+        return {begin, end};
     }
 
-    boost::iterator_range<DataPartIteratorByStateAndInfo> getDataPartsStateRange(DataPartState state) const
+    std::ranges::subrange<DataPartIteratorByStateAndInfo> getDataPartsStateRange(DataPartState state) const
     {
-        return data_parts_by_state_and_info.equal_range(state, LessStateDataPart());
+        auto [begin, end] = data_parts_by_state_and_info.equal_range(state, LessStateDataPart());
+        return {begin, end};
     }
 
-    boost::iterator_range<DataPartIteratorByInfo> getDataPartsPartitionRange(const String & partition_id) const
+    std::ranges::subrange<DataPartIteratorByInfo> getDataPartsPartitionRange(const String & partition_id) const
     {
-        return data_parts_by_info.equal_range(PartitionID(partition_id), LessDataPart());
+        auto [begin, end] = data_parts_by_info.equal_range(PartitionID(partition_id), LessDataPart());
+        return {begin, end};
     }
 
     std::optional<UInt64> totalRowsByPartitionPredicateImpl(
@@ -2644,8 +2662,8 @@ private:
     mutable std::atomic<size_t> total_outdated_parts_count = 0;
     std::atomic<size_t> total_uncompressed_bytes_in_patches = 0;
 
-    // Record all query ids which access the table. It's guarded by `query_id_set_mutex` and is always mutable.
-    mutable std::set<String> query_id_set TSA_GUARDED_BY(query_id_set_mutex);
+    // Query ids which access the table, each with the number of readers holding it: the last one frees the slot.
+    mutable UnorderedMapWithMemoryTracking<String, size_t> query_id_set TSA_GUARDED_BY(query_id_set_mutex);
     mutable std::mutex query_id_set_mutex;
 
     // Get partition matcher for FREEZE / UNFREEZE queries.
@@ -2654,7 +2672,8 @@ private:
     /// Returns default settings for storage with possible changes from global config.
     virtual std::unique_ptr<MergeTreeSettings> getDefaultSettings() const = 0;
 
-    /// @param is_last_attempt - if false, an I/O error is rethrown instead of marking the part broken, so that the load is retried.
+    /// @param is_last_attempt - if false, an I/O error, or an object store not-found of an Active part, is rethrown
+    /// instead of marking the part broken, so that the load is retried.
     LoadPartResult loadDataPart(
         const MergeTreePartInfo & part_info,
         const String & part_name,
