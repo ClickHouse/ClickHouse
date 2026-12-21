@@ -58,6 +58,16 @@ std::pair<Columns, ColumnRawPtrs> materializeColumns(const Columns & columns, co
     return {std::move(materialized_columns), std::move(raw_columns)};
 }
 
+ColumnAggregateFunction & getStatesColumn(const StreamingAggregationParams & params, MutableColumns & columns, size_t aggregate)
+{
+    return assert_cast<ColumnAggregateFunction &>(*columns[params.keys.size() + aggregate]);
+}
+
+const ColumnAggregateFunction & getStatesColumn(const StreamingAggregationParams & params, const Columns & columns, size_t aggregate)
+{
+    return assert_cast<const ColumnAggregateFunction &>(*columns[params.keys.size() + aggregate]);
+}
+
 AggregateDataPtr createStates(const StreamingAggregationParams & params, Arena & arena)
 {
     AggregateDataPtr states = arena.alignedAlloc(params.states_layout.size, params.states_layout.alignment);
@@ -107,9 +117,9 @@ void findOrCreateStatesWithoutKey(const StreamingAggregationParams & params, Are
     std::ranges::fill(row_states, states_without_key);
 }
 
-void findOrCreateStatesByKey(const StreamingAggregationParams & params, const Columns & columns, Arena & arena, StatesMap & per_key_groups, RowStates & row_states)
+void findOrCreateStatesByKey(const StreamingAggregationParams & params, const Columns & columns, const VectorWithMemoryTracking<size_t> & key_positions, Arena & arena, StatesMap & per_key_groups, RowStates & row_states)
 {
-    const auto [key_columns, raw_key_columns] = materializeColumns(columns, params.key_positions, materializeKeyColumn);
+    const auto [key_columns, raw_key_columns] = materializeColumns(columns, key_positions, materializeKeyColumn);
 
     KeyHasher key_hasher(raw_key_columns, {}, KeyHasher::createContext({}));
     for (size_t row = 0; row < row_states.size(); ++row)
@@ -142,14 +152,18 @@ void addRowsToStates(const StreamingAggregationParams & params, const Columns & 
     }
 }
 
-ColumnAggregateFunction & getStatesColumn(const StreamingAggregationParams & params, MutableColumns & columns, size_t aggregate)
+void mergeRowsIntoStates(const StreamingAggregationParams & params, const Columns & columns, RowStates & row_states, Arena & arena)
 {
-    return assert_cast<ColumnAggregateFunction &>(*columns[params.keys.size() + aggregate]);
+    for (size_t i = 0; i < params.aggregates.size(); ++i)
+    {
+        const auto source_states = getStatesColumn(params, columns, i).getData();
+        params.aggregates[i].function->mergeBatch(0, row_states.size(), row_states.data(), params.states_layout.state_offsets[i], source_states.data(), &arena);
+    }
 }
 
 MutableColumns makeStatesColumns(const StreamingAggregationParams & params, const ArenaPtr & arena, size_t rows)
 {
-    auto columns = params.intermediate_header.cloneEmptyColumns();
+    auto columns = params.states_header.cloneEmptyColumns();
 
     for (auto & column : columns)
         column->reserve(rows);
@@ -239,9 +253,26 @@ void StatesTable::addRows(const Columns & columns, size_t rows)
     if (params.keys.empty())
         findOrCreateStatesWithoutKey(params, *arena, states_without_key, row_states_buffer);
     else
-        findOrCreateStatesByKey(params, columns, *arena, per_key_groups, row_states_buffer);
+        findOrCreateStatesByKey(params, columns, params.key_positions, *arena, per_key_groups, row_states_buffer);
 
     addRowsToStates(params, columns, row_states_buffer, *arena);
+}
+
+void StatesTable::addStates(const Columns & columns, size_t rows)
+{
+    chassert(arena);
+
+    if (rows == 0)
+        return;
+
+    row_states_buffer.resize(rows);
+
+    if (params.keys.empty())
+        findOrCreateStatesWithoutKey(params, *arena, states_without_key, row_states_buffer);
+    else
+        findOrCreateStatesByKey(params, columns, params.states_key_positions, *arena, per_key_groups, row_states_buffer);
+
+    mergeRowsIntoStates(params, columns, row_states_buffer, *arena);
 }
 
 Chunks StatesTable::convertToChunks()

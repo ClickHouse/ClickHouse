@@ -23,6 +23,7 @@ public:
     ~StatesTable();
 
     void addRows(const Columns & columns, size_t rows);
+    void addStates(const Columns & columns, size_t rows);
     Chunks convertToChunks();
 
 private:
@@ -32,7 +33,7 @@ private:
     HashMapWithSavedHash<std::string_view, AggregateDataPtr> per_key_groups;
     AggregateDataPtr states_without_key = nullptr;
 
-    /// Temporary data of addRows, kept between calls to reuse its memory.
+    /// Temporary data - kept between calls to reuse its memory.
     PaddedPODArray<AggregateDataPtr> row_states_buffer;
 };
 
