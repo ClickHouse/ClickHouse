@@ -15,3 +15,27 @@ t_rf_pk_mixed	1	Compact
 -- The same when only the compact part with the join key is read
 1
 12
+-- The runtime filter runs before the regular expressions pushed down from the OR
+1
+b1	T0	96	48	48
+b1	T1	95	48	47
+b1	T2	95	47	48
+-- The same with one branch
+1
+b1	T0	96
+b1	T1	95
+b1	T2	95
+-- With compact parts the size of the runtime filter is not known, so it stays after the regular expression
+1
+b1	T0	96
+b1	T1	95
+b1	T2	95
+-- The runtime filter on the long column stays after the LIKE on the small column
+1
+200
+-- The runtime filter stays after a condition that is not computed lazily
+1
+199
+-- The runtime filter on the small column runs before the LIKE on the long key column
+1
+100

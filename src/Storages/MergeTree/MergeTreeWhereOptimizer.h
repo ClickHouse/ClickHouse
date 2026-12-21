@@ -104,6 +104,10 @@ private:
         /// so it goes after the other conditions, the primary key ones included.
         bool is_runtime_filter = false;
 
+        /// It contains a function that short-circuit evaluation computes lazily, e.g. `match`, `LIKE` or a string
+        /// transformation: one that is worth computing only for the rows the conditions before it pass.
+        bool has_lazily_evaluated_function = false;
+
         /// Does the condition contain primary key column?
         /// If so, it is better to move it further to the end of PREWHERE chain depending on minimal position in PK of any
         /// column in this condition because this condition have bigger chances to be already satisfied by PK analysis.
@@ -141,10 +145,17 @@ private:
                 table_columns.size());
         }
 
+        /// The part of `tuple` in front of `is_runtime_filter`.
+        [[nodiscard]] auto tupleBeforeRuntimeFilter() const
+        {
+            return std::make_tuple(!viable, expensive, !good);
+        }
+
         [[nodiscard]] auto tuple() const
         {
-            return std::make_tuple(
-                !viable, expensive, !good, is_runtime_filter, -min_position_in_primary_key, bytes_per_rejected_row, table_columns.size());
+            return std::tuple_cat(
+                tupleBeforeRuntimeFilter(),
+                std::make_tuple(is_runtime_filter, -min_position_in_primary_key, bytes_per_rejected_row, table_columns.size()));
         }
 
         /// Is condition a better candidate for moving to PREWHERE?
