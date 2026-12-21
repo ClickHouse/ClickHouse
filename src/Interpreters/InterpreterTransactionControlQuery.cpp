@@ -99,8 +99,16 @@ BlockIO InterpreterTransactionControlQuery::executeCommit(ContextMutablePtr sess
     /// Detach before the wait, so a timeout does not leave the committed transaction in the session.
     session_context->setCurrentTransaction(NO_TRANSACTION_PTR);
 
-    TransactionManager::instance().waitForCSN(
-        csn, mode, query_context->getSettingsRef()[Setting::wait_changes_become_visible_timeout_ms]);
+    try
+    {
+        TransactionManager::instance().waitForCSN(
+            csn, mode, query_context->getSettingsRef()[Setting::wait_changes_become_visible_timeout_ms]);
+    }
+    catch (Exception & e)
+    {
+        e.addMessage("transaction {} is committed, but its changes may not be visible yet", txn->tid);
+        throw;
+    }
     return {};
 }
 

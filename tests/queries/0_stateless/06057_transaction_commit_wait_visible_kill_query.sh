@@ -31,7 +31,7 @@ done
 $CLICKHOUSE_CLIENT -q "SELECT 'commit_running', count() FROM system.processes WHERE $commit_query_ids"
 
 tx_wait 1
-grep -c "QUERY_WAS_CANCELLED" "$commit_output"
+grep -c "Query was cancelled: transaction .* is committed, but its changes may not be visible yet.*QUERY_WAS_CANCELLED" "$commit_output"
 
 # The session can begin a new transaction.
 tx 1 "BEGIN TRANSACTION"
