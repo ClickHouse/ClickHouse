@@ -102,7 +102,7 @@ private:
         for (const auto & argument : arguments)
         {
             if (const auto * lambda_node = argument->as<LambdaNode>())
-                argument_types.push_back(std::make_shared<DataTypeFunction>(DataTypes(lambda_node->getArguments().getNames().size(), nullptr), nullptr));
+                argument_types.push_back(make_intrusive<DataTypeFunction>(DataTypes(lambda_node->getArguments().getNames().size(), nullptr), nullptr));
             else
                 argument_types.push_back(argument->getResultType());
         }
@@ -118,7 +118,7 @@ private:
             const auto & lambda_argument_types = assert_cast<const DataTypeFunction &>(*argument_types[i]).getArgumentTypes();
             lambda_node->getArguments().resolve(lambda_argument_types);
             visit(arguments[i]);
-            lambda_node->resolve(std::make_shared<DataTypeFunction>(lambda_argument_types, lambda_node->getExpression()->getResultType()));
+            lambda_node->resolve(make_intrusive<DataTypeFunction>(lambda_argument_types, lambda_node->getExpression()->getResultType()));
         }
     }
 
