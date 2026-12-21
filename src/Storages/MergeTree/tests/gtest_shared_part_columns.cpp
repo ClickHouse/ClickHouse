@@ -60,7 +60,7 @@ TEST(SharedPartColumns, TypedJSONSubcolumnsAreIncluded)
 
     NamesAndTypesList columns{{"data", DataTypeFactory::instance().get("JSON(typed UInt64)")}};
     auto description = std::make_shared<const ColumnsDescription>(columns);
-    SharedPartColumns bundle(columns, description, description, false, SharedPartColumns::describeColumns(columns));
+    SharedPartColumns bundle(columns, description, SharedPartColumns::describeColumns(columns));
 
     SerializationInfoByName infos{SerializationInfoSettings{}};
     auto serialization = bundle.getSerializations(infos)->tryGet("data.typed");
@@ -78,7 +78,7 @@ TEST(SharedPartColumns, VariantSubcolumnsMatchOnTheFlySerializations)
     auto type = DataTypeFactory::instance().get("Variant(UInt64, UInt8)");
     NamesAndTypesList columns{{"data", type}};
     auto description = std::make_shared<const ColumnsDescription>(columns);
-    SharedPartColumns bundle(columns, description, description, false, SharedPartColumns::describeColumns(columns));
+    SharedPartColumns bundle(columns, description, SharedPartColumns::describeColumns(columns));
 
     SerializationInfoByName infos{SerializationInfoSettings{}};
     auto serializations = bundle.getSerializations(infos);
@@ -104,7 +104,7 @@ TEST(SharedPartColumns, WrappedJSONSubcolumnsMatchOnTheFlySerializations)
     auto type = DataTypeFactory::instance().get("Variant(JSON(typed UInt64), UInt8)");
     NamesAndTypesList columns{{"data", type}};
     auto description = std::make_shared<const ColumnsDescription>(columns);
-    SharedPartColumns bundle(columns, description, description, false, SharedPartColumns::describeColumns(columns));
+    SharedPartColumns bundle(columns, description, SharedPartColumns::describeColumns(columns));
 
     SerializationInfoByName infos{SerializationInfoSettings{}};
     auto serializations = bundle.getSerializations(infos);
