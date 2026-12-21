@@ -29,5 +29,5 @@ done
 PROXY_PORT=$(cat "$PROXY_PORT_FILE")
 QUERY="SELECT count() FROM remote('127.0.0.1:${PROXY_PORT}', '${CLICKHOUSE_DATABASE}', '${TABLE}')"
 
-${CLICKHOUSE_CLIENT} --send_logs_level=none --query "$QUERY SETTINGS prefer_localhost_replica = 0, sync_request_timeout = 0.5" 2>&1 | grep -oF 'ALL_CONNECTION_TRIES_FAILED'
-${CLICKHOUSE_CLIENT} --send_logs_level=none --query "$QUERY SETTINGS prefer_localhost_replica = 0, sync_request_timeout = 10"
+${CLICKHOUSE_CLIENT} --send_logs_level=none --query "$QUERY SETTINGS prefer_localhost_replica = 0, sync_request_timeout_ms = 500" 2>&1 | grep -oF 'ALL_CONNECTION_TRIES_FAILED'
+${CLICKHOUSE_CLIENT} --send_logs_level=none --query "$QUERY SETTINGS prefer_localhost_replica = 0, sync_request_timeout_ms = 10000"
