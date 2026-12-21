@@ -225,9 +225,21 @@ void DeleteBitmapStore::dropPart(const IMergeTreeDataPart & part, const DataPart
                 "and its directory is already removed, so the kills it held are lost",
                 partNameV1(part), orphaned.size(), fmt::join(orphaned, ", "));
     }
+}
 
-    if (cache)
-        cache->removeEntriesForPart(part.getDeleteBitmapCacheIdentity());
+void DeleteBitmapStore::dropParts(const std::vector<DataPartPtr> & parts, const DataPartsAnyLock & parts_lock)
+{
+    for (const auto & part : parts)
+        dropPart(*part, parts_lock);
+
+    /// One cache scan for the whole batch, not one per part.
+    if (!cache)
+        return;
+
+    std::unordered_set<String> identities;
+    for (const auto & part : parts)
+        identities.insert(part->getDeleteBitmapCacheIdentity());
+    cache->removeEntriesForParts(identities);
 }
 
 void DeleteBitmapStore::loadPart(const MergeTreePartInfo & part, const IDataPartStorage & storage)
