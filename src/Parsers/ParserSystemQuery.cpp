@@ -20,6 +20,8 @@
 
 #include <algorithm>
 #include <limits>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -296,7 +298,7 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
     /// SYSTEM CLEAR [...] CACHE is the preferred syntax but we need to retain support for DROP.
     if (!found)
     {
-        static const std::vector<std::pair<std::string_view, Type>> system_aliases = {
+        static const VectorWithMemoryTracking<std::pair<std::string_view, Type>> system_aliases = {
             {"DROP DNS CACHE", Type::CLEAR_DNS_CACHE},
             {"DROP CONNECTIONS CACHE", Type::CLEAR_CONNECTIONS_CACHE},
             {"DROP MARK CACHE", Type::CLEAR_MARK_CACHE},
@@ -313,6 +315,7 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
             {"DROP COLUMNS CACHE", Type::CLEAR_COLUMNS_CACHE},
             {"DROP MMAP CACHE", Type::CLEAR_MMAP_CACHE},
             {"DROP QUERY CONDITION CACHE", Type::CLEAR_QUERY_CONDITION_CACHE},
+            {"DROP AI CALL RESULT CACHE", Type::CLEAR_AI_CALL_RESULT_CACHE},
             {"DROP ENCRYPTION HEADERS CACHE", Type::CLEAR_ENCRYPTION_HEADERS_CACHE},
             {"DROP QUERY CACHE", Type::CLEAR_QUERY_CACHE},
             {"DROP COMPILED EXPRESSION CACHE", Type::CLEAR_COMPILED_EXPRESSION_CACHE},
@@ -915,6 +918,8 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
                     res->schema_cache_storage = toStringView(Keyword::AZURE);
                 else if (ParserKeyword{Keyword::GCS}.ignore(pos, expected))
                     res->schema_cache_storage = toStringView(Keyword::GCS);
+                else if (ParserKeyword{Keyword::SFTP}.ignore(pos, expected))
+                    res->schema_cache_storage = toStringView(Keyword::SFTP);
                 else
                     return false;
             }
@@ -1257,9 +1262,9 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
     return true;
 }
 
-std::map<String, Documentation> ParserSystemQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserSystemQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["SYSTEM"] =
     {
@@ -1552,6 +1557,11 @@ The compiled expression cache is enabled/disabled with the query/user/profile-le
 
 Clears the query condition cache.
 
+## SYSTEM CLEAR|DROP AI CALL RESULT CACHE {#drop-ai-call-result-cache}
+
+Clears the [AI call result cache](/reference/functions/regular-functions/ai-functions#ai-call-result-cache), the cache of the responses of AI providers.
+Its size is configured by the server setting `ai_call_result_cache_size`.
+
 ## SYSTEM CLEAR|DROP ENCRYPTION HEADERS CACHE {#drop-encryption-headers-cache}
 
 Clears the encryption headers cache. This cache holds the encryption headers read from the front of encrypted files to avoid re-reading them; its size is configured by the `encryption_header_cache_size` server setting.
@@ -1570,10 +1580,10 @@ If a tag is specified, only query cache entries with the specified tag are delet
 
 Introduced in: v22.8.0
 
-Clears the [schema inference cache](/concepts/features/interfaces/schema-inference#schema-inference-cache), which holds the table structures inferred from the data read by the `file`, `s3`, `url`, `hdfs` and `azureBlobStorage` table functions and table engines. The cached structures are shown in [`system.schema_inference_cache`](/reference/system-tables/schema_inference_cache). Without `FOR`, the caches of all these storages are cleared; with `FOR`, only the cache of the given storage.
+Clears the [schema inference cache](/concepts/features/interfaces/schema-inference#schema-inference-cache), which holds the table structures inferred from the data read by the `file`, `s3`, `url`, `hdfs`, `azureBlobStorage`, `gcs` and `sftp` table functions and table engines. The cached structures are shown in [`system.schema_inference_cache`](/reference/system-tables/schema_inference_cache). Without `FOR`, the caches of all these storages are cleared; with `FOR`, only the cache of the given storage.
 
 ```sql
-SYSTEM CLEAR|DROP SCHEMA CACHE [FOR File | S3 | URL | HDFS | Azure]
+SYSTEM CLEAR|DROP SCHEMA CACHE [FOR File | S3 | URL | HDFS | Azure | GCS | SFTP]
 ```
 
 Requires the `SYSTEM DROP SCHEMA CACHE` privilege.
@@ -2306,10 +2316,9 @@ The cleared caches include:
 - [page](#drop-page-cache)
 - [columns](#drop-columns-cache)
 - [query condition](#drop-query-condition-cache)
-- [encryption headers](#drop-encryption-headers-cache)
 - `UNIQUE KEY` delete bitmap caches
 
-The [query cache](#drop-query-cache) and the [filesystem cache](#drop-filesystem-cache) are kept.
+The [query cache](#drop-query-cache), the [filesystem cache](#drop-filesystem-cache) and the [encryption headers cache](#drop-encryption-headers-cache) are kept.
 
 ### SYSTEM RESTORE DATABASE REPLICA {#restore-database-replica}
 
@@ -2659,7 +2668,7 @@ SYSTEM RELOAD DELTA KERNEL TRACING level
 SYSTEM RELOAD [EMBEDDED] DICTIONARIES | DICTIONARY [db.]name
 SYSTEM UNLOAD DICTIONARIES | DICTIONARY [db.]name
 SYSTEM [CLEAR|DROP] ... CACHE [ON CLUSTER cluster_name]
-SYSTEM [CLEAR|DROP] SCHEMA CACHE [FOR File | S3 | URL | HDFS | Azure]
+SYSTEM [CLEAR|DROP] SCHEMA CACHE [FOR File | S3 | URL | HDFS | Azure | GCS | SFTP]
 SYSTEM PREWARM MARK CACHE | PRIMARY INDEX CACHE [ON CLUSTER cluster_name] [db.]table
 SYSTEM DROP REPLICA 'replica_name' [FROM TABLE|DATABASE|ZKPATH ...]
 SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'] [FROM DATABASE|ZKPATH ...]

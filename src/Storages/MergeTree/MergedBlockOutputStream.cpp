@@ -66,8 +66,12 @@ public:
         , finished(std::move(finished_))
     {
         if (index_)
+        {
+            /// Like the writer that built them, see `~IMergeTreeDataPartWriter`.
+            ServerOwnedMemoryScope index_columns_are_the_servers;
             for (auto & column : *index_)
                 index_columns.push_back(IColumn::mutate(std::move(column)));
+        }
         cached_marks = std::move(cached_marks_);
         cached_index_marks = std::move(cached_index_marks_);
     }
@@ -294,11 +298,6 @@ void MergedBlockOutputStream::finalizePart(
     finalizePartAsync(new_part, gathered_data, sync, total_columns_list).finish();
 }
 
-void MergedBlockOutputStream::finalizeIndexGranularity()
-{
-    writer->finalizeIndexGranularity();
-}
-
 const MergedBlockOutputStream::FinishedColumns & MergedBlockOutputStream::finalizeDataFiles(const MergeTreeMutableDataPartPtr & part, bool sync)
 {
     if (const auto * finished = dynamic_cast<const FinishedColumnsWriter *>(writer.get()))
@@ -362,8 +361,9 @@ MergedBlockOutputStream::Finalizer MergedBlockOutputStream::finalizePartAsync(
         auto serialization_infos = new_part->getSerializationInfos();
 
         serialization_infos.replaceData(new_serialization_infos);
+        auto columns_substreams = ColumnsSubstreams::merge(writer->getColumnsSubstreams(), gathered_data.columns_substreams, part_columns.getNames());
         files_to_remove_after_sync
-            = removeEmptyColumnsFromPart(new_part, part_columns, new_part->expired_columns, serialization_infos, checksums);
+            = removeEmptyColumnsFromPart(new_part, part_columns, columns_substreams, new_part->expired_columns, serialization_infos, checksums);
 
         new_part->setColumns(part_columns, serialization_infos, metadata_snapshot->getMetadataVersion());
     }
@@ -409,11 +409,11 @@ MergedBlockOutputStream::Finalizer MergedBlockOutputStream::finalizePartAsync(
 
     /// It's important to set index after index granularity.
     if (auto computed_index = writer->releaseIndexColumns())
-        new_part->setIndex(std::move(*computed_index));
+        new_part->setIndex(std::move(*computed_index), /* server_owned */ true);
 
-    /// Without a deletion mask, the written row count is exact even after a row-removing mutation.
-    /// Otherwise keep the count calculated by `PartMergerWriter`, or leave it unknown.
-    if (!new_part->hasLightweightDelete())
+    /// In mutation, existing_rows_count is already calculated in PartMergerWriter
+    /// In merge situation, lightweight deleted rows was physically deleted, existing_rows_count equals rows_count
+    if (!new_part->existing_rows_count.has_value())
         new_part->existing_rows_count = rows_count;
 
     if (default_codec != nullptr)
@@ -483,14 +483,16 @@ MergedBlockOutputStream::WrittenFiles MergedBlockOutputStream::finalizePartOnDis
 
         if (new_part->storage.format_version >= MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
         {
-            if (auto file = new_part->partition.store(metadata_snapshot, new_part->storage.getContext(), new_part->getDataPartStorage(), checksums))
+            if (auto file = new_part->partition.store(
+                    metadata_snapshot, new_part->storage.getContext(), new_part->getDataPartStorage(), checksums, writer_settings.query_write_settings))
             {
                 written_files.emplace_back(std::move(file));
             }
 
             if (new_part->getMinMaxIndex()->initialized)
             {
-                auto files = new_part->getMinMaxIndex()->store(metadata_snapshot, new_part->getDataPartStorage(), checksums, storage_settings);
+                auto files = new_part->getMinMaxIndex()->store(
+                    metadata_snapshot, new_part->getDataPartStorage(), checksums, storage_settings, writer_settings.query_write_settings);
                 for (auto & file : files)
                     written_files.emplace_back(std::move(file));
             }
@@ -526,7 +528,7 @@ MergedBlockOutputStream::WrittenFiles MergedBlockOutputStream::finalizePartOnDis
         writeIntText(rows_count, buffer);
     });
 
-    if (!new_part->ttl_infos.empty())
+    if (new_part->ttl_infos.needWriteTTLFile())
     {
         write_hashed_file("ttl.txt", [&](auto & buffer)
         {
