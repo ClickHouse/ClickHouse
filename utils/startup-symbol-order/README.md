@@ -36,13 +36,18 @@ functions, and other builds name and inline functions differently:
 
 ## Tracing
 
-`generate.py` traces two runs of the binary and merges them: `clickhouse local --query 'SELECT 1'`, and
+`generate.py` traces three runs of the binary at the same time and merges them: `clickhouse local --query 'SELECT 1'`,
 `clickhouse server` with the packaged configuration from `programs/server` up to accepting connections, one
 query over HTTP, a few common queries over a small MergeTree table (`TRAINING_QUERIES`, over HTTP and the
 native protocol), the same query shapes over a Parquet and a Vortex file (`TRAINING_FORMATS`, over the native
-protocol), and the shutdown. The functions of these queries follow the startup functions in the list, so that the
-first queries after a cold start do not read their code from all over the executable. An untraced `clickhouse local`
-writes the files before the trace; a format that the build does not have is skipped.
+protocol), and the shutdown, and `clickhouse keeper` with one node under a short load of reads, writes, lists and
+multi requests from `keeper-bench` (`KEEPER_BENCH`) over plain and compressed sessions. The part of the table is
+smaller than the parts that get the default codec `ZSTD(3)`, so it is `LZ4`, except for three columns that name
+`ZSTD(3)`: the queries read both. The functions of these queries follow the startup functions in the list, so that
+the first queries after a cold start do not read their code from all over the executable. The functions that only
+Keeper runs come last: they are its request path, which is then compact too. An untraced `clickhouse local` writes
+the files before the trace; a format that the build does not have is skipped. A binary without `clickhouse keeper`
+or `clickhouse keeper-bench` skips the Keeper run.
 
 With `quick_startup`, the server reads the 64 MiB that follow the entry point (`_start`, the first function of the
 list) into the page cache, so the code of the list should stay well below that.
