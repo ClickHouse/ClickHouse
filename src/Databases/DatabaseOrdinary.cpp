@@ -79,6 +79,7 @@ namespace ServerSetting
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int TABLE_ALREADY_EXISTS;
     extern const int UNFINISHED;
     extern const int UNKNOWN_DATABASE_ENGINE;
@@ -723,6 +724,16 @@ void DatabaseOrdinary::loadTableLazy(
         const auto & create_query = parsed_ast->as<const ASTCreateQuery &>();
         auto [_, table] = createTableFromAST(
             create_query, db_name, table_data_path, load_context, mode);
+
+        /// The database keeps a `StorageTableProxy` in place of a lazily loaded table, and the proxy does not pass
+        /// `dropSkipsDataDirectoryCleanup` and `checkTableCanBeRenamed` to the table: `DROP TABLE` would remove
+        /// the shared data of a table with `leader_election`, and `RENAME TABLE` would not be refused.
+        if (table->dropSkipsDataDirectoryCleanup())
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "Table {} has `leader_election` enabled, which is not supported for a lazily loaded table "
+                "(the `lazy_load_tables` setting of the database)",
+                table->getStorageID().getNameForLogs());
+
         return table;
     };
 

@@ -459,6 +459,15 @@ std::vector<std::string> MergeTreeSink::commitPart(MergeTreeMutableDataPartPtr &
     MergeTreeData::Transaction transaction(storage, context->getCurrentTransaction().get());
     {
         auto lock = storage.lockParts();
+
+        /// Under `leader_election`, check that this node is still the writable leader BEFORE anything in this
+        /// critical section touches shared object storage (the part rename below). `transaction.commit`
+        /// re-checks the lease, but by then the rename has already happened, so the check must be here.
+        /// The lease alone is not enough: while a takeover sync is in progress, the block number counter
+        /// that `fillNewPartName` reads is not yet advanced past the parts of the previous leader.
+        if (storage.hasLeaderElection())
+            storage.assertNotReadonly();
+
         auto block_holder = storage.fillNewPartName(part, lock);
 
         /// Check the size limits of a temporary table under the same lock as the deduplication and the commit,

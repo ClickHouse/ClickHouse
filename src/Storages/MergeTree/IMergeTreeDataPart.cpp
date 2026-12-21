@@ -2896,9 +2896,17 @@ void IMergeTreeDataPart::loadChecksums(bool require)
         /// them to disk. Check the data while we are at it.
         LOG_WARNING(storage.log, "Checksums for part {} not found or empty. Will calculate them from data on disk.", name);
 
-        /// An empty checksums.txt on disk would be re-read (and rejected) by checkDataPart, so
-        /// drop it first. Any leftover .tmp from an interrupted rewrite is skipped by checkDataPart.
-        if (buf && !getDataPartStorage().isReadonly())
+        /// Drop an empty checksums.txt before it is rewritten below. Any leftover .tmp from an
+        /// interrupted rewrite is skipped by checkDataPart.
+        /// Under `leader_election` a part does not repair its files while it is loaded, on the leader either.
+        /// The removal and the write below open the directory by its name, and the part may no longer be the
+        /// one that has this name: the load keeps running across the changes of the leadership, so by the
+        /// time this node holds the lease, another leader may have removed the directory and reused its name
+        /// for other data. A check of the lease does not tell that, and the file would end up in the
+        /// directory of another part. `checkDataPart` ignores an empty checksums.txt when the checksums are
+        /// not required, so the file can stay in place, and `checksums.txt` is optional for a part.
+        const bool may_repair_files = !storage.hasLeaderElection();
+        if (buf && !getDataPartStorage().isReadonly() && may_repair_files)
         {
             buf.reset();
             getDataPartStorage().removeFileIfExists("checksums.txt");
@@ -2912,7 +2920,10 @@ void IMergeTreeDataPart::loadChecksums(bool require)
 
         bool noop = false;
         checksums = checkDataPart(shared_from_this(), false, noop, /* is_cancelled */[]{ return false; }, /* throw_on_broken_projection */false);
-        writeChecksums(checksums, {});
+        /// The recomputed `checksums` is used in memory below. Under `leader_election` it is not
+        /// persisted, see above.
+        if (may_repair_files)
+            writeChecksums(checksums, {});
 
         bytes_on_disk = checksums.getTotalSizeOnDisk();
         bytes_uncompressed_on_disk = checksums.getTotalSizeUncompressedOnDisk();
@@ -3295,7 +3306,9 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
                 "Cannot rebuild columns.txt of part {}: it stores columns [{}], the list rebuilt from the table metadata is [{}]",
                 name, fmt::join(recorded_columns, ", "), fmt::join(loaded_columns.getNames(), ", "));
 
-        if (!is_readonly_storage)
+        /// Same as for `checksums.txt` in `loadChecksums`: under `leader_election` a part does not repair
+        /// its files while it is loaded, and the rebuilt list is used in memory only.
+        if (!is_readonly_storage && !storage.hasLeaderElection())
             writeColumns(loaded_columns, {});
     }
 

@@ -3277,6 +3277,48 @@ the whole duration of that `ALTER`: it accepts writes again only once the statem
 This setting is not supported for `ReplicatedMergeTree`.
 )", 0, \
         {"26.3", false, false, "New setting to mark table as read-only, preventing inserts and modifications"}) \
+    DECLARE(Bool, leader_election, false, R"(
+Enable leader election for non-replicated MergeTree tables on shared `S3` object storage.
+When enabled, the table uses conditional writes on the object storage to elect a single leader among
+multiple server instances sharing the same data. Only the leader can perform writes and merges.
+Mutations (`ALTER TABLE ... UPDATE`/`DELETE`) and lightweight updates are not supported: they are rejected on every node.
+Follower instances act as read-only replicas. The leader removes a part replaced by a merge
+from storage after `old_parts_lifetime` has passed, and it does not know which parts the queries on the followers
+still read: a query on a follower that still reads such a part can fail with an exception.
+Requires every disk in the storage policy to be an `S3`
+object storage disk with `metadata_type = plain_rewritable` — the only metadata layout currently
+accepted — so that after a failover the new leader sees the parts written by the previous leader.
+The storage policy must have exactly one disk: a policy with several disks is rejected at creation.
+The disks must also have the metadata snapshot disabled (`metadata_snapshot_enabled = false`, which is not the default),
+because every node that writes to the disk publishes the snapshot of the whole disk without coordination.
+The disks must also have hard links disabled (`enable_hard_links = false`, which is not the default),
+because the link counts of blobs shared between directories are not coordinated between nodes.
+Tables on disks with any other metadata layout, including the default per-replica
+`metadata_type = local`, are rejected at creation.
+(`Azure` object storage is implemented but not yet test-covered, so it is rejected for now.)
+This setting is not supported for `ReplicatedMergeTree`: such a table is rejected at create and attach whenever its
+effective value of the setting is on, including when it is only inherited from a server-wide default. Do not enable it
+in the server-wide `merge_tree` section on a server that also has `ReplicatedMergeTree` tables: they would fail to
+attach on the next restart. Enable it per table in the `SETTINGS` clause instead (or override it back to `0` in the
+`replicated_merge_tree` section).
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New setting to enable leader election for non-replicated MergeTree tables on shared object storage"}) \
+    DECLARE(Seconds, leader_election_heartbeat_interval, 10, R"(
+Interval in seconds between leader election heartbeats. The leader renews its lease at this interval,
+and followers check for an expired lease at this interval. Only takes effect when `leader_election` is enabled.
+)", EXPERIMENTAL, \
+        {"27.1", 10, 10, "New setting to control leader lease renewal interval"}) \
+    DECLARE(Seconds, leader_election_session_timeout, 30, R"(
+Session timeout in seconds for leader election. If the leader does not renew its lease within this period,
+a follower will assume that the leader is dead and try to claim leadership. Must be at least 3x
+`leader_election_heartbeat_interval`. Only takes effect when `leader_election` is enabled.
+Expiry is measured on each node's own monotonic clock, from the moment it first observed the
+current version of the lease, so the wall clocks of the participating nodes do not need to be
+synchronized. A node that has just started waits a full session timeout before it can take over
+an orphaned lease. The lease records the session timeout of the node that wrote it, and if the nodes
+sharing the table use different values, a node waits for the longer of its own and the writer's.
+)", EXPERIMENTAL, \
+        {"27.1", 30, 30, "New setting to control leader lease expiry threshold"}) \
     DECLARE(Bool, materialize_projections_on_insert, true, R"(
 When enabled, INSERTs create new parts with projections.
 Otherwise, they can be created by explicit [MATERIALIZE PROJECTION](/reference/statements/alter/projection#materialize-projection)
@@ -3609,6 +3651,43 @@ void MergeTreeSettingsImpl::sanityCheck(size_t background_pool_tasks, bool backg
 
         if (!(*this)[MergeTreeSetting::enable_block_offset_column])
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting 'part_minmax_index_columns = with_block_number_offset' requires 'enable_block_offset_column' to be enabled");
+    }
+
+    if ((*this)[MergeTreeSetting::leader_election])
+    {
+        /// In milliseconds: the setting can have a fraction of a second, and `0.5` must not be truncated to `0`.
+        if ((*this)[MergeTreeSetting::leader_election_heartbeat_interval].totalMilliseconds() <= 0)
+        {
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The value of `leader_election_heartbeat_interval` must be a positive number of seconds, got {} s",
+                static_cast<double>((*this)[MergeTreeSetting::leader_election_heartbeat_interval].totalMilliseconds()) / 1000.0);
+        }
+
+        /// In milliseconds: the setting can have a fraction of a second, and `0.5` must not be truncated to `0`.
+        if ((*this)[MergeTreeSetting::leader_election_session_timeout].totalMilliseconds() <= 0)
+        {
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The value of `leader_election_session_timeout` must be a positive number of seconds, got {} s",
+                static_cast<double>((*this)[MergeTreeSetting::leader_election_session_timeout].totalMilliseconds()) / 1000.0);
+        }
+
+        /// Compared in milliseconds, as the table uses them: a setting in seconds can have a fraction, and whole seconds
+        /// would accept `1.9` and `3`. The leader considers its lease valid for two heartbeat intervals after a renewal
+        /// (`MergeTreeLeaderElection::isLeader`), and the other servers take the lease over once it was not renewed for
+        /// the session timeout, so with these values two servers would accept writes at the same time.
+        const Int64 heartbeat_interval_ms = (*this)[MergeTreeSetting::leader_election_heartbeat_interval].totalMilliseconds();
+        const Int64 session_timeout_ms = (*this)[MergeTreeSetting::leader_election_session_timeout].totalMilliseconds();
+        if (session_timeout_ms < heartbeat_interval_ms * 3)
+        {
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The value of `leader_election_session_timeout` ({} s) must be at least 3x"
+                " the value of `leader_election_heartbeat_interval` ({} s)",
+                static_cast<double>(session_timeout_ms) / 1000.0,
+                static_cast<double>(heartbeat_interval_ms) / 1000.0);
+        }
     }
 
     /// The marks, primary key and default compression codec settings are applied without a column data type, so
@@ -4035,6 +4114,9 @@ bool MergeTreeSettings::isReadonlySetting(const String & name)
         || name == "add_minmax_index_for_block_number_column"
         || name == "add_minmax_index_for_block_offset_column"
         || name == "table_disk"
+        || name == "leader_election"
+        || name == "leader_election_heartbeat_interval"
+        || name == "leader_election_session_timeout"
         || name == "allow_tuple_element_aggregation"
         || name == "share_nested_offsets"
         || name == "escape_index_filenames"

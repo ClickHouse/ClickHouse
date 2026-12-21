@@ -187,6 +187,13 @@ void MergePlainMergeTreeTask::finish()
     new_part = merge_task->takeResultPart();
     new_part->getDataPartStorage().commitTransaction();
 
+    /// Under `leader_election`, enforce the writable-leader check BEFORE the rename inside
+    /// `renameMergedTemporaryPart` publishes the covering part on shared storage. `transaction.commit`
+    /// re-checks the lease, but by then the rename has already happened, so a node that lost
+    /// leadership during the merge could leave a covering part a new leader then activates.
+    if (storage.hasLeaderElection())
+        storage.assertNotReadonly();
+
     if (metadata_snapshot->hasUniqueKey())
     {
         /// Holds open the window between the merge's snapshot and its commit, where a kill is a late one.
