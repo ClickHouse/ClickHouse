@@ -789,7 +789,7 @@ Therefore:
 - The parameter requires a posting list codec other than `none`. Set `posting_list_codec` in the index definition, because the default codec can be changed by the table setting `text_index_posting_list_codec`.
 - The parameter cannot be combined with `support_phrase_search = 1` or with `scoring`.
 
-Creating an index with `coarse_granularity` requires the MergeTree setting [`allow_experimental_text_index_coarse_granularity`](/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_coarse_granularity).
+Creating an index with `coarse_granularity` requires the MergeTree setting [`allow_experimental_text_index_coarse_granularity`](/reference/settings/merge-tree-settings/allow-experimental).
 
 ```sql
 CREATE TABLE tab
