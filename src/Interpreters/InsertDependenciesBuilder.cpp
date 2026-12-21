@@ -74,6 +74,7 @@
 #include <Common/SensitiveDataMasker.h>
 #include <Common/logger_useful.h>
 #include <Core/DeduplicateInsert.h>
+#include <Core/Streaming/QuerySnapshots/IQuerySnapshotStore.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Names.h>
 #include <Core/Block.h>
@@ -146,6 +147,7 @@ namespace MergeTreeSetting
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int UNKNOWN_TABLE;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
@@ -722,7 +724,11 @@ private:
             /// - convert types of columns that are present in input header
             /// - extract subcolumns that are require for adding defaults
             /// - add missing defaults for columns that are present in result header but not in input header
-            auto to_convert = construct_columns_to_convert(input.getColumnsWithTypeAndName(), result_metadata->getSampleBlock().getColumnsWithTypeAndName());
+            /// The defaults below read the `EPHEMERAL` columns too, so they are converted to their declared types as well.
+            ColumnsWithTypeAndName target_columns;
+            for (const auto & column : result_metadata->getColumns().get(GetColumnsOptions::AllPhysicalAndEphemeral))
+                target_columns.emplace_back(column.type->createColumn(), column.type, column.name);
+            auto to_convert = construct_columns_to_convert(input.getColumnsWithTypeAndName(), target_columns);
 
             auto converting_types_dag = ActionsDAG::makeConvertingActions(
                 input.getColumnsWithTypeAndName(),
@@ -1138,7 +1144,7 @@ bool InsertDependenciesBuilder::insertReachesSerialDestination(
 InsertDependenciesBuilder::InsertDependenciesBuilder(
     StoragePtr table, ASTPtr query, SharedHeader insert_header,
     bool async_insert_, bool skip_destination_table_, size_t max_insert_threads,
-    ContextPtr context, bool preserve_input_order)
+    ContextPtr context, bool preserve_input_order, QuerySnapshotStorePtr query_snapshot_store_)
     : init_table_id(getInsertTableID(table, query))
     , init_storage(table)
     , init_query(query)
@@ -1146,6 +1152,7 @@ InsertDependenciesBuilder::InsertDependenciesBuilder(
     , init_context(context)
     , async_insert(async_insert_)
     , skip_destination_table(skip_destination_table_)
+    , query_snapshot_store(std::move(query_snapshot_store_))
     , views_error_registry(std::make_shared<ViewErrorsRegistry>())
     , logger(getLogger("InsertDependenciesBuilder"))
 {
@@ -1264,9 +1271,10 @@ public:
         bool ignore_errors = false;
     };
 
-    InsertCommitSink(SharedHeader header, std::vector<Session> sessions_)
+    InsertCommitSink(SharedHeader header, std::vector<Session> sessions_, QuerySnapshotStorePtr query_snapshot_store_)
         : ISink(std::move(header))
         , sessions(std::move(sessions_))
+        , query_snapshot_store(std::move(query_snapshot_store_))
     {
     }
 
@@ -1280,17 +1288,25 @@ protected:
         if (isCancelled())
             return;
 
+        QuerySnapshotPtr snapshot;
+        if (query_snapshot_store)
+        {
+            snapshot = query_snapshot_store->getLastCommittedSnapshot();
+            if (!snapshot)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot commit the insert: Query Snapshot is not completed");
+        }
+
         for (const auto & [view_id, session, ignore_errors] : sessions)
         {
             if (!ignore_errors)
             {
-                session->commit();
+                session->commit(snapshot);
                 continue;
             }
 
             try
             {
-                session->commit();
+                session->commit(snapshot);
             }
             catch (...)
             {
@@ -1305,6 +1321,7 @@ protected:
 
 private:
     std::vector<Session> sessions;
+    QuerySnapshotStorePtr query_snapshot_store;
 };
 
 }
@@ -1344,7 +1361,7 @@ ProcessorPtr InsertDependenciesBuilder::createCommitSink(SharedHeader header) co
             sessions.emplace_back(view_id, it->second, materialized_views_ignore_errors && view_id != root_view);
 
     chassert(sessions.size() == write_sessions.size());
-    return std::make_shared<InsertCommitSink>(std::move(header), std::move(sessions));
+    return std::make_shared<InsertCommitSink>(std::move(header), std::move(sessions), query_snapshot_store);
 }
 
 namespace
@@ -1581,6 +1598,10 @@ std::pair<ContextPtr, ContextPtr> InsertDependenciesBuilder::createSelectInsertC
 
     auto insert_context = Context::createCopy(select_context);
     insert_context->setQueryAccessInfo(parent_select_context->getQueryAccessInfoPtr());
+    if (dynamic_cast<StorageMaterializedView *>(storages.at(current).get()))
+        insert_context->setInsertSource(InsertSource::MaterializedView);
+    else
+        insert_context->setInsertSource(std::nullopt);
     if (!deduplicate_blocks_in_dependent_materialized_views)
         insert_context->setSetting("insert_deduplicate", Field{false});
 
@@ -1958,7 +1979,11 @@ Chain InsertDependenciesBuilder::createSelect(StorageIDMaybeEmpty view_id) const
     }
 
 
-    auto counting = std::make_shared<CountingTransform>(output_header, insert_context->getQuota(), insert_context->getNormalizedQueryHash());
+    auto counting = std::make_shared<CountingTransform>(
+        output_header,
+        insert_context->getInsertSource(),
+        insert_context->getQuota(),
+        insert_context->getNormalizedQueryHash());
     counting->setProcessListElement(insert_context->getProcessListElement());
     counting->setProgressCallback(insert_context->getProgressCallback());
     counting->setRuntimeData(thread_groups.at(view_id));
@@ -2191,6 +2216,7 @@ Chain InsertDependenciesBuilder::createSinkImpl(StorageIDMaybeEmpty view_id) con
         auto sink = getWriteSession(view_id)->createSink();
         sink->setRuntimeData(thread_groups.at(view_id));
         sink->setHasDependentMaterializedViews(has_dependent_materialized_views);
+        sink->setCheckPreconditionsOnStart(view_id != root_view);
         result.addSink(std::move(sink));
     }
 

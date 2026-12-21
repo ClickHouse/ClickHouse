@@ -20,6 +20,7 @@
 
 #include <map>
 #include <set>
+#include <utility>
 #include "Poco/AbstractStrategy.h"
 #include "Poco/Bugcheck.h"
 #include "Poco/EventArgs.h"
@@ -56,16 +57,26 @@ public:
 
     void onAdd(const void *, const KeyValueArgs<TKey, TValue> & args)
     {
+        /// The node for the key is allocated first, so nothing can fail after the insertion into the time index.
+        Keys tempKeys;
+        typename Keys::node_type keyNode = tempKeys.extract(tempKeys.emplace(args.key(), IndexIterator()).first);
+
         Timestamp now;
-        typename TimeIndex::value_type tiValue(now, args.key());
-        IndexIterator it = _keyIndex.insert(tiValue);
-        typename Keys::value_type kValue(args.key(), it);
-        std::pair<Iterator, bool> stat = _keys.insert(kValue);
-        if (!stat.second)
+        IndexIterator it = _keyIndex.emplace(now, args.key());
+
+        keyNode.mapped() = it;
+        typename Keys::insert_return_type stat = _keys.insert(std::move(keyNode));
+        if (!stat.inserted)
         {
-            _keyIndex.erase(stat.first->second);
-            stat.first->second = it;
+            _keyIndex.erase(stat.position->second);
+            stat.position->second = it;
         }
+    }
+
+    void onUpdate(const void * pSender, const KeyValueArgs<TKey, TValue> & args)
+    {
+        /// `onAdd` replaces the entry of an existing key and changes nothing if it throws.
+        onAdd(pSender, args);
     }
 
     void onRemove(const void *, const TKey & key)
