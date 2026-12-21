@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <limits>
 #include <Common/Base64.h>
+#include <Common/StringUtils.h>
+#include <Common/quoteString.h>
 #include <Poco/String.h>
 #include <Common/logger_useful.h>
 #include <IO/ReadBufferFromFile.h>
@@ -18,6 +20,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int ARROWFLIGHT_CONNECTION_FAILURE;
 }
 
@@ -31,6 +34,11 @@ ArrowFlightConnection::ArrowFlightConnection(const StorageArrowFlight::Configura
     , ssl_ca(config.ssl_ca)
     , ssl_override_hostname(config.ssl_override_hostname)
 {
+}
+
+String ArrowFlightConnection::getTarget() const
+{
+    return (host.contains(':') && !host.starts_with('[')) ? fmt::format("[{}]:{}", host, port) : fmt::format("{}:{}", host, port);
 }
 
 void ArrowFlightConnection::setDeadline(grpc::ClientContext & context, UInt64 timeout_sec)
@@ -136,8 +144,15 @@ void ArrowFlightConnection::connect(UInt64 timeout_sec) const
             return;
     }
 
+    /// gRPC reads `%`, `?` and `#` in a target as URI syntax, while <remote_url_allow_hosts> checked the host as
+    /// written, so only the characters of a host name, an IP address and a port are dialed.
+    if (!std::ranges::all_of(host, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:[]").contains(c); }))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Arrow Flight host {} contains characters which gRPC would read as URI syntax. "
+            "Specify a plain host name or IP address and a port", quoteString(host));
+
     /// An IPv6 address is enclosed in brackets in a gRPC target.
-    const String target = (host.contains(':') && !host.starts_with('[')) ? fmt::format("[{}]:{}", host, port) : fmt::format("{}:{}", host, port);
+    const String target = getTarget();
 
     grpc::ChannelArguments arguments;
     /// As the Arrow Flight client: a message is not limited in size.
@@ -159,7 +174,8 @@ void ArrowFlightConnection::connect(UInt64 timeout_sec) const
         credentials = grpc::InsecureChannelCredentials();
     }
 
-    auto new_stub = arrow::flight::protocol::FlightService::NewStub(grpc::CreateCustomChannel(target, credentials, arguments));
+    /// The prefix gRPC adds to a target that is not a URI of one of its resolvers: without it, `unix:8815` is a Unix socket.
+    auto new_stub = arrow::flight::protocol::FlightService::NewStub(grpc::CreateCustomChannel("dns:///" + target, credentials, arguments));
 
     String new_authorization;
     if (use_basic_authentication)

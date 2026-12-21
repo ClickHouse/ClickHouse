@@ -20,6 +20,7 @@
 #include <optional>
 #include <Databases/DataLake/StorageCredentials.h>
 #include <Storages/MergeTree/BackgroundJobsAssignee.h>
+#include <Common/SettingsChanges.h>
 #include <Common/SharedMutex.h>
 
 namespace DB
@@ -116,12 +117,12 @@ public:
     [[nodiscard]] virtual Path getRawPath() const = 0;
     virtual void setRawPath(const Path & path) = 0;
 
-    /// Raw URI, specified by a user. Used in permission check.
-    [[nodiscard]] virtual std::string_view getRawURI() const = 0;
+    /// The URI that source grant filters are matched against; empty when only the whole-source grant applies.
+    [[nodiscard]] virtual String getRawURI() const = 0;
 
     /// The function returns the URI of the object at `write_path` in the form the source access check uses, so that a
-    /// write to a path computed at write time is checked against the same filtered grants. It returns an empty string
-    /// when the raw URI does not end with the raw path, and then only an unfiltered grant allows the write.
+    /// write to a path computed at write time is checked against the same filtered grants. An empty string means that
+    /// only an unfiltered grant allows the write, e.g. when the raw URI does not end with the raw path.
     [[nodiscard]] virtual String getURIForAccessCheck(const String & write_path) const;
 
     [[nodiscard]] const Path & getPathForRead() const;
@@ -251,6 +252,10 @@ public:
 
     /// Request settings given as explicit arguments, which `update` keeps over the server config.
     virtual std::map<String, String> getExplicitRequestSettings() const { return {}; }
+
+    /// The settings that the other nodes of a cluster must use when they read this storage for the query of the initiator,
+    /// whatever the settings of that query are. They are put into the `SETTINGS` clause of the query that is sent to them.
+    virtual SettingsChanges getSettingsToForceOnClusterNodes() const { return {}; }
     virtual void lazyInitializeIfNeeded(ObjectStoragePtr object_storage, ContextPtr local_context);
 
     /// For a table created on top of a server disk: the config section of the disk that holds the
@@ -461,6 +466,12 @@ public:
     /// the inferred `format` or `structure` stored over a `NOT OVERRIDABLE` `'auto'` of the named collection is then accepted.
     bool is_replayed_definition = false;
 
+    /// Set when the object storage is made for a table: a table engine, or `CREATE TABLE ... AS f(...)`.
+    /// Unlike the one of a table function that a query calls, it is used by other sessions and is made again
+    /// when the table is loaded, so what a query may choose only for itself must not be taken from the session
+    /// that happens to make it (see `StorageSFTPConfiguration::createObjectStorage`).
+    bool belongs_to_table = false;
+
     /// Set by the table function when its arguments come from a stored definition: unknown S3 key-value arguments
     /// and unknown HDFS and Local named collection overrides are then accepted. Unlike `is_replayed_definition`, it
     /// exempts no other check.
@@ -468,6 +479,8 @@ public:
 
     /// Set by `initialize` to the named collection the arguments come from.
     String named_collection_name;
+    /// The named collection, with the overrides of the engine arguments.
+    std::shared_ptr<const NamedCollection> named_collection;
 
     /// False when the storage is instantiated from anything other than a user-issued `CREATE`
     /// (ATTACH, server startup, RESTORE, replicated-DDL replay). `initPartitionStrategy` must not
