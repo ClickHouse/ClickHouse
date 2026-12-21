@@ -398,8 +398,9 @@ def test_remote_write_zstd_label_longer_than_buffer():
     assert response.status_code == requests.codes.no_content, response.text
     assert (
         node.query(
-            "SELECT tags['job'] = repeat('x', 2500000) FROM timeSeriesTags(prometheus) "
-            "WHERE metric_name = 'split_label'"
+            "SELECT length(tags['job']) = 2500000 AND hex(MD5(tags['job'])) = '"
+            + hashlib.md5(long_value.encode()).hexdigest().upper()
+            + "' FROM timeSeriesTags(prometheus) WHERE metric_name = 'split_label'"
         )
         == "1\n"
     )
