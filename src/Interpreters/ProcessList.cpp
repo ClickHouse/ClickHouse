@@ -381,11 +381,15 @@ ProcessList::EntryPtr ProcessList::insert(
             user_process_list.startNewPeriod();
 
         /// Track memory usage for all simultaneously running queries from single user.
+        /// A value above the Int64 range would turn into a negative limit.
+        const Int64 max_memory_usage_for_user = static_cast<Int64>(
+            std::min<UInt64>(settings[Setting::max_memory_usage_for_user], std::numeric_limits<Int64>::max()));
         if (starts_a_new_period)
-            user_process_list.user_memory_tracker.setHardLimit(settings[Setting::max_memory_usage_for_user]);
+            user_process_list.user_memory_tracker.setHardLimit(max_memory_usage_for_user);
         else
-            user_process_list.user_memory_tracker.setOrRaiseHardLimit(settings[Setting::max_memory_usage_for_user]);
-        user_process_list.user_memory_tracker.setSoftLimit(settings[Setting::memory_overcommit_ratio_denominator_for_user]);
+            user_process_list.user_memory_tracker.setOrRaiseHardLimit(max_memory_usage_for_user);
+        user_process_list.user_memory_tracker.setSoftLimit(static_cast<Int64>(
+            std::min<UInt64>(settings[Setting::memory_overcommit_ratio_denominator_for_user], std::numeric_limits<Int64>::max())));
         user_process_list.user_memory_tracker.setDescription("User");
 
         /// Actualize thread group info
@@ -1179,6 +1183,7 @@ QueryStatusInfo QueryStatus::getInfo(bool get_thread_list, bool get_profile_even
     res.read_rows         = progress_in.read_rows;
     res.read_bytes        = progress_in.read_bytes;
     res.total_rows        = progress_in.total_rows_to_read;
+    res.total_bytes       = progress_in.total_bytes_to_read;
 
     res.written_rows      = progress_out.written_rows;
     res.written_bytes     = progress_out.written_bytes;

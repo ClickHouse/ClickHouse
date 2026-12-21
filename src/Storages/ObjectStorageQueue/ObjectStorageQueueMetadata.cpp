@@ -400,14 +400,13 @@ ObjectStorageQueueMetadata::tryAcquireBucket(const Bucket & bucket)
 
 void ObjectStorageQueueMetadata::alterSettings(const SettingsChanges & changes, const ContextPtr & context)
 {
-    bool is_initial_query = !context->isDDLOrOnClusterInternal() ||
-                            (context->getZooKeeperMetadataTransaction() && context->getZooKeeperMetadataTransaction()->isInitialQuery());
+    const bool is_secondary_replay = isSecondaryDDLReplay(context);
 
     const auto alter_settings_lock_path = zkutil::joinZooKeeperPath(zookeeper_path, "alter_settings_lock");
     zkutil::EphemeralNodeHolder::Ptr alter_settings_lock;
     auto zookeeper = getZooKeeper();
 
-    if (is_initial_query)
+    if (!is_secondary_replay)
     {
         /// We will retry taking alter_settings_lock for the duration of 5 seconds.
         /// Do we need to add a setting for this?
@@ -556,7 +555,7 @@ void ObjectStorageQueueMetadata::alterSettings(const SettingsChanges & changes, 
     /// because we modify metadata under ephemeral metadata lock,
     /// so we do not want to retry if it expires.
     Coordination::Stat new_stat = stat;
-    if (is_initial_query)
+    if (!is_secondary_replay)
         zookeeper->set(table_metadata_path, new_metadata_str, stat.version, &new_stat);
 
     bool alters_action = false;
@@ -568,7 +567,7 @@ void ObjectStorageQueueMetadata::alterSettings(const SettingsChanges & changes, 
     }
 
     /// A replica of a `Replicated` database writes nothing: the initiator has written the node, which can be newer than the query.
-    auto & node = isSecondaryDDLReplay(context) ? metadata_from_zk : new_table_metadata;
+    auto & node = is_secondary_replay ? metadata_from_zk : new_table_metadata;
     const bool action_set_here = alters_action && new_table_metadata.after_processing.load() == node.after_processing.load();
     std::lock_guard lock(settings_mutex);
     /// A newer node can be applied already by `refreshSettingsTask`.
