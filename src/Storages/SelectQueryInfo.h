@@ -214,6 +214,7 @@ struct SelectQueryInfo
     bool settings_limit_offset_done = false;
     bool is_internal = false;
     bool is_secondary_query_root = false;
+    bool is_subquery = false;
     bool is_parameterized_view = false;
     bool optimize_trivial_count = false;
     /// With `optimize_trivial_count`: the aggregate is `count()` without arguments, so the values of the columns the storage returns are not read.
