@@ -46,13 +46,15 @@ FROM t_wide_range_source;
 SELECT dictGet('d_wide_range', ('i', 'u', 'd', 'n'), tuple('missing'), toDate('2020-03-01')), dictHas('d_wide_range', tuple('k499'), toDate('2020-12-31')), dictHas('d_wide_range', tuple('k500'), toDate('2020-12-31'));
 DROP DICTIONARY d_wide_range;
 
--- The argument of `dictGet` for the range has to be convertible to `Int64`, whatever the type of the range is.
+-- The argument of `dictGet` for the range can be of the 256-bit type of the range, but not of a 512-bit type.
 SELECT '-- a range of a 256-bit type';
 CREATE DICTIONARY d_wide_range (id UInt64, first256 Int256, last256 Int256, i Int512 DEFAULT -1)
 PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 't_wide_range_source')) LAYOUT(RANGE_HASHED()) RANGE(MIN first256 MAX last256) LIFETIME(0);
 SELECT count(), countIf(dictGet('d_wide_range', 'i', id, toInt64(first256)) != i), countIf(dictGet('d_wide_range', 'i', id, toInt64(last256)) != i), countIf(dictGet('d_wide_range', 'i', id, toInt64(first256) - 1) != -1)
 FROM t_wide_range_source;
-SELECT dictGet('d_wide_range', 'i', toUInt64(1), toInt256(10)); -- { serverError ILLEGAL_COLUMN }
+SELECT countIf(dictGet('d_wide_range', 'i', id, first256) != i), countIf(dictGet('d_wide_range', 'i', id, last256) != i), countIf(dictHas('d_wide_range', id, last256 + 1))
+FROM t_wide_range_source;
+SELECT dictGet('d_wide_range', 'i', toUInt64(1), toInt512(10)); -- { serverError ILLEGAL_COLUMN }
 DROP DICTIONARY d_wide_range;
 
 SELECT '-- a range of a 512-bit type';
