@@ -2808,14 +2808,12 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                         if (isString(removeNullable(removeLowCardinality(right_type)))
                             && !tryGetLeastSupertype(DataTypes{left_type, right_type}))
                         {
-                            DataTypePtr left_text_type = make_intrusive<DataTypeString>();
-                            if (isNullableOrLowCardinalityNullable(left_type))
-                                left_text_type = makeNullable(left_text_type);
-                            /// As in the set, the text does not depend on the output format settings of the query.
-                            auto cast_node = std::make_shared<FunctionNode>("__castWithDefaultSettings");
-                            cast_node->getArguments().getNodes() = {
-                                left_argument, std::make_shared<ConstantNode>(left_text_type->getName(), make_intrusive<DataTypeString>())};
-                            left_argument = std::move(cast_node);
+                            /// Like the set, `concat` writes an argument after the first one as text with the default
+                            /// format settings, whatever the settings of the query (a first tuple would be appended to).
+                            auto concat_node = std::make_shared<FunctionNode>("concat");
+                            concat_node->getArguments().getNodes() = {
+                                std::make_shared<ConstantNode>(String{}, make_intrusive<DataTypeString>()), left_argument};
+                            left_argument = std::move(concat_node);
                             resolveFunction(left_argument, scope);
                         }
                         node = buildScalarInComparison(left_argument, in_second_argument, is_not_in, compare_nulls);
