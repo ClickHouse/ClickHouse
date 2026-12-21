@@ -1,4 +1,4 @@
-#include <Processors/Streaming/Aggregation/Window/Panes/AssignPanesTransform.h>
+#include <Processors/Streaming/Aggregation/Window/AssignPanesTransform.h>
 #include <Processors/Streaming/Aggregation/Window/Panes/PaneStartColumn.h>
 
 #include <DataTypes/DataTypesNumber.h>

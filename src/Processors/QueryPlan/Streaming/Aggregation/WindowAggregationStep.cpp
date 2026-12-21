@@ -1,6 +1,6 @@
 #include <Processors/QueryPlan/Streaming/Aggregation/WindowAggregationStep.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
-#include <Processors/Streaming/Aggregation/Window/Panes/AssignPanesTransform.h>
+#include <Processors/Streaming/Aggregation/Window/AssignPanesTransform.h>
 #include <Processors/Streaming/Aggregation/Window/PartialWindowAggregationTransform.h>
 #include <Processors/Streaming/Aggregation/Window/WindowAggregationTransform.h>
 #include <Processors/Streaming/scatterByKeys.h>
