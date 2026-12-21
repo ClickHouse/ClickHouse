@@ -1,3 +1,4 @@
+#include <base/clickhouseGetEnv.h>
 #include <base/pathToString.h>
 #include "config.h"
 #include <Common/Config/ConfigProcessor.h>
@@ -13,8 +14,8 @@
 #include <Poco/DOM/Text.h>
 #include <Poco/DOM/Attr.h>
 #include <Poco/DOM/Comment.h>
-#include <Poco/FileStream.h>
 #include <Poco/SAX/InputSource.h>
+#include <Poco/XML/FileInput.h>
 #include <Poco/XML/XMLWriter.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <Poco/NumberParser.h>
@@ -285,8 +286,15 @@ Poco::XML::XMLString ConfigProcessor::decryptValue(std::string_view codec_name, 
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot read encrypted text, check for valid characters [0-9a-fA-F] and length");
     }
 
+    if (encrypted_value.size() < ICompressionCodec::getHeaderSize())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot read encrypted text, it is shorter than the header of the codec");
+
+    UInt32 decrypted_size = codec.readDecompressedBlockSize(encrypted_value.data());
+    if (decrypted_size > encrypted_value.size() - ICompressionCodec::getHeaderSize())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot read encrypted text, the declared size is larger than the value");
+
     Poco::XML::XMLString decrypted_value;
-    decrypted_value.resize(codec.readDecompressedBlockSize(encrypted_value.data()));
+    decrypted_value.resize(decrypted_size);
     codec.decompress(encrypted_value.data(), static_cast<UInt32>(encrypted_value.size()), decrypted_value.data());
     return decrypted_value;
 }
@@ -726,7 +734,7 @@ void ConfigProcessor::doIncludesRecursive(
         XMLDocumentPtr env_document;
         auto get_env_node = [&](const Poco::XML::XMLString & name) -> const Node *
         {
-            const char * env_val = std::getenv(name.c_str()); // NOLINT(concurrency-mt-unsafe) // this is safe on Linux glibc/Musl, but potentially not safe on other platforms
+            const char * env_val = clickhouseGetEnv(name.c_str());
             if (env_val == nullptr)
                 return nullptr;
 
@@ -810,11 +818,12 @@ ConfigProcessor::Files ConfigProcessor::getConfigMergeFiles(const std::string & 
     return files;
 }
 
+/// The file is opened by its path as it is: if the parser opened it by the system identifier,
 /// Poco would normalize `..` in the path lexically, which differs from how the kernel resolves it after a symlink.
 static XMLDocumentPtr parseXMLFile(const std::string & config_path, Poco::XML::DOMParser & dom_parser)
 {
-    Poco::FileInputStream stream(config_path);
-    Poco::XML::InputSource source(stream);
+    Poco::XML::FileInput input(config_path);
+    Poco::XML::InputSource source(input);
     source.setSystemId(toXMLString(config_path));
     return dom_parser.parse(&source);
 }
@@ -825,9 +834,8 @@ XMLDocumentPtr ConfigProcessor::parseConfig(const std::string & config_path, Poc
     std::string extension = pathToString(p.extension());
     boost::algorithm::to_lower(extension);
 
-    /// `parseXMLFile` hands the path to `Poco::FileInputStream` as a narrow string, but that is fine
-    /// even on Windows: Poco is built with `POCO_WIN32_UTF8`, so its file streams interpret narrow
-    /// paths as UTF-8 and open the file through the wide API.
+    /// `parseXMLFile` hands the path to `Poco::XML::FileInput` as a narrow string, but that is fine
+    /// even on Windows: it interprets a narrow path as UTF-8 and opens the file through the wide API.
     if (extension == ".xml")
         return parseXMLFile(config_path, dom_parser);
     if (extension == ".yaml" || extension == ".yml")
@@ -1111,10 +1119,22 @@ void ConfigProcessor::savePreprocessedConfig(LoadedConfig & loaded_config, std::
         if (preprocessed_path.empty())
         {
             fs::path preprocessed_configs_path("preprocessed_configs/");
+            /// The name of the preprocessed file: the path of the config, relative to the directory of the main
+            /// config if it is under it, made a single name.
             auto new_path = loaded_config.config_path;
+#if defined(OS_WINDOWS)
+            /// `main_config_path` has `/` there as well, while the path of the config is as it was given.
+            std::replace(new_path.begin(), new_path.end(), '\\', '/');
+#endif
             if (new_path.starts_with(main_config_path))
                 new_path.erase(0, main_config_path.size());
             std::replace(new_path.begin(), new_path.end(), '/', '_');
+#if defined(OS_WINDOWS)
+            /// The colon of a drive. With it or with a backslash left in the name, the name is still a path, and an
+            /// absolute one (`D:/dir/config.xml`) replaces the directory that it is appended to below: the
+            /// preprocessed config was written over the config itself.
+            std::replace(new_path.begin(), new_path.end(), ':', '_');
+#endif
 
             /// If we have config file in YAML format, the preprocessed config will inherit .yaml extension
             /// but will contain config in XML format, so some tools like clickhouse extract-from-config won't work
