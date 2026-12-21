@@ -14,6 +14,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# `ast_fuzzer_oracles` runs only the oracles this test checks: every self-seeded oracle runs on a random
+# 1/40 to 1/50 of the queries whatever they are, and creates and drops tables of its own.
+
 # The fixture tables of the checks of a query are named after its id (see `OracleFixture::allocName`):
 # a codec probe makes `__oracle_fx_codec_<tag>_0_plain` and `..._1_coded`, and `..._2_coded` when it
 # inserts again. The client gives each query of a session the same id.
@@ -42,7 +45,7 @@ rounds=$(for _ in $(seq 1 1000); do echo "SELECT 1;"; done)
 output=$($CLICKHOUSE_CLIENT --query_id "$query_id" --ignore-error --query "
     $ddl
     SET send_logs_level = 'none';
-    SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1;
+    SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1, ast_fuzzer_oracles = 'CodecRoundtrip';
     $rounds
     SET ast_fuzzer_runs = 0, ast_fuzzer_oracle = 0;
     SELECT 'temporary tables changed', countIf(c != 1) FROM ($union);

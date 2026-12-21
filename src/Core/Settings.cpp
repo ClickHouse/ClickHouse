@@ -4727,6 +4727,10 @@ When false (default), the server-side AST fuzzer (controlled by `ast_fuzzer_runs
 When enabled together with `ast_fuzzer_runs`, applies a suite of correctness oracle checks to successfully executed fuzzed SELECT queries: TLP WHERE/DISTINCT/GROUP BY/HAVING/Aggregate, NoREC, DQP (toggling individual optimizer settings), Identity WHERE, and Subquery wrap. A mismatch throws an `AST_FUZZER_ORACLE_MISMATCH` exception.
 )", EXPERIMENTAL, \
         {"26.9", false, false, "New setting to enable correctness oracle checks in the server-side AST fuzzer."}) \
+    DECLARE(String, ast_fuzzer_oracles, "", R"(
+With `ast_fuzzer_oracle`, the comma-separated names of the only oracles to run, each the name of its profile event without the `ASTFuzzerOracle` prefix and the `Checks` suffix (for example `CodecRoundtrip,DeleteMutation`). Empty (default): every oracle runs. An unknown name selects nothing.
+)", EXPERIMENTAL, \
+        {"27.1", "", "", "New setting to restrict the correctness oracles of the server-side AST fuzzer to a list."}) \
     DECLARE(Bool, allow_fuzz_query_functions, false, R"(
 Enables the `fuzzQuery` function that applies random AST mutations to a query string.
 )", EXPERIMENTAL | FEATURE_GATE, \

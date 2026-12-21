@@ -1,3 +1,5 @@
 oracle mismatches: 0
 DELETE probe ran: 1
 fixture tables left	0
+profile with CRLF: oracle mismatches 0, materialized-column probe ran 1
+fixture tables left	0

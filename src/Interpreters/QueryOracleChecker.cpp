@@ -81,6 +81,7 @@ namespace DB
 namespace Setting
 {
 extern const SettingsBool ast_fuzzer_oracle;
+extern const SettingsString ast_fuzzer_oracles;
 extern const SettingsBool enable_global_with_statement;
 extern const SettingsBool final;
 extern const SettingsJoinStrictness join_default_strictness;
@@ -1390,6 +1391,40 @@ void collectReadParts(
 
     for (const auto & child : ast->children)
         collectReadParts(child, context, parts, skipped, fixture_tables, depth, from_aliases);
+}
+
+/// The name of an oracle in `ast_fuzzer_oracles`: its profile event without the `ASTFuzzerOracle` prefix and the `Checks` suffix.
+String oracleSettingName(ProfileEvents::Event event)
+{
+    std::string_view name = ProfileEvents::getName(event);
+    constexpr std::string_view prefix = "ASTFuzzerOracle";
+    constexpr std::string_view suffix = "Checks";
+    if (name.starts_with(prefix))
+        name.remove_prefix(prefix.size());
+    if (name.ends_with(suffix))
+        name.remove_suffix(suffix.size());
+    return String(name);
+}
+
+/// The trimmed items of a comma-separated list.
+Strings splitByComma(const String & list)
+{
+    Strings items;
+    size_t start = 0;
+    while (start <= list.size())
+    {
+        size_t end = list.find(',', start);
+        if (end == String::npos)
+            end = list.size();
+        std::string_view item(list.data() + start, end - start);
+        while (!item.empty() && item.front() == ' ')
+            item.remove_prefix(1);
+        while (!item.empty() && item.back() == ' ')
+            item.remove_suffix(1);
+        items.emplace_back(item);
+        start = end + 1;
+    }
+    return items;
 }
 
 /// Errors with which a broken codec fails a write or a read of its data. Any other error (a missing
@@ -5457,9 +5492,18 @@ bool QueryOracleChecker::check(const ASTPtr & query_ast, const ContextMutablePtr
     /// (`QUERY_WAS_CANCELLED_BY_CLIENT`) stops the remaining oracles; any other execution error
     /// means the rewrite was not comparable on this query (e.g. a function the rewrite cannot
     /// analyse) and is swallowed so the remaining oracles still run.
+    /// `ast_fuzzer_oracles` names the only oracles to run, by their profile events without the `ASTFuzzerOracle` prefix
+    /// and the `Checks` suffix: a test of one oracle need not run the others, the self-seeded ones in particular.
+    NameSet selected_oracles;
+    for (const auto & selected : splitByComma(context->getSettingsRef()[Setting::ast_fuzzer_oracles].value))
+        if (!selected.empty())
+            selected_oracles.insert(selected);
+
     for (const auto & oracle : OracleRegistry::instance().oracles())
     {
         const auto & name = oracle->traits().name;
+        if (!selected_oracles.empty() && !selected_oracles.contains(oracleSettingName(oracle->traits().event)))
+            continue;
         read_parts.clear();
         fixture_tables.clear();
         ScopedOracleReadObserver read_observer(

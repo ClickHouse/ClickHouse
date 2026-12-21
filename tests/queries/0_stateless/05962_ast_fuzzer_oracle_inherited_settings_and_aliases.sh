@@ -15,6 +15,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# `ast_fuzzer_oracles` runs only the oracles this test checks: every self-seeded oracle runs on a random
+# 1/40 to 1/50 of the queries whatever they are, and creates and drops tables of its own.
+
 $CLICKHOUSE_CLIENT --query "
     CREATE TABLE t_columns (a UInt8, b UInt8) ENGINE = MergeTree ORDER BY a;
     INSERT INTO t_columns SELECT number % 5, number % 3 FROM numbers(100);
@@ -37,7 +40,7 @@ run_seed()
     mismatches=$($CLICKHOUSE_CLIENT --ignore-error --query "
         SET send_logs_level = 'none';
         $2
-        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1;
+        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1, ast_fuzzer_oracles = 'TLPWhere,NoREC,TLPAggregate,TLPDistinct,TLPGroupBy,TLPHaving,DQP,IdentityWhere,SubqueryWrap,GroupByKeyPermutation,DistinctViaGroupBy,PrewhereEquivalence,SkipIndexEquivalence,SettingFlipSweep';
         $rounds
     " 2>&1 >/dev/null | grep -c 'oracle mismatch')
     echo "$1 oracle mismatches: $mismatches"
@@ -50,3 +53,5 @@ run_seed "output_format JSONEachRow" "SET output_format = 'JSONEachRow';" "SELEC
 run_seed "format JSONEachRow" "SET format = 'JSONEachRow';" "SELECT count() FROM t_format WHERE v > 10"
 
 $CLICKHOUSE_CLIENT --query "SELECT 'server alive'"
+
+$CLICKHOUSE_CLIENT --query "DROP TABLE t_columns; DROP TABLE t_lambda; DROP TABLE t_final; DROP TABLE t_format"

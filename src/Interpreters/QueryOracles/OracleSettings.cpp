@@ -17,6 +17,19 @@ std::span<const PinnedSetting> oraclePinnedSettings()
         p.push_back({"ast_fuzzer_runs", Field(Float64(0)), "no recursive fuzzing in nested oracle queries"});
         p.push_back({"ast_fuzzer_oracle", Field(false), "no recursive oracle checks in nested oracle queries"});
 
+        /// The oracles compare and parse TabSeparated text: a setting of the session or of a settings
+        /// profile (which the fixture context keeps) must not change its bytes. With CRLF line ends
+        /// a row keeps its `\r`, so a scalar probe reads `0\r` instead of `0`.
+        p.push_back({"output_format_tsv_crlf_end_of_line", Field(false), "TSV rows end with a line feed only"});
+        p.push_back({"format_tsv_null_representation", Field("\\N"), "NULL is the default backslash-N in the compared TSV"});
+        p.push_back({"output_format_decimal_trailing_zeros", Field(false), "decimals print as the oracles expect"});
+        p.push_back({"bool_true_representation", Field("true"), "Bool prints as the oracles expect"});
+        p.push_back({"bool_false_representation", Field("false"), "Bool prints as the oracles expect"});
+        p.push_back({"date_time_output_format", Field("simple"), "DateTime prints as the oracles expect"});
+        p.push_back({"date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands", Field(false),
+                     "DateTime64 prints as the oracles expect"});
+        p.push_back({"interval_output_format", Field("numeric"), "Interval prints as the oracles expect"});
+
         /// The oracle's own wall-clock cap (throws, never truncates).
         p.push_back({"max_execution_time", Field(UInt64(10)), "oracle sub-query time cap"});
 

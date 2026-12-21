@@ -14,6 +14,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# `ast_fuzzer_oracles` runs only the oracles this test checks: every self-seeded oracle runs on a random
+# 1/40 to 1/50 of the queries whatever they are, and creates and drops tables of its own.
+
 user="user_05967_${CLICKHOUSE_DATABASE}"
 quota="quota_05967_${CLICKHOUSE_DATABASE}"
 $CLICKHOUSE_CLIENT --query "
@@ -35,7 +38,7 @@ do
     "
     $CLICKHOUSE_CLIENT --user "$user" --ignore-error --query "
         SET send_logs_level = 'none';
-        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1;
+        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1, ast_fuzzer_oracles = 'CodecRoundtrip';
         $rounds
     " >/dev/null 2>&1
 done

@@ -15,6 +15,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# `ast_fuzzer_oracles` runs only the oracles this test checks: every self-seeded oracle runs on a random
+# 1/40 to 1/50 of the queries whatever they are, and creates and drops tables of its own.
+
 # The codec probe does not depend on the fuzzed query. A seed without a table leaves the other
 # oracles nothing to check, so a query costs little more than its probe, when one runs.
 rounds=$(for _ in $(seq 1 500); do echo "SELECT 1;"; done)
@@ -48,7 +51,7 @@ run_probes()
     do
         batch_mismatches=$($CLICKHOUSE_CLIENT --query_id "$1" --ignore-error --query "
             SET send_logs_level = 'none';
-            SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1;
+            SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1, ast_fuzzer_oracles = 'CodecRoundtrip';
             $rounds
         " 2>&1 >/dev/null | grep -c 'oracle mismatch')
         mismatches=$((mismatches + batch_mismatches))

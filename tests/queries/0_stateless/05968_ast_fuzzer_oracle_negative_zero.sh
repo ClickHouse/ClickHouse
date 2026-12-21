@@ -16,6 +16,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# `ast_fuzzer_oracles` runs only the oracles this test checks: every self-seeded oracle runs on a random
+# 1/40 to 1/50 of the queries whatever they are, and creates and drops tables of its own.
+
 $CLICKHOUSE_CLIENT --query "
     CREATE TABLE t_negative_zero (k UInt8, x Float64, y Float32, a Array(Float64), p Tuple(Float64, String))
     ENGINE = MergeTree ORDER BY tuple();
@@ -53,7 +56,7 @@ do
     batch_mismatches=$($CLICKHOUSE_CLIENT --ignore-error --query "
         SET send_logs_level = 'none';
         SET max_threads = 1, optimize_group_by_function_keys = 0;
-        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1;
+        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1, ast_fuzzer_oracles = 'TLPWhere,NoREC,TLPAggregate,TLPDistinct,TLPGroupBy,TLPHaving,DQP,IdentityWhere,SubqueryWrap,GroupByKeyPermutation,DistinctViaGroupBy,PrewhereEquivalence,SkipIndexEquivalence,SettingFlipSweep';
         $rounds
     " 2>&1 >/dev/null | grep -c 'oracle mismatch')
     mismatches=$((mismatches + batch_mismatches))
@@ -88,7 +91,7 @@ do
     batch_mismatches=$($CLICKHOUSE_CLIENT --ignore-error --query "
         SET send_logs_level = 'none';
         SET max_threads = 1, optimize_group_by_function_keys = 0;
-        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1;
+        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1, ast_fuzzer_oracles = 'TLPWhere,NoREC,TLPAggregate,TLPDistinct,TLPGroupBy,TLPHaving,DQP,IdentityWhere,SubqueryWrap,GroupByKeyPermutation,DistinctViaGroupBy,PrewhereEquivalence,SkipIndexEquivalence,SettingFlipSweep';
         $long_rounds
     " 2>&1 >/dev/null | grep -c 'oracle mismatch')
     long_mismatches=$((long_mismatches + batch_mismatches))
@@ -96,3 +99,5 @@ do
 done
 
 echo "long rows: oracle mismatches $long_mismatches, checked $([[ $(long_group_by_reads) -gt 0 ]] && echo 1 || echo 0)"
+
+$CLICKHOUSE_CLIENT --query "DROP TABLE t_negative_zero; DROP TABLE t_negative_zero_long"

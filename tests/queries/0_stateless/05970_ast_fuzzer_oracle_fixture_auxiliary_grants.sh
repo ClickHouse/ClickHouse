@@ -14,6 +14,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# `ast_fuzzer_oracles` runs only the oracles this test checks: every self-seeded oracle runs on a random
+# 1/40 to 1/50 of the queries whatever they are, and creates and drops tables of its own.
+
 user="user_05970_${CLICKHOUSE_DATABASE}"
 $CLICKHOUSE_CLIENT --query "
     DROP USER IF EXISTS $user;
@@ -43,7 +46,7 @@ for _ in $(seq 1 10)
 do
     $CLICKHOUSE_CLIENT --user "$user" --ignore-error --query "
         SET send_logs_level = 'none';
-        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1;
+        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1, ast_fuzzer_oracles = 'RowPolicy,DictGet,ViewTtl';
         $rounds
     " >/dev/null 2>&1
     [[ $(row_policy_probes) -gt 0 ]] && break
@@ -87,7 +90,7 @@ do
         INSERT INTO $mv VALUES (1);
         INSERT INTO $dict VALUES (1);
         SET send_logs_level = 'none';
-        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1;
+        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1, ast_fuzzer_oracles = 'RowPolicy,DictGet,ViewTtl';
         $rounds
         SET ast_fuzzer_runs = 0, ast_fuzzer_oracle = 0;
         SELECT 'temporary tables changed', (SELECT count() FROM $mv) != 1 OR (SELECT count() FROM $dict) != 1;
