@@ -279,6 +279,39 @@ void MergeTreeLeaderElection::assertIsLeaderAndWritable() const
             "or the post-failover sync is still in progress");
 }
 
+UInt64 MergeTreeLeaderElection::getBlockNumberFloor() const
+{
+    std::lock_guard lock(block_numbers_mutex);
+    return block_number_floor;
+}
+
+void MergeTreeLeaderElection::reserveBlockNumber(UInt64 block_number)
+{
+    std::unique_lock lock(block_numbers_mutex);
+
+    /// Renew the lease ahead of its schedule once half of the reservation is used, so that the
+    /// writes do not have to wait for it.
+    if (task && block_number + BLOCK_NUMBER_RESERVATION_STEP / 2 > block_number_reservation)
+        task->schedule();
+
+    /// A number at or below the floor is never reserved: the counter of this node is behind the
+    /// previous leaders until the takeover sync advances it. A follower does not renew its lease.
+    auto no_reason_to_wait = [&]
+    {
+        return block_number <= block_number_reservation
+            || block_number <= block_number_floor
+            || leadership_state.load(std::memory_order_acquire) == LeadershipState::Follower;
+    };
+    block_numbers_extended.wait_for(lock, std::chrono::milliseconds(heartbeat_interval_ms), no_reason_to_wait);
+
+    if (block_number <= block_number_floor || block_number > block_number_reservation)
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+            "Block number {} is not among the block numbers reserved in the leader lease of this instance "
+            "(above {}, up to {}): it is not the leader, has not finished the post-failover sync, "
+            "or could not renew the lease in time to extend the reservation",
+            block_number, block_number_floor, block_number_reservation);
+}
+
 void MergeTreeLeaderElection::run()
 {
     /// This run has acquired the lease and has finished the takeover sync, see the scheduling of the next run below.
@@ -312,7 +345,7 @@ void MergeTreeLeaderElection::run()
             /// Lease file does not exist. Try to create it.
             LOG_TRACE(log, "Lease file does not exist at '{}', trying to create", lease_path);
             demoteBeforeTakeover();
-            became_leader = tryWriteLease(/* if_match= */ "", /* if_none_match= */ "*", /* is_acquisition= */ true);
+            became_leader = tryWriteLease(/* if_match= */ "", /* if_none_match= */ "*", /* previous_reservation= */ 0, /* is_renewal= */ false);
         }
         else if (result->is_size_known && result->size_bytes > MAX_LEASE_FILE_SIZE)
         {
@@ -334,7 +367,7 @@ void MergeTreeLeaderElection::run()
                 lease_path, result->size_bytes, MAX_LEASE_FILE_SIZE);
             ProfileEvents::increment(ProfileEvents::MergeTreeLeaderElectionLeaseParseErrors);
             demoteBeforeTakeover();
-            became_leader = tryWriteLease(/* if_match= */ result->etag, /* if_none_match= */ "", /* is_acquisition= */ true);
+            became_leader = tryWriteLease(/* if_match= */ result->etag, /* if_none_match= */ "", /* previous_reservation= */ 0, /* is_renewal= */ false);
         }
         else
         {
@@ -413,7 +446,7 @@ void MergeTreeLeaderElection::run()
                 {
                     LOG_TRACE(log, "Renewing leader lease at '{}'", lease_path);
                     was_renewal_attempt = true;
-                    became_leader = tryWriteLease(/* if_match= */ etag, /* if_none_match= */ "", /* is_acquisition= */ false);
+                    became_leader = tryWriteLease(/* if_match= */ etag, /* if_none_match= */ "", parsed.block_number_reservation, /* is_renewal= */ true);
                 }
                 else
                 {
@@ -439,7 +472,7 @@ void MergeTreeLeaderElection::run()
                 /// takeover loads them.
                 if (parsed.status == LeaseParseStatus::Ok)
                     announceMutationVersion(parsed.max_mutation_version);
-                became_leader = tryWriteLease(/* if_match= */ etag, /* if_none_match= */ "", /* is_acquisition= */ true);
+                became_leader = tryWriteLease(/* if_match= */ etag, /* if_none_match= */ "", parsed.block_number_reservation, /* is_renewal= */ false);
             }
             else
             {
@@ -646,10 +679,22 @@ void MergeTreeLeaderElection::demoteBeforeTakeover()
     demoteToFollower("before re-taking a lease that expired unnoticed while this node was serving as leader");
 }
 
-bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const String & if_none_match, bool is_acquisition)
+bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const String & if_none_match, UInt64 previous_reservation, bool is_renewal)
 {
     try
     {
+        /// See `setBlockNumberCounter`. The write is conditional on the ETag of the lease that
+        /// `previous_reservation` was read from, so no reservation is written in between. What this
+        /// node has reserved itself stays known to it also when the lease is lost.
+        {
+            std::lock_guard lock(block_numbers_mutex);
+            previous_reservation = std::max(previous_reservation, block_number_reservation);
+        }
+        UInt64 counter = block_number_counter ? block_number_counter() : 0;
+        if (!is_renewal)
+            counter = std::max(counter, previous_reservation);
+        const UInt64 reservation = std::max(previous_reservation, counter + BLOCK_NUMBER_RESERVATION_STEP);
+
         /// Anchor local lease freshness to the instant before the write starts, NOT to the moment
         /// the write finishes. Remote observers start counting `session_timeout` when they first see
         /// the ETag of this write, which cannot happen before the write starts, so this anchor is
@@ -660,7 +705,7 @@ bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const Strin
         const auto renewal_anchor = std::chrono::steady_clock::now();
 
         /// See `moved_parts_generation`. The number is read once: the write records what was announced before it started.
-        if (is_acquisition)
+        if (!is_renewal)
             moved_parts_generation.fetch_add(1, std::memory_order_acq_rel);
         const UInt64 moved_parts_generation_to_record = moved_parts_generation.load(std::memory_order_acquire);
         /// See `max_mutation_version`. Read once as well: a version that is announced later waits for the next write.
@@ -668,7 +713,7 @@ bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const Strin
         /// See `waitForLeaseRenewalStartedAfterNow`. Read before the write starts, like the numbers above.
         const UInt64 lease_renewal_requests_to_serve = lease_renewal_requests.load(std::memory_order_acquire);
 
-        String content = buildLeaseContent(moved_parts_generation_to_record, max_mutation_version_to_record);
+        String content = buildLeaseContent(reservation, moved_parts_generation_to_record, max_mutation_version_to_record);
 
         auto write_settings = context->getWriteSettings();
         write_settings.object_storage_write_if_match = if_match;
@@ -702,10 +747,18 @@ bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const Strin
             moved_parts_generation_in_lease = moved_parts_generation_to_record;
             max_mutation_version_in_lease = max_mutation_version_to_record;
             /// A write that acquires the lease says nothing about the time before it.
-            if (!is_acquisition)
+            if (!is_renewal)
                 lease_renewal_requests_served = lease_renewal_requests_to_serve;
         }
         lease_record_written.notify_all();
+
+        {
+            std::lock_guard lock(block_numbers_mutex);
+            if (!is_renewal)
+                block_number_floor = previous_reservation;
+            block_number_reservation = reservation;
+        }
+        block_numbers_extended.notify_all();
 
         return true;
     }
@@ -723,7 +776,7 @@ bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const Strin
     }
 }
 
-String MergeTreeLeaderElection::buildLeaseContent(UInt64 moved_parts_generation_to_record, UInt64 max_mutation_version_to_record)
+String MergeTreeLeaderElection::buildLeaseContent(UInt64 reservation, UInt64 moved_parts_generation_to_record, UInt64 max_mutation_version_to_record)
 {
     /// `sequence` and `incarnation` make the content, and thus the ETag, of every write unique (see
     /// `lease_write_sequence` and `incarnation`). The other nodes also read them back as the logical clock
@@ -750,6 +803,9 @@ String MergeTreeLeaderElection::buildLeaseContent(UInt64 moved_parts_generation_
     /// mutation is not given to another mutation (see "Versions of mutations" in the description of the class).
     writeString(R"(,"max_mutation_version":)", out);
     writeIntText(max_mutation_version_to_record, out);
+    /// See `setBlockNumberCounter`.
+    writeString(R"(,"block_number_reservation":)", out);
+    writeIntText(reservation, out);
     writeChar('}', out);
     return out.str();
 }
@@ -797,6 +853,8 @@ MergeTreeLeaderElection::ParsedLease MergeTreeLeaderElection::parseLeaseContent(
             result.moved_parts_generation = json["moved_parts_generation"].getUInt();
         if (json.has("max_mutation_version"))
             result.max_mutation_version = json["max_mutation_version"].getUInt();
+        if (json.has("block_number_reservation"))
+            result.block_number_reservation = json["block_number_reservation"].getUInt();
         result.status = LeaseParseStatus::Ok;
         return result;
     }
