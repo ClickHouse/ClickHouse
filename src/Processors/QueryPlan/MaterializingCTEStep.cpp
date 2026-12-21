@@ -280,17 +280,7 @@ static void removeDelayedMaterializingCTEsStepIf(
 
 void removeSafetyNetDelayedMaterializingCTEsSteps(QueryPlan & plan)
 {
-    MaterializedCTESet safety_net_ctes;
-    removeDelayedMaterializingCTEsStepIf(
-        plan,
-        [&](DelayedMaterializingCTEsStep & step)
-        {
-            if (step.isSafetyNet())
-                safety_net_ctes.insert(step.getCTEs().begin(), step.getCTEs().end());
-            return false;
-        });
-
-    removeDelayedMaterializingCTEsStepFor(plan, safety_net_ctes);
+    removeDelayedMaterializingCTEsStepIf(plan, [](DelayedMaterializingCTEsStep & step) { return step.isSafetyNet(); });
 }
 
 void removeDelayedMaterializingCTEsStepFor(QueryPlan & plan, const MaterializedCTESet & ctes_to_remove)

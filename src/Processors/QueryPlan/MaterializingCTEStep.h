@@ -85,7 +85,6 @@ public:
     [[nodiscard]] String getName() const override { return "DelayedMaterializingCTEs"; }
 
     bool isSafetyNet() const { return is_safety_net; }
-    const VectorWithMemoryTracking<MaterializedCTEPtr> & getCTEs() const { return ctes; }
 
     QueryPipelineBuilderPtr updatePipeline(QueryPipelineBuilders, const BuildQueryPipelineSettings &) override;
 
@@ -129,9 +128,9 @@ private:
     bool is_safety_net;
 };
 
-/// Strip, at any depth of `plan`'s tree, the `DelayedMaterializingCTEsStep` entries for every
-/// CTE that a safety-net step of the tree lists. Nested `DelayedCreatingSetsStep` source plans
-/// (held in `subqueries`, not in the immediate node tree) are not touched.
+/// Strip every safety-net `DelayedMaterializingCTEsStep` at any depth of `plan`'s tree. A step that is
+/// not a safety net is the root of a plan built on its own (`view()`) and writes that plan's CTEs.
+/// Nested `DelayedCreatingSetsStep` source plans (held in `subqueries`, not in the immediate node tree) are not touched.
 void removeSafetyNetDelayedMaterializingCTEsSteps(QueryPlan & plan);
 
 /// Strip, at any depth of `plan`'s tree, the `DelayedMaterializingCTEsStep` entries for the CTEs
