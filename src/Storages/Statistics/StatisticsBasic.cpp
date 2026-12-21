@@ -7,6 +7,7 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -69,8 +70,22 @@ bool countsSignedZero(const DataTypePtr & type)
     return which.isFloat32() || which.isFloat64();
 }
 
+template <typename T>
+UInt64 countZeros(const PaddedPODArray<T> & data)
+{
+    UInt64 zeros = 0;
+    for (const T value : data)
+        zeros += value == 0;
+    return zeros;
+}
+
 UInt64 countZeros(const IColumn & column)
 {
+    if (const auto * float32 = typeid_cast<const ColumnFloat32 *>(&column))
+        return countZeros(float32->getData());
+    if (const auto * float64 = typeid_cast<const ColumnFloat64 *>(&column))
+        return countZeros(float64->getData());
+
     /// Only the dictionary is checked for zeros, and the rows are counted by their indexes.
     if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
     {
