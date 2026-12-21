@@ -936,6 +936,22 @@ def check_embedded_doc_snippets():
     return out
 
 
+def check_server_settings_reloadability():
+    # Every server setting must be explicitly classified as reloadable or restart-required
+    # (with a reason); a newly added, unclassified setting fails here instead of silently
+    # defaulting to "needs restart".
+    res, out, err = Shell.get_res_stdout_stderr(
+        "python3 ./ci/jobs/scripts/check_style/check_server_settings_reloadability.py"
+    )
+    if err:
+        out += err
+    # A truthy return marks the check failed; make sure a nonzero exit is reported even if the
+    # script produced no output.
+    if res != 0 and not out.strip():
+        out = f"check_server_settings_reloadability.py exited with code {res}"
+    return out
+
+
 def check_ruff():
     # Configuration lives under [tool.ruff] in pyproject.toml.
     # --quiet suppresses the "All checks passed!" success message so the result
@@ -1795,6 +1811,14 @@ if __name__ == "__main__":
             Result.from_commands_run(
                 name=testname,
                 command=check_embedded_doc_snippets,
+            )
+        )
+    testname = "server_settings_reloadability"
+    if testpattern.lower() in testname.lower():
+        results.append(
+            Result.from_commands_run(
+                name=testname,
+                command=check_server_settings_reloadability,
             )
         )
     testname = "ruff"
