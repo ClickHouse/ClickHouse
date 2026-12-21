@@ -2,6 +2,7 @@
 #include <Disks/DiskSelector.h>
 #include <Disks/registerDisks.h>
 #include <Disks/tests/gtest_disk.h>
+#include <Common/Config/ConfigHelper.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/tests/gtest_global_context.h>
 
@@ -18,7 +19,6 @@
 #include <memory>
 #include <optional>
 #include <semaphore>
-#include <sstream>
 #include <thread>
 
 using namespace DB;
@@ -182,8 +182,7 @@ Poco::AutoPtr<Poco::Util::MapConfiguration> configurationWithObjectStorageDisk(c
 Poco::AutoPtr<Poco::Util::XMLConfiguration> configurationWithDisks(const String & disks)
 {
     const String xml = "<clickhouse><storage_configuration><disks>" + disks + "</disks></storage_configuration></clickhouse>";
-    std::istringstream stream(xml); // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    return new Poco::Util::XMLConfiguration(stream);
+    return DB::ConfigHelper::createFromXMLString(xml);
 }
 
 }
