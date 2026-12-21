@@ -266,8 +266,12 @@ TEST(MapNormalizeKeys, NormalizeAndSortedLookupMatchesLinear)
     for (size_t sz : {size_t(15), size_t(16), size_t(17), size_t(64), size_t(128)})
     {
         std::vector<std::pair<String, Int64>> row;
-        for (size_t i = sz; i-- > 0;)
+        row.reserve(sz);
+        for (size_t step = 0; step < sz; ++step)
+        {
+            const size_t i = sz - 1 - step;
             row.emplace_back("k_" + std::string(i < 10 ? "00" : (i < 100 ? "0" : "")) + std::to_string(i), static_cast<Int64>(sz * 1000 + i));
+        }
         push_row(row);
     }
 
