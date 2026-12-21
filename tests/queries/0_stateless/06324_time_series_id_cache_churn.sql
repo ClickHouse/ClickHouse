@@ -1,5 +1,7 @@
 SET enable_time_series_table = 1, session_timezone = 'UTC', enable_parallel_replicas = 0, async_insert = 0;
 SET max_threads = 1, max_insert_threads = 1, max_block_size = 8192, min_insert_block_size_rows = 8192;
+-- Keep each insert in one block even if a profile sets a low strict row or byte limit.
+SET max_insert_block_size = 8192, min_insert_block_size_bytes = 0, max_insert_block_size_bytes = 0;
 SET log_queries = 1, log_profile_events = 1, log_queries_probability = 1, log_queries_min_query_duration_ms = 0;
 
 DROP TABLE IF EXISTS ts_churn;

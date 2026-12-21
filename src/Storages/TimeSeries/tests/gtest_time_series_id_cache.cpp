@@ -144,8 +144,13 @@ TEST(TimeSeriesIDCache, SamplesDoNotPromoteOneOffSeriesOrUseTrailingRows)
     EXPECT_EQ(cache.getLookupMode(data.input(), 256), Mode::Bypass);
     EXPECT_EQ(cache.getLookupMode(data.input(), 512), Mode::OnReuse);
     EXPECT_EQ(cache.getLookupMode(data.input(), 256), Mode::Bypass);
+    /// The first position is sampled. One recurring key there shouldn't force a lookup for the other 255.
+    cache.setMany(data.input(), std::array<size_t, 1>{0}, std::array{makeValue(8)});
+    EXPECT_EQ(cache.getLookupMode(data.input(), 256), Mode::Bypass);
     const auto results = cache.getMany(data.input(), 512);
-    EXPECT_FALSE(results[0]);
+    ASSERT_TRUE(results[0]);
+    EXPECT_EQ(results[0]->metric_hash, 8u);
+    EXPECT_FALSE(results[1]);
     ASSERT_TRUE(results[511]);
     EXPECT_EQ(results[511]->metric_hash, 7u);
 }

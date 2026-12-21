@@ -1666,7 +1666,7 @@ ColumnPtr TimeSeriesSink::makeTagsBlockWithCachedIDs(
         const auto tags = assert_cast<const ColumnUUID &>(tuple.getColumn(1)).getData();
         VectorWithMemoryTracking<size_t> indices;
         VectorWithMemoryTracking<TimeSeriesIDCache::Value> values;
-        const size_t capacity = lookup ? num_missing : rows - num_to_write;
+        const size_t capacity = mode == TimeSeriesIDCache::LookupMode::Eager ? num_missing : std::min(num_missing, rows - num_to_write);
         indices.reserve(capacity);
         values.reserve(capacity);
         for (size_t i = 0; i < rows; ++i)

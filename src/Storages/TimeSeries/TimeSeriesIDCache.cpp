@@ -129,13 +129,14 @@ TimeSeriesIDCache::LookupMode TimeSeriesIDCache::getLookupMode(const Input & inp
     for (size_t i = 0; i < sample_size; ++i)
         sample[i] = i * num_rows / sample_size + intHash64(i) % (num_rows / sample_size);
 
-    /// Only decide whether to look up the block. Even a positive hint still needs exact key verification.
-    bool found = false;
+    /// One recurring series (for example, the first row in every scrape) should not trigger full lookup
+    /// for a block of otherwise new series. A positive hint still needs exact key verification.
+    size_t candidates = 0;
     forEachBatch(input, sample, max_key_bytes, [&](std::string_view, const auto &, const auto & hashes)
     {
-        found = found || std::ranges::contains(cache.containsMany(hashes), true);
+        candidates += std::ranges::count(cache.containsMany(hashes), true);
     });
-    return found ? LookupMode::OnReuse : LookupMode::Bypass;
+    return candidates >= 2 ? LookupMode::OnReuse : LookupMode::Bypass;
 }
 
 VectorWithMemoryTracking<std::optional<TimeSeriesIDCache::Value>> TimeSeriesIDCache::getMany(const Input & input, size_t num_rows)

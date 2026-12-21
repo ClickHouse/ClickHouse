@@ -3,6 +3,8 @@ SET session_timezone = 'UTC';
 -- Read the local tags table and query log on the same server that inserted the rows.
 SET enable_parallel_replicas = 0;
 SET async_insert = 0;
+-- Keep each insert in one block even if a profile sets a low strict row or byte limit.
+SET max_insert_block_size = 8192, min_insert_block_size_bytes = 0, max_insert_block_size_bytes = 0;
 SET log_queries = 1, log_profile_events = 1, log_queries_probability = 1, log_queries_min_query_duration_ms = 0;
 
 DROP TABLE IF EXISTS ts, ts_custom, ts_v15;
