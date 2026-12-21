@@ -880,7 +880,7 @@ public:
                 if (types[col] == ARRAY_CONTAINER_TYPE)
                 {
                     auto * ctn = reinterpret_cast<roaring::internal::array_container_t *>(ctns[col]);
-                    memcpy(ctn->array + ctn->cardinality, &index, sizeof(UInt16));
+                    ctn->array[ctn->cardinality] = static_cast<UInt16>(index);
                     ctn->cardinality += 1;
                     continue;
                 }
@@ -1745,8 +1745,8 @@ public:
 
     void read(DB::ReadBuffer & in)
     {
-        readBinary(integer_bit_num, in);
-        readBinary(fraction_bit_num, in);
+        readBinaryLittleEndian(integer_bit_num, in);
+        readBinaryLittleEndian(fraction_bit_num, in);
 
         zero_indexes = std::make_shared<Roaring>();
         UInt8 is_zero_indexes_empty = 0;
@@ -1777,8 +1777,8 @@ public:
 
     void write(DB::WriteBuffer & out) const
     {
-        writeBinary(integer_bit_num, out);
-        writeBinary(fraction_bit_num, out);
+        writeBinaryLittleEndian(integer_bit_num, out);
+        writeBinaryLittleEndian(fraction_bit_num, out);
 
         UInt8 is_zero_indexes_empty = 0;
         if (zero_indexes->size() == 0)
