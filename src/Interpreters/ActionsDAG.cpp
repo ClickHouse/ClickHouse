@@ -4,6 +4,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeFunction.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -19,6 +20,7 @@
 #include <Functions/CastOverloadResolver.h>
 #include <Functions/indexHint.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/castColumn.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/ArrayJoinAction.h>
 #include <Interpreters/SetSerialization.h>
@@ -124,17 +126,19 @@ void tryFoldFunctionToConstant(
     if (!node.function_base->isSuitableForConstantFolding())
         return;
 
+    /// The function is executed with its own result type: `node.result_type` may be wrapped in `Nullable`, see below.
+    const auto & base_result_type = node.function_base->getResultType();
     ColumnPtr column;
     try
     {
         if (all_const)
         {
             size_t num_rows = arguments.empty() ? 0 : arguments.front().column->size();
-            column = node.function->execute(arguments, node.result_type, num_rows, true);
+            column = node.function->execute(arguments, base_result_type, num_rows, true);
         }
         else
         {
-            column = node.function_base->getConstantResultForNonConstArguments(arguments, node.result_type);
+            column = node.function_base->getConstantResultForNonConstArguments(arguments, base_result_type);
         }
     }
     catch (const Exception &)
@@ -142,6 +146,20 @@ void tryFoldFunctionToConstant(
         if (!best_effort)
             throw;
         return;
+    }
+
+    if (column && !columnMatchesType(*column, *node.result_type))
+    {
+        /// group_by_use_nulls promotes a FunctionNode's declared result type to Nullable via
+        /// FunctionNode::wrap_with_nullable, while the un-wrapped base function used for constant
+        /// folding still returns the non-Nullable type. Reconcile the folded constant to the
+        /// declared type in exactly this case instead of failing the check.
+        /// Require the folded column to actually match the base type (including decimal/DateTime64
+        /// scale) before casting, so this stays scoped to the wrapped/non-wrapped mismatch and any
+        /// other wrong type, including a divergent-scale one, still hits the check below.
+        if (columnMatchesType(*column, *base_result_type, /*strict_decimal_scale=*/ true)
+            && node.result_type->equals(*makeNullableOrLowCardinalityNullableSafe(base_result_type)))
+            column = castColumn({column, base_result_type, {}}, node.result_type);
     }
 
     if (column && !columnMatchesType(*column, *node.result_type))
