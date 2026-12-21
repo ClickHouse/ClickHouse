@@ -4339,7 +4339,8 @@ static VectorWithMemoryTracking<FuzzedCopy> assignUUIDsToFuzzedCreates(const AST
                 create->replace_view = false;
                 create->uuid = UUIDHelpers::generateV4();
                 String database_name;
-                if (statement == ast && !create->table && isDatabaseNameFree(create->getDatabase(), context))
+                /// Only `MaterializedPostgreSQL`, which keeps the UUID, accepts TABLE OVERRIDE, and a COMMENT after it does not reparse.
+                if (statement == ast && !create->table && !create->table_overrides && isDatabaseNameFree(create->getDatabase(), context))
                 {
                     database_name = create->getDatabase();
                     create->reset(create->comment);
