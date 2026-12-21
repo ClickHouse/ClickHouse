@@ -11,6 +11,9 @@ ENGINE = MergeTree ORDER BY a;
 INSERT INTO t_total_uncompressed_metric
 SELECT number, toString(number) FROM numbers(100000);
 
+-- SYSTEM RELOAD ASYNCHRONOUS METRICS updates the metrics in this query's thread, so its warnings
+-- about the server's state (e.g. high CPU usage) would reach stderr.
+SET send_logs_level = 'error';
 SYSTEM RELOAD ASYNCHRONOUS METRICS;
 
 -- Both metrics must be present (this would catch a typo in the metric name).

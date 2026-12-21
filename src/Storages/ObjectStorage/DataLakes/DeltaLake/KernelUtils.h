@@ -9,6 +9,8 @@
 #include <Common/Exception.h>
 #include "delta_kernel_ffi.hpp"
 
+#include <exception>
+
 namespace DB
 {
 class Block;
@@ -47,9 +49,12 @@ namespace KernelUtils
     /// DeltaKernel would use these functions to do the allocations.
     /// We would be responsible for deallocations as well, not the library.
     void * allocateString(::KernelStringSlice slice);
-    ::EngineError * allocateError(::KernelError etype, ::KernelStringSlice message);
+    ::EngineError * allocateError(::FFIKernelError etype, ::KernelStringSlice message);
 
     [[noreturn]] void throwError(::EngineError * error, const std::string & from);
+
+    std::string rememberCallbackException(const void * owner, std::exception_ptr exception);
+    void forgetCallbackExceptions(const void * owner);
 
     /// Process DeltaKernel result in cases is is ::ExternResult,
     /// which means that it would either contain the result of type `T` or the error.

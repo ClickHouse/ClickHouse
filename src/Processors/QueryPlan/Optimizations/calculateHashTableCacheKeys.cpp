@@ -6,11 +6,13 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 
 #include <Analyzer/TableFunctionNode.h>
+#include <Client/ConnectionPool.h>
 #include <Core/Block.h>
 #include <Core/Joins.h>
 #include <Core/ProtocolDefines.h>
 #include <IO/SipHashingWriteBuffer.h>
 #include <IO/WriteHelpers.h>
+#include <Parsers/IAST.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/SetSerialization.h>
 #include <Interpreters/TableJoin.h>
@@ -54,7 +56,30 @@ UInt64 calculateHashFromStep(const ReadFromParallelRemoteReplicasStep & source)
     return hash.get64();
 }
 
-UInt64 calculateHashFromStep(const SourceStepWithFilter & read, bool for_autopr_plan_matching)
+/// The servers a remote read queries with their default databases, and the queries it sends them: its tables, filters and columns.
+UInt64 calculateHashFromStep(const ReadFromRemote & source)
+{
+    SipHash hash;
+    hash.update(source.getSerializationName());
+    for (const auto & shard : source.getShards())
+    {
+        hash.update(shard.shard_info.per_replica_pools.size());
+        for (const auto & pool : shard.shard_info.per_replica_pools)
+        {
+            hash.update(pool->getHost().size());
+            hash.update(pool->getHost());
+            hash.update(pool->getPort());
+            hash.update(pool->getDefaultDatabase().size());
+            hash.update(pool->getDefaultDatabase());
+        }
+        if (shard.query)
+            shard.query->updateTreeHash(hash, /*ignore_aliases=*/true);
+    }
+    return hash.get64();
+}
+
+UInt64 calculateHashFromStep(
+    const SourceStepWithFilter & read, bool for_autopr_plan_matching, const QueryFoldedConstantsCache * folded_constants)
 {
     SipHash hash;
     /// `SipHash::update` of a string mixes in its bytes and nothing else, so a sequence of strings
@@ -125,7 +150,12 @@ UInt64 calculateHashFromStep(const SourceStepWithFilter & read, bool for_autopr_
         row_level_filter->actions.updateHash(hash, /*build_independent=*/false, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false, for_autopr_plan_matching);
     if (const auto & dag = read.getPrewhereInfo())
         dag->prewhere_actions.updateHash(
-            hash, /*build_independent=*/true, /*input_header=*/nullptr, /*with_variable_size_constant_values=*/false, for_autopr_plan_matching);
+            hash,
+            /*build_independent=*/true,
+            /*input_header=*/nullptr,
+            /*with_variable_size_constant_values=*/false,
+            for_autopr_plan_matching,
+            folded_constants);
     return hash.get64();
 }
 
@@ -186,7 +216,8 @@ std::optional<VectorWithMemoryTracking<size_t>> pureColumnPermutation(const Acti
     return result;
 }
 
-UInt64 calculateHashFromStep(const ITransformingStep & transform, bool for_autopr_plan_matching)
+UInt64 calculateHashFromStep(
+    const ITransformingStep & transform, bool for_autopr_plan_matching, const QueryFoldedConstantsCache * folded_constants)
 {
     /// A row-preserving step is transparent for the cache key (contributes nothing) ONLY if it also
     /// leaves the output byte layout unchanged - see `isByteTransparentTransform`. The cache stores
@@ -224,7 +255,8 @@ UInt64 calculateHashFromStep(const ITransformingStep & transform, bool for_autop
                 /// A computing step: hash what it computes, which is the same whether or not a rename was merged into it.
                 SipHash computed_hash;
                 computed_hash.update("computed columns");
-                computed_hash.update(expression->getExpression().getComputedOutputsHash(*transform.getInputHeaders().front(), for_autopr_plan_matching));
+                computed_hash.update(expression->getExpression().getComputedOutputsHash(
+                    *transform.getInputHeaders().front(), for_autopr_plan_matching, folded_constants));
                 return computed_hash.get64();
             }
         }
@@ -240,24 +272,22 @@ UInt64 calculateHashFromStep(const ITransformingStep & transform, bool for_autop
     SipHashingWriteBuffer wbuf(hash);
     SerializedSetsRegistry registry;
     registry.for_cache_key = true;
+    registry.folded_constants = folded_constants;
     registry.for_autopr_plan_matching = for_autopr_plan_matching;
     /// The bytes are hashed in-process by the same binary that wrote them and never reach another
-    /// node, so the version to write with is simply the one this binary speaks. Leaving it at the
-    /// default 0 would make every step that gates on a minimum version (e.g. `WindowStep`) either
-    /// throw or silently write an older encoding. The key then varies across server versions, which
-    /// only invalidates in-memory cache entries.
+    /// node, so the version to write with is simply the one this binary speaks. The key then varies
+    /// across server versions, which only invalidates in-memory cache entries.
     /// Give the step its own input header: a column name in its payload is then identified by where it
     /// sits in that header as well as by its (normalized) text, which is what keeps the same name taken
     /// from two different join inputs apart. See `writeCacheKeyColumnName`.
     /// `step_version` is set below, inside the `isSerializable` guard: `versionToWrite` throws for a step
     /// the registry does not know, and this runs for every transforming step in the plan, serializable or
     /// not - a `FilledJoin` (a direct join) reached it and the query failed with `Unknown query plan step`.
-    IQueryPlanStep::Serialization ctx{
-        .out = wbuf,
-        .registry = registry,
-        .for_cache_key = true,
-        .version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION,
-        .input_header = transform.getInputHeaders().empty() ? nullptr : transform.getInputHeaders().front().get()};
+    const Block * input_header = nullptr;
+    if (!transform.getInputHeaders().empty())
+        input_header = transform.getInputHeaders().front().get();
+    IQueryPlanStep::Serialization ctx(
+        wbuf, registry, QueryPlanSerializationVersion(), /*step_version=*/ 0, /*for_cache_key=*/ true, input_header);
 
     const auto step_name = transform.getSerializationName();
     writeStringBinary(step_name, wbuf);
@@ -407,7 +437,8 @@ void calculateHashTableCacheKeys(
     const QueryPlan::Node & root,
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & cache_keys,
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & raw_hashes,
-    bool for_autopr_plan_matching)
+    bool for_autopr_plan_matching,
+    const QueryFoldedConstantsCache * folded_constants)
 {
     struct Frame
     {
@@ -579,7 +610,12 @@ void calculateHashTableCacheKeys(
                 for (const auto & column : *node.children.at(1)->step->getOutputHeader())
                     joined_header.insert(column);
                 mixed->getActionsDAG().updateHash(
-                    frame.hash, /*build_independent=*/true, &joined_header, /*with_variable_size_constant_values=*/false, for_autopr_plan_matching);
+                    frame.hash,
+                    /*build_independent=*/true,
+                    &joined_header,
+                    /*with_variable_size_constant_values=*/false,
+                    for_autopr_plan_matching,
+                    folded_constants);
             }
             /// Mix in the join's output column TYPES. The join produces its `required_output` columns
             /// directly, so two joins over the same inputs/keys that project a different number/types of
@@ -652,12 +688,18 @@ void calculateHashTableCacheKeys(
 
         if (const auto * source = dynamic_cast<const ReadFromParallelRemoteReplicasStep *>(node.step.get()))
             frame.hash.update(calculateHashFromStep(*source));
+        else if (const auto * remote = typeid_cast<const ReadFromRemote *>(node.step.get()))
+        {
+            /// Plan matching pairs the steps of two plans of one query, so it does not need to tell remote reads apart.
+            if (!for_autopr_plan_matching)
+                frame.hash.update(calculateHashFromStep(*remote));
+        }
         else if (const auto * read = dynamic_cast<const SourceStepWithFilter *>(node.step.get()))
-            frame.hash.update(calculateHashFromStep(*read, for_autopr_plan_matching));
+            frame.hash.update(calculateHashFromStep(*read, for_autopr_plan_matching, folded_constants));
         else if (const auto * transform = dynamic_cast<const ITransformingStep *>(node.step.get()))
         {
             // Completely ignore the ignored steps (i.e. the ones for which we return 0)
-            if (auto hash = calculateHashFromStep(*transform, for_autopr_plan_matching))
+            if (auto hash = calculateHashFromStep(*transform, for_autopr_plan_matching, folded_constants))
                 frame.hash.update(hash);
         }
 
@@ -700,17 +742,19 @@ void calculateHashTableCacheKeys(
 static void calculateHashTableCacheKeys(
     const QueryPlan::Node & root,
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & cache_keys,
-    bool for_autopr_plan_matching)
+    bool for_autopr_plan_matching,
+    const QueryFoldedConstantsCache * folded_constants)
 {
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> raw_hashes;
-    calculateHashTableCacheKeys(root, cache_keys, raw_hashes, for_autopr_plan_matching);
+    calculateHashTableCacheKeys(root, cache_keys, raw_hashes, for_autopr_plan_matching, folded_constants);
 }
 
 UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64>
-calculateHashTableCacheKeys(const QueryPlan::Node & root, bool for_autopr_plan_matching)
+calculateHashTableCacheKeys(
+    const QueryPlan::Node & root, bool for_autopr_plan_matching, const QueryFoldedConstantsCache * folded_constants)
 {
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> cache_keys;
-    calculateHashTableCacheKeys(root, cache_keys, for_autopr_plan_matching);
+    calculateHashTableCacheKeys(root, cache_keys, for_autopr_plan_matching, folded_constants);
     return cache_keys;
 }
 
