@@ -4,7 +4,7 @@
 
 SELECT 'DateTime64', cityHash64(toDateTime64('2020-01-01 00:00:00', 3, 'UTC')), sipHash64(toDateTime64('2020-01-01 00:00:00', 6, 'UTC')), xxHash64(toDateTime64('2020-01-01 00:00:00', 0, 'UTC'));
 SELECT 'DateTime64, not constant', cityHash64(materialize(toDateTime64('2020-01-01 00:00:00', 3, 'UTC'))), murmurHash3_64(materialize(toDateTime64('1970-01-02 00:00:00.123456789', 9, 'UTC')));
-SELECT 'Time64', cityHash64(toTime64('01:02:03', 3)), farmHash64(materialize(toTime64('01:02:03.456', 3)));
+SELECT 'Time64', cityHash64(toTime64('01:02:03', 3)), xxHash64(materialize(toTime64('01:02:03.456', 3)));
 SELECT 'Time', murmurHash3_64(toTime('01:02:03')), cityHash64(materialize(toTime('01:02:03')));
 SELECT 'Interval', xxHash32(toIntervalDay(5)), cityHash64(materialize(toIntervalSecond(300)));
 SELECT 'several arguments', cityHash64(toDateTime64('2020-01-01 00:00:00', 3, 'UTC'), 'x', toTime64('01:02:03', 3)), sipHash64(1, materialize(toIntervalHour(2)), toDateTime64('2020-01-01 00:00:00', 3, 'UTC'));
