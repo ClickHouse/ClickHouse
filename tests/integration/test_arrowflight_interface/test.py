@@ -1082,7 +1082,9 @@ def test_ticket_and_poll_descriptor_not_usable_with_narrower_grants():
     node.query("CREATE TABLE other_table (id Int64) ORDER BY id")
     node.query(
         "CREATE USER OR REPLACE flight_limited IDENTIFIED WITH plaintext_password BY 'full', "
-        "plaintext_password BY 'limited' GRANTS (SELECT ON default.other_table)"
+        "plaintext_password BY 'limited' GRANTS (SELECT ON default.other_table), "
+        "plaintext_password BY 'limited_same' GRANTS (SELECT ON default.other_table), "
+        "plaintext_password BY 'limited_other' GRANTS (SELECT ON default.mytable)"
     )
     node.query("GRANT SELECT ON default.mytable TO flight_limited")
     node.query("GRANT SELECT ON default.other_table TO flight_limited")
@@ -1116,7 +1118,7 @@ def test_ticket_and_poll_descriptor_not_usable_with_narrower_grants():
         while poll.flight_descriptor is not None:
             poll = full_sql.poll_flight_info(poll.flight_descriptor)
 
-        # The limited password can use its own ticket.
+        # The limited password can use its own ticket, and so can another password with the same GRANTS clause.
         own = limited.get_flight_info(
             flight.FlightDescriptor.for_command("SELECT count() AS c FROM other_table"),
             limited_options,
@@ -1124,6 +1126,12 @@ def test_ticket_and_poll_descriptor_not_usable_with_narrower_grants():
         assert limited.do_get(own, limited_options).read_all().column(
             "c"
         ).to_pylist() == [0]
+        same, same_options = get_client("flight_limited", "limited_same")
+        assert same.do_get(own, same_options).read_all().column("c").to_pylist() == [0]
+        # A password with another GRANTS clause cannot.
+        other, other_options = get_client("flight_limited", "limited_other")
+        with pytest.raises(pa.lib.ArrowKeyError, match="Ticket .* not found"):
+            other.do_get(own, other_options).read_all()
     finally:
         node.query("DROP USER IF EXISTS flight_limited")
         node.query("DROP TABLE IF EXISTS other_table SYNC")
