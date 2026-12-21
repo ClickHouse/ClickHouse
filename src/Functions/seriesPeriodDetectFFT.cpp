@@ -165,6 +165,10 @@ public:
         size_t idx = 1;
         for (size_t i = 1; i < spec_end; ++i)
         {
+            /// The sum bounds the magnitude, so only potential peaks need a hypot calculation.
+            if (std::abs(out[i].real()) + std::abs(out[i].imag()) < max_mag)
+                continue;
+
             /// `std::abs` does not overflow or underflow on the squares of large or tiny components.
             double magnitude = std::abs(out[i]);
             if (magnitude > max_mag)
