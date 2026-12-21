@@ -1,0 +1,144 @@
+---
+title: 'JOIN を含む materialized view で空文字列、ゼロ、または 1970-01-01 が挿入されるのはなぜですか？'
+sidebarTitle: 'JOIN を含む materialized view でデフォルト値が挿入される'
+slug: /resources/support-center/knowledge-base/materialized-views/materialized-view-join-inserts-default-values
+description: 'materialized view は、SELECT のカラムをターゲットテーブルのカラムに名前で対応付けます。o.order_id のような名前の JOIN カラムはどのカラムとも一致しないため、ターゲットテーブルにはデフォルト値が挿入されます。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Errors and Exceptions']
+keywords: ['materialized view', 'JOIN', 'default values', 'empty string', '1970-01-01', 'THERE_IS_NO_COLUMN', 'column alias']
+---
+
+materialized view は、`SELECT` が返すカラムをターゲットテーブルのカラムに、位置ではなく名前で対応付けます。結合する両方のテーブルに同じ名前のカラムがあり、そのカラムを右側のテーブルから SELECT した場合、結果のカラム名は `order_id` ではなく `o.order_id` になります。この名前を持つ対象カラムは存在しないため、対象カラムにはその型のデフォルト値 (空文字列、`0`、または `1970-01-01`) が格納されます。この問題を解決するには、`SELECT` のすべてのカラムに `AS` で別名を付けてください。
+
+## 問題を再現する {#reproduce-the-problem}
+
+`orders` と `payments` には、どちらも `order_id` と `created_at` というカラムがあります。このビューには、各支払いを、対応する注文の ID、日付、顧客と併せて格納する必要があります。
+
+```sql
+CREATE TABLE orders
+(
+    order_id String,
+    created_at Date,
+    customer String
+)
+ENGINE = MergeTree
+ORDER BY order_id;
+
+CREATE TABLE payments
+(
+    payment_id UInt64,
+    order_id String,
+    created_at Date,
+    amount Decimal(10, 2)
+)
+ENGINE = MergeTree
+ORDER BY payment_id;
+
+CREATE TABLE payments_enriched
+(
+    payment_id UInt64,
+    order_id String,
+    created_at Date,
+    customer String,
+    amount Decimal(10, 2)
+)
+ENGINE = MergeTree
+ORDER BY payment_id;
+
+INSERT INTO orders VALUES ('A-100', '2026-03-01', 'Alice');
+
+CREATE MATERIALIZED VIEW payments_enriched_mv TO payments_enriched AS
+SELECT
+    p.payment_id,
+    o.order_id,
+    o.created_at,
+    o.customer,
+    p.amount
+FROM payments AS p
+INNER JOIN orders AS o ON p.order_id = o.order_id;
+```
+
+この後の動作はバージョンによって異なります。ClickHouse 25.4 以降では `CREATE MATERIALIZED VIEW` ステートメントが拒否され、エラーメッセージに修正方法が示されます。
+
+```text
+Code: 8. DB::Exception: SELECT query outputs column with name 'o.order_id', which is not found in the target table. Use 'AS' to assign alias that matches a column name. (THERE_IS_NO_COLUMN)
+```
+
+25.4 より前のバージョン、または設定 [`allow_materialized_view_with_bad_select`](/ja/reference/settings/session-settings/allow#allow_materialized_view_with_bad_select) が有効な場合、このビューはエラーなしで作成されます。このチェックはビューの作成時にしか実行されないため、このようなビューはアップグレード後も変わらず動作し続けます。現在のバージョンでこの例の続きを試すには、`CREATE MATERIALIZED VIEW` ステートメントの前に `SET allow_materialized_view_with_bad_select = 1` を実行し、作成後に `0` に戻してください。
+
+その後は、`payments` に挿入するたびに、`order_id` と `created_at` がデフォルト値になった行が書き込まれます。
+
+```sql
+INSERT INTO payments VALUES (1, 'A-100', '2026-03-05', 25.50);
+
+SELECT * FROM payments_enriched;
+```
+
+```text
+   ┌─payment_id─┬─order_id─┬─created_at─┬─customer─┬─amount─┐
+1. │          1 │          │ 1970-01-01 │ Alice    │   25.5 │
+   └────────────┴──────────┴────────────┴──────────┴────────┘
+```
+
+## この問題が発生する理由 {#why-this-happens}
+
+ビューの `SELECT` を単独で実行し、結果のカラム名を確認してください。
+
+```sql
+SELECT
+    p.payment_id,
+    o.order_id,
+    o.created_at,
+    o.customer,
+    p.amount
+FROM payments AS p
+INNER JOIN orders AS o ON p.order_id = o.order_id;
+```
+
+```text
+   ┌─payment_id─┬─o.order_id─┬─o.created_at─┬─customer─┬─amount─┐
+1. │          1 │ A-100      │   2026-03-01 │ Alice    │   25.5 │
+   └────────────┴────────────┴──────────────┴──────────┴────────┘
+```
+
+値自体は正しいものの、2つのカラムの名前が `o.order_id` と `o.created_at` になっています。`order_id` と `created_at` は両方のテーブルに存在するため、右側のテーブルから取得したカラムは、結果において修飾子付きの名前のままになります (`p.order_id` であれば `order_id` という名前になります) 。ビューは、ターゲットテーブルに対応するカラムがない結果カラムを無視し、結果に含まれない対象カラムについては、そのカラムが `Nullable` でなくてもデフォルト値で補完します。
+
+## ビューを修正する {#fix-the-view}
+
+すべてのカラムに別名を付け、カラム名が ClickHouse による式の命名規則に左右されないようにします。既存のビューのクエリは、[`ALTER TABLE ... MODIFY QUERY`](/ja/reference/statements/alter/view) で変更できます。
+
+```sql
+ALTER TABLE payments_enriched_mv MODIFY QUERY
+SELECT
+    p.payment_id AS payment_id,
+    o.order_id AS order_id,
+    o.created_at AS created_at,
+    o.customer AS customer,
+    p.amount AS amount
+FROM payments AS p
+INNER JOIN orders AS o ON p.order_id = o.order_id;
+
+INSERT INTO payments VALUES (2, 'A-100', '2026-03-06', 10.00);
+
+SELECT * FROM payments_enriched ORDER BY payment_id;
+```
+
+```text
+   ┌─payment_id─┬─order_id─┬─created_at─┬─customer─┬─amount─┐
+1. │          1 │          │ 1970-01-01 │ Alice    │   25.5 │
+2. │          2 │ A-100    │ 2026-03-01 │ Alice    │     10 │
+   └────────────┴──────────┴────────────┴──────────┴────────┘
+```
+
+新しい行は正しく処理されます。ただし、ビューは修正前に書き込んだ行を書き換えません。これらの行はターゲットテーブルから削除し、修正後の `SELECT` で得られる、該当行に対応する結果を挿入してください。
+
+## その他の確認事項 {#what-else-to-check}
+
+* `ALTER TABLE ... MODIFY QUERY` では、`CREATE MATERIALIZED VIEW` で行われるチェックが実行されません。カラム名がターゲットテーブルと一致しないクエリもそのまま受け付けられるため、ビューは再びデフォルト値を書き込むことになります。適用する前に新しい `SELECT` を実行し、そのカラム名をターゲットテーブルと照合してください。
+* `SELECT` がまったく返さない対象カラムは、エラーを出さずにデフォルト値で補完されます。これは意図された動作で、ビューを変更する前にターゲットテーブルへカラムを追加できるようにするためのものです。
+
+## 関連ページ {#related-pages}
+
+* [`CREATE MATERIALIZED VIEW`](/ja/reference/statements/create/view#materialized-view): カラムを名前で対応付ける仕組み
+* [materialized view における JOIN のベストプラクティス](/ja/concepts/features/materialized-views/incremental-materialized-view#join-best-practices)

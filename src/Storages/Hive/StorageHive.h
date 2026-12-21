@@ -92,7 +92,7 @@ private:
 
     static ASTPtr extractKeyExpressionList(const ASTPtr & node);
 
-    static std::vector<FileInfo> listDirectory(const String & path, const HiveTableMetadataPtr & hive_table_metadata, const HDFSFSPtr & fs);
+    static std::vector<FileInfo> listDirectory(const String & path, const HiveTableMetadataPtr & hive_table_metadata, const HDFS::ClientPtr & hdfs_client);
 
     void initMinMaxIndexExpression();
 
@@ -100,7 +100,7 @@ private:
         size_t max_threads,
         const ActionsDAG * filter_actions_dag,
         const HiveTableMetadataPtr & hive_table_metadata,
-        const HDFSFSPtr & fs,
+        const HDFS::ClientPtr & hdfs_client,
         const ContextPtr & context_,
         PruneLevel prune_level = PruneLevel::Max) const;
 
@@ -108,7 +108,7 @@ private:
         const Apache::Hadoop::Hive::Partition & partition,
         const ActionsDAG * filter_actions_dag,
         const HiveTableMetadataPtr & hive_table_metadata,
-        const HDFSFSPtr & fs,
+        const HDFS::ClientPtr & hdfs_client,
         const ContextPtr & context_,
         PruneLevel prune_level = PruneLevel::Max) const;
 

@@ -1,6 +1,5 @@
 #pragma once
 
-#include <filesystem>
 #include <queue>
 #include <Backups/BackupSettings.h>
 #include <Core/QualifiedTableName.h>
@@ -75,6 +74,10 @@ public:
     /// 1) we need to join (in a backup) the data of replicated tables gathered on different hosts.
     void addPostTask(std::function<void()> task);
 
+    /// Counts the backup entries that a table keeps until its post task adds them, so that the memory limit is checked
+    /// while the tables are collected, as for the entries added right away.
+    void countBackupEntriesHeldByPostTask(size_t num_entries);
+
 private:
     /// Returns true if the table's data is excluded via EXCEPT DATA FROM TABLE. Used internally
     /// while gathering metadata, to decide whether a table's data entries should be collected.
@@ -98,8 +101,8 @@ private:
         const std::optional<ASTs> & partitions,
         bool exclude_table_data,
         bool all_tables,
-        const std::set<DatabaseAndTableName> & except_table_names,
-        const std::set<DatabaseAndTableName> & except_data_table_names);
+        const SetWithMemoryTracking<DatabaseAndTableName> & except_table_names,
+        const SetWithMemoryTracking<DatabaseAndTableName> & except_data_table_names);
 
     void gatherTablesMetadata();
     [[nodiscard]] std::vector<std::pair<ASTPtr, StoragePtr>> findTablesInDatabase(const String & database_name) const;
@@ -155,7 +158,7 @@ private:
 
     Strings all_hosts;
     DDLRenamingMap renaming_map;
-    std::filesystem::path root_path_in_backup;
+    String root_path_in_backup;
 
     struct DatabaseInfo
     {
@@ -242,7 +245,7 @@ private:
         TableLockHolder table_lock;
         ASTPtr create_table_query;
         String metadata_path_in_backup;
-        std::filesystem::path data_path_in_backup;
+        String data_path_in_backup;
         std::optional<String> replicated_table_zk_path;
         std::optional<ASTs> partitions;
         bool should_backup_data = true;
@@ -261,6 +264,7 @@ private:
 
     BackupEntries backup_entries;
     std::queue<std::function<void()>> post_tasks;
+    size_t num_backup_entries_held_by_post_tasks = 0;
 
     ThreadPool & threadpool;
     std::mutex mutex;

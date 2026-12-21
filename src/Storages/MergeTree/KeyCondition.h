@@ -81,7 +81,8 @@ public:
         const ExpressionActionsPtr & key_expr,
         bool single_point_ = false,
         bool skip_analysis_ = false, /// Toggled by `use_primary_key`, `use_partition_key` setting. Useful for testing.
-        bool require_ready_sets_ = false); /// Analyse only already-built `IN` sets; never execute a subquery.
+        bool require_ready_sets_ = false, /// Analyse only already-built `IN` sets; never execute a subquery.
+        bool require_ready_sets_for_not_in_ = false); /// The same, for `NOT IN` atoms only.
 
     /// Same as above, but takes the key's KeyDescription. The condition honors the key's per-column
     /// sort directions (reverse flags; an empty vector means all-ascending, e.g. a partition key).
@@ -383,6 +384,9 @@ public:
         /// Whether to relax the key condition (e.g., for LIKE queries without a perfect prefix).
         bool relaxed = false;
 
+        /// Whether the atom is under an odd number of FUNCTION_NOT. Assigned when the condition is built.
+        bool under_not = false;
+
         /// For FUNCTION_IN_RANGE and FUNCTION_NOT_IN_RANGE.
         Range range = Range::createWholeUniverse();
 
@@ -531,6 +535,11 @@ public:
     /// without `can_be_false`, i.e. `relaxed`. Making one true directly needs `FUNCTION_UNKNOWN` instead.
     void relaxAtomsOverNaNHidingColumns(const DataTypes & key_types);
 
+    /// Whether an atom can claim a key value that carries a nested `NULL` or `NaN` as matching, see
+    /// `mayReadNullKeyValue`. Such a value can sit anywhere inside a range, so the analysis never answers
+    /// `can_be_false = false` for it, whatever the range is, and no range of marks can be exact.
+    [[nodiscard]] bool mayClaimNestedNullOrNaN(const DataTypes & key_types) const;
+
     [[nodiscard]] bool isSinglePoint() const { return single_point; }
 
     /// Does the filter condition have any ORs?
@@ -593,6 +602,8 @@ private:
         /// If true, an `IN` atom whose set is not built yet is declined instead of building it.
         /// Analysis passes that are not allowed to execute a user subquery set this.
         const bool require_ready_sets = false;
+        /// The same, for `NOT IN` atoms only.
+        const bool require_ready_sets_for_not_in = false;
     };
 
     /** Atom extraction maps predicates onto key columns in two opposite directions,

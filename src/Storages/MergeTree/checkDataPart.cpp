@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Poco/Logger.h>
 #include <optional>
 
@@ -20,13 +21,12 @@
 #include <Common/SipHash.h>
 #include <Common/ZooKeeper/IKeeper.h>
 #include <Common/ErrnoException.h>
+#include <Common/FailPoint.h>
 #include <IO/AzureBlobStorage/isRetryableAzureException.h>
 #if USE_AZURE_BLOB_STORAGE
 #include <azure/core/credentials/credentials.hpp>
 #endif
 #include <Poco/Net/NetException.h>
-
-namespace fs = std::filesystem;
 
 namespace CurrentMetrics
 {
@@ -63,6 +63,11 @@ namespace ErrorCodes
     extern const int QUERY_WAS_CANCELLED;
     extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
     extern const int TIMEOUT_EXCEEDED;
+}
+
+namespace FailPoints
+{
+    extern const char check_data_part_retryable_error[];
 }
 
 
@@ -206,6 +211,37 @@ bool isQueryCancellation(std::exception_ptr exception_ptr)
     }
 }
 
+bool isObjectStorageNotFoundException(std::exception_ptr exception_ptr)
+{
+    try
+    {
+        rethrow_exception(exception_ptr);
+    }
+#if USE_AWS_S3
+    catch (const S3Exception & s3_exception)
+    {
+        /// Only the codes `unretryable_errors` (S3Common.cpp) actually classifies as
+        /// non-retryable: `RESOURCE_NOT_FOUND` is retryable there and already gets the
+        /// budget, and `NO_SUCH_BUCKET` is a whole-storage condition, not a per-object one.
+        return s3_exception.getS3ErrorCode() == Aws::S3::S3Errors::NO_SUCH_KEY;
+    }
+#endif
+#if USE_AZURE_BLOB_STORAGE
+    catch (const Azure::Core::RequestFailedException & e)
+    {
+        /// Azure answers 404 for a missing container too, which is a whole-storage condition
+        /// rather than a per-object one, so exclude it just like S3's `NO_SUCH_BUCKET`.
+        return e.StatusCode == Azure::Core::Http::HttpStatusCode::NotFound && e.ErrorCode != "ContainerNotFound";
+    }
+#endif
+    catch (...)
+    {
+        /// Ok to answer "not a not-found" here: this only classifies, the caller keeps the
+        /// exception and decides what to do with it.
+        return false;
+    }
+}
+
 static IMergeTreeDataPart::Checksums checkDataPart(
     MergeTreeData::DataPartPtr data_part,
     const IDataPartStorage & data_part_storage,
@@ -227,6 +263,12 @@ static IMergeTreeDataPart::Checksums checkDataPart(
     CurrentMetrics::Increment metric_increment{CurrentMetrics::ReplicatedChecks};
     Poco::Logger * log = &Poco::Logger::get("checkDataPart");
 
+    /// Test-only: make checkDataPart's read raise a retryable error, after the part is on disk.
+    fiu_do_on(FailPoints::check_data_part_retryable_error,
+    {
+        throw Poco::TimeoutException("Injected transient error into checkDataPart");
+    });
+
     /// `O_DIRECT` is chosen by the read hint, so it has to be the file size. The file is read through the disk,
     /// because the part storage reads the `skp_idx.packed` index through the page cache.
     auto read_file = [&read_settings](const IDataPartStorage & storage, const String & name) -> std::unique_ptr<ReadBufferFromFileBase>
@@ -236,7 +278,7 @@ static IMergeTreeDataPart::Checksums checkDataPart(
             if (const auto * disk_storage = dynamic_cast<const DataPartStorageOnDiskBase *>(&storage))
             {
                 auto disk = disk_storage->getDisk();
-                auto path = fs::path(storage.getRelativePath()) / name;
+                const String path = pathToString(pathFromString(storage.getRelativePath()) / pathFromString(name));
                 if (disk->existsFile(path))
                 {
                     size_t size = disk->getFileSize(path);
@@ -288,7 +330,7 @@ static IMergeTreeDataPart::Checksums checkDataPart(
         }
         catch (...)
         {
-            if (isIOErrorException(std::current_exception()))
+            if (isIOErrorException(std::current_exception()) || isRetryableException(std::current_exception()))
                 throw;
 
             throw Exception(
@@ -492,6 +534,9 @@ static IMergeTreeDataPart::Checksums checkDataPart(
                 projection_columns, projection->getType(),
                 projection->getFileNamesWithoutChecksums(),
                 read_settings, require_checksums, is_cancelled, noop, /* throw_on_broken_projection */false);
+
+            if (String reason = data_part->getProjectionPartDeletedRowsReason(*projection); !reason.empty())
+                throw Exception(ErrorCodes::BROKEN_PROJECTION, "{}", reason);
         }
         catch (...)
         {
@@ -677,12 +722,10 @@ IMergeTreeDataPart::Checksums checkDataPart(
             {
                 LOG_DEBUG(
                     getLogger("checkDataPart"),
-                    "Got retriable error {} checking data part {}, will return empty", data_part->name, getCurrentExceptionMessage(false));
+                    "Got retriable error {} checking data part {}, will rethrow", getCurrentExceptionMessage(false), data_part->name);
 
-                /// We were unable to check data part because of some temporary exception
-                /// like Memory limit exceeded. If part is actually broken we will retry check
-                /// with the next read attempt of this data part.
-                return IMergeTreeDataPart::Checksums{};
+                /// Transient error (memory limit, retryable Azure 403/timeout): rethrow so the caller retries later instead of treating the part as verified; a genuinely broken part still surfaces on retry.
+                throw;
             }
             throw;
         }
@@ -716,12 +759,10 @@ IMergeTreeDataPart::Checksums checkDataPart(
         {
             LOG_DEBUG(
                 getLogger("checkDataPart"),
-                "Got retriable error {} checking data part {}, will return empty", data_part->name, getCurrentExceptionMessage(false));
+                "Got retriable error {} checking data part {}, will rethrow", getCurrentExceptionMessage(false), data_part->name);
 
-            /// We were unable to check data part because of some temporary exception
-            /// like Memory limit exceeded. If part is actually broken we will retry check
-            /// with the next read attempt of this data part.
-            return {};
+            /// Transient error (memory limit, retryable Azure 403/timeout): rethrow so the caller retries later instead of treating the part as verified; a genuinely broken part still surfaces on retry.
+            throw;
         }
         return drop_cache_and_check();
     }

@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <map>
 #include <set>
+#include <utility>
 #include "Poco/Delegate.h"
 #include "Poco/EventArgs.h"
 #include "Poco/Exception.h"
@@ -199,16 +200,24 @@ protected:
         Replace -= Delegate<TStrategy, KeySet>(&_strategy, &TStrategy::onReplace);
     }
 
+    static typename DataHolder::node_type makeDataNode(const TKey & key, const SharedPtr<TValue> & val)
+    /// Allocates the entry of `_data` before the strategy is notified, so nothing can fail after the notification.
+    {
+        DataHolder tmp;
+        return tmp.extract(tmp.emplace(key, val).first);
+    }
+
     void doAdd(const TKey & key, const TValue & val)
     /// Adds the key value pair to the cache.
     /// If for the key already an entry exists, it will be overwritten.
     {
+        typename DataHolder::node_type node = makeDataNode(key, SharedPtr<TValue>(new TValue(val)));
         Iterator it = _data.find(key);
         doRemove(it);
 
         KeyValueArgs<TKey, TValue> args(key, val);
         Add.notify(this, args);
-        _data.insert(std::make_pair(key, SharedPtr<TValue>(new TValue(val))));
+        _data.insert(std::move(node));
 
         doReplace();
     }
@@ -217,12 +226,13 @@ protected:
     /// Adds the key value pair to the cache.
     /// If for the key already an entry exists, it will be overwritten.
     {
+        typename DataHolder::node_type node = makeDataNode(key, val);
         Iterator it = _data.find(key);
         doRemove(it);
 
         KeyValueArgs<TKey, TValue> args(key, *val);
         Add.notify(this, args);
-        _data.insert(std::make_pair(key, val));
+        _data.insert(std::move(node));
 
         doReplace();
     }
@@ -235,8 +245,9 @@ protected:
         Iterator it = _data.find(key);
         if (it == _data.end())
         {
+            typename DataHolder::node_type node = makeDataNode(key, SharedPtr<TValue>(new TValue(val)));
             Add.notify(this, args);
-            _data.insert(std::make_pair(key, SharedPtr<TValue>(new TValue(val))));
+            _data.insert(std::move(node));
         }
         else
         {
@@ -255,8 +266,9 @@ protected:
         Iterator it = _data.find(key);
         if (it == _data.end())
         {
+            typename DataHolder::node_type node = makeDataNode(key, val);
             Add.notify(this, args);
-            _data.insert(std::make_pair(key, val));
+            _data.insert(std::move(node));
         }
         else
         {
