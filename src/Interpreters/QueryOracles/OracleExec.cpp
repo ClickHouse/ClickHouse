@@ -300,6 +300,34 @@ bool OracleExec::executeTeardownStatement(const std::string & sql, const Context
     }
 }
 
+std::vector<std::string> OracleExec::resultColumnTypes(const std::string & sql, const ContextMutablePtr & base_context)
+{
+    std::vector<std::string> types;
+    try
+    {
+        const auto rows = executeRows(
+            "DESCRIBE (" + sql + ")", base_context, ResultShape::Ordered,
+            {{"describe_compact_output", Field(true)}, {"describe_include_subcolumns", Field(false)},
+             {"describe_include_virtual_columns", Field(false)}});
+        if (!rows)
+            return {};
+        for (const auto & row : *rows)
+        {
+            /// `name \t type`: a type name has no tab.
+            const size_t tab = row.find('\t');
+            if (tab == std::string::npos)
+                return {};
+            types.push_back(row.substr(tab + 1));
+        }
+    }
+    catch (...)
+    {
+        /// Ok: unknown types; the comparison then treats every column as one that can hold a float.
+        return {};
+    }
+    return types;
+}
+
 bool OracleExec::isStable(
     const std::string & reference_sql, const Rows & previous,
     const ContextMutablePtr & base_context, ResultShape shape,

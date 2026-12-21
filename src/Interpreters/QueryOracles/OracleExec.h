@@ -103,6 +103,9 @@ public:
     /// on any error and on a statement that is not a `DROP`, never throws.
     static bool executeTeardownStatement(const std::string & sql, const ContextMutablePtr & base_context);
 
+    /// The types of the columns of the result of `sql`, from `DESCRIBE`. Empty on any error, never throws.
+    static std::vector<std::string> resultColumnTypes(const std::string & sql, const ContextMutablePtr & base_context);
+
     /// Re-execution stability guard: re-runs `reference_sql` once with the same shape/overlay and
     /// returns true iff it reproduces `previous`. False => the read is unstable => the oracle
     /// MUST skip. Returns false on overflow/failure (fail-close: an unverifiable read is unstable).

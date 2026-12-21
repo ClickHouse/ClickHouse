@@ -100,4 +100,15 @@ done
 
 echo "long rows: oracle mismatches $long_mismatches, checked $([[ $(long_group_by_reads) -gt 0 ]] && echo 1 || echo 0)"
 
+# A session that writes a float zero as `-0.` or `0.` (`output_format_always_write_decimal_point_in_float_and_decimal`):
+# the oracles compare their rows with the setting off, so `-0.` against `0.` is not a mismatch either.
+point_rounds=$(for _ in $(seq 1 15); do echo "SELECT DISTINCT x FROM t_negative_zero; SELECT DISTINCT a, p FROM t_negative_zero;"; done)
+point_mismatches=$($CLICKHOUSE_CLIENT --ignore-error --query "
+    SET send_logs_level = 'none';
+    SET max_threads = 1, optimize_group_by_function_keys = 0, output_format_always_write_decimal_point_in_float_and_decimal = 1;
+    SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1, ast_fuzzer_oracles = 'DistinctViaGroupBy,TLPDistinct,DQP,SettingFlipSweep';
+    $point_rounds
+" 2>&1 >/dev/null | grep -c 'oracle mismatch')
+echo "floats with a decimal point: oracle mismatches $point_mismatches"
+
 $CLICKHOUSE_CLIENT --query "DROP TABLE t_negative_zero; DROP TABLE t_negative_zero_long"

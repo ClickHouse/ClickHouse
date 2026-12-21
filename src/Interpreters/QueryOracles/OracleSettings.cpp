@@ -23,6 +23,8 @@ std::span<const PinnedSetting> oraclePinnedSettings()
         p.push_back({"output_format_tsv_crlf_end_of_line", Field(false), "TSV rows end with a line feed only"});
         p.push_back({"format_tsv_null_representation", Field("\\N"), "NULL is the default backslash-N in the compared TSV"});
         p.push_back({"output_format_decimal_trailing_zeros", Field(false), "decimals print as the oracles expect"});
+        /// With it a float zero prints as `-0.` or `0.`, which the signed-zero comparison does not take for a zero.
+        p.push_back({"output_format_always_write_decimal_point_in_float_and_decimal", Field(false), "floats print as the oracles expect"});
         p.push_back({"bool_true_representation", Field("true"), "Bool prints as the oracles expect"});
         p.push_back({"bool_false_representation", Field("false"), "Bool prints as the oracles expect"});
         p.push_back({"date_time_output_format", Field("simple"), "DateTime prints as the oracles expect"});

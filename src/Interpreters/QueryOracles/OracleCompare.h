@@ -2,7 +2,9 @@
 
 #include <Interpreters/QueryOracles/OracleExec.h>
 
+#include <functional>
 #include <string>
+#include <vector>
 
 namespace DB
 {
@@ -16,14 +18,21 @@ class OracleCompare
 public:
     static bool equal(const Rows & a, const Rows & b) { return a == b; }
 
+    /// The types of the columns of a result, for `equalUpToZeroSign`. Empty if they are not known.
+    using ColumnTypesProvider = std::function<std::vector<std::string>()>;
+
     /// As `equal` for rows collected with `shape`, but a floating-point `-0` equals `0`, at the top
     /// level and inside arrays, tuples and maps. The two are one value wherever values are matched:
     /// DISTINCT, GROUP BY, min and max, a join or a correlated subquery keep whichever of them comes
     /// first (GROUP BY makes a key `0`), so two forms of a query that agree can show different
     /// representatives: `SELECT DISTINCT x` shows `-0` where `GROUP BY x`, a partition of the rows or
-    /// another plan shows `0`. A String value `-0` compares equal to `0` as well; that can only hide a
-    /// difference, never report a false one. One pass over each row.
-    static bool equalUpToZeroSign(const Rows & a, const Rows & b, ResultShape shape = ResultShape::SortedBag);
+    /// another plan shows `0`.
+    /// Only the values of a column whose type can hold a float (`column_types`, asked for only when
+    /// the rows differ) are normalized, and in them nothing inside a quoted string: a String `-0`, also
+    /// one in an array, is not a zero. If the types are unknown every column is, outside quoted strings.
+    /// One pass over each row.
+    static bool equalUpToZeroSign(
+        const Rows & a, const Rows & b, const ColumnTypesProvider & column_types, ResultShape shape = ResultShape::SortedBag);
 
     /// The shared "first <=max_diff differing rows" symmetric-diff walk over two sorted row
     /// sequences, for mismatch diagnostics. Every mismatch message uses this; none re-implements it.
