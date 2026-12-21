@@ -33,7 +33,6 @@ namespace FailPoints
 {
     extern const char mt_mutate_task_pause_before_rename_part[];
     extern const char unique_key_merge_pause_before_commit[];
-    extern const char mt_mutate_task_pause_before_merge_list[];
 }
 
 
@@ -62,6 +61,11 @@ MutatePlainMergeTreeTask::MutatePlainMergeTreeTask(
         task_context,
         thread_group);
     (*merge_list_entry)->setAssigned();
+
+    /// `KILL MUTATION` cancels only the entries already in the merge list, and this task took its commands when it
+    /// was selected. Check after the insert: a kill that comes later finds the entry.
+    if (!storage.areMutationsRegistered(merge_mutate_entry->mutation_ids))
+        (*merge_list_entry)->is_cancelled = true;
 }
 
 StorageID MutatePlainMergeTreeTask::getStorageID() const
@@ -82,15 +86,8 @@ void MutatePlainMergeTreeTask::onCompleted()
 
 void MutatePlainMergeTreeTask::prepare()
 {
-    FailPointInjection::pauseFailPoint(FailPoints::mt_mutate_task_pause_before_merge_list);
-
     /// The mutation has been listed in `system.merges` since it was assigned; its execution starts now.
     (*merge_list_entry)->onExecutionStart();
-
-    /// `KILL MUTATION` cancels only the entries already in the merge list, and this task took its commands when it
-    /// was selected. Check after the insert: a kill that comes later finds the entry.
-    if (!storage.areMutationsRegistered(merge_mutate_entry->mutation_ids))
-        (*merge_list_entry)->is_cancelled = true;
 
     stopwatch = std::make_unique<Stopwatch>();
 
