@@ -76,8 +76,8 @@ public:
     [[nodiscard]] bool empty() const { return size() == 0; }
     [[nodiscard]] size_t capacity() const { return isAllocated() ? storage.allocated.capacity : N; }
 
-    [[nodiscard]] T * data() { return isAllocated() ? storage.allocated.data : inlinedData(); }
-    [[nodiscard]] const T * data() const { return isAllocated() ? storage.allocated.data : inlinedData(); }
+    [[nodiscard]] T * data() { return isAllocated() ? allocatedData() : inlinedData(); }
+    [[nodiscard]] const T * data() const { return isAllocated() ? allocatedData() : inlinedData(); }
 
     [[nodiscard]] T * begin() { return data(); }
     [[nodiscard]] T * end() { return data() + size(); }
@@ -110,7 +110,7 @@ public:
             else
                 return growAndEmplaceBack(std::forward<Args>(args)...);
         }
-        T * element = std::construct_at((allocated ? storage.allocated.data : inlinedData()) + old_size, std::forward<Args>(args)...);
+        T * element = std::construct_at((allocated ? allocatedData() : inlinedData()) + old_size, std::forward<Args>(args)...);
         metadata += 2;
         return *element;
     }
@@ -225,6 +225,15 @@ private:
 
     [[nodiscard]] bool isAllocated() const { return metadata & 1; }
     void setSize(size_t n) { metadata = (n << 1) | (metadata & 1); }
+
+    /// The empty `asm` cannot be speculated, so `data` stays a predicted branch: a `cmov` between the two pointers puts the
+    /// load of the metadata on the dependency chain of every element access, which made a push and pop loop 1.4x slower.
+    [[nodiscard]] T * allocatedData() const
+    {
+        T * result = storage.allocated.data;
+        asm("" : "+r"(result));
+        return result;
+    }
 
     [[nodiscard]] T * inlinedData() { return reinterpret_cast<T *>(storage.inlined); }
     [[nodiscard]] const T * inlinedData() const { return reinterpret_cast<const T *>(storage.inlined); }
