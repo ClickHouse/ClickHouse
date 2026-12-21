@@ -470,6 +470,19 @@ void CustomSeparatedSchemaReader::transformTypesIfNeeded(DataTypePtr & type, Dat
     transformInferredTypesByEscapingRuleIfNeeded(type, new_type, format_settings, reader.getEscapingRule(), &json_inference_info);
 }
 
+void CustomSeparatedSchemaReader::transformTypesFromDifferentFilesIfNeeded(DataTypePtr & type, DataTypePtr & new_type)
+{
+    if (reader.getEscapingRule() == FormatSettings::EscapingRule::JSON)
+        transformInferredJSONTypesFromDifferentFilesIfNeeded(type, new_type, format_settings);
+    else
+        transformTypesIfNeeded(type, new_type);
+}
+
+void CustomSeparatedSchemaReader::transformFinalTypeIfNeeded(DataTypePtr & type)
+{
+    transformFinalInferredTypeByEscapingRuleIfNeeded(type, format_settings, reader.getEscapingRule(), &json_inference_info);
+}
+
 void registerInputFormatCustomSeparated(FormatFactory & factory);
 void registerInputFormatCustomSeparated(FormatFactory & factory)
 {
@@ -870,6 +883,8 @@ void registerCustomSeparatedSchemaReader(FormatFactory & factory)
                         settings.custom.row_between_delimiter,
                         settings.custom.result_after_delimiter);
             });
+            if (!with_names && !with_types)
+                factory.registerNumRowsDependOnColumnNamesChecker(format_name, [](const FormatSettings & settings) { return settings.custom.try_detect_header; });
         };
 
         registerWithNamesAndTypes(ignore_spaces ? "CustomSeparatedIgnoreSpaces" : "CustomSeparated", register_func);

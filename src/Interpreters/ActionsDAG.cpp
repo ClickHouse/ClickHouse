@@ -17,6 +17,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
+#include <DataTypes/hasNullable.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Columns/validateColumnType.h>
@@ -56,6 +57,7 @@
 #include <DataTypes/DataTypeSet.h>
 
 #include <absl/container/flat_hash_map.h>
+#include <absl/container/flat_hash_set.h>
 #include <absl/container/inlined_vector.h>
 
 
@@ -259,17 +261,19 @@ void tryFoldFunctionToConstant(
     if (!node.function_base->isSuitableForConstantFolding())
         return;
 
+    /// The function is executed with its own result type: `node.result_type` may be wrapped in `Nullable`, see below.
+    const auto & base_result_type = node.function_base->getResultType();
     ColumnPtr column;
     try
     {
         if (all_const)
         {
             size_t num_rows = arguments.empty() ? 0 : arguments.front().column->size();
-            column = node.function->execute(arguments, node.result_type, num_rows, true);
+            column = node.function->execute(arguments, base_result_type, num_rows, true);
         }
         else
         {
-            column = node.function_base->getConstantResultForNonConstArguments(arguments, node.result_type);
+            column = node.function_base->getConstantResultForNonConstArguments(arguments, base_result_type);
         }
     }
     catch (const Exception &)
@@ -288,7 +292,6 @@ void tryFoldFunctionToConstant(
         /// Require the folded column to actually match the base type (including decimal/DateTime64
         /// scale) before casting, so this stays scoped to the wrapped/non-wrapped mismatch and any
         /// other wrong type, including a divergent-scale one, still hits the check below.
-        auto base_result_type = node.function_base->getResultType();
         if (columnMatchesType(*column, *base_result_type, /*strict_decimal_scale=*/ true)
             && node.result_type->equals(*makeNullableOrLowCardinalityNullableSafe(base_result_type)))
             column = castColumn({column, base_result_type, {}}, node.result_type);
@@ -1267,36 +1270,26 @@ bool ActionsDAG::removeUnusedActions(const Names & required_names, bool allow_re
     return false;
 }
 
-bool ActionsDAG::removeUnusedActions(bool allow_remove_inputs, bool allow_constant_folding, bool evaluate_constants)
+namespace
 {
-    UnorderedSetWithMemoryTracking<const Node *> used_inputs;
-    if (!allow_remove_inputs)
-    {
-        for (const auto * input : inputs)
-            used_inputs.insert(input);
-    }
-    return removeUnusedActions(used_inputs, allow_constant_folding, evaluate_constants);
-}
 
-bool ActionsDAG::removeUnusedActions(const UnorderedSetWithMemoryTracking<const Node *> & used_inputs, bool allow_constant_folding, bool evaluate_constants)
+/// Removes the nodes that are not reachable from `roots`, folding constants on the way.
+bool removeUnreachableNodes(
+    ActionsDAG::Nodes & nodes,
+    ActionsDAG::NodeRawConstPtrs & inputs,
+    const ActionsDAG::NodeRawConstPtrs & roots,
+    bool allow_constant_folding,
+    bool evaluate_constants)
 {
-    NodeRawConstPtrs roots;
-    roots.reserve(outputs.size() + used_inputs.size());
-    roots = outputs;
-
-    for (auto & node : nodes)
-    {
-        /// We cannot remove arrayJoin because it changes the number of rows.
-        if (node.type == ActionType::ARRAY_JOIN)
-            roots.push_back(&node);
-
-        if (node.type == ActionType::INPUT && used_inputs.contains(&node))
-            roots.push_back(&node);
-    }
+    using Node = ActionsDAG::Node;
+    using ActionType = ActionsDAG::ActionType;
 
     UnorderedSetWithMemoryTracking<const Node *> non_deterministic_nodes;
+    absl::flat_hash_set<const Node *> required_nodes;
+    required_nodes.reserve(nodes.size());
+    bool has_folded_nodes = false;
 
-    visitNodesPostOrder(roots, [&](const Node * visited_node)
+    visitNodesPostOrder(roots, required_nodes, [&](const Node * visited_node)
     {
         auto * node = const_cast<Node *>(visited_node);
 
@@ -1315,7 +1308,7 @@ bool ActionsDAG::removeUnusedActions(const UnorderedSetWithMemoryTracking<const 
         }
 
         /// Best-effort evaluation of functions whose children have become constant.
-        if (evaluate_constants && node->type == ActionsDAG::ActionType::FUNCTION && !node->column)
+        if (evaluate_constants && node->type == ActionType::FUNCTION && !node->column)
         {
             auto [arguments, all_const] = getFunctionArguments(node->children);
             node->function = node->function_base->prepare(arguments);
@@ -1329,19 +1322,65 @@ bool ActionsDAG::removeUnusedActions(const UnorderedSetWithMemoryTracking<const 
             && (!node->children.empty()
                 || (node->type == ActionType::FUNCTION && WhichDataType(node->result_type).isFunction())))
         {
-            node->type = ActionsDAG::ActionType::COLUMN;
+            node->type = ActionType::COLUMN;
             node->children.clear();
             node->is_deterministic_constant = !non_deterministic_nodes.contains(node);
+            has_folded_nodes = true;
         }
-    });
+    }, [](const Node *) { return false; });
 
-    /// Folding cut some edges, so what is required is collected after it.
-    const auto required_nodes = findReachableNodes(roots);
+    /// Folding cut some edges, so what is required is collected again after it.
+    if (has_folded_nodes)
+    {
+        required_nodes.clear();
+        required_nodes.reserve(nodes.size());
+        visitNodesPostOrder(roots, required_nodes, [](const Node *) {}, [](const Node *) { return false; });
+    }
 
     const auto erased_count = std::erase_if(nodes, [&](const Node & node) { return !required_nodes.contains(&node); });
     std::erase_if(inputs, [&](const Node * node) { return !required_nodes.contains(node); });
 
     return erased_count != 0;
+}
+
+}
+
+bool ActionsDAG::removeUnusedActions(bool allow_remove_inputs, bool allow_constant_folding, bool evaluate_constants)
+{
+    NodeRawConstPtrs roots;
+    roots.reserve(outputs.size() + (allow_remove_inputs ? 0 : inputs.size()));
+    roots = outputs;
+
+    /// We cannot remove arrayJoin because it changes the number of rows.
+    for (auto & node : nodes)
+        if (node.type == ActionType::ARRAY_JOIN)
+            roots.push_back(&node);
+
+    if (!allow_remove_inputs)
+        for (const auto * input : inputs)
+            if (input->type == ActionType::INPUT)
+                roots.push_back(input);
+
+    return removeUnreachableNodes(nodes, inputs, roots, allow_constant_folding, evaluate_constants);
+}
+
+bool ActionsDAG::removeUnusedActions(const UnorderedSetWithMemoryTracking<const Node *> & used_inputs, bool allow_constant_folding, bool evaluate_constants)
+{
+    NodeRawConstPtrs roots;
+    roots.reserve(outputs.size() + used_inputs.size());
+    roots = outputs;
+
+    for (auto & node : nodes)
+    {
+        /// We cannot remove arrayJoin because it changes the number of rows.
+        if (node.type == ActionType::ARRAY_JOIN)
+            roots.push_back(&node);
+
+        if (node.type == ActionType::INPUT && used_inputs.contains(&node))
+            roots.push_back(&node);
+    }
+
+    return removeUnreachableNodes(nodes, inputs, roots, allow_constant_folding, evaluate_constants);
 }
 
 
@@ -2112,11 +2151,14 @@ static ColumnWithTypeAndName executeActionForPartialResult(
 Block ActionsDAG::updateHeader(const Block & header) const
 {
     IntermediateExecutionResult node_to_column;
-    std::set<size_t> pos_to_remove;
+    node_to_column.reserve(nodes.size());
+    std::vector<UInt8> is_input_position(header.columns());
+    size_t num_input_positions = 0;
 
     {
         using inline_vector = absl::InlinedVector<size_t, 7>; // 64B, holding max 7 size_t elements inlined
         absl::flat_hash_map<std::string_view, inline_vector> input_positions;
+        input_positions.reserve(inputs.size());
 
         /// We insert from last to first in the inlinedVector so it's easier to pop_back matches later
         for (size_t pos = inputs.size(); pos != 0; pos--)
@@ -2128,7 +2170,8 @@ Block ActionsDAG::updateHeader(const Block & header) const
             auto it = input_positions.find(col.name);
             if (it != input_positions.end() && !it->second.empty())
             {
-                pos_to_remove.insert(pos);
+                is_input_position[pos] = 1;
+                ++num_input_positions;
 
                 auto & v = it->second;
                 node_to_column[inputs[v.back()]] = col;
@@ -2151,14 +2194,13 @@ Block ActionsDAG::updateHeader(const Block & header) const
     }
 
     Block res;
-    res.reserve(result_columns.size());
+    res.reserve(result_columns.size() + header.columns() - num_input_positions);
     for (auto & col : result_columns)
         res.insert(std::move(col));
 
-    res.reserve(header.columns() - pos_to_remove.size());
     for (size_t i = 0; i < header.columns(); i++)
     {
-        if (!pos_to_remove.contains(i))
+        if (!is_input_position[i])
             res.insert(header.data[i]);
     }
 
@@ -2210,8 +2252,10 @@ ColumnsWithTypeAndName ActionsDAG::evaluatePartialResult(
     ColumnsWithTypeAndName result_columns;
     result_columns.reserve(outputs.size());
 
+    absl::flat_hash_set<const Node *> visited;
     visitNodesPostOrder(
         outputs,
+        visited,
         [&](const Node * node)
         {
             if (node->type == ActionsDAG::ActionType::PLACEHOLDER)
@@ -2272,7 +2316,7 @@ ColumnsWithTypeAndName ActionsDAG::evaluatePartialResult(
     {
         auto it = node_to_column.find(output_node);
         if (it != node_to_column.end())
-            result_columns.push_back(node_to_column[output_node]);
+            result_columns.push_back(it->second);
         else
             result_columns.emplace_back(nullptr, output_node->result_type, output_node->result_name);
     }
@@ -3088,7 +3132,7 @@ ActionsDAG ActionsDAG::makeConvertingActions(
                 CastType::nonAccurate,
                 std::move(diagnostic),
                 context,
-                TupleElementsMatching::Default,
+                /*internal_settings=*/ {},
                 nulls_from_source_only && (*nulls_from_source_only)[result_col_num]);
 
             NodeRawConstPtrs children = { left_arg, right_arg };
@@ -3302,9 +3346,17 @@ void ActionsDAG::mergeInplace(ActionsDAG && second, UnorderedMapWithMemoryTracki
 
 void ActionsDAG::mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs)
 {
-    std::unordered_map<std::string, const ActionsDAG::Node *> node_name_to_node;
-    for (auto & node : nodes)
-        node_name_to_node.emplace(node.result_name, &node);
+    NodeNameToNode node_name_to_node;
+    mergeNodes(std::move(second), node_name_to_node, out_outputs);
+}
+
+void ActionsDAG::mergeNodes(ActionsDAG && second, NodeNameToNode & node_name_to_node, NodeRawConstPtrs * out_outputs)
+{
+    if (node_name_to_node.empty())
+    {
+        for (auto & node : nodes)
+            node_name_to_node.emplace(node.result_name, &node);
+    }
 
     struct Frame
     {
@@ -3398,6 +3450,7 @@ void ActionsDAG::mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs
         auto node_to_move_it = second_node_it;
         ++second_node_it;
         nodes.splice(nodes.end(), second.nodes, node_to_move_it);
+        node_name_to_node.emplace(node_to_move_it->result_name, &*node_to_move_it);
 
         if (node_to_move_it->type == ActionType::INPUT)
             inputs.push_back(&(*node_to_move_it));
@@ -4152,8 +4205,13 @@ std::optional<ActionsDAG::ActionsForFilterPushDown> ActionsDAG::splitActionsForF
     if (predicate->type == ActionType::COLUMN || conjunctions_to_push.empty())
         return {};
 
+    /// the filter column can be an alias of the conjunction
+    const auto * conjunction = predicate->getWithoutAlias();
+    if (conjunction->type != ActionType::FUNCTION || conjunction->function_base->getName() != "and")
+        conjunction = predicate;
+
     NodeRawConstPtrs rejected;
-    for (const auto * atom : extractConjunctionAtoms(predicate))
+    for (const auto * atom : extractConjunctionAtomsInWrittenOrder(conjunction))
         if (std::ranges::find(conjunctions_to_push, atom) == conjunctions_to_push.end())
             rejected.push_back(atom);
 
@@ -4315,6 +4373,64 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
         both_streams_push_down_conjunctions.allowed = std::move(both_streams_value_only_conjunctions);
     }
 
+    auto is_runtime_filter = [](const Node * conjunct)
+    { return anyReachableNode({conjunct}, [](const Node * node) { return node->is_runtime_filter_id; }); };
+
+    /// A copy also runs on the other side's rows that cannot match, among them the rows with a NULL key or a NULL in it.
+    /// A function is executed on the value behind a NULL as well, so the conjunct is not copied if a function in it that
+    /// reads a value computed from such a key can throw.
+    /// A NULL key of a plain equality is skipped by the copy itself (see `skipNullKeysBeforeThrowingAtoms`),
+    /// so only a NULL key of `<=>` and a NULL inside a `Tuple`, `Array` or `Map` key are considered here.
+    auto may_throw_on_null_key = [&](const Node * conjunct)
+    {
+        if (is_runtime_filter(conjunct))
+            return false;
+
+        std::unordered_map<const Node *, bool> reads_null_key;
+        for (const auto * leaf : both_streams_allowed_nodes)
+        {
+            const auto expression_it = equivalent_expression_nodes.find(leaf);
+            const auto & key_name = expression_it != equivalent_expression_nodes.end() ? expression_it->second : leaf->result_name;
+            reads_null_key.emplace(
+                leaf,
+                hasTypeThatCanContainNulls(removeLowCardinalityAndNullable(leaf->result_type))
+                    || (isNullableOrLowCardinalityNullable(leaf->result_type) && !null_rejecting_equivalent_columns.contains(key_name)));
+        }
+
+        bool may_throw = false;
+        computeForNodes<bool>({conjunct}, reads_null_key, [&](const Node * node)
+        {
+            if (node->type == ActionType::ALIAS)
+                return reads_null_key.at(node->children.front());
+            if (node->type != ActionType::FUNCTION || node->column)
+                return false;
+
+            bool reads = false;
+            DataTypesWithConstInfo arguments;
+            arguments.reserve(node->children.size());
+            for (const auto * child : node->children)
+            {
+                arguments.push_back({child->result_type, child->column != nullptr, child->column.get()});
+                reads |= reads_null_key.at(child);
+            }
+            if (!reads)
+                return false;
+            may_throw |= node->function_base->canThrow(arguments);
+            return true;
+        });
+        return may_throw;
+    };
+
+    NodeRawConstPtrs both_streams_null_safe_conjunctions;
+    for (const auto * conjunct : both_streams_push_down_conjunctions.allowed)
+    {
+        if (may_throw_on_null_key(conjunct))
+            both_streams_push_down_conjunctions.rejected.push_back(conjunct);
+        else
+            both_streams_null_safe_conjunctions.push_back(conjunct);
+    }
+    both_streams_push_down_conjunctions.allowed = std::move(both_streams_null_safe_conjunctions);
+
     /// getConjunctionNodes() classifies a conjunct as pushable to a side when all of its inputs are
     /// allowed inputs of that side. A conjunct with no inputs (a pure constant such as a literal `1`
     /// or a folded `NULL`) satisfies this trivially, so it is classified as pushable to EVERY side,
@@ -4361,9 +4477,6 @@ ActionsDAG::ActionsForJOINFilterPushDown ActionsDAG::splitActionsForJOINFilterPu
 
     /// Two copies of a runtime filter may pass different rows, and a match removed from the side an OUTER or ANTI
     /// join only matches against makes that join emit a row it would not, so no equivalent copy is pushed there.
-    auto is_runtime_filter = [](const Node * conjunct)
-    { return anyReachableNode({conjunct}, [](const Node * node) { return node->is_runtime_filter_id; }); };
-
     auto collect_side_conjunctions_in_written_order = [&](const NodeRawConstPtrs & side_allowed_conjunctions, bool keep_runtime_filters_out)
     {
         std::unordered_set<const Node *> remaining(side_allowed_conjunctions.begin(), side_allowed_conjunctions.end());
@@ -5233,7 +5346,11 @@ const ActionsDAG::Node * FindOriginalNodeForOutputName::find(const String & outp
 
 
 static void serializeCapture(
-    const LambdaCapture & capture, WriteBuffer & out, const SerializedSetsRegistry & registry, const Block * input_header)
+    const LambdaCapture & capture,
+    WriteBuffer & out,
+    DataTypeBinaryEncodingVersion type_encoding_version,
+    const SerializedSetsRegistry & registry,
+    const Block * input_header)
 {
     /// `return_name` and the captured names are composed by `calculateActionNodeName`, so they carry the
     /// analyzer's table qualifiers: a lambda capturing `__table1.a` in one plan build captures
@@ -5251,7 +5368,7 @@ static void serializeCapture(
     };
 
     write_name(capture.return_name);
-    encodeDataType(capture.return_type, out);
+    encodeDataType(capture.return_type, out, type_encoding_version);
 
     writeVarUInt(capture.captured_names.size(), out);
     for (const auto & name : capture.captured_names)
@@ -5259,13 +5376,13 @@ static void serializeCapture(
 
     writeVarUInt(capture.captured_types.size(), out);
     for (const auto & type : capture.captured_types)
-        encodeDataType(type, out);
+        encodeDataType(type, out, type_encoding_version);
 
     writeVarUInt(capture.lambda_arguments.size(), out);
     for (const auto & item : capture.lambda_arguments)
     {
         writeStringBinary(item.name, out);
-        encodeDataType(item.type, out);
+        encodeDataType(item.type, out, type_encoding_version);
     }
 }
 
@@ -5329,6 +5446,7 @@ static void serializeConstant(
     const IDataType & type,
     const IColumn & value,
     WriteBuffer & out,
+    ActionsDAGSerializationVersion version,
     SerializedSetsRegistry & registry,
     const Block * input_header)
 {
@@ -5394,15 +5512,15 @@ static void serializeConstant(
         /// the same header as the step whose payload this constant belongs to, so it is identified the same
         /// way too. Without the header a capture of `__table1.id` and one of `__table2.id` normalize onto
         /// one name and two different higher-order filters share a statistics entry.
-        serializeCapture(function_expression->getCapture(), out, registry, input_header);
-        function_expression->getAcionsDAG().serialize(out, registry, input_header);
+        serializeCapture(function_expression->getCapture(), out, version.dataTypeEncodingVersion(), registry, input_header);
+        function_expression->getAcionsDAG().serializeNodes(out, version, registry, input_header);
 
         const auto & captured_columns = column_function->getCapturedColumns();
         writeVarUInt(captured_columns.size(), out);
         for (const auto & captured_column : captured_columns)
         {
-            encodeDataType(captured_column.type, out);
-            serializeConstant(*captured_column.type, *captured_column.column, out, registry, input_header);
+            encodeDataType(captured_column.type, out, version.dataTypeEncodingVersion());
+            serializeConstant(*captured_column.type, *captured_column.column, out, version, registry, input_header);
         }
 
         return;
@@ -5555,6 +5673,7 @@ static void checkActionsDAGDeserializationDepth(size_t nesting_depth)
 static ColumnConst::Ptr deserializeConstant(
     const IDataType & type,
     ReadBuffer & in,
+    ActionsDAGSerializationVersion version,
     DeserializedSetsRegistry & registry,
     const ContextPtr & context,
     size_t max_type_complexity,
@@ -5572,9 +5691,8 @@ static ColumnConst::Ptr deserializeConstant(
         readBinary(hash, in);
 
         auto column_set = ColumnSet::create(1, nullptr);
-        auto * set_ptr = column_set.get();
-        auto column_const = ColumnConst::create(std::move(column_set), 0);
-        registry.sets[hash].push_back(set_ptr);
+        auto column_const = ColumnConst::create(column_set->getPtr(), 0);
+        registry.sets[hash].push_back(std::move(column_set));
         return column_const;
     }
 
@@ -5582,7 +5700,7 @@ static ColumnConst::Ptr deserializeConstant(
     {
         LambdaCapture capture;
         deserializeCapture(capture, in, type, max_type_complexity);
-        auto capture_dag = ActionsDAG::deserialize(in, registry, context, max_type_complexity, nesting_depth + 1);
+        auto capture_dag = ActionsDAG::deserializeNodes(in, version, registry, context, max_type_complexity, nesting_depth + 1);
         checkDeserializedLambda(capture_dag, capture, type);
 
         UInt64 num_captured_columns = 0;
@@ -5596,7 +5714,8 @@ static ColumnConst::Ptr deserializeConstant(
             auto & captured_column = captured_columns[i];
             captured_column.type = decodeDataType(in, max_type_complexity);
             checkDeserializedLambdaCapturedColumnType(capture, i, *captured_column.type);
-            captured_column.column = deserializeConstant(*captured_column.type, in, registry, context, max_type_complexity, nesting_depth + 1);
+            captured_column.column
+                = deserializeConstant(*captured_column.type, in, version, registry, context, max_type_complexity, nesting_depth + 1);
             /// `deserializeConstant` returns size-0 ColumnConsts to match the DAG node invariant,
             /// but a `ColumnFunction` requires its captured columns to share its `elements_size`
             /// (1 below) — `ColumnFunction::replicate` calls `replicate(offsets)` on each capture,
@@ -5641,8 +5760,25 @@ std::vector<const ActionsDAG::Node *> ActionsDAG::getIdToNode() const
     return std::ranges::to<std::vector>(nodes | std::views::transform([](const auto & node) { return &node; }));
 }
 
-/// A layout change bumps `DBMS_QUERY_PLAN_SERIALIZATION_VERSION`: many steps write a DAG, so no step version covers it.
-void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry, const Block * input_header) const
+/// A layout change bumps `DBMS_ACTIONS_DAG_SERIALIZATION_VERSION`, and each container that can carry the new layout chooses
+/// it from its own version: for a query plan, from a new `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` (see
+/// `QueryPlanSerializationVersion::actionsDAGVersion`). Many steps write a DAG, so no step version covers it.
+void ActionsDAG::serialize(
+    WriteBuffer & out, ActionsDAGSerializationVersion version, SerializedSetsRegistry & registry, const Block * input_header) const
+{
+    if (version.get() > ActionsDAGSerializationVersion::max)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "ActionsDAG serialization version {} is not supported. The last supported version is {}",
+            version, ActionsDAGSerializationVersion::max);
+
+    if (version.isVersioned())
+        writeVarUInt(version.get(), out);
+
+    serializeNodes(out, version, registry, input_header);
+}
+
+void ActionsDAG::serializeNodes(
+    WriteBuffer & out, ActionsDAGSerializationVersion version, SerializedSetsRegistry & registry, const Block * input_header) const
 {
     size_t nodes_size = nodes.size();
     writeVarUInt(nodes_size, out);
@@ -5678,7 +5814,7 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
         }
         else
             writeStringBinary(node.result_name, out);
-        encodeDataType(node.result_type, out);
+        encodeDataType(node.result_type, out, version.dataTypeEncodingVersion());
 
         if (write_as_column)
             writeVarUInt(0, out);
@@ -5732,7 +5868,7 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
                 = !node.is_runtime_filter_id && (isConstantValueInCacheKey(node) || WhichDataType(node.result_type).isSet());
             if (!registry.for_cache_key || serialize_constant)
             {
-                serializeConstant(*node.result_type, *node.column, out, registry, input_header);
+                serializeConstant(*node.result_type, *node.column, out, version, registry, input_header);
             }
             else if (!node.is_runtime_filter_id && registry.for_autopr_plan_matching)
             {
@@ -5768,8 +5904,8 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
             }
             if (function_capture)
             {
-                serializeCapture(function_capture->getCapture(), out, registry, input_header);
-                function_capture->getAcionsDAG().serialize(out, registry, input_header);
+                serializeCapture(function_capture->getCapture(), out, version.dataTypeEncodingVersion(), registry, input_header);
+                function_capture->getAcionsDAG().serializeNodes(out, version, registry, input_header);
             }
         }
         else if (type == ActionType::ARRAY_JOIN)
@@ -5793,6 +5929,32 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
 
 ActionsDAG ActionsDAG::deserialize(
     ReadBuffer & in,
+    ActionsDAGSerializationVersion version,
+    DeserializedSetsRegistry & registry,
+    const ContextPtr & context,
+    size_t max_type_complexity)
+{
+    if (version.get() > ActionsDAGSerializationVersion::max)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "ActionsDAG serialization version {} is not supported. The last supported version is {}",
+            version, ActionsDAGSerializationVersion::max);
+
+    if (!version.isVersioned())
+        return deserializeNodes(in, version, registry, context, max_type_complexity, 0);
+
+    UInt64 stream_version = 0;
+    readVarUInt(stream_version, in);
+    if (stream_version == 0 || stream_version > version.get())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Serialized ActionsDAG has version {}, but its container allows versions from 1 to {}",
+            stream_version, version);
+
+    return deserializeNodes(in, ActionsDAGSerializationVersion(stream_version), registry, context, max_type_complexity, 0);
+}
+
+ActionsDAG ActionsDAG::deserializeNodes(
+    ReadBuffer & in,
+    ActionsDAGSerializationVersion version,
     DeserializedSetsRegistry & registry,
     const ContextPtr & context,
     size_t max_type_complexity,
@@ -5863,7 +6025,7 @@ ActionsDAG ActionsDAG::deserialize(
             if ((column_flags & 2) == 0)
                 node.is_deterministic_constant = false;
 
-            node.column = deserializeConstant(*node.result_type, in, registry, context, max_type_complexity, nesting_depth);
+            node.column = deserializeConstant(*node.result_type, in, version, registry, context, max_type_complexity, nesting_depth);
         }
 
         if (node.type == ActionType::INPUT)
@@ -5917,7 +6079,7 @@ ActionsDAG ActionsDAG::deserialize(
             {
                 LambdaCapture capture;
                 deserializeCapture(capture, in, *node.result_type, max_type_complexity);
-                auto capture_dag = ActionsDAG::deserialize(in, registry, context, max_type_complexity, nesting_depth + 1);
+                auto capture_dag = ActionsDAG::deserializeNodes(in, version, registry, context, max_type_complexity, nesting_depth + 1);
                 checkDeserializedLambda(capture_dag, capture, *node.result_type);
 
                 checkDeserializedLambdaCapturedColumnsCount(capture, arguments.size());

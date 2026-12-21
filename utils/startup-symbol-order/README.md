@@ -19,9 +19,11 @@ instruction TLB on small blocks.
 `link.py` is the link launcher of the `clickhouse` target. It links the binary, runs `generate.py` on it, and runs
 the same link command again: the command reads the list of the functions with `--symbol-ordering-file` from a file in
 the build directory, which `generate.py` has rewritten in between; for the build system, the list is a byproduct of the
-link. The second link takes the native objects of ThinLTO from the cache of the first one, so in a build with ThinLTO it
-takes about a minute and a half, and the trace about ten seconds. If a link or the trace fails, `link.py` removes the
-binary of the first link and the list, so that the next build links again.
+link. The first link leaves out the debug sections (`--strip-debug`): the tracer reads only the symbol table, and lld
+removes the debug sections after ThinLTO, so the names of the functions and the cache of ThinLTO do not change. The
+second link takes the native objects of ThinLTO from the cache of the first one, so in a build with ThinLTO it takes
+about a minute and a half, and the trace about ten seconds. If a link or the trace fails, `link.py` removes the binary
+of the first link and the list, so that the next build links again.
 
 The list comes from the binary that it orders, because `--symbol-ordering-file` needs the exact names of the
 functions, and other builds name and inline functions differently:
