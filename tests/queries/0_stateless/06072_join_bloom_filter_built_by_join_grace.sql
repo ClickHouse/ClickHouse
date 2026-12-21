@@ -97,8 +97,9 @@ FROM
 WHERE explain LIKE '%rehashes%';
 
 SELECT '-- a hash join that spills hands its filters to the grace hash join';
-SELECT 'spill INNER k', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_grace_probe AS p INNER JOIN join_bloom_grace_build AS b ON p.k = b.k SETTINGS join_algorithm = 'hash', max_bytes_before_external_join = 300000, log_comment = 'join_bloom_grace_spill_k';
-SELECT 'spill INNER k k2', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_grace_probe AS p INNER JOIN join_bloom_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_algorithm = 'hash', max_bytes_before_external_join = 300000, log_comment = 'join_bloom_grace_spill_k_k2';
+-- Small blocks, so that the hash join stores some of them before it switches and replays them into the grace hash join.
+SELECT 'spill INNER k', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_grace_probe AS p INNER JOIN join_bloom_grace_build AS b ON p.k = b.k SETTINGS join_algorithm = 'hash', max_bytes_before_external_join = 300000, max_block_size = 8192, log_comment = 'join_bloom_grace_spill_k';
+SELECT 'spill INNER k k2', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_grace_probe AS p INNER JOIN join_bloom_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_algorithm = 'hash', max_bytes_before_external_join = 300000, max_block_size = 8192, log_comment = 'join_bloom_grace_spill_k_k2';
 
 SELECT '-- discard the overfilled filter before halving it';
 SELECT 'max ratio', count(), sum(cityHash64(p.m, b.v)) FROM join_bloom_grace_probe AS p INNER JOIN join_bloom_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_max_ratio_of_set_bits = 0.1, log_comment = 'join_bloom_grace_max_ratio';
