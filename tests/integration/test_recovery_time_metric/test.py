@@ -88,11 +88,12 @@ def test_recovery_time_metric(start_cluster):
 
     assert_eq_with_retry(
         node,
-        "SELECT recovery_time IS NULL FROM system.clusters WHERE cluster = 'rdb'",
+        "SELECT is_active IS NOT NULL AND recovery_time IS NULL FROM system.clusters WHERE cluster = 'rdb'",
         "1",
         retry_count=60,
         sleep_time=0.5,
     )
+    assert node.query("EXISTS TABLE rdb.t").strip() == "1"
 
     node.query(
         """
