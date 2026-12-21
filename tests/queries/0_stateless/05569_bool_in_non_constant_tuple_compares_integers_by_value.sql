@@ -28,6 +28,12 @@ SELECT
     [CAST(true, 'Nullable(Bool)')] IN ([materialize(toUInt8(2))], [toUInt8(3)]),
     map('a', CAST(true, 'Nullable(Bool)')) IN (map('a', materialize(toUInt8(2))), map('a', toUInt8(3)));
 
+-- A nested `Bool` element is compared by value whatever the order of the elements.
+WITH [toUInt8(2)] AS x, [toNullable(materialize(true))] AS a, [false] AS b
+SELECT x IN (a, b), x IN (b, a), x NOT IN (a, b), [toUInt8(1)] IN (a, b), [toUInt8(1)] IN (b, a);
+WITH (toUInt8(2), 7) AS x, (toNullable(materialize(true)), 7) AS a, (false, 7) AS b
+SELECT x IN (a, b), x IN (b, a), (toUInt8(1), 7) IN (a, b), (toUInt8(1), 7) IN (b, a);
+
 DROP TABLE IF EXISTS t_bool_in;
 CREATE TABLE t_bool_in (b Bool, u UInt8, v UInt8, m UInt8 MATERIALIZED b IN (u, v)) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_bool_in (b, u, v) VALUES (true, 2, 3), (true, 1, 3), (false, 0, 5), (false, 2, 3);

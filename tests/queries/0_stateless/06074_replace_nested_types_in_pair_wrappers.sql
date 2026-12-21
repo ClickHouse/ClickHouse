@@ -1,7 +1,7 @@
 -- `replaceNestedTypesInPair` (src/DataTypes/transformTypesRecursively.cpp) walks two types of the same
 -- shape side by side and relabels the leaves of the first one with the leaves of the second, or refuses.
 -- The expected behaviour is specified by the comment blocks on `replaceNestedTypesInPairImpl` and by its
--- two callers: `JoinCommon::compareBoolKeysAsUInt8` (src/Interpreters/JoinUtils.cpp), which compares a
+-- two callers: `promoteBoolForComparison` (src/DataTypes/getLeastSupertype.cpp), which compares a
 -- `Bool` JOIN key as `UInt8` when the other key is not `Bool`, and `adoptDateTimeLeafTimezones`
 -- (src/Storages/MergeTree/KeyCondition.cpp), which hands a deterministic key transform the leaf types it
 -- was built against.

@@ -976,7 +976,7 @@ static void predicateOperandsToCommonType(
     bool cast_to_subtype = false;
     try
     {
-        common_type = JoinCommon::compareBoolKeysAsUInt8(getLeastSupertype(DataTypes{left_type, right_type}), left_type, right_type);
+        common_type = promoteBoolForComparison(getLeastSupertype(DataTypes{left_type, right_type}), {left_type, right_type});
     }
     catch (Exception & ex)
     {
@@ -985,7 +985,7 @@ static void predicateOperandsToCommonType(
             if (auto subtype = JoinCommon::tryGetCommonSubtypeForJoinKeys(left_type, right_type))
             {
                 /// A converted key must report a NULL at the top level; see `removeNullableInsideTuple`.
-                subtype = JoinCommon::removeNullableInsideTuple(JoinCommon::compareBoolKeysAsUInt8(subtype, left_type, right_type));
+                subtype = JoinCommon::removeNullableInsideTuple(promoteBoolForComparison(subtype, {left_type, right_type}));
 
                 /// The `Join` table engine holds a hash table prebuilt over the original key columns, and its reuse
                 /// path cannot remap a key rewritten to a derived expression (see `chooseJoinAlgorithm`). The fallback
@@ -3115,7 +3115,7 @@ JoinStepLogical::preCalculateKeys(const SharedHeader & left_header, const Shared
         /// Without a common type the join reports the mismatch itself.
         if (auto common_type = has_strings_to_trim ? tryGetLeastSupertype(DataTypes{lhs_type, rhs_type}) : nullptr)
         {
-            common_type = JoinCommon::compareBoolKeysAsUInt8(common_type, lhs_type, rhs_type);
+            common_type = promoteBoolForComparison(common_type, {lhs_type, rhs_type});
             auto normalize = [&](JoinActionRef & operand, const DataTypePtr & other_type)
             {
                 operand = JoinActionRef::transform({operand}, [&](ActionsDAG & dag, auto && nodes)

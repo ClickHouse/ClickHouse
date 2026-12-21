@@ -51,7 +51,6 @@
 #include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
-#include <Interpreters/JoinUtils.h>
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/misc.h>
@@ -976,12 +975,7 @@ static DataTypePtr getLeastSupertypeForInArrayElements(
     if (!common_type)
         return nullptr;
 
-    /// `IDataType::equals` does not tell `Bool` from `UInt8`, so the supertype can keep a `Bool` facing an `UInt8`
-    /// element, and a `CAST` into `Bool` turns every nonzero integer into `true`.
-    for (const auto & arg : array_elements)
-        common_type = JoinCommon::compareBoolKeysAsUInt8(std::move(common_type), in_first_argument->getResultType(), arg->getResultType());
-
-    return common_type;
+    return promoteBoolForComparison(std::move(common_type), arg_types);
 }
 
 template <typename CastNodeToType>
@@ -1587,7 +1581,10 @@ QueryTreeNodePtr QueryAnalyzer::castNodeToType(
     const DataTypePtr & target_type,
     IdentifierResolveScope & scope)
 {
-    if (node->getResultType()->equals(*target_type))
+    /// `equals` does not tell `Bool` from `UInt8`, so a cast of a `Bool` to an `UInt8` is kept: a function that infers its
+    /// type from the arguments, such as `array`, would otherwise take the `Bool` back.
+    const auto & node_type = node->getResultType();
+    if (node_type->equals(*target_type) && promoteBoolForComparison(node_type, {target_type}) == node_type)
         return node;
 
     auto cast_node = std::make_shared<FunctionNode>("CAST");
