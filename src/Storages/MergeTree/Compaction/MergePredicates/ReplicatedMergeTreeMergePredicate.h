@@ -18,7 +18,7 @@ public:
 
 protected:
     /// Data versions that a merge of patch parts must not span. Requires queue.state_mutex.
-    DataVersionsByPartition collectDataVersionsNotToSpan() const;
+    [[nodiscard]] DataVersionsByPartition collectDataVersionsNotToSpan() const;
 
     const ReplicatedMergeTreeQueue & queue;
 
