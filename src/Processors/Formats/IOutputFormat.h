@@ -50,8 +50,10 @@ public:
     /// of the format, so it is for a caller that makes decisions by the size of the output, not for every block.
     void writePendingData();
 
-    /// An estimate of the size of the data that `writePendingData` would write. Not an upper bound.
-    virtual size_t getPendingDataBytes() const { return 0; }
+    /// An estimate of the size of the data that `writePendingData` would write: its size in memory multiplied by
+    /// the ratio of the bytes in the output to the bytes in memory of the data that the format has already written,
+    /// or by `default_ratio` while it has not written any. Not an upper bound.
+    virtual size_t getPendingDataBytes(double /*default_ratio*/) const { return 0; }
 
     /// Locks the writing methods. A format can also write from a background thread under this lock (`Pretty` formats
     /// write the squashed blocks there), so the owner of the output buffer holds it to access the buffer between the calls.

@@ -136,11 +136,14 @@ void MultipleFileWriter::consume(const Chunk & chunk)
     ///
     /// The Parquet row groups that are being encoded in background threads are written to the file later. If they can
     /// make the file reach the limit, wait for them, otherwise where the file is cut depends on how fast the encoding goes.
-    /// Their size is estimated by their memory, which is not an upper bound: a column can encode bigger, e.g. with
-    /// a dictionary of many distinct values, or as `LowCardinality` falling back to `PLAIN`. Then the file can still
-    /// exceed the limit, by at most the row groups in flight. Always waiting would be exact, but would leave one row
-    /// group in flight, encoded in parallel only across its columns.
-    if (output_format && buffer->count() + output_format->getPendingDataBytes() >= max_data_file_num_bytes)
+    /// Their size is estimated by their memory and the compression ratio of the row groups already written to this file,
+    /// or of the previous file before the first one is written. Estimating by the memory alone would wait for every row
+    /// group whose memory reaches the limit, and `startNewFile` makes a row group of the size of the limit at most, so data
+    /// that compresses well would be encoded one row group at a time. The estimate is not an upper bound: if the data
+    /// turns less compressible, the file can still exceed the limit, by at most the row groups in flight. Always waiting
+    /// would be exact, but would leave one row group in flight, encoded in parallel only across its columns.
+    if (output_format
+        && buffer->count() + output_format->getPendingDataBytes(previous_file_size_to_memory_ratio) >= max_data_file_num_bytes)
         output_format->writePendingData();
 
     if (!current_file_num_rows || *current_file_num_rows >= max_data_file_num_rows || buffer->count() >= max_data_file_num_bytes)
@@ -150,6 +153,7 @@ void MultipleFileWriter::consume(const Chunk & chunk)
     output_format->write(sample_block->cloneWithColumns(chunk.getColumns()));
     output_format->flush();
     *current_file_num_rows += chunk.getNumRows();
+    current_file_chunk_bytes += chunk.allocatedBytes();
     current_file_stats->update(chunk);
 }
 
@@ -171,6 +175,10 @@ void MultipleFileWriter::finalize()
     /// Read before `preFinalize`: the S3 and Azure buffers move their unflushed tail out of `count` there.
     UInt64 file_bytes = buffer->count();
     total_bytes += file_bytes;
+
+    if (current_file_chunk_bytes)
+        previous_file_size_to_memory_ratio = static_cast<double>(file_bytes) / static_cast<double>(current_file_chunk_bytes);
+    current_file_chunk_bytes = 0;
 
     if (current_file_stats)
         completed_file_stats.push_back(std::move(current_file_stats));
