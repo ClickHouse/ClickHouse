@@ -154,14 +154,11 @@ AsynchronousMetrics::AsynchronousMetrics(
     openFileIfExists("/proc/net/tcp6", net_tcp6);
 
     /// CGroups v2
-    openCgroupv2MetricFile("memory.max", cgroupmem_limit_in_bytes);
     cgroupcpu_max_dir = openCgroupv2MetricFile("cpu.max", cgroupcpu_max);
     cgroupcpuset_dir = openCgroupv2MetricFile("cpuset.cpus.effective", cgroupcpuset);
     openCgroupv2MetricFile("cpu.stat", cgroupcpu_stat);
 
     /// CGroups v1
-    if (!cgroupmem_limit_in_bytes)
-        openFileIfExists("/sys/fs/cgroup/memory/memory.limit_in_bytes", cgroupmem_limit_in_bytes);
     if (!cgroupcpu_max)
     {
         openFileIfExists("/sys/fs/cgroup/cpu/cpu.cfs_period_us", cgroupcpu_cfs_period);
@@ -182,7 +179,7 @@ AsynchronousMetrics::AsynchronousMetrics(
         if (version == ICgroupsReader::CgroupsVersion::V2)
             openCgroupv2MemoryFiles(cgroup_path);
         else
-            cgroupmem_reader = ICgroupsReader::createCgroupsReader(version, cgroup_path);
+            openCgroupv1MemoryFiles(cgroup_path);
     }
     catch (...)
     {
@@ -216,11 +213,30 @@ AsynchronousMetrics::AsynchronousMetrics(
 }
 
 #if defined(OS_LINUX)
+void AsynchronousMetrics::setCgroupV1MemoryPathForTest(const std::string & dir)
+{
+    std::lock_guard lock(data_mutex);
+    openCgroupv1MemoryFiles(dir);
+}
+
+void AsynchronousMetrics::openCgroupv1MemoryFiles(const std::string & dir) TSA_REQUIRES(data_mutex)
+{
+    cgroupmem_limit_in_bytes.reset();
+    cgroupmem_reader.reset();
+    cgroupmem_dir.reset();
+    cgroupmem_version.reset();
+
+    cgroupmem_reader = ICgroupsReader::createCgroupsReader(ICgroupsReader::CgroupsVersion::V1, dir);
+    openFileIfExists((std::filesystem::path(dir) / "memory.limit_in_bytes").c_str(), cgroupmem_limit_in_bytes);
+    cgroupmem_version = ICgroupsReader::CgroupsVersion::V1;
+}
+
 void AsynchronousMetrics::openCgroupv2MemoryFiles(const std::optional<std::string> & dir) TSA_REQUIRES(data_mutex)
 {
     cgroupmem_limit_in_bytes.reset();
     cgroupmem_reader.reset();
     cgroupmem_dir.reset();
+    cgroupmem_version.reset();
     if (!dir)
         return;
 
@@ -239,6 +255,7 @@ void AsynchronousMetrics::openCgroupv2MemoryFiles(const std::optional<std::strin
     if (cgroupmem_limit_in_bytes && cgroupmem_reader)
     {
         cgroupmem_dir = dir;
+        cgroupmem_version = ICgroupsReader::CgroupsVersion::V2;
         cgroupmem_failed_dir.reset();
     }
 }
@@ -1907,16 +1924,19 @@ void AsynchronousMetrics::update(TimePoint update_time, bool force_update)
     }
 
     /// The nearest `memory.max` and `memory.stat` move when the parent toggles the `memory` controller; removed ones give ENODEV.
-    try
+    if (cgroupmem_version != ICgroupsReader::CgroupsVersion::V1)
     {
-        if (auto dir = getCgroupsV2PathContainingFile("memory.current"); dir != cgroupmem_dir)
-            openCgroupv2MemoryFiles(dir);
-    }
-    catch (...)
-    {
-        tryLogCurrentException(__PRETTY_FUNCTION__);
-        if (cgroupmem_dir)
-            openCgroupv2MemoryFiles({});
+        try
+        {
+            if (auto dir = getCgroupsV2PathContainingFile("memory.current"); dir != cgroupmem_dir)
+                openCgroupv2MemoryFiles(dir);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+            if (cgroupmem_dir)
+                openCgroupv2MemoryFiles({});
+        }
     }
     if (cgroupmem_limit_in_bytes && cgroupmem_reader)
     {

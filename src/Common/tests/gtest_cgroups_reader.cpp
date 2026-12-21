@@ -9,6 +9,8 @@
 
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromFile.h>
+#include <base/cgroupsv1.h>
+#include <Common/AsynchronousMetrics.h>
 #include <Common/MemoryWorker.h>
 #include <Common/filesystemHelpers.h>
 
@@ -342,19 +344,19 @@ TEST(CgroupsBrokenInactiveFile, UsageIsUnaffected)
     }
 }
 
-/// cgroup v1 \`memory.stat\` is non-hierarchical for \`rss\`: it only counts processes directly in
-/// that cgroup, while \`total_rss\` aggregates descendants. On systemd hosts ClickHouse lives in a
-/// child cgroup such as \`/system.slice/clickhouse-server.service\`, while the root cgroup only has a
+/// cgroup v1 `memory.stat` is non-hierarchical for `rss`: it only counts processes directly in
+/// that cgroup, while `total_rss` aggregates descendants. On systemd hosts ClickHouse lives in a
+/// child cgroup such as `/system.slice/clickhouse-server.service`, while the root cgroup only has a
 /// few MiB of processes left in it. Resolve the process's own cgroup directory from
-/// \`/proc/self/cgroup\` + \`/proc/self/mountinfo\` instead of always reading the mount root, so that
-/// \`MemoryWorker\` (and \`CGroupMemoryUsed\`) observe ClickHouse's real resident memory rather
+/// `/proc/self/cgroup` + `/proc/self/mountinfo` instead of always reading the mount root, so that
+/// `MemoryWorker` (and `CGroupMemoryUsed`) observe ClickHouse's real resident memory rather
 /// than ~0.
 TEST(CgroupsV1PathResolution, ResolveProcessCgroup)
 {
     const auto base = fs::absolute("./test_cgroups_v1_path_resolution");
     fs::remove_all(base);
 
-    auto write_stat = [](const fs::path & path, const std::string & content)
+    auto write_file = [](const fs::path & path, const std::string & content)
     {
         fs::create_directories(path.parent_path());
         WriteBufferFromFile file(path.string());
@@ -363,63 +365,74 @@ TEST(CgroupsV1PathResolution, ResolveProcessCgroup)
         file.sync();
     };
 
-    auto make_mountinfo_line = [](const std::string & root, const fs::path & mount_point, const std::string & options, const std::string & fs_type = "cgroup")
+    auto make_mountinfo_line = [](const std::string & root, const std::string & mount_point, const std::string & options, const std::string & fs_type = "cgroup")
     {
-        return fmt::format("31 23 0:28 {} {} rw,nosuid,nodev,noexec,relatime - {} cgroup {}\n", root, mount_point.string(), fs_type, options);
+        return fmt::format("31 23 0:28 {} {} rw,nosuid,nodev,noexec,relatime - {} cgroup {}\n", root, mount_point, fs_type, options);
     };
 
     const auto memory_mount = base / "sys/fs/cgroup/memory";
     const auto service = memory_mount / "system.slice/clickhouse-server.service";
-    write_stat(memory_mount / "memory.stat", "rss 5058560\ntotal_rss 52698411008\n");
-    write_stat(service / "memory.stat", "rss 47701954560\ntotal_rss 47701954560\n");
-    write_stat(memory_mount / "kubepods/pod1/abc.scope/memory.stat", "rss 12345\n");
+    write_file(memory_mount / "memory.stat", "rss 5058560\ntotal_rss 52698411008\n");
+    write_file(memory_mount / "memory.limit_in_bytes", "9223372036854771712\n");
+    write_file(service / "memory.stat", "rss 47701954560\ntotal_rss 47701954560\n");
+    write_file(service / "memory.limit_in_bytes", "8589934592\n");
+    write_file(memory_mount / "kubepods/pod1/abc.scope/memory.stat", "rss 12345\n");
 
-    const auto default_mountinfo = make_mountinfo_line("/", memory_mount, "rw,memory");
+    const auto default_mountinfo = make_mountinfo_line("/", memory_mount.string(), "rw,memory");
 
-    /// Basic v1 line: controller is \`memory\`, path points at the service child cgroup.
+    /// Basic v1 line: controller is `memory`, path points at the service child cgroup.
     {
-        auto resolved = MemoryWorkerHelpers::resolveCgroupsV1Path(
+        auto resolved = resolveCgroupsV1MemoryPath(
             "13:memory:/system.slice/clickhouse-server.service\n12:perf_event:/\n", default_mountinfo);
         ASSERT_TRUE(resolved.has_value());
         ASSERT_EQ(*resolved, service.lexically_normal().string());
     }
 
-    /// A reader opened on the resolved path reports the service cgroup's \`rss\`, not the tiny
+    /// A reader opened on the resolved path reports the service cgroup's `rss`, not the tiny
     /// root cgroup value (regression for the dynamic hard-limit undercount).
     {
-        auto resolved = MemoryWorkerHelpers::resolveCgroupsV1Path(
+        auto resolved = resolveCgroupsV1MemoryPath(
             "13:memory:/system.slice/clickhouse-server.service\n", default_mountinfo);
         ASSERT_TRUE(resolved.has_value());
         auto reader = ICgroupsReader::createCgroupsReader(ICgroupsReader::CgroupsVersion::V1, *resolved);
         ASSERT_EQ(reader->readMemoryUsage(), 47701954560ull);
     }
 
-    /// cgroup v2-looking entries (\`0::/\`) and unrelated controllers are ignored; \`memory\` may
+    /// Resolving `memory.limit_in_bytes` (used by `getMemoryAmountOrZero`) returns the service
+    /// cgroup's own directory rather than the mount root.
+    {
+        auto resolved = resolveCgroupsV1MemoryPath(
+            "13:memory:/system.slice/clickhouse-server.service\n", default_mountinfo, "memory.limit_in_bytes");
+        ASSERT_TRUE(resolved.has_value());
+        ASSERT_EQ(*resolved, service.lexically_normal().string());
+    }
+
+    /// cgroup v2-looking entries (`0::/`) and unrelated controllers are ignored; `memory` may
     /// also be listed together with other controllers.
     {
-        auto resolved = MemoryWorkerHelpers::resolveCgroupsV1Path(
+        auto resolved = resolveCgroupsV1MemoryPath(
             "0::/\n1:name=systemd:/system.slice/foo.service\n4:cpu,memory:/kubepods/pod1/abc.scope\n",
             default_mountinfo);
         ASSERT_TRUE(resolved.has_value());
         ASSERT_EQ(*resolved, (memory_mount / "kubepods/pod1/abc.scope").lexically_normal().string());
     }
 
-    /// The root cgroup is addressed as \`/\`.
+    /// The root cgroup is addressed as `/`.
     {
-        auto resolved = MemoryWorkerHelpers::resolveCgroupsV1Path("12:memory:/\n", default_mountinfo);
+        auto resolved = resolveCgroupsV1MemoryPath("12:memory:/\n", default_mountinfo);
         ASSERT_TRUE(resolved.has_value());
         ASSERT_EQ(*resolved, memory_mount.lexically_normal().string());
     }
 
     /// Non-default mount point: the mount point comes from mountinfo, not from a hardcoded
-    /// \`/sys/fs/cgroup/memory\` path.
+    /// `/sys/fs/cgroup/memory` path.
     {
         const auto custom_mount = base / "custom/cg-memory";
         const auto custom_service = custom_mount / "system.slice/clickhouse-server.service";
-        write_stat(custom_service / "memory.stat", "rss 999\n");
-        auto resolved = MemoryWorkerHelpers::resolveCgroupsV1Path(
+        write_file(custom_service / "memory.stat", "rss 999\n");
+        auto resolved = resolveCgroupsV1MemoryPath(
             "13:memory:/system.slice/clickhouse-server.service\n",
-            make_mountinfo_line("/", custom_mount, "rw,cpu,memory"));
+            make_mountinfo_line("/", custom_mount.string(), "rw,cpu,memory"));
         ASSERT_TRUE(resolved.has_value());
         ASSERT_EQ(*resolved, custom_service.lexically_normal().string());
     }
@@ -428,17 +441,42 @@ TEST(CgroupsV1PathResolution, ResolveProcessCgroup)
     /// the mount point itself.
     {
         const auto container_mount = base / "container-cgroup-memory";
-        write_stat(container_mount / "memory.stat", "rss 7777\n");
-        auto resolved = MemoryWorkerHelpers::resolveCgroupsV1Path(
+        write_file(container_mount / "memory.stat", "rss 7777\n");
+        auto resolved = resolveCgroupsV1MemoryPath(
             "13:memory:/system.slice/clickhouse-server.service\n",
-            make_mountinfo_line("/system.slice/clickhouse-server.service", container_mount, "rw,memory"));
+            make_mountinfo_line("/system.slice/clickhouse-server.service", container_mount.string(), "rw,memory"));
         ASSERT_TRUE(resolved.has_value());
         ASSERT_EQ(*resolved, container_mount.lexically_normal().string());
     }
 
+    /// Container bind mount with octal-escaped backslash (`\134`) in mountinfo's mount root,
+    /// as generated by systemd unit names like `clickhouse@foo\x2dbar.service`.
+    {
+        const auto escaped_root_mount = base / "container-escaped-root";
+        write_file(escaped_root_mount / "memory.stat", "rss 4444\n");
+        auto resolved = resolveCgroupsV1MemoryPath(
+            "13:memory:/system.slice/clickhouse@foo\\x2dbar.service\n",
+            make_mountinfo_line("/system.slice/clickhouse@foo\\134x2dbar.service", escaped_root_mount.string(), "rw,memory"));
+        ASSERT_TRUE(resolved.has_value());
+        ASSERT_EQ(*resolved, escaped_root_mount.lexically_normal().string());
+    }
+
+    /// Mount point containing spaces, octal-escaped as `\040` in `/proc/self/mountinfo`.
+    {
+        const auto spaced_mount = base / "mount with spaces/memory";
+        const auto spaced_service = spaced_mount / "system.slice/clickhouse-server.service";
+        write_file(spaced_service / "memory.stat", "rss 5555\n");
+        const std::string encoded_mount = (base / "mount\\040with\\040spaces/memory").string();
+        auto resolved = resolveCgroupsV1MemoryPath(
+            "13:memory:/system.slice/clickhouse-server.service\n",
+            make_mountinfo_line("/", encoded_mount, "rw,memory"));
+        ASSERT_TRUE(resolved.has_value());
+        ASSERT_EQ(*resolved, spaced_service.lexically_normal().string());
+    }
+
     /// Multiple memory-controller entries: use the one that has an exact matching directory.
     {
-        auto resolved = MemoryWorkerHelpers::resolveCgroupsV1Path(
+        auto resolved = resolveCgroupsV1MemoryPath(
             "13:memory:/does/not/exist\n14:memory:/system.slice/clickhouse-server.service\n",
             default_mountinfo);
         ASSERT_TRUE(resolved.has_value());
@@ -448,31 +486,125 @@ TEST(CgroupsV1PathResolution, ResolveProcessCgroup)
     /// A cgroup path outside the mount's root cannot be resolved through that mount.
     {
         const auto container_mount = base / "container-cgroup-other";
-        write_stat(container_mount / "memory.stat", "rss 8888\n");
-        ASSERT_FALSE(MemoryWorkerHelpers::resolveCgroupsV1Path(
+        write_file(container_mount / "memory.stat", "rss 8888\n");
+        ASSERT_FALSE(resolveCgroupsV1MemoryPath(
             "13:memory:/system.slice/clickhouse-server.service\n",
-            make_mountinfo_line("/system.slice/other.service", container_mount, "rw,memory"))
+            make_mountinfo_line("/system.slice/other.service", container_mount.string(), "rw,memory"))
+                         .has_value());
+        /// Shared string prefix that is not a path ancestor must also be rejected.
+        ASSERT_FALSE(resolveCgroupsV1MemoryPath(
+            "13:memory:/system.slice/other.service2\n",
+            make_mountinfo_line("/system.slice/other.service", container_mount.string(), "rw,memory"))
                          .has_value());
     }
 
-    /// No ancestor fallback: if the exact process cgroup directory has no \`memory.stat\`, do not
-    /// silently fall back to the root cgroup (which has a \`memory.stat\` with unrelated usage).
+    /// No ancestor fallback: if the exact process cgroup directory has no `memory.stat`, do not
+    /// silently fall back to the root cgroup (which has a `memory.stat` with unrelated usage).
     {
-        ASSERT_FALSE(MemoryWorkerHelpers::resolveCgroupsV1Path(
+        ASSERT_FALSE(resolveCgroupsV1MemoryPath(
             "13:memory:/system.slice/does-not-exist.service\n", default_mountinfo)
                          .has_value());
     }
 
     /// No memory-controller line (only cgroup v2 / unrelated hierarchies): cannot resolve.
-    ASSERT_FALSE(MemoryWorkerHelpers::resolveCgroupsV1Path("0::/\n1:name=systemd:/foo\n", default_mountinfo).has_value());
+    ASSERT_FALSE(resolveCgroupsV1MemoryPath("0::/\n1:name=systemd:/foo\n", default_mountinfo).has_value());
 
     /// The memory cgroup is mounted, but not by a mount that provides the memory controller.
     {
-        ASSERT_FALSE(MemoryWorkerHelpers::resolveCgroupsV1Path(
+        ASSERT_FALSE(resolveCgroupsV1MemoryPath(
             "13:memory:/system.slice/clickhouse-server.service\n",
-            make_mountinfo_line("/", memory_mount, "rw,cpu"))
+            make_mountinfo_line("/", memory_mount.string(), "rw,cpu"))
                          .has_value());
     }
+
+    fs::remove_all(base);
+}
+
+namespace
+{
+
+class TestAsynchronousMetrics : public AsynchronousMetrics
+{
+public:
+    TestAsynchronousMetrics()
+        : AsynchronousMetrics(
+            /* update_period_seconds = */ 60,
+            [] { return std::vector<ProtocolServerMetrics>{}; },
+            /* update_jemalloc_epoch_ = */ false,
+            /* update_rss_ = */ false,
+            /* collect_psi_metrics = */ false)
+    {
+    }
+
+    using AsynchronousMetrics::setCgroupV1MemoryPathForTest;
+
+private:
+    void updateImpl(TimePoint, TimePoint, bool, bool, AsynchronousMetricValues &) override { }
+};
+
+}
+
+/// Regression test for `AsynchronousMetrics` on cgroup v1: `CGroupMemoryTotal` and
+/// `CGroupMemoryUsed` must both be read from the resolved process cgroup (not pairing the
+/// mount root's limit with the service cgroup's usage), and metrics must remain available
+/// when the memory controller is mounted at a non-default mount point.
+TEST(CgroupsV1AsynchronousMetrics, LimitAndUsageFromResolvedCgroup)
+{
+    const auto base = fs::absolute("./test_cgroups_v1_async_metrics");
+    fs::remove_all(base);
+
+    auto write_file = [](const fs::path & path, const std::string & content)
+    {
+        fs::create_directories(path.parent_path());
+        WriteBufferFromFile file(path.string());
+        file.write(content.data(), content.size());
+        file.finalize();
+        file.sync();
+    };
+
+    const auto memory_mount = base / "sys/fs/cgroup/memory";
+    const auto service = memory_mount / "system.slice/clickhouse-server.service";
+    write_file(memory_mount / "memory.limit_in_bytes", "9223372036854771712\n");
+    write_file(memory_mount / "memory.stat", "rss 5058560\ntotal_inactive_file 999999\n");
+    write_file(service / "memory.limit_in_bytes", "8589934592\n");
+    write_file(service / "memory.stat", "rss 4294967296\ntotal_inactive_file 1073741824\n");
+
+    const std::string mountinfo = fmt::format(
+        "31 23 0:28 / {} rw,nosuid,nodev,noexec,relatime - cgroup cgroup rw,memory\n", memory_mount.string());
+    auto resolved = resolveCgroupsV1MemoryPath("13:memory:/system.slice/clickhouse-server.service\n", mountinfo);
+    ASSERT_TRUE(resolved.has_value());
+
+    TestAsynchronousMetrics metrics;
+    metrics.setCgroupV1MemoryPathForTest(*resolved);
+    metrics.update(std::chrono::system_clock::now(), /* force_update = */ true);
+
+    auto values = metrics.getValues();
+    ASSERT_TRUE(values.contains("CGroupMemoryTotal"));
+    ASSERT_TRUE(values.contains("CGroupMemoryUsed"));
+    ASSERT_TRUE(values.contains("CGroupMemoryInactiveFile"));
+    EXPECT_EQ(values.at("CGroupMemoryTotal").value, 8589934592.0);
+    EXPECT_EQ(values.at("CGroupMemoryUsed").value, 4294967296.0);
+    EXPECT_EQ(values.at("CGroupMemoryInactiveFile").value, 1073741824.0);
+
+    /// Non-default mount point: metrics are still published from the resolved directory.
+    const auto custom_mount = base / "custom/cg-memory";
+    const auto custom_service = custom_mount / "system.slice/clickhouse-server.service";
+    write_file(custom_service / "memory.limit_in_bytes", "4294967296\n");
+    write_file(custom_service / "memory.stat", "rss 2147483648\n");
+
+    const std::string custom_mountinfo = fmt::format(
+        "32 23 0:29 / {} rw - cgroup cgroup rw,memory\n", custom_mount.string());
+    auto custom_resolved = resolveCgroupsV1MemoryPath("13:memory:/system.slice/clickhouse-server.service\n", custom_mountinfo);
+    ASSERT_TRUE(custom_resolved.has_value());
+
+    metrics.setCgroupV1MemoryPathForTest(*custom_resolved);
+    metrics.update(std::chrono::system_clock::now(), /* force_update = */ true);
+
+    auto custom_values = metrics.getValues();
+    ASSERT_TRUE(custom_values.contains("CGroupMemoryTotal"));
+    ASSERT_TRUE(custom_values.contains("CGroupMemoryUsed"));
+    EXPECT_EQ(custom_values.at("CGroupMemoryTotal").value, 4294967296.0);
+    EXPECT_EQ(custom_values.at("CGroupMemoryUsed").value, 2147483648.0);
 
     fs::remove_all(base);
 }

@@ -1,5 +1,6 @@
 #include <base/getMemoryAmount.h>
 
+#include <base/cgroupsv1.h>
 #include <base/cgroupsv2.h>
 #include <base/getPageSize.h>
 #include <base/Numa.h>
@@ -48,6 +49,21 @@ std::optional<uint64_t> getCgroupsV2MemoryLimit()
 #else
     return {};
 #endif
+}
+
+std::optional<uint64_t> getCgroupsV1MemoryLimit()
+{
+#if defined(OS_LINUX)
+    auto cgroup_path = getCgroupsV1MemoryPathContainingFile("memory.limit_in_bytes");
+    if (!cgroup_path.has_value())
+        return {};
+
+    std::ifstream limit_file(std::filesystem::path(*cgroup_path) / "memory.limit_in_bytes");
+    uint64_t limit = 0;
+    if (limit_file >> limit)
+        return limit;
+#endif
+    return {};
 }
 
 std::optional<uint64_t> getWindowsJobObjectMemoryLimit()
@@ -123,24 +139,12 @@ uint64_t getMemoryAmountOrZero()
     if (auto job_limit = getWindowsJobObjectMemoryLimit(); job_limit.has_value() && *job_limit < memory_amount)
         memory_amount = *job_limit;
 
-    /// Respect the memory limit set by cgroups v2.
+    /// Respect the memory limit set by cgroups v2 or v1.
     auto limit_v2 = getCgroupsV2MemoryLimit();
     if (limit_v2.has_value() && *limit_v2 < memory_amount)
-         memory_amount = *limit_v2;
-    else
-    {
-        /// Cgroups v1 were replaced by v2 in 2015. The only reason we keep supporting v1 is that the transition to v2
-        /// has been slow. Caveat : Hierarchical groups as in v2 are not supported for v1, the location of the memory
-        /// limit (virtual) file is hard-coded.
-        /// TODO: check at the end of 2024 if we can get rid of v1.
-        std::ifstream limit_file_v1("/sys/fs/cgroup/memory/memory.limit_in_bytes");
-        if (limit_file_v1.is_open())
-        {
-            uint64_t limit_v1 = {};
-            if (limit_file_v1 >> limit_v1)
-                memory_amount = std::min(memory_amount, limit_v1);
-        }
-    }
+        memory_amount = *limit_v2;
+    else if (auto limit_v1 = getCgroupsV1MemoryLimit(); limit_v1.has_value() && *limit_v1 < memory_amount)
+        memory_amount = *limit_v1;
 
     return memory_amount;
 }

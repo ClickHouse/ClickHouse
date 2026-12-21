@@ -84,6 +84,7 @@ void setFilesystemIsolationServingHostPid(int pid)
 #include <Common/ErrnoException.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadHelpers.h>
+#include <base/MountInfo.h>
 #include <base/defines.h>
 #include <base/errnoToString.h>
 #include <base/scope_guard.h>
@@ -348,99 +349,6 @@ struct Mount
     FilesystemIsolationPath::Access access;
     std::string source;
 };
-
-bool isOctalDigit(char c)
-{
-    return c >= '0' && c <= '7';
-}
-
-/// Decodes a path from `/proc/self/mountinfo`, where the kernel writes space, tab, newline and backslash as `\ooo`.
-std::string decodeMountInfoPath(std::string_view encoded)
-{
-    std::string decoded;
-    for (size_t i = 0; i < encoded.size(); ++i)
-    {
-        if (encoded[i] == '\\' && i + 3 < encoded.size() && isOctalDigit(encoded[i + 1]) && isOctalDigit(encoded[i + 2])
-            && isOctalDigit(encoded[i + 3]))
-        {
-            decoded += static_cast<char>((encoded[i + 1] - '0') * 64 + (encoded[i + 2] - '0') * 8 + (encoded[i + 3] - '0'));
-            i += 3;
-        }
-        else
-            decoded += encoded[i];
-    }
-    return decoded;
-}
-
-struct MountInfo
-{
-    uint64_t id = 0;
-    uint64_t parent_id = 0;
-    /// `major:minor` of the filesystem.
-    std::string device;
-    /// The directory of the filesystem that is mounted, which differs from `/` for a bind mount.
-    std::string root;
-    std::string mount_point;
-    std::string filesystem_type;
-    /// The options of the filesystem, such as `upperdir=` of an overlay, without the unescaping of each option.
-    std::string super_options;
-};
-
-/// Every mount in `/proc/self/mountinfo`.
-std::vector<MountInfo> readMountInfo()
-{
-    std::vector<MountInfo> mounts;
-    const std::string mount_info = readFile("/proc/self/mountinfo");
-    size_t line_begin = 0;
-    while (line_begin < mount_info.size())
-    {
-        size_t line_end = mount_info.find('\n', line_begin);
-        if (line_end == std::string::npos)
-            line_end = mount_info.size();
-        const std::string_view line(mount_info.data() + line_begin, line_end - line_begin);
-        line_begin = line_end + 1;
-
-        /// The fields: the ID of the mount, the ID of its parent, the device, the root, the mount point, ...
-        std::array<std::string_view, 5> fields;
-        size_t field_begin = 0;
-        bool complete = true;
-        for (auto & field : fields)
-        {
-            const size_t field_end = line.find(' ', field_begin);
-            if (field_end == std::string_view::npos)
-            {
-                complete = false;
-                break;
-            }
-            field = line.substr(field_begin, field_end - field_begin);
-            field_begin = field_end + 1;
-        }
-        if (!complete)
-            continue;
-
-        MountInfo mount;
-        mount.id = parseFromString<uint64_t>(fields[0]);
-        mount.parent_id = parseFromString<uint64_t>(fields[1]);
-        mount.device = std::string(fields[2]);
-        mount.root = decodeMountInfoPath(fields[3]);
-        mount.mount_point = decodeMountInfoPath(fields[4]);
-        /// The type of the filesystem is the field after the separator ` - `, which follows the optional fields.
-        if (const size_t separator = line.find(" - ", field_begin); separator != std::string_view::npos)
-        {
-            const size_t type_begin = separator + 3;
-            const size_t type_end = line.find(' ', type_begin);
-            mount.filesystem_type = std::string(line.substr(type_begin, type_end - type_begin));
-            /// Then the source and the options.
-            if (type_end != std::string_view::npos)
-            {
-                if (const size_t source_end = line.find(' ', type_end + 1); source_end != std::string_view::npos)
-                    mount.super_options = std::string(line.substr(source_end + 1));
-            }
-        }
-        mounts.push_back(std::move(mount));
-    }
-    return mounts;
-}
 
 /// The ID of the mount that a lookup of `path` ends in, or nothing if the path does not exist or the process cannot
 /// search a directory on the way, as for a mount covered by another one, or inside a directory that only root can
