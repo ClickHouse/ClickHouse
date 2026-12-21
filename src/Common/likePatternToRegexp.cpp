@@ -398,7 +398,6 @@ bool likePatternIsOrderedLiterals(std::string_view pattern, LikePatternOrderedLi
             /// A trailing backslash is an error, which `likePatternToRegexp` reports.
             if (++pos == pattern.size())
                 return false;
-            /// Any escape sequence other than `\%`, `\_` and `\\` is a literal backslash and character.
             if (pattern[pos] != '%' && pattern[pos] != '_' && pattern[pos] != '\\')
                 literal += '\\';
             literal += pattern[pos];

@@ -39,10 +39,9 @@ String similarToPatternToRegexp(std::string_view pattern);
 template <bool is_similar_to = false>
 bool likePatternIsSubstring(std::string_view pattern, String & res);
 
-/// A LIKE pattern made of two or more literals separated by `%`, without `_`, e.g. `%foo%bar%` or `foo%bar`.
-/// A haystack it matches has the literals in order without overlapping, the first one at the start unless the pattern
-/// starts with `%`, and the last one at the end unless the pattern ends with `%`. The converse holds when the bytes
-/// between two literals are valid UTF-8 (RE2 reads `%` as `.*`).
+/// A LIKE pattern of two or more literals separated by `%`, without `_`, e.g. `%foo%bar%` or `foo%bar`.
+/// A matching row has the literals in order without overlapping, the first at the start unless the pattern starts with `%`,
+/// the last at the end unless it ends with `%`. The converse holds if the bytes between the literals are valid UTF-8.
 struct LikePatternOrderedLiterals
 {
     VectorWithMemoryTracking<String> literals;

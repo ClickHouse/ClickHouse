@@ -61,14 +61,12 @@ enum class OrderedLiteralsMatch : uint8_t
 {
     No,
     Yes,
-    /// The literals occur in order, but some bytes between two of them are not valid UTF-8, which RE2 does not match
-    /// with `%` (`.*` matches whole code points). Only RE2 can tell whether the row matches.
+    /// The literals occur in order, but some bytes between them are not valid UTF-8, which `.*` in RE2 does not match.
     Unknown,
 };
 
-/// Matches one row with `pattern` (see `LikePatternOrderedLiterals`), given `occurrence`, the leftmost occurrence of
-/// literal number `required` in the row. Taking the leftmost occurrence of each literal after the end of the previous
-/// one finds a placement of the literals if there is any.
+/// Matches one row with `pattern`, given `occurrence`, the leftmost occurrence of literal `required` in the row. Taking the
+/// leftmost occurrence of each literal after the end of the previous one finds a placement of the literals if there is any.
 inline OrderedLiteralsMatch matchesOrderedLiterals(
     const LikePatternOrderedLiterals & pattern,
     const VectorWithMemoryTracking<CaseSensitiveStringSearcher> & searchers,
@@ -104,8 +102,7 @@ inline OrderedLiteralsMatch matchesOrderedLiterals(
             if (found == row_end)
                 return OrderedLiteralsMatch::No;
         }
-        /// RE2 matches any bytes before the first literal and after the last one: an unanchored search skips any
-        /// bytes, and a trailing `%` adds nothing to the regular expression.
+        /// RE2 matches any bytes before the first literal and after the last one: the regular expression is not anchored there.
         if (k > 0 && gaps_are_utf8 && !UTF8::isValidUTF8(pos, found - pos))
             gaps_are_utf8 = false;
         pos = found + literal.size();
@@ -463,8 +460,7 @@ struct MatchImpl
         regexp.getAnalyzeResult(required_substring, is_trivial, required_substring_is_prefix);
         const RegexpMatchKind match_kind = regexp.getMatchKind();
 
-        /// Special case that the LIKE expression is literals separated by `%`: the rows that contain the longest literal
-        /// are matched by `impl::matchesOrderedLiterals`, and RE2 checks only the rows it cannot decide.
+        /// Special case that the LIKE expression is literals separated by `%`: RE2 checks only the rows they cannot decide.
         LikePatternOrderedLiterals ordered_literals;
         VectorWithMemoryTracking<CaseSensitiveStringSearcher> ordered_literal_searchers;
         size_t ordered_literal_required = 0;
@@ -487,8 +483,7 @@ struct MatchImpl
             }
         }
 
-        /// If RE2 has to decide most rows anyway, as for data that is mostly not valid UTF-8, searching for the literals
-        /// first only costs time, so RE2 alone checks the rest of the rows.
+        /// Once RE2 has to decide most rows anyway (data mostly not valid UTF-8), RE2 alone checks the rest.
         size_t ordered_literals_checked_rows = 0;
         size_t ordered_literals_unknown_rows = 0;
         auto match_ordered_literals = [&](const UInt8 * row_begin, const UInt8 * row_end, const UInt8 * occurrence)
