@@ -227,4 +227,40 @@ TEST(MapDynamicSubcolumn, DirectTypeWalkHandlesNestedMapsAndWideJSON)
     /// Map altered to JSON must still be flagged as altered for `key_a`.
     EXPECT_TRUE(isAlteredMapKeyValueSubcolumn(*map_i32, *json_a, "key_a", "key_a"));
     EXPECT_FALSE(isAlteredMapKeyValueSubcolumn(*json_a, *json_b, "key_a", "key_a"));
+
+    /// Overlapping dotted tuple names and declared shadowing must match normal SubcolumnResolution precedence.
+    auto map_str = make_intrusive<DataTypeMap>(str_type, str_type);
+    auto overlap_part = make_intrusive<DataTypeTuple>(
+        DataTypes{map_i32, map_i32, map_i32, int32_type},
+        Strings{"a", "a.b", "a.key_b", "a.key_x"});
+    auto overlap_storage = make_intrusive<DataTypeTuple>(
+        DataTypes{map_str, map_i32, map_i32, int32_type},
+        Strings{"a", "a.b", "a.key_b", "a.key_x"});
+
+    auto overlap_ab = trySplitMapKeyValueSubcolumn(*overlap_storage, "a.b.key_x");
+    ASSERT_TRUE(overlap_ab.has_value());
+    EXPECT_EQ(overlap_ab->owner_subcolumn_name, "a.b");
+    EXPECT_EQ(overlap_ab->key_subcolumn_name, "key_x");
+    EXPECT_FALSE(isAlteredMapKeyValueSubcolumn(*overlap_part, *overlap_storage, "a.b.key_x", "a.b.key_x"));
+
+    auto overlap_akeyb = trySplitMapKeyValueSubcolumn(*overlap_storage, "a.key_b.key_x");
+    ASSERT_TRUE(overlap_akeyb.has_value());
+    EXPECT_EQ(overlap_akeyb->owner_subcolumn_name, "a.key_b");
+    EXPECT_EQ(overlap_akeyb->key_subcolumn_name, "key_x");
+    EXPECT_FALSE(isAlteredMapKeyValueSubcolumn(*overlap_part, *overlap_storage, "a.key_b.key_x", "a.key_b.key_x"));
+
+    /// Declared tuple element `a.key_x` shadows dynamic key `key_x` of sibling map `a`.
+    EXPECT_FALSE(isMapKeyValueSubcolumn(*overlap_storage, "a.key_x"));
+    EXPECT_FALSE(isAlteredMapKeyValueSubcolumn(*overlap_part, *overlap_storage, "a.key_x", "a.key_x"));
+
+    /// Nested Map reached through `.values` resolves owner `values` and detects inner alters.
+    auto map_of_map_i32 = make_intrusive<DataTypeMap>(str_type, map_i32);
+    auto map_of_map_str = make_intrusive<DataTypeMap>(str_type, map_str);
+    auto map_values_split = trySplitMapKeyValueSubcolumn(*map_of_map_str, "values.key_absent");
+    ASSERT_TRUE(map_values_split.has_value());
+    EXPECT_EQ(map_values_split->owner_subcolumn_name, "values");
+    EXPECT_EQ(map_values_split->key_subcolumn_name, "key_absent");
+    EXPECT_TRUE(map_values_split->owner_type->equals(*make_intrusive<DataTypeArray>(map_str)));
+    EXPECT_TRUE(isAlteredMapKeyValueSubcolumn(*map_of_map_i32, *map_of_map_str, "values.key_absent", "values.key_absent"));
+    EXPECT_FALSE(isAlteredMapKeyValueSubcolumn(*map_of_map_i32, *map_of_map_i32, "values.key_absent", "values.key_absent"));
 }

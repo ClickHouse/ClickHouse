@@ -12,6 +12,7 @@
 #include <Core/CompareHelper.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
@@ -619,127 +620,35 @@ std::optional<std::pair<String, String>> tryParseMapSubcolumnName(
 namespace
 {
 
-struct ResolvedMapKeySubcolumn
-{
-    String owner_subcolumn_name;
-    String key_subcolumn_name;
-    DataTypePtr owner_type;
-    DataTypePtr value_type;
-};
-
-DataTypePtr wrapInArrays(DataTypePtr type, size_t array_depth)
-{
-    for (size_t i = 0; i < array_depth; ++i)
-        type = make_intrusive<DataTypeArray>(std::move(type));
-    return type;
-}
-
-std::optional<ResolvedMapKeySubcolumn> tryResolveMapKeySubcolumnViaInfo(
-    const IDataType & root_type, std::string_view subcolumn_name)
-{
-    auto info = root_type.tryGetSubcolumnInfo(subcolumn_name);
-    if (!info || !SerializationMap::isKeyValueSubcolumn(info->substreams_path))
-        return std::nullopt;
-
-    const auto & key_subcolumn_name = info->substreams_path.back().name_of_substream;
-    String owner_subcolumn;
-    if (subcolumn_name != key_subcolumn_name)
-    {
-        if (subcolumn_name.size() <= key_subcolumn_name.size() + 1
-            || !subcolumn_name.ends_with(key_subcolumn_name)
-            || subcolumn_name[subcolumn_name.size() - key_subcolumn_name.size() - 1] != '.')
-            return std::nullopt;
-        owner_subcolumn = String(subcolumn_name.substr(0, subcolumn_name.size() - key_subcolumn_name.size() - 1));
-    }
-
-    DataTypePtr owner_type = owner_subcolumn.empty()
-        ? root_type.getPtr()
-        : root_type.tryGetSubcolumnType(owner_subcolumn);
-    if (!owner_type || !info->data.type)
-        return std::nullopt;
-
-    return ResolvedMapKeySubcolumn{
-        std::move(owner_subcolumn),
-        key_subcolumn_name,
-        std::move(owner_type),
-        info->data.type,
-    };
-}
-
-/// Walks `root_type` directly along `subcolumn_name` in O(path_depth) without calling
-/// `getDefaultSerialization`, `forEachSubcolumn`, or schema-wide `IDataType::equals`.
-/// Returns the enclosing `Map` (or `Array(...Map...)`) owner and resolved value type
-/// iff `subcolumn_name` terminates at a `DataTypeMap` dynamic `key_<k>` subcolumn.
-std::optional<ResolvedMapKeySubcolumn> tryResolveMapKeySubcolumnInTypeImpl(
-    const IDataType & root_type,
-    const IDataType * cur,
-    std::string_view full_subcolumn_name,
-    std::string_view remaining,
-    size_t outer_array_depth,
-    bool has_nullable_ancestor)
+/// Conservative O(path_depth) reachability check: returns `true` if walking `cur` along dot-delimited
+/// prefixes of `remaining` can reach a `DataTypeMap` (or a dynamic type hint that may resolve to one).
+/// Rejects unrelated non-`Map` schemas (such as wide `JSON` columns or `Tuple(..., JSON(...))` with
+/// `key_*` paths) without calling `IDataType::equals`, `getDefaultSerialization`, or enumerating
+/// subcolumns. When `true`, callers delegate to ClickHouse's authoritative `tryGetSubcolumnInfo` so
+/// dotted-tuple shadowing, `.keys`/`.values`, `Nullable`, `Variant`, and `Dynamic` precedence always
+/// match `SubcolumnResolution::findSubcolumn` exactly.
+bool mayContainMapAlongSubcolumn(const IDataType * cur, std::string_view remaining)
 {
     if (!cur || remaining.empty())
-        return std::nullopt;
+        return false;
 
-    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(cur))
+    while (cur)
     {
-        return tryResolveMapKeySubcolumnInTypeImpl(
-            root_type,
-            nullable_type->getNestedType().get(),
-            full_subcolumn_name,
-            remaining,
-            outer_array_depth,
-            /*has_nullable_ancestor=*/ true);
+        if (const auto * arr = typeid_cast<const DataTypeArray *>(cur))
+            cur = arr->getNestedType().get();
+        else if (const auto * nullable = typeid_cast<const DataTypeNullable *>(cur))
+            cur = nullable->getNestedType().get();
+        else if (const auto * lc = typeid_cast<const DataTypeLowCardinality *>(cur))
+            cur = lc->getDictionaryType().get();
+        else
+            break;
     }
 
-    size_t local_array_depth = 0;
-    const IDataType * unwrapped = cur;
-    while (const auto * arr = typeid_cast<const DataTypeArray *>(unwrapped))
-    {
-        ++local_array_depth;
-        unwrapped = arr->getNestedType().get();
-    }
+    if (!cur)
+        return false;
 
-    if (const auto * map_type = typeid_cast<const DataTypeMap *>(unwrapped))
-    {
-        if (!map_type->canResolveDynamicSubcolumn(remaining))
-            return std::nullopt;
-
-        if (has_nullable_ancestor)
-            return tryResolveMapKeySubcolumnViaInfo(root_type, full_subcolumn_name);
-
-        String owner_subcolumn;
-        if (remaining.size() < full_subcolumn_name.size())
-        {
-            const size_t prefix_len = full_subcolumn_name.size() - remaining.size();
-            if (prefix_len < 2 || full_subcolumn_name[prefix_len - 1] != '.')
-                return std::nullopt;
-            owner_subcolumn = String(full_subcolumn_name.substr(0, prefix_len - 1));
-        }
-
-        DataTypePtr owner_type = wrapInArrays(cur->getPtr(), outer_array_depth);
-        DataTypePtr value_type = wrapInArrays(map_type->getValueType(), outer_array_depth + local_array_depth);
-        return ResolvedMapKeySubcolumn{
-            std::move(owner_subcolumn),
-            String(remaining),
-            std::move(owner_type),
-            std::move(value_type),
-        };
-    }
-
-    outer_array_depth += local_array_depth;
-    cur = unwrapped;
-
-    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(cur))
-    {
-        return tryResolveMapKeySubcolumnInTypeImpl(
-            root_type,
-            nullable_type->getNestedType().get(),
-            full_subcolumn_name,
-            remaining,
-            outer_array_depth,
-            /*has_nullable_ancestor=*/ true);
-    }
+    if (typeid_cast<const DataTypeMap *>(cur))
+        return true;
 
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(cur))
     {
@@ -747,41 +656,28 @@ std::optional<ResolvedMapKeySubcolumn> tryResolveMapKeySubcolumnInTypeImpl(
         {
             if (auto pos = tuple_type->tryGetPositionByName(remaining.substr(0, dot)))
             {
-                if (auto res = tryResolveMapKeySubcolumnInTypeImpl(
-                        root_type,
-                        tuple_type->getElement(*pos).get(),
-                        full_subcolumn_name,
-                        remaining.substr(dot + 1),
-                        outer_array_depth,
-                        has_nullable_ancestor))
-                    return res;
+                if (mayContainMapAlongSubcolumn(tuple_type->getElement(*pos).get(), remaining.substr(dot + 1)))
+                    return true;
             }
         }
-        return std::nullopt;
+        return false;
     }
 
     if (const auto * obj_type = typeid_cast<const DataTypeObject *>(cur))
     {
+        if (remaining.contains(".:"))
+            return true;
+
         const auto & typed_paths = obj_type->getTypedPaths();
         for (size_t dot = remaining.find('.'); dot != std::string_view::npos; dot = remaining.find('.', dot + 1))
         {
             if (auto it = typed_paths.find(String(remaining.substr(0, dot))); it != typed_paths.end())
             {
-                if (auto res = tryResolveMapKeySubcolumnInTypeImpl(
-                        root_type,
-                        it->second.get(),
-                        full_subcolumn_name,
-                        remaining.substr(dot + 1),
-                        outer_array_depth,
-                        has_nullable_ancestor))
-                    return res;
+                if (mayContainMapAlongSubcolumn(it->second.get(), remaining.substr(dot + 1)))
+                    return true;
             }
         }
-        /// Explicit dynamic JSON type hints (e.g. `j.path.:Map(String, Int32).key_a`) are rare
-        /// and contain `.:`; only delegate to full subcolumn resolution in that case.
-        if (remaining.contains(".:"))
-            return tryResolveMapKeySubcolumnViaInfo(root_type, full_subcolumn_name);
-        return std::nullopt;
+        return false;
     }
 
     if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(cur))
@@ -793,37 +689,42 @@ std::optional<ResolvedMapKeySubcolumn> tryResolveMapKeySubcolumnInTypeImpl(
                 && remaining.starts_with(variant_name)
                 && remaining[variant_name.size()] == '.')
             {
-                if (auto res = tryResolveMapKeySubcolumnInTypeImpl(
-                        root_type,
-                        variant.get(),
-                        full_subcolumn_name,
-                        remaining.substr(variant_name.size() + 1),
-                        outer_array_depth,
-                        has_nullable_ancestor))
-                    return res;
+                if (mayContainMapAlongSubcolumn(variant.get(), remaining.substr(variant_name.size() + 1)))
+                    return true;
             }
         }
-        return std::nullopt;
+        return false;
     }
 
     if (typeid_cast<const DataTypeDynamic *>(cur))
-    {
-        if (remaining.contains("Map("))
-            return tryResolveMapKeySubcolumnViaInfo(root_type, full_subcolumn_name);
-        return std::nullopt;
-    }
+        return remaining.contains("Map(");
+
+    return false;
+}
+
+std::optional<std::string_view> tryGetOwnerSubcolumnName(
+    std::string_view subcolumn_name, std::string_view key_subcolumn_name)
+{
+    if (subcolumn_name == key_subcolumn_name)
+        return std::string_view{};
+
+    if (subcolumn_name.size() > key_subcolumn_name.size() + 1
+        && subcolumn_name.ends_with(key_subcolumn_name)
+        && subcolumn_name[subcolumn_name.size() - key_subcolumn_name.size() - 1] == '.')
+        return subcolumn_name.substr(0, subcolumn_name.size() - key_subcolumn_name.size() - 1);
 
     return std::nullopt;
 }
 
-std::optional<ResolvedMapKeySubcolumn> tryResolveMapKeySubcolumnInType(
-    const IDataType & root_type, std::string_view subcolumn_name)
+DataTypePtr tryGetMapOwnerTypeAlongSubcolumn(
+    const IDataType & root_type, std::string_view subcolumn_name, std::string_view key_subcolumn_name)
 {
-    if (!subcolumn_name.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX) && !subcolumn_name.contains(map_key_marker))
-        return std::nullopt;
-
-    return tryResolveMapKeySubcolumnInTypeImpl(
-        root_type, &root_type, subcolumn_name, subcolumn_name, /*outer_array_depth=*/ 0, /*has_nullable_ancestor=*/ false);
+    auto owner_subcolumn = tryGetOwnerSubcolumnName(subcolumn_name, key_subcolumn_name);
+    if (!owner_subcolumn)
+        return nullptr;
+    if (owner_subcolumn->empty())
+        return root_type.getPtr();
+    return root_type.tryGetSubcolumnType(*owner_subcolumn);
 }
 
 }
@@ -831,31 +732,51 @@ std::optional<ResolvedMapKeySubcolumn> tryResolveMapKeySubcolumnInType(
 std::optional<MapKeySubcolumnSplit> trySplitMapKeyValueSubcolumn(
     const IDataType & type_in_storage, std::string_view subcolumn_name)
 {
-    auto resolved = tryResolveMapKeySubcolumnInType(type_in_storage, subcolumn_name);
-    if (!resolved)
+    if (!subcolumn_name.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX) && !subcolumn_name.contains(map_key_marker))
         return std::nullopt;
 
-    return MapKeySubcolumnSplit{
-        std::move(resolved->owner_subcolumn_name),
-        std::move(resolved->key_subcolumn_name),
-        std::move(resolved->owner_type),
-    };
+    if (!mayContainMapAlongSubcolumn(&type_in_storage, subcolumn_name))
+        return std::nullopt;
+
+    auto info = type_in_storage.tryGetSubcolumnInfo(subcolumn_name);
+    if (!info || !SerializationMap::isKeyValueSubcolumn(info->substreams_path))
+        return std::nullopt;
+
+    const auto & key_subcolumn_name = info->substreams_path.back().name_of_substream;
+    auto owner_subcolumn = tryGetOwnerSubcolumnName(subcolumn_name, key_subcolumn_name);
+    if (!owner_subcolumn)
+        return std::nullopt;
+
+    DataTypePtr owner_type = owner_subcolumn->empty()
+        ? type_in_storage.getPtr()
+        : type_in_storage.tryGetSubcolumnType(*owner_subcolumn);
+    if (!owner_type)
+        return std::nullopt;
+
+    return MapKeySubcolumnSplit{String(*owner_subcolumn), key_subcolumn_name, std::move(owner_type)};
 }
 
 std::optional<String> tryGetMapOwnerColumnName(
     const String & name_in_storage, const IDataType & type_in_storage, std::string_view subcolumn_name)
 {
-    auto resolved = tryResolveMapKeySubcolumnInType(type_in_storage, subcolumn_name);
-    if (!resolved)
+    auto split = trySplitMapKeyValueSubcolumn(type_in_storage, subcolumn_name);
+    if (!split)
         return std::nullopt;
-    if (resolved->owner_subcolumn_name.empty())
+    if (split->owner_subcolumn_name.empty())
         return name_in_storage;
-    return Nested::concatenateName(name_in_storage, resolved->owner_subcolumn_name);
+    return Nested::concatenateName(name_in_storage, split->owner_subcolumn_name);
 }
 
 bool isMapKeyValueSubcolumn(const IDataType & type_in_storage, std::string_view subcolumn_name)
 {
-    return tryResolveMapKeySubcolumnInType(type_in_storage, subcolumn_name).has_value();
+    if (!subcolumn_name.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX) && !subcolumn_name.contains(map_key_marker))
+        return false;
+
+    if (!mayContainMapAlongSubcolumn(&type_in_storage, subcolumn_name))
+        return false;
+
+    auto info = type_in_storage.tryGetSubcolumnInfo(subcolumn_name);
+    return info && SerializationMap::isKeyValueSubcolumn(info->substreams_path);
 }
 
 bool isAlteredMapKeyValueSubcolumn(
@@ -876,29 +797,40 @@ bool isAlteredMapKeyValueSubcolumn(
     {
         if (&type_in_part == &type_in_storage)
             return false;
-        /// For top-level `Map` or `Array(Map)` columns with identical key/value types, skip key parsing.
+        /// For top-level `Map` or `Array(Map)` columns with identical key/value types, skip subcolumn resolution.
         /// Never call `IDataType::equals` on outer `Tuple`/`JSON` schemas (which is O(schema_size));
-        /// `tryResolveMapKeySubcolumnInType` below walks only the single requested path in O(depth).
+        /// `mayContainMapAlongSubcolumn` below rejects non-`Map` paths in O(path_depth).
         if (isMapOrArrayOfMap(type_in_part) && isMapOrArrayOfMap(type_in_storage) && type_in_part.equals(type_in_storage))
             return false;
     }
 
-    auto storage_res = tryResolveMapKeySubcolumnInType(type_in_storage, subcolumn_name_in_storage);
-    if (!storage_res)
+    const bool storage_may_contain_map = mayContainMapAlongSubcolumn(&type_in_storage, subcolumn_name_in_storage);
+    const bool part_may_contain_map = mayContainMapAlongSubcolumn(&type_in_part, subcolumn_name_in_part);
+    if (!storage_may_contain_map && !part_may_contain_map)
+        return false;
+
+    auto storage_info = storage_may_contain_map ? type_in_storage.tryGetSubcolumnInfo(subcolumn_name_in_storage) : std::nullopt;
+    if (!storage_info || !SerializationMap::isKeyValueSubcolumn(storage_info->substreams_path))
     {
         /// The part holds a `Map` key subcolumn (e.g. `m.key_a` on `Map(String, Int32)`), while
         /// the table altered the column to a non-`Map` type that also accepts `key_a` (e.g. `JSON`):
         /// reading `m.key_a` directly from the old `Map` would return `m['a']` instead of the
         /// converted column's `key_a` subcolumn.
-        return tryResolveMapKeySubcolumnInType(type_in_part, subcolumn_name_in_part).has_value();
+        auto part_info = part_may_contain_map ? type_in_part.tryGetSubcolumnInfo(subcolumn_name_in_part) : std::nullopt;
+        return part_info && SerializationMap::isKeyValueSubcolumn(part_info->substreams_path);
     }
 
-    auto part_res = tryResolveMapKeySubcolumnInType(type_in_part, subcolumn_name_in_part);
-    if (!part_res || part_res->key_subcolumn_name != storage_res->key_subcolumn_name)
+    if (!part_may_contain_map)
         return true;
 
-    return !part_res->owner_type->equals(*storage_res->owner_type)
-        || !part_res->value_type->equals(*storage_res->value_type);
+    const auto & key_subcolumn_name = storage_info->substreams_path.back().name_of_substream;
+    auto storage_map_owner_type = tryGetMapOwnerTypeAlongSubcolumn(type_in_storage, subcolumn_name_in_storage, key_subcolumn_name);
+    auto part_map_owner_type = tryGetMapOwnerTypeAlongSubcolumn(type_in_part, subcolumn_name_in_part, key_subcolumn_name);
+    if (!storage_map_owner_type || !part_map_owner_type || !part_map_owner_type->equals(*storage_map_owner_type))
+        return true;
+
+    auto part_subcolumn_type = type_in_part.tryGetSubcolumnType(subcolumn_name_in_part);
+    return !part_subcolumn_type || !part_subcolumn_type->equals(*storage_info->data.type);
 }
 
 }

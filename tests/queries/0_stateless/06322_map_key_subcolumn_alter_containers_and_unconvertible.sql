@@ -381,3 +381,71 @@ SETTINGS use_skip_indexes_on_data_read = 1,
     query_plan_optimize_count_from_text_index = 0;
 
 DROP TABLE t_tuple_text_fallback;
+
+SELECT '=== 21. Overlapping dotted Tuple names and Map.values nested Map alters ===';
+
+DROP TABLE IF EXISTS t_dotted_overlap_mem;
+CREATE TABLE t_dotted_overlap_mem (
+    t Tuple(a Map(String, Int32), `a.b` Map(String, Int32), `a.key_b` Map(String, Int32), `a.key_x` Int32)
+) ENGINE = Memory;
+INSERT INTO t_dotted_overlap_mem VALUES (({'b.key_x': 99, 'key_b.key_x': 88, 'x': 77}, {'x': 10}, {'x': 20}, 30));
+ALTER TABLE t_dotted_overlap_mem
+    MODIFY COLUMN t Tuple(a Map(String, String), `a.b` Map(String, Int32), `a.key_b` Map(String, Int32), `a.key_x` Int32);
+SELECT t.a.b.key_x, t.a.key_b.key_x, t.a.key_x FROM t_dotted_overlap_mem;
+DROP TABLE t_dotted_overlap_mem;
+
+DROP TABLE IF EXISTS t_dotted_overlap_wide;
+CREATE TABLE t_dotted_overlap_wide (
+    id UInt64,
+    t Tuple(a Map(String, Int32), `a.b` Map(String, Int32), `a.key_b` Map(String, Int32), `a.key_x` Int32)
+) ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0;
+SYSTEM STOP MERGES t_dotted_overlap_wide;
+INSERT INTO t_dotted_overlap_wide VALUES (1, ({'b.key_x': 99, 'key_b.key_x': 88, 'x': 77}, {'x': 10}, {'x': 20}, 30));
+ALTER TABLE t_dotted_overlap_wide
+    MODIFY COLUMN t Tuple(a Map(String, String), `a.b` Map(String, Int32), `a.key_b` Map(String, Int32), `a.key_x` Int32)
+SETTINGS alter_sync = 0;
+SELECT id, t.a.b.key_x, t.a.key_b.key_x, t.a.key_x FROM t_dotted_overlap_wide ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+DROP TABLE t_dotted_overlap_wide;
+
+DROP TABLE IF EXISTS t_map_values_mem;
+CREATE TABLE t_map_values_mem (m Map(String, Map(String, Int32))) ENGINE = Memory;
+INSERT INTO t_map_values_mem VALUES ({'outer': {'a': 10}});
+ALTER TABLE t_map_values_mem MODIFY COLUMN m Map(String, Map(String, String));
+SELECT m.values.key_a, m.values.key_absent, arrayMap(v -> v['absent'], mapValues(m)) FROM t_map_values_mem;
+DROP TABLE t_map_values_mem;
+
+DROP TABLE IF EXISTS t_map_values_wide;
+CREATE TABLE t_map_values_wide (id UInt64, m Map(String, Map(String, Int32)))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0;
+SYSTEM STOP MERGES t_map_values_wide;
+INSERT INTO t_map_values_wide VALUES (1, {'outer': {'a': 10}}), (2, {});
+ALTER TABLE t_map_values_wide MODIFY COLUMN m Map(String, Map(String, String)) SETTINGS alter_sync = 0;
+SELECT id, m.values.key_a, m.values.key_absent FROM t_map_values_wide ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+DROP TABLE t_map_values_wide;
+
+DROP TABLE IF EXISTS t_map_values_compact;
+CREATE TABLE t_map_values_compact (id UInt64, m Map(String, Map(String, Int32)))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 100000000,
+    min_rows_for_wide_part = 100000000;
+SYSTEM STOP MERGES t_map_values_compact;
+INSERT INTO t_map_values_compact VALUES (1, {'outer': {'a': 10}}), (2, {});
+ALTER TABLE t_map_values_compact MODIFY COLUMN m Map(String, Map(String, String)) SETTINGS alter_sync = 0;
+SELECT id, m.values.key_a, m.values.key_absent FROM t_map_values_compact ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+DROP TABLE t_map_values_compact;
