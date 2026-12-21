@@ -15,6 +15,9 @@ LowCardinality(String)	LowCardinality(Nullable(String))	Array(LowCardinality(Str
 3
 a	2	['x']
 b	1	[]
+--- the schema and the property ---
+schema 0: 1: i int, 2: s string, 3: n string?, 4: a list<8: string>, 5: m map<9: string, 10: string>, 6: t struct<11: x string, 12: y int>, 7: k int?
+property {"0":[2,3,7,8,9,10,11]}
 --- add a column ---
 Iceberg spec doesn't allow to add non-nullable columns
 1	a	\N	LowCardinality(Nullable(String))
@@ -66,16 +69,15 @@ x	LowCardinality(Nullable(String))
 1	a	LowCardinality(String)
 2	b	LowCardinality(String)
 3	a	LowCardinality(String)
---- the schemas and the property ---
-schema 0: 1: i int, 2: s string, 3: n string?, 4: a list<8: string>, 5: m map<9: string, 10: string>, 6: t struct<11: x string, 12: y int>, 7: k int?
-schema 1: 1: i int, 2: s string, 3: n string?, 4: a list<8: string>, 5: m map<9: string, 10: string>, 6: t struct<11: x string, 12: y int>, 7: k int?, 13: x string?
-schema 2: 1: i int, 2: s string, 3: n string?, 4: a list<8: string>, 5: m map<9: string, 10: string>, 6: t struct<11: x string, 12: y int>, 7: k int?, 13: x string?
-schema 3: 1: i int, 2: s string, 3: n string?, 4: a list<8: string>, 5: m map<9: string, 10: string>, 6: t struct<11: x string, 12: y int>, 7: k int?, 13: x string?
-schema 4: 1: i int, 2: s string, 3: n string?, 4: a list<8: string>, 5: m map<9: string, 10: string>, 6: t struct<11: x string, 12: y int>, 7: k long?, 13: x string?
-schema 5: 1: i int, 2: s string, 3: n string?, 4: a list<8: string>, 5: m map<9: string, 10: string>, 6: t struct<11: x string, 12: y int>, 7: k long?, 13: x string?
-schema 6: 1: i int, 2: s2 string, 3: n string?, 4: a list<8: string>, 5: m map<9: string, 10: string>, 6: t struct<11: x string, 12: y int>, 7: k long?, 13: x string?
-schema 7 (current): 1: i int, 2: s2 string, 3: n string?, 5: m map<9: string, 10: string>, 6: t struct<11: x string, 12: y int>, 7: k long?, 13: x string?
-property {"0":[2,3,7,8,9,10,11],"1":[2,3,7,8,9,10,11,13],"2":[3,7,8,9,10,11,13],"3":[2,3,7,8,9,10,11,13],"5":[2,7,8,9,10,11,13]}
+--- the LowCardinality fields of every schema ---
+i int, s string LowCardinality, n string LowCardinality?, a list<string LowCardinality>, m map<string LowCardinality, string LowCardinality>, t struct<x string LowCardinality, y int>, k int LowCardinality?
+i int, s string LowCardinality, n string LowCardinality?, a list<string LowCardinality>, m map<string LowCardinality, string LowCardinality>, t struct<x string LowCardinality, y int>, k int LowCardinality?, x string LowCardinality?
+i int, s string, n string LowCardinality?, a list<string LowCardinality>, m map<string LowCardinality, string LowCardinality>, t struct<x string LowCardinality, y int>, k int LowCardinality?, x string LowCardinality?
+i int, s string LowCardinality, n string LowCardinality?, a list<string LowCardinality>, m map<string LowCardinality, string LowCardinality>, t struct<x string LowCardinality, y int>, k int LowCardinality?, x string LowCardinality?
+i int, s string LowCardinality, n string LowCardinality?, a list<string LowCardinality>, m map<string LowCardinality, string LowCardinality>, t struct<x string LowCardinality, y int>, k long LowCardinality?, x string LowCardinality?
+i int, s string LowCardinality, n string?, a list<string LowCardinality>, m map<string LowCardinality, string LowCardinality>, t struct<x string LowCardinality, y int>, k long LowCardinality?, x string LowCardinality?
+i int, s2 string LowCardinality, n string?, a list<string LowCardinality>, m map<string LowCardinality, string LowCardinality>, t struct<x string LowCardinality, y int>, k long LowCardinality?, x string LowCardinality?
+i int, s2 string LowCardinality, n string?, m map<string LowCardinality, string LowCardinality>, t struct<x string LowCardinality, y int>, k long LowCardinality?, x string LowCardinality?
 --- a schema added by another engine keeps the LowCardinality fields ---
 1	a	LowCardinality(String)	LowCardinality(Nullable(String))
 2	b	LowCardinality(String)	LowCardinality(Nullable(String))
@@ -109,5 +111,5 @@ b	\N	w	4	52
 c	x1	v	2	22
 c	\N	v	4	44
 LowCardinality(String)	LowCardinality(Nullable(String))	LowCardinality(String)
-schema 0 (current): 1: i int, 2: s string, 3: n string?, 4: v string
+schema 0: 1: i int, 2: s string, 3: n string?, 4: v string
 property {"0":[2,3,4]}

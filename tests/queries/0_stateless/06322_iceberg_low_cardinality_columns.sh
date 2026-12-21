@@ -35,7 +35,7 @@ function latest_metadata_file()
     ls "$1metadata/" | grep -E '^v[0-9]+\.metadata\.json$' | sort -t v -k2 -n | tail -1
 }
 
-# Prints the schemas as Iceberg has them, and the property.
+# Prints the current schema as Iceberg has it, with the ids of the fields, and the property.
 function show_metadata()
 {
     python3 - "$1metadata/$(latest_metadata_file "$1")" <<'PYEOF'
@@ -52,12 +52,47 @@ def type_name(t):
 
 with open(sys.argv[1]) as f:
     metadata = json.load(f)
-for schema in sorted(metadata["schemas"], key=lambda s: s["schema-id"]):
-    fields = ", ".join(
-        f"{f['id']}: {f['name']} {type_name(f['type'])}{'' if f['required'] else '?'}" for f in schema["fields"])
-    current = " (current)" if schema["schema-id"] == metadata["current-schema-id"] else ""
-    print(f"schema {schema['schema-id']}{current}: {fields}")
+schema = next(s for s in metadata["schemas"] if s["schema-id"] == metadata["current-schema-id"])
+fields = ", ".join(f"{f['id']}: {f['name']} {type_name(f['type'])}{'' if f['required'] else '?'}" for f in schema["fields"])
+print(f"schema {schema['schema-id']}: {fields}")
 print("property", metadata.get("properties", {}).get("clickhouse.low-cardinality-field-ids"))
+PYEOF
+}
+
+# Prints the schemas in the order of their ids, with the fields that the property makes `LowCardinality` in each of them.
+# A schema that repeats the one before it is printed once: in a `Replicated` database every replica alters the table,
+# so the number of schemas and their ids depend on the number of replicas.
+function show_schemas()
+{
+    python3 - "$1metadata/$(latest_metadata_file "$1")" <<'PYEOF'
+import json, sys
+
+with open(sys.argv[1]) as f:
+    metadata = json.load(f)
+entries = json.loads(metadata.get("properties", {}).get("clickhouse.low-cardinality-field-ids", "{}"))
+
+def low_cardinality_field_ids(schema_id):
+    # An entry is for its schema and for the schemas after it up to the next entry.
+    keys = [int(key) for key in entries if int(key) <= schema_id]
+    return set(entries[str(max(keys))]) if keys else set()
+
+def type_name(t, field_id, ids):
+    mark = " LowCardinality" if field_id in ids else ""
+    if isinstance(t, str):
+        return t + mark
+    if t["type"] == "list":
+        return f"list<{type_name(t['element'], t['element-id'], ids)}>"
+    if t["type"] == "map":
+        return f"map<{type_name(t['key'], t['key-id'], ids)}, {type_name(t['value'], t['value-id'], ids)}>"
+    return "struct<" + ", ".join(f"{f['name']} {type_name(f['type'], f['id'], ids)}" for f in t["fields"]) + ">"
+
+previous = None
+for schema in sorted(metadata["schemas"], key=lambda s: s["schema-id"]):
+    ids = low_cardinality_field_ids(schema["schema-id"])
+    line = ", ".join(f"{f['name']} {type_name(f['type'], f['id'], ids)}{'' if f['required'] else '?'}" for f in schema["fields"])
+    if line != previous:
+        print(line)
+    previous = line
 PYEOF
 }
 
@@ -86,9 +121,12 @@ query "
     SELECT * FROM ${TABLE} ORDER BY i;
     SELECT toTypeName(s), toTypeName(n), toTypeName(a), toTypeName(m), toTypeName(t), toTypeName(k) FROM ${TABLE} LIMIT 1;
     SELECT i FROM ${TABLE} WHERE s = 'a' AND n = 'x' AND has(a, 'p') AND t.x = 'tx' AND k = 100 ORDER BY i;
-    SELECT s, count(), groupUniqArray(n) FROM ${TABLE} GROUP BY s ORDER BY s;
+    SELECT s, count(), groupUniqArray(n) FROM ${TABLE} GROUP BY s ORDER BY s"
 
-    SELECT '--- add a column ---';"
+echo "--- the schema and the property ---"
+show_metadata "${TABLE_PATH}"
+
+echo "--- add a column ---"
 query "ALTER TABLE ${TABLE} ADD COLUMN x LowCardinality(String)" 2>&1 | grep -o -F "Iceberg spec doesn't allow to add non-nullable columns" | head -1
 query "
     ALTER TABLE ${TABLE} ADD COLUMN x LowCardinality(Nullable(String));
@@ -127,8 +165,8 @@ query "
     SELECT i, s2, n, k, x FROM ${TABLE} ORDER BY i;
     SELECT i, s, toTypeName(s) FROM ${TABLE} ORDER BY i SETTINGS iceberg_snapshot_id = ${FIRST_SNAPSHOT}"
 
-echo "--- the schemas and the property ---"
-show_metadata "${TABLE_PATH}"
+echo "--- the LowCardinality fields of every schema ---"
+show_schemas "${TABLE_PATH}"
 
 echo "--- a schema added by another engine keeps the LowCardinality fields ---"
 NEXT_METADATA=$(python3 - "${TABLE_PATH}metadata" "$(latest_metadata_file "${TABLE_PATH}")" <<'PYEOF'
