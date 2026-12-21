@@ -31,11 +31,27 @@ bool isFunctionNamed(const ActionsDAG::Node * node, std::string_view name)
     return node->type == ActionsDAG::ActionType::FUNCTION && node->function_base && node->function_base->getName() == name;
 }
 
-/// Whether `node` is a runtime filter key that can't throw: a column, a safe cast of one, or a tuple of those.
+/// Whether the condition may run on rows that another condition would have removed: it can't throw, and its result for a row doesn't
+/// depend on the other rows of the block.
+bool canRunOnOtherRows(const ActionsDAG::Node * condition)
+{
+    return prewhereConditionCannotThrow(condition) && allReachableNodes({condition}, [](const ActionsDAG::Node * node)
+    {
+        return allNodeFunctions(*node, [](const IFunctionBase & function)
+        {
+            return function.isDeterministicInScopeOfQuery() && !function.isStateful() && !function.hasObservableSideEffects();
+        });
+    });
+}
+
+/// Whether `node` is a runtime filter key that may run on rows that another condition would have removed. It is one of:
+/// - an expression that `canRunOnOtherRows` accepts;
+/// - a `CAST` that can't fail (`canBeSafelyCast`) of such a key: `CAST` doesn't say whether it can throw;
+/// - a `tuple` of such keys: a tuple over a cast fails the first check at the cast.
 bool isSafeKey(const ActionsDAG::Node * node)
 {
     node = node->getWithoutAlias();
-    if (node->type == ActionsDAG::ActionType::INPUT)
+    if (canRunOnOtherRows(node))
         return true;
     if ((isFunctionNamed(node, "_CAST") || isFunctionNamed(node, "CAST"))
         && canBeSafelyCast(node->children.front()->result_type, node->result_type))
@@ -65,19 +81,6 @@ bool isRuntimeFilterLookup(const ActionsDAG::Node * condition)
     }
     return isFunctionNamed(node, "__applyFilter") && node->children.size() == 2 && node->children.front()->column
         && isSafeKey(node->children.back());
-}
-
-/// Whether the condition may run on rows that another condition would have removed: it can't throw, and its result for a row doesn't
-/// depend on the other rows of the block.
-bool canRunOnOtherRows(const ActionsDAG::Node * condition)
-{
-    return prewhereConditionCannotThrow(condition) && allReachableNodes({condition}, [](const ActionsDAG::Node * node)
-    {
-        return allNodeFunctions(*node, [](const IFunctionBase & function)
-        {
-            return function.isDeterministicInScopeOfQuery() && !function.isStateful() && !function.hasObservableSideEffects();
-        });
-    });
 }
 
 /// Whether the condition can move: it may run on other rows, and reads only columns the file reads as stored.

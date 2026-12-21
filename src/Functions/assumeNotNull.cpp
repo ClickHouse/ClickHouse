@@ -41,6 +41,9 @@ public:
     }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    /// The nested column is returned as it is. Only a non-empty column of `Nullable(Nothing)` throws.
+    /// Not a flat `false`: with that type it throws only if a row reaches it, which reordering the conditions can change.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override { return arguments[0].type->onlyNull(); }
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }

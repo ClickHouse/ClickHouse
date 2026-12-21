@@ -318,6 +318,23 @@ TEST(AdaptivePrewhereStepOrder, LookupOnATupleOfColumnsMoves)
     EXPECT_EQ(movable(narrow_b), (std::vector<bool>{false, false}));
 }
 
+/// A lookup on `toNullable(a)` or `assumeNotNull(a)`, which can't throw, moves. So does one on a tuple of safe casts of `a`, and on
+/// a tuple of such a cast and `toNullable(a)`.
+TEST(AdaptivePrewhereStepOrder, LookupOnAFunctionThatCannotThrowMoves)
+{
+    Conditions conditions;
+    auto movable = [&](const ActionsDAG::Node * key)
+    {
+        return movableSteps(conditions.dag, {conditions.compare("less", conditions.c, 10), conditions.lookup("rf_a", *key)});
+    };
+    const auto * nullable_a = conditions.function("toNullable", {&conditions.a});
+    const auto & cast_a = conditions.dag.addCast(conditions.a, make_intrusive<DataTypeUInt64>(), {}, getContext().context);
+    EXPECT_EQ(movable(nullable_a), (std::vector<bool>{true, true}));
+    EXPECT_EQ(movable(conditions.function("assumeNotNull", {&conditions.a})), (std::vector<bool>{true, true}));
+    EXPECT_EQ(movable(conditions.function("tuple", {&cast_a, &cast_a})), (std::vector<bool>{true, true}));
+    EXPECT_EQ(movable(conditions.function("tuple", {&cast_a, nullable_a})), (std::vector<bool>{true, true}));
+}
+
 /// The split doesn't recognize an alias of a runtime filter lookup as a lookup, so it runs it in one step with `a < 90`. That
 /// step moves like any other, and counts its one lookup.
 TEST(AdaptivePrewhereStepOrder, StepOfALookupAndAnotherConditionIsMeasured)

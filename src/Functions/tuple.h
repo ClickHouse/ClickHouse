@@ -35,6 +35,8 @@ public:
     [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return true; }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    /// The arguments are put together as they are.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
 
