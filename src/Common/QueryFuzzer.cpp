@@ -1840,6 +1840,28 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
     fuzzStorageArguments(*mutableNode(storage.engine), mutableNode(storage.settings));
     fuzzExistingEngineParameters(storage);
 
+    /// A small pool of root paths, so tables sometimes share one
+    auto random_keeper_map_root = [this] { return "/fuzz_keeper_map_" + std::to_string(fuzz_rand() % 1000); };
+
+    /// A `KeeperMap` root holds the rows, so a copy needs its own
+    if (engine_name == "KeeperMap" && storage.engine->arguments && !storage.engine->arguments->children.empty())
+        mutableNode(storage.engine->arguments)->children.front() = make_intrusive<ASTLiteral>(random_keeper_map_root());
+
+    /// A named collection can give a `Kafka` copy the original's Keeper path and replica. An empty path
+    /// makes the engine refuse a Keeper-backed copy and leaves a copy without Keeper offsets as it is
+    if (engine_name == "Kafka" && storage.engine->arguments && !storage.engine->arguments->children.empty()
+        && storage.engine->arguments->children.front()->as<ASTIdentifier>()
+        && !(storage.settings && storage.settings->changes.tryGet("kafka_keeper_path")))
+    {
+        if (!storage.settings)
+        {
+            auto new_settings = make_intrusive<ASTSetQuery>();
+            new_settings->is_standalone = false;
+            storage.set(storage.settings, new_settings);
+        }
+        mutableNode(storage.settings)->changes.setSetting("kafka_keeper_path", String());
+    }
+
     /// At most one engine swap per call, so the swaps below don't overwrite each other
     bool engine_swapped = false;
 
@@ -2115,8 +2137,7 @@ void QueryFuzzer::fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_li
             }
             else if (new_engine == "KeeperMap")
             {
-                /// A small pool of root paths, so tables sometimes share one
-                arguments->children.push_back(make_intrusive<ASTLiteral>("/fuzz_keeper_map_" + std::to_string(fuzz_rand() % 1000)));
+                arguments->children.push_back(make_intrusive<ASTLiteral>(random_keeper_map_root()));
                 if (fuzz_rand() % 3 == 0)
                     arguments->children.push_back(make_intrusive<ASTLiteral>(UInt64(fuzz_rand() % 100)));
                 primary_key = make_intrusive<ASTIdentifier>(pickRandomly(fuzz_rand, key_candidates));
@@ -2942,8 +2963,9 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
         /// without either, this hits the "ORDER BY or PRIMARY KEY required" rejection
         if (fuzz_rand() % 100 == 0)
             drop_storage_clause(storage.order_by);
-        /// No ENGINE clause falls back to the `default_table_engine` setting
-        if (fuzz_rand() % 100 == 0)
+        /// No ENGINE clause falls back to the `default_table_engine` setting. A copy `AS <table>` would get the source's
+        /// engine with its arguments and settings instead, its Keeper path included
+        if (fuzz_rand() % 100 == 0 && create.as_table.empty())
             drop_storage_clause(storage.engine);
 
         /// TTL rules are applied in the order they are declared, so permuting them changes

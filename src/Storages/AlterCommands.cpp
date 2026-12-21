@@ -962,10 +962,15 @@ void AlterCommand::apply(
                 {
                     if (!isSecondaryDDLReplay(context))
                     {
-                        if (add_enum_values && dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(column.type->getCustomName()))
+                        /// The custom name is on the outer type (also when it is `Nullable`) or on the type inside `Nullable`,
+                        /// and the new type is built without it.
+                        const auto is_simple_aggregate_function = [](const DataTypePtr & checked_type)
+                        { return dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(checked_type->getCustomName()) != nullptr; };
+                        if (add_enum_values
+                            && (is_simple_aggregate_function(column.type) || is_simple_aggregate_function(removeNullable(column.type))))
                             throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
                                 "Cannot add enum values to column {} of type {}: the new type would be a plain Enum without the "
-                                "SimpleAggregateFunction. Use MODIFY COLUMN with the full SimpleAggregateFunction type instead",
+                                "SimpleAggregateFunction. Use MODIFY COLUMN with the full type instead",
                                 backQuote(target_column), column.type->getName());
                         if (!haveSameSimpleAggregateFunctions(column.type, data_type))
                             throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,

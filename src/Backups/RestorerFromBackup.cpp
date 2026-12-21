@@ -49,7 +49,6 @@
 #include <Common/setThreadName.h>
 
 #include <boost/algorithm/string/join.hpp>
-#include <boost/range/adaptor/map.hpp>
 #include <Poco/String.h>
 
 #include <ranges>
@@ -242,7 +241,7 @@ void RestorerFromBackup::run(Mode mode_)
     if (mode == Mode::CHECK_ACCESS_ONLY)
     {
         std::lock_guard lock{mutex};
-        for (const auto & table_name : table_infos | boost::adaptors::map_keys)
+        for (const auto & table_name : table_infos | std::views::keys)
             if (table_name.database == DatabaseCatalog::TEMPORARY_DATABASE)
                 throw Exception(
                     ErrorCodes::INCORRECT_QUERY, "Temporary table {} cannot be restored ON CLUSTER", backQuoteIfNeed(table_name.table));
@@ -913,7 +912,7 @@ void RestorerFromBackup::createAndCheckDatabases()
     {
         std::lock_guard lock{mutex};
         database_names.reserve(database_infos.size());
-        std::ranges::copy(database_infos | boost::adaptors::map_keys, std::back_inserter(database_names));
+        std::ranges::copy(database_infos | std::views::keys, std::back_inserter(database_names));
     }
 
     /// An `Overlay` database checks on creation that its sources exist, and they cannot be other `Overlay` databases,
@@ -1563,7 +1562,7 @@ void RestorerFromBackup::insertDataToTables()
     {
         std::lock_guard lock{mutex};
         table_names.reserve(table_infos.size());
-        std::ranges::copy(table_infos | boost::adaptors::map_keys, std::back_inserter(table_names));
+        std::ranges::copy(table_infos | std::views::keys, std::back_inserter(table_names));
     }
 
     for (const auto & table_name : table_names)

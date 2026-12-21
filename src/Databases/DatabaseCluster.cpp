@@ -20,6 +20,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_database_cluster;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
 }
@@ -27,6 +28,7 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int THERE_IS_NO_QUERY;
     extern const int UNKNOWN_TABLE;
 }
@@ -188,6 +190,12 @@ void registerDatabaseCluster(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args) -> DatabasePtr
     {
+        /// A database that is loaded from stored metadata was accepted when it was created, and it must load without the setting.
+        if (isFreshDefinition(args.mode) && !args.context->getSettingsRef()[Setting::enable_database_cluster])
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "The `Cluster` database engine is disabled. Enable the setting `enable_database_cluster` to use it");
+
         const auto * engine_define = args.create_query.storage;
         const ASTFunction * engine = engine_define->engine;
         const String & engine_name = engine->name;
