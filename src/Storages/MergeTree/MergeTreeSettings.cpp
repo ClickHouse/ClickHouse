@@ -2962,7 +2962,7 @@ the part is written as one file to the object storage table `<table>` (for examp
 and then dropped from this table. The path of the destination table must contain one `*` in the file name,
 which is replaced by the name of the part. Supported only for non-replicated MergeTree tables.
 )", EXPERIMENTAL, \
-        {"26.12", "", "", "New setting"}) \
+        {"27.1", "", "", "New setting"}) \
     DECLARE(Bool, allow_experimental_replacing_merge_with_cleanup, false, R"(
 Allow experimental CLEANUP merges for ReplacingMergeTree with `is_deleted`
 column. When enabled, allows using `OPTIMIZE ... FINAL CLEANUP` to manually
