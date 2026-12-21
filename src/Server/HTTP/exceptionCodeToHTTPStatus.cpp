@@ -35,6 +35,7 @@ namespace ErrorCodes
     extern const int SYNTAX_ERROR;
 
     extern const int INCORRECT_DATA;
+    extern const int ILLEGAL_TIME_SERIES_TAGS;
     extern const int TYPE_MISMATCH;
 
     extern const int UNKNOWN_TABLE;
@@ -158,6 +159,7 @@ Poco::Net::HTTPResponse::HTTPStatus exceptionCodeToHTTPStatus(int exception_code
         || exception_code == ErrorCodes::TOO_DEEP_AST || exception_code == ErrorCodes::TOO_BIG_AST
         || exception_code == ErrorCodes::UNEXPECTED_AST_STRUCTURE || exception_code == ErrorCodes::SYNTAX_ERROR
         || exception_code == ErrorCodes::INCORRECT_DATA || exception_code == ErrorCodes::TYPE_MISMATCH
+        || exception_code == ErrorCodes::ILLEGAL_TIME_SERIES_TAGS
         || exception_code == ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE
         || exception_code == ErrorCodes::TOO_MANY_ARGUMENTS_FOR_FUNCTION || exception_code == ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION
         || exception_code == ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH || exception_code == ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT

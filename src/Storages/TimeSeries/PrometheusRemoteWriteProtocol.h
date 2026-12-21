@@ -39,8 +39,8 @@ public:
         size_t dropped_histograms = 0;
     };
 
-    /// Writes a remote-write 2.0 request. Throws `BAD_ARGUMENTS` and writes nothing if the request is invalid
-    /// or has something a `TimeSeries` table doesn't store: exemplars, start timestamps.
+    /// Writes a remote-write 2.0 request the way a remote-write 1.0 request with the same time series and metadata is written.
+    /// Throws and writes nothing if the request is invalid.
     WrittenCounts write(const io::prometheus::write::v2::Request & request);
 
 private:

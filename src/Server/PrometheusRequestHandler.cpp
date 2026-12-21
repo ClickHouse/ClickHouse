@@ -125,7 +125,7 @@ RemoteWriteVersion getRemoteWriteVersion(const HTTPServerRequest & request)
 }
 
 /// Sets the headers of the response to a remote-write 2.0 request which tell the sender how much of the request is written.
-/// Exemplars are never written: a request with them is rejected.
+/// Exemplars are never written: a `TimeSeries` table doesn't store them.
 void setWrittenCounts(HTTPServerResponse & response, const PrometheusRemoteWriteProtocol::WrittenCounts & written)
 {
     response.set("X-Prometheus-Remote-Write-Samples-Written", toString(written.samples));
@@ -141,29 +141,83 @@ void eraseWrittenCounts(HTTPServerResponse & response)
     response.erase("X-Prometheus-Remote-Write-Exemplars-Written");
 }
 
-/// Parses a remote-write 1.0 request. Returns nullptr if `body` is not such a request.
-const prometheus::WriteRequest * parseWriteRequest(google::protobuf::io::ZeroCopyInputStream & body, google::protobuf::Arena & arena)
+/// Parses the body of a remote-write request as a protobuf message `message_name` of type `Message` allocated in `arena`.
+template <typename Message>
+const Message & parseWriteRequest(std::unique_ptr<ReadBuffer> body, google::protobuf::Arena & arena, std::string_view message_name)
 {
-    auto * write_request = google::protobuf::Arena::Create<prometheus::WriteRequest>(&arena);
-    if (!write_request->ParsePartialFromZeroCopyStream(&body))
-        return nullptr;
-    /// A message with nothing but unknown fields is a message of another type, for example a remote-write 2.0 request
-    /// sent without the parameter `proto`. Writing nothing from it would lose its samples silently.
-    if (write_request->timeseries().empty() && write_request->metadata().empty() && write_request->unknown_fields().field_count())
-        return nullptr;
-    return write_request;
+    auto * write_request = google::protobuf::Arena::Create<Message>(&arena);
+    ProtobufZeroCopyInputStreamFromReadBuffer zero_copy_input_stream{std::move(body)};
+
+    try
+    {
+        if (!write_request->ParsePartialFromZeroCopyStream(&zero_copy_input_stream))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse the request body as a message `{}`", message_name);
+    }
+    catch (const Exception & e)
+    {
+        /// A body this server cannot decode is the sender's to fix, and a sender resends a 5xx for ever.
+        /// The decoders' own codes also cover reading stored files, so only this request retags them.
+        if (e.code() == ErrorCodes::SNAPPY_UNCOMPRESS_FAILED || e.code() == ErrorCodes::ZSTD_DECODER_FAILED)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot decode the request body: {}", e.message());
+        throw;
+    }
+
+    return *write_request;
 }
 
-/// Parses a remote-write 2.0 request. Returns nullptr if `body` is not such a request.
-const io::prometheus::write::v2::Request * parseWriteRequestV2(google::protobuf::io::ZeroCopyInputStream & body, google::protobuf::Arena & arena)
+/// A message with nothing but unknown fields is a message of another type: the messages of the two versions of the protocol
+/// have no field in common, so each of them is such a message for the other one. Writing nothing from it would lose
+/// its samples silently.
+[[noreturn]] void throwNotMessage(std::string_view message_name)
 {
-    auto * write_request = google::protobuf::Arena::Create<io::prometheus::write::v2::Request>(&arena);
-    if (!write_request->ParsePartialFromZeroCopyStream(&body))
-        return nullptr;
-    /// The symbols of a request always start with an empty string.
-    if (write_request->symbols().empty() || !write_request->symbols(0).empty())
-        return nullptr;
-    return write_request;
+    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+        "The request body is not a message `{}`: it has only fields this message doesn't have. "
+        "The parameter `proto` of the HTTP header Content-Type must name the message of the request", message_name);
+}
+
+/// Handles a remote-write 1.0 request.
+void writeV1(PrometheusRemoteWriteProtocol & protocol, std::unique_ptr<ReadBuffer> body, google::protobuf::Arena & arena)
+{
+    const auto & write_request = parseWriteRequest<prometheus::WriteRequest>(std::move(body), arena, "prometheus.WriteRequest");
+    if (write_request.timeseries().empty() && write_request.metadata().empty() && write_request.unknown_fields().field_count())
+        throwNotMessage("prometheus.WriteRequest");
+
+    protocol.write(write_request.timeseries(), write_request.metadata());
+}
+
+/// Handles a remote-write 2.0 request: the response tells the sender how much of the request is written, also when the request fails.
+void writeV2(
+    PrometheusRemoteWriteProtocol & protocol, std::unique_ptr<ReadBuffer> body, google::protobuf::Arena & arena, HTTPServerResponse & response)
+{
+    setWrittenCounts(response, {});
+
+    const auto & write_request
+        = parseWriteRequest<io::prometheus::write::v2::Request>(std::move(body), arena, "io.prometheus.write.v2.Request");
+    if (write_request.symbols().empty() && write_request.timeseries().empty() && write_request.unknown_fields().field_count())
+        throwNotMessage("io.prometheus.write.v2.Request");
+
+    PrometheusRemoteWriteProtocol::WrittenCounts written;
+    try
+    {
+        written = protocol.write(write_request);
+    }
+    catch (const Exception & e)
+    {
+        /// A request which timed out can still be written later, so nothing is known about it.
+        if (e.code() == ErrorCodes::ASYNC_INSERT_FLUSH_TIMEOUT || e.code() == ErrorCodes::TIMEOUT_EXCEEDED)
+            eraseWrittenCounts(response);
+        throw;
+    }
+    setWrittenCounts(response, written);
+
+    /// A remote-write 2.0 request fails if a part of it is not written. The float samples of the request are written,
+    /// and the headers tell it to the sender.
+    if (written.dropped_histograms)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Dropped {} native histogram samples: the `TimeSeries` table stores no histograms because its version is older than {}",
+            written.dropped_histograms,
+            TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS);
 }
 #endif
 
@@ -466,67 +520,24 @@ public:
             throw Exception(ErrorCodes::UNSUPPORTED_MEDIA_TYPE,
                 "HTTP header Content-Encoding has unsupported value '{}' (must be 'snappy' or 'zstd')", content_encoding);
 
-        /// The response to a remote-write 2.0 request tells how much is written also when the request fails.
-        if (version == RemoteWriteVersion::V2)
-            setWrittenCounts(response, {});
-
         auto table = DatabaseCatalog::instance().getTable(getTimeSeriesTableID(), context);
         PrometheusRemoteWriteProtocol protocol{table, context};
-
         google::protobuf::Arena arena;
-        const prometheus::WriteRequest * write_request = nullptr;
-        const io::prometheus::write::v2::Request * write_request_v2 = nullptr;
-
-        {
-            ProtobufZeroCopyInputStreamFromReadBuffer zero_copy_input_stream{std::move(decompressing_buf)};
-
-            try
-            {
-                if (version == RemoteWriteVersion::V2)
-                    write_request_v2 = parseWriteRequestV2(zero_copy_input_stream, arena);
-                else
-                    write_request = parseWriteRequest(zero_copy_input_stream, arena);
-
-                if (!write_request && !write_request_v2)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse WriteRequest");
-            }
-            catch (const Exception & e)
-            {
-                /// A body this server cannot decode is the sender's to fix, and a sender resends a 5xx for ever.
-                /// The decoders' own codes also cover reading stored files, so only this request retags them.
-                if (e.code() == ErrorCodes::SNAPPY_UNCOMPRESS_FAILED || e.code() == ErrorCodes::ZSTD_DECODER_FAILED)
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot decode the request body: {}", e.message());
-                throw;
-            }
-        }
 
         try
         {
-            if (write_request_v2)
+            switch (version)
             {
-                const auto written = protocol.write(*write_request_v2);
-                setWrittenCounts(response, written);
-
-                /// A remote-write 2.0 request fails if a part of it is not written. The float samples of the request are written,
-                /// and the headers tell it to the sender.
-                if (written.dropped_histograms)
-                    throw Exception(
-                        ErrorCodes::BAD_ARGUMENTS,
-                        "Dropped {} native histogram samples: the `TimeSeries` table stores no histograms because its version is older than {}",
-                        written.dropped_histograms,
-                        TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS);
-            }
-            else
-            {
-                protocol.write(write_request->timeseries(), write_request->metadata());
+                case RemoteWriteVersion::V1:
+                    writeV1(protocol, std::move(decompressing_buf), arena);
+                    break;
+                case RemoteWriteVersion::V2:
+                    writeV2(protocol, std::move(decompressing_buf), arena, response);
+                    break;
             }
         }
         catch (const Exception & e)
         {
-            /// A request which timed out can still be written later, so nothing is known about it.
-            if (write_request_v2 && (e.code() == ErrorCodes::ASYNC_INSERT_FLUSH_TIMEOUT || e.code() == ErrorCodes::TIMEOUT_EXCEEDED))
-                eraseWrittenCounts(response);
-
             /// A sender drops a batch answered with 408, so a timed-out write gets a 503, which it retries.
             if (e.code() == ErrorCodes::TIMEOUT_EXCEEDED)
                 throw Exception(ErrorCodes::PROMETHEUS_REMOTE_WRITE_TIMEOUT, "{}", e.message());

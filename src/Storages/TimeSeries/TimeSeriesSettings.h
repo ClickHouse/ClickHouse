@@ -4,6 +4,7 @@
 #include <Core/SettingFieldASTFunction.h>
 #include <Core/SettingFieldDataType.h>
 #include <Core/SettingsFields.h>
+#include <Storages/TimeSeries/TimeSeriesMetricFamilyName.h>
 
 
 namespace DB
@@ -19,6 +20,7 @@ struct TimeSeriesSettingsImpl;
     M(CLASS_NAME, DataType) \
     M(CLASS_NAME, Map) \
     M(CLASS_NAME, String) \
+    M(CLASS_NAME, TimeSeriesMetricFamilyNameMode) \
     M(CLASS_NAME, UInt64) \
 
 TIMESERIES_SETTINGS_SUPPORTED_TYPES(TimeSeriesSettings, DECLARE_SETTING_TRAIT)

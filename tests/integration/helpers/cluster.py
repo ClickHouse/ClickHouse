@@ -2445,13 +2445,18 @@ class ClickHouseCluster:
         self.prometheus_writer_native_histograms = True
         env_variables["PROMETHEUS_WRITER_SCRAPE_NATIVE_HISTOGRAMS"] = "true"
 
-    def setup_prometheus_remote_write_handler(self, instance, env_variables, handler_port, handler_path):
-        self.prometheus_remote_write_handlers.append((instance.hostname, handler_port, handler_path))
-        handler_urls = []
-        for host, port, path in self.prometheus_remote_write_handlers:
-            handler_urls.append(f"http://{host}:{port}/{path.strip('/')}")
-        handler_options = ", 'send_native_histograms': true" if self.prometheus_writer_native_histograms else ""
-        env_variables["PROMETHEUS_REMOTE_WRITE_HANDLERS"] = '[' + ', '.join([f"{{'url': '{url}'{handler_options}}}" for url in handler_urls]) + ']'
+    # `protobuf_message` is the message Prometheus sends: `prometheus.WriteRequest` (remote-write 1.0) unless set.
+    def setup_prometheus_remote_write_handler(self, instance, env_variables, handler_port, handler_path, protobuf_message=None):
+        self.prometheus_remote_write_handlers.append((instance.hostname, handler_port, handler_path, protobuf_message))
+        handlers = []
+        for host, port, path, message in self.prometheus_remote_write_handlers:
+            handler = f"'url': 'http://{host}:{port}/{path.strip('/')}'"
+            if self.prometheus_writer_native_histograms:
+                handler += ", 'send_native_histograms': true"
+            if message:
+                handler += f", 'protobuf_message': '{message}'"
+            handlers.append("{" + handler + "}")
+        env_variables["PROMETHEUS_REMOTE_WRITE_HANDLERS"] = '[' + ', '.join(handlers) + ']'
 
     def setup_prometheus_remote_read_handler(self, instance, env_variables, handler_port, handler_path):
         self.prometheus_remote_read_handlers.append((instance.hostname, handler_port, handler_path))
@@ -2523,6 +2528,7 @@ class ClickHouseCluster:
         with_ytsaurus=False,
         with_letsencrypt_pebble=False,
         handle_prometheus_remote_write=None,
+        handle_prometheus_remote_write_v2=None,
         handle_prometheus_remote_read=None,
         use_distributed_plan=None,
         hostname=None,
@@ -3022,6 +3028,10 @@ class ClickHouseCluster:
             )
         if handle_prometheus_remote_write:
             self.setup_prometheus_remote_write_handler(instance, env_variables, *handle_prometheus_remote_write)
+        if handle_prometheus_remote_write_v2:
+            self.setup_prometheus_remote_write_handler(
+                instance, env_variables, *handle_prometheus_remote_write_v2, protobuf_message="io.prometheus.write.v2.Request"
+            )
         if handle_prometheus_remote_read:
             self.setup_prometheus_remote_read_handler(instance, env_variables, *handle_prometheus_remote_read)
 

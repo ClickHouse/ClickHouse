@@ -43,32 +43,52 @@ def convert_time_series_to_protobuf(time_series):
     return write_request
 
 
+# Builds a protobuf message of type write_v2_pb2.Request. Such a request has its strings once, as symbols,
+# and its time series refer to them by index.
+class WriteV2RequestBuilder:
+    def __init__(self):
+        self.request = write_v2_pb2.Request()
+        self.request.symbols.append("")
+        self._refs = {"": 0}
+
+    # Returns the reference to a symbol, which is added to the request if it isn't there yet.
+    def ref(self, text):
+        ref = self._refs.get(text)
+        if ref is None:
+            ref = len(self.request.symbols)
+            self._refs[text] = ref
+            self.request.symbols.append(text)
+        return ref
+
+    # Adds a time series and returns it. `labels` is {'label_name1': 'label_value1', ...}, `samples` is {timestamp1: value1, ...}
+    # with the timestamps in seconds, `histograms` are messages of type write_v2_pb2.Histogram,
+    # `metadata` is (metric_type, help, unit), for example ("METRIC_TYPE_GAUGE", "Help text", "seconds").
+    # A time series always gets a metadata, an empty one without `metadata`: a sender written in Go, such as Prometheus,
+    # serializes it this way.
+    def add_series(self, labels, samples=None, histograms=(), metadata=None):
+        series = self.request.timeseries.add()
+        for name, value in labels.items():
+            series.labels_refs.extend([self.ref(name), self.ref(value)])
+        for timestamp, value in (samples or {}).items():
+            series.samples.add(timestamp=int(round(timestamp * 1000)), value=value)
+        series.histograms.extend(histograms)
+        series.metadata.SetInParent()
+        if metadata:
+            metric_type, help_text, unit = metadata
+            series.metadata.type = write_v2_pb2.Metadata.MetricType.Value(metric_type)
+            series.metadata.help_ref = self.ref(help_text)
+            series.metadata.unit_ref = self.ref(unit)
+        return series
+
+
 # Converts time series data
 # [ ({'label_name1': 'label_value1', ...}, {timestamp1: value1, ...} ), ... ]
 # to a protobuf message of type write_v2_pb2.Request.
 def convert_time_series_to_write_v2_protobuf(time_series):
-    write_request = write_v2_pb2.Request()
-    symbols = {"": 0}
-    write_request.symbols.append("")
-
-    def symbolize(text):
-        ref = symbols.get(text)
-        if ref is None:
-            ref = len(write_request.symbols)
-            symbols[text] = ref
-            write_request.symbols.append(text)
-        return ref
-
-    for src_timeseries in time_series:
-        (src_labels, src_samples) = src_timeseries
-        dest_timeseries = write_request.timeseries.add()
-        for label_name, label_value in src_labels.items():
-            dest_timeseries.labels_refs.append(symbolize(label_name))
-            dest_timeseries.labels_refs.append(symbolize(label_value))
-        for timestamp, value in src_samples.items():
-            timestamp_ms = int(round(timestamp * 1000))
-            dest_timeseries.samples.add(timestamp=timestamp_ms, value=value)
-    return write_request
+    builder = WriteV2RequestBuilder()
+    for labels, samples in time_series:
+        builder.add_series(labels, samples)
+    return builder.request
 
 
 # Converts metrics metadata

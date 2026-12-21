@@ -24,6 +24,7 @@
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
+#include <Storages/TimeSeries/TimeSeriesMetricFamilyName.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
 #include <Storages/TimeSeries/timeSeriesTimestampToMilliseconds.h>
@@ -48,6 +49,11 @@ namespace Setting
 {
     extern const SettingsBool async_insert;
     extern const SettingsSeconds wait_for_async_insert_timeout;
+}
+
+namespace TimeSeriesSetting
+{
+    extern const TimeSeriesSettingsTimeSeriesMetricFamilyNameMode metric_family_name_mode;
 }
 
 namespace ErrorCodes
@@ -83,7 +89,17 @@ std::string_view metricTypeToString(prometheus::MetricMetadata::MetricType metri
 /// The metric types of remote-write 2.0 have the same values as the ones of remote-write 1.0.
 std::string_view metricTypeToString(io::prometheus::write::v2::Metadata::MetricType metric_type)
 {
-    return metricTypeToString(static_cast<prometheus::MetricMetadata::MetricType>(metric_type));
+    using V1 = prometheus::MetricMetadata;
+    using V2 = io::prometheus::write::v2::Metadata;
+    static_assert(static_cast<int>(V2::METRIC_TYPE_UNSPECIFIED) == static_cast<int>(V1::UNKNOWN));
+    static_assert(static_cast<int>(V2::METRIC_TYPE_COUNTER) == static_cast<int>(V1::COUNTER));
+    static_assert(static_cast<int>(V2::METRIC_TYPE_GAUGE) == static_cast<int>(V1::GAUGE));
+    static_assert(static_cast<int>(V2::METRIC_TYPE_HISTOGRAM) == static_cast<int>(V1::HISTOGRAM));
+    static_assert(static_cast<int>(V2::METRIC_TYPE_GAUGEHISTOGRAM) == static_cast<int>(V1::GAUGEHISTOGRAM));
+    static_assert(static_cast<int>(V2::METRIC_TYPE_SUMMARY) == static_cast<int>(V1::SUMMARY));
+    static_assert(static_cast<int>(V2::METRIC_TYPE_INFO) == static_cast<int>(V1::INFO));
+    static_assert(static_cast<int>(V2::METRIC_TYPE_STATESET) == static_cast<int>(V1::STATESET));
+    return metricTypeToString(static_cast<V1::MetricType>(metric_type));
 }
 
 /// The time series of a request selected for writing (see `hasSamplesToWrite`).
@@ -104,30 +120,61 @@ struct LabelsV1
 
 /// The labels of the time series of a remote-write 2.0 request: the request has its strings once, as symbols,
 /// and `labels_refs` of a time series are the indexes of the name and the value of each label among the symbols.
+/// Throws `BAD_ARGUMENTS`, which a sender doesn't retry, if the request breaks these rules.
 class LabelsV2
 {
 public:
-    explicit LabelsV2(const io::prometheus::write::v2::Request & request) : symbols(request.symbols()) { }
+    explicit LabelsV2(const io::prometheus::write::v2::Request & request) : symbols(request.symbols())
+    {
+        /// A reference which a message leaves unset is 0, so the first symbol is an empty string.
+        if (!symbols.empty() && !symbols[0].empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The symbols of a remote-write 2.0 request must start with an empty string");
+    }
 
     /// Returns a symbol by a reference to it.
     std::string_view getSymbol(UInt32 ref) const
     {
         if (ref >= static_cast<UInt32>(symbols.size()))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid Prometheus remote write v2 symbol reference {}", ref);
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "A remote-write 2.0 request refers to the symbol {}, and it has {} symbols", ref, symbols.size());
         return symbols[static_cast<int>(ref)];
     }
 
-    /// Calls `func(name, value)` for each label of a time series. The number of `labels_refs` must be even.
+    /// Calls `func(name, value)` for each label of a time series.
     template <typename Func>
     void forEachLabel(const io::prometheus::write::v2::TimeSeries & time_series, Func && func) const
     {
-        for (int i = 0; i < time_series.labels_refs_size(); i += 2)
-            func(getSymbol(time_series.labels_refs(i)), getSymbol(time_series.labels_refs(i + 1)));
+        const auto & refs = time_series.labels_refs();
+        if (refs.size() % 2)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "A time series of a remote-write 2.0 request has an odd number of `labels_refs`: {}", refs.size());
+        for (int i = 0; i < refs.size(); i += 2)
+            func(getSymbol(refs[i]), getSymbol(refs[i + 1]));
+    }
+
+    /// Checks the labels of a time series which is not written. The labels of the other ones are checked when they are read.
+    void check(const io::prometheus::write::v2::TimeSeries & time_series) const
+    {
+        forEachLabel(time_series, [](std::string_view, std::string_view) {});
     }
 
 private:
     const google::protobuf::RepeatedPtrField<std::string> & symbols;
 };
+
+/// Whether a label of a time series is its metric name: the first label `__name__` with a non-empty value is.
+bool isMetricName(std::string_view label_name, std::string_view label_value)
+{
+    return (label_name == TimeSeriesTagNames::MetricName) && !label_value.empty();
+}
+
+[[noreturn]] void throwMetricNameIsMissing()
+{
+    throw Exception(
+        ErrorCodes::ILLEGAL_TIME_SERIES_TAGS,
+        "Metric name is missing: a time series has no `{}` label with a non-empty value",
+        TimeSeriesTagNames::MetricName);
+}
 
 template <typename TimeSeriesProto, typename Labels>
 Block makeTimeSeriesBlock(
@@ -167,7 +214,7 @@ Block makeTimeSeriesBlock(
         bool has_metric_name = false;
         labels.forEachLabel(*element, [&](std::string_view name, std::string_view value)
         {
-            if (!has_metric_name && name == TimeSeriesTagNames::MetricName && !value.empty())
+            if (!has_metric_name && isMetricName(name, value))
             {
                 metric_name = value;
                 has_metric_name = true;
@@ -178,11 +225,8 @@ Block makeTimeSeriesBlock(
                 tags_values->insertData(value.data(), value.size());
             }
         });
-        if (metric_name.empty())
-            throw Exception(
-                ErrorCodes::ILLEGAL_TIME_SERIES_TAGS,
-                "Metric name is missing: a time series has no `{}` label with a non-empty value",
-                TimeSeriesTagNames::MetricName);
+        if (!has_metric_name)
+            throwMetricNameIsMissing();
         metric_name_column->insertData(metric_name.data(), metric_name.size());
         tags_offsets->insert(tags_names->size());
 
@@ -328,8 +372,56 @@ VectorWithMemoryTracking<MetricsMetadataRow> getMetricsMetadata(
     VectorWithMemoryTracking<MetricsMetadataRow> rows;
     rows.reserve(metrics_metadata.size());
     for (const auto & element : metrics_metadata)
-        rows.emplace_back(element.metric_family_name(), metricTypeToString(element.type()), element.unit(), element.help());
+    {
+        rows.push_back({
+            .metric_family_name = element.metric_family_name(),
+            .type = metricTypeToString(element.type()),
+            .unit = element.unit(),
+            .help = element.help()});
+    }
     return rows;
+}
+
+/// Returns the metric name of a time series of a remote-write 2.0 request.
+std::string_view getMetricName(const io::prometheus::write::v2::TimeSeries & time_series, const LabelsV2 & labels)
+{
+    std::string_view metric_name;
+    labels.forEachLabel(time_series, [&](std::string_view name, std::string_view value)
+    {
+        if (metric_name.empty() && isMetricName(name, value))
+            metric_name = value;
+    });
+    if (metric_name.empty())
+        throwMetricNameIsMissing();
+    return metric_name;
+}
+
+/// Adds the metadata of a metric family which a time series of a remote-write 2.0 request carries, if it carries any.
+/// A sender puts an empty metadata into each time series it knows no metadata of (Prometheus does, unless it stores
+/// the metadata in its WAL): a row made from it would replace the metadata which the family got from another request.
+/// The time series doesn't need samples for that: a remote-write 1.0 request sends the metadata apart from the samples too.
+void addMetricsMetadata(
+    const io::prometheus::write::v2::TimeSeries & time_series,
+    const LabelsV2 & labels,
+    TimeSeriesMetricFamilyNameMode metric_family_name_mode,
+    VectorWithMemoryTracking<MetricsMetadataRow> & metrics_metadata)
+{
+    if (!time_series.has_metadata())
+        return;
+
+    const auto & time_series_metadata = time_series.metadata();
+    const std::string_view unit = labels.getSymbol(time_series_metadata.unit_ref());
+    const std::string_view help = labels.getSymbol(time_series_metadata.help_ref());
+    if ((time_series_metadata.type() == io::prometheus::write::v2::Metadata::METRIC_TYPE_UNSPECIFIED) && unit.empty() && help.empty())
+        return;
+
+    const std::string_view type = metricTypeToString(time_series_metadata.type());
+    metrics_metadata.push_back({
+        .metric_family_name = getTimeSeriesMetricFamilyName(
+            getMetricName(time_series, labels), type, /* has_native_histograms = */ time_series.histograms_size() != 0, metric_family_name_mode),
+        .type = type,
+        .unit = unit,
+        .help = help});
 }
 
 /// Calls `on_accepted` once the block is stored; for an async insert that is when its flush succeeds.
@@ -399,44 +491,48 @@ void insertBlock(Block block, StorageTimeSeries & storage, const ContextMutableP
     finishExecutedQuery(io, {});
 }
 
-/// Checks a time series of a remote-write 2.0 request and returns its metric name: the value of its first label `__name__`
-/// with a non-empty value. Throws `BAD_ARGUMENTS`, which a sender doesn't retry, if the time series is invalid
-/// or has something a `TimeSeries` table doesn't store: exemplars, start timestamps.
-std::string_view checkTimeSeries(const io::prometheus::write::v2::TimeSeries & time_series, const LabelsV2 & labels)
+/// Writes the time series of a request selected for writing and the metadata of its metrics, and counts what
+/// a `TimeSeries` table doesn't store: `num_dropped_histograms` histogram samples (see `dropPrometheusHistograms`)
+/// and `num_exemplars` exemplars.
+template <typename TimeSeriesProto, typename Labels>
+void writeTimeSeries(
+    const SelectedTimeSeries<TimeSeriesProto> & time_series,
+    const Labels & labels,
+    std::span<const MetricsMetadataRow> metrics_metadata,
+    size_t num_dropped_histograms,
+    size_t num_exemplars,
+    StorageTimeSeries & storage,
+    const ContextMutablePtr & context,
+    const LoggerPtr & log)
 {
-    if (time_series.exemplars_size())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 exemplars are not supported");
-    if (time_series.samples().empty() && time_series.histograms().empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 time series must contain samples or histograms");
-    if (!time_series.samples().empty() && !time_series.histograms().empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 time series cannot contain both samples and histograms");
-    if (time_series.labels_refs_size() % 2 != 0)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 labels_refs size must be even");
+    const auto storage_id = storage.getStorageID();
+    LOG_TRACE(
+        log,
+        "{}: Writing {} time series and {} metrics metadata",
+        storage_id.getNameForLogs(),
+        time_series.size(),
+        metrics_metadata.size());
 
-    std::string_view metric_name;
-    labels.forEachLabel(time_series, [&](std::string_view name, std::string_view value)
+    auto metadata = storage.getInMemoryMetadataPtr(context, false);
+    const auto * samples_column_name = TimeSeriesColumnNames::getOuterSamples(storage.getVersion());
+    const bool store_histograms = storage.getStorageSettings()->hasHistogramsInSamples();
+    auto block = makeBlock(time_series, labels, metrics_metadata, *metadata, samples_column_name, store_histograms);
+
+    dropPrometheusHistograms(num_dropped_histograms, storage);
+
+    insertBlock(std::move(block), storage, context, [num_exemplars]
     {
-        if (metric_name.empty() && (name == TimeSeriesTagNames::MetricName))
-            metric_name = value;
+        if (num_exemplars)
+            ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteDroppedExemplars, num_exemplars);
     });
-    if (metric_name.empty())
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Metric name is missing: a time series has no `{}` label with a non-empty value",
-            TimeSeriesTagNames::MetricName);
 
-    for (const auto & sample : time_series.samples())
-    {
-        if (sample.start_timestamp())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 sample start timestamps are not supported");
-    }
-    for (const auto & histogram : time_series.histograms())
-    {
-        if (histogram.start_timestamp())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prometheus remote write v2 histogram start timestamps are not supported");
-    }
-
-    return metric_name;
+    LOG_TRACE(
+        log,
+        "{}: {} time series and {} metrics metadata written, {} exemplars dropped",
+        storage_id.getNameForLogs(),
+        time_series.size(),
+        metrics_metadata.size(),
+        num_exemplars);
 }
 
 }
@@ -458,109 +554,74 @@ void PrometheusRemoteWriteProtocol::write(
     const google::protobuf::RepeatedPtrField<prometheus::TimeSeries> & time_series,
     const google::protobuf::RepeatedPtrField<prometheus::MetricMetadata> & metrics_metadata)
 {
-    const auto storage_id = time_series_storage->getStorageID();
-    LOG_TRACE(
-        log,
-        "{}: Writing {} time series and {} metrics metadata",
-        storage_id.getNameForLogs(),
-        time_series.size(),
-        metrics_metadata.size());
-
-    auto metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), false);
-    const auto version = time_series_storage->getVersion();
-    const auto * samples_column_name = TimeSeriesColumnNames::getOuterSamples(version);
     const bool store_histograms = time_series_storage->getStorageSettings()->hasHistogramsInSamples();
-    if (!store_histograms)
-    {
-        size_t num_histograms = 0;
-        for (const auto & element : time_series)
-            num_histograms += element.histograms_size();
-        dropPrometheusHistograms(num_histograms, *time_series_storage);
-    }
-
-    const auto selected_time_series = selectTimeSeriesToWrite(time_series, store_histograms);
-    auto block = makeBlock(
-        selected_time_series, LabelsV1{}, getMetricsMetadata(metrics_metadata), *metadata, samples_column_name, store_histograms);
 
     /// Exemplars are dropped from every series of the request: Prometheus sends each one in a series of its own without samples,
     /// which is not among the selected ones.
+    size_t num_dropped_histograms = 0;
     size_t num_exemplars = 0;
     for (const auto & element : time_series)
-        num_exemplars += element.exemplars_size();
-
-    insertBlock(std::move(block), *time_series_storage, getContext(), [num_exemplars]
     {
-        if (num_exemplars)
-            ProfileEvents::increment(ProfileEvents::PrometheusRemoteWriteDroppedExemplars, num_exemplars);
-    });
+        if (!store_histograms)
+            num_dropped_histograms += element.histograms_size();
+        num_exemplars += element.exemplars_size();
+    }
 
-    LOG_TRACE(
-        log,
-        "{}: {} time series and {} metrics metadata written, {} exemplars dropped",
-        storage_id.getNameForLogs(),
-        time_series.size(),
-        metrics_metadata.size(),
-        num_exemplars);
+    writeTimeSeries(
+        selectTimeSeriesToWrite(time_series, store_histograms),
+        LabelsV1{},
+        getMetricsMetadata(metrics_metadata),
+        num_dropped_histograms,
+        num_exemplars,
+        *time_series_storage,
+        getContext(),
+        log);
 }
 
 PrometheusRemoteWriteProtocol::WrittenCounts PrometheusRemoteWriteProtocol::write(const io::prometheus::write::v2::Request & request)
 {
     const LabelsV2 labels{request};
-    const bool store_histograms = time_series_storage->getStorageSettings()->hasHistogramsInSamples();
+    const auto storage_settings = time_series_storage->getStorageSettings();
+    const bool store_histograms = storage_settings->hasHistogramsInSamples();
+    const TimeSeriesMetricFamilyNameMode metric_family_name_mode = (*storage_settings)[TimeSeriesSetting::metric_family_name_mode];
 
-    /// The whole request is checked before anything is written, so an invalid time series leaves no partial data behind.
     WrittenCounts written;
+    size_t num_exemplars = 0;
     SelectedTimeSeries<io::prometheus::write::v2::TimeSeries> selected_time_series;
     selected_time_series.reserve(request.timeseries_size());
     VectorWithMemoryTracking<MetricsMetadataRow> metrics_metadata;
 
+    /// A time series gives rows for what it has, as a time series of a remote-write 1.0 request does, and no combination
+    /// of samples, histograms and exemplars is an error: a sender puts an exemplar into a time series with nothing else.
+    /// Start timestamps are not read: a `TimeSeries` table stores neither them nor exemplars.
     for (const auto & element : request.timeseries())
     {
-        const std::string_view metric_name = checkTimeSeries(element, labels);
-
         written.samples += element.samples_size();
         if (store_histograms)
             written.histograms += element.histograms_size();
         else
             written.dropped_histograms += element.histograms_size();
+        num_exemplars += element.exemplars_size();
 
-        const bool is_selected = hasSamplesToWrite(element, store_histograms);
-        if (is_selected)
+        if (hasSamplesToWrite(element, store_histograms))
             selected_time_series.push_back(&element);
+        else
+            labels.check(element);
 
-        /// A time series carries the metadata of its metric, which is written with the time series only.
-        if (element.has_metadata())
-        {
-            const auto & element_metadata = element.metadata();
-            const std::string_view unit = labels.getSymbol(element_metadata.unit_ref());
-            const std::string_view help = labels.getSymbol(element_metadata.help_ref());
-            if (is_selected)
-                metrics_metadata.emplace_back(metric_name, metricTypeToString(element_metadata.type()), unit, help);
-        }
+        addMetricsMetadata(element, labels, metric_family_name_mode, metrics_metadata);
     }
 
-    const auto storage_id = time_series_storage->getStorageID();
-    LOG_TRACE(
-        log,
-        "{}: Writing {} time series and {} metrics metadata",
-        storage_id.getNameForLogs(),
-        selected_time_series.size(),
-        metrics_metadata.size());
+    /// The whole request is checked before anything is written, so an invalid time series leaves no partial data behind.
+    writeTimeSeries(
+        selected_time_series,
+        labels,
+        metrics_metadata,
+        written.dropped_histograms,
+        num_exemplars,
+        *time_series_storage,
+        getContext(),
+        log);
 
-    auto metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), false);
-    const auto * samples_column_name = TimeSeriesColumnNames::getOuterSamples(time_series_storage->getVersion());
-    auto block = makeBlock(selected_time_series, labels, metrics_metadata, *metadata, samples_column_name, store_histograms);
-    if (!store_histograms)
-        dropPrometheusHistograms(written.dropped_histograms, *time_series_storage);
-
-    insertBlock(std::move(block), *time_series_storage, getContext(), [] {});
-
-    LOG_TRACE(
-        log,
-        "{}: {} time series and {} metrics metadata written",
-        storage_id.getNameForLogs(),
-        selected_time_series.size(),
-        metrics_metadata.size());
     return written;
 }
 

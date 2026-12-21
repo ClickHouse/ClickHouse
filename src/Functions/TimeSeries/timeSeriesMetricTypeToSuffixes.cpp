@@ -5,8 +5,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
-
-#include <span>
+#include <Storages/TimeSeries/TimeSeriesMetricFamilyName.h>
 
 
 namespace DB
@@ -20,33 +19,6 @@ namespace ErrorCodes
 
 namespace
 {
-
-/// The suffixes each Prometheus metric type appends to its family name.
-std::span<const std::string_view> suffixesForType(std::string_view type)
-{
-    /// The empty suffix for `counter` and `info` supports the classic exposition format, where the family name
-    /// already includes the type suffix (e.g. a counter family `http_requests_total` with a series of the same
-    /// name), while the OpenMetrics format appends the suffix to the family name (`http_requests` + `_total`).
-    /// The empty suffix for the histogram types is a native histogram, which is one series named like its family.
-    static constexpr std::string_view counter[] = {"", "_total"};
-    static constexpr std::string_view histogram[] = {"", "_bucket", "_count", "_sum"};
-    static constexpr std::string_view gauge_histogram[] = {"", "_bucket", "_gcount", "_gsum"};
-    static constexpr std::string_view summary[] = {"", "_count", "_sum"};
-    static constexpr std::string_view info[] = {"", "_info"};
-    static constexpr std::string_view empty[] = {""};
-
-    if (type == "counter")
-        return counter;
-    if (type == "histogram")
-        return histogram;
-    if (type == "gaugehistogram")
-        return gauge_histogram;
-    if (type == "summary")
-        return summary;
-    if (type == "info")
-        return info;
-    return empty;
-}
 
 /// Function timeSeriesMetricTypeToSuffixes(type) returns the metric-name suffixes
 /// for a metric family of the given Prometheus type.
@@ -87,7 +59,7 @@ public:
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             std::string_view type = col_type->getDataAt(i);
-            for (auto suffix : suffixesForType(type))
+            for (auto suffix : getTimeSeriesMetricFamilySuffixes(type))
                 col_suffixes->insertData(suffix.data(), suffix.size());
             col_offsets->insertValue(col_suffixes->size());
         }

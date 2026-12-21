@@ -9,6 +9,14 @@
                     <table>default.prometheus</table>
                 </handler>
             </my_rule_1>
+            <!-- The destination of the remote-write 2.0 queue of a real Prometheus, see test_write_read.py. -->
+            <my_rule_write_v2>
+                <url>/write_v2</url>
+                <handler>
+                    <type>write</type>
+                    <table>default.prometheus_v2</table>
+                </handler>
+            </my_rule_write_v2>
             <my_rule_2>
                 <url>/read</url>
                 <handler>

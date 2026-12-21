@@ -112,16 +112,19 @@ remote_write:
 
 Prometheus sends samples to the `prometheus.metrics` table.
 
-ClickHouse accepts both versions of the protocol: remote-write 1.0 (the message `prometheus.WriteRequest`) and remote-write 2.0 (the message `io.prometheus.write.v2.Request`). Prometheus sends remote-write 1.0 unless asked for the other message:
+ClickHouse accepts both versions of the protocol: remote-write 1.0 (the message `prometheus.WriteRequest`) and [remote-write 2.0](https://prometheus.io/docs/specs/prw/remote_write_spec_2_0/) (the message `io.prometheus.write.v2.Request`). Prometheus sends remote-write 1.0 unless asked for the other message:
 
 ```yaml
 remote_write:
   - url: https://clickhouse.example.com:8443/prometheus/api/v1/write?database=prometheus&table=metrics
     protobuf_message: io.prometheus.write.v2.Request
-    send_exemplars: false
 ```
 
-From a remote-write 2.0 request ClickHouse stores the float samples, the [native histograms](#remote-write-native-histograms) and the metadata of the metrics. A request with exemplars, or with a sample or a histogram that has a non-zero `start_timestamp`, is rejected as a whole with HTTP status 400, so keep `send_exemplars` disabled.
+ClickHouse writes a remote-write 2.0 request like a remote-write 1.0 request with the same time series and metadata: it stores the float samples, the [native histograms](#remote-write-native-histograms) and the metadata of the metrics. A `TimeSeries` table stores neither exemplars nor start timestamps, so ClickHouse drops them from the requests of both versions and writes the rest. The dropped exemplars are counted in the `PrometheusRemoteWriteDroppedExemplars` profile event.
+
+A time series of a remote-write 2.0 request carries the metadata of its metric, and ClickHouse stores it under the name of the metric family. For a classic histogram or a summary that is the metric name without its suffix (`_bucket`, `_count`, `_sum`), the name which Prometheus sends over remote-write 1.0. The [`metric_family_name_mode`](/reference/engines/table-engines/integrations/time-series#settings) setting of the table changes it. Prometheus sends the metadata over remote-write 2.0 only when it runs with `--enable-feature=metadata-wal-records` or `--enable-feature=type-and-unit-labels`.
+
+ClickHouse rejects an invalid request as a whole with HTTP status 400, and Prometheus drops the request without retrying, as it does with any 4xx status. The response to a remote-write 2.0 request tells how much of the request is written: the headers `X-Prometheus-Remote-Write-Samples-Written` and `X-Prometheus-Remote-Write-Histograms-Written` have the numbers of the samples and of the histograms written, and the header `X-Prometheus-Remote-Write-Exemplars-Written` is always 0.
 
 To batch data from many concurrent remote-write requests into fewer parts, ClickHouse uses [asynchronous inserts](/reference/settings/session-settings/async-insert#async_insert). They are enabled by default, and the `async_insert` setting in the URL (or in the user profile) turns them on or off.
 
@@ -135,7 +138,7 @@ Because each request waits for its flush, asynchronous inserts limit how fast on
 
 ### Native histograms {#remote-write-native-histograms}
 
-Over remote-write 1.0, Prometheus sends [native histograms](https://prometheus.io/docs/specs/native_histograms/) only when asked to:
+Prometheus sends [native histograms](https://prometheus.io/docs/specs/native_histograms/) over remote-write only when asked to:
 
 ```yaml
 remote_write:
@@ -143,7 +146,7 @@ remote_write:
     send_native_histograms: true
 ```
 
-Over remote-write 2.0, Prometheus sends native histograms without that flag.
+Both versions of the protocol need this flag.
 
 A `TimeSeries` table stores them in the `histograms` column of its [samples table](/reference/engines/table-engines/integrations/time-series#samples-table), next to the float samples, as they were sent: integer and float histograms (each keeps its own count type), histograms with custom buckets, and stale markers. They can be read through the `histograms` column of the table.
 
@@ -155,7 +158,7 @@ A histogram which Prometheus itself would reject, for example one whose bucket s
 Prometheus does not send native histograms with custom buckets (such as classic histograms converted with `convert_classic_histograms_to_nhcb`) over remote-write 1.0: Prometheus 3.7 and later drop them on the sending side with a warning, and earlier versions send them without their bucket bounds, which ClickHouse rejects as soon as a histogram has a bucket beyond the first one (one custom bucket needs no bound). Exponential native histograms are sent by every version. Prometheus sends custom-bucket histograms over remote-write 2.0, and other senders such as the OpenTelemetry Collector with `convert_explicit_histograms_to_nhcb` enabled send them over remote-write 1.0 and 2.0. ClickHouse stores them in both cases.
 :::
 
-A table of an older [version](/reference/engines/table-engines/integrations/time-series#schema-versioning) stores no histograms. Over remote-write 1.0, ClickHouse writes the float samples, drops the native histograms, and returns HTTP status 204. Over remote-write 2.0, ClickHouse still writes the float samples, sets `X-Prometheus-Remote-Write-Samples-Written` and `X-Prometheus-Remote-Write-Histograms-Written: 0`, and returns HTTP status 400. Every drop is counted in the `PrometheusRemoteWriteDroppedHistograms` profile event and logged with a warning, at most once a minute. To store native histograms, create a table of version 12 or later and move the data into it.
+A table of an older [version](/reference/engines/table-engines/integrations/time-series#schema-versioning) stores no histograms. Over remote-write 1.0, ClickHouse writes the float samples, drops the native histograms, and returns HTTP status 204. Over remote-write 2.0, ClickHouse writes the float samples too, and the response tells the sender what happened: it has HTTP status 400, the number of the samples in `X-Prometheus-Remote-Write-Samples-Written` and 0 in `X-Prometheus-Remote-Write-Histograms-Written`. Every drop is counted in the `PrometheusRemoteWriteDroppedHistograms` profile event and logged with a warning, at most once a minute. To store native histograms, create a table of version 12 or later and move the data into it.
 
 ## Query with PromQL {#promql-query-support}
 
