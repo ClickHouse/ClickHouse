@@ -101,3 +101,15 @@ SELECT id FROM file('$FILE', Parquet)
 WHERE bbox_xmin > -98.5
   AND pointInPolygon(geometry, [(-99., 30.), (-96., 30.), (-96., 33.), (-99., 33.), (-99., 30.)])
 ORDER BY id" 2>&1 | grep 'ParquetPrunedRowGroups' | sed 's/^.*] //'
+
+# A subcolumn of a bbox column next to the spatial filter reads its own values.
+echo "=== bbox subcolumn ==="
+$CLICKHOUSE_LOCAL -q "
+SELECT id, \`bbox_xmin.null\` FROM file('$FILE', Parquet, 'id Nullable(Int32), geometry Point, \`bbox_xmin.null\` UInt8')
+WHERE pointInPolygon(geometry, [(-99., 30.), (-96., 30.), (-96., 33.), (-99., 33.), (-99., 30.)])
+ORDER BY id"
+echo "=== bbox subcolumn - pruning count ==="
+$CLICKHOUSE_LOCAL --print-profile-events -q "
+SELECT id, \`bbox_xmin.null\` FROM file('$FILE', Parquet, 'id Nullable(Int32), geometry Point, \`bbox_xmin.null\` UInt8')
+WHERE pointInPolygon(geometry, [(-99., 30.), (-96., 30.), (-96., 33.), (-99., 33.), (-99., 30.)])
+ORDER BY id" 2>&1 | grep 'ParquetPrunedRowGroups' | sed 's/^.*] //'

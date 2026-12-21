@@ -249,6 +249,9 @@ struct Reader
         /// null map equals the group null map. `needs_cast` (if any) is applied after wrapping.
         bool nullable_group = false;
 
+        /// If set, the column is this subcolumn of nested_columns[0], which is read as a whole.
+        String subcolumn;
+
         /// If type is Array, this is the repetition level of that array.
         /// `rep - 1` is index in ColumnChunk::arrays_offsets.
         UInt8 rep = 0;
