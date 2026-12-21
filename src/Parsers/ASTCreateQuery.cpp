@@ -16,8 +16,12 @@
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/CreateQueryUUIDs.h>
+#include <Parsers/ParserCreateQuery.h>
+#include <Parsers/parseQuery.h>
 #include <Common/SipHash.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
+#include <Core/Defines.h>
 #include <Interpreters/StorageID.h>
 #include <IO/Operators.h>
 #include <IO/ReadHelpers.h>
@@ -1321,7 +1325,64 @@ void ASTCreateQuery::resetUUIDs()
     resetColumnUUIDs();
 }
 
-void ASTCreateQuery::resetColumnUUIDs() const
+namespace
+{
+
+bool containsCaseInsensitive(std::string_view haystack, std::string_view needle)
+{
+    auto it = std::search(
+        haystack.begin(), haystack.end(), needle.begin(), needle.end(),
+        [](char lhs, char rhs) { return toLowerASCII(lhs) == toLowerASCII(rhs); });
+    return it != haystack.end();
+}
+
+/// Parses a table-function structure string and removes `COLUMN_UUID` clauses from it. Returns false if
+/// the string is not a column declaration list or has no such clauses, so other arguments are left intact.
+bool tryResetColumnUUIDsInStructureString(const String & structure, String & result)
+{
+    ParserColumnDeclarationList parser(/*require_type=*/true, /*allow_null_modifiers=*/true);
+    String error;
+    const char * start = structure.data();
+    const char * end = start + structure.size();
+    ASTPtr declarations_ast = tryParseQuery(
+        parser,
+        start,
+        end,
+        error,
+        /*hilite=*/false,
+        "column declaration list",
+        /*allow_multi_statements=*/false,
+        /*max_query_size=*/0,
+        DBMS_DEFAULT_MAX_PARSER_DEPTH,
+        DBMS_DEFAULT_MAX_PARSER_BACKTRACKS,
+        /*skip_insignificant=*/true);
+    if (!declarations_ast)
+        return false;
+
+    auto * declarations = declarations_ast->as<ASTExpressionList>();
+    if (!declarations)
+        return false;
+
+    bool changed = false;
+    for (auto & child : declarations->children)
+    {
+        auto * column = child->as<ASTColumnDeclaration>();
+        if (column && column->hasUUID())
+        {
+            column->resetUUID();
+            changed = true;
+        }
+    }
+    if (!changed)
+        return false;
+
+    result = declarations->formatWithSecretsOneLine();
+    return true;
+}
+
+}
+
+void ASTCreateQuery::resetColumnUUIDs(bool reset_table_function_structures) const
 {
     auto reset_columns = [](const ASTColumns * columns_ast)
     {
@@ -1340,6 +1401,31 @@ void ASTCreateQuery::resetColumnUUIDs() const
         for (const auto & target : targets->targets)
             if (target.inner_columns)
                 reset_columns(target.inner_columns->as<const ASTColumns>());
+
+    if (!reset_table_function_structures || !as_table_function)
+        return;
+
+    auto * function = as_table_function->as<ASTFunction>();
+    if (!function || !function->arguments)
+        return;
+
+    for (auto & argument : function->arguments->children)
+    {
+        auto * literal = argument->as<ASTLiteral>();
+        if (!literal)
+            continue;
+
+        String value;
+        if (!literal->value.tryGet(value) || !containsCaseInsensitive(value, "COLUMN_UUID"))
+            continue;
+
+        String new_value;
+        if (tryResetColumnUUIDsInStructureString(value, new_value))
+        {
+            literal->value = new_value;
+            literal->setHasTokenInfo(false);
+        }
+    }
 }
 
 void ASTCreateQuery::generateColumnRandomUUIDs() const

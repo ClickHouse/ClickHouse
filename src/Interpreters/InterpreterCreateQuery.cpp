@@ -1529,9 +1529,12 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             && !getContext()->isDDLOrOnClusterInternal() && !internal)
         {
             const ASTPtr validation_ast = create.as_table_function->clone();
+            /// Use the attach context, so that a full-definition `ATTACH` still accepts legacy
+            /// representations such as an explicit aggregate state version 0.
+            auto validation_context = getAttachContext(create, getContext());
             auto table_function = TableFunctionFactory::instance().get(
-                validation_ast, getContext(), /*is_replayed_definition=*/false, /*creates_table=*/true);
-            table_function->validateUserColumnUUIDClauses(getContext());
+                validation_ast, validation_context, /*is_replayed_definition=*/false, /*creates_table=*/true);
+            table_function->validateUserColumnUUIDClauses(validation_context);
         }
 
         /// Dictionaries have dictionary_attributes_list instead of columns_list
@@ -3310,9 +3313,10 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         = !create.isTemporary() && target_database && !database_supports_uuids && !is_on_cluster_dispatch;
 
     /// UUIDs may have been generated on the initiator of an `ON CLUSTER` query), so they are dropped
-    /// before the metadata is written.
+    /// before the metadata is written. The structure strings of a table function are cleared after
+    /// normalization has validated their fresh user-written clauses.
     if (create.columns_list && reset_column_uuids)
-        create.resetColumnUUIDs();
+        create.resetColumnUUIDs(/*reset_table_function_structures=*/false);
 
     /// The UUIDs are minted on the initiator, so that every host of an `ON CLUSTER` query (and every
     /// replica of a `Replicated` database) gets the same ones. A stored definition (`ATTACH`, `RESTORE`,
@@ -3324,6 +3328,8 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
     TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode, generate_column_uuids, reset_column_uuids);
+    if (reset_column_uuids && create.as_table_function)
+        create.resetColumnUUIDs();
     rewriteTableFunctionToTableEngine(create, properties, mode);
 
     /// After normalization the list contains the physical columns (`Nested` declarations are flattened and their
