@@ -694,7 +694,7 @@ A definition stays as written if:
 - an argument is an expression, such as `getMacro('replica')`, and not a value;
 - the server cannot create the table from the rewritten definition. It logs a warning.
 
-`url` and the object storage functions (`s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage`, `hdfs`) are not rewritten: their table engines read and write with the format settings of the server and of the table's `SETTINGS`, the function with those of the query.
+`url` and the object storage functions (`s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage`, `hdfs`, `sftp`) are not rewritten: their table engines read and write with the format settings of the server and of the table's `SETTINGS`, the function with those of the query.
 
 Tables of the `system` database, of a `Replicated` database and of a database on a read-only disk are not rewritten.
 
