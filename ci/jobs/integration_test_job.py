@@ -1633,6 +1633,14 @@ def finalize_llvm_coverage_status(R: Result, has_error: bool) -> bool:
     return has_error
 
 
+def sequential_session_timeout(
+    session_timeout_sequential: int, session_timeout_parallel: int, parallel_elapsed_s: float
+) -> int:
+    # `get_optimal_test_batch` balances `sequential + parallel / workers` across the batches, so the
+    # batch with the most sequential work has the least parallel work.
+    return session_timeout_sequential + max(session_timeout_parallel - int(parallel_elapsed_s), 0)
+
+
 def main():
     sw = Utils.Stopwatch()
     info = Info()
@@ -2040,8 +2048,9 @@ tar -czf ./ci/tmp/logs.tar.gz \
         # cluster.add_instance() inside the fixture.
         # For regular jobs, preserve the duration-aware ordering from get_optimal_test_batch.
         #
-        # The merge-queue targeted check runs under a 30-minute cap that ends the run
-        # without failing it, so the order decides what is cut off. Keep the priority
+        # The merge-queue targeted check runs under a cap of
+        # `MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT` that ends the run without failing it,
+        # so the order decides what is cut off. Keep the priority
         # order of the selection there (the changed modules, the modules owning changed
         # files, then the coverage ranking): sorting by name would let a large coverage
         # selection starve the mandatory modules and report OK without running them.
@@ -2205,11 +2214,20 @@ tar -czf ./ci/tmp/logs.tar.gz \
     FLAKY_CHECK_TIME_LIMIT = 45 * 60  # 45 min - kept below the external job-cancellation ceiling
     # The merge-queue targeted check delays merges directly, and the queue is meant to
     # fail fast, so it gets a tight soft budget, counted from the job start like the
-    # flaky one and equal to the one of the merge-queue stateless targeted check. It
-    # runs the selection once, and a session-timeout of a targeted check is not a job
-    # failure (see below), so a selection that does not fit is cut short rather than
-    # holding the queue.
-    MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT = 30 * 60
+    # flaky one. It runs the selection once, and a session-timeout of a targeted check
+    # is not a job failure (see below), so a selection that does not fit is cut short
+    # rather than holding the queue.
+    #
+    # With a budget of 30 minutes this job was the longest one of a merge group: over
+    # 2026-12-17 to 2026-12-20 the selection was 500 tests in the median (1551 at the
+    # 90th percentile), 30% of the successful jobs ran into the budget, and the job
+    # was the last to finish in 48% of the successful merge groups. The targeted
+    # check of the pull request runs its selection without this budget; what the
+    # queue adds is the merge group state, and the modules that matter most for it
+    # (the changed ones, the ones owning changed files) are the first in the order
+    # (see the sort of the modules above), so the budget cuts the tail of the
+    # coverage ranking.
+    MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT = 10 * 60
     check_time_limit = 0
     if is_flaky_check:
         check_time_limit = FLAKY_CHECK_TIME_LIMIT
@@ -2297,6 +2315,7 @@ tar -czf ./ci/tmp/logs.tar.gz \
         parallel_workers = workers
         sequential_repeat_cnt = 1
 
+    parallel_start_s = sw.duration
     if parallel_test_modules:
         log_file = f"{temp_path}/pytest_parallel.log"
         (
@@ -2354,6 +2373,12 @@ tar -czf ./ci/tmp/logs.tar.gz \
                     break
                 iter_session_timeout_sequential = min(
                     session_timeout_sequential, remaining_s
+                )
+            elif total_batches > 1 and parallel_test_modules:
+                iter_session_timeout_sequential = sequential_session_timeout(
+                    session_timeout_sequential,
+                    session_timeout_parallel,
+                    sw.duration - parallel_start_s,
                 )
             (
                 test_result_sequential,
