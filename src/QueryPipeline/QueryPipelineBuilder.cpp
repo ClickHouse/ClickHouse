@@ -772,12 +772,15 @@ static bool addJoiningTransforms(
     auto joining_finish_counter = std::make_shared<FinishCounter>(num_streams);
     auto joining_right_rows_match_counter = std::make_shared<RightRowsMatchCounter>();
 
+    const bool pass_first_rows = JoiningTransform::readsProbeRowFirst(*join);
     for (size_t i = 0; i < num_streams; ++i)
     {
         OutputPort * left_port = left_ports[i];
         if (min_block_size_rows > 0 || min_block_size_bytes > 0)
         {
-            auto squashing = std::make_shared<SimpleSquashingChunksTransform>(left_header, min_block_size_rows, min_block_size_bytes);
+            auto squashing = std::make_shared<SimpleSquashingChunksTransform>(
+                left_header, min_block_size_rows, min_block_size_bytes,
+                /*max_block_size_rows_=*/ 0, /*max_block_size_bytes_=*/ 0, pass_first_rows);
             connect(*left_port, squashing->getInputs().front());
             left_port = &squashing->getOutputPort();
             add_processor(std::move(squashing));
@@ -1011,7 +1014,7 @@ std::unique_ptr<QueryPipelineBuilder> QueryPipelineBuilder::joinPipelinesRightLe
                     /// The maximum counts a constant column at its materialized size; a chunk with a replicated or sparse column passes as it is.
                     return std::make_shared<SimpleSquashingChunksTransform>(
                         header, squash_rows, squash_bytes, /*max_block_size_rows_=*/0, /*max_block_size_bytes_=*/2 * serial_build_squash_bytes,
-                        /*pass_replicated_and_sparse_=*/true);
+                        /*pass_first_rows_=*/false, /*pass_replicated_and_sparse_=*/true);
                 });
         }
 
