@@ -83,3 +83,14 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish'
     AND log_comment IN ('window', 'window, off', 'v < 500', 'v < 1000', 'nullable', 'null as default', 'null as default, NULL fails',
         'dictionary', 'count', 'top k', 'where', 'like prefix', 'float', 'like pattern', 'missing column', 'table', 'table with a row policy')
 ORDER BY event_time_microseconds;
+
+-- Both conditions read `CAST(k, 'UInt32')`, which can throw, so they are two steps and the first passes it to the second.
+-- With page filtering off, the steps filter only row group 1: all its rows, then the ones that pass the first step.
+SELECT sum(v), count() FROM file(currentDatabase() || '_skip_prewhere.parquet')
+PREWHERE CAST(k, 'UInt32') >= 15000 AND CAST(k, 'UInt32') < 40000
+SETTINGS input_format_parquet_page_filter_push_down = 0, log_comment = 'shared subexpression';
+
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, ProfileEvents['ParquetRowGroupsFullyMatchingPrewhere'], ProfileEvents['ParquetRowsFilterExpression']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'shared subexpression';
