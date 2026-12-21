@@ -38,6 +38,7 @@ SELECT count() FROM timeSeriesSelector(rx_single, concat('{__name__=~"(', arrayS
 
 SELECT '-- a single string after more than 100 strings keeps the regex';
 SELECT count() FROM timeSeriesSelector(rx_single, concat('{__name__=~"(a|b|', arrayStringConcat(arrayMap(i -> 'x' || toString(i), range(150)), '|'), ')(_total)"}'), 0, 2000, 'timestamp_and_value');
-SELECT count() FROM timeSeriesSelector(rx_single, concat('{__name__=~"(a|b|', arrayStringConcat(arrayMap(i -> 'x' || toString(i), range(150)), '|'), ')(_total)"}'), 0, 2000, 'timestamp_and_value') SETTINGS force_primary_key = 1, enable_parallel_replicas = 0; -- { serverError INDEX_NOT_USED }
+-- More than 100 alternatives keeps the regex (no expansion into an IN list); the ids come from a tags table subquery, so the samples read still uses its primary key.
+SELECT count() FROM timeSeriesSelector(rx_single, concat('{__name__=~"(a|b|', arrayStringConcat(arrayMap(i -> 'x' || toString(i), range(150)), '|'), ')(_total)"}'), 0, 2000, 'timestamp_and_value') SETTINGS force_primary_key = 1, enable_parallel_replicas = 0;
 
 DROP TABLE rx_single;

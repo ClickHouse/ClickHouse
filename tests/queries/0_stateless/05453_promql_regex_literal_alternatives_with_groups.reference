@@ -11,10 +11,14 @@
 7
 -- too many combinations of groups keep the regex
 7
+7
 -- a big group with literals around it keeps the regex, a big group alone is a list
 6
 6
+5
+6
 -- groups nested deeper than 32 keep the regex
+6
 6
 6
 [2,3]
