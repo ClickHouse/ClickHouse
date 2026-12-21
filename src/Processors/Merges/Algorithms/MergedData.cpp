@@ -55,14 +55,7 @@ void MergedData::initialize(const Block & header, const IMergingAlgorithm::Input
     for (size_t i = 0; i != columns.size(); ++i)
     {
         /// Sometimes header can contain Sparse columns, we don't support Sparse in merge algorithms.
-        /// `recursiveRemoveSparse` takes `const ColumnPtr &` and may return its argument unchanged when
-        /// no sparse representation is present. Keep the result in a separate statement, so the temporary
-        /// `ColumnPtr` materialized from `columns[i]` is destroyed before `IColumn::mutate`: otherwise it
-        /// sees `use_count() == 2` and deep-clones the column on the no-op path. `IColumn::mutate` also
-        /// guarantees unique ownership needed by `ColumnReplicated::create` and the
-        /// `chooseDynamicStructureForMerge` / `takeOrCalculateStatisticsFrom` hooks below.
-        ColumnPtr column_without_sparse = recursiveRemoveSparse(std::move(columns[i]));
-        columns[i] = IColumn::mutate(std::move(column_without_sparse));
+        columns[i] = recursiveRemoveSparse(std::move(columns[i]))->assumeMutable();
         if (is_replicated[i])
             columns[i] = ColumnReplicated::create(std::move(columns[i]));
         /// Columns with dynamic structure (like JSON/Dynamic) need their structure to be
@@ -79,8 +72,6 @@ void MergedData::initialize(const Block & header, const IMergingAlgorithm::Input
 
 void MergedData::insertRow(const ColumnRawPtrs & raw_columns, size_t row, size_t block_size)
 {
-    flushRows();
-
     size_t num_columns = raw_columns.size();
     chassert(columns.size() == num_columns);
 
@@ -117,47 +108,8 @@ void MergedData::insertRow(const ColumnRawPtrs & raw_columns, size_t row, size_t
     sum_blocks_granularity += block_size;
 }
 
-void MergedData::insertRowsDeferred(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size)
-{
-    /// With a limit of bytes, the size of the columns is checked after each insertion. A `ColumnReplicated` source can
-    /// require wrapping the destination column first.
-    if (max_block_size_bytes || may_have_replicated_columns)
-    {
-        insertRows(raw_columns, start_index, length, block_size);
-        return;
-    }
-
-    deferred_ranges[num_deferred_ranges++] = {.columns = &raw_columns, .start = start_index, .length = length};
-    if (num_deferred_ranges == max_deferred_ranges)
-        flushRows();
-
-    total_merged_rows += length;
-    merged_rows += length;
-    sum_blocks_granularity += block_size * length;
-}
-
-void MergedData::flushRows()
-{
-    if (num_deferred_ranges == 0)
-        return;
-
-    for (size_t i = 0; i < columns.size(); ++i)
-    {
-        for (size_t j = 0; j < num_deferred_ranges; ++j)
-        {
-            const auto & range = deferred_ranges[j];
-            column_ranges[j] = {.column = (*range.columns)[i], .start = range.start, .length = range.length};
-        }
-        columns[i]->insertRangesFrom({column_ranges.data(), num_deferred_ranges});
-    }
-
-    num_deferred_ranges = 0;
-}
-
 void MergedData::insertRows(const ColumnRawPtrs & raw_columns, size_t start_index, size_t length, size_t block_size)
 {
-    flushRows();
-
     size_t num_columns = raw_columns.size();
     chassert(columns.size() == num_columns);
 
@@ -194,8 +146,6 @@ void MergedData::insertRows(const ColumnRawPtrs & raw_columns, size_t start_inde
 
 void MergedData::insertChunk(Chunk && chunk, size_t rows_size)
 {
-    flushRows();
-
     if (merged_rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot insert to MergedData from Chunk because MergedData is not empty.");
 
@@ -271,8 +221,6 @@ void MergedData::insertChunk(Chunk && chunk, size_t rows_size)
 
 Chunk MergedData::pull()
 {
-    flushRows();
-
     MutableColumns empty_columns;
     empty_columns.reserve(columns.size());
 

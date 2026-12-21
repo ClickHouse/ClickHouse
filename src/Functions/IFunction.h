@@ -116,18 +116,6 @@ protected:
       */
     [[nodiscard]] virtual bool useDefaultImplementationForLowCardinalityColumns() const { return true; }
 
-    /** Called before the default implementation for LowCardinality when the result type is LowCardinality.
-      * The default implementation computes the result as a full column and then inserts every row into a new
-      * dictionary, which costs a hash table lookup per row. A function whose result is drawn from a small set
-      * of values known in advance (e.g. `if` with constant branches) can build the dictionary indexes directly.
-      * Returns nullptr to use the default implementation.
-      */
-    [[nodiscard]] virtual ColumnPtr executeForLowCardinalityResultImpl(
-        const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const
-    {
-        return nullptr;
-    }
-
     /** If function arguments has single sparse column and all other arguments are constants, call function on nested column.
       * Otherwise, convert all sparse columns to ordinary columns.
       * If default value doesn't change after function execution, returns sparse column as a result.
@@ -295,11 +283,6 @@ public:
       * UDFs with spatial semantics can also override this to enable Parquet row group / page pruning.
       */
     virtual bool isSpatialPredicate() const { return false; }
-
-    /** Returns true if every value of the result is 0, 1 or NULL, so comparing it with 0 or 1 yields the value
-      * itself or its negation. A `UInt8` result type does not imply this (e.g. `countDigits`).
-      */
-    virtual bool isBooleanValued() const { return false; }
 
     /** Should we evaluate this function while constant folding, if arguments are constants?
       * Usually this is true. Notable counterexample is function 'sleep'.
@@ -505,10 +488,6 @@ public:
     /// also only to read their properties (for example, `isDeterministic`), and this must not throw.
     virtual void checkAccessOnBuild() const {}
 
-    /// Checks the privileges that depend on the arguments, for example on the name of a dictionary. `build` calls it before it
-    /// validates the arguments and before it chooses an adaptor for `Dynamic`, which resolves the function only at execution.
-    virtual void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & /*arguments*/) const {}
-
     void getLambdaArgumentTypes(DataTypes & arguments) const;
 
     void checkNumberOfArguments(size_t number_of_arguments) const;
@@ -542,9 +521,6 @@ public:
 
     /// See IFunctionBase::isSpatialPredicate.
     virtual bool isSpatialPredicate() const { return false; }
-
-    /// See IFunctionBase::isBooleanValued.
-    virtual bool isBooleanValued() const { return false; }
 
     /// See `IFunctionBase::isExpensive`.
     virtual bool isExpensive() const { return false; }
@@ -682,12 +658,6 @@ protected:
       */
     virtual bool useDefaultImplementationForVariantWithCustomName(const DataTypePtr & /*type*/) const { return useDefaultImplementationForVariant(); }
 
-    /** Controls the default `Dynamic` and `Variant` adaptors per argument. When it returns false, a `Dynamic` or `Variant`
-      * argument at `argument_index` does not make the function go through the adaptor: the function handles that argument
-      * itself, while another `Dynamic` or `Variant` argument still can go through the adaptor.
-      */
-    virtual bool useDefaultImplementationForDynamicOrVariantArgument(const ColumnsWithTypeAndName & /*arguments*/, size_t /*argument_index*/) const { return true; }
-
 private:
 
     DataTypePtr getReturnTypeWithoutLowCardinality(const ColumnsWithTypeAndName & arguments) const;
@@ -708,9 +678,6 @@ public:
 
     /// See the comment for the same method in `IFunctionOverloadResolver`.
     virtual void checkAccessOnBuild() const {}
-
-    /// See the comment for the same method in `IFunctionOverloadResolver`.
-    virtual void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & /*arguments*/) const {}
 
     /// See the comment for the same method in `IFunctionBase`: the adaptor that wraps this interface
     /// into one forwards to this.
@@ -776,18 +743,6 @@ public:
       */
     [[nodiscard]] virtual bool useDefaultImplementationForLowCardinalityColumns() const { return true; }
 
-    /** Called before the default implementation for LowCardinality when the result type is LowCardinality.
-      * The default implementation computes the result as a full column and then inserts every row into a new
-      * dictionary, which costs a hash table lookup per row. A function whose result is drawn from a small set
-      * of values known in advance (e.g. `if` with constant branches) can build the dictionary indexes directly.
-      * Returns nullptr to use the default implementation.
-      */
-    [[nodiscard]] virtual ColumnPtr executeForLowCardinalityResultImpl(
-        const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr & /*result_type*/, size_t /*input_rows_count*/) const
-    {
-        return nullptr;
-    }
-
     /** If function arguments has single sparse column and all other arguments are constants, call function on nested column.
       * Otherwise, convert all sparse columns to ordinary columns.
       * If default value doesn't change after function execution, returns sparse column as a result.
@@ -812,7 +767,6 @@ public:
 
     [[nodiscard]] virtual bool useDefaultImplementationForVariant() const { return useDefaultImplementationForNulls(); }
     [[nodiscard]] virtual bool useDefaultImplementationForVariantWithCustomName(const DataTypePtr & /*type*/) const { return useDefaultImplementationForVariant(); }
-    [[nodiscard]] virtual bool useDefaultImplementationForDynamicOrVariantArgument(const ColumnsWithTypeAndName & /*arguments*/, size_t /*argument_index*/) const { return true; }
 
     [[nodiscard]] virtual bool canBeExecutedOnDefaultArguments() const { return true; }
     [[nodiscard]] virtual bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & /*arguments*/) const { return canBeExecutedOnDefaultArguments(); }
@@ -836,8 +790,6 @@ public:
     /// See `IFunctionBase::isExpensive`.
     [[nodiscard]] virtual bool isExpensive() const { return false; }
     [[nodiscard]] virtual bool isSpatialPredicate() const { return false; }
-    /// See IFunctionBase::isBooleanValued.
-    [[nodiscard]] virtual bool isBooleanValued() const { return false; }
 
     using ShortCircuitSettings = IFunctionBase::ShortCircuitSettings;
     virtual bool isShortCircuit(ShortCircuitSettings & /*settings*/, size_t /*number_of_arguments*/) const { return false; }

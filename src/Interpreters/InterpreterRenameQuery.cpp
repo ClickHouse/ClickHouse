@@ -7,11 +7,18 @@
 #include <Interpreters/InterpreterRenameQuery.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StorageTimeSeries.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/QueryLog.h>
 #include <Access/Common/AccessRightsElement.h>
-#include <Common/FailPoint.h>
+#include <Access/AccessControl.h>
+#include <Access/Common/RowPolicyDefs.h>
+#include <Access/ContextAccess.h>
+#include <Access/EnabledRowPolicies.h>
+#include <Access/RowPolicy.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <Core/Settings.h>
 #include <Databases/DatabaseReplicated.h>
@@ -27,15 +34,230 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int NOT_IMPLEMENTED;
     extern const int LOGICAL_ERROR;
-    extern const int UNFINISHED;
     extern const int TABLE_UUID_MISMATCH;
 }
 
-namespace FailPoints
+namespace
 {
-    extern const char rename_table_pause_after_locks[];
+
+/// The inner tables of a materialized view or of a `TimeSeries` table, where it keeps its rows.
+VectorWithMemoryTracking<StorageID> getInnerTables(const IStorage & table, const ContextPtr & context)
+{
+    VectorWithMemoryTracking<StorageID> inner_tables;
+
+    if (const auto * view = table.as<StorageMaterializedView>())
+    {
+        if (view->hasInnerTable())
+            inner_tables.push_back(view->getTargetTableId());
+    }
+    else if (const auto * time_series = table.as<StorageTimeSeries>())
+    {
+        for (auto target_kind : StorageTimeSeries::getTargetKinds())
+        {
+            if (!time_series->isInnerTable(target_kind))
+                continue;
+            if (auto inner_table_id = time_series->tryGetTargetTableID(target_kind, context))
+                inner_tables.push_back(std::move(inner_table_id));
+        }
+    }
+
+    return inner_tables;
+}
+
+/// The inner tables that the server renames along with a table: those whose names are made of the name of the table
+/// and not of its UUID. That is if the table has no UUID (a database without UUIDs), or if it moves to another database
+/// (see `StorageMaterializedView::renameInMemory`, `StorageTimeSeries::renameInMemory`).
+///
+/// An inner table is renamed by the same code, so its own inner tables are renamed in turn: the inner table of
+/// a materialized view with `ENGINE = TimeSeries` is a `TimeSeries` table, which keeps its rows in inner tables as well.
+/// So the inner tables of every level are collected.
+VectorWithMemoryTracking<StorageID> getInnerTablesRenamedAlong(const StoragePtr & table, bool stays_in_database, const ContextPtr & context)
+{
+    VectorWithMemoryTracking<StorageID> inner_tables;
+    VectorWithMemoryTracking<StoragePtr> tables_to_visit{table};
+
+    while (!tables_to_visit.empty())
+    {
+        const auto current_table = std::move(tables_to_visit.back());
+        tables_to_visit.pop_back();
+
+        /// The names of the inner tables are made of the UUID of the table, which it keeps.
+        if (stays_in_database && current_table->getStorageID().hasUUID())
+            continue;
+
+        for (auto & inner_table_id : getInnerTables(*current_table, context))
+        {
+            if (auto inner_table = DatabaseCatalog::instance().tryGetTable(inner_table_id, context))
+                tables_to_visit.push_back(std::move(inner_table));
+            inner_tables.push_back(std::move(inner_table_id));
+        }
+    }
+
+    return inner_tables;
+}
+
+/// Whether a table with the name `name` can be an inner table, of any level, that is renamed along with a table
+/// with the name `table_name`. This is for a table that this server does not see, so it is told by the names alone.
+///
+/// The name of an inner table of a table without a UUID is made of the name of the table: `.inner.<name>` for
+/// a materialized view and `.inner.<kind>.<name>` for a `TimeSeries` table, and the inner tables of an inner table
+/// are named the same way over its name. So every such name starts with `.inner.` and ends with the name of the table
+/// after a dot. (The inner table of a view with the name `x.<name>` matches as well: the names do not tell them apart.)
+///
+/// The name of an inner table of a table with a UUID is made of the UUID, which is not known for a table of another
+/// host. Such an inner table keeps its name while the table stays in its database, and is renamed along only if
+/// the table moves to another database.
+bool canBeInnerTableRenamedAlong(std::string_view name, std::string_view table_name, bool stays_in_database)
+{
+    if (name.starts_with(".inner_id."))
+        return !stays_in_database;
+
+    static constexpr std::string_view prefix = ".inner.";
+    return name.starts_with(prefix)
+        && name.size() >= prefix.size() + table_name.size()
+        && name.ends_with(table_name)
+        && name[name.size() - table_name.size() - 1] == '.';
+}
+
+/// A row policy belongs to the name of a table. A table that gets another name is left without the row policies of
+/// the old name, so a user for whom a row policy restricts the rows of a table would read all of them after renaming
+/// the table. So such a user is not allowed to rename the table.
+///
+/// A user who is allowed to alter the row policies of the table is not held by them: such a user can lift every one
+/// of them, so the rename gives nothing that the user could not take. This is also how a table whose row policies
+/// are for other users is renamed with `throw_on_unmatched_row_policies`, which refuses to tell the filter of a user
+/// that no row policy of the table is for. The row policies of a table are the ones for its name and the ones for
+/// all the tables of its database (`ON db.*`), and the grant for the name of the table is not a grant for the latter.
+///
+/// The inner tables of a materialized view and of a `TimeSeries` table are renamed along with it, by the server itself,
+/// if their names are made of its name and not of its UUID (see `getInnerTablesRenamedAlong`). The row policies of
+/// the inner tables stay with the old names too, so they are checked along with the table.
+///
+/// `tables_are_of_other_hosts` is for the initiator of an `ON CLUSTER` query whose hosts run it without the user,
+/// and so without this check: what the hosts have under the names of the query is not known here.
+void checkNoRowPolicyForRenamedTables(
+    const ASTRenameQuery & rename, const String & default_database, const ContextPtr & context, bool tables_are_of_other_hosts)
+{
+    /// Row policies are for the rows of tables. `RENAME DICTIONARY` and `EXCHANGE DICTIONARIES` rename only
+    /// dictionaries: for a table they are refused, see `DatabaseAtomic::renameTable` and `DatabaseOnDisk::renameTable`.
+    if (rename.dictionary)
+        return;
+
+    const auto access = context->getAccess();
+
+    /// Whether the database has a row policy for all its tables (`ON db.*`).
+    const auto has_row_policy_for_all_tables = [&](const String & database_name)
+    {
+        const auto & access_control = context->getAccessControl();
+        for (const auto & id : access_control.findAll<RowPolicy>())
+        {
+            auto policy = access_control.tryRead<RowPolicy>(id);
+            if (policy && policy->isForDatabase() && policy->getDatabase() == database_name)
+                return true;
+        }
+        return false;
+    };
+
+    /// Whether the user is allowed to alter every row policy that applies to the table.
+    const auto may_alter_row_policies = [&](const String & database_name, const String & table_name)
+    {
+        const bool may_alter_policies_for_all_tables = access->isGranted(AccessType::ALTER_ROW_POLICY, database_name);
+        if (table_name == RowPolicyName::ANY_TABLE_MARK)
+            return may_alter_policies_for_all_tables;
+
+        /// The grant for the database may be without this table (a partial revoke), so the table is asked about as well.
+        return access->isGranted(AccessType::ALTER_ROW_POLICY, database_name, table_name)
+            && (may_alter_policies_for_all_tables || !has_row_policy_for_all_tables(database_name));
+    };
+
+    const auto check = [&](const String & database_name, const String & table_name)
+    {
+        if (may_alter_row_policies(database_name, table_name))
+            return;
+
+        auto row_policy_filter = context->getRowPolicyFilter(database_name, table_name, RowPolicyFilterType::SELECT_FILTER);
+        if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+            throw Exception(
+                ErrorCodes::ACCESS_DENIED,
+                "Cannot rename {} because a row policy applies to it. "
+                "A row policy belongs to the name of the table, so the rows of the renamed table would not be filtered",
+                table_name == RowPolicyName::ANY_TABLE_MARK
+                    ? fmt::format("the tables of database {}", backQuoteIfNeed(database_name))
+                    : fmt::format("table {}.{}", backQuoteIfNeed(database_name), backQuoteIfNeed(table_name)));
+    };
+
+    const auto check_with_inner_tables = [&](const String & database_name, const String & table_name, bool stays_in_database)
+    {
+        check(database_name, table_name);
+
+        StoragePtr table;
+        if (!tables_are_of_other_hosts)
+        {
+            const auto database = DatabaseCatalog::instance().tryGetDatabase(database_name);
+
+            /// A database of another system has no inner tables, and looking for a table there is a request to that system.
+            if (database && database->isExternal())
+                return;
+
+            if (database)
+                table = database->tryGetTable(table_name, context);
+        }
+
+        if (!table)
+        {
+            /// The hosts of an `ON CLUSTER` query rename what they have under this name, which may be not what
+            /// the initiator has: a table of another kind, or a table where the initiator has none. So the initiator
+            /// cannot tell which inner tables are renamed along, and every row policy of the database for a name
+            /// that an inner table of this table can have counts. The same if this server has no such table for
+            /// its own query (the query fails then).
+            const auto & access_control = context->getAccessControl();
+            for (const auto & id : access_control.findAll<RowPolicy>())
+            {
+                auto policy = access_control.tryRead<RowPolicy>(id);
+                if (!policy || policy->getDatabase() != database_name)
+                    continue;
+                const String & policy_table_name = policy->getTableName();
+                if (canBeInnerTableRenamedAlong(policy_table_name, table_name, stays_in_database))
+                    check(database_name, policy_table_name);
+            }
+            return;
+        }
+
+        for (const auto & inner_table_id : getInnerTablesRenamedAlong(table, stays_in_database, context))
+            check(inner_table_id.database_name, inner_table_id.table_name);
+    };
+
+    for (const auto & elem : rename.getElements())
+    {
+        if (rename.database)
+        {
+            /// All the tables of the database get other names. The names to check are taken from the row policies,
+            /// not from the tables: the initiator of an `ON CLUSTER` query may have no such database.
+            const String database_name = elem.from.getDatabase();
+            const auto & access_control = context->getAccessControl();
+            for (const auto & id : access_control.findAll<RowPolicy>())
+            {
+                auto policy = access_control.tryRead<RowPolicy>(id);
+                if (policy && policy->getDatabase() == database_name)
+                    check(database_name, policy->getTableName());
+            }
+            continue;
+        }
+
+        const String from_database_name = elem.from.database ? elem.from.getDatabase() : default_database;
+        const String to_database_name = elem.to.database ? elem.to.getDatabase() : default_database;
+        const bool stays_in_database = from_database_name == to_database_name;
+
+        check_with_inner_tables(from_database_name, elem.from.getTable(), stays_in_database);
+        /// The two tables get the names of each other.
+        if (rename.exchange)
+            check_with_inner_tables(to_database_name, elem.to.getTable(), stays_in_database);
+    }
+}
+
 }
 
 InterpreterRenameQuery::InterpreterRenameQuery(const ASTPtr & query_ptr_, ContextPtr context_)
@@ -52,11 +274,23 @@ BlockIO InterpreterRenameQuery::execute()
     {
         DDLQueryOnClusterParams params;
         params.access_to_check = getRequiredAccess(rename.database ? RenameType::RenameDatabase : RenameType::RenameTable);
+        /// The hosts run the entry without the user, so the row policies are checked here before the entry is enqueued.
+        /// If the hosts run it as the user (`hosts_do_not_check` is false), every host repeats the check for its own tables.
+        params.additional_access_check = [query = query_ptr, context = getContext()](const String & default_database, bool hosts_do_not_check)
+        {
+            checkNoRowPolicyForRenamedTables(
+                query->as<const ASTRenameQuery &>(), default_database, context, /* tables_are_of_other_hosts = */ hosts_do_not_check);
+        };
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
     }
 
     if (!skip_access_check)
+    {
         getContext()->checkAccess(getRequiredAccess(rename.database ? RenameType::RenameDatabase : RenameType::RenameTable));
+        if (!skip_row_policy_check)
+            checkNoRowPolicyForRenamedTables(
+                rename, getContext()->getCurrentDatabase(), getContext(), /* tables_are_of_other_hosts = */ false);
+    }
 
     String current_database = getContext()->getCurrentDatabase();
 
@@ -99,26 +333,6 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
     chassert(!(rename.rename_if_cannot_exchange && rename.exchange));
     auto & database_catalog = DatabaseCatalog::instance();
 
-    /// `DROP`, `DETACH` and `TRUNCATE DATABASE` hold this lock exclusively from listing the tables of the database
-    /// until they have dropped them by name, so none of these tables may be renamed or exchanged meanwhile.
-    std::vector<std::shared_lock<SharedMutex>> database_locks;
-    if (!skip_database_locks)
-    {
-        std::set<String> database_names;
-        for (const auto & elem : descriptions)
-            database_names.insert({elem.from_database_name, elem.to_database_name});
-        for (const auto & database_name : database_names)
-        {
-            auto lock = database_catalog.tryGetLockForRestartReplica(database_name);
-            if (!lock)
-                throw Exception(ErrorCodes::UNFINISHED, "Database {} is being dropped, detached or truncated, cannot rename or exchange its tables",
-                    backQuoteIfNeed(database_name));
-            database_locks.push_back(std::move(*lock));
-        }
-    }
-
-    FailPointInjection::pauseFailPoint(FailPoints::rename_table_pause_after_locks);
-
     for (const auto & elem : descriptions)
     {
         /// With the asynchronous loading of tables, a table is attached only by its load job, so wait
@@ -155,10 +369,6 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             database_catalog.assertTableDoesntExist(StorageID(elem.to_database_name, elem.to_table_name), getContext());
         }
 
-        StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(StorageID(elem.from_database_name, elem.from_table_name), getContext(), /*is_drop_database*/ false);
-        if (exchange_tables)
-            StorageMaterializedView::checkTableIsNotIncrementalRefreshSource(StorageID(elem.to_database_name, elem.to_table_name), getContext(), /*is_drop_database*/ false);
-
         /// Run the caller's pre-swap check while still holding `ddl_guards`. If it
         /// throws, the guards release via RAII, no rename happens, and the caller's
         /// catch path runs. Skip when the destination doesn't exist — there is no
@@ -180,7 +390,6 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             UniqueTableName to(elem.to_database_name, elem.to_table_name);
             ddl_guards[from]->releaseTableLock();
             ddl_guards[to]->releaseTableLock();
-            database_locks.clear();
             return database->tryEnqueueReplicatedDDL(query_ptr->clone(), getContext(), {}, std::move(ddl_guards[from]));
         }
 
@@ -210,12 +419,15 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
         std::vector<StorageID> to_ref_dependencies;
         std::vector<StorageID> to_loading_dependencies;
         std::vector<StorageID> to_mv_dependencies;
+        std::vector<StorageID> to_dependent_views;
 
         if (exchange_tables)
         {
             DatabaseCatalog::instance().checkTablesCanBeExchangedWithNoCyclicDependencies(from_table_id, to_table_id);
             std::tie(from_ref_dependencies, from_loading_dependencies, from_mv_dependencies) = database_catalog.removeDependencies(from_table_id, false, false, false, /*is_mv*/ true);
             std::tie(to_ref_dependencies, to_loading_dependencies, to_mv_dependencies) = database_catalog.removeDependencies(to_table_id, false, false, false, /*is_mv*/ true);
+            from_dependent_views = database_catalog.takeSourceViewDependencies(from_table_id);
+            to_dependent_views = database_catalog.takeSourceViewDependencies(to_table_id);
         }
         else
         {
@@ -245,10 +457,23 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             if (!to_ref_dependencies.empty() || !to_loading_dependencies.empty() || !to_mv_dependencies.empty())
                 DatabaseCatalog::instance().addDependencies(from_table_id, to_ref_dependencies, to_loading_dependencies, to_mv_dependencies);
 
-            /// An exchange leaves source-view edges on the names: an `MV`'s `select_table_id` is not rewritten by a rename.
-            /// A plain `RENAME` re-keys them (needed for a move across databases, see `01155_rename_move_materialized_view`).
-            if (!exchange_tables)
+            if (exchange_tables)
+            {
+                /// `EXCHANGE TABLES` (and the synthetic exchange used by
+                /// `CREATE OR REPLACE TABLE` / `REPLACE TABLE`): source-side
+                /// view-dependency edges must follow the name, not the data.
+                /// The `MV`'s stored `select_table_id` is not rewritten by the
+                /// rename, so cross-swapping would orphan the `MV`. See #105021.
+                DatabaseCatalog::instance().addSourceViewDependencies(from_table_id, from_dependent_views);
+                DatabaseCatalog::instance().addSourceViewDependencies(to_table_id, to_dependent_views);
+            }
+            else
+            {
+                /// Plain `RENAME TABLE a TO c`: re-key source-view edges from
+                /// the old name to the new one (needed when the table is moved
+                /// across databases — see `01155_rename_move_materialized_view`).
                 DatabaseCatalog::instance().addSourceViewDependencies(to_table_id, from_dependent_views);
+            }
 
             NamedCollectionFactory::instance().renameDependencies(from_table_id, to_table_id);
             if (exchange_tables)
@@ -275,6 +500,7 @@ BlockIO InterpreterRenameQuery::executeToTables(const ASTRenameQuery & rename, c
             DatabaseCatalog::instance().addSourceViewDependencies(from_table_id, from_dependent_views);
             if (!to_ref_dependencies.empty() || !to_loading_dependencies.empty() || !to_mv_dependencies.empty())
                 DatabaseCatalog::instance().addDependencies(to_table_id, to_ref_dependencies, to_loading_dependencies, to_mv_dependencies);
+            DatabaseCatalog::instance().addSourceViewDependencies(to_table_id, to_dependent_views);
             throw;
         }
     }
@@ -305,10 +531,6 @@ BlockIO InterpreterRenameQuery::executeToDatabase(const ASTRenameQuery &, const 
         auto db_guard = catalog.getExclusiveDDLGuardForDatabase(old_name);
 
         catalog.assertDatabaseDoesntExist(new_name);
-
-        /// Views from the same database are checked too: their stored query keeps the old database name.
-        StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*db, old_name, getContext(), /*is_drop_database*/ false);
-
         db->renameDatabase(getContext(), new_name);
     }
 

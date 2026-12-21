@@ -117,15 +117,6 @@ DistributedAsyncInsertHeader readHeader(ReadBufferFromFile & in, LoggerPtr log)
     if (header_buf.hasPendingData())
         readStringBinary(distributed_header.client_info.http_request_url, header_buf);
 
-    /// Trailing fields: the `Host` header of the HTTP request and the server name of the TLS SNI extension
-    /// of the initiating query (kept out of the embedded `ClientInfo` above for layout compatibility,
-    /// like `client_agent`).
-    if (header_buf.hasPendingData())
-        readStringBinary(distributed_header.client_info.http_host, header_buf);
-
-    if (header_buf.hasPendingData())
-        readStringBinary(distributed_header.client_info.tls_sni, header_buf);
-
     /// Add handling new data here, for example:
     ///
     /// if (header_buf.hasPendingData())

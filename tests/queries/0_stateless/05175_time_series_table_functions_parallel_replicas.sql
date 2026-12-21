@@ -50,14 +50,14 @@ SELECT count() FROM (SELECT * FROM timeSeriesTags({CLICKHOUSE_DATABASE:Identifie
 SELECT sum(length(samples)) FROM (SELECT * FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts)) SETTINGS optimize_trivial_count_query = 0, enable_analyzer = 0;
 
 -- Correct results alone would not show that the read was coordinated: an initiator that quietly gave up
--- on parallel replicas also returns each row once. Assert that the coordinator handed the read to a replica.
--- Not that more than one replica took part: the coordinator cancels the replicas it has nothing left for,
--- sometimes before the initiator has connected to them.
+-- on parallel replicas also returns each row once. Assert that the query was announced to more than one
+-- replica. (`ParallelReplicasUsedCount` would be a stronger claim, but it counts the replicas the
+-- coordinator actually handed marks to, which for a table this small is one whatever the planner did.)
 SELECT '-- the read is announced to the other replicas';
 SELECT sum(length(samples)) FROM (SELECT * FROM timeSeriesSamples({CLICKHOUSE_DATABASE:Identifier}.ts))
     SETTINGS optimize_trivial_count_query = 0, log_comment = '05175_used_replicas';
 SYSTEM FLUSH LOGS query_log;
-SELECT ProfileEvents['ParallelReplicasUsedCount'] > 0
+SELECT ProfileEvents['ParallelReplicasAvailableCount'] > 1
 FROM system.query_log
 WHERE current_database = currentDatabase() AND log_comment = '05175_used_replicas' AND type = 'QueryFinish' AND is_initial_query
 ORDER BY event_time_microseconds DESC

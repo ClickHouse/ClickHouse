@@ -14,8 +14,6 @@
 #include <functional>
 #include <limits>
 #include <unordered_map>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -41,7 +39,7 @@ ASTPtr makeFunctionWithArguments(const String & name, ASTs arguments)
     return function;
 }
 
-ASTPtr makeLambda(const VectorWithMemoryTracking<String> & parameters, ASTPtr body)
+ASTPtr makeLambda(const std::vector<String> & parameters, ASTPtr body)
 {
     ASTs parameter_asts;
     parameter_asts.reserve(parameters.size());
@@ -75,7 +73,7 @@ void moveLambdaToFront(ASTFunction & function, ASTs & arguments, const String & 
 }
 
 /// Extracts the parameters and the body from a lambda argument.
-bool tryGetLambda(const ASTPtr & ast, VectorWithMemoryTracking<String> & parameters, ASTPtr & body)
+bool tryGetLambda(const ASTPtr & ast, std::vector<String> & parameters, ASTPtr & body)
 {
     const auto * lambda = ast->as<ASTFunction>();
     if (!lambda || lambda->name != "lambda" || !lambda->arguments || lambda->arguments->children.size() != 2)
@@ -244,7 +242,7 @@ void replaceIdentifier(ASTPtr & ast, const String & name, const ASTPtr & replace
     /// parameter tuple, and must stop entirely when the nested lambda shadows the name.
     if (auto * lambda = ast->as<ASTFunction>(); lambda && lambda->name == "lambda")
     {
-        VectorWithMemoryTracking<String> parameters;
+        std::vector<String> parameters;
         ASTPtr body;
         if (tryGetLambda(ast, parameters, body))
         {
@@ -266,7 +264,7 @@ void replaceIdentifier(ASTPtr & ast, const String & name, const ASTPtr & replace
 ASTPtr makeThreeValuedMatch(ASTFunction & function, ASTs & arguments, UInt64 decisive_code, UInt64 decisive_result, UInt64 default_result)
 {
     requireArguments(function, arguments, 2, 2, "(array, function)");
-    VectorWithMemoryTracking<String> parameters;
+    std::vector<String> parameters;
     ASTPtr body;
     if (!tryGetLambda(arguments[1], parameters, body) || parameters.size() != 1)
         throwWrongArguments(function, "a one-argument lambda");
@@ -292,9 +290,9 @@ ASTPtr makeThreeValuedMatch(ASTFunction & function, ASTs & arguments, UInt64 dec
 /// Names that already resolve in ClickHouse with the same semantics (through
 /// case-insensitive aliases, e.g. `concat`, `coalesce`, `cardinality`, `abs`,
 /// `date_trunc`, `max_by`) are not listed.
-const UnorderedMapWithMemoryTracking<String, String> & getRenames()
+const std::unordered_map<String, String> & getRenames()
 {
-    static const UnorderedMapWithMemoryTracking<String, String> renames =
+    static const std::unordered_map<String, String> renames =
     {
         /// String functions. Trino character-position semantics are code-point-based,
         /// so the UTF8 variants are used where available in every ClickHouse build.
@@ -427,9 +425,9 @@ const UnorderedMapWithMemoryTracking<String, String> & getRenames()
     return renames;
 }
 
-const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
+const std::unordered_map<String, Rewriter> & getRewriters()
 {
-    static const UnorderedMapWithMemoryTracking<String, Rewriter> rewriters =
+    static const std::unordered_map<String, Rewriter> rewriters =
     {
         /// Higher-order functions: the lambda moves from the last to the first argument.
         {"transform", [](ASTPtr &, ASTFunction & function, ASTs & arguments)
@@ -465,7 +463,7 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
             /// Trino zips up to the length of the longer array and pads the shorter one with `NULL`,
             /// while ClickHouse higher-order functions require all arrays to have equal sizes, so the
             /// pairs are built with `arrayZipUnaligned` and the lambda is applied to the tuple elements.
-            VectorWithMemoryTracking<String> parameters;
+            std::vector<String> parameters;
             ASTPtr body;
             if (!tryGetLambda(arguments[2], parameters, body) || parameters.size() != 2)
                 throwWrongArguments(function, "a two-argument lambda");
@@ -513,7 +511,7 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
             requireArguments(function, arguments, 4, 4, "(array, initialState, inputFunction, outputFunction)");
             /// reduce(arr, s0, in, out) -> out applied to arrayFold(in, arr, s0);
             /// the output lambda is inlined by substituting its parameter.
-            VectorWithMemoryTracking<String> parameters;
+            std::vector<String> parameters;
             ASTPtr body;
             if (!tryGetLambda(arguments[3], parameters, body) || parameters.size() != 1)
                 throwWrongArguments(function, "a one-argument output lambda");
@@ -530,7 +528,7 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
         {"transform_keys", [](ASTPtr & node, ASTFunction & function, ASTs & arguments)
         {
             requireArguments(function, arguments, 2, 2, "(map, function)");
-            VectorWithMemoryTracking<String> parameters;
+            std::vector<String> parameters;
             ASTPtr body;
             if (!tryGetLambda(arguments[1], parameters, body) || parameters.size() != 2)
                 throwWrongArguments(function, "a two-argument lambda");
@@ -540,7 +538,7 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
         {"transform_values", [](ASTPtr & node, ASTFunction & function, ASTs & arguments)
         {
             requireArguments(function, arguments, 2, 2, "(map, function)");
-            VectorWithMemoryTracking<String> parameters;
+            std::vector<String> parameters;
             ASTPtr body;
             if (!tryGetLambda(arguments[1], parameters, body) || parameters.size() != 2)
                 throwWrongArguments(function, "a two-argument lambda");
