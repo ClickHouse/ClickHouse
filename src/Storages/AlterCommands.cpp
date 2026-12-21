@@ -1105,11 +1105,14 @@ void AlterCommand::apply(
             ++insert_it;
         }
 
-        checkPartialIndexConditionAsUser(index_decl, metadata.columns, context);
+        /// The indexed expression and the `WHERE` of a partial index may read persistent virtual
+        /// columns (`_block_number`, `_block_offset`), which are not in `metadata.columns`.
+        const ColumnsDescription columns_with_virtuals = metadata.getColumnsWithVirtuals();
+        checkPartialIndexConditionAsUser(index_decl, columns_with_virtuals, context);
         metadata.secondary_indices.emplace(
             insert_it,
             IndexDescription::getIndexFromAST(
-                index_decl, metadata.columns, /* is_implicitly_created */ false, metadata.escape_index_filenames, context,
+                index_decl, columns_with_virtuals, /* is_implicitly_created */ false, metadata.escape_index_filenames, context,
                 /* validate_expressions = */ !isSecondaryDDLReplay(context)));
     }
     else if (type == DROP_INDEX)

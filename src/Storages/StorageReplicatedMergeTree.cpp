@@ -1384,6 +1384,7 @@ void StorageReplicatedMergeTree::createReplicaAttempt(const StorageMetadataPtr &
             auto zk_metadata_parsed = ReplicatedMergeTreeTableMetadata::parseAndNormalize(
                 zk_metadata_str,
                 metadata_snapshot->getColumns(),
+                metadata_snapshot->virtuals,
                 metadata_snapshot->add_minmax_index_for_numeric_columns,
                 metadata_snapshot->add_minmax_index_for_string_columns,
                 getContext());
@@ -1917,7 +1918,7 @@ bool StorageReplicatedMergeTree::checkTableStructureAttempt(
     Coordination::Stat metadata_stat;
     String metadata_str = zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_prefix, "metadata"), &metadata_stat);
     auto metadata_from_zk = ReplicatedMergeTreeTableMetadata::parseAndNormalize(
-        metadata_str, metadata_snapshot->getColumns(),
+        metadata_str, metadata_snapshot->getColumns(), metadata_snapshot->virtuals,
         metadata_snapshot->add_minmax_index_for_numeric_columns,
         metadata_snapshot->add_minmax_index_for_string_columns,
         getContext());
@@ -7070,7 +7071,7 @@ bool StorageReplicatedMergeTree::executeMetadataAlter(const StorageReplicatedMer
 
     auto columns_from_entry = ColumnsDescription::parse(entry.columns_str);
     auto metadata_from_entry = ReplicatedMergeTreeTableMetadata::parseAndNormalize(
-        entry.metadata_str, columns_from_entry,
+        entry.metadata_str, columns_from_entry, current_metadata->virtuals,
         current_metadata->add_minmax_index_for_numeric_columns,
         current_metadata->add_minmax_index_for_string_columns,
         getContext());
@@ -12899,7 +12900,7 @@ void StorageReplicatedMergeTree::applyMetadataChangesToCreateQueryForBackup(cons
         }
 
         auto metadata_from_entry = ReplicatedMergeTreeTableMetadata::parseAndNormalize(
-            zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_path, "metadata")), columns_from_entry,
+            zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_path, "metadata")), columns_from_entry, current_metadata->virtuals,
             current_metadata->add_minmax_index_for_numeric_columns,
             current_metadata->add_minmax_index_for_string_columns,
             getContext());

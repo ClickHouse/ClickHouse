@@ -149,7 +149,7 @@ BlockIO createHypotheticalIndex(
 
     auto index_desc = IndexDescription::getIndexFromAST(
         expanded_index_decl,
-        metadata->getColumns(),
+        metadata->getColumnsWithVirtuals(),
         /* is_implicitly_created = */ false,
         /* escape_filenames = */ true,
         context,

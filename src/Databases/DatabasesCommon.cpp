@@ -143,11 +143,17 @@ void validateCreateQuery(const ASTCreateQuery & query, const VirtualColumnsDescr
     bool is_implicitly_created = false; /// Same
     if (columns.indices)
     {
+        /// Indices may read persistent virtual columns (`_block_number`, `_block_offset`), which the
+        /// CREATE AST does not declare, so validate them against the columns with the virtuals merged in.
+        ColumnsDescription columns_desc_with_virtuals = columns_desc;
+        for (const auto & virtual_column : virtuals.toColumnsDescription(VirtualsKind::All, VirtualsMaterializationPlace::All))
+            if (!columns_desc_with_virtuals.has(virtual_column.name))
+                columns_desc_with_virtuals.add(virtual_column);
         for (const auto & child : columns.indices->children)
             /// Validation of the whole resulting metadata, including for ordinary `ALTER`s, so the
             /// fresh-definition-only checks are not enforced here - the same reasoning as for defaults above.
             IndexDescription::getIndexFromAST(
-                child, columns_desc, is_implicitly_created, escape_index_filenames, stored_context, /* validate_expressions = */ false);
+                child, columns_desc_with_virtuals, is_implicitly_created, escape_index_filenames, stored_context, /* validate_expressions = */ false);
     }
     if (columns.constraints)
     {

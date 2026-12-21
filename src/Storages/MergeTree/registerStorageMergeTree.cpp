@@ -493,9 +493,14 @@ void checkStoredExpressions(const StorageFactory::Arguments & args, const Column
     KeyDescription::getKeyFromAST(expressions->sample_by, columns, virtuals, context);
     KeyDescription::getKeyFromAST(expressions->unique_key, columns, virtuals, context);
 
+    /// Indices may read persistent virtual columns, which the CREATE AST does not declare.
+    ColumnsDescription columns_with_virtuals = columns;
+    for (const auto & virtual_column : virtuals.toColumnsDescription(VirtualsKind::All, VirtualsMaterializationPlace::All))
+        if (!columns_with_virtuals.has(virtual_column.name))
+            columns_with_virtuals.add(virtual_column);
     for (const auto & index : expressions->indices)
         IndexDescription::getIndexFromAST(
-            index, columns, /* is_implicitly_created */ false, /* escape_filenames */ true, context, /* validate_expressions = */ false);
+            index, columns_with_virtuals, /* is_implicitly_created */ false, /* escape_filenames */ true, context, /* validate_expressions = */ false);
     for (const auto & projection : expressions->projections)
         ProjectionDescription::getProjectionFromAST(projection, columns, &partition_key, context);
     for (const auto & column_ttl : expressions->column_ttls)
@@ -1200,7 +1205,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
                 }
 
                 metadata.secondary_indices.push_back(IndexDescription::getIndexFromAST(
-                    index, columns, /* is_implicitly_created */ false, metadata.escape_index_filenames, context,
+                    index, metadata.getColumnsWithVirtuals(), /* is_implicitly_created */ false, metadata.escape_index_filenames, context,
                     /* validate_expressions = */ check_aliases));
             }
         }
