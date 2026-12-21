@@ -58,9 +58,9 @@ public:
     /// second time.
     void loadPart(const MergeTreePartInfo & part, const IDataPartStorage & storage);
 
-    /// Forget the index entry and the cached bitmaps of a part that is no longer in
+    /// Forget the index entries and the cached bitmaps of parts that are no longer in
     /// {Active, Outdated}.
-    void dropPart(const IMergeTreeDataPart & part, const DataPartsAnyLock & parts_lock);
+    void dropParts(const std::vector<DataPartPtr> & parts, const DataPartsAnyLock & parts_lock);
 
     /// Record that `holder` holds a staged bitmap for each of `targets`, so reads of those find it
     void registerStagedBitmaps(const MergeTreePartInfo & holder, const std::vector<MergeTreePartInfo> & targets);
@@ -199,6 +199,8 @@ private:
     void removeAllLinks(const MergeTreePartInfo & holder, const MergeTreePartInfo & target);
 
     std::vector<BitmapLink> getOutwardLinks(const MergeTreePartInfo & holder) const;
+
+    void dropPart(const IMergeTreeDataPart & part, const DataPartsAnyLock & parts_lock);
 
     /// Whether a committed part other than `holder` already carries version `csn` of `target`,
     /// which is what lets `holder` go without losing the kill.
