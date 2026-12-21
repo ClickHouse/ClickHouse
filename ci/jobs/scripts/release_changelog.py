@@ -52,15 +52,14 @@ RELEASE_TAG_PATTERNS = ("v*-lts", "v*-stable")
 PENDING_RELEASE_DAYS = 14
 
 CHANGELOGS_DIR = "docs/changelogs"
-# The files the generation touches besides the changelog.
-GENERATED_FILES = (
+# What the generation touches besides the changelog. The Dockerfiles by their
+# directories, as `utils/list-versions/update-docker-version.sh` finds them: a list of
+# their names here would have to follow every new or renamed image.
+GENERATED_PATHS = (
     "utils/list-versions/version_date.tsv",
     "SECURITY.md",
-    "docker/keeper/Dockerfile",
-    "docker/keeper/Dockerfile.scratch",
-    "docker/server/Dockerfile.alpine",
-    "docker/server/Dockerfile.scratch",
-    "docker/server/Dockerfile.ubuntu",
+    "docker/keeper",
+    "docker/server",
 )
 
 # The statuses GitHub requires on the head of a pull request to take it into the merge
@@ -228,10 +227,10 @@ def generate(release_tag: str, repo_path: str) -> None:
         f" --output=./{CHANGELOGS_DIR}/{tag}.md {tag}",
         "echo 'Generate Security'",
         "python3 ./utils/security-generator/generate_security.py > SECURITY.md",
-        # The exact files the generation touches, and nothing else of the tree.
+        # What the generation touches, and nothing else of the tree.
         "git add -- "
         + " ".join(
-            shlex.quote(f) for f in (changelog_path(release_tag),) + GENERATED_FILES
+            shlex.quote(f) for f in (changelog_path(release_tag),) + GENERATED_PATHS
         ),
         "git diff --cached",
     ]:
