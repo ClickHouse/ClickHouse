@@ -2222,7 +2222,7 @@ Since version 27.1, a table created `AS file(...)` is also stored as a table of 
 
 Since version 27.1, a table created `AS redis(...)`, `AS jdbc(...)`, `AS odbc(...)`, `AS elasticsearch(...)`, `AS arrowFlight(...)` or `AS bigquery(...)` is also stored as a table of the engine: `Redis`, `JDBC`, `ODBC`, `Elasticsearch`, `ArrowFlight` or `BigQuery`. For `redis`, the engine is `Redis(host:port[, db_index[, password[, pool_size]]]) PRIMARY KEY key`. For `jdbc` and `odbc`, it is `JDBC` or `ODBC(datasource, external_database, external_table)`. For `elasticsearch`, `arrowFlight` and `bigquery`, the engine (`Elasticsearch`, `ArrowFlight`, `BigQuery`) takes the same arguments, `elasticsearch` without `structure` and with its `SETTINGS` as the `SETTINGS` of the table.
 
-For these, a query with a column list, `jdbc` and `odbc` over a named collection, and a named collection with a key that is set to an expression is stored as written. Such a table reads with the columns stored when it was created. A `JDBC` or `ODBC` table does not ask the bridge for the structure again.
+For these, a query with a column list, `jdbc` and `odbc` over a named collection, and a named collection with a key that is set to an expression is stored as written. Such a table reads with the columns stored when it was created. A `JDBC` or `ODBC` table does not ask the bridge for the structure again. An argument `key = <expression>` of `elasticsearch` and `bigquery` is stored as the expression and evaluated again when the table is loaded.
 
 The server setting `create_table_as_table_function_with_engine = false` keeps the old behavior.
 
