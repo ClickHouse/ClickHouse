@@ -372,7 +372,7 @@ static bool isCheapForShortCircuitEvaluation(const ActionsDAG::Node * node, std:
 }
 
 /// Does the node contain functions that are stateful, have observable side effects (like `sleep`),
-/// or are not deterministic in the scope of the query (like `rand` or `rowNumberInBlock`)?
+/// or are not deterministic in the scope of the execution (like `rand` or `rowNumberInBlock`)?
 /// Such a node must not be executed on fewer rows than in the original order.
 static bool hasOrderSensitiveFunctions(const ActionsDAG::Node * node, std::unordered_map<const ActionsDAG::Node *, bool> & cache)
 {
@@ -383,7 +383,7 @@ static bool hasOrderSensitiveFunctions(const ActionsDAG::Node * node, std::unord
     if (node->type == ActionsDAG::ActionType::FUNCTION
         && (node->function_base->isStateful()
             || node->function_base->hasObservableSideEffects()
-            || !node->function_base->isDeterministicInScopeOfQuery()))
+            || !node->function_base->isDeterministicInScopeOfExecution()))
         res = true;
     else
         res = std::ranges::any_of(node->children, [&](const auto * child) { return hasOrderSensitiveFunctions(child, cache); });
@@ -428,7 +428,7 @@ static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> processShortCirc
             /// executed on a subset of the rows it was executed on before.
             /// In the `force_enable` mode all arguments are lazy, so there is no cheap argument that is executed anyway.
             /// The heavy argument must not contain stateful functions, functions with observable side effects (like `sleep`)
-            /// or functions that are not deterministic in the scope of the query (like `rand`),
+            /// or functions that are not deterministic in the scope of the execution (like `rand`),
             /// because executing them on fewer rows changes what an observer sees.
             /// For the same reason, the cheap argument is not moved in front of the arguments between the first one
             /// and itself that contain such functions: they would be executed on fewer rows as well.
@@ -490,7 +490,7 @@ static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> processShortCirc
 /// Can the node be executed on more rows than it is executed on now, with no difference but the time?
 /// The nodes that are not executed lazily are executed on all rows already. For a lazily executed node,
 /// all functions that are executed lazily must be unable to throw, be stateless, have no observable side effects
-/// and be deterministic in the scope of the query.
+/// and be deterministic in the scope of the execution.
 static bool canBeExecutedOnMoreRows(
     const ActionsDAG::Node * node,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes,
@@ -515,7 +515,7 @@ static bool canBeExecutedOnMoreRows(
             else
                 res = !node->function_base->isStateful()
                     && !node->function_base->hasObservableSideEffects()
-                    && node->function_base->isDeterministicInScopeOfQuery()
+                    && node->function_base->isDeterministicInScopeOfExecution()
                     && !node->function_base->canThrow(getDataTypesWithConstInfoFromNodes(node->children))
                     && std::ranges::all_of(node->children, [&](const auto * child) { return canBeExecutedOnMoreRows(child, lazy_executed_nodes, cache); });
             break;

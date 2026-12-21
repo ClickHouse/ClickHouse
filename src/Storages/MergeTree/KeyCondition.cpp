@@ -4784,6 +4784,8 @@ public:
 
     bool isDeterministicInScopeOfQuery() const override { return func->isDeterministicInScopeOfQuery(); }
 
+    bool isDeterministicInScopeOfExecution() const override { return func->isDeterministicInScopeOfExecution(); }
+
     bool hasInformationAboutMonotonicity() const override { return func->hasInformationAboutMonotonicity(); }
 
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override { return func->isSuitableForShortCircuitArgumentsExecution(arguments); }

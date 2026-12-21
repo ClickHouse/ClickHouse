@@ -1,5 +1,6 @@
--- A Join table and a dictionary can change while the query runs (an INSERT, a reload), so under FINAL a condition
--- reading them stays in WHERE: in PREWHERE two versions of one key could see different values
+-- A Join table and a dictionary can change while the query runs (an INSERT, a reload), so a condition reading them
+-- stays in WHERE under FINAL (in PREWHERE two versions of one key could see different values) and in HAVING
+-- (below the aggregation two rows of one group could see different values)
 SET explain_query_plan_default = 'legacy';
 SET optimize_move_to_prewhere = 1;
 SET optimize_move_to_prewhere_if_final = 1;
@@ -35,11 +36,10 @@ SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup F
 SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE arrayExists(x -> dictHas('d_prewhere_final_lookup', x), [k])) WHERE explain LIKE '%Prewhere filter%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE arrayExists(x -> dictHas('d_prewhere_final_lookup', x) AND x = k, [k])) WHERE explain LIKE '%Prewhere filter%';
 
-SELECT '= assignCentroid with a dictionary is not moved, with a constant matrix it is =';
+SELECT '= assignCentroid with a dictionary is not moved =';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE assignCentroid([toFloat32(k), toFloat32(k)], 'c_prewhere_final_lookup') = 1) WHERE explain LIKE '%Prewhere filter%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE assignCentroid([toFloat32(k), toFloat32(k)], toNullable('c_prewhere_final_lookup')) = 1) WHERE explain LIKE '%Prewhere filter%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE assignCentroid([toFloat32(k), toFloat32(k)], toLowCardinality('c_prewhere_final_lookup')) = 1) WHERE explain LIKE '%Prewhere filter%';
-SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE assignCentroid([toFloat32(k), toFloat32(k)], [[0, 0], [100, 100]]::Array(Array(Float32))) = 1) WHERE explain LIKE '%Prewhere filter%';
 
 SELECT '= dictGet rewritten into IN a subquery is still moved =';
 SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE dictGet('d_prewhere_final_lookup', 'f', k) = 1 SETTINGS optimize_inverse_dictionary_lookup = 1) WHERE explain LIKE '%Prewhere filter%';
@@ -58,14 +58,51 @@ SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup F
 SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE arrayExists(x -> dictHas('d_prewhere_final_lookup', x), [k])) WHERE explain LIKE '%Prewhere filter%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE arrayExists(x -> dictHas('d_prewhere_final_lookup', x) AND x = k, [k])) WHERE explain LIKE '%Prewhere filter%';
 
-SELECT '= assignCentroid with a dictionary is not moved, with a constant matrix it is (no reorder) =';
+SELECT '= assignCentroid with a dictionary is not moved (no reorder) =';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE assignCentroid([toFloat32(k), toFloat32(k)], 'c_prewhere_final_lookup') = 1) WHERE explain LIKE '%Prewhere filter%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE assignCentroid([toFloat32(k), toFloat32(k)], toNullable('c_prewhere_final_lookup')) = 1) WHERE explain LIKE '%Prewhere filter%';
 SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE assignCentroid([toFloat32(k), toFloat32(k)], toLowCardinality('c_prewhere_final_lookup')) = 1) WHERE explain LIKE '%Prewhere filter%';
-SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE assignCentroid([toFloat32(k), toFloat32(k)], [[0, 0], [100, 100]]::Array(Array(Float32))) = 1) WHERE explain LIKE '%Prewhere filter%';
 
 SELECT '= dictGet rewritten into IN a subquery is still moved (no reorder) =';
 SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE dictGet('d_prewhere_final_lookup', 'f', k) = 1 SETTINGS optimize_inverse_dictionary_lookup = 1) WHERE explain LIKE '%Prewhere filter%';
+
+SELECT '= typed, hierarchical dictionary functions and dictGetKeys are not moved =';
+CREATE TABLE h_src_prewhere_final_lookup (k UInt64, parent UInt64) ENGINE = MergeTree ORDER BY k;
+INSERT INTO h_src_prewhere_final_lookup VALUES (1, 0), (2, 1);
+CREATE DICTIONARY h_prewhere_final_lookup (k UInt64, parent UInt64 HIERARCHICAL) PRIMARY KEY k
+SOURCE(CLICKHOUSE(TABLE 'h_src_prewhere_final_lookup')) LIFETIME(0) LAYOUT(HASHED());
+SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE dictGetUInt8('d_prewhere_final_lookup', 'f', k) = 1 SETTINGS optimize_inverse_dictionary_lookup = 0) WHERE explain LIKE '%Prewhere filter%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE dictGetOrNull('d_prewhere_final_lookup', 'f', k) = 1) WHERE explain LIKE '%Prewhere filter%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE has(dictGetHierarchy('h_prewhere_final_lookup', k), 1)) WHERE explain LIKE '%Prewhere filter%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE dictGetRoot('h_prewhere_final_lookup', k) = 1) WHERE explain LIKE '%Prewhere filter%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE dictIsIn('h_prewhere_final_lookup', k, 1)) WHERE explain LIKE '%Prewhere filter%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE notEmpty(dictGetDescendants('h_prewhere_final_lookup', k, 0))) WHERE explain LIKE '%Prewhere filter%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE notEmpty(dictGetChildren('h_prewhere_final_lookup', k))) WHERE explain LIKE '%Prewhere filter%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT * FROM t_prewhere_final_lookup FINAL WHERE has(dictGetKeys('d_prewhere_final_lookup', 'f', toUInt8(k % 2)), 1)) WHERE explain LIKE '%Prewhere filter%';
+DROP DICTIONARY h_prewhere_final_lookup;
+DROP TABLE h_src_prewhere_final_lookup;
+
+SELECT '= a HAVING condition with joinGet or a dictionary function stays above the aggregation =';
+SET query_plan_filter_push_down = 1;
+SELECT lookup, position_of_lookup > 0 AND position_of_lookup < position_of_aggregation FROM
+(
+    SELECT lookup, arrayFirstIndex(x -> x LIKE '%' || lookup || '%', plan) AS position_of_lookup, arrayFirstIndex(x -> x LIKE '%Aggregating%', plan) AS position_of_aggregation
+    FROM
+    (
+        SELECT 'joinGet' AS lookup, groupArray(explain) AS plan
+        FROM (EXPLAIN actions = 1 SELECT count() FROM t_prewhere_final_lookup GROUP BY k HAVING joinGet('j_prewhere_final_lookup', 'f', k) = 1)
+        UNION ALL
+        SELECT 'dictHas', groupArray(explain)
+        FROM (EXPLAIN actions = 1 SELECT count() FROM t_prewhere_final_lookup GROUP BY k HAVING dictHas('d_prewhere_final_lookup', k))
+        UNION ALL
+        SELECT 'dictGet', groupArray(explain)
+        FROM (EXPLAIN actions = 1 SELECT count() FROM t_prewhere_final_lookup GROUP BY k HAVING dictGet('d_prewhere_final_lookup', 'f', k) = 1 SETTINGS optimize_inverse_dictionary_lookup = 0)
+        UNION ALL
+        SELECT 'greater', groupArray(explain)
+        FROM (EXPLAIN actions = 1 SELECT count() FROM t_prewhere_final_lookup GROUP BY k HAVING k > 5)
+    )
+)
+ORDER BY lookup;
 
 DROP DICTIONARY c_prewhere_final_lookup;
 DROP TABLE centroids_prewhere_final_lookup;

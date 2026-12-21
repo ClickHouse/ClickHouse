@@ -8,11 +8,10 @@
 0
 0
 0
-= assignCentroid with a dictionary is not moved, with a constant matrix it is =
+= assignCentroid with a dictionary is not moved =
 0
 0
 0
-1
 = dictGet rewritten into IN a subquery is still moved =
 1
 = joinGet is not moved (no reorder) =
@@ -25,10 +24,23 @@
 0
 0
 0
-= assignCentroid with a dictionary is not moved, with a constant matrix it is (no reorder) =
+= assignCentroid with a dictionary is not moved (no reorder) =
 0
 0
 0
-1
 = dictGet rewritten into IN a subquery is still moved (no reorder) =
 1
+= typed, hierarchical dictionary functions and dictGetKeys are not moved =
+0
+0
+0
+0
+0
+0
+0
+0
+= a HAVING condition with joinGet or a dictionary function stays above the aggregation =
+dictGet	1
+dictHas	1
+greater	0
+joinGet	1

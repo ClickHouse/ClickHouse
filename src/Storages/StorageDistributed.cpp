@@ -504,17 +504,17 @@ bool expressionActionsContainSet(const ExpressionActionsPtr & actions, Predicate
 }
 
 /// Weaker than `isExpressionActionsDeterministic`: it also accepts a function whose result can change
-/// between queries as long as it is fixed within one, `dictGet` being the motivating case. Such a sharding
-/// key still describes where a row belongs — `allow_nondeterministic_optimize_skip_unused_shards` exists
-/// precisely so that reads can prune by it — whereas `rand()`, which is not deterministic even within a
-/// query, describes nothing.
-bool isExpressionActionsDeterministicInScopeOfQuery(const ExpressionActionsPtr & actions)
+/// between executions as long as it is fixed within one, `dictGet` being the motivating case. Such a sharding
+/// key still describes where a row belongs (`allow_nondeterministic_optimize_skip_unused_shards` exists
+/// precisely so that reads can prune by it), whereas `rand()`, which is not deterministic even within one
+/// execution, describes nothing.
+bool isExpressionActionsDeterministicInScopeOfExecution(const ExpressionActionsPtr & actions)
 {
     for (const auto & action : actions->getActions())
     {
         if (action.node->type != ActionsDAG::ActionType::FUNCTION)
             continue;
-        if (!action.node->function_base->isDeterministicInScopeOfQuery())
+        if (!action.node->function_base->isDeterministicInScopeOfExecution())
             return false;
     }
     return true;
@@ -687,7 +687,7 @@ StorageDistributed::StorageDistributed(
         /// A `Set` table can change after rows are placed by it, as a `Join` table read by `joinGet` can.
         sharding_key_is_deterministic = isExpressionActionsDeterministic(sharding_key_expr)
             && !expressionActionsContainSet(sharding_key_expr, [](const FutureSet & future_set) { return future_set.isMutableDuringQuery(); });
-        sharding_key_is_deterministic_in_scope_of_query = isExpressionActionsDeterministicInScopeOfQuery(sharding_key_expr);
+        sharding_key_is_deterministic_in_scope_of_execution = isExpressionActionsDeterministicInScopeOfExecution(sharding_key_expr);
     }
 
     if (!relative_data_path.empty())
@@ -1622,7 +1622,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
     /// satisfy the destination's sharding key - and with `parallel_distributed_insert_select = 2` the
     /// forwarded INSERT writes straight into the shard's local table, bypassing the key entirely.
     if (settings[Setting::parallel_distributed_insert_select] == PARALLEL_DISTRIBUTED_INSERT_SELECT_ALL
-        && hasShardingKeyForReads() && sharding_key_is_deterministic_in_scope_of_query)
+        && hasShardingKeyForReads() && sharding_key_is_deterministic_in_scope_of_execution)
     {
         LOG_INFO(
             log,

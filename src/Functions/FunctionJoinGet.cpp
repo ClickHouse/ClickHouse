@@ -91,6 +91,9 @@ public:
     /// whoever asks the built function - a predicate on its way to a shard, an index analysis - asks
     /// this one, and `IFunctionBase` answers `true` by default. `dictGet` overrides it here as well.
     bool isDeterministic() const override { return false; }
+    /// An `INSERT` into the `Join` table during the query can change the result for the same key.
+    bool isDeterministicInScopeOfQuery() const override { return false; }
+    bool isDeterministicInScopeOfExecution() const override { return true; }
 
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
@@ -121,6 +124,8 @@ public:
     }
 
     bool isDeterministic() const override { return false; }
+    bool isDeterministicInScopeOfQuery() const override { return false; }
+    bool isDeterministicInScopeOfExecution() const override { return true; }
     String getName() const override { return function_name; }
 
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &) const override;

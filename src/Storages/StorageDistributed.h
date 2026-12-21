@@ -285,9 +285,9 @@ private:
     bool has_sharding_key;
     ASTPtr sharding_key;
     bool sharding_key_is_deterministic = false;
-    /// Fixed within a query but possibly not across queries (`dictGet`); see the INSERT SELECT guard
+    /// Fixed within one execution but possibly not across executions (`dictGet`); see the INSERT SELECT guard
     /// in `distributedWriteFromClusterStorage`.
-    bool sharding_key_is_deterministic_in_scope_of_query = false;
+    bool sharding_key_is_deterministic_in_scope_of_execution = false;
     ExpressionActionsPtr sharding_key_expr;
     bool sharding_key_has_unbuilt_set = false;
     String sharding_key_column_name;
