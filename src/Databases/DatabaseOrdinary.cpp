@@ -640,6 +640,11 @@ static bool isEagerEngine(const String & engine_name)
     return eager_engines.contains(engine_name);
 }
 
+bool DatabaseOrdinary::loadsTablesLazily() const
+{
+    return database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables];
+}
+
 bool DatabaseOrdinary::shouldLazyLoad(const ASTCreateQuery & query, const QualifiedTableName & name, LoadingStrictnessLevel mode) const
 {
     if (!database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables])
