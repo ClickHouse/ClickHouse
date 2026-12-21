@@ -110,7 +110,7 @@ In this setup, you manage IAM in your project directly:
 ClickHouse Cloud keeps `clickhouseWorkloadIdentityBinderRole` on the per-infrastructure service accounts that use Workload Identity. An IAM Condition limits this role to `roles/iam.workloadIdentityUser` grants so ClickHouse Cloud can connect its workloads.
 
 <Note>
-GCP IAM limits which roles ClickHouse Cloud receives, but many grants still apply to the entire project. The project remains the trust boundary. Use a dedicated GCP project for ClickHouse BYOC, especially for sensitive workloads. If you need further hardening, contact ClickHouse Support.
+GCP IAM limits which roles ClickHouse Cloud receives, but many grants still apply to the entire project. The project remains the trust boundary. Use a dedicated GCP project for ClickHouse BYOC, especially for sensitive workloads. If you need further hardening, [contact ClickHouse Support](/products/cloud/features/support).
 </Note>
 
 <Steps>
