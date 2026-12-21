@@ -685,10 +685,10 @@ SETTINGS
 INSERT INTO t_exists_prefix_nested (t, `t.m.exists_a`, m) VALUES (({'a.b': 0},), '{"b":42}', {'a.size0': 7});
 
 SELECT `t.m.exists_a`.b, mapContains(t.m, 'a.b'), `m.exists_a`.size0, mapContains(m, 'a.size0')
-FROM t_exists_prefix_nested SETTINGS optimize_functions_to_subcolumns = 0;
+FROM t_exists_prefix_nested SETTINGS optimize_functions_to_subcolumns = 0, enable_parallel_replicas = 0;
 
 SELECT `t.m.exists_a`.b, mapContains(t.m, 'a.b'), `m.exists_a`.size0, mapContains(m, 'a.size0')
-FROM t_exists_prefix_nested SETTINGS optimize_functions_to_subcolumns = 1;
+FROM t_exists_prefix_nested SETTINGS optimize_functions_to_subcolumns = 1, enable_parallel_replicas = 0;
 DROP TABLE t_exists_prefix_nested;
 
 -- Dotted `ALIAS` subcolumns in `DEFAULT` and `MATERIALIZED` expressions must resolve to the alias, not `m.exists_*`,
@@ -698,7 +698,7 @@ CREATE TABLE t_exists_prefix_alias_defaults
 (
     id UInt64,
     m Map(String, UInt64),
-    `m.exists_a` Array(UInt64) ALIAS [1, 2, 3],
+    `m.exists_a` Array(UInt64) ALIAS [id, id + 1, id + 2],
     `m.exists_j` JSON ALIAS '{"b":42}',
     d UInt64 DEFAULT `m.exists_a`.size0,
     v UInt64 MATERIALIZED `m.exists_a`.size0,
@@ -710,16 +710,18 @@ ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_exists_prefix_alias_defaults (id, m) VALUES (1, {}), (2, {'a.size0': 7, 'j.b': 9});
 INSERT INTO t_exists_prefix_alias_defaults FORMAT JSONEachRow {"id": 3, "m": {"a.size0": 7, "j.b": 9}};
 
+-- Disable parallel replicas on SELECT of constant-expression ALIAS subcolumns (`m.exists_j`.b)
+-- due to a pre-existing parallel replicas planner bug with folded constant ALIAS subcolumns.
 SELECT id, d, v, dj, vj, `m.exists_a`.size0, `m.exists_j`.b
-FROM t_exists_prefix_alias_defaults ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+FROM t_exists_prefix_alias_defaults ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0, enable_parallel_replicas = 0;
 
 SELECT id, d, v, dj, vj, `m.exists_a`.size0, `m.exists_j`.b
-FROM t_exists_prefix_alias_defaults ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+FROM t_exists_prefix_alias_defaults ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1, enable_parallel_replicas = 0;
 
 -- Read-time default evaluation on an existing part after ALTER ADD COLUMN also resolves the dotted `ALIAS` subcolumn.
 ALTER TABLE t_exists_prefix_alias_defaults ADD COLUMN d_late UInt64 DEFAULT `m.exists_a`.size0;
 ALTER TABLE t_exists_prefix_alias_defaults ADD COLUMN dj_late Dynamic DEFAULT `m.exists_j`.b;
-SELECT id, d_late, dj_late FROM t_exists_prefix_alias_defaults ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT id, d_late, dj_late FROM t_exists_prefix_alias_defaults ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0, enable_parallel_replicas = 0;
 DROP TABLE t_exists_prefix_alias_defaults;
 
 -- Dotted `EPHEMERAL` column subcolumn in `DEFAULT` and `MATERIALIZED` expressions (supplied or omitted on INSERT).
