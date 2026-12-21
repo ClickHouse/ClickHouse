@@ -436,11 +436,11 @@ WORKFLOWS = [
     workflow,
 ]
 
-# TEMPORARY (revert before merge): run only the release (CFI) builds, their performance comparison, and the
-# stateless, integration and stress tests on them (to find CFI violations).
+# TEMPORARY (revert before merge): run only the release (CFI) builds, their performance comparison, the
+# stateless, integration and stress tests on them (to find CFI violations), and the build profile diff.
 _RELEASE_BUILDS = [j for j in workflow.jobs if j.name in {b.name for b in JobConfigs.release_build_jobs}]
 _RELEASE_ARTIFACTS = {a for b in _RELEASE_BUILDS for a in b.provides} | {b.name for b in _RELEASE_BUILDS}
-_RELEASE_TEST_PREFIXES = ("Performance Comparison", "Stateless tests", "Integration tests", "Stress test")
+_RELEASE_TEST_PREFIXES = ("Performance Comparison", "Stateless tests", "Integration tests", "Stress test", JobNames.BUILD_PROFILE_DIFF)
 workflow.jobs = [
     j.set_run_after([], reset=True)
     for j in workflow.jobs
