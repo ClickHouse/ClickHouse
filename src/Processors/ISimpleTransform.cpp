@@ -1,7 +1,5 @@
 #include <Processors/ISimpleTransform.h>
 
-#include <Processors/Streaming/Markers.h>
-
 
 namespace DB
 {
@@ -27,7 +25,11 @@ ISimpleTransform::Status ISimpleTransform::prepare()
     /// Check can output.
 
     if (output.isFinished())
-        return prepareOnOutputFinished();
+    {
+        input.close();
+        onFinish();
+        return Status::Finished;
+    }
 
     if (!output.canPush())
     {
@@ -81,13 +83,6 @@ ISimpleTransform::Status ISimpleTransform::prepare()
     return Status::Ready;
 }
 
-ISimpleTransform::Status ISimpleTransform::prepareOnOutputFinished()
-{
-    input.close();
-    onFinish();
-    return Status::Finished;
-}
-
 void ISimpleTransform::work()
 {
     if (input_data.exception)
@@ -100,20 +95,9 @@ void ISimpleTransform::work()
         return;
     }
 
-    if (isMarker(input_data.chunk))
-    {
-        input_data.chunk.setColumns(getOutputPort().getHeader().cloneEmptyColumns(), 0);
-        output_data = std::move(input_data);
-        has_input = false;
-        has_output = true;
-        return;
-    }
-
     try
     {
         transform(input_data.chunk, output_data.chunk);
-        if (remove_special_representations)
-            removeSpecialColumnRepresentationsKeepingBytes(output_data.chunk);
     }
     catch (DB::Exception &)
     {

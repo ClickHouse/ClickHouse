@@ -2,9 +2,11 @@
 
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
-#include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
+#include <IO/Operators.h>
 #include <IO/ReadWriteBufferFromHTTP.h>
+#include <IO/WriteBufferFromString.h>
 #include <Interpreters/Context.h>
+#include <Common/logger_useful.h>
 
 
 namespace DB
@@ -13,70 +15,44 @@ namespace Setting
 {
     extern const SettingsSeconds http_connection_timeout;
     extern const SettingsSeconds http_receive_timeout;
-    extern const SettingsBool enable_url_encoding;
-    extern const SettingsUInt64 max_http_get_redirects;
 }
 
 namespace ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_SEEK_THROUGH_FILE;
+    extern const int SEEK_POSITION_OUT_OF_BOUND;
+    extern const int LOGICAL_ERROR;
 }
+
 
 ReadBufferFromWebServer::ReadBufferFromWebServer(
     const String & url_,
     ContextPtr context_,
-    std::optional<size_t> file_size_,
+    size_t file_size_,
     const ReadSettings & settings_,
     bool use_external_buffer_,
-    size_t read_until_position_,
-    HTTPHeaderEntries headers_,
-    String expected_etag_,
-    bool follow_redirects_)
-    : ReadBufferFromWebServer(
-        std::vector<String>{url_},
-        context_,
-        file_size_,
-        settings_,
-        use_external_buffer_,
-        read_until_position_,
-        std::move(headers_),
-        std::move(expected_etag_),
-        follow_redirects_)
+    size_t read_until_position_)
+    : ReadBufferFromFileBase(settings_.remote_fs_buffer_size, nullptr, 0, file_size_)
+    , log(getLogger("ReadBufferFromWebServer"))
+    , context(context_)
+    , url(url_)
+    , buf_size(settings_.remote_fs_buffer_size)
+    , read_settings(settings_)
+    , use_external_buffer(use_external_buffer_)
+    , read_until_position(read_until_position_)
 {
 }
 
-ReadBufferFromWebServer::ReadBufferFromWebServer(
-    std::vector<String> urls_,
-    ContextPtr context_,
-    std::optional<size_t> file_size_,
-    const ReadSettings & settings_,
-    bool use_external_buffer_,
-    size_t read_until_position_,
-    HTTPHeaderEntries headers_,
-    String expected_etag_,
-    bool follow_redirects_)
-    : ReadBufferFromHTTPFileBase(
-        file_size_ == StoredObject::UnknownSize ? std::nullopt : file_size_,
-        settings_, use_external_buffer_, read_until_position_ ? std::optional(read_until_position_) : std::nullopt)
-    , context(std::move(context_))
-    , urls(std::move(urls_))
-    , current_url(urls.empty() ? "" : urls.front())
-    , headers(std::move(headers_))
-    , expected_etag(std::move(expected_etag_))
-    , follow_redirects(follow_redirects_)
-{
-    if (urls.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "At least one URL option is required");
-}
 
-ReadBufferFromWebServer::~ReadBufferFromWebServer()
+std::unique_ptr<SeekableReadBuffer> ReadBufferFromWebServer::initialize()
 {
-    /// The HTTP buffer holds a reference to `credentials`.
-    impl.reset();
-}
+    Poco::URI uri(url);
+    if (read_until_position)
+    {
+        if (read_until_position < offset)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Attempt to read beyond right offset ({} > {})", offset.load(), read_until_position - 1);
+    }
 
-bool ReadBufferFromWebServer::openAndReadFirstBlock()
-{
     const auto & settings = context->getSettingsRef();
     const auto & server_settings = context->getServerSettings();
 
@@ -84,51 +60,116 @@ bool ReadBufferFromWebServer::openAndReadFirstBlock()
     connection_timeouts.withConnectionTimeout(std::max<Poco::Timespan>(settings[Setting::http_connection_timeout], Poco::Timespan(20, 0)));
     connection_timeouts.withReceiveTimeout(std::max<Poco::Timespan>(settings[Setting::http_receive_timeout], Poco::Timespan(20, 0)));
 
-    const bool enable_url_encoding = settings[Setting::enable_url_encoding];
-    const UInt64 max_redirects = follow_redirects ? settings[Setting::max_http_get_redirects] : 0;
+    auto res = BuilderRWBufferFromHTTP(uri)
+                   .withConnectionGroup(HTTPConnectionGroupType::DISK)
+                   .withSettings(read_settings)
+                   .withTimeouts(connection_timeouts)
+                   .withBufSize(buf_size)
+                   .withHostFilter(&context->getRemoteHostFilter())
+                   .withExternalBuf(use_external_buffer)
+                   .create(credentials);
 
-    for (size_t i = 0; i < urls.size(); ++i)
+    if (read_until_position)
+        res->setReadUntilPosition(read_until_position);
+    if (offset)
+        res->seek(offset, SEEK_SET);
+
+    return res;
+}
+
+
+void ReadBufferFromWebServer::setReadUntilPosition(size_t position)
+{
+    read_until_position = position;
+    impl.reset();
+}
+
+
+bool ReadBufferFromWebServer::nextImpl()
+{
+    if (read_until_position)
     {
-        const auto & url = urls[i];
-        Poco::URI uri(url, enable_url_encoding);
-        setCredentialsFromURL(credentials, uri, context->getHTTPHeaderFilter());
-        current_url = url;
-        try
+        if (read_until_position == offset)
+            return false;
+
+        if (read_until_position < offset)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Attempt to read beyond right offset ({} > {})", offset.load(), read_until_position - 1);
+    }
+
+    if (!impl)
+    {
+        impl = initialize();
+
+        if (!use_external_buffer)
         {
-            return startReading(BuilderRWBufferFromHTTP(uri)
-                .withConnectionGroup(HTTPConnectionGroupType::DISK)
-                .withSettings(read_settings)
-                .withTimeouts(connection_timeouts)
-                .withBufSize(read_settings.remote_fs_settings.buffer_size)
-                .withRedirects(max_redirects)
-                .withEnableUrlEncoding(enable_url_encoding)
-                .withHostFilter(&context->getRemoteHostFilter())
-                .withHeaders(headers)
-                .withExpectedETag(expected_etag)
-                .withExternalBuf(use_external_buffer)
-                .withDelayInit(true)
-                .create(credentials));
-        }
-        catch (...)
-        {
-            if (i + 1 == urls.size())
-                throw;
+            BufferBase::set(impl->buffer().begin(), impl->buffer().size(), impl->offset());
         }
     }
 
-    UNREACHABLE();
+    if (use_external_buffer)
+    {
+        impl->set(internal_buffer.begin(), internal_buffer.size());
+    }
+    else
+    {
+        impl->position() = position();
+    }
+
+    chassert(available() == 0);
+
+    chassert(pos >= working_buffer.begin());
+    chassert(pos <= working_buffer.end());
+
+    chassert(working_buffer.begin() != nullptr);
+    chassert(impl->buffer().begin() != nullptr);
+
+    chassert(impl->available() == 0);
+
+    auto result = impl->next();
+
+    working_buffer = impl->buffer();
+    pos = impl->position();
+
+    if (result)
+        offset += working_buffer.size();
+
+    return result;
 }
 
-Map ReadBufferFromWebServer::getResponseHeaders() const
+
+off_t ReadBufferFromWebServer::seek(off_t offset_, int whence)
 {
-    return impl ? impl->getResponseHeaders() : Map{};
+    if (whence != SEEK_SET)
+        throw Exception(ErrorCodes::CANNOT_SEEK_THROUGH_FILE, "Only SEEK_SET mode is allowed");
+
+    if (offset_ < 0)
+        throw Exception(ErrorCodes::SEEK_POSITION_OUT_OF_BOUND, "Seek position is out of bounds. Offset: {}", offset_);
+
+    if (impl)
+    {
+        if (use_external_buffer)
+        {
+            impl->set(internal_buffer.begin(), internal_buffer.size());
+        }
+
+        impl->seek(offset_, SEEK_SET);
+
+        working_buffer = impl->buffer();
+        pos = impl->position();
+        offset = offset_ + available();
+    }
+    else
+    {
+        offset = offset_;
+    }
+
+    return offset;
 }
 
-std::optional<Field> ReadBufferFromWebServer::getMetadata(const String & name) const
+
+off_t ReadBufferFromWebServer::getPosition()
 {
-    if (name != "headers" || !impl)
-        return {};
-    return Field(impl->getResponseHeaders());
+    return offset - available();
 }
 
 }

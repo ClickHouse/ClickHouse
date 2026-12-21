@@ -12,7 +12,6 @@
 #    pragma clang diagnostic pop
 
 #    include <cmath>
-#    include <limits>
 #    include <Columns/ColumnArray.h>
 #    include <Columns/ColumnsNumber.h>
 #    include <DataTypes/DataTypeArray.h>
@@ -20,7 +19,7 @@
 #    include <Functions/FunctionFactory.h>
 #    include <Functions/FunctionHelpers.h>
 #    include <Functions/IFunction.h>
-#    include <Common/VectorWithMemoryTracking.h>
+
 
 namespace DB
 {
@@ -32,50 +31,53 @@ extern const int ILLEGAL_COLUMN;
 /*Detect Period in time series data using FFT.
  * FFT - Fast Fourier transform (https://en.wikipedia.org/wiki/Fast_Fourier_transform)
  * 1. Convert time series data to frequency domain using FFT.
- * 2. Remove the 0th (the DC component)
+ * 2. Remove the 0th(the Dc component) and n/2th the Nyquist frequency
  * 3. Find the peak value (highest) for dominant frequency component.
  * 4. Inverse of the dominant frequency component is the period.
 */
 
-class FunctionSeriesPeriodDetectFFT final : public IFunction
+class FunctionSeriesPeriodDetectFFT : public IFunction
 {
 public:
     static constexpr auto name = "seriesPeriodDetectFFT";
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionSeriesPeriodDetectFFT>(); }
 
-    [[nodiscard]] std::string getName() const override { return name; }
+    std::string getName() const override { return name; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    size_t getNumberOfArguments() const override { return 1; }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        return "(Array) -> Float64";
+        FunctionArgumentDescriptors args{{"time_series", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isArray), nullptr, "Array"}};
+        validateFunctionArguments(*this, arguments, args);
+
+        return std::make_shared<DataTypeFloat64>();
     }
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeFloat64>();
+        return std::make_shared<DataTypeFloat64>();
     }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         ColumnPtr array_ptr = arguments[0].column;
         const ColumnArray & array = checkAndGetColumn<ColumnArray>(*array_ptr);
 
         const IColumn & src_data = array.getData();
-        ColumnArray::OffsetsView offsets = array.getOffsets();
+        const ColumnArray::Offsets & offsets = array.getOffsets();
 
         auto res = ColumnFloat64::create(input_rows_count);
         auto & res_data = res->getData();
 
         ColumnArray::Offset prev_src_offset = 0;
 
-        Float64 period = 0;
+        Float64 period;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
             ColumnArray::Offset curr_offset = offsets[i];
@@ -110,21 +112,18 @@ public:
         if (!src_data_concrete)
             return false;
 
-        PaddedSpan<const T> src_vec = src_data_concrete->getData();
+        const PaddedPODArray<T> & src_vec = src_data_concrete->getData();
 
         chassert(start <= end);
         size_t len = end - start;
         if (len < 4)
         {
-            period = std::numeric_limits<Float64>::quiet_NaN(); // At least four data points are required to detect period
+            period = NAN; // At least four data points are required to detect period
             return true;
         }
 
-        VectorWithMemoryTracking<Float64> src;
-        src.reserve(len);
-        for (size_t i = start; i < end; ++i)
-            src.push_back(static_cast<Float64>(src_vec[i]));
-        VectorWithMemoryTracking<std::complex<double>> out((len / 2) + 1);
+        std::vector<Float64> src((src_vec.begin() + start), (src_vec.begin() + end));
+        std::vector<std::complex<double>> out((len / 2) + 1);
 
         pocketfft::shape_t shape{len};
 
@@ -138,11 +137,11 @@ public:
 
         pocketfft::r2c(shape, stride_src, stride_out, axes, pocketfft::FORWARD, src.data(), out.data(), static_cast<double>(1));
 
-        size_t spec_end = len / 2 + 1;
+        size_t spec_len = (len - 1) / 2; //removing the nyquist element when len is even
 
         double max_mag = 0;
         size_t idx = 1;
-        for (size_t i = 1; i < spec_end; ++i)
+        for (size_t i = 1; i < spec_len; ++i)
         {
             double magnitude = sqrt(out[i].real() * out[i].real() + out[i].imag() * out[i].imag());
             if (magnitude > max_mag)
@@ -160,7 +159,10 @@ public:
             return true;
         }
 
-        period = std::round(static_cast<double>(len) / static_cast<double>(idx));
+        double step = 0.5 / static_cast<double>(spec_len - 1);
+        auto freq = static_cast<double>(idx) * step;
+
+        period = std::round(1 / freq);
         return true;
     }
 };
@@ -180,9 +182,9 @@ Finds the period of the given series data using FFT - [Fast Fourier transform](h
         "Period detection with simple pattern",
         "SELECT seriesPeriodDetectFFT([1, 4, 6, 1, 4, 6, 1, 4, 6, 1, 4, 6, 1, 4, 6, 1, 4, 6, 1, 4, 6]) AS print_0",
         R"(
-┌─print_0─┐
-│       3 │
-└─────────┘
+┌───────────print_0──────┐
+│                      3 │
+└────────────────────────┘
         )"
     },
     {
@@ -202,5 +204,4 @@ Finds the period of the given series data using FFT - [Fast Fourier transform](h
     factory.registerFunction<FunctionSeriesPeriodDetectFFT>(documentation);
 }
 }
-
 #endif

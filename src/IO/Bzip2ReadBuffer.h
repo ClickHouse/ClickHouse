@@ -1,14 +1,12 @@
 #pragma once
 
-#include <IO/Bzip2/Bzip2.h>
-#include <IO/CompressedReadBufferWrapper.h>
 #include <IO/ReadBuffer.h>
+#include <IO/CompressedReadBufferWrapper.h>
 
 
 namespace DB
 {
 
-/// Decompresses the data in the bzip2 format, see `IO/Bzip2/Bzip2.h`. Several concatenated streams are read as one.
 class Bzip2ReadBuffer : public CompressedReadBufferWrapper
 {
 public:
@@ -23,9 +21,11 @@ public:
 private:
     bool nextImpl() override;
 
-    Bzip2::Decoder decoder;
-    bool has_read_input = false;
-    bool eof_flag = false;
+    class Bzip2StateWrapper;
+    std::unique_ptr<Bzip2StateWrapper> bz;
+
+    bool eof_flag;
 };
 
 }
+
