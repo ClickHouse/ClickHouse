@@ -312,6 +312,14 @@ struct ALPFloatUtils
         Float64 value_dec = static_cast<Float64>(value) * EXPONENTS[fraction] * FRACTIONS[exponent];
         return static_cast<T>(value_dec);
     }
+
+    /// True if every value of at least this magnitude encodes to `UPPER` and does not decode back
+    template <FLOAT T>
+    static bool isAlwaysException(Float64 magnitude, UInt8 exponent, UInt8 fraction)
+    {
+        return magnitude * EXPONENTS[exponent] * FRACTIONS[fraction] > UPPER
+            && magnitude > static_cast<Float64>(decodeValue<T>(static_cast<Int64>(UPPER), exponent, fraction));
+    }
 };
 
 template <FLOAT T>
@@ -584,7 +592,7 @@ private:
         const UInt32 sample_step = std::max(float_count / sample_count, 1u);
         for (UInt32 i = 0; i < sample_count; ++i)
             sample[i] = unalignedLoadLittleEndian<T>(&source[i * sample_step * sizeof(T)]);
-        const Float64 sample_max_magnitude = maxMagnitude(sample, sample_count);
+        const Float64 sample_max_magnitude = magnitudeRange(sample, sample_count).max;
 
         EncodingParams best_params = {0, 0};
         size_t best_size = std::numeric_limits<size_t>::max();
@@ -656,7 +664,7 @@ public:
                 const bool is_denormal = !ALPFloatTraits<T>::IS_FLOAT32 && value != 0 && std::fabs(value) < std::numeric_limits<T>::min();
                 sample[j] = is_denormal ? std::numeric_limits<T>::quiet_NaN() : value;
             }
-            const Float64 sample_max_magnitude = maxMagnitude(sample, sample_float_count);
+            const auto [sample_min_magnitude, sample_max_magnitude] = magnitudeRange(sample, sample_float_count);
 
             Estimation best_estimation = {{0, 0}, 0};
             size_t sample_best_size = std::numeric_limits<size_t>::max();
@@ -669,6 +677,10 @@ public:
             {
                 for (UInt8 fraction = 0; fraction <= exponent; ++fraction)
                 {
+                    /// Every value is an exception. The first pair stays, so that such a sample has a winner.
+                    if (exponent != 0 && ALPFloatUtils::isAlwaysException<T>(sample_min_magnitude, exponent, fraction))
+                        continue;
+
                     const Estimation estimation{{exponent, fraction}, 1};
                     const size_t estimated_size
                         = estimateEncodedSize(sample, sample_float_count, sample_max_magnitude, estimation.params, sample_best_size);
@@ -720,13 +732,23 @@ public:
     }
 
 private:
-    /// NaN is skipped
-    static Float64 maxMagnitude(const T * const source, const UInt32 float_count)
+    struct MagnitudeRange
     {
-        Float64 max_magnitude = 0;
+        Float64 min;
+        Float64 max;
+    };
+
+    /// NaN is skipped
+    static MagnitudeRange magnitudeRange(const T * const source, const UInt32 float_count)
+    {
+        MagnitudeRange range{std::numeric_limits<Float64>::infinity(), 0};
         for (UInt32 i = 0; i < float_count; ++i)
-            max_magnitude = std::max(max_magnitude, std::fabs(static_cast<Float64>(source[i])));
-        return max_magnitude;
+        {
+            const Float64 magnitude = std::fabs(static_cast<Float64>(source[i]));
+            range.min = std::min(range.min, magnitude);
+            range.max = std::max(range.max, magnitude);
+        }
+        return range;
     }
 
     /// Encodes the values without `Float64` <-> `Int64` conversions; a value that changes when decoded back is an exception.
