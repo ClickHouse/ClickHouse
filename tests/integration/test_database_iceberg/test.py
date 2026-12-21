@@ -1762,6 +1762,188 @@ def test_create(started_cluster):
     assert node.query(f"SELECT * FROM {CATALOG_NAME}.`{root_namespace}.{table_name}`") == "AAPL\n"
 
 
+def test_create_tables_under_same_namespace(started_cluster):
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_create_tables_under_same_namespace_{uuid.uuid4()}"
+    root_namespace = f"{test_ref}_namespace"
+    table_names = [f"{test_ref}_table_{i}" for i in range(10)]
+
+    create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
+
+    # Create every table with its own query id so the per-query ProfileEvents can
+    # be inspected below. The first CREATE creates the namespace; the other nine
+    # observe it during the REST catalog's namespace lookup.
+    create_query_ids = []
+    for i, table_name in enumerate(table_names):
+        query_id = f"{test_ref}_create_{i}"
+        create_query_ids.append(query_id)
+        node.query(
+            f"CREATE TABLE {CATALOG_NAME}.`{root_namespace}.{table_name}` (x String) "
+            f"ENGINE = IcebergS3('http://minio1:9001/warehouse-rest/{table_name}/', "
+            f"'{minio_access_key}', '{minio_secret_key}')",
+            settings={
+                "allow_experimental_database_iceberg": 1,
+                "write_full_path_in_iceberg_metadata": 1,
+            },
+            query_id=query_id,
+        )
+
+    catalog = load_catalog_impl(started_cluster)
+    tables = catalog.list_tables(root_namespace)
+    listed_table_names = sorted([t[1] for t in tables])
+    assert listed_table_names == sorted(table_names), f"Expected {sorted(table_names)}, got {listed_table_names}"
+    assert len(tables) == 10
+    node.query("SYSTEM FLUSH LOGS")
+    # The first CREATE needs one additional request to create the namespace.
+    # The following CREATEs must not spend `http_max_tries` attempts on an
+    # already-existing namespace, so their request counts stay close to the
+    # first CREATE's count.
+    max_tries = int(
+        node.query("SELECT value FROM system.settings WHERE name = 'http_max_tries'")
+    )
+    requests_sent = [
+        int(
+            node.query(
+                f"SELECT ProfileEvents['ReadWriteBufferFromHTTPRequestsSent'] "
+                f"FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+            )
+        )
+        for query_id in create_query_ids
+    ]
+    assert requests_sent[0] > 0, (
+        f"expected the HTTP requests to the REST catalog to be attributed to the CREATE query, "
+        f"got {requests_sent}"
+    )
+    assert max(requests_sent) - min(requests_sent) < max_tries - 1, (
+        f"the 409 'namespace already exists' response is being retried instead of being treated "
+        f"as non-retriable: per-CREATE ReadWriteBufferFromHTTPRequestsSent counts {requests_sent} "
+        f"vary by at least http_max_tries-1={max_tries - 1}"
+    )
+
+
+def test_create_namespace_conflict_is_not_retried(started_cluster):
+    """The `409 Conflict` answer to "create namespace" must be consumed after a single attempt.
+
+    `createNamespaceIfNotExists` looks the namespace up first and returns early when it is
+    there, so on a spec-compliant catalog the conflicting "create" request only happens when
+    a concurrent creator wins the race. The failpoint below skips that lookup, which is a
+    deterministic stand-in for losing the race, and makes every `CREATE TABLE` after the
+    first one hit the real `409`.
+    """
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_create_namespace_conflict_is_not_retried_{uuid.uuid4()}"
+    root_namespace = f"{test_ref}_namespace"
+
+    create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
+
+    def create_table(table_name, query_id):
+        node.query(
+            f"CREATE TABLE {CATALOG_NAME}.`{root_namespace}.{table_name}` (x String) "
+            f"ENGINE = IcebergS3('http://minio1:9001/warehouse-rest/{table_name}/', "
+            f"'{minio_access_key}', '{minio_secret_key}')",
+            settings={
+                "allow_experimental_database_iceberg": 1,
+                "write_full_path_in_iceberg_metadata": 1,
+            },
+            query_id=query_id,
+        )
+
+    # Creates the namespace, then a control table whose namespace lookup succeeds.
+    create_table(f"{test_ref}_table_0", f"{test_ref}_create_0")
+    create_table(f"{test_ref}_table_1", f"{test_ref}_control")
+
+    node.query("SYSTEM ENABLE FAILPOINT rest_catalog_skip_namespace_existence_check")
+    try:
+        # The namespace lookup is skipped, so this goes straight to `POST /namespaces` for a
+        # namespace that already exists. The CREATE only succeeds if the `409` is consumed.
+        create_table(f"{test_ref}_table_2", f"{test_ref}_conflict")
+    finally:
+        node.query("SYSTEM DISABLE FAILPOINT rest_catalog_skip_namespace_existence_check")
+
+    catalog = load_catalog_impl(started_cluster)
+    listed_table_names = sorted([t[1] for t in catalog.list_tables(root_namespace)])
+    assert listed_table_names == [f"{test_ref}_table_{i}" for i in range(3)], listed_table_names
+
+    node.query("SYSTEM FLUSH LOGS")
+    max_tries = int(
+        node.query("SELECT value FROM system.settings WHERE name = 'http_max_tries'")
+    )
+
+    def requests_sent(query_id):
+        return int(
+            node.query(
+                f"SELECT ProfileEvents['ReadWriteBufferFromHTTPRequestsSent'] "
+                f"FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+            )
+        )
+
+    # The conflict handler is the only place logging this, and the namespace name is unique to
+    # this test, so the line proves that the `409` was really answered and consumed once. Without
+    # it the request counts below could stay within their bounds simply because the conflicting
+    # `POST /namespaces` was never sent.
+    conflicts_consumed = int(
+        node.query(
+            f"SELECT count() FROM system.text_log "
+            f"WHERE message LIKE '%already exists, skipping creation%' AND value1 = '{root_namespace}'"
+        )
+    )
+    assert conflicts_consumed == 1, (
+        f"expected exactly one consumed 'namespace already exists' conflict for "
+        f"'{root_namespace}', got {conflicts_consumed}"
+    )
+
+    control_requests = requests_sent(f"{test_ref}_control")
+    conflict_requests = requests_sent(f"{test_ref}_conflict")
+    assert control_requests > 0, (
+        "expected the HTTP requests to the REST catalog to be attributed to the CREATE query"
+    )
+    # Both CREATEs send exactly one namespace request: the control one a `GET` that answers
+    # `200`, the other a `POST` that answers `409`. So the expected difference is zero, and the
+    # bounds below only leave room for an unrelated transient retry. Retrying the `409` would
+    # add `http_max_tries - 1` requests on top of the control query.
+    assert control_requests - 1 <= conflict_requests <= control_requests + 1, (
+        f"the 409 'namespace already exists' response is not handled in a single attempt: "
+        f"{conflict_requests} requests with the conflicting namespace creation against "
+        f"{control_requests} without it, http_max_tries={max_tries}"
+    )
+
+
+def test_create_table_namespace_creation_error(started_cluster):
+    """An unexpected failure of the "create namespace" request must abort CREATE TABLE.
+
+    Only `HTTP 409 Conflict` means "the namespace is already there"; every other error
+    leaves it unknown whether the namespace exists, so it must not be swallowed.
+    """
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_create_table_namespace_creation_error_{uuid.uuid4()}"
+    root_namespace = f"{test_ref}_namespace"
+    table_name = f"{test_ref}_table"
+
+    create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
+
+    node.query("SYSTEM ENABLE FAILPOINT rest_catalog_create_namespace_http_error")
+    try:
+        error = node.query_and_get_error(
+            f"CREATE TABLE {CATALOG_NAME}.`{root_namespace}.{table_name}` (x String) "
+            f"ENGINE = IcebergS3('http://minio1:9001/warehouse-rest/{table_name}/', "
+            f"'{minio_access_key}', '{minio_secret_key}')",
+            settings={
+                "allow_experimental_database_iceberg": 1,
+                "write_full_path_in_iceberg_metadata": 1,
+            },
+        )
+        assert "Injecting fault when creating namespace" in error, error
+    finally:
+        node.query("SYSTEM DISABLE FAILPOINT rest_catalog_create_namespace_http_error")
+
+    # The namespace was not created behind the user's back.
+    existing = [name for namespace in list_namespaces(started_cluster)["namespaces"] for name in namespace]
+    assert root_namespace not in existing
+
+
 @pytest.mark.parametrize("engine_clause", [" ENGINE = Iceberg", ""])
 def test_create_without_engine_arguments(started_cluster, engine_clause):
     node = started_cluster.instances["node1"]
@@ -2332,6 +2514,64 @@ def test_cluster_select(started_cluster):
         assert len(cluster_secondary_queries) == 1
 
     assert node2.query(f"SELECT * FROM {CATALOG_NAME}.`{root_namespace}.{table_name}`", settings={"parallel_replicas_for_cluster_engines": 1, "enable_parallel_replicas": 2, "cluster_for_parallel_replicas": "cluster_simple"}) == 'pablo\n'
+
+
+def test_cluster_select_subquery_reads_once(started_cluster):
+    # A subquery that the initiator reads with parallel replicas turned off still shares the files between replicas.
+    node1 = started_cluster.instances["node1"]
+    node2 = started_cluster.instances["node2"]
+
+    test_ref = f"test_cluster_subquery_{uuid.uuid4().hex[:8]}"
+    namespace = f"{test_ref}_namespace"
+    table_name = f"{test_ref}_t"
+    set_table_name = f"{test_ref}_u"
+    table_ref = f"{CATALOG_NAME}.`{namespace}.{table_name}`"
+    set_table_ref = f"{CATALOG_NAME}.`{namespace}.{set_table_name}`"
+
+    for node in [node1, node2]:
+        create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
+    create_clickhouse_iceberg_table(started_cluster, node1, namespace, table_name, "(id Int64)")
+    create_clickhouse_iceberg_table(started_cluster, node1, namespace, set_table_name, "(id Int64)")
+
+    insert_settings = {"allow_insert_into_iceberg": 1, "write_full_path_in_iceberg_metadata": 1}
+    # One data file per INSERT.
+    for i in range(4):
+        node1.query(f"INSERT INTO {table_ref} VALUES ({2 * i + 1}), ({2 * i + 2})", settings=insert_settings)
+    node1.query(f"INSERT INTO {set_table_ref} VALUES (1), (2), (3)", settings=insert_settings)
+
+    parallel_replicas = {
+        "enable_parallel_replicas": 1,
+        "max_parallel_replicas": 2,
+        "cluster_for_parallel_replicas": "cluster_simple",
+        "parallel_replicas_for_cluster_engines": 1,
+    }
+    assert node1.query(f"SELECT sum(id) FROM {table_ref}", settings=parallel_replicas) == "36\n"
+    for query, expected in [
+        (f"SELECT (SELECT sum(id) FROM {table_ref})", "36"),
+        (f"SELECT (SELECT count() FROM {table_ref}) SETTINGS optimize_trivial_count_query = 0", "8"),
+        (f"SELECT (SELECT uniqExact(id) FROM (SELECT id FROM {table_ref} ORDER BY id LIMIT 4))", "4"),
+        (f"SELECT (SELECT sum(id) FROM {table_ref} WHERE id IN (SELECT id FROM {set_table_ref}))", "6"),
+        (f"SELECT (SELECT sum(id) FROM {table_ref} WHERE id IN (SELECT id FROM {set_table_ref} ORDER BY id LIMIT 2))", "3"),
+    ]:
+        assert node1.query(query, settings=parallel_replicas).strip() == expected, query
+
+    # Each replica gets the query once, and together they read every row once.
+    query_id = uuid.uuid4().hex
+    node1.query(f"SELECT (SELECT sum(id) FROM {table_ref})", settings=parallel_replicas, query_id=query_id)
+    for node in [node1, node2]:
+        node.query("SYSTEM FLUSH LOGS system.query_log")
+    reads = [
+        node.query(
+            f"SELECT count(), sum(read_rows) FROM system.query_log WHERE initial_query_id = '{query_id}'"
+            " AND NOT is_initial_query AND type = 'QueryFinish'"
+        ).split()
+        for node in [node1, node2]
+    ]
+    assert [int(r[0]) for r in reads] == [1, 1], reads
+    assert sum(int(r[1]) for r in reads) == 8, reads
+
+    drop_clickhouse_iceberg_table(node1, namespace, table_name)
+    drop_clickhouse_iceberg_table(node1, namespace, set_table_name)
 
 
 def test_cluster_insert(started_cluster):
@@ -3017,6 +3257,68 @@ def test_writes_schema_evolution_concurrent_add_columns(started_cluster):
     select_cols = ", ".join(["x", "y"] + [f"col_{idx}" for idx in range(num_columns)])
     expected = "123\t1" + "\t\\N" * num_columns + "\n"
     assert node.query(f"SELECT {select_cols} FROM {table_ref} ORDER BY ALL", settings=write_settings) == expected
+
+
+def test_writes_schema_evolution_catalog_error(started_cluster):
+    """Only `409 Conflict` from the schema update is retried with the current schema.
+
+    Any other catalog error must reach the user as is, instead of being retried until
+    `ALTER` gives up with "Too many unsuccessed retries".
+    """
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_writes_schema_evolution_catalog_error_{uuid.uuid4()}"
+    table_name = f"{test_ref}_table"
+    root_namespace = f"{test_ref}_namespace"
+    table_ref = f"{CATALOG_NAME}.`{root_namespace}.{table_name}`"
+    write_settings = {"allow_insert_into_iceberg": 1, "write_full_path_in_iceberg_metadata": 1}
+
+    create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
+    create_clickhouse_iceberg_table(started_cluster, node, root_namespace, table_name, "(x String)")
+
+    node.query("SYSTEM ENABLE FAILPOINT rest_catalog_update_schema_http_error")
+    try:
+        error = node.query_and_get_error(
+            f"ALTER TABLE {table_ref} ADD COLUMN y Nullable(String);", settings=write_settings
+        )
+    finally:
+        node.query("SYSTEM DISABLE FAILPOINT rest_catalog_update_schema_http_error")
+
+    assert "Injecting fault when updating schema" in error, error
+    assert "Too many unsuccessed retries" not in error, error
+
+
+def test_writes_schema_evolution_lost_commit_response(started_cluster):
+    """The schema update commit is not replayed when its response is lost.
+
+    The failpoint breaks the connection after the whole request has reached the catalog, which is
+    a retriable network error at the HTTP layer. A replayed commit could hit `409 Conflict` from the
+    first one and make `ALTER` retry against the already updated schema, failing with "already exists".
+    """
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_writes_schema_evolution_lost_commit_response_{uuid.uuid4()}"
+    table_name = f"{test_ref}_table"
+    root_namespace = f"{test_ref}_namespace"
+    table_ref = f"{CATALOG_NAME}.`{root_namespace}.{table_name}`"
+    write_settings = {"allow_insert_into_iceberg": 1, "write_full_path_in_iceberg_metadata": 1}
+
+    create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
+    create_clickhouse_iceberg_table(started_cluster, node, root_namespace, table_name, "(x String)")
+
+    # A one-shot failpoint: a retry at the HTTP layer would send the request again and succeed
+    # or fail with an unrelated error, so the injected error only reaches the user when the commit
+    # is sent once.
+    node.query("SYSTEM ENABLE FAILPOINT rest_catalog_lose_request_response")
+    try:
+        error = node.query_and_get_error(
+            f"ALTER TABLE {table_ref} ADD COLUMN y Nullable(String);", settings=write_settings
+        )
+    finally:
+        node.query("SYSTEM DISABLE FAILPOINT rest_catalog_lose_request_response")
+
+    assert "Injected connection failure after sending the REST catalog request" in error, error
+    assert "already exists" not in error, error
 
 
 def test_gcs(started_cluster):
@@ -4023,7 +4325,7 @@ def test_namespace_time_series_reads_targets_as_written(started_cluster):
             f"SELECT arrayMap(s -> s.2, samples) FROM default.{TS}": "[1,2]",
             f"SELECT metric_name, tags['job'] FROM default.{TS}": "up\tkek",
             f"SELECT metric_family, type, help FROM default.{TS}": "up\tgauge\tis it up",
-            f"SELECT value FROM timeSeriesSelector(default.{TS}, 'up', 0, 1000, 'timestamp_and_value') "
+            f"SELECT value FROM timeSeriesSelector(default.{TS}, 'up', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') "
             f"ORDER BY timestamp": "1\n2",
             # inner targets `default`.`.inner_id.<kind>.<uuid>`
             f"SELECT count() FROM (SELECT metric_name FROM default.{TS_INNER})": "1",
@@ -5285,6 +5587,18 @@ def test_soak_delta_lake_insert_and_read(started_cluster):
     node = started_cluster.instances["node1"]
     table = f"soak_delta_{uuid.uuid4().hex[:8]}"
     settings = {"allow_delta_lake_writes": 1, "allow_delta_lake_create_table": 1}
+    # A checkpoint bounds what later snapshots replay, so the table gets an interval that no iteration reaches, like a table whose writers never checkpoint.
+    schema = {"type": "struct", "fields": [{"name": "id", "type": "long", "nullable": False, "metadata": {}}, {"name": "payload", "type": "string", "nullable": False, "metadata": {}}]}
+    metadata = {
+        "id": str(uuid.uuid4()),
+        "format": {"provider": "parquet", "options": {}},
+        "schemaString": json.dumps(schema),
+        "partitionColumns": [],
+        "configuration": {"delta.checkpointInterval": str(SOAK_ITERATIONS + 1)},
+        "createdTime": int(time.time() * 1000),
+    }
+    commit_0 = "\n".join(json.dumps(action) for action in [{"protocol": {"minReaderVersion": 1, "minWriterVersion": 2}}, {"metaData": metadata}])
+    _put_s3_object_bytes(started_cluster.minio_client, "warehouse-rest", f"soak_delta/{table}/_delta_log/00000000000000000000.json", commit_0.encode())
     node.query(
         f"CREATE TABLE {table} (id Int64, payload String) "
         f"ENGINE = DeltaLake('http://minio1:9001/warehouse-rest/soak_delta/{table}/', '{minio_access_key}', '{minio_secret_key}')",

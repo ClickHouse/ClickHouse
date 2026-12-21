@@ -105,11 +105,13 @@ public:
         std::shared_ptr<const RuntimeFilterPruningPredicate> predicate_,
         ContextPtr context_,
         const IcebergSchemaProcessor & schema_processor_,
-        Int32 table_schema_id_)
+        Int32 table_schema_id_,
+        IcebergNameMappingPtr name_mapping_)
         : predicate(std::move(predicate_))
         , context(std::move(context_))
         , schema_processor(schema_processor_)
         , table_schema_id(table_schema_id_)
+        , name_mapping(std::move(name_mapping_))
     {
     }
 
@@ -142,6 +144,7 @@ private:
                 predicate_dag->get(),
                 /*partition_key_=*/nullptr,
                 PartitionSpecification{},
+                name_mapping.get(),
                 context);
         return pruner.get();
     }
@@ -151,6 +154,7 @@ private:
     const ContextPtr context;
     const IcebergSchemaProcessor & schema_processor;
     const Int32 table_schema_id;
+    const IcebergNameMappingPtr name_mapping;
 
     std::mutex mutex;
     /// Never erased, so the pruner `getPruner` returns stays valid after the lock is released.
@@ -287,6 +291,7 @@ IcebergIterator::IcebergIterator(
     , data_snapshot(data_snapshot_)
     , persistent_components(persistent_components_)
     , manifest_filter_dag(makeManifestFilterDag(filter_dag_, local_context_))
+    , shared_file_pruners(std::make_shared<Iceberg::SharedManifestFilesPruners>())
     , callback(std::move(callback_))
 {
     chassert(local_context);
@@ -319,6 +324,7 @@ IcebergIterator::IcebergIterator(
             data_snapshot->partition_specs,
             data_snapshot->manifest_list_entries,
             manifest_filter_dag.get(),
+            data_snapshot->name_mapping.get(),
             local_context);
 
     ManifestFileCacheKeys delete_manifest_keys;
@@ -369,7 +375,11 @@ void IcebergIterator::setJoinRuntimeFilters(std::shared_ptr<const RuntimeFilterP
 
     LOG_DEBUG(logger, "Data files are pruned by {} JOIN runtime filter(s) once they are built", predicate->getDescriptors().size());
     runtime_filter_pruning = std::make_unique<Iceberg::RuntimeFilterFilePruning>(
-        std::move(predicate), local_context, *persistent_components.schema_processor, table_state_snapshot->schema_id);
+        std::move(predicate),
+        local_context,
+        *persistent_components.schema_processor,
+        table_state_snapshot->schema_id,
+        data_snapshot ? data_snapshot->name_mapping : nullptr);
 }
 
 void IcebergIterator::ensureDeletesReady()
@@ -507,7 +517,9 @@ Iceberg::ManifestIteratorPtr IcebergIterator::createManifestIterator(
         manifest_filter_dag,
         table_state_snapshot->schema_id,
         data_snapshot->format_version,
-        data_snapshot ? data_snapshot->legacy_schema_scope : nullptr);
+        data_snapshot ? data_snapshot->legacy_schema_scope : nullptr,
+        data_snapshot ? data_snapshot->name_mapping : nullptr,
+        shared_file_pruners);
 }
 
 struct IcebergIterator::PuffinFooterOnce
@@ -549,13 +561,22 @@ void IcebergIterator::checkDeletionVectorBlob(
 
 Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntry()
 {
-    /// The threads calling `next` share the data manifests: each one continues an idle partially read
-    /// manifest, or else parses the next one, so with one thread the files come in the manifests' order.
+    /// The threads calling `next` share the data manifests: a thread continues an idle partially read
+    /// manifest, or else parses the next one, until the file of its call is produced. The n-th call gets
+    /// the n-th file produced, so with one thread the files come in the manifests' order.
     UniqueLock lock(data_files_mutex);
+    const size_t request = data_file_requests++;
     while (true)
     {
         if (data_files_exception)
             std::rethrow_exception(copyMutableException(data_files_exception));
+
+        if (auto it = produced_data_files.find(request); it != produced_data_files.end())
+        {
+            auto entry = std::move(it->second);
+            produced_data_files.erase(it);
+            return entry;
+        }
 
         Iceberg::ManifestIteratorPtr manifest;
         Iceberg::ManifestFilesPrefetcher::FetchPtr fetch;
@@ -587,30 +608,48 @@ Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntry()
         }
 
         ++data_manifests_in_use;
-        lock.unlock();
-
-        Iceberg::ProcessedManifestFileEntryPtr entry;
         std::exception_ptr error;
-        try
+        while (true)
         {
-            if (fetch)
+            lock.unlock();
+            Iceberg::ProcessedManifestFileEntryPtr entry;
+            try
             {
-                manifest = createManifestIterator(fetch->key(), fetch->get());
-                fetch.reset();
+                if (fetch)
+                {
+                    manifest = createManifestIterator(fetch->key(), fetch->get());
+                    fetch.reset();
+                }
+                entry = manifest->next();
             }
-            entry = manifest->next();
-        }
-        catch (...)
-        {
-            error = std::current_exception();
-        }
-        fetch.reset();
-        if (!entry)
-            manifest.reset();
+            catch (...)
+            {
+                error = std::current_exception();
+            }
+            fetch.reset();
+            if (!entry)
+                manifest.reset();
 
-        lock.lock();
+            lock.lock();
+            if (!error && entry)
+            {
+                try
+                {
+                    produced_data_files.emplace(produced_data_files_count, std::move(entry));
+                    ++produced_data_files_count;
+                }
+                catch (...)
+                {
+                    error = std::current_exception();
+                }
+            }
+            if (error || !manifest || produced_data_files_count > request)
+                break;
+            data_manifest_released.notify_all();
+        }
+
         --data_manifests_in_use;
-        if (!error && entry)
+        if (!error && manifest)
         {
             try
             {
@@ -624,9 +663,6 @@ Iceberg::ProcessedManifestFileEntryPtr IcebergIterator::nextDataFileEntry()
         if (error && !data_files_exception)
             data_files_exception = error;
         data_manifest_released.notify_all();
-
-        if (!error && entry)
-            return entry;
     }
 }
 

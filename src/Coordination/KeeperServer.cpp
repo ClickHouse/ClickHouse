@@ -116,7 +116,6 @@ namespace CoordinationSetting
     extern const CoordinationSettingsUInt64 slow_member_backpressure_max_uncommitted_log_entries;
     extern const CoordinationSettingsUInt64 nuraft_append_entries_backward_probe_throttle_threshold;
     extern const CoordinationSettingsMilliseconds nuraft_snapshot_sync_ctx_timeout_ms;
-    extern const CoordinationSettingsUInt64 write_log_entry_version;
 }
 
 namespace ErrorCodes
@@ -782,6 +781,14 @@ void KeeperServer::launchRaftServer(const Poco::Util::AbstractConfiguration & co
     });
 
     state_manager->getLogStore()->setRaftServer(raft_instance);
+    /// The local logs are not preprocessed until the commit index reaches the last local log index, which a discard lowers.
+    /// A follower also lowers it on the next append request. A node that becomes leader before one arrives commits only its
+    /// own config entry at `last_log_index + 1`, which does not reach the old index, so without this it rejects writes.
+    state_manager->getLogStore()->setDiscardAllCallback([this](uint64_t last_log_index)
+    {
+        if (last_log_index < last_log_idx_on_disk)
+            last_log_idx_on_disk = last_log_index;
+    });
 
     nuraft::raft_server::limits raft_limits;
     raft_limits.reconnect_limit_ = getValueOrMaxInt32AndLogWarning(coordination_settings[CoordinationSetting::raft_limits_reconnect_limit], "raft_limits_reconnect_limit", log);
@@ -813,6 +820,8 @@ void KeeperServer::startup(const Poco::Util::AbstractConfiguration & config, boo
     state_machine->setLogStore(state_manager->getLogStore().get());
 
     auto log_store = state_manager->load_log_store();
+    /// A snapshot install can stop after saving the snapshot and before discarding a log that does not continue it.
+    state_machine->discardLogNotContinuingSnapshot();
     last_log_idx_on_disk = log_store->next_slot() - 1;
     LOG_TRACE(log, "Last local log idx {}", last_log_idx_on_disk.load());
 
@@ -931,18 +940,9 @@ void KeeperServer::putLocalReadRequests(const KeeperRequestsForSessions & reques
     state_machine->processReadRequests(requests);
 }
 
-RaftAppendResult KeeperServer::putRequestBatch(const KeeperRequestsForSessions & requests_for_sessions)
-{
-    KeeperRequestBatch batch;
-    batch.requests = requests_for_sessions;
-    auto entries = KeeperStateMachine::serializeRequestBatch(batch, keeper_context->getCoordinationSettings()[CoordinationSetting::write_log_entry_version]);
-
-    return raft_instance->append_entries(entries);
-}
-
 bool KeeperServer::isLeader() const
 {
-    return raft_instance->is_leader();
+    return raft_instance && raft_instance->is_leader();
 }
 
 bool KeeperServer::isObserver() const
