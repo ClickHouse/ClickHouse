@@ -204,7 +204,7 @@ MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResu
 /// `__topKFilter` would have dropped all of them. With the filter as a conjunct of the PREWHERE, the mark does not
 /// match the PREWHERE either, and the query condition cache entry of the PREWHERE is salted with the top-K plan
 /// (see `MergeTreeSelectProcessor::read`), so it is only reused by the same plan over the same parts.
-static bool prewhereFiltersByTopKThreshold(const PrewhereInfoPtr & prewhere_info, const MergeTreeReaderSettings & reader_settings)
+bool MergeTreeSelectProcessor::prewhereFiltersByTopKThreshold(const PrewhereInfoPtr & prewhere_info, const MergeTreeReaderSettings & reader_settings)
 {
     if (!prewhere_info || !reader_settings.query_condition_cache_top_k_salt)
         return false;
