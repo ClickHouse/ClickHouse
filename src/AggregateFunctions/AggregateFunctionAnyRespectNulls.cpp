@@ -3,7 +3,6 @@
 #include <AggregateFunctions/SingleValueData.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
-#include <DataTypes/Serializations/ISerialization.h>
 #include <base/defines.h>
 
 
@@ -148,7 +147,7 @@ public:
 
         writeBinaryLittleEndian<UInt8>(k, buf);
         if (d.status == Data::Status::SetOther)
-            serialization->serializeBinary(d.value, buf, getDefaultFormatSettings());
+            serialization->serializeBinary(d.value, buf, {});
     }
 
     void deserialize(AggregateDataPtr place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena *) const override
@@ -167,7 +166,7 @@ public:
         }
         if (d.status == Data::Status::SetOther)
         {
-            serialization->deserializeBinary(d.value, buf, getDefaultFormatSettings());
+            serialization->deserializeBinary(d.value, buf, {});
             return;
         }
         throw Exception(ErrorCodes::INCORRECT_DATA, "Incorrect type ({}) in {}State", static_cast<Int8>(k), getName());

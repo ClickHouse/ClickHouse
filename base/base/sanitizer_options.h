@@ -8,7 +8,7 @@
 
 #include <base/sanitizer_defs.h>
 
-#if defined(SANITIZER) || defined(CFI_DIAGNOSTICS)
+#ifdef SANITIZER
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wreserved-identifier"
 #pragma clang diagnostic ignored "-Wmissing-prototypes"
@@ -106,10 +106,6 @@ const char * __tsan_default_suppressions()
     /// after which the sender future reuses the signal's memory. Only the receiving side's
     /// `Signal` methods are named - `recv`, the `wake` it calls, and `send` for a
     /// payload-carrying channel - not the futures and the queue around them.
-    ///
-    /// The `tokio` entry: a multi-threaded `tokio` runtime hands a new `ScheduledIo` to the I/O driver
-    /// thread through its epoll token, and ThreadSanitizer reports the `Arc::new` write in `allocate`
-    /// against the driver's reads. It also matches the allocation stack, so it hides every report on a `ScheduledIo`.
     return "race:^NonblockingBoundedQueue<DB::KeeperRequestForSession>::tryPush\n"
            "race:^NonblockingBoundedQueue<DB::KeeperResponseForSession>::tryPush\n"
            "race:^DB::getRequestBytesCost\n"
@@ -121,13 +117,11 @@ const char * __tsan_default_suppressions()
            "race:oneshot::receiver::AsyncReceiver*::poll\n"
            "race:kanal::signal::Signal*::recv\n"
            "race:kanal::signal::Signal*::wake\n"
-           "race:kanal::signal::Signal*::send\n"
-           "race:tokio::runtime::io::registration_set::RegistrationSet*::allocate\n";
+           "race:kanal::signal::Signal*::send\n";
 }
 #endif
 
-/// `CFI_DIAGNOSTICS` builds report CFI violations through the UBSan runtime.
-#if defined(UNDEFINED_BEHAVIOR_SANITIZER) || defined(CFI_DIAGNOSTICS)
+#ifdef UNDEFINED_BEHAVIOR_SANITIZER
 const char * __ubsan_default_options()
 {
     return "print_stacktrace=1 max_allocation_size_mb=32768 allocator_may_return_null=1";

@@ -3,12 +3,7 @@
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Poco/Util/AbstractConfiguration.h>
-#include <Compression/CompressionCodecFirstApplicable.h>
 #include <Compression/CompressionFactory.h>
-#include <Parsers/ASTFunction.h>
-#include <Parsers/ASTIdentifier.h>
-
-#include <algorithm>
 
 namespace DB
 {
@@ -32,8 +27,7 @@ namespace ErrorCodes
             <min_part_size>10000000000</min_part_size>         <!-- The minimum size of a part in bytes. -->
             <min_part_size_ratio>0.01</min_part_size_ratio>    <!-- The minimum size of the part relative to all the data in the table. -->
 
-            <!-- Which compression method to choose. A method for some data types only is used for the columns of those
-                 types, the other columns keep the choice of the previous options. -->
+            <!-- Which compression method to choose. -->
             <method>zstd</method>
             <level>2</level>
         </case>
@@ -89,20 +83,6 @@ private:
             return part_size >= min_part_size
                 && part_size_ratio >= min_part_size_ratio;
         }
-
-        /// Throws for an unknown, column-level only or lossy method and for a wrong level.
-        [[nodiscard]] CompressionCodecPtr getCodec() const { return CompressionCodecFactory::instance().get(family_name, level); }
-
-        [[nodiscard]] bool isTypeSpecific() const
-        {
-            return static_cast<bool>(CompressionCodecFactory::instance().getFamilyProperties(family_name).is_applicable_to_type);
-        }
-
-        [[nodiscard]] ASTPtr getMethod() const
-        {
-            return level ? ASTPtr(makeASTFunction(family_name, CompressionCodecFactory::makeLevelLiteral(*level)))
-                         : ASTPtr(make_intrusive<ASTIdentifier>(family_name));
-        }
     };
 
     std::vector<Element> elements;
@@ -135,33 +115,11 @@ public:
             ? factory.get("LZ4", {})
             : factory.getDefaultCodec();
 
-        /// The type-specific methods of the matching cases after the last other matching case. The columns of other
-        /// types and the streams without a data type (statistics, skip indices) use `res`.
-        ASTs type_specific_methods;
         for (const auto & element : elements)
-        {
-            if (!element.check(part_size, part_size_ratio))
-                continue;
+            if (element.check(part_size, part_size_ratio))
+                res = factory.get(element.family_name, element.level);
 
-            CompressionCodecPtr codec = element.getCodec();
-            if (element.isTypeSpecific())
-            {
-                type_specific_methods.push_back(element.getMethod());
-            }
-            else
-            {
-                res = std::move(codec);
-                type_specific_methods.clear();
-            }
-        }
-
-        if (type_specific_methods.empty())
-            return res;
-
-        std::ranges::reverse(type_specific_methods);
-        type_specific_methods.push_back(make_intrusive<ASTIdentifier>(DEFAULT_CODEC_NAME));
-        ASTPtr first_applicable = makeASTFunction(FIRST_APPLICABLE_CODEC_NAME, std::move(type_specific_methods));
-        return factory.get(makeASTFunction("CODEC", std::move(first_applicable)), static_cast<const IDataType *>(nullptr), res);
+        return res;
     }
 };
 

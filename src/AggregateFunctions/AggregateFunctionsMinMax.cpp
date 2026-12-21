@@ -1,6 +1,7 @@
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/FactoryHelpers.h>
 #include <AggregateFunctions/SingleValueData.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
 
@@ -19,14 +20,14 @@ namespace
 {
 
 template <typename Data, bool isMin>
-class AggregateFunctionMinMax final : public IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionMinMax<Data, isMin>>
+class AggregateFunctionMinMax final : public IAggregateFunctionDataHelper<Data, AggregateFunctionMinMax<Data, isMin>>
 {
 private:
     SerializationPtr serialization;
 
 public:
     explicit AggregateFunctionMinMax(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionMinMax<Data, isMin>>(argument_types_, {}, argument_types_[0])
+        : IAggregateFunctionDataHelper<Data, AggregateFunctionMinMax<Data, isMin>>(argument_types_, {}, argument_types_[0])
         , serialization(this->result_type->getDefaultSerialization())
     {
         if (!this->result_type->isComparable())
@@ -171,20 +172,15 @@ public:
     /// contain floating-point elements.
     [[nodiscard]] MergedValueBound getMergedValueBound() const override
     {
-        if (!singleValueTypeIsTotallyOrdered(this->result_type))
+        const auto type = removeLowCardinality(this->result_type);
+        const WhichDataType which(type);
+        if (which.isFloat() || !(type->isValueRepresentedByNumber() || which.isStringOrFixedString()))
             return MergedValueBound::Unknown;
         return isMin ? MergedValueBound::Minimum : MergedValueBound::Maximum;
     }
 
-    /// The result is the value of the row with the extreme value, which needs a total order of the values as
-    /// the merge does. Without one a repeated row still changes nothing: a value replaces the kept one only
-    /// when it is strictly more extreme, and a floating-point `NaN` replaces none.
-    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
-    {
-        if (singleValueTypeIsTotallyOrdered(this->result_type))
-            return {.kind = AggregateFunctionRowSelection::Kind::BestRow, .ordering_argument = 0, .largest = !isMin};
-        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
-    }
+    /// Floating point is excluded: a repeated `NaN` replaces another `NaN` kept as the result.
+    [[nodiscard]] bool ignoresRepeatedValues() const override { return !WhichDataType(removeLowCardinality(this->result_type)).isFloat(); }
 
 #if USE_EMBEDDED_COMPILER
     [[nodiscard]] bool isCompilable() const override
@@ -293,7 +289,7 @@ SELECT department, min(revenue) FROM sales GROUP BY department ORDER BY departme
     FunctionDocumentation::Category min_category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation min_documentation = {min_description, min_syntax, min_arguments, {}, min_returned_value, min_examples, min_introduced_in, min_category};
 
-    factory.registerFunction("min", {createAggregateFunctionMinMax<true>, min_documentation, {.variant_arguments_conversion = VariantArgumentsConversion::All, .ignores_identical_values = true}}, AggregateFunctionFactory::Case::Insensitive);
+    factory.registerFunction("min", {createAggregateFunctionMinMax<true>, min_documentation, {.variant_arguments_conversion = VariantArgumentsConversion::All}}, AggregateFunctionFactory::Case::Insensitive);
     /// For boolean arguments, the minimum is the logical AND.
     factory.registerAlias("bool_and", "min", AggregateFunctionFactory::Case::Insensitive);
 
@@ -355,7 +351,7 @@ SELECT greatest(a, b) FROM values('a Int32, b Int32', (1, 2), (5, 3));
     FunctionDocumentation::Category max_category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation max_documentation = {max_description, max_syntax, max_arguments, {}, max_returned_value, max_examples, max_introduced_in, max_category};
 
-    factory.registerFunction("max", {createAggregateFunctionMinMax<false>, max_documentation, {.variant_arguments_conversion = VariantArgumentsConversion::All, .ignores_identical_values = true}}, AggregateFunctionFactory::Case::Insensitive);
+    factory.registerFunction("max", {createAggregateFunctionMinMax<false>, max_documentation, {.variant_arguments_conversion = VariantArgumentsConversion::All}}, AggregateFunctionFactory::Case::Insensitive);
     /// For boolean arguments, the maximum is the logical OR.
     factory.registerAlias("bool_or", "max", AggregateFunctionFactory::Case::Insensitive);
 }
