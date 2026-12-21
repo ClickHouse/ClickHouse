@@ -2054,8 +2054,9 @@ tar -czf ./ci/tmp/logs.tar.gz \
         # cluster.add_instance() inside the fixture.
         # For regular jobs, preserve the duration-aware ordering from get_optimal_test_batch.
         #
-        # The merge-queue targeted check runs under a 30-minute cap that ends the run
-        # without failing it, so the order decides what is cut off. Keep the priority
+        # The merge-queue targeted check runs under a cap of
+        # `MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT` that ends the run without failing it,
+        # so the order decides what is cut off. Keep the priority
         # order of the selection there (the changed modules, the modules owning changed
         # files, then the coverage ranking): sorting by name would let a large coverage
         # selection starve the mandatory modules and report OK without running them.
@@ -2225,11 +2226,20 @@ tar -czf ./ci/tmp/logs.tar.gz \
     FLAKY_CHECK_TIME_LIMIT = 45 * 60  # 45 min - kept below the external job-cancellation ceiling
     # The merge-queue targeted check delays merges directly, and the queue is meant to
     # fail fast, so it gets a tight soft budget, counted from the job start like the
-    # flaky one and equal to the one of the merge-queue stateless targeted check. It
-    # runs the selection once, and a session-timeout of a targeted check is not a job
-    # failure (see below), so a selection that does not fit is cut short rather than
-    # holding the queue.
-    MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT = 30 * 60
+    # flaky one. It runs the selection once, and a session-timeout of a targeted check
+    # is not a job failure (see below), so a selection that does not fit is cut short
+    # rather than holding the queue.
+    #
+    # With a budget of 30 minutes this job was the longest one of a merge group: over
+    # 2026-12-17 to 2026-12-20 the selection was 500 tests in the median (1551 at the
+    # 90th percentile), 30% of the successful jobs ran into the budget, and the job
+    # was the last to finish in 48% of the successful merge groups. The targeted
+    # check of the pull request runs its selection without this budget; what the
+    # queue adds is the merge group state, and the modules that matter most for it
+    # (the changed ones, the ones owning changed files) are the first in the order
+    # (see the sort of the modules above), so the budget cuts the tail of the
+    # coverage ranking.
+    MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT = 10 * 60
     check_time_limit = 0
     if is_flaky_check:
         check_time_limit = FLAKY_CHECK_TIME_LIMIT
