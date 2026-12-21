@@ -1,0 +1,66 @@
+-- the returned columns
+tag_name	String					
+tag_value	String					
+-- tag_name: the names of the tags of the time series
+__name__
+instance
+job
+region
+-
+__name__
+code
+instance
+job
+-
+__name__
+-- tag_name: each name is returned once
+5	5
+-- tag_name: several selectors, no time series
+__name__
+region
+0
+-- tag_name: tags stored in the map of tags
+__name__
+a
+b
+c
+-- tag_value: a tag stored in the map of tags
+eu
+us
+-- tag_value: a tag stored in its own column
+api
+crawler
+-
+crawler
+-- tag_value: the metric name
+http_errors
+http_requests
+up
+-
+http_requests
+-- tag_value: each value is returned once
+2	2
+1
+-- tag_value: several selectors
+host1:8080
+-
+api
+crawler
+-- tag_value: no time series has the tag
+0
+-- the time range
+__name__
+instance
+job
+-
+http_errors
+http_requests
+-- a table with bucketed tags
+__name__
+host
+-
+h1
+h2
+-
+h1
+-- wrong arguments

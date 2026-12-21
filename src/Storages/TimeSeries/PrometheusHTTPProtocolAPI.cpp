@@ -13,14 +13,12 @@
 #include <Server/PrometheusMetricsWriter.h>
 #include <Storages/StoragePrometheusQuery.h>
 #include <Storages/StorageTimeSeries.h>
-#include <Storages/StorageTimeSeriesSelector.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
-#include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/Prometheus/PrometheusQueryTree.h>
 #include <Parsers/Prometheus/PrometheusQueryResultType.h>
@@ -28,12 +26,12 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/Converter.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
-#include <Storages/TimeSeries/TimeSeriesSettings.h>
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
 #include <Storages/TimeSeries/getPromQLResultTimestampType.h>
 #include <Storages/TimeSeries/makeASTSelectLatestSamples.h>
 #include <Storages/TimeSeries/splitTimeSeriesType.h>
+#include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
@@ -94,8 +92,8 @@ Decimal64 parsePrometheusLookbackDelta(const String & value, UInt32 time_scale)
     return Decimal64{timestamp_ticks};
 }
 
-/// Makes a "SELECT [DISTINCT] <expressions> FROM (<subquery>) [LIMIT <limit>]" query.
-ASTPtr makeSelectFromSubquery(ASTs select_list, ASTPtr subquery, bool distinct, std::optional<UInt64> limit)
+/// Makes a "SELECT [DISTINCT] <expressions> FROM <function> [LIMIT <limit>]" query, where <function> is a call of a table function.
+ASTPtr makeSelectFromTableFunction(ASTs select_list, ASTPtr table_function, bool distinct, std::optional<UInt64> limit)
 {
     auto select_query = make_intrusive<ASTSelectQuery>();
     select_query->distinct = distinct;
@@ -104,11 +102,10 @@ ASTPtr makeSelectFromSubquery(ASTs select_list, ASTPtr subquery, bool distinct, 
     select_list_exp->children = std::move(select_list);
     select_query->setExpression(ASTSelectQuery::Expression::SELECT, std::move(select_list_exp));
 
-    /// FROM (<subquery>)
-    auto subquery_ast = make_intrusive<ASTSubquery>(std::move(subquery));
+    /// FROM <function>
     auto table_exp = make_intrusive<ASTTableExpression>();
-    table_exp->subquery = subquery_ast;
-    table_exp->children.push_back(std::move(subquery_ast));
+    table_exp->table_function = table_function;
+    table_exp->children.push_back(std::move(table_function));
 
     auto table = make_intrusive<ASTTablesInSelectQueryElement>();
     table->table_expression = table_exp;
@@ -129,6 +126,9 @@ ASTPtr makeSelectFromSubquery(ASTs select_list, ASTPtr subquery, bool distinct, 
     select_with_union_query->list_of_selects = select_with_union_query->children.back();
     return select_with_union_query;
 }
+
+/// The selector matching every non-empty name: all the time series.
+constexpr const char * SELECTOR_OF_ANY_NAME = R"({__name__!=""})";
 
 /// Decodes a label name from the /api/v1/label/<name>/values URL path. Prometheus escapes label names
 /// that are not legacy names ([a-zA-Z_][a-zA-Z0-9_]*) with the "values" scheme before putting them into
@@ -253,12 +253,37 @@ void PrometheusHTTPProtocolAPI::executePromQLQuery(
     PrometheusQueryToSQL::Converter converter{query_tree, evaluation_settings};
     auto sql_query = converter.getSQL();
 
-    chassert(sql_query);
-    LOG_TRACE(log, "SQL query to execute:\n{}", sql_query->formatForLogging());
-
     /// Isolate the settings required by generated PromQL from the request context.
     auto query_context = Context::createCopy(getContext());
     StoragePrometheusQuery::applySettingsForPrometheusQuery(*query_context);
+
+    /// Mind using the getResultType() method from PrometheusQueryToSQL::Converter, not from the PrometheusQueryTree.
+    const auto result_type = converter.getResultType();
+    bool first = true;
+
+    executeSQLQueryAndWriteResponse(
+        sql_query,
+        query_context,
+        [&] { writeQueryResponseHeader(response, result_type); },
+        [&](const Block & block)
+        {
+            writeQueryResponseBlock(response, result_type, block, first);
+            first = false;
+        },
+        [&] { writeQueryResponseFooter(response); },
+        query_finish_callback);
+}
+
+void PrometheusHTTPProtocolAPI::executeSQLQueryAndWriteResponse(
+    const ASTPtr & sql_query,
+    const ContextMutablePtr & query_context,
+    const std::function<void()> & write_header,
+    const std::function<void(const Block &)> & write_block,
+    const std::function<void()> & write_footer,
+    QueryFinishCallback query_finish_callback)
+{
+    chassert(sql_query);
+    LOG_TRACE(log, "SQL query to execute:\n{}", sql_query->formatForLogging());
 
     auto [ast, io] = executeQuery(sql_query->formatWithSecretsOneLine(), query_context, serverGeneratedQueryFlags(), QueryProcessingStage::Complete);
 
@@ -266,11 +291,36 @@ void PrometheusHTTPProtocolAPI::executePromQLQuery(
     {
         PullingAsyncPipelineExecutor executor(io.pipeline);
 
-        /// Mind using the getResultType() method from PrometheusQueryToSQL::Converter, not from the PrometheusQueryTree.
-        writeQueryResponse(response, executor, converter.getResultType());
+        /// Pull until the first non-empty block is ready before writing the header, because `pull` can throw an exception
+        /// and it's better to catch it early and write the correct error response in PrometheusRequestHandler.
+        bool has_output = false;
+        Block block;
+        while (executor.pull(block))
+        {
+            if (block.rows() > 0)
+            {
+                has_output = true;
+                break;
+            }
+        }
+
+        write_header();
+
+        if (has_output)
+        {
+            write_block(block);
+            while (executor.pull(block))
+            {
+                if (block.rows() > 0)
+                    write_block(block);
+            }
+        }
+
+        write_footer();
 
         /// Store the buffered result in the query result cache now (no-op if no cache writers exist in the pipeline):
         /// the executor's destructor cancels the pipeline processors, after which the pending write would be discarded.
+        /// The result is always read to the end here, so it's complete.
         io.pipeline.finalizeWriteInQueryResultCache();
     }
     catch (...)
@@ -284,37 +334,44 @@ void PrometheusHTTPProtocolAPI::executePromQLQuery(
     finishExecutedQuery(io, query_finish_callback);
 }
 
-void PrometheusHTTPProtocolAPI::writeQueryResponse(
-    WriteBuffer & response, PullingAsyncPipelineExecutor & pulling_executor, PrometheusQueryResultType result_type)
+void PrometheusHTTPProtocolAPI::executeSQLQueryAndWriteListWithLimit(
+    WriteBuffer & response,
+    const ASTPtr & sql_query,
+    UInt64 limit,
+    const std::function<void(const Block &, size_t)> & write_item,
+    QueryFinishCallback query_finish_callback)
 {
-    /// Pull until the first non-empty block is ready before writing the header
-    /// because pulling_executor.pull() can throw an exception and it's better to catch it early and write
-    /// the correct error header {"status":"error", ...} in PrometheusRequestHandler::QueryImpl.
-    bool has_output = false;
-    Block block;
-    while (pulling_executor.pull(block))
-    {
-        if (block.rows() > 0)
+    UInt64 written = 0;
+    bool truncated = false;
+
+    executeSQLQueryAndWriteResponse(
+        sql_query,
+        getContext(),
+        [&] { writeString(R"({"status":"success","data":[)", response); },
+        [&](const Block & block)
         {
-            has_output = true;
-            break;
-        }
-    }
-
-    writeQueryResponseHeader(response, result_type);
-
-    if (has_output)
-    {
-        writeQueryResponseBlock(response, result_type, block, /*first=*/ true);
-
-        while (pulling_executor.pull(block))
+            for (size_t i = 0; i < block.rows(); ++i)
+            {
+                /// The row after the limit isn't written, it only shows that the query has more rows.
+                if (limit && (written == limit))
+                {
+                    truncated = true;
+                    return;
+                }
+                if (written)
+                    writeString(",", response);
+                write_item(block, i);
+                ++written;
+            }
+        },
+        [&]
         {
-            if (block.rows() > 0)
-                writeQueryResponseBlock(response, result_type, block, /*first=*/ false);
-        }
-    }
-
-    writeQueryResponseFooter(response);
+            if (truncated)
+                writeString(R"(],"warnings":["results truncated due to limit"]})", response);
+            else
+                writeString("]}", response);
+        },
+        query_finish_callback);
 }
 
 void PrometheusHTTPProtocolAPI::writeQueryResponseHeader(WriteBuffer & response, PrometheusQueryResultType result_type)
@@ -524,18 +581,18 @@ void PrometheusHTTPProtocolAPI::writeQueryResponseRangeVectorBlock(WriteBuffer &
 }
 
 
-ASTPtr PrometheusHTTPProtocolAPI::makeSeriesIDsQuery(
+ASTPtr PrometheusHTTPProtocolAPI::makeTimeSeriesSelector(
     const Strings & match_params,
     const String & start_param,
-    const String & end_param)
+    const String & end_param,
+    ReturnColumns return_columns,
+    const String & tag_name)
 {
     auto time_series_metadata = time_series_storage->getInMemoryMetadataPtr(getContext(), false);
     const auto * samples_column_name = TimeSeriesColumnNames::getOuterSamples(time_series_storage->getVersion());
     auto table_timestamp_type = splitTimeSeriesType(time_series_metadata->columns.get(samples_column_name).type).first;
-    auto tags_table = time_series_storage->getTargetTable(ViewTarget::Tags, getContext());
-    auto tags_table_metadata = tags_table->getInMemoryMetadataPtr(getContext(), false);
-    auto table_id_type = tags_table_metadata->columns.get(TimeSeriesColumnNames::ID).type;
     const UInt32 time_scale = getPromQLResultTimestampScale(table_timestamp_type);
+    auto time_type = make_intrusive<DataTypeDateTime64>(time_scale);
 
     /// The optional `start` and `end` parameters are parsed the same way as on the query endpoints.
     std::optional<DateTime64> min_time;
@@ -547,13 +604,9 @@ ASTPtr PrometheusHTTPProtocolAPI::makeSeriesIDsQuery(
     if (min_time && max_time && (*max_time < *min_time))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "'start' must not be greater than 'end'");
 
-    /// Like the query path, the series are filtered by their stored time ranges; without stored time ranges the range is ignored (a superset is allowed).
-    auto time_series_settings = time_series_storage->getStorageSettings();
-
-    auto tags_table_id = tags_table->getStorageID();
-
     /// Each `match[]` value must be an instant selector; the result is the union of the series matched by each selector.
-    ASTs selects;
+    Array selectors;
+    selectors.reserve(match_params.size());
     for (const auto & match_param : match_params)
     {
         PrometheusQueryTree selector;
@@ -572,11 +625,29 @@ ASTPtr PrometheusHTTPProtocolAPI::makeSeriesIDsQuery(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "The value {} of the 'match[]' parameter must contain at least one matcher",
                             quoteString(match_param));
 
-        selects.push_back(StorageTimeSeriesSelector::makeSelectIDsQuery(
-            *time_series_storage, tags_table_id, *time_series_settings, table_timestamp_type, table_id_type, matchers, min_time, max_time, time_scale, getContext()));
+        selectors.emplace_back(match_param);
     }
 
-    return makeASTUnionAll(std::move(selects));
+    auto make_named_argument = [](const char * name, ASTPtr value)
+    {
+        return makeASTFunction("equals", make_intrusive<ASTIdentifier>(name), std::move(value));
+    };
+
+    /// Like the query path, the series are filtered by their stored time ranges; without stored time ranges the range is ignored
+    /// (a superset is allowed).
+    ASTs arguments;
+    arguments.push_back(make_intrusive<ASTLiteral>(time_series_storage->getStorageID().getDatabaseName()));
+    arguments.push_back(make_intrusive<ASTLiteral>(time_series_storage->getStorageID().getTableName()));
+    arguments.push_back(make_intrusive<ASTLiteral>(std::move(selectors)));
+    if (min_time)
+        arguments.push_back(make_named_argument("min_time", timeSeriesTimestampToAST(*min_time, time_type)));
+    if (max_time)
+        arguments.push_back(make_named_argument("max_time", timeSeriesTimestampToAST(*max_time, time_type)));
+    arguments.push_back(make_named_argument("return_columns", make_intrusive<ASTLiteral>(String{toString(return_columns)})));
+    if (!tag_name.empty())
+        arguments.push_back(make_named_argument("tag_name", make_intrusive<ASTLiteral>(tag_name)));
+
+    return makeASTFunction("timeSeriesSelector", std::move(arguments));
 }
 
 
@@ -594,91 +665,20 @@ void PrometheusHTTPProtocolAPI::getSeries(
             ErrorCodes::BAD_ARGUMENTS,
             "The Prometheus /api/v1/series endpoint requires at least one 'match[]' series selector");
 
-    auto series_ids_query = makeSeriesIDsQuery(match_params, start_param, end_param);
-
-    /// SELECT DISTINCT timeSeriesIdToTags(series_id) AS tags FROM (<series_ids_query>) [LIMIT <limit> + 1]
-    /// timeSeriesIdToTags returns the tags registered by the inner query (including `__name__`); `DISTINCT` dedups, and one extra row detects truncation.
-    auto tags_expression = makeASTFunction("timeSeriesIdToTags", make_intrusive<ASTIdentifier>("series_id"));
-    tags_expression->setAlias(TimeSeriesColumnNames::Tags);
+    /// SELECT DISTINCT tags FROM timeSeriesSelector(<database>, <time_series_table>, [<selector>, ...], ..., return_columns = 'id_tags') [LIMIT <limit> + 1]
+    /// The table function returns the tags (including `__name__`) of each matched time series once; `DISTINCT` dedups
+    /// the same tags stored under different identifiers, and one extra row detects truncation.
+    auto time_series_selector = makeTimeSeriesSelector(match_params, start_param, end_param, ReturnColumns::IDTags);
 
     std::optional<UInt64> sql_limit;
     if (limit)
         sql_limit = limit + 1;
 
-    auto sql_query = makeSelectFromSubquery({std::move(tags_expression)}, std::move(series_ids_query), /* distinct = */ true, sql_limit);
+    auto sql_query = makeSelectFromTableFunction(
+        {make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tags)}, std::move(time_series_selector), /* distinct = */ true, sql_limit);
 
-    LOG_TRACE(log, "SQL query to execute:\n{}", sql_query->formatForLogging());
-
-    auto query_context = Context::createCopy(getContext());
-    /// The generated query names resolved tables: they are read as written.
-    query_context->setAllowCompoundTableIdentifierQualification(false);
-    StorageTimeSeriesSelector::applySettingsForSelectIDsQuery(*query_context);
-    auto [ast, io] = executeQuery(sql_query->formatWithSecretsOneLine(), query_context, serverGeneratedQueryFlags(), QueryProcessingStage::Complete);
-
-    try
-    {
-        PullingAsyncPipelineExecutor executor(io.pipeline);
-
-        /// Pull the first non-empty block before writing the header so an early exception still produces the correct error response.
-        bool has_output = false;
-        Block block;
-        while (executor.pull(block))
-        {
-            if (block.rows() > 0)
-            {
-                has_output = true;
-                break;
-            }
-        }
-
-        writeString(R"({"status":"success","data":[)", response);
-
-        UInt64 written = 0;
-        bool truncated = false;
-
-        auto write_block = [&](const Block & result_block)
-        {
-            for (size_t i = 0; i < result_block.rows(); ++i)
-            {
-                if (limit && (written == limit))
-                {
-                    truncated = true;
-                    return;
-                }
-                if (written)
-                    writeString(",", response);
-                writeTags(response, result_block, i);
-                ++written;
-            }
-        };
-
-        if (has_output)
-        {
-            write_block(block);
-            while (!truncated && executor.pull(block))
-            {
-                if (block.rows() > 0)
-                    write_block(block);
-            }
-        }
-
-        if (truncated)
-            writeString(R"(],"warnings":["results truncated due to limit"]})", response);
-        else
-            writeString("]}", response);
-
-        /// Finalize the query result cache write before the executor's destructor cancels the pipeline; a truncated (incomplete) result must not be cached.
-        if (!truncated)
-            io.pipeline.finalizeWriteInQueryResultCache();
-    }
-    catch (...)
-    {
-        io.onException();
-        throw;
-    }
-
-    /// Release the query slot early, flush the response and record QueryFinish.
-    finishExecutedQuery(io, query_finish_callback);
+    executeSQLQueryAndWriteListWithLimit(
+        response, sql_query, limit, [&](const Block & block, size_t row) { writeTags(response, block, row); }, query_finish_callback);
 }
 
 void PrometheusHTTPProtocolAPI::getMetadata(
@@ -750,41 +750,23 @@ void PrometheusHTTPProtocolAPI::getMetadata(
 
     auto sql_query = builder.getSelectQuery();
 
-    LOG_TRACE(log, "SQL query to execute:\n{}", sql_query->formatForLogging());
+    bool first_metric_family = true;
 
-    auto [ast, io] = executeQuery(sql_query->formatWithSecretsOneLine(), getContext(), serverGeneratedQueryFlags(), QueryProcessingStage::Complete);
-
-    try
-    {
-        PullingAsyncPipelineExecutor executor(io.pipeline);
-
-        /// Pull the first non-empty block before writing the header so an early exception still produces the correct error response.
-        bool has_output = false;
-        Block block;
-        while (executor.pull(block))
+    executeSQLQueryAndWriteResponse(
+        sql_query,
+        getContext(),
+        [&] { writeString(R"({"status":"success","data":{)", response); },
+        [&](const Block & block)
         {
-            if (block.rows() > 0)
-            {
-                has_output = true;
-                break;
-            }
-        }
-
-        writeString(R"({"status":"success","data":{)", response);
-
-        bool first_metric_family = true;
-
-        auto write_block = [&](const Block & result_block)
-        {
-            const auto & metric_family_column = *result_block.getByName("__metric_family").column;
-            const auto & metadata_column = typeid_cast<const ColumnArray &>(*result_block.getByName("metadata").column);
+            const auto & metric_family_column = *block.getByName("__metric_family").column;
+            const auto & metadata_column = typeid_cast<const ColumnArray &>(*block.getByName("metadata").column);
             const auto & offsets = metadata_column.getOffsets();
             const auto & entry_column = typeid_cast<const ColumnTuple &>(metadata_column.getData());
             const auto & type_column = entry_column.getColumn(0);
             const auto & help_column = entry_column.getColumn(1);
             const auto & unit_column = entry_column.getColumn(2);
 
-            for (size_t i = 0; i < result_block.rows(); ++i)
+            for (size_t i = 0; i < block.rows(); ++i)
             {
                 if (!first_metric_family)
                     writeString(",", response);
@@ -812,31 +794,9 @@ void PrometheusHTTPProtocolAPI::getMetadata(
 
                 writeString("]", response);
             }
-        };
-
-        if (has_output)
-        {
-            write_block(block);
-            while (executor.pull(block))
-            {
-                if (block.rows() > 0)
-                    write_block(block);
-            }
-        }
-
-        writeString("}}", response);
-
-        /// Finalize the query result cache write before the executor's destructor cancels the pipeline.
-        io.pipeline.finalizeWriteInQueryResultCache();
-    }
-    catch (...)
-    {
-        io.onException();
-        throw;
-    }
-
-    /// Release the query slot early, flush the response and record QueryFinish.
-    finishExecutedQuery(io, query_finish_callback);
+        },
+        [&] { writeString("}}", response); },
+        query_finish_callback);
 }
 
 void PrometheusHTTPProtocolAPI::getLabels(
@@ -847,17 +807,30 @@ void PrometheusHTTPProtocolAPI::getLabels(
     UInt64 limit,
     QueryFinishCallback query_finish_callback)
 {
-    /// SELECT arraySort(groupUniqArrayArray(mapKeys(timeSeriesIdToTags(series_id)))) AS labels FROM (<series_ids_query>)
-    /// timeSeriesIdToTags returns the tags registered by the inner query (including `__name__`), so the label names
-    /// are the keys of the returned map; groupUniqArrayArray dedups them across all the matched series,
-    /// and arraySort returns them in sorted order like Prometheus does.
-    auto labels_expression = makeASTFunction(
-        "arraySort",
-        makeASTFunction(
-            "groupUniqArrayArray",
-            makeASTFunction("mapKeys", makeASTFunction("timeSeriesIdToTags", make_intrusive<ASTIdentifier>("series_id")))));
+    /// Unlike /api/v1/series, the `match[]` selectors are optional here: without them the endpoint
+    /// returns the label names of all the time series stored in the table.
+    Strings selectors = match_params;
+    if (selectors.empty())
+        selectors.push_back(SELECTOR_OF_ANY_NAME);
 
-    getLabelsOrLabelValues(response, std::move(labels_expression), match_params, start_param, end_param, limit, query_finish_callback);
+    /// SELECT tag_name
+    /// FROM timeSeriesSelector(<database>, <time_series_table>, [<selector>, ...], ..., return_columns = 'tag_name')
+    /// ORDER BY tag_name [LIMIT <limit> + 1]
+    /// The names are sorted like Prometheus does, and one extra row detects truncation.
+    PrometheusQueryToSQL::SelectQueryBuilder builder;
+    builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::TagName));
+    builder.from_table_function = makeTimeSeriesSelector(selectors, start_param, end_param, ReturnColumns::TagName);
+    builder.order_by.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::TagName));
+    builder.order_direction = 1;
+    if (limit)
+        builder.limit = limit + 1;
+
+    executeSQLQueryAndWriteListWithLimit(
+        response,
+        builder.getSelectQuery(),
+        limit,
+        [&](const Block & block, size_t row) { writeJSONString(block.getByPosition(0).column->getDataAt(row), response, format_settings); },
+        query_finish_callback);
 }
 
 void PrometheusHTTPProtocolAPI::getLabelValues(
@@ -875,129 +848,30 @@ void PrometheusHTTPProtocolAPI::getLabelValues(
     if (label_name.empty() || !UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(label_name.data()), label_name.size()))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid label name {}", quoteString(label_name_param));
 
-    /// SELECT arraySort(groupUniqArrayArray(arrayFilter(value -> value != '', [timeSeriesIdToTags(series_id)[<label_name>]]))) AS labels
-    /// FROM (<series_ids_query>)
-    /// timeSeriesIdToTags returns the map of the tags registered by the inner query (including `__name__`),
-    /// so the value of the requested label is the element of this map with the label name as its key.
-    /// An empty value means an absent label in Prometheus, so it's never returned.
-    auto label_value = makeASTFunction(
-        "arrayElement",
-        makeASTFunction("timeSeriesIdToTags", make_intrusive<ASTIdentifier>("series_id")),
-        make_intrusive<ASTLiteral>(label_name));
-
-    auto non_empty_label_values = makeASTFunction(
-        "arrayFilter",
-        makeASTLambda(
-            {"value"}, makeASTFunction("notEquals", make_intrusive<ASTIdentifier>("value"), make_intrusive<ASTLiteral>(String{}))),
-        makeASTFunction("array", std::move(label_value)));
-
-    auto values_expression = makeASTFunction("arraySort", makeASTFunction("groupUniqArrayArray", std::move(non_empty_label_values)));
-
-    getLabelsOrLabelValues(response, std::move(values_expression), match_params, start_param, end_param, limit, query_finish_callback);
-}
-
-void PrometheusHTTPProtocolAPI::getLabelsOrLabelValues(
-    WriteBuffer & response,
-    ASTPtr array_expression,
-    const Strings & match_params,
-    const String & start_param,
-    const String & end_param,
-    UInt64 limit,
-    QueryFinishCallback query_finish_callback)
-{
     /// Unlike /api/v1/series, the `match[]` selectors are optional here: without them the endpoint
-    /// returns the label names (or the label values) of all the time series stored in the table.
+    /// returns the label values of all the time series stored in the table.
     Strings selectors = match_params;
     if (selectors.empty())
-        selectors.push_back(R"({__name__!=""})");
+        selectors.push_back(SELECTOR_OF_ANY_NAME);
 
-    auto series_ids_query = makeSeriesIDsQuery(selectors, start_param, end_param);
+    /// SELECT tag_value
+    /// FROM timeSeriesSelector(<database>, <time_series_table>, [<selector>, ...], ..., return_columns = 'tag_value', tag_name = <label_name>)
+    /// ORDER BY tag_value [LIMIT <limit> + 1]
+    /// The values are sorted like Prometheus does, and one extra row detects truncation.
+    PrometheusQueryToSQL::SelectQueryBuilder builder;
+    builder.select_list.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::TagValue));
+    builder.from_table_function = makeTimeSeriesSelector(selectors, start_param, end_param, ReturnColumns::TagValue, label_name);
+    builder.order_by.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::TagValue));
+    builder.order_direction = 1;
+    if (limit)
+        builder.limit = limit + 1;
 
-    array_expression->setAlias("labels");
-
-    auto sql_query = makeSelectFromSubquery({std::move(array_expression)}, std::move(series_ids_query), /* distinct = */ false, {});
-
-    LOG_TRACE(log, "SQL query to execute:\n{}", sql_query->formatForLogging());
-
-    auto query_context = Context::createCopy(getContext());
-    /// The generated query names resolved tables: they are read as written.
-    query_context->setAllowCompoundTableIdentifierQualification(false);
-    StorageTimeSeriesSelector::applySettingsForSelectIDsQuery(*query_context);
-    auto [ast, io] = executeQuery(sql_query->formatWithSecretsOneLine(), query_context, serverGeneratedQueryFlags(), QueryProcessingStage::Complete);
-
-    try
-    {
-        PullingAsyncPipelineExecutor executor(io.pipeline);
-
-        /// Pull the first non-empty block before writing the header so an early exception still produces the correct error response.
-        /// The aggregation produces exactly one row holding the array of all the label names.
-        bool has_output = false;
-        Block block;
-        while (executor.pull(block))
-        {
-            if (block.rows() > 0)
-            {
-                has_output = true;
-                break;
-            }
-        }
-
-        writeString(R"({"status":"success","data":[)", response);
-
-        UInt64 written = 0;
-        bool truncated = false;
-
-        auto write_block = [&](const Block & result_block)
-        {
-            const auto & array_column = typeid_cast<const ColumnArray &>(*result_block.getByName("labels").column);
-            const auto & offsets = array_column.getOffsets();
-            const auto & name_column = array_column.getData();
-
-            for (size_t i = 0; i < result_block.rows(); ++i)
-            {
-                size_t start = (i == 0) ? 0 : offsets[static_cast<ssize_t>(i) - 1];
-                for (size_t j = start; j < offsets[i]; ++j)
-                {
-                    if (limit && (written == limit))
-                    {
-                        truncated = true;
-                        return;
-                    }
-                    if (written)
-                        writeString(",", response);
-                    writeJSONString(name_column.getDataAt(j), response, format_settings);
-                    ++written;
-                }
-            }
-        };
-
-        if (has_output)
-        {
-            write_block(block);
-            while (!truncated && executor.pull(block))
-            {
-                if (block.rows() > 0)
-                    write_block(block);
-            }
-        }
-
-        if (truncated)
-            writeString(R"(],"warnings":["results truncated due to limit"]})", response);
-        else
-            writeString("]}", response);
-
-        /// Finalize the query result cache write before the executor's destructor cancels the pipeline.
-        /// The SQL query doesn't depend on `limit`, so its result is complete even when the response is truncated.
-        io.pipeline.finalizeWriteInQueryResultCache();
-    }
-    catch (...)
-    {
-        io.onException();
-        throw;
-    }
-
-    /// Release the query slot early, flush the response and record QueryFinish.
-    finishExecutedQuery(io, query_finish_callback);
+    executeSQLQueryAndWriteListWithLimit(
+        response,
+        builder.getSelectQuery(),
+        limit,
+        [&](const Block & block, size_t row) { writeJSONString(block.getByPosition(0).column->getDataAt(row), response, format_settings); },
+        query_finish_callback);
 }
 
 void PrometheusHTTPProtocolAPI::federate(WriteBuffer & response, const Strings & match_params, QueryFinishCallback query_finish_callback)
@@ -1012,22 +886,17 @@ void PrometheusHTTPProtocolAPI::federate(WriteBuffer & response, const Strings &
     const Decimal64 lookback_delta{5 * 60 * 1000};
 
     /// The newest sample of each series, skipping the series whose newest sample is a stale marker, sorted by metric name.
-    auto sql_query = makeASTSelectLatestSamples(time_series_storage->getStorageID(), match_params, now, lookback_delta, time_scale)
-                         ->formatWithSecretsOneLine();
+    auto sql_query = makeASTSelectLatestSamples(time_series_storage->getStorageID(), match_params, now, lookback_delta, time_scale);
 
-    LOG_TRACE(log, "SQL query to execute:\n{}", sql_query);
+    String last_metric_name;
 
-    auto [ast, io] = executeQuery(sql_query, getContext(), serverGeneratedQueryFlags(), QueryProcessingStage::Complete);
-
-    try
-    {
-        PullingAsyncPipelineExecutor executor(io.pipeline);
-        String last_metric_name;
-        Block block;
-        while (executor.pull(block))
+    /// The text exposition format has no header and no footer.
+    executeSQLQueryAndWriteResponse(
+        sql_query,
+        getContext(),
+        [] {},
+        [&](const Block & block)
         {
-            if (block.rows() == 0)
-                continue;
             const auto & tags_column = typeid_cast<const ColumnMap &>(*block.getByName(TimeSeriesColumnNames::Tags).column);
             const auto & offsets = tags_column.getNestedColumn().getOffsets();
             const auto & tag_names = tags_column.getNestedData().getColumn(0);
@@ -1085,18 +954,9 @@ void PrometheusHTTPProtocolAPI::federate(WriteBuffer & response, const Strings &
                 writeIntText(timestamp_column->getInt(row), response);
                 writeChar('\n', response);
             }
-        }
-
-        io.pipeline.finalizeWriteInQueryResultCache();
-    }
-    catch (...)
-    {
-        io.onException();
-        throw;
-    }
-
-    /// Release the query slot early, flush the response and record QueryFinish.
-    finishExecutedQuery(io, query_finish_callback);
+        },
+        [] {},
+        query_finish_callback);
 }
 
 void PrometheusHTTPProtocolAPI::writeTags(WriteBuffer & response, const Block & result_block, size_t row_index)

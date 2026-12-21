@@ -217,14 +217,15 @@ This function is used internally by ClickHouse to evaluate PromQL queries and is
 It should not be used directly and may change or be removed at any time.
 
 Reads time series from a TimeSeries table filtered by a selector and with timestamps in a specified interval.
+It can also read the tags of these time series, and the names and the values of their tags.
 This function is similar to [range selectors](https://prometheus.io/docs/prometheus/latest/querying/basics/#range-vector-selectors) but it's used to implement [instant selectors](https://prometheus.io/docs/prometheus/latest/querying/basics/#instant-vector-selectors) too.
 
 ## Syntax {#syntax}
 
 ```sql
-timeSeriesSelector(table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...])
-timeSeriesSelector(database, table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...])
-timeSeriesSelector([database = ..., ]table = ..., selector = ...[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...])
+timeSeriesSelector(table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, tag_name = ...])
+timeSeriesSelector(database, table, selector[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, tag_name = ...])
+timeSeriesSelector([database = ..., ]table = ..., selector = ...[, min_time = ...][, max_time = ...][, return_columns = ...][, store_tags_in_context = ...][, tag_name = ...])
 ```
 
 ## Arguments {#arguments}
@@ -232,57 +233,70 @@ timeSeriesSelector([database = ..., ]table = ..., selector = ...[, min_time = ..
 - `database` - The name of the database where a TimeSeries table is located. Optional, the current database by default.
 - `table` - The name of a TimeSeries table: a string `'time_series_table'` or `'db_name.time_series_table'`, or an identifier `db_name.time_series_table`.
   The name is not split at a dot when `database` is specified.
-- `selector` - An instant selector written in [PromQL syntax](https://prometheus.io/docs/prometheus/latest/querying/basics/#instant-vector-selectors), without `@` or `offset` modifiers.
+- `selector` - An instant selector written in [PromQL syntax](https://prometheus.io/docs/prometheus/latest/querying/basics/#instant-vector-selectors), without `@` or `offset` modifiers,
+  or an array of such selectors, e.g. `['up', 'http_requests{job="prometheus"}']`. With an array the function reads the time series
+  matching at least one of the selectors, each time series once; an empty array matches no time series.
 - `min_time` - Start timestamp, inclusive. Optional, the time range is unlimited from the start when it's omitted.
 - `max_time` - End timestamp, inclusive. Optional, the time range is unlimited to the end when it's omitted.
-- `return_columns` - The returned columns: `'samples'`, `'histograms'`, `'samples_and_histograms'`, `'timestamp_and_value'` or `'tags'`, see below. Optional, `'tags'` by default.
+- `return_columns` - The returned columns: `'id_samples'`, `'id_histograms'`, `'id_samples_histograms'`, `'id_timestamp_value'`, `'id_tags'`, `'tag_name'`
+  or `'tag_value'`, see below. Optional, `'id_tags'` by default.
 - `store_tags_in_context` - Whether the tags of the time series are registered for the function `timeSeriesIdToTags`. Optional, `false` by default.
+  It can't be `true` with `return_columns = 'tag_name'` or `'tag_value'`.
+- `tag_name` - The name of the tag whose values are returned with `return_columns = 'tag_value'`. Required with it, and not allowed with other `return_columns`.
 
 `min_time` and `max_time` can have fractions of a second even if the timestamps in the table are whole seconds:
 the function selects the samples with `min_time <= timestamp <= max_time` exactly, without rounding the bounds to the type of the timestamps.
 
 The positional arguments are `table, selector` or `database, table, selector`. Every argument can be given by name (`name = value`)
-after the positional ones, in any order; the arguments `min_time`, `max_time`, `return_columns` and `store_tags_in_context` are given by name only,
-e.g. `timeSeriesSelector(mytable, 'up{instance="worker"}', min_time = now() - INTERVAL 5 MINUTE, max_time = now(), return_columns = 'samples')`
+after the positional ones, in any order; the arguments `min_time`, `max_time`, `return_columns`, `store_tags_in_context` and `tag_name` are given by name only,
+e.g. `timeSeriesSelector(mytable, 'up{instance="worker"}', min_time = now() - INTERVAL 5 MINUTE, max_time = now(), return_columns = 'id_samples')`
 or `timeSeriesSelector(database = 'mydb', table = 'mytable', selector = 'up{instance="worker"}')`.
 The value of an argument given by name must be a constant expression, and it can't use the aliases defined in the query
 (for example in its `WITH` clause).
 
 ## Returned value {#returned-value}
 
-The function returns the column `id` with the identifiers of the time series matching the specified selector, and the samples
-or the tags in the columns chosen by the argument `return_columns`:
+The function returns the columns chosen by the argument `return_columns`: a value of the argument lists the returned columns.
+The values starting with `id` return the column `id` with the identifiers of the time series matching the specified selector
+(or at least one of the specified selectors), and the columns with the samples or the tags of these time series:
 
-- `'samples'` - the column `samples` with the float samples of a time series as an array of tuples `(timestamp, value)` sorted by timestamp.
+- `'id_samples'` - the column `samples` with the float samples of a time series as an array of tuples `(timestamp, value)` sorted by timestamp.
   The samples of a time series can be returned in multiple rows, for example one row per time bucket of the samples table.
   Use the aggregate function `timeSeriesGroupArray` to merge the rows of a time series.
-- `'histograms'` - the column `histograms` with the native histogram samples of a time series, for a table of version 12 or later,
+- `'id_histograms'` - the column `histograms` with the native histogram samples of a time series, for a table of version 12 or later,
   which stores them: an array of the tuples of the `histograms` column of the samples table
   (see the [TimeSeries engine](/reference/engines/table-engines/integrations/time-series#samples-table)), sorted by timestamp and cut to
   the time range, in rows like `samples`. Use the same aggregate function `timeSeriesGroupArray` to merge the rows of a time series.
-- `'samples_and_histograms'` - both columns `samples` and `histograms` of the same rows, for a table of version 12 or later. A row has
+- `'id_samples_histograms'` - both columns `samples` and `histograms` of the same rows, for a table of version 12 or later. A row has
   an empty `histograms` array when the series has no histogram samples in its bucket in the time range, and an empty `samples` array
   when it has no float samples there.
-- `'timestamp_and_value'` - the columns `timestamp` and `value` with one float sample per row.
-- `'tags'` - the column `tags` of type `Map(String, String)` with the tags of a time series (including `__name__`) sorted by name,
+- `'id_timestamp_value'` - the columns `timestamp` and `value` with one float sample per row. It is the layout of the tables
+  before version 11; a table of version 11 or later should be read with `'id_samples'`, see the note about the conversion below.
+- `'id_tags'` - the column `tags` of type `Map(String, String)` with the tags of a time series (including `__name__`) sorted by name,
   instead of the samples. The function returns one row per time series and reads no samples, so it filters the time series
   by the time ranges stored for them and can return a time series without samples in the specified interval:
   a table of version 13 or later stores the time buckets with samples of a time series, a table of an earlier version stores
   the time range of all its samples (this range grows when the table merges its data, so more time series can be returned after a merge),
   and a table storing no time ranges returns every time series matching the selector.
   The tags don't depend on the server, so the result can be joined by `id` with the result of the function returning samples.
+- `'tag_name'` - the column `tag_name` of type `String` with the names of the tags of the time series (including `__name__`).
+  Each name is returned once, in one row. The function reads the names only, without the values of the tags.
+  The time series are filtered the same way as for `'id_tags'`.
+- `'tag_value'` - the column `tag_value` of type `String` with the values which the time series have for the tag specified
+  by the argument `tag_name` (`'__name__'` gives the names of the metrics). Each value is returned once, in one row,
+  and the time series without the tag are skipped. The time series are filtered the same way as for `'id_tags'`.
 
 With `store_tags_in_context = true`, the tags of the time series are registered for `timeSeriesIdToTags`; with the default `false`, they
-are not. The returned rows don't depend on it. With `return_columns = 'tags'`, the tags are registered only if the query reads
+are not. The returned rows don't depend on it. With `return_columns = 'id_tags'`, the tags are registered only if the query reads
 the column `id`.
 
-For a table storing native histograms, `'tags'` returns the time series with samples of either kind.
+For a table storing native histograms, `'id_tags'` returns the time series with samples of either kind.
 
 A row with samples is returned when it has samples in the time range. For a time range shorter than a time bucket (see the settings
 `samples_bucket_step_seconds` and `recent_samples_bucket_step_seconds` of the
 [TimeSeries engine](/reference/engines/table-engines/integrations/time-series#settings)), it must also have samples of a returned kind
-there; for a longer time range, `'samples'` or `'histograms'` can return a row with an empty array, for example a row with only
-histogram samples for `'samples'`. The columns named by `return_columns` are read whichever of them the query requests, so the rows
+there; for a longer time range, `'id_samples'` or `'id_histograms'` can return a row with an empty array, for example a row with only
+histogram samples for `'id_samples'`. The columns named by `return_columns` are read whichever of them the query requests, so the rows
 returned don't depend on the requested columns.
 
 A `TimeSeries` table of version 11 or later stores buckets of samples as arrays, the tables of earlier versions store one sample per row.
@@ -295,33 +309,54 @@ There is no specific order for returned data.
 
 ```sql
 SELECT id, timeSeriesGroupArray(samples) AS samples
-FROM timeSeriesSelector(mytable, 'http_requests{job="prometheus"}', min_time = now() - INTERVAL 10 MINUTES, max_time = now(), return_columns = 'samples')
+FROM timeSeriesSelector(mytable, 'http_requests{job="prometheus"}', min_time = now() - INTERVAL 10 MINUTES, max_time = now(), return_columns = 'id_samples')
 GROUP BY id
 ```
 
 ```sql
 SELECT id, timestamp, value
-FROM timeSeriesSelector(mytable, 'http_requests{job="prometheus"}', min_time = now() - INTERVAL 10 MINUTES, max_time = now(), return_columns = 'timestamp_and_value')
+FROM timeSeriesSelector(mytable, 'http_requests{job="prometheus"}', min_time = now() - INTERVAL 10 MINUTES, max_time = now(), return_columns = 'id_timestamp_value')
 ```
 
 The float samples and the native histogram samples of each time series of a table storing histograms:
 
 ```sql
 SELECT id, timeSeriesGroupArray(samples) AS samples, timeSeriesGroupArray(histograms) AS histograms
-FROM timeSeriesSelector(mytable, 'http_request_duration_seconds{job="prometheus"}', min_time = now() - INTERVAL 10 MINUTES, max_time = now(), return_columns = 'samples_and_histograms')
+FROM timeSeriesSelector(mytable, 'http_request_duration_seconds{job="prometheus"}', min_time = now() - INTERVAL 10 MINUTES, max_time = now(), return_columns = 'id_samples_histograms')
 GROUP BY id
 ```
 
 ```sql
 SELECT id, tags
-FROM timeSeriesSelector(mytable, 'http_requests{job="prometheus"}', min_time = now() - INTERVAL 10 MINUTES, max_time = now(), return_columns = 'tags')
+FROM timeSeriesSelector(mytable, 'http_requests{job="prometheus"}', min_time = now() - INTERVAL 10 MINUTES, max_time = now(), return_columns = 'id_tags')
+```
+
+The time series matching at least one of several selectors:
+
+```sql
+SELECT id, tags
+FROM timeSeriesSelector(mytable, ['http_requests{job="prometheus"}', 'up'], min_time = now() - INTERVAL 10 MINUTES, max_time = now())
+```
+
+The names of the tags of the time series of a metric, and the values of one of the tags:
+
+```sql
+SELECT tag_name
+FROM timeSeriesSelector(mytable, 'http_requests', return_columns = 'tag_name')
+ORDER BY tag_name
+```
+
+```sql
+SELECT tag_value
+FROM timeSeriesSelector(mytable, 'http_requests', return_columns = 'tag_value', tag_name = 'job')
+ORDER BY tag_value
 ```
 
 All the arguments given by name:
 
 ```sql
 SELECT id, samples
-FROM timeSeriesSelector(database = 'mydb', table = 'mytable', selector = 'up{instance="worker"}', min_time = now() - INTERVAL 5 MINUTE, max_time = now(), return_columns = 'samples')
+FROM timeSeriesSelector(database = 'mydb', table = 'mytable', selector = 'up{instance="worker"}', min_time = now() - INTERVAL 5 MINUTE, max_time = now(), return_columns = 'id_samples')
 ```
 )DOCS_MD", .category = FunctionDocumentation::Category::Internal}, SecretArgumentsSpec{});
 
