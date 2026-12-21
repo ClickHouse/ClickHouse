@@ -13,7 +13,8 @@ macOS 및 FreeBSD 바이너리와 마찬가지로 항상 크로스 컴파일됩�
 :::note
 Windows 포팅은 **아직 완료되지 않았습니다**. CI는 `master` 대상의 모든 풀 리퀘스트에서 `clickhouse.exe`를 링크한 후
 (릴리스 브랜치 대상의 백포트 풀 리퀘스트는 제외) Wine에서 실행합니다
-([CI](#ci) 참조). 다만 실행하는 것은 단순 쿼리(trivial query)를 처리하는 `clickhouse-local`뿐입니다. Windows 자체에서는 바이너리를
+([CI](#ci) 참조). 다만 실행하는 것은 단순 쿼리(trivial query)를 처리하는 `clickhouse-local`, 그리고 서버와 해당 서버에 연결하는 클라이언트뿐입니다.
+Windows 자체에서는 바이너리를
 수동으로만 시험해 보았으며([Windows에서 사용해 보기](#try-it-on-windows) 참조), 이를 대상으로 실행되는
 테스트 모음도 없습니다. 남은 작업은 하위 시스템별로 정리된 [남은 작업](#remaining-work)
 목록을 참조하십시오.
@@ -79,7 +80,7 @@ ninja -C build-windows clickhouse
 ```
 
 `ENABLE_LIBRARIES=OFF`는 HDFS, 클라우드 스토리지 SDK 등 선택 사항인 타사 라이브러리를 빌드에서 제외하는 설정입니다. 이 라이브러리들은 모두
-Windows 환경에서 검토된 적이 없으며, 클라이언트 모드와 로컬 모드에서는 필요하지 않습니다.
+Windows 환경에서 검토된 적이 없으며, 클라이언트, 로컬 모드, 서버는 이 라이브러리들 없이도 실행됩니다.
 
 생성된 바이너리는 PE 포맷이므로 Linux에서 실행할 수 없습니다. Windows 머신 없이 테스트하려면
 Wine을 사용하십시오. 단, `x86_64` PE 바이너리를 실행하려면 `x86_64` 호스트가 필요하며, ARM에서는
@@ -154,13 +155,61 @@ Windows용으로 빌드되지 않는 항목과 그 이유는 다음과 같습니
 | Keeper, JIT, DWARF 파서, `libfiu`, `liburing`, `numactl`, Rust | 서버 측 전용이거나 Linux 전용이거나, CI image에 Windows 타깃이 없습니다. `cmake/target.cmake`를 참조하십시오.                                                     |
 | `Poco::Net::NetworkInterface`, `MulticastSocket`             | 업스트림의 Windows 구현에는 당사 Poco 포크에서 나머지 Windows 지원과 함께 제거한 멤버가 필요합니다. ClickHouse에서는 둘 다 사용하지 않습니다.                                        |
 
+## 서버 {#the-server}
+
+`clickhouse.exe server`는 콘솔 프로그램입니다. `--daemon` 없이 실행하면 종료 요청을 받을 때까지 포그라운드에서
+실행됩니다. Windows에는 프로세스에 종료를 요청할 시그널이 없으므로, `BaseDaemon`은
+대신 사용 가능한 수단을 통해 요청을 받습니다. Ctrl+C와 Ctrl+Break, 콘솔 닫기,
+그리고 C 런타임의 `raise(SIGTERM)`이 이에 해당하며, `SYSTEM SHUTDOWN`도 바로 이 방식을 사용합니다. 첫 번째 요청을 받으면
+Linux에서 `SIGTERM`을 받았을 때와 같은 방식으로 서버를 종료하고, 두 번째 요청을 받으면 즉시 종료합니다. 콘솔이
+닫히면 Windows는 프로세스가 무엇을 하고 있든 몇 초 안에 프로세스를 강제 종료하므로,
+종료에 시간이 오래 걸리는 서버는 `SYSTEM SHUTDOWN` 또는 Ctrl+C로 중지해야 합니다.
+
+사용자 로그오프와 시스템 종료는 이러한 요청에 포함되지 않습니다. Windows는 이 두 가지도 콘솔 프로그램에
+콘솔 이벤트로 알리지만, `user32.dll`을 로드한 프로그램에는 알리지 않으며 `clickhouse.exe`는
+이 라이브러리를 로드합니다. 이러한 프로그램은 윈도우를 갖고 그 윈도우에서 `WM_QUERYENDSESSION`을
+처리해야 하는 것으로 간주되기 때문입니다. 따라서 로그오프나 시스템 종료가 발생하면 서버는 다른 프로그램과 마찬가지로
+자체 종료 절차 없이 끝나며, 다음 시작 시 정전 후와 동일하게
+복구 과정을 거칩니다. 로그오프나 시스템 종료 전에 서버를 중지하십시오.
+
+`--daemon`을 사용하면 서버가 백그라운드에서 실행됩니다.
+
+```powershell
+.\clickhouse.exe server --daemon --config-file=C:\clickhouse\config.xml --pid-file=C:\clickhouse\clickhouse.pid
+```
+
+Windows에는 `fork`가 없으므로, 처음 시작된 프로세스(런처)가 동일한 명령줄로 같은 프로그램을 다시 시작하며,
+이 두 번째 프로세스가 데몬이 됩니다. 나머지는 Linux에서 `--daemon`이 수행하는 동작을
+Windows의 대응 기능으로 구현한 것입니다.
+
+* 데몬은 런처의 콘솔에서 런처의 표준 출력 및 표준 오류(stderr)를 그대로 사용하여 시작됩니다.
+  따라서 잘못된 구성이나 열 수 없는 로그 파일과 같은 시작 시점의 오류는
+  명령을 입력한 곳에 표시됩니다. 런처는 데몬이 초기화될 때까지, 즉 구성을 로드하고 로그를 열고 pid 파일을 기록할 때까지 기다린 후
+  종료 코드 0으로 종료합니다. 그 전에 데몬이 종료되면 런처는 데몬의 종료 코드로 종료합니다.
+* 그런 다음 데몬은 콘솔에서 분리(`FreeConsole`)되며, 이는 Linux에서 `setsid`가 수행하는 동작에 해당합니다.
+  따라서 콘솔을 닫아도 되며, 콘솔에서 누른 Ctrl+C는 데몬에 전달되지 않습니다. 표준 출력과
+  표준 오류는 파일이 아닌 경우 `NUL`에 연결됩니다. 구성에 로그 파일이 지정되어 있으면
+  Linux와 마찬가지로 그 옆의 `stdout.log` 및 `stderr.log` 파일이 사용됩니다.
+* 데몬은 시작된 디렉터리를 유지하지 않습니다. 작업 디렉터리는 로그
+  디렉터리로 바뀌며, 로그가 없으면 사용자의 임시 파일 디렉터리로 바뀝니다. (Linux에서는 코어 덤프용 디렉터리이지만 Windows에는 이 개념이 없습니다.)
+  데이터의 상대 `path`는 명령을 실행한 디렉터리를 기준으로 해석됩니다. 구성의 다른
+  상대 경로는 그렇게 해석되지 않으므로, 데몬에는 절대 경로로 작성된 구성을 제공하십시오.
+* 데몬은 표준 handle을 제외하고는 런처의 handle을 상속하지 않습니다. 런처가
+  프로세스의 이탈을 허용하는 job에 속해 있으면 데몬은 해당 job 외부에서 시작됩니다. job은
+  프로세스를 자신을 시작한 프로세스와 함께 종료시키는 메커니즘이며,
+  [자체 압축 해제 실행 파일](#the-self-extracting-executable)의 최초 실행이 이러한 경우에 해당합니다.
+
+데몬을 중지하려면 `clickhouse.exe client --query "SYSTEM SHUTDOWN"`을 실행하십시오. 포그라운드에서 Ctrl+C를 누를 때와 같은 방식으로
+데몬이 종료됩니다. pid 파일에 기록된 id로 프로세스를 강제 종료하는 것(`Stop-Process`, `taskkill /F`)은
+Linux의 `kill -9`에 해당합니다.
+
 ## 남은 작업 {#remaining-work}
 
 링크까지 되는 바이너리와 실제로 동작하는 바이너리 사이에 남은 과제입니다.
 
 **더 많이 실행하기.** CI는 모든
 풀 리퀘스트마다 Wine에서 `clickhouse.exe local --query "SELECT 1"`을 실행하며(시작 경로와 파이프라인 하나), 이에 더해
-`utils/windows-selftest`의 집중 검사도 실행합니다. 그 외에는
+`utils/windows-selftest`의 집중 검사도 실행합니다. 이 검사 중 하나는 서버를 실행합니다. 그 외에는
 [Windows에서 사용해 보기](#try-it-on-windows)에 나열된 몇 차례의 Windows 수동 실행이 전부입니다. 테스트 모음은 Wine과 Windows 어디에서도 실행된 적이 없습니다. Wine은
 플랫폼의 상당 부분을 스텁으로 대체하므로 일부 동작은 Wine에서 전혀 검사할 수 없으며([CI](#ci) 참조),
 Windows에서는 교차 빌드 없이도 CI가 게시하는 바이너리를 실행할 수 있습니다. `x86_64`가 아닌 개발 호스트 관련 참고 사항: `x86_64` PE를 실행하려면 `x86_64` 호스트나 FEX와 같은 에뮬레이터가 필요한데, ARM용 Wine에는
@@ -185,10 +234,12 @@ syslog, 아카이브 읽기(`libarchive`에는 직접 작성한 Windows용 `conf
 이름에 백슬래시가 포함된 객체는 `clickhouse-disks.exe`로 탐색하거나 자동 완성할 수 없습니다. 해결 방법은 `clickhouse-disks`의
 경로 처리를 문자열 수준에서 수행하고, `std::filesystem`은 `local` 디스크에만 사용하는 것입니다.
 
-**`server` 모드는 처음부터 거부됩니다.** `clickhouse server`는 Windows에서 서버가
-지원되지 않는다는 메시지를 출력하고 종료합니다. 서버 시작 과정이 POSIX
-시그널과 `fork`가 필요한 `BaseDaemon`을 거치기 때문입니다. `clickhouse-server` 별칭은 설치되지 않습니다. 다만 `clickhouse-local`에 필요하므로
-`clickhouse-server-lib` 자체는 여전히 빌드되고 링크됩니다.
+**서버에는 워치독도 오류 핸들러도 없으며, 서버는 서비스로 실행되지 않습니다.** 서버를 재시작하거나 서버가 어떻게 종료되었는지 보고하는
+프로세스인 워치독은 `fork`로 구현되어 있습니다. 따라서 서버는 워치독 아래에서 실행되지 않으며, `CLICKHOUSE_WATCHDOG_ENABLE=1`로 워치독을 요청하면 오류가 발생합니다.
+오류를 처리하는 부분도 없습니다. Linux의 서버는 크래시의 스택 추적을 로그에 기록하지만,
+Windows에서는 시스템이 종료시키는 방식 그대로 프로세스가 종료될 뿐입니다. 또한
+`--daemon`으로 실행한 데몬([서버](#the-server) 참조)은 Windows 서비스가 아니라 이를 시작한 사용자의 프로세스입니다.
+따라서 부팅 시 자동으로 시작되지 않으며, 사용자가 로그오프하면 종료됩니다.
 
 **심볼릭 링크 별칭 없음.** Linux에서는 설치 트리가 `clickhouse-client`, `clickhouse-local`
 등을 `clickhouse`를 가리키는 확장자 없는 심볼릭 링크로 제공합니다. 그러나 `clickhouse.exe` 옆에서는 이러한 심볼릭 링크를
@@ -196,13 +247,13 @@ syslog, 아카이브 읽기(`libarchive`에는 직접 작성한 Windows용 `conf
 선택하거나, 바이너리를 `clickhouse-local.exe`와 같은 이름으로 복사하여 선택합니다. 디스패처는 `argv[0]`에서 디렉터리와
 대소문자를 구분하지 않는 `.exe` 접미사를 제거한 뒤 모드를 읽습니다.
 
-**컴파일에서 제외된 기능(모두 서버 측 또는 POSIX 전용):** 샘플링 쿼리 프로파일러와 시그널
-핸들러(Windows는 대신 SEH로 오류를 보고함), `ThreadFuzzer`, `fork` 기반
-워치독, `ShellCommand` 및 이를 기반으로 구축된 모든 기능, 의사 터미널 기능,
+**컴파일에서 제외된 항목(모두 서버 측 또는 POSIX 전용):** 샘플링 쿼리 프로파일러와 시그널
+핸들러(Windows는 대신 SEH를 통해 폴트를 보고합니다), `ThreadFuzzer`, `fork` 기반
+워치독, `ShellCommand` 및 이를 기반으로 구축된 모든 것, 의사 터미널(pseudo-terminal) 기능,
 `su`/`docker-init`/`install` 도구, 그리고 `Kafka` 테이블 엔진과 해당 클라이언트
-(`src/Storages/Kafka/Clients`. 타사 라이브러리는 없지만 전송 계층이 소켓과 파이프를 함께
-`poll`로 대기하므로 `cmake/target.cmake`에서 `ENABLE_KAFKA`를 끕니다)입니다. Windows에서 이 중 하나가 필요하다면 스텁을 만들 것이 아니라
-먼저 Windows용 설계부터 해야 합니다.
+(`src/Storages/Kafka/Clients`. 서드파티 라이브러리는 없지만, 전송 방식이 소켓과 파이프를 함께
+`poll`로 대기하므로 `cmake/target.cmake`에서 `ENABLE_KAFKA`를 비활성화합니다). Windows에서 이 중 하나가 필요한 기능은 스텁으로 대신할 것이 아니라
+먼저 Windows용 설계부터 마련해야 합니다.
 
 **`std::filesystem::path` 변환.** `base/base/pathToString.h`에 이 문제가 설명되어 있으며
 지금까지 필요했던 모든 위치에서 사용되고 있습니다. 그러나 코드베이스는 여전히 POSIX에만 존재하는 암시적
@@ -277,8 +328,8 @@ https://builds.clickhouse.com/master/windows/clickhouse.exe
 워크플로는 이 Job을 실행하지 않으므로, 릴리스 브랜치로 체리픽한 변경 사항이 CI 신호 없이
 Windows 빌드를 깨뜨릴 수 있습니다.
 
-이후 이 Job은 빌드한 결과물을 Wine에서 **실행**합니다. 실행하는 명령은 `clickhouse.exe --version`과
-`clickhouse.exe local --query "SELECT 1"`입니다. 이 때문에 여기에 있는 교차 빌드 중 이 빌드만
+이후 이 Job은 빌드한 결과물을 Wine에서 **실행**합니다. 실행하는 대상은 `clickhouse.exe --version`,
+`clickhouse.exe local --query "SELECT 1"`, 그리고 서버입니다. 이 때문에 여기에 있는 교차 빌드 중 이 빌드만
 `amd64` 러너에서 실행됩니다. `x86_64` PE를 실행하려면 `x86_64` 호스트가 필요하고, ARM 빌드의
 Wine에는 `x86` 에뮬레이터가 포함되어 있지 않기 때문입니다. 같은 이유로 `binary-builder`는 `amd64`에 `wine64`를 설치합니다.
 `clickhouse-local`이 단순 쿼리(trivial query)에 응답하면 구성, 임시 데이터 디렉터리,
@@ -298,6 +349,33 @@ Wine에는 `x86` 에뮬레이터가 포함되어 있지 않기 때문입니다. 
 Winsock에 동등한 기능이 없는 `MSG_DONTWAIT`의 에뮬레이션과, Windows 컨테이너가 프로세스를 제한할 때 사용하는
 Job 객체(Job object)의 메모리 제한을 검사합니다. 포트에서 구현한 기능 중 쿼리로 실행되지 않는 부분이 있다면 이곳에 검사를 추가하십시오.
 
+이 단계에서는 `utils/windows-selftest/server.sh`도 실행합니다. 서버는 바이너리의 프로그램 중 유일하게 연결을 수신 대기하는
+프로그램이며, 서버의 시작, 각 프로토콜의 accept 반복문, 종료는 다른 곳에서는 검사되지 않기 때문입니다. 이 스크립트는 네 가지 작업을 수행합니다.
+
+* `clickhouse.exe server --version`을 실행하며, 이 명령은 버전을 출력하고 종료해야 합니다. 이전에는
+  그렇지 않았습니다. Poco는 Unix가 아닌 플랫폼에서 Windows 스타일(`/version`)의 옵션을 받기 때문에,
+  `--version`, `--config-file` 및 서버의 다른 옵션은 무시되는 인수였고, 이 명령은 서버를 시작했습니다.
+* 빈 디렉터리에서 설정 파일 없이 `clickhouse.exe server`를 시작하고,
+  호스트에서 HTTP로, 그리고 `clickhouse.exe client`를 사용해 native protocol로 쿼리한 다음,
+  `SYSTEM SHUTDOWN`으로 중지합니다. 이후 서버는 0으로 종료되어야 합니다.
+* 서버가 남긴 데이터로 서버를 다시 시작하며, 이때 설정 파일, 로그 파일, pid 파일을
+  Windows 경로로 지정합니다. 설정 파일은 원래 상태 그대로 유지되어야 합니다. 이전에는
+  그렇지 않았습니다. 전처리된 구성의 이름은 설정 파일 경로에서 `/`를 치환하여 만들어지는데,
+  드라이브와 백슬래시가 포함된 경로는 치환 후에도 여전히 절대 경로였기 때문에,
+  서버가 전처리된 구성으로 설정 파일 자체를 덮어썼습니다.
+* 같은 데이터로 `--daemon`을 사용해 서버를 시작합니다. 명령은 데몬 초기화가 완료되면 반환되어야 하며,
+  `SYSTEM SHUTDOWN` 이후 데몬은 pid 파일을 제거해야 합니다.
+  존재하지 않는 설정 파일로 시작하면 명령은 오류를 표시하고
+  0이 아닌 코드로 종료되어야 합니다. 데몬이 명령의 표준 스트림을 유지하지 않는다는 점은
+  스트림이 파이프일 때 중요하지만, 여기에서는 검사할 수 없습니다. Wine의 프로세스는 프로그램이
+  핸들을 어떻게 처리하든 시작 시 받은 디스크립터를 유지하기 때문입니다.
+
+이 스크립트는 Ctrl+C를 누르거나 콘솔을 닫는 동작은 수행하지 않습니다. 이러한 동작은 콘솔에서
+발생하는데, 이 Job은 콘솔 없이 실행되기 때문입니다. 클라이언트는 `--tcp_keep_alive_timeout 0`으로 실행되는데,
+이는 Wine의 또 다른 제한 때문입니다. Wine 9.0은 TCP 소켓 옵션 중 `TCP_NODELAY`만 구현하므로,
+keepalive 타임아웃(Windows에 있는 `TCP_KEEPIDLE`)을 설정하는 연결은 Wine에서
+`Protocol not available` 오류와 함께 실패합니다.
+
 이 단계에서는 `utils/windows-selftest/backup-non-ascii-names.sh`도 실행합니다. 이 스크립트는
 `clickhouse.exe local`을 사용해 이름이 ASCII가 아닌 `Disk` 대상과 `File` 대상에 테이블을 백업하고,
 둘 다 복원한 다음, 호스트에서 UTF-8 이름으로 백업을 찾습니다.
@@ -311,10 +389,10 @@ C 런타임의 `main`은 활성 코드 페이지를 통해 명령줄을 디코�
 Wine은 UTF-8 로캘에서 실행됩니다. 그렇지 않으면 프로그램이 시작되기 전에 Wine 자체가
 더 제한적인 코드 페이지로 Unix 명령줄을 디코딩하게 됩니다.
 
-이러한 검사를 작성하기 전에, Windows가 아닌 Wine에서 실행할 때의 한계 하나를 알아 두는 것이 좋습니다.
-Wine은 일부 인터페이스 전체를 스텁으로 처리하면서도 성공을 보고합니다. `JobObjectExtendedLimitInformation`에 대한
+이러한 검사를 작성하기 전에 Windows가 아닌 Wine에서 실행할 때의 제한 사항 하나를 알아 두는 것이 좋습니다.
+Wine은 인터페이스 전체를 스텁으로 처리하면서도 성공을 보고합니다. `JobObjectExtendedLimitInformation`에 대한
 `QueryInformationJobObject`는 호출자의 구조체를 0으로 채우고 true를 반환하므로(Wine의 `dlls/ntdll/unix/sync.c`에 있는
 `NtQueryInformationJobObject` 참조), `SetInformationJobObject`로 설정한 제한을 다시 읽을 수 없고
-`getMemoryAmountOrZero`의 클램프 동작도 Wine에서는 처음부터 끝까지 확인할 수 없습니다. 따라서 셀프 테스트는
-바로 이 이유로 별도로 선언된 결정 로직인 `windowsJobObjectMemoryLimit`를
-운영 체제가 제공할 값으로 검증하고, 이와 별도로 Job 객체가 어떤 값을 보고하든 메모리 양이 그 범위를 넘지 않는지 확인합니다.
+`getMemoryAmountOrZero`의 상한 적용을 Wine에서 처음부터 끝까지 확인할 수 없습니다. 따라서 자체 테스트는
+결정 로직인 `windowsJobObjectMemoryLimit`(이러한 이유로 별도로 선언됨)을 운영 체제가 제공할 값으로
+검사하고, 이와 별도로 Job이 어떤 값을 보고하든 메모리 양이 그 범위를 넘지 않는지 확인합니다.

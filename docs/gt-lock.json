@@ -34067,47 +34067,47 @@
     },
     {
       "fileId": "4ec798dbcf1d863cd8bef9faed8f15e77cb3421fa5ef249885c5357b03e74e22",
-      "versionId": "0ee3e21623d77ed897b3f739ddd700f782c2fed2a625c455ca13114e500ea361",
+      "versionId": "7f61b8242444bc99af0110b432950ce9c5d07a0923ede87e277838769c54ef9b",
       "translations": {
-        "ko": {
-          "updatedAt": "2026-12-08T12:46:14.310Z",
-          "fileName": "ko/get-started/setup/self-managed/quick-install.mdx",
-          "postProcessHash": "aad2c2f2a896ee1991205b977dffc9e4fea403d754c86748b148d795ceaae746"
-        },
-        "es": {
-          "updatedAt": "2026-12-08T12:46:14.310Z",
-          "fileName": "es/get-started/setup/self-managed/quick-install.mdx",
-          "postProcessHash": "bcdb3cb1603bf9468380fb2b56903c961e0085963640afee910217d1e9cbf8dd"
-        },
-        "zh": {
-          "updatedAt": "2026-12-08T12:46:14.310Z",
-          "fileName": "zh/get-started/setup/self-managed/quick-install.mdx",
-          "postProcessHash": "62d84a047e6eaf87aab39d8e3f8ecbe4f67dedef44bc93f4b769c4dee7a26c9d"
-        },
-        "ar": {
-          "updatedAt": "2026-12-08T12:46:14.311Z",
-          "fileName": "ar/get-started/setup/self-managed/quick-install.mdx",
-          "postProcessHash": "b7137d4e078085b914e0d2001a82b6a12c3034051ed4c995fa2fdcaa70f79150"
-        },
-        "ru": {
-          "updatedAt": "2026-12-08T12:46:14.311Z",
-          "fileName": "ru/get-started/setup/self-managed/quick-install.mdx",
-          "postProcessHash": "16fcc0a64ac259a74410b8976e7dad46e590cdbaf157f767c75f96b4c6a4f2ba"
-        },
-        "ja": {
-          "updatedAt": "2026-12-08T12:46:14.311Z",
-          "fileName": "ja/get-started/setup/self-managed/quick-install.mdx",
-          "postProcessHash": "50a90633f469e8a29655c1c7213b05fd196b6c7b1380806ae0f27e28211a7b29"
-        },
         "pt-BR": {
-          "updatedAt": "2026-12-08T12:46:14.311Z",
+          "updatedAt": "2026-12-21T09:02:11.883Z",
           "fileName": "pt-BR/get-started/setup/self-managed/quick-install.mdx",
-          "postProcessHash": "e6960de17f3e3e7963607c24b4f897ef6016a0ec2585c9cf85c9b21f5fbf7839"
+          "postProcessHash": "9507381f54ea18ba7282760e173f1ad7f94223a7208a683201b79b28ecc54585"
         },
         "fr": {
-          "updatedAt": "2026-12-08T12:46:14.311Z",
+          "updatedAt": "2026-12-21T09:02:11.883Z",
           "fileName": "fr/get-started/setup/self-managed/quick-install.mdx",
-          "postProcessHash": "e58e8597aca12f4ca83980c0bc547857e9594d99c32e6c4094d037ea47fb21d2"
+          "postProcessHash": "6f7654ad0f8f9609b8b7538bb02bfe6ce7b8c68797fee7bd6665c4be671f15d1"
+        },
+        "ja": {
+          "updatedAt": "2026-12-21T09:02:11.884Z",
+          "fileName": "ja/get-started/setup/self-managed/quick-install.mdx",
+          "postProcessHash": "ffe54c3bdb206aa5366c85513a51968712541658cd4043c4b33977810294102b"
+        },
+        "ru": {
+          "updatedAt": "2026-12-21T09:02:11.884Z",
+          "fileName": "ru/get-started/setup/self-managed/quick-install.mdx",
+          "postProcessHash": "0c89cb1046958f28a877cbcfa3048aa812c367ac49affd20eb324d930d165f5e"
+        },
+        "es": {
+          "updatedAt": "2026-12-21T09:02:11.884Z",
+          "fileName": "es/get-started/setup/self-managed/quick-install.mdx",
+          "postProcessHash": "5ef3401a9894135b7df4dfebfb155fb130d49ba68c1fcb0f0d34ad7a35b095a5"
+        },
+        "ar": {
+          "updatedAt": "2026-12-21T09:02:11.884Z",
+          "fileName": "ar/get-started/setup/self-managed/quick-install.mdx",
+          "postProcessHash": "2daa10b807be4eb6917c3dc118395ee6d743d0378959b0552b8520dcf60607ba"
+        },
+        "zh": {
+          "updatedAt": "2026-12-21T09:02:11.884Z",
+          "fileName": "zh/get-started/setup/self-managed/quick-install.mdx",
+          "postProcessHash": "190f03444b6ef20c7fccda4c9e606cf57581a5cff56869f5b95b902684b5eb6d"
+        },
+        "ko": {
+          "updatedAt": "2026-12-21T09:02:11.885Z",
+          "fileName": "ko/get-started/setup/self-managed/quick-install.mdx",
+          "postProcessHash": "5280500553a2e0e335a77c6ba9e7705da84b70f0fbd14363de9f5082a930d1ac"
         }
       },
       "fileName": "get-started/setup/self-managed/quick-install.mdx"
@@ -158611,47 +158611,47 @@
     },
     {
       "fileId": "8d575e946745f3bafb4ba04117944aacd22dfffb6567328a754bd3202f4e044f",
-      "versionId": "1f2848a80a5b4cad1dae2d2ad07e5038e9a2eb041438a3d8a2b236b478f80f6e",
+      "versionId": "d29806d5af9d52cfa384ba8b02a5764edffaf7a2f6727225644b51ef1e8f0d60",
       "translations": {
-        "ja": {
-          "updatedAt": "2026-12-20T03:40:38.998Z",
-          "fileName": "ja/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "4c3da09ea15c65ee9318bcf2f3058c93f86ac94392d2ae4fb07a63d25a73fc47"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-12-20T03:40:38.999Z",
-          "fileName": "pt-BR/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "15c064c508a3366d6e796054bb9b8cdb1430bd6a72367c1d77b6f8c74515ea40"
+        "ar": {
+          "updatedAt": "2026-12-21T09:02:11.885Z",
+          "fileName": "ar/resources/develop-contribute/build/build-cross-windows.mdx",
+          "postProcessHash": "3793cd38381e20a67ba2b3499e2472d772518cc09a835bc4abd168dc293d18ce"
         },
         "zh": {
-          "updatedAt": "2026-12-20T03:40:38.999Z",
+          "updatedAt": "2026-12-21T09:02:11.885Z",
           "fileName": "zh/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "04c148e4048227bea41f1392cd41e43ed2e564719f2eae6d58ec3790005d926f"
-        },
-        "es": {
-          "updatedAt": "2026-12-20T03:40:39.000Z",
-          "fileName": "es/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "875767c6e05c7158092505337ed77ccdfca001f35816855c8eea264b739675ff"
+          "postProcessHash": "57d6716d59ff6e228332d4687f640d6f25b032ef0ecf548af4a97b0d2595b5bc"
         },
         "ko": {
-          "updatedAt": "2026-12-20T03:40:39.000Z",
+          "updatedAt": "2026-12-21T09:02:11.885Z",
           "fileName": "ko/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "1986e0d8ed5958b26c2fc64ee4fb831c7c62bf6146d2565314eaddd06ab2bbe6"
+          "postProcessHash": "7e6f0f048ba8705a43fe84057d014547ff73625aa30e6fa10bd02fd31ea602c5"
         },
-        "fr": {
-          "updatedAt": "2026-12-20T03:40:39.000Z",
-          "fileName": "fr/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "a8ce0b5b27892ed298bb265e89b5d096fbd77d2e89febe89553b27e8cfb81607"
+        "ja": {
+          "updatedAt": "2026-12-21T09:02:11.886Z",
+          "fileName": "ja/resources/develop-contribute/build/build-cross-windows.mdx",
+          "postProcessHash": "711850ced6d3f1ada940dd1eda0b8f49b52d327f41c99e953c4fa063fdaf030f"
         },
-        "ar": {
-          "updatedAt": "2026-12-20T03:40:39.001Z",
-          "fileName": "ar/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "fc6620e4dd686f6b9f86830ffe816101b66a8cc54e54bf5dc909443ad109ca40"
+        "pt-BR": {
+          "updatedAt": "2026-12-21T09:02:11.886Z",
+          "fileName": "pt-BR/resources/develop-contribute/build/build-cross-windows.mdx",
+          "postProcessHash": "290ce68c737be11fb416ad2ce958487741010608050392a5942f4e99233b0b7d"
         },
         "ru": {
-          "updatedAt": "2026-12-20T03:40:39.001Z",
+          "updatedAt": "2026-12-21T09:02:11.886Z",
           "fileName": "ru/resources/develop-contribute/build/build-cross-windows.mdx",
-          "postProcessHash": "73812360f10d701b88c011dad7b3a1d112c92a912ed9acd4d4cb7e0207bfa483"
+          "postProcessHash": "f0028276c313a9ca06ab544c45136def1e4dd2f6fa065dbfc44b4111dc882c32"
+        },
+        "fr": {
+          "updatedAt": "2026-12-21T09:02:11.887Z",
+          "fileName": "fr/resources/develop-contribute/build/build-cross-windows.mdx",
+          "postProcessHash": "23854cc25e095dbb2dba2b1a6204e9befc29552883bbfbf5b4ae2b478f9dcc2d"
+        },
+        "es": {
+          "updatedAt": "2026-12-21T09:02:11.887Z",
+          "fileName": "es/resources/develop-contribute/build/build-cross-windows.mdx",
+          "postProcessHash": "0ca6678a85d48e6882a44ba81b7aff2285cd5863a7b63bf51775638753f15132"
         }
       },
       "fileName": "resources/develop-contribute/build/build-cross-windows.mdx"

@@ -13,13 +13,14 @@ toujours issus d’une compilation croisée, comme pour macOS et FreeBSD.
 :::note
 Le portage Windows n’est **pas terminé**. L’intégration continue effectue l’édition de liens de `clickhouse.exe` à chaque pull request vers
 `master` (mais pas pour les pull requests de rétroportage vers les branches de publication), puis l’exécute sous Wine
-(voir [intégration continue](#ci)) : `clickhouse-local` sur une requête triviale. Sous Windows même, le binaire n’a
+(voir [intégration continue](#ci)) : `clickhouse-local` sur une requête triviale, ainsi que le serveur avec un client qui s’y connecte.
+Sous Windows même, le binaire n’a
 été testé que manuellement (voir [Essayer sous Windows](#try-it-on-windows)), et aucune suite de tests
 n’est exécutée sur ce portage. La section [Travail restant](#remaining-work) recense ce qu’il reste à faire, par
 sous-système.
 :::
 
-La construction croisée pour Windows s’appuie sur les [instructions de construction](/fr/resources/develop-contribute/build/build) ;
+La compilation croisée pour Windows s’appuie sur les [instructions de construction](/fr/resources/develop-contribute/build/build) ;
 commencez par les suivre.
 
 ## Fonctionnement {#how-it-works}
@@ -80,7 +81,7 @@ ninja -C build-windows clickhouse
 
 `ENABLE_LIBRARIES=OFF` permet d&#39;exclure de la construction les bibliothèques tierces facultatives (HDFS, les
 SDKS de stockage cloud, etc.). Aucune d&#39;entre elles n&#39;a été vérifiée pour
-Windows, et les modes client et local n&#39;en ont pas besoin.
+Windows, et le client, le mode local et le serveur fonctionnent sans elles.
 
 Les binaires obtenus sont au format PE et ne peuvent pas être exécutés sous Linux. Pour les tester sans
 machine Windows, utilisez Wine. Notez toutefois qu&#39;un binaire PE `x86_64` nécessite un hôte `x86_64`, ou
@@ -161,14 +162,65 @@ Ce qui n&#39;est pas compilé pour Windows, et pourquoi :
 | Keeper, le JIT, le parseur DWARF, `libfiu`, `liburing`, `numactl`, Rust | Côté serveur, spécifiques à Linux, ou sans cible Windows dans l&#39;image d&#39;intégration continue. Voir `cmake/target.cmake`.                                                                                        |
 | `Poco::Net::NetworkInterface`, `MulticastSocket`                        | L&#39;implémentation Windows en amont nécessite des membres que notre fork de Poco a supprimés en même temps que le reste de sa prise en charge de Windows. Rien dans ClickHouse n&#39;utilise l&#39;un ou l&#39;autre. |
 
+## Le serveur {#the-server}
+
+`clickhouse.exe server` est un programme console. Sans `--daemon`, il s’exécute au premier plan
+jusqu’à ce qu’on lui demande de s’arrêter. Windows ne dispose pas de signaux pour adresser une telle demande à un processus ; `BaseDaemon`
+reçoit donc la requête par les moyens disponibles : Ctrl+C et Ctrl+Break, la fermeture de la console,
+et `raise(SIGTERM)` de l’environnement d’exécution C, qui est ce qu’utilise `SYSTEM SHUTDOWN`. La première requête
+arrête le serveur de la même manière que `SIGTERM` sous Linux, et la seconde le fait quitter immédiatement. Une fois
+la console fermée, Windows met fin au processus en quelques secondes, quoi qu’il soit en train de faire ; un
+serveur dont l’arrêt est long doit donc être arrêté avec `SYSTEM SHUTDOWN` ou Ctrl+C.
+
+La déconnexion de l’utilisateur et l’arrêt du système ne font pas partie de ces requêtes. Windows les signale
+également à un programme console sous forme d’événements de la console, mais pas à un programme qui a chargé
+`user32.dll`, ce qui est le cas de `clickhouse.exe` : un tel programme est censé disposer d’une fenêtre et y
+gérer `WM_QUERYENDSESSION`. Une déconnexion ou un arrêt du système met donc fin au serveur comme à
+n’importe quel programme, sans procédure d’arrêt propre, et le serveur se rétablit au démarrage suivant comme
+après une coupure de courant. Arrêtez-le au préalable.
+
+Avec `--daemon`, le serveur s’exécute en arrière-plan :
+
+```powershell
+.\clickhouse.exe server --daemon --config-file=C:\clickhouse\config.xml --pid-file=C:\clickhouse\clickhouse.pid
+```
+
+Windows ne dispose pas de `fork` ; le processus lancé (le lanceur) relance donc le même programme
+avec la même ligne de commande, et ce second processus devient le démon. Le reste correspond à ce que
+fait `--daemon` sous Linux, avec les équivalents qu&#39;offre Windows :
+
+* Le démon démarre dans la console du lanceur, avec sa sortie standard et sa sortie d&#39;erreur.
+  Ainsi, une erreur au démarrage, comme une configuration endommagée ou un fichier journal impossible à ouvrir,
+  s&#39;affiche là où la commande a été saisie. Le lanceur attend que le démon soit initialisé,
+  c&#39;est-à-dire qu&#39;il ait chargé la configuration, ouvert les journaux et écrit le fichier pid, puis se termine
+  avec le code 0. Si le démon se termine avant cela, le lanceur se termine avec le code de sortie de celui-ci.
+* Le démon se détache ensuite de la console (`FreeConsole`), ce qui correspond à `setsid` sous
+  Linux : la console peut être fermée, et un Ctrl+C dans celle-ci n&#39;atteint pas le démon. La sortie standard
+  et la sortie d&#39;erreur sont rattachées à `NUL`, sauf s&#39;il s&#39;agit de fichiers. Si la configuration définit un fichier journal,
+  ce sont les fichiers `stdout.log` et `stderr.log` situés à côté de celui-ci, comme sous Linux.
+* Le démon ne conserve pas le répertoire depuis lequel il a été lancé : son répertoire de travail devient
+  le répertoire de son journal ou, à défaut de journal, le répertoire des fichiers temporaires de l&#39;utilisateur.
+  (Sous Linux, il s&#39;agit du répertoire des core dumps, qui n&#39;existe pas sous Windows.) Un
+  `path` relatif des données est résolu par rapport au répertoire dans lequel la commande a été exécutée. Ce n&#39;est pas le cas des autres
+  chemins relatifs de la configuration ; fournissez donc au démon une configuration utilisant
+  des chemins absolus.
+* Le démon n&#39;hérite d&#39;aucun handle du lanceur, à l&#39;exception des handles standard. Si le lanceur se trouve dans
+  un job qui autorise un processus à en sortir, le démon est démarré en dehors de ce job : un job est
+  le mécanisme qui permet de terminer un processus en même temps que celui qui l&#39;a démarré, et la première exécution de
+  l&#39;[exécutable auto-extractible](#the-self-extracting-executable) en est un exemple.
+
+Pour arrêter le démon, exécutez `clickhouse.exe client --query "SYSTEM SHUTDOWN"`, qui l&#39;arrête
+de la même manière qu&#39;un Ctrl+C au premier plan. Terminer le processus à partir de l&#39;identifiant contenu dans le fichier pid
+(`Stop-Process`, `taskkill /F`) équivaut à un `kill -9` sous Linux.
+
 ## Travail restant {#remaining-work}
 
-Ce qui sépare un binaire qui se lie d’un binaire qui fonctionne.
+Ce qui sépare un binaire dont on effectue l’édition de liens d’un binaire qui fonctionne.
 
 **En exécuter davantage.** L’intégration continue exécute `clickhouse.exe local --query "SELECT 1"` sous Wine à chaque
 pull request — le chemin de démarrage et un pipeline — ainsi que les vérifications ciblées de
-`utils/windows-selftest`. Au-delà, il n’y a eu que les quelques exécutions manuelles sous Windows répertoriées dans
-[Essayer sous Windows](#try-it-on-windows). Aucune suite de tests n’a été exécutée, ni sous Wine, qui
+`utils/windows-selftest`, dont l’une exécute le serveur. Au-delà, il n’y a eu que les quelques
+exécutions manuelles sous Windows répertoriées dans [Essayer sous Windows](#try-it-on-windows). Aucune suite de tests n’a été exécutée, ni sous Wine, qui
 simule une part suffisante de la plateforme pour que certains comportements ne puissent tout simplement pas y être vérifiés (voir
 [intégration continue](#ci)), ni sous Windows, où le binaire publié par l’intégration continue peut être exécuté sans
 compilation croisée. Remarque pour un hôte de développement qui
@@ -198,10 +250,13 @@ dont le nom contient un antislash sur un disque de stockage d’objet ne peut do
 faire l’objet d’une complétion par `clickhouse-disks.exe`. La correction consiste à traiter les chemins de `clickhouse-disks`
 sous forme de chaînes, en réservant `std::filesystem` au disque `local`.
 
-**Le mode `server` est rejeté d’emblée.** `clickhouse server` indique que le serveur n’est pas
-pris en charge sous Windows et s’arrête : son démarrage passe par `BaseDaemon`, qui nécessite les signaux
-POSIX et `fork`. L’alias `clickhouse-server` n’est pas installé. `clickhouse-server-lib`
-est toutefois toujours compilé et lié, car `clickhouse-local` en a besoin.
+**Le serveur n’a ni watchdog, ni gestionnaire d’erreurs, et n’est pas un service.** Le watchdog, le
+processus qui redémarre le serveur ou signale la manière dont il s’est terminé, est implémenté avec `fork` : le
+serveur n’est pas exécuté sous son contrôle, et le demander avec `CLICKHOUSE_WATCHDOG_ENABLE=1` provoque une erreur.
+Rien ne gère les erreurs : là où, sous Linux, le serveur écrit dans son journal la trace de pile d’un
+plantage, sous Windows le processus se termine simplement de la manière dont le système y met fin. Enfin, le démon de
+`--daemon` (voir [Le serveur](#the-server)) est un processus de l’utilisateur qui l’a lancé, et non un
+service Windows : rien ne le lance au démarrage du système, et il s’arrête lorsque l’utilisateur se déconnecte.
 
 **Pas d’alias par liens symboliques.** Sous Linux, l’arborescence d’installation fournit `clickhouse-client`, `clickhouse-local`
 et les autres sous forme de liens symboliques sans extension vers `clickhouse` ; à côté de `clickhouse.exe`, un tel lien
@@ -210,12 +265,12 @@ multi-appel — `clickhouse.exe client`, `clickhouse.exe local` — ou en copian
 que `clickhouse-local.exe` : le répartiteur lit le mode depuis `argv[0]`, après suppression du répertoire et
 du suffixe `.exe` (case-insensitive).
 
-**Exclus de la compilation, tous côté serveur ou propres à POSIX :** le profileur de requêtes par échantillonnage et les gestionnaires
-de signaux (Windows signale les erreurs via SEH à la place), `ThreadFuzzer`, le watchdog fondé sur `fork`,
-`ShellCommand` et tout ce qui repose dessus, les fonctionnalités de pseudo-terminal, les outils
-`su`/`docker-init`/`install`, ainsi que les moteurs de table `Kafka` et leur client
-(`src/Storages/Kafka/Clients` ; il ne dépend d’aucune bibliothèque tierce, mais son transport attend avec
-`poll` sur un socket conjointement à un pipe, si bien que `cmake/target.cmake` désactive `ENABLE_KAFKA`). Tout ce qui requiert l’un de ces éléments sous Windows nécessite d’abord une
+**Exclus de la compilation, car tous côté serveur ou propres à POSIX :** le profileur de requêtes par échantillonnage et les
+handlers de signaux (Windows signale les erreurs matérielles via SEH à la place), `ThreadFuzzer`, le
+watchdog basé sur `fork`, `ShellCommand` et tout ce qui repose dessus, les fonctionnalités de
+pseudo-terminal, les outils `su`/`docker-init`/`install`, ainsi que les moteurs de table `Kafka` et leur client
+(`src/Storages/Kafka/Clients` ; il ne dépend d&#39;aucune bibliothèque tierce, mais son transport attend via
+`poll` à la fois sur un socket et sur un pipe, si bien que `cmake/target.cmake` désactive `ENABLE_KAFKA`). Tout ce qui nécessite l&#39;un de ces éléments sous Windows exige d&#39;abord une
 conception propre à Windows, et non un simple stub.
 
 **Conversions de `std::filesystem::path`.** `base/base/pathToString.h` explique le problème et
@@ -225,7 +280,7 @@ les erreurs. La solution est UTF-8 — pas `path::string()`, qui passe par la pa
 active.
 
 **Un appel POSIX et son équivalent Windows n&#39;acceptent pas forcément les mêmes descripteurs.** La première
-fois que le binaire a été exécuté, et non plus seulement lié, il a levé une exception avant d&#39;afficher quoi que ce soit :
+fois que le binaire a été exécuté, et non plus seulement après qu’on a effectué l’édition de liens, il a levé une exception avant d&#39;afficher quoi que ce soit :
 `getTerminalSize` lisait la taille de la console depuis l&#39;entrée standard, car `ioctl(TIOCGWINSZ)`
 répond sur n&#39;importe quel descripteur du terminal. Ce n&#39;est pas le cas de son équivalent Windows : la taille est rattachée au
 *tampon d&#39;écran* de la console, que seul un handle de sortie possède. L&#39;appel échouait donc, par construction, avec
@@ -288,14 +343,14 @@ https://builds.clickhouse.com/master/windows/clickhouse.exe
 
 Le script d&#39;installation le télécharge depuis cet emplacement (voir [Essayer sous Windows](#try-it-on-windows)).
 Il s&#39;agit du binaire d&#39;un portage inachevé (voir [Travail restant](#remaining-work)) : il est
-publié pour permettre d&#39;essayer le portage sans construction croisée, et non en tant que construction prise en charge.
+publié pour permettre d&#39;essayer le portage sans compilation croisée, et non en tant que construction prise en charge.
 
 Le job fait partie des flux de travail `PR` et `MasterCI`. Les flux de travail `BackportPR` et `ReleaseBranchCI`
 ne l&#39;exécutent pas, si bien qu&#39;un cherry-pick vers une branche de version peut casser la construction Windows
 sans que l&#39;intégration continue ne le signale.
 
-Le job **exécute** ensuite ce qu&#39;il a construit, sous Wine : `clickhouse.exe --version` et
-`clickhouse.exe local --query "SELECT 1"`. C&#39;est pourquoi cette construction croisée, la seule parmi celles
+Le job **exécute** ensuite ce qu&#39;il a construit, sous Wine : `clickhouse.exe --version`,
+`clickhouse.exe local --query "SELECT 1"` et le serveur. C&#39;est pourquoi cette compilation croisée, la seule parmi celles
 présentées ici, s&#39;exécute sur un runner `amd64` - un PE `x86_64` nécessite un hôte `x86_64`, et la version ARM de
 Wine ne fournit aucun émulateur `x86` - et pourquoi `binary-builder` installe `wine64` sur `amd64`.
 Le fait que `clickhouse-local` réponde à une requête triviale couvre tout le chemin de démarrage : la configuration, le
@@ -308,13 +363,43 @@ L&#39;étape exécute également une copie de l&#39;exécutable auto-extractible
 répondre à la requête et laisser à la place de la copie le programme, identique à
 `programs/clickhouse.exe` ; la seconde exécution ne doit laisser aucun autre fichier à côté de celui-ci.
 
-Répondre à une requête ne couvre pas tout, et la construction croisée est configurée avec
+Répondre à une requête ne couvre pas tout, et la compilation croisée est configurée avec
 `ENABLE_TESTS=0` ; un comportement situé hors de tout chemin emprunté par un `SELECT` ne peut donc être
 vérifié nulle part ailleurs. C&#39;est le rôle de `utils/windows-selftest` : un petit exécutable, lié uniquement à `_poco_net`
 et `common`, que la même étape exécute juste après `clickhouse.exe`. Il couvre l&#39;émulation de
 `MSG_DONTWAIT`, qui n&#39;a pas d&#39;équivalent dans Winsock, ainsi que la limite de mémoire imposée par un objet job,
 mécanisme par lequel un conteneur Windows plafonne un processus. Ajoutez-y une vérification pour tout ce que le portage
 implémente et qu&#39;aucune requête ne sollicite.
+
+L&#39;étape exécute également `utils/windows-selftest/server.sh`, car le serveur est le seul programme
+du binaire qui se met en écoute : son démarrage, les boucles d&#39;acceptation de ses protocoles et son arrêt
+ne sont vérifiés nulle part ailleurs. Le script effectue quatre opérations.
+
+* Il exécute `clickhouse.exe server --version`, qui doit afficher la version et se terminer. Ce
+  n&#39;était pas le cas auparavant : sur les plateformes autres qu&#39;Unix, Poco accepte les options dans le style de Windows (`/version`),
+  si bien que `--version`, `--config-file` et les autres options du serveur étaient
+  des arguments qu&#39;il ignorait, et la commande démarrait un serveur.
+* Il démarre `clickhouse.exe server` sans fichier de configuration dans un répertoire vide,
+  l&#39;interroge en HTTP depuis l&#39;hôte et via le protocole natif avec `clickhouse.exe client`,
+  puis l&#39;arrête avec `SYSTEM SHUTDOWN`, après quoi le serveur doit se terminer avec le code 0.
+* Il redémarre le serveur sur les données qu&#39;il a laissées, avec un fichier de configuration, un fichier
+  journal et un fichier pid indiqués par leurs chemins Windows. Le fichier de configuration doit rester tel
+  qu&#39;il était. Ce n&#39;était pas le cas auparavant : le nom de la configuration prétraitée est formé à partir du chemin
+  du fichier de configuration, avec `/` remplacé, et un chemin comportant un lecteur et des antislashs restait
+  un chemin absolu après cette opération ; le serveur écrivait donc la configuration prétraitée par-dessus
+  le fichier de configuration lui-même.
+* Il démarre le serveur avec `--daemon` sur les mêmes données : la commande doit rendre la main une fois le
+  démon initialisé, et après `SYSTEM SHUTDOWN` le démon doit supprimer son fichier pid.
+  Lancée avec un fichier de configuration inexistant, la commande doit afficher l&#39;erreur et
+  se terminer avec un code différent de 0. Le fait que le démon ne conserve pas les flux standard de la
+  commande, ce qui importe lorsqu&#39;il s&#39;agit de pipes, ne peut pas être vérifié ici : un processus Wine conserve
+  les descripteurs avec lesquels il a été lancé, quoi que le programme fasse de ses handles.
+
+Le script n&#39;appuie en revanche ni sur Ctrl+C ni ne ferme la console : ces événements proviennent d&#39;une
+console, et le job s&#39;exécute sans console. Il exécute les clients avec `--tcp_keep_alive_timeout 0`,
+en raison d&#39;une autre limitation de Wine : parmi les options de socket TCP, Wine 9.0 n&#39;implémente que
+`TCP_NODELAY`, et une connexion qui définit le délai de keepalive (`TCP_KEEPIDLE`, dont Windows
+dispose) y échoue avec `Protocol not available`.
 
 L&#39;étape exécute également `utils/windows-selftest/backup-non-ascii-names.sh`, qui fait
 sauvegarder par `clickhouse.exe local` une table vers une destination `Disk` et une destination `File` dont les noms ne sont
@@ -329,11 +414,11 @@ L&#39;étape le vérifie en passant un `--query` non ASCII et en comparant le `h
 requête. Elle exécute Wine avec un paramètre régional UTF-8, faute de quoi Wine lui-même décoderait la
 ligne de commande Unix via une page de code plus restreinte avant le démarrage du programme.
 
-Avant d&#39;écrire une telle vérification, il faut connaître une limite de l&#39;exécution sous Wine plutôt que sous
-Windows : Wine remplace des interfaces entières par des stubs tout en signalant un succès. `QueryInformationJobObject` pour
+Une limitation de l&#39;exécution sous Wine plutôt que sous Windows mérite d&#39;être connue avant d&#39;écrire une telle
+vérification : Wine remplace des interfaces entières par des stubs qui signalent un succès. `QueryInformationJobObject` pour
 `JobObjectExtendedLimitInformation` met à zéro la structure de l&#39;appelant et renvoie true (voir
 `NtQueryInformationJobObject` dans `dlls/ntdll/unix/sync.c` de Wine) ; une limite définie avec
 `SetInformationJobObject` ne peut donc pas être relue, et le plafonnement dans `getMemoryAmountOrZero` ne peut pas
-y être observé de bout en bout. L&#39;auto-test teste donc la logique de décision - `windowsJobObjectMemoryLimit`,
+y être observé de bout en bout. L&#39;autotest teste donc la logique de décision - `windowsJobObjectMemoryLimit`,
 déclarée séparément pour cette raison - avec les valeurs que le système d&#39;exploitation fournirait,
-et vérifie séparément que, quelle que soit la valeur signalée par le job, la quantité reste dans cette limite.
+et vérifie séparément que, quelle que soit la limite signalée par le job, la quantité de mémoire ne la dépasse pas.
