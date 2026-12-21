@@ -335,24 +335,22 @@ static void readVarUInts(ReadBuffer & istr, size_t count, Container & values)
         readVarUInt(values[i], istr);
 }
 
-/// A segment holds distinct row ids of its closed row range and no more row ids than the token has.
-static UInt64 getMaxSegmentCardinality(const TokenPostingsInfo & info, size_t segment_idx)
-{
-    const auto & range = info.ranges[segment_idx];
-    chassert(range.begin <= range.end);
-    return std::min<UInt64>(info.cardinality, range.end - range.begin + 1);
-}
-
-/// The row range of a segment is written as its first and its last row id, so a decoded segment must start and end at them,
-/// and it holds distinct row ids, so no more of them than the range has rows. The count matters for the lazy cursor, which
-/// takes it from the segment header. The order of the row ids inside the segment is verified only for raw postings
-/// (see `checkRawRowIdsOrder`).
-void TokenPostingsInfo::checkSegmentRowRange(size_t segment_idx, UInt64 segment_cardinality, UInt64 first_row_id, UInt64 last_row_id) const
+UInt64 TokenPostingsInfo::getMaxSegmentCardinality(size_t segment_idx) const
 {
     /// `deserializeTokenInfo` checked that the range is not inverted.
     const auto & range = ranges[segment_idx];
+    chassert(range.begin <= range.end);
+    return std::min<UInt64>(cardinality, range.end - range.begin + 1);
+}
 
-    if (segment_cardinality == 0 || first_row_id != range.begin || last_row_id != range.end || segment_cardinality > range.end - range.begin + 1)
+/// The row range of a segment is written as its first and its last row id, so a decoded segment must start and end at them.
+/// The count matters for the lazy cursor, which takes it from the segment header, while the eager readers count the distinct
+/// row ids they decode. The order of the row ids inside the segment is verified only for raw postings (see `checkRawRowIdsOrder`).
+void TokenPostingsInfo::checkSegmentRowRange(size_t segment_idx, UInt64 segment_cardinality, UInt64 first_row_id, UInt64 last_row_id) const
+{
+    const auto & range = ranges[segment_idx];
+
+    if (segment_cardinality == 0 || first_row_id != range.begin || last_row_id != range.end || segment_cardinality > getMaxSegmentCardinality(segment_idx))
     {
         throw Exception(ErrorCodes::CORRUPTED_DATA,
             "Corrupted data in text index: posting list segment {} has {} row ids from {} to {} while its row range is [{}, {}]",
@@ -445,7 +443,7 @@ PostingListPtr PostingsSerialization::deserializeToBitmap(ReadBuffer & istr, con
     }
     else
     {
-        resolveCodec(info.header).decode(istr, getMaxSegmentCardinality(info, segment_idx), *postings, postings_scoring, raw_data_buffer);
+        resolveCodec(info.header).decode(istr, info.getMaxSegmentCardinality(segment_idx), *postings, postings_scoring, raw_data_buffer);
     }
 
     info.checkSegmentRowRange(segment_idx, postings->cardinality(), postings->minimum(), postings->maximum());
@@ -465,7 +463,7 @@ void PostingsSerialization::deserializeToArray(ReadBuffer & istr, const TokenPos
     else
     {
         const auto & codec = resolveCodec(info.header);
-        const UInt64 max_cardinality = getMaxSegmentCardinality(info, segment_idx);
+        const UInt64 max_cardinality = info.getMaxSegmentCardinality(segment_idx);
 
         if (weights && postings_scoring != TextIndexScoringKind::None)
         {

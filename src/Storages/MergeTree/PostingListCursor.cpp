@@ -207,6 +207,17 @@ PostingListSegment PostingListCursor::buildPostingSegment(size_t segment_idx)
 
     segment.doc_count = requireUInt32(seg_cardinality, "seg_cardinality");
     segment.first_row_id = requireUInt32(first_row_id, "first_row_id");
+
+    /// The cardinality sizes the payload below, so it is bounded by the range of the token before anything is allocated.
+    /// The segment may be cached and read by other tokens, so `prepareSegment` checks it against the range of each of them.
+    const UInt64 max_cardinality = info->getMaxSegmentCardinality(segment_idx);
+    if (segment.doc_count > max_cardinality)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in lazy posting list cursor: segment {} holds {} row ids, while its row range [{}, {}] and its token allow at most {}",
+            segment_idx, segment.doc_count, info->ranges[segment_idx].begin, info->ranges[segment_idx].end, max_cardinality);
+    }
+
     const bool has_weights = scoring != TextIndexScoringKind::None;
 
     /// The weights follow the Index Section, and the cursor does not read them.
