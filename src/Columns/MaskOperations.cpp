@@ -247,7 +247,8 @@ static MaskInfo extractMaskImpl(
 
     if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&*column))
     {
-        return extractMaskImpl<inverted, compact>(mask, nullable_column->getNestedColumnPtr(), null_value, nullable_column->getNullMapData(), nulls);
+        /// Empty if the column has no null map, which means it has no NULLs.
+        return extractMaskImpl<inverted, compact>(mask, nullable_column->getNestedColumnPtr(), null_value, nullable_column->tryGetNullMapData(), nulls);
     }
 
     MaskInfo mask_info{};

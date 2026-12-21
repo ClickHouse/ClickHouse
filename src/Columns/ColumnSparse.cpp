@@ -704,28 +704,29 @@ void ColumnSparse::compareColumn(const IColumn & rhs, size_t rhs_row_num,
                     PaddedPODArray<UInt64> * row_indexes, PaddedPODArray<Int8> & compare_results,
                     int direction, int nan_direction_hint) const
 {
-    if (row_indexes || !typeid_cast<const ColumnSparse *>(&rhs))
+    if (row_indexes)
     {
         /// TODO: implement without conversion to full column.
         auto this_full = convertToFullColumnIfSparse();
         auto rhs_full = rhs.convertToFullColumnIfSparse();
         this_full->compareColumn(*rhs_full, rhs_row_num, row_indexes, compare_results, direction, nan_direction_hint);
+        return;
     }
-    else
-    {
-        const auto & rhs_sparse = assert_cast<const ColumnSparse &>(rhs);
-        PaddedPODArray<Int8> nested_result;
-        values->compareColumn(
-            rhs_sparse.getValuesColumn(),
-            rhs_sparse.getValueIndex(rhs_row_num),
-            nullptr, nested_result, direction, nan_direction_hint);
 
-        const auto & offsets_data = getOffsetsData();
-        compare_results.resize(size());
-        std::fill(compare_results.begin(), compare_results.end(), nested_result[0]);
-        for (size_t i = 0; i < offsets_data.size(); ++i)
-            compare_results[offsets_data[i]] = nested_result[i + 1];
-    }
+    /// Only the values are compared with the row of `rhs`, which is a row of a sparse column or of a full one.
+    /// The first of the values is the default one, and its result is the result of every row that is not in `offsets`.
+    const auto * rhs_sparse = typeid_cast<const ColumnSparse *>(&rhs);
+    PaddedPODArray<Int8> nested_result;
+    values->compareColumn(
+        rhs_sparse ? rhs_sparse->getValuesColumn() : rhs,
+        rhs_sparse ? rhs_sparse->getValueIndex(rhs_row_num) : rhs_row_num,
+        nullptr, nested_result, direction, nan_direction_hint);
+
+    const auto & offsets_data = getOffsetsData();
+    compare_results.resize(size());
+    std::fill(compare_results.begin(), compare_results.end(), nested_result[0]);
+    for (size_t i = 0; i < offsets_data.size(); ++i)
+        compare_results[offsets_data[i]] = nested_result[i + 1];
 }
 
 int ColumnSparse::compareAtWithCollation(size_t n, size_t m, const IColumn & rhs, int null_direction_hint, const Collator & collator) const
@@ -970,19 +971,8 @@ void ColumnSparse::getExtremes(Field & min, Field & max, size_t start, size_t en
 
     if (getNumberOfDefaultRows() == 0)
     {
-        size_t min_idx = 1;
-        size_t max_idx = 1;
-
-        for (size_t i = 2; i < values->size(); ++i)
-        {
-            if (values->compareAt(i, min_idx, *values, 1) < 0)
-                min_idx = i;
-            else if (values->compareAt(i, max_idx, *values, 1) > 0)
-                max_idx = i;
-        }
-
-        values->get(min_idx, min);
-        values->get(max_idx, max);
+        /// `values[0]` is the default value, which is not a row here.
+        values->getExtremes(min, max, 1, values->size());
         return;
     }
 

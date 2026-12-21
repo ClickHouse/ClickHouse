@@ -963,12 +963,22 @@ void MongoDBIntegration::documentAppendBottomType(RandomGenerator & rg, T & outp
                 output.addString(name..., wide::to_string(::Int128{rg.nextRandomUInt64(), upper}));
             }
             break;
-            default: {
+            case 256: {
                 const ::UInt64 l3 = static_cast<::UInt64>(rg.nextRandomInt64());
                 const ::UInt64 l2 = rg.nextRandomUInt64();
                 const ::UInt64 l1 = rg.nextRandomUInt64();
                 output.addString(name..., wide::to_string(::Int256{rg.nextRandomUInt64(), l1, l2, l3}));
             }
+            break;
+            case 512: {
+                ::UInt64 limbs[8];
+                for (auto & limb : limbs)
+                    limb = rg.nextRandomUInt64();
+                output.addString(
+                    name..., wide::to_string(::Int512{limbs[0], limbs[1], limbs[2], limbs[3], limbs[4], limbs[5], limbs[6], limbs[7]}));
+            }
+            break;
+            default: UNREACHABLE();
         }
     }
     else if (dynamic_cast<FloatType *>(tp))
