@@ -222,16 +222,24 @@ namespace
         + ", `bucket` DateTime64(3)" + DEFAULT_TIMESTAMP_CODEC
         + ", `min_time` SimpleAggregateFunction(min, DateTime64(3))" + DEFAULT_TIMESTAMP_CODEC
         + ", `max_time` SimpleAggregateFunction(max, DateTime64(3))" + DEFAULT_TIMESTAMP_CODEC + DEFAULT_SAMPLES_CODECS + DEFAULT_HISTOGRAMS_CODECS;
+    const String DEFAULT_SAMPLES_MERGE_TREE_SETTINGS = ", merge_selector_base = 10, min_parts_to_merge_at_once = 5, "
+        "min_partition_age_to_force_merge_seconds = 3600, use_primary_key_cache = 1, use_const_adaptive_granularity = 1";
+    const String DEFAULT_RECENT_SAMPLES_MERGE_TREE_SETTINGS = ", min_parts_to_merge_at_once = 5, "
+        "min_partition_age_to_force_merge_seconds = 900, use_primary_key_cache = 1, prewarm_primary_key_cache = 1, "
+        "use_const_adaptive_granularity = 1";
+    const String DEFAULT_TAGS_MERGE_TREE_SETTINGS = ", prewarm_mark_cache = 1, min_partition_age_to_force_merge_seconds = 1800, "
+        "use_const_adaptive_granularity = 1";
+
     const String DEFAULT_SAMPLES_ENGINE = "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) "
-        "SETTINGS index_granularity = 256, index_granularity_bytes = 262144";
+        "SETTINGS index_granularity = 256, index_granularity_bytes = 262144" + DEFAULT_SAMPLES_MERGE_TREE_SETTINGS;
     const String DEFAULT_RECENT_SAMPLES_ENGINE = "AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (id, bucket) "
-        "TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1";
+        "TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1" + DEFAULT_RECENT_SAMPLES_MERGE_TREE_SETTINGS;
 
     const String DEFAULT_TAGS_INDEX = ", INDEX tags_idx tags TYPE text(tokenizer = 'keyValuePairs') GRANULARITY 100000000";
     const String DEFAULT_TAGS_COLUMNS = "`id` " + DEFAULT_ID_TYPE + " DEFAULT " + DEFAULT_ID_GENERATOR
         + ", `metric_name` LowCardinality(String), `tags` Map(LowCardinality(String), String), `bucket` DateTime64(3)" + DEFAULT_TAGS_INDEX;
     const String DEFAULT_TAGS_ENGINE = "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) "
-        "ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192";
+        "ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192" + DEFAULT_TAGS_MERGE_TREE_SETTINGS;
     const String DEFAULT_METRIC_FAMILIES_COLUMNS = "`metric_family` String, `type` LowCardinality(String), `unit` LowCardinality(String), `help` String";
     const String DEFAULT_METRIC_FAMILIES_ENGINE = "ReplacingMergeTree ORDER BY metric_family";
 
@@ -795,7 +803,7 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, DeclaredEnginesWithoutKeysGetGenerated
     definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries TAGS ENGINE = AggregatingMergeTree");
     EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
         "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
-        "SETTINGS index_granularity = 8192, allow_dimensions_outside_sorting_key = 1");
+        "SETTINGS index_granularity = 8192, allow_dimensions_outside_sorting_key = 1" + DEFAULT_TAGS_MERGE_TREE_SETTINGS);
 }
 
 
@@ -947,12 +955,14 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, SamplesEngineSettings)
         "CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS samples_partition_by = 'toStartOfWeek(bucket)', samples_index_granularity = 1024, samples_index_granularity_bytes = 65536 "
         "SAMPLES ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(bucket) ORDER BY (id, bucket) SETTINGS index_granularity = 2048");
     EXPECT_EQ(extractInnerEngine(definition, "SAMPLES"),
-        "AggregatingMergeTree PARTITION BY toStartOfWeek(bucket) ORDER BY (id, bucket) SETTINGS index_granularity = 1024, index_granularity_bytes = 65536");
+        "AggregatingMergeTree PARTITION BY toStartOfWeek(bucket) ORDER BY (id, bucket) SETTINGS index_granularity = 1024, index_granularity_bytes = 65536"
+        + DEFAULT_SAMPLES_MERGE_TREE_SETTINGS);
 
     /// A declared partition key is kept.
     definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SAMPLES ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(bucket)");
     EXPECT_EQ(extractInnerEngine(definition, "SAMPLES"),
-        "AggregatingMergeTree PARTITION BY toYYYYMM(bucket) ORDER BY (id, bucket) SETTINGS index_granularity = 256, index_granularity_bytes = 262144");
+        "AggregatingMergeTree PARTITION BY toYYYYMM(bucket) ORDER BY (id, bucket) SETTINGS index_granularity = 256, index_granularity_bytes = 262144"
+        + DEFAULT_SAMPLES_MERGE_TREE_SETTINGS);
 
     /// The samples tables require an aggregating engine: the rows of the same series and bucket are merged.
     for (const String & engine : {"MergeTree", "ReplacingMergeTree", "Memory", "ReplicatedMergeTree('/clickhouse/tables/{shard}/ts_samples', '{replica}')"})
@@ -975,13 +985,13 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, RecentSamplesEngineSettings)
         "RECENT SAMPLES ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(bucket) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(1) SETTINGS index_granularity = 2048");
     EXPECT_EQ(extractInnerEngine(definition, "RECENT SAMPLES"),
         "AggregatingMergeTree PARTITION BY toStartOfHour(bucket) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(3600) "
-        "SETTINGS index_granularity = 1024, index_granularity_bytes = 65536, ttl_only_drop_parts = 1");
+        "SETTINGS index_granularity = 1024, index_granularity_bytes = 65536, ttl_only_drop_parts = 1" + DEFAULT_RECENT_SAMPLES_MERGE_TREE_SETTINGS);
 
     /// A declared partition key is kept.
     definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries RECENT SAMPLES ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(bucket)");
     EXPECT_EQ(extractInnerEngine(definition, "RECENT SAMPLES"),
         "AggregatingMergeTree PARTITION BY toYYYYMM(bucket) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(345600) "
-        "SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1");
+        "SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1" + DEFAULT_RECENT_SAMPLES_MERGE_TREE_SETTINGS);
 
     /// In the earlier versions `bucket` is the start of the bucket: the partition key takes it as is, and the TTL adds the step of the buckets.
     for (UInt64 version = TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES; version < TimeSeriesVersion::MIN_WITH_END_INCLUSIVE_BUCKETS; ++version)
@@ -1139,7 +1149,7 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, CreateAsCopiesInnerDefinitions)
         "`bucket` DateTime64(6)" + DEFAULT_TAGS_INDEX);
     EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
         "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
-        "SETTINGS index_granularity = 1024, min_bytes_for_wide_part = 0");
+        "SETTINGS index_granularity = 1024, min_bytes_for_wide_part = 0" + DEFAULT_TAGS_MERGE_TREE_SETTINGS);
 
     /// The inner columns of the other table are not copied for a target replaced with an external table, the types come
     /// from the external table: `timestamp` is DateTime64(3) in the source and DateTime64(6) in the external table.
@@ -1396,7 +1406,8 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, BucketedSamples)
     EXPECT_TRUE(extractInnerColumns(definition, "RECENT SAMPLES").contains("`samples` " + DEFAULT_SAMPLES_TYPE + ", `histograms` " + DEFAULT_HISTOGRAMS_TYPE + ", `bucket` DateTime64(3)")) << definition;
     EXPECT_FALSE(extractInnerColumns(definition, "RECENT SAMPLES").contains("`timestamp`")) << definition;
     EXPECT_EQ(extractInnerEngine(definition, "SAMPLES"),
-        "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) SETTINGS index_granularity = 65536, index_granularity_bytes = 262144");
+        "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) SETTINGS index_granularity = 65536, index_granularity_bytes = 262144"
+        + DEFAULT_SAMPLES_MERGE_TREE_SETTINGS);
     EXPECT_EQ(extractInnerEngine(definition, "RECENT SAMPLES"), DEFAULT_RECENT_SAMPLES_ENGINE);
 }
 
@@ -1425,11 +1436,13 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, BucketedTags)
         "TAGS ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(bucket)");
     EXPECT_TRUE(definition.contains("tags_partition_by = 'toStartOfWeek(bucket)'")) << definition;
     EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
-        "ReplacingMergeTree PARTITION BY toStartOfWeek(bucket) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192");
+        "ReplacingMergeTree PARTITION BY toStartOfWeek(bucket) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192"
+        + DEFAULT_TAGS_MERGE_TREE_SETTINGS);
 
     definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries TAGS ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(bucket)");
     EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
-        "ReplacingMergeTree PARTITION BY toYYYYMM(bucket) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192");
+        "ReplacingMergeTree PARTITION BY toYYYYMM(bucket) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192"
+        + DEFAULT_TAGS_MERGE_TREE_SETTINGS);
 
     /// An engine of another family has no partition key, so the setting is rejected for it.
     EXPECT_TRUE(extractInnerEngine(normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries TAGS ENGINE = Memory"), "TAGS").starts_with("Memory"));
@@ -1476,7 +1489,7 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, BucketedTags)
         "`metric_name` LowCardinality(String), `tags` Map(LowCardinality(String), String), `bucket` DateTime64(3)" + DEFAULT_TAGS_INDEX);
     EXPECT_EQ(extractInnerEngine(definition, "TAGS"),
         "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
-        "SETTINGS min_bytes_for_wide_part = 0, index_granularity = 8192");
+        "SETTINGS min_bytes_for_wide_part = 0, index_granularity = 8192" + DEFAULT_TAGS_MERGE_TREE_SETTINGS);
 
     /// A copy pinned to an earlier version drops the `bucket` column, the generated keys of the tags engine
     /// and the settings of the buckets of the tags table.
@@ -1615,4 +1628,107 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, ConvertsDefinitionsOfOlderVersions)
     {
         normalizeNewTable("CREATE TABLE db.ts (`id` UInt64, `timestamp` DateTime64(3), `value` Float64) ENGINE = TimeSeries");
     }), ErrorCodes::INCORRECT_QUERY);
+}
+
+
+TEST_F(NormalizeTimeSeriesDefinitionTest, InnerMergeTreeDefaults)
+{
+    /// Earlier versions do not get the v16+ inner-table MergeTree defaults.
+    const String v15_setting = versionSetting(TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING - 1);
+    const String v15 = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS " + v15_setting);
+    EXPECT_EQ(extractInnerEngine(v15, "SAMPLES"),
+        "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) "
+        "SETTINGS index_granularity = 256, index_granularity_bytes = 262144");
+    EXPECT_EQ(extractInnerEngine(v15, "RECENT SAMPLES"),
+        "AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (id, bucket) "
+        "TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1");
+    EXPECT_EQ(extractInnerEngine(v15, "TAGS"),
+        "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) "
+        "ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192");
+
+    /// Version 16+ gets asymmetric defaults per inner table, and leaves metric families unchanged.
+    const String v16 = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries");
+    const String v16_samples = extractInnerEngine(v16, "SAMPLES");
+    const String v16_recent = extractInnerEngine(v16, "RECENT SAMPLES");
+    const String v16_tags = extractInnerEngine(v16, "TAGS");
+    EXPECT_EQ(v16_samples, DEFAULT_SAMPLES_ENGINE);
+    EXPECT_EQ(v16_recent, DEFAULT_RECENT_SAMPLES_ENGINE);
+    EXPECT_EQ(v16_tags, DEFAULT_TAGS_ENGINE);
+    EXPECT_EQ(extractInnerEngine(v16, "METRIC FAMILIES"), DEFAULT_METRIC_FAMILIES_ENGINE);
+    EXPECT_FALSE(v16_samples.contains("prewarm_primary_key_cache")) << v16_samples;
+    EXPECT_FALSE(v16_samples.contains("max_parts_to_merge_at_once")) << v16_samples;
+    EXPECT_FALSE(v16_samples.contains("min_bytes_for_full_part_storage")) << v16_samples;
+    EXPECT_FALSE(v16_recent.contains("merge_selector_base")) << v16_recent;
+    EXPECT_FALSE(v16_recent.contains("max_parts_to_merge_at_once")) << v16_recent;
+    EXPECT_FALSE(v16_recent.contains("min_bytes_for_full_part_storage")) << v16_recent;
+    EXPECT_FALSE(v16_tags.contains("merge_selector_base")) << v16_tags;
+    EXPECT_FALSE(v16_tags.contains("min_parts_to_merge_at_once")) << v16_tags;
+    EXPECT_FALSE(v16_tags.contains("use_primary_key_cache")) << v16_tags;
+    EXPECT_FALSE(v16_tags.contains("prewarm_primary_key_cache")) << v16_tags;
+
+    /// User-declared SETTINGS override defaults while omitted defaults are still generated.
+    const String overridden = normalizeNewTable(
+        "CREATE TABLE db.ts ENGINE = TimeSeries "
+        "SAMPLES INNER SETTINGS merge_selector_base = 5, use_primary_key_cache = 0 "
+        "RECENT SAMPLES INNER ENGINE = AggregatingMergeTree SETTINGS prewarm_primary_key_cache = 0, min_partition_age_to_force_merge_seconds = 0 "
+        "TAGS INNER SETTINGS prewarm_mark_cache = 0, use_const_adaptive_granularity = 0");
+    EXPECT_EQ(extractInnerEngine(overridden, "SAMPLES"),
+        "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) "
+        "SETTINGS merge_selector_base = 5, use_primary_key_cache = 0, index_granularity = 256, index_granularity_bytes = 262144, "
+        "min_parts_to_merge_at_once = 5, min_partition_age_to_force_merge_seconds = 3600, use_const_adaptive_granularity = 1");
+    EXPECT_EQ(extractInnerEngine(overridden, "RECENT SAMPLES"),
+        "AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (id, bucket) "
+        "TTL toDateTime(bucket) + toIntervalSecond(345600) "
+        "SETTINGS prewarm_primary_key_cache = 0, min_partition_age_to_force_merge_seconds = 0, index_granularity = 256, index_granularity_bytes = 131072, "
+        "ttl_only_drop_parts = 1, min_parts_to_merge_at_once = 5, use_primary_key_cache = 1, use_const_adaptive_granularity = 1");
+    EXPECT_EQ(extractInnerEngine(overridden, "TAGS"),
+        "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
+        "SETTINGS prewarm_mark_cache = 0, use_const_adaptive_granularity = 0, index_granularity = 8192, min_partition_age_to_force_merge_seconds = 1800");
+
+    /// Non-MergeTree engines do not get MergeTree settings.
+    EXPECT_EQ(extractInnerEngine(normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries TAGS ENGINE = Memory"), "TAGS"), "Memory");
+
+    /// Replayed v16 definitions without the defaults stay unchanged on SECONDARY_CREATE replay.
+    NormalizeTimeSeriesDefinitionParams replay_params;
+    replay_params.mode = LoadingStrictnessLevel::SECONDARY_CREATE;
+    replay_params.is_replayed_definition = true;
+    const String pre_defaults_v16 = normalizeNewTable(
+        "CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS version = 16 "
+        "SAMPLES ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) "
+        "SETTINGS index_granularity = 256, index_granularity_bytes = 262144 "
+        "RECENT SAMPLES ENGINE = AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (id, bucket) "
+        "TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1 "
+        "TAGS ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
+        "SETTINGS index_granularity = 8192",
+        replay_params);
+    EXPECT_FALSE(extractInnerEngine(pre_defaults_v16, "SAMPLES").contains("merge_selector_base")) << pre_defaults_v16;
+    EXPECT_FALSE(extractInnerEngine(pre_defaults_v16, "RECENT SAMPLES").contains("prewarm_primary_key_cache")) << pre_defaults_v16;
+    EXPECT_FALSE(extractInnerEngine(pre_defaults_v16, "TAGS").contains("prewarm_mark_cache")) << pre_defaults_v16;
+
+    /// `CREATE TABLE ... AS` downgrading to v15 strips generated defaults and keeps user overrides.
+    const String downgraded = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS " + v15_setting, overridden);
+    EXPECT_EQ(extractInnerEngine(downgraded, "SAMPLES"),
+        "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) "
+        "SETTINGS merge_selector_base = 5, use_primary_key_cache = 0, index_granularity = 256, index_granularity_bytes = 262144");
+    EXPECT_EQ(extractInnerEngine(downgraded, "RECENT SAMPLES"),
+        "AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (id, bucket) "
+        "TTL toDateTime(bucket) + toIntervalSecond(345600) "
+        "SETTINGS prewarm_primary_key_cache = 0, min_partition_age_to_force_merge_seconds = 0, index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1");
+    EXPECT_EQ(extractInnerEngine(downgraded, "TAGS"),
+        "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
+        "SETTINGS prewarm_mark_cache = 0, use_const_adaptive_granularity = 0, index_granularity = 8192");
+
+    /// `CREATE TABLE ... AS` upgrading from v15 adds v16+ defaults while keeping user overrides from the source.
+    const String v15_custom = normalizeNewTable(
+        "CREATE TABLE db.src ENGINE = TimeSeries SETTINGS " + v15_setting
+        + " SAMPLES INNER SETTINGS merge_selector_base = 8 TAGS INNER SETTINGS prewarm_mark_cache = 0");
+    const String upgraded = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries", v15_custom);
+    EXPECT_EQ(extractInnerEngine(upgraded, "SAMPLES"),
+        "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) "
+        "SETTINGS merge_selector_base = 8, index_granularity = 256, index_granularity_bytes = 262144, "
+        "min_parts_to_merge_at_once = 5, min_partition_age_to_force_merge_seconds = 3600, use_primary_key_cache = 1, use_const_adaptive_granularity = 1");
+    EXPECT_EQ(extractInnerEngine(upgraded, "RECENT SAMPLES"), DEFAULT_RECENT_SAMPLES_ENGINE);
+    EXPECT_EQ(extractInnerEngine(upgraded, "TAGS"),
+        "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
+        "SETTINGS prewarm_mark_cache = 0, index_granularity = 8192, min_partition_age_to_force_merge_seconds = 1800, use_const_adaptive_granularity = 1");
 }

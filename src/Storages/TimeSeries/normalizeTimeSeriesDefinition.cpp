@@ -9,6 +9,7 @@
 #include <Interpreters/StorageID.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageFactory.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinitionImpl.h>
@@ -67,6 +68,7 @@ void normalizeTimeSeriesDefinition(ASTCreateQuery & create_query, const ContextP
     NormalizeTimeSeriesDefinitionParams params;
     params.mode = mode;
     params.is_restore_from_backup = is_restore_from_backup;
+    params.is_replayed_definition = isReplayedTableDefinition(mode, create_query, context);
 
     /// Only a new table needs the information from outside its definition; the other tables must exist then
     /// (on ATTACH they may not be loaded yet).

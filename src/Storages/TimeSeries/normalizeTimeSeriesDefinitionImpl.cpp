@@ -45,10 +45,13 @@
 #include <base/EnumReflection.h>
 #include <boost/algorithm/string/replace.hpp>
 #include <algorithm>
-#include <ranges>
-#include <unordered_set>
+#include <array>
 #include <optional>
+#include <ranges>
+#include <span>
 #include <unordered_map>
+#include <unordered_set>
+#include <utility>
 
 
 namespace DB
@@ -1468,6 +1471,44 @@ namespace
             inner_engine.reset(inner_engine.ttl_table);
     }
 
+    std::span<const std::pair<std::string_view, UInt64>> getDefaultInnerMergeTreeSettings(ViewTarget::Kind inner_table_kind)
+    {
+        static constexpr std::array<std::pair<std::string_view, UInt64>, 5> samples_defaults{{
+            {"merge_selector_base", 10},
+            {"min_parts_to_merge_at_once", 5},
+            {"min_partition_age_to_force_merge_seconds", 3600},
+            {"use_primary_key_cache", 1},
+            {"use_const_adaptive_granularity", 1},
+        }};
+        static constexpr std::array<std::pair<std::string_view, UInt64>, 5> recent_samples_defaults{{
+            {"min_parts_to_merge_at_once", 5},
+            {"min_partition_age_to_force_merge_seconds", 900},
+            {"use_primary_key_cache", 1},
+            {"prewarm_primary_key_cache", 1},
+            {"use_const_adaptive_granularity", 1},
+        }};
+        static constexpr std::array<std::pair<std::string_view, UInt64>, 3> tags_defaults{{
+            {"prewarm_mark_cache", 1},
+            {"min_partition_age_to_force_merge_seconds", 1800},
+            {"use_const_adaptive_granularity", 1},
+        }};
+
+        switch (inner_table_kind)
+        {
+            case ViewTarget::Samples:
+                return samples_defaults;
+            case ViewTarget::RecentSamples:
+                return recent_samples_defaults;
+            case ViewTarget::Tags:
+                return tags_defaults;
+            case ViewTarget::TimeRanges:
+            case ViewTarget::MetricFamilies:
+                return {};
+            default:
+                UNREACHABLE();
+        }
+    }
+
     /// Strips generated inner engine clauses (partition by, TTL, settings) so they are regenerated.
     /// Custom engine kinds or engines with arguments are preserved.
     /// `settings` are the settings of the table the engine was generated for.
@@ -1646,6 +1687,20 @@ namespace
 
             default:
                 UNREACHABLE();
+        }
+
+        if (inner_engine.settings && (settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING))
+        {
+            const auto default_settings = getDefaultInnerMergeTreeSettings(inner_table_kind);
+            std::erase_if(inner_engine.settings->changes, [&](const SettingChange & change)
+            {
+                return std::ranges::any_of(default_settings, [&](const auto & expected)
+                {
+                    return (change.name == expected.first) && (change.value == Field(expected.second));
+                });
+            });
+            if (inner_engine.settings->changes.empty())
+                inner_engine.reset(inner_engine.settings);
         }
     }
 
@@ -2205,7 +2260,8 @@ namespace
         const TimeSeriesSettings & settings,
         const ResolvedTimeSeriesTypes & resolved_types,
         const StorageID & table_id,
-        const Settings & query_settings)
+        const Settings & query_settings,
+        bool is_replayed_definition)
     {
         bool changed = false;
 
@@ -2484,6 +2540,16 @@ namespace
 
             default:
                 UNREACHABLE();
+        }
+
+        if (!is_replayed_definition && is_merge_tree()
+            && (settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING))
+        {
+            for (const auto & [name, value] : getDefaultInnerMergeTreeSettings(inner_table_kind))
+            {
+                if (!has_engine_setting(name))
+                    set_engine_setting(name, value);
+            }
         }
 
         checkInnerSortingKey(inner_engine, inner_table_kind, settings, table_id);
@@ -3240,7 +3306,7 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
                 auto inner_engine = create_query.getTargetInnerEngine(kind)
                     ? boost::static_pointer_cast<ASTStorage>(create_query.getTargetInnerEngine(kind)->clone())
                     : make_intrusive<ASTStorage>();
-                if (normalizeInnerEngine(*inner_engine, kind, settings, resolved_types, table_id, *params.query_settings))
+                if (normalizeInnerEngine(*inner_engine, kind, settings, resolved_types, table_id, *params.query_settings, params.is_replayed_definition))
                     create_query.setTargetInnerEngine(kind, inner_engine);
 
                 if (settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITH_TAGS_TEXT_INDEX

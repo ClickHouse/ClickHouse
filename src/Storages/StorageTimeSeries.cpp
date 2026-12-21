@@ -1400,7 +1400,7 @@ SAMPLES INNER COLUMNS
     CODEC `samples.value` (ALP, ZSTD(4)),
 )DOCS_MD" + histograms_codecs + R"DOCS_MD(
 )
-SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) SETTINGS index_granularity = 256, index_granularity_bytes = 262144
+SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) SETTINGS index_granularity = 256, index_granularity_bytes = 262144, merge_selector_base = 10, min_parts_to_merge_at_once = 5, min_partition_age_to_force_merge_seconds = 3600, use_primary_key_cache = 1, use_const_adaptive_granularity = 1
 RECENT SAMPLES INNER COLUMNS
 (
     `id` Tuple(UInt64, UUID),
@@ -1413,7 +1413,7 @@ RECENT SAMPLES INNER COLUMNS
     CODEC `samples.value` (ALP, ZSTD(4)),
 )DOCS_MD" + histograms_codecs + R"DOCS_MD(
 )
-RECENT SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
+RECENT SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1, min_parts_to_merge_at_once = 5, min_partition_age_to_force_merge_seconds = 900, use_primary_key_cache = 1, prewarm_primary_key_cache = 1, use_const_adaptive_granularity = 1
 TAGS INNER COLUMNS
 (
     `id` Tuple(UInt64, UUID) DEFAULT tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags))),
@@ -1422,7 +1422,7 @@ TAGS INNER COLUMNS
     `bucket` DateTime64(3),
     INDEX tags_idx tags TYPE text(tokenizer = 'keyValuePairs') GRANULARITY 100000000
 )
-TAGS INNER ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192
+TAGS INNER ENGINE = ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192, prewarm_mark_cache = 1, min_partition_age_to_force_merge_seconds = 1800, use_const_adaptive_granularity = 1
 METRIC FAMILIES INNER COLUMNS
 (
     `metric_family` String,
@@ -1460,7 +1460,7 @@ CREATE TABLE default.`.inner_id.samples.xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`
 ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)
 ORDER BY (id, bucket)
-SETTINGS index_granularity = 256, index_granularity_bytes = 262144
+SETTINGS index_granularity = 256, index_granularity_bytes = 262144, merge_selector_base = 10, min_parts_to_merge_at_once = 5, min_partition_age_to_force_merge_seconds = 3600, use_primary_key_cache = 1, use_const_adaptive_granularity = 1
 ```
 
 ```sql
@@ -1480,7 +1480,7 @@ ENGINE = AggregatingMergeTree
 PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))
 ORDER BY (id, bucket)
 TTL toDateTime(bucket) + toIntervalSecond(345600)
-SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
+SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1, min_parts_to_merge_at_once = 5, min_partition_age_to_force_merge_seconds = 900, use_primary_key_cache = 1, prewarm_primary_key_cache = 1, use_const_adaptive_granularity = 1
 ```
 
 ```sql
@@ -1496,7 +1496,7 @@ ENGINE = ReplacingMergeTree
 PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)
 PRIMARY KEY (bucket, metric_name)
 ORDER BY (bucket, metric_name, id)
-SETTINGS index_granularity = 8192
+SETTINGS index_granularity = 8192, prewarm_mark_cache = 1, min_partition_age_to_force_merge_seconds = 1800, use_const_adaptive_granularity = 1
 ```
 
 ```sql
@@ -1614,6 +1614,13 @@ and the ranges of the same time series must be merged into one;
 - the [metric families](#metric-families-table) table uses [ReplacingMergeTree](/reference/engines/table-engines/mergetree-family/replacingmergetree) because the same data is often inserted multiple times to this table so we need a way
 to remove duplicates. Most duplicates don't even reach the table: the deduplication cache of the `TimeSeries` table skips the metric families
 written recently (see the `metric_families_deduplication_cache_expiration_seconds` setting).
+
+For tables of [version](#schema-versioning) )DOCS_MD" + downsampling_version + R"DOCS_MD( and later with `MergeTree` inner engines, new tables also receive per-table `MergeTree` defaults:
+- `samples`: `merge_selector_base = 10`, `min_parts_to_merge_at_once = 5`, `min_partition_age_to_force_merge_seconds = 3600`, `use_primary_key_cache = 1`, `use_const_adaptive_granularity = 1`.
+- `recentsamples`: `min_parts_to_merge_at_once = 5`, `min_partition_age_to_force_merge_seconds = 900`, `use_primary_key_cache = 1`, `prewarm_primary_key_cache = 1`, `use_const_adaptive_granularity = 1`.
+- `tags`: `prewarm_mark_cache = 1`, `min_partition_age_to_force_merge_seconds = 1800`, `use_const_adaptive_granularity = 1`.
+
+You can override any default in the target `INNER ENGINE ... SETTINGS` or `INNER SETTINGS` clause at creation time. You can also change any default later on the inner table with `ALTER TABLE ... MODIFY SETTING`.
 
 The engine family of the generated inner tables follows the `default_table_engine` query-level setting:
 with `default_table_engine = ReplicatedMergeTree` or `SharedMergeTree` the inner tables use the corresponding

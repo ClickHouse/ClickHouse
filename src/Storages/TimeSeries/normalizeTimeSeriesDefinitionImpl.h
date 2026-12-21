@@ -26,6 +26,9 @@ struct NormalizeTimeSeriesDefinitionParams
     /// Whether the table is restored from a backup: such a table is an existing one whatever `mode` is.
     bool is_restore_from_backup = false;
 
+    /// Whether the definition is replayed (attach, DDL replay, or Keeper recovery) rather than fresh user input.
+    bool is_replayed_definition = false;
+
     /// Whether the query creates a new table. It's false on ATTACH and when restoring from a backup.
     /// A full-definition ATTACH is accepted only without inner tables, so it is normalized as a new table.
     [[nodiscard]] bool isNewTable() const { return (isFreshDefinition(mode) || !expectsExistingState(mode)) && !is_restore_from_backup; }
