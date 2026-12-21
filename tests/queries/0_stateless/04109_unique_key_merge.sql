@@ -161,7 +161,7 @@ SELECT 'storage insert', name, part_storage_type FROM system.parts
 WHERE database = currentDatabase() AND table = 'uk_merge_storage' AND active ORDER BY name;
 
 SYSTEM START MERGES uk_merge_storage;
-OPTIMIZE TABLE uk_merge_storage FINAL;
+OPTIMIZE TABLE uk_merge_storage FINAL SETTINGS optimize_skip_merged_partitions = 1;
 SELECT 'storage merge', name, part_storage_type FROM system.parts
 WHERE database = currentDatabase() AND table = 'uk_merge_storage' AND active ORDER BY name;
 
