@@ -64,6 +64,11 @@ namespace Setting
     extern const SettingsString insert_deduplication_token;
 }
 
+namespace Setting
+{
+    extern const SettingsBool optimize_on_insert;
+}
+
 namespace TimeSeriesSetting
 {
     extern const TimeSeriesSettingsUInt64 native_histogram_bucket_limit;
@@ -1172,6 +1177,11 @@ std::unique_ptr<TimeSeriesSink::TargetPipeline> TimeSeriesSink::createTargetPipe
     if (input_block_number)
         pipeline->context->setInsertContinuation();
 
+    /// The samples are already sorted and deduplicated here, and merges combine the rows of the inner tables anyway,
+    /// so merging each block on insert only costs time. An explicit `optimize_on_insert` still applies.
+    if (!pipeline->context->getSettingsRef()[Setting::optimize_on_insert].changed)
+        pipeline->context->setSetting("optimize_on_insert", Field(false));
+
     InterpreterInsertQuery interpreter(
         insert_query,
         pipeline->context,
@@ -1181,6 +1191,14 @@ std::unique_ptr<TimeSeriesSink::TargetPipeline> TimeSeriesSink::createTargetPipe
         async_insert);
 
     pipeline->io = interpreter.execute();
+
+    /// The targets are written one after another, so each checks before any of them is written.
+    for (const auto & processor : pipeline->io.pipeline.getProcessors())
+    {
+        if (auto * sink = dynamic_cast<SinkToStorage *>(processor.get()))
+            sink->setCheckPreconditionsOnStart(true);
+    }
+
     pipeline->executor = std::make_unique<PushingPipelineExecutor>(pipeline->io.pipeline);
     pipeline->executor->start();
 

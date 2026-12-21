@@ -1,7 +1,7 @@
 -- Tags: no-random-settings, no-random-merge-tree-settings
 -- The preliminary `DISTINCT` deduplicates every read stream separately, also when distinct-in-order
--- is disabled (a hash-based `DistinctTransform` per stream). `PrefetchingConcatProcessor` must not
--- collapse a single-part read-in-order into one stream below it, which would serialize the hashing.
+-- is disabled (a hash-based `DistinctTransform` per stream). `PrefetchingConcatProcessor`
+-- concatenates the streams of a single-part read-in-order above it, so the hashing stays parallel.
 
 SET read_in_order_two_level_merge_threshold = 100;
 SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
@@ -28,7 +28,7 @@ SELECT count() > 0 FROM (
     ORDER BY path
 ) WHERE explain LIKE '%PrefetchingConcat%';
 
--- Expect no `PrefetchingConcat` and several parallel hash-based `DistinctTransform`.
+-- Expect `PrefetchingConcat` above several parallel hash-based `DistinctTransform`.
 SELECT 'distinct_not_in_order';
 SELECT
     countIf(explain LIKE '%PrefetchingConcat%') AS has_prefetching_concat,
