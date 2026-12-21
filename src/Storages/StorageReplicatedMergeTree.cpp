@@ -2912,9 +2912,9 @@ bool StorageReplicatedMergeTree::executeFetch(LogEntry & entry, bool need_to_che
                 /// Also during this time a completely new replica could be created.
                 /// But if a part does not appear on the old, then it can not be on the new one either.
 
-                /// A part covering this one, even on an inactive replica, keeps its rows, which failing the quorum cannot remove.
+                /// A part covering this one, even on an inactive replica, keeps its rows, and fetching it completes a parallel quorum.
                 String covering_replica;
-                if (replica.empty())
+                if (replica.empty() && zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "parallel", entry.new_part_name)))
                     covering_replica = findReplicaHavingStrictlyCoveringPart(entry.new_part_name, zookeeper);
                 if (!covering_replica.empty())
                     LOG_DEBUG(log, "Replica {} has a part covering {}, will not mark its quorum as failed", covering_replica, entry.new_part_name);
