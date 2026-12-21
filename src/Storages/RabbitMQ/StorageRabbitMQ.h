@@ -6,6 +6,7 @@
 #include <Poco/Semaphore.h>
 #include <mutex>
 #include <atomic>
+#include <optional>
 #include <Storages/RabbitMQ/RabbitMQConsumer.h>
 #include <Storages/RabbitMQ/RabbitMQConnection.h>
 #include <Storages/RabbitMQ/RabbitMQPublisherPool.h>
@@ -41,8 +42,13 @@ public:
 
     void startup() override;
     void shutdown(bool is_drop) override;
+    /// Stops consuming but keeps `shutdown_called` unset, so inserts into the table still publish.
+    void stopBackgroundWrites() override;
+    bool hasBackgroundWrites() const override { return true; }
 
-    void renameInMemory(const StorageID & new_table_id) override;
+    void checkTableCanBeRenamed(const StorageID & new_name) const override;
+    void checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const override;
+    void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
 
     /// This is a bad way to let storage know in shutdown() that table is going to be dropped. There are some actions which need
     /// to be done only when table is dropped (not when detached). Also connection must be closed only in shutdown, but those
@@ -94,6 +100,8 @@ private:
     size_t num_consumers;
     size_t num_queues;
     String queue_base;
+    /// Set if `rabbitmq_queue_base` is empty: the names of the queues and exchanges are derived from these names.
+    std::optional<QualifiedTableName> queue_names_source;
     Names queue_settings_list;
     size_t max_rows_per_message;
     bool reject_unhandled_messages = false;
@@ -159,6 +167,7 @@ private:
     ContextMutablePtr addSettings(ContextPtr context) const;
     size_t getMaxBlockSize() const;
     void deactivateTask(BackgroundSchedulePoolTaskHolder & task, bool wait);
+    void stopConsumption();
 
     /// Declares the exchanges and the queues using a new connection, then creates the consumers.
     void initRabbitMQ();

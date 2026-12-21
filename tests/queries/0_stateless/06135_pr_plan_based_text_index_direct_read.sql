@@ -93,9 +93,9 @@ DROP TABLE IF EXISTS t_text_case;
 CREATE TABLE t_text_case (k UInt64, s String, INDEX idx s TYPE text(tokenizer = 'splitByNonAlpha', preprocessor = lower(s)))
 ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1024;
 INSERT INTO t_text_case SELECT number, multiIf(number % 3 = 0, 'disk ERROR', number % 3 = 1, 'disk error', 'disk Error') FROM numbers(30000);
-SELECT count() FROM t_text_case WHERE hasToken(s, 'ERROR') AND k NOT IN (SELECT toUInt64(rand() % 1) + 1000000000 FROM numbers(1));
+SELECT count() FROM t_text_case WHERE hasToken(s, 'ERROR') AND intHash64(k) NOT IN (SELECT intHash64(toUInt64(rand() % 1) + 1000000000) FROM numbers(1));
 SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT count() FROM t_text_case
-    WHERE hasToken(s, 'ERROR') AND k NOT IN (SELECT toUInt64(rand() % 1) + 1000000000 FROM numbers(1)))
+    WHERE hasToken(s, 'ERROR') AND intHash64(k) NOT IN (SELECT intHash64(toUInt64(rand() % 1) + 1000000000) FROM numbers(1)))
 WHERE explain LIKE '%\_\_text\_index\_idx\_hasToken\_%';
 DROP TABLE t_text_case;
 
