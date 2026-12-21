@@ -30,8 +30,8 @@ class SSTIndexWriter;
 /// Streaming writer for the per-part UNIQUE KEY dense-index SST.
 ///
 /// Output: `unique_key_index.sst`, a single-file RocksDB SST containing
-/// `(encoded_key -> row_number_be32)` entries with an embedded ~1% FPR
-/// bloom filter (`NewBloomFilterPolicy(10)`). Instead of staging a local
+/// `(encoded_key -> row_number_be32)` entries with an embedded bloom
+/// filter (~1% FPR at the expected key count). Instead of staging a local
 /// temp file, RocksDB is driven through a custom `rocksdb::Env` whose
 /// writable file forwards every byte into the part storage's
 /// `WriteBuffer` (`part_storage.writeFile`). The target file is opened
@@ -114,8 +114,9 @@ public:
     /// Streaming shape of the same contract: `addEncoded` rows, then `finish`.
     /// Dropping the writer without `finish` (error path) cancels the
     /// (unfinalized) `WriteBuffer` and removes the file, so no partial
-    /// `.sst` is committed.
-    explicit SSTIndexWriter(IDataPartStorage & part_storage, ContextPtr context);
+    /// `.sst` is committed. `expected_keys` (0 if unknown) sizes the bloom filter up front, so the writer keeps
+    /// no hash per key; more keys than that raise its false positive rate.
+    explicit SSTIndexWriter(IDataPartStorage & part_storage, ContextPtr context, size_t expected_keys = 0);
     ~SSTIndexWriter();
 
     SSTIndexWriter(const SSTIndexWriter &) = delete;
