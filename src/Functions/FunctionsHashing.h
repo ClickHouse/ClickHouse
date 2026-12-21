@@ -1356,6 +1356,16 @@ private:
         executeFixedSizeType<ValueBytesHash<sizeof(FromType), reverse_bytes, false>, first>(key_cols, column, vec_to);
     }
 
+    /// The types that get to `executeGeneric` as numbers in memory (`DateTime64`, `Time`, `Time64`, intervals) are hashed
+    /// as their little-endian bytes, so that the hash does not depend on the byte order of the platform.
+    static bool isNumberInBigEndianByteOrder(const IDataType & type)
+    {
+        if constexpr (std::endian::native == std::endian::big)
+            return type.isValueRepresentedByNumber();
+        else
+            return false;
+    }
+
     template <bool first>
     void executeGeneric(const KeyColumnsType & key_cols, const IColumn * column, typename ColumnVector<ToType>::Container & vec_to, const IDataType * type) const
     {
@@ -1375,6 +1385,8 @@ private:
         std::optional<WriteBufferFromOwnString> buf;
         if (!contiguous)
             buf.emplace();
+        constexpr size_t max_number_size = 32;
+        const bool reverse_bytes = contiguous && isNumberInBigEndianByteOrder(*type);
         for (size_t i = 0, size = column->size(); i < size; ++i)
         {
             if constexpr (Keyed)
@@ -1384,7 +1396,14 @@ private:
             if (contiguous)
             {
                 auto bytes = column->getDataAt(i);
-                hash = apply(key, bytes.data(), bytes.size());
+                if (reverse_bytes && bytes.size() <= max_number_size)
+                {
+                    char little_endian_bytes[max_number_size];
+                    std::reverse_copy(bytes.data(), bytes.data() + bytes.size(), little_endian_bytes);
+                    hash = apply(key, little_endian_bytes, bytes.size());
+                }
+                else
+                    hash = apply(key, bytes.data(), bytes.size());
             }
             else
             {
