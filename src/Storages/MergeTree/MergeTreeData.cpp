@@ -11777,6 +11777,14 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
 
     size_t num_entries = 0;
 
+    auto check_part = [&](const DataPartPtr & part)
+    {
+        if (backup_settings.check_projection_parts)
+            part->checkConsistencyWithProjections(/*require_part_metadata=*/true);
+        else
+            part->checkConsistency(/*require_part_metadata=*/true);
+    };
+
     auto add_part = [&](const DataPartPtr & part, bool temporary)
     {
         /// Hard links is the default way to ensure that we'll be keeping access to the files of parts.
@@ -11806,12 +11814,7 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
             table_lock = lockForShare(local_context->getCurrentQueryId(), local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
         if (backup_settings.check_parts)
-        {
-            if (backup_settings.check_projection_parts)
-                part->checkConsistencyWithProjections(/*require_part_metadata=*/true);
-            else
-                part->checkConsistency(/*require_part_metadata=*/true);
-        }
+            check_part(part);
 
         /// Smart pointers to the data part and to the storage itself, held by the entries of the part for as long as
         /// we'll be using them.
@@ -11914,6 +11917,7 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
     };
 
     TableLockHolder rewrite_lock;
+    UnorderedSetWithMemoryTracking<const IMergeTreeDataPart *> checked_patches;
     const auto & metadata_snapshot = selection.metadata_snapshot;
     for (const auto & part : selection.parts)
     {
@@ -11947,6 +11951,16 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
             if (!alter_lock)
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Concurrent ALTER during backup of pending patch parts");
             rewrite_lock = collector.getLockForUnchangedTable(*this);
+        }
+
+        /// A sequential merge may never read the original primary index. Check the original
+        /// files as well as the output. A single pinned patch can affect multiple source parts.
+        if (backup_settings.check_parts)
+        {
+            check_part(part);
+            for (const auto & patch : applicable)
+                if (checked_patches.emplace(patch.get()).second)
+                    check_part(patch);
         }
 
         auto future_part = std::make_shared<FutureMergedMutatedPart>();

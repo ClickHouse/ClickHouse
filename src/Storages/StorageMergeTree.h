@@ -407,7 +407,7 @@ private:
     bool areBackgroundWorkersEnabled() const override { return background_workers_enabled; }
     bool isReadonlyCommitInFlight() const override { return readonly_commit_in_flight; }
 
-    BackupEntries backupMutations(UInt64 version, const String & data_path_in_backup) const;
+    BackupEntries backupMutations(const PartsForBackup & selection, const String & data_path_in_backup) const;
 
     /// Attaches restored parts to the storage.
     void attachRestoredParts(MutableDataPartsVector && parts, const ContextPtr & query_context, const std::optional<ZooKeeperRetriesInfo> & zookeeper_retries_info) override;
