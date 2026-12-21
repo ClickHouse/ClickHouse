@@ -150,10 +150,10 @@ static std::optional<String> tryGetDatabaseEngineName(ContextMutablePtr context,
     try
     {
         auto default_db_disk = Context::getGlobalContextInstance()->getDatabaseDisk();
-        if (!default_db_disk->existsFile(metadata_file_path))
+        if (!default_db_disk->existsFile(pathToGenericString(metadata_file_path)))
             return {};
 
-        const String query = readMetadataFile(default_db_disk, metadata_file_path);
+        const String query = readMetadataFile(default_db_disk, pathToGenericString(metadata_file_path));
         const Settings & settings = context->getSettingsRef();
         ParserCreateQuery parser;
         ASTPtr ast = parseQuery(
