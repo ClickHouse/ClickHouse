@@ -37,7 +37,9 @@ query($owner: String!, $name: String!, $sha: GitObjectID!, $context: String!) {
         checkSuites(last: 100, filterBy: {appId: 15368}) {
           totalCount
           nodes {
-            checkRuns(last: 1) { nodes { startedAt completedAt } }
+            status
+            updatedAt
+            checkRuns(first: 1) { totalCount }
             workflowRun { event createdAt url workflow { name } }
           }
         }
@@ -93,16 +95,11 @@ def last_pr_run(pr_number, repo):
             or (run["workflow"] or {}).get("name") != PR_WORKFLOW_NAME
         ):
             continue
-        jobs = (suite.get("checkRuns") or {}).get("nodes") or []
-        if not jobs or not jobs[0]:
+        if not (suite.get("checkRuns") or {}).get("totalCount"):
             active = _parse_time(run["createdAt"])
-        elif jobs[0].get("completedAt"):
-            # The end of the last job posts the statuses of the head.
-            active = max(
-                _parse_time(t)
-                for t in (jobs[0]["completedAt"], jobs[0].get("startedAt"))
-                if t
-            )
+        elif suite["status"] == "COMPLETED":
+            # When its last job, re-runs included, ended: that job posts the statuses of the head.
+            active = _parse_time(suite["updatedAt"])
         else:
             # A job of this run is queued or running now.
             active = now
