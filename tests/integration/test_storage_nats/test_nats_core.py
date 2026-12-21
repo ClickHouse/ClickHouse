@@ -1442,7 +1442,8 @@ def test_nats_drop_mv(nats_cluster):
     nats_helpers.wait_query_result(instance, "SELECT count() FROM test.view", 20)
 
     instance.query("DROP VIEW test.consumer")
-    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+    # A streaming cycle of the dropped view may still hold the consumer; the messages below must not reach the view.
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats", max_wait_ms = 5000)
 
     messages = []
     for i in range(100, 200):
@@ -1467,7 +1468,7 @@ def test_nats_drop_mv(nats_cluster):
     nats_helpers.wait_query_result(instance, "SELECT count() FROM test.view", 40)
 
     instance.query("DROP VIEW test.consumer")
-    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats", max_wait_ms = 5000)
 
     messages = []
     for i in range(200, 400):
@@ -1491,7 +1492,7 @@ def test_nats_drop_mv(nats_cluster):
     nats_helpers.check_query_result(instance, "SELECT * FROM test.view ORDER BY key")
 
     instance.query("DROP VIEW test.consumer")
-    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats", max_wait_ms = 5000)
 
     messages = []
     for i in range(400, 500):
@@ -1742,11 +1743,14 @@ def test_row_based_formats(nats_cluster):
         nats_helpers.wait_for_mv_attached_to_table(instance, "test.nats")
 
         insert_messages = 0
+        subscribed = threading.Event()
 
         async def sub_to_nats():
             nc = await nats_connect_ssl(nats_cluster)
             sub = await nc.subscribe(format_name)
             await sub.unsubscribe(2)
+            await nc.flush()
+            subscribed.set()
             async for msg in sub.messages:
                 nonlocal insert_messages
                 insert_messages += 1
@@ -1759,7 +1763,7 @@ def test_row_based_formats(nats_cluster):
 
         thread = threading.Thread(target=run_sub)
         thread.start()
-        time.sleep(1)
+        assert subscribed.wait(timeout=60)
 
         instance.query(
             f"INSERT INTO test.nats select number*10 as key, number*100 as value from numbers({num_rows})"
