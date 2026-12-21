@@ -376,6 +376,13 @@ bool StorageMaterializedPostgreSQL::hasBucketedMapSerialization() const
     return false;
 }
 
+bool StorageMaterializedPostgreSQL::hasKeyOrIndexOnColumn(const String & column_name, const ContextPtr & local_context) const
+{
+    if (auto nested = tryGetNested())
+        return nested->hasKeyOrIndexOnColumn(column_name, local_context);
+    return false;
+}
+
 
 IStorage::ColumnSizeByName StorageMaterializedPostgreSQL::getColumnSizes() const
 {

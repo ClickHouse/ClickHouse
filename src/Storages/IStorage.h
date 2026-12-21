@@ -259,6 +259,11 @@ public:
     /// can be read without reading the whole column. Gates the `m['key']` -> `m.key_<key>` rewrite.
     virtual bool hasBucketedMapSerialization() const { return false; }
 
+    /// Returns true if this storage (or any underlying table delegated to by a wrapper storage
+    /// such as `Merge`, `Buffer`, `MaterializedView`, `Alias`, or `StorageProxy`) references
+    /// `column_name` in its primary key, partition key, or any secondary skip index.
+    virtual bool hasKeyOrIndexOnColumn(const String & column_name, const ContextPtr & local_context) const;
+
     /// Returns true if the storage supports transactions for SELECT, INSERT and ALTER queries.
     /// Storage may throw an exception later if some query kind is not fully supported.
     /// This method can return true for readonly engines that return the same rows for reading (such as SystemNumbers)

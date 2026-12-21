@@ -487,6 +487,12 @@ bool StorageMerge::hasBucketedMapSerialization() const
     return traverseTablesUntil([](const auto & table) { return !table->hasBucketedMapSerialization(); }) == nullptr;
 }
 
+bool StorageMerge::hasKeyOrIndexOnColumn(const String & column_name, const ContextPtr & local_context) const
+{
+    checkStackSize();
+    return traverseTablesUntil([&](const auto & table) { return table->hasKeyOrIndexOnColumn(column_name, local_context); }) != nullptr;
+}
+
 bool StorageMerge::canMoveConditionsToPrewhere() const
 {
     /// NOTE: This check and the above check are used during query analysis as condition for applying

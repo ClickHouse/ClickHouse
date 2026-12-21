@@ -56,6 +56,7 @@ public:
     bool supportsOptimizationToSubcolumns() const override { return getTargetTable()->supportsOptimizationToSubcolumns(); }
     bool supportsOptimizationToTupleElementSubcolumns() const override { return getTargetTable()->supportsOptimizationToTupleElementSubcolumns(); }
     bool hasBucketedMapSerialization() const override { return getTargetTable()->hasBucketedMapSerialization(); }
+    bool hasKeyOrIndexOnColumn(const String & column_name, const ContextPtr & local_context) const override { return getTargetTable()->hasKeyOrIndexOnColumn(column_name, local_context); }
     bool supportsColumnsWithDynamicStructure() const override;
     bool supportsQuantizedCodec() const override;
     bool supportsTransactions() const override { return getTargetTable()->supportsTransactions(); }

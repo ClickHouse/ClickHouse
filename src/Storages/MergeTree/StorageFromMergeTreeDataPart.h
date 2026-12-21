@@ -61,6 +61,7 @@ public:
     bool supportsSubcolumns() const override { return true; }
 
     bool hasBucketedMapSerialization() const override { return storage.hasBucketedMapSerialization(); }
+    bool hasKeyOrIndexOnColumn(const String & column_name, const ContextPtr & local_context) const override { return storage.hasKeyOrIndexOnColumn(column_name, local_context); }
 
     String getPartitionId() const
     {

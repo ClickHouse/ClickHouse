@@ -538,4 +538,30 @@ FROM (
     SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0
 );
 
+-- Wrapper engines (`Merge`, `Buffer`) over a bucketed table with an index on `m.keys` preserve child index use.
+DROP TABLE IF EXISTS t_exists_indexed_merge;
+DROP TABLE IF EXISTS t_exists_indexed_buffer;
+CREATE TABLE t_exists_indexed_merge (id UInt64, m Map(String, UInt64))
+ENGINE = Merge(currentDatabase(), '^t_exists_indexed_keys$');
+CREATE TABLE t_exists_indexed_buffer (id UInt64, m Map(String, UInt64))
+ENGINE = Buffer(currentDatabase(), t_exists_indexed_keys, 1, 10, 100, 10000, 1000000, 10000000, 100000000);
+
+SELECT count() FROM t_exists_indexed_merge WHERE mapContains(m, 'needle')
+SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'keys_idx';
+
+SELECT count() FROM t_exists_indexed_merge WHERE has(m, 'needle')
+SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'keys_idx';
+
+SELECT countIf(explain LIKE '%Name: keys_idx%' OR explain LIKE '%Granules: 1/128%') >= 2
+FROM (
+    EXPLAIN indexes = 1
+    SELECT count() FROM t_exists_indexed_merge WHERE mapContains(m, 'needle')
+    SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0
+);
+
+SELECT count() FROM t_exists_indexed_buffer WHERE mapContains(m, 'needle')
+SETTINGS optimize_functions_to_subcolumns = 1, use_skip_indexes = 1, use_skip_indexes_on_data_read = 0, force_data_skipping_indices = 'keys_idx';
+
+DROP TABLE t_exists_indexed_buffer;
+DROP TABLE t_exists_indexed_merge;
 DROP TABLE t_exists_indexed_keys;

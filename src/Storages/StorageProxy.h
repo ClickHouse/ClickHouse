@@ -53,6 +53,7 @@ public:
     bool supportsOptimizationToTupleElementSubcolumns() const override { return getNested()->supportsOptimizationToTupleElementSubcolumns(); }
     bool supportsSubcolumnOptimizationWithFinal() const override { return getNested()->supportsSubcolumnOptimizationWithFinal(); }
     bool hasBucketedMapSerialization() const override { return getNested()->hasBucketedMapSerialization(); }
+    bool hasKeyOrIndexOnColumn(const String & column_name, const ContextPtr & local_context) const override { return getNested()->hasKeyOrIndexOnColumn(column_name, local_context); }
     bool supportsColumnsWithDynamicStructure() const override { return getNested()->supportsColumnsWithDynamicStructure(); }
     bool supportsQuantizedCodec() const override { return getNested()->supportsQuantizedCodec(); }
     /// `ReadFromMerge::getSelectedTables` prunes children by name based on this flag; a lazy

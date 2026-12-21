@@ -87,6 +87,7 @@ struct SubcolumnSupportAnswers
     std::optional<bool> tuple_element_only;
     std::optional<bool> map_keys_and_values;
     std::optional<bool> bucketed_map_serialization;
+    std::unordered_map<String, bool> key_or_index_on_column;
 };
 
 using SubcolumnSupportCache = std::unordered_map<const IStorage *, SubcolumnSupportAnswers>;
@@ -95,7 +96,7 @@ SubcolumnSupportAnswers & getSubcolumnSupportAnswers(const IStorage & storage, S
 {
     auto it = cache.find(&storage);
     if (it == cache.end())
-        it = cache.emplace(&storage, SubcolumnSupportAnswers{storage.supportsOptimizationToSubcolumns(), std::nullopt, std::nullopt, std::nullopt}).first;
+        it = cache.emplace(&storage, SubcolumnSupportAnswers{storage.supportsOptimizationToSubcolumns(), std::nullopt, std::nullopt, std::nullopt, {}}).first;
     return it->second;
 }
 
@@ -105,6 +106,16 @@ bool storageHasBucketedMapSerialization(const IStorage & storage, SubcolumnSuppo
     if (!answers.bucketed_map_serialization)
         answers.bucketed_map_serialization = storage.hasBucketedMapSerialization();
     return *answers.bucketed_map_serialization;
+}
+
+bool storageHasKeyOrIndexOnColumn(
+    const IStorage & storage, const String & column_name, const ContextPtr & context, SubcolumnSupportCache & cache)
+{
+    auto & answers = getSubcolumnSupportAnswers(storage, cache);
+    auto [it, inserted] = answers.key_or_index_on_column.try_emplace(column_name, false);
+    if (inserted)
+        it->second = storage.hasKeyOrIndexOnColumn(column_name, context);
+    return it->second;
 }
 
 struct ColumnContext
@@ -701,15 +712,17 @@ bool hasUnsupportedMapExistsKeyType(const IDataType & type)
 bool tryOptimizeMapKeyContainsToSubcolumn(
     QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx, bool negate)
 {
-    /// Preserve existing key and skip-index analysis on `m.keys` (e.g. `INDEX idx m.keys TYPE bloom_filter`)
-    /// by falling back to `has(m.keys, ...)` / `notHas(m.keys, ...)`.
-    if (ctx.has_indexed_keys_subcolumn)
-        return false;
-
     /// On bucketed Maps, `m.exists_<key>` reads only the single bucket's keys stream instead of
     /// reassembling `m.keys` across all buckets (and `bucket_indexes`).
     auto storage = getStorageForColumnSource(ctx.column_source);
     if (!storage || !storageHasBucketedMapSerialization(*storage, ctx.subcolumn_support_cache))
+        return false;
+
+    /// Preserve existing key and skip-index analysis on `m.keys` (including through wrapper storages
+    /// such as `Merge`, `Buffer`, `MaterializedView`, `Alias`, and `StorageProxy`) by falling back
+    /// to `has(m.keys, ...)` / `notHas(m.keys, ...)`.
+    if (ctx.has_indexed_keys_subcolumn
+        || storageHasKeyOrIndexOnColumn(*storage, ctx.column.name + ".keys", ctx.context, ctx.subcolumn_support_cache))
         return false;
 
     auto & function_arguments_nodes = function_node.getArguments().getNodes();

@@ -209,6 +209,11 @@ public:
         auto target = tryGetTargetTable();
         return target && target->hasBucketedMapSerialization();
     }
+    bool hasKeyOrIndexOnColumn(const String & column_name, const ContextPtr & local_context) const override
+    {
+        auto target = tryGetTargetTable();
+        return target && target->hasKeyOrIndexOnColumn(column_name, local_context);
+    }
     bool supportsParallelInsert() const override
     {
         auto target = tryGetTargetTable();
