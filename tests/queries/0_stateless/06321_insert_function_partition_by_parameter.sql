@@ -45,3 +45,13 @@ SELECT 'a', x FROM a_06321 ORDER BY x;
 SELECT 'b', count() FROM b_06321;
 DROP TABLE a_06321;
 DROP TABLE b_06321;
+
+-- Resolve input settings with INSERT parameters before parsing VALUES on the client.
+DROP TABLE IF EXISTS dates_06321;
+CREATE TABLE dates_06321 (d DateTime('UTC')) ENGINE = Memory;
+INSERT INTO dates_06321 SETTINGS param_style = 'best_effort_us', date_time_input_format = {style:String} VALUES ('03/04/2020');
+SET param_style = 'best_effort';
+INSERT INTO dates_06321 SETTINGS param_style = 'best_effort_us', date_time_input_format = {style:String} VALUES ('03/04/2020');
+INSERT INTO dates_06321 SETTINGS date_time_input_format = {style:String} VALUES ('03/04/2020');
+SELECT toString(d, 'UTC') FROM dates_06321 ORDER BY d;
+DROP TABLE dates_06321;
