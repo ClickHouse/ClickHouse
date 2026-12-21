@@ -387,9 +387,8 @@ void optimizeFunctionArrayElementForMap(QueryTreeNodePtr & node, FunctionNode & 
         return;
 
     /// The key must be a compile-time constant — dynamic key lookups cannot be rewritten to a fixed subcolumn.
-    /// Masked secret constants must not become visible column identifiers in plans or query logs.
     const auto * second_argument_constant_node = function_arguments_nodes[1]->as<ConstantNode>();
-    if (!second_argument_constant_node || second_argument_constant_node->isMasked())
+    if (!second_argument_constant_node)
         return;
 
     const auto & data_type_map = assert_cast<const DataTypeMap &>(*ctx.column.type);

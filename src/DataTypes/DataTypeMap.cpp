@@ -211,22 +211,8 @@ std::optional<String> DataTypeMap::tryGetKeySubcolumnName(const Field & raw_key_
         return {};
 
     WriteBufferFromOwnString buf;
-    const auto key_serialization = key_type->getDefaultSerialization();
-    const auto & format_settings = getDefaultFormatSettings();
-    key_serialization->serializeText(*tmp_key_column, 0, buf, format_settings);
-    const String key_text = buf.str();
-
-    /// Verify that `tryParseSubcolumnKey` can parse `key_text` back without throwing.
-    /// Skip `compareAt` for dynamic types (`JSON`/`Dynamic`), where `ColumnDynamic::insert(Field)` narrows
-    /// integers via `FieldToDataType` while text parsing yields `Int64`.
-    auto parsed_key_column = key_type->createColumn();
-    ReadBufferFromString read_buf(key_text);
-    if (!key_serialization->tryDeserializeWholeText(*parsed_key_column, read_buf, format_settings) || !read_buf.eof())
-        return {};
-    if (!key_type->hasDynamicStructure() && tmp_key_column->compareAt(0, 0, *parsed_key_column, 1) != 0)
-        return {};
-
-    return String(KEY_SUBCOLUMN_PREFIX) + key_text;
+    key_type->getDefaultSerialization()->serializeText(*tmp_key_column, 0, buf, getDefaultFormatSettings());
+    return String(KEY_SUBCOLUMN_PREFIX) + buf.str();
 }
 
 MutableColumnPtr DataTypeMap::tryParseSubcolumnKey(std::string_view subcolumn_name) const

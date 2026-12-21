@@ -125,47 +125,30 @@ bool IQueryPlanStep::alignInputsWithPrunedChild(
 namespace
 {
 
-struct SubcolumnOfInput
-{
-    const ActionsDAG::Node * input;
-    String subcolumn;
-    bool from_function = false;
-};
-
 /// the input and the name of its subcolumn, if the node is `getSubcolumn(input, 'name')`
 /// or `arrayElement(map_input, const_key)` (mapped to `key_<serialized_key>`).
-std::optional<SubcolumnOfInput> tryGetSubcolumnOfInput(const ActionsDAG::Node & node)
+std::optional<std::pair<const ActionsDAG::Node *, String>> tryGetSubcolumnOfInput(const ActionsDAG::Node & node)
 {
     if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base || node.children.size() != 2)
         return {};
 
     const auto & func_name = node.function_base->getName();
     const auto * input = node.children.at(0)->getWithoutAlias();
-    const ActionsDAG::Node * key_node = node.children.at(1);
-    bool key_is_masked = key_node->is_masked_secret;
-    while (key_node->type == ActionsDAG::ActionType::ALIAS)
-    {
-        key_node = key_node->children.at(0);
-        key_is_masked |= key_node->is_masked_secret;
-    }
-    if (input->type != ActionsDAG::ActionType::INPUT || key_node->type == ActionsDAG::ActionType::INPUT || !key_node->column)
+    const auto * key_node = node.children.at(1)->getWithoutAlias();
+    if (input->type != ActionsDAG::ActionType::INPUT || !key_node->column)
         return {};
 
     if (func_name == "getSubcolumn")
-        return SubcolumnOfInput{input, String(key_node->column->getDataAt(0)), /*from_function=*/false};
+        return std::pair{input, String(key_node->column->getDataAt(0))};
 
     if (func_name == "arrayElement")
     {
-        if (key_is_masked)
-            return {};
         const auto * map_type = typeid_cast<const DataTypeMap *>(input->result_type.get());
-        if (!map_type)
-            return {};
         const auto * const_key = typeid_cast<const ColumnConst *>(key_node->column.get());
-        if (!const_key)
+        if (!map_type || !const_key)
             return {};
         if (auto subcolumn = map_type->tryGetKeySubcolumnName(const_key->getField(), key_node->result_type.get()))
-            return SubcolumnOfInput{input, std::move(*subcolumn), /*from_function=*/true};
+            return std::pair{input, std::move(*subcolumn)};
     }
 
     return {};
@@ -176,7 +159,7 @@ std::optional<SubcolumnOfInput> tryGetSubcolumnOfInput(const ActionsDAG::Node & 
 IQueryPlanStep::ColumnsToSubcolumns
 IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block & input_header, const ColumnsToSubcolumns & needed)
 {
-    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, NeededSubcolumns> subcolumns;
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, NameOrderedSet> subcolumns;
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> needed_whole;
 
     /// a subcolumn of an output is named <output>.<subcolumn>, the output stays whole if that name is taken
@@ -195,12 +178,8 @@ IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block 
     const auto & outputs = dag.getOutputs();
     for (size_t i = 0; i < outputs.size(); ++i)
     {
-        if (const auto it = needed.find(i); it != needed.end() && has_free_names(outputs[i]->result_name, it->second.names))
-        {
-            auto & entry = subcolumns[outputs[i]->getWithoutAlias()];
-            entry.names.insert_range(it->second.names);
-            entry.from_function_rewrite |= it->second.from_function_rewrite;
-        }
+        if (const auto it = needed.find(i); it != needed.end() && has_free_names(outputs[i]->result_name, it->second))
+            subcolumns[outputs[i]->getWithoutAlias()].insert_range(it->second);
         else
             needed_whole.insert(outputs[i]->getWithoutAlias());
     }
@@ -211,11 +190,7 @@ IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block 
             continue;
 
         if (const auto subcolumn = tryGetSubcolumnOfInput(node))
-        {
-            auto & entry = subcolumns[subcolumn->input];
-            entry.names.insert(subcolumn->subcolumn);
-            entry.from_function_rewrite |= subcolumn->from_function;
-        }
+            subcolumns[subcolumn->first].insert(subcolumn->second);
         else
             needed_whole.insert_range(node.children | std::views::transform(&ActionsDAG::Node::getWithoutAlias));
     }
@@ -229,7 +204,7 @@ IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block 
         if (header_columns.passesThrough(position))
         {
             const auto it = needed.find(output_position++);
-            if (it != needed.end() && has_free_names(input_header.getByPosition(position).name, it->second.names))
+            if (it != needed.end() && has_free_names(input_header.getByPosition(position).name, it->second))
                 result.emplace(position, it->second);
             continue;
         }
@@ -298,11 +273,16 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
     VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, const ActionsDAG::Node *>> replacements;
     for (const auto & node : dag.getNodes())
         if (const auto subcolumn = tryGetSubcolumnOfInput(node))
-            if (const auto it = subcolumn_inputs.find({subcolumn->input, subcolumn->subcolumn}); it != subcolumn_inputs.end())
+            if (const auto it = subcolumn_inputs.find(*subcolumn); it != subcolumn_inputs.end())
                 replacements.emplace_back(&node, it->second);
 
     for (const auto & [node, source] : replacements)
-        dag.replaceWithCastOrAlias(node, *source);
+    {
+        const auto & replacement = source->result_type->equals(*node->result_type)
+            ? *source
+            : dag.addCast(*source, node->result_type, {}, nullptr);
+        dag.replaceWithAlias(node, replacement);
+    }
 
     ReplacedColumns result;
     ActionsDAG::NodeRawConstPtrs new_outputs;
@@ -316,7 +296,7 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
         }
 
         /// we asked for this input ourselves, so the output is in needed and the new names are free
-        for (const auto & subcolumn : needed.at(position).names)
+        for (const auto & subcolumn : needed.at(position))
         {
             const auto & input = *subcolumn_inputs.at({source, subcolumn});
             auto name = Nested::concatenateName(output->result_name, subcolumn);

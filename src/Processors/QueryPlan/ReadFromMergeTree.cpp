@@ -427,7 +427,6 @@ namespace Setting
 {
     extern const SettingsBool allow_asynchronous_read_from_io_pool_for_merge_tree;
     extern const SettingsBool optimize_functions_to_subcolumns;
-    extern const SettingsBool optimize_use_projections;
     extern const SettingsBool parallel_replicas_plan_based;
     extern const SettingsUInt64 max_rows_to_transfer;
     extern const SettingsUInt64 max_bytes_to_transfer;
@@ -8224,51 +8223,10 @@ IQueryPlanStep::ReplacedColumns ReadFromMergeTree::replaceColumnsWithSubcolumns(
         return std::ranges::contains(filter.getInputs(), column, &ActionsDAG::Node::result_name);
     };
 
-    const auto & metadata = *storage_snapshot->metadata;
-    const auto & settings = context->getSettingsRef();
-    const bool is_bucketed_map = data.hasBucketedMapSerialization();
-    const bool allow_map_key_subcolumns = settings[Setting::optimize_functions_to_subcolumns];
-    std::optional<NameSet> map_key_blocked_columns;
-    const auto is_map_key_column_blocked = [&](const String & column)
-    {
-        if (!map_key_blocked_columns)
-        {
-            map_key_blocked_columns.emplace();
-            const auto & columns = metadata.getColumns();
-            auto block = [&](const Names & col_names)
-            {
-                for (const auto & col_name : col_names)
-                {
-                    map_key_blocked_columns->insert(col_name);
-                    if (auto col = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, col_name))
-                    {
-                        if (!col->isSubcolumn())
-                            map_key_blocked_columns->insert(col->getNameInStorage());
-                        else if (auto info = col->getTypeInStorage()->tryGetSubcolumnInfo(col->getSubcolumnName());
-                            !info || !SerializationMap::isKeyValueSubcolumn(info->substreams_path))
-                            map_key_blocked_columns->insert(col->getNameInStorage());
-                    }
-                }
-            };
-            block(metadata.getColumnsRequiredForPrimaryKey());
-            block(metadata.getColumnsRequiredForSortingKey());
-            block(metadata.getColumnsRequiredForPartitionKey());
-            block(metadata.getColumnsRequiredForSampling());
-            if (settings[Setting::use_skip_indexes])
-                for (const auto & index : metadata.getSecondaryIndices())
-                    block(index.expression->getRequiredColumns());
-            if (settings[Setting::optimize_use_projections])
-                for (const auto & projection : metadata.getProjections())
-                    block(projection.required_columns);
-        }
-        if (map_key_blocked_columns->contains(column))
-            return true;
-        if (auto col = metadata.getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column))
-            return map_key_blocked_columns->contains(col->getNameInStorage());
-        return false;
-    };
+    const bool allow_map_key_subcolumns
+        = data.hasBucketedMapSerialization() && context->getSettingsRef()[Setting::optimize_functions_to_subcolumns];
 
-    const auto can_read = [&](const String & column, const NeededSubcolumns & subcolumns)
+    const auto can_read = [&](const String & column, const NameOrderedSet & subcolumns)
     {
         if (query_info.prewhere_info && is_input_of(query_info.prewhere_info->prewhere_actions, column))
             return false;
@@ -8280,7 +8238,7 @@ IQueryPlanStep::ReplacedColumns ReadFromMergeTree::replaceColumnsWithSubcolumns(
             return false;
 
         const auto & type = output_header->getByName(column).type;
-        return std::ranges::all_of(subcolumns.names, [&](const auto & subcolumn)
+        return std::ranges::all_of(subcolumns, [&](const auto & subcolumn)
         {
             /// the name must really be this column's subcolumn, a sibling column can answer to it too
             /// and prewhere may already read it without returning it
@@ -8291,13 +8249,7 @@ IQueryPlanStep::ReplacedColumns ReadFromMergeTree::replaceColumnsWithSubcolumns(
             const auto path = tryGetPathOfSubcolumnOfColumn(storage_snapshot, column, subcolumn_name, subcolumn_type);
             if (!path)
                 return false;
-            /// Only rewrite `arrayElement(map, const_key)` into `Map` key subcolumns on bucketed `Map` tables
-            /// when subcolumn optimization is enabled and the column is not referenced by table keys,
-            /// parent-Map skip indexes, or projections (on non-bucketed `Map` tables reading `m.key_<k>`
-            /// still reads the entire `Map` per requested key). Explicit `m.key_<k>` / `getSubcolumn`
-            /// references are not gated here.
-            if (subcolumns.from_function_rewrite && SerializationMap::isKeyValueSubcolumn(*path)
-                && (!is_bucketed_map || !allow_map_key_subcolumns || is_map_key_column_blocked(column)))
+            if (SerializationMap::isKeyValueSubcolumn(*path) && !allow_map_key_subcolumns)
                 return false;
             return !std::ranges::contains(all_column_names, subcolumn_name) || output_header->has(subcolumn_name);
         });
@@ -8310,7 +8262,7 @@ IQueryPlanStep::ReplacedColumns ReadFromMergeTree::replaceColumnsWithSubcolumns(
     {
         const auto & column = output_header->getByPosition(position).name;
         positions.emplace(column, position);
-        for (const auto & subcolumn : subcolumns.names)
+        for (const auto & subcolumn : subcolumns)
             needed_subcolumns.insert(Nested::concatenateName(column, subcolumn));
     }
 
@@ -8329,7 +8281,7 @@ IQueryPlanStep::ReplacedColumns ReadFromMergeTree::replaceColumnsWithSubcolumns(
         }
 
         const size_t position = it->second;
-        for (const auto & subcolumn : needed.at(position).names)
+        for (const auto & subcolumn : needed.at(position))
         {
             auto subcolumn_name = Nested::concatenateName(column, subcolumn);
             if (read.insert(subcolumn_name).second)

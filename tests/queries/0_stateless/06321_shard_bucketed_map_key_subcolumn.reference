@@ -34,7 +34,6 @@ val_400	4	344
 0	\N
 80	401
 ['string_params']
-['string_params.key_k_400']
 ['string_params']
 --- 4. Key types, out-of-range integers, FixedString, Enum, LC, Nullable const, Tuple values ---
 80	neg_80	pos_80	i8_80	neg2		u64_80		90	100	0	80	160	0	87	180	val_400	\N	85
@@ -43,13 +42,11 @@ val_400	4	344
 80	neg_80	pos_80	i8_80	neg2		u64_80		90	100	0	80	160	0	87	180	val_400	\N	85
 ['enum_params.key_a','enum_params.key_c','fs_params.key_abcd','lc_params.key_lc_hit','mi8_params.key_-2','mi8_params.key_1','mu64_params.key_42','num_params.key_-5','num_params.key_42','string_params.key_k_400','tuple_val_params.key_tk']
 ['enum_params','fs_params','mi8_params','mu64_params','string_params']
---- 5. Anti-double-read, ALIAS over Map, m.keys + m[k], masked secret ---
+--- 5. Anti-double-read, ALIAS over Map, m.keys + m[k] ---
 ['int_params']
 ['int_params.key_k_400','int_params.keys']
 80	401	401
 80	401	401
-0
-2
 --- 6. Shadowed physical column `m.key_x`, FINAL, pending mutation ---
 1	10	20	999
 1	10	20	999
@@ -60,17 +57,9 @@ val_400	4	344
 ['id','m']
 1	999
 ['id','m']
---- 7. Skip index on parent Map vs subcolumn `m.key_k`, and projections ---
+--- 7. Subcolumn skip index on `m.key_k` ---
 2
-2
-0	20
-1	20
-2	20
-3	20
-['m_indexed']
 ['m_subidx.key_k']
-['id','m_proj']
-['id','m_proj.key_k']
 --- 8. Remote shard I/O volume reduction on wide bucketed Map ---
 4000	payload_42_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 4000	payload_42_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx

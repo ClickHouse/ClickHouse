@@ -434,10 +434,6 @@ public:
     /// turns node into an alias of source in place, so its readers read source
     void replaceWithAlias(const Node * node, const Node & source);
 
-    /// Replaces `node` in place with `source` cast to `node->result_type` (or an alias when types already match),
-    /// keeping `node->result_name` intact so downstream steps see an identical header and column type.
-    void replaceWithCastOrAlias(const Node * node, const Node & source, ContextPtr context = nullptr);
-
     /// Rewire consumers of the input named `input_name` to a constant. The input node and the output
     /// list are unchanged, so an output that IS that input keeps the value supplied for it; an output
     /// computed FROM it, including an alias, is a consumer and sees `replacement`.

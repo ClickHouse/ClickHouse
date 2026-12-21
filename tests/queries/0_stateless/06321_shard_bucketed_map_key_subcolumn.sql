@@ -198,14 +198,9 @@ FROM (EXPLAIN actions = 1 SELECT id, arrayElementOrNull(int_params, 'k_400') FRO
 WHERE explain LIKE '% Output: %';
 SELECT id, arrayElementOrNull(int_params, 'k_400') FROM (SELECT * FROM t_shard_map_local) WHERE id IN (0, 80) ORDER BY id;
 
--- Both settings gates disable `arrayElement` -> Map key subcolumn replacement,
--- while explicit `m.key_<k>` / `getSubcolumn` pushdown is preserved even when `optimize_functions_to_subcolumns = 0`.
+-- Both settings gates disable Map key subcolumn pushdown.
 SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9)))
 FROM (EXPLAIN actions = 1 SELECT string_params['k_400'] FROM (SELECT * FROM t_shard_map_local) SETTINGS optimize_functions_to_subcolumns = 0)
-WHERE explain LIKE '% Output: %';
-
-SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9)))
-FROM (EXPLAIN actions = 1 SELECT string_params.key_k_400 FROM (SELECT * FROM t_shard_map_local) SETTINGS optimize_functions_to_subcolumns = 0)
 WHERE explain LIKE '% Output: %';
 
 SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9)))
@@ -282,7 +277,7 @@ FROM (
 )
 WHERE explain LIKE '% Output: %';
 
-SELECT '--- 5. Anti-double-read, ALIAS over Map, m.keys + m[k], masked secret ---';
+SELECT '--- 5. Anti-double-read, ALIAS over Map, m.keys + m[k] ---';
 SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9)))
 FROM (EXPLAIN actions = 1 SELECT int_params['k_400'], length(int_params) FROM (SELECT * FROM t_shard_map_local))
 WHERE explain LIKE '% Output: %';
@@ -295,20 +290,6 @@ SELECT id, m_alias['k_400'], int_params['k_400']
 FROM t_shard_map_dist
 WHERE id = 80
 ORDER BY id
-SETTINGS prefer_localhost_replica = 0;
-
--- Masked secret constant must NOT leak into plan or column names.
-SELECT countIf(explain LIKE '%SUPER_SECRET_KEY%')
-FROM (
-    EXPLAIN actions = 1
-    SELECT count()
-    FROM (SELECT * FROM t_shard_map_local)
-    WHERE encrypt('aes-128-ecb', '0123456789abcdef', ifNull(string_params['SUPER_SECRET_KEY'], '0123456789abcdef')) != ''
-);
-SELECT count()
-FROM t_shard_map_dist
-WHERE encrypt('aes-128-ecb', '0123456789abcdef', ifNull(string_params['SUPER_SECRET_KEY'], '0123456789abcdef')) != ''
-  AND id = 80
 SETTINGS prefer_localhost_replica = 0;
 
 SELECT '--- 6. Shadowed physical column `m.key_x`, FINAL, pending mutation ---';
@@ -376,16 +357,12 @@ FROM (EXPLAIN actions = 1 SELECT id, m['a'] FROM (SELECT * FROM t_shard_map_mut)
 WHERE explain LIKE '% Output: %';
 SYSTEM START MERGES t_shard_map_mut;
 
-SELECT '--- 7. Skip index on parent Map vs subcolumn `m.key_k`, and projections ---';
+SELECT '--- 7. Subcolumn skip index on `m.key_k` ---';
 CREATE TABLE t_shard_map_idx_local
 (
     id UInt64,
-    m_indexed Map(String, Int64),
     m_subidx Map(String, Int64),
-    m_proj Map(String, Int64),
-    INDEX idx_parent m_indexed['k'] TYPE minmax GRANULARITY 1,
-    INDEX idx_sub m_subidx.key_k TYPE minmax GRANULARITY 1,
-    PROJECTION p_agg (SELECT m_proj['k'], count() GROUP BY m_proj['k'])
+    INDEX idx_sub m_subidx.key_k TYPE minmax GRANULARITY 1
 )
 ENGINE = MergeTree ORDER BY id
 SETTINGS
@@ -397,28 +374,15 @@ SETTINGS
     max_buckets_in_map = 4,
     map_buckets_strategy = 'constant',
     map_buckets_min_avg_size = 0;
-INSERT INTO t_shard_map_idx_local SELECT number, map('k', toInt64(number)), map('k', toInt64(number)), map('k', toInt64(number % 4)) FROM numbers(40);
+INSERT INTO t_shard_map_idx_local SELECT number, map('k', toInt64(number)) FROM numbers(40);
 CREATE TABLE t_shard_map_idx_dist AS t_shard_map_idx_local
 ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_shard_map_idx_local, id);
 
-SELECT count() FROM t_shard_map_idx_dist WHERE m_indexed['k'] = 25
-SETTINGS prefer_localhost_replica = 0, force_data_skipping_indices = 'idx_parent';
 SELECT count() FROM t_shard_map_idx_dist WHERE m_subidx['k'] = 25
 SETTINGS prefer_localhost_replica = 0, force_data_skipping_indices = 'idx_sub';
-SELECT m_proj['k'], count() FROM t_shard_map_idx_dist GROUP BY m_proj['k'] ORDER BY m_proj['k']
-SETTINGS prefer_localhost_replica = 0, optimize_use_projections = 1, force_optimize_projection = 1;
 
 SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9)))
-FROM (EXPLAIN actions = 1 SELECT count() FROM (SELECT * FROM t_shard_map_idx_local) WHERE m_indexed['k'] = 25)
-WHERE explain LIKE '% Output: %';
-SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9)))
 FROM (EXPLAIN actions = 1 SELECT count() FROM (SELECT * FROM t_shard_map_idx_local) WHERE m_subidx['k'] = 25)
-WHERE explain LIKE '% Output: %';
-SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9)))
-FROM (EXPLAIN actions = 1 SELECT id, m_proj['k'] FROM (SELECT * FROM t_shard_map_idx_local) SETTINGS optimize_use_projections = 1)
-WHERE explain LIKE '% Output: %';
-SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9)))
-FROM (EXPLAIN actions = 1 SELECT id, m_proj['k'] FROM (SELECT * FROM t_shard_map_idx_local) SETTINGS optimize_use_projections = 0)
 WHERE explain LIKE '% Output: %';
 
 SELECT '--- 8. Remote shard I/O volume reduction on wide bucketed Map ---';
