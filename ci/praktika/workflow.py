@@ -65,6 +65,11 @@ class Workflow:
         # do a best effort to merge the PR if all jobs are successful
         enable_automerge: bool = False
         enable_merge_ready_status: bool = False
+        # Merge queue workflows only. When a job fails in a merge group and the same job
+        # passed in the group below it, remove the pull request of the group from the
+        # merge queue at once instead of leaving it there until the queue reaches it,
+        # see `merge_queue.py`. The token of the workflow must be allowed to do that.
+        enable_merge_queue_culprit_removal: bool = False
         enable_gh_summary_comment: bool = False
         # GitHub Actions engine only: post commit statuses for failed jobs.
         # Ignored (no-op) on the Praktika engine, which always publishes
