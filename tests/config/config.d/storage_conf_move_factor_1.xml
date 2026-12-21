@@ -1,0 +1,29 @@
+<clickhouse>
+    <storage_configuration>
+        <disks>
+            <disk1_move_factor_1>
+                <type>local</type>
+                <path>disk1_move_factor_1/</path>
+            </disk1_move_factor_1>
+            <disk2_move_factor_1>
+                <type>local</type>
+                <path>disk2_move_factor_1/</path>
+            </disk2_move_factor_1>
+        </disks>
+        <policies>
+            <!-- A first volume with any used byte is short of space at `move_factor` 1.0, so every
+                 part on it is a candidate for a background move to the second one. -->
+            <policy_move_factor_1>
+                <volumes>
+                    <vol1_move_factor_1>
+                        <disk>disk1_move_factor_1</disk>
+                    </vol1_move_factor_1>
+                    <vol2_move_factor_1>
+                        <disk>disk2_move_factor_1</disk>
+                    </vol2_move_factor_1>
+                </volumes>
+                <move_factor>1.0</move_factor>
+            </policy_move_factor_1>
+        </policies>
+    </storage_configuration>
+</clickhouse>
