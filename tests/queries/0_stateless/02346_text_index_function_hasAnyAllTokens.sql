@@ -1,8 +1,7 @@
--- Tags: no-parallel-replicas, long, no-msan
--- Disable force_primary_key_reverse_order: reversed key changes data layout in granules breaking max_rows_to_read limits
-SET force_primary_key_reverse_order = 0;
+-- Tags: no-parallel-replicas, long
 SET explain_query_plan_default = 'legacy';
 
+SET enable_analyzer = 1;
 SET use_query_condition_cache = 0;
 SET query_plan_optimize_count_from_text_index = 0;
 

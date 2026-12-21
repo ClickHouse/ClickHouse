@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-parallel
+# no-parallel: SQLite file locking causes spurious failures under concurrent SHOW TABLES
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -9,9 +10,9 @@ DB_PATH="${USER_FILES_PATH}/04141_sqlite_escaping_${CLICKHOUSE_DATABASE}.db"
 
 cleanup()
 {
-    ${CLICKHOUSE_CLIENT} --query="DROP TABLE IF EXISTS test_04141_engine" \
-        && ${CLICKHOUSE_CLIENT} --query="DROP TABLE IF EXISTS test_04141_nul" \
-        && rm -f "${DB_PATH}"
+    ${CLICKHOUSE_CLIENT} --query="DROP TABLE IF EXISTS test_04141_engine"
+    ${CLICKHOUSE_CLIENT} --query="DROP TABLE IF EXISTS test_04141_nul"
+    rm -f "${DB_PATH}"
 }
 trap cleanup EXIT
 cleanup
