@@ -1117,9 +1117,7 @@ void IMergeTreeReader::performRequiredConversions(Columns & res_columns) const
 
         DB::performRequiredConversions(copy_block, getColumns(),
             data_part_info_for_read->getContext(),
-            storage_snapshot->metadata->getColumns().getDefaults(),
-            /*forbid_default_defaults=*/ false,
-            &storage_snapshot->metadata->getColumns());
+            storage_snapshot->metadata->getColumns());
 
         /// Move columns from block.
         name_and_type = getColumns().begin();

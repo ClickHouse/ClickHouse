@@ -8380,7 +8380,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     if (!columns_to_check_conversion.empty())
     {
         auto old_header = old_metadata.getSampleBlock();
-        performRequiredConversions(old_header, columns_to_check_conversion, local_context, new_metadata.getColumns().getDefaults(), true);
+        performRequiredConversions(old_header, columns_to_check_conversion, local_context, new_metadata.getColumns(), true);
     }
 
     if (old_metadata.hasSettingsChanges())
