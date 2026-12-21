@@ -1,0 +1,39 @@
+#include <Processors/Streaming/Aggregation/Panes/PaneStates.h>
+
+namespace DB
+{
+
+PaneStates::PaneStates(const StreamingAggregationParams & params_, const PaneGrid & grid_)
+    : params(params_)
+    , grid(grid_)
+{
+}
+
+bool PaneStates::isPaneClosed(Int64 pane, Int64 watermark) const
+{
+    return addTimeUnits(pane, grid.pane) <= watermark;
+}
+
+StatesTable & PaneStates::getOrCreatePane(Int64 pane)
+{
+    auto & table = panes[pane];
+    if (!table)
+        table = std::make_unique<StatesTable>(params);
+
+    return *table;
+}
+
+std::optional<ClosedPane> PaneStates::tryCloseOldestPane(Int64 watermark)
+{
+    const auto oldest = panes.begin();
+    if (oldest != panes.end() && isPaneClosed(oldest->first, watermark))
+    {
+        ClosedPane closed_pane{oldest->first, oldest->second->convertToChunks()};
+        panes.erase(oldest);
+        return closed_pane;
+    }
+
+    return std::nullopt;
+}
+
+}

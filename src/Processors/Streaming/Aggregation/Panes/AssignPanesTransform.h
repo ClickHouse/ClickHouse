@@ -7,11 +7,6 @@
 namespace DB
 {
 
-struct PaneStartColumn
-{
-    static constexpr const char * name = "__pane_start";
-};
-
 /// Appends the column __pane_start: the start of the pane of each row.
 class AssignPanesTransform final : public ISimpleTransform
 {
