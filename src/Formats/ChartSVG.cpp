@@ -70,6 +70,13 @@ constexpr Float64 KEY_SIZE = 10;
 constexpr Float64 TICK_LENGTH = 4;
 /// The radius of the rounded corners at the tip of a bar. The base of a bar is square.
 constexpr Float64 BAR_CORNER_RADIUS = 4;
+/// The width of a line whose points are far from each other, and of a line that has a point in every pixel or more.
+/// Between them, the width changes with the logarithm of the distance between the points, so that a dense line,
+/// which goes up and down at every pixel, does not become a solid stripe.
+constexpr Float64 MAX_LINE_WIDTH = 2;
+constexpr Float64 MIN_LINE_WIDTH = 1;
+/// The distance between the points from which a line has the largest width.
+constexpr Float64 POINT_SPACING_FOR_MAX_LINE_WIDTH = 4;
 /// The radius of the invisible area around a point of a line that shows its tooltip.
 constexpr Float64 HIT_RADIUS = 8;
 
@@ -78,6 +85,11 @@ constexpr Float64 TILE_SIZE = 10;
 /// The key of the colors of a heatmap: its width and the number of the steps of the color in it.
 constexpr Float64 RAMP_WIDTH = 80;
 constexpr size_t RAMP_STEPS = 16;
+
+/// Every mark of a series (a bar, a point, a line, a value next to a bar) has the class `m<series>`, and both parts of its legend item
+/// (the key and the name) have the class `k<series>`, with the number of the series itself rather than the number of its color.
+/// A document that shows the picture can find the marks of a series by them, to hide them when its legend item is clicked.
+/// The classes `s<color>` and `l<color>` are the colors.
 
 /// A coordinate, with two digits after the decimal point at most.
 void writeCoordinate(Float64 value, WriteBuffer & out)
@@ -270,11 +282,16 @@ void renderChartSVG(const ChartScene & scene, WriteBuffer & out)
         dot_ring = 1;
     }
 
+    Float64 line_width = MAX_LINE_WIDTH;
+    if (scene.line_point_spacing < POINT_SPACING_FOR_MAX_LINE_WIDTH)
+        line_width = MIN_LINE_WIDTH
+            + (MAX_LINE_WIDTH - MIN_LINE_WIDTH) * std::max(std::log2(scene.line_point_spacing), 0.0) / std::log2(POINT_SPACING_FOR_MAX_LINE_WIDTH);
+
     out << "<style>"
         << "text{font:" << static_cast<UInt64>(FONT_SIZE) << R"(px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums})"
         << ".title{font-size:" << static_cast<UInt64>(TITLE_FONT_SIZE) << "px;font-weight:600}"
         << ".grid,.axis{fill:none;shape-rendering:crispEdges}"
-        << ".line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}"
+        << ".line{fill:none;stroke-width:" << x(line_width) << ";stroke-linejoin:round;stroke-linecap:round}"
         << ".dot{stroke-width:" << x(dot_ring) << "}"
         << ".hit{fill:transparent}"
         << ".bar:hover,.dot:hover{opacity:.75}";
@@ -305,7 +322,7 @@ void renderChartSVG(const ChartScene & scene, WriteBuffer & out)
 
     for (const auto & bar : scene.bars)
     {
-        out << R"(<path class="bar s)" << bar.series % NUM_COLORS << R"(" d=")";
+        out << R"(<path class="bar s)" << bar.series % NUM_COLORS << " m" << bar.series << R"(" d=")";
         writeBarPath(bar, out);
         if (bar.tooltip.empty())
         {
@@ -321,7 +338,7 @@ void renderChartSVG(const ChartScene & scene, WriteBuffer & out)
 
     for (const auto & polyline : scene.polylines)
     {
-        out << R"(<polyline class="line l)" << polyline.series % NUM_COLORS << R"(" points=")";
+        out << R"(<polyline class="line l)" << polyline.series % NUM_COLORS << " m" << polyline.series << R"(" points=")";
         bool first = true;
         for (const auto & point : polyline.points)
         {
@@ -366,9 +383,9 @@ void renderChartSVG(const ChartScene & scene, WriteBuffer & out)
 
             out << "<circle ";
             if (visible)
-                out << R"(class="dot s)" << dot.series % NUM_COLORS << '"';
+                out << R"(class="dot s)" << dot.series % NUM_COLORS << " m" << dot.series << '"';
             else
-                out << R"(class="hit")";
+                out << R"(class="hit m)" << dot.series << '"';
             out << " cx=\"" << x(dot.x) << R"(" cy=")" << x(dot.y)
                 << R"(" r=")" << x(visible ? dot_radius + dot_ring / 2 : HIT_RADIUS) << '"';
 
@@ -389,7 +406,7 @@ void renderChartSVG(const ChartScene & scene, WriteBuffer & out)
         writeRamp(ramp, out);
 
     for (const auto & key : scene.keys)
-        out << R"(<rect class="s)" << key.series % NUM_COLORS << R"(" x=")" << x(key.x) << R"(" y=")" << x(key.y + (LINE_HEIGHT - KEY_SIZE) / 2)
+        out << R"(<rect class="s)" << key.series % NUM_COLORS << " k" << key.series << R"(" x=")" << x(key.x) << R"(" y=")" << x(key.y + (LINE_HEIGHT - KEY_SIZE) / 2)
             << R"(" width=")" << x(KEY_SIZE) << R"(" height=")" << x(KEY_SIZE) << R"(" rx="2"/>)" "\n";
 
     for (const auto & text : scene.texts)
@@ -408,7 +425,14 @@ void renderChartSVG(const ChartScene & scene, WriteBuffer & out)
         if (is_title)
             out << " class=\"title\"";
         else if (text.role == TextRole::Value)
-            out << " class=\"value\"";
+        {
+            out << " class=\"value";
+            if (text.series)
+                out << " m" << *text.series;
+            out << '"';
+        }
+        else if (text.series)
+            out << " class=\"k" << *text.series << '"';
         out << ">";
         writeEscaped(text.text, out);
         out << "</text>\n";
