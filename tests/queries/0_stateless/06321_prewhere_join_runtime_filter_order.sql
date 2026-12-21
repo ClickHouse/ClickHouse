@@ -132,28 +132,28 @@ FROM (
     SELECT a.b, t.ty, count() AS n1, countIf(t.ca = 'K1') AS n2, countIf(t.ca != 'K1') AS n3
     FROM t_rf_regex AS t INNER JOIN q AS a ON a.c2 = t.c2
     WHERE (t.d >= (toDate('2026-11-11') - 90)) AND (t.f = 0)
-        AND (((a.b = 'b1') AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^(?:ALPHA BRAVO [0-9]{6}|CHARLIE) .{1,16}'))
-            OR ((a.b = 'b2') AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^DELTA(?: -)? DELTA ECHO - FOXTROT [0-9]+ ?.{1,16}'))
-            OR ((a.b = 'b3') AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^ECHO-DELTA .{1,16}'))
-            OR ((a.b IN ('b4', 'b5')) AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^GOLF/DELTA FROM .{1,16}'))
-            OR ((a.b IN ('b6', 'b7')) AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^HOTEL ALPHA .{1,16}'))
-            OR ((a.b = 'b8') AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^(?:HOTEL[-0-9]*|[0-9]{4,8}) .{1,16}'))
-            OR ((a.b = 'b9') AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^INDIA JULIET .{1,16}'))
-            OR ((a.b = 'b10') AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^[0-9]{7} .{1,16}')))
+        AND (((a.b = 'b1') AND match(replaceRegexpAll(upper(t.s1), '\\s+', ' '), '^(?:ALPHA BRAVO [0-9]{6}|CHARLIE) .{1,16}'))
+            OR ((a.b = 'b2') AND match(replaceRegexpAll(upper(t.s1), '\\s+', ' '), '^DELTA(?: -)? DELTA ECHO - FOXTROT [0-9]+ ?.{1,16}'))
+            OR ((a.b = 'b3') AND match(replaceRegexpAll(upper(t.s1), '\\s+', ' '), '^ECHO-DELTA .{1,16}'))
+            OR ((a.b IN ('b4', 'b5')) AND match(replaceRegexpAll(upper(t.s1), '\\s+', ' '), '^GOLF/DELTA FROM .{1,16}'))
+            OR ((a.b IN ('b6', 'b7')) AND match(replaceRegexpAll(upper(t.s1), '\\s+', ' '), '^HOTEL ALPHA .{1,16}'))
+            OR ((a.b = 'b8') AND match(replaceRegexpAll(upper(t.s1), '\\s+', ' '), '^(?:HOTEL[-0-9]*|[0-9]{4,8}) .{1,16}'))
+            OR ((a.b = 'b9') AND match(replaceRegexpAll(upper(t.s1), '\\s+', ' '), '^INDIA JULIET .{1,16}'))
+            OR ((a.b = 'b10') AND match(replaceRegexpAll(upper(t.s1), '\\s+', ' '), '^[0-9]{7} .{1,16}')))
     GROUP BY a.b, t.ty)
 WHERE explain LIKE '%Prewhere filter column%' AND explain LIKE '%\\_\\_applyFilter%';
 WITH q AS (SELECT c2, any(b) AS b FROM t_rf_regex_build GROUP BY c2)
 SELECT a.b, t.ty, count() AS n1, countIf(t.ca = 'K1') AS n2, countIf(t.ca != 'K1') AS n3
 FROM t_rf_regex AS t INNER JOIN q AS a ON a.c2 = t.c2
 WHERE (t.d >= (toDate('2026-11-11') - 90)) AND (t.f = 0)
-    AND (((a.b = 'b1') AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^(?:ALPHA BRAVO [0-9]{6}|CHARLIE) .{1,16}'))
-        OR ((a.b = 'b2') AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^DELTA(?: -)? DELTA ECHO - FOXTROT [0-9]+ ?.{1,16}'))
-        OR ((a.b = 'b3') AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^ECHO-DELTA .{1,16}'))
-        OR ((a.b IN ('b4', 'b5')) AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^GOLF/DELTA FROM .{1,16}'))
-        OR ((a.b IN ('b6', 'b7')) AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^HOTEL ALPHA .{1,16}'))
-        OR ((a.b = 'b8') AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^(?:HOTEL[-0-9]*|[0-9]{4,8}) .{1,16}'))
-        OR ((a.b = 'b9') AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^INDIA JULIET .{1,16}'))
-        OR ((a.b = 'b10') AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^[0-9]{7} .{1,16}')))
+    AND (((a.b = 'b1') AND match(replaceRegexpAll(upper(t.s1), '\\s+', ' '), '^(?:ALPHA BRAVO [0-9]{6}|CHARLIE) .{1,16}'))
+        OR ((a.b = 'b2') AND match(replaceRegexpAll(upper(t.s1), '\\s+', ' '), '^DELTA(?: -)? DELTA ECHO - FOXTROT [0-9]+ ?.{1,16}'))
+        OR ((a.b = 'b3') AND match(replaceRegexpAll(upper(t.s1), '\\s+', ' '), '^ECHO-DELTA .{1,16}'))
+        OR ((a.b IN ('b4', 'b5')) AND match(replaceRegexpAll(upper(t.s1), '\\s+', ' '), '^GOLF/DELTA FROM .{1,16}'))
+        OR ((a.b IN ('b6', 'b7')) AND match(replaceRegexpAll(upper(t.s1), '\\s+', ' '), '^HOTEL ALPHA .{1,16}'))
+        OR ((a.b = 'b8') AND match(replaceRegexpAll(upper(t.s1), '\\s+', ' '), '^(?:HOTEL[-0-9]*|[0-9]{4,8}) .{1,16}'))
+        OR ((a.b = 'b9') AND match(replaceRegexpAll(upper(t.s1), '\\s+', ' '), '^INDIA JULIET .{1,16}'))
+        OR ((a.b = 'b10') AND match(replaceRegexpAll(upper(t.s1), '\\s+', ' '), '^[0-9]{7} .{1,16}')))
 GROUP BY a.b, t.ty ORDER BY a.b, t.ty;
 
 SELECT '-- The same with one branch';
@@ -164,13 +164,13 @@ FROM (
     WITH q AS (SELECT c2, any(b) AS b FROM t_rf_regex_build GROUP BY c2)
     SELECT a.b, t.ty, count() FROM t_rf_regex AS t INNER JOIN q AS a ON a.c2 = t.c2
     WHERE t.d >= (toDate('2026-11-11') - 90) AND t.f = 0
-        AND a.b = 'b1' AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^(?:ALPHA BRAVO [0-9]{6}|CHARLIE) .{1,16}')
+        AND a.b = 'b1' AND match(replaceRegexpAll(upper(t.s1), '\\s+', ' '), '^(?:ALPHA BRAVO [0-9]{6}|CHARLIE) .{1,16}')
     GROUP BY a.b, t.ty)
 WHERE explain LIKE '%Prewhere filter column%' AND explain LIKE '%\\_\\_applyFilter%';
 WITH q AS (SELECT c2, any(b) AS b FROM t_rf_regex_build GROUP BY c2)
 SELECT a.b, t.ty, count() FROM t_rf_regex AS t INNER JOIN q AS a ON a.c2 = t.c2
 WHERE t.d >= (toDate('2026-11-11') - 90) AND t.f = 0
-    AND a.b = 'b1' AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^(?:ALPHA BRAVO [0-9]{6}|CHARLIE) .{1,16}')
+    AND a.b = 'b1' AND match(replaceRegexpAll(upper(t.s1), '\\s+', ' '), '^(?:ALPHA BRAVO [0-9]{6}|CHARLIE) .{1,16}')
 GROUP BY a.b, t.ty ORDER BY a.b, t.ty;
 
 SELECT '-- With compact parts the size of the runtime filter is not known, so it stays after the regular expression';
@@ -181,13 +181,13 @@ FROM (
     WITH q AS (SELECT c2, any(b) AS b FROM t_rf_regex_build GROUP BY c2)
     SELECT a.b, t.ty, count() FROM t_rf_regex_compact AS t INNER JOIN q AS a ON a.c2 = t.c2
     WHERE t.d >= (toDate('2026-11-11') - 90) AND t.f = 0
-        AND a.b = 'b1' AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^(?:ALPHA BRAVO [0-9]{6}|CHARLIE) .{1,16}')
+        AND a.b = 'b1' AND match(replaceRegexpAll(upper(t.s1), '\\s+', ' '), '^(?:ALPHA BRAVO [0-9]{6}|CHARLIE) .{1,16}')
     GROUP BY a.b, t.ty)
 WHERE explain LIKE '%Prewhere filter column%' AND explain LIKE '%\\_\\_applyFilter%';
 WITH q AS (SELECT c2, any(b) AS b FROM t_rf_regex_build GROUP BY c2)
 SELECT a.b, t.ty, count() FROM t_rf_regex_compact AS t INNER JOIN q AS a ON a.c2 = t.c2
 WHERE t.d >= (toDate('2026-11-11') - 90) AND t.f = 0
-    AND a.b = 'b1' AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^(?:ALPHA BRAVO [0-9]{6}|CHARLIE) .{1,16}')
+    AND a.b = 'b1' AND match(replaceRegexpAll(upper(t.s1), '\\s+', ' '), '^(?:ALPHA BRAVO [0-9]{6}|CHARLIE) .{1,16}')
 GROUP BY a.b, t.ty ORDER BY a.b, t.ty;
 
 -- `v` is small, `w` is long; neither is in the key.
