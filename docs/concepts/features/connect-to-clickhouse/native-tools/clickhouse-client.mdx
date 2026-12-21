@@ -203,7 +203,7 @@ Code: 36. DB::Exception: Unknown command `/hepl`. Maybe you meant: ['/help']. Ty
 
 ### Running queries in the background {#background-jobs}
 
-In an interactive `clickhouse-client` session, you can continue using the prompt while a query executes. Start a query in the background with `\bg`, or press `Ctrl+B` to detach an eligible foreground query that is already running. The client assigns the query a numeric job ID and spools output produced while it is detached so that it does not get mixed with output at the prompt.
+In an interactive `clickhouse-client` session, you can continue using the prompt while a query executes. Start a query in the background with `\bg`, or press `Ctrl+B` (not available on Windows) to detach an eligible foreground query that is already running. The client assigns the query a numeric job ID and spools output produced while it is detached so that it does not get mixed with output at the prompt.
 
 These client-managed jobs are different from [server-side background queries](/concepts/features/operations/background-queries). The server-side `run_query_in_background` setting detaches a query from the connection that submitted it and discards any `SELECT` result:
 
@@ -271,7 +271,7 @@ Background jobs belong to the current client process and do not continue after t
 
 Exiting the client requests cancellation and waits for background workers to stop; an in-progress connection or handshake can delay exit for as long as its configured connection timeout.
 
-These commands are available only in interactive `clickhouse-client`; they are not available in batch mode or in `clickhouse-local`.
+These commands are available only in interactive `clickhouse-client`; they are not available in batch mode, in `clickhouse-local`, or on Windows.
 
 ### Switching the SQL dialect {#switching-the-sql-dialect}
 

@@ -126,6 +126,8 @@ void receiveAll(Poco::Net::StreamSocket & socket, char * data, size_t size)
         {
             while (!socket.poll(Poco::Timespan(0, 100 * 1000), Poco::Net::Socket::SELECT_READ))
                 SSHAgentWaitLimit::checkNotExpired();
+            /// Data arriving in short steps must not starve the deadline either.
+            SSHAgentWaitLimit::checkNotExpired();
         }
 
         int received = socket.receiveBytes(data + pos, static_cast<int>(size - pos));

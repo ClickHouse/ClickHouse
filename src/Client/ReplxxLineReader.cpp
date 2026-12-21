@@ -1619,7 +1619,8 @@ void ReplxxLineReader::addTypedInput(const String & bytes)
         }
         const char c = input[i];
         if ((c == '\n' || c == '\r')
-            && std::any_of(input.begin() + i + 1, input.end(), [](char next) { return next != '\n' && next != '\r'; }))
+            && (!pending_typed_input.empty()
+                || std::any_of(input.begin() + i + 1, input.end(), [](char next) { return next != '\n' && next != '\r'; })))
         {
             /// More input follows the newline, so it is a line of a pasted (or typed ahead) multi-line statement, not
             /// the end of the input: keep it in the edit buffer, and commit at the last newline.
@@ -1637,7 +1638,9 @@ void ReplxxLineReader::addTypedInput(const String & bytes)
         /// mode, where it is the key that leaves the insert mode.
         if (isIncompleteEscapeSequence(std::string_view(input.data(), input.size()).substr(i), /* lone_escape_is_incomplete = */ !vim))
         {
-            pending_typed_input = input.substr(i);
+            /// Keep any incomplete UTF-8 character already held back after this prefix: it follows the
+            /// escape in the byte stream and must stay part of the same pending key.
+            pending_typed_input = input.substr(i) + pending_typed_input;
             input.resize(i);
             break;
         }
@@ -1754,7 +1757,8 @@ void ReplxxLineReader::completePendingTypedInput(const String & display_prompt)
         while (i < pending_typed_input.size())
         {
             const char32_t key = decodeKey(pending_typed_input, i, vim);
-            if (key)
+            /// Like in `addTypedInput`, keys the editor reads from the terminal itself are not replayed.
+            if (key && !keys_reading_terminal.contains(key))
                 rx.emulate_key_press(key);
         }
     }

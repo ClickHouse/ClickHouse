@@ -74,7 +74,7 @@ std::unique_ptr<TerminalState> enterRawMode(int fd)
     return state;
 }
 
-void restoreMode(int fd, const TerminalState & state)
+void restoreMode(int fd, const TerminalState & state, bool /* flush_input */)
 {
     if (!SetConsoleMode(toConsoleHandle(fd), state.console_mode))
         throw Exception(
@@ -150,9 +150,11 @@ std::unique_ptr<TerminalState> enterRawMode(int fd)
     return state;
 }
 
-void restoreMode(int fd, const TerminalState & state)
+void restoreMode(int fd, const TerminalState & state, bool flush_input)
 {
-    if (tcsetattr(fd, TCSANOW, &state.attributes))
+    /// `TCSAFLUSH` drops input queued while the interceptor ran, so a confirmation cannot be
+    /// answered by text typed ahead; the normal prompt keeps `TCSANOW` so split keys survive.
+    if (tcsetattr(fd, flush_input ? TCSAFLUSH : TCSANOW, &state.attributes))
         throw ErrnoException(
             ErrorCodes::SYSTEM_ERROR,
             "Cannot set terminal to the original (canonical) mode for the terminal referred to by file descriptor '{}'",
@@ -215,7 +217,7 @@ void TerminalKeystrokeInterceptor::startIntercept()
     intercept_thread = std::make_unique<std::thread>(&TerminalKeystrokeInterceptor::run, this, callbacks);
 }
 
-void TerminalKeystrokeInterceptor::stopIntercept()
+void TerminalKeystrokeInterceptor::stopIntercept(bool flush_input)
 {
     std::unique_lock<std::mutex> lock(mutex);
     {
@@ -231,7 +233,7 @@ void TerminalKeystrokeInterceptor::stopIntercept()
 
     if (orig_terminal_state)
     {
-        restoreMode(fd, *orig_terminal_state);
+        restoreMode(fd, *orig_terminal_state, flush_input);
         orig_terminal_state.reset();
     }
 }

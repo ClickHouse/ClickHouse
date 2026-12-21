@@ -294,7 +294,9 @@ public:
     /// Returns false if `is_cancelled` stopped the replay.
     bool replayTo(WriteBuffer & output, const std::function<bool()> & is_cancelled = {})
     {
-        flush();
+        /// Best effort only: a spool whose write failed keeps its ostream in an error state, but what
+        /// was written is still in the file and must stay readable, e.g. for the diagnostics spool.
+        output_stream->flush();
         if (::lseek(fd, 0, SEEK_SET) < 0)
             throw ErrnoException(ErrorCodes::CANNOT_SEEK_THROUGH_FILE, "Cannot rewind background-query spool");
 
@@ -427,6 +429,7 @@ public:
         const std::atomic_bool * detachment_requested_ = nullptr,
         std::atomic_bool * detachment_acknowledged_ = nullptr,
         std::condition_variable * state_changed_ = nullptr,
+        std::mutex * state_mutex_ = nullptr,
         RedirectableStreamBuf * redirectable_output_stream_ = nullptr,
         RedirectableStreamBuf * redirectable_error_stream_ = nullptr,
         int diagnostic_spool_fd_ = -1,
@@ -450,6 +453,7 @@ public:
         , detachment_requested(detachment_requested_)
         , detachment_acknowledged(detachment_acknowledged_)
         , state_changed(state_changed_)
+        , state_mutex(state_mutex_)
         , redirectable_output_stream(redirectable_output_stream_)
         , redirectable_error_stream(redirectable_error_stream_)
         , diagnostic_spool_fd(diagnostic_spool_fd_)
@@ -552,8 +556,9 @@ public:
     bool resultIsTTYFriendly() const { return result_is_tty_friendly; }
     bool cancellationWasObserved() const
     {
-        return cancellation_was_observed || cancelled.load(std::memory_order_acquire)
-            || cancellation_requested.load(std::memory_order_acquire);
+        /// `cancellation_requested` alone does not count: a request arriving only while the result is
+        /// flushed after a successful `execute()` must not turn the outcome into `Cancelled`.
+        return cancellation_was_observed || cancelled.load(std::memory_order_acquire);
     }
     bool needsResynchronization() const { return connection_needs_resynchronization; }
 #if USE_CLIENT_AI
@@ -712,8 +717,13 @@ private:
         /// The prompt takes its AI context back.
         ai_query_context.reset();
 #endif
-        detachment_acknowledged->store(true, std::memory_order_release);
-        state_changed->notify_all();
+        /// Publish under the waiter's mutex so `waitAttached` cannot miss the notification between
+        /// its predicate check and blocking.
+        {
+            std::lock_guard lock(*state_mutex);
+            detachment_acknowledged->store(true, std::memory_order_release);
+            state_changed->notify_all();
+        }
     }
     void onOutputFormatSelected(std::string_view format, bool writes_to_stdout) override
     {
@@ -729,6 +739,7 @@ private:
     const std::atomic_bool * detachment_requested = nullptr;
     std::atomic_bool * detachment_acknowledged = nullptr;
     std::condition_variable * state_changed = nullptr;
+    std::mutex * state_mutex = nullptr;
     RedirectableStreamBuf * redirectable_output_stream = nullptr;
     RedirectableStreamBuf * redirectable_error_stream = nullptr;
     int diagnostic_spool_fd = -1;
@@ -1032,6 +1043,7 @@ struct BackgroundQueryManager::Impl
                 job->attached ? &job->detach_requested : nullptr,
                 job->attached ? &job->detach_acknowledged : nullptr,
                 job->attached ? &job->state_changed : nullptr,
+                job->attached ? &job->state_mutex : nullptr,
                 output_stream_buffer.get(),
                 error_stream_buffer.get(),
                 job->diagnostics.getFD(),
@@ -1489,10 +1501,20 @@ BackgroundQueryManager::AttachedResult BackgroundQueryManager::collectAttached(
 
     /// Query rows have already gone directly to `output`. The result spool for
     /// a never-detached query contains only ClientBase's interactive summary.
-    job->output.replayTo(output);
-    output.next();
-    job->diagnostics.replayTo(diagnostics);
-    diagnostics.next();
+    try
+    {
+        job->output.replayTo(output);
+        output.next();
+        job->diagnostics.replayTo(diagnostics);
+        diagnostics.next();
+    }
+    catch (...)
+    {
+        /// A failed replay must not lose the job or its connection: put it back so it can be collected again.
+        std::lock_guard lock(impl->mutex);
+        impl->attached_jobs.emplace(handle.value, job);
+        throw;
+    }
 
     AttachedResult result;
     result.connection = std::move(job->returned_connection);

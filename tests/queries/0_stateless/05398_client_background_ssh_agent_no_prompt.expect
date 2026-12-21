@@ -65,6 +65,18 @@ proc cleanup {basedir work_dir} {
     file delete -force -- $work_dir
 }
 
+# Any exit after this point (including an expect timeout) must clean up the agent and the user.
+rename exit ::real_exit
+proc exit {args} {
+    global basedir work_dir
+    cleanup $basedir $work_dir
+    if {[llength $args]} {
+        ::real_exit [lindex $args 0]
+    } else {
+        ::real_exit
+    }
+}
+
 proc submit {text} {
     send -- $text
     expect -ex $text

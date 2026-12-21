@@ -349,8 +349,7 @@ expect -ex {detached-row-0-05227}
 send -- "\002"
 expect -re {Background job[[:space:]]+([0-9]+)[^\r\n]*detach}
 set detached_job_id $expect_out(1,string)
-expect_before -re {detached-row-[0-9]+-05227} { exit 1 }
-expect_before -ex {Progress:} { exit 1 }
+expect_before -re {detached-row-[0-9]+-05227} { exit 1 } -ex {Progress:} { exit 1 }
 expect ":) "
 expect_before -i $spawn_id
 expect_before -re {detached-row-[0-9]+-05227} { exit 1 }
@@ -423,8 +422,7 @@ set pretty_detached_job_id $expect_out(1,string)
 
 # Once the acknowledgement is visible, not even a Pretty chunk which was already pending may
 # write to the terminal. The query preview contains the concat() pieces, never a complete marker.
-expect_before -re {pretty-detach-[0-9]+-05227} { exit 1 }
-expect_before -ex {Progress:} { exit 1 }
+expect_before -re {pretty-detach-[0-9]+-05227} { exit 1 } -ex {Progress:} { exit 1 }
 expect ":) "
 expect_before -i $spawn_id
 expect_before -re {pretty-detach-[0-9]+-05227} { exit 1 }
@@ -581,8 +579,7 @@ expect -ex {profile-detach-0-05227}
 send -- "\002"
 expect -re {Background job[[:space:]]+([0-9]+)[^\r\n]*detach}
 set profile_job_id $expect_out(1,string)
-expect_before -re {profile-detach-[0-9]+-05227} { exit 1 }
-expect_before -re {SelectedRows[^\r\n]*:} { exit 1 }
+expect_before -re {profile-detach-[0-9]+-05227} { exit 1 } -re {SelectedRows[^\r\n]*:} { exit 1 }
 expect ":) "
 
 set profile_succeeded 0

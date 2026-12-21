@@ -628,7 +628,7 @@ protected:
     void initTTYBuffer(ProgressOption progress_option, ProgressOption progress_table_option);
     void initKeystrokeInterceptor();
     void startKeystrokeInterceptorIfExists();
-    void stopKeystrokeInterceptorIfExists();
+    void stopKeystrokeInterceptorIfExists(bool flush_input = false);
     void replaceOutputBuffer(std::unique_ptr<WriteBuffer> output_buffer_) { std_out = std::move(output_buffer_); }
 
     static String appendSmileyIfNeeded(const String & prompt);
@@ -745,6 +745,8 @@ protected:
     /// We prefer to output progress bar directly to tty to allow user to redirect stdout and stderr and still get the progress indication.
     std::unique_ptr<WriteBufferFromFileDescriptor> tty_buf;
     std::mutex tty_mutex;
+    /// Descriptor `tty_buf` was opened on, or -1 when progress goes to a file instead.
+    int tty_fd = -1;
 
     std::filesystem::path home_path;
     std::filesystem::path history_file; /// Path to a file containing command history.

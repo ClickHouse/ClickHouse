@@ -28,7 +28,7 @@ public:
     void registerCallback(char key, Callback cb);
 
     void startIntercept();
-    void stopIntercept();
+    void stopIntercept(bool flush_input = false);
 
     /// Returns and clears the bytes read during interception that were not hotkeys.
     std::string takeUnhandledInput();

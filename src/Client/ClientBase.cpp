@@ -1517,7 +1517,7 @@ try
             && stdin_is_a_tty
             && !FormatFactory::instance().checkIfOutputFormatIsTTYFriendly(current_format))
         {
-            stopKeystrokeInterceptorIfExists();
+            stopKeystrokeInterceptorIfExists(/* flush_input = */ true);
             SCOPE_EXIT({ startKeystrokeInterceptorIfExists(); });
 
             const auto question = fmt::format(R"(The requested output format `{}` is binary and could produce side-effects when output directly into the terminal.
@@ -1817,11 +1817,11 @@ void ClientBase::initTTYBuffer(ProgressOption progress_option, ProgressOption pr
 
     /// Prefer to use an existing fd for the tty, from stdin/stdout/stderr, to allow redirecting
     /// progress indication to a different terminal.
-    int tty_fd = -1;
+    int selected_tty_fd = -1;
 
     if (stderr_is_a_tty || progress == ProgressOption::ERR)
     {
-        tty_fd = stderr_fd;
+        selected_tty_fd = stderr_fd;
     }
     else if (stdout_is_a_tty || isEmbeeddedClient())
     {
@@ -1829,19 +1829,20 @@ void ClientBase::initTTYBuffer(ProgressOption progress_option, ProgressOption pr
         // Actually we need to pass tty's name, if we don't want this condition statement,
         // because /dev/tty stands for controlling terminal of the process, thus a client will not see progress line.
         // So it's easier to just pass a descriptor, without the terminal name.
-        tty_fd = stdout_fd;
+        selected_tty_fd = stdout_fd;
     }
 #if !defined(OS_WINDOWS)
     else if (stdin_is_a_tty)
     {
         /// If stdin is a tty, it's writable, tty can't be readonly.
-        tty_fd = stdin_fd;
+        selected_tty_fd = stdin_fd;
     }
 #endif
 
-    if (tty_fd != -1)
+    if (selected_tty_fd != -1)
     {
-        tty_buf = std::make_unique<AutoCanceledWriteBuffer<WriteBufferFromFileDescriptor>>(tty_fd, buf_size);
+        this->tty_fd = selected_tty_fd;
+        tty_buf = std::make_unique<AutoCanceledWriteBuffer<WriteBufferFromFileDescriptor>>(selected_tty_fd, buf_size);
         return;
     }
 
@@ -1915,7 +1916,8 @@ void ClientBase::initKeystrokeInterceptor()
     const bool replays_typed_keys = false;
 #endif
     const bool supports_detachment = supportsQueryDetachment() && replays_typed_keys;
-    if (is_interactive && (supports_progress_toggle || supports_detachment))
+    /// Without replay the interceptor would only drain input the line reader cannot recover.
+    if (is_interactive && replays_typed_keys && (supports_progress_toggle || supports_detachment))
     {
         keystroke_interceptor = std::make_unique<TerminalKeystrokeInterceptor>(stdin_fd, error_stream);
         if (supports_progress_toggle)
@@ -4976,13 +4978,13 @@ void ClientBase::startKeystrokeInterceptorIfExists()
     }
 }
 
-void ClientBase::stopKeystrokeInterceptorIfExists()
+void ClientBase::stopKeystrokeInterceptorIfExists(bool flush_input)
 {
     if (keystroke_interceptor)
     {
         try
         {
-            keystroke_interceptor->stopIntercept();
+            keystroke_interceptor->stopIntercept(flush_input);
         }
         catch (...)
         {
@@ -5201,7 +5203,8 @@ bool ClientBase::processAIChat(const String & text_)
         = text.empty() || text == "clear" || text == "reset" || is_login || is_logout || model_name_part.has_value();
 
     /// After Ctrl+B the connection belongs to the background job, so connect again like a query does.
-    if (!connection)
+    /// `? logout` needs no session: forgetting the provider must work when the only session is held by a job.
+    if (!connection && !is_logout)
         connect();
 
     /// A turn of the agent is bound to the session it starts on (see `ai_turn_session_generation`),

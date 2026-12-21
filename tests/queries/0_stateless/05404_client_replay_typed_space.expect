@@ -32,6 +32,7 @@ proc submit {text} {
 # Waits for the line break of the Enter, so the next keys are typed into the running query.
 proc run_slow_query {seconds} {
     submit "SELECT sleep($seconds) FORMAT Null"
+    expect_before -re {Code: [0-9]+} { exit 1 }
     expect -ex "\r\n"
     sleep 0.5
 }
@@ -51,7 +52,8 @@ expect -ex "x_y\r\n"
 expect ":) "
 
 # Typed text: a space that arrives alone after the first word is text too.
-run_slow_query 4
+# `sleep(3)` is the default `max_sleep_seconds` limit; longer sleeps fail before sleeping.
+run_slow_query 3
 send -- "SELECT"
 after 500
 send -- " "

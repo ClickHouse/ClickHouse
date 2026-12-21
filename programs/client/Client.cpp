@@ -47,6 +47,8 @@
 #include <Parsers/Access/ASTExecuteAsQuery.h>
 #include <Parsers/Access/ASTSetRoleQuery.h>
 #include <Parsers/ASTBackupQuery.h>
+#include <Parsers/ASTDropQuery.h>
+#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTParallelWithQuery.h>
@@ -208,6 +210,31 @@ bool hasClientFedInsert(const ASTPtr & ast)
     if (insert->select)
         insert->tryFindInputFunction(input_function);
     return !insert->select || input_function;
+}
+
+/// True if the statement, or any statement it wraps, is a DROP or TRUNCATE of an unqualified table.
+/// An unqualified name can refer to a temporary table in the prompt session; the job session cannot see it.
+bool hasUnqualifiedDropOrTruncate(const ASTPtr & ast)
+{
+    if (ast->as<ASTParallelWithQuery>())
+        return std::ranges::any_of(ast->children, [](const auto & child) { return hasUnqualifiedDropOrTruncate(child); });
+    if (const auto * execute_as = ast->as<ASTExecuteAsQuery>())
+        return execute_as->subquery && hasUnqualifiedDropOrTruncate(execute_as->subquery);
+
+    const auto * drop_query = ast->as<ASTDropQuery>();
+    if (!drop_query || (drop_query->kind != ASTDropQuery::Kind::Drop && drop_query->kind != ASTDropQuery::Kind::Truncate))
+        return false;
+    if (drop_query->database_and_tables)
+    {
+        if (const auto * list = drop_query->database_and_tables->as<ASTExpressionList>())
+        {
+            for (const auto & entry : list->children)
+                if (const auto * identifier = entry->as<ASTIdentifier>(); identifier && !identifier->compound())
+                    return true;
+        }
+        return false;
+    }
+    return drop_query->table && drop_query->getDatabase().empty();
 }
 
 std::optional<String> getDetachableOutputFormat(
@@ -374,6 +401,12 @@ bool Client::tryProcessInteractiveClientCommand(std::string_view input)
         if (hasSessionOnlyEffects(parsed_query))
         {
             error_stream << "A background job cannot run a statement whose effects are limited to its private session" << std::endl;
+            return true;
+        }
+
+        if (hasUnqualifiedDropOrTruncate(parsed_query))
+        {
+            error_stream << "A background DROP or TRUNCATE must name the table with a database, such as db.t" << std::endl;
             return true;
         }
 
@@ -715,14 +748,7 @@ bool Client::tryExecuteDetachableQuery(
 
     int foreground_tty_fd = -1;
     if (need_render_progress || need_render_progress_table)
-    {
-        if (stderr_is_a_tty)
-            foreground_tty_fd = stderr_fd;
-        else if (stdout_is_a_tty)
-            foreground_tty_fd = stdout_fd;
-        else if (stdin_is_a_tty)
-            foreground_tty_fd = stdin_fd;
-    }
+        foreground_tty_fd = tty_fd;
 
     /// Complete local allocation before transferring connection ownership.
     AutoCanceledWriteBuffer<WriteBufferFromFileDescriptor> diagnostics(stderr_fd);
