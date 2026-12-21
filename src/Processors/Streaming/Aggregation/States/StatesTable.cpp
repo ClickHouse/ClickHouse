@@ -229,6 +229,8 @@ StatesTable::~StatesTable()
 
 void StatesTable::addRows(const Columns & columns, size_t rows)
 {
+    chassert(arena);
+
     if (rows == 0)
         return;
 
@@ -244,10 +246,16 @@ void StatesTable::addRows(const Columns & columns, size_t rows)
 
 Chunks StatesTable::convertToChunks()
 {
+    chassert(arena);
+
+    Chunks chunks;
     if (params.keys.empty())
-        return convertStatesWithoutKeyToChunks(params, arena, states_without_key);
+        chunks = convertStatesWithoutKeyToChunks(params, arena, states_without_key);
     else
-        return convertStatesByKeyToChunks(params, arena, per_key_groups);
+        chunks = convertStatesByKeyToChunks(params, arena, per_key_groups);
+
+    arena.reset();
+    return chunks;
 }
 
 }
