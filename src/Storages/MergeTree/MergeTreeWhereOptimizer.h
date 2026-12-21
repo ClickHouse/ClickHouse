@@ -100,7 +100,8 @@ private:
         /// hence a column of unknown size is charged an estimated per-row size, never a row count.
         double bytes_per_rejected_row = 0;
 
-        /// Every conjunct is a join runtime filter, which is estimated to pass every row.
+        /// Every conjunct is a join runtime filter, which is estimated to pass every row,
+        /// so it goes after the other conditions, the primary key ones included.
         bool is_runtime_filter = false;
 
         /// Does the condition contain primary key column?
@@ -143,7 +144,7 @@ private:
         [[nodiscard]] auto tuple() const
         {
             return std::make_tuple(
-                !viable, expensive, !good, -min_position_in_primary_key, is_runtime_filter, bytes_per_rejected_row, table_columns.size());
+                !viable, expensive, !good, is_runtime_filter, -min_position_in_primary_key, bytes_per_rejected_row, table_columns.size());
         }
 
         /// Is condition a better candidate for moving to PREWHERE?

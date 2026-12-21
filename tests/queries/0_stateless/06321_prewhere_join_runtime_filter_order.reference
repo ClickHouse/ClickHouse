@@ -1,0 +1,17 @@
+-- Part types
+t_rf_pk	tuple()	Wide
+t_rf_pk_compact	tuple()	Compact
+t_rf_pk_mixed	0	Wide
+t_rf_pk_mixed	1	Compact
+-- The runtime filter on the long column runs after the LIKE on the key column
+1
+100
+-- The same with statistics
+1
+100
+-- The same with compact parts
+1
+100
+-- The same when only the compact part with the join key is read
+1
+12
