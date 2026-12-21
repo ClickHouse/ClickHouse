@@ -658,6 +658,10 @@ public:
 
         // build plan fragment
         auto [plan_fragment, context] = buildPlanFragment(current_node);
+        /// `mergeTreeReadCanBeShipped` accepted every read here when the marker was placed, but a table dropped since then fails it
+        /// now: its read is left unmarked, or no read is marked at all. Keep the fragment local then, as below.
+        if (!context || subtreeHasUnshippableRead(plan_fragment->getRootNode()))
+            return;
 
         /// The fragment is serialized and shipped to the replicas. An `IN` set is only ever shipped as its
         /// subquery plan, so a referenced set whose plan is missing or unserializable makes the whole

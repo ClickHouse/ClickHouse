@@ -46,7 +46,8 @@ function read_during_swap()
             SELECT count() FROM system.processes WHERE query_id = '$query_id' AND ProfileEvents['SleepFunctionCalls'] > 0") == 0 ]]; do
             sleep 0.05
         done
-        $CLICKHOUSE_CLIENT -q "$swap"
+        # A synchronous drop, as in the test profile, would wait for the held read to finish.
+        $CLICKHOUSE_CLIENT --database_atomic_wait_for_drop_and_detach_synchronously 0 -q "$swap"
         local held
         held=$($CLICKHOUSE_CLIENT -q "
             SELECT count() FROM system.processes WHERE query_id = '$query_id' AND ProfileEvents['SleepFunctionCalls'] < 30")
@@ -85,3 +86,5 @@ for args in "a|$QUERY_BASED" "a|$PLAN_BASED" "dest|$QUERY_BASED"; do
     $CLICKHOUSE_CLIENT --query_id "$query_id" -q "SELECT sum(x) FROM ${args%%|*} SETTINGS $PR_SETTINGS, ${args#*|}" > /dev/null
     used_parallel_replicas "$query_id"
 done
+
+$CLICKHOUSE_CLIENT -q "DROP VIEW rmv; DROP TABLE dest; DROP TABLE src; DROP TABLE IF EXISTS a; DROP TABLE IF EXISTS b"
