@@ -4,6 +4,7 @@
 #include <Access/AccessControl.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/FilterDescription.h>
+#include <Common/FailPoint.h>
 #include <Common/iota.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
@@ -45,6 +46,11 @@
 
 namespace DB
 {
+
+namespace FailPoints
+{
+    extern const char projection_calculation_ignore_lightweight_delete_mask[];
+}
 
 namespace ErrorCodes
 {
@@ -750,7 +756,10 @@ Block ProjectionDescription::calculateByQuery(
     }
 
     /// Drop lightweight-deleted rows, after `_part_offset` is generated so the survivors keep their parent offsets
-    if (block.has(RowExistsColumn::name))
+    bool apply_deleted_mask = block.has(RowExistsColumn::name);
+    /// Calculates the projection from all rows, as older versions did in some cases, so that tests can create such projection parts.
+    fiu_do_on(FailPoints::projection_calculation_ignore_lightweight_delete_mask, { apply_deleted_mask = false; });
+    if (apply_deleted_mask)
     {
         FilterDescription row_exists_filter(*block.getByName(RowExistsColumn::name).column);
         const size_t existing_rows = row_exists_filter.countBytesInFilter();
