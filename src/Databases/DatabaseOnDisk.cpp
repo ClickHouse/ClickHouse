@@ -262,6 +262,14 @@ void DatabaseOnDisk::createTable(
     const auto & create = query->as<ASTCreateQuery &>();
     chassert(table_name == create.getTable());
 
+    /// A table with `leader_election` is refused when such a database loads it (see `DatabaseOrdinary::loadTableLazy`).
+    /// So it is refused here as well, before its definition is stored: otherwise it would work until the database
+    /// is attached again, and could not be read or dropped after that.
+    if (loadsTablesLazily() && table->dropSkipsDataDirectoryCleanup())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Table {}.{} has `leader_election` enabled, which is not supported in a database with the `lazy_load_tables` setting",
+            backQuote(getDatabaseName()), backQuote(table_name));
+
     /// Create a file with metadata if necessary - if the query is not ATTACH.
     /// Write the query of `ATTACH table` to it.
 
