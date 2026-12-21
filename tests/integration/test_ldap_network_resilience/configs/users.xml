@@ -20,5 +20,20 @@
                 <server>delayed</server>
             </ldap>
         </user_delayed>
+        <example>
+            <ldap>
+                <server>referral</server>
+            </ldap>
+        </example>
+        <referral>
+            <ldap>
+                <server>referral</server>
+            </ldap>
+        </referral>
+        <user_reload>
+            <ldap>
+                <server>reload_cooldown</server>
+            </ldap>
+        </user_reload>
     </users>
 </clickhouse>

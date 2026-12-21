@@ -35,5 +35,30 @@
             <network_timeout>10</network_timeout>
             <operation_timeout>10</operation_timeout>
         </delayed>
+        <referral>
+            <host>openldap2</host>
+            <port>1389</port>
+            <bind_dn>cn=janedoe,ou=users,dc=referral,dc=org</bind_dn>
+            <enable_tls>no</enable_tls>
+            <follow_referrals>true</follow_referrals>
+            <network_timeout>2</network_timeout>
+            <operation_timeout>5</operation_timeout>
+            <unreachable_cooldown>60</unreachable_cooldown>
+            <user_dn_detection>
+                <base_dn>dc={user_name},dc=org</base_dn>
+                <scope>base</scope>
+                <search_filter>(objectClass=*)</search_filter>
+                <attribute>dn</attribute>
+            </user_dn_detection>
+        </referral>
+        <reload_cooldown>
+            <host>127.0.0.1</host>
+            <port>2390</port>
+            <bind_dn>cn=janedoe,ou=users,dc=example,dc=org</bind_dn>
+            <enable_tls>no</enable_tls>
+            <network_timeout>30</network_timeout>
+            <operation_timeout>30</operation_timeout>
+            <unreachable_cooldown>60</unreachable_cooldown>
+        </reload_cooldown>
     </ldap_servers>
 </clickhouse>

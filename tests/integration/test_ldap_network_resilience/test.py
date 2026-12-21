@@ -1,11 +1,15 @@
 import ipaddress
+import logging
 import os
+import threading
 import time
 
 import pytest
 
-from helpers.cluster import ClickHouseCluster
+from helpers.cluster import ClickHouseCluster, get_docker_compose_path, run_and_check
 from helpers.config_manager import ConfigManager
+
+DOCKER_COMPOSE_PATH = get_docker_compose_path()
 
 cluster = ClickHouseCluster(__file__)
 
@@ -23,12 +27,64 @@ node = cluster.add_instance(
 COOLDOWN_LOG_LINE = "because of 'unreachable_cooldown'"
 
 
+def wait_openldap2_ready(timeout=180):
+    openldap2_docker_id = cluster.get_instance_docker_id("openldap2")
+    start = time.time()
+    attempts = 0
+    logging.info("Waiting for openldap2 readiness")
+    while time.time() - start < timeout:
+        attempts += 1
+        try:
+            cluster.exec_in_container(
+                openldap2_docker_id,
+                [
+                    "bash",
+                    "-c",
+                    "test -f /tmp/.openldap-initialized"
+                    " && /opt/bitnami/openldap/bin/ldapsearch -x -H ldap://localhost:1389"
+                    " -D cn=admin,dc=referral,dc=org -w clickhouse -b dc=referral,dc=org"
+                    " | grep -c '^dn: cn=janedoe,ou=users,dc=referral,dc=org$'"
+                    " | grep 1 >> /dev/null",
+                ],
+                user="root",
+            )
+            logging.info("openldap2 is ready")
+            return
+        except Exception as ex:
+            if attempts % 10 == 0:
+                logging.info("openldap2 not ready after %s attempts: %s", attempts, str(ex))
+            else:
+                logging.debug("openldap2 not ready yet: %s", str(ex))
+            time.sleep(1)
+    raise Exception("Timed out waiting for openldap2")
+
+
 @pytest.fixture(scope="module", autouse=True)
 def ldap_cluster():
+    docker_compose_ldap2 = os.path.join(
+        DOCKER_COMPOSE_PATH, "docker_compose_ldap2.yml"
+    )
     try:
         cluster.start()
+        # A second LDAP server serves dc=referral,dc=org and refers any other suffix to
+        # `openldap:1389`, which the referral test blocks to emulate an unreachable referral target.
+        run_and_check(
+            cluster.compose_cmd(
+                "-f",
+                docker_compose_ldap2,
+                "up",
+                "--force-recreate",
+                "-d",
+                "--no-build",
+            )
+        )
+        wait_openldap2_ready()
         yield cluster
     finally:
+        run_and_check(
+            cluster.compose_cmd("-f", docker_compose_ldap2, "down", "--volumes"),
+            nothrow=True,
+        )
         cluster.shutdown()
 
 
@@ -90,6 +146,8 @@ def probe_blackhole(server_ip):
 
 def authenticate(user, password="qwerty"):
     return node.query("SELECT currentUser()", user=user, password=password).strip()
+
+
 
 
 def test_unreachable_address_does_not_block_authentication():
@@ -183,6 +241,124 @@ def test_profiler_signal_does_not_fail_valid_login():
                 "bash",
                 "-c",
                 "if test -f /tmp/slow_ldap_proxy.pid; then kill $(cat /tmp/slow_ldap_proxy.pid); rm -f /tmp/slow_ldap_proxy.pid; fi; rm -f /tmp/slow_ldap_proxy.py",
+            ],
+            user="root",
+        )
+
+
+def test_referral_failure_does_not_open_breaker():
+    proxy_path = os.path.join(os.path.dirname(__file__), "closing_ldap_proxy.py")
+    node.copy_file_to_container(proxy_path, "/tmp/closing_ldap_proxy.py")
+    node.exec_in_container(["python3", "/tmp/closing_ldap_proxy.py"], detach=True)
+    try:
+        wait_for_file("/tmp/closing_ldap_proxy.ready")
+        # Referrals returned by openldap2 point to `openldap:1389`. Mapping that name to the local
+        # proxy makes the referral connection close while the search is in progress.
+        add_host("openldap", "127.0.0.1")
+        resolved = node.exec_in_container(["getent", "ahosts", "openldap"])
+        assert resolved.split()[0] == "127.0.0.1", (
+            f"The referral target has to resolve to the local proxy:\n{resolved}"
+        )
+
+        rejected_before = int(node.count_in_log(COOLDOWN_LOG_LINE))
+        connection_errors_before = int(node.count_in_log("Can't contact LDAP server"))
+        # The search base dc=example,dc=org is not served by openldap2, so it returns a referral.
+        # The referral connection failure must not be attributed to the configured openldap2 server.
+        error = node.query_and_get_error(
+            "SELECT currentUser()", user="example", password="qwerty"
+        )
+        assert "Authentication failed" in error, error
+        assert int(node.count_in_log("Can't contact LDAP server")) > connection_errors_before, (
+            "The login must fail because the referral connection is closed"
+        )
+        assert int(node.count_in_log(COOLDOWN_LOG_LINE)) == rejected_before, (
+            "A failing referral must not open the breaker for the configured server"
+        )
+        # This user's search stays on openldap2 (dc=referral,dc=org) and must not be rejected.
+        assert authenticate("referral") == "referral"
+    finally:
+        remove_host("openldap")
+        node.exec_in_container(
+            [
+                "bash",
+                "-c",
+                "if test -f /tmp/closing_ldap_proxy.pid; then kill $(cat /tmp/closing_ldap_proxy.pid); fi; "
+                "rm -f /tmp/closing_ldap_proxy.pid /tmp/closing_ldap_proxy.ready /tmp/closing_ldap_proxy.py",
+            ],
+            user="root",
+        )
+
+
+def wait_for_file(path, timeout=10):
+    deadline = time.time() + timeout
+    while not node.file_exists_in_container(path):
+        if time.time() >= deadline:
+            raise AssertionError(f"Timed out waiting for {path}")
+        time.sleep(0.1)
+
+
+def test_reload_cooldown_applies_to_in_flight_failure():
+    proxy_path = os.path.join(os.path.dirname(__file__), "hold_ldap_proxy.py")
+    node.copy_file_to_container(proxy_path, "/tmp/hold_ldap_proxy.py")
+    node.exec_in_container(["python3", "/tmp/hold_ldap_proxy.py"], detach=True)
+    results = []
+
+    def login():
+        try:
+            results.append(("ok", authenticate("user_reload")))
+        except Exception as error:
+            results.append(("error", str(error)))
+
+    login_thread = threading.Thread(target=login)
+    login_started = False
+    try:
+        wait_for_file("/tmp/hold_ldap_proxy.ready")
+        rejected_before = int(node.count_in_log(COOLDOWN_LOG_LINE))
+        login_started = True
+        login_thread.start()
+        wait_for_file("/tmp/hold_ldap_proxy.connected")
+
+        with ConfigManager() as config_manager:
+            config_manager.add_main_config(
+                node, "configs/ldap_servers_reload_cooldown.xml"
+            )
+            node.exec_in_container(["touch", "/tmp/hold_ldap_proxy.release"], user="root")
+            login_thread.join(timeout=30)
+            assert not login_thread.is_alive(), "The held login did not finish"
+            assert len(results) == 1 and results[0][0] == "error", results
+            assert "Authentication failed" in results[0][1], results
+
+            # The failure must use the reloaded cooldown, not the 60 seconds that were active
+            # when the login started.
+            error = node.query_and_get_error(
+                "SELECT currentUser()", user="user_reload", password="qwerty"
+            )
+            assert "Authentication failed" in error, error
+            assert int(node.count_in_log(COOLDOWN_LOG_LINE)) > rejected_before
+
+            # Once the new cooldown expires, the login must contact the server again and succeed.
+            deadline = time.time() + 15
+            while True:
+                try:
+                    assert authenticate("user_reload") == "user_reload"
+                    break
+                except Exception:
+                    if time.time() >= deadline:
+                        raise
+                    time.sleep(0.2)
+    finally:
+        node.exec_in_container(
+            ["touch", "/tmp/hold_ldap_proxy.release"], user="root", nothrow=True
+        )
+        if login_started:
+            login_thread.join(timeout=30)
+        node.exec_in_container(
+            [
+                "bash",
+                "-c",
+                "if test -f /tmp/hold_ldap_proxy.pid; then kill $(cat /tmp/hold_ldap_proxy.pid); fi; "
+                "rm -f /tmp/hold_ldap_proxy.pid /tmp/hold_ldap_proxy.ready "
+                "/tmp/hold_ldap_proxy.connected /tmp/hold_ldap_proxy.release /tmp/hold_ldap_proxy.py",
             ],
             user="root",
         )
