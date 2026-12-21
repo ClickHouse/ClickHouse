@@ -59,13 +59,14 @@ DROP TABLE t_read;
 echo '-- escaped characters in the path'
 ESCAPED='e s%41#'
 cp -r "$DIR/t" "$DIR/$ESCAPED"
+AZURE_ESCAPED='e s#'
 (cd "$DIR/t" && find . -type f -printf '%P\n') | while read -r file; do
-    echo "INSERT INTO FUNCTION azureBlobStorage('$AZURE', 'cont', '$PREFIX/$ESCAPED/$file', 'RawBLOB') SELECT * FROM file('$DIR/t/$file', 'RawBLOB');"
+    echo "INSERT INTO FUNCTION azureBlobStorage('$AZURE', 'cont', '$PREFIX/$AZURE_ESCAPED/$file', 'RawBLOB') SELECT * FROM file('$DIR/t/$file', 'RawBLOB');"
 done | $CLICKHOUSE_CLIENT -m
 $CLICKHOUSE_CLIENT -m -q "
 SET parallel_replicas_for_cluster_engines = 0;
 SELECT count() FROM deltaLakeLocal('$DIR/$ESCAPED', $SETTINGS);
-SELECT count() FROM deltaLakeAzure('$AZURE', 'cont', '$PREFIX/$ESCAPED/', $SETTINGS);
+SELECT count() FROM deltaLakeAzure('$AZURE', 'cont', '$PREFIX/$AZURE_ESCAPED/', $SETTINGS);
 "
 
 echo '-- change data feed'
