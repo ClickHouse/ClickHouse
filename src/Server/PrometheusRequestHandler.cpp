@@ -39,7 +39,7 @@
 #include <Storages/TimeSeries/PrometheusRemoteReadProtocol.h>
 #include <Storages/TimeSeries/PrometheusRemoteWriteProtocol.h>
 #include <Storages/TimeSeries/PrometheusHTTPProtocolAPI.h>
-#include <Storages/TimeSeries/PrometheusQueryExecutionException.h>
+#include <Storages/TimeSeries/PrometheusAPIException.h>
 
 
 namespace DB
@@ -54,7 +54,6 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_WRITE_TO_OSTREAM;
-    extern const int INCOMPATIBLE_SCHEMA;
     extern const int SUPPORT_IS_DISABLED;
     extern const int NOT_IMPLEMENTED;
     extern const int SNAPPY_UNCOMPRESS_FAILED;
@@ -630,25 +629,12 @@ public:
 
             String error_str;
             WriteBufferFromString error_buf(error_str);
-            if (e.code() == ErrorCodes::INCOMPATIBLE_SCHEMA)
-            {
-                /// A schema-version rejection (see TimeSeriesVersion.h) is a problem with the server or the table,
-                /// not with the query: report it as an internal error so that clients don't attribute it
-                /// to the PromQL expression.
-                response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
-                writeString(R"({"status":"error","errorType":"internal","error":)", error_buf);
-            }
-            else if (dynamic_cast<const PrometheusQueryExecutionException *>(&e))
-            {
-                response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_UNPROCESSABLE_ENTITY);
-                writeString(R"({"status":"error","errorType":"execution","error":)", error_buf);
-            }
-            else
-            {
-                response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_BAD_REQUEST);
-                writeString(R"({"status":"error","errorType":"bad_data","error":)", error_buf);
-            }
-            writeJSONString(e.message(), error_buf, FormatSettings{});
+            auto api_error = PrometheusAPIException::fromException(e, PrometheusAPIErrorType::BadData);
+            response.setStatusAndReason(api_error.getHTTPStatus());
+            writeString(R"({"status":"error","errorType":")", error_buf);
+            writeString(api_error.getErrorTypeName(), error_buf);
+            writeString(R"(","error":)", error_buf);
+            writeJSONString(api_error.message(), error_buf, FormatSettings{});
             writeString("}", error_buf);
             error_buf.finalize();
             writeString(error_str, getOutputStream(response));

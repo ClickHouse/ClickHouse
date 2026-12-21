@@ -23,7 +23,7 @@
 #include <Parsers/Prometheus/PrometheusQueryTree.h>
 #include <Parsers/Prometheus/PrometheusQueryResultType.h>
 #include <Parsers/Prometheus/parseTimeSeriesTypes.h>
-#include <Storages/TimeSeries/PrometheusQueryExecutionException.h>
+#include <Storages/TimeSeries/PrometheusAPIException.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/Converter.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
@@ -55,8 +55,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int CANNOT_CONVERT_TYPE;
-    extern const int CANNOT_EXECUTE_PROMQL_QUERY;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
 }
@@ -255,7 +253,7 @@ void PrometheusHTTPProtocolAPI::executePromQLQuery(
         /// Unsupported but valid PromQL is an execution error in the Prometheus HTTP API.
         /// Keep the original SQL-visible error codes on the shared converter path.
         if (e.code() == ErrorCodes::NOT_IMPLEMENTED)
-            throw PrometheusQueryExecutionException("{}", e.message());
+            throw PrometheusAPIException::fromException(e, PrometheusAPIErrorType::Execution);
         throw;
     }
 
@@ -296,13 +294,7 @@ void PrometheusHTTPProtocolAPI::executePromQLQuery(
     }
     catch (const Exception & e)
     {
-        /// Once conversion succeeds, these failures come from evaluating the generated query.
-        /// Mark them for the HTTP layer without changing the error codes exposed by SQL interfaces.
-        if (e.code() == ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY
-            || e.code() == ErrorCodes::CANNOT_CONVERT_TYPE
-            || e.code() == ErrorCodes::NOT_IMPLEMENTED)
-            throw PrometheusQueryExecutionException("{}", e.message());
-        throw;
+        throw PrometheusAPIException::fromException(e, PrometheusAPIErrorType::Execution);
     }
 }
 

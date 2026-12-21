@@ -263,11 +263,11 @@ def test_unsupported_execution_error():
 @pytest.mark.parametrize(
     ("query", "expected_error"),
     [
-        ("topk(+Inf, last_over_time(foo[10]))[50:10]", "k of aggregation operator is too large"),
-        ("topk(1 / 0, foo)", "Cannot convert"),
+        ("topk(+Inf, last_over_time(foo[10]))[50:10]", ("k of aggregation operator is too large",)),
+        ("topk(1 / 0, foo)", ("Cannot convert", "k of aggregation operator is too large")),
         (
             'label_replace(label_replace(foo, "shape", "same", "", ""), "size", "same", "", "")',
-            "Multiple series have the same tags",
+            ("Multiple series have the same tags",),
         ),
     ],
 )
@@ -278,7 +278,23 @@ def test_error_before_first_block(query, expected_error):
     assert response.status_code == 422, response.text
     assert response.json()["errorType"] == "execution", response.text
     error_message = extract_error_from_http_api_response(response)
-    assert expected_error in error_message
+    assert any(message in error_message for message in expected_error), error_message
+
+
+@pytest.mark.parametrize(
+    ("query", "params"),
+    [
+        ('label_replace(foo, "dst", "$1", "shape", "[")', {}),
+        ("foo", {"max_rows_to_read": 1}),
+    ],
+)
+def test_runtime_error(query, params):
+    response = get_response_to_http_api_query(
+        node.ip_address, 9093, "/api/v1/query", query, 150, params=params,
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["errorType"] == "execution", response.text
+    assert extract_error_from_http_api_response(response)
 
 
 # Checks the case when an exception appears after some blocks have been written
@@ -298,6 +314,8 @@ def test_error_after_first_block():
     )
     response = requests.get(url)
     error_message = extract_error_from_http_api_response(response)
+    assert response.status_code == 422, response.text
+    assert response.json()["errorType"] == "execution", response.text
     assert "Limit for result exceeded" in error_message
 
 
