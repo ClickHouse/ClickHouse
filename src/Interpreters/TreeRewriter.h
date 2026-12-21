@@ -13,7 +13,6 @@ namespace DB
 {
 
 class ASTFunction;
-class TableJoin;
 struct Settings;
 struct SelectQueryOptions;
 struct StorageInMemoryMetadata;
@@ -25,7 +24,8 @@ struct TreeRewriterResult
 {
     ConstStoragePtr storage;
     StorageSnapshotPtr storage_snapshot;
-    std::shared_ptr<TableJoin> analyzed_join;
+    /// Columns that a joined table provides, under the names that the query uses for them.
+    NamesAndTypesList columns_from_joined_table;
 
     NamesAndTypesList source_columns;
     NameSet source_columns_set; /// Set of names of source_columns.
@@ -133,8 +133,7 @@ public:
         TreeRewriterResult && result,
         const SelectQueryOptions & select_options = {},
         const std::vector<TableWithColumnNamesAndTypes> & tables_with_columns = {},
-        const Names & required_result_columns = {},
-        std::shared_ptr<TableJoin> table_join = {}) const;
+        const Names & required_result_columns = {}) const;
 
 private:
     static void normalize(ASTPtr & query, Aliases & aliases, const NameSet & source_columns_set, bool ignore_alias, const Settings & settings, bool allow_self_aliases, ContextPtr context_, bool is_create_parameterized_view = false);

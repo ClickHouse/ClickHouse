@@ -10,7 +10,6 @@
 #include <Core/SettingsEnums.h>
 
 #include <Interpreters/ArrayJoinedColumnsVisitor.h>
-#include <Interpreters/CollectJoinOnKeysVisitor.h>
 #include <Interpreters/ComparisonTupleEliminationVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
@@ -24,11 +23,9 @@
 #include <Interpreters/QueryNormalizer.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/RewriteOrderByVisitor.hpp>
-#include <Interpreters/TableJoin.h>
 #include <Interpreters/TranslateQualifiedNamesVisitor.h>
 #include <Interpreters/TreeOptimizer.h>
 #include <Interpreters/TreeRewriter.h>
-#include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getTableExpressions.h>
 #include <Interpreters/replaceAliasColumnsInQuery.h>
 #include <Interpreters/replaceForPositionalArguments.h>
@@ -50,14 +47,11 @@
 #include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTCreateQuery.h>
 
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/NestedUtils.h>
 
 #include <IO/WriteHelpers.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageAlias.h>
-#include <Storages/StorageJoin.h>
 #include <Common/NamePrompter.h>
 #include <Common/checkStackSize.h>
 #include <Common/CurrentThread.h>
@@ -100,7 +94,6 @@ namespace ErrorCodes
     extern const int EMPTY_LIST_OF_COLUMNS_QUERIED;
     extern const int EMPTY_NESTED_TABLE;
     extern const int EXPECTED_ALL_OR_ANY;
-    extern const int INVALID_JOIN_ON_EXPRESSION;
     extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
     extern const int NOT_IMPLEMENTED;
@@ -578,7 +571,7 @@ void getArrayJoinedColumns(ASTPtr & query, TreeRewriterResult & result, const AS
     }
 }
 
-void setJoinStrictness(ASTSelectQuery & select_query, JoinStrictness join_default_strictness, bool old_any, std::shared_ptr<TableJoin> & analyzed_join)
+void setJoinStrictness(ASTSelectQuery & select_query, JoinStrictness join_default_strictness, bool old_any)
 {
     const ASTTablesInSelectQueryElement * node = select_query.join();
     if (!node)
@@ -615,68 +608,6 @@ void setJoinStrictness(ASTSelectQuery & select_query, JoinStrictness join_defaul
         if (table_join.strictness == JoinStrictness::Any && table_join.kind == JoinKind::Full)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "ANY FULL JOINs are not implemented");
     }
-
-    analyzed_join->getTableJoin() = table_join;
-}
-
-/// Evaluate expression and return boolean value if it can be interpreted as bool.
-/// Only UInt8 or NULL are allowed.
-/// Returns `false` for 0 or NULL values, `true` for any non-negative value.
-std::optional<bool> tryEvaluateConstCondition(ASTPtr expr, ContextPtr context)
-{
-    if (!expr)
-        return {};
-
-    Field eval_res;
-    DataTypePtr eval_res_type;
-    {
-        auto constant_expression_result = tryEvaluateConstantExpression(expr, context);
-        if (!constant_expression_result)
-            return {};
-        std::tie(eval_res, eval_res_type) = std::move(constant_expression_result.value());
-    }
-
-    /// UInt8, maybe Nullable, maybe LowCardinality, and NULL are allowed
-    eval_res_type = removeNullable(removeLowCardinality(eval_res_type));
-    if (auto which = WhichDataType(eval_res_type); !which.isUInt8() && !which.isNothing())
-        return {};
-
-    if (eval_res.isNull())
-        return false;
-
-    auto res = eval_res.template safeGet<UInt8>();
-    return res > 0;
-}
-
-bool tryJoinOnConst(TableJoin & analyzed_join, const ASTPtr & on_expression, ContextPtr context)
-{
-    if (!analyzed_join.isEnabledAlgorithm(JoinAlgorithm::HASH))
-        return false;
-
-    if (analyzed_join.strictness() == JoinStrictness::Asof)
-        return false;
-
-    if (analyzed_join.isSpecialStorage())
-        return false;
-
-    if (auto eval_const_res = tryEvaluateConstCondition(on_expression, context))
-    {
-        analyzed_join.setJoinExpressionValue(eval_const_res.value());
-        if (eval_const_res.value())
-        {
-            /// JOIN ON 1 == 1
-            LOG_DEBUG(getLogger("TreeRewriter"), "Join on constant executed as cross join");
-            analyzed_join.resetToCross();
-        }
-        else
-        {
-            /// JOIN ON 1 != 1
-            LOG_DEBUG(getLogger("TreeRewriter"), "Join on constant executed as empty join");
-            analyzed_join.resetKeys();
-        }
-        return true;
-    }
-    return false;
 }
 
 /// Resolve NATURAL JOIN by computing the intersection of column names from both sides
@@ -717,66 +648,23 @@ void resolveNaturalJoin(ASTTableJoin & table_join, const TablesWithColumns & tab
     table_join.is_natural = false; /// Clear flag so re-formatted AST outputs standard USING, not NATURAL JOIN
 }
 
-/// Find the columns that are obtained by JOIN.
-void collectJoinedColumns(TableJoin & analyzed_join, ASTTableJoin & table_join,
-                          const TablesWithColumns & tables, const Aliases & aliases, ContextPtr context)
+/// The columns of the joined table: the first occurrence of each name,
+/// with the table prefix on a name that the left table also has.
+NamesAndTypesList deduplicateAndQualifyColumnNames(
+    NamesAndTypesList columns, const NameSet & left_table_columns, const String & right_table_prefix)
 {
-    chassert(tables.size() >= 2);
-
-    if (table_join.using_expression_list)
+    NameSet seen;
+    NamesAndTypesList result;
+    for (auto & column : columns)
     {
-        const auto & keys = table_join.using_expression_list->as<ASTExpressionList &>();
+        if (!seen.insert(column.name).second)
+            continue;
 
-        analyzed_join.addDisjunct();
-        for (const auto & key : keys.children)
-            analyzed_join.addUsingKey(key);
+        if (left_table_columns.contains(column.name))
+            column.name = right_table_prefix + column.name;
+        result.push_back(std::move(column));
     }
-    else if (table_join.on_expression)
-    {
-        bool join_on_const_ok = tryJoinOnConst(analyzed_join, table_join.on_expression, context);
-        if (join_on_const_ok)
-            return;
-
-        bool is_asof = (table_join.strictness == JoinStrictness::Asof);
-
-        CollectJoinOnKeysVisitor::Data data{analyzed_join, tables[0], tables[1], aliases, is_asof};
-        if (auto * or_func = table_join.on_expression->as<ASTFunction>(); or_func && or_func->name == "or")
-        {
-            for (auto & disjunct : or_func->arguments->children)
-            {
-                analyzed_join.addDisjunct();
-                CollectJoinOnKeysVisitor(data).visit(disjunct);
-            }
-            chassert(analyzed_join.getClauses().size() == or_func->arguments->children.size());
-        }
-        else
-        {
-            analyzed_join.addDisjunct();
-            CollectJoinOnKeysVisitor(data).visit(table_join.on_expression);
-            /// Not checking non-emptiness: for `ASOF` with a pure inequality the visitor
-            /// records keys into `data` and `asofToJoinKeys` populates the clause later.
-            /// Truly empty clauses are caught by the `any_keys_empty` check below.
-            chassert(analyzed_join.getClauses().size() == 1);
-        }
-
-        auto check_keys_empty = [] (const auto & e) { return e.key_names_left.empty(); };
-        bool any_keys_empty = std::any_of(analyzed_join.getClauses().begin(), analyzed_join.getClauses().end(), check_keys_empty);
-
-        if (any_keys_empty)
-            throw DB::Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION,
-                                "Cannot get JOIN keys from JOIN ON section: '{}', found keys: {}",
-                                table_join.on_expression->formatForErrorMessage(), TableJoin::formatClauses(analyzed_join.getClauses()));
-
-        if (is_asof)
-        {
-            if (!analyzed_join.oneDisjunct())
-                throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "ASOF join doesn't support multiple ORs for keys in JOIN ON section");
-            data.asofToJoinKeys();
-        }
-
-        if (!analyzed_join.oneDisjunct() && !analyzed_join.isEnabledAlgorithm(JoinAlgorithm::HASH))
-            throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "Only `hash` join supports multiple ORs for keys in JOIN ON section");
-    }
+    return result;
 }
 
 std::pair<bool, UInt64> recursivelyCollectMaxOrdinaryExpressions(const ASTPtr & expr, ASTExpressionList & into)
@@ -1056,21 +944,11 @@ bool TreeRewriterResult::collectUsedColumns(const ASTPtr & query, bool is_select
         for (const auto & name : source_columns)
             available_columns.insert(name.name);
 
-        /// Add columns obtained by JOIN (if needed).
-        for (const auto & joined_column : analyzed_join->columnsFromJoinedTable())
+        /// The joined table provides these columns, not the source.
+        for (const auto & joined_column : columns_from_joined_table)
         {
-            const auto & name = joined_column.name;
-            if (available_columns.contains(name))
-                continue;
-
-            if (required.contains(name))
-            {
-                /// Optimization: do not add columns needed only in JOIN ON section.
-                if (columns_context.nameInclusion(name) > analyzed_join->rightKeyInclusion(name))
-                    analyzed_join->addJoinedColumn(joined_column);
-
-                required.erase(name);
-            }
+            if (!available_columns.contains(joined_column.name))
+                required.erase(joined_column.name);
         }
     }
 
@@ -1299,7 +1177,7 @@ bool TreeRewriterResult::collectUsedColumns(const ASTPtr & query, bool is_select
         if (columns_context.has_table_join)
         {
             ss << ", joined columns:";
-            for (const auto & column : analyzed_join->columnsFromJoinedTable())
+            for (const auto & column : columns_from_joined_table)
                 ss << " '" << column.name << "'";
         }
 
@@ -1336,8 +1214,7 @@ TreeRewriterResultPtr TreeRewriter::analyzeSelect(
     TreeRewriterResult && result,
     const SelectQueryOptions & select_options,
     const TablesWithColumns & tables_with_columns,
-    const Names & required_result_columns,
-    std::shared_ptr<TableJoin> table_join) const
+    const Names & required_result_columns) const
 {
     auto * select_query = query->as<ASTSelectQuery>();
     if (!select_query)
@@ -1349,14 +1226,6 @@ TreeRewriterResultPtr TreeRewriter::analyzeSelect(
     const auto & settings = getContext()->getSettingsRef();
 
     const NameSet & source_columns_set = result.source_columns_set;
-
-    if (table_join)
-    {
-        result.analyzed_join = table_join;
-        result.analyzed_join->resetCollected();
-    }
-    else /// TODO: remove. For now ExpressionAnalyzer expects some not empty object here
-        result.analyzed_join = std::make_shared<TableJoin>();
 
     if (remove_duplicates)
     {
@@ -1374,15 +1243,13 @@ TreeRewriterResultPtr TreeRewriter::analyzeSelect(
 
     if (tables_with_columns.size() > 1)
     {
-        auto columns_from_left_table = tables_with_columns[0].columns;
         const auto & right_table = tables_with_columns[1];
         auto columns_from_joined_table = right_table.columns;
         /// query can use materialized or aliased columns from right joined table,
         /// we want to request it for right table
         columns_from_joined_table.insert(columns_from_joined_table.end(), right_table.hidden_columns.begin(), right_table.hidden_columns.end());
-        columns_from_left_table.insert(columns_from_left_table.end(), tables_with_columns[0].hidden_columns.begin(), tables_with_columns[0].hidden_columns.end());
-        result.analyzed_join->setColumnsFromJoinedTable(
-            std::move(columns_from_joined_table), source_columns_set, right_table.table.getQualifiedNamePrefix(), columns_from_left_table);
+        result.columns_from_joined_table = deduplicateAndQualifyColumnNames(
+            std::move(columns_from_joined_table), source_columns_set, right_table.table.getQualifiedNamePrefix());
     }
 
     /// Resolve NATURAL JOIN to USING before column name qualification and SELECT * expansion.
@@ -1401,14 +1268,7 @@ TreeRewriterResultPtr TreeRewriter::analyzeSelect(
     LogicalExpressionsOptimizer(select_query, tables_with_columns, settings[Setting::optimize_min_equality_disjunction_chain_length].value)
         .perform();
 
-    NameSet all_source_columns_set = source_columns_set;
-    if (table_join)
-    {
-        for (const auto & [name, _] : table_join->columnsFromJoinedTable())
-            all_source_columns_set.insert(name);
-    }
-
-    normalize(query, result.aliases, all_source_columns_set, select_options.ignore_alias, settings, /* allow_self_aliases = */ true, getContext(), select_options.is_create_parameterized_view);
+    normalize(query, result.aliases, source_columns_set, select_options.ignore_alias, settings, /* allow_self_aliases = */ true, getContext(), select_options.is_create_parameterized_view);
 
     // expand GROUP BY ALL
     if (select_query->group_by_all)
@@ -1508,11 +1368,9 @@ TreeRewriterResultPtr TreeRewriter::analyzeSelect(
     /// array_join_alias_to_name, array_join_result_to_source.
     getArrayJoinedColumns(query, result, select_query, result.source_columns, source_columns_set);
 
-    setJoinStrictness(*select_query, settings[Setting::join_default_strictness], settings[Setting::any_join_distinct_right_table_keys], result.analyzed_join);
+    setJoinStrictness(*select_query, settings[Setting::join_default_strictness], settings[Setting::any_join_distinct_right_table_keys]);
 
-    auto * table_join_ast = select_query->join() ? select_query->join()->table_join->as<ASTTableJoin>() : nullptr;
-    if (table_join_ast && tables_with_columns.size() >= 2)
-        collectJoinedColumns(*result.analyzed_join, *table_join_ast, tables_with_columns, result.aliases, getContext());
+    const auto * table_join_ast = select_query->join() ? select_query->join()->table_join->as<ASTTableJoin>() : nullptr;
 
     result.aggregates = getAggregates(query, *select_query);
 
@@ -1565,7 +1423,7 @@ TreeRewriterResultPtr TreeRewriter::analyzeSelect(
     if (result.optimize_trivial_count)
         result.optimize_trivial_count = settings[Setting::optimize_trivial_count_query] && !select_query->groupBy() && !select_query->having()
             && !select_query->sampleSize() && !select_query->sampleOffset() && !select_query->final()
-            && (tables_with_columns.size() < 2 || isLeft(result.analyzed_join->kind()));
+            && (tables_with_columns.size() < 2 || (table_join_ast && isLeft(table_join_ast->kind)));
 
     // remove outer braces in order by
     RewriteOrderByVisitor::Data data;
