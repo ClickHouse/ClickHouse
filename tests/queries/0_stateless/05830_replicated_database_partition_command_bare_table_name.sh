@@ -37,7 +37,7 @@ INSERT INTO ${db_r}.src VALUES (1, 'src_1'), (2, 'src_2'), (3, 'src_3');
 INSERT INTO ${db_r}.secret VALUES (5, 'secret');
 INSERT INTO ${db_d}.secret VALUES (5, 'not secret');
 CREATE USER ${user_move};
-GRANT ALTER MOVE PARTITION ON ${db_r}.src TO ${user_move};
+GRANT SELECT, ALTER MOVE PARTITION ON ${db_r}.src TO ${user_move};
 GRANT INSERT ON ${db_d}.dst TO ${user_move};
 CREATE USER ${user_replace};
 GRANT ALTER DELETE, INSERT ON ${db_r}.dst TO ${user_replace};
