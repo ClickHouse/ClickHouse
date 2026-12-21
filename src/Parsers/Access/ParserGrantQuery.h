@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Parsers/IParserBase.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -16,7 +17,7 @@ public:
 
     ParserGrantQuery & setParseWithoutGrantees(bool allow_no_grantees_ = true) { allow_no_grantees = allow_no_grantees_; return *this; }
 
-    [[nodiscard]] std::map<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
 
 protected:
     [[nodiscard]] const char * getName() const override { return "GRANT or REVOKE query"; }

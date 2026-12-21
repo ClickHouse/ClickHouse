@@ -18,7 +18,9 @@ directory to a state where only fuzzer targets are executable.
 
 These tests pin the whole 0644 -> 0755 -> 0644 cycle rather than just the end
 state: the binary must be executable *while* the generator runs, and must not be
-afterwards, including when generation fails. The last two pin which jobs reach
+afterwards, including when generation fails. A failed generation is reported as a
+failed result rather than raised, so it does not cancel the fuzzing of the night.
+The last two pin which jobs reach
 the generator at all: the same script also backs the weekly corpus-minimization
 job, which is given no release binary.
 """
@@ -64,21 +66,23 @@ def _run(monkeypatch, fuzzers_path, tmp_path, *, fail=False, restore=True):
     """
     observed = {}
 
-    def fake_check_call(cmd, shell=False):  # noqa: ARG001
+    def fake_run(cmd, **kwargs):  # noqa: ARG001
         observed["mode_during"] = _mode(fuzzers_path / "clickhouse")
-        if fail:
-            raise subprocess.CalledProcessError(1, cmd)
-        return 0
+        return subprocess.CompletedProcess(
+            cmd, 1 if fail else 0, stdout="missing token\n" if fail else ""
+        )
 
-    monkeypatch.setattr(libfuzzer_test_check.subprocess, "check_call", fake_check_call)
+    monkeypatch.setattr(libfuzzer_test_check.subprocess, "run", fake_run)
 
     if restore:
-        libfuzzer_test_check.generate_dictionary(fuzzers_path, tmp_path, "image")
+        observed["result"] = libfuzzer_test_check.generate_dictionary(
+            fuzzers_path, tmp_path, "image"
+        )
     else:
         # The pre-change code: chmod +x, run, never restore.
         binary = fuzzers_path / "clickhouse"
         binary.chmod(binary.stat().st_mode | 0o111)
-        fake_check_call("docker run ...", shell=True)
+        fake_run("docker run ...", shell=True)
 
     return observed
 
@@ -98,9 +102,15 @@ def test_binary_mode_is_restored(monkeypatch, fuzzers_path, tmp_path):
 def test_binary_mode_is_restored_when_generation_fails(
     monkeypatch, fuzzers_path, tmp_path
 ):
-    with pytest.raises(subprocess.CalledProcessError):
-        _run(monkeypatch, fuzzers_path, tmp_path, fail=True)
+    observed = _run(monkeypatch, fuzzers_path, tmp_path, fail=True)
     assert _mode(fuzzers_path / "clickhouse") == _DOWNLOADED_MODE
+    # The failure is reported, not raised, so the targets still run.
+    assert not observed["result"].is_ok()
+    assert "missing token" in observed["result"].info
+
+
+def test_successful_generation_is_reported_ok(monkeypatch, fuzzers_path, tmp_path):
+    assert _run(monkeypatch, fuzzers_path, tmp_path)["result"].is_ok()
 
 
 def test_fuzzer_targets_stay_executable(monkeypatch, fuzzers_path, tmp_path):

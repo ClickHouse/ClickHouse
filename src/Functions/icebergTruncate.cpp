@@ -136,12 +136,12 @@ public:
 
         if (which_truncate.isStringOrFixedString())
         {
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         }
         else if (which_truncate.isUInt64())
         {
             /// `value - value mod N` is in `[0, value]`, which the `Int64` result of `minus` cannot hold.
-            return std::make_shared<DataTypeUInt64>();
+            return make_intrusive<DataTypeUInt64>();
         }
         else if (which_truncate.isDecimal())
         {
@@ -152,6 +152,8 @@ public:
                 return createDecimalMaxPrecision<Decimal64>(scale);
             if (which_truncate.isDecimal128())
                 return createDecimalMaxPrecision<Decimal128>(scale);
+            if (which_truncate.isDecimal512())
+                return createDecimalMaxPrecision<Decimal512>(scale);
             return createDecimalMaxPrecision<Decimal256>(scale);
         }
         else
@@ -198,12 +200,12 @@ public:
             if (which_truncate.isFixedString())
             {
                 auto substr_func = FunctionFactory::instance().get("left", context)->build(string_arguments);
-                return substr_func->execute(string_arguments, std::make_shared<DataTypeString>(), input_rows_count, false);
+                return substr_func->execute(string_arguments, make_intrusive<DataTypeString>(), input_rows_count, false);
             }
             else
             {
                 auto substr_func = FunctionFactory::instance().get("leftUTF8", context)->build(string_arguments);
-                return substr_func->execute(string_arguments, std::make_shared<DataTypeString>(), input_rows_count, false);
+                return substr_func->execute(string_arguments, make_intrusive<DataTypeString>(), input_rows_count, false);
             }
         }
         else if (which_truncate.isDecimal())
@@ -216,6 +218,8 @@ public:
                 return truncateDecimal<Decimal128>(arguments[1].column, value);
             if (checkDecimal<Decimal256>(*arguments[1].type))
                 return truncateDecimal<Decimal256>(arguments[1].column, value);
+            if (checkDecimal<Decimal512>(*arguments[1].type))
+                return truncateDecimal<Decimal512>(arguments[1].column, value);
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected decimal data type");
         }
         else if (which_truncate.isNativeInteger())
@@ -245,7 +249,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }

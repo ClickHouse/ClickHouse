@@ -12,6 +12,8 @@
 #include <DataTypes/DataTypeTime64.h>
 #include <DataTypes/DataTypesDecimal.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -40,8 +42,14 @@ void callOnRangeType(const DataTypePtr & range_type, F && func)
             && !std::is_same_v<DataType, DataTypeBFloat16>)
         {
             using ColumnType = typename DataType::ColumnType;
-            func(TypePair<ColumnType, void>());
-            return true;
+
+            /// There is no stored type for the values of more than 256 bits (see `RangeStorageValues`),
+            /// so the code is not instantiated for the 512-bit types, and a range of such a type is refused.
+            if constexpr (sizeof(typename ColumnType::ValueType) <= sizeof(Int256))
+            {
+                func(TypePair<ColumnType, void>());
+                return true;
+            }
         }
 
         return false;
@@ -52,7 +60,7 @@ void callOnRangeType(const DataTypePtr & range_type, F && func)
     {
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "Dictionary structure type of 'range_min' and 'range_max' should "
-                        "be an Integer, Float, Decimal, Date, Date32, DateTime DateTime64, or Enum."
+                        "be an Integer, Float, Decimal, Date, Date32, DateTime DateTime64, or Enum, of at most 256 bits."
                         " Actual 'range_min' and 'range_max' type is {}",
                         range_type->getName());
     }
@@ -106,6 +114,9 @@ constexpr RangeType highest_bit = RangeType(1) << (sizeof(RangeType) * 8 - 1);
 template <typename RangeType>
 RangeStorageTypeOf<RangeType> toRangeStorage(RangeType value)
 {
+    /// Otherwise the conversion below would cut the value.
+    static_assert(sizeof(RangeType) <= sizeof(RangeStorageTypeOf<RangeType>));
+
     if constexpr (is_decimal<RangeType>)
         return value.value;
     else if constexpr (is_shifted_in_range_storage<RangeType>)
@@ -144,7 +155,7 @@ RangeStorageValues createRangeStorageValues(const DataTypePtr & range_type)
 
 RangeStorageValues toRangeStorageValues(
     const IColumn & column,
-    const NullMap * null_map,
+    std::optional<NullMapView> null_map,
     bool null_is_greatest,
     const DataTypePtr & range_type,
     const IDictionary & dictionary,
