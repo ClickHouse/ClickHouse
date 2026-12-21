@@ -20,6 +20,7 @@
 #include <openssl/ssl.h>
 
 #include <poll.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -28,6 +29,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 namespace
@@ -190,8 +192,8 @@ TEST(TLSSendReceiveNow, AnswerIsReadableAfterTheResetThatFailsTheSend)
     /// the reset arrives after the end of the stream, and the send fails with `EPIPE`.
     try
     {
+        /// `[[noreturn]]`: no held error is `IllegalStateException`, which fails the test.
         pair.socket().throwHeldSendError();
-        FAIL() << "No send error is held";
     }
     catch (const Poco::IOException & e)
     {
@@ -257,6 +259,37 @@ TEST(TLSSendReceiveNow, QueueHoldsAtMostOneRecord)
 
     Poco::Timespan timeout(0);
     EXPECT_EQ(pair.socket().waitForSendOrReceive(timeout, select_write), 0);
+}
+
+/// The held bytes that a wait sends count as sent, also when no `sendNow` runs: a caller that measures
+/// send progress sees them, while `sendNow` returns 0 for a queue that is not empty.
+TEST(TLSSendReceiveNow, HeldBytesThatLeaveCountAsSent)
+{
+    TLSLoopbackPair pair;
+    pair.client.setSendBufferSize(4096);
+    pair.fill();
+    const size_t queued_before = pair.queued();
+    ASSERT_GT(queued_before, 0U);
+    const Poco::UInt64 sent_before = pair.socket().bytesSentNow();
+
+    /// The server reads the encrypted bytes from its socket, all that arrived, so that its window opens.
+    /// Its TLS is not used after this.
+    const int server_fd = pair.server.impl()->sockfd();
+    std::string buffer(64 * 1024, '\0');
+    for (size_t attempt = 0; pair.queued() == queued_before; ++attempt)
+    {
+        ASSERT_LT(attempt, 500U) << "The queue did not move";
+        pollfd fd{.fd = server_fd, .events = POLLIN, .revents = 0};
+        ::poll(&fd, 1, 10);
+        while (::recv(server_fd, buffer.data(), buffer.size(), MSG_DONTWAIT) > 0)
+        {
+        }
+        Poco::Timespan no_wait(0);
+        /// Only the flush of the queue in the wait matters here.
+        std::ignore = pair.socket().waitForSendOrReceive(no_wait, select_write);
+    }
+
+    EXPECT_EQ(pair.socket().bytesSentNow() - sent_before, queued_before - pair.queued());
 }
 
 
@@ -470,7 +503,7 @@ TEST(TLSSendReceiveNow, ReceiveThrottlerErrorKeepsTheConnection)
     Poco::Timespan timeout(5, 0);
     ASSERT_EQ(pair.socket().waitForSendOrReceive(timeout, select_read), select_read);
     char buffer[16];
-    EXPECT_THROW(pair.socket().receiveNow(buffer, static_cast<int>(sizeof(buffer))), Poco::IOException);
+    EXPECT_THROW(std::ignore = pair.socket().receiveNow(buffer, static_cast<int>(sizeof(buffer))), Poco::IOException);
 
     ASSERT_EQ(pair.receiveSome(buffer, static_cast<int>(sizeof(buffer))), 3);
     EXPECT_EQ(std::string(buffer, 3), "abc");
@@ -587,7 +620,7 @@ TEST(TLSSendReceiveNow, ThrottlerErrorKeepsTheConnection)
     auto throttler = std::make_shared<ThrowingOnceThrottler>();
     pair.client.setSendThrottler(throttler);
 
-    EXPECT_THROW(pair.socket().sendNow("abc", 3), Poco::IOException);
+    EXPECT_THROW(std::ignore = pair.socket().sendNow("abc", 3), Poco::IOException);
     ASSERT_EQ(pair.socket().sendNow("def", 3), 3);
 
     char buffer[3];

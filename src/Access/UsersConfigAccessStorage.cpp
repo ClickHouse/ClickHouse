@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Access/UsersConfigAccessStorage.h>
 #include <Access/UsersConfigParser.h>
 #include <Access/AccessControl.h>
@@ -37,10 +38,7 @@ String UsersConfigAccessStorage::getStorageParamsJSON() const
     Poco::JSON::Object json;
     if (!path.empty())
         json.set("path", path);
-    std::ostringstream oss;     // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    oss.exceptions(std::ios::failbit);
-    Poco::JSON::Stringifier::stringify(json, oss);
-    return oss.str();
+    return Poco::JSON::Stringifier::stringify(json);
 }
 
 String UsersConfigAccessStorage::getPath() const
@@ -160,7 +158,7 @@ void UsersConfigAccessStorage::load(
     const zkutil::GetZooKeeper & get_zookeeper_function)
 {
     std::lock_guard lock{load_mutex};
-    path = std::filesystem::path{users_config_path}.lexically_normal();
+    path = pathToGenericString(pathFromString(users_config_path).lexically_normal());
     config_reloader.reset();
     auto zk_node_cache = std::make_unique<zkutil::ZooKeeperNodeCache>(get_zookeeper_function);
     config_reloader = std::make_unique<ConfigReloader>(

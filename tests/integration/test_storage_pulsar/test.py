@@ -533,6 +533,21 @@ def test_concurrent_subscriptions_from_separate_tables(pulsar_cluster):
     # names with shared state. Subscribing from several tables at once must not race
     # on it (TSan builds terminate the server on such a race).
     num_tables = 8
+    suffix = uuid.uuid4().hex[:8]
+    topics = [f"concurrent_subscriptions_topic_{i}_{suffix}" for i in range(2)]
+    # The broker loads one topic at a time (docker_compose_pulsar.yml): load both before the concurrent subscriptions.
+    for topic in topics:
+        subprocess.check_call(
+            [
+                "docker",
+                "exec",
+                pulsar_cluster.pulsar_docker_id,
+                "bin/pulsar-admin",
+                "topics",
+                "create",
+                f"persistent://public/default/{topic}",
+            ]
+        )
     instance.query("CREATE DATABASE IF NOT EXISTS test")
     tables = [f"test.pulsar_concurrent_{i}" for i in range(num_tables)]
     try:
@@ -542,7 +557,7 @@ def test_concurrent_subscriptions_from_separate_tables(pulsar_cluster):
                     instance.query,
                     pulsar_table(
                         table,
-                        f"concurrent_subscriptions_topic_{i % 2}",
+                        topics[i % 2],
                         f"concurrent_subscriptions_group_{i}",
                         extra_settings=", pulsar_num_consumers = 4",
                     ),
@@ -949,6 +964,44 @@ def test_max_rows_per_message_zero_rejected(pulsar_cluster):
         "INSERT INTO test.pulsar_writer SETTINGS output_format_avro_rows_in_file = 0 VALUES (1, 1)"
     )
     assert "BAD_ARGUMENTS" in error
+
+
+def test_insert_uses_table_avro_rows_in_file(pulsar_cluster):
+    # `output_format_avro_rows_in_file` in the table's `SETTINGS` overrides
+    # `pulsar_max_rows_per_message` on `INSERT`, like the same query setting.
+    instance.query("CREATE DATABASE IF NOT EXISTS test")
+    # The broker keeps the topic between runs, and a new subscription reads it from the start.
+    suffix = uuid.uuid4().hex[:8]
+    topic = f"avro_rows_in_file_topic_{suffix}"
+    instance.query(
+        f"""
+        CREATE TABLE test.pulsar_writer (key UInt64, value UInt64)
+        ENGINE = Pulsar
+        SETTINGS pulsar_service_url = 'pulsar://pulsar1:6650',
+                 pulsar_topic_list = '{topic}',
+                 pulsar_group_name = 'avro_rows_in_file_writer_group_{suffix}',
+                 pulsar_format = 'Avro',
+                 pulsar_max_rows_per_message = 4,
+                 output_format_avro_rows_in_file = 2{WRITER_SETTINGS}
+        """
+    )
+    instance.query("INSERT INTO test.pulsar_writer SELECT number * 10, number * 100 FROM numbers(4)")
+
+    # `RawBLOB` reads each message as one row, so the view counts the messages.
+    instance.query(
+        f"""
+        CREATE TABLE test.pulsar_reader (data String)
+        ENGINE = Pulsar
+        SETTINGS pulsar_service_url = 'pulsar://pulsar1:6650',
+                 pulsar_topic_list = '{topic}',
+                 pulsar_group_name = 'avro_rows_in_file_group_{suffix}',
+                 pulsar_format = 'RawBLOB'
+        """
+    )
+    instance.query("CREATE TABLE test.view (data String) ENGINE = MergeTree ORDER BY tuple()")
+    instance.query("CREATE MATERIALIZED VIEW test.consumer TO test.view AS SELECT data FROM test.pulsar_reader")
+
+    wait_query_result("2", "SELECT count() FROM test.view")
 
 
 def test_column_expressions_rejected(pulsar_cluster):
