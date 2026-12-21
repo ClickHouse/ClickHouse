@@ -180,8 +180,7 @@ MutableColumnPtr ColumnAggregateFunction::convertToValues(MutableColumnPtr colum
     /// `res.ensureOwnership` which resets `res.src`, so any later flag=1 row would
     /// dangle once the source column is destroyed (issue #105742). For non-State
     /// functions `insertMergeResultInto` just delegates to `insertResultInto`.
-    for (auto * val : data)
-        func->insertMergeResultInto(val, *res, &column_aggregate_func.createOrGetArena());
+    func->insertMergeResultIntoBatch(data.data(), data.size(), *res, &column_aggregate_func.createOrGetArena());
 
     return res;
 }
