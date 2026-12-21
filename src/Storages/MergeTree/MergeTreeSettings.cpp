@@ -3306,10 +3306,12 @@ Tables on disks with any other metadata layout, including the default per-replic
 `metadata_type = local`, are rejected at creation.
 (`Azure` object storage is implemented but not yet test-covered, so it is rejected for now.)
 This setting is not supported for `ReplicatedMergeTree`: such a table is rejected at create and attach whenever its
-effective value of the setting is on, including when it is only inherited from a server-wide default. Do not enable it
-in the server-wide `merge_tree` section on a server that also has `ReplicatedMergeTree` tables: they would fail to
-attach on the next restart. Enable it per table in the `SETTINGS` clause instead (or override it back to `0` in the
-`replicated_merge_tree` section).
+effective value of the setting is on, including when it is only inherited from a server-wide default.
+The setting has to be stated in the `SETTINGS` clause of the table: a table of the `MergeTree` family whose definition
+does not state it is rejected at create and attach when the server-wide `merge_tree` section enables it, because the
+ownership of the data of a table must not change with the configuration of the server. So do not enable the setting
+in the server-wide `merge_tree` section: the tables of the server, the tables of the `system` database included,
+would fail to attach on the next restart.
 )", EXPERIMENTAL, \
         {"27.1", false, false, "New setting to enable leader election for non-replicated MergeTree tables on shared object storage"}) \
     DECLARE(Seconds, leader_election_heartbeat_interval, 10, R"(
@@ -3468,6 +3470,21 @@ void MergeTreeSettingsImpl::loadFromQuery(
 
     APPLY_FOR_IMMUTABLE_MERGE_TREE_SETTINGS(ADD_IF_ABSENT)
 #undef ADD_IF_ABSENT
+
+    /// `leader_election` decides who owns the table's shared data: a node that loads the same table with
+    /// it disabled accepts unfenced writes and deletes the shared data on `DROP TABLE`, and the cleanup of a
+    /// dropped table whose storage cannot be loaded learns the setting from the stored definition
+    /// (`DatabaseCatalog::enqueueDroppedTableCleanup`). So the definition of the table is the only place that
+    /// enables it: a table does not take the enabled value from the server's `merge_tree` section.
+    if ((*this)[MergeTreeSetting::leader_election]
+        && std::find_if(changes.begin(), changes.end(), [](const SettingChange & c) { return c.name == "leader_election"; })
+            == changes.end())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The definition of the table does not state the `leader_election` setting, while the server-wide "
+            "default (the `merge_tree` section of the configuration) enables it. A table does not take "
+            "this setting from the server-wide default, because the ownership of its data must not change with "
+            "the configuration of the server. Add `leader_election = 1` or `leader_election = 0` to the `SETTINGS` "
+            "of the table definition, or remove the setting from the server-wide default");
 }
 
 void MergeTreeSettingsImpl::sanityCheck(size_t background_pool_tasks, bool background_pool_auto_lowered) const
