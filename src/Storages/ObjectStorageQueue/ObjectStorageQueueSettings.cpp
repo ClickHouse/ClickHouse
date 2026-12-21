@@ -2,21 +2,15 @@
 #include <Columns/IColumn.h>
 #include <Core/BaseSettings.h>
 #include <Core/BaseSettingsFwdMacrosImpl.h>
-#include <Core/FormatFactorySettings.h>
-#include <Core/Settings.h>
-#include <Core/SettingsSecrets.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
-#include <Parsers/SecretArguments.h>
+#include <Storages/ObjectStorageQueue/AzureQueue_fwd.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueSettings.h>
+#include <Storages/ObjectStorageQueue/S3Queue_fwd.h>
 #include <Storages/ObjectStorageQueue/StorageObjectStorageQueue.h>
 #include <Storages/System/MutableColumnsAndConstraints.h>
-#include <Common/CurrentThread.h>
-#include <Common/HiddenSecret.h>
 #include <Common/Exception.h>
-
-#include <algorithm>
 
 namespace DB
 {
@@ -30,8 +24,7 @@ namespace ErrorCodes
 #define OBJECT_STORAGE_QUEUE_RELATED_SETTINGS(DECLARE, ALIAS) \
     DECLARE(ObjectStorageQueueMode, mode, ObjectStorageQueueMode::ORDERED, \
       "With unordered mode, the set of all already processed files is tracked with persistent nodes in ZooKeepeer." \
-      "With ordered mode, only the max name of the successfully consumed file stored." \
-      "With exclusive mode, no tracking is done; assumes only one node will ever access this S3-compatible storage.", \
+      "With ordered mode, only the max name of the successfully consumed file stored.", \
       0) \
     DECLARE(ObjectStorageQueueAction, after_processing, ObjectStorageQueueAction::KEEP, "Delete, keep, move or tag file after successful processing", 0) \
     DECLARE(String, keeper_path, "", "Zookeeper node path", 0) \
@@ -41,7 +34,7 @@ namespace ErrorCodes
     DECLARE(UInt32, enable_logging_to_queue_log, 1, "Enable logging to system table system.(s3/azure_)queue_log", 0) \
     DECLARE(String, last_processed_path, "", "For Ordered mode. Files that have lexicographically smaller file name are considered already processed", 0) \
     DECLARE(UInt64, tracked_files_limit, 1000, "For unordered mode. Max set size for tracking processed files in ZooKeeper", 0) \
-    DECLARE(UInt64, tracked_file_ttl_sec, 0, "Maximum number of seconds to store processed files in ZooKeeper node (store forever by default). Not for exclusive mode", 0) \
+    DECLARE(UInt64, tracked_file_ttl_sec, 0, "Maximum number of seconds to store processed files in ZooKeeper node (store forever by default)", 0) \
     DECLARE(UInt64, metadata_cache_size_bytes, 1_GiB, "Size in bytes for the in-memory cache for metadata received from ZooKeeper", 0) \
     DECLARE(UInt64, metadata_cache_size_elements, 10000, "Size in elements for the in-memory cache for metadata received from ZooKeeper", 0) \
     DECLARE(UInt64, polling_min_timeout_ms, 1000, "Minimal timeout before next polling", 0) \
@@ -50,10 +43,9 @@ namespace ErrorCodes
     DECLARE(UInt32, cleanup_interval_min_ms, 60000, "For unordered mode. Polling backoff min for cleanup", 0) \
     DECLARE(UInt32, cleanup_interval_max_ms, 60000, "For unordered mode. Polling backoff max for cleanup", 0) \
     DECLARE(Bool, use_persistent_processing_nodes, true, "This setting is deprecated", 0) \
-    DECLARE(Bool, commit_on_select, false, "Whether SELECT query from queue table (not materialized view, but direct select from a queue table) needs to commit data and apply after_processing action. See also profile level setting stream_like_engine_allow_direct_select, which needs to be enabled if you want to use direct SELECT queries. Always enabled for exclusive mode", 0) \
+    DECLARE(Bool, commit_on_select, false, "Whether SELECT query from queue table (not materialized view, but direct select from a queue table) needs to commit data and apply after_processing action. See also profile level setting stream_like_engine_allow_direct_select, which needs to be enabled if you want to use direct SELECT queries", 0) \
     DECLARE(Bool, deduplication_v2, true, "Deduplicate blocks in dependent materialized views using user token set as object_etag:chunk_offset", 0) \
-    DECLARE(UInt32, persistent_processing_node_ttl_seconds, 6 * 60 * 60, "Cleanup period for abandoned processing nodes", 0) \
-    DECLARE(UInt32, processing_state_cache_ttl_seconds, 5 * 60, "How long a `Processing` file state which was read from keeper, i.e. the file is held by another processor, is trusted without rechecking keeper. Zero means to always recheck keeper. A `Processing` state set by a processor of this server is not affected: its owner updates it itself", 0) \
+    DECLARE(UInt32, persistent_processing_node_ttl_seconds, 60 * 60, "Cleanup period for abandoned processing nodes", 0) \
     DECLARE(UInt64, buckets, 0, "Number of buckets for Ordered mode parallel processing", 0) \
     DECLARE(UInt64, list_objects_batch_size, 1000, "Size of a list batch in object storage", 0) \
     DECLARE(UInt64, min_insert_block_size_rows_for_materialized_views, 0, "Override for profile setting min_insert_block_size_rows_for_materialized_views", 0) \
@@ -70,11 +62,10 @@ namespace ErrorCodes
     DECLARE(UInt32, after_processing_retries, 10, "Number of retries for the after_processing action before giving up", 0) \
     DECLARE(String, after_processing_move_uri, "", "S3 bucket URL to move processed files to. Setting it requires the `WRITE` grant on the `S3` source (not limited to a URL filter), and `ALTER` also requires `SELECT` on the table. The URL must be allowed by `remote_url_allow_hosts`", 0) \
     DECLARE(String, after_processing_move_prefix, "", "Path prefix to move processed files to", 0) \
-    DECLARE(Bool, after_processing_move_preserve_path, false, "If true, preserve the full source path under after_processing_move_prefix instead of using only the file name", 0) \
     DECLARE(String, after_processing_tag_key, "", "Tag key to tag processed files in the storage", 0) \
     DECLARE(String, after_processing_tag_value, "", "Tag value to tag processed files in the storage", 0) \
     DECLARE(String, after_processing_move_access_key_id, "", "S3 Access Key ID accompanying after_processing_move_uri", 0) \
-    DECLARE(SecretString, after_processing_move_secret_access_key, "", "S3 Secret Access Key accompanying after_processing_move_uri", 0) \
+    DECLARE(String, after_processing_move_secret_access_key, "", "S3 Secret Access Key accompanying after_processing_move_uri", 0) \
     DECLARE(String, after_processing_move_connection_string, "", "Azure connection string to move processed files to. Setting it requires the `WRITE` grant on the `AZURE` source (not limited to a URL filter), and `ALTER` also requires `SELECT` on the table. The endpoint must be allowed by `remote_url_allow_hosts`", 0) \
     DECLARE(String, after_processing_move_container, "", "Azure container accompanying after_processing_move_connection_string. Setting it requires the `WRITE` grant on the `AZURE` source (not limited to a URL filter), and `ALTER` also requires `SELECT` on the table", 0) \
     DECLARE(Bool, use_hive_partitioning, false, "DEPRECATED: Use partitioning_mode='hive' instead. Whether path contains hive partitioning and this engine should process such files with a separate processed files tracking per partition.", 0) \
@@ -83,8 +74,22 @@ namespace ErrorCodes
     OBJECT_STORAGE_QUEUE_RELATED_SETTINGS(M, ALIAS) \
     LIST_OF_ALL_FORMAT_SETTINGS(M, ALIAS)
 
-DECLARE_SETTINGS_TRAITS(ObjectStorageQueueSettingsTraits, LIST_OF_OBJECT_STORAGE_QUEUE_SETTINGS, OBJECT_STORAGE_QUEUE_SETTINGS_SUPPORTED_TYPES)
-IMPLEMENT_SETTINGS_TRAITS(ObjectStorageQueueSettingsTraits, LIST_OF_OBJECT_STORAGE_QUEUE_SETTINGS, ObjectStorageQueueSettings, ObjectStorageQueueSetting)
+DECLARE_SETTINGS_TRAITS(ObjectStorageQueueSettingsTraits, LIST_OF_OBJECT_STORAGE_QUEUE_SETTINGS)
+IMPLEMENT_SETTINGS_TRAITS(ObjectStorageQueueSettingsTraits, LIST_OF_OBJECT_STORAGE_QUEUE_SETTINGS)
+
+struct ObjectStorageQueueSettingsImpl : public BaseSettings<ObjectStorageQueueSettingsTraits>
+{
+};
+
+#define INITIALIZE_SETTING_EXTERN(TYPE, NAME, DEFAULT, DESCRIPTION, FLAGS, ...) \
+    ObjectStorageQueueSettings##TYPE NAME = &ObjectStorageQueueSettingsImpl ::NAME;
+
+namespace ObjectStorageQueueSetting
+{
+LIST_OF_OBJECT_STORAGE_QUEUE_SETTINGS(INITIALIZE_SETTING_EXTERN, INITIALIZE_SETTING_EXTERN)
+}
+
+#undef INITIALIZE_SETTING_EXTERN
 
 ObjectStorageQueueSettings::ObjectStorageQueueSettings() : impl(std::make_unique<ObjectStorageQueueSettingsImpl>())
 {
@@ -95,7 +100,78 @@ ObjectStorageQueueSettings::ObjectStorageQueueSettings(const ObjectStorageQueueS
 {
 }
 
-ObjectStorageQueueSettings::ObjectStorageQueueSettings(ObjectStorageQueueSettings && settings) noexcept = default;
+ObjectStorageQueueSettings::ObjectStorageQueueSettings(ObjectStorageQueueSettings && settings) noexcept
+    : impl(std::make_unique<ObjectStorageQueueSettingsImpl>(std::move(*settings.impl)))
+{
+}
+
+void ObjectStorageQueueSettings::dumpToSystemEngineSettingsColumns(
+    MutableColumnsAndConstraints & params,
+    const std::string & table_name,
+    const std::string & database_name,
+    const StorageObjectStorageQueue & storage,
+    bool display_secrets) const
+{
+    MutableColumns & res_columns = params.res_columns;
+    auto settings_changes_ast = storage.getInMemoryMetadataPtr()->settings_changes;
+    if (!settings_changes_ast)
+        return;
+
+    /// We cannot use setting.isValueChanged(), because we do not store initial settings in storage.
+    /// Therefore check if the setting was changed via table metadata.
+    const auto & settings_changes = settings_changes_ast->as<ASTSetQuery>()->changes;
+    auto is_changed = [&](const std::string & setting_name) -> bool
+    {
+        return settings_changes.end() != std::find_if(
+            settings_changes.begin(), settings_changes.end(),
+            [&](const SettingChange & change){ return change.name == setting_name; });
+    };
+    auto is_changeable = [&](const std::string & setting_name) -> bool
+    {
+        return StorageObjectStorageQueue::isSettingChangeable(setting_name, (*this)[ObjectStorageQueueSetting::mode]);
+    };
+    /// Hides what `SHOW CREATE TABLE` hides. A secret is hidden whole, as its masker renders SQL.
+    auto render_value = [&](const std::string & setting_name, const Field & value) -> String
+    {
+        static constexpr std::string_view hidden_secret = "[HIDDEN]";
+        if (!display_secrets)
+        {
+            for (const auto * settings_to_hide : {&S3Queue::SETTINGS_TO_HIDE, &AzureQueue::SETTINGS_TO_HIDE})
+            {
+                auto it = settings_to_hide->find(setting_name);
+                if (it == settings_to_hide->end())
+                    continue;
+                if (auto masked = it->second(value); masked && masked->contains(hidden_secret))
+                    return String(hidden_secret);
+            }
+        }
+        return convertFieldToString(value);
+    };
+
+    for (const auto & change : impl->all())
+    {
+        size_t i = 0;
+        const auto & name = change.getName();
+        res_columns[i++]->insert(database_name);
+        res_columns[i++]->insert(table_name);
+        res_columns[i++]->insert(name);
+        res_columns[i++]->insert(render_value(name, change.getValue()));
+        res_columns[i++]->insert(change.getTypeName());
+        res_columns[i++]->insert(is_changed(name));
+        res_columns[i++]->insert(change.getDescription());
+        res_columns[i++]->insert(is_changeable(name));
+    }
+}
+
+ObjectStorageQueueSettings::~ObjectStorageQueueSettings() = default;
+
+OBJECT_STORAGE_QUEUE_SETTINGS_SUPPORTED_TYPES(ObjectStorageQueueSettings, IMPLEMENT_SETTING_SUBSCRIPT_OPERATOR)
+
+
+void ObjectStorageQueueSettings::applyChanges(const SettingsChanges & changes)
+{
+    impl->applyChanges(changes);
+}
 
 namespace
 {
@@ -123,97 +199,6 @@ std::optional<std::string_view> adjustSettingName(std::string_view name)
     return std::nullopt;
 }
 
-bool isQueueSetting(std::string_view name)
-{
-#define QUEUE_SETTING_NAME(TYPE, NAME, ...) #NAME,
-    static constexpr std::string_view queue_setting_names[] = {OBJECT_STORAGE_QUEUE_RELATED_SETTINGS(QUEUE_SETTING_NAME, QUEUE_SETTING_NAME)};
-#undef QUEUE_SETTING_NAME
-    return std::ranges::contains(queue_setting_names, name);
-}
-
-}
-
-void ObjectStorageQueueSettings::dumpToSystemEngineSettingsColumns(
-    MutableColumnsAndConstraints & params,
-    const std::string & table_name,
-    const std::string & database_name,
-    const StorageObjectStorageQueue & storage,
-    bool display_secrets) const
-{
-    MutableColumns & res_columns = params.res_columns;
-    auto metadata_snapshot = storage.getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    auto settings_changes_ast = metadata_snapshot->getSettingsChanges();
-    if (!settings_changes_ast)
-        return;
-
-    /// We cannot use setting.isValueChanged(), because we do not store initial settings in storage.
-    /// Therefore check if the setting was changed via table metadata.
-    /// The metadata keeps the names as written in `CREATE TABLE`, which can have the legacy `s3queue_` prefix.
-    const auto & settings_changes = settings_changes_ast->as<ASTSetQuery>()->changes;
-    auto is_changed = [&](const std::string & setting_name) -> bool
-    {
-        return settings_changes.end() != std::find_if(
-            settings_changes.begin(), settings_changes.end(),
-            [&](const SettingChange & change)
-            {
-                return adjustSettingName(change.name).value_or(change.name) == setting_name;
-            });
-    };
-    auto is_changeable = [&](const std::string & setting_name) -> bool
-    {
-        return StorageObjectStorageQueue::isSettingChangeable(setting_name, (*this)[ObjectStorageQueueSetting::mode]);
-    };
-    /// Hides what `SHOW CREATE TABLE` hides. A secret is hidden whole, as its masker renders SQL.
-    /// A format setting is rendered as in `system.settings`.
-    auto render_value = [&](const auto & setting) -> String
-    {
-        const auto & setting_name = setting.getName();
-        const Field value = setting.getValue();
-        if (!display_secrets)
-        {
-            if (auto masked = getSecretArgumentsFinder().renderSecretSetting(setting_name, value); masked && masked->contains(HIDDEN_SECRET))
-                return String(HIDDEN_SECRET);
-        }
-        String rendered = isQueueSetting(setting_name) ? convertFieldToString(value) : setting.getValueString(display_secrets);
-        if (!display_secrets)
-            CoreSettings::maskSettingValue(setting_name, value, rendered);
-        return rendered;
-    };
-
-    for (const auto & change : impl->all())
-    {
-        size_t i = 0;
-        const auto & name = change.getName();
-        res_columns[i++]->insert(database_name);
-        res_columns[i++]->insert(table_name);
-        res_columns[i++]->insert(name);
-        res_columns[i++]->insert(render_value(change));
-        res_columns[i++]->insert(change.getTypeName());
-        res_columns[i++]->insert(is_changed(name));
-        res_columns[i++]->insert(change.getDescription());
-        res_columns[i++]->insert(is_changeable(name));
-    }
-}
-
-ObjectStorageQueueSettings::~ObjectStorageQueueSettings() = default;
-
-OBJECT_STORAGE_QUEUE_SETTINGS_SUPPORTED_TYPES(ObjectStorageQueueSettings, IMPLEMENT_SETTING_SUBSCRIPT_OPERATOR)
-
-
-void ObjectStorageQueueSettings::applyChanges(const SettingsChanges & changes)
-{
-    impl->applyChanges(changes);
-}
-
-SettingsChanges ObjectStorageQueueSettings::normalizeChanges(const SettingsChanges & changes)
-{
-    SettingsChanges normalized = changes;
-    for (auto & change : normalized)
-    {
-        if (auto maybe_new_name = adjustSettingName(change.name); maybe_new_name.has_value())
-            change.name = std::string{*maybe_new_name};
-    }
-    return normalized;
 }
 
 void ObjectStorageQueueSettings::loadFromQuery(ASTStorage & storage_def, bool is_attach, const StorageID & storage_id)
@@ -223,13 +208,16 @@ void ObjectStorageQueueSettings::loadFromQuery(ASTStorage & storage_def, bool is
         try
         {
             std::vector<std::string> ignore_settings;
-            /// We support settings starting with `s3queue_` for compatibility.
-            auto settings_changes = normalizeChanges(storage_def.settings->changes);
+            auto settings_changes = storage_def.settings->changes;
 
             std::set<std::string> names;
 
-            for (const auto & change : settings_changes)
+            /// We support settings starting with s3_ for compatibility.
+            for (auto & change : settings_changes)
             {
+                if (auto maybe_new_name = adjustSettingName(change.name); maybe_new_name.has_value())
+                    change.name = std::string{*maybe_new_name};
+
                 if (change.name == "current_shard_num")
                     ignore_settings.push_back(change.name);
                 else if (change.name == "total_shards_num")
@@ -241,11 +229,10 @@ void ObjectStorageQueueSettings::loadFromQuery(ASTStorage & storage_def, bool is
                     {
                         if (is_attach)
                         {
-                            /// `applyChanges` below applies the changes in order, so the last one wins.
                             LOG_WARNING(
                                 getLogger("StorageObjectStorageQueue"),
                                 "Storage {} has a duplicated setting {}. "
-                                "Will use the last declared setting's value",
+                                "Will use the first declared setting's value",
                                 storage_id.getNameForLogs(), change.name);
                         }
                         else
@@ -288,21 +275,5 @@ bool ObjectStorageQueueSettings::hasBuiltin(std::string_view name)
     if (auto maybe_new_name = adjustSettingName(name); maybe_new_name.has_value())
         name = *maybe_new_name;
     return ObjectStorageQueueSettingsImpl::hasBuiltin(name);
-}
-
-SettingsChanges ObjectStorageQueueSettings::getFormatSettingsChanges(const Settings & settings)
-{
-    SettingsChanges changes;
-    const ObjectStorageQueueSettingsImpl defaults;
-    for (const auto & setting : defaults.all())
-    {
-        const auto & name = setting.getName();
-        if (isQueueSetting(name))
-            continue;
-        Field value = settings.get(name);
-        if (value != setting.getValue())
-            changes.emplace_back(name, std::move(value));
-    }
-    return changes;
 }
 }

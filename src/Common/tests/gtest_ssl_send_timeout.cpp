@@ -14,7 +14,9 @@
 #include <Poco/Timespan.h>
 #include <Poco/Exception.h>
 
-#include <Common/tests/gtest_ephemeral_certificate.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
 
 #include <base/scope_guard.h>
 
@@ -30,30 +32,76 @@
 namespace
 {
 
-/// Writes to a peer that does not read until a write times out. Returns false if none did.
-/// Socket buffers take the first megabytes, and how many depends on the host: Linux can open
-/// a loopback connection with the send buffer already at the `tcp_wmem` maximum, 4 MiB by default.
-bool sendUntilTimeout(Poco::Net::SecureStreamSocket & socket)
+/// Generate a self-signed certificate and private key in memory,
+/// write them to temporary files for Poco::Net::Context.
+struct EphemeralCert
 {
-    static constexpr size_t max_bytes = 256 * 1024 * 1024;
-    const std::vector<char> data(1024 * 1024, 'X');
+    std::string cert_path;
+    std::string key_path;
 
-    try
+    EphemeralCert()
     {
-        size_t total = 0;
-        while (total < max_bytes)
+        EVP_PKEY * pkey = EVP_RSA_gen(2048);
+        if (!pkey)
+            throw std::runtime_error("EVP_RSA_gen failed");
+
+        X509 * x509 = X509_new();
+        if (!x509)
         {
-            const int sent = socket.sendBytes(data.data(), static_cast<int>(data.size()));
-            if (sent <= 0)
-                return false;
-            total += sent;
+            EVP_PKEY_free(pkey);
+            throw std::runtime_error("X509_new failed");
         }
+
+        ASN1_INTEGER_set(X509_get_serialNumber(x509), 1);
+        X509_gmtime_adj(X509_getm_notBefore(x509), 0);
+        X509_gmtime_adj(X509_getm_notAfter(x509), 3600);
+        X509_set_pubkey(x509, pkey);
+
+        X509_NAME * name = X509_get_subject_name(x509);
+        X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char *>("localhost"), -1, -1, 0);
+        X509_set_issuer_name(x509, name);
+        X509_sign(x509, pkey, EVP_sha256());
+
+        cert_path = writeToTempFile(
+            [&](BIO * bio) { PEM_write_bio_X509(bio, x509); }, "cert");
+        key_path = writeToTempFile(
+            [&](BIO * bio) { PEM_write_bio_PrivateKey(bio, pkey, nullptr, nullptr, 0, nullptr, nullptr); }, "key");
+
+        X509_free(x509);
+        EVP_PKEY_free(pkey);
     }
-    catch (const Poco::TimeoutException &)
+
+    ~EphemeralCert()
     {
-        return true;
+        (void)unlink(cert_path.c_str());
+        (void)unlink(key_path.c_str());
     }
-    return false;
+
+private:
+    template <typename Fn>
+    static std::string writeToTempFile(Fn writer, const char * suffix)
+    {
+        char path[256];
+        (void)snprintf(path, sizeof(path), "/tmp/gtest_ssl_%s_XXXXXX", suffix);
+        int fd = mkstemp(path);
+        if (fd < 0)
+            throw std::runtime_error("mkstemp failed");
+
+        BIO * bio = BIO_new_fd(fd, BIO_CLOSE);
+        writer(bio);
+        BIO_free(bio);
+        return path;
+    }
+};
+
+
+Poco::Net::Context::Ptr makeContext(const EphemeralCert & cert, Poco::Net::Context::Usage usage)
+{
+    Poco::Net::Context::Params params;
+    params.privateKeyFile = cert.key_path;
+    params.certificateFile = cert.cert_path;
+    params.verificationMode = Poco::Net::Context::VERIFY_NONE;
+    return new Poco::Net::Context(usage, params);
 }
 
 }
@@ -64,8 +112,8 @@ bool sendUntilTimeout(Poco::Net::SecureStreamSocket & socket)
 TEST(SSLSocketTimeout, SendBytesThrowsTimeoutOnBlockingSocket)
 {
     EphemeralCert cert;
-    auto server_ctx = cert.makeContext(Poco::Net::Context::SERVER_USE);
-    auto client_ctx = cert.makeContext(Poco::Net::Context::CLIENT_USE);
+    auto server_ctx = makeContext(cert, Poco::Net::Context::SERVER_USE);
+    auto client_ctx = makeContext(cert, Poco::Net::Context::CLIENT_USE);
 
     Poco::Net::SecureServerSocket server_socket(
         Poco::Net::SocketAddress("127.0.0.1", 0), 1, server_ctx);
@@ -74,7 +122,7 @@ TEST(SSLSocketTimeout, SendBytesThrowsTimeoutOnBlockingSocket)
     std::atomic<bool> server_done{false};
 
     /// Server thread: accept and handshake, then sit idle (never read).
-    std::jthread server_thread([&]
+    std::thread server_thread([&]
     {
         try
         {
@@ -89,10 +137,6 @@ TEST(SSLSocketTimeout, SendBytesThrowsTimeoutOnBlockingSocket)
         catch (...) {} /// Ok: server thread cleanup, test checks client-side behavior. NOLINT(bugprone-empty-catch)
     });
 
-    /// Declared after the thread so that it runs before the thread is joined, on every exit path.
-    /// Closing the listening socket also unblocks acceptConnection if the client never connected.
-    SCOPE_EXIT(server_done.store(true); server_socket.close());
-
     try
     {
         Poco::Net::SecureStreamSocket client(
@@ -101,13 +145,45 @@ TEST(SSLSocketTimeout, SendBytesThrowsTimeoutOnBlockingSocket)
         /// Very short send timeout so the test doesn't wait long.
         client.setSendTimeout(Poco::Timespan(0, 200'000)); /// 200ms
 
-        ASSERT_TRUE(sendUntilTimeout(client)) << "Expected Poco::TimeoutException when writing to a non-reading SSL peer";
+        /// Write enough data to fill the TCP send buffer and SSL buffer.
+        /// Typical TCP buffer is 128KB-256KB. Write 4MB to be sure.
+        std::vector<char> data(4 * 1024 * 1024, 'X');
+
+        bool got_timeout = false;
+        try
+        {
+            size_t offset = 0;
+            while (offset < data.size())
+            {
+                int sent = client.sendBytes(data.data() + offset, static_cast<int>(data.size() - offset));
+                if (sent > 0)
+                    offset += sent;
+                else
+                    break;
+            }
+        }
+        catch (const Poco::TimeoutException &)
+        {
+            got_timeout = true;
+        }
+
+        ASSERT_TRUE(got_timeout) << "Expected Poco::TimeoutException when writing to a non-reading SSL peer";
     }
     catch (const Poco::Exception & e)
     {
         /// Connection setup can fail on some systems; skip gracefully.
+        /// Clean up the server thread before GTEST_SKIP returns from the function.
+        server_done.store(true);
+        server_socket.close();
+        server_thread.join();
         GTEST_SKIP() << "SSL setup failed: " << e.displayText();
     }
+
+    server_done.store(true);
+    /// Close the listening socket to unblock acceptConnection if the client
+    /// failed before connecting (e.g. SSL context error).
+    server_socket.close();
+    server_thread.join();
 }
 
 
@@ -119,8 +195,8 @@ namespace
 void checkShutdownAfterSendTimeout(bool receive_timeout_before_shutdown)
 {
     EphemeralCert cert;
-    auto server_ctx = cert.makeContext(Poco::Net::Context::SERVER_USE);
-    auto client_ctx = cert.makeContext(Poco::Net::Context::CLIENT_USE);
+    auto server_ctx = makeContext(cert, Poco::Net::Context::SERVER_USE);
+    auto client_ctx = makeContext(cert, Poco::Net::Context::CLIENT_USE);
 
     Poco::Net::SecureServerSocket server_socket(
         Poco::Net::SocketAddress("127.0.0.1", 0), 1, server_ctx);
@@ -162,7 +238,27 @@ void checkShutdownAfterSendTimeout(bool receive_timeout_before_shutdown)
     /// Very short send timeout so the test doesn't wait long.
     client->setSendTimeout(Poco::Timespan(0, 200'000)); /// 200ms
 
-    const bool got_timeout = sendUntilTimeout(*client);
+    /// Write enough data to fill the TCP send buffer and SSL buffer.
+    /// Typical TCP buffer is 128KB-256KB. Write 4MB to be sure.
+    std::vector<char> data(4 * 1024 * 1024, 'X');
+
+    bool got_timeout = false;
+    try
+    {
+        size_t offset = 0;
+        while (offset < data.size())
+        {
+            int sent = client->sendBytes(data.data() + offset, static_cast<int>(data.size() - offset));
+            if (sent > 0)
+                offset += sent;
+            else
+                break;
+        }
+    }
+    catch (const Poco::TimeoutException &)
+    {
+        got_timeout = true;
+    }
 
     /// Without a timed out write there is no unsent data left behind and nothing to test.
     ASSERT_TRUE(got_timeout) << "Expected Poco::TimeoutException when writing to a non-reading SSL peer";
@@ -218,7 +314,7 @@ TEST(SSLSocketTimeout, ShutdownAfterSendAndReceiveTimeoutsDoesNotWaitForPeer)
 TEST(SSLSocketTimeout, HandshakeThrowsTimeoutOnNonSSLPeer)
 {
     EphemeralCert cert;
-    auto client_ctx = cert.makeContext(Poco::Net::Context::CLIENT_USE);
+    auto client_ctx = makeContext(cert, Poco::Net::Context::CLIENT_USE);
 
     /// Listen but never accept -- kernel backlog handles TCP handshake.
     Poco::Net::ServerSocket listener(Poco::Net::SocketAddress("127.0.0.1", 0), 1);

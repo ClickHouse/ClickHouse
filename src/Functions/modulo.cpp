@@ -4,8 +4,6 @@
 #include <libdivide-config.h>
 #include <libdivide.h>
 
-#include <optional>
-
 
 namespace DB
 {
@@ -29,7 +27,7 @@ struct ModuloByConstantImpl
     static const constexpr bool allow_string_integer = false;
 
     template <OpCase op_case>
-    static void NO_INLINE process(const A * __restrict a, const B * __restrict b, ResultType * __restrict c, size_t size, std::optional<NullMapView> right_nullmap)
+    static void NO_INLINE process(const A * __restrict a, const B * __restrict b, ResultType * __restrict c, size_t size, const NullMap * right_nullmap)
     {
         if constexpr (op_case == OpCase::RightConstant)
         {
@@ -100,154 +98,38 @@ struct ModuloByConstantImpl
         if (static_cast<A>(b) == 0) [[unlikely]]
             throw Exception(ErrorCodes::ILLEGAL_DIVISION, "Division by zero");
 
-        /// The minimum signed divisor cannot be negated, so use the generic modulo implementation.
+        /// Division by min negative value.
         if constexpr (std::is_signed_v<B>)
         {
             if (b == std::numeric_limits<B>::lowest()) [[unlikely]]
-            {
-                for (size_t i = 0; i < size; ++i)
-                    dst[i] = Op::template apply<ResultType>(src[i], b);
-                return;
-            }
+                throw Exception(ErrorCodes::ILLEGAL_DIVISION, "Division by the most negative number");
         }
 
         /// Modulo of division by negative number is the same as the positive number.
         if (b < 0)
             b = static_cast<B>(-b);
 
+        /// Here we failed to make the SSE variant from libdivide give an advantage.
+
         if (b & (b - 1))
         {
-            /// BRANCHFULL: the per-iteration algorithm-type branch is
-            /// perfectly predicted (loop-invariant) and lets most divisors
-            /// take the fast `mullhi >> shift` path (2 ops vs BRANCHFREE's
-            /// unconditional 5 ops).  The compiler auto-vectorizes each
-            /// path independently (via vpmuludq on x86, NEON on ARM).
-            libdivide::divider<A, libdivide::BRANCHFULL> divider(static_cast<A>(b));
-            if constexpr (sizeof(A) >= 8)
+            libdivide::divider<A> divider(static_cast<A>(b));
+            for (size_t i = 0; i < size; ++i)
             {
-                const A divisor = static_cast<A>(b);
-                if (divisor <= static_cast<A>(std::numeric_limits<A32>::max()))
-                    vectorConstantInChunks(src, divisor, divider, dst, size);
-                else
-                    divideRows(src, divisor, divider, dst, 0, size);
-            }
-            else
-            {
-                for (size_t i = 0; i < size; ++i)
-                    dst[i] = static_cast<ResultType>(src[i] - (src[i] / divider) * b);
+                /// NOTE: perhaps, the division semantics with the remainder of negative numbers is not preserved.
+                dst[i] = static_cast<ResultType>(src[i] - (src[i] / divider) * b);
             }
         }
         else
         {
-            /// Power-of-two: a single AND is cheaper than libdivide's multiply-shift
+            // gcc libdivide doesn't work well for pow2 division
             auto mask = b - 1;
             for (size_t i = 0; i < size; ++i)
-            {
-                A a = src[i];
-                ResultType r = static_cast<ResultType>(a & mask);
-                if constexpr (std::is_signed_v<A> && std::is_signed_v<ResultType>)
-                {
-                    /// Sign-extend the result to match the behavior of %, to make the const and non-const
-                    /// versions of the modulo function behave the same way.
-                    ResultType sign_ext = static_cast<ResultType>(-static_cast<ResultType>((a < 0) & (r != 0)));
-                    r |= sign_ext & ~static_cast<ResultType>(mask);
-                }
-                dst[i] = r;
-            }
+                dst[i] = static_cast<ResultType>(src[i] & mask);
         }
     }
 
 private:
-    using Divider = libdivide::divider<A, libdivide::BRANCHFULL>;
-    using A32 = std::conditional_t<std::is_signed_v<A>, Int32, UInt32>;
-#if defined(__aarch64__)
-    /// clang vectorizes the signed 32-bit divider with a scalar multiplication per value here, the unsigned one with `umull`.
-    static constexpr bool divide_magnitudes = std::is_signed_v<A>;
-#else
-    static constexpr bool divide_magnitudes = false;
-#endif
-    using Divisor32 = std::conditional_t<divide_magnitudes, UInt32, A32>;
-    using Divider32 = libdivide::divider<Divisor32, libdivide::BRANCHFULL>;
-
-    /// `divisor` is positive and fits in `A32`.
-    static void vectorConstantInChunks(const A * __restrict src, A divisor, const Divider & divider, ResultType * __restrict dst, size_t size)
-    {
-        static constexpr size_t chunk_size = 1024; /// 8 KiB: still in L1 when the check has read it.
-        static constexpr size_t prefix_size = 16; /// Rejects a chunk of 64-bit values, such as hashes, early.
-        static constexpr size_t max_chunks_without_check = 64;
-
-        using UnsignedA = std::make_unsigned_t<A>;
-        /// A value fits in `A32` iff this has no bit from `value_bits` up; a negative value is replaced by its complement.
-        static constexpr size_t value_bits = std::is_signed_v<A> ? 31 : 32;
-        const auto bits_of = [](A value)
-        {
-            if constexpr (std::is_signed_v<A>)
-                return static_cast<UnsignedA>(value ^ (value >> 63));
-            else
-                return value;
-        };
-
-        const Divisor32 divisor32 = static_cast<Divisor32>(divisor);
-        const Divider32 divider32(divisor32);
-        size_t chunks_without_check = 1;
-        for (size_t begin = 0; begin < size;)
-        {
-            size_t end = std::min(begin + chunk_size, size);
-            const size_t prefix_end = std::min(begin + prefix_size, end);
-            UnsignedA bits = 0;
-            for (size_t i = begin; i < prefix_end; ++i)
-                bits |= bits_of(src[i]);
-            if ((bits >> value_bits) == 0)
-            {
-                for (size_t i = prefix_end; i < end; ++i)
-                    bits |= bits_of(src[i]);
-            }
-
-            if ((bits >> value_bits) == 0)
-            {
-                divideRowsIn32Bits(src, divisor32, divider32, dst, begin, end);
-                chunks_without_check = 1;
-            }
-            else
-            {
-                end = begin + std::min(chunks_without_check * chunk_size, size - begin);
-                divideRows(src, divisor, divider, dst, begin, end);
-                chunks_without_check = std::min(chunks_without_check * 2, max_chunks_without_check);
-            }
-            begin = end;
-        }
-    }
-
-    /// The values of `[begin, end)` fit in `A32`. The loop is vectorized.
-    static void NO_INLINE NO_SANITIZE_UNDEFINED divideRowsIn32Bits(
-        const A * __restrict src, Divisor32 divisor, Divider32 divider, ResultType * __restrict dst, size_t begin, size_t end)
-    {
-        for (size_t i = begin; i < end; ++i)
-        {
-            const A32 x = static_cast<A32>(src[i]);
-            if constexpr (divide_magnitudes)
-            {
-                /// The remainder of `x` is the remainder of `|x|` with the sign of `x`.
-                const UInt32 sign = static_cast<UInt32>(x >> 31);
-                const UInt32 magnitude = (static_cast<UInt32>(x) ^ sign) - sign;
-                const UInt32 remainder = magnitude - (magnitude / divider) * divisor;
-                dst[i] = static_cast<ResultType>(static_cast<Int32>((remainder ^ sign) - sign));
-            }
-            else
-                dst[i] = static_cast<ResultType>(x - (x / divider) * divisor);
-        }
-    }
-
-    /// Not vectorized: x86 SIMD has no high half of a 64-bit product, which the divider needs, so the compiler would emit
-    /// scalar extract/insert sequences that are slower than this loop.
-    static void NO_INLINE NO_SANITIZE_UNDEFINED divideRows(
-        const A * __restrict src, A divisor, Divider divider, ResultType * __restrict dst, size_t begin, size_t end)
-    {
-#pragma clang loop vectorize(disable)
-        for (size_t i = begin; i < end; ++i)
-            dst[i] = static_cast<ResultType>(src[i] - (src[i] / divider) * divisor);
-    }
-
     template <OpCase op_case>
     static void apply(const A * __restrict a, const B * __restrict b, ResultType * __restrict c, size_t i)
     {
@@ -299,16 +181,16 @@ using FunctionModulo = BinaryArithmeticOverloadResolver<ModuloImpl, NameModulo, 
 REGISTER_FUNCTION(Modulo)
 {
     FunctionDocumentation::Description description = R"(
-Calculates the remainder of the division of two values a by b.
+    Calculates the remainder of the division of two values a by b.
 
-The result type is an integer if both inputs are integers. If one of the
-inputs is a floating-point number, the result type is Float64.
+    The result type is an integer if both inputs are integers. If one of the
+    inputs is a floating-point number, the result type is Float64.
 
-The remainder is computed like in C++. Truncated division is used for
-negative numbers.
+    The remainder is computed like in C++. Truncated division is used for
+    negative numbers.
 
-An exception is thrown when dividing by zero or when dividing a minimal
-negative number by minus one.
+    An exception is thrown when dividing by zero or when dividing a minimal
+    negative number by minus one.
     )";
     FunctionDocumentation::Syntax syntax = "modulo(a, b)";
     FunctionDocumentation::Argument argument1 = {"a", "The dividend"};

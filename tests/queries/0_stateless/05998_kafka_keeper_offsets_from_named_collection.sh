@@ -12,7 +12,6 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # A Kafka table that stores its offsets in Keeper takes `kafka_keeper_path` and `kafka_replica_name` from a named
 # collection. Only a value with the `{database}` or `{table}` macro is stored in the table definition, unfolded.
 # No broker is needed: the tables are only created and attached.
-# Detached `PERMANENTLY`, so that a table an interrupted run leaves detached is not loaded later without its collection.
 
 name="${CLICKHOUSE_TEST_UNIQUE_NAME}"
 keeper="/clickhouse/test/${name}"
@@ -27,7 +26,7 @@ function cleanup()
 }
 trap cleanup EXIT
 
-client="$CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper=1"
+client="$CLICKHOUSE_CLIENT --allow_experimental_kafka_offsets_storage_in_keeper=1"
 common="kafka_broker_list = '127.0.0.1:1', kafka_topic_list = 'topic', kafka_group_name = 'group', kafka_format = 'JSONEachRow'"
 
 $client -q "
@@ -48,20 +47,20 @@ function print_table()
 
 # Both keys from the collection, without a SETTINGS clause.
 $client -q "CREATE TABLE kafka_a (x UInt64) ENGINE = Kafka(${name}_a)"
-$client -q "DETACH TABLE kafka_a PERMANENTLY"
+$client -q "DETACH TABLE kafka_a"
 $client -q "ATTACH TABLE kafka_a"
 print_table kafka_a
 
 # Both keys from the collection, with a SETTINGS clause: they are not copied into it.
 $client -q "CREATE TABLE kafka_b (x UInt64) ENGINE = Kafka(${name}_b) SETTINGS kafka_num_consumers = 1"
-$client -q "DETACH TABLE kafka_b PERMANENTLY"
+$client -q "DETACH TABLE kafka_b"
 $client -q "ATTACH TABLE kafka_b"
 print_table kafka_b
 
 # The unfolded path is stored, so the table keeps it after a rename.
 $client -q "CREATE TABLE kafka_c (x UInt64) ENGINE = Kafka(${name}_c)"
 $client -q "RENAME TABLE kafka_c TO kafka_c_renamed"
-$client -q "DETACH TABLE kafka_c_renamed PERMANENTLY"
+$client -q "DETACH TABLE kafka_c_renamed"
 $client -q "ATTACH TABLE kafka_c_renamed"
 print_table kafka_c_renamed
 

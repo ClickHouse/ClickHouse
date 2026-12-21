@@ -1,39 +1,4 @@
 #pragma once
-
-/// Injects scheduling noise by interposing pthread primitives and delivering signals, to shake
-/// out races in testing. Both halves are POSIX-specific, and this is a test aid rather than
-/// something the client needs - so on Windows the same interface is present and does nothing,
-/// which is what its callers already expect when it is switched off. That keeps the ~10
-/// `maybeInjectSleep` sites scattered through MergeTree free of platform guards.
-#if defined(OS_WINDOWS)
-
-#include <base/defines.h>
-
-namespace DB
-{
-
-class ThreadFuzzer
-{
-public:
-    static ThreadFuzzer & instance()
-    {
-        static ThreadFuzzer res;
-        return res;
-    }
-
-    static bool isEffective() { return false; }
-    static void setup() { }
-    static void stop() { }
-    static void start() { }
-    static bool isStarted() { return false; }
-    static void maybeInjectSleep() { }
-    static void maybeInjectMemoryLimitException() { }
-};
-
-}
-
-#else
-
 #include <cstdint>
 #include <atomic>
 #include <base/defines.h>
@@ -80,11 +45,13 @@ namespace DB
 class ThreadFuzzer
 {
 public:
-    /// Defined out of line: a static local in a header-defined function gives every shared
-    /// object its own copy.
-    static ThreadFuzzer & instance();
+    static ThreadFuzzer & instance()
+    {
+        static ThreadFuzzer res;
+        return res;
+    }
 
-    [[nodiscard]] bool isEffective() const;
+    bool isEffective() const;
     void setup() const;
 
     static void stop();
@@ -104,17 +71,14 @@ private:
     double explicit_sleep_probability = 0;
     double explicit_memory_exception_probability = 0;
 
-    /// Defined out of line: a definition in the header gives every shared object its own copy.
-    static std::atomic<bool> started;
+    inline static std::atomic<bool> started{false};
 
     ThreadFuzzer();
 
     void initConfiguration();
-    [[nodiscard]] bool needsSetup() const;
+    bool needsSetup() const;
 
     static void signalHandler(int);
 };
 
 }
-
-#endif
