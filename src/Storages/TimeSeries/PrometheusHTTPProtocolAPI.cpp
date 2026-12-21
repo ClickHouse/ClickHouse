@@ -41,9 +41,11 @@
 #include <Storages/TimeSeries/getPromQLResultTimestampType.h>
 #include <Storages/TimeSeries/makeASTSelectLatestSamples.h>
 #include <Storages/TimeSeries/splitTimeSeriesType.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
+#include <Storages/StorageDistributed.h>
 #include <Core/Settings.h>
 #include <Processors/Executors/PullingAsyncPipelineExecutor.h>
 #include <QueryPipeline/ExecutionSpeedLimits.h>
@@ -208,17 +210,38 @@ bool usesWholeEvaluationRange(const PrometheusQueryTree::Node & node)
 }
 
 /// Returns true if `max_partitions_to_read` limits a read of a target of the TimeSeries table: each chunk of a split query would
-/// count its partitions anew. The setting of the request applies if it's changed, otherwise the one of a MergeTree target.
+/// count its partitions anew. The setting of the request applies if it's changed, otherwise the one of a MergeTree target,
+/// including the remote MergeTree table behind a `Distributed` target. A remote table that is not local cannot be checked,
+/// so such a target is treated as limited.
 bool limitsPartitionsToRead(const StorageTimeSeries & storage, const ContextPtr & context)
 {
     const auto & settings = context->getSettingsRef();
     if (settings[Setting::max_partitions_to_read].changed)
         return settings[Setting::max_partitions_to_read] > 0;
     for (auto kind : StorageTimeSeries::getTargetKinds())
+    {
         if (auto target = storage.tryGetTargetTable(kind, context))
+        {
             if (auto merge_tree = castStorage<MergeTreeData>(target, DeferredTable::Load))
+            {
                 if ((*merge_tree->getSettings())[MergeTreeSetting::max_partitions_to_read] > 0)
                     return true;
+                continue;
+            }
+            if (auto distributed = castStorage<StorageDistributed>(target, DeferredTable::Load))
+            {
+                auto remote = DatabaseCatalog::instance().tryGetTable(
+                    StorageID{distributed->getRemoteDatabaseName(), distributed->getRemoteTableName()}, context);
+                if (auto remote_merge_tree = remote ? castStorage<MergeTreeData>(remote, DeferredTable::Load) : nullptr)
+                {
+                    if ((*remote_merge_tree->getSettings())[MergeTreeSetting::max_partitions_to_read] > 0)
+                        return true;
+                    continue;
+                }
+                return true;
+            }
+        }
+    }
     return false;
 }
 

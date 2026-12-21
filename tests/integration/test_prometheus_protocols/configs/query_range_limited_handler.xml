@@ -1,0 +1,13 @@
+<clickhouse>
+    <prometheus>
+        <handlers>
+            <query_range_limited>
+                <url>/api/v1/query_range_limited</url>
+                <handler>
+                    <type>query</type>
+                    <table>default.ts_limited</table>
+                </handler>
+            </query_range_limited>
+        </handlers>
+    </prometheus>
+</clickhouse>

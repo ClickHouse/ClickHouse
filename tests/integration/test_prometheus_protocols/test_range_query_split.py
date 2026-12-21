@@ -2,6 +2,7 @@ import time
 import urllib.parse
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 import requests
@@ -13,7 +14,7 @@ cluster = ClickHouseCluster(__file__)
 
 node = cluster.add_instance(
     "node",
-    main_configs=["configs/prometheus.xml", "configs/query_thread_log.xml"],
+    main_configs=["configs/prometheus.xml", "configs/local_shard_cluster.xml", "configs/query_thread_log.xml"],
     user_configs=["configs/allow_experimental_time_series_table.xml"],
 )
 
@@ -498,3 +499,49 @@ def test_perf_events_of_request_thread_in_each_chunk():
     if task_clock[0] == "0":
         pytest.skip("Perf events can't be opened in this environment")
     assert "0" not in task_clock, task_clock
+
+
+def test_split_disabled_by_distributed_target_partition_limit():
+    # A `Distributed` samples target whose shard MergeTree tables set `max_partitions_to_read`: each chunk
+    # would count its partitions anew, so the query must run whole and fail like without splitting.
+    node.query("DROP TABLE IF EXISTS ts_limited")
+    node.query("DROP TABLE IF EXISTS dist_limited")
+    node.query("DROP TABLE IF EXISTS shard_limited")
+    node.query(
+        "CREATE TABLE shard_limited (id UUID, timestamp DateTime64(3), value Float64) "
+        "ENGINE = MergeTree PARTITION BY toStartOfHour(timestamp) ORDER BY (id, timestamp) "
+        "SETTINGS max_partitions_to_read = 2"
+    )
+    node.query("CREATE TABLE dist_limited AS shard_limited ENGINE = Distributed(local_shard, default, shard_limited, rand())")
+    node.query("CREATE TABLE ts_limited ENGINE = TimeSeries SETTINGS version = 9 DATA dist_limited")
+    node.query(f"INSERT INTO ts_limited (metric_name, tags, samples) SELECT 'm', map(), arrayMap(i -> (toDateTime64({H} + i * 300, 3), toFloat64(i)), range(49))")
+    node.copy_file_to_container(
+        Path(__file__).parent / "configs" / "query_range_limited_handler.xml",
+        "/etc/clickhouse-server/config.d/query_range_limited_handler.xml",
+    )
+    node.query("SYSTEM RELOAD CONFIG")
+
+    def send_limited(params=None, query_id=None):
+        url_params = {
+            "query": "m",
+            "start": H,
+            "end": H + 4 * 3600,
+            "step": 300,
+            "enable_time_series_aggregate_functions": 1,
+            "enable_time_series_table": 1,
+        }
+        url_params.update(params or {})
+        url = f"http://{node.ip_address}:9093/api/v1/query_range_limited?{urllib.parse.urlencode(url_params)}"
+        return requests.get(url, headers={"X-ClickHouse-Query-Id": query_id} if query_id else {})
+
+    expected = send_limited()
+    assert expected.status_code == 400 and "Too many partitions to read" in expected.text, expected.text
+
+    query_id = f"range-split-{uuid.uuid4()}"
+    response = send_limited({"promql_range_query_split_interval": INTERVAL}, query_id)
+    assert (response.status_code, response.text) == (expected.status_code, expected.text)
+    assert_executed_queries(query_id, 1)
+
+    node.query("DROP TABLE ts_limited")
+    node.query("DROP TABLE dist_limited")
+    node.query("DROP TABLE shard_limited")
