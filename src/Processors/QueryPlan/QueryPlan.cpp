@@ -29,6 +29,7 @@
 #include <QueryPipeline/receiveExchangeStreams.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
+#include <Processors/QueryPlan/MaterializingCTEStep.h>
 #include <Processors/QueryPlan/DistributedPlanSets.h>
 #include <Processors/QueryPlan/ExchangeLookup.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -272,7 +273,17 @@ QueryPipelineBuilderPtr QueryPlan::buildQueryPipeline(
     /// capturing the plan change the work the query does.
     PrettyNamesPerPlan pretty_names;
     if (log_capture)
-        pretty_names = QueryPlanFormat::buildPrettyNamesPerPlan(*this, /*only_built_child_plans=*/ true);
+    {
+        try
+        {
+            pretty_names = QueryPlanFormat::buildPrettyNamesPerPlan(*this, /*only_built_child_plans=*/ true);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(__PRETTY_FUNCTION__);
+            log_capture = nullptr;
+        }
+    }
 
     struct Frame
     {
@@ -1028,7 +1039,8 @@ bool QueryPlan::applyDistributedPlanFallbackToLocal(QueryPlanOptimizationSetting
         return false;
     }
 
-    if (!settings.distributed_plan_fallback_to_local_execution)
+    /// A plan built outside of a query (e.g. a TTL subquery at table load) is not the user's query, so it always runs locally.
+    if (!settings.distributed_plan_fallback_to_local_execution && CurrentThread::tryGetQueryContext())
         throw Exception(*reason, ErrorCodes::SUPPORT_IS_DISABLED);
 
     LOG_INFO(
@@ -1265,6 +1277,11 @@ void QueryPlan::convertToDistributed(const QueryPlanOptimizationSettings & optim
         /// In case of persisted exchange use ConcatProcessor to first execute the whole distributed plan and after that read the result from the file.
         if (final_result_exchange.kind == ExchangeDescription::Kind::Persisted)
             inputs.addTransform(std::make_shared<ConcatProcessor>(inputs.getSharedHeader(), inputs.numOutputPorts()));
+        else
+        {
+            /// The driving source outputs no rows, so a single output keeps the order of the result.
+            inputs.resize(1);
+        }
 
         /// Plan stub that will be used if distributed plan is enabled
         QueryPlan read_from_distributed;
@@ -1518,10 +1535,40 @@ QueryPlan QueryPlan::cloneSubtree(Node * subplan_root, const QueryPlan & source_
     return result;
 }
 
-void QueryPlan::cloneSubplanAndReplace(Node * node_to_replace, Node * subplan_root, Nodes & nodes)
+QueryPlan QueryPlan::cloneSubtreeForShipping(Node * subplan_root, const QueryPlan & source_plan)
+{
+    QueryPlan result;
+    result.nodes.emplace_back(Node{ .step = {}, .children = {} });
+    auto * subplan_copy_root = &result.nodes.back();
+
+    /// Serialization skips these steps, see `QueryPlan::serialize`.
+    const auto skip_delayed_steps = [](const Node & node)
+    {
+        return typeid_cast<const DelayedCreatingSetsStep *>(node.step.get())
+            || typeid_cast<const DelayedMaterializingCTEsStep *>(node.step.get());
+    };
+    cloneSubplanAndReplace(subplan_copy_root, subplan_root, result.nodes, skip_delayed_steps);
+    result.root = subplan_copy_root;
+    result.max_threads = source_plan.max_threads;
+    result.concurrency_control = source_plan.concurrency_control;
+    result.resources.append(source_plan.resources);
+    return result;
+}
+
+void QueryPlan::cloneSubplanAndReplace(
+    Node * node_to_replace, Node * subplan_root, Nodes & nodes, const std::function<bool(const Node &)> & skip_node_predicate)
 {
     if (!subplan_root)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot clone subplan in place because subplan root is null");
+
+    const auto skip_nodes = [&](Node * node)
+    {
+        while (skip_node_predicate && node->children.size() == 1 && skip_node_predicate(*node))
+            node = node->children.front();
+        return node;
+    };
+
+    subplan_root = skip_nodes(subplan_root);
 
     struct Frame
     {
@@ -1561,7 +1608,7 @@ void QueryPlan::cloneSubplanAndReplace(Node * node_to_replace, Node * subplan_ro
         else
         {
             size_t next_child = frame.children.size();
-            auto * child = frame.node->children[next_child];
+            auto * child = skip_nodes(frame.node->children[next_child]);
 
             nodes.emplace_back(Node{ .step = {} });
             nodes.back().children.reserve(child->children.size());

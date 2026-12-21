@@ -13,13 +13,14 @@
 --  7. throw_last: red if a condition that can throw moves, or shares a step with a condition moved next to it.
 --  8. cast: red if a condition moves whose column is cast from String, which can fail.
 --  9. null: red if a condition moves whose column throws on NULL.
+-- 10. intermediate: red if a step moves when a step passes a column it computed to a later step, or the result changes.
 -- Runtime filters that move:
--- 10. rf: red if a join runtime filter isn't measured, or doesn't move.
--- 11. rf_safe_cast: red if a runtime filter on a column cast from UInt32 to UInt64 doesn't move.
+-- 11. rf: red if a join runtime filter isn't measured, or doesn't move.
+-- 12. rf_safe_cast: red if a runtime filter on a column cast from UInt32 to UInt64 doesn't move.
 -- Runtime filters that stay:
--- 12. rf_cast: red if a runtime filter moves whose column is cast from String.
--- 13. rf_missing: red if a runtime filter moves whose column the file doesn't store.
--- 14. variant: red if a runtime filter moves whose column is a variant read as JSON.
+-- 13. rf_cast: red if a runtime filter moves whose column is cast from String.
+-- 14. rf_missing: red if a runtime filter moves whose column the file doesn't store.
+-- 15. variant: red if a runtime filter moves whose column is a variant read as JSON.
 
 -- One reader reads the files in order, so the later ones see what the earlier ones measured. `threads` reads on eight.
 SET max_threads = 1, max_parsing_threads = 1;
@@ -110,6 +111,13 @@ SELECT 'null';
 SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858_null/f*.parquet', Parquet, 'a UInt8, b UInt64') WHERE a < 90 AND b < 10
 SETTINGS input_format_null_as_default = 0, adaptive_prewhere_step_order = 1, log_comment = '05858_null';
 
+-- The first step computes `a + 1` and passes it to the last. `same_columns`, which shares no such column, moves on the same files.
+SELECT 'intermediate';
+SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858/f*.parquet') PREWHERE a + 1 < 91 AND b < 10 AND a + 1 >= 6
+SETTINGS adaptive_prewhere_step_order = 0;
+SELECT count(), sum(a), sum(b) FROM file(currentDatabase() || '_05858/f*.parquet') PREWHERE a + 1 < 91 AND b < 10 AND a + 1 >= 6
+SETTINGS adaptive_prewhere_step_order = 1, log_comment = '05858_intermediate';
+
 -- Two join runtime filters: the weak one on `a` is planned first, the selective one on `b` second.
 CREATE TABLE build_a (k UInt32) ENGINE = MergeTree ORDER BY k;
 INSERT INTO build_a SELECT number FROM numbers(500);
@@ -171,7 +179,7 @@ SELECT log_comment, ProfileEvents['ParquetPrewhereConditionsReordered'] > 0
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN
     ('05858_off', '05858_pair', '05858_written', '05858_written_kept', '05858_same_columns', '05858_nullable', '05858_threads',
-     '05858_throw_last', '05858_cast', '05858_null', '05858_rf', '05858_rf_safe_cast', '05858_rf_cast',
+     '05858_throw_last', '05858_cast', '05858_null', '05858_intermediate', '05858_rf', '05858_rf_safe_cast', '05858_rf_cast',
      '05858_rf_missing', '05858_variant')
 ORDER BY event_time_microseconds;
 

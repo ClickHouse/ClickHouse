@@ -45,7 +45,7 @@ struct Fixture
     /// `applyPrewhere` drops. PREWHERE claims `pw` only.
     Fixture()
     {
-        auto type = std::make_shared<DataTypeUInt64>();
+        auto type = DB::make_intrusive<DataTypeUInt64>();
         const std::vector<String> names = {"a", "b", "pw", "tail"};
 
         for (size_t i = 0; i < names.size(); ++i)
@@ -115,7 +115,7 @@ TEST(ParquetReaderPrewhere, KeepsUnresolvedOutputIndexScheduled)
 
     Reader::PrimitiveColumnInfo unresolved;
     unresolved.name = "unresolved";
-    unresolved.decoded_type = std::make_shared<DataTypeUInt64>();
+    unresolved.decoded_type = DB::make_intrusive<DataTypeUInt64>();
     unresolved.output_type = unresolved.decoded_type;
     ASSERT_EQ(unresolved.idx_in_output_block, UINT64_MAX);
     f.reader.primitive_columns.push_back(std::move(unresolved));
@@ -132,7 +132,7 @@ namespace
 PrewhereInfoPtr twoConditions()
 {
     tryRegisterFunctions();
-    const auto type = std::make_shared<DataTypeUInt64>();
+    const auto type = DB::make_intrusive<DataTypeUInt64>();
     ActionsDAG dag;
     auto compare = [&](const String & column, UInt64 value)
     {

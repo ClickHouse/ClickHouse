@@ -86,9 +86,9 @@ PrewhereStepOrder order(const std::vector<PrewhereStepMeasurement> & steps)
 struct Conditions
 {
     ActionsDAG dag;
-    const ActionsDAG::Node & a = dag.addInput("a", std::make_shared<DataTypeUInt8>());
-    const ActionsDAG::Node & b = dag.addInput("b", std::make_shared<DataTypeUInt64>());
-    const ActionsDAG::Node & c = dag.addInput("c", std::make_shared<DataTypeUInt64>());
+    const ActionsDAG::Node & a = dag.addInput("a", make_intrusive<DataTypeUInt8>());
+    const ActionsDAG::Node & b = dag.addInput("b", make_intrusive<DataTypeUInt64>());
+    const ActionsDAG::Node & c = dag.addInput("c", make_intrusive<DataTypeUInt64>());
 
     Conditions() { tryRegisterFunctions(); }
 
@@ -99,7 +99,7 @@ struct Conditions
 
     const ActionsDAG::Node * constant(UInt64 value)
     {
-        return &dag.addColumn(DataTypeUInt64().createColumnConst(1, value), std::make_shared<DataTypeUInt64>(), std::to_string(value));
+        return &dag.addColumn(DataTypeUInt64().createColumnConst(1, value), make_intrusive<DataTypeUInt64>(), std::to_string(value));
     }
 
     /// `name(column, value)`.
@@ -111,7 +111,7 @@ struct Conditions
     /// `__applyFilter(filter_id, column)`.
     const ActionsDAG::Node * lookup(const String & filter_id, const ActionsDAG::Node & column)
     {
-        const auto id_type = std::make_shared<DataTypeString>();
+        const auto id_type = make_intrusive<DataTypeString>();
         return function("__applyFilter", {&dag.addColumn(id_type->createColumnConst(1, filter_id), id_type, filter_id), &column});
     }
 
@@ -278,7 +278,7 @@ TEST(AdaptivePrewhereStepOrder, ConditionThatMayThrowStaysInPlace)
 TEST(AdaptivePrewhereStepOrder, LookupOnAColumnOrItsSafeCastMoves)
 {
     Conditions conditions;
-    const auto & cast_a = conditions.dag.addCast(conditions.a, std::make_shared<DataTypeUInt64>(), {}, getContext().context);
+    const auto & cast_a = conditions.dag.addCast(conditions.a, make_intrusive<DataTypeUInt64>(), {}, getContext().context);
     const ActionsDAG::NodeRawConstPtrs all{
         conditions.lookup("rf_div", *conditions.function("intDiv", {conditions.constant(100), &conditions.a})),
         conditions.compare("less", conditions.b, 10), conditions.compare("less", conditions.c, 10),
@@ -308,7 +308,7 @@ TEST(AdaptivePrewhereStepOrder, LookupOfAnAntiJoinMoves)
 TEST(AdaptivePrewhereStepOrder, LookupOnATupleOfColumnsMoves)
 {
     Conditions conditions;
-    const auto & narrow_b = conditions.dag.addCast(conditions.b, std::make_shared<DataTypeUInt8>(), {}, getContext().context);
+    const auto & narrow_b = conditions.dag.addCast(conditions.b, make_intrusive<DataTypeUInt8>(), {}, getContext().context);
     auto movable = [&](const ActionsDAG::Node & second)
     {
         const auto * key = conditions.function("tuple", {&conditions.a, &second});

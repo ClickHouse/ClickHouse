@@ -22,6 +22,9 @@ cast
 1799	80719	8008
 null
 1799	80719	8008
+intermediate
+1692	80507	7565
+1692	80507	7565
 rf
 1010	244197	455800
 rf_safe_cast
@@ -43,6 +46,7 @@ reordered files
 05858_throw_last	1
 05858_cast	0
 05858_null	0
+05858_intermediate	0
 05858_rf	1
 05858_rf_safe_cast	1
 05858_rf_cast	0
