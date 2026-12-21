@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-object-storage, no-replicated-database
+# Pending patch rewrites require local storage and an ordinary, non-replicated `MergeTree`.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
