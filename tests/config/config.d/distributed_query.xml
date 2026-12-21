@@ -16,6 +16,9 @@
                 <alias>M</alias>
                 <cluster>test_cluster_one_shard_three_replicas_localhost</cluster>
             </m_cluster>
+            <plain_cluster>
+                <cluster>test_cluster_one_shard_three_replicas_localhost</cluster>
+            </plain_cluster>
         </clusters>
     </stateless_worker_client>
 
