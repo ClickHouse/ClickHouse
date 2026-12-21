@@ -2198,3 +2198,57 @@ def test_storage_read_api_errors():
     )
     assert "partition elimination" in error and "the row restriction sent: (`s` != 'x')" in error
     storage_mock.reset()
+
+
+def test_storage_read_api_count_without_columns():
+    # A query that needs no column reads one that the Storage Read API can read, not a RANGE or INTERVAL.
+    for bigquery_type in ("RANGE", "INTERVAL"):
+        mock_reset()
+        storage_mock.reset()
+        mock_ctl(f"/__retype_schema__?table=test_paging&column=i&type={bigquery_type}")
+        table = bq_storage("test_paging")
+        for query, expected in (
+            (f"SELECT count() FROM {table}", "10\n"),
+            (f"SELECT 1 FROM {table}", "1\n" * 10),
+        ):
+            assert node.query(query) == expected
+            assert node.query(query, settings=STORAGE_READ) == expected
+        # The setting of a subquery only.
+        assert (
+            node.query(
+                f"SELECT * FROM (SELECT count() FROM {table} SETTINGS bigquery_use_storage_read_api = 1)"
+            )
+            == "10\n"
+        )
+        assert [r["selected_fields"] for r in storage_mock.create_requests] == [
+            ["s"]
+        ] * 3
+        # Reading the column itself is still refused.
+        error = node.query_and_get_error(
+            f"SELECT i FROM {table}", settings=STORAGE_READ
+        )
+        assert "NOT_IMPLEMENTED" in error and bigquery_type in error
+
+    # Persistent tables: the engine table takes its schema snapshot when the column is chosen, and does not choose a
+    # RECORD with a RANGE inside; a table created from the table function reads through a proxy.
+    mock_reset()
+    storage_mock.reset()
+    mock_ctl("/__retype_schema__?table=test_paging&column=i&type=RANGE")
+    mock_ctl("/__retype_schema__?table=test_drift&column=rec.name&type=RANGE")
+    tables = ["bq_count_function", "bq_count_engine"]
+    for name in tables:
+        node.query(f"DROP TABLE IF EXISTS {name}")
+    node.query(
+        "CREATE TABLE bq_count_engine (rec Tuple(name Nullable(String)), s Nullable(String)) "
+        f"ENGINE = BigQuery('{PROJECT}', '{DATASET}', 'test_drift', base_url = '{BASE_URL}', "
+        f"access_token = '{ACCESS_TOKEN}', storage_api_url = '{storage_api_url}')"
+    )
+    node.query(f"CREATE TABLE bq_count_function AS {bq_storage('test_paging')}")
+    for name, expected in (("bq_count_engine", "1\n"), ("bq_count_function", "10\n")):
+        assert (
+            node.query(f"SELECT count() FROM {name}", settings=STORAGE_READ) == expected
+        ), name
+    assert [r["selected_fields"] for r in storage_mock.create_requests] == [["s"]] * 2
+    for name in tables:
+        node.query(f"DROP TABLE {name}")
+    mock_reset()
