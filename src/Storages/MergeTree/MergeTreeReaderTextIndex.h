@@ -149,8 +149,11 @@ private:
     UncompressedCache * main_uncompressed_cache = nullptr;
     ColumnsCache * main_columns_cache = nullptr;
     MarkCache * main_mark_cache = nullptr;
-    /// Physical columns that fallback_reader reads (union across all fallback expressions).
+    /// Physical columns that fallback_reader reads (union across all fallback expressions plus
+    /// any physical owner columns injected for altered `Map` dynamic key subcolumns).
     NamesAndTypesList fallback_columns_list;
+    /// Subset of `fallback_columns_list` directly referenced by `fallback_expressions`.
+    NameSet fallback_required_columns;
     /// Per-virtual-column compiled expression of the original search predicate.
     /// Executed on the physical columns when use_fallback[i] is true.
     absl::flat_hash_map<String, ExpressionActionsPtr> fallback_expressions;

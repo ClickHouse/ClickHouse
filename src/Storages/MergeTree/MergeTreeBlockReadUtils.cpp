@@ -48,28 +48,6 @@ namespace FailPoints
 namespace
 {
 
-/// Returns the narrowest parent column name to inject or read for an altered `Map` key subcolumn:
-/// when the `Map` is nested inside a container (e.g. `t.m.key_a` in `Tuple(m Map(...), bad String)`)
-/// and the enclosing `Map` (`t.m`) also exists in `type_in_part`, returns `t.m` so unrelated sibling
-/// elements (`t.bad`) are never read or converted; otherwise returns `column_in_storage.getNameInStorage()`.
-String getColumnToInjectForAlteredMapKey(
-    const NameAndTypePair & column_in_storage,
-    const IDataType & type_in_part,
-    const SerializationPtr & serialization_in_part = nullptr)
-{
-    if (auto split = trySplitMapKeyValueSubcolumn(*column_in_storage.getTypeInStorage(), column_in_storage.getSubcolumnName());
-        split && !split->owner_subcolumn_name.empty())
-    {
-        auto owner_in_part = serialization_in_part
-            ? type_in_part.tryGetSubcolumnType(split->owner_subcolumn_name, serialization_in_part)
-            : type_in_part.tryGetSubcolumnType(split->owner_subcolumn_name);
-        if (owner_in_part)
-            return Nested::concatenateName(column_in_storage.getNameInStorage(), split->owner_subcolumn_name);
-    }
-
-    return column_in_storage.getNameInStorage();
-}
-
 /// Whether the virtual column of a text index can be read from the index in the part (direct read).
 bool canReadTextIndexVirtualColumnInPart(
     const StorageSnapshotPtr & storage_snapshot,
@@ -181,6 +159,11 @@ bool injectRequiredColumnsRecursively(
                 if (injected_only_map_key_owners)
                     injected_only_map_key_owners->emplace(owner_name);
                 add_column(owner_name);
+                /// When invoked for a default-expression input (e.g. `ADD COLUMN x String DEFAULT m.key_a`),
+                /// `column_name` itself is not yet in `columns`; add it too so the reader chain extracts it
+                /// from `owner_name` before evaluating the default expression.
+                if (from_default_expression)
+                    add_column(column_name);
             }
             else
             {
@@ -224,6 +207,8 @@ bool injectRequiredColumnsRecursively(
                     non_map_key_required_columns->emplace(owner_name);
                 }
                 add_column(owner_name);
+                if (from_default_expression && is_altered_map_key_marker)
+                    add_column(column_name);
             }
             else
             {
@@ -300,6 +285,24 @@ bool isSubcolumnMissingFromMarkerType(
         return true;
     return requested_type_in_storage
         && isAlteredMapKeyValueSubcolumn(*marker_type, *requested_type_in_storage, subcolumn_name);
+}
+
+String getColumnToInjectForAlteredMapKey(
+    const NameAndTypePair & column_in_storage,
+    const IDataType & type_in_part,
+    const SerializationPtr & serialization_in_part)
+{
+    if (auto split = trySplitMapKeyValueSubcolumn(*column_in_storage.getTypeInStorage(), column_in_storage.getSubcolumnName());
+        split && !split->owner_subcolumn_name.empty())
+    {
+        auto owner_in_part = serialization_in_part
+            ? type_in_part.tryGetSubcolumnType(split->owner_subcolumn_name, serialization_in_part)
+            : type_in_part.tryGetSubcolumnType(split->owner_subcolumn_name);
+        if (owner_in_part)
+            return Nested::concatenateName(column_in_storage.getNameInStorage(), split->owner_subcolumn_name);
+    }
+
+    return column_in_storage.getNameInStorage();
 }
 
 /** If some of the requested columns are not in the part,
@@ -609,15 +612,17 @@ void addPatchPartsColumns(
                 continue;
 
             /// If the patch part holds an older physical type for an altered `Map` key subcolumn,
-            /// also read the narrowest enclosing `Map` owner column from the patch so
-            /// `MergeTreePatchReader::readPatchRanges` can extract `column_name` directly from the
-            /// physical owner without converting unrequested map entries or sibling tuple members.
+            /// read only the narrowest enclosing `Map` owner column from the patch so
+            /// `MergeTreeReadersChain` reconciles patch versions on the raw physical type and
+            /// extracts the target key subcolumn only for surviving winning rows without converting
+            /// obsolete patches, filtered-out rows, unrequested map entries, or sibling tuple members.
             const auto patch_col = patch_part_columns.tryGetPhysical(column_name_in_patch);
             if (column_in_storage.isSubcolumn() && patch_col
                 && isAlteredMapKeyValueSubcolumn(
                     *patch_col->type, *column_in_storage.getTypeInStorage(), column_in_storage.getSubcolumnName()))
             {
                 patch_columns_to_read_set.insert(getColumnToInjectForAlteredMapKey(column_in_storage, *patch_col->type));
+                continue;
             }
 
             /// Add requested column name, not the column name in patch, for correct query analysis and applying patches.

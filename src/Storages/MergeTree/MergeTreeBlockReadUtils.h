@@ -41,6 +41,15 @@ bool isSubcolumnMissingFromMarkerType(
     const String & subcolumn_name,
     const DataTypePtr & requested_type_in_storage = nullptr);
 
+/// Returns the narrowest parent column name to inject or read for an altered `Map` key subcolumn:
+/// when the `Map` is nested inside a container (e.g. `t.m.key_a` in `Tuple(m Map(...), bad String)`)
+/// and the enclosing `Map` (`t.m`) also exists in `type_in_part`, returns `t.m` so unrelated sibling
+/// elements (`t.bad`) are never read or converted; otherwise returns `column_in_storage.getNameInStorage`.
+String getColumnToInjectForAlteredMapKey(
+    const NameAndTypePair & column_in_storage,
+    const IDataType & type_in_part,
+    const SerializationPtr & serialization_in_part = nullptr);
+
 PrewhereExprStepPtr createLightweightDeleteStep(bool remove_filter_column);
 
 void addPatchPartsColumns(

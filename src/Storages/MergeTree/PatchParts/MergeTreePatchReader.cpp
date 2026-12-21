@@ -10,10 +10,7 @@
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeMapHelpers.h>
-#include <DataTypes/NestedUtils.h>
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/getColumnFromBlock.h>
 #include <base/range.h>
 #include <Common/Stopwatch.h>
 #include <Common/SipHash.h>
@@ -88,53 +85,6 @@ MergeTreePatchReader::ReadResult MergeTreePatchReader::readPatchRanges(MarkRange
 
     for (auto & column : read_result.columns)
         column = removeSpecialRepresentations(column);
-
-    /// Extract deferred altered `Map` dynamic key subcolumns directly from their physical
-    /// on-disk owner column in the patch part before any `performRequiredConversions`, so
-    /// absent-key defaults and key matching follow the target schema without converting
-    /// unrequested map entries or unread sibling tuple members.
-    {
-        const auto & original_columns = reader->getOriginalColumns();
-        const auto & physical_columns = reader->getColumnsToRead();
-
-        std::unordered_map<String, size_t> owner_pos_by_name;
-        {
-            auto orig_it = original_columns.begin();
-            for (size_t pos = 0; pos < read_result.columns.size() && orig_it != original_columns.end(); ++pos, ++orig_it)
-                if (read_result.columns[pos])
-                    owner_pos_by_name.emplace(orig_it->name, pos);
-        }
-
-        auto orig_it = original_columns.begin();
-        for (size_t idx = 0; idx < read_result.columns.size() && orig_it != original_columns.end(); ++idx, ++orig_it)
-        {
-            if (read_result.columns[idx] || !orig_it->isSubcolumn() || !reader->isAlteredMapKeySubcolumn(idx))
-                continue;
-
-            if (read_result.num_rows == 0)
-            {
-                read_result.columns[idx] = orig_it->type->createColumn();
-                continue;
-            }
-
-            auto split = trySplitMapKeyValueSubcolumn(*orig_it->getTypeInStorage(), orig_it->getSubcolumnName());
-            if (!split)
-                continue;
-
-            String owner_name = split->owner_subcolumn_name.empty()
-                ? orig_it->getNameInStorage()
-                : Nested::concatenateName(orig_it->getNameInStorage(), split->owner_subcolumn_name);
-            auto it = owner_pos_by_name.find(owner_name);
-            if (it == owner_pos_by_name.end() || it->second >= physical_columns.size())
-                continue;
-
-            if (auto extracted = tryExtractAlteredMapKeySubcolumn(
-                    read_result.columns[it->second], physical_columns[it->second].type, split->owner_type, split->key_subcolumn_name))
-            {
-                read_result.columns[idx] = std::move(extracted);
-            }
-        }
-    }
 
     if (patch_part.perform_alter_conversions)
         range_reader.getReader()->performRequiredConversions(read_result.columns);

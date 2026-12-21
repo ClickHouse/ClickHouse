@@ -204,3 +204,29 @@
 2	1	\N
 1	10	\N
 2	1	\N
+=== 18. Default-expression dependencies referencing altered Map key subcolumns ===
+1	10	v:10
+2		v:
+1	{'a':'10'}	10	v:10
+2	{}		v:
+1	10
+2	0
+1		0
+=== 19. Obsolete / PREWHERE-filtered pre-ALTER patches, metadata-only ALTER + LWU, and 3-schema chain ===
+1	10	0
+2	2	0
+2	2
+1	10	0
+2	1	0
+3	300	0
+2	1
+1	10	\N
+2	2	\N
+1	10	\N
+2	2	\N
+1	10	0
+2	2	0
+=== 20. Text-index fallback reader over altered Map key subcolumns ===
+1
+1
+1

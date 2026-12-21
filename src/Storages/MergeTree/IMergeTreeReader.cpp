@@ -443,6 +443,21 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
             if (res_columns[pos])
                 continue;
 
+            /// If a deferred subcolumn's parent (or enclosing `Map` owner) is already available in
+            /// `additional_columns`, extract it before default evaluation so default expressions
+            /// referencing that subcolumn (e.g. `ADD COLUMN x String DEFAULT m.key_a`) find it.
+            if (it->isSubcolumn() && !additional_columns.has(it->name))
+            {
+                if (auto extracted = tryGetSubcolumnFromBlock(additional_columns, it->getTypeInStorage(), *it))
+                {
+                    additional_columns.insert({extracted, it->type, it->name});
+                    res_columns[pos] = extracted;
+                    if (full_requested_columns_set.emplace(it->name).second)
+                        full_requested_columns.emplace_back(it->name, it->type);
+                    continue;
+                }
+            }
+
             if (it->isSubcolumn())
             {
                 if (auto owner_name = tryGetMapOwnerColumnName(it->getNameInStorage(), *it->getTypeInStorage(), it->getSubcolumnName());

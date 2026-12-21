@@ -106,6 +106,19 @@ private:
         const std::set<ColumnForPatch::Order> & suitable_orders,
         const Block & additional_columns) const;
 
+    /// Applies owner-only patches (from older-schema patch parts that hold an altered `Map`
+    /// owner column instead of its `key_<k>` subcolumn) to surviving rows of `result_columns`:
+    /// reconciles patch versions on raw owner types without casting, then extracts and casts
+    /// only the requested key's values for winning rows.
+    void applyAlteredMapKeyOwnerPatches(
+        const Block & result_header,
+        Columns & result_columns,
+        Block & versions_block,
+        std::optional<UInt64> min_version,
+        std::optional<UInt64> max_version,
+        const Block & additional_columns,
+        const std::function<bool(size_t col_idx, size_t patch_idx, const String & owner_name, const PatchPartInfoForReader & patch)> & should_apply) const;
+
     RangeReaders range_readers;
     /// The readers of `range_readers` that read columns, not only a filter: see `MergeTreeRangeReader::startReadingChain`.
     std::vector<IMergeTreeReader *> columns_cache_readers;

@@ -981,3 +981,238 @@ ALTER TABLE t_added_nullable_patch MODIFY COLUMN m Map(String, Nullable(Int32)) 
 SELECT id, m.key_a, m.key_absent FROM t_added_nullable_patch ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
 SELECT id, m['a'], m['absent'] FROM t_added_nullable_patch ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
 DROP TABLE t_added_nullable_patch;
+
+SELECT '=== 18. Default-expression dependencies referencing altered Map key subcolumns ===';
+
+DROP TABLE IF EXISTS t_map_default_dep;
+CREATE TABLE t_map_default_dep (id UInt64, m Map(String, Int32))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0;
+
+SYSTEM STOP MERGES t_map_default_dep;
+INSERT INTO t_map_default_dep VALUES (1, {'a': 10}), (2, {});
+ALTER TABLE t_map_default_dep MODIFY COLUMN m Map(String, String) SETTINGS alter_sync = 0;
+ALTER TABLE t_map_default_dep ADD COLUMN x String DEFAULT m.key_a, ADD COLUMN y String DEFAULT concat('v:', x);
+
+SELECT id, x, y FROM t_map_default_dep ORDER BY id;
+SELECT id, m, x, y FROM t_map_default_dep ORDER BY id;
+DROP TABLE t_map_default_dep;
+
+DROP TABLE IF EXISTS t_map_default_unconv;
+CREATE TABLE t_map_default_unconv (id UInt64, m Map(String, String))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0;
+
+SYSTEM STOP MERGES t_map_default_unconv;
+INSERT INTO t_map_default_unconv VALUES (1, {'a': '10', 'b': 'bad'}), (2, {'b': 'bad'});
+ALTER TABLE t_map_default_unconv MODIFY COLUMN m Map(String, UInt64) SETTINGS alter_sync = 0;
+ALTER TABLE t_map_default_unconv ADD COLUMN x UInt64 DEFAULT m.key_a;
+
+SELECT id, x FROM t_map_default_unconv ORDER BY id;
+DROP TABLE t_map_default_unconv;
+
+DROP TABLE IF EXISTS t_map_default_marker;
+CREATE TABLE t_map_default_marker (id UInt64, m Map(String, Int32))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    skip_empty_columns_on_insert = 1,
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0;
+
+SYSTEM STOP MERGES t_map_default_marker;
+INSERT INTO t_map_default_marker VALUES (1, {});
+ALTER TABLE t_map_default_marker MODIFY COLUMN m Map(String, String) SETTINGS alter_sync = 0;
+ALTER TABLE t_map_default_marker ADD COLUMN x String DEFAULT m.key_a;
+
+SELECT id, x, length(x) FROM t_map_default_marker ORDER BY id;
+DROP TABLE t_map_default_marker;
+
+SELECT '=== 19. Obsolete / PREWHERE-filtered pre-ALTER patches, metadata-only ALTER + LWU, and 3-schema chain ===';
+
+DROP TABLE IF EXISTS t_patch_order_base;
+CREATE TABLE t_patch_order_base (id UInt64, m Map(String, String))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0,
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1;
+
+SYSTEM STOP MERGES t_patch_order_base;
+INSERT INTO t_patch_order_base VALUES (1, {'a': '1'}), (2, {'a': '2'});
+UPDATE t_patch_order_base SET m = map('a', 'bad', 'b', 'bad2') WHERE id = 1;
+UPDATE t_patch_order_base SET m = map('a', '10', 'b', 'bad3') WHERE id = 1;
+ALTER TABLE t_patch_order_base MODIFY COLUMN m Map(String, UInt64) SETTINGS alter_sync = 0;
+
+SELECT id, m.key_a, m.key_absent FROM t_patch_order_base ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+DROP TABLE t_patch_order_base;
+
+DROP TABLE IF EXISTS t_patch_prewhere_base;
+CREATE TABLE t_patch_prewhere_base (id UInt64, m Map(String, String))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0,
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1;
+
+SYSTEM STOP MERGES t_patch_prewhere_base;
+INSERT INTO t_patch_prewhere_base VALUES (1, {'a': '1'}), (2, {'a': '2'});
+UPDATE t_patch_prewhere_base SET m = map('a', 'bad') WHERE id = 1;
+ALTER TABLE t_patch_prewhere_base MODIFY COLUMN m Map(String, UInt64) SETTINGS alter_sync = 0;
+
+SELECT id, m.key_a FROM t_patch_prewhere_base PREWHERE id = 2 ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+DROP TABLE t_patch_prewhere_base;
+
+DROP TABLE IF EXISTS t_patch_order_added;
+CREATE TABLE t_patch_order_added (id UInt64)
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0,
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1;
+
+SYSTEM STOP MERGES t_patch_order_added;
+INSERT INTO t_patch_order_added VALUES (1), (2), (3);
+ALTER TABLE t_patch_order_added ADD COLUMN m Map(String, String) DEFAULT map('a', '1');
+UPDATE t_patch_order_added SET m = map('a', 'bad', 'b', 'bad2') WHERE id = 1;
+UPDATE t_patch_order_added SET m = map('a', '10', 'b', 'bad3') WHERE id = 1;
+UPDATE t_patch_order_added SET m = map('a', 'bad') WHERE id = 3;
+ALTER TABLE t_patch_order_added MODIFY COLUMN m Map(String, UInt64) SETTINGS alter_sync = 0;
+UPDATE t_patch_order_added SET m = map('a', 300) WHERE id = 3;
+
+SELECT id, m.key_a, m.key_absent FROM t_patch_order_added ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id, m.key_a FROM t_patch_order_added PREWHERE id = 2 ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+DROP TABLE t_patch_order_added;
+
+DROP TABLE IF EXISTS t_patch_meta_nullable;
+CREATE TABLE t_patch_meta_nullable (id UInt64, m Map(String, Int32))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0,
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1;
+
+SYSTEM STOP MERGES t_patch_meta_nullable;
+INSERT INTO t_patch_meta_nullable VALUES (1, {'a': 1}), (2, {'a': 2});
+UPDATE t_patch_meta_nullable SET m = map('a', 10) WHERE id = 1;
+ALTER TABLE t_patch_meta_nullable MODIFY COLUMN m Map(String, Nullable(Int32)) SETTINGS alter_sync = 0;
+
+SELECT id, m.key_a, m.key_absent FROM t_patch_meta_nullable ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id, m['a'], m['absent'] FROM t_patch_meta_nullable ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+DROP TABLE t_patch_meta_nullable;
+
+DROP TABLE IF EXISTS t_patch_obsolete_key_type;
+CREATE TABLE t_patch_obsolete_key_type (id UInt64, m Map(String, Int32))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0,
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1;
+
+SYSTEM STOP MERGES t_patch_obsolete_key_type;
+INSERT INTO t_patch_obsolete_key_type VALUES (1, {'1': 1}), (2, {'1': 2});
+UPDATE t_patch_obsolete_key_type SET m = map('not_a_number', 99) WHERE id = 1;
+UPDATE t_patch_obsolete_key_type SET m = map('1', 10) WHERE id = 1;
+ALTER TABLE t_patch_obsolete_key_type MODIFY COLUMN m Map(UInt64, Int32) SETTINGS alter_sync = 0;
+
+SELECT id, m.key_1, m.key_99 FROM t_patch_obsolete_key_type ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+DROP TABLE t_patch_obsolete_key_type;
+
+SELECT '=== 20. Text-index fallback reader over altered Map key subcolumns ===';
+
+DROP TABLE IF EXISTS t_map_text_fallback;
+CREATE TABLE t_map_text_fallback (
+    id UInt64,
+    m Map(String, String),
+    INDEX idx m.key_a TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1)
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0,
+    allow_experimental_text_index_phrase_search = 1,
+    text_index_posting_list_codec = 'none';
+
+SYSTEM STOP MERGES t_map_text_fallback;
+INSERT INTO t_map_text_fallback VALUES (1, {'a': 'hello world'}), (2, {'a': 'goodbye world'}), (3, {});
+ALTER TABLE t_map_text_fallback MODIFY COLUMN m Map(LowCardinality(String), String) SETTINGS alter_sync = 0;
+KILL MUTATION WHERE database = currentDatabase() AND table = 't_map_text_fallback' SYNC FORMAT Null;
+
+SELECT count() FROM t_map_text_fallback
+WHERE hasPhrase(m.key_a, 'hello world')
+SETTINGS use_skip_indexes_on_data_read = 1,
+    query_plan_direct_read_from_text_index = 1,
+    query_plan_optimize_count_from_text_index = 0;
+
+SELECT count() FROM t_map_text_fallback
+WHERE m.key_a LIKE '%hello%'
+SETTINGS use_skip_indexes_on_data_read = 1,
+    query_plan_direct_read_from_text_index = 1,
+    query_plan_optimize_count_from_text_index = 0,
+    text_index_like_min_pattern_length = 1;
+
+DROP TABLE t_map_text_fallback;
+
+DROP TABLE IF EXISTS t_tuple_text_fallback;
+CREATE TABLE t_tuple_text_fallback (
+    id UInt64,
+    t Tuple(m Map(String, String), bad String),
+    INDEX idx t.m.key_a TYPE text(tokenizer = splitByNonAlpha, support_phrase_search = 1)
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0,
+    allow_experimental_text_index_phrase_search = 1,
+    text_index_posting_list_codec = 'none';
+
+SYSTEM STOP MERGES t_tuple_text_fallback;
+INSERT INTO t_tuple_text_fallback VALUES (1, ({'a': 'hello world'}, 'bad'));
+ALTER TABLE t_tuple_text_fallback MODIFY COLUMN t Tuple(m Map(LowCardinality(String), String), bad UInt64) SETTINGS alter_sync = 0;
+KILL MUTATION WHERE database = currentDatabase() AND table = 't_tuple_text_fallback' SYNC FORMAT Null;
+
+SELECT count() FROM t_tuple_text_fallback
+WHERE hasPhrase(t.m.key_a, 'hello world')
+SETTINGS use_skip_indexes_on_data_read = 1,
+    query_plan_direct_read_from_text_index = 1,
+    query_plan_optimize_count_from_text_index = 0;
+
+DROP TABLE t_tuple_text_fallback;
