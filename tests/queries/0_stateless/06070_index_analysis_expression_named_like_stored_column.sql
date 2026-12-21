@@ -107,6 +107,21 @@ INSERT INTO t_named_constant_lambda_text VALUES (['Hello World']);
 SELECT 'constant lambda, text', count() FROM t_named_constant_lambda_text WHERE hasAnyTokens(arrayMap(x -> x, `arr()`), ['Hello']);
 DROP TABLE t_named_constant_lambda_text;
 
+-- a lambda that captures a column: its body names the column by another name in the filter
+DROP TABLE IF EXISTS t_named_capture;
+CREATE TABLE t_named_capture (`arr()` Array(UInt64), n UInt64) ENGINE = MergeTree ORDER BY arraySum(arrayMap(x -> x + n, `arr()`)) SETTINGS index_granularity = 1;
+INSERT INTO t_named_capture VALUES ([1], 1), ([2], 1);
+SELECT 'captured column, primary key', count() FROM t_named_capture WHERE arraySum(arrayMap(x -> x + n, `arr()`)) = 2 SETTINGS force_primary_key = 1;
+DROP TABLE t_named_capture;
+
+-- the key computes the expression in the lambda and the filter reads the column
+DROP TABLE IF EXISTS t_named_lambda_key_computes;
+CREATE TABLE t_named_lambda_key_computes (arr Array(UInt64), `plus(x, 1)` UInt64)
+ENGINE = MergeTree PARTITION BY arraySum(arrayMap(x -> (x + 1) + `plus(x, 1)`, arr)) ORDER BY tuple();
+INSERT INTO t_named_lambda_key_computes VALUES ([1], 99);
+SELECT 'lambda, the key computes the expression', count() FROM t_named_lambda_key_computes WHERE arraySum(arrayMap(x -> `plus(x, 1)` + `plus(x, 1)`, arr)) = 198;
+DROP TABLE t_named_lambda_key_computes;
+
 -- a name that the condition of a token or text index makes from a node of the filter
 DROP TABLE IF EXISTS t_named_map_keys;
 CREATE TABLE t_named_map_keys

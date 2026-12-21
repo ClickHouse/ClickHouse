@@ -7,7 +7,6 @@
 #include <DataTypes/DataTypeArray.h>
 
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnFunction.h>
 #include <Columns/ColumnSet.h>
 
 #include <Functions/indexHint.h>
@@ -34,7 +33,8 @@ namespace ErrorCodes
 namespace
 {
 
-void appendColumnNameWithoutAlias(const ActionsDAG::Node & node, WriteBuffer & out, const ContextPtr & context, bool legacy = false);
+void appendColumnNameWithoutAlias(
+    const ActionsDAG::Node & node, WriteBuffer & out, const ContextPtr & context, bool legacy = false, bool mark_columns = false);
 
 /// Produces the lambda's column name in the AST format `lambda(tuple(args), body)`.
 /// Used both for live FUNCTION nodes wrapping `ExecutableFunctionCapture`/`FunctionCapture` and for
@@ -45,7 +45,8 @@ void appendLambdaColumnName(
     ActionsDAG capture_dag,
     WriteBuffer & out,
     const ContextPtr & context,
-    bool legacy)
+    bool legacy,
+    bool mark_columns)
 {
     writeString("lambda(tuple(", out);
     bool first = true;
@@ -62,7 +63,7 @@ void appendLambdaColumnName(
     /// The lambda body is a value expression whose reconstructed name must match the original
     /// expression exactly, so truthiness-only rewrites must not apply.
     ActionsDAGWithInversionPushDown inverted_capture_dag(capture_dag.getOutputs().at(0), context, /* boolean_context */ false);
-    appendColumnNameWithoutAlias(*inverted_capture_dag.predicate, out, context, legacy);
+    appendColumnNameWithoutAlias(*inverted_capture_dag.predicate, out, context, legacy, mark_columns);
     writeChar(')', out);
 }
 
@@ -72,7 +73,8 @@ bool tryAppendConstantFunctionColumnName(
     const ActionsDAG::Node & node,
     WriteBuffer & out,
     const ContextPtr & context,
-    bool legacy)
+    bool legacy,
+    bool mark_columns)
 {
     const auto * column_const = node.column.get();
     if (!column_const)
@@ -114,34 +116,37 @@ bool tryAppendConstantFunctionColumnName(
         capture_dag = ActionsDAG::merge(std::move(captured_columns_dag), std::move(capture_dag));
     }
 
-    appendLambdaColumnName(capture, std::move(capture_dag), out, context, legacy);
+    appendLambdaColumnName(capture, std::move(capture_dag), out, context, legacy, mark_columns);
     return true;
 }
 
-void appendColumnNameWithoutAlias(const ActionsDAG::Node & node, WriteBuffer & out, const ContextPtr & context, bool legacy)
+void appendColumnNameWithoutAlias(const ActionsDAG::Node & node, WriteBuffer & out, const ContextPtr & context, bool legacy, bool mark_columns)
 {
     switch (node.type)
     {
         case ActionsDAG::ActionType::INPUT:
-            writeString(node.result_name, out);
+            if (mark_columns)
+                writeBackQuotedString(node.result_name, out);
+            else
+                writeString(node.result_name, out);
             break;
         case ActionsDAG::ActionType::COLUMN:
         {
             /// A constant-folded lambda is a `ColumnConst` of a `ColumnFunction`. Recover the
             /// `lambda(tuple(args), body)` AST form so the name aligns with what the index sample
             /// block produced for the same expression (the index goes through the old analyzer).
-            if (tryAppendConstantFunctionColumnName(node, out, context, legacy))
+            if (tryAppendConstantFunctionColumnName(node, out, context, legacy, mark_columns))
                 break;
 
             writeString(node.result_name, out);
             break;
         }
         case ActionsDAG::ActionType::ALIAS:
-            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy);
+            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy, mark_columns);
             break;
         case ActionsDAG::ActionType::ARRAY_JOIN:
             writeCString("arrayJoin(", out);
-            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy);
+            appendColumnNameWithoutAlias(*node.children.front(), out, context, legacy, mark_columns);
             writeChar(')', out);
             break;
         case ActionsDAG::ActionType::FUNCTION:
@@ -160,7 +165,7 @@ void appendColumnNameWithoutAlias(const ActionsDAG::Node & node, WriteBuffer & o
                     capture_dag = ActionsDAG::merge(std::move(captured_columns_dag), std::move(capture_dag));
                 }
 
-                appendLambdaColumnName(*capture, std::move(capture_dag), out, context, legacy);
+                appendLambdaColumnName(*capture, std::move(capture_dag), out, context, legacy, mark_columns);
                 break;
             }
             else
@@ -181,7 +186,7 @@ void appendColumnNameWithoutAlias(const ActionsDAG::Node & node, WriteBuffer & o
                     writeCString(", ", out);
                 first = false;
 
-                appendColumnNameWithoutAlias(*arg, out, context, legacy);
+                appendColumnNameWithoutAlias(*arg, out, context, legacy, mark_columns);
             }
             writeChar(')', out);
             break;
@@ -192,17 +197,18 @@ void appendColumnNameWithoutAlias(const ActionsDAG::Node & node, WriteBuffer & o
     }
 }
 
-String getColumnNameWithoutAlias(const ActionsDAG::Node & node, const ContextPtr & context, bool legacy = false)
+/// with `mark_columns` the name tells a column `f(x)` from the expression f(x)
+String getColumnNameWithoutAlias(const ActionsDAG::Node & node, const ContextPtr & context, bool legacy = false, bool mark_columns = false)
 {
     WriteBufferFromOwnString out;
-    appendColumnNameWithoutAlias(node, out, context, legacy);
+    appendColumnNameWithoutAlias(node, out, context, legacy, mark_columns);
 
     return std::move(out.str());
 }
 
 }
 
-/// all nodes of the expression; the arguments of `indexHint` and the body of a lambda are in the function, not in the DAG
+/// all nodes of the expression; the arguments of `indexHint` are in the function, not in the DAG
 static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> getNodes(const ActionsDAG::Node & expression)
 {
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> nodes;
@@ -218,14 +224,6 @@ static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> getNodes(const A
         if (const auto * adaptor = typeid_cast<const FunctionToFunctionBaseAdaptor *>(node->function_base.get()))
             if (const auto * index_hint = typeid_cast<const FunctionIndexHint *>(adaptor->getFunction().get()))
                 stack.append_range(index_hint->getActions().getOutputs());
-        if (const auto * lambda = typeid_cast<const ExecutableFunctionCapture *>(node->function.get()))
-            stack.append_range(lambda->getActions()->getActionsDAG().getOutputs());
-
-        /// a lambda that captures no columns is folded to a constant
-        const auto * column_const = typeid_cast<const ColumnConst *>(node->column.get());
-        if (const auto * column = typeid_cast<const ColumnFunction *>(column_const ? column_const->getDataColumnPtr().get() : node->column.get()))
-            if (const auto * lambda = typeid_cast<const FunctionExpression *>(column->getFunction().get()))
-                stack.append_range(lambda->getAcionsDAG().getOutputs());
     }
     return nodes;
 }
@@ -239,16 +237,17 @@ static NameSet getInputNames(const ActionsDAG::Node & expression)
         | std::ranges::to<NameSet>();
 }
 
-/// the node has the name of a node of the key, but reads other columns
+/// the node has the name of a node of the key, but is another expression, also inside a lambda
 static bool hasNameOfOtherKeyNode(const ActionsDAG::Node & node, const ActionsDAG & key_dag, const ContextPtr & context)
 {
     /// the key of an old table has `moduloLegacy` in place of `modulo`
     for (bool legacy : {false, true})
     {
         const auto name = getColumnNameWithoutAlias(node, context, legacy);
+        const auto marked_name = getColumnNameWithoutAlias(node, context, legacy, /*mark_columns=*/ true);
         auto is_other_node = [&](const auto & key_node)
         {
-            return key_node.result_name == name && getInputNames(key_node) != getInputNames(node);
+            return key_node.result_name == name && getColumnNameWithoutAlias(key_node, context, legacy, /*mark_columns=*/ true) != marked_name;
         };
         if (std::ranges::any_of(key_dag.getNodes(), is_other_node))
             return true;
