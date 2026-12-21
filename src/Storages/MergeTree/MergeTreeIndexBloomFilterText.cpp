@@ -2,8 +2,6 @@
 
 #include <Columns/ColumnArray.h>
 #include <Common/OptimizedRegularExpression.h>
-#include <Common/RegexpUtils.h>
-#include <Common/isValidUTF8.h>
 #include <Common/likePatternToRegexp.h>
 #include <Common/quoteString.h>
 #include <Functions/Regexps.h>
@@ -30,7 +28,6 @@
 #include <Storages/MergeTree/RPNBuilder.h>
 
 #include <Poco/Logger.h>
-#include <Common/StringUtils.h>
 
 
 namespace DB
@@ -131,7 +128,7 @@ void MergeTreeIndexAggregatorBloomFilterText::update(const Block & block, size_t
 
             for (size_t i = 0; i < rows_read; ++i)
             {
-                size_t element_start_row = column_offsets[static_cast<ssize_t>(current_position) - 1];
+                size_t element_start_row = column_offsets[current_position - 1];
                 size_t elements_size = column_offsets[current_position] - element_start_row;
 
                 for (size_t row_num = 0; row_num < elements_size; ++row_num)
@@ -203,7 +200,7 @@ bool MergeTreeConditionBloomFilterText::alwaysUnknownOrTrue() const
 }
 
 /// Keep in-sync with MergeTreeIndexConditionGin::mayBeTrueOnGranuleInPart
-bool MergeTreeConditionBloomFilterText::mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
+bool MergeTreeConditionBloomFilterText::mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
 {
     std::shared_ptr<MergeTreeIndexGranuleBloomFilterText> granule
             = std::dynamic_pointer_cast<MergeTreeIndexGranuleBloomFilterText>(idx_granule);
@@ -507,7 +504,6 @@ bool MergeTreeConditionBloomFilterText::extractAtomFromTree(const RPNBuilderTree
                  function_name == "mapContainsValue" ||
                  function_name == "mapContainsValueLike" ||
                  function_name == "match" ||
-                 function_name == "fullMatch" ||
                  function_name == "like" ||
                  function_name == "notLike" ||
                  function_name.starts_with("hasToken") ||
@@ -548,11 +544,6 @@ bool isLikePatternFunction(const String & function_name)
         || function_name == "mapContainsValueLike";
 }
 
-bool canTokenizeNeedle(const ITokenizer & tokenizer, std::string_view needle)
-{
-    return !tokenizer.requiresValidUTF8() || UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(needle.data()), needle.size());
-}
-
 /// `String = FixedString(N)` ignores the constant's trailing zero padding, so the search terms must be taken from the value without it.
 Field stripFixedStringPaddingForTerms(const Field & field, const DataTypePtr & type)
 {
@@ -561,7 +552,7 @@ Field stripFixedStringPaddingForTerms(const Field & field, const DataTypePtr & t
     if (isFixedString(inner_type) && field.getType() == Field::Types::String)
     {
         String value = field.safeGet<String>();
-        trimRight(value, '\0');
+        value.resize(value.find_last_not_of('\0') + 1);
         return Field(std::move(value));
     }
 
@@ -629,12 +620,9 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
 
     /// The tokenizer would tokenize such a pattern differently than the scan does and could prune a
     /// granule holding matching rows.
-    if (isLikePatternFunction(function_name) && const_value.getType() == Field::Types::String)
-    {
-        const auto & pattern = const_value.safeGet<String>();
-        if (likePatternHasUnknownBackslashEscape(pattern) || !canTokenizeNeedle(*tokenizer, pattern))
-            return false;
-    }
+    if (isLikePatternFunction(function_name) && const_value.getType() == Field::Types::String
+        && likePatternHasUnknownBackslashEscape(const_value.safeGet<String>()))
+        return false;
 
     const auto column_name = key_node.getColumnName();
     auto key_index = getKeyIndex(column_name);
@@ -709,7 +697,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
             {
                 key_index = map_keys_index;
                 const_value = serialized_key;
-                const_source_type = make_intrusive<DataTypeString>();
+                const_source_type = std::make_shared<DataTypeString>();
             }
             else if (const auto map_values_idx = getKeyIndex(fmt::format("mapValues({})", map_column_name)))
             {
@@ -873,12 +861,10 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
     {
         if (!value_data_type.isStringOrFixedString())
             return false;
-        const auto & value = const_value.safeGet<String>();
-        if (!canTokenizeNeedle(*tokenizer, value))
-            return false;
         out.key_column = *key_index;
         out.function = RPNElement::FUNCTION_EQUALS;
         out.bloom_filter = std::make_unique<BloomFilter>(params);
+        const auto & value = const_value.safeGet<String>();
         tokenizer->substringToBloomFilter(value.data(), value.size(), *out.bloom_filter, true, false);
         return true;
     }
@@ -886,12 +872,10 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
     {
         if (!value_data_type.isStringOrFixedString())
             return false;
-        const auto & value = const_value.safeGet<String>();
-        if (!canTokenizeNeedle(*tokenizer, value))
-            return false;
         out.key_column = *key_index;
         out.function = RPNElement::FUNCTION_EQUALS;
         out.bloom_filter = std::make_unique<BloomFilter>(params);
+        const auto & value = const_value.safeGet<String>();
         tokenizer->substringToBloomFilter(value.data(), value.size(), *out.bloom_filter, false, true);
         return true;
     }
@@ -908,37 +892,26 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
             if (element.getType() != Field::Types::String)
                 return false;
 
-            const auto & value = element.safeGet<String>();
-            if (!canTokenizeNeedle(*tokenizer, value))
-                return false;
             bloom_filters.back().emplace_back(params);
+            const auto & value = element.safeGet<String>();
             tokenizer->substringToBloomFilter(value.data(), value.size(), bloom_filters.back().back(), false, false);
         }
         out.set_bloom_filters = std::move(bloom_filters);
         return true;
     }
-    if (function_name == "match" || function_name == "fullMatch")
+    if (function_name == "match")
     {
         out.key_column = *key_index;
         out.function = RPNElement::FUNCTION_MATCH;
         out.bloom_filter = std::make_unique<BloomFilter>(params);
 
-        /// `fullMatch` is `match` with the pattern anchored at both ends, so its substrings come from the anchored form.
-        String value = const_value.safeGet<String>();
-        if (function_name == "fullMatch")
-            value = anchorRegexpToMatchWholeString(value);
-
+        auto & value = const_value.safeGet<String>();
         /// Validate the regexp before using its required substring to build
         /// the skip-index condition.
         Regexps::createRegexp</*like=*/ false, /*similar_to=*/ false, /*no_capture=*/ true, /*case_insensitive=*/ false>(value);
         RegexpAnalysisResult result = OptimizedRegularExpression::analyze(value);
 
         if (result.required_substring.empty() && result.alternatives.empty())
-            return false;
-
-        auto can_tokenize = [&](const String & needle) { return canTokenizeNeedle(*tokenizer, needle); };
-        if (result.alternatives.empty() ? !can_tokenize(result.required_substring)
-                                        : !std::ranges::all_of(result.alternatives, can_tokenize))
             return false;
 
         /// out.set_bloom_filters means alternatives exist
@@ -1048,7 +1021,7 @@ bool MergeTreeConditionBloomFilterText::tryPrepareSetBloomFilter(
                 /// `FixedString` element carries its padding, which the comparison ignores but the tokenizer would not.
                 element = column->getDataAt(row);
                 if (is_fixed_string_element)
-                    trimRight(element, '\0');
+                    element = element.substr(0, element.find_last_not_of('\0') + 1);
             }
 
             forEachTokenToBloomFilter(*tokenizer, element.data(), element.size(), bloom_filters.back().back());
@@ -1115,7 +1088,7 @@ MergeTreeIndexPtr bloomFilterIndexTextCreator(StorageMetadataPtr metadata_snapsh
     return std::make_shared<MergeTreeIndexBloomFilterText>(std::move(metadata_snapshot), index, params, std::move(tokenizer));
 }
 
-void bloomFilterIndexTextValidator(const IndexDescription & index, bool /*is_stored_definition*/, const MergeTreeSettings & /*settings*/)
+void bloomFilterIndexTextValidator(const IndexDescription & index, bool /*attach*/, const MergeTreeSettings & /*settings*/)
 {
     for (const auto & index_data_type : index.data_types)
     {

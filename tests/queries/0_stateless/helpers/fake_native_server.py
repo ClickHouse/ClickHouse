@@ -32,7 +32,7 @@ def writeStringBinary(s, ba):
     ba.extend(b)
 
 
-def serverHello(proto_caps="notchunked"):
+def serverHello():
     ba = bytearray()
     writeVarUInt(0, ba)  # Hello
     writeStringBinary("fake server", ba)
@@ -43,8 +43,8 @@ def serverHello(proto_caps="notchunked"):
     writeStringBinary("UTC", ba)  # timezone (>= 54058)
     writeStringBinary("fake", ba)  # display name (>= 54372)
     writeVarUInt(0, ba)  # version patch (>= 54401)
-    writeStringBinary(proto_caps, ba)  # proto_send chunked (>= 54470)
-    writeStringBinary(proto_caps, ba)  # proto_recv chunked (>= 54470)
+    writeStringBinary("notchunked", ba)  # proto_send chunked (>= 54470)
+    writeStringBinary("notchunked", ba)  # proto_recv chunked (>= 54470)
     writeVarUInt(0, ba)  # password complexity rules (>= 54461)
     ba.extend(struct.pack("<Q", 0))  # nonce (>= 54462)
     writeStringBinary("", ba)  # end of the server settings (>= 54474)
@@ -53,13 +53,13 @@ def serverHello(proto_caps="notchunked"):
     return bytes(ba)
 
 
-def serveOneQuery(listener, reply, proto_caps="notchunked"):
+def serveOneQuery(listener, reply):
     """Answers the query of one client with `reply`, without parsing what the client sends."""
     connection, _ = listener.accept()
     with connection:
         connection.settimeout(60)
         received = connection.recv(65536)  # the Hello of the client
-        connection.sendall(serverHello(proto_caps))
+        connection.sendall(serverHello())
         # The addendum and the Query packet follow. Once the text of the query is here, the
         # client is about to wait for the result.
         while QUERY.encode() not in received:
@@ -78,21 +78,18 @@ def serveOneQuery(listener, reply, proto_caps="notchunked"):
             pass
 
 
-def runClientAgainstFakeServer(reply, proto_caps="notchunked"):
+def runClientAgainstFakeServer(reply):
     """The output of clickhouse-client whose server answers the query with `reply`."""
     client = shlex.split(os.environ["CLICKHOUSE_CLIENT_BINARY"])
     listener = socket.create_server(("127.0.0.1", 0))
     listener.settimeout(60)
-    thread = threading.Thread(
-        target=serveOneQuery, args=(listener, reply, proto_caps), daemon=True
-    )
+    thread = threading.Thread(target=serveOneQuery, args=(listener, reply), daemon=True)
     thread.start()
     try:
         port = listener.getsockname()[1]
         result = subprocess.run(
             client
             + ["--host", "127.0.0.1", "--port", str(port), "--compression", "0"]
-            + ["--proto_caps", proto_caps]
             + ["--query", QUERY],
             capture_output=True,
             timeout=120,

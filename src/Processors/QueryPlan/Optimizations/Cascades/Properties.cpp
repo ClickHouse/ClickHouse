@@ -2,9 +2,9 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/iota.h>
 #include <fmt/ranges.h>
 #include <algorithm>
+#include <numeric>
 
 namespace DB
 {
@@ -25,7 +25,7 @@ void ExpressionProperties::setDisjointStreams(DistributionColumns columns)
         std::sort(sort_keys[i].begin(), sort_keys[i].end());
     }
     VectorWithMemoryTracking<size_t> order(columns.size());
-    iota(order.data(), order.size(), size_t{0});
+    std::iota(order.begin(), order.end(), 0);
     std::sort(order.begin(), order.end(),
         [&](size_t left, size_t right) { return sort_keys[left] < sort_keys[right]; });
 
@@ -133,8 +133,7 @@ bool ExpressionProperties::isSatisfiedBy(const ExpressionProperties & existing_p
 {
     return isSortingSatisfiedBy(sorting, existing_properties.sorting) &&
         isDistributionSatisfiedBy(distribution, existing_properties.distribution) &&
-        isStreamLayoutSatisfiedBy(*this, existing_properties) &&
-        aggregation_buckets_in_order == existing_properties.aggregation_buckets_in_order;
+        isStreamLayoutSatisfiedBy(*this, existing_properties);
 }
 
 void  ExpressionProperties::dump(WriteBuffer & out) const
@@ -149,8 +148,6 @@ void  ExpressionProperties::dump(WriteBuffer & out) const
         out << ", single stream";
     else if (stream_layout == StreamLayout::Disjoint)
         out << fmt::format(", streams disjoint on {}", fmt::join(stream_disjoint_columns, ","));
-    if (aggregation_buckets_in_order)
-        out << ", buckets in order";
     out << "}}";
 }
 

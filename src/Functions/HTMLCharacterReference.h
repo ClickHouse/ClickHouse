@@ -16,5 +16,5 @@ public:
 struct NameAndGlyph
 {
     const char * name;
-    char glyph[7];
+    const char * glyph;
 };
