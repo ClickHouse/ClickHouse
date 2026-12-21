@@ -211,8 +211,8 @@ inline bool isLambdaBodyWithObservableSideEffects(const ExpressionActions & expr
 }
 
 /// Whether the body of a lambda can be evaluated once and its value reused for every row of the query.
-/// Every function in the body has to allow constant folding, and it also has to keep the same value for the
-/// whole query: a folded lambda becomes a constant `ColumnFunction`, which makes the higher-order function
+/// Every function in the body has to allow constant folding, and it also has to keep the same value however
+/// many times it is evaluated: a folded lambda becomes a constant `ColumnFunction`, which makes the higher-order function
 /// around it constant as well, so a single draw of `rand` decides the value of every row. This is what
 /// `arrayExists(y -> rand(y) % 2 = 0, [1])` in a `WHERE` used to do: it either kept all rows or dropped them
 /// all, while `rand(y) % 2 = 0` outside a lambda is drawn per row.
@@ -222,7 +222,7 @@ inline bool isLambdaBodyWithObservableSideEffects(const ExpressionActions & expr
 inline bool isLambdaBodySuitableForConstantFolding(const ExpressionActions & expression_actions)
 {
     auto function_can_be_folded = [](const IFunctionBase & function)
-    { return function.isSuitableForConstantFolding() && function.isDeterministicInScopeOfQuery(); };
+    { return function.isSuitableForConstantFolding() && function.isDeterministicInScopeOfExecution(); };
 
     for (const auto & inner_node : expression_actions.getActionsDAG().getNodes())
     {
