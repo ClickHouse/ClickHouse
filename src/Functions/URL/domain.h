@@ -294,8 +294,9 @@ inline std::string_view getURLHost(const char * data, size_t size)
     constexpr size_t width = ByteSetLookup::BLOCK_SIZE;
     if (static_cast<size_t>(end - pos) >= width)
     {
-        const UInt32 stops = special.matchBlock(pos);
-        const auto length = std::countr_zero(stops | (1u << width));
+        /// On AArch64 the bits of adjacent bytes are `MATCH_STRIDE` apart and all 64 bits are used, so no sentinel bit fits.
+        const UInt64 stops = special.matchBlock(pos);
+        const size_t length = stops ? static_cast<size_t>(std::countr_zero(stops)) / ByteSetLookup::MATCH_STRIDE : width;
 
         UInt8x16 bytes;
         UInt8x16 dots;
