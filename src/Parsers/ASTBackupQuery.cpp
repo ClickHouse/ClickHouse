@@ -1,4 +1,5 @@
 #include <IO/Operators.h>
+#include <Parsers/HiddenSecretsCollector.h>
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
@@ -263,6 +264,12 @@ namespace
         {
             if (!empty)
                 ostr << ", ";
+            if (!format.show_secrets && format.hidden_secrets)
+            {
+                for (const auto & change : settings->as<ASTSetQuery &>().changes)
+                    if (isSecretSetting(change))
+                        format.hidden_secrets->add(change.value);
+            }
             (format.show_secrets ? settings : hideSecretSettings(settings))->format(ostr, format);
             empty = false;
         }
