@@ -505,6 +505,15 @@ void PipelineExecutor::executeStepImpl(size_t thread_num, WorkloadResources && r
 
     auto & context = tasks.getThreadContext(thread_num);
 
+    /// A pipeline outside of the process list (e.g. of a merge or a mutation) stops when its thread group is cancelled,
+    /// but not one nested in a query of the process list (e.g. of a `Buffer` flush): a `KILL` of the query does not cancel it.
+    bool check_thread_group_cancellation = false;
+    if (!process_list_element)
+    {
+        auto query_context = CurrentThread::tryGetQueryContext();
+        check_thread_group_cancellation = !query_context || !query_context->getProcessListElementSafe();
+    }
+
     /// Kept between the executed tasks, so that memory is not allocated after executing every task.
     Queue queue;
     Queue async_queue;
@@ -539,8 +548,7 @@ void PipelineExecutor::executeStepImpl(size_t thread_num, WorkloadResources && r
                 break;
             }
 
-            /// A pipeline outside of the process list (e.g. of a merge or a mutation) stops when its thread group is cancelled.
-            if (!process_list_element)
+            if (check_thread_group_cancellation)
             {
                 try
                 {
