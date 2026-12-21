@@ -543,6 +543,40 @@ TEST(CgroupsV1PathResolution, ResolveProcessCgroup)
         auto resolved = resolveCgroupsV1MemoryPath("13:memory:/\n", two_mounts);
         ASSERT_TRUE(resolved.has_value());
         ASSERT_EQ(resolved->path, ns_mount.lexically_normal().string());
+
+        /// For memory sizing (`getMemoryAmountOrZero` via `resolveCgroupsV1EffectiveMemoryLimit`),
+        /// an inherited ancestor namespace mount (`/..`, `/../..`) still imposes a binding upper
+        /// bound on the process even though its non-hierarchical `rss` must not be used.
+        const auto ns_parent_mount = base / "ns-parent-limit/memory";
+        write_file(ns_parent_mount / "memory.limit_in_bytes", "8589934592\n");
+        auto ns_limit = resolveCgroupsV1EffectiveMemoryLimit(
+            "13:memory:/\n",
+            make_mountinfo_line("/..", ns_parent_mount.string(), "rw,memory"));
+        ASSERT_TRUE(ns_limit.has_value());
+        ASSERT_EQ(*ns_limit, 8589934592ull);
+
+        auto deep_ns_limit = resolveCgroupsV1EffectiveMemoryLimit(
+            "13:memory:/\n",
+            make_mountinfo_line("/../..", ns_parent_mount.string(), "rw,memory"));
+        ASSERT_TRUE(deep_ns_limit.has_value());
+        ASSERT_EQ(*deep_ns_limit, 8589934592ull);
+
+        /// A sibling namespace mount root (`/../other`) is not an ancestor and must not cap
+        /// the process's memory limit.
+        ASSERT_FALSE(resolveCgroupsV1EffectiveMemoryLimit(
+            "13:memory:/\n",
+            make_mountinfo_line("/../other", ns_parent_mount.string(), "rw,memory"))
+                         .has_value());
+
+        /// When both an ancestor `/..` mount (8 GiB) and an unlimited namespace `/` mount exist,
+        /// the tighter inherited 8 GiB cap is preserved.
+        write_file(ns_mount / "memory.limit_in_bytes", "9223372036854771712\n");
+        auto combined_limit = resolveCgroupsV1EffectiveMemoryLimit(
+            "13:memory:/\n",
+            make_mountinfo_line("/..", ns_parent_mount.string(), "rw,memory")
+                + make_mountinfo_line("/", ns_mount.string(), "rw,memory"));
+        ASSERT_TRUE(combined_limit.has_value());
+        ASSERT_EQ(*combined_limit, 8589934592ull);
     }
 
     /// Multiple memory-controller entries: use the one that has an exact matching directory.

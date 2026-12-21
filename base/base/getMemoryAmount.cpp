@@ -54,11 +54,7 @@ std::optional<uint64_t> getCgroupsV2MemoryLimit()
 std::optional<uint64_t> getCgroupsV1MemoryLimit()
 {
 #if defined(OS_LINUX)
-    auto cgroup_path = getCgroupsV1MemoryPathContainingFile("memory.limit_in_bytes");
-    if (!cgroup_path.has_value())
-        return {};
-
-    return readCgroupsV1EffectiveMemoryLimit(*cgroup_path);
+    return getCgroupsV1EffectiveMemoryLimit();
 #else
     return {};
 #endif

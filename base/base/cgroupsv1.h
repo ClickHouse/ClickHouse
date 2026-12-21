@@ -60,6 +60,29 @@ inline bool hasParentPathComponent(const std::filesystem::path & path)
     return std::ranges::contains(path, std::filesystem::path(".."));
 }
 
+/// Returns true when `raw` is a pure ancestor-relative cgroup namespace mount root
+/// (`/..`, `/../..`, etc.). Unlike `/../other` (a sibling subtree), a pure `/..` mount
+/// root is a strict ancestor of the process's cgroup namespace root, so its
+/// `memory.limit_in_bytes` is a valid inherited upper bound on the process even though
+/// its non-hierarchical `rss` must never be used.
+inline bool isAncestorNamespaceRoot(std::string_view raw)
+{
+    const std::filesystem::path path(raw);
+    if (!path.is_absolute())
+        return false;
+
+    bool has_parent_ref = false;
+    for (const auto & component : path.relative_path())
+    {
+        if (component.empty() || component == ".")
+            continue;
+        if (component != "..")
+            return false;
+        has_parent_ref = true;
+    }
+    return has_parent_ref;
+}
+
 inline std::optional<std::filesystem::path> normalizeAbsoluteCgroupPath(std::string_view raw)
 {
     const std::filesystem::path raw_path(raw);
@@ -203,4 +226,89 @@ inline std::optional<uint64_t> readCgroupsV1EffectiveMemoryLimit(const CgroupsV1
     }
 
     return min_limit;
+}
+
+/// Resolve the effective cgroup v1 memory limit from `/proc/self/cgroup` and parsed
+/// `/proc/self/mountinfo` entries.
+///
+/// Uses the resolved process cgroup directory (walking up to the mount point and checking
+/// `hierarchical_memory_limit`) when addressable, and also checks pure ancestor-relative
+/// cgroup-namespace mounts (`/..`, `/../..`) whose mount point is a strict ancestor of the
+/// process's namespace root so inherited container caps are preserved.
+inline std::optional<uint64_t> resolveCgroupsV1EffectiveMemoryLimit(
+    std::string_view proc_self_cgroup,
+    const std::vector<DB::MountInfo> & mounts)
+{
+    const auto memory_cgroup_paths = detail::parseMemoryCgroupV1Paths(proc_self_cgroup);
+    if (memory_cgroup_paths.empty())
+        return std::nullopt;
+
+    std::optional<uint64_t> min_limit;
+    auto update_min = [&](std::optional<uint64_t> candidate)
+    {
+        if (candidate && (!min_limit || *candidate < *min_limit))
+            min_limit = *candidate;
+    };
+
+    if (auto resolved = resolveCgroupsV1MemoryPath(proc_self_cgroup, mounts, "memory.limit_in_bytes"))
+        update_min(readCgroupsV1EffectiveMemoryLimit(*resolved));
+
+    const bool any_in_namespace_cgroup = std::ranges::any_of(
+        memory_cgroup_paths,
+        [](const std::string & raw_path) { return detail::normalizeAbsoluteCgroupPath(raw_path).has_value(); });
+
+    if (any_in_namespace_cgroup)
+    {
+        for (const auto & mount : mounts)
+        {
+            if (mount.filesystem_type != "cgroup")
+                continue;
+
+            std::vector<std::string_view> super_options;
+            splitInto<','>(super_options, mount.super_options);
+            if (!std::ranges::contains(super_options, std::string_view{"memory"}))
+                continue;
+
+            if (!detail::isAncestorNamespaceRoot(mount.root))
+                continue;
+
+            const auto mount_point = detail::normalizeAbsoluteCgroupPath(mount.mount_point);
+            if (!mount_point)
+                continue;
+
+            update_min(readCgroupsV1EffectiveMemoryLimit(CgroupsV1MemoryPath{mount_point->string(), mount_point->string()}));
+        }
+    }
+
+    return min_limit;
+}
+
+inline std::optional<uint64_t> resolveCgroupsV1EffectiveMemoryLimit(
+    std::string_view proc_self_cgroup,
+    std::string_view proc_self_mountinfo)
+{
+    return resolveCgroupsV1EffectiveMemoryLimit(proc_self_cgroup, DB::parseMountInfo(proc_self_mountinfo));
+}
+
+/// Returns the effective cgroup v1 memory limit for the current process, or `std::nullopt`
+/// if cgroup v1 memory controller is not in use or no limit file can be read.
+inline std::optional<uint64_t> getCgroupsV1EffectiveMemoryLimit()
+{
+#if defined(OS_LINUX)
+    std::ifstream cgroup_file("/proc/self/cgroup");
+    if (!cgroup_file.is_open())
+        return std::nullopt;
+
+    std::string proc_self_cgroup((std::istreambuf_iterator<char>(cgroup_file)), std::istreambuf_iterator<char>());
+    if (detail::parseMemoryCgroupV1Paths(proc_self_cgroup).empty())
+        return std::nullopt;
+
+    auto mounts = DB::tryReadMountInfo();
+    if (!mounts)
+        return std::nullopt;
+
+    return resolveCgroupsV1EffectiveMemoryLimit(proc_self_cgroup, *mounts);
+#else
+    return std::nullopt;
+#endif
 }
