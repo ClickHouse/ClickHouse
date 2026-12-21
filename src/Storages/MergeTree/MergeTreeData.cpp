@@ -56,6 +56,7 @@
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNested.h>
@@ -13745,7 +13746,11 @@ void MergeTreeData::removeTemporaryPart(const MutableDataPartPtr & part) const
 }
 
 MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(
-    const PartitionCommand & command, ContextPtr local_context, PartsTemporaryRename & renamed_parts, bool check_simple_aggregate_functions)
+    const PartitionCommand & command,
+    ContextPtr local_context,
+    PartsTemporaryRename & renamed_parts,
+    bool check_simple_aggregate_functions,
+    bool pending_metadata_mutations_apply)
 {
     const fs::path source_dir = DETACHED_DIR_NAME;
 
@@ -13851,7 +13856,7 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(
     LOG_DEBUG(log, "Checking {} parts", renamed_parts.old_and_new_names.size());
     MutableDataPartsVector loaded_parts;
     loaded_parts.reserve(renamed_parts.old_and_new_names.size());
-    const auto metadata_snapshot = getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ false);
+    const auto metadata_snapshot = getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ true);
     const auto & table_columns = metadata_snapshot->getColumns();
 
     for (const auto & [part_name, old_dir, new_dir, disk] : renamed_parts.old_and_new_names)
@@ -13879,20 +13884,65 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(
 
         loadPartAndFixMetadataImpl(part, local_context);
 
-        if (check_simple_aggregate_functions)
-        {
-            for (const auto & part_column : part->getColumns())
-            {
-                auto table_column = table_columns.tryGetPhysical(part_column.name);
-                if (table_column && !haveSameSimpleAggregateFunctions(part_column.type, table_column->type))
-                    throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
-                        "Cannot attach part {}: column {} is {} in the part and {} in the table",
-                        part_name, backQuote(part_column.name), part_column.type->getName(), table_column->type->getName());
-            }
-        }
-
         chassert(!part->version->getInfo().isRemoved());
         loaded_parts.push_back(part);
+    }
+
+    if (check_simple_aggregate_functions && !loaded_parts.empty())
+    {
+        MutationsSnapshotPtr mutations_snapshot;
+        if (pending_metadata_mutations_apply)
+        {
+            auto parts_info = getPartsSnapshotInfo(DataPartsVector(loaded_parts.begin(), loaded_parts.end()));
+            IMutationsSnapshot::Params params
+            {
+                .metadata_version = metadata_snapshot->getMetadataVersion(),
+                .min_part_metadata_version = parts_info.min_metadata_version,
+                .min_part_data_versions = std::move(parts_info.min_data_versions),
+                .max_mutation_versions = nullptr,
+                .need_data_mutations = false,
+                .need_alter_mutations = false,
+                .need_patch_parts = false,
+                .has_lightweight_delete_parts = parts_info.has_lightweight_delete_parts,
+            };
+            mutations_snapshot = getMutationsSnapshot(params);
+        }
+
+        /// A table column reads the column of the part that the reader finds for it in `MergeTreeBlockReadUtils.cpp`.
+        bool share_nested = (*getSettings())[MergeTreeSetting::share_nested_offsets];
+        for (const auto & part : loaded_parts)
+        {
+            AlterConversions conversions(
+                mutations_snapshot ? mutations_snapshot->getOnFlyMutationCommandsForPart(part) : MutationCommands{},
+                PatchPartsForReader{},
+                getContext());
+            const auto & part_columns = part->getColumnsDescription();
+            const auto & serialization_infos = part->getSerializationInfos();
+
+            for (const auto & table_column : table_columns.getAllPhysical())
+            {
+                auto name_in_part = conversions.isColumnRenamed(table_column.name)
+                    ? conversions.getColumnOldName(table_column.name)
+                    : table_column.name;
+                if (conversions.isColumnDropped(name_in_part, share_nested))
+                    continue;
+
+                /// A column skipped on insert is read as the default of the type its marker records,
+                /// unless a drop of the name the table has now invalidated the marker.
+                DataTypePtr type_in_part;
+                if (auto part_column = part_columns.tryGetPhysical(name_in_part))
+                    type_in_part = part_column->type;
+                else if (const auto * missing = serialization_infos.getMissingColumnInfo(name_in_part);
+                         missing && !missing->type_name.empty() && !conversions.isColumnDropped(table_column.name, share_nested))
+                    type_in_part = DataTypeFactory::instance().get(missing->type_name);
+
+                if (type_in_part && !haveSameSimpleAggregateFunctions(type_in_part, table_column.type))
+                    throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
+                        "Cannot attach part {}: column {} is {} in the part and column {} is {} in the table",
+                        part->name, backQuote(name_in_part), type_in_part->getName(),
+                        backQuote(table_column.name), table_column.type->getName());
+            }
+        }
     }
 
     return loaded_parts;
