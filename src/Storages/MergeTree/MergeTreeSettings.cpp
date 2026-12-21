@@ -2960,7 +2960,7 @@ If not empty, only files that match this regex will be prewarmed into the cache 
 Allow the experimental `TTL ... EXPORT TO TABLE <table>` rule. When all the rows of a part have expired,
 the part is written as one file to the object storage table `<table>` (for example S3, as Parquet)
 and then dropped from this table. The path of the destination table must contain one `*` in the file name,
-which is replaced by the name of the part. Supported only for non-replicated MergeTree tables.
+which is replaced by the name of the part and the hash of its files. Supported only for non-replicated MergeTree tables.
 )", EXPERIMENTAL, \
         {"27.1", "", "", "New setting"}) \
     DECLARE(Bool, allow_experimental_replacing_merge_with_cleanup, false, R"(
