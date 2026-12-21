@@ -161,10 +161,17 @@ namespace
             /// Whether a bare name that refers to the declaration is not a table.
             bool hides_table = false;
             bool is_recursive = false;
+            /// A recursive common table expression with `USING KEY`: its recursive members also read the accumulated state
+            /// as the table `<name>_settled`.
+            bool is_keyed = false;
         };
 
         /// The declarations of the common table expressions of the enclosing select queries by name, the nearest last.
         std::unordered_map<String, std::vector<WithDeclaration>> with_declarations;
+        /// The working table `<name>` of each enclosing recursive common table expression, and the accumulated state
+        /// `<name>_settled` of one with `USING KEY`, which are not tables inside its recursive members. The analyzer puts them
+        /// into the scopes of the recursive members, so they are visible there whatever `enable_global_with_statement` is.
+        VectorWithMemoryTracking<String> recursive_member_tables;
         /// The value of `enable_global_with_statement` in the current select query, `std::nullopt` if the stored definition
         /// does not fix it. Then a name is not a table only if it refers to a common table expression with either value,
         /// because a session with the setting disabled reads a table there.
@@ -386,7 +393,8 @@ namespace
         /// The references of a recursive common table expression to itself stay bare names in the stored definition,
         /// in its `WITH RECURSIVE` list and in the copies of its body `ApplyWithSubqueryVisitor` substitutes for it.
         /// Collects them with the scoping `AddDefaultDatabaseVisitor` leaves them unqualified with. Like the analyzer,
-        /// a select query in which `enable_global_with_statement` is disabled sees only its own common table expressions.
+        /// a select query in which `enable_global_with_statement` is disabled sees only its own common table expressions,
+        /// but inside the recursive members of a recursive one its name is never a table.
         /// Also collects the right arguments of `IN` which are aliases of expressions, which `AddDefaultDatabaseVisitor`
         /// leaves unqualified with the same scoping, except the aliases of the enclosing expressions.
         /// Runs on the whole query before it is visited, so that the `SETTINGS` clauses of the enclosing select queries are known.
@@ -413,11 +421,16 @@ namespace
                     for (const auto & child : select->with()->children)
                     {
                         if (const auto * with_element = child->as<ASTWithElement>())
+                        {
+                            const bool is_recursive
+                                = select->recursive_with && AddDefaultDatabaseVisitor::getRecursiveBodyBranches(with_element->subquery);
                             with_declarations[with_element->name].push_back(
                             {
                                 .hides_table = select->recursive_with,
-                                .is_recursive = select->recursive_with && AddDefaultDatabaseVisitor::getRecursiveBodyBranches(with_element->subquery),
+                                .is_recursive = is_recursive,
+                                .is_keyed = is_recursive && with_element->key_columns,
                             });
+                        }
                         else
                             AddDefaultDatabaseVisitor::collectWithExpressionAliases(*child, with_expression_aliases);
                     }
@@ -467,6 +480,17 @@ namespace
                 {
                     for (const auto & child : subquery->children)
                         collectNonTableReferencesInBody(subquery->cte_name, ast, child);
+                    return;
+                }
+
+                /// A copy of the body of an element of a `WITH RECURSIVE` list is recursive itself, even where
+                /// `enable_global_with_statement` hides the element.
+                if (subquery->recursive_with)
+                {
+                    with_declarations[subquery->cte_name].push_back({.hides_table = true, .is_recursive = true});
+                    for (const auto & child : subquery->children)
+                        collectNonTableReferencesInBody(subquery->cte_name, ast, child);
+                    with_declarations[subquery->cte_name].pop_back();
                     return;
                 }
             }
@@ -523,8 +547,16 @@ namespace
 
             if (branches)
             {
+                recursive_member_tables.push_back(name);
+                if (declaration.is_keyed)
+                    recursive_member_tables.push_back(name + "_settled");
+
                 for (size_t i = 1; i < branches->size(); ++i)
                     collectNonTableReferences((*branches)[i]);
+
+                if (declaration.is_keyed)
+                    recursive_member_tables.pop_back();
+                recursive_member_tables.pop_back();
             }
 
             enable_global_with_statement = enclosing_enable_global_with_statement;
@@ -546,6 +578,12 @@ namespace
             const auto * identifier = dynamic_cast<const ASTIdentifier *>(&table_name_ast);
             if (!identifier || identifier->compound())
                 return;
+
+            if (std::ranges::contains(recursive_member_tables, identifier->name()))
+            {
+                non_table_references.insert(identifier);
+                return;
+            }
 
             auto it = with_declarations.find(identifier->name());
             if (it != with_declarations.end() && !it->second.empty() && it->second.back().hides_table)
