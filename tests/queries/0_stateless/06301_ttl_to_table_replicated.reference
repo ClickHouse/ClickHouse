@@ -26,3 +26,5 @@ src_r2	[4]
 a rule added by ALTER runs on ReplicatedMergeTree
 1
 1
+the destination is not a replica of the table
+BAD_ARGUMENTS

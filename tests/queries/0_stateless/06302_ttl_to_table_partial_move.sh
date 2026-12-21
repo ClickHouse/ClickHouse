@@ -7,7 +7,7 @@
 
 # A move of `TTL ... TO TABLE` that is stopped by `SYSTEM STOP MOVES` before its commit does not commit. On
 # `ReplicatedMergeTree`, a replica without the executor node does not move. A row that has not expired, inserted into a
-# partition after its move was scheduled, stops the move. So does a mutation started then.
+# partition after its move was scheduled, stops the move. So do a mutation started and a rule removed then.
 # A move of `TTL ... TO TABLE` that fails after the destination got the rows leaves them in both tables. The rule does
 # not move that partition again, so the destination has one copy, and it keeps moving the other partitions.
 
@@ -161,7 +161,7 @@ $CLICKHOUSE_CLIENT -q "
     DROP TABLE dst_late SYNC;
 "
 
-# 20200101 is scheduled first and gets a mutation while the move waits. 20200102 is moved after it.
+# 20200101 is scheduled first and gets a mutation while the move waits before its commit. 20200102 is moved after it.
 echo "a mutation started after the move was scheduled stops it (MergeTree)"
 $CLIENT -q "
     CREATE TABLE dst_mut (d Date, x UInt64, y UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x;
@@ -169,11 +169,11 @@ $CLIENT -q "
     SYSTEM STOP MERGES src_mut;
     SYSTEM STOP MOVES src_mut;
     INSERT INTO src_mut VALUES ('2020-01-01', 1, 0), ('2020-01-02', 3, 0);
-    SYSTEM ENABLE FAILPOINT ttl_to_table_pause_before_move;
+    SYSTEM ENABLE FAILPOINT mt_move_partition_pause_before_commit;
     SYSTEM START MOVES src_mut;
-    SYSTEM WAIT FAILPOINT ttl_to_table_pause_before_move PAUSE;
+    SYSTEM WAIT FAILPOINT mt_move_partition_pause_before_commit PAUSE;
     ALTER TABLE src_mut UPDATE y = 42 IN PARTITION '2020-01-01' WHERE 1 SETTINGS mutations_sync = 0;
-    SYSTEM NOTIFY FAILPOINT ttl_to_table_pause_before_move;
+    SYSTEM NOTIFY FAILPOINT mt_move_partition_pause_before_commit;
 "
 wait_for "SELECT has(groupArray(x), 3) FROM dst_mut" 1
 $CLICKHOUSE_CLIENT -q "
@@ -186,6 +186,26 @@ $CLICKHOUSE_CLIENT -q "
     SELECT 'dst after the mutation', groupArraySorted(10)((x, y)) FROM dst_mut;
     DROP TABLE src_mut SYNC;
     DROP TABLE dst_mut SYNC;
+"
+
+echo "a rule removed while the move waits before its commit stops it (MergeTree)"
+$CLIENT -q "
+    CREATE TABLE dst_rm (d Date, x UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x;
+    CREATE TABLE src_rm (d Date, x UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x TTL d + INTERVAL 1 DAY TO TABLE dst_rm;
+    SYSTEM STOP MOVES src_rm;
+    INSERT INTO src_rm VALUES ('2020-01-01', 1);
+    SYSTEM ENABLE FAILPOINT mt_move_partition_pause_before_commit;
+    SYSTEM START MOVES src_rm;
+    SYSTEM WAIT FAILPOINT mt_move_partition_pause_before_commit PAUSE;
+    ALTER TABLE src_rm REMOVE TTL;
+    SYSTEM NOTIFY FAILPOINT mt_move_partition_pause_before_commit;
+"
+wait_for_moves_to_finish
+$CLICKHOUSE_CLIENT -q "
+    SELECT 'src', groupArraySorted(10)(x) FROM src_rm;
+    SELECT 'dst', groupArraySorted(10)(x) FROM dst_rm;
+    DROP TABLE src_rm SYNC;
+    DROP TABLE dst_rm SYNC;
 "
 
 echo "a row that has not expired, inserted after the move was scheduled, stops it (ReplicatedMergeTree)"

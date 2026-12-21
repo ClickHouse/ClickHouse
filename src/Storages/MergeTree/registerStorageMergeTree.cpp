@@ -2362,7 +2362,7 @@ The rule acts like a scheduled [ALTER TABLE ... MOVE PARTITION ... TO TABLE](/re
 
 Other things to know:
 
-- A table can have one `TO TABLE` rule. Chain tables with a rule of the destination. Do not create cycles.
+- A table can have one `TO TABLE` rule. Chain tables with a rule of the destination. Do not create cycles. The destination cannot be a replica of the table.
 - An unqualified table name is bound to the current database when the rule is defined.
 - Defining the rule, also by `RESTORE`, needs the grants of `MOVE PARTITION ... TO TABLE`: `ALTER MOVE PARTITION` and `SELECT` on the table and `INSERT` on the destination. It is refused for a table that a `SELECT` row policy applies to.
 - The rule does not wait for the other TTL rules of the table. A part whose expired rows are not deleted or aggregated yet is moved as it is. Give such rules time before the `TO TABLE` rule, or define them on the destination.
@@ -2380,6 +2380,7 @@ Otherwise, move it with `ALTER TABLE ... MOVE PARTITION ID '...' TO TABLE ...`.
 After a crash in the middle of a move, the rule moves the partition again when the table is loaded, so the destination can get a second copy of its rows.
 
 For `ReplicatedMergeTree`, one replica at a time runs the rule: the replica that holds the `ttl_to_table_executor` node in Keeper.
+Only a replica that can become a leader for merges takes the node, so a table whose replicas all have `replicated_can_become_leader = 0` does not run the rule.
 `SYSTEM STOP MOVES` on that replica pauses the rule for the table.
 Only the replica that runs the rule knows which partitions it does not move.
 If a move fails after the destination got the rows, the replica that ran it no longer has them, and the other replicas still do.

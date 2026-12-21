@@ -10826,9 +10826,8 @@ void StorageReplicatedMergeTree::movePartitionToTableImpl(
             src_patch_parts = src_data.getPatchPartsVectorForPartition(partition_id, parts_lock);
         }
 
-        /// Rows may have been inserted into the partition, or a mutation started, since the move was scheduled.
-        if (ttl_move && (!areAllRowsExpiredForTTLToTable(src_all_parts, *metadata_snapshot, time(nullptr))
-            || hasUnappliedDataMutationsForParts(src_all_parts, metadata_snapshot)))
+        /// Rows may have been inserted into the partition since the move was scheduled.
+        if (ttl_move && !areAllRowsExpiredForTTLToTable(src_all_parts, *metadata_snapshot, time(nullptr)))
             return;
 
         assertNoPatchesForParts(src_all_parts, src_patch_parts, "MOVE PARTITION " + partition_id);
@@ -10943,9 +10942,14 @@ void StorageReplicatedMergeTree::movePartitionToTableImpl(
 
         FailPointInjection::pauseFailPoint(FailPoints::rmt_move_partition_pause_before_commit);
 
-        /// Moves may have been stopped since the move was scheduled.
-        if (ttl_move && parts_mover.moves_blocker.isCancelled())
-            return;
+        /// Moves may have been stopped, a mutation started or the rule changed since the move was scheduled.
+        if (ttl_move)
+        {
+            auto current_metadata = getInMemoryMetadataPtr(query_context, false);
+            if (parts_mover.moves_blocker.isCancelled() || !isTTLToTableDestination(*current_metadata, dest_table->getStorageID())
+                || hasUnappliedDataMutationsForParts(src_all_parts, metadata_snapshot))
+                return;
+        }
 
         ReplicatedMergeTreeLogEntryData entry_delete;
         {

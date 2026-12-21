@@ -2688,6 +2688,8 @@ protected:
     static bool isTTLToTableDestination(const StorageInMemoryMetadata & metadata, const StorageID & dest_table);
     /// Whether the non-empty parts of `parts` have rows and all of them have expired for the `TO TABLE` rule of `metadata`.
     static bool areAllRowsExpiredForTTLToTable(const DataPartsVector & parts, const StorageInMemoryMetadata & metadata, time_t now);
+    /// Whether `other` is another replica of this `ReplicatedMergeTree` table.
+    bool isReplicaOfThisTable(const MergeTreeData & other) const;
     /// Whether an `UPDATE` or `DELETE` mutation is not applied to one of `parts` yet.
     bool hasUnappliedDataMutationsForParts(const DataPartsVector & parts, const StorageMetadataPtr & metadata_snapshot) const;
 

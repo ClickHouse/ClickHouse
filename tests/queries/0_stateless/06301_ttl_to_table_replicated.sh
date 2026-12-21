@@ -135,7 +135,14 @@ wait_for "SELECT count() FROM alt_r1" 0
 wait_for "SELECT count() FROM alt_r2" 0
 $CLICKHOUSE_CLIENT -q "SYSTEM SYNC REPLICA dst_r1; SYSTEM SYNC REPLICA dst_r2; SELECT count() FROM dst_r1 WHERE x = 14; SELECT count() FROM dst_r2 WHERE x = 14"
 
+echo "the destination is not a replica of the table"
+$CLIENT -q "
+    CREATE TABLE self_r1 (d Date, x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/ttl_self', 'r1') PARTITION BY d ORDER BY x;
+    CREATE TABLE self_r2 (d Date, x UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/ttl_self', 'r2') PARTITION BY d ORDER BY x;
+"
+$CLIENT -q "ALTER TABLE self_r1 MODIFY TTL d + INTERVAL 1 DAY TO TABLE self_r2" 2>&1 | grep -o -m1 'BAD_ARGUMENTS'
+
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE alt_r1 SYNC; DROP TABLE alt_r2 SYNC; DROP TABLE src_r1 SYNC; DROP TABLE src_r2 SYNC;
-    DROP TABLE dst_r1 SYNC; DROP TABLE dst_r2 SYNC;
+    DROP TABLE dst_r1 SYNC; DROP TABLE dst_r2 SYNC; DROP TABLE self_r1 SYNC; DROP TABLE self_r2 SYNC;
 "

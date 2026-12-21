@@ -8453,6 +8453,15 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         if (new_metadata.table_ttl.getTTLToTable() && !supportsTTLToTable())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "TTL TO TABLE is not supported by storage {}", getName());
         checkTTLToTableDefinition(new_metadata.table_ttl, getStorageID(), new_metadata.hasUniqueKey(), local_context);
+        if (const auto * rule = new_metadata.table_ttl.getTTLToTable())
+        {
+            const StorageID dest_id(
+                rule->destination_database.empty() ? getStorageID().database_name : rule->destination_database, rule->destination_name);
+            auto dest_table = DatabaseCatalog::instance().tryGetTable(dest_id, local_context);
+            if (auto dest_data = castStorage<MergeTreeData>(dest_table, DeferredTable::Load); dest_data && isReplicaOfThisTable(*dest_data))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "The destination of the TTL TO TABLE rule of table {} is a replica of it", getStorageID().getNameForLogs());
+        }
     }
 
     if (!is_secondary_replay && modifies_ttl && new_metadata.table_ttl.definition_ast)
@@ -16400,10 +16409,12 @@ bool MergeTreeData::moveExpiredPartitionToTable(const String & partition_id, con
 
         auto context = Context::createCopy(getContext());
         auto dest_table = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(destination, context));
-        if (dest_table->getStorageID() == getStorageID())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The destination of the TTL TO TABLE rule is the table {} itself", getStorageID().getNameForLogs());
+        auto dest_data = castStorage<MergeTreeData>(dest_table, DeferredTable::Load);
+        if (dest_table->getStorageID() == getStorageID() || (dest_data && isReplicaOfThisTable(*dest_data)))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The destination of the TTL TO TABLE rule is the table {} itself or a replica of it", getStorageID().getNameForLogs());
 
-        if (auto dest_data = castStorage<MergeTreeData>(dest_table, DeferredTable::Load))
+        if (dest_data)
             dest_data->waitForOutdatedPartsToBeLoaded();
         waitForOutdatedPartsToBeLoaded();
 
@@ -16471,6 +16482,13 @@ bool MergeTreeData::areAllRowsExpiredForTTLToTable(const DataPartsVector & parts
         has_rows = true;
     }
     return has_rows;
+}
+
+bool MergeTreeData::isReplicaOfThisTable(const MergeTreeData & other) const
+{
+    auto component_guard = Coordination::setCurrentComponent("MergeTreeData::isReplicaOfThisTable");
+    const String shared_id = getTableSharedID();
+    return !shared_id.empty() && shared_id != toString(UUIDHelpers::Nil) && &other != this && other.getTableSharedID() == shared_id;
 }
 
 bool MergeTreeData::hasUnappliedDataMutationsForParts(const DataPartsVector & parts, const StorageMetadataPtr & metadata_snapshot) const
