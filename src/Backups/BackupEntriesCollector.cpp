@@ -11,9 +11,9 @@
 #include <Core/Settings.h>
 #include <Databases/IDatabase.h>
 #include <Databases/LoadingStrictnessLevel.h>
+#include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/StorageID.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Storages/IStorage.h>
