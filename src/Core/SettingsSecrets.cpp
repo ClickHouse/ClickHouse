@@ -1,6 +1,7 @@
 #include <Core/SettingsSecrets.h>
 #include <Core/Field.h>
 #include <Common/HiddenSecret.h>
+#include <Common/SensitiveDataMasker.h>
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
 
@@ -31,10 +32,13 @@ bool maskURLCredentials(String & value)
     return maskURICredentials(value);
 }
 
-/// `maskCredentialsInText` for a setting that holds free text, as the query text that sets it is masked.
+/// `query_masking_rules` and `maskCredentialsInText` for a setting that holds free text, as the query text that sets it is masked.
 bool maskCredentialsInFreeText(String & value)
 {
-    return maskCredentialsInText(value);
+    String wiped = wipeSensitiveDataAndCutToLength(value, 0, true);
+    bool masked = wiped != value;
+    value = std::move(wiped);
+    return maskCredentialsInText(value) || masked;
 }
 
 /// The settings of the query-level `Settings` collection whose value can carry a credential, and how
