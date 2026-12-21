@@ -16,6 +16,15 @@ workflow = Workflow.Config(
     engine=Workflow.Engine.GH_ACTIONS,
     jobs=[
         JobConfigs.style_check,
+        # The whole Fast test set on the merge group state. The targeted stateless check
+        # below runs only the tests selected for the change, and a change at the top of a
+        # function that thousands of tests execute has no coverage region narrow enough to
+        # select from (`max_precise_region_owners`), so a test the PR breaks without touching
+        # it reaches `master`: e.g. `05628_aggregate_function_explicit_state_version_0` after
+        # https://github.com/ClickHouse/ClickHouse/pull/125411. Fast test builds its own
+        # binary, so it runs beside `Build (amd_release)` and is not on the critical path.
+        # The full `amd_release` stateless suite runs in `MasterTests` instead.
+        JobConfigs.fast_test,
         # Only the binary is needed here, so drop the package artifacts the release build
         # also provides (the merge queue has no config for them).
         *[
