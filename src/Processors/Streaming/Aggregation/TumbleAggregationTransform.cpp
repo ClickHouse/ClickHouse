@@ -93,7 +93,7 @@ TumbleAggregationTransform::TumbleAggregationTransform(SharedHeader input_header
     , params(params_)
     , grid(grid_)
     , time_attribute_type(output_header_->getByName(getStreamColumnName(StreamColumn::TimeAttribute)).type)
-    , aggregates_mask(getAggregatesMask(params.intermediate_header, params.aggregates))
+    , aggregates_mask(getAggregatesMask(params.states_header, params.aggregates))
     , finalized_positions(findFinalizedPositions(params.finalized_header, *output_header_))
 {
     validateInputHeader(*input_header_);

@@ -199,7 +199,7 @@ Block AggregatePanesTransform::transformHeader(const StreamingAggregationParams 
 
     Block header;
     header.insert({type->createColumn(), type, PaneStartColumn::name});
-    for (const auto & column : params.intermediate_header)
+    for (const auto & column : params.states_header)
         header.insert(column);
 
     return header;

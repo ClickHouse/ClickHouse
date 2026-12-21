@@ -95,7 +95,7 @@ String WindowAggregationStep::getName() const
 void WindowAggregationStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & /*settings*/)
 {
     const auto rows_header = std::make_shared<const Block>(AssignPanesTransform::transformHeader(*input_headers.front()));
-    const auto states_header = std::make_shared<const Block>(AggregatePanesTransform::transformHeader(params));
+    const auto panes_header = std::make_shared<const Block>(AggregatePanesTransform::transformHeader(params));
 
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
@@ -106,7 +106,7 @@ void WindowAggregationStep::transformPipeline(QueryPipelineBuilder & pipeline, c
 
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<AggregatePanesTransform>(header, states_header, params, grid);
+        return std::make_shared<AggregatePanesTransform>(header, panes_header, params, grid);
     });
 
     pipeline.addSimpleTransform([&](const SharedHeader & header)

@@ -20,7 +20,7 @@ namespace Setting
 namespace
 {
 
-Block makeIntermediateHeader(const Block & input_header, const Names & keys, const AggregateDescriptions & aggregates)
+Block makeStatesHeader(const Block & input_header, const Names & keys, const AggregateDescriptions & aggregates)
 {
     Block header;
 
@@ -80,9 +80,10 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> findArgumentPositions
 
 StreamingAggregationParams StreamingAggregationParams::create(Block input_header, Names keys, AggregateDescriptions aggregates, const Settings & settings)
 {
-    auto intermediate_header = makeIntermediateHeader(input_header, keys, aggregates);
+    auto states_header = makeStatesHeader(input_header, keys, aggregates);
     auto finalized_header = makeFinalizedHeader(input_header, keys, aggregates);
     auto key_positions = findPositions(input_header, keys);
+    auto states_key_positions = findPositions(states_header, keys);
     auto argument_positions = findArgumentPositions(input_header, aggregates);
     auto states_layout = StatesLayout::create(aggregates);
     auto max_rows_to_group_by = settings[Setting::max_rows_to_group_by];
@@ -90,12 +91,13 @@ StreamingAggregationParams StreamingAggregationParams::create(Block input_header
 
     return StreamingAggregationParams{
         std::move(input_header),
-        std::move(intermediate_header),
+        std::move(states_header),
         std::move(finalized_header),
         std::move(max_rows_to_group_by),
         std::move(max_block_size),
         std::move(keys),
         std::move(key_positions),
+        std::move(states_key_positions),
         std::move(aggregates),
         std::move(argument_positions),
         std::move(states_layout),
