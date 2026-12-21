@@ -252,7 +252,7 @@ ISerialization::SerializeBinaryBulkSettings MergeTreeDataPartWriterCompact::getS
 void MergeTreeDataPartWriterCompact::write(const Block & block, const IColumnPermutation * permutation, Block * /*permuted_columns_cache*/)
 {
     /// The permuted columns cache is intentionally ignored in the Compact writer:
-    /// the whole block is permuted once below, and the subsequent
+    /// the block is permuted once below (columns of type defaults need no permutation), and the subsequent
     /// `getIndexBlockAndPermute` calls in `writeDataBlockPrimaryIndexAndSkipIndices`
     /// pass `permutation = nullptr` (they only re-pick columns by name from the
     /// already-permuted block). So the cache would only ever be written to, never
