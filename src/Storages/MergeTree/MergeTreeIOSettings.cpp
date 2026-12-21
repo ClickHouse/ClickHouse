@@ -13,6 +13,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsUInt64 skip_index_read_time_sample_rate;
     extern const SettingsUInt64 low_cardinality_max_dictionary_size;
     extern const SettingsBool low_cardinality_use_single_dictionary_for_part;
     extern const SettingsUInt64 min_compress_block_size;
@@ -177,6 +178,7 @@ MergeTreeReaderSettings MergeTreeReaderSettings::createFromContext(const Context
     result.use_prefixes_deserialization_thread_pool = settings[Setting::merge_tree_use_prefixes_deserialization_thread_pool];
     result.prefetch_json_shared_data_substreams = settings[Setting::merge_tree_prefetch_json_shared_data_substreams];
     result.secondary_indices_enable_bulk_filtering = settings[Setting::secondary_indexes_enable_bulk_filtering];
+    result.skip_index_read_time_sample_rate = settings[Setting::skip_index_read_time_sample_rate];
     result.merge_tree_min_bytes_for_seek = settings[Setting::merge_tree_min_bytes_for_seek];
     result.merge_tree_min_rows_for_seek = settings[Setting::merge_tree_min_rows_for_seek];
     result.merge_tree_coarse_index_granularity = settings[Setting::merge_tree_coarse_index_granularity];

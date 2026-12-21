@@ -10311,6 +10311,10 @@ Write information about blob storage read operations to system.blob_storage_log 
 Requires `enable_blob_storage_log` to be enabled as well.
 )", 0, \
         {"26.5", false, false, "New setting to log blob storage read operations to system.blob_storage_log"}) \
+    DECLARE(UInt64, skip_index_read_time_sample_rate, 64, R"(
+Times about one in N skip index granule reads, picked at random, and scales the time up into the profile event `LoadedSecondaryIndexMicroseconds`. The first granule of each reader, which opens the index files, is always timed. `0` turns the timing off, `1` times every granule: exact, but a clock read per granule slows queries that read many small granules.
+)", 0, \
+        {"27.1", 64, 64, "New setting"}) \
     DECLARE(UInt64, predicate_statistics_sample_rate, 0, R"(
 Collect predicate selectivity statistics into `system.predicate_statistics_log`. When set to N > 0, approximately 1/N of queries are sampled (by the query ID). 0 means disabled.
 )", 0, \
