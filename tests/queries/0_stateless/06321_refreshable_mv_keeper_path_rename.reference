@@ -23,3 +23,7 @@ BAD_ARGUMENTS
 v1
 -- after DROP SYNC, the name can be used again
 v1
+-- a repeated assignment takes the last value, and the stored definition keeps only that one
+REFRESH EVERY 1 YEAR SETTINGS keeper_path = '/test/<db>/rmv/<db>_rmv/dup', replica_name = '{replica}_dup' APPEND
+REFRESH EVERY 2 YEAR SETTINGS keeper_path = '/test/<db>/rmv/<db>_rmv/dup2' APPEND
+dup dup2 v1

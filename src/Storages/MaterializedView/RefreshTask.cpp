@@ -444,6 +444,13 @@ OwnedRefreshTask RefreshTask::create(
 namespace
 {
 
+/// A setting assigned more than once takes its last value, as in `RefreshSettings::applyChanges`.
+const Field * tryGetRefreshSetting(const SettingsChanges & changes, std::string_view name)
+{
+    auto it = std::find_if(changes.rbegin(), changes.rend(), [&](const SettingChange & change) { return change.name == name; });
+    return it == changes.rend() ? nullptr : &it->value;
+}
+
 void setRefreshSetting(ASTRefreshStrategy & strategy, const String & name, const Field & value)
 {
     if (!strategy.settings)
@@ -452,7 +459,9 @@ void setRefreshSetting(ASTRefreshStrategy & strategy, const String & name, const
         settings_ast->is_standalone = false;
         strategy.set(strategy.settings, settings_ast);
     }
-    strategy.settings->changes.setSetting(name, value);
+    auto & changes = strategy.settings->changes;
+    std::erase_if(changes, [&](const SettingChange & change) { return change.name == name; });
+    changes.emplace_back(name, value);
 }
 
 }
@@ -490,7 +499,7 @@ void RefreshTask::keepStoredKeeperPath(const ASTRefreshStrategy & old_strategy, 
     bool cloned = false;
     for (const char * name : {"keeper_path", "replica_name"})
     {
-        const Field * old_value = old_strategy.settings->changes.tryGet(name);
+        const Field * old_value = tryGetRefreshSetting(old_strategy.settings->changes, name);
         if (!old_value)
             continue;
         const auto & new_strategy = new_refresh->as<const ASTRefreshStrategy &>();
@@ -636,7 +645,7 @@ void RefreshTask::shutdown()
     /// (Also, RefreshSet holds a shared_ptr to us.)
     ContextPtr context;
     StorageID storage_id = StorageID::createEmpty();
-    CoordinationState::CreatedZnodes created_znodes;
+    auto created_znodes = CoordinationState::CreatedZnodes::None;
     {
         std::lock_guard guard(mutex);
         storage_id = set_handle.getID();

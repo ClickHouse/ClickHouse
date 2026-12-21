@@ -97,4 +97,21 @@ ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none -q "DROP TABLE ${db}.v1_
 create_view v1
 show_znodes
 
+echo "-- a repeated assignment takes the last value, and the stored definition keeps only that one"
+${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none -q "
+    CREATE MATERIALIZED VIEW ${db}.dup
+    REFRESH EVERY 1 YEAR SETTINGS keeper_path = '/unused', keeper_path = '${root}/{database}/{table}', replica_name = 'r_{table}', replica_name = '{replica}_{table}'
+    APPEND TO ${db}.tgt EMPTY AS SELECT 1 AS i"
+show_refresh dup
+${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none -q "RENAME TABLE ${db}.dup TO ${db}.dup_old"
+${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none -q "DETACH TABLE ${db}.dup_old PERMANENTLY"
+${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none -q "ATTACH TABLE ${db}.dup_old"
+${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none -q "
+    CREATE MATERIALIZED VIEW ${db}.dup2
+    REFRESH EVERY 1 YEAR SETTINGS keeper_path = '/unused', keeper_path = '${root}/${db}/dup2'
+    APPEND TO ${db}.tgt EMPTY AS SELECT 1 AS i"
+${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none -q "ALTER TABLE ${db}.dup2 MODIFY REFRESH EVERY 2 YEAR APPEND"
+show_refresh dup2
+show_znodes
+
 ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none -q "DROP DATABASE ${db} SYNC"
