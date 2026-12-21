@@ -5204,7 +5204,10 @@ StorageMergeTree::ExportClaimPtr StorageMergeTree::selectPartForExport(const Sto
             continue;
 
         currently_merging_mutating_parts.insert(part);
-        return std::make_shared<ExportClaim>(*this, part, rule->destination_name);
+
+        /// `current_mutations_by_version` is protected by the mutex that is held here.
+        const UInt64 mutations_version = current_mutations_by_version.empty() ? 0 : current_mutations_by_version.rbegin()->first;
+        return std::make_shared<ExportClaim>(*this, part, rule->destination_name, mutations_version);
     }
 
     return nullptr;
@@ -5236,56 +5239,90 @@ bool StorageMergeTree::exportPart(const ExportClaimPtr & claim, const StorageMet
 {
     const auto & part = claim->part;
 
+    StoragePtr destination;
+    String written_key;
+
     try
     {
         /// The destination is looked up again for every export, it may have been changed since the rule was created.
-        auto destination = checkExportDestination(getContext(), claim->destination_name, getStorageID().database_name, *metadata_snapshot);
+        destination = checkExportDestination(getContext(), claim->destination_name, getStorageID().database_name, *metadata_snapshot);
 
         /// If anything fails, the part stays in the table and the export is tried again later.
-        const UInt64 rows = exportPartToObjectStorage(getContext(), getStorageID(), *metadata_snapshot, part->name, destination);
+        const auto exported = exportPartToObjectStorage(
+            getContext(), getStorageID(), *metadata_snapshot, part->name, part->checksums.getTotalChecksumHex(), destination);
+        written_key = exported.key;
 
-        /// Do not take the data out of a table that is being stopped, the next export overwrites the same object.
-        if (shutdown_called.load() || merger_mutator.merges_blocker.isCancelled() || parts_mover.moves_blocker.isCancelled())
+        /// Whether the part may be dropped is decided at the moment of the drop, under the lock of the background jobs.
+        const String kept_reason = removeExportedPart(claim);
+        if (!kept_reason.empty())
         {
-            LOG_INFO(log, "Exported part {} ({} rows) but the table is being stopped, the part is kept", part->name, rows);
+            /// The part stays in the table, so a file with its rows would be read a second time through the destination.
+            removeExportedObject(destination, exported.key);
+            LOG_INFO(
+                log,
+                "Exported part {} ({} rows) but it is kept ({}), the exported object was removed",
+                part->name,
+                exported.rows,
+                kept_reason);
             return false;
         }
 
-        if (!removeExportedPart(part))
-        {
-            LOG_WARNING(log, "Exported part {} ({} rows) but it is no longer active, it is not dropped", part->name, rows);
-            return false;
-        }
-
-        LOG_INFO(log, "Exported part {} ({} rows) to table {} and dropped it", part->name, rows, claim->destination_name);
+        LOG_INFO(log, "Exported part {} ({} rows) to table {} and dropped it", part->name, exported.rows, claim->destination_name);
         return true;
     }
     catch (...)
     {
         tryLogCurrentException(
             log, fmt::format("Cannot export part {} to table {}, the part is kept", part->name, claim->destination_name));
+
+        /// An error after the object was written and before the part was dropped (`removeExportedPart` cannot fail after the drop).
+        if (!written_key.empty())
+            removeExportedObject(destination, written_key);
         return false;
     }
 }
 
-bool StorageMergeTree::removeExportedPart(const DataPartPtr & part)
+String StorageMergeTree::removeExportedPart(const ExportClaimPtr & claim)
 {
+    const auto & part = claim->part;
+
     {
         /// The part is claimed by the caller, so `outdatePart` would refuse it and its forced mode would wait for the
         /// claim to be released. Removing it directly, under the mutex that the claims are taken under, leaves no
         /// moment when a merge could take the part.
         std::lock_guard lock(currently_processing_in_background_mutex);
+
+        /// `DROP PARTITION`, `TRUNCATE` and `DROP TABLE` cancel the merges first and then wait for the claims. If they
+        /// have started, the data of the part must not outlive them in the destination.
+        if (shutdown_called.load() || merger_mutator.merges_blocker.isCancelledForPartition(part->info.getPartitionId())
+            || parts_mover.moves_blocker.isCancelled())
+            return "the table or the partition is being stopped";
+
+        /// A mutation that was added after the part was claimed may have missed the export. The part is dropped and the
+        /// mutation would then never reach these rows, so the part is exported again and the mutation applied on the fly.
+        if (!current_mutations_by_version.empty() && current_mutations_by_version.rbegin()->first > claim->mutations_version)
+            return "a mutation was added during the export";
+
         auto parts_lock = lockParts();
 
         auto active_part = getPartIfExistsUnlocked(part->name, {MergeTreeDataPartState::Active}, parts_lock);
         if (!active_part || active_part != part)
-            return false;
+            return "the part is no longer active";
 
         removePartsFromWorkingSet(/* txn */ nullptr, {part}, /* clear_without_timeout */ false, parts_lock);
     }
 
-    dropDeduplicationLogParts({part});
-    return true;
+    /// The part is gone and its object is the only copy of the rows, so nothing after this point may fail the export.
+    try
+    {
+        dropDeduplicationLogParts({part});
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, fmt::format("Cannot drop the deduplication log of the exported part {}", part->name));
+    }
+
+    return {};
 }
 
 void StorageMergeTree::startBackgroundWorkers(StartedBackgroundWorkers * started)

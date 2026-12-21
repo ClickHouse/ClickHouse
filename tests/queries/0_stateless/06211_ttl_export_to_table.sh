@@ -91,8 +91,8 @@ $CLICKHOUSE_CLIENT -q "SELECT count() FROM src"
 echo "rows in the destination"
 $CLICKHOUSE_CLIENT -q "SELECT count(), sum(id) FROM cold"
 
-echo "one file per part, named after the part"
-$CLICKHOUSE_CLIENT -q "SELECT count(DISTINCT _file), min(match(_file, '^[0-9]{8}_[0-9]+_[0-9]+_[0-9]+\\\\.parquet$')) FROM cold"
+echo "one file per part, named after the part and its hash"
+$CLICKHOUSE_CLIENT -q "SELECT count(DISTINCT _file), min(match(_file, '^[0-9]{8}_[0-9]+_[0-9]+_[0-9]+_[0-9A-F]{32}\\\\.parquet$')) FROM cold"
 
 echo "union of source and destination"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM (SELECT id FROM src UNION ALL SELECT id FROM cold)"

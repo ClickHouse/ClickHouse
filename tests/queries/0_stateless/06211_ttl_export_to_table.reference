@@ -19,7 +19,7 @@ rows left in the source
 5
 rows in the destination
 7	409
-one file per part, named after the part
+one file per part, named after the part and its hash
 2	1
 union of source and destination
 12

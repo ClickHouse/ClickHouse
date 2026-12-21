@@ -239,10 +239,11 @@ private:
     /// so merges and mutations leave the part alone and `stopMergesAndWait` waits for the export.
     struct ExportClaim
     {
-        ExportClaim(StorageMergeTree & storage_, DataPartPtr part_, String destination_name_)
+        ExportClaim(StorageMergeTree & storage_, DataPartPtr part_, String destination_name_, UInt64 mutations_version_)
             : storage(storage_)
             , part(std::move(part_))
             , destination_name(std::move(destination_name_))
+            , mutations_version(mutations_version_)
         {
         }
         ~ExportClaim();
@@ -250,6 +251,8 @@ private:
         StorageMergeTree & storage;
         DataPartPtr part;
         String destination_name;
+        /// The newest mutation when the part was claimed. A newer one means the export may have missed it.
+        UInt64 mutations_version;
     };
     using ExportClaimPtr = std::shared_ptr<ExportClaim>;
 
@@ -258,9 +261,11 @@ private:
     bool scheduleExportJob(BackgroundJobsAssignee & assignee);
     /// Writes the claimed part to the destination, then drops it. Returns true if the part was exported and dropped.
     bool exportPart(const ExportClaimPtr & claim, const StorageMetadataPtr & metadata_snapshot);
-    /// Removes an active part from the working set while it is claimed, without waiting for merges.
-    /// Returns false if the part is no longer active.
-    bool removeExportedPart(const DataPartPtr & part);
+    /// Removes the claimed part from the working set after its export, without waiting for merges.
+    /// Does nothing and returns the reason if the part has to stay: the table or the partition of the part is being
+    /// stopped (`DROP PARTITION`, `TRUNCATE`, `DROP TABLE`, ...), the part is no longer active, or a mutation was
+    /// added after the part was claimed. Returns an empty string if the part was removed.
+    String removeExportedPart(const ExportClaimPtr & claim);
 
     /** Determines what parts should be merged and merges it.
       * If aggressive - when selects parts don't takes into account their ratio size and novelty (used for OPTIMIZE query).

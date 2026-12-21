@@ -1,5 +1,5 @@
-stale file is overwritten: rows and ids in the destination
-3	3	1
+stale file is overwritten: rows, ids, files and name in the destination
+3	3	1	1	1
 rows left in the source
 0
 the export failed at least once
@@ -11,6 +11,15 @@ after the retry: rows in the destination
 4	6
 rows left in the source
 0
-mixed part: rows left in the source and parts
+expired part is exported, mixed part stays: rows in the destination, rows and parts left in the source
+2	201
 4
 1
+same part name in two tables: files, rows and ids in the shared destination
+2	7	4009	2
+the part name is the same in both
+1	1
+the mutation is still waiting
+1
+deleted rows are not in the destination: rows and ids
+4	14	2

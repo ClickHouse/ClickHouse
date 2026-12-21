@@ -2211,11 +2211,10 @@ Its definition provides the file format, the credentials and the location, so no
 The requirements for `tbl`, checked when the TTL is created or altered:
 
 - It has the same columns as the source table (names, types and order).
-- Its path contains exactly one `*`, in the file name, for example `cold/*.parquet`. The `*` is replaced by the name of the exported part, so each part becomes one file and a retried export overwrites the same file. Because of the glob the table is read-only for `INSERT`s.
+- Its path contains exactly one `*`, in the file name, for example `cold/*.parquet`. The `*` is replaced by the name of the exported part and a hash of its files, so each part becomes one file (for example `202001_1_1_0_<hash>.parquet`) and a retried export overwrites the same file. Parts with the same name but different data never overwrite each other, so several source tables can share a destination table. Because of the glob the table is read-only for `INSERT`s.
 - Its storage supports atomic writes, and it is not a data lake table, an archive or a table with a partition strategy.
-- Use one destination table per source table: parts of different tables with the same name would overwrite each other.
 
-A part is dropped only after the file is written and the number of written rows equals the number of rows of the part. If the export fails, the part stays in the table and the export is retried. Between writing the file and dropping the part, the rows can be read both from the source table and from the destination table.
+A part is dropped only after the file is written and the number of written rows equals the number of rows of the part. Mutations (`ALTER ... DELETE`, `UPDATE`) that are not applied to the part yet are applied while it is read. If the export fails, or the table, the partition or the mutations changed during the export (`DROP PARTITION`, `TRUNCATE`, a new mutation), the part stays in the table, the written file is removed and the export is retried. Between writing the file and dropping the part, the rows can be read both from the source table and from the destination table.
 
 ```sql
 CREATE TABLE events_cold (ts DateTime, id UInt64, message String)

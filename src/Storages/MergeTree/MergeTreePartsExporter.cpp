@@ -63,15 +63,17 @@ void checkExportPath(const String & path, const String & destination_name)
             backQuoteIfNeed(destination_name));
 }
 
-/// The object key of a part: the path of the destination with `*` replaced by the name of the part.
-String getExportObjectKey(const StorageObjectStorageConfiguration & configuration, const String & part_name)
+/// The object key of a part: the path of the destination with `*` replaced by the name of the part and the hash of its files.
+/// Parts with the same name but different data (after the table was emptied and the server restarted, or in another table
+/// with the same destination) get different keys. The same part always gets the same key, so a retry overwrites its object.
+String getExportObjectKey(const StorageObjectStorageConfiguration & configuration, const String & part_name, const String & part_hash)
 {
     String key = configuration.getRawPath().path;
     const auto star = key.find('*');
     if (star == String::npos)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The path of the destination of TTL EXPORT has no '*': {}", key);
 
-    key.replace(star, 1, part_name);
+    key.replace(star, 1, part_name + "_" + part_hash);
     return key;
 }
 
@@ -191,11 +193,28 @@ StoragePtr checkExportDestination(
     return destination;
 }
 
-UInt64 exportPartToObjectStorage(
+void removeExportedObject(const StoragePtr & destination, const String & key)
+{
+    try
+    {
+        auto * object_storage_table = dynamic_cast<StorageObjectStorage *>(destination.get());
+        if (!object_storage_table)
+            return;
+
+        object_storage_table->getObjectStorage()->removeObjectIfExists(StoredObject(key));
+    }
+    catch (...)
+    {
+        tryLogCurrentException(getLogger("MergeTreePartsExporter"), "Cannot remove the object of an export that was not completed: " + key);
+    }
+}
+
+ExportedObject exportPartToObjectStorage(
     const ContextPtr & context,
     const StorageID & source_id,
     const StorageInMemoryMetadata & source_metadata,
     const String & part_name,
+    const String & part_hash,
     const StoragePtr & destination)
 {
     auto * object_storage_table = dynamic_cast<StorageObjectStorage *>(destination.get());
@@ -205,12 +224,16 @@ UInt64 exportPartToObjectStorage(
     const auto object_storage = object_storage_table->getObjectStorage();
     const auto configuration = object_storage_table->getObjectStorageConfiguration();
 
-    const String key = getExportObjectKey(*configuration, part_name);
+    const String key = getExportObjectKey(*configuration, part_name, part_hash);
     const String format = getExportFormat(*configuration, key);
 
     auto query_context = Context::createCopy(context);
     query_context->makeQueryContext();
     query_context->setCurrentQueryId({});
+
+    /// A `DELETE` or `UPDATE` that is not applied to the part yet must not be lost: the part is dropped after the export,
+    /// so the mutation would never reach these rows. If a mutation cannot be applied on the fly, the export fails and the part stays.
+    query_context->setSetting("apply_mutations_on_fly", Field(true));
 
     const String from = backQuoteIfNeed(source_id.database_name) + "." + backQuoteIfNeed(source_id.table_name);
     const String where = " WHERE _part = " + quoteString(part_name);
@@ -283,7 +306,7 @@ UInt64 exportPartToObjectStorage(
                 expected_rows);
 
         LOG_DEBUG(getLogger("MergeTreePartsExporter"), "Exported {} rows of part {} to {}", expected_rows, part_name, key);
-        return expected_rows;
+        return ExportedObject{expected_rows, key};
     }
     catch (...)
     {
