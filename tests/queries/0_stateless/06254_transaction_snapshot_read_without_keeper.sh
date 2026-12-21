@@ -78,7 +78,7 @@ $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT $FP_INSERT"
 $CLICKHOUSE_CLIENT --async_insert 0 --max_execution_time 90 -q "INSERT INTO uk_snapshot_csn VALUES (1, 'b')" &
 wait_pause $FP_INSERT
 $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT $FP_LOSE_REPLY; SYSTEM ENABLE FAILPOINT $FP_AFTER_COMMIT"
-$CLICKHOUSE_CLIENT --max_execution_time 90 -q "BEGIN TRANSACTION; INSERT INTO t_snapshot_csn VALUES (3); COMMIT" &
+$CLICKHOUSE_CLIENT --async_insert 0 --max_execution_time 90 -q "BEGIN TRANSACTION; INSERT INTO t_snapshot_csn VALUES (3); COMMIT" &
 wait_pause $FP_AFTER_COMMIT
 
 # The poll is tight and the reader's transaction begins before it, so the read follows the commit closely.
