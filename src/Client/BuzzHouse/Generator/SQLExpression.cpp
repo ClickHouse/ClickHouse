@@ -858,19 +858,18 @@ void StatementGenerator::generateFuncComposition(RandomGenerator & rg, const uin
             = [arity](const CHFunction & f) { return f.lambda_kind == LambdaKind::None && f.min_args <= arity + 1 && arity <= f.max_args; };
         ComposeStage * stage = comp->add_stages();
         const uint32_t nopt = rg.nextSmallNumber();
-        const CHFunction * picked = nullptr;
 
         if (arity == 1 && nopt < 2)
         {
             /// Leave the stage empty for the identity placeholder `_`
         }
-        else if (nopt < 5 && (picked = pickFunc(rg, det_funcs, name_filter)))
+        else if (const CHFunction * named = nopt < 5 ? pickFunc(rg, det_funcs, name_filter) : nullptr)
         {
-            stage->set_func_name(picked->fname);
+            stage->set_func_name(named->fname);
         }
-        else if (nopt < 8 && (picked = pickFunc(rg, det_funcs, call_filter)))
+        else if (const CHFunction * called = nopt < 8 ? pickFunc(rg, det_funcs, call_filter) : nullptr)
         {
-            const CHFunction & func = *picked;
+            const CHFunction & func = *called;
             PlaceholderCall * call = stage->mutable_call();
             const bool positional = rg.nextBool();
             DB::Strings args;
@@ -1113,13 +1112,12 @@ void StatementGenerator::generateFuncCall(RandomGenerator & rg, const bool allow
             const uint32_t lambda_arity = std::max(nfunc_args, UINT32_C(1));
             const auto arity_filter = [lambda_arity](const CHFunction & f)
             { return f.lambda_kind == LambdaKind::None && f.min_args <= lambda_arity && lambda_arity <= f.max_args; };
-            const CHFunction * named = nullptr;
 
             if (rg.nextSmallNumber() < 3)
             {
                 generateFuncComposition(rg, lambda_arity, func_call->add_args()->mutable_composition());
             }
-            else if (rg.nextBool() && (named = pickFunc(rg, func_source(), arity_filter)))
+            else if (const CHFunction * named = rg.nextBool() ? pickFunc(rg, func_source(), arity_filter) : nullptr)
             {
                 func_call->add_args()->set_func_name(named->fname);
             }
