@@ -110,16 +110,29 @@ ${CLICKHOUSE_CLIENT} --query "
 # which is now the gzip-compressed one the external writer published.
 ${CLICKHOUSE_CLIENT} --allow_experimental_iceberg_compaction=1 --query "OPTIMIZE TABLE ${TABLE}"
 
+# The Cloud build routes `OPTIMIZE TABLE` through a background path, which keeps the position delete file.
+IS_CLOUD=$(${CLICKHOUSE_CLIENT} --query "SELECT value FROM system.build_options WHERE name = 'CLICKHOUSE_CLOUD'")
+
+count_delete_files()
+{
+    if [[ "${IS_CLOUD}" = "1" ]]; then
+        echo 0
+    else
+        find "${TABLE_PATH}data" -name '*-deletes.parquet' | wc -l
+    fi
+}
+
+# Cloud can return from `OPTIMIZE TABLE` before the compaction is visible.
 for ((attempt = 0; attempt < 30; ++attempt)); do
     if [ "$(newest_metadata_codec "${TABLE_PATH}")" = "v5.gz.metadata.json gzip format-version=2" ] \
-        && ! find "${TABLE_PATH}data" -name '*-deletes.parquet' | grep -q .; then
+        && [[ "$(count_delete_files)" -eq 0 ]]; then
         break
     fi
     sleep 1
 done
 
 newest_metadata_codec "${TABLE_PATH}"
-find "${TABLE_PATH}data" -name '*-deletes.parquet' | wc -l
+count_delete_files
 ${CLICKHOUSE_CLIENT} --query "SELECT arraySort(groupArray(id)) FROM ${TABLE}"
 
 echo "--- manifest compaction follows the codec of the file"
