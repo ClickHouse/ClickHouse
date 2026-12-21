@@ -111,7 +111,8 @@ struct QueryPlanStepDeserialization
         QueryPlanSerializationVersion version_ = {},
         UInt64 step_version_ = 0,
         size_t max_type_complexity_ = 0,
-        bool skipping_ = false)
+        bool skipping_ = false,
+        bool external_data_ = false)
         : in(in_)
         , registry(registry_)
         , context(context_)
@@ -123,13 +124,15 @@ struct QueryPlanStepDeserialization
         , actions_dag_version(version_.actionsDAGVersion())
         , step_version(step_version_)
         , skipping(skipping_)
+        , external_data(external_data_)
     {
     }
 
     /// The input headers are stored by reference, so temporary headers would dangle right after the initialization.
     QueryPlanStepDeserialization(
         ReadBuffer &, DeserializedSetsRegistry &, const ContextPtr &, SharedHeaders &&, const SharedHeader &,
-        const QueryPlanSerializationSettings &, QueryPlanSerializationVersion = {}, UInt64 = 0, size_t = 0, bool = false) = delete;
+        const QueryPlanSerializationSettings &, QueryPlanSerializationVersion = {}, UInt64 = 0, size_t = 0, bool = false,
+        bool = false) = delete;
 
     ReadBuffer & in;
     DeserializedSetsRegistry & registry;
@@ -159,6 +162,9 @@ struct QueryPlanStepDeserialization
     /// Steps that are expensive or need execution-only context (index analysis, parallel-replicas
     /// callbacks) may read their bytes but build a lightweight placeholder instead of a real step.
     const bool skipping;
+    /// The plan is from an untrusted source, e.g. a client, so a step reports a malformed plan as `INCORRECT_DATA`,
+    /// not `LOGICAL_ERROR`.
+    const bool external_data;
 };
 
 }

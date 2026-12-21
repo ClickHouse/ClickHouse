@@ -246,6 +246,8 @@ bool blocksHaveEqualStructure(const Block & lhs, const Block & rhs);
 
 /// Throw exception when blocks are different.
 void assertBlocksHaveEqualStructure(const Block & lhs, const Block & rhs, std::string_view context_description);
+/// Throws an exception with `error_code` instead of `LOGICAL_ERROR`, e.g. for a header from an untrusted source.
+void assertBlocksHaveEqualStructure(const Block & lhs, const Block & rhs, std::string_view context_description, int error_code);
 
 void assertBlocksHaveEqualStructureAllowReplicated(const Block & lhs, const Block & rhs, std::string_view context_description);
 

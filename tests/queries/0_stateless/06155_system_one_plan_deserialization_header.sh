@@ -4,7 +4,7 @@
 # while it is read, and so is a `ReadFromStorage` step of another storage. The server keeps serving, and well-formed
 # plans are executed.
 # Any other step whose declared output header differs from the header it produces is refused the same way, e.g. a
-# `Limit` over a `ReadNothing` step.
+# `Limit` over a `ReadNothing` step, and so is a `Union` or an `IntersectOrExcept` step whose two inputs differ.
 # The raw protocol client is the one of 05770_filling_step_interpolate_forged_types.sh.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -92,14 +92,13 @@ def last_packet(f):
         else:
             return packet, rows
 
-def run(label, step, payload, columns, child=None):
-    # A plan of a single step with no children, or with one `child = (step, payload, columns)` that has none, then the
-    # empty block that ends the external tables of the query, so that the server executes the plan if it accepts it.
-    children = vu(0)
-    if child:
-        child_step, child_payload, child_columns = child
-        children = vu(1) + vu(0) + sb(child_step) + vu(0) + sb("") + header(child_columns) + vu(0) + child_payload
-    plan = (vu(VERSION) + vu(0) + b"\x00" + children                      # version, max_threads, concurrency, children
+def run(label, step, payload, columns, children=()):
+    # A plan of a single step whose `children`, each `(step, payload, columns)`, have none, then the empty block that
+    # ends the external tables of the query, so that the server executes the plan if it accepts it.
+    plan_children = vu(len(children)) + b"".join(
+        vu(0) + sb(child_step) + vu(0) + sb("") + header(child_columns) + vu(0) + child_payload
+        for child_step, child_payload, child_columns in children)
+    plan = (vu(VERSION) + vu(0) + b"\x00" + plan_children                 # version, max_threads, concurrency, children
             + sb(step) + vu(0) + sb("") + header(columns) + vu(0)          # name, per-step version, description, header, settings
             + payload + vu(0))                                             # the step itself, no sets
     qid = os.urandom(16).hex()
@@ -143,7 +142,12 @@ run("ReadFromStorage of another storage", "ReadFromStorage", sb("Memory"), [("du
 # A `ReadNothing` step produces the header it declares, and a `Limit` step the header of its input.
 for label, columns in (("a UInt8", [("a", U8)]), ("other name", [("b", U8)]), ("other type", [("a", U16)]),
                        ("no columns", [])):
-    run(f"Limit {label}", "Limit", b"\x00\x01\x00", columns, ("ReadNothing", b"", [("a", U8)]))   # flags, limit 1, offset 0
+    run(f"Limit {label}", "Limit", b"\x00\x01\x00", columns, [("ReadNothing", b"", [("a", U8)])])   # flags, limit 1, offset 0
+# The two inputs of a `Union` or an `IntersectOrExcept` step must have the same header.
+for step, payload in (("Union", b"\x00"), ("IntersectOrExcept", b"\x01")):   # no flags, EXCEPT ALL
+    for label, second in (("a UInt8", [("a", U8)]), ("other name", [("b", U8)]), ("other type", [("a", U16)]),
+                          ("two columns", [("a", U8), ("b", U8)])):
+        run(f"{step} {label}", step, payload, [("a", U8)], [("ReadNothing", b"", [("a", U8)]), ("ReadNothing", b"", second)])
 PYEOF
 
 ${CLICKHOUSE_CLIENT} --query "SELECT 'server alive', 1"

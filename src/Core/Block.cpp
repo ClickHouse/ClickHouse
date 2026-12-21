@@ -1049,6 +1049,11 @@ void assertBlocksHaveEqualStructure(const Block & lhs, const Block & rhs, std::s
     checkBlockStructure<void>(lhs, rhs, context_description, false);
 }
 
+void assertBlocksHaveEqualStructure(const Block & lhs, const Block & rhs, std::string_view context_description, int error_code)
+{
+    checkBlockStructure<void>(lhs, rhs, context_description, false, error_code);
+}
+
 namespace
 {
 

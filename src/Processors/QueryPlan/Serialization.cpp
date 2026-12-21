@@ -338,7 +338,7 @@ QueryPlanAndSets QueryPlan::deserialize(ReadBuffer & in, const ContextPtr & cont
 
         IQueryPlanStep::Deserialization ctx(
             in, sets_registry, context, input_headers, output_header, settings,
-            flags.version, step_version, max_type_complexity, flags.skip_data);
+            flags.version, step_version, max_type_complexity, flags.skip_data, flags.external_data);
         auto step = step_registry.createStep(step_name, ctx);
 
         /// The plan tree assumes that a step has exactly one input per child, e.g. optimizations iterate
