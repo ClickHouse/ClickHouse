@@ -22,6 +22,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int NOT_IMPLEMENTED;
     extern const int SYNTAX_ERROR;
     extern const int SUPPORT_IS_DISABLED;
 }
@@ -105,7 +106,7 @@ bool ParserPolyglotQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
     if (!feature_enabled)
         throw Exception(
             ErrorCodes::SUPPORT_IS_DISABLED,
-            "Support for polyglot SQL transpiler is disabled (turn on setting 'allow_experimental_polyglot_dialect')");
+            "Support for polyglot SQL transpiler is disabled (turn on setting 'enable_polyglot_dialect')");
 
     if (source_dialect.empty())
         throw Exception(
@@ -117,7 +118,7 @@ bool ParserPolyglotQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
     throw Exception(
         ErrorCodes::SUPPORT_IS_DISABLED,
         "Polyglot SQL transpiler is not available. "
-        "Rust code or polyglot itself may be disabled. Use another dialect!");
+        "Rust code or polyglot itself may be disabled. Use another dialect.");
 #else
     /// Pass the entire remaining input to polyglot as an opaque string.
     /// Foreign dialects may contain syntax that the ClickHouse Lexer cannot
@@ -194,6 +195,11 @@ bool ParserPolyglotQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expecte
             error_message,
             std::string_view(begin, raw_end - begin),
             std::string_view(original_sql_query_ptr, sql_query_size > 0 ? sql_query_size - 1 : 0));
+
+    /// The transpiled text is freed on return, so an AST that keeps raw pointers into it (`INSERT` or
+    /// `EXPLAIN INSERT` with inline data) must not escape.
+    if (getInsertData(node))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "INSERT with inline data is not supported in the polyglot dialect");
 
     /// Reject multi-statement input: if the transpiled SQL contains more
     /// than one statement, `tryParseQuery` only parses the first one and

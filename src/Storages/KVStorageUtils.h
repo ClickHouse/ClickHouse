@@ -1,9 +1,12 @@
 #pragma once
 
 #include <Core/Block.h>
+#include <DataTypes/DataTypePtr_fwd.h>
+#include <Formats/FormatSettings.h>
 #include <Core/Field.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <DataTypes/Serializations/ISerialization.h>
 #include <Interpreters/PreparedSets.h>
 #include <Storages/SelectQueryInfo.h>
 
@@ -13,7 +16,6 @@ namespace DB
 using FieldVectorPtr = std::shared_ptr<FieldVector>;
 
 class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 
 /** Retrieve from the query a condition of the form `key = 'key'`, `key in ('xxx_'), from conjunctions in the WHERE clause.
   * TODO support key like search
@@ -45,7 +47,7 @@ void fillColumns(const S & slice, const std::vector<size_t> & pos, const Block &
     for (const auto col : pos)
     {
         const auto & serialization = header.getByPosition(col).type->getDefaultSerialization();
-        serialization->deserializeBinary(*columns[col], buffer, {});
+        serialization->deserializeBinary(*columns[col], buffer, getDefaultFormatSettings());
     }
 }
 
