@@ -31,20 +31,20 @@ public:
     static constexpr auto name = "compareSubstrings";
     static FunctionPtr create(const ContextPtr /*context*/) { return std::make_shared<FunctionCompareSubstrings>(); }
 
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 0; }
-    bool isVariadic() const override { return true; }
-    bool useDefaultImplementationForConstants() const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         return "(StringOrFixedString, StringOrFixedString, const UnsignedInteger, const UnsignedInteger, const UnsignedInteger) -> Int8";
     }
 
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return std::make_shared<DataTypeInt8>(); }
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return make_intrusive<DataTypeInt8>(); }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override
     {
         auto col_result = ColumnInt8::create();
 
@@ -64,10 +64,11 @@ public:
 
         bool has_five_args = arguments.size() == 5;
 
-        size_t str1_offset = has_five_args ? arguments[2].column->getUInt(0) : 0;
-        size_t str2_offset = has_five_args ? arguments[3].column->getUInt(0) : 0;
+        size_t str1_offset = has_five_args ? clampUnsignedIntegerColumnToUInt64(arguments[2].column)->getUInt(0) : 0;
+        size_t str2_offset = has_five_args ? clampUnsignedIntegerColumnToUInt64(arguments[3].column)->getUInt(0) : 0;
 
-        size_t num_bytes = has_five_args ? arguments[4].column->getUInt(0) : std::numeric_limits<size_t>::max();
+        size_t num_bytes
+            = has_five_args ? clampUnsignedIntegerColumnToUInt64(arguments[4].column)->getUInt(0) : std::numeric_limits<size_t>::max();
         if (num_bytes == 0)
         {
             col_result->insertMany(0, input_rows_count);
@@ -309,7 +310,7 @@ private:
 
         const auto & str2_offsets = col_str2.getOffsets();
 
-        size_t str1_data_offset = str1_offset;
+        size_t str1_data_offset = 0;
         size_t str2_data_offset = 0;
 
         for (size_t i = 0; i < input_rows_count; ++i)
@@ -320,7 +321,7 @@ private:
             {
                 /// Form the pointers only after the overflow check, otherwise an out-of-range offset
                 /// would make the pointer arithmetic itself out of bounds (undefined behavior).
-                const auto * str1 = reinterpret_cast<const char *>(str1_data.data() + str1_data_offset);
+                const auto * str1 = reinterpret_cast<const char *>(str1_data.data() + str1_data_offset + str1_offset);
                 const auto * str2 = reinterpret_cast<const char *>(str2_data.data() + str2_data_offset + str2_offset);
                 auto str1_adjusted_length = std::min(num_bytes, str1_length - str1_offset);
                 auto str2_adjusted_length = str2_offset >= str2_length ? 0 : std::min(num_bytes, str2_length - str2_offset);

@@ -65,6 +65,11 @@ class Workflow:
         # do a best effort to merge the PR if all jobs are successful
         enable_automerge: bool = False
         enable_merge_ready_status: bool = False
+        # Merge queue workflows only. When a job fails in a merge group and the same job
+        # passed in the group below it, remove the pull request of the group from the
+        # merge queue at once instead of leaving it there until the queue reaches it,
+        # see `merge_queue.py`. The token of the workflow must be allowed to do that.
+        enable_merge_queue_culprit_removal: bool = False
         enable_gh_summary_comment: bool = False
         # GitHub Actions engine only: post commit statuses for failed jobs.
         # Ignored (no-op) on the Praktika engine, which always publishes
@@ -98,6 +103,10 @@ class Workflow:
         # Optional runner label override for Praktika-native jobs such as
         # Config Workflow and Finish Workflow.
         native_job_runs_on: List[str] = field(default_factory=list)
+        # Optional timeout (seconds) override for the Praktika-native Config
+        # Workflow job, for a workflow whose .pre_hooks legitimately wait longer
+        # than the default allows. 0 keeps the default.
+        config_job_timeout: int = 0
         # Simple mode: the job is not required to dump a Result and praktika
         # derives the job outcome purely from the script exit code
         # (0 -> OK, non-zero -> FAIL). Setup-env / pre-run failures and
@@ -113,7 +122,7 @@ class Workflow:
         # If set, every runs_on label across user-defined and Praktika-injected
         # jobs is prefixed with this string, except "self-hosted".
         runs_on_label_prefix: str = ""
-        # Override the dispatch `concurrency.group`; empty keeps `${{ github.workflow }}`.
+        # Override the dispatch and schedule `concurrency.group`; empty keeps `${{ github.workflow }}`.
         concurrency_group: str = ""
         # If set, GHAuth mints the GitHub token for this workflow's jobs by
         # invoking this AWS Lambda instead of Settings.GH_AUTH_LAMBDA_NAME. Lets

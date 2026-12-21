@@ -59,11 +59,28 @@ DistinctTransform::DistinctTransform(
 
 IProcessor::Status DistinctTransform::prepare()
 {
-    /// Emit the held back rows once the input is exhausted.
-    if (!pending_chunks.empty() && !has_input && !has_output && input.isFinished())
+    /// Emit the held back rows once the input is exhausted. `ISimpleTransform::prepare` finishes the output when it
+    /// sees the input finished, which a concurrent upstream can do after a check made here, so while rows are held
+    /// it is called only when the input cannot finish under it: once the rows are taken, or with a chunk to pull.
+    if (!pending_chunks.empty() && !has_input && !has_output && !output.isFinished())
     {
-        output_data.chunk = flushPendingChunks();
-        has_output = true;
+        if (!output.canPush())
+        {
+            input.setNotNeeded();
+            return Status::PortFull;
+        }
+
+        if (input.isFinished())
+        {
+            output_data.chunk = flushPendingChunks();
+            has_output = true;
+        }
+        else
+        {
+            input.setNeeded();
+            if (!input.hasData())
+                return Status::NeedData;
+        }
     }
 
     return ISimpleTransform::prepare();
@@ -172,17 +189,21 @@ void DistinctTransform::deduplicate(Chunk & chunk)
     if (unlikely(!distinct_set->hasKeyColumns()))
     {
         removeSpecialColumnRepresentations(chunk);
-        convertToFullIfConst(chunk);
 
         auto columns = chunk.detachColumns();
         for (auto & column : columns)
             column = column->cut(0, 1);
 
         chunk.setColumns(std::move(columns), 1);
+        /// After the cut, so that a constant is not copied to every row of the chunk.
+        convertToFullIfConst(chunk);
         set_memory.report(chunk, getOutputPort().getHeader(), 0);
         stopReading();
         return;
     }
+
+    /// Before the chunk is prepared: the preparation drops the rows that repeat the rows of the chunk itself.
+    const size_t num_rows = chunk.getNumRows();
 
     if (max_bytes_before_pass_through)
     {
@@ -215,7 +236,6 @@ void DistinctTransform::deduplicate(Chunk & chunk)
         }
     }
 
-    const size_t num_rows = chunk.getNumRows();
     chunk = distinct_set->filter(std::move(chunk));
 
     set_memory.report(chunk, getOutputPort().getHeader(), distinct_set->getTotalByteCount());

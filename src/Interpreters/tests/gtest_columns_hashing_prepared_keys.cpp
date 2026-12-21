@@ -37,7 +37,15 @@ static_assert(!std::is_same_v<ColumnsHashing::SubRangeState<NullableWholeBlockSt
 constexpr size_t num_rows = 64;
 /// Long enough to hold sub-ranges on both sides of `min_rows_to_batch_pack_sub_range`.
 constexpr size_t num_long_rows = 1024;
-constexpr size_t min_batched_rows = PreparedState::min_rows_to_batch_pack_sub_range;
+constexpr size_t min_batched_rows = ColumnsHashing::min_rows_to_batch_pack_sub_range;
+
+template <size_t N>
+[[nodiscard]] FixedColumnsData<N> getFixedColumnsData(const ColumnRawPtrs & key_columns, const Sizes & key_sizes)
+{
+    FixedColumnsData<N> res{};
+    fillFixedColumnsData(key_columns, key_sizes, res);
+    return res;
+}
 
 struct KeyColumns
 {
@@ -129,7 +137,7 @@ struct NullableKeyColumns
 
         auto nullable = ColumnNullable::create(std::move(values), std::move(nulls));
         const ColumnNullable * nullable_column = nullable.get();
-        null_map = nullable_column->getNullMapData().data();
+        null_map = nullable->getNullMapData().data();
         nested.push_back(&nullable_column->getNestedColumn());
         holders.emplace_back(std::move(nullable));
         columns.push_back(holders.back().get());
@@ -156,15 +164,15 @@ struct NullableKeyColumns
 
     /// The per-row packer over the nested columns, with the bitmap computed from the null map.
     template <typename Key>
-    Key expected(size_t row) const
+    [[nodiscard]] Key expected(size_t row) const
     {
         KeysNullMap<Key> bitmap{};
         if (null_map[row] != 0)
             bitmap[0] |= 1;
-        return packFixed<Key>(row, sizes.size(), nested, sizes, bitmap);
+        return packFixed<Key>(row, sizes.size(), getFixedColumnsData<sizeof(Key)>(nested, sizes).data(), sizes, bitmap);
     }
 
-    bool isNull(size_t row) const { return null_map[row] != 0; }
+    [[nodiscard]] bool isNull(size_t row) const { return null_map[row] != 0; }
 };
 
 /// Runs `check` for a keys128 set and for a keys256 set too wide for keys128.
@@ -194,7 +202,7 @@ TEST(ColumnsHashingPreparedKeys, WholeBlockIsBatched)
     ASSERT_FALSE(sub_range_state.covers_sub_range);
     for (size_t row = 0; row < num_rows; ++row)
     {
-        const auto expected = packFixed<UInt128>(row, keys.sizes.size(), keys.columns, keys.sizes);
+        const auto expected = packFixed<UInt128>(row, keys.sizes.size(), getFixedColumnsData<sizeof(UInt128)>(keys.columns, keys.sizes).data(), keys.sizes);
         ASSERT_EQ(state.getKeyHolder(row, arena), expected) << "row " << row;
         ASSERT_EQ(given_range.getKeyHolder(row, arena), expected) << "row " << row;
         ASSERT_EQ(sub_range_state.getKeyHolder(row, arena), expected) << "row " << row;
@@ -213,7 +221,7 @@ TEST(ColumnsHashingPreparedKeys, ExplicitWholeBlockRangeIsBatched)
     ASSERT_EQ(state.prepared_keys.size(), num_rows);
     ASSERT_FALSE(state.covers_sub_range);
     for (size_t row = 0; row < num_rows; ++row)
-        ASSERT_EQ(state.getKeyHolder(row, arena), packFixed<UInt128>(row, keys.sizes.size(), keys.columns, keys.sizes))
+        ASSERT_EQ(state.getKeyHolder(row, arena), packFixed<UInt128>(row, keys.sizes.size(), getFixedColumnsData<sizeof(UInt128)>(keys.columns, keys.sizes).data(), keys.sizes))
             << "row " << row;
 }
 
@@ -278,7 +286,7 @@ TEST(ColumnsHashingPreparedKeys, MixedWidthSubRangeMatchesBatchedLayout)
         ASSERT_EQ(ranged.getKeyHolder(row, arena), batched.getKeyHolder(row, arena)) << "row " << row;
         /// Clause order and longest-first order disagree for this key set, so this is what proves the
         /// assertion above compares layouts rather than coinciding on equal key widths.
-        ASSERT_NE(batched.getKeyHolder(row, arena), packFixed<UInt128>(row, keys.sizes.size(), keys.columns, keys.sizes))
+        ASSERT_NE(batched.getKeyHolder(row, arena), packFixed<UInt128>(row, keys.sizes.size(), getFixedColumnsData<sizeof(UInt128)>(keys.columns, keys.sizes).data(), keys.sizes))
             << "row " << row;
     }
 }
@@ -306,7 +314,7 @@ TEST(ColumnsHashingPreparedKeys, LongMixedWidthSubRangeIsBatchedInTheSameLayout)
         ASSERT_EQ(ranged.getKeyHolder(row, arena), batched.getKeyHolder(row, arena)) << "row " << row;
         /// Clause order and longest-first order disagree for this key set, so this is what proves the
         /// assertion above compares layouts rather than coinciding on equal key widths.
-        ASSERT_NE(batched.getKeyHolder(row, arena), packFixed<UInt128>(row, keys.sizes.size(), keys.columns, keys.sizes))
+        ASSERT_NE(batched.getKeyHolder(row, arena), packFixed<UInt128>(row, keys.sizes.size(), getFixedColumnsData<sizeof(UInt128)>(keys.columns, keys.sizes).data(), keys.sizes))
             << "row " << row;
     }
 }
