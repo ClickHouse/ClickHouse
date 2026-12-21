@@ -552,17 +552,20 @@ void SettingFieldTimezone::readBinary(ReadBuffer & in)
 {
     String str;
     readStringBinaryGrowing(str, in);
-    *this = std::move(str);
+    *this = str;
 }
 
-void SettingFieldTimezone::validateTimezone(const std::string & tz_str)
+String SettingFieldTimezone::validatedTimezone(std::string_view tz_str)
 {
     if (tz_str.empty())
-        return;
+        return {};
 
+    /// The name can be an alias - an abbreviation or an offset - and `cctz` knows only canonical names.
+    String canonical_name = DateLUTImpl::normalizeTimeZoneName(tz_str);
     cctz::time_zone validated_tz;
-    if (!DateLUTImpl::isSupportedTimeZoneName(tz_str) || !cctz::load_time_zone(tz_str, &validated_tz))
+    if (canonical_name.empty() || !cctz::load_time_zone(canonical_name, &validated_tz))
         throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Invalid time zone: {}", tz_str);
+    return canonical_name;
 }
 
 String SettingFieldCustom::toString(bool show_secrets) const
