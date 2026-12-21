@@ -414,6 +414,7 @@ namespace DB
     ONCE(database_replicated_restore_table_created_by_other_replica) \
     PAUSEABLE_ONCE(mt_mutate_task_pause_in_prepare) \
     PAUSEABLE_ONCE(mt_mutate_task_pause_after_ttl_mode_selection) \
+    PAUSEABLE_ONCE(mt_mutate_task_pause_after_prepare) \
     PAUSEABLE(mt_mutate_task_pause_before_rename_part) \
     PAUSEABLE_ONCE(merge_task_pause_after_reserving_tmp_dir) \
     ONCE(merge_checkpoint_abort_before_last_column) \

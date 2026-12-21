@@ -145,6 +145,7 @@ namespace FailPoints
 {
     extern const char mt_mutate_task_pause_in_prepare[];
     extern const char mt_mutate_task_pause_after_ttl_mode_selection[];
+    extern const char mt_mutate_task_pause_after_prepare[];
     extern const char mutate_task_random_sleep_in_prepare[];
     extern const char merge_task_projection_stage_pause[];
     extern const char mt_mutate_task_can_skip_conversion_to_nullable_force_null_column_desc[];
@@ -1584,7 +1585,8 @@ getColumnsForNewDataPart(
     const MutationCommands & commands_for_removes,
     size_t num_removes_from_commands,
     bool rewrites_all_columns,
-    bool changes_storage_type)
+    bool changes_storage_type,
+    const MergeTreeSettings & table_settings)
 {
     MutationCommands all_commands;
     all_commands.insert(all_commands.end(), commands_for_interpreter.begin(), commands_for_interpreter.end());
@@ -1678,14 +1680,13 @@ getColumnsForNewDataPart(
         }
     }
 
-    const auto table_settings = source_part->storage.getSettings();
     /// Path A (`rewrites_all_columns == true`, e.g. `REWRITE PARTS`, `DELETE`, Compact mutations):
-    /// every column flows through `PartMergerWriter`, which normalizes `cur_block` whenever
-    /// `new_data_part->hasNormalizedMapKeys()` is true, so the output part upgrades cleanly.
+    /// every column flows through `PartMergerWriter`, which normalizes `cur_block` using the same
+    /// snapshotted `table_settings`, so the output part upgrades cleanly.
     /// Path B (`rewrites_all_columns == false`, Wide partial mutations): columns absent from
     /// `updated_header` are hardlinked from `source_part`; keep `map_normalize_keys = false`
     /// if any hardlinked column from an un-normalized source part is a normalizable `Map(String, V)`.
-    const bool target_map_normalize_keys = (*table_settings)[MergeTreeSetting::map_normalize_keys];
+    const bool target_map_normalize_keys = table_settings[MergeTreeSetting::map_normalize_keys];
     bool has_hardlinked_unnormalized_map = false;
     if (!rewrites_all_columns && !source_part->hasNormalizedMapKeys())
     {
@@ -1708,9 +1709,9 @@ getColumnsForNewDataPart(
 
     SerializationInfo::Settings source_part_serialization_settings = SerializationInfo::Settings
     {
-        static_cast<double>((*table_settings)[MergeTreeSetting::ratio_of_defaults_for_sparse_serialization]),
+        static_cast<double>(table_settings[MergeTreeSetting::ratio_of_defaults_for_sparse_serialization]),
         false,
-        (*table_settings)[MergeTreeSetting::compute_exact_num_defaults_for_sparse_columns],
+        table_settings[MergeTreeSetting::compute_exact_num_defaults_for_sparse_columns],
         serialization_infos.getSettings().version,
         serialization_infos.getSettings().string_serialization_version,
         serialization_infos.getSettings().nullable_serialization_version,
@@ -1720,14 +1721,14 @@ getColumnsForNewDataPart(
     };
     SerializationInfo::Settings storage_serialization_settings = SerializationInfo::Settings
     {
-        static_cast<double>((*table_settings)[MergeTreeSetting::ratio_of_defaults_for_sparse_serialization]),
+        static_cast<double>(table_settings[MergeTreeSetting::ratio_of_defaults_for_sparse_serialization]),
         false,
-        (*table_settings)[MergeTreeSetting::compute_exact_num_defaults_for_sparse_columns],
-        (*table_settings)[MergeTreeSetting::serialization_info_version],
-        (*table_settings)[MergeTreeSetting::string_serialization_version],
-        (*table_settings)[MergeTreeSetting::nullable_serialization_version],
-        (*table_settings)[MergeTreeSetting::map_serialization_version],
-        (*table_settings)[MergeTreeSetting::propagate_types_serialization_versions_to_nested_types],
+        table_settings[MergeTreeSetting::compute_exact_num_defaults_for_sparse_columns],
+        table_settings[MergeTreeSetting::serialization_info_version],
+        table_settings[MergeTreeSetting::string_serialization_version],
+        table_settings[MergeTreeSetting::nullable_serialization_version],
+        table_settings[MergeTreeSetting::map_serialization_version],
+        table_settings[MergeTreeSetting::propagate_types_serialization_versions_to_nested_types],
         output_map_normalize_keys,
     };
 
@@ -3259,6 +3260,11 @@ struct MutationContext
     NameSet files_of_rewritten_columns;
     NameToNameVector files_to_rename;
 
+    /// Snapshot of table settings captured once before choosing output part metadata so that
+    /// `getColumnsForNewDataPart`, `MergedBlockOutputStream`, and `PartMergerWriter` cannot
+    /// diverge if a concurrent `ALTER TABLE MODIFY SETTING` toggles `map_normalize_keys`.
+    MergeTreeSettingsPtr storage_settings;
+
     bool need_sync{};
     bool changes_storage_type{};
     ExecuteTTLType execute_ttl_type{ExecuteTTLType::NONE};
@@ -3492,7 +3498,7 @@ bool PartMergerWriter::mutateOriginalPartAndPrepareProjections()
         if (ctx->recalculate_ttl_only)
             continue;
 
-        if ((*ctx->data->getSettings())[MergeTreeSetting::map_normalize_keys])
+        if ((*ctx->storage_settings)[MergeTreeSetting::map_normalize_keys])
             normalizeBlockMapKeys(cur_block, ctx->new_data_part->getColumns());
 
         ctx->out->write(cur_block);
@@ -4296,7 +4302,7 @@ private:
 
         ctx->out = std::make_shared<MergedBlockOutputStream>(
             ctx->new_data_part,
-            ctx->data->getSettings(),
+            ctx->storage_settings,
             ctx->metadata_snapshot,
             ctx->new_data_part->getColumns(),
             skip_indices,
@@ -4713,7 +4719,7 @@ private:
             {
                 ctx->out = std::make_shared<MergedColumnOnlyOutputStream>(
                     ctx->new_data_part,
-                    ctx->data->getSettings(),
+                    ctx->storage_settings,
                     ctx->metadata_snapshot,
                     columns_for_writer,
                     std::vector<MergeTreeIndexPtr>(ctx->indices_to_recalc.begin(), ctx->indices_to_recalc.end()),
@@ -5906,12 +5912,14 @@ bool MutateTask::prepare()
     const bool rewrites_all_columns = !ctx->recalculate_ttl_only && MutationHelpers::rewritesAllPartColumns(
         ctx->source_part, ctx->commands_for_part, ctx->metadata_snapshot->getColumns(), ctx->interpreter.get(), ctx->future_part->part_format.storage_type);
 
+    ctx->storage_settings = ctx->data->getSettings();
+
     auto [new_columns, new_infos, new_columns_substreams] = ctx->recalculate_ttl_only
         ? std::make_tuple(ctx->source_part->getColumns(), ctx->source_part->getSerializationInfos(), ctx->source_part->getColumnsSubstreams())
         : MutationHelpers::getColumnsForNewDataPart(
             ctx->source_part, ctx->updated_header, ctx->storage_columns, ctx->metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::Persistent, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(),
             ctx->source_part->getSerializationInfos(), ctx->for_interpreter, ctx->for_file_renames,
-            ctx->num_for_file_renames_from_commands, rewrites_all_columns, ctx->changes_storage_type);
+            ctx->num_for_file_renames_from_commands, rewrites_all_columns, ctx->changes_storage_type, *ctx->storage_settings);
 
     /// A part cannot be left with no columns: it could not be loaded or read.
     if (new_columns.empty())
@@ -5925,6 +5933,8 @@ bool MutateTask::prepare()
     if (!new_columns_substreams.empty())
         ctx->new_data_part->setColumnsSubstreams(new_columns_substreams);
     ctx->new_data_part->partition.assign(ctx->source_part->partition);
+
+    FailPointInjection::pauseFailPoint(FailPoints::mt_mutate_task_pause_after_prepare);
 
     /// Re-home the part-lifetime metadata assigned above (partition, ttl_infos) into the dedicated
     /// arena; `setColumns` / `setColumnsSubstreams` already self-scope. Everything below is transient
