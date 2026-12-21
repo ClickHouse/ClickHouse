@@ -267,7 +267,11 @@ bool LDAPClient::openConnection()
         params.follow_referrals ? LDAP_OPT_ON : LDAP_OPT_OFF));
 #endif
 
-    handleError(ldap_set_option(handle, LDAP_OPT_RESTART, LDAP_OPT_ON));
+    /// With `LDAP_OPT_RESTART` the library restarts a poll that was interrupted by a signal with the
+    /// full timeout, so a periodic signal (for example the global query profiler) arrives before the
+    /// timeout can expire and the network timeout never elapses. Without it the interrupted operation
+    /// fails, which keeps every attempt bounded by the timeout.
+    handleError(ldap_set_option(handle, LDAP_OPT_RESTART, LDAP_OPT_OFF));
 
 #ifdef LDAP_OPT_KEEPCONN
     handleError(ldap_set_option(handle, LDAP_OPT_KEEPCONN, LDAP_OPT_ON));

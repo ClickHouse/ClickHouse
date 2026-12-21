@@ -117,17 +117,21 @@ def test_unreachable_cooldown_rejects_subsequent_logins_fast():
     iptables(blackhole, add=True)
     add_host("ldap-blackhole", blackhole)
     try:
+        rejected_before = int(node.count_in_log(COOLDOWN_LOG_LINE))
         start = time.time()
-        node.query_and_get_error(
+        error = node.query_and_get_error(
             "SELECT currentUser()", user="user_breaker", password="qwerty"
         )
         first_elapsed = time.time() - start
-        # `network_timeout` is 10 seconds, so the first attempt has to spend the timeout on the
-        # unreachable server and must not be rejected by a stale breaker state.
-        assert 5 <= first_elapsed < 25, f"The first attempt took {first_elapsed} seconds"
+        # `network_timeout` is 10 seconds, so the first attempt cannot take longer than that.
+        # A periodic profiler signal may interrupt the connect earlier, which is allowed.
+        assert first_elapsed < 25, f"The first attempt took {first_elapsed} seconds"
+        assert "Authentication failed" in error, error
+        assert int(node.count_in_log(COOLDOWN_LOG_LINE)) == rejected_before, (
+            "The first attempt must not be rejected by the breaker"
+        )
 
         start = time.time()
-        rejected_before = int(node.count_in_log(COOLDOWN_LOG_LINE))
         error = node.query_and_get_error(
             "SELECT currentUser()", user="user_breaker", password="qwerty"
         )
@@ -141,7 +145,6 @@ def test_unreachable_cooldown_rejects_subsequent_logins_fast():
         )
         assert int(node.count_in_log("is unreachable (last error:")) > 0
         assert second_elapsed < 2, f"The second attempt took {second_elapsed} seconds"
-        assert second_elapsed < first_elapsed
     finally:
         remove_host("ldap-blackhole")
         iptables(blackhole, add=False)
