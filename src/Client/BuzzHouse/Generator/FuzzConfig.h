@@ -284,6 +284,7 @@ String escapeSQLString(const String & s, char escape_char = '\'', bool escape_ba
 String urlEncodeQueryParam(const String & s);
 
 class RandomGenerator;
+struct SQLBase;
 
 class FuzzConfig
 {
@@ -432,6 +433,7 @@ public:
 
     FuzzConfig(DB::ClientBase * c, const String & path);
 
+    void logRestorePlan(const RandomGenerator & rg, const SQLBase & obj, SQLObject sobject);
     bool processServerQuery(bool outlog, const String & query);
     static const std::vector<std::pair<String, String>> helper_query_settings;
     /// `query` into the out file, with the session settings that break helper queries reset and `settings` appended

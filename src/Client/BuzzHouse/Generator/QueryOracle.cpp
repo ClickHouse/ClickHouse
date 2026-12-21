@@ -1,5 +1,4 @@
 #include <Client/BuzzHouse/Generator/QueryOracle.h>
-#include <Client/BuzzHouse/Generator/RestorePlan.h>
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
 #include <Common/checkStackSize.h>
@@ -255,14 +254,7 @@ void QueryOracle::backupRestoreSteps(
     const String tname = obj.getBaseName();
     const bool has_partitions = obj.isMergeTreeFamily() && fc.tableHasPartitions(false, dname, tname);
 
-    if (sobject == SQLObject::TABLE && obj.isMergeTreeFamily() && fc.restore_plan_log.is_open())
-    {
-        /// Keep the query RNG and replayable SQL log independent of the sidecar.
-        writeRestorePlan(fc.restore_plan_log, rg.getSeed() + fc.restore_plan_index++);
-        fc.restore_plan_log.flush();
-        if (!fc.restore_plan_log)
-            throw DB::Exception(DB::ErrorCodes::BUZZHOUSE_ORACLE, "Cannot write restore plan");
-    }
+    fc.logRestorePlan(rg, obj, sobject);
 
     bac->set_command(BackupRestore_BackupCommand_BACKUP);
     res->set_command(BackupRestore_BackupCommand_RESTORE);

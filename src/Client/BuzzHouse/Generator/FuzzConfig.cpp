@@ -1,5 +1,7 @@
 #include <Client/BuzzHouse/Generator/FuzzConfig.h>
 #include <Client/BuzzHouse/Generator/RandomGenerator.h>
+#include <Client/BuzzHouse/Generator/RestorePlan.h>
+#include <Client/BuzzHouse/Generator/SQLCatalog.h>
 
 #include <charconv>
 #include <ranges>
@@ -630,6 +632,18 @@ FuzzConfig::FuzzConfig(DB::ClientBase * c, const String & path)
                 throw DB::Exception(DB::ErrorCodes::BUZZHOUSE, "Cannot open the restore plan log next to {}", log_path.string());
         }
     }
+}
+
+void FuzzConfig::logRestorePlan(const RandomGenerator & rg, const SQLBase & obj, SQLObject sobject)
+{
+    if (!restore_plan_log.is_open() || sobject != SQLObject::TABLE || !obj.isMergeTreeFamily())
+        return;
+
+    /// Read the original seed without advancing the query generator.
+    writeRestorePlan(restore_plan_log, rg.getSeed() + restore_plan_index++);
+    restore_plan_log.flush();
+    if (!restore_plan_log)
+        throw DB::Exception(DB::ErrorCodes::BUZZHOUSE_ORACLE, "Cannot write restore plan");
 }
 
 bool FuzzConfig::processServerQuery(const bool outlog, const String & query)

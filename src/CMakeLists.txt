@@ -1114,6 +1114,10 @@ if (ENABLE_TESTS)
 
     target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::heks)
 
+    if (ENABLE_BUZZHOUSE)
+        target_link_libraries(unit_tests_dbms PRIVATE clickhouse_buzzhouse_proto)
+    endif()
+
     if (USE_PULSAR)
         target_link_libraries(unit_tests_dbms PRIVATE clickhouse_pulsar_proto)
     endif()
