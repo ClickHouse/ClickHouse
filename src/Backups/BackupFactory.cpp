@@ -1,6 +1,7 @@
 #include <Backups/BackupFactory.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Interpreters/Context.h>
+#include <Storages/NamedCollectionsHelpers.h>
 #include <TableFunctions/ITableFunction.h>
 #include <Common/Exception.h>
 
@@ -62,6 +63,26 @@ void BackupFactory::checkSourceAccess(const BackupInfo & backup_info, ContextPtr
 
     if (auto target = it->second.source_access(backup_info, context, open_mode))
         ITableFunction::checkSourceAccessForURI(context, target->flags, target->source, target->uri);
+}
+
+void BackupFactory::checkSourceAccessForMetadataLocation(
+    const ContextPtr & context,
+    AccessTypeObjects::Source source,
+    const NamedCollectionPtr & collection,
+    const Strings & location_keys,
+    const SecretArgumentsSpec & spec)
+{
+    if (collection)
+    {
+        for (const auto & key : location_keys)
+        {
+            if (context->getUserID())
+                checkNamedCollectionOverride(*collection, key, context, spec);
+            else
+                checkNamedCollectionOverrideLock(*collection, key);
+        }
+    }
+    ITableFunction::checkSourceAccessForURI(context, AccessType::READ, source, "");
 }
 
 BackupMutablePtr BackupFactory::createBackup(const CreateParams & params) const
