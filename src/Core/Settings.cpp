@@ -6019,6 +6019,34 @@ Possible values:
 - 1 — the query shows the general table check status.
 )", 0, \
         {"25.12", true, false, "Changed setting to make CHECK TABLE more useful"}) \
+    DECLARE(Bool, check_query_verify_projection_deleted_rows, false, R"(
+Makes the [CHECK TABLE](/reference/statements/check-table) query verify the projections of `MergeTree` parts with a lightweight delete mask against the rows of the part.
+
+Every projection of a part with a lightweight delete mask is calculated again from the part, once from its existing rows and once from all of its rows, and compared with the projection part. A projection part which matches the calculation from all rows instead of the existing rows holds lightweight-deleted rows. The check fails for such a part and marks the projection part as broken, so queries read the parent part instead, and the next mutation of the part, for example `ALTER TABLE ... MATERIALIZE PROJECTION`, or a merge rebuilds it. Until then, every `CHECK TABLE` reports it. The broken mark is not persistent: a restart of the server clears it, and the check finds the projection part again.
+
+A normal projection part which matches neither calculation fails the check too. An aggregate projection part which matches neither calculation is reported in the message of a passed check, because aggregate states can legitimately differ (for example, floating-point sums added in a different order, or functions which sample their input). Such projections can be rebuilt with `ALTER TABLE ... CLEAR PROJECTION` and `ALTER TABLE ... MATERIALIZE PROJECTION`.
+
+The check reads the columns required by the projections from every checked part with a lightweight delete mask.
+
+Projections whose queries contain functions that are nondeterministic depending on their arguments, such as `arrayReduce` with an unseeded `groupArraySample`, are not reliably verifiable: the check can report false failures for them and mark healthy normal or aggregate projection parts as broken. Functions which are nondeterministic by themselves (for example `rand`, `now`, `dictGet`), subqueries and tables on the right side of `IN` are recognized, and such projections are reported as not verified.
+
+Possible values:
+
+- 0 — the projections are not verified against the rows of the part.
+- 1 — the projections of the parts with a lightweight delete mask are verified against the rows of the part.
+)", 0, \
+        {"27.1", false, false, "New setting to find projection parts which hold lightweight-deleted rows with `CHECK TABLE`."}) \
+    DECLARE(UInt64, check_query_verify_projection_max_aggregate_groups, 1'000'000, R"(
+The maximum number of groups of an aggregate projection part which the [CHECK TABLE](/reference/statements/check-table) query verifies with the setting `check_query_verify_projection_deleted_rows`.
+
+To verify an aggregate projection, the check keeps every group of the projection in memory: for the projection part and for both calculations of the projection from the part. An aggregate projection part with more rows (groups) than this limit is not verified, and it is reported as not verified in the message of the check instead.
+
+Possible values:
+
+- Positive integer — the maximum number of groups.
+- 0 — no limit.
+)", 0, \
+        {"27.1", 1'000'000, 1'000'000, "New setting to limit the memory of `CHECK TABLE` with `check_query_verify_projection_deleted_rows` for aggregate projections with many groups."}) \
     DECLARE(Bool, allow_drop_detached, false, R"(
 Allow ALTER TABLE ... DROP DETACHED PART[ITION] ... queries
 )", 0) \
@@ -7256,6 +7284,19 @@ With `aggregate_functions_null_for_empty = 1` the result would be:
 └───────────────┴──────────────┘
 ```
 )", 0) \
+    DECLARE(Bool, lag_lead_use_nulls, false, R"(
+Changes what the window functions [`lag`](/reference/functions/window-functions/lag) and [`lead`](/reference/functions/window-functions/lead) return for a row outside the partition when they are called without the `default` argument.
+
+Possible values:
+
+- 0 - The default value of the argument type is returned.
+- 1 - The functions behave as the SQL standard says: the result type is converted to [Nullable](/reference/data-types/nullable) and [NULL](/reference/syntax#null) is returned. A type that cannot be inside `Nullable`, such as `Array` or `Map`, keeps the default value of the type.
+
+An explicit `default` argument and the functions `lagInFrame` and `leadInFrame` are not affected.
+
+Available since version 27.1.
+)", IMPORTANT, \
+        {"27.1", false, false, "New setting to make `lag` and `lead` without the `default` argument return `NULL` for a row outside the partition, as the SQL standard requires."}) \
     DECLARE(AggregateFunctionInputFormat, aggregate_function_input_format, "state", R"(
 How the input formats read columns of the `AggregateFunction` type.
 
@@ -12628,6 +12669,8 @@ Filter left side by set of JOIN keys collected from the right side at runtime.
         {"25.10", false, false, "New setting"}) \
     DECLARE(UInt64, join_runtime_filter_exact_values_limit, 10000, R"(
 Maximum number of elements in runtime filter that are stored as is in a set. When this threshold is exceeded, it switches to a dense bitset for (U)Int8 and (U)Int16 keys, and to a bloom filter otherwise.
+
+The join can build that bloom filter itself, see `join_runtime_bloom_filter_built_by_join`.
 )", 0, \
         {"26.9", 10000, 10000, "The JOIN runtime filters became a Production tier feature."}, \
         {"25.10", 10000, 10000, "New setting"}) \
@@ -12635,6 +12678,8 @@ Maximum number of elements in runtime filter that are stored as is in a set. Whe
 Size in bytes of a bloom filter used as JOIN runtime filter (see enable_join_runtime_filters setting).
 
 A runtime filter that is not sent between servers rounds the size down to a multiple of 32 bytes, but not below 32 bytes.
+
+A bloom filter that the join builds itself is sized for its build side, see `join_runtime_bloom_filter_built_by_join`.
 )", 0, \
         {"26.9", 512_KiB, 512_KiB, "The JOIN runtime filters became a Production tier feature."}, \
         {"25.10", 512_KiB, 512_KiB, "New setting"}) \
@@ -12659,6 +12704,8 @@ Number of blocks that are skipped before trying to dynamically re-enable a runti
 If the number of set bits in a runtime bloom filter exceeds this ratio the filter is completely disabled to reduce the overhead.
 
 A runtime filter that is not sent between servers sets 8 bits per key, so it is disabled at about the same false positive rate instead: when its ratio of set bits exceeds this ratio to the power of `join_runtime_bloom_filter_hash_functions` / 8 (0.875 with the default settings).
+
+A bloom filter that the join builds itself uses the same limit, see `join_runtime_bloom_filter_built_by_join`.
 )", 0, \
         {"26.9", 0.7, 0.7, "The JOIN runtime filters became a Production tier feature."}, \
         {"26.1", 0.7, 0.7, "New setting"}) \
@@ -12671,6 +12718,26 @@ If, at query planning time, the probe side of a JOIN is estimated to produce no 
 When the hash join build side was converted to a FixedHashMap (see `enable_join_fixed_hash_table_conversion`), use that hash map directly as the runtime filter.
 )", 0, \
         {"26.6", false, true, "New setting."}) \
+    DECLARE(JoinRuntimeBloomFilterBuiltByJoin, join_runtime_bloom_filter_built_by_join, JoinRuntimeBloomFilterBuiltByJoin::AUTO, R"(
+Controls whether a `hash`, `parallel_hash` or `grace_hash` join builds the runtime Bloom filter of one key column itself, at the size its build side needs. Otherwise the build streams fill a filter of `join_runtime_bloom_filter_bytes`, which hash table statistics can grow to at most 4 MiB (see `join_runtime_filter_size_from_hash_table_stats`). The join builds its filter when the exact set of the key overflows (see `join_runtime_filter_exact_values_limit`).
+
+Possible values:
+
+- `auto` (default) — The build streams keep their filter if the estimated build keys fit it (see `join_runtime_bloom_filter_max_ratio_of_set_bits`). The estimate comes from the cached hash table statistics (`join_runtime_filter_size_from_hash_table_stats`) when available, otherwise from the estimated build rows. A `hash` or `parallel_hash` join builds its own filter only when the match rate of its probed rows shows that the savings cover the build cost. If the rows probed so far do not justify the build, the join checks again later in the probe.
+- `forced` — The join builds its own filter even if the estimated build keys fit the stream filter. A `hash` or `parallel_hash` join builds it after the first nonempty probe batch, whatever the match rate.
+- `off` — The build streams fill the Bloom filter.
+
+A `hash` or `parallel_hash` join builds the filter from its finished hash table while it probes. The filter passes every row until the join publishes it.
+
+A `grace_hash` join fills its filter while it reads the build side, so the filter also covers the spilled buckets. A `hash` join that spills to `grace_hash` does the same. The join allocates the filter for the estimated build rows at half fill, at most half the spill threshold (see `max_bytes_before_external_join` and `max_bytes_ratio_before_external_join`) but not less than the stream filter. After the build, it shrinks the filter if fewer keys arrived. This allocation can bring the query to its memory limit earlier.
+
+The join builds its own filter only if it has a single `ON` disjunct, does not use `ASOF` strictness and runs locally: a join step received from another server keeps the stream filter. A `hash` or `parallel_hash` join also needs a hash table that keeps the key values, not only their hashes, and its filter must check the rows that reach the join: a filter pushed below another join or an aggregation, for example, stays in the build streams. A `hash` or `parallel_hash` join whose hash table is direct-addressed builds no filter. Exact sets, dense bitsets and shared fixed hash tables (`join_runtime_filter_from_fixed_hash_table`) keep their usual behavior.
+
+With several keys, the join builds the filter of one key column. When all candidates have distinct-value counts on both sides (see `use_statistics`), it chooses the column with the lowest estimated pass ratio, otherwise the first candidate in the `ON` clause. A `hash` or `parallel_hash` join chooses among the columns whose exact sets overflowed. A `grace_hash` join chooses before it reads the build side, and publishes the filter only if the exact set of that column overflows.
+
+A `hash` or `parallel_hash` join sizes its filter to stay within the limit of `join_runtime_bloom_filter_max_ratio_of_set_bits`, and a `grace_hash` join discards its filter if its ratio of set bits exceeds that limit. If the limit is so low that the filter would need more than 16 bits per key, the build streams keep their filter.
+)", 0, \
+        {"27.1", "off", "auto", "New setting. A join can build the runtime Bloom filter at the size its build side needs."}) \
     DECLARE(Bool, enable_join_runtime_filters_index_analysis, true, R"(
 Prune granules on the probe side of a JOIN with the runtime filter collected from the build side, see `enable_join_runtime_filters`.
 Only has an effect if `use_skip_indexes_on_data_read = 1`.
@@ -12692,6 +12759,8 @@ The granule pruning is also skipped for a table with pending data or `ALTER` mut
         {"26.7", false, false, "New setting to enable join filtering using dynamic index analysis"}) \
     DECLARE(Bool, join_runtime_filter_size_from_hash_table_stats, true, R"(
 Use hash table size statistics collected from previous executions to size the JOIN runtime filter. When disabled, fall back to the fixed `join_runtime_bloom_filter_bytes`.
+
+With `join_runtime_bloom_filter_built_by_join = 'auto'`, the same statistics decide whether the build streams keep the bloom filter.
 )", 0, \
         {"26.7", false, true, "Use hash table size statistics collected from previous executions to size the JOIN runtime filter. When disabled, fall back to the fixed `join_runtime_bloom_filter_bytes`."}) \
     DECLARE(Bool, rewrite_in_to_join, false, R"(

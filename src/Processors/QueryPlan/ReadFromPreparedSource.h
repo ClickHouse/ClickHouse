@@ -39,6 +39,9 @@ public:
     /// serialize is implemented only for StorageSystemOne.
     [[nodiscard]] bool isSerializable() const override;
 
+    /// Implemented only for StorageSystemOne, whose single row is made again: the pipe can be read only once.
+    [[nodiscard]] QueryPlanStepPtr clone() const override;
+
     static std::unique_ptr<IQueryPlanStep> deserialize(Deserialization & ctx);
 
 private:
