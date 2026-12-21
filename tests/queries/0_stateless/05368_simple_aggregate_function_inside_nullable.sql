@@ -95,6 +95,8 @@ INSERT INTO jd VALUES ('2024-01-01');
 INSERT INTO jt VALUES ('2024-01-01 00:00:00');
 SELECT count() FROM jd AS a JOIN jt AS b ON a.d = b.t WHERE a.d IN ('2024-01-01', '2024-01-02');
 SELECT count() FROM jd AS a RIGHT JOIN jt AS b ON a.d = b.t WHERE a.d IN ('2024-01-01', '2024-01-02');
+SELECT k, toTypeName(k) FROM (SELECT CAST(1, 'SimpleAggregateFunction(max, UInt8)') AS k) AS s1 FULL JOIN (SELECT CAST(2, 'SimpleAggregateFunction(max, UInt8)') AS k) AS s2 USING (k) INNER JOIN (SELECT 2::Nullable(UInt8) AS k) AS s3 USING (k);
+SELECT n, lag(x) OVER (ORDER BY n) AS l, toTypeName(l), lead(x) OVER (ORDER BY n) FROM (SELECT number AS n, CAST(number, 'SimpleAggregateFunction(max, UInt64)') AS x FROM numbers(3)) ORDER BY n SETTINGS lag_lead_use_nulls = 1;
 WITH CAST(toDateTime('2024-01-01 00:00:00'), 'SimpleAggregateFunction(max, DateTime)') AS hit, CAST(toDateTime('2024-01-01 00:00:01'), 'SimpleAggregateFunction(max, DateTime)') AS miss, materialize(CAST([toDate('2024-01-01')], 'Array(LowCardinality(Date))')) AS lc, materialize([toDate('2024-01-01')]) AS plain
 SELECT has(lc, hit), indexOf(lc, hit), countEqual(lc, hit), has(plain, hit), has(lc, miss), indexOf(lc, miss), countEqual(lc, miss), has(plain, miss) SETTINGS allow_suspicious_low_cardinality_types = 1, session_timezone = 'UTC';
 CREATE TABLE kd (d Nullable(Date)) ENGINE = MergeTree ORDER BY d SETTINGS allow_nullable_key = 1;

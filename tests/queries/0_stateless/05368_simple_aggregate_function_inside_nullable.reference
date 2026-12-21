@@ -51,6 +51,10 @@
 1	Nullable(UInt64)
 1
 1
+2	Nullable(UInt8)
+0	\N	Nullable(UInt64)	1
+1	0	Nullable(UInt64)	2
+2	1	Nullable(UInt64)	\N
 1	1	1	1	0	0	0	0
 1
 1	5	Nullable(UInt64)	42	Nullable(UInt64)	5	42
