@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import re
 import shlex
@@ -54,6 +55,9 @@ MANDATORY_SELECTION_SOURCES = {"changed", "previously_failed"}
 # flakiness coverage instead of a truncated run. See FLAKY_CHECK_TIME_LIMIT for the hard
 # time guarantee that backstops this.
 MAX_FLAKY_CHECK_MODULES = 10
+# The limit on one run of a test in the flaky check, the same as `TEST_MAX_RUN_TIME_IN_SECONDS`
+# in `tests/clickhouse-test`.
+FLAKY_CHECK_MAX_TEST_RUN_TIME_S = 180
 OOM_IN_DMESG_TEST_NAME = "OOM in dmesg"
 
 # The post-coverage-merge dmesg scan's own file. Distinct from `./ci/tmp/dmesg.log`, which the
@@ -1480,6 +1484,87 @@ def tail(filepath: str, buff_len: int = 1024) -> List[str]:
         return data.decode(errors="replace")
 
 
+def pytest_report_file(report_name: str) -> str:
+    return f"{temp_path}/pytest_{report_name}.jsonl"
+
+
+def pytest_run_times(report_file: str) -> Optional[Dict[Tuple[str, str], float]]:
+    """
+    Returns the time of each completed run of a test in a pytest report-log, keyed by
+    `(worker_id, nodeid)`: under `--dist=each` every worker runs every test. A run counts only if
+    its call and its teardown passed. Returns None if a test report has no `worker_id`.
+    """
+    durations: Dict[Tuple[str, str], float] = {}
+    passed_phases: Dict[Tuple[str, str], Set[str]] = {}
+    try:
+        with open(report_file, "r") as f:
+            lines = f.readlines()
+    except (OSError, ValueError) as e:
+        print(f"WARNING: cannot read {report_file} ({e})")
+        return {}
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("$report_type") != "TestReport":
+            continue
+        # The controller's report of a crashed worker (`when` "???") has no `worker_id`.
+        if entry.get("when") not in ("setup", "call", "teardown"):
+            continue
+        if "worker_id" not in entry:
+            print(f"WARNING: {report_file} has a test report without worker_id")
+            return None
+        key = (entry["worker_id"], entry.get("nodeid"))
+        duration = entry.get("duration")
+        if isinstance(duration, (int, float)):
+            durations[key] = durations.get(key, 0.0) + duration
+        if entry.get("outcome") == "passed":
+            passed_phases.setdefault(key, set()).add(entry.get("when"))
+    return {
+        key: duration
+        for key, duration in durations.items()
+        if {"call", "teardown"} <= passed_phases.get(key, set())
+    }
+
+
+def apply_run_time_limit(
+    test_results: List[Result], runs: List[Optional[Dict[Tuple[str, str], float]]]
+) -> None:
+    """
+    Fails each passed test whose fastest run took over `FLAKY_CHECK_MAX_TEST_RUN_TIME_S`, like
+    the "Test runs too long" verdict of the stateless flaky check. `runs` holds the
+    `pytest_run_times` of each pytest session of the check.
+    """
+    if any(run is None for run in runs):
+        test_results.append(
+            Result(
+                name="Run time check",
+                status=Result.Status.FAIL,
+                info=f"A pytest report has no worker_id, so the {FLAKY_CHECK_MAX_TEST_RUN_TIME_S}s "
+                "limit on one run of a test cannot be checked",
+            )
+        )
+    fastest: Dict[str, Tuple[float, int]] = {}
+    for run in runs:
+        for (_, nodeid), duration in (run or {}).items():
+            best, count = fastest.get(nodeid, (duration, 0))
+            fastest[nodeid] = (min(best, duration), count + 1)
+    for r in test_results:
+        if r.status != Result.Status.OK or "::" not in r.name or r.name not in fastest:
+            continue
+        best, count = fastest[r.name]
+        if best <= FLAKY_CHECK_MAX_TEST_RUN_TIME_S:
+            continue
+        too_long = (
+            f"Test runs too long (> {FLAKY_CHECK_MAX_TEST_RUN_TIME_S}s). Make it faster. "
+            f"Its fastest run in this check took {best:.1f}s ({count} run{'s' if count != 1 else ''})."
+        )
+        r.status = Result.Status.FAIL
+        r.info = f"{too_long}\n{r.info}" if r.info else too_long
+        print(f"Flaky check: {r.name}: {too_long}")
+
+
 def run_pytest_and_collect_results(
     command: str, env: str, report_name: str, timeout: int = None
 ) -> Tuple[Result, bool, bool]:
@@ -1511,7 +1596,7 @@ def run_pytest_and_collect_results(
         command=command,
         env=env,
         cwd="./tests/integration/",
-        pytest_report_file=f"{temp_path}/pytest_{report_name}.jsonl",
+        pytest_report_file=pytest_report_file(report_name),
         pytest_logfile=f"{temp_path}/pytest_{report_name}.log",
         logfile=f"{temp_path}/{report_name}.log",
         timeout=timeout,
@@ -2167,6 +2252,7 @@ tar -czf ./ci/tmp/logs.tar.gz \
             print(f"Using {llvm_profdata_cmd} to merge coverage files")
 
     test_results = []
+    flaky_run_times = []
     failed_tests_files = []
 
     has_error = False
@@ -2321,6 +2407,8 @@ tar -czf ./ci/tmp/logs.tar.gz \
         timed_out = timed_out or parallel_timed_out
         hard_killed = hard_killed or parallel_hard_killed
         test_results.extend(test_result_parallel.results)
+        if is_flaky_check:
+            flaky_run_times.append(pytest_run_times(pytest_report_file("parallel")))
         _mark_infrastructure_errors(test_result_parallel.results)
         failed_test_cases.extend(
             [t.name for t in test_result_parallel.results if t.is_failure()]
@@ -2383,6 +2471,9 @@ tar -czf ./ci/tmp/logs.tar.gz \
             timed_out = timed_out or sequential_timed_out
             hard_killed = hard_killed or sequential_hard_killed
             test_results.extend(test_result_sequential.results)
+            # Read before the next attempt overwrites the report.
+            if is_flaky_check:
+                flaky_run_times.append(pytest_run_times(pytest_report_file("sequential")))
             _mark_infrastructure_errors(test_result_sequential.results)
             failed_test_cases.extend(
                 [t.name for t in test_result_sequential.results if t.is_failure()]
@@ -2404,6 +2495,9 @@ tar -czf ./ci/tmp/logs.tar.gz \
                     f"Flaky check: sequential test run fails after attempt [{attempt+1}/{sequential_repeat_cnt}] - break"
                 )
                 break
+
+    if is_flaky_check:
+        apply_run_time_limit(test_results, flaky_run_times)
 
     # Run additional build types for bugfix validation.
     # Exit early on first failure to avoid duplicate test names and workspace pollution.
