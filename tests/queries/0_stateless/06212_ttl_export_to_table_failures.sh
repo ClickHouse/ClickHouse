@@ -131,6 +131,10 @@ $CLICKHOUSE_CLIENT -q "SELECT count(), sum(id) FROM cold_d"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM src_d"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 'src_d' AND active"
 
+# The part that stays is really a mixed one: some of its rows have expired, some have not. It is not exported because of that.
+echo "the part that stays has expired and unexpired rows"
+$CLICKHOUSE_CLIENT -q "SELECT export_ttl_info.min[1] < now() AND export_ttl_info.max[1] > now(), rows FROM system.parts WHERE database = currentDatabase() AND table = 'src_d' AND active"
+
 # 4. Parts with the same name and different data, from two tables with one destination, do not overwrite each other.
 $CLICKHOUSE_CLIENT -m -q "
     CREATE TABLE cold_xy (ts DateTime, id UInt64, s String) ENGINE = S3(s3_conn, filename = '${KEY}/xy/*.parquet', format = Parquet);

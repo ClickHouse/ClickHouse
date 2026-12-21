@@ -15,6 +15,8 @@ expired part is exported, mixed part stays: rows in the destination, rows and pa
 2	201
 4
 1
+the part that stays has expired and unexpired rows
+1	4
 same part name in two tables: files, rows and ids in the shared destination
 2	7	4009	2
 the part name is the same in both
