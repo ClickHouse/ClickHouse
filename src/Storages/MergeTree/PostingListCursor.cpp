@@ -73,28 +73,6 @@ inline UInt32 requireUInt32(UInt64 value, std::string_view field_name)
     return static_cast<UInt32>(value);
 }
 
-/// The row range of a segment in the dictionary is its first and its last row id (see `checkSegmentRowRange` on the eager path).
-/// `advance` and the skip heuristics choose segments and blocks by the range, while `decodeBlock` uses `first_row_id` as the delta base
-/// of the first block, so the two must agree. The range belongs to the token, and a cached segment is shared by every token whose
-/// posting list points at its offset, so the segment is checked against the range of each token that reads it, not only when it is built.
-void checkSegmentRowRange(const PostingListSegment & segment, const RowsRange & range, size_t segment_idx)
-{
-    /// The block index of a built segment strictly increases from `first_row_id`, so equal ends give `range.begin <= range.end`.
-    if (segment.first_row_id != range.begin || segment.block_last_row_ids.back() != range.end)
-    {
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupted data in lazy posting list cursor: segment {} holds row ids from {} to {} while its row range is [{}, {}]",
-            segment_idx, segment.first_row_id, segment.block_last_row_ids.back(), range.begin, range.end);
-    }
-
-    if (segment.doc_count > range.end - range.begin + 1)
-    {
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupted data in lazy posting list cursor: segment {} holds {} row ids, more than its row range [{}, {}]",
-            segment_idx, segment.doc_count, range.begin, range.end);
-    }
-}
-
 }
 
 PostingListCursor::PostingListCursor(
@@ -183,7 +161,9 @@ void PostingListCursor::prepareSegment(size_t segment_idx)
         current_segment = std::get<PostingListSegmentPtr>(cell->value);
     }
 
-    checkSegmentRowRange(*current_segment, info->ranges[segment_idx], segment_idx);
+    /// `advance` and the skip heuristics choose segments and blocks by the range, while `decodeBlock` uses `first_row_id`
+    /// as the delta base of the first block, so the two must agree.
+    info->checkSegmentRowRange(segment_idx, current_segment->doc_count, current_segment->first_row_id, current_segment->block_last_row_ids.back());
 
     /// A posting list is written with a single codec, so this creates the block codec once per cursor.
     if (!block_codec || block_codec->type() != current_segment->codec_type)

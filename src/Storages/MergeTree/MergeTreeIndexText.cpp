@@ -343,17 +343,20 @@ static UInt64 getMaxSegmentCardinality(const TokenPostingsInfo & info, size_t se
     return std::min<UInt64>(info.cardinality, range.end - range.begin + 1);
 }
 
-/// The row range of a segment is written as its first and its last row id, so a decoded segment must start and end at them.
-/// The order of the row ids inside the segment is verified only for raw postings (see `checkRawRowIdsOrder`).
-static void checkSegmentRowRange(const TokenPostingsInfo & info, size_t segment_idx, UInt64 cardinality, UInt64 first_row_id, UInt64 last_row_id)
+/// The row range of a segment is written as its first and its last row id, so a decoded segment must start and end at them,
+/// and it holds distinct row ids, so no more of them than the range has rows. The count matters for the lazy cursor, which
+/// takes it from the segment header. The order of the row ids inside the segment is verified only for raw postings
+/// (see `checkRawRowIdsOrder`).
+void TokenPostingsInfo::checkSegmentRowRange(size_t segment_idx, UInt64 segment_cardinality, UInt64 first_row_id, UInt64 last_row_id) const
 {
-    const auto & range = info.ranges[segment_idx];
+    /// `deserializeTokenInfo` checked that the range is not inverted.
+    const auto & range = ranges[segment_idx];
 
-    if (cardinality == 0 || first_row_id != range.begin || last_row_id != range.end)
+    if (segment_cardinality == 0 || first_row_id != range.begin || last_row_id != range.end || segment_cardinality > range.end - range.begin + 1)
     {
         throw Exception(ErrorCodes::CORRUPTED_DATA,
             "Corrupted data in text index: posting list segment {} has {} row ids from {} to {} while its row range is [{}, {}]",
-            segment_idx, cardinality, first_row_id, last_row_id, range.begin, range.end);
+            segment_idx, segment_cardinality, first_row_id, last_row_id, range.begin, range.end);
     }
 }
 
@@ -445,7 +448,7 @@ PostingListPtr PostingsSerialization::deserializeToBitmap(ReadBuffer & istr, con
         resolveCodec(info.header).decode(istr, getMaxSegmentCardinality(info, segment_idx), *postings, postings_scoring, raw_data_buffer);
     }
 
-    checkSegmentRowRange(info, segment_idx, postings->cardinality(), postings->minimum(), postings->maximum());
+    info.checkSegmentRowRange(segment_idx, postings->cardinality(), postings->minimum(), postings->maximum());
     return postings;
 }
 
@@ -480,7 +483,7 @@ void PostingsSerialization::deserializeToArray(ReadBuffer & istr, const TokenPos
     }
 
     size_t cardinality = row_ids.size() - old_size;
-    checkSegmentRowRange(info, segment_idx, cardinality, cardinality ? row_ids[old_size] : 0, cardinality ? row_ids.back() : 0);
+    info.checkSegmentRowRange(segment_idx, cardinality, cardinality ? row_ids[old_size] : 0, cardinality ? row_ids.back() : 0);
 }
 
 
@@ -1356,9 +1359,8 @@ PostingListPtr MergeTreeIndexGranuleText::readPostingsBlock(
     auto cell = condition_text.postingsCache()->getOrSet(hash, load_postings);
     auto postings = std::get<PostingListPtr>(cell->value);
 
-    /// A cached segment is shared by every token whose posting list points at its offset, while the row range belongs to the token.
-    /// `deserializeToBitmap` checked the range of the token that built the segment, so a segment from the cache is checked again.
-    checkSegmentRowRange(token_info, block_idx, postings->cardinality(), postings->minimum(), postings->maximum());
+    /// `deserializeToBitmap` checked the segment against the range of the token that built it, maybe another one.
+    token_info.checkSegmentRowRange(block_idx, postings->cardinality(), postings->minimum(), postings->maximum());
     return postings;
 }
 

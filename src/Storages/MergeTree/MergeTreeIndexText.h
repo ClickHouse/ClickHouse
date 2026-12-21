@@ -363,6 +363,10 @@ struct TokenPostingsInfo
     /// Returns indexes of posting list blocks to read for the given range of rows.
     [[nodiscard]] std::vector<size_t> getBlocksToRead(const RowsRange & range) const;
     [[nodiscard]] size_t bytesAllocated() const;
+
+    /// Throws `CORRUPTED_DATA` unless a decoded segment starts and ends at the row ids of its range and fits into it.
+    /// The postings cache shares a segment by its offset in the .pst file, so a cached one is checked by each token.
+    void checkSegmentRowRange(size_t segment_idx, UInt64 segment_cardinality, UInt64 first_row_id, UInt64 last_row_id) const;
 };
 
 using TokenPostingsInfoPtr = std::shared_ptr<TokenPostingsInfo>;
