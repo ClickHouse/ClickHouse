@@ -11,8 +11,6 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Array.h>
 
-#include <sstream>
-
 namespace DB
 {
 
@@ -81,9 +79,7 @@ void OpenAIProvider::call(const AIChatRequest & ai_request, const ConnectionTime
     if (ai_request.response_format)
         root->set("response_format", ai_request.response_format);
 
-    std::ostringstream body_stream; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    root->stringify(body_stream);
-    String body = std::move(body_stream).str();
+    String body = root->stringify();
 
     auto session = makeHTTPSession(HTTPConnectionGroupType::HTTP, uri, timeouts, ProxyConfiguration{});
 
@@ -191,9 +187,7 @@ void OpenAIProvider::embed(
     if (ai_embedding_request.dimensions > 0)
         root->set("dimensions", static_cast<Int64>(ai_embedding_request.dimensions));
 
-    std::ostringstream body_stream; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    root->stringify(body_stream);
-    String body = std::move(body_stream).str();
+    String body = root->stringify();
 
     auto session = makeHTTPSession(HTTPConnectionGroupType::HTTP, uri, timeouts, ProxyConfiguration{});
 

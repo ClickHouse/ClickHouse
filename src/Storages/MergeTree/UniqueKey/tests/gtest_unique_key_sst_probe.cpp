@@ -11,6 +11,7 @@
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentThread.h>
 #include <Common/MemoryTracker.h>
+#include <Common/MemoryTrackerSwitcher.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
 #include <Common/scope_guard_safe.h>
@@ -31,6 +32,8 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
+
+#include <fmt/format.h>
 
 #include <rocksdb/filter_policy.h>
 #include <rocksdb/iterator.h>
@@ -678,21 +681,25 @@ TEST_F(SSTFixture, MidStreamFailurePropagatesCleanly)
     EXPECT_FALSE(std::filesystem::exists(finalPath()));
 }
 
-/// Red if finishing a build whose Bloom filter exceeds the memory limit allocates it anyway
-/// instead of failing with `MEMORY_LIMIT_EXCEEDED`.
-TEST_F(SSTFixture, FinishRefusesBloomFilterPastMemoryLimit)
+/// Red if a build whose Bloom filter exceeds the memory limit allocates it anyway instead of failing with
+/// `MEMORY_LIMIT_EXCEEDED`: in `finish` without `expected_keys`, on the first key with it.
+TEST_F(SSTFixture, BuildRefusesBloomFilterPastMemoryLimit)
 {
     constexpr UInt32 num_keys = 1'000'000;
-    constexpr auto filter_bytes = static_cast<Int64>(num_keys * SSTIndexWriter::BLOOM_BITS_PER_KEY / 8);
+    /// Half its filter, about 6 MB, is more than the writer's 1 MB output buffer, so only the filter's reservation throws.
+    constexpr UInt32 expected_keys = 10'000'000;
 
-    SSTIndexWriter writer(*storage, getContext().context);
     std::string key(sizeof(UInt64), '\0');
-    for (UInt32 i = 0; i < num_keys; ++i)
+    auto add_key = [&](SSTIndexWriter & writer, UInt32 i)
     {
         const UInt64 big_endian = __builtin_bswap64(i);
         std::memcpy(key.data(), &big_endian, sizeof(big_endian));
         writer.addEncoded(key, i);
-    }
+    };
+    SSTIndexWriter writer(*storage, getContext().context);
+    for (UInt32 i = 0; i < num_keys; ++i)
+        add_key(writer, i);
+    SSTIndexWriter writer_with_expected_keys(*storage, getContext().context, expected_keys);
 
     MainThreadStatus::getInstance();
     auto & thread_tracker = CurrentThread::get().memory_tracker;
@@ -707,28 +714,146 @@ TEST_F(SSTFixture, FinishRefusesBloomFilterPastMemoryLimit)
     };
     SCOPE_EXIT_SAFE(lift_limits());
 
-    /// Track every allocation, never refuse one in `operator new` (the production default), and set a limit
-    /// that fits only half the filter.
-    CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(0);
-    CurrentThread::get().untracked_memory_limit = 0;
-    CurrentThread::flushUntrackedMemory();
-    thread_tracker.resetCounters();
-    thread_tracker.setHardLimit(filter_bytes / 2);
-
-    int code = 0;
-    try
+    auto code_under_limit = [&](UInt32 filter_keys, auto && step)
     {
-        writer.finish(checksums, /*fsync=*/false);
-    }
-    catch (const Exception & e)
-    {
-        code = e.code();
-    }
-    /// Lift the limits before the assertions, which allocate.
-    lift_limits();
+        /// Track every allocation, never refuse one in `operator new` (the production default), and set a limit
+        /// that fits only half the filter for `filter_keys`.
+        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(0);
+        CurrentThread::get().untracked_memory_limit = 0;
+        CurrentThread::flushUntrackedMemory();
+        thread_tracker.resetCounters();
+        thread_tracker.setHardLimit(static_cast<Int64>(filter_keys * SSTIndexWriter::BLOOM_BITS_PER_KEY / 8) / 2);
 
-    EXPECT_EQ(code, ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+        int code = 0;
+        try
+        {
+            step();
+        }
+        catch (const Exception & e)
+        {
+            code = e.code();
+        }
+        /// Lift the limits before the assertions, which allocate.
+        lift_limits();
+        return code;
+    };
+
+    EXPECT_EQ(code_under_limit(num_keys, [&] { writer.finish(checksums, /*fsync=*/false); }), ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+    EXPECT_EQ(code_under_limit(expected_keys, [&] { add_key(writer_with_expected_keys, 0); }), ErrorCodes::MEMORY_LIMIT_EXCEEDED);
     EXPECT_FALSE(checksums.files.contains(SSTIndexWriter::FILE_NAME));
+}
+
+/// With `expected_keys`, the filter answers like one without: at the exact count, the same size and absent-key answers.
+/// Red if the last keys added never get their bits set, or if `expected_keys` does not size the filter.
+/// 10K keys at the exact count, 4x and 1/4 of it; 1, 8 and 9 keys, either side of the 8-key prefetch ring.
+TEST_F(SSTFixture, FilterWithExpectedKeysAnswersLikeWithout)
+{
+    constexpr size_t N = 10'000;
+    std::vector<UInt64> present;
+    std::vector<UInt64> absent;
+    for (size_t i = 0; i < N; ++i)
+    {
+        present.push_back(i * 2);
+        absent.push_back(i * 2 + 1);
+    }
+    VectorWithMemoryTracking<String> present_encoded;
+    VectorWithMemoryTracking<String> absent_encoded;
+    UniqueKeyEncoding::encodeBlock(makeUInt64Columns(present), /*permutation=*/nullptr, 256, present_encoded);
+    UniqueKeyEncoding::encodeBlock(makeUInt64Columns(absent), /*permutation=*/nullptr, 256, absent_encoded);
+    std::vector<rocksdb::Slice> present_slices(present_encoded.begin(), present_encoded.end());
+    std::vector<rocksdb::Slice> absent_slices(absent_encoded.begin(), absent_encoded.end());
+
+    struct Result
+    {
+        UInt64 filter_size = 0;
+        std::vector<char> absent_pass;
+        size_t absent_pass_count = 0;
+    };
+
+    auto write_and_probe = [&](size_t num_keys, size_t expected_keys)
+    {
+        SCOPED_TRACE(fmt::format("{} keys, {} expected", num_keys, expected_keys));
+        std::filesystem::remove(finalPath());
+        {
+            SSTIndexWriter writer(*storage, getContext().context, expected_keys);
+            for (size_t i = 0; i < num_keys; ++i)
+                writer.addEncoded(present_encoded[i], static_cast<UInt32>(i));
+            writer.finish(checksums, /*fsync=*/false);
+        }
+
+        rocksdb::SstFileReader reader(makeReaderOptions());
+        auto status = reader.Open(finalPath());
+        EXPECT_TRUE(status.ok()) << status.ToString();
+
+        Result result;
+        result.filter_size = reader.GetTableProperties()->filter_size;
+        auto pass = std::make_unique<bool[]>(N);
+        reader.MayMatch(rocksdb::ReadOptions{}, present_slices.data(), num_keys, pass.get());
+        EXPECT_EQ(std::count(pass.get(), pass.get() + num_keys, true), static_cast<ptrdiff_t>(num_keys));
+        reader.MayMatch(rocksdb::ReadOptions{}, absent_slices.data(), N, pass.get());
+        result.absent_pass.assign(pass.get(), pass.get() + N);
+        result.absent_pass_count = static_cast<size_t>(std::count(result.absent_pass.begin(), result.absent_pass.end(), 1));
+        return result;
+    };
+
+    const Result without = write_and_probe(N, 0);
+    const Result exact = write_and_probe(N, N);
+    const Result over = write_and_probe(N, 4 * N);
+    const Result under = write_and_probe(N, N / 4);
+
+    ASSERT_GT(without.filter_size, 0u);
+    /// About 1% of absent keys pass the filter, not all.
+    ASSERT_LT(without.absent_pass_count, N / 20);
+    EXPECT_EQ(exact.filter_size, without.filter_size);
+    EXPECT_EQ(exact.absent_pass, without.absent_pass);
+
+    EXPECT_GT(over.filter_size, 3 * without.filter_size);
+
+    EXPECT_LT(2 * under.filter_size, without.filter_size);
+
+    for (size_t num_keys : {1, 8, 9})
+        write_and_probe(num_keys, num_keys);
+}
+
+/// With `expected_keys`, the build keeps no hash per key: its peak stays below 8 bytes per key; without, it does not.
+/// Red if the writer stages a hash per key until the filter is written, as RocksDB's builder does without it.
+/// Skipped under ASan, MSan and TSan: they replace the tracking `operator new`, so the tracker misses the allocations.
+TEST_F(SSTFixture, BuildWithExpectedKeysKeepsNoHashPerKey)
+{
+#if defined(ADDRESS_SANITIZER) || defined(MEMORY_SANITIZER) || defined(THREAD_SANITIZER)
+    GTEST_SKIP() << "Build-peak accounting needs the tracking `operator new`, which ASan, MSan and TSan replace";
+#else
+    MainThreadStatus::getInstance();
+    constexpr size_t N = 1'000'000;
+    std::vector<UInt64> keys(N);
+    for (size_t i = 0; i < N; ++i)
+        keys[i] = i * 2;
+    VectorWithMemoryTracking<String> encoded;
+    UniqueKeyEncoding::encodeBlock(makeUInt64Columns(keys), /*permutation=*/nullptr, 256, encoded);
+
+    auto build_peak = [&](size_t expected_keys)
+    {
+        std::filesystem::remove(finalPath());
+        MemoryTracker build_tracker(&total_memory_tracker, VariableContext::Process, /*log_peak_memory_usage_in_destructor_=*/false);
+        {
+            /// Every allocation reaches the tracker.
+            const Int64 saved_untracked_limit = CurrentThread::get().untracked_memory_limit;
+            SCOPE_EXIT_SAFE(CurrentThread::get().untracked_memory_limit = saved_untracked_limit);
+            CurrentThread::get().untracked_memory_limit = 0;
+            MemoryTrackerSwitcher charged(&build_tracker);
+            SSTIndexWriter writer(*storage, getContext().context, expected_keys);
+            for (size_t i = 0; i < N; ++i)
+                writer.addEncoded(encoded[i], static_cast<UInt32>(i));
+            writer.finish(checksums, /*fsync=*/false);
+        }
+        return build_tracker.getPeak();
+    };
+
+    const Int64 without_peak = build_peak(0);
+    const Int64 exact_peak = build_peak(N);
+    EXPECT_GE(without_peak, static_cast<Int64>(8 * N));
+    EXPECT_LT(exact_peak, static_cast<Int64>(8 * N));
+#endif
 }
 
 #endif  // USE_ROCKSDB

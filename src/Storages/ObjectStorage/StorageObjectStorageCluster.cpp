@@ -6,6 +6,7 @@
 #include <Disks/DiskType.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Databases/DatabasesCommon.h>
 #include <Databases/DataLake/Common.h>
@@ -101,6 +102,9 @@ String StorageObjectStorageCluster::getPathSample(ContextPtr context)
         else if (auto first = tryExpandSelectionGlobFirstMatchedByRegexp(path.path))
             return *first + archive_suffix;
     }
+
+    if (auto sample = tryGetHivePartitioningSamplePathOfFileNameGlobs(*configuration))
+        return *sample;
 
     auto query_settings = configuration->getQuerySettings(context);
     /// We don't want to throw an exception if there are no files with specified path.
@@ -585,6 +589,21 @@ void StorageObjectStorageCluster::updateQueryToSendIfNeeded(
     {
         args.insert(args.end(), std::move(settings_temporary_storage));
     }
+
+    /// The `SETTINGS` clause of the query is applied on the other nodes after the settings that come with it,
+    /// so it overrides both them and the same settings that the reading query has in its own `SETTINGS` clause.
+    if (auto forced_settings = configuration->getSettingsToForceOnClusterNodes(); !forced_settings.empty())
+    {
+        auto & select_query = query->as<ASTSelectQuery &>();
+        if (!select_query.settings())
+        {
+            auto settings_ast = make_intrusive<ASTSetQuery>();
+            settings_ast->is_standalone = false;
+            select_query.setExpression(ASTSelectQuery::Expression::SETTINGS, std::move(settings_ast));
+        }
+        for (const auto & change : forced_settings)
+            select_query.settings()->as<ASTSetQuery &>().changes.setSetting(change.name, change.value);
+    }
 }
 
 void StorageObjectStorageCluster::updateExternalDynamicMetadataIfExists(ContextPtr query_context)
@@ -628,6 +647,14 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
     StorageMetadataPtr storage_metadata_snapshot) const
 {
     checkWriteAccessIfErrorsAreRecorded(local_context);
+
+    /// A file on an SFTP server can change in place, and it is read only up to the size that the listing has given
+    /// (see `SFTPObjectStorage::readObject`). The worker asks the server for the attributes of the file again, so the
+    /// size from the listing of the initiator is sent along, and the worker reads up to it, as `sftp` does.
+    /// For explicit keys (a path whose only wildcard is one `{...}` group) the size is known only if the initiator
+    /// asks for the attributes of each file, so the metadata is not skipped for SFTP.
+    const bool send_listed_size = object_storage->getType() == ObjectStorageType::SFTP;
+
     auto iterator = StorageObjectStorageSource::createFileIterator(
         configuration,
         configuration->getQuerySettings(local_context),
@@ -642,7 +669,7 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
         nullptr,
         local_context->getFileProgressCallback(),
         /*ignore_archive_globs=*/false,
-        /*skip_object_metadata=*/true,
+        /*skip_object_metadata=*/!send_listed_size,
         /*with_tags=*/false,
         format_settings);
 
@@ -677,7 +704,7 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
         local_context->getProcessListElementSafe());
 
     auto callback = std::make_shared<TaskIterator>(
-        [task_distributor, local_context](size_t number_of_current_replica, const std::atomic_bool & stop_waiting) mutable -> ClusterFunctionReadTaskResponsePtr
+        [task_distributor, local_context, send_listed_size](size_t number_of_current_replica, const std::atomic_bool & stop_waiting) mutable -> ClusterFunctionReadTaskResponsePtr
         {
             fiu_do_on(FailPoints::storage_cluster_read_sleep,
             {
@@ -686,7 +713,24 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
 
             auto task = task_distributor->getNextTask(number_of_current_replica, &stop_waiting);
             if (task)
-                return std::make_shared<ClusterFunctionReadTaskResponse>(std::move(task), local_context);
+            {
+                std::optional<size_t> listed_size;
+                if (send_listed_size)
+                {
+                    /// For an entry of an archive, the size is the one of the outer archive: the worker opens the archive
+                    /// again and reads it up to this size (see `ReadTaskIterator::createObjectInfoInArchive`).
+                    ObjectInfoPtr listed_object = task;
+                    if (const auto * object_in_archive = dynamic_cast<const StorageObjectStorageSource::ArchiveIterator::ObjectInfoInArchive *>(task.get()))
+                        listed_object = object_in_archive->archive_object;
+                    if (const auto & metadata = listed_object->getObjectMetadata(); metadata && metadata->is_fetched && metadata->is_size_known)
+                        listed_size = metadata->size_bytes;
+                }
+
+                auto response = std::make_shared<ClusterFunctionReadTaskResponse>(std::move(task), local_context);
+                if (listed_size && !response->file_size_hint)
+                    response->file_size_hint = listed_size;
+                return response;
+            }
             return std::make_shared<ClusterFunctionReadTaskResponse>();
         });
 
