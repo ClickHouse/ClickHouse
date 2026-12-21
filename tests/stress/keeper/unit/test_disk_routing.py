@@ -14,6 +14,55 @@ from ci.jobs.scripts import keeper_disk_campaign as disk
 pytest_plugins = ["keeper.unit.test_disk_evidence"]
 
 
+def test_direct_disk_scenario_refuses_before_cluster_start(case, monkeypatch):
+    from keeper.tests import test_scenarios
+
+    monkeypatch.delenv("KEEPER_DISK_CAMPAIGN_ID", raising=False)
+    monkeypatch.setattr(test_scenarios, "_ensure_clickhouse_binary_for_bench", Mock())
+    cluster_factory = Mock(side_effect=AssertionError("unexpected cluster launch"))
+    request = SimpleNamespace(config=Mock())
+    request.config.getoption.side_effect = lambda name: {"--seed": 1, "--faults": True}[name]
+    with pytest.raises(ValueError, match="scheduled Keeper disk campaign"):
+        test_scenarios.test_scenario({"id": disk.DISK_ID, "faults": [case.step]}, cluster_factory, request, {})
+    cluster_factory.assert_not_called()
+
+
+@pytest.mark.parametrize("missing", ["KEEPER_DISK_CAMPAIGN_ID", "KEEPER_QUARANTINE_FILE", "KEEPER_DISK_TRACE"])
+def test_unqualified_attempt_never_reserves_devices(case, monkeypatch, missing):
+    monkeypatch.delenv(missing, raising=False)
+    with pytest.raises(ValueError, match="scheduled Keeper disk campaign"):
+        case.run()
+    assert case.node.commands == []
+    case.node.stop_clickhouse.assert_not_called()
+    case.bench.start.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["marker", "lease", "worker", "revision", "campaign", "quarantine"])
+def test_revalidate_campaign_before_reservation(case, monkeypatch, change):
+    admitted = case.admitted
+    if change == "marker":
+        monkeypatch.setenv("KEEPER_QUARANTINE_FILE", "checkout-local.jsonl")
+    elif change == "lease":
+        admitted.lease.unlink()
+    elif change == "worker":
+        worker_path = disk.WORKER_DIR / "worker.json"
+        worker = json.loads(worker_path.read_text())
+        worker["disposable"] = False
+        worker_path.write_text(json.dumps(worker))
+    elif change == "revision":
+        case.ctx["revision"] = "0" * 40
+    elif change == "campaign":
+        monkeypatch.setenv("KEEPER_DISK_CAMPAIGN_ID", "0" * 32)
+    elif change == "quarantine":
+        admitted.marker.write_text("pending")
+    with pytest.raises((ValueError, FileNotFoundError)):
+        case.run()
+    assert case.node.commands == []
+    case.bench.start.assert_not_called()
+    if change == "quarantine":
+        assert admitted.marker.read_text() == "pending"
+
+
 def test_scheduled_faults_have_a_conditional_alternate():
     workflow = yaml.safe_load(Path(".github/workflows/nightly_keeper_faults.yml").read_text())
     jobs = workflow["jobs"]
@@ -60,7 +109,10 @@ def scheduled(tmp_path, monkeypatch):
 
     def start():
         (worker_dir / "worker.json").write_text(json.dumps(worker))
-        return disk.DiskCampaign(info, tmp_path)
+        admitted = disk.DiskCampaign(info, tmp_path)
+        monkeypatch.setenv("KEEPER_DISK_CAMPAIGN_ID", admitted.campaign_id)
+        monkeypatch.setenv("KEEPER_QUARANTINE_FILE", str(admitted.marker))
+        return admitted
 
     def alternate():
         info.job_name = disk.RETRY
@@ -217,7 +269,7 @@ def test_ci_capacity_failure_preserves_original_result(case, scheduled, monkeypa
     monkeypatch.setattr(job, "collect_failure_artifacts", Mock(return_value=[]))
     monkeypatch.setattr(job, "_abort", Mock())
     monkeypatch.setattr(job, "Result", Mock())
-    monkeypatch.setattr(job, "set_default_env", Mock())
+    monkeypatch.setattr(job, "set_default_env", Mock(return_value=False))
     monkeypatch.setenv("KEEPER_RUN_FAULT_TESTS", "true")
     monkeypatch.setenv("KEEPER_RUN_NO_FAULT_TESTS", "false")
 
@@ -225,6 +277,8 @@ def test_ci_capacity_failure_preserves_original_result(case, scheduled, monkeypa
         trace = Path(env["KEEPER_DISK_TRACE"])
         assert env["KEEPER_SEED"] == scheduled.info.run_id
         assert Path(env["KEEPER_QUARANTINE_FILE"]).parent == disk.WORKER_DIR
+        monkeypatch.setenv("KEEPER_DISK_CAMPAIGN_ID", env["KEEPER_DISK_CAMPAIGN_ID"])
+        monkeypatch.setenv("KEEPER_QUARANTINE_FILE", env["KEEPER_QUARANTINE_FILE"])
         _reports(case, monkeypatch, trace, Path(pytest_report_file), scheduled.plan, True)
         Path(env["KEEPER_METRICS_FILE"]).write_text("".join(json.dumps({"name": name, "source": "bench"}) + "\n" for name in job._REQUIRED_BENCH_METRICS))
         return Mock(is_ok=lambda: False)
@@ -237,3 +291,31 @@ def test_ci_capacity_failure_preserves_original_result(case, scheduled, monkeypa
     assert "infrastructure invalid" in verdict["info"]
     assert str(temp / "keeper_disk_trace.jsonl") in verdict["files"]
     assert scheduled.outputs["retry_requested"] is True
+
+
+@pytest.mark.parametrize("outcome", ["failed", "empty", "passed"])
+def test_pr_runs_device_free_suite_before_docker(monkeypatch, tmp_path, outcome):
+    monkeypatch.setattr(job, "Info", lambda: SimpleNamespace(pr_number=10, workflow_name="PR"))
+    monkeypatch.setattr(job, "_job_name", lambda: "Keeper Stress Tests (PR)")
+    monkeypatch.setattr(job, "TEMP_DIR", str(tmp_path))
+    monkeypatch.setattr(job, "QUARANTINE_FILE", tmp_path / "marker")
+    monkeypatch.setattr(job, "Result", Mock())
+    monkeypatch.setattr(job, "Shell", Mock())
+    monkeypatch.setattr(job, "_abort", Mock())
+    monkeypatch.setattr(job, "setup_docker", Mock(return_value=False))
+    monkeypatch.delenv("KEEPER_JOB_TYPE", raising=False)
+    result = job.Result.from_pytest_run.return_value
+    result.is_ok.return_value = outcome != "failed"
+    result.status = job.Result.Status.OK if outcome != "failed" else job.Result.Status.FAIL
+    result.results = [] if outcome == "empty" else [Mock()]
+    job.main()
+    job.Result.from_pytest_run.assert_called_once()
+    command = job.Result.from_pytest_run.call_args.kwargs
+    assert "tests/stress/keeper/unit" in command["command"]
+    assert "--noconftest" in command["command"]
+    assert command["pytest_report_file"] == str(tmp_path / "pytest_unit.jsonl")
+    assert job.setup_docker.call_count == int(outcome == "passed")
+    assert job._abort.call_args.args[1] == [result]
+    if outcome != "failed":
+        assert job._abort.call_args.kwargs["status"] is job.Result.Status.ERROR
+    job.Shell.run.assert_not_called()

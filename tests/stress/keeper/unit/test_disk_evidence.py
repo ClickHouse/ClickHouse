@@ -1,5 +1,6 @@
 """Device-free controls for mandatory Keeper disk faults."""
 
+import json
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -92,14 +93,22 @@ class FakeNode:
 
 
 @pytest.fixture
-def case(monkeypatch):
+def case(monkeypatch, tmp_path):
+    from ci.jobs.scripts import keeper_disk_campaign as campaign
     from keeper.faults import disk
 
-    monkeypatch.delenv("KEEPER_QUARANTINE_FILE", raising=False)
-    monkeypatch.delenv("KEEPER_DISK_TRACE", raising=False)
+    worker = tmp_path / "fake_worker"
+    worker.mkdir()
+    monkeypatch.setattr(campaign, "WORKER_DIR", worker)
+    info = SimpleNamespace(workflow_name="NightlyKeeperFaults", job_name=campaign.PRIMARY, run_id="123", run_attempt=1, instance_id="i-fake", sha="f" * 40, is_local_run=False)
+    (worker / "worker.json").write_text(json.dumps({"instance_id": info.instance_id, "pool": "primary", "disposable": True, "dm_delay_ms": 3}))
+    admitted = campaign.DiskCampaign(info, worker)
+    monkeypatch.setenv("KEEPER_DISK_CAMPAIGN_ID", admitted.campaign_id)
+    monkeypatch.setenv("KEEPER_QUARANTINE_FILE", str(admitted.marker))
+    monkeypatch.setenv("KEEPER_DISK_TRACE", str(admitted.trace))
     node = FakeNode()
     summary = {"ops": 1000, "write_p99_ms": 8, "writes": 1000}
-    ctx = {"run_id": "mock-run", "revision": "mock-sha", "bench_summary": summary}
+    ctx = {"run_id": "mock-run", "revision": info.sha, "bench_summary": summary}
     step = {"kind": "dm_delay", "on": "leader", "ms": 3, "duration_s": 300}
     faults = runner.FaultRunner([node], node, ctx, [step], duration_s=300)
     faults._cancel = Mock()
@@ -159,6 +168,7 @@ def case(monkeypatch):
     monkeypatch.setattr(disk, "lgif", lgif)
     monkeypatch.setattr(runner, "time", Mock())
     return SimpleNamespace(
+        admitted=admitted,
         node=node,
         ctx=ctx,
         step=step,
@@ -169,8 +179,6 @@ def case(monkeypatch):
 
 
 def test_valid_disk_attempt(case):
-    import json
-
     trace = case.run()
     print("SYNTHETIC " + json.dumps(trace))
     assert trace == case.ctx["fault_events"]
@@ -528,19 +536,12 @@ def test_cleanup_marker_alone_cannot_prove_recovery(case):
 
 
 @pytest.mark.parametrize("loss", [None, "behind"])
-def test_worker_marker_armed_before_reserving_device(case, monkeypatch, loss):
-    from unittest.mock import mock_open
-    from keeper.framework.core import quarantine
-
-    monkeypatch.setenv("KEEPER_QUARANTINE_FILE", "fake-marker")
-    marker = Mock()
-    marker.open = mock_open()
-    monkeypatch.setattr(quarantine, "Path", lambda path: marker)
+def test_worker_marker_armed_before_reserving_device(case, loss):
+    marker = case.admitted.marker
     execute = case.node.exec_in_container
 
     def execute_when_guarded(*args, **kwargs):
-        assert marker.open.call_args_list[0].args[0] == "x"
-        marker.unlink.assert_not_called()
+        assert json.loads(marker.read_text())["phase"] == "pending_cleanup"
         return execute(*args, **kwargs)
 
     case.node.exec_in_container = execute_when_guarded
@@ -548,11 +549,10 @@ def test_worker_marker_armed_before_reserving_device(case, monkeypatch, loss):
     if loss:
         with pytest.raises(AssertionError, match="did not rejoin"):
             case.run()
-        marker.unlink.assert_not_called()
-        assert '"image"' in marker.open().write.call_args.args[0]
+        assert "image" in json.loads(marker.read_text().splitlines()[-1])
     else:
         case.run()
-        marker.unlink.assert_called_once_with()
+        assert not marker.exists()
 
 
 def test_quarantine_stops_scenario_and_preserves_cluster(case, monkeypatch):
@@ -590,7 +590,7 @@ def test_quarantine_stops_scenario_and_preserves_cluster(case, monkeypatch):
     ):
         monkeypatch.setattr(scenarios, name, Mock())
     with pytest.raises(AssertionError, match="did not rejoin"):
-        scenarios.test_scenario({"id": "mock", "topology": 3, "faults": [case.step]}, lambda *a: (cluster, [case.node]), request, {})
+        scenarios.test_scenario({"id": "mock", "topology": 3, "faults": [case.step]}, lambda *a: (cluster, [case.node]), request, {"commit_sha": case.ctx["revision"]})
     assert request.session.keeper_quarantine is cluster.keeper_quarantine
     assert "quarantined" in request.session.shouldstop
     sampler = scenarios.MetricsSampler.return_value
@@ -652,6 +652,7 @@ def test_ci_quarantine_blocks_launch_or_prune(monkeypatch, phase):
     ):
         env[name] = MagicMock()
     marker = env["QUARANTINE_FILE"] = MagicMock()
+    env["set_default_env"].return_value = False
     marker.exists.side_effect = {"startup": [True], "after_no_fault": [False, True], "after_fault": [False, False, True]}[phase]
     monkeypatch.setenv("KEEPER_RUN_NO_FAULT_TESTS", "true")
     monkeypatch.setenv("KEEPER_RUN_FAULT_TESTS", "true")

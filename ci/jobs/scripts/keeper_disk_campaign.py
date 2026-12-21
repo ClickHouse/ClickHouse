@@ -1,7 +1,9 @@
 """Admission and completion checks for a single scheduled Keeper fault campaign."""
 
 import json
+import os
 import re
+import uuid
 from pathlib import Path
 
 PRIMARY = "Keeper Stress (Faults)"
@@ -10,6 +12,30 @@ WORKER_DIR = Path("/var/lib/keeper-stress")
 DISK_ID = "write-disk-latency-fault"
 RELEASED = ["start", "infrastructure_invalid", "reservation_released"]
 VERIFIED = ["start", "reserved", "apply_ok", "active_ok", "active_ok", "restored", "cleanup_ok", "verified"]
+
+
+def _qualified_worker(instance_id, pool):
+    if not instance_id or pool not in ("primary", "alternate"):
+        raise ValueError("invalid Keeper disk worker identity")
+    worker = json.loads((WORKER_DIR / "worker.json").read_text())
+    if worker["instance_id"] != instance_id or worker["pool"] != pool or worker["disposable"] is not True or worker["dm_delay_ms"] != 3:
+        raise ValueError("unqualified Keeper disk worker")
+    return {k: worker[k] for k in ("instance_id", "pool", "disposable", "dm_delay_ms")}
+
+
+def require_disk_campaign(revision):
+    """Revalidate the scheduled job's admission before pytest can touch a device."""
+    campaign_id = os.getenv("KEEPER_DISK_CAMPAIGN_ID")
+    marker = WORKER_DIR / "keeper_quarantine.jsonl"
+    if not campaign_id or os.getenv("KEEPER_QUARANTINE_FILE") != str(marker) or not os.getenv("KEEPER_DISK_TRACE"):
+        raise ValueError("dm_delay requires a scheduled Keeper disk campaign")
+    lease = json.loads((WORKER_DIR / "campaign.json").read_text())
+    if lease["campaign_id"] != campaign_id or lease["revision"] != revision or marker.exists():
+        raise ValueError("stale or quarantined Keeper disk campaign")
+    worker = lease["worker"]
+    if _qualified_worker(worker["instance_id"], worker["pool"]) != worker:
+        raise ValueError("Keeper disk worker changed during the campaign")
+    return marker
 
 
 def _check_pytest(report, scenario_ids, capacity_failure):
@@ -64,11 +90,9 @@ class DiskCampaign:
 
         # The runner image must be provisioned outside the checkout. A
         # generic worker, stale image or swapped pool cannot run these tests.
-        worker = json.loads((WORKER_DIR / "worker.json").read_text())
-        if worker["instance_id"] != info.instance_id or worker["pool"] != ("primary" if self.primary else "alternate") or worker["disposable"] is not True or worker["dm_delay_ms"] != 3:
-            raise ValueError("unqualified Keeper disk worker")
-
-        campaign = {**self.identity, "worker": {k: worker[k] for k in ("instance_id", "pool", "disposable", "dm_delay_ms")}}
+        worker = _qualified_worker(info.instance_id, "primary" if self.primary else "alternate")
+        self.campaign_id = uuid.uuid4().hex
+        campaign = {**self.identity, "worker": worker, "campaign_id": self.campaign_id}
         if not self.primary:
             upstream = json.loads((output_dir / "workflow_status.json").read_text())["keeper_stress_faults"]
             data = json.loads(upstream["outputs"]["data"])

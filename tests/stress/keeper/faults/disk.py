@@ -282,8 +282,7 @@ class DiskAttempt:
                 if record := self.ctx.get("keeper_quarantine"):
                     raise AssertionError(f"unsafe teardown, quarantine disposable worker after {record['reasons'][0]}")
                 recovery = self.volume.release()
-                if marker:
-                    marker.unlink()
+                marker.unlink()
             except BaseException as exc:
                 resources = self.volume.resources()
                 quarantine(self.ctx, str(exc), attempt_id=self.identity["attempt_id"], **resources)

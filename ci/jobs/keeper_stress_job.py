@@ -30,6 +30,7 @@ from ci.jobs.scripts.keeper_disk_campaign import PRIMARY, RETRY, DiskCampaign
 # Constants
 # ─────────────────────────────────────────────────────────────────────────────
 REPO_DIR = _repo_dir
+KEEPER_PYTHONPATH = f"{REPO_DIR}:{REPO_DIR}/tests/stress:{REPO_DIR}/ci"
 TEMP_DIR = f"{REPO_DIR}/ci/tmp"
 QUARANTINE_FILE = Path(TEMP_DIR) / "keeper_quarantine.jsonl"
 DEFAULT_TIMEOUT = 1200
@@ -78,7 +79,7 @@ def _abort(job_name, results, stopwatch, status=None, info=None, files=None):
 
 
 def set_default_env():
-    """Apply default environment variables for the three job modes.
+    """Apply the job defaults and return whether the PR profile was selected.
 
     Mode is determined from Info().pr_number and Info().workflow_name:
       - PR (pr_number > 0): 3 no-fault scenarios, default backend, 15 min each.
@@ -115,7 +116,7 @@ def set_default_env():
             "KEEPER_PR_NUMBER": pr_number_str,
         }.items():
             os.environ.setdefault(k, v)
-        return
+        return True
 
     if workflow_name == "NightlyKeeperFaults":
         os.environ.setdefault("KEEPER_RUN_FAULT_TESTS", "true")
@@ -135,10 +136,10 @@ def set_default_env():
         "KEEPER_JOB_TYPE": "nightly",
     }.items():
         os.environ.setdefault(k, v)
+    return False
 
 
 def setup_docker():
-    os.makedirs("./ci/tmp", exist_ok=True)
     os.environ["DOCKER_HOST"] = "unix:///var/run/docker.sock"
     os.environ.pop("DOCKER_TLS_VERIFY", None)
     os.environ.pop("DOCKER_CERT_PATH", None)
@@ -268,7 +269,7 @@ def build_pytest_env(ch_path, timeout_val):
     env["PATH"] = f"{str(Path(ch_path).resolve().parent)}:{env.get('PATH', '')}"
     env["KEEPER_METRICS_FILE"] = f"{TEMP_DIR}/keeper_metrics.jsonl"
     env["KEEPER_QUARANTINE_FILE"] = str(QUARANTINE_FILE)
-    env["PYTHONPATH"] = f"{REPO_DIR}:{REPO_DIR}/tests/stress:{REPO_DIR}/ci"
+    env["PYTHONPATH"] = KEEPER_PYTHONPATH
     env["COMMIT_SHA"] = get_commit_sha(env)
     env["BRANCH"] = get_branch(env)
     env["PYTEST_ADDOPTS"] = f"--ignore-glob=tests/stress/keeper/tests/_instances-* -o faulthandler_timeout={timeout_val - 60}"
@@ -488,13 +489,14 @@ def collect_failure_artifacts(pytest_ok):
 # Main
 # ─────────────────────────────────────────────────────────────────────────────
 def main():
-    set_default_env()
+    is_pr = set_default_env()
 
     job_name = _job_name()
     stop_watch = Utils.Stopwatch()
     results = []
     files_to_attach = []
     info = Info()
+    Path(TEMP_DIR).mkdir(parents=True, exist_ok=True)
     campaign = None
     if info.workflow_name == "NightlyKeeperFaults" or job_name in (PRIMARY, RETRY):
         campaign = DiskCampaign(info, Path(TEMP_DIR))
@@ -519,6 +521,28 @@ def main():
     if halt_if_unsafe():
         return
 
+    if not Result.from_commands_run(name="Install Keeper Python deps", command="PIP_BREAK_SYSTEM_PACKAGES=1 python3 -m pip install --no-cache-dir -r tests/stress/keeper/requirements.txt pytest-reportlog").is_ok():
+        _abort(job_name, results, stop_watch)
+        return
+
+    if is_pr:
+        unit = Result.from_pytest_run(
+            name="Keeper disk unit tests",
+            command="--noconftest -p no:cacheprovider -q tests/stress/keeper/unit",
+            cwd=REPO_DIR,
+            env={"PYTHONPATH": KEEPER_PYTHONPATH},
+            pytest_report_file=f"{TEMP_DIR}/pytest_unit.jsonl",
+            logfile=f"{TEMP_DIR}/keeper_pytest_unit.log",
+            timeout=120,
+        )
+        results.append(unit)
+        if not unit.is_ok():
+            _abort(job_name, results, stop_watch)
+            return
+        if not unit.results or unit.status != Result.Status.OK:
+            _abort(job_name, results, stop_watch, status=Result.Status.ERROR, info="Missing Keeper disk unit test results.")
+            return
+
     if not setup_docker():
         dind_log = "./ci/tmp/docker-in-docker.log"
         _abort(
@@ -528,9 +552,6 @@ def main():
         return
 
     Shell.run("docker system prune -af --volumes || true; docker builder prune -af || true; docker network prune -f || true")
-    if not Result.from_commands_run(name="Install Keeper Python deps", command="PIP_BREAK_SYSTEM_PACKAGES=1 python3 -m pip install --no-cache-dir -r tests/stress/keeper/requirements.txt pytest-reportlog").is_ok():
-        _abort(job_name, results, stop_watch)
-        return
 
     ch_path = f"{Utils.cwd()}/ci/tmp/clickhouse"
     if not Path(ch_path).is_file():
@@ -554,12 +575,13 @@ def main():
             name="Build RaftKeeper Docker image",
             command=f"docker build -f {dockerfile} -t {rk_image} {REPO_DIR}",
         ).is_ok():
-            _abort(job_name, results, stop_watch)
+            _abort(job_name, results, stop_watch, status=Result.Status.ERROR, info="Failed to build the RaftKeeper image.")
             return
 
     _, timeout_val = build_pytest_command()  # get timeout for env
     env = build_pytest_env(ch_path, timeout_val)
     if campaign:
+        env["KEEPER_DISK_CAMPAIGN_ID"] = campaign.campaign_id
         env["KEEPER_QUARANTINE_FILE"] = str(marker)
         env["KEEPER_DISK_TRACE"] = str(campaign.trace)
         env["KEEPER_SEED"] = str(int(campaign.info.run_id) % (2**32))
@@ -571,6 +593,9 @@ def main():
     # Set by the job command (nightly CI) or by set_default_env (PR mode).
     RUN_FAULT_TESTS = os.environ["KEEPER_RUN_FAULT_TESTS"].lower() == "true"
     RUN_NO_FAULT_TESTS = os.environ["KEEPER_RUN_NO_FAULT_TESTS"].lower() == "true"
+    if not RUN_FAULT_TESTS and not RUN_NO_FAULT_TESTS:
+        _abort(job_name, results, stop_watch, status=Result.Status.ERROR, info="No Keeper stress scenarios selected.")
+        return
 
     def _run_pytest(scenario_file, junit_suffix, run_name):
         run_env = env.copy()

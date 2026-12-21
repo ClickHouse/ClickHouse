@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 
+from ci.jobs.scripts.keeper_disk_campaign import require_disk_campaign
+
 
 def quarantine(ctx, reason, **resources):
     cluster = ctx.get("cluster")
@@ -39,10 +41,7 @@ def worker_quarantined():
 
 def guard_disk_attempt(ctx, **resources):
     """Leave a marker on interrupted pytest or teardown. Only its owner removes it."""
-    marker = os.getenv("KEEPER_QUARANTINE_FILE")
-    if not marker:
-        return None
-    path = Path(marker)
+    path = require_disk_campaign(ctx["revision"])
     try:
         with path.open("x", encoding="utf-8") as file:
             file.write(json.dumps({**resources, "phase": "pending_cleanup"}) + "\n")

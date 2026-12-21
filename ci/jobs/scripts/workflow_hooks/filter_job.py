@@ -166,14 +166,17 @@ KEEPER_STRESS_PATHS = (
     "contrib/nuraft-cmake",
     "programs/keeper-bench",
     "tests/stress/keeper",
+    "ci/jobs/keeper_stress_job.py",
+    "ci/jobs/scripts/keeper_disk_campaign.py",
+    ".github/workflows/nightly_keeper_faults.yml",
 )
 
 
 def _has_keeper_stress_changes(changed_files):
-    """True if any changed file is under `KEEPER_STRESS_PATHS` or is ci/jobs/keeper_stress_job.py."""
+    """True if any changed file is under `KEEPER_STRESS_PATHS`."""
     for f in changed_files:
-        p = f.removeprefix(".").removeprefix("/")
-        if p.startswith(KEEPER_STRESS_PATHS) or p == "ci/jobs/keeper_stress_job.py":
+        p = f.removeprefix("./").removeprefix("/")
+        if p.startswith(KEEPER_STRESS_PATHS):
             return True
     return False
 
@@ -1013,12 +1016,11 @@ def should_skip_job(job_name):
         return True, "Skipped, no submodule (gitlink) changes"
 
     # Run Keeper Stress jobs only when there are changes in `KEEPER_STRESS_PATHS`
-    # or ci/jobs/keeper_stress_job.py
     if job_name == KEEPER_STRESS_PR_NAME:
         if not _has_keeper_stress_changes(changed_files):
             return (
                 True,
-                "Skipped, no changes in KEEPER_STRESS_PATHS (filter_job.py) or keeper_stress_job.py",
+                "Skipped, no changes in KEEPER_STRESS_PATHS (filter_job.py)",
             )
         return False, ""
 

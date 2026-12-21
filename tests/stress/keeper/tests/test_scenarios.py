@@ -11,9 +11,10 @@ import yaml
 
 import pytest
 
+from ci.jobs.scripts.keeper_disk_campaign import require_disk_campaign
 from keeper.faults import apply_step
 from keeper.faults.runner import FaultRunner
-from keeper.framework.core.preflight import ensure_environment
+from keeper.framework.core.preflight import _fault_kinds, ensure_environment
 from keeper.workloads.keeper_bench import KeeperBench
 from keeper.framework.core.settings import (
     CLIENT_PORT,
@@ -745,8 +746,6 @@ def _print_bench_debug_info(ctx):
 
 
 def test_scenario(scenario, cluster_factory, request, run_meta):
-    _ensure_clickhouse_binary_for_bench()
-
     topo = scenario.get("topology")
     backend = (scenario.get("backend") or "default").strip().lower()
     opts = scenario.get("opts", {})
@@ -763,6 +762,9 @@ def test_scenario(scenario, cluster_factory, request, run_meta):
     # Pre-built RaftKeeper image is x86_64 only; skip on other arches (set KEEPER_RUN_RAFTKEEPER_ANYARCH=1 to force run)
     if backend == "raftkeeper" and platform.machine().lower() not in ("x86_64", "amd64") and not env_bool("KEEPER_RUN_RAFTKEEPER_ANYARCH", False):
         pytest.skip("RaftKeeper backend requires x86_64 (pre-built RAFTKEEPER_IMAGE is amd64 only)")
+    if "dm_delay" in _fault_kinds(fs_effective):
+        require_disk_campaign(run_meta.get("commit_sha", "local"))
+    _ensure_clickhouse_binary_for_bench()
     seed_val = request.config.getoption("--seed")
     print(f"[keeper] seed={int(seed_val)} faults={'enabled' if fs_effective else 'disabled'} (scenario={scenario.get('id')})")
 

@@ -1917,6 +1917,8 @@ class JobConfigs:
         digest_config=Job.CacheDigestConfig(
             include_paths=[
                 "./ci/jobs/keeper_stress_job.py",
+                "./ci/jobs/scripts/keeper_disk_campaign.py",
+                "./.github/workflows/nightly_keeper_faults.yml",
                 "./ci/jobs/scripts/docker_in_docker.sh",
                 "./tests/stress/keeper/",
                 "./tests/integration/helpers/",

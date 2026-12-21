@@ -101,6 +101,15 @@ output:
 
 ## Running locally
 
+The `write-disk-latency-fault` scenario requires an active `NightlyKeeperFaults`
+campaign on a qualified disposable worker. Direct runs refuse to start the
+cluster for that scenario. To check the disk fault logic locally with fake
+devices, run the same unit suite as the pull request job.
+
+```bash
+PYTHONPATH=".:tests/stress:ci" pytest --noconftest -p no:cacheprovider -q tests/stress/keeper/unit
+```
+
 **Prerequisites:** Build ClickHouse (`keeper-bench` uses the binary). Run from the **repo root**.
 
 ```bash
