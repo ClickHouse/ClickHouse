@@ -120,6 +120,25 @@ expect "Received exception from server"
 send -- "\003"
 expect ":) "
 
+# The runs share the server session (a temporary table), and the query is run as typed: the trailing `;` of
+# inline TSV data is data, as without `/watch`.
+send -- "SET async_insert = 0\r"
+expect ":) "
+send -- "CREATE TEMPORARY TABLE watch_tmp (s String)\r"
+expect ":) "
+send -- "INSERT INTO watch_tmp FORMAT TSV plain;\r"
+expect ":) "
+send -- "/watch 60 INSERT INTO watch_tmp FORMAT TSV watched;\r"
+expect "row in set"
+after 1000
+send -- "\003"
+expect ":) "
+send -- "/watch 0.2 SELECT 'rows=' || arrayStringConcat(arraySort(groupArray(hex(s))), ',') FROM watch_tmp\r"
+expect "rows=706C61696E3B,776174636865643B"
+expect "rows=706C61696E3B,776174636865643B"
+send -- "\003"
+expect ":) "
+
 send -- "exit\r"
 expect eof
 

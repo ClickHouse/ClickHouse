@@ -4756,7 +4756,12 @@ bool ClientBase::processQueryText(const String & text)
                 return processWatchCommand({});
             if (trimmed_input.size() > prefix.size() && boost::istarts_with(trimmed_input, prefix)
                 && isWhitespaceASCII(trimmed_input[prefix.size()]))
-                return processWatchCommand(trimmed_input.substr(prefix.size()));
+            {
+                /// The arguments keep the trailing bytes of `text`: they can be the inline data of an `INSERT`.
+                const size_t input_begin = std::find_if(text.begin(), text.end(),
+                    [](char c) { return !isWhitespaceASCII(c) && c != ';'; }) - text.begin();
+                return processWatchCommand(text.substr(input_begin + prefix.size()));
+            }
         }
     }
 
@@ -7458,11 +7463,13 @@ bool ClientBase::processWatchCommand(const String & arguments)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The `/watch` command is not supported for an embedded client");
 
     const auto is_whitespace = [](char c) { return isWhitespaceASCII(c); };
-    String query = trim(arguments, is_whitespace);
+    const auto is_whitespace_or_semicolon = [](char c) { return isWhitespaceASCII(c) || c == ';'; };
+    /// Only the leading whitespace is removed: the trailing bytes can be the inline data of an `INSERT`.
+    String query(std::find_if_not(arguments.begin(), arguments.end(), is_whitespace), arguments.end());
 
     /// The first word is the interval when it is a number, otherwise it starts the query.
     Float64 interval_seconds = 2;
-    const auto first_word_end = std::find_if(query.begin(), query.end(), is_whitespace);
+    const auto first_word_end = std::find_if(query.begin(), query.end(), is_whitespace_or_semicolon);
     const String first_word(query.begin(), first_word_end);
     if (Float64 interval = 0; !first_word.empty() && tryParse(interval, first_word))
     {
@@ -7470,10 +7477,10 @@ bool ClientBase::processWatchCommand(const String & arguments)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "The interval of the `/watch` command must be a positive number of seconds, got `{}`", first_word);
         interval_seconds = interval;
-        query = trim(String(first_word_end, query.end()), is_whitespace);
+        query = String(std::find_if_not(first_word_end, query.end(), is_whitespace), query.end());
     }
 
-    if (query.empty())
+    if (std::all_of(query.begin(), query.end(), is_whitespace_or_semicolon))
         query = last_query_text;
     if (query.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
