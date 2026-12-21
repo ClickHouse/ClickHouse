@@ -712,6 +712,16 @@ static UInt64 getMaxPortableBitmapBytes(UInt64 max_cardinality)
     return 8 + 11 * max_cardinality;
 }
 
+/// `readSafe` bounds the bytes it reads but takes the containers as they are stored. The readers rely on strictly
+/// increasing row ids (see `checkSegmentRowRange`), and `toUint32Array` writes one row id per set bit of a bitset
+/// into a buffer sized by its stored cardinality.
+static void checkBitmapContainers(const PostingList & postings)
+{
+    const char * reason = nullptr;
+    if (!roaring::api::roaring_bitmap_internal_validate(&postings.roaring, &reason))
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted posting list segment: {}", reason);
+}
+
 void PostingListCodecNone::decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, TextIndexScoringKind scoring, PaddedPODArray<char> & buffer) const
 {
     if (scoring != TextIndexScoringKind::None)
@@ -730,6 +740,7 @@ void PostingListCodecNone::decode(ReadBuffer & in, UInt64 max_cardinality, Posti
     }
 
     postings = PostingList::readSafe(readContiguousBytes(in, num_bytes, buffer), num_bytes);
+    checkBitmapContainers(postings);
 
     /// The bitmap is bounded by its size prefix; its row ids are bounded by the token metadata.
     if (postings.cardinality() > max_cardinality)

@@ -12,6 +12,7 @@
 #include <roaring/roaring.hh>
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <random>
 #include <vector>
@@ -305,6 +306,109 @@ TEST(TextIndexPostingsDeserializationTest, UnorderedSegmentRejected)
                 ReadBufferFromString in(encoded);
                 PostingList postings;
                 EXPECT_THROW(codec->decode(in, unordered.size(), postings, TextIndexScoringKind::None, buffer), Exception);
+            }
+        }
+    }
+}
+
+/// Portable bitmaps that `readSafe` accepts, edited so that their row ids do not strictly increase
+/// or a bitset container has another number of set bits than its stored cardinality.
+TEST(TextIndexPostingsDeserializationTest, ForgedBitmapRejected)
+{
+    auto patch_uint16 = [](String & payload, size_t offset, UInt16 value)
+    {
+        memcpy(payload.data() + offset, &value, sizeof(value));
+    };
+    auto read_uint32 = [](const String & payload, size_t offset)
+    {
+        UInt32 value;
+        memcpy(&value, payload.data() + offset, sizeof(value));
+        return value;
+    };
+
+    std::vector<std::pair<String, String>> forged;
+
+    /// Without run containers the header is the cookie, the number of containers, a key and a cardinality
+    /// per container and an offset per container, so an array of one container starts at byte 16.
+    PostingList array_container;
+    for (UInt32 row_id = 0; row_id < 100; ++row_id)
+        array_container.add(row_id * 7);
+    {
+        String payload = serializePostings(array_container);
+        ASSERT_EQ(read_uint32(payload, 0), 12346u);
+        patch_uint16(payload, 16 + 2 * 10, 50000);
+        forged.emplace_back("array value beyond the maximum", payload);
+
+        payload = serializePostings(array_container);
+        patch_uint16(payload, 16 + 2 * 10, 7 * 11);
+        forged.emplace_back("duplicate array value", payload);
+    }
+
+    PostingList three_containers;
+    for (UInt32 key = 0; key < 3; ++key)
+        three_containers.add(key << 16);
+    {
+        String payload = serializePostings(three_containers);
+        ASSERT_EQ(read_uint32(payload, 4), 3u);
+        patch_uint16(payload, 8 + 4 * 1, 5);
+        forged.emplace_back("container key beyond the maximum", payload);
+    }
+
+    PostingList bitset_container;
+    for (UInt32 row_id = 0; row_id < 30000; ++row_id)
+        bitset_container.add(row_id * 2);
+    for (UInt32 cardinality : {5000u, 30001u})
+    {
+        String payload = serializePostings(bitset_container);
+        ASSERT_EQ(read_uint32(payload, 0), 12346u);
+        patch_uint16(payload, 10, static_cast<UInt16>(cardinality - 1));
+        forged.emplace_back(fmt::format("bitset of 30000 values with cardinality {}", cardinality), payload);
+    }
+
+    /// With run containers the cookie holds the number of containers and is followed by a bitmap of the run containers.
+    /// Below `NO_OFFSET_THRESHOLD` containers there are no offsets, so the runs of one container start at byte 11.
+    PostingList run_container;
+    run_container.addRangeClosed(1000, 2000);
+    run_container.addRangeClosed(3000, 4000);
+    run_container.runOptimize();
+    {
+        String payload = serializePostings(run_container);
+        ASSERT_EQ(read_uint32(payload, 0) & 0xFFFF, 12347u);
+        patch_uint16(payload, 11 + 4, 1500);
+        patch_uint16(payload, 11 + 4 + 2, 2500);
+        forged.emplace_back("overlapping runs", payload);
+
+        payload = serializePostings(run_container);
+        patch_uint16(payload, 11 + 4 + 2, 63000);
+        forged.emplace_back("run beyond the container", payload);
+    }
+
+    for (const auto & [name, payload] : forged)
+    {
+        const String encoded = encodePostingsPayload(payload);
+        PostingListCodecNone codec;
+        PaddedPODArray<char> buffer;
+
+        for (bool to_array : {false, true})
+        {
+            ReadBufferFromString in(encoded);
+            try
+            {
+                if (to_array)
+                {
+                    PaddedPODArray<UInt32> row_ids;
+                    codec.decode(in, std::numeric_limits<UInt64>::max(), row_ids, TextIndexScoringKind::None, buffer);
+                }
+                else
+                {
+                    PostingList postings;
+                    codec.decode(in, std::numeric_limits<UInt64>::max(), postings, TextIndexScoringKind::None, buffer);
+                }
+                ADD_FAILURE() << "Expected CORRUPTED_DATA for " << name;
+            }
+            catch (const Exception & e)
+            {
+                EXPECT_EQ(e.code(), ErrorCodes::CORRUPTED_DATA) << name << ": " << e.message();
             }
         }
     }
