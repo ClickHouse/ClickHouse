@@ -224,9 +224,36 @@ std::string_view readRequestPath(const Coordination::ZooKeeperRequest & zk_reque
             return static_cast<const Coordination::ZooKeeperCheckRequest &>(zk_request).path;
         case Coordination::OpNum::GetACL:
             return static_cast<const Coordination::ZooKeeperGetACLRequest &>(zk_request).path;
-        default:
+        /// `MultiRead` never reaches here: its subrequests are separate tasks.
+        case Coordination::OpNum::Close:
+        case Coordination::OpNum::Error:
+        case Coordination::OpNum::Create:
+        case Coordination::OpNum::Remove:
+        case Coordination::OpNum::Set:
+        case Coordination::OpNum::SetACL:
+        case Coordination::OpNum::Sync:
+        case Coordination::OpNum::Heartbeat:
+        case Coordination::OpNum::Multi:
+        case Coordination::OpNum::Create2:
+        case Coordination::OpNum::Reconfig:
+        case Coordination::OpNum::CheckWatch:
+        case Coordination::OpNum::RemoveWatch:
+        case Coordination::OpNum::CreateContainer:
+        case Coordination::OpNum::CreateTTL:
+        case Coordination::OpNum::MultiRead:
+        case Coordination::OpNum::Auth:
+        case Coordination::OpNum::SetWatch:
+        case Coordination::OpNum::SetWatch2:
+        case Coordination::OpNum::AddWatch:
+        case Coordination::OpNum::CreateIfNotExists:
+        case Coordination::OpNum::RemoveRecursive:
+        case Coordination::OpNum::TryRemove:
+        case Coordination::OpNum::ListRecursive:
+        case Coordination::OpNum::EnablePipelinedRequests:
+        case Coordination::OpNum::SessionID:
             return {};
     }
+    return {};
 }
 
 bool isRemoveNodeDelta(const KeeperDelta & delta)
@@ -2363,9 +2390,34 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
                 return true;
             /// (Note: CheckWatch is not on this list because it needs to be ordered correctly with
             ///  other RemoveWatch/AddWatch requests in the same batch.)
-            default:
+            case Coordination::OpNum::Close:
+            case Coordination::OpNum::Error:
+            case Coordination::OpNum::Create:
+            case Coordination::OpNum::Remove:
+            case Coordination::OpNum::Set:
+            case Coordination::OpNum::SetACL:
+            case Coordination::OpNum::Sync:
+            case Coordination::OpNum::Heartbeat:
+            case Coordination::OpNum::Multi:
+            case Coordination::OpNum::Create2:
+            case Coordination::OpNum::Reconfig:
+            case Coordination::OpNum::CheckWatch:
+            case Coordination::OpNum::RemoveWatch:
+            case Coordination::OpNum::CreateContainer:
+            case Coordination::OpNum::CreateTTL:
+            case Coordination::OpNum::Auth:
+            case Coordination::OpNum::SetWatch:
+            case Coordination::OpNum::SetWatch2:
+            case Coordination::OpNum::AddWatch:
+            case Coordination::OpNum::CreateIfNotExists:
+            case Coordination::OpNum::RemoveRecursive:
+            case Coordination::OpNum::TryRemove:
+            case Coordination::OpNum::ListRecursive:
+            case Coordination::OpNum::EnablePipelinedRequests:
+            case Coordination::OpNum::SessionID:
                 return false;
         }
+        return false;
     };
 
     /// Read requests usually have exactly one response each (unlike write requests, which can
@@ -2601,9 +2653,8 @@ KeeperResponsesForSessions KeeperStorageImpl<NS>::processLocalRequests(
     {
         {
             std::shared_lock lock(storage_mutex);
-            /// `std::cref`: `run_range` has 4 captures, which do not fit the inline buffer of `std::function`, so
-            /// a copy would allocate for every batch, and `execute` copies the function after it changed the state
-            /// of the pool, where an exception could leave it inconsistent. `run_range` outlives `execute`.
+            /// `std::cref`, so that `execute` copies no lambda: a copy of `run_range` would allocate,
+            /// and could throw after `execute` changed the state of the pool.
             read_thread_pool.execute(tasks.size(), keeper_context->getCoordinationSettings(), std::cref(run_range));
         }
 

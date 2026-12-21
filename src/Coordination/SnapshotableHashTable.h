@@ -812,13 +812,12 @@ public:
     /// line: prefetch all of its lines.
     void prefetchCell(size_t hash_value) const
     {
-        prefetchRange(map.homeCellAddress(hash_value), sizeof(typename IndexMap::Base::cell_type));
+        prefetchRange(map.homeCellAddress(hash_value), sizeof(typename IndexMap::Cell));
     }
 
-    /// Reads the home cell of `hash_value` and, if it is not empty, prefetches the key that it points to
-    /// and the value of its list element. Call `prefetchCell` some time before, otherwise this read is the
-    /// cache miss that the prefetching is meant to hide. It compares no keys: if the home cell holds another
-    /// key (a collision), it prefetches that key and value, which only wastes a little work.
+    /// Prefetches the key and the value that the home cell of `hash_value` points to.
+    /// Reads the cell, so call `prefetchCell` some time before. Compares no keys: on a collision
+    /// it prefetches the wrong element, which is harmless.
     void prefetchCellTargets(size_t hash_value) const
     {
         const auto * cell = map.homeCellIfNotEmpty(hash_value);
