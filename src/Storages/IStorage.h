@@ -407,6 +407,9 @@ public:
         return false;
     }
 
+    /// Can `read` count a sample without reading columns? A whole-table count cannot answer this query.
+    virtual bool supportsTrivialCountWithSampling() const { return false; }
+
     /// Returns hints for serialization of columns according to statistics accumulated by storage.
     /// The hints are returned only for the columns whose types in `metadata_snapshot` are the same as in the current metadata,
     /// because a concurrent `ALTER` may have changed the types after the caller took the snapshot,

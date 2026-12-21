@@ -2417,6 +2417,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
     std::optional<size_t> num_rows_from_cache
         = need_only_count && !headers_requested && !object_info->file_bucket_info
+            && !(format_filter_info && format_filter_info->sampling)
             && context_->getSettingsRef()[Setting::use_cache_for_count_from_files]
         ? try_get_num_rows_from_cache() : std::nullopt;
 
@@ -2484,7 +2485,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             && row_lineage_columns.empty() && !object_info->rows_to_read
             && !(format_filter_info
                  && (format_filter_info->prewhere_info || format_filter_info->row_level_filter || format_filter_info->top_k_filter
-                     || format_filter_info->need_row_numbers))
+                     || format_filter_info->need_row_numbers || format_filter_info->sampling))
             /// The caches do not know the credentials, so a read that `createReadBuffer` may authorize by a `HEAD` opens the object.
             && getCredentialsIdentityForPageCache(*object_storage).has_value();
         if (!may_read_from_caches_only)
@@ -2713,7 +2714,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 context_,
                 filter_info ? filter_info->column_mapper : nullptr,
                 filter_info ? filter_info->row_level_filter : nullptr,
-                filter_info ? filter_info->prewhere_info : nullptr);
+                filter_info ? filter_info->prewhere_info : nullptr,
+                filter_info ? filter_info->sampling : std::nullopt);
             if (filter_info)
                 filter_info_with_rows->current_schema_column_mapper = filter_info->current_schema_column_mapper;
             filter_info_with_rows->rows_to_read = object_info->rows_to_read;
@@ -2836,7 +2838,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                     context_,
                     filter_info->column_mapper,
                     filter_info->row_level_filter,
-                    filter_info->prewhere_info);
+                    filter_info->prewhere_info,
+                    filter_info->sampling);
                 filter_info_for_header->current_schema_column_mapper = filter_info->current_schema_column_mapper;
                 filter_info_for_header->condition_hash = filter_info->condition_hash;
                 filter_info_for_header->rows_to_read = filter_info->rows_to_read;
@@ -3014,6 +3017,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             need_only_count);
         }
 
+        if (filter_info && filter_info->sampling)
+            input_format->setSamplingSeed(sipHash64(getUniqueStoragePathIdentifier(*configuration, *object_info)));
         input_format->setBucketsToRead(object_info->file_bucket_info);
         input_format->setSerializationHints(read_from_format_info.serialization_hints);
         /// The header of a file with another schema has the names of that schema.

@@ -11,6 +11,7 @@
 #include <Common/logger_useful.h>
 #include <Common/SipHash.h>
 #include <Common/ThreadPool.h>
+#include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <Common/setThreadName.h>
 #include <Common/iota.h>
@@ -42,6 +43,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int UNKNOWN_PROTOCOL;
 }
@@ -471,19 +473,38 @@ Chunk ParquetV3BlockInputFormat::read()
 
         size_t num_rows = size_t(footer->metadata.num_rows);
         size_t first_row = 0;
-        if (const auto selected_row_groups = Parquet::Reader::selectRowGroups(*footer, rowGroupSelection(), nullptr))
+        const auto & sampling = format_filter_info->sampling;
+        const auto selected_row_groups = Parquet::Reader::selectRowGroups(*footer, rowGroupSelection(), nullptr);
+        if (selected_row_groups || sampling)
         {
             num_rows = 0;
             std::optional<size_t> first_selected_row;
             size_t row = 0;
             for (size_t row_group_idx = 0; row_group_idx < footer->metadata.row_groups.size(); ++row_group_idx)
             {
-                const size_t row_group_rows = size_t(footer->metadata.row_groups[row_group_idx].num_rows);
-                if (selected_row_groups->contains(row_group_idx))
+                const auto rows = footer->metadata.row_groups[row_group_idx].num_rows;
+                if (rows < 0)
+                    throw Exception(ErrorCodes::INCORRECT_DATA, "Row group {} has negative row count: {}", row_group_idx, rows);
+                const size_t row_group_rows = size_t(rows);
+                if ((!selected_row_groups || selected_row_groups->contains(row_group_idx))
+                    && (!sampling || sampling->mayReadRowGroup(read_options.sampling_seed, row_group_idx)))
                 {
                     if (!first_selected_row)
                         first_selected_row = row;
-                    num_rows += row_group_rows;
+                    if (sampling && !sampling->by_row_group)
+                    {
+                        /// Count the same positions as the reader without fetching any column data.
+                        for (size_t start = 0; start < row_group_rows; start += DEFAULT_BLOCK_SIZE)
+                        {
+                            if (isCancelled())
+                                return {};
+                            const size_t end = std::min(row_group_rows, start + DEFAULT_BLOCK_SIZE);
+                            for (size_t i = start; i < end; ++i)
+                                num_rows += sampling->contains(read_options.sampling_seed, row + i);
+                        }
+                    }
+                    else
+                        num_rows += row_group_rows;
                 }
                 row += row_group_rows;
             }

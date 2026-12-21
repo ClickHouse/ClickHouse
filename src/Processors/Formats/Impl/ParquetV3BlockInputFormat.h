@@ -109,6 +109,7 @@ public:
     }
 
     void setBucketsToRead(const FileBucketInfoPtr & buckets_to_read_) override;
+    void setSamplingSeed(UInt64 seed) override { read_options.sampling_seed = seed; }
 
     std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> getMatchedBuckets() const override;
     VectorWithMemoryTracking<std::pair<size_t, Field>> getTopKBestValuesOfBuckets() const override;

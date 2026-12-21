@@ -3,6 +3,8 @@
 #include <Core/Settings.h>
 #include <Storages/MergeTree/KeyCondition.h>
 #include <Storages/VirtualColumnUtils.h>
+#include <Storages/SelectQueryInfo.h>
+#include <Parsers/ASTSelectQuery.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
 #include <Common/FieldVisitorHash.h>
@@ -32,6 +34,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int SAMPLING_NOT_SUPPORTED;
     extern const int ICEBERG_SPECIFICATION_VIOLATION;
     extern const int TYPE_MISMATCH;
     extern const int INCORRECT_DATA;
@@ -40,6 +43,7 @@ namespace ErrorCodes
 namespace Setting
 {
     extern const SettingsBool use_query_condition_cache;
+    extern const SettingsBool use_parquet_row_group_sampling;
     extern const SettingsBool input_format_parquet_filter_push_down;
     extern const SettingsBool input_format_parquet_bloom_filter_push_down;
     extern const SettingsUInt64 input_format_parquet_dictionary_filter_push_down;
@@ -348,19 +352,47 @@ void validateIcebergFieldIds(
     }
 }
 
+std::optional<FileSampling> FileSampling::fromQuery(const SelectQueryInfo & query_info, const ContextPtr & context)
+{
+    if (!query_info.table_expression_modifiers && (!query_info.query || !query_info.query->as<ASTSelectQuery>()))
+        return {};
+
+    auto ratio = query_info.getSampleSizeRatio();
+    if (!ratio)
+        return {};
+
+    if (!ratio->denominator || ratio->numerator > ratio->denominator)
+        throw Exception(ErrorCodes::SAMPLING_NOT_SUPPORTED, "Parquet files support only fractional SAMPLE sizes between 0 and 1");
+    if (query_info.getSampleOffsetRatio())
+        throw Exception(ErrorCodes::SAMPLING_NOT_SUPPORTED, "Parquet files do not support SAMPLE with OFFSET");
+    if (ratio->numerator == ratio->denominator)
+        return {};
+
+    /// Keep all bits of the parsed fraction until the division. Its numerator may itself have 128 bits.
+    auto widen = [](ASTSampleRatio::BigNum value)
+    {
+        return (UInt256(static_cast<UInt64>(value >> 64)) << 64) | static_cast<UInt64>(value);
+    };
+    const auto threshold = static_cast<UInt64>((widen(ratio->numerator) << 64) / widen(ratio->denominator));
+    return FileSampling{threshold, context->getSettingsRef()[Setting::use_parquet_row_group_sampling]};
+}
+
 FormatFilterInfo::FormatFilterInfo(
     std::shared_ptr<const ActionsDAG> filter_actions_dag_,
     const ContextPtr & context_,
     ColumnMapperPtr column_mapper_,
     FilterDAGInfoPtr row_level_filter_,
-    PrewhereInfoPtr prewhere_info_)
+    PrewhereInfoPtr prewhere_info_,
+    std::optional<FileSampling> sampling_)
     : filter_actions_dag(filter_actions_dag_)
     , context(context_)
     , row_level_filter(std::move(row_level_filter_))
     , prewhere_info(std::move(prewhere_info_))
     , column_mapper(column_mapper_)
+    , sampling(sampling_)
 {
-    if (filter_actions_dag && context_->getSettingsRef()[Setting::use_query_condition_cache])
+    /// An unsampled row group says nothing about whether its rows match the predicate.
+    if (!sampling && filter_actions_dag && context_->getSettingsRef()[Setting::use_query_condition_cache])
         condition_hash = computeConditionHash(*filter_actions_dag, prewhere_info, context_);
 }
 
@@ -412,7 +444,7 @@ FormatFilterInfo::SetHashes FormatFilterInfo::getOrComputeSetHashes(
 
 bool FormatFilterInfo::hasFilter() const
 {
-    return filter_actions_dag || row_level_filter || prewhere_info || top_k_filter;
+    return filter_actions_dag || row_level_filter || prewhere_info || top_k_filter || sampling;
 }
 
 bool FormatFilterInfo::canTakeMinMaxFromStatistics(const DataTypePtr & type)

@@ -624,8 +624,9 @@ For more information about virtual columns see [here](/reference/engines/table-e
 ## Implementation details {#implementation-details}
 
 - Reads and writes can be parallel
+- [Fractional sampling](/reference/statements/select/sample#sample-parquet) is available for Parquet files outside archives.
 - Not supported:
-  - `ALTER` and `SELECT...SAMPLE` operations.
+  - `ALTER` operations.
   - Indexes.
   - [Zero-copy](/concepts/features/configuration/server-config/storing-data#zero-copy) replication is possible, but not supported.
 

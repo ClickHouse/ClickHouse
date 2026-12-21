@@ -178,6 +178,7 @@ protected:
 
     /// Things required for PREWHERE.
     bool supportsPrewhere() const override;
+    bool supportsSampling() const override;
     bool canMoveConditionsToPrewhere() const override;
     std::optional<NameSet> supportedPrewhereColumns() const override;
     ColumnSizeByName getColumnSizes() const override;
@@ -187,6 +188,7 @@ protected:
     bool parallelizeOutputAfterReading(ContextPtr context) const override;
 
     bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return true; }
+    bool supportsTrivialCountWithSampling() const override { return supportsSampling(); }
 
 private:
     static std::pair<ColumnsDescription, String> getTableStructureAndFormatFromDataImpl(

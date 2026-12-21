@@ -133,6 +133,9 @@ public:
     virtual Chunk read() = 0;
 
     virtual void setBucketsToRead(const FileBucketInfoPtr & buckets_to_read);
+    /// The storage identifies the file even when its buffer has no name or metadata is not cached.
+    virtual void setSamplingSeed(UInt64 seed);
+
     /// Prepares the format to read the next input. Called only for formats registered with
     /// `supports_reset_parser` (see `FormatFactory::registerInputFormat`), which must reset every
     /// per-input field; other formats are created anew for each input.

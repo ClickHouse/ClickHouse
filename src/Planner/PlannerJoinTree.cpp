@@ -562,22 +562,20 @@ NameAndTypePair chooseSmallestColumnToReadFromStorage(
         column_names_and_types, storage->getColumnSizes(), /*skip_subcolumns=*/ !filtered_by_allowed_columns);
 }
 
-/// True if the table expression carries modifiers that prevent answering a
-/// `SELECT count()` from whole-table statistics. `FINAL`, sampling and `STREAM`
-/// all reshape the row set under the count, so the rewrite must be skipped.
+/// These modifiers change the row set. Only the reader can count a sample.
 bool hasTrivialCountIncompatibleModifiers(
-    const TableNode * table_node, const TableFunctionNode * table_function_node)
+    const TableNode * table_node, const TableFunctionNode * table_function_node, bool allow_sampled_count_in_read)
 {
-    auto disqualifies = [](const std::optional<TableExpressionModifiers> & m)
+    auto disqualifies = [allow_sampled_count_in_read](const auto & node)
     {
-        return m.has_value()
-            && (m->hasFinal() || m->hasSampleSizeRatio() || m->hasSampleOffsetRatio() || m->hasStream());
+        const auto & modifiers = node.getTableExpressionModifiers();
+        if (!modifiers)
+            return false;
+        if (modifiers->hasFinal() || modifiers->hasSampleOffsetRatio() || modifiers->hasStream())
+            return true;
+        return modifiers->hasSampleSizeRatio() && !(allow_sampled_count_in_read && node.getStorage()->supportsTrivialCountWithSampling());
     };
-    if (table_node && disqualifies(table_node->getTableExpressionModifiers()))
-        return true;
-    if (table_function_node && disqualifies(table_function_node->getTableExpressionModifiers()))
-        return true;
-    return false;
+    return (table_node && disqualifies(*table_node)) || (table_function_node && disqualifies(*table_function_node));
 }
 
 /// Shared preconditions of the two trivial-count rewrites below. Returns the single `count`
@@ -615,7 +613,9 @@ QueryTreeNodePtr getTrivialCountAggregate(
     if (!typeid_cast<const AggregateFunctionCount *>(function_node.getAggregateFunction().get()))
         return nullptr;
 
-    if (!canAnswerWholeTableAggregateFromMetadata(table_expression, query_context, /*needs_stored_values=*/ false))
+    const bool allow_sampled_count_in_read = !main_query_node.hasWhere() && function_node.getArguments().getNodes().empty();
+    if (!canAnswerWholeTableAggregateFromMetadata(
+            table_expression, query_context, /*needs_stored_values=*/ false, allow_sampled_count_in_read))
         return nullptr;
 
     return aggregates.front();
@@ -654,6 +654,10 @@ bool applyTrivialCountIfPossible(
     /// storages), and the following checks are devoted to verify that we can do it right here.
     select_query_info.optimize_trivial_count = true;
     select_query_info.trivial_count_without_arguments = count_aggregate->as<const FunctionNode &>().getArguments().getNodes().empty();
+
+    /// Let the storage count the selected positions. `totalRowsInSnapshot` includes the unselected rows.
+    if (select_query_info.table_expression_modifiers && select_query_info.table_expression_modifiers->hasSampleSizeRatio())
+        return false;
 
     /// Do not apply trivial count optimization if we're the follower. Because if every follower blindly returns totalRows(),
     /// the result will be R times the actual count of rows, where R is the number of replicas.
@@ -2043,7 +2047,7 @@ void disableParallelReplicasForSubqueries(const QueryTreeNodePtr & node)
 }
 
 bool canAnswerWholeTableAggregateFromMetadata(
-    const QueryTreeNodePtr & table_expression, const ContextPtr & context, bool needs_stored_values)
+    const QueryTreeNodePtr & table_expression, const ContextPtr & context, bool needs_stored_values, bool allow_sampled_count_in_read)
 {
     const auto * table_node = table_expression->as<TableNode>();
     const auto * table_function_node = table_expression->as<TableFunctionNode>();
@@ -2065,7 +2069,7 @@ bool canAnswerWholeTableAggregateFromMetadata(
     if (additional_filter_query_info.additional_filter_ast)
         return false;
 
-    if (hasTrivialCountIncompatibleModifiers(table_node, table_function_node))
+    if (hasTrivialCountIncompatibleModifiers(table_node, table_function_node, allow_sampled_count_in_read))
         return false;
 
     if (needs_stored_values)

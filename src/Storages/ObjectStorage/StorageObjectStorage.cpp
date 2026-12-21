@@ -1,5 +1,7 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 
+#include <boost/algorithm/string/predicate.hpp>
+
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableNode.h>
@@ -496,6 +498,13 @@ size_t StorageObjectStorage::getMaxReadStreams(size_t num_streams, ContextPtr)
 bool StorageObjectStorage::supportsSubsetOfColumns(const ContextPtr & context) const
 {
     return FormatFactory::instance().checkIfFormatSupportsSubsetOfColumns(configuration->format, context, format_settings);
+}
+
+bool StorageObjectStorage::supportsSampling() const
+{
+    const auto type = configuration->getType();
+    return !distributed_processing && !configuration->isArchive() && !configuration->isDataLakeConfiguration()
+        && (type == ObjectStorageType::S3 || type == ObjectStorageType::Web) && boost::iequals(configuration->format, "Parquet");
 }
 
 bool StorageObjectStorage::supportsPrewhere() const
