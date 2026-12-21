@@ -18,6 +18,7 @@ namespace DB
     class ActionsDAG;
     class Pipe;
     struct FormatSettings;
+    struct SelectQueryInfo;
 
     struct ReadFromFormatInfo
     {
@@ -49,6 +50,8 @@ namespace DB
         /// reads: the format may read only that side and fill the other with defaults. Not serialized: without them the whole map is read.
         NameSet map_columns_read_by_keys;
         NameSet map_columns_read_by_values;
+        /// Hive partition columns read by a `DEFAULT` of `columns_description`, given to `AddingDefaultsTransform`. Not serialized.
+        NamesAndTypesList hive_partition_columns_read_by_defaults;
 
         /// The serialization version of the enclosing step (`ctx.step_version`) since which `columns_added_after_format`
         /// is written. The step that serializes this structure (`ReadFromObjectStorage`) has to register this version in
@@ -72,7 +75,9 @@ namespace DB
         /// A column of the data file with the same name can hold other values, so they must not be used by the format.
         NameSet columns_added_after_format;
         /// The filter without the conjuncts on hive partition, virtual columns and `columns_added_after_format`:
-        /// they are added after the format, and a column of the data file with the same name holds other values.
+        /// they are added after the format, and a column of the data file with the same name holds other values. Also without
+        /// the conjuncts on columns with a `DEFAULT` expression: `AddingDefaultsTransform` rewrites the values the format
+        /// reports as missing (e.g. `NULL`s read into a non-`Nullable` column) after the format pruned by the filter.
         std::shared_ptr<const ActionsDAG> getFormatFilter(const std::shared_ptr<const ActionsDAG> & filter_actions_dag) const;
         /// Whether the format reads `column` as stored and its bounds cover every value: a default is computed after
         /// skipping, float bounds omit NaN, `String` bounds of a fixed-length array keep padding, other types may lack bounds.
@@ -99,6 +104,12 @@ namespace DB
     bool formatNeedsEagerKeyConditionSets(const String & format_name);
 
     bool formatSkipsDataByStatistics(const String & format_name, const FormatSettings & format_settings);
+
+    /// Whether the reader of `format_name` drops the rows beyond the threshold of `ORDER BY ... LIMIT` on a column of
+    /// `sort_column_type` (`FormatFilterInfo::top_k_filter`). The sort stops filtering by its own threshold once the
+    /// reader does. The Vortex scan does it for these types with the filter pushdown, see
+    /// `VortexExpressionConverter::tryConvertTopKThreshold`.
+    bool formatSupportsTopKDynamicFilter(const String & format_name, const DataTypePtr & sort_column_type, const FormatSettings & format_settings);
 
     /// Eagerly materialise IN-subquery sets that a format-level KeyCondition can consume.
     void prepareEagerKeyConditionSets(
@@ -161,6 +172,9 @@ namespace DB
     /// *Cluster read steps and drives pipes.reserve()/pipe.resize(); unbounded it can overflow the pipe
     /// vector (std::length_error) or exhaust memory.
     size_t clampClusterFunctionNumStreams(UInt64 num_streams);
+
+    /// True if nothing reads the values of the columns of this read: a cached row count can then be returned as one chunk.
+    bool readsOnlyRowCount(const SelectQueryInfo & query_info, const ReadFromFormatInfo & info);
 
     /// Spreads the output of a read whose streams take whole files over `resize_to` threads: fewer streams are resized;
     /// otherwise, unless `keep_streams` (a read that may be in order or only counts rows), a stream that has run out of files

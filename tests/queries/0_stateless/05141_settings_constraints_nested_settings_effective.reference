@@ -21,6 +21,19 @@
 1
 -- the same query for an unconstrained user reads both shards
 6
+-- a nested reset refused by a CONST constraint is not forwarded to the shards
+filtered	2
+join without reset	2
+join	2
+cross join	2
+cte	2
+union	4
+one shard	1
+-- a nested reset clamped by a MIN constraint is forwarded to the shards as the clamped value
+1
+-- an allowed nested reset is still forwarded to the shards, also as the clause of a nested UNION
+subquery	6
+union	6
 -- a view with an invalid nested setting in its stored body fails on a direct read
 1
 -- and on a remote shard through Distributed
