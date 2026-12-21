@@ -165,9 +165,31 @@ public:
 
             cur_res_offset = res_offset;
             size_t prev_cut_end = 0;
-            for (const auto & [begin, end] : cuts)
+            for (size_t j = 0; j < cuts.size();)
             {
-                size_t copy_size = std::max(begin, prev_cut_end) - prev_cut_end;
+                auto [begin, end] = cuts[j];
+                ++j;
+
+                bool last_cut_overlaps = false;
+                while (j < cuts.size() && cuts[j].first <= end)
+                {
+                    const auto & [next_begin, next_end] = cuts[j];
+                    ++j;
+
+                    if (next_end > end)
+                    {
+                        last_cut_overlaps = next_begin < end;
+                        end = next_end;
+                    }
+                }
+
+                /// Only an overlapping final cut shares its preceding '&' with the previous cut.
+                /// Cuts that merely touch can consume distinct separators around an empty parameter.
+                if (last_cut_overlaps && begin > prev_cut_end && data[prev_offset + begin - 1] == '&' && data[prev_offset + end - 1] != '&'
+                    && (end == cur_len || data[prev_offset + end] == '#'))
+                    --begin;
+
+                size_t copy_size = begin - prev_cut_end;
 
                 if (copy_size > 0)
                 {
@@ -176,7 +198,7 @@ public:
                     cur_res_offset += copy_size;
                 }
 
-                prev_cut_end = std::max(end, prev_cut_end);
+                prev_cut_end = end;
             }
 
             res_offsets[i] = cur_res_offset;
@@ -191,7 +213,7 @@ REGISTER_FUNCTION(CutURLParameter)
     /// cutURLParameter documentation
     FunctionDocumentation::Description description_cutURLParameter = R"(
 Removes the first `name=value` occurrence of each requested parameter from a URL.
-Only parameters spelled as `name=` are matched, so a value-less flag parameter is left intact, e.g. `cutURLParameter('http://bigmir.net/?a&c=d', 'a')` returns the URL unchanged.
+Only parameters spelled as `name=` are matched, so a value-less flag parameter is left intact, e.g. `cutURLParameter('https://example.com/?a&c=d', 'a')` returns the URL unchanged.
 This function does not encode or decode characters in parameter names, e.g. `Client ID` and `Client%20ID` are treated as different parameter names.
     )";
     FunctionDocumentation::Syntax syntax_cutURLParameter = "cutURLParameter(url, name)";
@@ -205,13 +227,13 @@ This function does not encode or decode characters in parameter names, e.g. `Cli
         "Usage example",
         R"(
 SELECT
-    cutURLParameter('http://bigmir.net/?a=b&c=d&e=f#g', 'a') AS url_without_a,
-    cutURLParameter('http://bigmir.net/?a=b&c=d&e=f#g', ['c', 'e']) AS url_without_c_and_e;
+    cutURLParameter('https://example.com/?a=b&c=d&e=f#g', 'a') AS url_without_a,
+    cutURLParameter('https://example.com/?a=b&c=d&e=f#g', ['c', 'e']) AS url_without_c_and_e;
         )",
         R"(
-┌─url_without_a────────────────┬─url_without_c_and_e───────┐
-│ http://bigmir.net/?c=d&e=f#g │ http://bigmir.net/?a=b&#g │
-└──────────────────────────────┴───────────────────────────┘
+┌─url_without_a──────────────────┬─url_without_c_and_e────────┐
+│ https://example.com/?c=d&e=f#g │ https://example.com/?a=b#g │
+└────────────────────────────────┴────────────────────────────┘
         )"
     }
     };

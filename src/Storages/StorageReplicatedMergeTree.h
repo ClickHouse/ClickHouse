@@ -197,6 +197,9 @@ public:
 
     QueryPipeline updateLightweight(const MutationCommands & commands, ContextPtr query_context) override;
     bool haveCommittingOps(const CommittingBlocks & committing_blocks, PartitionIdToMaxBlockPtr partitions, std::set<CommittingBlock::Op> ops) const;
+    /// Waits until inserts and mutations that allocated a block number below ours are committed, then
+    /// until the replication queue reaches the state they leave. Throws if the current query is cancelled
+    /// or exceeds `max_execution_time`, whatever its `timeout_overflow_mode`.
     void waitForCommittingOpsToFinish(zkutil::ZooKeeperPtr zookeeper, PartitionIdToMaxBlockPtr partitions, std::set<CommittingBlock::Op> ops, size_t backoff_ms, size_t sync_timeout_ms);
 
     /** Removes a replica from ZooKeeper. If there are no other replicas, it deletes the entire table from ZooKeeper.
@@ -916,6 +919,8 @@ private:
     void dropPartsNoWaitNoThrow(const Strings & part_names) override;
     void dropPart(const String & part_name, bool detach, ContextPtr query_context) override;
 
+    std::vector<MergeTreePartInfo> getQueuedPartInfos() const override;
+
     // Partition helpers
     void dropPartition(const ASTPtr & partition, bool detach, ContextPtr query_context) override;
     PartitionCommandsResultInfo attachPartition(const PartitionCommand & command, const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context) override;
@@ -1027,8 +1032,8 @@ private:
 
     struct DataValidationTasks : public IStorage::DataValidationTasksBase
     {
-        explicit DataValidationTasks(DataPartsVector && parts_, BackgroundSchedulePoolPausableTask::PauseHolderPtr && pause_)
-            : pause(std::move(pause_)), parts(std::move(parts_)), it(parts.begin())
+        DataValidationTasks(DataPartsVector && parts_, BackgroundSchedulePoolPausableTask::PauseHolderPtr && pause_, ContextPtr context_)
+            : pause(std::move(pause_)), parts(std::move(parts_)), it(parts.begin()), context(std::move(context_))
         {}
 
         DataPartPtr next()
@@ -1052,6 +1057,8 @@ private:
         mutable std::mutex mutex;
         DataPartsVector parts;
         DataPartsVector::const_iterator it;
+
+        ContextPtr context;
     };
 
     const String TMP_PREFIX_REPLACE_PARTITION_FROM = "tmp_replace_from_";
