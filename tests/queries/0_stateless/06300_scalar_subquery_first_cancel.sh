@@ -28,7 +28,7 @@ cancel_after_reading()
 query_id="${CLICKHOUSE_DATABASE}_scalar_subquery_first_cancel"
 $CLICKHOUSE_CLIENT --query_id="$query_id" --partial_result_on_first_cancel=1 -q "
     SELECT (SELECT sum(sleepEachRow(0.05)) FROM numbers(400))
-    SETTINGS partial_result_on_first_cancel = 1, max_block_size = 1, max_threads = 1,
+    SETTINGS partial_result_on_first_cancel = 1, use_query_cache = 0, max_block_size = 1, max_threads = 1,
              max_execution_time = 10, timeout_overflow_mode = 'throw', interactive_delay = 100000
     FORMAT Null" &
 pid=$!
@@ -37,23 +37,23 @@ cancel_after_reading "$pid"
 trap - EXIT
 echo "Finished after one cancel"
 
-# The outer pipeline can finish in one row even though the scalar only read a prefix.
-query_id="${CLICKHOUSE_DATABASE}_scalar_cancel_cache_$$"
-query="SELECT (SELECT sum(number) FROM numbers(100) WHERE sleepEachRow(0.03) = 0)
-       SETTINGS partial_result_on_first_cancel = 1, max_threads = 1, max_block_size = 1,
-                interactive_delay = 100000, use_query_cache = 1, query_cache_min_query_duration = 0,
-                query_cache_min_query_runs = 0, query_cache_nondeterministic_function_handling = 'save',
-                query_cache_tag = '$query_id'"
-cache_count="SELECT count() FROM system.query_cache WHERE tag = '$query_id' AND NOT is_subquery"
+# Reject the combination before execution, even without an actual cancellation.
+if error=$($CLICKHOUSE_CLIENT -q "
+    SELECT (SELECT sum(number) FROM numbers(100))
+    SETTINGS use_query_cache = 1, partial_result_on_first_cancel = 1" 2>&1); then
+    echo "Expected incompatible query cache settings to fail" >&2
+    exit 1
+fi
+if [[ "$error" != *"use_query_cache and partial_result_on_first_cancel cannot be used together"* ]]; then
+    echo "$error" >&2
+    exit 1
+fi
 
-partial=$(mktemp "$CLICKHOUSE_TMP/scalar_cancel.XXXXXX")
-$CLICKHOUSE_CLIENT --query_id="$query_id" --partial_result_on_first_cancel=1 -q "$query" > "$partial" &
-pid=$!
-trap 'kill -TERM "$pid" 2>/dev/null || true; rm -f "$partial"' EXIT
-cancel_after_reading "$pid"
-trap 'rm -f "$partial"' EXIT
-# Reject a missed interrupt even if the uncancelled rerun would return the correct sum.
-awk 'NR == 1 && /^[0-9]+$/ && $1 < 4950 { partial = 1 } END { exit !(NR == 1 && partial) }' "$partial"
-$CLICKHOUSE_CLIENT -q "$cache_count"
-$CLICKHOUSE_CLIENT --partial_result_on_first_cancel=1 -q "$query"
-$CLICKHOUSE_CLIENT -q "$cache_count"
+# With soft cancellation disabled the same query can still populate the cache.
+tag="${CLICKHOUSE_DATABASE}_scalar_cancel_cache_$$"
+$CLICKHOUSE_CLIENT -q "
+    SELECT (SELECT sum(number) FROM numbers(100))
+    SETTINGS partial_result_on_first_cancel = 0, use_query_cache = 1,
+             query_cache_min_query_duration = 0, query_cache_min_query_runs = 0,
+             query_cache_tag = '$tag'"
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.query_cache WHERE tag = '$tag' AND NOT is_subquery SETTINGS use_query_cache = 0"

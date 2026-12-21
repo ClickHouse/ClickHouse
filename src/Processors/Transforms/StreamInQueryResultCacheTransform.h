@@ -21,9 +21,6 @@ protected:
 
 public:
     void finalizeWriteInQueryResultCache();
-
-    /// Marks the buffered result as incomplete so that it is not stored in the query result cache.
-    void markResultIncomplete() { query_result_cache_writer->markResultIncomplete(); }
     String getName() const override { return "StreamInQueryResultCacheTransform"; }
 
 private:

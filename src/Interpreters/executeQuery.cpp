@@ -259,6 +259,7 @@ namespace Setting
     extern const SettingsOverflowMode timeout_overflow_mode;
     extern const SettingsOverflowMode transfer_overflow_mode;
     extern const SettingsSetOperationMode union_default_mode;
+    extern const SettingsBool partial_result_on_first_cancel;
     extern const SettingsBool use_query_cache;
     extern const SettingsBool wait_for_async_insert;
     extern const SettingsSeconds wait_for_async_insert_timeout;
@@ -3721,12 +3722,19 @@ static BlockIO executeQueryImpl(
         if (can_use_query_result_cache)
             query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(settings);
 
+        const bool has_query_cache_write_backend = settings[Setting::use_query_cache]
+            && hasQueryResultCacheWriteBackend(context, query_result_cache_on_disk);
+
+        /// A soft-cancelled scalar subquery can return a partial value even if the outer query finishes normally.
+        if (has_query_cache_write_backend && settings[Setting::partial_result_on_first_cancel])
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "use_query_cache and partial_result_on_first_cancel cannot be used together");
+
         /// Bug 67476: If the query runs with a non-THROW overflow mode and hits a limit, the query result cache will store a truncated
         /// result (if enabled). This is incorrect. Unfortunately it is hard to detect from the perspective of the query result cache that
         /// the query result is truncated. Therefore throw an exception, to notify the user to disable either the query result cache or use
         /// another overflow mode. This is only needed if some backend can actually store the result (e.g. not in `clickhouse-local` with
         /// `enable_writes_to_query_cache_on_disk = 0`, where the in-memory cache is disabled).
-        if (settings[Setting::use_query_cache] && hasQueryResultCacheWriteBackend(context, query_result_cache_on_disk) && (settings[Setting::read_overflow_mode] != OverflowMode::THROW
+        if (has_query_cache_write_backend && (settings[Setting::read_overflow_mode] != OverflowMode::THROW
             || settings[Setting::read_overflow_mode_leaf] != OverflowMode::THROW
             || settings[Setting::group_by_overflow_mode] != OverflowMode::THROW
             || settings[Setting::sort_overflow_mode] != OverflowMode::THROW
