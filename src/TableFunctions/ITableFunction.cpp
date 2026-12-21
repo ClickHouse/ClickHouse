@@ -432,6 +432,22 @@ boost::intrusive_ptr<ASTStorage> ITableFunction::makeTableEngineDefinition(const
     return storage;
 }
 
+boost::intrusive_ptr<ASTStorage> ITableFunction::makeTableEngineDefinition(const String & engine_name, const ASTs & arguments, const ASTPtr & settings_query)
+{
+    ASTs copies;
+    for (const auto & argument : arguments)
+        copies.push_back(argument->clone());
+
+    auto storage = makeTableEngineDefinition(engine_name, std::move(copies));
+    if (settings_query)
+    {
+        auto settings = boost::static_pointer_cast<ASTSetQuery>(settings_query->clone());
+        settings->is_standalone = false;
+        storage->set(storage->settings, settings);
+    }
+    return storage;
+}
+
 namespace
 {
 
@@ -516,6 +532,24 @@ bool ITableFunction::overridesNamedCollectionWithExpression(const ASTs & argumen
         const auto * key_and_value = tryGetKeyAndValue(argument);
         return key_and_value && !(*key_and_value)[1]->as<ASTLiteral>() && !(*key_and_value)[1]->as<ASTIdentifier>();
     });
+}
+
+bool ITableFunction::areWrittenAsValues(const ASTs & arguments, std::optional<size_t> query_argument)
+{
+    auto is_value = [](const ASTPtr & ast) { return ast->as<ASTLiteral>() || ast->as<ASTIdentifier>(); };
+
+    for (size_t i = 0; i < arguments.size(); ++i)
+    {
+        if (is_value(arguments[i]))
+            continue;
+
+        const auto * function = arguments[i]->as<ASTFunction>();
+        if (!function || !function->arguments || !std::ranges::all_of(function->arguments->children, is_value))
+            return false;
+        if (function->name != "equals" && !(function->name == "query" && query_argument == i))
+            return false;
+    }
+    return true;
 }
 
 }

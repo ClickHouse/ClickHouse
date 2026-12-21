@@ -107,6 +107,8 @@ def test_replicated_database(started_cluster):
     # One-argument `merge` takes the current database of the session, here `default`.
     node_on.query("CREATE TABLE rdb.t_from_on AS merge('^src_')")
     node_off.query("CREATE TABLE rdb.t_from_off AS merge('^src_')")
+    # The engine takes the arguments of this function as they are written.
+    node_on.query("CREATE TABLE rdb.t_fuzz_query AS fuzzQuery('SELECT 1', 500, 5)")
 
     for node in nodes:
         node.query("SYSTEM SYNC DATABASE REPLICA rdb")
@@ -118,6 +120,10 @@ def test_replicated_database(started_cluster):
         create_from_off = show_create(node, "rdb.t_from_off")
         assert "AS merge('^src_')" in create_from_off
         assert "ENGINE" not in create_from_off
+
+        create_fuzz_query = show_create(node, "rdb.t_fuzz_query")
+        assert "ENGINE = FuzzQuery('SELECT 1', 500, 5)" in create_fuzz_query
+        assert "AS fuzzQuery" not in create_fuzz_query
 
     for node in nodes:
         node.query("DROP DATABASE rdb SYNC")

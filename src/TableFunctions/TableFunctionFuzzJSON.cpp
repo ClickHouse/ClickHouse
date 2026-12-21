@@ -2,6 +2,7 @@
 
 #if USE_RAPIDJSON || USE_SIMDJSON
 #include <DataTypes/DataTypeString.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/IAST.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -24,7 +25,16 @@ void TableFunctionFuzzJSON::parseArguments(const ASTPtr & ast_function, ContextP
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' must have arguments", getName());
 
     auto args = args_func.at(0)->children;
+    definition_arguments = args;
     configuration = StorageFuzzJSON::getConfiguration(args, context, nullptr, arguments_from_stored_definition);
+}
+
+ASTPtr TableFunctionFuzzJSON::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    if (!columns_inferred_from_this_call || !areWrittenAsValues(definition_arguments))
+        return nullptr;
+
+    return makeTableEngineDefinition("FuzzJSON", definition_arguments, nullptr);
 }
 
 ColumnsDescription TableFunctionFuzzJSON::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const

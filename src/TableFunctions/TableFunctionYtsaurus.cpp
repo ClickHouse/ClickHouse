@@ -7,6 +7,7 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTSetQuery.h>
@@ -29,6 +30,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsBool enable_ytsaurus_table_engine;
     extern const SettingsBool enable_ytsaurus_table_function;
 }
 
@@ -41,6 +43,8 @@ public:
     static constexpr auto name = "ytsaurus";
 
     std::string getName() const override { return name; }
+
+    ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
 
 private:
     StoragePtr executeImpl(
@@ -57,6 +61,10 @@ private:
 
     std::shared_ptr<YTsaurusStorageConfiguration> configuration;
     String structure;
+
+    ASTs definition_arguments; /// The arguments of the engine, as written.
+    ASTPtr settings_query;
+    bool engine_can_be_created = false;
 };
 
 StoragePtr TableFunctionYTsaurus::executeImpl(
@@ -100,6 +108,7 @@ void TableFunctionYTsaurus::parseArguments(const ASTPtr & ast_function, ContextP
         if (settings_ast)
         {
             yt_settings.loadFromQuery(*settings_ast);
+            settings_query = *it;
             args.erase(it);
             break;
         }
@@ -109,12 +118,14 @@ void TableFunctionYTsaurus::parseArguments(const ASTPtr & ast_function, ContextP
         // With Named Collection
         ASTs main_arguments(args.begin(), args.begin() + 1);
         configuration = std::make_shared<YTsaurusStorageConfiguration>(StorageYTsaurus::getConfiguration(main_arguments, yt_settings, context));
+        definition_arguments = main_arguments;
         structure = checkAndGetLiteralArgument<String>(args[1], "structure");
     }
     else if (args.size() == 4)
     {
         ASTs main_arguments(args.begin(), args.begin() + 3);
         configuration = std::make_shared<YTsaurusStorageConfiguration>(StorageYTsaurus::getConfiguration(main_arguments, yt_settings, context));
+        definition_arguments = main_arguments;
         structure = checkAndGetLiteralArgument<String>(args[3], "structure");
     }
     else
@@ -126,6 +137,18 @@ void TableFunctionYTsaurus::parseArguments(const ASTPtr & ast_function, ContextP
             "or with 2 parameters: ytsaurus(named_collections, structure)."
         );
     }
+
+    engine_can_be_created = context->getSettingsRef()[Setting::enable_ytsaurus_table_function]
+        && context->getSettingsRef()[Setting::enable_ytsaurus_table_engine];
+}
+
+ASTPtr TableFunctionYTsaurus::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    /// The function and the engine have a setting each. Without both, the function decides as before.
+    if (!columns_inferred_from_this_call || !engine_can_be_created || !areWrittenAsValues(definition_arguments))
+        return nullptr;
+
+    return makeTableEngineDefinition("YTsaurus", definition_arguments, settings_query);
 }
 
 }

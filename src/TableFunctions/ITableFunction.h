@@ -249,12 +249,20 @@ protected:
     /// `ENGINE = engine_name(arguments)` for `getTableEngineDefinition`.
     static boost::intrusive_ptr<ASTStorage> makeTableEngineDefinition(const String & engine_name, ASTs arguments);
 
+    /// The same, with copies of `arguments` and with `settings_query`, the `SETTINGS` argument of a call (may be null), as the `SETTINGS` of the table.
+    static boost::intrusive_ptr<ASTStorage> makeTableEngineDefinition(const String & engine_name, const ASTs & arguments, const ASTPtr & settings_query);
+
     /// Removes the `name = value` argument, e.g. the `structure` that a table engine does not take.
     static void removeNamedArgument(ASTs & arguments, std::string_view name);
 
     /// Whether `arguments` name a collection and override one of its keys with an expression. A table engine stores the value
     /// of such an override (see `tryGetNamedCollectionWithOverrides`), `CREATE TABLE ... AS f(...)` the expression.
     static bool overridesNamedCollectionWithExpression(const ASTs & arguments);
+
+    /// Whether every argument is written as a value: a literal, a name (an identifier), or `key = value` of these. The argument
+    /// `query_argument` may also be `query('...')`. A table engine may store the value of any other expression, such as
+    /// `getMacro('x')`, in its definition; `CREATE TABLE ... AS f(...)` stores the expression.
+    static bool areWrittenAsValues(const ASTs & arguments, std::optional<size_t> query_argument = {});
 
     /// Set only for `INSERT INTO FUNCTION ... PARTITION BY`. Each partition's destination then comes from the data,
     /// so it needs its own write access check.

@@ -8,6 +8,7 @@
 
 #include <Interpreters/Context.h>
 
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -39,6 +40,8 @@ public:
 
     std::string getName() const override { return name; }
 
+    ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
+
 private:
     StoragePtr executeImpl(
             const ASTPtr & ast_function, ContextPtr context,
@@ -51,6 +54,7 @@ private:
 
     std::shared_ptr<MongoDBConfiguration> configuration;
     String structure;
+    ASTs definition_arguments; /// The arguments of the engine; empty for a named collection.
 };
 
 StoragePtr TableFunctionMongoDB::executeImpl(const ASTPtr & /*ast_function*/,
@@ -168,6 +172,16 @@ void TableFunctionMongoDB::parseArguments(const ASTPtr & ast_function, ContextPt
         main_arguments.push_back(oid_columns_argument);
 
     configuration = std::make_shared<MongoDBConfiguration>(StorageMongoDB::getConfiguration(main_arguments, context));
+    definition_arguments = main_arguments;
+}
+
+ASTPtr TableFunctionMongoDB::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    /// With a named collection the function requires the key `structure`, which the engine refuses.
+    if (!columns_inferred_from_this_call || definition_arguments.empty() || !areWrittenAsValues(definition_arguments))
+        return nullptr;
+
+    return makeTableEngineDefinition("MongoDB", definition_arguments, nullptr);
 }
 
 }

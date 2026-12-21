@@ -7,6 +7,7 @@
 #include <Storages/StoragePostgreSQL.h>
 #include <Storages/PostgreSQL/PostgreSQLSettings.h>
 #include <Interpreters/Context.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
 #include <TableFunctions/TableFunctionFactory.h>
@@ -45,6 +46,8 @@ public:
     /// Such an argument must not be analyzed as an ordinary expression.
     VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr &, ContextPtr) const override { return {2}; }
 
+    ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
+
 private:
     StoragePtr executeImpl(
             const ASTPtr & ast_function, ContextPtr context,
@@ -57,6 +60,9 @@ private:
 
     postgres::PoolWithFailoverPtr connection_pool;
     std::optional<StoragePostgreSQL::Configuration> configuration;
+
+    ASTs definition_arguments; /// The arguments as written, without SETTINGS.
+    ASTPtr settings_query;
 };
 
 StoragePtr TableFunctionPostgreSQL::executeImpl(const ASTPtr & /*ast_function*/,
@@ -94,6 +100,16 @@ ColumnsDescription TableFunctionPostgreSQL::getActualTableStructure(ContextPtr c
 }
 
 
+ASTPtr TableFunctionPostgreSQL::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    /// A table created from the function refuses a query in place of the table.
+    if (!columns_inferred_from_this_call || configuration->table_or_query.isQuery() || !areWrittenAsValues(definition_arguments))
+        return nullptr;
+
+    return makeTableEngineDefinition("PostgreSQL", definition_arguments, settings_query);
+}
+
+
 void TableFunctionPostgreSQL::parseArguments(const ASTPtr & ast_function, ContextPtr context)
 {
     const auto & func_args = ast_function->as<ASTFunction &>();
@@ -123,6 +139,8 @@ void TableFunctionPostgreSQL::parseArguments(const ASTPtr & ast_function, Contex
     configuration.emplace(StoragePostgreSQL::getConfiguration(
         args, context, &postgresql_settings, globCaller(fmt::format("Table function '{}'", name)),
         /*table_id=*/ nullptr, settings_ast ? settings_ast->as<ASTSetQuery>() : nullptr));
+    definition_arguments = args;
+    settings_query = settings_ast;
 
     /// Applied after getConfiguration, so that the explicit SETTINGS clause wins over the values
     /// stored in a named collection. `getConfiguration` checks these overrides of the collection.

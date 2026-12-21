@@ -3,6 +3,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -15,10 +16,13 @@
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <TableFunctions/registerTableFunctions.h>
+#include <boost/algorithm/string/split.hpp>
 #include <boost/program_options/parsers.hpp>
 #include <boost/token_functions.hpp>
 #include <Common/Exception.h>
 #include <Common/VectorWithMemoryTracking.h>
+
+#include <algorithm>
 
 
 namespace DB
@@ -53,6 +57,8 @@ public:
     /// Every read runs the script again, and its output is not guaranteed to be the same.
     bool isDeterministicInScopeOfQuery() const override { return false; }
 
+    ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
+
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
 
@@ -73,6 +79,9 @@ private:
     String structure;
     VectorWithMemoryTracking<ASTPtr> input_queries;
     ASTPtr settings_query = nullptr;
+
+    ASTs definition_arguments; /// The arguments of the engine, as written.
+    bool has_same_engine_form = false;
 };
 
 
@@ -125,6 +134,8 @@ void TableFunctionExecutable::parseArguments(const ASTPtr & ast_function, Contex
     check_argument(1, "format");
     check_argument(2, "structure");
 
+    const ASTs written_arguments(args.begin(), args.begin() + 3);
+
     for (size_t i = 0; i <= 2; ++i)
         args[i] = evaluateConstantExpressionOrIdentifierAsLiteral(args[i], context);
 
@@ -141,6 +152,12 @@ void TableFunctionExecutable::parseArguments(const ASTPtr & ast_function, Contex
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Failed to parse script name and arguments: {}", e.what());
         }
     }();
+
+    /// The engine stores the values of the script and of the format, and splits the script at every single space, without quotes.
+    VectorWithMemoryTracking<String> split_by_engine;
+    boost::split(split_by_engine, script_name_with_arguments_value, [](char c) { return c == ' '; });
+    has_same_engine_form = areWrittenAsValues(written_arguments) && std::ranges::equal(split_by_engine, script_name_with_arguments);
+    definition_arguments = {written_arguments[0], written_arguments[1]};
 
     if (script_name_with_arguments.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Script name cannot be empty");
@@ -165,6 +182,7 @@ void TableFunctionExecutable::parseArguments(const ASTPtr & ast_function, Contex
 
             if (query && query->as<ASTSelectWithUnionQuery>())
             {
+                definition_arguments.push_back(args[i]);
                 input_queries.emplace_back(std::move(query));
             }
             else
@@ -177,6 +195,14 @@ void TableFunctionExecutable::parseArguments(const ASTPtr & ast_function, Contex
             }
         }
     }
+}
+
+ASTPtr TableFunctionExecutable::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    if (!columns_inferred_from_this_call || !has_same_engine_form)
+        return nullptr;
+
+    return makeTableEngineDefinition("Executable", definition_arguments, settings_query);
 }
 
 ColumnsDescription TableFunctionExecutable::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const

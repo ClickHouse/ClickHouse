@@ -26,6 +26,7 @@ function errors()
 echo "--- A table that is created from the table function with a query is read"
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE mssql_query AS mssql($SOURCE, query('SELECT id, name FROM numbers'), $LOGIN, $OPTIONS);
+    SELECT engine, position(create_table_query, 'query(\'SELECT id, name FROM numbers\')') > 0, position(create_table_query, 'SETTINGS trust_server_certificate = 1') > 0, position(create_table_query, 'Pass word') FROM system.tables WHERE database = currentDatabase() AND name = 'mssql_query';
     SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 'mssql_query' ORDER BY position;
     SELECT * FROM mssql_query ORDER BY id;
     SELECT count() FROM mssql_query WHERE id > 2;"

@@ -1,4 +1,5 @@
 --- A table that is created from the table function with a query is read
+MSSQL	1	1	0
 id	Int32
 name	Nullable(String)
 1	one
