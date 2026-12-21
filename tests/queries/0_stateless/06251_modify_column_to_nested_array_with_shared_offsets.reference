@@ -6,4 +6,11 @@
 2	[9,10,11]	Array(UInt8)
 1
 1	[9]	[1, 2]	Array(UInt8)
+String
+Array(UInt64)
+0	[7]	[]	String
+1	[]	[]	String
+2	[4]	[4]	String
+String
+1
 1	[7,8]	[9]	Array(UInt8)

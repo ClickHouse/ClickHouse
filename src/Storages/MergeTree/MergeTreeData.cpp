@@ -7026,8 +7026,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                         "Cannot modify column {} from {} to {}: it would become an array of the Nested structure {}, "
                         "whose arrays share their sizes, and its values may have other sizes than {}",
-                        backQuote(command.column_name), old_column->type->getName(), new_column->type->getName(),
-                        backQuote(nested_name), backQuote(other.name));
+                        backQuoteIfNeed(command.column_name), old_column->type->getName(), new_column->type->getName(),
+                        backQuoteIfNeed(nested_name), backQuoteIfNeed(other.name));
             }
         }
     }

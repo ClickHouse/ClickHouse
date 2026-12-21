@@ -31,6 +31,26 @@ SELECT x, `n.a`, `n.c`, toTypeName(`n.a`) FROM t_new_members ORDER BY x;
 ALTER TABLE t_new_members MODIFY COLUMN `n.c` Array(UInt8); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 DROP TABLE t_new_members;
 
+-- The way back: a part stores `n.x` as `String` while the table says `Array` (a killed `MODIFY COLUMN`),
+-- and `MODIFY COLUMN` to the stored type is still allowed.
+DROP TABLE IF EXISTS t_back;
+CREATE TABLE t_back (id UInt64, `n.x` String) ENGINE = MergeTree ORDER BY id
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
+INSERT INTO t_back VALUES (0, '[7]'), (1, '[]');
+SYSTEM STOP MERGES t_back;
+ALTER TABLE t_back MODIFY COLUMN `n.x` Array(UInt64) SETTINGS alter_sync = 0;
+KILL MUTATION WHERE database = currentDatabase() AND table = 't_back' SYNC FORMAT Null;
+ALTER TABLE t_back ADD COLUMN `n.a` Array(UInt64);
+INSERT INTO t_back VALUES (2, [4], [4]);
+SELECT type FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_back' AND active AND column = 'n.x' ORDER BY name;
+SYSTEM START MERGES t_back;
+ALTER TABLE t_back MODIFY COLUMN `n.x` String;
+OPTIMIZE TABLE t_back FINAL;
+SELECT id, `n.x`, `n.a`, toTypeName(`n.x`) FROM t_back ORDER BY id;
+SELECT DISTINCT type FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_back' AND active AND column = 'n.x';
+CHECK TABLE t_back SETTINGS check_query_single_value_result = 1;
+DROP TABLE t_back;
+
 DROP TABLE IF EXISTS t_unshared;
 CREATE TABLE t_unshared (x UInt8, `n.b` Array(UInt8), `n.a` String) ENGINE = MergeTree ORDER BY x
 SETTINGS share_nested_offsets = 0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
