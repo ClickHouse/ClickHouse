@@ -1,0 +1,57 @@
+<test>
+    <!-- A join runtime filter runs after the other PREWHERE conditions, the primary key ones included,
+         but before a lazily evaluated condition (e.g. a regular expression) that reads no less data than it. -->
+
+    <settings>
+        <use_query_condition_cache>0</use_query_condition_cache>
+        <enable_join_runtime_filters>1</enable_join_runtime_filters>
+    </settings>
+
+    <create_query>CREATE TABLE prewhere_rf_probe (c1 DateTime, c2 String, c3 String, c4 Float64) ENGINE = MergeTree ORDER BY (c2, c1)</create_query>
+    <create_query>CREATE TABLE prewhere_rf_build (k String) ENGINE = MergeTree ORDER BY k</create_query>
+    <create_query>CREATE TABLE prewhere_rf_regex (c1 UInt32, c2 UInt32, d Date, ds UInt16, s1 String, f UInt8, ty LowCardinality(String), ca LowCardinality(String), co DateTime('UTC')) ENGINE = ReplacingMergeTree(co) PARTITION BY toYYYYMM(d) ORDER BY (c1, c2, d, ds)</create_query>
+    <create_query>CREATE TABLE prewhere_rf_regex_build (c1 UInt32, c2 UInt32, b LowCardinality(String), co DateTime64(3)) ENGINE = ReplacingMergeTree(co) ORDER BY (c1, c2)</create_query>
+
+    <fill_query>
+        INSERT INTO prewhere_rf_probe SELECT
+            toDateTime('2020-01-01 00:00:00') + number,
+            if(number % 200 = 0, concat('K', toString(number % 7), 'Q[AB]@Z'), concat('K', toString(number % 997), '@Z')),
+            concat(hex(sipHash128(number)), hex(sipHash128(toString(number)))),
+            number / 7
+        FROM numbers(20000000)
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE prewhere_rf_probe FINAL</fill_query>
+    <fill_query>INSERT INTO prewhere_rf_build SELECT c3 FROM prewhere_rf_probe WHERE c2 LIKE '%Q[AB]@%'</fill_query>
+    <fill_query>
+        INSERT INTO prewhere_rf_regex SELECT
+            number % 1000, number % 5000, toDate('2026-09-01') + (number % 80), intDiv(number, 5000),
+            concat('item  ', toString(number % 977), '   note ', toString(number % 13), '  pay   ', toString(number % 331), ' ', repeat('word  ', 20)),
+            number % 2, concat('T', toString(number % 3)), if(number % 4 = 0, 'K1', 'K2'), toDateTime('2026-11-01 00:00:00', 'UTC')
+        FROM numbers(4000000)
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE prewhere_rf_regex FINAL</fill_query>
+    <fill_query>INSERT INTO prewhere_rf_regex_build SELECT number % 1000, number, if(number % 50 = 0, 'b1', 'b0'), toDateTime64('2026-01-01 00:00:00', 3) FROM numbers(5000)</fill_query>
+    <fill_query>OPTIMIZE TABLE prewhere_rf_regex_build FINAL</fill_query>
+
+    <query>SELECT count(), sum(p.c4) FROM prewhere_rf_probe AS p INNER JOIN prewhere_rf_build AS b ON p.c3 = b.k WHERE p.c2 LIKE '%Q[AB]@%'</query>
+    <query>
+        WITH q AS (SELECT c2, any(b) AS b FROM prewhere_rf_regex_build GROUP BY c2)
+        SELECT a.b, t.ty, count() AS n1, countIf(t.ca = 'K1') AS n2, countIf(t.ca != 'K1') AS n3
+        FROM prewhere_rf_regex AS t INNER JOIN q AS a ON a.c2 = t.c2
+        WHERE (t.d >= (toDate('2026-11-11') - 90)) AND (t.f = 0)
+            AND (((a.b = 'b1') AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^(?:ALPHA BRAVO [0-9]{{6}}|CHARLIE) .{{1,16}}'))
+                OR ((a.b = 'b2') AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^DELTA(?: -)? DELTA ECHO - FOXTROT [0-9]+ ?.{{1,16}}'))
+                OR ((a.b = 'b3') AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^ECHO-DELTA .{{1,16}}'))
+                OR ((a.b IN ('b4', 'b5')) AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^GOLF/DELTA FROM .{{1,16}}'))
+                OR ((a.b IN ('b6', 'b7')) AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^HOTEL ALPHA .{{1,16}}'))
+                OR ((a.b = 'b8') AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^(?:HOTEL[-0-9]*|[0-9]{{4,8}}) .{{1,16}}'))
+                OR ((a.b = 'b9') AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^INDIA JULIET .{{1,16}}'))
+                OR ((a.b = 'b10') AND match(replaceRegexpAll(upperUTF8(t.s1), '\\s+', ' '), '^[0-9]{{7}} .{{1,16}}')))
+        GROUP BY a.b, t.ty ORDER BY a.b ASC, n1 DESC
+    </query>
+
+    <drop_query>DROP TABLE IF EXISTS prewhere_rf_probe</drop_query>
+    <drop_query>DROP TABLE IF EXISTS prewhere_rf_build</drop_query>
+    <drop_query>DROP TABLE IF EXISTS prewhere_rf_regex</drop_query>
+    <drop_query>DROP TABLE IF EXISTS prewhere_rf_regex_build</drop_query>
+</test>
