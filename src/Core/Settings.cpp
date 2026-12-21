@@ -11397,6 +11397,10 @@ Detect conflicting and redundant comparison conditions on the same expression wi
 Work budget for the `optimize_and_compare_chain` optimization during query analysis, measured in the number of query-tree nodes hashed by `getTreeHash` (the dominant cost of this optimization). If applying the optimization to a query hashes more than this many nodes, the optimization is not applied to that query. This bounds analysis time for queries with very many or very large `AND`-chains of comparisons, where the optimization can otherwise dominate analysis while folding nothing. Stopping early is always safe: it only forgoes an optimization and never changes results. Set to `0` to disable the budget (unlimited).
 )", 0, \
         {"26.7", 0, 5'000'000, "New setting that bounds the work of the `optimize_and_compare_chain` optimization (measured in query-tree nodes hashed) so it cannot dominate analysis of queries with very many or very large `AND`-chains of comparisons. The previous value `0` (unlimited) reproduces the pre-26.7 behavior where the optimization was uncapped, so `compatibility` set to an earlier version keeps deriving transitive predicates without a budget. Set to `0` to disable the budget."}) \
+    DECLARE(Bool, optimize_push_down_not, true, R"(
+Rewrite `NOT` of a condition to a condition without the negation: push `NOT` through `AND` and `OR` by De Morgan's laws and replace the negated functions with their opposites. For example, `NOT (a = 1 AND b IN (2, 3))` is rewritten to `a != 1 OR b NOT IN (2, 3)`, and `NOT (NOT (x > 5) OR NOT (x < 3))` to `x > 5 AND x < 3`. This lets the other optimizations of logical expressions and the index analysis see the comparisons. The rewrite is applied only if no `NOT` is left, and `NOT (a < b)` is rewritten to `a >= b` only for types whose values are all ordered: not for floats, where both are false for a NaN.
+)", 0, \
+        {"27.1", false, true, "New setting to rewrite `NOT` of a condition to a condition without the negation."}) \
     DECLARE(Bool, push_external_roles_in_interserver_queries, true, R"(
 Enable pushing user roles from originator to other nodes while performing a query.
 )", 0, \

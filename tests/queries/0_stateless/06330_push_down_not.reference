@@ -1,0 +1,54 @@
+-- the opposite function
+WHERE __table1.x != 1
+WHERE __table1.x >= __table1.y
+WHERE __table1.x >= 3.5
+WHERE __table1.x NOT IN (1, 2)
+WHERE __table1.s LIKE \'%1%\'
+WHERE __table1.n IS NOT NULL
+WHERE __table1.n < 5
+WHERE notEmpty(__table1.s)
+-- De Morgan\'s laws
+WHERE (__table1.x != 1) OR (__table1.y NOT IN (2, 3))
+WHERE (__table1.x != 1) AND ((__table1.y <= 2) OR (__table1.s NOT LIKE \'%1%\'))
+-- double negation
+WHERE (__table1.s LIKE \'%1%\')
+WHERE (__table1.x = 1) AND (__table1.y = 2)
+-- the comparison rewrites see the comparisons
+WHERE 0
+WHERE (__table1.x > 5)
+WHERE 0
+WHERE 0
+-- the primary key is used
+Condition: (id in [7, 7])
+-- kept: an operand that has no opposite, a float that can be a NaN, a number that is not 0 or 1
+WHERE NOT (__table1.p AND (__table1.x = 1))
+WHERE NOT (__table1.f < 5)
+WHERE NOT ((__table1.f < __table1.y) OR (__table1.x = 1))
+WHERE NOT (NOT __table1.x)
+-- but a float is compared for equality
+WHERE __table1.f != 5
+-- kept without the setting
+WHERE NOT ((__table1.x = 1) AND (__table1.y IN (2, 3)))
+-- the values and the types are the same with and without the optimization, also where the result is NULL or the value a NaN
+900	702	600	800	271	800	400	200	1000	972	803	600	200	271	400	0	556	698	911	900	['UInt8']	['Nullable(UInt8)']	['UInt8']
+900	702	600	800	271	800	400	200	1000	972	803	600	200	271	400	0	556	698	911	900	['UInt8']	['Nullable(UInt8)']	['UInt8']
+-- an expression that is read from a GROUP BY key is not taken apart
+    NOT ((__table1.x = 1) OR (__table1.y = 1)) AS c,
+0	15
+0	85
+0	128
+1	772
+0	100
+1	900
+-- a key that is filled in: as `x != 1` the projection would be the second key and read 0 in the first set
+    NOT (__table1.x = 1) AS c,
+0	1	1
+0	1	1
+1	0	1
+2	1	1
+0	1	1
+0	1	1
+1	0	1
+2	1	1
+-- JOIN ON: the negated inequality is a join key
+10

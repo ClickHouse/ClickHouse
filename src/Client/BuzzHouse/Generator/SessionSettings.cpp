@@ -613,6 +613,7 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"optimize_move_to_prewhere_if_final", trueOrFalseSetting},
        {"optimize_multiif_to_if", trueOrFalseSetting},
        {"optimize_normalize_count_variants", trueOrFalseSetting},
+       {"optimize_push_down_not", trueOrFalseSetting},
        {"optimize_prewhere_after_pushdown", trueOrFalseSetting},
        {"optimize_projection_skip_index_ratio", probRangeSetting},
        {"optimize_qbit_distance_function_reads", trueOrFalseSetting},

@@ -45,6 +45,8 @@ namespace Setting
     extern const SettingsUInt64 optimize_min_inequality_conjunction_chain_length;
     extern const SettingsBool optimize_extract_common_expressions;
     extern const SettingsBool optimize_and_compare_chain;
+    extern const SettingsBool optimize_push_down_not;
+    extern const SettingsBool transform_null_in;
     extern const SettingsUInt64 optimize_and_compare_chain_max_hash_work;
     extern const SettingsBool optimize_redundant_comparisons;
     extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
@@ -419,6 +421,41 @@ static std::optional<ComparisonFunction> toComparisonFunction(const String & nam
     return it->second;
 }
 
+/// The function that returns the negation of `name` for the same arguments, also where the result is NULL: `notEquals`
+/// for `equals`, for example. The order comparisons are the negation of each other only for values that are all ordered,
+/// see `isTotallyOrderedType`: both `x < y` and `x >= y` are false for a NaN.
+static std::string_view tryGetOppositeFunctionName(std::string_view name)
+{
+    static const std::unordered_map<std::string_view, std::string_view> opposite_functions =
+    {
+        {"equals", "notEquals"},
+        {"notEquals", "equals"},
+        {"less", "greaterOrEquals"},
+        {"greaterOrEquals", "less"},
+        {"greater", "lessOrEquals"},
+        {"lessOrEquals", "greater"},
+        {"in", "notIn"},
+        {"notIn", "in"},
+        {"globalIn", "globalNotIn"},
+        {"globalNotIn", "globalIn"},
+        {"nullIn", "notNullIn"},
+        {"notNullIn", "nullIn"},
+        {"globalNullIn", "globalNotNullIn"},
+        {"globalNotNullIn", "globalNullIn"},
+        {"isNull", "isNotNull"},
+        {"isNotNull", "isNull"},
+        {"like", "notLike"},
+        {"notLike", "like"},
+        {"ilike", "notILike"},
+        {"notILike", "ilike"},
+        {"empty", "notEmpty"},
+        {"notEmpty", "empty"},
+    };
+
+    auto it = opposite_functions.find(name);
+    return it == opposite_functions.end() ? std::string_view{} : it->second;
+}
+
 static bool isLessThanCompare(ComparisonFunction f)
 {
     return f == ComparisonFunction::LESS || f == ComparisonFunction::LESS_OR_EQUALS;
@@ -427,6 +464,15 @@ static bool isLessThanCompare(ComparisonFunction f)
 static bool isGreaterThanCompare(ComparisonFunction f)
 {
     return f == ComparisonFunction::GREATER || f == ComparisonFunction::GREATER_OR_EQUALS;
+}
+
+/// Types whose every pair of values is ordered by the comparison functions, so `NOT (a < b)` is `a >= b`.
+/// A float is not one of them because of NaN, and a composite type can hold a float or a NULL.
+static bool isTotallyOrderedType(const DataTypePtr & type)
+{
+    const WhichDataType which(removeLowCardinality(type));
+    return which.isInteger() || which.isDecimal() || which.isDateOrDate32() || which.isDateTimeOrDateTime64()
+        || which.isStringOrFixedString() || which.isEnum() || which.isUUID() || which.isIPv4() || which.isIPv6();
 }
 
 static ComparisonFunction flipComparisonFunction(ComparisonFunction f)
@@ -2148,7 +2194,7 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
-        if (mode == Mode::OTHER_REWRITES && node->getNodeType() == QueryTreeNodeType::QUERY)
+        if (node->getNodeType() == QueryTreeNodeType::QUERY)
             nodes_keeping_redundant_equals.push_back(collectNodesReadingFilledInKeys(node->as<QueryNode &>()));
 
         if (auto * join_node = node->as<JoinNode>())
@@ -2164,6 +2210,9 @@ public:
 
         if (mode == Mode::JOIN_ON_AND_COMPARE_CHAIN)
         {
+            /// Before the children are visited, so that every later rewrite sees the conditions without `not`.
+            tryPushDownNot(node);
+
             auto * function_node = node->as<FunctionNode>();
             if (function_node && function_node->getFunctionName() == "and" && getSettings()[Setting::optimize_and_compare_chain]
                 && !chainReadsGroupByKey(*function_node, node))
@@ -2200,7 +2249,7 @@ public:
 
     void leaveImpl(QueryTreeNodePtr & node)
     {
-        if (mode == Mode::OTHER_REWRITES && node->getNodeType() == QueryTreeNodeType::QUERY)
+        if (node->getNodeType() == QueryTreeNodeType::QUERY)
             nodes_keeping_redundant_equals.pop_back();
 
         /// A node with a single reference is not reached again, so it needs no entry.
@@ -2252,6 +2301,106 @@ private:
             const auto * nested = argument->template as<FunctionNode>();
             return nested && nested->getFunctionName() == function.getFunctionName() && chainReadsGroupByKey(*nested, argument);
         });
+    }
+
+    /** Rewrites `NOT x` to an expression without the negation, if there is one:
+      *   `NOT (a AND b)` -> `NOT a OR NOT b`, `NOT (a OR b)` -> `NOT a AND NOT b` (De Morgan's laws),
+      *   `NOT f(...)` -> `g(...)` for the function `g` with the opposite result, e.g. `notEquals` for `equals`,
+      *   `NOT NOT a` -> `a` for `a` that is 0 or 1.
+      * The negation has to disappear from every operand: `NOT (a AND b)` stays if `NOT a` has no such expression.
+      * The result has the type and the value of the original function, so it applies outside of filters too.
+      */
+    void tryPushDownNot(QueryTreeNodePtr & node)
+    {
+        const auto * function_node = node->as<FunctionNode>();
+        if (!function_node || function_node->getFunctionName() != "not" || function_node->getArguments().getNodes().size() != 1
+            || !getSettings()[Setting::optimize_push_down_not])
+            return;
+
+        /// After aggregation an expression equal to a key is read from the key, so it is neither taken apart nor created:
+        /// with filled-in keys a new expression equal to a key would read the filled-in value instead of computing its own.
+        if (readsGroupByKey(node)
+            || (!nodes_keeping_redundant_equals.empty() && nodes_keeping_redundant_equals.back().contains(node.get())))
+            return;
+
+        auto negation = tryNegate(function_node->getArguments().getNodes().front());
+        if (negation && negation->getResultType()->equals(*node->getResultType()))
+            node = std::move(negation);
+    }
+
+    /// Returns an expression without `not` that has the value of `NOT node`, or nullptr if there is none.
+    /// Only the type of the outermost one is checked by the caller: inside `and`/`or` only the truth value matters.
+    QueryTreeNodePtr tryNegate(const QueryTreeNodePtr & node)
+    {
+        checkStackSize();
+
+        /// The arguments of a key are gone after aggregation, so an expression that is read from a key is not taken apart.
+        const auto * function_node = node->as<FunctionNode>();
+        if (!function_node || !function_node->isOrdinaryCall() || !function_node->getParameters().getNodes().empty()
+            || readsGroupByKey(node))
+            return nullptr;
+
+        const auto & function_name = function_node->getFunctionName();
+        const auto & arguments = function_node->getArguments().getNodes();
+
+        if (function_name == "not" && arguments.size() == 1)
+        {
+            /// `not` returns 0 or 1 for any number, so its argument replaces `NOT NOT` only if it is 0 or 1 itself.
+            const auto * argument_function = arguments.front()->as<FunctionNode>();
+            const auto argument_function_base = argument_function ? argument_function->getFunction() : nullptr;
+            return argument_function_base && argument_function_base->isBooleanValued() ? arguments.front() : nullptr;
+        }
+
+        QueryTreeNodes negated_arguments;
+        String negated_function_name;
+        if (function_name == "and" || function_name == "or")
+        {
+            negated_function_name = function_name == "and" ? "or" : "and";
+            negated_arguments.reserve(arguments.size());
+            for (const auto & argument : arguments)
+            {
+                auto negated_argument = tryNegate(argument);
+                if (!negated_argument)
+                    return nullptr;
+                negated_arguments.push_back(std::move(negated_argument));
+            }
+        }
+        else
+        {
+            negated_function_name = tryGetOppositeFunctionName(function_name);
+            if (negated_function_name.empty())
+                return nullptr;
+
+            const bool is_order_comparison = toComparisonFunction(function_name) && function_name != "equals" && function_name != "notEquals";
+            for (const auto & argument : arguments)
+            {
+                /// A `Variant` or `Dynamic` value is compared within its own alternative, which the two functions need not do alike.
+                const auto & type = argument->getResultType();
+                if (type->hasDynamicStructure() || anyInTypeTree(*type, [](const IDataType & nested) { return isVariant(nested); }))
+                    return nullptr;
+
+                if (!is_order_comparison || isTotallyOrderedType(removeNullable(removeLowCardinality(type))))
+                    continue;
+
+                /// A float constant is ordered with every other value unless it is a NaN.
+                const auto * constant = argument->as<ConstantNode>();
+                if (!constant || constant->getValue().getType() != Field::Types::Float64 || isNaN(constant->getValue().safeGet<Float64>()))
+                    return nullptr;
+            }
+
+            /// `transform_null_in` renames the `in` family during resolution, which every pass runs after:
+            /// a shard that analyzes the query again must find the name it would produce itself.
+            if (getSettings()[Setting::transform_null_in] && getNullInFunctionName(negated_function_name) != negated_function_name)
+                return nullptr;
+
+            negated_arguments = arguments;
+        }
+
+        auto negation = std::make_shared<FunctionNode>(negated_function_name);
+        negation->markAsOperator(function_node->isOperator());
+        negation->getArguments().getNodes() = std::move(negated_arguments);
+        resolveOrdinaryFunctionNodeByName(*negation, negated_function_name, getContext());
+        return negation;
     }
 
     /** Optimize AND chains by analyzing comparison conditions on the same expression.

@@ -8,6 +8,21 @@ namespace DB
 /**
  * This pass tries to do optimizations on logical expression:
  *
+ * 0. Rewrites NOT of a condition to a condition without the negation, before everything else,
+ * so that the optimizations below see the comparisons. Controlled by `optimize_push_down_not`.
+ * NOT is pushed through AND and OR by De Morgan's laws, and a function is replaced by the one with the opposite result.
+ * The rewrite is done if no NOT is left, and `NOT (a < b)` becomes `a >= b` only for types whose values are all ordered
+ * (both are false for a NaN).
+ * -------------------------------
+ * SELECT * FROM table WHERE NOT (a = 1 AND b IN (2, 3));
+ * SELECT * FROM table WHERE NOT (NOT (a > 5) OR NOT (a < 3));
+ *
+ * will be transformed into
+ *
+ * SELECT * FROM table WHERE a != 1 OR b NOT IN (2, 3);
+ * SELECT * FROM table WHERE a > 5 AND a < 3; -- which is `false` by the optimization 8
+ * -------------------------------
+ *
  * 1. Replaces chains of equality functions inside an OR with a single IN operator.
  * The replacement is done if:
  *  - one of the operands  of the equality function is a constant
