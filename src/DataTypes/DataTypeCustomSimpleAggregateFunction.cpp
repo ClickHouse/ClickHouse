@@ -210,7 +210,7 @@ bool isSimpleAggregateFunctionOfBool(const IDataType & type)
     return simple && isBool(simple->getArgumentsDataTypes().front()) && isBool(simple->getFunction()->getResultType());
 }
 
-static bool hasSimpleAggregateFunction(const DataTypePtr & type)
+bool hasSimpleAggregateFunction(const DataTypePtr & type)
 {
     if (typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(type->getCustomName()))
         return true;

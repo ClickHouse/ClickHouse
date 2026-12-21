@@ -13925,13 +13925,21 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(
         loaded_parts.push_back(part);
     }
 
+    /// Only a table column with `SimpleAggregateFunction` can mismatch the part: see `haveSameSimpleAggregateFunctions`.
+    NamesAndTypesList columns_to_check;
     if (check_simple_aggregate_functions && !loaded_parts.empty())
+    {
+        for (const auto & column : metadata_snapshot->getColumns().getAllPhysical())
+            if (hasSimpleAggregateFunction(column.type))
+                columns_to_check.push_back(column);
+    }
+
+    if (!columns_to_check.empty())
     {
         MutationsSnapshotPtr mutations_snapshot;
         if (pending_metadata_mutations_apply)
             mutations_snapshot = getMutationsSnapshotForParts(DataPartsVector(loaded_parts.begin(), loaded_parts.end()), metadata_snapshot);
 
-        const auto physical_columns = metadata_snapshot->getColumns().getAllPhysical();
         bool share_nested = (*getSettings())[MergeTreeSetting::share_nested_offsets];
         for (const auto & part : loaded_parts)
         {
@@ -13940,7 +13948,7 @@ MergeTreeData::MutableDataPartsVector MergeTreeData::tryLoadPartsToAttach(
                 PatchPartsForReader{},
                 getContext());
 
-            for (const auto & table_column : physical_columns)
+            for (const auto & table_column : columns_to_check)
             {
                 auto column_in_part = tryGetColumnReadFromPart(*part, conversions, table_column.name, share_nested);
                 if (column_in_part && column_in_part->type && !haveSameSimpleAggregateFunctions(column_in_part->type, table_column.type))
