@@ -82,7 +82,6 @@ endif()
 list (APPEND OBJECT_LIBS $<TARGET_OBJECTS:clickhouse_functions_obj>)
 
 list (APPEND PUBLIC_LIBS
-        ch_contrib::wyhash
         ch_contrib::cityhash
         ch_contrib::farmhash
         clickhouse_dictionaries
@@ -129,10 +128,6 @@ endif()
 
 if (ENABLE_NLP)
     list (APPEND PRIVATE_LIBS ch_contrib::cld2)
-endif()
-
-if (TARGET ch_contrib::sqids)
-    list (APPEND PRIVATE_LIBS ch_contrib::sqids)
 endif()
 
 if (TARGET ch_contrib::idna)

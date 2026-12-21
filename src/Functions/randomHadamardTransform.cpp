@@ -126,7 +126,7 @@ public:
         }
 
         /// The result has the same element type as the input.
-        return std::make_shared<DataTypeArray>(array_type->getNestedType());
+        return make_intrusive<DataTypeArray>(array_type->getNestedType());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/, size_t input_rows_count) const override

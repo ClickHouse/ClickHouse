@@ -29,7 +29,7 @@ namespace
 SharedHeader makeHeader()
 {
     Block header;
-    header.insert(ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "x"));
+    header.insert(ColumnWithTypeAndName(ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "x"));
     return std::make_shared<const Block>(std::move(header));
 }
 
@@ -40,7 +40,7 @@ Block makeBlock(const std::vector<UInt64> & values)
         column->insertValue(value);
 
     Block block;
-    block.insert(ColumnWithTypeAndName(std::move(column), std::make_shared<DataTypeUInt64>(), "x"));
+    block.insert(ColumnWithTypeAndName(std::move(column), DB::make_intrusive<DataTypeUInt64>(), "x"));
     return block;
 }
 
@@ -166,7 +166,7 @@ TEST(BlockNestedLoopJoinData, ConstAndSparseColumnsAreMaterialized)
 
     Block const_block;
     const_block.insert(ColumnWithTypeAndName(
-        ColumnConst::create(ColumnUInt64::create(1, 7), 3), std::make_shared<DataTypeUInt64>(), "x"));
+        ColumnConst::create(ColumnUInt64::create(1, 7), 3), DB::make_intrusive<DataTypeUInt64>(), "x"));
     ASSERT_TRUE(data->addBlock(std::move(const_block), 3, 0));
 
     auto values = ColumnUInt64::create();
@@ -177,7 +177,7 @@ TEST(BlockNestedLoopJoinData, ConstAndSparseColumnsAreMaterialized)
 
     Block sparse_block;
     sparse_block.insert(ColumnWithTypeAndName(
-        ColumnSparse::create(std::move(values), std::move(offsets), 3), std::make_shared<DataTypeUInt64>(), "x"));
+        ColumnSparse::create(std::move(values), std::move(offsets), 3), DB::make_intrusive<DataTypeUInt64>(), "x"));
     ASSERT_TRUE(data->addBlock(std::move(sparse_block), 3, 0));
 
     data->finish();

@@ -27,6 +27,7 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 
 #include <Common/OpenTelemetryTraceContext.h>
+#include <Common/DateLUTImpl.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
 
@@ -203,7 +204,7 @@ MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResu
 /// `__topKFilter` would have dropped all of them. With the filter as a conjunct of the PREWHERE, the mark does not
 /// match the PREWHERE either, and the query condition cache entry of the PREWHERE is salted with the top-K plan
 /// (see `MergeTreeSelectProcessor::read`), so it is only reused by the same plan over the same parts.
-bool MergeTreeSelectProcessor::prewhereFiltersByTopKThreshold(const PrewhereInfoPtr & prewhere_info, const MergeTreeReaderSettings & reader_settings)
+static bool prewhereFiltersByTopKThreshold(const PrewhereInfoPtr & prewhere_info, const MergeTreeReaderSettings & reader_settings)
 {
     if (!prewhere_info || !reader_settings.query_condition_cache_top_k_salt)
         return false;
@@ -231,17 +232,17 @@ bool MergeTreeSelectProcessor::prewhereFiltersByTopKThreshold(const PrewhereInfo
     return std::ranges::any_of(output->children, is_top_k_filter);
 }
 
+/// Determine the condition under which PREWHERE-filtered granules can be recorded in the query
+/// condition cache. A deterministic PREWHERE condition is cached under its own hash. A condition
+/// that is non-deterministic only because of folded current-time constants (e.g.
+/// `time >= now() - INTERVAL 10 DAY`) is cached under the hash of the deterministic condition
+/// derived by rounding the constants onto a time grid (issue #115504). Since this is a write
+/// side, the rounding must *strengthen* the condition: "PREWHERE matched no rows of this granule"
+/// then implies "the derived condition matches no rows of this granule". The consult side in
+/// MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache probes the weakened variant.
 std::optional<std::pair<UInt64, String>> MergeTreeSelectProcessor::getPrewhereConditionForQueryConditionCache(
     const PrewhereInfoPtr & prewhere_info, const MergeTreeReaderSettings & reader_settings)
 {
-    /// Determine the condition under which PREWHERE-filtered granules can be recorded in the query
-    /// condition cache. A deterministic PREWHERE condition is cached under its own hash. A condition
-    /// that is non-deterministic only because of folded current-time constants (e.g.
-    /// `time >= now() - INTERVAL 10 DAY`) is cached under the hash of the deterministic condition
-    /// derived by rounding the constants onto a time grid (issue #115504). Since this is a write
-    /// side, the rounding must *strengthen* the condition: "PREWHERE matched no rows of this granule"
-    /// then implies "the derived condition matches no rows of this granule". The consult side in
-    /// MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache probes the weakened variant.
     std::optional<std::pair<UInt64, String>> result;
     if (!prewhere_info || !reader_settings.use_query_condition_cache)
         return result;
@@ -340,15 +341,17 @@ MergeTreeSelectProcessor::MergeTreeSelectProcessor(
         if (step->actions)
             set_spillables.add(step->actions->getActionsDAG());
 
-    prewhere_condition_for_query_condition_cache = getPrewhereConditionForQueryConditionCache(prewhere_info, reader_settings);
-
-    /// Only a read step of its own evaluates the query conjuncts apart from the runtime filter, see `MergeTreeReadersChain`.
-    if (prewhere_info && reader_settings.use_query_condition_cache && !prewhere_condition_for_query_condition_cache
-        && reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere
-        && std::ranges::any_of(prewhere_actions.steps, [](const auto & step) { return step->type == PrewhereExprStep::Filter && step->is_query_prewhere; }))
+    if (prewhere_info && reader_settings.use_query_condition_cache)
     {
-        prewhere_condition_for_query_condition_cache = reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere;
-        prewhere_query_condition_cache_records_dropped_marks = true;
+        prewhere_condition_for_query_condition_cache = getPrewhereConditionForQueryConditionCache(prewhere_info, reader_settings);
+
+        /// Only a read step of its own evaluates the query conjuncts apart from the runtime filter, see `MergeTreeReadersChain`.
+        if (!prewhere_condition_for_query_condition_cache && reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere
+            && std::ranges::any_of(prewhere_actions.steps, [](const auto & step) { return step->type == PrewhereExprStep::Filter && step->is_query_prewhere; }))
+        {
+            prewhere_condition_for_query_condition_cache = reader_settings.query_condition_cache_key_for_runtime_filtered_prewhere;
+            prewhere_query_condition_cache_records_dropped_marks = true;
+        }
     }
 
     bool has_prewhere_actions_steps = !prewhere_actions.steps.empty();
@@ -526,9 +529,8 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
         if (add_part_level)
             chunk.getChunkInfos().add(std::make_shared<MergeTreeReadInfo>(data_part_info->getPartInfo().level));
 
-        /// QueryConditionCache is keyed by the storage UUID, which is only available from a
-        /// concrete part; borrowed parts (stateless worker) skip it.
-        if (record_in_query_condition_cache && data_part_info->getDataPart())
+        const UUID query_condition_cache_table_id = getQueryConditionCacheTableUUID(*data_part_info);
+        if (record_in_query_condition_cache && query_condition_cache_table_id != UUIDHelpers::Nil)
         {
             /// The attached marks let the downstream FilterTransform record WHERE-filtered marks
             /// into the QueryConditionCache. Skip attaching them when on-fly mutations run ahead of
@@ -539,8 +541,7 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
                 String part_name
                     = data_part_info->isProjectionPart() ? fmt::format("{}:{}", data_part_info->getParentPartName(), data_part_info->getPartName()) : data_part_info->getPartName();
                 chunk.getChunkInfos().add(std::make_shared<MarkRangesInfo>(
-                    /// QueryConditionCache is a coordinator feature; concrete part present here.
-                    data_part_info->getDataPart()->storage.getStorageID().uuid,
+                    query_condition_cache_table_id,
                     part_name,
                     data_part_info->getIndexGranularity().getMarksCount(),
                     data_part_info->getIndexGranularity().hasFinalMark(),
@@ -581,6 +582,22 @@ MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMer
             prewhere_query_condition_cache_records_dropped_marks ? res.prewhere_dropped_mark_ranges : res.read_mark_ranges);
 
     return {Chunk(), res.num_read_rows, res.num_read_bytes, false, std::move(res.read_mark_ranges)};
+}
+
+void MergeTreeSelectProcessor::setQueryConditionCacheSink(
+    QueryConditionCacheSinkPtr sink, const UUID & table_uuid, std::optional<std::pair<UInt64, String>> prewhere_condition)
+{
+    query_condition_cache_sink = std::move(sink);
+    query_condition_cache_table_uuid = table_uuid;
+    prewhere_condition_for_query_condition_cache = std::move(prewhere_condition);
+    prewhere_query_condition_cache_records_dropped_marks = false;
+}
+
+UUID MergeTreeSelectProcessor::getQueryConditionCacheTableUUID(const IMergeTreeDataPartInfoForReader & data_part_info) const
+{
+    if (auto data_part = data_part_info.getDataPart())
+        return data_part->storage.getStorageID().uuid;
+    return query_condition_cache_table_uuid;
 }
 
 void MergeTreeSelectProcessor::setVirtualRowConversions(
@@ -667,18 +684,18 @@ ChunkAndProgress MergeTreeSelectProcessor::read()
                     && !task->readersChainCanSkipMarksBeforePrewhere(prewhere_filters_by_top_k_threshold)
                     && !task->appliesMutationsBeforePrewhere()
                     && !row_level_filter
-                    /// QueryConditionCache needs the concrete part's storage UUID; skip for borrowed parts.
-                    && task->getInfo().data_part_info->getDataPart())
+                    && getQueryConditionCacheTableUUID(*task->getInfo().data_part_info) != UUIDHelpers::Nil)
                 {
-                    auto query_condition_cache = Context::getGlobalContextInstance()->getQueryConditionCache();
+                    QueryConditionCacheSinkPtr query_condition_cache = query_condition_cache_sink
+                        ? query_condition_cache_sink
+                        : Context::getGlobalContextInstance()->getQueryConditionCache();
                     const auto & data_part_info = task->getInfo().data_part_info;
 
                     String part_name = data_part_info->isProjectionPart()
                         ? fmt::format("{}:{}", data_part_info->getParentPartName(), data_part_info->getPartName())
                         : data_part_info->getPartName();
                     query_condition_cache->write(
-                        /// QueryConditionCache is a coordinator feature; concrete part present here.
-                        data_part_info->getDataPart()->storage.getStorageID().uuid,
+                        getQueryConditionCacheTableUUID(*data_part_info),
                         part_name,
                         prewhere_condition_for_query_condition_cache->first,
                         prewhere_condition_for_query_condition_cache->second,
