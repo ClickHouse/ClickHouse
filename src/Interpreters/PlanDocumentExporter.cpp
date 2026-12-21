@@ -7,6 +7,7 @@
 #include <Columns/ColumnSet.h>
 #include <Common/Exception.h>
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/StringUtils.h>
 #include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
@@ -22,6 +23,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 #include <Processors/QueryPlan/BroadcastExchangeStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
@@ -43,6 +45,7 @@
 #include <fmt/ranges.h>
 
 #include <functional>
+#include <ranges>
 
 namespace DB
 {
@@ -174,6 +177,30 @@ ASTPtr makeConjunction(ASTs conditions)
 }
 
 /// Adds the plan of a set to the document and returns the id of the root node of that plan.
+/// The function that applies a runtime filter: its first argument is the key of the filter, the second is the column.
+bool isApplyRuntimeFilter(const ActionsDAG::Node & node)
+{
+    return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base && node.function_base->getName() == "__applyFilter";
+}
+
+/// The conditions that `AND` joins in `condition`.
+void collectConjuncts(const ActionsDAG::Node & condition, VectorWithMemoryTracking<const ActionsDAG::Node *> & conjuncts)
+{
+    const auto * node = &condition;
+    while (node->type == ActionsDAG::ActionType::ALIAS)
+        node = node->children.at(0);
+
+    const bool is_and = node->type == ActionsDAG::ActionType::FUNCTION && node->function_base
+        && node->function_base->getName() == "and" && !(node->column && isColumnConst(*node->column));
+    if (!is_and)
+    {
+        conjuncts.push_back(node);
+        return;
+    }
+    for (const auto * child : node->children)
+        collectConjuncts(*child, conjuncts);
+}
+
 using SetExporter = std::function<String(const FutureSetFromSubquery &)>;
 
 /// Writes the expressions of an `ActionsDAG` as SQL expressions over the columns of the inputs.
@@ -280,6 +307,12 @@ private:
 
     ASTPtr writeFunction(const ActionsDAG::Node & node)
     {
+        /// A filter names such a call in its field `apply_runtime_filters`, see `exportFilter`. No text has it.
+        if (isApplyRuntimeFilter(node))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: a runtime filter has a form in a plan document only as a condition of a filter that `AND` "
+                "joins to the other conditions");
+
         ASTs arguments;
         for (const auto * child : node.children)
         {
@@ -327,6 +360,7 @@ public:
 
         result = withNamesOfResult(std::move(result), *plan.getRootNode()->step->getOutputHeader());
         document.result = result.node;
+        checkRuntimeFiltersHaveBothEnds();
         return std::move(document);
     }
 
@@ -339,7 +373,7 @@ private:
             || typeid_cast<const SortingStep *>(&step) || typeid_cast<const LimitStep *>(&step)
             || typeid_cast<const DistinctStep *>(&step) || dynamic_cast<const LogicalExchangeStep *>(&step)
             || typeid_cast<const DelayedCreatingSetsStep *>(&step) || typeid_cast<const SaveSubqueryResultToBufferStep *>(&step)
-            || typeid_cast<const ReadFromCommonBufferStep *>(&step);
+            || typeid_cast<const ReadFromCommonBufferStep *>(&step) || typeid_cast<const BuildRuntimeFilterStep *>(&step);
     }
 
     static void collectStepsWithoutForm(const QueryPlan::Node & plan_node, MapWithMemoryTracking<String, size_t> & steps)
@@ -405,6 +439,9 @@ private:
             return withColumnsOf(exportSavedInput(*node_of_save_step->second), *step.getOutputHeader());
         }
 
+        if (typeid_cast<const JoinStepLogical *>(&step))
+            collectStepsThatMakeRuntimeFilters(plan_node);
+
         VectorWithMemoryTracking<Relation> inputs;
         for (const auto * child : plan_node.children)
             inputs.push_back(exportStep(*child));
@@ -438,6 +475,15 @@ private:
         /// The step only holds the sets. The plan of a set goes to the document when an expression uses the set.
         if (typeid_cast<const DelayedCreatingSetsStep *>(&step))
             return std::move(inputs.at(0));
+        /// The step passes its rows on. The join above it names the filter that the step makes, see `exportJoin`.
+        if (const auto * build = typeid_cast<const BuildRuntimeFilterStep *>(&step))
+        {
+            if (!steps_of_joins_that_make_runtime_filters.contains(build))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Plan document: a step that makes a runtime filter has a form in a plan document only below an input of "
+                    "a join, with only expressions between them");
+            return std::move(inputs.at(0));
+        }
 
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The step {} has no form in a plan document", step.getName());
     }
@@ -674,6 +720,84 @@ private:
         return exportFilter(prewhere->prewhere_actions, prewhere->prewhere_column_name, header, std::move(relation));
     }
 
+    /// The steps that make runtime filters for the join: below an input of the join, with only expressions between
+    /// them. In the document the join node names these filters.
+    void collectStepsThatMakeRuntimeFilters(const QueryPlan::Node & join_node)
+    {
+        auto & filters_of_inputs = runtime_filters_made_for_join[join_node.step.get()];
+        filters_of_inputs.resize(join_node.children.size());
+        for (size_t input = 0; input < join_node.children.size(); ++input)
+        {
+            /// From the join down.
+            VectorWithMemoryTracking<const ExpressionStep *> expressions_above;
+            for (const auto * plan_node = join_node.children[input]; plan_node->children.size() == 1;
+                 plan_node = plan_node->children.front())
+            {
+                if (const auto * build = typeid_cast<const BuildRuntimeFilterStep *>(plan_node->step.get()))
+                {
+                    filters_of_inputs[input].push_back(MadeRuntimeFilter{
+                        .step = build, .key_at_join = nameAbove(build->getFilterColumnName(), expressions_above)});
+                    steps_of_joins_that_make_runtime_filters.insert(build);
+                }
+                else if (const auto * expression = typeid_cast<const ExpressionStep *>(plan_node->step.get()))
+                    expressions_above.push_back(expression);
+                else
+                    break;
+            }
+        }
+    }
+
+    /// The name that the column `name` has above the expression steps, which are in the order from the top one down.
+    /// Nothing when one of them does not return the column as it is.
+    static std::optional<String> nameAbove(String name, const VectorWithMemoryTracking<const ExpressionStep *> & expressions_above)
+    {
+        for (const auto * expression : expressions_above | std::views::reverse)
+        {
+            const auto & outputs = expression->getExpression().getOutputs();
+            const auto same_column = std::ranges::find_if(outputs, [&](const ActionsDAG::Node * output)
+            {
+                const auto * input = ExpressionWriter::tryGetInput(*output);
+                return input && input->result_name == name;
+            });
+
+            if (same_column != outputs.end())
+                name = (*same_column)->result_name;
+            /// The step returns a column of its input that its expression does not name with the name of the input.
+            else if (!expression->getOutputHeader()->has(name))
+                return {};
+        }
+        return name;
+    }
+
+    /// The id that the document gives to the runtime filter that the steps of the plan find by `lookup_key`.
+    const String & runtimeFilterId(const String & lookup_key)
+    {
+        auto id = id_of_runtime_filter.find(lookup_key);
+        if (id == id_of_runtime_filter.end())
+            id = id_of_runtime_filter.emplace(lookup_key, fmt::format("rf_{}", id_of_runtime_filter.size() + 1)).first;
+        return id->second;
+    }
+
+    /// `call` is a call of `__applyFilter` over the columns of `input`.
+    PlanDocument::RuntimeFilterUse exportAppliedRuntimeFilter(const ActionsDAG::Node & call, const Relation & input)
+    {
+        const bool has_two_arguments = call.children.size() == 2;
+        const auto * lookup_key = has_two_arguments ? typeid_cast<const ColumnConst *>(call.children[0]->column.get()) : nullptr;
+        const auto * column = has_two_arguments ? ExpressionWriter::tryGetInput(*call.children[1]) : nullptr;
+        if (!lookup_key || !column)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: a runtime filter that checks an expression, and not a column as it is, has no form in a plan "
+                "document");
+
+        const auto & name = names.get(column->result_name);
+        if (std::ranges::find(input.columns, name) == input.columns.end())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: a runtime filter checks the column '{}' ({} in the plan), which the node below it in the "
+                "document does not return", name, column->result_name);
+
+        return PlanDocument::RuntimeFilterUse{.id = runtimeFilterId(String(lookup_key->getDataAt(0))), .key = name};
+    }
+
     /// A filter by the output `filter_column` of `dag`, which returns the columns of `header`.
     Relation exportFilter(const ActionsDAG & dag, const String & filter_column, const Block & header, Relation input)
     {
@@ -681,8 +805,30 @@ private:
         if (!condition_node)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "The filter column '{}' is not an output of its expression", filter_column);
 
+        VectorWithMemoryTracking<const ActionsDAG::Node *> conjuncts;
+        collectConjuncts(*condition_node, conjuncts);
+        const bool applies_runtime_filters
+            = std::ranges::any_of(conjuncts, [](const ActionsDAG::Node * conjunct) { return isApplyRuntimeFilter(*conjunct); });
+
         auto condition_writer = makeWriter(input.columns);
-        const auto condition = formatExpression(condition_writer.write(*condition_node));
+        String condition;
+        PlanDocument::RuntimeFilterUses runtime_filters;
+        if (applies_runtime_filters)
+        {
+            /// The runtime filters go to their own field. The other conditions make the condition of the node.
+            ASTs other_conditions;
+            for (const auto * conjunct : conjuncts)
+            {
+                if (isApplyRuntimeFilter(*conjunct))
+                    runtime_filters.push_back(exportAppliedRuntimeFilter(*conjunct, input));
+                else
+                    other_conditions.push_back(condition_writer.write(*conjunct));
+            }
+            if (!other_conditions.empty())
+                condition = formatExpression(makeConjunction(std::move(other_conditions)));
+        }
+        else
+            condition = formatExpression(condition_writer.write(*condition_node));
         const auto sets = positionsOfSets(condition_writer);
 
         Relation filtered = input;
@@ -690,14 +836,17 @@ private:
         {
             /// The condition goes to the `read` node, so that the read can use it for the indexes of the table.
             auto & read = document.nodes[input.node];
-            read.condition = read.condition.empty() ? condition : fmt::format("({}) AND ({})", read.condition, condition);
+            if (!condition.empty())
+                read.condition = read.condition.empty() ? condition : fmt::format("({}) AND ({})", read.condition, condition);
             read.sets.insert(read.sets.end(), sets.begin(), sets.end());
+            read.apply_runtime_filters.insert(read.apply_runtime_filters.end(), runtime_filters.begin(), runtime_filters.end());
         }
         else
         {
             auto & node = addNode(NodeKind::Filter, "filter", {input.node});
             node.condition = condition;
             node.sets = sets;
+            node.apply_runtime_filters = std::move(runtime_filters);
             filtered.node = document.nodes.size() - 1;
         }
 
@@ -753,8 +902,6 @@ private:
         if (join_operator.set_operation != JoinSetOperation::None)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: a join for `INTERSECT` or `EXCEPT` has no form in a plan document");
-        if (join.hasRuntimeFilters() || !join_operator.shared_runtime_filter_descriptors.empty())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a join with runtime filters has no form in a plan document");
         if (join_operator.expression.empty())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a join without a condition has no form in a plan document");
 
@@ -781,6 +928,7 @@ private:
         node.join_kind = kind;
         node.join_strictness = strictness;
         node.condition = formatExpression(makeConjunction(std::move(conditions)));
+        node.build_runtime_filters = exportMadeRuntimeFilters(join, left, right);
 
         Relation joined{.node = document.nodes.size() - 1, .columns = std::move(all_columns)};
 
@@ -795,6 +943,58 @@ private:
         }
 
         return exportColumns(join.getActionsDAG(), *join.getOutputHeader(), std::move(joined));
+    }
+
+    /// The runtime filters that the steps below the inputs of the join make, see `collectStepsThatMakeRuntimeFilters`.
+    PlanDocument::RuntimeFilterUses exportMadeRuntimeFilters(const JoinStepLogical & join, const Relation & left, const Relation & right)
+    {
+        PlanDocument::RuntimeFilterUses filters;
+        const auto filters_of_inputs = runtime_filters_made_for_join.find(&join);
+        if (filters_of_inputs == runtime_filters_made_for_join.end())
+            return filters;
+
+        for (size_t input = 0; input < filters_of_inputs->second.size(); ++input)
+        {
+            const auto & columns = input == 0 ? left.columns : right.columns;
+            for (const auto & [build, key_at_join] : filters_of_inputs->second[input])
+            {
+                /// A filter for an anti join drops the rows that have a match, so it must know all key values.
+                if (!build->allowsNotExactFilter())
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "Plan document: a runtime filter that drops the rows with a match has no form in a plan document");
+
+                const auto & plan_name = build->getFilterColumnName();
+                const auto & key_type = build->getInputHeaders().front()->getByName(plan_name).type;
+                const bool is_column_of_input = key_at_join && std::ranges::find(columns, names.get(*key_at_join)) != columns.end();
+                if (!is_column_of_input || !key_type->equals(*build->getFilterColumnType()))
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                        "Plan document: a runtime filter is made from the column '{}' of the plan, which is not a column of "
+                        "the join's input in the document or is converted to another type first", plan_name);
+
+                filters.push_back(PlanDocument::RuntimeFilterUse{
+                    .id = runtimeFilterId(build->getFilterKey()), .key = names.get(*key_at_join)});
+            }
+        }
+        return filters;
+    }
+
+    /// The document has a filter where a join makes it and where a node applies it. A plan can have one of the two
+    /// without the other, for example a filter that the hash table of a join makes, and not a step.
+    void checkRuntimeFiltersHaveBothEnds() const
+    {
+        NameSet made;
+        NameSet applied;
+        for (const auto & node : document.nodes)
+        {
+            for (const auto & filter : node.build_runtime_filters)
+                made.insert(filter.id);
+            for (const auto & filter : node.apply_runtime_filters)
+                applied.insert(filter.id);
+        }
+        if (made != applied)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: the plan applies a runtime filter that no step below a join makes, or makes one that no "
+                "filter applies. Such a plan has no form in a plan document");
     }
 
     /// The call of an aggregate function over the columns of the input, with the name of its result.
@@ -1086,6 +1286,19 @@ private:
     MapWithMemoryTracking<UUID, const QueryPlan::Node *> node_that_saves_rows;
     /// What the document has for the input of such a step, by the plan node of the step.
     MapWithMemoryTracking<const QueryPlan::Node *, Relation> relation_of_saved_input;
+
+    /// A step that makes a runtime filter for a join, and the name that its key column has in the input of the join.
+    struct MadeRuntimeFilter
+    {
+        const BuildRuntimeFilterStep * step = nullptr;
+        std::optional<String> key_at_join;
+    };
+    /// For the step of each join: the runtime filters that the steps below each of its inputs make.
+    MapWithMemoryTracking<const IQueryPlanStep *, VectorWithMemoryTracking<VectorWithMemoryTracking<MadeRuntimeFilter>>>
+        runtime_filters_made_for_join;
+    SetWithMemoryTracking<const BuildRuntimeFilterStep *> steps_of_joins_that_make_runtime_filters;
+    /// The id of each runtime filter in the document, by the key that the steps of the plan find the filter by.
+    MapWithMemoryTracking<String, String> id_of_runtime_filter;
 };
 
 }

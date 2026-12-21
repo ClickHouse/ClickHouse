@@ -1603,7 +1603,9 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
     /// and memory (see the TODO at the bucket_count reads) instead of using the raw setting value.
     validateDistributedPlanBucketCounts(optimization_settings);
 
-    if (optimization_settings.distributed_plan_join_runtime_filters)
+    /// A plan from a plan document gets no estimates: a build step without one sends its filter to every stage that
+    /// applies it, as the document says, and with one the filter is sent only where the estimates expect it to drop rows.
+    if (optimization_settings.distributed_plan_join_runtime_filters && !optimization_settings.plan_shape)
     {
         /// Stamp build-side row estimates before the cut. After the cut a build that is another
         /// stage's output ends at an exchange source and has nothing to estimate from.

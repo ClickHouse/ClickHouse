@@ -75,30 +75,40 @@ constexpr std::pair<std::string_view, bool> settings_that_keep_plan_as_written[]
     {"optimize_trivial_count_query", false},
 };
 
-void keepPlanAsWritten(const ContextMutablePtr & context, bool is_distributed)
+/// Chooses how the query runs: on one node or as a distributed plan. A query in SQL that runs in the same way has
+/// the same settings, so they say nothing about a document to a server that gets a part of the plan.
+void setExecutionMode(const ContextMutablePtr & query_context, bool is_distributed)
 {
-    for (const auto & [name, value] : settings_that_keep_plan_as_written)
-        context->setSetting(name, Field(value));
-
-    /// The order of the joins and the side of each input are the ones of the document.
-    context->setSetting("query_plan_optimize_join_order_limit", Field(UInt64(0)));
-    context->setSetting("query_plan_join_swap_table", Field("false"));
-
     /// A document without exchanges is a plan for one node. A document with exchanges runs as a distributed plan
     /// or not at all: a silent run on one node would not be the plan of the document.
-    context->setSetting("make_distributed_plan", Field(is_distributed));
+    query_context->setSetting("make_distributed_plan", Field(is_distributed));
+    if (is_distributed)
+        query_context->setSetting("enable_cascades_optimizer", Field(true));
+}
+
+/// `planning_context` is only for the planning of the document on this server.
+void keepPlanAsWritten(const ContextMutablePtr & planning_context, bool is_distributed)
+{
+    for (const auto & [name, value] : settings_that_keep_plan_as_written)
+        planning_context->setSetting(name, Field(value));
+
+    /// The order of the joins and the side of each input are the ones of the document.
+    planning_context->setSetting("query_plan_optimize_join_order_limit", Field(UInt64(0)));
+    planning_context->setSetting("query_plan_join_swap_table", Field("false"));
+
     if (is_distributed)
     {
-        context->setSetting("enable_cascades_optimizer", Field(true));
-        context->setSetting("distributed_plan_fallback_to_local_execution", Field(false));
+        planning_context->setSetting("distributed_plan_fallback_to_local_execution", Field(false));
         /// This pass moves and removes exchanges after the optimizer has put them where the document has them.
-        context->setSetting("distributed_plan_optimize_exchanges", Field(false));
+        planning_context->setSetting("distributed_plan_optimize_exchanges", Field(false));
+        /// Sends a runtime filter of the document from the stage that makes it to the other stages that apply it.
+        planning_context->setSetting("distributed_plan_join_runtime_filters", Field(true));
     }
     else
     {
         /// A node that is an input of more than one node saves its rows for them. Without this setting each of
         /// them would get a copy of the plan of the node, so the node would run more than one time.
-        context->setSetting("correlated_subqueries_use_in_memory_buffer", Field(true));
+        planning_context->setSetting("correlated_subqueries_use_in_memory_buffer", Field(true));
     }
 }
 
@@ -144,11 +154,18 @@ PlanDocumentQueryPlan InterpreterRunPlanQuery::buildPlan(const ASTRunPlanQuery &
 
     const auto document = PlanDocument::parse(query.getPlanDocument());
     const bool is_distributed = document.hasExchange();
-    keepPlanAsWritten(query_context, is_distributed);
+    setExecutionMode(query_context, is_distributed);
 
-    auto imported = importPlanDocument(document, query_context);
+    /// A distributed plan sends the settings of the query context to the servers that run its parts. The settings that
+    /// keep the plan as written go to a copy, so such a server runs a part of this plan as it runs a part of a plan
+    /// that this server made from SQL. Only this server knows that the plan is from a document.
+    const auto planning_context = Context::createCopy(query_context);
+    keepPlanAsWritten(planning_context, is_distributed);
 
-    PlanDocumentQueryPlan result{.plan = std::move(imported.plan), .optimization_settings = QueryPlanOptimizationSettings(query_context)};
+    auto imported = importPlanDocument(document, planning_context);
+
+    PlanDocumentQueryPlan result{
+        .plan = std::move(imported.plan), .optimization_settings = QueryPlanOptimizationSettings(planning_context)};
     if (is_distributed)
     {
         /// The optimizer finds the nodes of the document by the steps of this plan, so on this server no pass

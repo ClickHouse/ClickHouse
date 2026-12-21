@@ -29,6 +29,18 @@ namespace DB
 ///
 ///   {"id": "big", "op": "aggregate", ...},
 ///   {"id": "o", "op": "read", "table": "db.orders", "columns": ["o_id"], "filter": "o_id IN big", "sets": ["big"]}
+///
+/// A join can make a runtime filter from the key values of one input, and a `read` or `filter` node below its other
+/// input then drops the rows whose key is not among these values, before they come to the join:
+///
+///   {"id": "o", "op": "read", "table": "db.orders", "columns": ["o_cust", "o_total"],
+///    "apply_runtime_filters": [{"id": "rf", "key": "o_cust"}]},
+///   {"id": "c", "op": "read", "table": "db.customers", "columns": ["c_id"], "filter": "c_region = 'EU'"},
+///   {"id": "j", "op": "join", "inputs": ["o", "c"], "on": "o_cust = c_id",
+///    "build_runtime_filters": [{"id": "rf", "key": "c_id"}]}
+///
+/// The document names both places. The server does not move a filter: it only checks that the rows which the filter
+/// drops in that place cannot be in the result, see `checkPlanDocumentRuntimeFilters`.
 struct PlanDocument
 {
     enum class NodeKind : uint8_t
@@ -73,6 +85,14 @@ struct PlanDocument
         Scatter,    /// From one node to all nodes: by the hash of the keys, or round-robin without keys.
     };
 
+    /// One end of a runtime filter: the id of the filter and the name of the column with its key values.
+    struct RuntimeFilterUse
+    {
+        String id;
+        String key;
+    };
+    using RuntimeFilterUses = VectorWithMemoryTracking<RuntimeFilterUse>;
+
     struct Node
     {
         String id;
@@ -89,8 +109,14 @@ struct PlanDocument
 
         /// `read`: names of the table columns. `project`: expressions with optional aliases.
         Names columns;
-        /// `read`: optional condition. `filter`: the condition. `join`: the `ON` expression.
+        /// `read`: optional condition. `filter`: the condition, optional when the node applies runtime filters.
+        /// `join`: the `ON` expression.
         String condition;
+
+        /// `join`: the runtime filters that the join makes. `key` is a column of one of its inputs.
+        RuntimeFilterUses build_runtime_filters;
+        /// `read` and `filter`: the runtime filters that drop rows of the node. `key` is a column of the node.
+        RuntimeFilterUses apply_runtime_filters;
 
         /// `join`
         String join_kind;
@@ -117,9 +143,11 @@ struct PlanDocument
     size_t result = 0;
 
     [[nodiscard]] bool hasExchange() const;
+    [[nodiscard]] bool hasRuntimeFilters() const;
 
     /// Parses the document and checks its structure: known fields only, unique ids, existing inputs and sets, no
-    /// cycles, and that each node except `result` is used. Expressions are checked later, when the plan is built.
+    /// cycles, that each node except `result` is used, and that each runtime filter is made one time and applied.
+    /// Expressions are checked later, when the plan is built.
     static PlanDocument parse(const String & json);
 
     /// The text that `parse` reads: one node on each line.

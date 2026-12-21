@@ -136,6 +136,31 @@ PlanDocument::Phase parsePhase(FieldReader & reader, const String & what)
         "phase", what);
 }
 
+PlanDocument::RuntimeFilterUses parseRuntimeFilterUses(FieldReader & reader, const String & name, const String & what)
+{
+    PlanDocument::RuntimeFilterUses uses;
+    if (!reader.has(name))
+        return uses;
+
+    const auto array = reader.getArray(name);
+    for (size_t i = 0; i < array->size(); ++i)
+    {
+        const auto use_object = array->getObject(static_cast<unsigned>(i));
+        if (!use_object)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the field '{}' of {} must be an array of objects", name, what);
+
+        FieldReader use_reader(use_object, fmt::format("the field '{}' of {}", name, what));
+        auto & use = uses.emplace_back();
+        use.id = use_reader.getString("id");
+        use.key = use_reader.getString("key");
+        use_reader.checkNoOtherFields();
+        if (use.id.empty() || use.key.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: a runtime filter in the field '{}' of {} has an empty id or an empty key", name, what);
+    }
+    return uses;
+}
+
 /// The ids of the nodes that a node names. They are resolved after all nodes are read.
 struct NodeReferences
 {
@@ -162,7 +187,10 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
         references.inputs = {reader.getString("input")};
 
     if (node.kind == NodeKind::Read || node.kind == NodeKind::Filter)
+    {
         references.sets = reader.getStringsOrEmpty("sets");
+        node.apply_runtime_filters = parseRuntimeFilterUses(reader, "apply_runtime_filters", what);
+    }
 
     switch (node.kind)
     {
@@ -176,7 +204,7 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
                 "mode", what);
             break;
         case NodeKind::Filter:
-            node.condition = reader.getString("condition");
+            node.condition = reader.getStringOr("condition", "");
             break;
         case NodeKind::Project:
             node.columns = reader.getStrings("columns");
@@ -186,6 +214,7 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
             node.join_strictness = reader.getStringOr("strictness", "all");
             node.join_algorithm = reader.getStringOr("algorithm", "");
             node.condition = reader.getString("on");
+            node.build_runtime_filters = parseRuntimeFilterUses(reader, "build_runtime_filters", what);
             break;
         case NodeKind::Aggregate:
             node.keys = reader.getStringsOrEmpty("keys");
@@ -230,6 +259,9 @@ void checkNodeFields(const PlanDocument::Node & node)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the node '{}' has no columns", node.id);
     if (!node.sets.empty() && node.condition.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the node '{}' has sets, so it must have a filter", node.id);
+    if (node.kind == NodeKind::Filter && node.condition.empty() && node.apply_runtime_filters.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Plan document: the filter node '{}' has no condition and applies no runtime filters", node.id);
     if (node.kind == NodeKind::Aggregate && node.keys.empty() && node.aggregates.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the aggregate node '{}' has no keys and no aggregates", node.id);
     if (node.kind == NodeKind::Sort && node.sort_by.empty())
@@ -284,6 +316,39 @@ void checkUses(const PlanDocument & document)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Plan document: the node '{}' is a set and is used {} times. The rows of a set go to one node only", id, uses);
     }
+}
+
+/// Each runtime filter is made by one join and is applied in one place or more. A node applies a filter one time.
+void checkRuntimeFilterIds(const PlanDocument & document)
+{
+    UnorderedMapWithMemoryTracking<String, String> node_that_builds;
+    for (const auto & node : document.nodes)
+        for (const auto & filter : node.build_runtime_filters)
+            if (const auto [other, is_new] = node_that_builds.emplace(filter.id, node.id); !is_new)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the runtime filter '{}' is made two times, in the nodes '{}' and '{}'",
+                    filter.id, other->second, node.id);
+
+    UnorderedSetWithMemoryTracking<String> applied;
+    for (const auto & node : document.nodes)
+    {
+        UnorderedSetWithMemoryTracking<String> applied_in_node;
+        for (const auto & filter : node.apply_runtime_filters)
+        {
+            if (!node_that_builds.contains(filter.id))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the node '{}' applies the runtime filter '{}', but no join makes it", node.id, filter.id);
+            if (!applied_in_node.insert(filter.id).second)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the node '{}' applies the runtime filter '{}' two times", node.id, filter.id);
+            applied.insert(filter.id);
+        }
+    }
+
+    for (const auto & [filter_id, node_id] : node_that_builds)
+        if (!applied.contains(filter_id))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: the join node '{}' makes the runtime filter '{}', but no node applies it", node_id, filter_id);
 }
 
 /// The nodes make one plan: the walk from the result node comes to every node, and no node takes rows from itself.
@@ -379,6 +444,21 @@ public:
         writeChar(']', out);
     }
 
+    void field(const char * name, const PlanDocument::RuntimeFilterUses & filters)
+    {
+        fieldName(name);
+        writeChar('[', out);
+        for (size_t i = 0; i < filters.size(); ++i)
+        {
+            writeString(i == 0 ? "{\"id\": " : ", {\"id\": ", out);
+            writeJSONString(filters[i].id, out, format_settings);
+            writeString(", \"key\": ", out);
+            writeJSONString(filters[i].key, out, format_settings);
+            writeChar('}', out);
+        }
+        writeChar(']', out);
+    }
+
 private:
     void fieldName(const char * name)
     {
@@ -464,7 +544,8 @@ void writeNode(const PlanDocument & document, const PlanDocument::Node & node, W
                 writer.field("mode", String("replicated"));
             break;
         case NodeKind::Filter:
-            writer.field("condition", node.condition);
+            if (!node.condition.empty())
+                writer.field("condition", node.condition);
             break;
         case NodeKind::Project:
             writer.field("columns", node.columns);
@@ -476,6 +557,8 @@ void writeNode(const PlanDocument & document, const PlanDocument::Node & node, W
             if (!node.join_algorithm.empty())
                 writer.field("algorithm", node.join_algorithm);
             writer.field("on", node.condition);
+            if (!node.build_runtime_filters.empty())
+                writer.field("build_runtime_filters", node.build_runtime_filters);
             break;
         case NodeKind::Aggregate:
             writer.field("keys", node.keys);
@@ -504,6 +587,8 @@ void writeNode(const PlanDocument & document, const PlanDocument::Node & node, W
     }
     if (!node.sets.empty())
         writer.field("sets", idsOf(document, node.sets));
+    if (!node.apply_runtime_filters.empty())
+        writer.field("apply_runtime_filters", node.apply_runtime_filters);
     writeChar('}', out);
 }
 
@@ -532,6 +617,14 @@ bool PlanDocument::hasExchange() const
 {
     for (const auto & node : nodes)
         if (node.kind == NodeKind::Exchange)
+            return true;
+    return false;
+}
+
+bool PlanDocument::hasRuntimeFilters() const
+{
+    for (const auto & node : nodes)
+        if (!node.build_runtime_filters.empty())
             return true;
     return false;
 }
@@ -611,6 +704,7 @@ PlanDocument PlanDocument::parse(const String & json)
     document.result = result_it->second;
 
     checkTree(document);
+    checkRuntimeFilterIds(document);
     return document;
 }
 

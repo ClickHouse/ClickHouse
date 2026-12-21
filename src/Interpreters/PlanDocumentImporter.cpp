@@ -1,5 +1,6 @@
 #include <Interpreters/PlanDocumentImporter.h>
 
+#include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/QueryNode.h>
@@ -16,6 +17,7 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/PlanDocument.h>
+#include <Interpreters/PlanDocumentRuntimeFilters.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/SelectQueryOptions.h>
 #include <Parsers/ASTIdentifier.h>
@@ -28,12 +30,19 @@
 #include <Parsers/parseQuery.h>
 #include <Planner/Planner.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
 #include <Processors/QueryPlan/CommonSubplanStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
+#include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/FillingStep.h>
+#include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Processors/QueryPlan/WindowStep.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Storages/StorageDummy.h>
 
@@ -73,6 +82,16 @@ String inputTableName(size_t position)
 String setTableName(size_t position)
 {
     return "__plan_set_" + std::to_string(position);
+}
+
+/// The name of the function that applies a runtime filter to a column.
+constexpr auto APPLY_RUNTIME_FILTER_FUNCTION = "__applyFilter";
+
+/// The key by which the two ends of a runtime filter of a document find the filter while the plan runs. A query builds
+/// the plan of its document one time, so the id that the document gives to the filter is enough to tell it apart.
+String runtimeFilterLookupKey(const String & filter_id)
+{
+    return "_plan_document_rf_" + filter_id;
 }
 
 PlanShape::ReadMode toShapeReadMode(PlanDocument::ReadMode mode)
@@ -201,6 +220,87 @@ void checkRightSidesOfIn(
             checkRightSidesOfIn(child, set_storages, node);
 }
 
+/// The keys of the runtime filters that the calls of `__applyFilter` in the query of a node name.
+void collectAppliedRuntimeFilterKeys(const QueryTreeNodePtr & tree_node, const PlanDocument::Node & node, Names & keys)
+{
+    const auto * function = tree_node->as<FunctionNode>();
+    if (function && function->getFunctionName() == APPLY_RUNTIME_FILTER_FUNCTION)
+    {
+        const auto & arguments = function->getArguments().getNodes();
+        const auto * key = arguments.empty() ? nullptr : arguments.front()->as<ConstantNode>();
+        if (!key || key->getValue().getType() != Field::Types::String)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: a text of the node '{}' calls the function `{}`. A plan document applies a runtime filter "
+                "only with the field `apply_runtime_filters`", node.id, APPLY_RUNTIME_FILTER_FUNCTION);
+        keys.push_back(key->getValue().safeGet<String>());
+    }
+
+    for (const auto & child : tree_node->getChildren())
+        if (child)
+            collectAppliedRuntimeFilterKeys(child, node, keys);
+}
+
+/// The importer writes one call of `__applyFilter` for each runtime filter that the node applies. A text of the
+/// document cannot have such a call, also not through a user-defined function: it would apply a filter in a place
+/// that `checkPlanDocumentRuntimeFilters` did not see. The query is checked after the analysis, which puts the body
+/// of a user-defined function in the place of its call.
+void checkAppliedRuntimeFilters(const QueryTreeNodePtr & query_tree, const PlanDocument::Node & node)
+{
+    Names found_keys;
+    collectAppliedRuntimeFilterKeys(query_tree, node, found_keys);
+
+    for (const auto & filter : node.apply_runtime_filters)
+    {
+        const auto found = std::ranges::find(found_keys, runtimeFilterLookupKey(filter.id));
+        /// The analyzer can leave a condition out, for example when another condition is always false.
+        if (found == found_keys.end())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: the planner made a query for the node '{}' that does not apply its runtime filter '{}'",
+                node.id, filter.id);
+        found_keys.erase(found);
+    }
+
+    if (!found_keys.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Plan document: a text of the node '{}' calls the function `{}`. A plan document applies a runtime filter "
+            "only with the field `apply_runtime_filters`", node.id, APPLY_RUNTIME_FILTER_FUNCTION);
+}
+
+/// What the step computes from more than one row, in a way that a node above a runtime filter cannot have: with rows
+/// dropped below it, the step would return other values or other rows. Nothing for a step that has no such thing.
+const char * findUseOfOtherRows(const IQueryPlanStep & step)
+{
+    if (typeid_cast<const WindowStep *>(&step))
+        return "has a window function, whose result depends on the other rows of the window";
+    if (typeid_cast<const FillingStep *>(&step))
+        return "has `WITH FILL`, which adds rows between the rows that it gets";
+
+    const ActionsDAG * dag = nullptr;
+    if (const auto * expression = typeid_cast<const ExpressionStep *>(&step))
+        dag = &expression->getExpression();
+    else if (const auto * filter = typeid_cast<const FilterStep *>(&step))
+        dag = &filter->getExpression();
+    else if (const auto * join = typeid_cast<const JoinStepLogical *>(&step))
+        dag = &join->getActionsDAG();
+
+    if (dag && QueryPlanOptimizations::hasRowDependentFunctions(*dag))
+        return "calls a function whose result depends on the other rows that the function gets";
+    return nullptr;
+}
+
+/// `plan_node` is in the plan of `node`, which gets rows from a node that applies a runtime filter. The result of the
+/// query must not depend on the time when the filter is ready.
+void checkStepsAboveAppliedRuntimeFilter(const QueryPlan::Node & plan_node, const PlanDocument::Node & node)
+{
+    if (const char * use_of_other_rows = findUseOfOtherRows(*plan_node.step))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Plan document: the node '{}' gets rows from a node that applies a runtime filter, and it {}. With rows dropped "
+            "below it, the node returns another result", node.id, use_of_other_rows);
+
+    for (const auto * child : plan_node.children)
+        checkStepsAboveAppliedRuntimeFilter(*child, node);
+}
+
 class PlanDocumentImporter
 {
 public:
@@ -218,6 +318,8 @@ public:
 
     ImportedPlanDocument import()
     {
+        if (document.hasRuntimeFilters())
+            runtime_filter_places = checkPlanDocumentRuntimeFilters(document, context);
         fillShapeNodes();
 
         ImportedPlanDocument result;
@@ -446,24 +548,32 @@ private:
                 "the plan of its right input saves, and only the algorithm `hash` reads the right input to the end first",
                 node.id, node.join_algorithm);
 
+        auto & join = findJoinStep(plan, node);
+        auto & join_settings = join.getJoinSettings();
+        join_settings.join_algorithms = {JoinAlgorithm::HASH};
+        join_settings.join_overflow_mode = OverflowMode::THROW;
+        /// No pass exchanges the inputs of a join with this mark.
+        join.setOptimized();
+    }
+
+    /// The join step that the planner made for a join node, from the root of the node's plan down the first inputs.
+    static JoinStepLogical * tryFindJoinStep(QueryPlan & plan)
+    {
         for (auto * plan_node = plan.getRootNode(); plan_node;
              plan_node = plan_node->children.empty() ? nullptr : plan_node->children.front())
-        {
-            auto * join = typeid_cast<JoinStepLogical *>(plan_node->step.get());
-            if (!join)
-                continue;
+            if (auto * join = typeid_cast<JoinStepLogical *>(plan_node->step.get()))
+                return join;
+        return nullptr;
+    }
 
-            auto & join_settings = join->getJoinSettings();
-            join_settings.join_algorithms = {JoinAlgorithm::HASH};
-            join_settings.join_overflow_mode = OverflowMode::THROW;
-            /// No pass exchanges the inputs of a join with this mark.
-            join->setOptimized();
-            return;
-        }
+    static JoinStepLogical & findJoinStep(QueryPlan & plan, const Node & node)
+    {
+        if (auto * join = tryFindJoinStep(plan))
+            return *join;
 
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "Plan document: the join node '{}' must read its right input to the end first, but the planner made a join "
-            "step for it that cannot be set to do so", node.id);
+            "Plan document: the planner made a plan for the join node '{}' with a join step that cannot make a runtime "
+            "filter and cannot be set to read its right input to the end first", node.id);
     }
 
     QueryPlan importNodeOnce(size_t index)
@@ -514,19 +624,60 @@ private:
         const auto table = checkedText(table_parser, node.table, node, "the table name");
 
         String select = fmt::format("SELECT {} FROM {}", backQuotedColumns(node.columns), table);
-        if (!node.condition.empty())
-            select += fmt::format(" WHERE {}", checkedExpression(node.condition, node, "the filter"));
+        const auto condition = conditionWithRuntimeFilters(node, "the filter");
+        if (!condition.empty())
+            select += fmt::format(" WHERE {}", condition);
 
-        return planSelect(index, select, {}, Context::createCopy(context));
+        auto plan = planSelect(index, select, {}, Context::createCopy(context));
+        rememberTypesOfAppliedKeys(node, *plan.getCurrentHeader());
+        return plan;
+    }
+
+    /// The condition of a `read` or `filter` node, and a call of `__applyFilter` for each runtime filter that the node
+    /// applies. The calls are in the condition, so the planner and the read handle them as the ones that the server
+    /// adds to a query: a read can move them to `PREWHERE` together with the rest of the condition.
+    String conditionWithRuntimeFilters(const Node & node, const char * what) const
+    {
+        String condition = node.condition.empty() ? "" : checkedExpression(node.condition, node, what);
+        for (const auto & filter : node.apply_runtime_filters)
+        {
+            const auto call = fmt::format("{}({}, {})",
+                APPLY_RUNTIME_FILTER_FUNCTION, quoteString(runtimeFilterLookupKey(filter.id)), backQuote(filter.key));
+            condition = condition.empty() ? call : fmt::format("({}) AND {}", condition, call);
+        }
+        return condition;
+    }
+
+    /// A filter is made from the values of one column and is applied to the values of other columns. This version
+    /// has no conversion between them, so all these columns must have one type.
+    void rememberTypesOfAppliedKeys(const Node & node, const Block & header)
+    {
+        for (const auto & filter : node.apply_runtime_filters)
+        {
+            const auto & type = header.getByName(filter.key).type;
+            const auto [known_type, is_new] = key_type_of_runtime_filter.emplace(filter.id, type);
+            if (!is_new && !known_type->second->equals(*type))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Plan document: the node '{}' applies the runtime filter '{}' to a column of the type {}, and another "
+                    "node applies it to a column of the type {}. A plan document has no form for a runtime filter over "
+                    "columns of more than one type", node.id, filter.id, type->getName(), known_type->second->getName());
+        }
     }
 
     QueryPlan importFilter(size_t index)
     {
         const auto & node = document.nodes[index];
         auto input = importNode(node.inputs.front());
+        const auto input_header = input.getCurrentHeader();
+        for (const auto & filter : node.apply_runtime_filters)
+            if (!input_header->has(filter.key))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the key '{}' of the runtime filter '{}' is not a column of the input of the filter node "
+                    "'{}'. The input has: {}", filter.key, filter.id, node.id, fmt::join(input_header->getNames(), ", "));
+        rememberTypesOfAppliedKeys(node, *input_header);
+
         const auto select = fmt::format("SELECT {} FROM {} WHERE {}",
-            backQuotedColumns(input.getCurrentHeader()->getNames()), inputTableName(0),
-            checkedExpression(node.condition, node, "the condition"));
+            backQuotedColumns(input_header->getNames()), inputTableName(0), conditionWithRuntimeFilters(node, "the condition"));
         return planSelect(index, select, makeInputs(std::move(input)), Context::createCopy(context));
     }
 
@@ -570,6 +721,13 @@ private:
                     "Give one of them another name in a `project` node",
                     node.id, name);
 
+        checkEqualKeyColumnsHaveOneType(index, *left.getCurrentHeader(), *right.getCurrentHeader());
+        for (const auto & filter : node.build_runtime_filters)
+        {
+            const size_t build_input = runtime_filter_places.build_input_of_filter.at(filter.id);
+            addStepThatMakesRuntimeFilter(build_input == 0 ? left : right, build_input, node, filter);
+        }
+
         const bool returns_rows_of_one_side = node.join_strictness == "semi" || node.join_strictness == "anti";
         if (returns_rows_of_one_side && node.join_kind != "left" && node.join_kind != "right")
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -596,7 +754,106 @@ private:
         auto plan = planSelect(index, select, makeInputs(std::move(left), std::move(right)), node_context);
         if (joins_that_wait_for_saved_rows.contains(index))
             readRightInputToTheEndFirst(plan, node);
+        if (!node.build_runtime_filters.empty())
+            markJoinThatMakesRuntimeFilters(plan, node);
+        else if (auto * join = tryFindJoinStep(plan))
+            /// The document gives this join no runtime filter. The mark says that the sender of the plan declined one,
+            /// so a server that gets a part of the plan does not add its own.
+            join->setRuntimeFilterDeclinedForSmallProbe();
         return plan;
+    }
+
+    /// The key values of a runtime filter pass through this join from one column to the other of an equality. This
+    /// version has no conversion between the columns of a filter, so the two columns must have one type.
+    void checkEqualKeyColumnsHaveOneType(size_t join_index, const Block & left_header, const Block & right_header) const
+    {
+        const auto equal_columns = runtime_filter_places.equal_key_columns_of_join.find(join_index);
+        if (equal_columns == runtime_filter_places.equal_key_columns_of_join.end())
+            return;
+
+        const auto & join = document.nodes[join_index];
+        const auto type_of = [&](const String & name) -> DataTypePtr
+        {
+            const auto * column = left_header.findByName(name);
+            if (!column)
+                column = right_header.findByName(name);
+            if (!column)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the `on` expression of the join node '{}' has the column '{}', which no input of the "
+                    "join has", join.id, name);
+            return column->type;
+        };
+
+        for (const auto & [first, second] : equal_columns->second)
+        {
+            const auto first_type = type_of(first);
+            const auto second_type = type_of(second);
+            if (!first_type->equals(*second_type))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Plan document: the key values of a runtime filter pass through the join node '{}' from the column '{}' "
+                    "of the type {} to the column '{}' of the type {}. A plan document has no form for a runtime filter "
+                    "over columns of more than one type",
+                    join.id, first, first_type->getName(), second, second_type->getName());
+        }
+    }
+
+    /// Puts the step that makes the filter above the plan of an input of the join. It passes the rows of the input on.
+    /// The step belongs to the join node: `setStepOwners` finds it between the join step and the steps of the input.
+    void addStepThatMakesRuntimeFilter(
+        QueryPlan & input, size_t input_position, const Node & join, const PlanDocument::RuntimeFilterUse & filter) const
+    {
+        const auto & header = input.getCurrentHeader();
+        if (!header->has(filter.key))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: the join node '{}' makes the runtime filter '{}' from the column '{}'. The filter is applied "
+                "below the other input of the join, so the column must be in its input {}, which has: {}",
+                join.id, filter.id, filter.key, input_position, fmt::join(header->getNames(), ", "));
+
+        const auto applied_type = key_type_of_runtime_filter.find(filter.id);
+        if (applied_type == key_type_of_runtime_filter.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The runtime filter '{}' of a plan document is made before a node that applies it is imported", filter.id);
+
+        const auto & key_type = header->getByName(filter.key).type;
+        if (!key_type->equals(*applied_type->second))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: the join node '{}' makes the runtime filter '{}' from a column of the type {}, and the filter "
+                "is applied to a column of the type {}. A plan document has no form for a runtime filter over columns of "
+                "more than one type", join.id, filter.id, key_type->getName(), applied_type->second->getName());
+
+        auto step = std::make_unique<BuildRuntimeFilterStep>(
+            header, filter.key, key_type, filter.id, runtimeFilterLookupKey(filter.id),
+            RuntimeFilterBuildOptions{
+                .geometry = QueryPlanOptimizations::makeJoinRuntimeFilterGeometry(QueryPlanOptimizationSettings(context)),
+                .polarity = RuntimeFilterPolarity::Contains,
+                .track_key_range = false,
+                .distinct_keys_hint = std::nullopt,
+                .distinct_keys_hint_matches_filter_key = false});
+        step->setStepDescription(fmt::format("Build runtime join filter on {}", filter.key), 200);
+        input.addStep(std::move(step));
+    }
+
+    /// A filter that is made from the right input is ready when the left input starts only if the join reads the
+    /// right input to the end first, as the algorithm `hash` does.
+    void markJoinThatMakesRuntimeFilters(QueryPlan & plan, const Node & node) const
+    {
+        auto & join = findJoinStep(plan, node);
+        join.setHasRuntimeFilters();
+        join.setRuntimeFilterKeepsMatchingRows();
+
+        const auto is_made_from_right_input = [&](const PlanDocument::RuntimeFilterUse & filter)
+        {
+            return runtime_filter_places.build_input_of_filter.at(filter.id) == 1;
+        };
+        if (std::ranges::none_of(node.build_runtime_filters, is_made_from_right_input))
+            return;
+
+        if (!node.join_algorithm.empty() && node.join_algorithm != "hash")
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "Plan document: the join node '{}' has the algorithm '{}' and makes a runtime filter from its right input. "
+                "Only the algorithm `hash` reads the right input to the end before the left input starts",
+                node.id, node.join_algorithm);
+        join.getJoinSettings().join_algorithms = {JoinAlgorithm::HASH};
     }
 
     /// A partial node is imported together with its final node, so the walk of the document must not come to it.
@@ -885,11 +1142,14 @@ private:
             addQueryTreePasses(pass_manager);
             pass_manager.run(query_tree);
             checkRightSidesOfIn(query_tree, set_storages, node);
+            checkAppliedRuntimeFilters(query_tree, node);
 
             SelectQueryOptions select_query_options;
             Planner planner(query_tree, select_query_options);
             planner.buildQueryPlanIfNeeded();
             plan = std::move(planner).extractQueryPlan();
+            if (runtime_filter_places.nodes_above_apply_places.contains(index))
+                checkStepsAboveAppliedRuntimeFilter(*plan.getRootNode(), node);
         }
         catch (Exception & exception)
         {
@@ -1140,6 +1400,10 @@ private:
     /// The joins from the root of that plan down to the node that the walk is at.
     JoinPath join_path;
     SetWithMemoryTracking<size_t> joins_that_wait_for_saved_rows;
+
+    PlanDocumentRuntimeFilterPlaces runtime_filter_places;
+    /// The type of the columns that a runtime filter is applied to, by the id of the filter.
+    MapWithMemoryTracking<String, DataTypePtr> key_type_of_runtime_filter;
     /// The step that reads the saved rows of a shared node, by the plan node of the step that saves them.
     MapWithMemoryTracking<const QueryPlan::Node *, CommonSubplanReferenceStep *> reference_of_shared_root;
 };

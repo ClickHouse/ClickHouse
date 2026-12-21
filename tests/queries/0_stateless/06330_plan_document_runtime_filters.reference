@@ -1,0 +1,70 @@
+-- a read applies the filter, then the same query
+r1	1000	748500
+r1	1000	748500
+-- a filter node applies it below an aggregation by the key and a project that gives the key another name
+0	r0	45000
+1	r1	45100
+2	r2	45200
+0	r0	45000
+1	r1	45100
+2	r2	45200
+-- a semi join makes the filter from its left input
+40	39900
+40	39900
+-- an inner join passes the key values on in the column that it compares with the key column
+r1	20	19870
+r1	20	19870
+-- the filter drops rows before they come to the join
+1000
+1	1
+-- the step that makes the filter is above the input of the join
+Output: o_cust, o_total, c_id, c_region
+
+Expression (((Project names + Projection) + Post Join Actions))
+└──Join (JOIN FillRightFirst)
+   ├──Expression ((Left Pre Join Actions + ((Change column names to column identifiers + (Project names + Projection)) + (WHERE + Change column names to column identifiers))))
+   │  └──ReadFromMergeTree (default.t_doc_orders)
+   └──Expression ((Right Pre Join Actions + Change column names to column identifiers))
+      └──BuildRuntimeFilter (Build runtime join filter on c_id)
+         └──Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
+            └──ReadFromMergeTree (default.t_doc_customers)
+-- the document of that plan
+{"version": 1, "result": "project_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_cust", "o_total"], "filter": "o_total > 500", "apply_runtime_filters": [{"id": "rf_1", "key": "o_cust"}]},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_customers", "columns": ["c_id", "c_region"], "filter": "c_region = \'r1\'"},
+  {"id": "project_3", "op": "project", "input": "read_2", "columns": ["c_id AS c_id_2", "c_region AS c_region_2"]},
+  {"id": "join_4", "op": "join", "inputs": ["read_1", "project_3"], "kind": "inner", "on": "o_cust = c_id_2", "build_runtime_filters": [{"id": "rf_1", "key": "c_id_2"}]},
+  {"id": "project_5", "op": "project", "input": "join_4", "columns": ["o_cust", "o_total", "c_id_2 AS c_id", "c_region_2 AS c_region"]}]}
+-- the document of a query for which the server adds a runtime filter
+{"version": 1, "result": "project_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_orders", "columns": ["o_total", "o_cust"], "filter": "o_total > 500", "apply_runtime_filters": [{"id": "rf_1", "key": "o_cust"}]},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_customers", "columns": ["c_id", "c_region"], "filter": "c_region = \'r1\'"},
+  {"id": "join_3", "op": "join", "inputs": ["read_1", "read_2"], "kind": "inner", "on": "o_cust = c_id", "build_runtime_filters": [{"id": "rf_1", "key": "c_id"}]},
+  {"id": "project_4", "op": "project", "input": "join_3", "columns": ["o_total", "c_region"]}]}
+-- documents with a filter in a place where it can change the result
+-- other incorrect documents
+-- a plan for a cluster: the filter goes from the stage of the join to the stage of the read
+r1	1000	748500
+Output: o_cust, o_total, c_id, c_region
+
+GatherExchange
+└──Expression (Project names)
+   └──Expression (Projection)
+      └──JoinLogical (Shuffle HashJoin )
+         ├──Expression (Change column names to column identifiers)
+         │  └──ShuffleExchange
+         │     └──Expression (Project names)
+         │        └──Expression (Projection)
+         │           └──Filter (WHERE)
+         │              └──Expression (Change column names to column identifiers)
+         │                 └──ReadFromMergeTree (ParallelRead default.t_doc_orders)
+         └──Expression (Change column names to column identifiers)
+            └──BuildRuntimeFilter (Build runtime join filter on c_id)
+               └──ShuffleExchange
+                  └──Expression (Project names)
+                     └──Expression (Projection)
+                        └──Filter (WHERE)
+                           └──Expression (Change column names to column identifiers)
+                              └──ReadFromMergeTree (ParallelRead default.t_doc_customers)
+-- a plan for a cluster: the join and the read are in one stage
+r1	1000	748500
