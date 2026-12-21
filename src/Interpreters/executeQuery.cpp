@@ -1617,8 +1617,8 @@ void normalizeAnalyzerSettings(ASTPtr ast)
     }
 }
 
-/// Remove the resource-limit settings, the stream-like direct-select ban and the explicit-UUID mode that executeASTFuzzerQueries
-/// pins on the fuzz context, plus `profile` (it would re-apply a whole settings profile over them), from the
+/// Remove the resource-limit settings, the stream-like direct-select ban, the explicit-UUID mode and `create_if_not_exists` that
+/// executeASTFuzzerQueries pins on the fuzz context, plus `profile` (it would re-apply a whole settings profile over them), from the
 /// query-level SETTINGS carriers of the fuzzed AST. These caps (row/time/memory/result/block-size
 /// limits) keep a single fuzzed query from running away. They are applied to the fuzz context up front, but
 /// executeQueryImpl re-applies the query's own SETTINGS on top of the context
@@ -1643,6 +1643,7 @@ static void stripFuzzerSafetyLimitSettings(const ASTPtr & ast)
         "min_insert_block_size_rows",
         "stream_like_engine_allow_direct_select",
         "database_replicated_allow_explicit_uuid",
+        "create_if_not_exists",
         "profile",
     };
 
@@ -4292,8 +4293,8 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
         || kind == IAST::QueryKind::Exists;
 }
 
-/// A database engine without UUIDs ignores `uuid`, so a database copy also keeps its name if it was free before the statement,
-/// and the database under that name once the statement succeeded.
+/// A database engine without UUIDs ignores `uuid` in the top-level statement (a nested one rejects it), so such a database copy
+/// also keeps its name if it was free before the statement, and the database under that name once the statement succeeded.
 struct FuzzedCopy
 {
     UUID uuid;
@@ -4340,7 +4341,7 @@ static VectorWithMemoryTracking<FuzzedCopy> assignUUIDsToFuzzedCreates(const AST
                 create->replace_view = false;
                 create->uuid = UUIDHelpers::generateV4();
                 String database_name;
-                if (!create->table && isDatabaseNameFree(create->getDatabase(), context))
+                if (statement == ast && !create->table && isDatabaseNameFree(create->getDatabase(), context))
                 {
                     /// So that the statement succeeds only if it creates the database.
                     create->if_not_exists = false;
@@ -4625,6 +4626,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             fuzz_context->setSetting("stream_like_engine_allow_direct_select", Field(false));
             /// A `CREATE` in `PARALLEL WITH` or `EXECUTE AS` keeps the UUID chosen above, so its copy is dropped.
             fuzz_context->setSetting("database_replicated_allow_explicit_uuid", Field(UInt64(1)));
+            /// A database copy without a UUID is recorded only if its statement succeeded, which must mean that it created the copy.
+            fuzz_context->setSetting("create_if_not_exists", Field(false));
 
             /// Limit resources for each fuzzed query to prevent runaway execution.
             fuzz_context->setSetting("max_execution_time", Field(UInt64(10)));
