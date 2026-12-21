@@ -125,6 +125,21 @@ static bool canBeDroppedWithoutLoading(const ASTCreateQuery & create, const Cont
     return true;
 }
 
+/// Whether the database still has the table among those that failed to load, i.e. a failed DROP left it in place.
+static bool hasTableFailedToLoad(const IDatabase & database, const String & table_name)
+{
+    try
+    {
+        return database.tryGetCreateQueryOfTableFailedToLoad(table_name) != nullptr;
+    }
+    catch (...)
+    {
+        /// It throws only after finding the table, when its metadata cannot be read.
+        tryLogCurrentException(getLogger("InterpreterDropQuery"));
+        return true;
+    }
+}
+
 
 InterpreterDropQuery::InterpreterDropQuery(const ASTPtr & query_ptr_, ContextMutablePtr context_) : WithMutableContext(context_), query_ptr(query_ptr_)
 {
@@ -626,19 +641,53 @@ BlockIO InterpreterDropQuery::executeToTableFailedToLoad(
     }
 
     context_->onQueryExecutionStarted();
+    std::vector<StorageID> removed_ref_deps;
+    std::vector<StorageID> removed_loading_deps;
+    std::vector<StorageID> removed_view_deps;
     if (removes_table)
+        std::tie(removed_ref_deps, removed_loading_deps, removed_view_deps)
+            = DatabaseCatalog::instance().removeDependencies(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
+
+    try
     {
-        DatabaseCatalog::instance().removeDependencies(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
-        NamedCollectionFactory::instance().removeDependencies(table_id);
+        if (query.kind == ASTDropQuery::Kind::Detach)
+        {
+            database->detachTableFailedToLoad(context_, table_id.table_name, query.permanently);
+        }
+        else
+        {
+            if (!DatabaseCatalog::isPredefinedDatabase(table_id.database_name))
+                fiu_do_on(FailPoints::drop_table_fail_before_metadata_drop,
+                {
+                    throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault before dropping the metadata of table {}", table_id.getNameForLogs());
+                });
+            database->dropTableFailedToLoad(context_, table_id.table_name, query.sync);
+            if (!DatabaseCatalog::isPredefinedDatabase(table_id.database_name))
+                fiu_do_on(FailPoints::drop_table_fail_after_metadata_drop,
+                {
+                    throw Exception(ErrorCodes::FAULT_INJECTED, "Injecting fault after dropping the metadata of table {}", table_id.getNameForLogs());
+                });
+        }
     }
+    catch (...)
+    {
+        if (removes_table)
+        {
+            /// A table that keeps its metadata is loaded again at the next start, so it keeps its dependencies.
+            /// A failed DETACH PERMANENTLY never leaves the `.detached` flag, so it always keeps them.
+            if (query.kind == ASTDropQuery::Kind::Detach || hasTableFailedToLoad(*database, table_id.table_name))
+                DatabaseCatalog::instance().addDependencies(table_id, removed_ref_deps, removed_loading_deps, removed_view_deps);
+            else
+                NamedCollectionFactory::instance().removeDependencies(table_id);
+        }
+        throw;
+    }
+
+    if (removes_table)
+        NamedCollectionFactory::instance().removeDependencies(table_id);
 
     if (query.kind == ASTDropQuery::Kind::Detach)
-    {
-        database->detachTableFailedToLoad(context_, table_id.table_name, query.permanently);
         return {};
-    }
-
-    database->dropTableFailedToLoad(context_, table_id.table_name, query.sync);
 
     db = database;
     uuid_to_wait = table_id.uuid;

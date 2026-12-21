@@ -75,3 +75,27 @@ DROP DICTIONARY d_dep;
 DROP TABLE t_dep_src;
 SELECT 'source droppable after the successful drop', count() FROM system.tables WHERE database = currentDatabase() AND name IN ('d_dep', 't_dep_src');
 "
+
+# The same for a table that failed to load at startup, which DROP removes without loading it.
+# Every clickhouse-local run is a restart.
+data_dir="${CLICKHOUSE_TMP}/data_${CLICKHOUSE_DATABASE}"
+rm -rf "$data_dir"
+${CLICKHOUSE_LOCAL} --path "$data_dir" --query "
+CREATE DATABASE d;
+CREATE TABLE d.src (k UInt64, v UInt64) ENGINE = Join(ANY, LEFT, k);
+CREATE TABLE d.t (k UInt64, v UInt64 DEFAULT joinGet('d.src', 'v', k)) ENGINE = Memory SETTINGS max_rows_to_keep = 100;
+"
+# A setting value that this version does not know makes the table fail to load.
+sed -i "s/max_rows_to_keep = 100/max_rows_to_keep = 'from_a_newer_version'/" "$(find "$data_dir/store" -name 't.sql')"
+${CLICKHOUSE_LOCAL} --path "$data_dir" --query "
+SYSTEM ENABLE FAILPOINT drop_table_fail_before_metadata_drop;
+DROP TABLE d.t; -- { serverError FAULT_INJECTED }
+SELECT 'unloadable table: source still protected after the failed drop';
+DROP TABLE d.src; -- { serverError HAVE_DEPENDENT_OBJECTS }
+
+SYSTEM ENABLE FAILPOINT drop_table_fail_after_metadata_drop;
+DROP TABLE d.t; -- { serverError FAULT_INJECTED }
+DROP TABLE d.src;
+SELECT 'unloadable table: source droppable once the table is gone', count() FROM system.tables WHERE database = 'd';
+"
+rm -rf "$data_dir"

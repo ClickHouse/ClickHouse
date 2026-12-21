@@ -4,3 +4,5 @@ source protected while the dictionary is alive
 dictionaries after the failed drop	1
 source still protected after the failed drop
 source droppable after the successful drop	0
+unloadable table: source still protected after the failed drop
+unloadable table: source droppable once the table is gone	0
