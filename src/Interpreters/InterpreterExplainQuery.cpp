@@ -1058,6 +1058,7 @@ InterpreterExplainQuery::AnalyzedInnerQuery & InterpreterExplainQuery::getAnalyz
     inner_options.setExplain();
 
     auto planning_context = Context::createCopy(getContext());
+    planning_context->setIsExplain(true);
     inner_options.max_step_description_length = planning_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
     InterpreterSetQuery::applySettingsFromQuery(query, planning_context);
 
@@ -1120,7 +1121,10 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
     bool single_record = false;
     bool insert_buf = true;
 
-    ContextPtr query_context = getContext();
+    /// The queries planned here are only described, which `StorageView::readImpl` needs to know.
+    auto explain_context = Context::createCopy(getContext());
+    explain_context->setIsExplain(true);
+    ContextPtr query_context = explain_context;
 
     options.setExplain();
     options.max_step_description_length = query_context->getSettingsRef()[Setting::query_plan_max_step_description_length];
@@ -1390,7 +1394,7 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             }
             else if (dynamic_cast<const ASTInsertQuery *>(ast.getExplainedQuery().get()))
             {
-                auto insert_context = Context::createCopy(getContext());
+                auto insert_context = Context::createCopy(query_context);
                 /// Mirror the factory's provenance so EXPLAIN PIPELINE plans the same route the
                 /// real query would take (async INSERT ... SELECT is gated on is_initial_insert).
                 const bool is_initial_insert
@@ -1436,6 +1440,8 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
             // it (through QueryPlanResourceHolder).
             auto optimization_settings = QueryPlanOptimizationSettings(context);
             optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];
+            /// `explainEstimate` reads the counters that `ReadFromMergeTree` fills when it is built into this pipeline.
+            optimization_settings.make_distributed_plan = false;
             auto builder = plan.buildQueryPipeline(optimization_settings, BuildQueryPipelineSettings(context));
 
             plan.explainEstimate(res_columns);

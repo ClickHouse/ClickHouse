@@ -61,7 +61,7 @@ public:
 
     [[nodiscard]] bool alwaysUnknownOrTrue() const override;
 
-    [[nodiscard]] bool mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
+    [[nodiscard]] bool mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
 
     [[nodiscard]] std::string getDescription() const override;
 
@@ -86,6 +86,8 @@ public:
 
     MergeTreeIndexConditionPtr createIndexCondition(
         const ActionsDAG::Node * predicate, ContextPtr context) const override;
+
+    [[nodiscard]] bool mayBeUsefulForFilter(const NameSet & filter_leaf_names) const override;
 
     [[nodiscard]] MergeTreeIndexSubstreams getSubstreams() const override { return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx2"}}; }
     using IMergeTreeIndex::getPhysicalFormat;

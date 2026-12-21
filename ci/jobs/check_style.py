@@ -936,15 +936,6 @@ def check_embedded_doc_snippets():
     return out
 
 
-def check_pylint():
-    res, out, err = Shell.get_res_stdout_stderr(
-        "./ci/jobs/scripts/check_style/check-pylint"
-    )
-    if err:
-        out += err
-    return out
-
-
 def check_ruff():
     # Configuration lives under [tool.ruff] in pyproject.toml.
     # --quiet suppresses the "All checks passed!" success message so the result
