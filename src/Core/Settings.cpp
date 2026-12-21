@@ -27,6 +27,7 @@
 #include <Common/NamePrompter.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/typeid_cast.h>
+#include <Common/maskURIPassword.h>
 #include <base/sanitizer_defs.h>
 
 #include <boost/program_options.hpp>
@@ -13443,6 +13444,15 @@ void SettingsImpl::loadSettingsFromConfig(const String & path, const Poco::Util:
     }
 }
 
+/// A query-level setting value in a dump of changed settings, like `system.query_log.Settings`: the credential of a
+/// setting that holds one (`maskSettingValue`), or in any other value, like `log_comment`, the credentials that
+/// `maskCredentialsInText` finds in free text, as in the query text that sets it.
+static void maskSettingValueForDisplay(const String & setting_name, String & value)
+{
+    if (!CoreSettings::maskSettingValue(setting_name, value))
+        maskCredentialsInText(value);
+}
+
 void SettingsImpl::dumpToMapColumn(IColumn * column, bool changed_only, bool show_secrets)
 {
     if (!column)
@@ -13467,7 +13477,7 @@ void SettingsImpl::dumpToMapColumn(IColumn * column, bool changed_only, bool sho
         const auto & name = accessor.getName(i);
         auto value = accessor.getValueString(*this, i);
         if (!show_secrets)
-            CoreSettings::maskSettingValue(String(name), value);
+            maskSettingValueForDisplay(String(name), value);
         key_column.insertData(name.data(), name.size());
         value_column.insertData(value.data(), value.size());
         ++size;
@@ -13483,7 +13493,7 @@ void SettingsImpl::dumpToMapColumn(IColumn * column, bool changed_only, bool sho
         const auto & name = custom.first;
         auto value = setting_field.toString(show_secrets);
         if (!show_secrets)
-            CoreSettings::maskSettingValue(name, value);
+            maskSettingValueForDisplay(name, value);
         key_column.insertData(name.data(), name.size());
         value_column.insertData(value.data(), value.size());
         ++size;
@@ -13512,7 +13522,7 @@ FlatStringMap SettingsImpl::changedToFlatMap(bool show_secrets) const
         const auto & name = accessor.getName(i);
         auto value = accessor.getValueString(*this, i);
         if (!show_secrets)
-            CoreSettings::maskSettingValue(String(name), value);
+            maskSettingValueForDisplay(String(name), value);
         result.add(name, value);
     }
 
@@ -13523,7 +13533,7 @@ FlatStringMap SettingsImpl::changedToFlatMap(bool show_secrets) const
 
         auto value = custom.second.toString(show_secrets);
         if (!show_secrets)
-            CoreSettings::maskSettingValue(custom.first, value);
+            maskSettingValueForDisplay(custom.first, value);
         result.add(custom.first, value);
     }
 
