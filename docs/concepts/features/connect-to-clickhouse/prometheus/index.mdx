@@ -101,7 +101,7 @@ CREATE TABLE prometheus.metrics ENGINE = TimeSeries;
 
 ## Ingest metrics with remote write {#remote-write}
 
-ClickHouse supports the [Prometheus remote-write protocol](https://prometheus.io/docs/specs/remote_write_spec/). Configure Prometheus to write to the handler:
+ClickHouse supports the [Prometheus remote-write protocol](https://prometheus.io/docs/specs/prw/remote_write_spec/). Configure Prometheus to write to the handler:
 
 ```yaml
 remote_write:
@@ -111,17 +111,47 @@ remote_write:
       password: <password>
 ```
 
-Prometheus sends samples to the `prometheus.metrics` table.
+Prometheus sends samples to the `prometheus.metrics` table. By default, ClickHouse uses [asynchronous inserts](/reference/settings/session-settings/async-insert#async_insert) (`async_insert=1`) to batch concurrent requests into fewer parts.
 
-To batch data from many concurrent remote-write requests into fewer parts, ClickHouse uses [asynchronous inserts](/reference/settings/session-settings/async-insert#async_insert). They are enabled by default, and the `async_insert` setting in the URL (or in the user profile) turns them on or off.
+<Warning>
+**Remote write waits for the batch to flush even with `wait_for_async_insert=0`.**
 
-ClickHouse acknowledges an asynchronous remote-write request only after the data is flushed to all inner tables of the `TimeSeries` table, regardless of the [`wait_for_async_insert`](/reference/settings/session-settings/wait-for#wait_for_async_insert) setting: the remote-write protocol treats an acknowledged write as durable. If the flush fails, the request returns an error and Prometheus retries it.
+Asynchronous SQL `INSERT` queries wait for a flush by default ([`wait_for_async_insert=1`](/reference/settings/session-settings/wait-for#wait_for_async_insert)). Setting it to `0` lets SQL clients get a response as soon as ClickHouse queues the data.
 
-Because each request waits for its flush, asynchronous inserts limit how fast one sender can write. Prometheus sends one request at a time per remote-write shard. When several shards send at the same time, the adaptive flush timeout grows to [`async_insert_busy_timeout_max_ms`](/reference/settings/session-settings/async-insert#async_insert_busy_timeout_max_ms), unless the pending requests reach [`async_insert_max_data_size`](/reference/settings/session-settings/async-insert#async_insert_max_data_size) first. A request waits until its batch is flushed, which happens up to that long after the batch is started, so under sustained load each shard writes roughly `samples per request / async_insert_busy_timeout_max_ms`, where Prometheus sends up to 2,000 samples per request by default. To raise it:
+The remote-write handler ignores this setting. It returns HTTP 204 only after ClickHouse flushes the batch to all inner tables of the `TimeSeries` table. [Prometheus doesn't retry a successful request](https://prometheus.io/docs/specs/prw/remote_write_spec/#retries--backoff), so an earlier acknowledgement could lose samples if the flush fails.
+</Warning>
 
-- Raise `max_shards` (50 by default) or `max_samples_per_send` in the `queue_config` of [`remote_write`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#remote_write). Prometheus adds shards on its own when it falls behind, up to `max_shards`.
-- Lower `async_insert_busy_timeout_max_ms` in the URL or in the user profile, for example `&async_insert_busy_timeout_max_ms=50`. Flushes then happen more often, and each flush creates new parts in the inner tables.
-- Disable asynchronous inserts with `async_insert=0`. Each request then creates its own parts in the inner tables.
+### Tune remote-write batching {#remote-write-batching}
+
+Each Prometheus shard sends one request at a time. To estimate throughput per shard, divide the average number of samples per request by the average response time in seconds. For example, a busy shard sending 2,000 samples every 200 ms delivers about 10,000 samples per second.
+
+If Prometheus falls behind, try one change at a time. Set ClickHouse options in the remote-write URL or the user profile.
+
+- **Send larger batches first.** If requests reach `max_samples_per_send` (2,000 by default), try doubling it in [`remote_write.queue_config`](https://prometheus.io/docs/practices/remote_write/). Set `capacity` high enough to hold several batches per shard and check Prometheus memory usage.
+- **Allow more concurrent requests.** Prometheus adds shards automatically. Raise `max_shards` (50 by default) only if Prometheus reaches that limit and ClickHouse can handle more writes.
+- **Flush smaller batches sooner.** If the queued blocks rarely reach [`async_insert_max_data_size`](/reference/settings/session-settings/async-insert#async_insert_max_data_size) before the adaptive timeout expires, try lowering the size threshold or [capping the timeout](/reference/settings/session-settings/async-insert#async_insert_busy_timeout_max_ms) with `&async_insert_busy_timeout_max_ms=50`. More frequent flushes create more parts to merge.
+- **Skip the queue for large, infrequent requests.** Try `&async_insert=0`. Each request writes its own parts and still waits for the write to finish.
+
+Lowering [`wait_for_async_insert_timeout`](/reference/settings/session-settings/wait-for#wait_for_async_insert_timeout) doesn't trigger a flush. If the wait expires, ClickHouse returns HTTP 503 and Prometheus retries the request. The original batch may still be written.
+
+To see how many requests ClickHouse combines per flush, run this query on the receiving node with [`system.asynchronous_insert_log`](/reference/system-tables/asynchronous_insert_log) enabled. The size threshold applies to decoded blocks in memory, so use the logged bytes to estimate batch size.
+
+```sql
+SELECT
+    max(flush_time_microseconds) AS flushed_at,
+    count() AS requests,
+    formatReadableSize(sum(bytes)) AS batch_size
+FROM system.asynchronous_insert_log
+WHERE database = 'prometheus' AND table = 'metrics'
+    AND flush_time >= now() - INTERVAL 10 MINUTE
+    AND data_kind = 'Preprocessed'
+    AND status = 'Ok'
+GROUP BY flush_query_id
+ORDER BY flushed_at DESC
+LIMIT 10;
+```
+
+For example, suppose two shards feed the same queue and each sends a 4 MiB block. Both shards are now waiting for a response. With a 10 MiB threshold, the batch waits for the timeout. With an 8 MiB threshold (`async_insert_max_data_size=8388608`), the second request triggers the flush.
 
 ### Native histograms {#remote-write-native-histograms}
 
