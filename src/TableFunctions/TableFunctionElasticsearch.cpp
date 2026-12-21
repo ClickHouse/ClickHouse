@@ -286,6 +286,7 @@ SELECT * FROM elasticsearch(my_elasticsearch, index = 'logs');
 - A `knn` query returns up to `k` nearest neighbors from each shard, so an index with several shards returns more than `k` documents. Without `k`, Elasticsearch uses `page_size` as `k`.
 - Use absolute dates in `query`. Relative dates such as `now-1h` are evaluated again for each page, so documents near the boundary can be skipped.
 - Requires Elasticsearch 7.12 or later. OpenSearch is not supported.
+- Each read starts with a `GET /` request to get the Elasticsearch version, which requires the corresponding cluster privilege. If Elasticsearch rejects this request with HTTP status 403, the pages are sorted by `_shard_doc` only. The result is the same, but on Elasticsearch 8.2 and later without the fix of [elasticsearch#155559](https://github.com/elastic/elasticsearch/issues/155559) each page can scan the whole index, so reading a large index becomes very slow. Grant the privilege for `GET /` to the user or to the API key to avoid it.
 
 ### Fields with one value or an array {#fields-with-one-value-or-an-array}
 
