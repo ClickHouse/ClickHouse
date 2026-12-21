@@ -53,3 +53,12 @@
 10	5000	5009
 --- Rows with one value of the file that are out of the order of the next column are still found out
 1
+--- A byte of kdb+ that is read as Bool: every value but zero is true
+1
+1
+1
+1
+true	1	0
+true	1	100
+1
+1

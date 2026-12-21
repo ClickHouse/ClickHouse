@@ -171,6 +171,19 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     CREATE TABLE disorder (d Nullable(DateTime64(3, 'UTC')), id Int64) ENGINE = KDB('$DIR/disorder') ORDER BY (d, id);
     SELECT count() FROM disorder WHERE id = 500 SETTINGS use_kdb_sort_order = 1; -- { serverError INCORRECT_DATA }
     SELECT count() FROM disorder WHERE id = 500 SETTINGS use_kdb_sort_order = 0;
+
+    SELECT '--- A byte of kdb+ that is read as Bool: every value but zero is true';
+    CREATE TABLE bytes (b UInt8, v Int64) ENGINE = KDB('$DIR/bytes') ORDER BY (b, v);
+    INSERT INTO bytes VALUES (1, 100), (2, 0);
+    CREATE TABLE nullable_bools (b Nullable(Bool), v Int64) ENGINE = KDB('$DIR/bytes') ORDER BY (b, v);
+    SELECT count() FROM nullable_bools WHERE b = true AND v = 0 SETTINGS use_kdb_sort_order = 1;
+    SELECT count() FROM nullable_bools WHERE b = true AND v = 0 SETTINGS use_kdb_sort_order = 0;
+    CREATE TABLE bools (b Bool, v Int64) ENGINE = KDB('$DIR/bytes') ORDER BY (b, v);
+    SELECT count() FROM bools WHERE b = true AND v = 0 SETTINGS use_kdb_sort_order = 1;
+    SELECT count() FROM bools WHERE b = true AND v = 0 SETTINGS use_kdb_sort_order = 0;
+    SELECT b, toUInt8(b), v FROM bools ORDER BY v;
+    SELECT uniqExact(b) FROM bools;
+    SELECT uniqExact(b) FROM nullable_bools;
 "
 
 rm -rf "$DIR"
