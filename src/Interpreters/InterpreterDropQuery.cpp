@@ -166,6 +166,21 @@ BlockIO InterpreterDropQuery::executeToTable(ASTDropQuery & query)
     return res;
 }
 
+static void checkTableIsEmpty(const StoragePtr & table, const String & table_name, const ContextPtr & context)
+{
+    auto rows = table->totalRows(context);
+    if (rows > 0)
+        throw Exception(ErrorCodes::TABLE_NOT_EMPTY, "Table {} is not empty", backQuoteIfNeed(table_name));
+
+    /// `totalRows` is only an optional count: for example, a nonempty `TinyLog` or `File` table does not report it.
+    /// If such a table keeps its own data on disk, `DROP` would delete rows we could not count, so refuse.
+    /// A proxy that stores nothing itself (e.g. a never resolved table function) may still be dropped.
+    if (!rows && table->storesDataOnDisk())
+        throw Exception(ErrorCodes::TABLE_NOT_EMPTY,
+            "Cannot check whether table {} is empty: its engine {} does not report the number of rows",
+            backQuoteIfNeed(table_name), table->getName());
+}
+
 BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, ASTDropQuery & query, DatabasePtr & db, UUID & uuid_to_wait)
 {
     if (query.kind == ASTDropQuery::Kind::Detach && query.isTemporary())
@@ -176,7 +191,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
     if (query.isTemporary() || table_id.database_name.empty())
     {
         if (context_->tryResolveStorageID(table_id, Context::ResolveExternal))
-            return executeToTemporaryTable(table_id.getTableName(), query.kind);
+            return executeToTemporaryTable(table_id.getTableName(), query);
         query.setDatabase(table_id.database_name = context_->getCurrentDatabase());
     }
 
@@ -197,10 +212,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
     {
         const auto & settings = getContext()->getSettingsRef();
         if (query.if_empty)
-        {
-            if (auto rows = table->totalRows(getContext()); rows > 0)
-                throw Exception(ErrorCodes::TABLE_NOT_EMPTY, "Table {} is not empty", backQuoteIfNeed(table_id.table_name));
-        }
+            checkTableIsEmpty(table, table_id.table_name, getContext());
 
         AccessFlags drop_storage;
 
@@ -502,14 +514,14 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
     return {};
 }
 
-BlockIO InterpreterDropQuery::executeToTemporaryTable(const String & table_name, ASTDropQuery::Kind kind)
+BlockIO InterpreterDropQuery::executeToTemporaryTable(const String & table_name, const ASTDropQuery & query)
 {
     /// The guard in `executeToTableImpl` only catches the explicit
     /// `DETACH TEMPORARY TABLE` form (`query.isTemporary()` is true). When a user
     /// writes `DETACH TABLE tmp` without the `TEMPORARY` keyword and `tmp`
     /// resolves to a temporary table via `Context::ResolveExternal`, we end up
     /// here and must reject the operation the same way. See issue #103475.
-    if (kind == ASTDropQuery::Kind::Detach)
+    if (query.kind == ASTDropQuery::Kind::Detach)
         throw Exception(ErrorCodes::SYNTAX_ERROR, "DETACH of TEMPORARY tables are not supported");
 
     auto context_handle = getContext()->hasSessionContext() ? getContext()->getSessionContext() : getContext();
@@ -517,7 +529,7 @@ BlockIO InterpreterDropQuery::executeToTemporaryTable(const String & table_name,
     if (resolved_id)
     {
         StoragePtr table = DatabaseCatalog::instance().getTable(resolved_id, getContext());
-        if (kind == ASTDropQuery::Kind::Truncate)
+        if (query.kind == ASTDropQuery::Kind::Truncate)
         {
             auto table_lock
                 = table->lockExclusively(getContext()->getCurrentQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
@@ -525,8 +537,10 @@ BlockIO InterpreterDropQuery::executeToTemporaryTable(const String & table_name,
             auto metadata_snapshot = table->getInMemoryMetadataPtr(getContext(), false);
             table->truncate(current_query_ptr, metadata_snapshot, getContext(), table_lock);
         }
-        else if (kind == ASTDropQuery::Kind::Drop)
+        else if (query.kind == ASTDropQuery::Kind::Drop)
         {
+            if (query.if_empty)
+                checkTableIsEmpty(table, table_name, getContext());
             context_handle->removeExternalTable(table_name);
         }
     }
