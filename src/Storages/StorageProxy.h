@@ -65,6 +65,7 @@ public:
 
     bool isRemote() const override { return getNested()->isRemote(); }
     bool readRequiresAnalyzedQuery() const override { return getNested()->readRequiresAnalyzedQuery(); }
+    bool producesMergeableState(const ContextPtr & query_context) const override { return getNested()->producesMergeableState(query_context); }
     std::vector<StoragePtr> getUnderlyingStorages() const override { return getNested()->getUnderlyingStorages(); }
     bool isView() const override { return getNested()->isView(); }
     bool supportsTruncate() const override { return getNested()->supportsTruncate(); }
