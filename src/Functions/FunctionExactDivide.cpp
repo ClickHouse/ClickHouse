@@ -154,7 +154,7 @@ public:
         const bool matched = dispatchIntegerTypes(arguments, [&]<typename A, typename B>()
         {
             using Result = typename NumberTraits::ResultOfIntegerDivision<A, B>::Type;
-            result = std::make_shared<DataTypeNumber<Result>>();
+            result = make_intrusive<DataTypeNumber<Result>>();
         });
         if (!matched)
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Exact integer division requires two integer arguments");
