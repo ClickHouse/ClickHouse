@@ -1,5 +1,4 @@
 #include <memory>
-#include <sstream>
 #include <Core/ColumnWithTypeAndName.h>
 #include <IO/WriteBufferFromString.h>
 #include <Storages/ObjectStorage/DataLakes/Common/AvroForIcebergDeserializer.h>
@@ -720,9 +719,7 @@ String AvroForIcebergDeserializer::getMetadataContent() const
     {
         metadata_object->set(key, String(value.begin(), value.end()));
     }
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    metadata_object->stringify(oss);
-    return removeAllSlashes(oss.str());
+    return removeAllSlashes(metadata_object->stringify());
 }
 
 }

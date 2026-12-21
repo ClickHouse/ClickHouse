@@ -86,6 +86,12 @@ struct ObjectInfo
     /// Set for an archive entry whose name an earlier entry of the archive has, see `ArchiveEntryPositions`.
     std::optional<size_t> archive_entry_index;
 
+    /// The object is read only up to the size it had when it was listed (or stat-ed), as `sftp` and `sftpCluster` read
+    /// a file. If the file grows after that, the rows read are not the rows of the file as it is now, and the count
+    /// cache cannot tell: it is validated by the modification time against the time of the entry, and the growth may
+    /// come before the entry is written. So their number must not be cached, and a cached number must not be used.
+    bool read_bounded_by_listed_size = false;
+
     [[nodiscard]] String getIdentifier(bool include_file_bucket_info = true) const;
     [[nodiscard]] String getIdentifierForPath(const String & path, bool include_file_bucket_info = true) const;
 };
