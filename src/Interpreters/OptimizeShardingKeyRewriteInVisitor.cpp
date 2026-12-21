@@ -94,6 +94,8 @@ bool shardContains(
     if (!data.bucket_map || !data.bucket_map->has_previous_shards)
         return false;
 
+    const auto & previous_shard_nums = data.bucket_map->ranges[data.bucket_map->slot_to_range[slot]].previous_shard_nums;
+    return std::ranges::contains(previous_shard_nums, data.shard_info.shard_num);
 }
 
 }
