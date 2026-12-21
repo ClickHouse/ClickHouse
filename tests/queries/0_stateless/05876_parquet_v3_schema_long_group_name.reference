@@ -1,7 +1,9 @@
 wide: ok
 file: ok
+case variants: ok
 repeated	1
 boundary: ok
+boundary case variants: ok
 variant: ok
 1000
 1001

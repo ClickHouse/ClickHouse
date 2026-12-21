@@ -527,7 +527,8 @@ static void validateFileLogicalTypeGroup(const parq::FileMetaData & file_metadat
 
 void SchemaConverter::processSubtree(TraversalNode & node)
 {
-    if (!requested_case_variants)
+    /// A non-empty path of this size gets longer than every requested name, so it matches no column.
+    if (!requested_case_variants || (!node.name.empty() && node.name.size() >= max_requested_name_size))
     {
         processSubtreeImpl(node);
         return;

@@ -92,12 +92,19 @@ out=$(timeout 60 ${CLICKHOUSE_LOCAL} -q "SELECT geometry FROM file('${WORK_DIR}/
 rc=$?
 if [ "$rc" = 0 ] && [ -z "$out" ]; then echo "file: ok"; else echo "file: UNEXPECTED rc=$rc ${out:0:200}"; fi
 
+out=$(timeout 60 ${CLICKHOUSE_LOCAL} -q "SELECT geometry, GEOMETRY FROM file('${WORK_DIR}/wide.parquet', Parquet, 'geometry String, GEOMETRY String') FORMAT Null SETTINGS input_format_parquet_use_native_reader_v3 = 1, input_format_parquet_case_insensitive_column_matching = 1" 2>&1)
+rc=$?
+if [ "$rc" = 0 ] && [ -z "$out" ]; then echo "case variants: ok"; else echo "case variants: UNEXPECTED rc=$rc ${out:0:200}"; fi
+
 ${CLICKHOUSE_CLIENT} -q "SELECT geometry FROM file('${CLICKHOUSE_TEST_UNIQUE_NAME}/repeated.parquet', Parquet, 'geometry String') FORMAT Null SETTINGS input_format_parquet_use_native_reader_v3 = 1, log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_repeated'"
 ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS query_log"
 ${CLICKHOUSE_CLIENT} -q "SELECT 'repeated', memory_usage < 512000000 FROM system.query_log WHERE current_database = currentDatabase() AND log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_repeated' AND type = 'QueryFinish'"
 
 out=$(${CLICKHOUSE_LOCAL} -q "SELECT * FROM file('${WORK_DIR}/boundary.parquet', Parquet, '\`g.\` Int32') SETTINGS input_format_parquet_use_native_reader_v3 = 1, input_format_parquet_allow_missing_columns = 0" 2>&1)
 if [ -z "$out" ]; then echo "boundary: ok"; else echo "boundary: UNEXPECTED ${out:0:200}"; fi
+
+out=$(${CLICKHOUSE_LOCAL} -q "SELECT * FROM file('${WORK_DIR}/boundary.parquet', Parquet, '\`g.\` Int32, \`G.\` Int64') SETTINGS input_format_parquet_use_native_reader_v3 = 1, input_format_parquet_allow_missing_columns = 0, input_format_parquet_case_insensitive_column_matching = 1" 2>&1)
+if [ -z "$out" ]; then echo "boundary case variants: ok"; else echo "boundary case variants: UNEXPECTED ${out:0:200}"; fi
 
 out=$(${CLICKHOUSE_LOCAL} -q "SELECT value FROM file('${WORK_DIR}/variant.parquet', Parquet, 'value Int64') SETTINGS input_format_parquet_use_native_reader_v3 = 1, input_format_parquet_allow_missing_columns = 0, input_format_parquet_detect_variant_by_structure = 1" 2>&1)
 if [ -z "$out" ]; then echo "variant: ok"; else echo "variant: UNEXPECTED ${out:0:200}"; fi
