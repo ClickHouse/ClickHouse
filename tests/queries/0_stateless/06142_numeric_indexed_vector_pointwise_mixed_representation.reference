@@ -1,0 +1,8 @@
+Row 1:
+──────
+b_small_set_map:    {1:10,2:12,70000:14}
+b_roaring_map:      {1:10,2:12,70000:14}
+product_small_set:  {1:20,2:36,70000:56}
+product_roaring:    {1:20,2:36,70000:56}
+quotient_small_set: {1:2,2:2,70000:2}
+quotient_roaring:   {1:2,2:2,70000:2}
