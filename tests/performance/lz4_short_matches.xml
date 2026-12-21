@@ -1,4 +1,4 @@
-<test>
+<test iceberg="0">
     <!-- LZ4 matches of 17 to 64 bytes. In the table, each row repeats 33 bytes of the previous row from 43 bytes before
          them. In the `hits` strings, such matches mostly repeat data from 64 or more bytes before them. -->
 
