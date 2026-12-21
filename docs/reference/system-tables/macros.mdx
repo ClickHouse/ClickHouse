@@ -11,6 +11,8 @@ doc_type: 'reference'
 
 Contains a list of all macros defined in server configuration.
 
+Every user can read this table, but a user without the `SELECT` grant on it sees only the macros of the server setting [`public_macros`](/reference/settings/server-settings/settings/other#public_macros).
+
 ## Columns {#columns}
 
 - `macro` ([String](/reference/data-types/string)) — The macro name.

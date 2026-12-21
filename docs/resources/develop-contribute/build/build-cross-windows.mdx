@@ -156,7 +156,6 @@ Not built for Windows, and why:
 | Component | Reason |
 |---|---|
 | `libuv` | Needs its `src/win/` sources selected. Only reached through nats-io, Cassandra and AMQP-CPP. |
-| `libxml2` | Wants `iconv.h`, and its `off_t` use assumes LP64. Only reached through libhdfs3 and the Azure SDK. |
 | `libarchive` | Its `config.h` in `contrib/libarchive-cmake` describes a POSIX host. Until one exists for Windows, `clickhouse-local` there cannot read archives. |
 | `jemalloc` | Builds, but its `pages_map` cannot honour our `MADV_DONTNEED`-based purging. A client does not need a custom allocator. |
 | Keeper, the JIT, the DWARF parser, `libfiu`, `liburing`, `numactl`, Rust | Server-side, Linux-specific, or no Windows target in the CI image. See `cmake/target.cmake`. |

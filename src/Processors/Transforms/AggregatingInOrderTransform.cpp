@@ -112,7 +112,6 @@ static Int64 getCurrentMemoryUsage()
 void AggregatingInOrderTransform::consume(Chunk chunk)
 {
     const Columns & columns = chunk.getColumns();
-    Int64 initial_memory_usage = getCurrentMemoryUsage();
 
     size_t rows = chunk.getNumRows();
     if (rows == 0)
@@ -151,12 +150,27 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
             columns, aggregate_columns, materialized_columns, aggregate_function_instructions, nested_columns_holder);
     }
 
+    Aggregator::AggregateColumnsConstData aggregate_columns_data;
+    if (params->params.only_merge)
+    {
+        aggregate_columns_data.reserve(params->params.aggregates_size);
+        for (size_t i = 0; i < columns.size(); ++i)
+        {
+            if (!aggregates_mask[i])
+                continue;
+            aggregate_columns_data.push_back(typeid_cast<const ColumnAggregateFunction &>(*columns[i]).getData());
+        }
+    }
+
     size_t key_end = 0;
     size_t key_begin = 0;
 
     /// Allocated before the states of the first key are created below, which nothing destroys if an exception is thrown
     /// before the result columns own them.
     SortedKeyRuns key_runs(group_by_description.size());
+
+    /// After this call's scratch (the materialized input, the pointers into it and the key runs), which is freed when it returns.
+    Int64 initial_memory_usage = getCurrentMemoryUsage();
 
     /// If we don't have a block we create it and fill with first key
     if (!cur_block_size)
@@ -182,18 +196,6 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
     }
 
     Int64 current_memory_usage = 0;
-
-    Aggregator::AggregateColumnsConstData aggregate_columns_data;
-    if (params->params.only_merge)
-    {
-        aggregate_columns_data.reserve(params->params.aggregates_size);
-        for (size_t i = 0; i < columns.size(); ++i)
-        {
-            if (!aggregates_mask[i])
-                continue;
-            aggregate_columns_data.push_back(typeid_cast<const ColumnAggregateFunction &>(*columns[i]).getData());
-        }
-    }
 
     size_t interval_index = 0;
 

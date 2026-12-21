@@ -1,0 +1,18 @@
+<clickhouse>
+    <remote_servers>
+        <c>
+            <shard>
+                <replica>
+                    <host>node_on</host>
+                    <port>9000</port>
+                </replica>
+            </shard>
+            <shard>
+                <replica>
+                    <host>node_off</host>
+                    <port>9000</port>
+                </replica>
+            </shard>
+        </c>
+    </remote_servers>
+</clickhouse>

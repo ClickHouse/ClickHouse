@@ -1074,12 +1074,10 @@ class JobConfigs:
             requires=[ArtifactNames.CH_AMD_RELEASE],
         ),
     )
-    # The merge queue reruns the targeted selection (the changed tests and the tests
-    # covering the changed lines) against the merge group state, on the only build
-    # the queue makes, repeating each selected test with randomized settings. Kept
-    # alongside the full `amd_release` suite (`functional_tests_full_mq_jobs`) for now.
-    # TODO: based on collected statistics, check whether this targeted job catches
-    # anything the full suite misses in the queue; if not, drop it.
+    # The merge queue reruns the targeted selection (the changed tests, the tests
+    # covering the changed lines, and the tests changed on `master` since the PR CI
+    # that coverage does not know yet) against the merge group state, on the only
+    # build the queue makes, repeating each selected test with randomized settings.
     stateless_tests_targeted_mq_jobs = common_ft_job_config.parametrize(
         Job.ParamSet(
             parameter="amd_release, targeted",
@@ -1323,16 +1321,13 @@ class JobConfigs:
             for batch in range(1, total_batches + 1)
         ],
     )
-    # Merge-queue-only: run the full (non-sanitizer) stateless suite against the
-    # optimized `amd_release` binary (the only build the queue makes) on the merge
-    # group state. Unlike the per-PR targeted selection this used to replace, it runs
-    # the entire suite, so a test newly added on `master` and a pull request that
-    # changes that test's output cannot both pass on their own and then break once
-    # combined in the queue. This exercises the actual release binary (PGO/BOLT); PRs
-    # run the plain `arm_release` jobs of `functional_tests_jobs`. The parallel flavor
-    # runs as a single job (it is fast enough not to need batching); the sequential
-    # flavor is split into 2 batches. See `ci/workflows/merge_queue.py`.
-    functional_tests_full_mq_jobs = common_ft_job_config.parametrize(
+    # MasterCI-only: run the full (non-sanitizer) stateless suite against the
+    # optimized `amd_release` binary, which pull requests do not run; PRs run the
+    # plain `arm_release` jobs of `functional_tests_jobs`. This exercises the actual
+    # release binary (PGO/BOLT). The parallel flavor runs as a single job (it is fast
+    # enough not to need batching); the sequential flavor is split into 2 batches.
+    # See `ci/workflows/master.py`.
+    functional_tests_master_release_jobs = common_ft_job_config.parametrize(
         Job.ParamSet(
             parameter="amd_release, parallel",
             runs_on=RunnerLabels.AMD_MEDIUM_CPU,
@@ -2080,12 +2075,14 @@ class JobConfigs:
                 "./ci/docker/integration",
                 "./ci/jobs/ast_fuzzer_job.py",
                 "./ci/jobs/buzzhouse_job.py",
+                "./ci/jobs/integration_test_job.py",
                 "./ci/jobs/lacasadeldolor_job.py",
                 "./ci/jobs/scripts/cidb_cluster.py",
                 "./ci/jobs/scripts/clickhouse_service.py",
                 "./ci/jobs/scripts/docker_in_docker.sh",
                 "./ci/jobs/scripts/integration_tests_configs.py",
                 "./ci/jobs/scripts/log_parser.py",
+                "./ci/jobs/scripts/prefetch-integration-test-images",
                 # `run-fuzzer.sh` runs `clickhouse_proc.py logs_export_*`
                 "./ci/jobs/scripts/clickhouse_proc.py",
                 "./ci/jobs/scripts/log_export.py",

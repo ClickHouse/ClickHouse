@@ -133,6 +133,7 @@ struct FormatSettings : FormatSettingsEnums
     bool check_integer_text_overflow = false;
     bool trim_fixed_string = false;
     bool defaults_for_omitted_fields = true;
+    bool text_batch_parsing = true;
     bool is_writing_to_terminal = false;
     bool try_infer_variant = false;
 
