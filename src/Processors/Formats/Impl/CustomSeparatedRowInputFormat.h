@@ -123,6 +123,8 @@ private:
 
     void transformTypesIfNeeded(DataTypePtr & type, DataTypePtr & new_type) override;
     void transformEqualTypesIfNeeded(DataTypePtr & type, const DataTypePtr & new_type) override { json_inference_info.mergeNegativeIntegers(type, new_type); }
+    void transformTypesFromDifferentFilesIfNeeded(DataTypePtr & type, DataTypePtr & new_type) override;
+    void transformFinalTypeIfNeeded(DataTypePtr & type) override;
 
     PeekableReadBuffer buf;
     CustomSeparatedFormatReader reader;

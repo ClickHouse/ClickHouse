@@ -80,6 +80,7 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int NO_SUCH_COLUMN_IN_TABLE;
+    extern const int NOT_FOUND_COLUMN_IN_BLOCK;
     extern const int ILLEGAL_COLUMN;
     extern const int CANNOT_PARSE_TEXT;
     extern const int THERE_IS_NO_DEFAULT_VALUE;
@@ -771,6 +772,13 @@ NamesAndTypesList ColumnsDescription::get(const GetColumnsOptions & options) con
             res = getAllPhysical();
             break;
         }
+        case GetColumnsOptions::AllPhysicalAndEphemeral:
+        {
+            res = getAllPhysical();
+            auto ephemeral = getEphemeral();
+            res.insert(res.end(), ephemeral.begin(), ephemeral.end());
+            break;
+        }
         case GetColumnsOptions::OrdinaryAndAliases:
         {
             res = getOrdinary();
@@ -989,6 +997,23 @@ std::optional<NameAndTypePair> ColumnsDescription::tryGetColumnOrSubcolumn(GetCo
     return tryGetColumn(GetColumnsOptions(kind).withSubcolumns(), column_name);
 }
 
+ColumnWithTypeAndName ColumnsDescription::getSubcolumnFromBlock(const Block & block, const String & subcolumn_name) const
+{
+    auto column_in_table = tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, subcolumn_name);
+    if (!column_in_table || !column_in_table->isSubcolumn())
+        return block.getSubcolumnByName(subcolumn_name);
+
+    const auto & column = block.getByName(column_in_table->getNameInStorage());
+    auto subcolumn_type = column.type->tryGetSubcolumnType(column_in_table->getSubcolumnName());
+    auto subcolumn = column.type->tryGetSubcolumn(column_in_table->getSubcolumnName(), column.column);
+    if (!subcolumn_type || !subcolumn)
+        throw Exception(ErrorCodes::NOT_FOUND_COLUMN_IN_BLOCK,
+            "Not found subcolumn {} of column {} in block. There are only columns: {}",
+            column_in_table->getSubcolumnName(), column_in_table->getNameInStorage(), block.dumpNames());
+
+    return ColumnWithTypeAndName(subcolumn, subcolumn_type, subcolumn_name);
+}
+
 std::optional<const ColumnDescription> ColumnsDescription::tryGetColumnDescription(const GetColumnsOptions & options, const String & column_name) const
 {
     auto it = columns.get<1>().find(column_name);
@@ -1162,6 +1187,18 @@ ColumnsDescription::ColumnTTLs ColumnsDescription::getColumnTTLs() const
     return ret;
 }
 
+ColumnsDescription ColumnsDescription::cloneNamesTypesAndDefaults() const
+{
+    ColumnsDescription res;
+    for (const auto & column : columns)
+    {
+        ColumnDescription copy(column.name, DataTypeFactory::instance().get(column.type->getName()));
+        copy.default_desc = column.default_desc;
+        res.add(std::move(copy));
+    }
+    return res;
+}
+
 void ColumnsDescription::clearColumnTTLs()
 {
     /// Deliberately not through `ColumnsDescription::modify`: that also rebuilds the column's
@@ -1169,6 +1206,16 @@ void ColumnsDescription::clearColumnTTLs()
     for (auto it = columns.begin(); it != columns.end(); ++it)
         if (it->ttl)
             columns.modify(it, [](ColumnDescription & column) { column.ttl.reset(); });
+    invalidateGetCache();
+}
+
+void ColumnsDescription::clearSubcolumnCodecs()
+{
+    for (auto it = columns.begin(); it != columns.end(); ++it)
+    {
+        if (!it->subcolumn_codecs.empty())
+            columns.modify(it, [](ColumnDescription & column) { column.subcolumn_codecs.clear(); });
+    }
     invalidateGetCache();
 }
 
@@ -1660,7 +1707,7 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
     collectSourceColumns(expression_list, planner_context, false);
     collectSets(expression_list, *planner_context);
 
-    ColumnNodePtrWithHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
     auto [actions, _] = buildActionsDAGFromExpressionNode(
         expression_list,
         {},

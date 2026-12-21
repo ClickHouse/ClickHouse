@@ -135,7 +135,7 @@ struct NumericColumn
     {
         if (const auto * nullable = typeid_cast<const ColumnNullable *>(nested))
         {
-            null_map = nullable->getNullMapData();
+            null_map = nullable->tryGetNullMapData();
             nested = &nullable->getNestedColumn();
         }
 
