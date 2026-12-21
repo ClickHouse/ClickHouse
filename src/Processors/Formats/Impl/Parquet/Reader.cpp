@@ -1763,7 +1763,8 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         }
 
         if (join_runtime_filter_key_condition
-            && !join_runtime_filter_key_condition->checkInHyperrectangle(hyperrectangle, extended_sample_block_data_types).can_be_true)
+            && !join_runtime_filter_key_condition->checkInHyperrectangle(
+                hyperrectangle, extended_sample_block_data_types, {}, nullptr, &bounds_may_hide_nan).can_be_true)
         {
             ++row_groups_pruned_by_join_runtime_filter;
             continue;

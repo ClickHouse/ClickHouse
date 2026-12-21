@@ -206,6 +206,47 @@ for i in 1 2; do
                  max_threads = 4, input_format_parquet_preserve_order = 0"
 done
 
+# A JOIN runtime filter prunes the row groups of an Iceberg read by the same statistics. Its key is a
+# cast, which maps the bounds [0, 0] to false and the hidden NaN to true. The finite table must stay pruned.
+RF_ROOT="${USER_FILES_PATH}/${PREFIX}_rf"
+rm -rf "${RF_ROOT}"
+${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --use_iceberg_metadata_files_cache=0 --max_insert_threads=1 --query "
+    CREATE TABLE rf_nan (x Float64) ENGINE = IcebergLocal('${RF_ROOT}/nan/', 'Parquet')
+    SETTINGS allow_experimental_iceberg_compaction = 0;
+    INSERT INTO rf_nan SELECT arrayJoin([0., 0., nan]);
+    CREATE TABLE rf_finite (x Float64) ENGINE = IcebergLocal('${RF_ROOT}/finite/', 'Parquet')
+    SETTINGS allow_experimental_iceberg_compaction = 0;
+    INSERT INTO rf_finite SELECT arrayJoin([0., 0.]);
+    CREATE TABLE rf_dim (b Bool) ENGINE = Memory;
+    INSERT INTO rf_dim VALUES (true);" < /dev/null
+
+RF_SETTINGS="enable_join_runtime_filters = 1, join_algorithm = 'hash', enable_join_runtime_filters_index_analysis = 1,
+    join_runtime_filter_min_probe_rows = 0, query_plan_join_swap_table = 'false', query_plan_optimize_join_order_randomize = 0,
+    use_hash_table_stats_for_join_reordering = 0, enable_parallel_replicas = 0, use_iceberg_metadata_files_cache = 0,
+    use_iceberg_partition_pruning = 0, input_format_parquet_filter_push_down = 1,
+    input_format_parquet_page_filter_push_down = 0, use_query_condition_cache = 0, max_threads = 1"
+
+echo '-- a JOIN runtime filter on a cast of the float key'
+for table in rf_nan rf_finite; do
+    for rf in 1 0; do
+        ${CLICKHOUSE_CLIENT} --query "
+            SELECT '${table} rf=${rf} count=' || toString(count())
+            FROM ${table} AS f INNER JOIN rf_dim AS d ON CAST(f.x, 'Bool') = d.b
+            SETTINGS ${RF_SETTINGS}, use_join_runtime_filters_for_iceberg_pruning = ${rf},
+                     log_comment = '${CLICKHOUSE_DATABASE}_${table}_${rf}'"
+    done
+done
+${CLICKHOUSE_CLIENT} --query "
+    SYSTEM FLUSH LOGS query_log;
+    SELECT replaceOne(log_comment, '${CLICKHOUSE_DATABASE}_', '') || ' pruned_row_groups='
+        || toString(ProfileEvents['ParquetRuntimeFilterPrunedRowGroups'])
+    FROM system.query_log
+    WHERE current_database = currentDatabase() AND type = 'QueryFinish'
+        AND startsWith(log_comment, '${CLICKHOUSE_DATABASE}_rf_')
+    ORDER BY log_comment
+    SETTINGS enable_parallel_replicas = 0"
+rm -rf "${RF_ROOT}"
+
 # rows_read is the pruning oracle: a pruned row group or page is never read, so a file that is
 # still pruned reports fewer rows than it holds. Every check below must keep pruning everything,
 # which is what makes this a check on lost pruning rather than on wrong results.

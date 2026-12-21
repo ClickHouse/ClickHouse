@@ -50,6 +50,15 @@ is_null on=1 off=1
 -- a later query must not skip the file on the statistics an earlier one kept
 kept_1=1
 kept_2=1
+-- a JOIN runtime filter on a cast of the float key
+rf_nan rf=1 count=1
+rf_nan rf=0 count=1
+rf_finite rf=1 count=0
+rf_finite rf=0 count=0
+rf_finite_0 pruned_row_groups=0
+rf_finite_1 pruned_row_groups=1
+rf_nan_0 pruned_row_groups=0
+rf_nan_1 pruned_row_groups=0
 -- pruning is preserved: nothing below may read a row
 {"label":"float_above_max","result":[{"count()":0}],"rows_read":0}
 {"label":"float_above_max_pages","result":[{"count()":0}],"rows_read":0}
