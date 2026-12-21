@@ -64,3 +64,5 @@ SELECT countDistinct(remote_path) = (SELECT count() FROM blobs_rm) FROM system.b
 WHERE event_type = 'Delete' AND error_code = 0 AND error = '' AND remote_path IN (SELECT remote_path FROM blobs_rm);
 
 DROP TABLE t_keep_1 SYNC;
+DROP TABLE blobs_keep;
+DROP TABLE blobs_rm;
