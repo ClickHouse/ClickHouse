@@ -43,6 +43,9 @@ public:
     /// This function allows NULLs as a way to specify that some tags don't have values.
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
 
+    /// The default value of a `LowCardinality` dictionary is an empty string, which isn't a valid tag name.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
+
     /// Stateful: result depends on the per-query tags collector populated by timeSeriesStoreTags().
     [[nodiscard]] bool isStateful() const override { return true; }
 
