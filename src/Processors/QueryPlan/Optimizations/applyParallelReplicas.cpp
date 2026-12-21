@@ -452,8 +452,11 @@ public:
     {
     }
 
-    bool visitTopDownImpl(QueryPlan::Node *, QueryPlan::Node *)
+    bool visitTopDownImpl(QueryPlan::Node * current_node, QueryPlan::Node *)
     {
+        /// A set of a subquery that returns no rows is not built, see `removeSetsOfAlwaysFalseScope`. Before any split is lifted, so
+        /// that a fragment does not ship such a set.
+        removeSetsOfAlwaysFalseScope(*current_node, nodes);
         return true;
     }
 
@@ -479,20 +482,6 @@ public:
 
         node->step = std::make_unique<ParallelReplicasSplitStep>(union_node.step->getOutputHeader());
         node->children = {&union_node};
-    }
-
-    /// A set of a subquery that returns no rows is not built: `removeSetsOfAlwaysFalseScope` drops it, and the input of the
-    /// scope. It runs on the steps that go to a fragment here, before the fragment ships the set to the replicas.
-    void removeSetsOfAlwaysFalseScopes(QueryPlan::Node * node)
-    {
-        VectorWithMemoryTracking<QueryPlan::Node *> stack{node};
-        while (!stack.empty())
-        {
-            auto * current = stack.back();
-            stack.pop_back();
-            removeSetsOfAlwaysFalseScope(*current, nodes);
-            stack.insert(stack.end(), current->children.begin(), current->children.end());
-        }
     }
 
     /// If `node` is an eligible JOIN whose coordinated-side child is a split marker, pull the split above the
@@ -529,9 +518,6 @@ public:
         /// stays local and the coordinated read is distributed.
         if (fragmentHasUnshippableSubquerySet(broadcast_child, optimization_settings.network_transfer_limits))
             return;
-
-        /// The steps that build the sets of the subqueries on the broadcast side go to the fragment with them.
-        removeSetsOfAlwaysFalseScopes(broadcast_child);
 
         auto & join_node = nodes.emplace_back();
         join_node.step = std::move(node->step);
@@ -614,7 +600,6 @@ public:
         if (typeid_cast<const DelayedCreatingSetsStep *>(parent_step)
             && !fragmentHasUnshippableSubquerySet(current_node->children.front(), optimization_settings.network_transfer_limits))
         {
-            removeSetsOfAlwaysFalseScope(*parent_node, nodes);
             std::swap(current_node->step, parent_node->step);
             parent_node->step->updateInputHeader(current_node->step->getOutputHeader());
             return;
