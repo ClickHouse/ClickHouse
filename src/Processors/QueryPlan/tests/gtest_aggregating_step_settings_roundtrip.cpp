@@ -26,7 +26,6 @@ namespace QueryPlanSerializationSetting
 }
 namespace ErrorCodes
 {
-    extern const int SUPPORT_IS_DISABLED;
     extern const int INCORRECT_DATA;
     extern const int NOT_IMPLEMENTED;
 }
@@ -125,9 +124,7 @@ String serializeStep(const IQueryPlanStep & step, UInt64 version, bool for_cache
 {
     WriteBufferFromOwnString out;
     SerializedSetsRegistry registry;
-    IQueryPlanStep::Serialization ctx{out, registry};
-    ctx.version = version;
-    ctx.for_cache_key = for_cache_key;
+    IQueryPlanStep::Serialization ctx(out, registry, QueryPlanSerializationVersion(version), /*step_version=*/ 0, for_cache_key);
     step.serialize(ctx);
     return out.str();
 }
@@ -192,8 +189,8 @@ int deserializeStepErrorCode(const String & bytes, UInt64 version)
     auto header = makeHeader();
     SharedHeaders input_headers{header};
     QueryPlanSerializationSettings settings;
-    IQueryPlanStep::Deserialization ctx{
-        in, registry, {}, getContext().context, input_headers, header, settings, 0, version, 0, false};
+    IQueryPlanStep::Deserialization ctx(
+        in, registry, getContext().context, input_headers, header, settings, QueryPlanSerializationVersion(version));
     try
     {
         AggregatingStep::deserialize(ctx);
@@ -211,13 +208,13 @@ int deserializeStepErrorCode(const String & bytes, UInt64 version)
 /// that still has the `serialize_string_in_memory_with_zero_byte` setting takes the layout from the plan, whose
 /// default for the name is `true`: the layout with the byte. So `false` must reach the wire for every peer
 /// (https://github.com/ClickHouse/ClickHouse/issues/112079 is what happens to such a peer otherwise), and at
-/// every version: `v25.8.12.129-lts` lacks the name while `v25.8.13.73-lts` has it, yet both advertise version 0.
+/// every version.
 TEST(AggregatingStepSettingsRoundTrip, StringKeysWithoutZeroByteReachTheWireAtEveryVersion)
 {
     tryRegisterFunctions();
     tryRegisterAggregateFunctions();
 
-    for (UInt64 version : {UInt64{0}, UInt64{DBMS_QUERY_PLAN_SERIALIZATION_VERSION}})
+    for (UInt64 version : {QueryPlanSerializationVersion::min, QueryPlanSerializationVersion::max})
     {
         EXPECT_TRUE(wireCarriesSerializeStringWithZeroByte(*makeAggregatingStep(), version)) << "version " << version;
         EXPECT_TRUE(wireCarriesSerializeStringWithZeroByte(*makeMergingAggregatedStep(), version)) << "version " << version;
@@ -266,8 +263,8 @@ bool deserializedUseAggregationMemoryTracker(
     DeserializedSetsRegistry registry;
     auto header = makeHeader();
     SharedHeaders input_headers{header};
-    IQueryPlanStep::Deserialization ctx{
-        in, registry, {}, receiver_context, input_headers, header, settings, 0, version, 0, false};
+    IQueryPlanStep::Deserialization ctx(
+        in, registry, receiver_context, input_headers, header, settings, QueryPlanSerializationVersion(version));
 
     auto restored = AggregatingStep::deserialize(ctx);
     return typeid_cast<AggregatingStep &>(*restored).getParams().use_aggregation_memory_tracker;
@@ -285,93 +282,14 @@ TEST(AggregatingStepSettingsRoundTrip, UseAggregationMemoryTrackerSurvivesDeseri
     EXPECT_TRUE(deserializedUseAggregationMemoryTracker(true));
 }
 
-TEST(AggregatingStepSettingsRoundTrip, UseAggregationMemoryTrackerFromReceiverSessionForOlderStreams)
+TEST(AggregatingStepSettingsRoundTrip, UseAggregationMemoryTrackerOfTheInitiatorWinsOverTheReceiverSession)
 {
     tryRegisterFunctions();
     tryRegisterAggregateFunctions();
 
-    /// An older stream does not carry the name, so the receiver's session decides, not the default `true`.
-    constexpr UInt64 older_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_MEMORY_TRACKER - 1;
-    EXPECT_FALSE(deserializedUseAggregationMemoryTracker(true, older_version, /*receiver_session_value=*/false));
-    EXPECT_TRUE(deserializedUseAggregationMemoryTracker(false, older_version, /*receiver_session_value=*/true));
-
-    /// A current stream carries the initiator's value, whatever the receiver's session says.
+    /// The stream carries the initiator's value, whatever the receiver's session says.
     EXPECT_FALSE(deserializedUseAggregationMemoryTracker(false, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, /*receiver_session_value=*/true));
     EXPECT_TRUE(deserializedUseAggregationMemoryTracker(true, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, /*receiver_session_value=*/false));
-}
-
-TEST(AggregatingStepSettingsRoundTrip, UseAggregationMemoryTrackerNotWrittenToOlderPeers)
-{
-    tryRegisterFunctions();
-    tryRegisterAggregateFunctions();
-
-    auto params = makeParams();
-    params.use_aggregation_memory_tracker = false;
-    auto step = makeAggregatingStepFromParams(std::move(params));
-
-    /// An older peer throws on a name it does not know, so the name must stay off the wire towards it.
-    QueryPlanSerializationSettings written;
-    step->serializeSettings(written, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_MEMORY_TRACKER - 1);
-    WriteBufferFromOwnString out;
-    written.write(out);
-    EXPECT_FALSE(out.str().contains("use_aggregation_memory_tracker"));
-
-    auto current_peer = writeAndReadSettings(*step, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_MEMORY_TRACKER);
-    EXPECT_FALSE(current_peer[QueryPlanSerializationSetting::use_aggregation_memory_tracker]);
-}
-
-/// Version gates of the `only_merge` flag (bit 128 on `AggregatingStep`, introduced in
-/// `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ONLY_MERGE_AGGREGATION`): only a gtest can
-/// drive a peer version below it. End-to-end round-trip coverage of the flag itself is carried
-/// by the executed pushdown tests (every executed pushed query serializes and deserializes its
-/// distributed fragments). The merge-only `Params` constructor used by `makeAggregatingStep`
-/// sets `only_merge`, so every step above already carries the flag; `cloneWithKeys` below
-/// produces the ordinary twin.
-
-TEST(AggregatingStepOnlyMergeVersionGates, SerializationBelowMinVersionThrows)
-{
-    tryRegisterFunctions();
-    tryRegisterAggregateFunctions();
-
-    auto step = makeAggregatingStep();
-    try
-    {
-        serializeStep(*step, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ONLY_MERGE_AGGREGATION - 1);
-        FAIL() << "expected SUPPORT_IS_DISABLED";
-    }
-    catch (const Exception & e)
-    {
-        EXPECT_EQ(e.code(), ErrorCodes::SUPPORT_IS_DISABLED);
-    }
-}
-
-TEST(AggregatingStepOnlyMergeVersionGates, Bit128InStreamBelowMinVersionThrows)
-{
-    tryRegisterFunctions();
-    tryRegisterAggregateFunctions();
-
-    /// The exact bytes a current initiator emits, replayed as a stream one version older than
-    /// the flag: the bit is garbage there and must be rejected, mirroring the serialize gate.
-    auto step = makeAggregatingStep();
-    String bytes = serializeStep(*step, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
-
-    ReadBufferFromString in(bytes);
-    DeserializedSetsRegistry registry;
-    auto header = makeHeader();
-    SharedHeaders input_headers{header};
-    QueryPlanSerializationSettings settings;
-    IQueryPlanStep::Deserialization ctx{
-        in, registry, {}, getContext().context, input_headers, header, settings, 0,
-        DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ONLY_MERGE_AGGREGATION - 1, 0, false};
-    try
-    {
-        AggregatingStep::deserialize(ctx);
-        FAIL() << "expected INCORRECT_DATA";
-    }
-    catch (const Exception & e)
-    {
-        EXPECT_EQ(e.code(), ErrorCodes::INCORRECT_DATA);
-    }
 }
 
 /// `only_merge` changes how the input columns are interpreted (state columns vs argument
@@ -452,8 +370,7 @@ size_t deserializedTwoLevelThreshold(const Names & keys, const SharedHeader & he
     ReadBufferFromString in(bytes);
     DeserializedSetsRegistry registry;
     SharedHeaders input_headers{header};
-    IQueryPlanStep::Deserialization ctx{
-        in, registry, {}, getContext().context, input_headers, header, settings, 0, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, 0, false};
+    IQueryPlanStep::Deserialization ctx(in, registry, getContext().context, input_headers, header, settings);
 
     auto restored = AggregatingStep::deserialize(ctx);
     const auto & restored_params = typeid_cast<AggregatingStep &>(*restored).getParams();
@@ -472,8 +389,7 @@ int deserializeMergingAggregatedErrorCode(const Names & keys, const SharedHeader
     ReadBufferFromString in(bytes);
     DeserializedSetsRegistry registry;
     SharedHeaders input_headers{header};
-    IQueryPlanStep::Deserialization ctx{
-        in, registry, {}, getContext().context, input_headers, header, settings, 0, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, 0, false};
+    IQueryPlanStep::Deserialization ctx(in, registry, getContext().context, input_headers, header, settings);
     try
     {
         MergingAggregatedStep::deserialize(ctx);

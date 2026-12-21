@@ -25,6 +25,13 @@
 #include "Poco/String.h"
 #if defined(POCO_OS_FAMILY_WINDOWS)
 #include <Poco/UnWindows.h>
+#include <fcntl.h>
+#include <io.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <wchar.h>
+#include <string>
+#include <vector>
 #endif
 #if defined(POCO_OS_FAMILY_UNIX) && !defined(POCO_VXWORKS)
 #include "Poco/TemporaryFile.h"
@@ -213,12 +220,8 @@ namespace
 		/// The stream was redirected (for example, to a log file) after the start: then it is not the one of the caller.
 		if (fstat(fd, &current) != 0 || current.st_dev != original.st_dev || current.st_ino != original.st_ino)
 			return;
-		int nullFd = open("/dev/null", O_RDWR | O_CLOEXEC);
-		if (nullFd < 0)
-			throw SystemException("cannot open /dev/null");
-		int rc = dup2(nullFd, fd);
-		close(nullFd);
-		if (rc < 0)
+		/// stdin, attached to /dev/null by beDaemon() before anything could change the root of this process.
+		if (dup2(STDIN_FILENO, fd) < 0)
 			throw SystemException("cannot attach the standard stream to /dev/null");
 	}
 
@@ -515,6 +518,12 @@ void ServerApplication::handlePidFile(const std::string& name, const std::string
 // path: run as an ordinary program, and treat Ctrl+C or Ctrl+Break as the termination request that
 // a signal would be on Unix.
 //
+// The --daemon option is the counterpart of the one on Unix. Windows has no fork(), so the
+// process that was started (the launcher) starts the same program with the same command line
+// again, and that second process is the daemon. As on Unix, the launcher waits until the daemon
+// has initialized, while the daemon writes to the console and to the standard streams of the
+// launcher, and then the daemon leaves them: see detachFromDaemonLauncher().
+//
 
 namespace
 {
@@ -524,6 +533,246 @@ namespace
         /// and `Process::requestTermination`, so that all three wake `waitForTerminationRequest`.
         Poco::Util::ServerApplication::terminate();
         return 1;
+    }
+
+    /// How the daemon learns that it is the daemon: the launcher sets this variable for it, to the value of
+    /// the handle of the event that the daemon signals when it has initialized. The daemon inherits the handle.
+    const wchar_t * const daemonLauncherEventVariable = L"POCO_DAEMON_LAUNCHER_EVENT";
+
+    /// The state shared by beDaemon() and detachFromDaemonLauncher(), in the process of the daemon.
+    struct DaemonLauncherState
+    {
+        /// The event that the launcher waits on.
+        HANDLE event = nullptr;
+        /// A copy of the original stderr, see preserveStderrForDaemonLauncher().
+        int originalStderrFd = -1;
+        bool detached = true;
+    };
+
+    DaemonLauncherState daemonLauncherState;
+
+    /// The descriptors of the standard streams in the C runtime. They are these numbers also when the process
+    /// was started without a stream, when `_fileno` of it is not a descriptor.
+    const int stdoutFd = 1;
+    const int stderrFd = 2;
+
+    /// (`Poco/UnWindows.h` undefines `TRUE` and `FALSE`, hence the bare 0 and 1.)
+
+    /// PROC_THREAD_ATTRIBUTE_HANDLE_LIST. The macro of it expands to `TRUE` and `FALSE` as well.
+    const DWORD_PTR procThreadAttributeHandleList = 0x00020002;
+
+    bool isValidHandle(HANDLE handle)
+    {
+        return handle != nullptr && handle != INVALID_HANDLE_VALUE;
+    }
+
+    HANDLE handleOfDescriptor(int fd)
+    {
+        /// It is negative (and not always -1) if the process was started without this standard stream.
+        intptr_t handle = _get_osfhandle(fd);
+        return handle < 0 ? nullptr : reinterpret_cast<HANDLE>(handle);
+    }
+
+    /// A file on a disk, as opposed to a console or a pipe.
+    bool isFile(HANDLE handle)
+    {
+        return isValidHandle(handle) && GetFileType(handle) == FILE_TYPE_DISK;
+    }
+
+    bool isSameFile(HANDLE left, HANDLE right)
+    {
+        BY_HANDLE_FILE_INFORMATION leftInfo;
+        BY_HANDLE_FILE_INFORMATION rightInfo;
+        return isFile(left) && isFile(right)
+            && GetFileInformationByHandle(left, &leftInfo) && GetFileInformationByHandle(right, &rightInfo)
+            && leftInfo.dwVolumeSerialNumber == rightInfo.dwVolumeSerialNumber
+            && leftInfo.nFileIndexHigh == rightInfo.nFileIndexHigh
+            && leftInfo.nFileIndexLow == rightInfo.nFileIndexLow;
+    }
+
+    /// Attaches a standard stream to NUL, unless it is a file. A file is kept: it holds nothing of the caller,
+    /// and the output was redirected there to be read, either by the caller or by the application (to a log file).
+    /// A console or a pipe is of the caller, which must not be held by a process that stays in the background.
+    void replaceStreamByNul(int fd)
+    {
+        if (isFile(handleOfDescriptor(fd)))
+            return;
+        int nulFd = _open("NUL", _O_RDWR);
+        if (nulFd < 0)
+            throw SystemException("cannot open NUL");
+        /// It also makes the handle of NUL the standard handle of the process.
+        int rc = _dup2(nulFd, fd);
+        _close(nulFd);
+        if (rc != 0)
+            throw SystemException("cannot attach the standard stream to NUL");
+    }
+
+    void releaseStreams(DaemonLauncherState & state)
+    {
+        fflush(stdout);
+        fflush(stderr);
+        replaceStreamByNul(stdoutFd);
+        replaceStreamByNul(stderrFd);
+        if (state.originalStderrFd >= 0)
+        {
+            _close(state.originalStderrFd);
+            state.originalStderrFd = -1;
+        }
+    }
+
+    /// A copy of the handle that a child process can inherit, or nullptr. The handle itself may be not inheritable.
+    HANDLE makeInheritable(HANDLE handle)
+    {
+        HANDLE res = nullptr;
+        if (!isValidHandle(handle)
+            || !DuplicateHandle(GetCurrentProcess(), handle, GetCurrentProcess(), &res, 0, 1, DUPLICATE_SAME_ACCESS))
+            return nullptr;
+        return res;
+    }
+
+    std::wstring getModuleFileName()
+    {
+        std::wstring path(MAX_PATH, L'\0');
+        while (true)
+        {
+            DWORD size = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+            if (size == 0)
+                throw SystemException("cannot get the path of the executable");
+            if (size < path.size())
+            {
+                path.resize(size);
+                return path;
+            }
+            path.resize(path.size() * 2);
+        }
+    }
+
+    /// Whether the job that this process is in lets a child process leave it. If this process is terminated
+    /// together with its job (as the first run of a self-extracting executable is, and a step of a CI system),
+    /// the daemon has to be out of the job to stay after the launcher.
+    bool canBreakAwayFromJob()
+    {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        /// It fails if this process is not in a job, which is the usual case.
+        return QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation, &limits, sizeof(limits), nullptr)
+            && (limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_BREAKAWAY_OK);
+    }
+
+    /// The process that was started: starts the daemon, waits until it initializes, and returns the exit code.
+    int runDaemonLauncher()
+    {
+        SECURITY_ATTRIBUTES inheritable{};
+        inheritable.nLength = sizeof(inheritable);
+        inheritable.bInheritHandle = 1;
+
+        /// Manual-reset, not signaled.
+        HANDLE event = CreateEventW(&inheritable, 1, 0, nullptr);
+        if (!event)
+            throw SystemException("cannot create an event for the daemon process");
+
+        auto openNul = [&]
+        {
+            HANDLE nul = CreateFileW(
+                L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inheritable, OPEN_EXISTING, 0, nullptr);
+            if (!isValidHandle(nul))
+                throw SystemException("cannot open NUL");
+            return nul;
+        };
+
+        /// stdin of the daemon is NUL from the start. Its stdout and stderr are the ones of this process until
+        /// the daemon has initialized, so that the errors of the startup are visible. If this process has none,
+        /// they are NUL as well. Every stream has a handle of its own, because the daemon closes them one by one.
+        HANDLE in = openNul();
+        HANDLE out = makeInheritable(GetStdHandle(STD_OUTPUT_HANDLE));
+        if (!out)
+            out = openNul();
+        HANDLE err = makeInheritable(GetStdHandle(STD_ERROR_HANDLE));
+        if (!err)
+            err = openNul();
+
+        STARTUPINFOEXW startupInfo{};
+        startupInfo.StartupInfo.cb = sizeof(startupInfo);
+        startupInfo.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startupInfo.StartupInfo.hStdInput = in;
+        startupInfo.StartupInfo.hStdOutput = out;
+        startupInfo.StartupInfo.hStdError = err;
+
+        /// The daemon inherits these handles and nothing else that this process happens to have.
+        HANDLE handles[] = {event, in, out, err};
+
+        SIZE_T attributesSize = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &attributesSize);
+        std::vector<char> attributes(attributesSize);
+        startupInfo.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
+        if (!InitializeProcThreadAttributeList(startupInfo.lpAttributeList, 1, 0, &attributesSize)
+            || !UpdateProcThreadAttribute(
+                startupInfo.lpAttributeList, 0, procThreadAttributeHandleList,
+                handles, sizeof(handles), nullptr, nullptr))
+            throw SystemException("cannot make the list of handles for the daemon process");
+
+        std::wstring path = getModuleFileName();
+        /// CreateProcessW may modify the command line.
+        std::wstring commandLine = GetCommandLineW();
+
+        /// A new process group: Ctrl+C in the console of the launcher is not for the daemon.
+        DWORD flags = CREATE_NEW_PROCESS_GROUP | EXTENDED_STARTUPINFO_PRESENT;
+        if (canBreakAwayFromJob())
+            flags |= CREATE_BREAKAWAY_FROM_JOB;
+        /// The daemon is in the console of this process until it has initialized. If this process has no
+        /// console, the daemon must not get a new one, which would be a window that appears for that time.
+        if (GetConsoleCP() == 0)
+            flags |= DETACHED_PROCESS;
+
+        if (!SetEnvironmentVariableW(daemonLauncherEventVariable, std::to_wstring(reinterpret_cast<uintptr_t>(event)).c_str()))
+            throw SystemException("cannot set an environment variable for the daemon process");
+
+        PROCESS_INFORMATION process{};
+        BOOL created = CreateProcessW(
+            path.c_str(), commandLine.data(), nullptr, nullptr, 1, flags, nullptr, nullptr, &startupInfo.StartupInfo, &process);
+        DWORD error = GetLastError();
+
+        SetEnvironmentVariableW(daemonLauncherEventVariable, nullptr);
+        DeleteProcThreadAttributeList(startupInfo.lpAttributeList);
+        CloseHandle(in);
+        CloseHandle(out);
+        CloseHandle(err);
+
+        if (!created)
+        {
+            CloseHandle(event);
+            throw SystemException("cannot start the daemon process, error code: " + NumberFormatter::format(static_cast<unsigned>(error)));
+        }
+        CloseHandle(process.hThread);
+
+        /// The first one that is signaled: if the daemon has initialized and exited right after, it has initialized.
+        HANDLE objects[2] = {event, process.hProcess};
+        DWORD waited = WaitForMultipleObjects(2, objects, 0, INFINITE);
+        CloseHandle(event);
+
+        int code = Application::EXIT_OK;
+        if (waited == WAIT_OBJECT_0 + 1)
+        {
+            /// The daemon has exited before it finished initialization.
+            DWORD exitCode = 0;
+            if (!GetExitCodeProcess(process.hProcess, &exitCode))
+            {
+                fprintf(stderr, "Cannot get the exit code of the daemon process %lu\n", process.dwProcessId);
+                code = Application::EXIT_OSERR;
+            }
+            else
+            {
+                if (exitCode != 0)
+                    fprintf(stderr, "The daemon process exited with code %lu before it finished initialization\n", exitCode);
+                code = static_cast<int>(exitCode);
+            }
+        }
+        else if (waited != WAIT_OBJECT_0)
+        {
+            fprintf(stderr, "Cannot wait for the daemon process %lu, error code: %lu\n", process.dwProcessId, GetLastError());
+            code = Application::EXIT_OSERR;
+        }
+        CloseHandle(process.hProcess);
+        return code;
     }
 }
 
@@ -541,9 +790,23 @@ void ServerApplication::waitForTerminationRequest()
 
 int ServerApplication::run(int argc, char** argv)
 {
+    bool runAsDaemon = isDaemon(argc, argv);
+    if (runAsDaemon)
+    {
+        int exitCode = EXIT_OK;
+        if (!beDaemon(exitCode))
+            return exitCode;
+    }
     try
     {
         init(argc, argv);
+        if (runAsDaemon)
+        {
+            /// The root of the current drive, which is what the daemon on Unix changes to: the daemon
+            /// does not keep the directory that it was started in. As on Unix, the application may
+            /// change to a directory of its own when it initializes, which is after this.
+            if (!SetCurrentDirectoryW(L"\\")) return EXIT_OSERR;
+        }
     }
     catch (Exception& exc)
     {
@@ -556,9 +819,28 @@ int ServerApplication::run(int argc, char** argv)
 
 int ServerApplication::run(const std::vector<std::string>& args)
 {
+    bool runAsDaemon = false;
+    for (std::vector<std::string>::const_iterator it = args.begin(); it != args.end(); ++it)
+    {
+        if (*it == "--daemon")
+        {
+            runAsDaemon = true;
+            break;
+        }
+    }
+    if (runAsDaemon)
+    {
+        int exitCode = EXIT_OK;
+        if (!beDaemon(exitCode))
+            return exitCode;
+    }
     try
     {
         init(args);
+        if (runAsDaemon)
+        {
+            if (!SetCurrentDirectoryW(L"\\")) return EXIT_OSERR;
+        }
     }
     catch (Exception& exc)
     {
@@ -569,9 +851,118 @@ int ServerApplication::run(const std::vector<std::string>& args)
 }
 
 
+bool ServerApplication::isDaemon(int argc, char** argv)
+{
+    std::string option("--daemon");
+    for (int i = 1; i < argc; ++i)
+    {
+        if (option == argv[i])
+            return true;
+    }
+    return false;
+}
+
+
+bool ServerApplication::beDaemon(int & launcherExitCode)
+{
+    wchar_t value[32];
+    DWORD size = GetEnvironmentVariableW(daemonLauncherEventVariable, value, sizeof(value) / sizeof(value[0]));
+    if (size == 0)
+    {
+        /// This process is the launcher.
+        launcherExitCode = runDaemonLauncher();
+        return false;
+    }
+
+    /// This process is the daemon. The variable is not for the processes that it starts.
+    SetEnvironmentVariableW(daemonLauncherEventVariable, nullptr);
+
+    wchar_t * end = nullptr;
+    HANDLE event = size < sizeof(value) / sizeof(value[0])
+        ? reinterpret_cast<HANDLE>(static_cast<uintptr_t>(wcstoull(value, &end, 10)))
+        : nullptr;
+    /// An event that is not signaled, which is what the launcher has created.
+    if (!end || *end != L'\0' || !isValidHandle(event) || WaitForSingleObject(event, 0) != WAIT_TIMEOUT)
+        throw SystemException("the environment variable POCO_DAEMON_LAUNCHER_EVENT is not the handle of an event of the daemon launcher");
+
+    daemonLauncherState.event = event;
+    daemonLauncherState.detached = false;
+    return true;
+}
+
+
+void ServerApplication::detachFromDaemonLauncher(bool initialized)
+{
+    DaemonLauncherState & state = daemonLauncherState;
+    if (state.detached)
+        return;
+    state.detached = true;
+
+    releaseStreams(state);
+
+    /// What setsid() is on Unix: after it, the console of the launcher can be closed, and its events
+    /// (Ctrl+Break, the close of its window) are not for this process.
+    FreeConsole();
+
+    if (state.event)
+    {
+        if (initialized)
+            SetEvent(state.event);
+        CloseHandle(state.event);
+        state.event = nullptr;
+    }
+}
+
+
+void ServerApplication::preserveStderrForDaemonLauncher()
+{
+    DaemonLauncherState & state = daemonLauncherState;
+    if (state.detached || state.originalStderrFd >= 0)
+        return;
+    state.originalStderrFd = _dup(stderrFd);
+    if (state.originalStderrFd < 0)
+        throw SystemException("cannot duplicate stderr for the daemon launcher");
+}
+
+
+void ServerApplication::reportErrorToDaemonLauncher(const std::string & message)
+{
+    DaemonLauncherState & state = daemonLauncherState;
+    if (state.detached || state.originalStderrFd < 0)
+        return;
+    /// The application has redirected stderr to the same file as the original one, so the error is already there.
+    if (isSameFile(handleOfDescriptor(state.originalStderrFd), handleOfDescriptor(stderrFd)))
+        return;
+    std::string text = message + "\n";
+    const char * data = text.data();
+    size_t size = text.size();
+    while (size > 0)
+    {
+        int res = _write(state.originalStderrFd, data, static_cast<unsigned>(size));
+        /// Nothing else can be done with an error while reporting an error.
+        if (res <= 0)
+            break;
+        data += res;
+        size -= static_cast<size_t>(res);
+    }
+}
+
+
 void ServerApplication::defineOptions(OptionSet& options)
 {
     Application::defineOptions(options);
+
+    options.addOption(
+        Option("daemon", "", "Run application as a daemon.")
+            .required(false)
+            .repeatable(false)
+            .callback(OptionCallback<ServerApplication>(this, &ServerApplication::handleDaemon)));
+}
+
+
+void ServerApplication::handleDaemon(const std::string& name, const std::string& value)
+{
+    config().setBool("application.runAsDaemon", true);
 }
 
 

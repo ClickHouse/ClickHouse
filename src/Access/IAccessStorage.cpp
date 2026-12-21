@@ -23,9 +23,7 @@
 #include <base/range.h>
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/replace.hpp>
-#include <boost/range/adaptor/map.hpp>
-#include <boost/range/adaptor/reversed.hpp>
-#include <boost/range/algorithm/copy.hpp>
+#include <ranges>
 
 
 namespace DB
@@ -51,12 +49,8 @@ namespace
         return "ID(" + toString(id) + ")";
     }
 
-    /// Tracks how deep we are inside `IAccessStorage::remove`. Concrete storages (e.g.
-    /// `DiskAccessStorage`) call `remove` on their internal in-memory cache, and
-    /// `MultipleAccessStorage::removeImpl` delegates to a sub-storage's `remove`. We
-    /// only want to cascade dependency cleanup once — at the outermost user-facing call —
-    /// otherwise an inner cascade can update the in-memory state without writing it to
-    /// disk, and the outer cascade then sees no work to do.
+    /// Tracks how deep we are inside `IAccessStorage::remove`: `MultipleAccessStorage::removeImpl` delegates to a
+    /// sub-storage's `remove`, and references to the removed entities must be removed once, at the outermost call.
     thread_local size_t remove_depth = 0;
 }
 
@@ -1013,7 +1007,7 @@ void IAccessStorage::clearConflictsInEntitiesList(std::vector<std::pair<UUID, Ac
     }
 
     /// Remove conflicting entities.
-    for (size_t pos : positions_to_remove | boost::adaptors::reversed) /// Must remove in reversive order.
+    for (size_t pos : positions_to_remove | std::views::reverse) /// Must remove in reversive order.
         entities.erase(entities.begin() + pos);
 }
 
