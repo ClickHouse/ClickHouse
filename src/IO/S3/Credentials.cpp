@@ -1603,7 +1603,7 @@ void AwsAuthSTSAssumeRoleCredentialsProvider::Reload()
                 "Failed to get credentials using AssumeRole. Error: {} ({}): {}",
                 error.GetExceptionName(), static_cast<int>(error.GetErrorType()), error.GetMessage());
 
-        LOG_WARNING(logger, "Failed to get credentials using AssumeRule. Error: {}", error.GetMessage());
+        LOG_WARNING(logger, "Failed to get credentials using AssumeRole. Error: {}", error.GetMessage());
         return;
     }
 

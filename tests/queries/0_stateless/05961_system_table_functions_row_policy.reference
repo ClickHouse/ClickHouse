@@ -22,12 +22,12 @@ ACCESS_DENIED: row policy
 1
 1
 --- no grant, row policy USING 0
-ACCESS_DENIED: not enough privileges
-ACCESS_DENIED: not enough privileges
-ACCESS_DENIED: not enough privileges
-ACCESS_DENIED: not enough privileges
-ACCESS_DENIED: not enough privileges
-ACCESS_DENIED: not enough privileges
+ACCESS_DENIED: row policy
+ACCESS_DENIED: row policy
+ACCESS_DENIED: row policy
+ACCESS_DENIED: row policy
+ACCESS_DENIED: row policy
+ACCESS_DENIED: row policy
 --- grant, row policies only for other users
 ACCESS_DENIED: unmatched row policy
 ACCESS_DENIED: unmatched row policy

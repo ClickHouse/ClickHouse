@@ -2,6 +2,7 @@
 
 #include <Core/Names.h>
 #include <base/types.h>
+#include <Common/DequeWithMemoryTracking.h>
 #include <IO/ReadBuffer.h>
 #include <Storages/RabbitMQ/RabbitMQConnection.h>
 
@@ -9,6 +10,7 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <utility>
 
 
 namespace DB
@@ -93,6 +95,10 @@ private:
     /// Reads the next delivery into `pending`, waiting at most `timeout_ms`. Returns whether there is one.
     bool receive(UInt64 timeout_ms);
 
+    void rejectDelivery(UInt64 delivery_tag, bool requeue);
+    /// Records that the deliveries up to `delivery_tag` are settled by an ack or a nack with `multiple`.
+    void settleUpTo(UInt64 delivery_tag);
+
     void setError(const String & what);
 
     std::mutex use_mutex;
@@ -120,6 +126,10 @@ private:
     MessageData current;
 
     UInt64 last_commited_delivery_tag = 0;
+    /// Deliveries after `last_commited_delivery_tag` that were rejected one by one, as ranges of consecutive tags in
+    /// ascending order, and their number. They are settled, so they do not use up the prefetch window.
+    DequeWithMemoryTracking<std::pair<UInt64, UInt64>> rejected_delivery_tags;
+    UInt64 num_rejected_delivery_tags = 0;
     /// The last empty message of the current channel: it yields no rows and is acknowledged with the next commit.
     UInt64 last_skipped_delivery_tag = 0;
     /// The last delivery of the current channel, to know when the prefetch window is used up.

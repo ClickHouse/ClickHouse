@@ -930,7 +930,13 @@ void SerializationVariant::serializeForHashCalculation(const IColumn & column, s
 }
 
 size_t SerializationVariant::serializeRangeForHashCalculation(
-    const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, size_t max_bytes, PaddedPODArray<UInt64> & row_ends) const
+    const IColumn & column,
+    size_t begin,
+    size_t end,
+    WriteBuffer & ostr,
+    size_t max_bytes,
+    size_t row_alignment,
+    PaddedPODArray<UInt64> & row_ends) const
 {
     const ColumnVariant & col = assert_cast<const ColumnVariant &>(column);
     const auto local_discriminators = col.getLocalDiscriminators();
@@ -938,6 +944,8 @@ size_t SerializationVariant::serializeRangeForHashCalculation(
     size_t row = begin;
     for (; row < end && ostr.count() < max_bytes; ++row)
     {
+        if (row_alignment != 1)
+            alignRowForHashCalculation(ostr, row_alignment);
         auto global_discr = col.globalDiscriminatorByLocal(local_discriminators[row]);
         writeBinaryLittleEndian(global_discr, ostr);
         if (global_discr != ColumnVariant::NULL_DISCRIMINATOR)
@@ -1572,6 +1580,16 @@ void SerializationVariant::serializeTextXML(const IColumn & column, size_t row_n
         SerializationNullable::serializeNullXML(ostr);
     else
         variant_serializations[global_discr]->serializeTextXML(col.getVariantByGlobalDiscriminator(global_discr), col.offsetAt(row_num), ostr, settings);
+}
+
+void SerializationVariant::serializeTextMarkdown(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
+{
+    const ColumnVariant & col = assert_cast<const ColumnVariant &>(column);
+    auto global_discr = col.globalDiscriminatorAt(row_num);
+    if (global_discr == ColumnVariant::NULL_DISCRIMINATOR)
+        SerializationNullable::serializeNullEscaped(ostr, settings);
+    else
+        variant_serializations[global_discr]->serializeTextMarkdown(col.getVariantByGlobalDiscriminator(global_discr), col.offsetAt(row_num), ostr, settings);
 }
 
 size_t SerializationVariant::allocatedBytes() const

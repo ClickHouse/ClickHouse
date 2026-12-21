@@ -19,6 +19,9 @@ class QueryPlan;
 struct BuiltSetsByHash;
 using BuiltSetsByHashPtr = std::shared_ptr<BuiltSetsByHash>;
 
+class IQuerySnapshotParticipant;
+using QuerySnapshotParticipantPtr = std::shared_ptr<IQuerySnapshotParticipant>;
+
 class InterpreterSelectQueryAnalyzer : public IInterpreter
 {
 public:
@@ -77,7 +80,7 @@ public:
 
     /// `after_plan_optimization`, if set, is called with the optimized plan before the pipeline is built from it.
     using QueryPlanCallback = std::function<void(QueryPlan &, const QueryPlanOptimizationSettings &)>;
-    QueryPipelineBuilder buildQueryPipeline(const QueryPlanCallback & after_plan_optimization = {});
+    QueryPipelineBuilder buildQueryPipeline(const QueryPlanCallback & after_plan_optimization = {}, QuerySnapshotParticipantPtr query_snapshot_participant = nullptr);
 
     /// Registers the interpreter context as a distributed-plan decision context of the built plan and
     /// runs `applyDistributedPlanFallbackToLocal` on it. When the fallback applies, the plan writes
