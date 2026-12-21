@@ -23,8 +23,8 @@ namespace CascadesParams
     /// statistics come from the storage, so that the derivation above them still runs. The estimates of the join
     /// relations are used with both.
     constexpr auto STATISTICS_SCOPE = "_internal_cascades_statistics_scope";
-    /// Join orders to use instead of the searched ones, in the notation of the `Join` line of `EXPLAIN` (see
-    /// `joinOrderPinned.h`).
+    /// Join orders to use instead of the searched ones, in the notation of the `Join` line of `EXPLAIN`, or the lines of
+    /// a bundle (see `joinOrderPinned.h`).
     constexpr auto JOIN_ORDER = "_internal_join_order";
     /// The conditions to move to PREWHERE and their order, per table, instead of the choice of the PREWHERE optimizer
     /// (see `MergeTreeWhereOptimizer`); `EXPLAIN cascades_choices = 3` exports them.

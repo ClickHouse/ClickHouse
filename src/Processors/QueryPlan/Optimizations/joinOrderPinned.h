@@ -12,7 +12,8 @@ struct QueryPlanOptimizationSettings;
 /// be forced without a change of its text.
 ///
 /// The value has one order per line (or separated by `;`) in the notation of the `Join` line of `EXPLAIN`, which can be
-/// copied as it is: `{partsupp, supplier} ⋈ (part ⋈ (nation ⋈ region))`. A join is left-associative and parentheses
+/// copied as it is: `{partsupp, supplier} ⋈ (part ⋈ (nation ⋈ region))`. A line of a bundle of `EXPLAIN cascades_choices = 3`
+/// gives the orders in its `join_orders`. A join is left-associative and parentheses
 /// group; any join symbol separates two operands, and the kind of each join comes from the query; an estimate in square
 /// brackets after a name is ignored. Relations are named as `nameRelations` names them. An order applies to a graph when
 /// a part of it has exactly the tables of the graph and keeps each relation of the graph together. The order fixes which

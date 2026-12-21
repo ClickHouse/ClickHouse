@@ -20,6 +20,9 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Poco/JSON/Array.h>
+#include <Poco/JSON/Object.h>
+#include <Poco/JSON/Parser.h>
 
 #include <algorithm>
 #include <array>
@@ -473,6 +476,48 @@ BitSet collectJoins(
     return left | right;
 }
 
+/// The orders of the value of `_internal_join_order`: one per line or separated by `;`, and a line of a bundle of
+/// `EXPLAIN cascades_choices = 3` (a JSON object) gives its `join_orders`.
+VectorWithMemoryTracking<String> parsePinnedJoinOrders(std::string_view value)
+{
+    VectorWithMemoryTracking<String> orders;
+    while (!value.empty())
+    {
+        const size_t end = value.find('\n');
+        const std::string_view line = value.substr(0, end);
+        value = end == std::string_view::npos ? std::string_view{} : value.substr(end + 1);
+        const size_t start = line.find_first_not_of(" \t\r");
+        if (start == std::string_view::npos)
+            continue;
+        if (line[start] == '{')
+        {
+            try
+            {
+                Poco::JSON::Parser parser;
+                const auto bundle = parser.parse(String(line)).extract<Poco::JSON::Object::Ptr>();
+                const auto join_orders = bundle->getArray("join_orders");
+                for (size_t i = 0; join_orders && i < join_orders->size(); ++i)
+                    orders.push_back(join_orders->getElement<String>(static_cast<unsigned>(i)));
+            }
+            catch (const Poco::Exception & e)
+            {
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse a bundle line of `{}`: {}", CascadesParams::JOIN_ORDER,
+                    e.displayText());
+            }
+            continue;
+        }
+        for (std::string_view rest = line; !rest.empty();)
+        {
+            const size_t separator = rest.find(';');
+            const std::string_view order = rest.substr(0, separator);
+            rest = separator == std::string_view::npos ? std::string_view{} : rest.substr(separator + 1);
+            if (!std::ranges::all_of(order, [](char c) { return c == ' ' || c == '\t' || c == '\r'; }))
+                orders.emplace_back(order);
+        }
+    }
+    return orders;
+}
+
 /// A graph with outer, semi or anti joins that only DPsub with the conflict detector may reorder: DPsub builds only the
 /// joins of the order, and the conflict detector checks each of them and gives its kind.
 DPJoinEntryPtr solveWithConflictDetector(
@@ -524,15 +569,8 @@ DPJoinEntryPtr tryBuildPinnedJoinOrder(QueryGraph & query_graph)
     /// Whether an order names all tables of the graph: then it was meant for the graph, and the graph without an order is
     /// worth a warning.
     bool graph_is_named = false;
-    std::string_view all_orders = parameter->second;
-    while (!all_orders.empty())
+    for (const auto & order_text : parsePinnedJoinOrders(parameter->second))
     {
-        const size_t end = all_orders.find_first_of(";\n");
-        const std::string_view order_text = all_orders.substr(0, end);
-        all_orders = end == std::string_view::npos ? std::string_view{} : all_orders.substr(end + 1);
-        if (std::ranges::all_of(order_text, [](char c) { return c == ' ' || c == '\t' || c == '\r'; }))
-            continue;
-
         /// The order can name a larger join than this graph (the query split it): take its part with these tables.
         const auto order = OrderParser(order_text).parse();
         graph_is_named |= std::ranges::includes(leafNames(*order), graph_leaves);
