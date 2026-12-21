@@ -1076,9 +1076,9 @@ void loadProducerConfig(KafkaProperties & properties, const KafkaConfigLoader::L
     loadFromConfig(properties, params, producer_path);
 }
 
-/// Whether the sections of the server configuration that a client of a table without a named collection reads
-/// set its brokers.
-bool configurationSetsBrokers(const KafkaConfigLoader::LoadConfigParams & params, ClientRole role)
+/// The brokers that the sections of the server configuration that a client of a table without a named collection
+/// reads set, if any.
+std::optional<String> configuredBrokers(const KafkaConfigLoader::LoadConfigParams & params, ClientRole role)
 {
     KafkaProperties properties;
     loadFromConfig(properties, params, KafkaConfigLoader::CONFIG_KAFKA_TAG);
@@ -1086,7 +1086,9 @@ bool configurationSetsBrokers(const KafkaConfigLoader::LoadConfigParams & params
         loadConsumerConfig(properties, params);
     else
         loadProducerConfig(properties, params);
-    return properties.has("metadata.broker.list");
+    if (const auto * brokers = properties.tryGet("metadata.broker.list"))
+        return *brokers;
+    return std::nullopt;
 }
 
 /// Sensitive properties must not be logged in cleartext: the log records can reach not only the
@@ -1691,7 +1693,10 @@ KafkaConfigLoader::getConsumerConfiguration(TKafkaStorage & storage, const Consu
     loadFromConfig(properties, params, CONFIG_KAFKA_TAG);
     loadConsumerConfig(properties, params);
     /// A table without a named collection gets the SASL secrets of the `<kafka>` section only for its brokers.
-    const bool use_server_credentials = !params.collection_name.empty() || configurationSetsBrokers(params, ClientRole::Consumer);
+    /// Compared with the client's own list, because the configuration can be reloaded between the two reads.
+    const auto configured_brokers = configuredBrokers(params, ClientRole::Consumer);
+    const bool use_server_credentials = !params.collection_name.empty()
+        || (configured_brokers && *configured_brokers == properties.getString("metadata.broker.list"));
 
     /// A table that parses the data it consumes as its definer must take the broker list from its own definition,
     /// so that the definer's grants are only ever applied to the broker the definer chose. A SQL named collection
@@ -1848,7 +1853,10 @@ KafkaConfigLoader::getProducerConfiguration(TKafkaStorage & storage, const Produ
     loadFromConfig(properties, params, CONFIG_KAFKA_TAG);
     loadProducerConfig(properties, params);
     /// A table without a named collection gets the SASL secrets of the `<kafka>` section only for its brokers.
-    const bool use_server_credentials = !params.collection_name.empty() || configurationSetsBrokers(params, ClientRole::Producer);
+    /// Compared with the client's own list, because the configuration can be reloaded between the two reads.
+    const auto configured_brokers = configuredBrokers(params, ClientRole::Producer);
+    const bool use_server_credentials = !params.collection_name.empty()
+        || (configured_brokers && *configured_brokers == properties.getString("metadata.broker.list"));
     const bool is_msk_iam = finishLoadingProperties(properties, storage, params, params.brokers);
 
     logProperties(properties, ClientRole::Producer, params.log);
