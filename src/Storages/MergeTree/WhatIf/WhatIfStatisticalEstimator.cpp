@@ -38,7 +38,8 @@ bool tryEstimateWithStatistics(
         if (!index_columns_set.contains(col))
             return false;
 
-    ConditionSelectivityEstimatorBuilder builder(context);
+    const auto merge_tree_settings = read_step->getMergeTreeData().getSettings();
+    ConditionSelectivityEstimatorBuilder builder(context, *merge_tree_settings);
     bool has_any_stats = false;
 
     auto statistics_cache = context->getStatisticsCache();

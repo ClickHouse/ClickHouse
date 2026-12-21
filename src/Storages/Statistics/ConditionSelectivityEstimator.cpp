@@ -21,6 +21,7 @@
 #include <Interpreters/Set.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/MergeTree/KeyCondition.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/RPNBuilder.h>
 #include <Storages/Statistics/StatisticsPartPruner.h>
 #include <Formats/ParseError.h>
@@ -45,6 +46,11 @@ namespace ErrorCodes
 namespace Setting
 {
     extern const SettingsUInt64 statistics_max_set_size_for_exact_selectivity_estimation;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsBool auto_statistics_assume_floats_distinct;
 }
 
 RelationProfile ConditionSelectivityEstimator::estimateRelationProfile(const StorageMetadataPtr & metadata, const ActionsDAG::Node * filter, const ActionsDAG::Node * prewhere) const
@@ -140,7 +146,18 @@ static ColumnStats makeColumnStats(UInt64 num_distinct_values, const ColumnStati
     if (!stats)
         return result;
 
-    result.ndv_provenance.origin = stats->hasCardinality() ? ColumnStatsOrigin::MeasuredStatistics : ColumnStatsOrigin::SyntheticFallback;
+    switch (stats->getCardinalitySource())
+    {
+        case ColumnStatistics::CardinalitySource::Statistics:
+            result.ndv_provenance.origin = ColumnStatsOrigin::MeasuredStatistics;
+            break;
+        case ColumnStatistics::CardinalitySource::AssumedDistinct:
+            result.ndv_provenance.origin = ColumnStatsOrigin::AssumedDistinct;
+            break;
+        case ColumnStatistics::CardinalitySource::Unknown:
+            result.ndv_provenance.origin = ColumnStatsOrigin::SyntheticFallback;
+            break;
+    }
     auto estimate = stats->getEstimate();
     result.min_value = std::move(estimate.estimated_min);
     result.max_value = std::move(estimate.estimated_max);
@@ -697,6 +714,13 @@ bool ConditionSelectivityEstimator::extractAtomFromTree(const StorageMetadataPtr
     return false;
 }
 
+ConditionSelectivityEstimatorBuilder::ConditionSelectivityEstimatorBuilder(
+    ContextPtr context_, const MergeTreeSettings & merge_tree_settings)
+    : assume_floats_distinct(merge_tree_settings[MergeTreeSetting::auto_statistics_assume_floats_distinct])
+    , estimator(std::make_shared<ConditionSelectivityEstimator>(context_))
+{
+}
+
 ConditionSelectivityEstimatorBuilder::ConditionSelectivityEstimatorBuilder(ContextPtr context_)
     : estimator(std::make_shared<ConditionSelectivityEstimator>(context_))
 {
@@ -729,6 +753,7 @@ void ConditionSelectivityEstimatorBuilder::addStatistics(const String & column_n
     {
         column_estimator.stats = column_stats->cloneEmpty();
         column_estimator.stats->merge(column_stats);
+        column_estimator.stats->setAssumeAllDistinct(assume_floats_distinct);
         ProfileEvents::increment(ProfileEvents::SelectivityEstimatorMergedStatistics);
     }
     else if (column_estimator.stats->structureEquals(*column_stats))
@@ -846,14 +871,14 @@ ConditionSelectivityEstimator::Selectivity ConditionSelectivityEstimator::estima
 
     /// Second upper bound: at most `set_size` of the column's distinct values can match, and the
     /// estimator assumes every distinct value carries the same share of rows, so at most
-    /// `set_size / cardinality` of them do. Only when the cardinality is measured - without a uniq
-    /// sketch `estimateCardinality` returns a fixed fraction of the row count, and dividing by that
-    /// guess would make the condition look arbitrarily selective and promote it into PREWHERE on no
-    /// evidence.
-    const UInt64 cardinality = it->second.estimateCardinality();
-    if (cardinality && it->second.stats->hasCardinality())
-        selectivity.true_sel
-            = std::min(selectivity.true_sel, static_cast<Float64>(set_size) / static_cast<Float64>(cardinality));
+    /// `set_size / cardinality` of them do. Not with the fixed fraction of the row count that `estimateCardinality`
+    /// returns without a source: dividing by that guess would make the condition look selective on no evidence.
+    if (it->second.stats->getCardinalitySource() != ColumnStatistics::CardinalitySource::Unknown)
+    {
+        if (const UInt64 cardinality = it->second.estimateCardinality(); cardinality != 0)
+            selectivity.true_sel
+                = std::min(selectivity.true_sel, static_cast<Float64>(set_size) / static_cast<Float64>(cardinality));
+    }
 
     return negative ? selectivity.applyNot() : selectivity;
 }
