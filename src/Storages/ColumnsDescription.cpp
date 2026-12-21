@@ -1364,7 +1364,7 @@ std::optional<NameAndTypePair> ColumnsDescription::tryGetDynamicSubcolumn(const 
         {
             if (auto subcolumn_info = it->type->tryGetSubcolumnInfo(dynamic_subcolumn_name))
             {
-                NameAndTypePair pair(String(ordinary_column_name), String(dynamic_subcolumn_name), it->type, std::move(subcolumn_info->data.type));
+                NameAndTypePair pair(String(ordinary_column_name), String(dynamic_subcolumn_name), it->type, subcolumn_info->data.type);
                 if (!subcolumn_info->yieldsToLongerColumnPrefix())
                     return pair;
                 deferred.emplace(std::move(pair));

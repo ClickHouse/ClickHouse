@@ -546,13 +546,13 @@ std::optional<ColumnWithTypeAndName> Block::findSubcolumnByName(const std::strin
         }
 
         if (auto subcolumn = column->type->tryGetSubcolumn(subcolumn_name, column->column))
-            return ColumnWithTypeAndName(subcolumn, std::move(subcolumn_info->data.type), name);
+            return ColumnWithTypeAndName(subcolumn, subcolumn_info->data.type, name);
     }
 
     if (deferred_column)
     {
         if (auto subcolumn = deferred_column->type->tryGetSubcolumn(deferred_subcolumn_name, deferred_column->column))
-            return ColumnWithTypeAndName(subcolumn, std::move(deferred_subcolumn_type), name);
+            return ColumnWithTypeAndName(subcolumn, deferred_subcolumn_type, name);
     }
 
     return std::nullopt;

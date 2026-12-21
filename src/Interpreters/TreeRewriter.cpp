@@ -1214,7 +1214,7 @@ bool TreeRewriterResult::collectUsedColumns(const ASTPtr & query, bool is_select
 
             if (matched_type)
             {
-                source_columns.emplace_back(*it, std::move(matched_type));
+                source_columns.emplace_back(*it, matched_type);
                 it = unknown_required_source_columns.erase(it);
             }
             else
