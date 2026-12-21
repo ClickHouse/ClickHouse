@@ -212,7 +212,17 @@ ATTACH TABLE q_unknown_holder;
 SELECT 'unknown / stored table loaded', count() FROM system.tables WHERE database = currentDatabase() AND name = 'q_unknown_holder';
 
 -- 5. `s3queue_total_shards_num = 2` with one processing thread is one bucket, which keeps its pointer in `processed`:
--- it gets the smaller pointer of the two ids, and none when one of them has processed nothing.
+-- it gets the smaller pointer of the two ids, and an empty pointer (nothing processed) when one of them has processed
+-- nothing.
+INSERT INTO FUNCTION s3(s3_conn, url = 'http://localhost:11111/test/06321_one/{_partition_id}.csv', format = CSV)
+PARTITION BY ['a', 'b', 'c'][number]
+SELECT number FROM numbers(1, 3)
+SETTINGS s3_truncate_on_insert = 1;
+INSERT INTO FUNCTION s3(s3_conn, url = 'http://localhost:11111/test/06321_one_sparse/{_partition_id}.csv', format = CSV)
+PARTITION BY ['a', 'b', 'c'][number]
+SELECT number FROM numbers(1, 3)
+SETTINGS s3_truncate_on_insert = 1;
+
 CREATE TABLE q_one (a UInt32)
 ENGINE = S3Queue('http://localhost:11111/test/06321_one/*.csv', NOSIGN, CSV)
 SETTINGS mode = 'ordered', processing_threads_num = 1, keeper_path = '/clickhouse/{database}/q_one';
@@ -242,8 +252,36 @@ SELECT 'one / processed', JSONExtractString(value, 'file_path') FROM system.zook
 WHERE path = '/clickhouse/' || currentDatabase() || '/q_one' AND name = 'processed';
 SELECT 'one / buckets', count() FROM system.zookeeper
 WHERE path = '/clickhouse/' || currentDatabase() || '/q_one' AND name = 'buckets';
-SELECT 'one sparse / processed is empty', value = '' FROM system.zookeeper
+SELECT 'one sparse / processed', JSONExtractString(value, 'file_path') = '' AND value != '' FROM system.zookeeper
 WHERE path = '/clickhouse/' || currentDatabase() || '/q_one_sparse' AND name = 'processed';
+SELECT 'one / read', groupArraySorted(10)(a) FROM q_one SETTINGS stream_like_engine_allow_direct_select = 1;
+SELECT 'one sparse / read', groupArraySorted(10)(a) FROM q_one_sparse SETTINGS stream_like_engine_allow_direct_select = 1;
+
+-- 6. A queue of those versions with one processing id that processed nothing keeps the empty `processed` it created.
+INSERT INTO FUNCTION s3(s3_conn, url = 'http://localhost:11111/test/06321_unsharded/{_partition_id}.csv', format = CSV)
+PARTITION BY ['a', 'b'][number]
+SELECT number FROM numbers(1, 2)
+SETTINGS s3_truncate_on_insert = 1;
+
+CREATE TABLE q_unsharded (a UInt32)
+ENGINE = S3Queue('http://localhost:11111/test/06321_unsharded/*.csv', NOSIGN, CSV)
+SETTINGS mode = 'ordered', processing_threads_num = 1, keeper_path = '/clickhouse/{database}/q_unsharded', commit_on_select = 1;
+
+DETACH TABLE q_unsharded;
+
+INSERT INTO system.zookeeper (path, name, value)
+SELECT '/clickhouse/' || currentDatabase() || '/q_unsharded', 'metadata',
+       '{"after_processing":"keep","columns":"columns format version: 1\\n1 columns:\\n`a` UInt32\\n","format_name":"CSV","mode":"ordered","s3queue_processing_threads_num":1,"s3queue_total_shards_num":1,"s3queue_tracked_file_ttl_sec":0,"s3queue_tracked_files_limit":1000}';
+INSERT INTO system.zookeeper (path, name, value)
+SELECT '/clickhouse/' || currentDatabase() || '/q_unsharded', 'processed', '';
+
+ATTACH TABLE q_unsharded;
+
+SELECT 'unsharded / processed', JSONExtractString(value, 'file_path') = '' AND value != '' FROM system.zookeeper
+WHERE path = '/clickhouse/' || currentDatabase() || '/q_unsharded' AND name = 'processed';
+SELECT 'unsharded / read', groupArraySorted(10)(a) FROM q_unsharded SETTINGS stream_like_engine_allow_direct_select = 1;
+SELECT 'unsharded / processed after read', JSONExtractString(value, 'file_path') FROM system.zookeeper
+WHERE path = '/clickhouse/' || currentDatabase() || '/q_unsharded' AND name = 'processed';
 
 DROP TABLE q_ids;
 DROP TABLE q_shards;
@@ -253,3 +291,4 @@ DROP TABLE q_definition;
 DROP TABLE q_unknown_holder;
 DROP TABLE q_one;
 DROP TABLE q_one_sparse;
+DROP TABLE q_unsharded;

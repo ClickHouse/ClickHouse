@@ -85,8 +85,8 @@ public:
 
     /// Versions before 24.6 kept an Ordered queue with more than one processing id without the `buckets` node:
     /// the pointer of each processing id in `processed/<id>`, or one pointer of the queue in `processed`. Moves them to
-    /// `buckets/<bucket>/processed`, or with one bucket to `processed`. Returns false if Keeper changed concurrently and
-    /// must be read again.
+    /// `buckets/<bucket>/processed`, or with one bucket to `processed`; an empty `processed` gets an empty pointer.
+    /// Returns false if Keeper changed concurrently and must be read again.
     static bool migrateFromProcessingIds(
         const std::shared_ptr<ZooKeeperWithFaultInjection> & zk_client,
         const std::string & zk_path,

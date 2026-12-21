@@ -1180,10 +1180,8 @@ bool ObjectStorageQueueOrderedFileMetadata::migrateFromProcessingIds(
             migrateToBuckets(zk_path, buckets_num, /* prev_value */ 0, zookeeper_name_);
             return true;
         }
-        if (!use_buckets)
-            return true;
-        /// Nothing is processed yet. The empty `processed` stays: a server of a version before 24.6 creates the
-        /// pointers of its processing ids in it.
+        /// Nothing is processed yet. With buckets the bucket nodes are created and the empty `processed` stays: a
+        /// server of a version before 24.6 creates the pointers of its processing ids in it. With one bucket see below.
     }
 
     Coordination::Requests requests;
@@ -1206,10 +1204,7 @@ bool ObjectStorageQueueOrderedFileMetadata::migrateFromProcessingIds(
         /// There are `s3queue_total_shards_num * s3queue_processing_threads_num` ids. A `processed/<id>` is created
         /// only when the id processes a file, so the count is known only from what those versions stored: the metadata
         /// they wrote (every later version writes `buckets` and drops `s3queue_total_shards_num`), else the table they
-        /// created (they refused a table with another count than the metadata; a new definition is not such a table).
-        if (strict)
-            shards_num_from_definition.reset();
-
+        /// created (they refused a table with another count than the metadata).
         Poco::JSON::Parser parser;
         const auto json = parser.parse(table_metadata_str).extract<Poco::JSON::Object::Ptr>();
         std::optional<size_t> shards_num_from_keeper;
@@ -1267,11 +1262,12 @@ bool ObjectStorageQueueOrderedFileMetadata::migrateFromProcessingIds(
                 requests.push_back(zkutil::makeSetRequest(processed_path, pointer, processed_stat.version));
             ++pointers_num;
         }
-
-        /// Without buckets only the pointer is written.
-        if (!use_buckets && pointers_num == 0)
-            return true;
     }
+
+    /// An existing empty `processed` is read as no pointer, so no file can be set processing; an empty `file_path` is
+    /// "nothing processed".
+    if (!use_buckets && pointers_num == 0)
+        requests.push_back(zkutil::makeSetRequest(processed_path, NodeMetadata{}.toString(), processed_stat.version));
 
     Coordination::Responses responses;
     const auto code = zk_client->tryMulti(requests, responses);

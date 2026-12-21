@@ -46,7 +46,6 @@
 #include <Storages/StreamingSQLSecurity.h>
 #include <Common/CurrentThread.h>
 #include <Common/DimensionalMetrics.h>
-#include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/FailPoint.h>
 #include <Common/Macros.h>
@@ -500,9 +499,10 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
             ErrorCodes::BAD_ARGUMENTS,
             "Cannot identify the source of the queue: the Azure endpoint is not an `http://` or `https://` URL");
 
-    /// Versions before 24.6 wrote `s3queue_current_shard_num` into every table of a queue processed per shard.
+    /// Versions before 24.6 wrote `s3queue_current_shard_num` into every table of a queue processed per shard; a new
+    /// definition (strict check) is not such a table.
     std::optional<size_t> shards_num_from_definition;
-    if (engine_args->settings)
+    if (!strict_metadata_check && engine_args->settings)
     {
         const auto changes = ObjectStorageQueueSettings::normalizeChanges(engine_args->settings->changes);
         if (std::ranges::any_of(changes, [](const auto & change) { return change.name == "current_shard_num"; }))
@@ -510,8 +510,12 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
             shards_num_from_definition = 1;
             for (const auto & change : changes)
             {
-                if (change.name == "total_shards_num")
-                    shards_num_from_definition = applyVisitor(FieldVisitorConvertToNumber<UInt64>(), change.value);
+                if (change.name != "total_shards_num")
+                    continue;
+                if (change.value.getType() == Field::Types::UInt64)
+                    shards_num_from_definition = change.value.safeGet<UInt64>();
+                else
+                    shards_num_from_definition.reset();
             }
         }
     }
