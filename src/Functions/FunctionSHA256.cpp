@@ -27,7 +27,7 @@
 #include <utility>
 
 /// OpenSSL's SHA-256 assembly is called directly where it uses the SHA-256 instructions: on x86-64-v3 and later when the CPU has
-/// SHA-NI (checked at runtime), and on AArch64 builds that require the Crypto Extensions. Elsewhere, `EVP_sha256`.
+/// SHA-NI (checked at runtime), and on AArch64 builds that require the Crypto Extensions. Elsewhere, `EVP_sha256` or `EVP_sha224`.
 /// `CLICKHOUSE_OPENSSL_SHA256_ASM` is set by contrib/openssl-cmake where these functions have external linkage.
 #if defined(CLICKHOUSE_OPENSSL_SHA256_ASM) && ((defined(__x86_64__) && defined(__AVX2__)) || (defined(__aarch64__) && defined(__ARM_FEATURE_SHA2)))
 #define USE_OPENSSL_SHA256_ASM 1
@@ -63,13 +63,30 @@ extern const int OPENSSL_ERROR;
 namespace
 {
 
-constexpr size_t digest_length = 32;
+/// SHA-224 is SHA-256 with other initial hash values, truncated to the first seven words (FIPS 180-4, 5.3.2 and 6.3).
+struct SHA256Variant
+{
+    static constexpr auto name = "SHA256";
+    static constexpr size_t digest_length = 32;
+    [[maybe_unused]] static constexpr uint32_t initial_state[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    static const EVP_MD * evp() { return EVP_sha256(); }
+};
+
+struct SHA224Variant
+{
+    static constexpr auto name = "SHA224";
+    static constexpr size_t digest_length = 28;
+    [[maybe_unused]] static constexpr uint32_t initial_state[8] = {0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4};
+    static const EVP_MD * evp() { return EVP_sha224(); }
+};
+
 /// `padTail` loads the 64 bytes that start the last, partial block: up to 63 bytes past the end of a row. The columns
 /// `executeImpl` reads have at least that much padding.
 constexpr size_t max_read_past_end = 63;
 
-/// One row at a time through `EVP_sha256`: where the SHA-256 instructions are not used directly, and in FIPS mode, so that
+/// One row at a time through `Variant::evp`: where the SHA-256 instructions are not used directly, and in FIPS mode, so that
 /// the FIPS provider does the hashing.
+template <typename Variant>
 class EVPSHA256
 {
 public:
@@ -77,7 +94,7 @@ public:
     {
         if (!ctx_template || !ctx)
             throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_MD_CTX_new failed: {}", getOpenSSLErrors());
-        if (EVP_DigestInit_ex(ctx_template.get(), EVP_sha256(), nullptr) != 1)
+        if (EVP_DigestInit_ex(ctx_template.get(), Variant::evp(), nullptr) != 1)
             throw Exception(ErrorCodes::OPENSSL_ERROR, "EVP_DigestInit_ex failed: {}", getOpenSSLErrors());
     }
 
@@ -100,9 +117,6 @@ private:
 #if USE_OPENSSL_SHA256_ASM
 
 constexpr size_t batch_size = 8;
-
-constexpr uint32_t initial_state[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
-
 
 /// Writes the padded last one or two blocks of a row and returns how many. The tail is built in a register and stored whole,
 /// so that the loads in the assembly are forwarded from one store.
@@ -141,6 +155,7 @@ size_t padTail(std::string_view row, UInt8x64 * blocks)
 
 #if defined(__x86_64__)
 
+template <typename Variant>
 void hashBatch(const std::string_view * rows, size_t count, unsigned char * out)
 {
     alignas(CH_CACHE_LINE_SIZE) UInt8x64 tails[batch_size][2];
@@ -148,7 +163,7 @@ void hashBatch(const std::string_view * rows, size_t count, unsigned char * out)
     for (size_t k = 0; k < 8; ++k)
     {
         for (size_t lane = 0; lane < batch_size; ++lane)
-            ctx.state[k][lane] = initial_state[k];
+            ctx.state[k][lane] = Variant::initial_state[k];
     }
 
     /// The assembly returns at the first group of lanes (two with SHA-NI, four with SSE) that has no blocks, and takes at most
@@ -220,20 +235,21 @@ void hashBatch(const std::string_view * rows, size_t count, unsigned char * out)
 
     for (size_t lane = 0; lane < count; ++lane)
     {
-        for (size_t k = 0; k < 8; ++k)
-            unalignedStoreBigEndian<UInt32>(out + row_of_lane[lane] * digest_length + 4 * k, ctx.state[k][lane]);
+        for (size_t k = 0; k < Variant::digest_length / 4; ++k)
+            unalignedStoreBigEndian<UInt32>(out + row_of_lane[lane] * Variant::digest_length + 4 * k, ctx.state[k][lane]);
     }
 }
 
 #else
 
+template <typename Variant>
 void hashOne(std::string_view row, unsigned char * out)
 {
     /// Short rows go in one call from one buffer: a call on the row right before the call on the tail is slow.
     constexpr size_t max_copied_blocks = 4;
 
     alignas(CH_CACHE_LINE_SIZE) uint32_t state[8];
-    memcpy(state, initial_state, sizeof(state));
+    memcpy(state, Variant::initial_state, sizeof(state));
     alignas(CH_CACHE_LINE_SIZE) UInt8x64 blocks[max_copied_blocks + 2];
 
     const size_t full = row.size() / 64;
@@ -250,23 +266,26 @@ void hashOne(std::string_view row, unsigned char * out)
     count += padTail(row, blocks + count);
     sha256_block_data_order(state, blocks, count);
 
-    for (size_t k = 0; k < 8; ++k)
+    for (size_t k = 0; k < Variant::digest_length / 4; ++k)
         unalignedStoreBigEndian<UInt32>(out + 4 * k, state[k]);
 }
 
+template <typename Variant>
 void hashBatch(const std::string_view * rows, size_t count, unsigned char * out)
 {
     for (size_t j = 0; j < count; ++j)
-        hashOne(rows[j], out + j * digest_length);
+        hashOne<Variant>(rows[j], out + j * Variant::digest_length);
 }
 
 #endif
 #endif
 
+template <typename Variant>
 class FunctionSHA256 : public IFunction
 {
 public:
-    static constexpr auto name = "SHA256";
+    static constexpr auto name = Variant::name;
+    static constexpr size_t digest_length = Variant::digest_length;
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionSHA256>(); }
 
     [[nodiscard]] String getName() const override { return name; }
@@ -274,7 +293,10 @@ public:
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForVariant() const override { return false; }
-    [[nodiscard]] String getSignatureString() const override { return "(String | FixedString | IPv6) -> FixedString(32)"; }
+    [[nodiscard]] String getSignatureString() const override
+    {
+        return "(String | FixedString | IPv6) -> FixedString(" + std::to_string(digest_length) + ")";
+    }
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
@@ -344,12 +366,12 @@ private:
                 const size_t count = std::min(batch_size, rows - base);
                 for (size_t j = 0; j < count; ++j)
                     batch[j] = get_row(base + j);
-                hashBatch(batch, count, out + base * digest_length);
+                hashBatch<Variant>(batch, count, out + base * digest_length);
             }
             return;
         }
 #endif
-        EVPSHA256 evp;
+        EVPSHA256<Variant> evp;
         for (size_t i = 0; i < rows; ++i)
             evp.hash(get_row(i), out + i * digest_length);
     }
@@ -379,7 +401,36 @@ SELECT HEX(SHA256('abc'));
     FunctionDocumentation::Category category_SHA256 = FunctionDocumentation::Category::Hash;
     FunctionDocumentation documentation_SHA256 = {description_SHA256, syntax_SHA256, arguments_SHA256, {}, returned_value_SHA256, example_SHA256, introduced_in_SHA256, category_SHA256};
 
-    factory.registerFunction<FunctionSHA256>(documentation_SHA256);
+    factory.registerFunction<FunctionSHA256<SHA256Variant>>(documentation_SHA256);
+
+    FunctionDocumentation::Description description_SHA224 = R"(
+Calculates the SHA224 hash of the given string.
+    )";
+    FunctionDocumentation::Syntax syntax_SHA224 = "SHA224(s)";
+    FunctionDocumentation::Arguments arguments_SHA224 = {
+        {"s", "The input value to hash.", {"String"}}
+    };
+    FunctionDocumentation::ReturnedValue returned_value_SHA224 = {
+        "Returns the SHA224 hash of the given input string as a fixed-length string.", {"FixedString(28)"}
+    };
+    FunctionDocumentation::Examples example_SHA224 = {
+    {
+        "Usage example",
+        R"(
+SELECT HEX(SHA224('abc'));
+        )",
+        R"(
+┌─HEX(SHA224('abc'))───────────────────────────────────────┐
+│ 23097D223405D8228642A477BDA255B32AADBCE4BDA0B3F7E36C9DA7 │
+└──────────────────────────────────────────────────────────┘
+        )"
+    }
+    };
+    FunctionDocumentation::IntroducedIn introduced_in_SHA224 = {1, 1};
+    FunctionDocumentation::Category category_SHA224 = FunctionDocumentation::Category::Hash;
+    FunctionDocumentation documentation_SHA224 = {description_SHA224, syntax_SHA224, arguments_SHA224, {}, returned_value_SHA224, example_SHA224, introduced_in_SHA224, category_SHA224};
+
+    factory.registerFunction<FunctionSHA256<SHA224Variant>>(documentation_SHA224);
 }
 
 }
