@@ -1549,10 +1549,12 @@ DataTypePtr typeConvertedByHint(const DataTypePtr & type, const DataTypePtr & hi
 /// element-wise.
 /// The caller checks that the name is not a declared subcolumn (see `isDeclaredSubcolumn`): that one is taken
 /// instead of a key lookup.
+/// `lookup_name_size` (may be null) receives the length of the name left at the map that does the lookup
+/// (`key_1` for `t.u.key_1`), by which the elements of a tuple that can resolve the name are ranked.
 DataTypePtr keyLookupSourceHint(
     const DataTypePtr & type, std::string_view subcolumn, const DataTypePtr & subcolumn_type,
     DataTypePtr requested, const String & path, size_t array_depth, const FindRequestedType & find_requested,
-    bool case_insensitive, const FormatSettings & format_settings)
+    bool case_insensitive, const FormatSettings & format_settings, size_t * lookup_name_size = nullptr)
 {
     /// A request for the column itself takes precedence over the part of the request for an enclosing column.
     if (DataTypePtr exact = peelArrays(find_requested(path), array_depth))
@@ -1573,7 +1575,7 @@ DataTypePtr keyLookupSourceHint(
             return nullptr;
         DataTypePtr element_hint = keyLookupSourceHint(
             array->getNestedType(), subcolumn, subcolumn_array->getNestedType(), ArrowIPC::arrayElementHint(requested_stripped),
-            path, array_depth + 1, find_requested, case_insensitive, format_settings);
+            path, array_depth + 1, find_requested, case_insensitive, format_settings, lookup_name_size);
         if (!element_hint)
             return nullptr;
         return make_intrusive<DataTypeArray>(element_hint);
@@ -1583,12 +1585,17 @@ DataTypePtr keyLookupSourceHint(
     {
         /// The name of an element can contain dots (`u.m`), and the elements of an unnamed tuple are named by
         /// their positions (`1`), as the subcolumns of a tuple are. Several elements can be a prefix of the name
-        /// (`u` with a field `m`, and `u.m`): `IDataType::getSubcolumnInfo` takes the lookup from the first element
-        /// that resolves the rest of the name (see `SubcolumnResolution::findSubcolumn`), so the elements are tried
-        /// from the first one, and the one that resolves it is the only one converted. The prefix is compared as it is spelled: a name that is not
-        /// declared is not matched case-insensitively (see `NestedColumnExtractHelper::resolveSubcolumn`).
+        /// (`u` with a field `m`, and `u.m`): `IDataType::getSubcolumnInfo` takes a dynamic subcolumn from the
+        /// most specific prefix, the one that leaves the shortest name to resolve, and of several equally
+        /// specific ones from the first (see `SubcolumnResolution::findSubcolumn`). So the elements that resolve
+        /// the rest of the name are ranked by the name left at the map that does the lookup, and only the one
+        /// that is chosen is converted. The prefix is compared as it is spelled: a name that is not declared is
+        /// not matched case-insensitively (see `NestedColumnExtractHelper::resolveSubcolumn`).
         const DataTypes element_hints = ArrowIPC::tupleElementHints(
             requested_stripped, tuple->getElementNames(), /*by_position=*/!tuple->hasExplicitNames(), case_insensitive);
+        std::optional<size_t> best_element;
+        DataTypePtr best_hint;
+        size_t best_lookup_name_size = 0;
         for (size_t i = 0; i < tuple->getElements().size(); ++i)
         {
             const String element_name = tuple->getNameByPosition(i + 1);
@@ -1596,9 +1603,11 @@ DataTypePtr keyLookupSourceHint(
                 || !subcolumn.starts_with(element_name))
                 continue;
             const std::string_view element_subcolumn = subcolumn.substr(element_name.size() + 1);
+            size_t element_lookup_name_size = element_subcolumn.size();
             DataTypePtr element_hint = keyLookupSourceHint(
                 tuple->getElement(i), element_subcolumn, subcolumn_type, element_hints[i],
-                child_path(element_name), array_depth, find_requested, case_insensitive, format_settings);
+                child_path(element_name), array_depth, find_requested, case_insensitive, format_settings,
+                &element_lookup_name_size);
             /// Whether the element resolves the rest of the name is decided with its type as converted by the
             /// hint, which is what the subcolumn is extracted from: a key lookup parses the key in the type of
             /// the keys, and `key_6162:...:6f70` is a key of the `IPv6` keys the `FixedString(16)` ones become,
@@ -1607,20 +1616,31 @@ DataTypePtr keyLookupSourceHint(
                     ->tryGetSubcolumnType(element_subcolumn))
             {
                 /// Not converted: the element is taken as decoded if it resolves the name, and skipped otherwise.
-                if (tuple->getElement(i)->tryGetSubcolumnType(element_subcolumn))
-                    return nullptr;
-                continue;
+                /// Where its lookup is done is not known then, so it is ranked by the whole rest of the name, as
+                /// the least specific prefix it can have.
+                if (!tuple->getElement(i)->tryGetSubcolumnType(element_subcolumn))
+                    continue;
+                element_hint = nullptr;
+                element_lookup_name_size = element_subcolumn.size();
             }
-            /// A named tuple hint with only this element: `reinterpretRawBytes` leaves the other elements as
-            /// decoded. An unnamed tuple is matched by position, so the other elements get their decoded types,
-            /// which keep them as they are.
-            if (tuple->hasExplicitNames())
-                return make_intrusive<DataTypeTuple>(DataTypes{element_hint}, Strings{element_name});
-            DataTypes elements = tuple->getElements();
-            elements[i] = std::move(element_hint);
-            return make_intrusive<DataTypeTuple>(std::move(elements));
+            if (best_element && element_lookup_name_size >= best_lookup_name_size)
+                continue;
+            best_element = i;
+            best_hint = std::move(element_hint);
+            best_lookup_name_size = element_lookup_name_size;
         }
-        return nullptr;
+        if (!best_element || !best_hint)
+            return nullptr;
+        if (lookup_name_size)
+            *lookup_name_size = best_lookup_name_size;
+        /// A named tuple hint with only this element: `reinterpretRawBytes` leaves the other elements as
+        /// decoded. An unnamed tuple is matched by position, so the other elements get their decoded types,
+        /// which keep them as they are.
+        if (tuple->hasExplicitNames())
+            return make_intrusive<DataTypeTuple>(DataTypes{best_hint}, Strings{tuple->getNameByPosition(*best_element + 1)});
+        DataTypes elements = tuple->getElements();
+        elements[*best_element] = std::move(best_hint);
+        return make_intrusive<DataTypeTuple>(std::move(elements));
     }
 
     if (const auto * map = typeid_cast<const DataTypeMap *>(stripped.get()))
@@ -1634,6 +1654,8 @@ DataTypePtr keyLookupSourceHint(
                 requested_map ? requested_map->getKeyType() : nullptr);
             if (!key_hint)
                 key_hint = map->getKeyType();
+            if (lookup_name_size)
+                *lookup_name_size = subcolumn.size();
             /// The whole rest of the name is the serialized key, so the looked-up value has the requested type.
             return make_intrusive<DataTypeMap>(mapKeyHint(key_hint), subcolumn_type);
         }
@@ -1646,7 +1668,7 @@ DataTypePtr keyLookupSourceHint(
                 requested_elements = make_intrusive<DataTypeArray>(keys ? requested_map->getKeyType() : requested_map->getValueType());
             DataTypePtr elements_hint = keyLookupSourceHint(
                 make_intrusive<DataTypeArray>(element_type), rest, subcolumn_type, requested_elements, child_path(component),
-                array_depth, find_requested, case_insensitive, format_settings);
+                array_depth, find_requested, case_insensitive, format_settings, lookup_name_size);
             if (!elements_hint)
                 return nullptr;
             const DataTypePtr element_hint = assert_cast<const DataTypeArray &>(*elements_hint).getNestedType();
