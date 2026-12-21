@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QueryPipeline/SizeLimits.h>
 #include <Storages/MergeTree/ConditionTemplate.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/SelectQueryInfo.h>
@@ -90,7 +91,9 @@ public:
         /// be consulted here. Projection candidate analysis is the only place a warm query consults
         /// the cache before the plan is final, so it has to pass the gate of the read it analyses;
         /// every other caller runs before `tryOptimizeTopK` and keeps the conservative default.
-        bool allow_top_k_prewhere_query_condition_cache = false) const;
+        bool allow_top_k_prewhere_query_condition_cache = false,
+        /// The caller needs only which parts may match; the returned ranges are then a coarse superset.
+        bool stop_at_first_match = false) const;
 
     static MarkRanges markRangesFromPKRange(
         const MergeTreeData::DataPartPtr & part,
@@ -103,7 +106,8 @@ public:
         MarkRanges * exact_ranges,
         const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
         const Settings & settings,
-        LoggerPtr log);
+        LoggerPtr log,
+        bool stop_at_first_match = false);
 
     /// Maps each primary-key column position to the slot of the matching column in a part's partition
     /// minmax index (nullopt when the primary-key column is not a partition-minmax column).
@@ -122,7 +126,8 @@ public:
         MarkRanges * exact_ranges,
         const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
         const Settings & settings,
-        LoggerPtr log);
+        LoggerPtr log,
+        bool stop_at_first_match = false);
 
     static MarkRanges markRangesFromPKRange(
         const RangesInDataPart & part_with_ranges,
@@ -133,11 +138,13 @@ public:
         MarkRanges * exact_ranges,
         const std::vector<std::optional<size_t>> * pk_to_minmax_slot,
         const Settings & settings,
-        LoggerPtr log);
+        LoggerPtr log,
+        bool stop_at_first_match = false);
 
     static std::pair<MarkRanges, RangesInDataPartReadHints> filterMarksUsingIndex(
         MergeTreeIndexPtr index_helper,
         MergeTreeIndexConditionPtr condition,
+        const IndexReadTask * index_read_task,
         const KeyCondition * key_condition_rpn_template,
         const MergeTreeDataPartInfoForReaderPtr & part_info,
         const MarkRanges & ranges,
@@ -148,6 +155,7 @@ public:
         VectorSimilarityIndexCache * vector_similarity_index_cache,
         bool use_skip_indexes_for_disjunctions,
         PartialDisjunctionResult & partial_disjunction_result,
+        const QueryStatusPtr & query_status,
         LoggerPtr log);
 
     static MergeTreeIndexBulkGranulesMinMaxPtr getMinMaxIndexGranules(
@@ -241,12 +249,15 @@ public:
     /// If possible, filter using expression on virtual columns.
     /// Example: SELECT count() FROM table WHERE _part = 'part_name'
     /// If expression found, return a set with allowed part names (std::nullopt otherwise).
+    /// `keep_set_elements_within_limits`: a set from a subquery in the predicate keeps its elements, see
+    /// `VirtualColumnUtils::buildSetsForDAG`.
     static std::optional<std::unordered_set<String>> filterPartsByVirtualColumns(
         const StorageMetadataPtr & metadata_snapshot,
         const MergeTreeData & data,
         const RangesInDataParts & parts,
         const ActionsDAG::Node * predicate,
-        ContextPtr context);
+        ContextPtr context,
+        const std::optional<SizeLimits> & keep_set_elements_within_limits = {});
 
     /// Loading statistics costs a few reads per data part, so they pay off only for a read of at least
     /// `min_marks_per_part` marks for each part whose statistics are not in memory yet.
@@ -256,13 +267,15 @@ public:
     /// Whether fewer than `limit` marks of the parts are left to read after the primary key analysis.
     /// Stops the analysis as soon as `limit` marks are found, and bounds the analysis of each part,
     /// so the answer is false when it cannot be established cheaply. Always false if `limit` is zero.
+    /// If `probe_cache` is not nullptr, a part probed with the same key condition and ranges is not probed again.
     static bool hasFewerMarksToReadThan(
         const RangesInDataParts & parts,
         const StorageMetadataPtr & metadata_snapshot,
         const ConditionTemplate<KeyCondition>::Ptr & key_condition,
         size_t limit,
         const Settings & settings,
-        LoggerPtr log);
+        LoggerPtr log,
+        PrimaryKeyProbeCache * probe_cache = nullptr);
 
     /// Apply snapshot, virtual-column, min-max and partition filters before range analysis.
     static RangesInDataParts filterParts(
@@ -294,7 +307,8 @@ public:
     /// Parts whose statistics are in memory are always pruned. Loading statistics costs a few reads per part,
     /// so the other parts are not pruned if `key_condition` leaves fewer than `min_marks_per_part_to_load_statistics`
     /// marks to read in them per part (see `getMinMarksToLoadStatistics` and `hasFewerMarksToReadThan`).
-    /// If `deferred_parts` is not nullptr, the parts left unpruned for that reason are written to it.
+    /// If `deferred_parts` is not nullptr, the parts left unpruned for that reason are written to it,
+    /// and the columns whose statistics pruning them would load to `deferred_statistics_columns`.
     static RangesInDataParts filterPartsByStatistics(
         const RangesInDataParts & parts,
         const StorageMetadataPtr & metadata_snapshot,
@@ -305,7 +319,9 @@ public:
         const ContextPtr & context,
         LoggerPtr log,
         ReadFromMergeTree::IndexStats & index_stats,
-        RangesInDataParts * deferred_parts = nullptr);
+        RangesInDataParts * deferred_parts = nullptr,
+        NameSet * deferred_statistics_columns = nullptr,
+        PrimaryKeyProbeCache * probe_cache = nullptr);
 
     struct IndexAnalysisContext
     {
@@ -314,6 +330,7 @@ public:
         const SelectQueryInfo & query_info;
         const ContextPtr & context;
         const ReadFromMergeTree::Indexes & indexes;
+        const IndexReadTasks & index_read_tasks;
         const std::optional<TopKFilterInfo> & top_k_filter_info;
         const MergeTreeReaderSettings & reader_settings;
         LoggerPtr log;
@@ -325,6 +342,7 @@ public:
         /// an estimation-only analysis is discarded and done again by the read, it must not be counted twice
         bool report_index_usage = true;
         bool use_primary_key = true;
+        bool stop_at_first_match = false;
         ReadFromMergeTree::AnalysisResult & result;
     };
 
@@ -376,8 +394,11 @@ public:
         bool find_exact_ranges = false;
         /// `FINAL` exact mode.
         bool keep_ranges_after_primary_key = false;
+        bool stop_at_first_match = false;
 
         const UsefulSkipIndexes & skip_indexes;
+        /// The read tasks of the indexes whose virtual columns the query reads, by index name.
+        const IndexReadTasks & index_read_tasks;
         const ConditionTemplate<KeyCondition> * key_condition_rpn_template = nullptr;
         /// The result of `useSkipIndexesForDisjunctions`.
         bool use_skip_indexes_for_disjunctions = false;
@@ -386,6 +407,7 @@ public:
         MarkCache * mark_cache = nullptr;
         UncompressedCache * uncompressed_cache = nullptr;
         VectorSimilarityIndexCache * vector_similarity_index_cache = nullptr;
+        QueryStatusPtr query_status;
     };
 
     /// References into the caller's per-part state.
@@ -451,7 +473,6 @@ public:
     /// Also, update key condition with selected sampling range.
     static MergeTreeDataSelectSamplingData getSampling(
         const SelectQueryInfo & select_query_info,
-        NamesAndTypesList available_real_columns,
         const RangesInDataParts & parts,
         ConditionTemplate<KeyCondition>::Ptr & key_condition,
         const MergeTreeData & data,

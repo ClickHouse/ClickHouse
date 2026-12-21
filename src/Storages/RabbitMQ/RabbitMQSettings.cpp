@@ -23,12 +23,18 @@ namespace ErrorCodes
     DECLARE(String, rabbitmq_exchange_type, "default", "The exchange type.", 0) \
     DECLARE(String, rabbitmq_routing_key_list, "5672", "A string of routing keys, separated by dots.", 0) \
     DECLARE(String, rabbitmq_schema, "", "Schema identifier (used by schema-based formats) for RabbitMQ engine", 0) \
-    DECLARE(UInt64, rabbitmq_num_consumers, 1, "The number of consumer channels per table.", 0) \
+    DECLARE(NonZeroUInt64, rabbitmq_num_consumers, 1, "The number of consumer channels per table.", 0) \
     DECLARE(UInt64, rabbitmq_num_queues, 1, "The number of queues per consumer.", 0) \
     DECLARE(String, rabbitmq_queue_base, "", "Base for queue names to be able to reopen non-empty queues in case of failure.", 0) \
     DECLARE(Bool, rabbitmq_persistent, false, "For insert query messages will be made 'persistent', durable.", 0) \
     DECLARE(Bool, rabbitmq_secure, false, "Use SSL connection", 0) \
     DECLARE(SecretString, rabbitmq_address, "", "Address for connection", 0) \
+    DECLARE(String, rabbitmq_ca_file, "", "Path to a file with the trusted CA certificates used to verify the RabbitMQ server certificate. Requires a TLS connection. Accepted only from a named collection defined in the server configuration file whose destination is not overridden by the query", 0) \
+    DECLARE(String, rabbitmq_client_cert_file, "", "Path to the client certificate presented to the RabbitMQ server. Requires a TLS connection and rabbitmq_client_key_file. Accepted only from a named collection defined in the server configuration file whose destination is not overridden by the query", 0) \
+    DECLARE(String, rabbitmq_client_key_file, "", "Path to the private key of rabbitmq_client_cert_file. Accepted only from a named collection defined in the server configuration file whose destination is not overridden by the query", 0) \
+    DECLARE(SecretString, rabbitmq_ca_pem, "", "The trusted CA certificates in the PEM format, used to verify the RabbitMQ server certificate. Requires a TLS connection. Cannot be combined with rabbitmq_ca_file", 0) \
+    DECLARE(SecretString, rabbitmq_client_cert_pem, "", "The client certificate in the PEM format, optionally followed by its chain, presented to the RabbitMQ server. Requires a TLS connection and a client key. Cannot be combined with rabbitmq_client_cert_file", 0) \
+    DECLARE(SecretString, rabbitmq_client_key_pem, "", "The private key of the client certificate in the PEM format. Cannot be combined with rabbitmq_client_key_file", 0) \
     DECLARE(UInt64, rabbitmq_skip_broken_messages, 0, "Skip at least this number of broken messages from RabbitMQ per block", 0) \
     DECLARE(UInt64, rabbitmq_max_block_size, 0, "Number of row collected before flushing data from RabbitMQ.", 0) \
     DECLARE(UInt64, rabbitmq_flush_interval_ms, 0, "Timeout for flushing data from RabbitMQ.", 0) \

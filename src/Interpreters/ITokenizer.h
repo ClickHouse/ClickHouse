@@ -14,6 +14,7 @@
 #include <Interpreters/BloomFilter.h>
 #include <base/FnTraits.h>
 #include <base/types.h>
+#include <base/unaligned.h>
 #include <fmt/format.h>
 
 #if USE_JIEBA
@@ -56,6 +57,12 @@ public:
 
     /// Mutable state across calls: callers must clone per thread rather than share.
     [[nodiscard]] virtual bool isStateful() const { return false; }
+
+    /// Whether the tokenizer can be used with BM25 scoring in the text index.
+    [[nodiscard]] virtual bool supportsScoring() const { return true; }
+
+    /// Tokens are made of whole UTF-8 code points, so a needle that is not valid UTF-8 does not tokenize like the data containing it.
+    [[nodiscard]] virtual bool requiresValidUTF8() const { return false; }
 
     virtual ~ITokenizer() = default;
     [[nodiscard]] virtual std::unique_ptr<ITokenizer> clone() const = 0;
@@ -194,6 +201,8 @@ struct NgramsTokenizer final : public ITokenizerHelper<NgramsTokenizer>
     [[nodiscard]] size_t getN() const { return n; }
 
     [[nodiscard]] bool supportsStringLike() const override { return true; }
+    [[nodiscard]] bool supportsScoring() const override { return false; }
+    [[nodiscard]] bool requiresValidUTF8() const override { return true; }
     void substringToBloomFilter(const char * data, size_t length, BloomFilter & bloom_filter, bool is_prefix, bool is_suffix) const override;
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
 
@@ -229,19 +238,22 @@ private:
 namespace detail
 {
 
-/// Bit `i` of the result is set iff byte `i` of the `block_length` bytes at `block` is in `separators`.
+/// Bit `i * ByteSetLookup::MATCH_STRIDE` of the result is set iff byte `i` of the `block_length` bytes at `block` is in `separators`,
+/// and the other bits are zero.
 /// The whole block is read even past the end of the data, which is fine because
 /// the data passed to `forEachToken` must be padded from the right with at least 15 bytes.
-inline ALWAYS_INLINE UInt32 separatorBits(const ByteSetLookup & separators, const char * block, size_t block_length)
+inline ALWAYS_INLINE UInt64 separatorBits(const ByteSetLookup & separators, const char * block, size_t block_length)
 {
 #if !defined(MEMORY_SANITIZER) /// MSan cannot see that the bits of the uninitialized padding bytes are discarded
-    UInt32 bits = separators.matchBlock(block);
+    UInt64 bits = separators.matchBlock(block);
 #else
-    UInt32 bits = 0;
+    UInt64 bits = 0;
     for (size_t i = 0; i < block_length; ++i)
-        bits |= static_cast<UInt32>(separators.contains(block[i])) << i;
+        bits |= static_cast<UInt64>(separators.contains(block[i])) << (i * ByteSetLookup::MATCH_STRIDE);
 #endif
-    return bits & ((1u << block_length) - 1);
+    if (block_length < ByteSetLookup::BLOCK_SIZE)
+        bits &= (UInt64{1} << (block_length * ByteSetLookup::MATCH_STRIDE)) - 1;
+    return bits;
 }
 
 /// Calls `callback` for every token split by bytes in `separators`.
@@ -250,23 +262,33 @@ void forEachTokenSplitByBytes(const ByteSetLookup & separators, const char * __r
 {
     const char * end = data + length;
     const char * token_start = data;
+    const char * block = data;
 
-    for (const char * block = data; block < end; block += ByteSetLookup::BLOCK_SIZE)
+    /// Calls `callback` for the tokens ending at the separators of `block`. Returns true if `callback` asked to stop.
+    auto split_block = [&](UInt64 separator_bits) ALWAYS_INLINE
     {
-        const size_t block_length = std::min<size_t>(end - block, ByteSetLookup::BLOCK_SIZE);
-        UInt32 separator_bits = separatorBits(separators, block, block_length);
-
         while (separator_bits != 0)
         {
-            const char * separator = block + std::countr_zero(separator_bits);
+            const char * separator = block + std::countr_zero(separator_bits) / ByteSetLookup::MATCH_STRIDE;
             separator_bits &= separator_bits - 1;
 
             if (separator > token_start && callback(token_start, separator - token_start))
-                return;
+                return true;
 
             token_start = separator + 1;
         }
+        return false;
+    };
+
+    /// Whole blocks first, so that only the last one pays for clearing the bits past the end of the data.
+    for (; end - block >= static_cast<ptrdiff_t>(ByteSetLookup::BLOCK_SIZE); block += ByteSetLookup::BLOCK_SIZE)
+    {
+        if (split_block(separatorBits(separators, block, ByteSetLookup::BLOCK_SIZE)))
+            return;
     }
+
+    if (block < end && split_block(separatorBits(separators, block, end - block)))
+        return;
 
     if (token_start < end)
         callback(token_start, end - token_start);
@@ -363,19 +385,19 @@ private:
         while (block < end)
         {
             const size_t block_length = std::min<size_t>(end - block, ByteSetLookup::BLOCK_SIZE);
-            UInt32 candidates = detail::separatorBits(separator_first_bytes, block, block_length);
+            UInt64 candidates = detail::separatorBits(separator_first_bytes, block, block_length);
             const char * block_end = block + block_length;
             const char * resume = block;
 
             while (candidates != 0)
             {
-                const char * candidate = block + std::countr_zero(candidates);
+                const char * candidate = block + std::countr_zero(candidates) / ByteSetLookup::MATCH_STRIDE;
                 candidates &= candidates - 1;
 
                 if (candidate < resume)
                     continue;
 
-                size_t separator_length = matchSeparator(data, length, candidate - data);
+                const size_t separator_length = short_separators.empty() ? matchSeparator(data, length, candidate - data) : matchShortSeparator(candidate, end);
                 if (separator_length == 0)
                     continue;
 
@@ -393,11 +415,32 @@ private:
             callback(token_start, end - token_start);
     }
 
+    /// Reads 8 bytes at `pos`, which the padding of the data allows.
+    ALWAYS_INLINE size_t matchShortSeparator(const char * pos, const char * end) const
+    {
+        const UInt64 word = unalignedLoadLittleEndian<UInt64>(pos);
+        for (const auto & separator : short_separators)
+        {
+            if (separator.length <= static_cast<size_t>(end - pos) && (word & separator.mask) == separator.bytes)
+                return separator.length;
+        }
+        return 0;
+    }
+
     std::vector<String> separators;
     /// The first bytes of all separators. Only positions holding one of them can start a separator.
     ByteSetLookup separator_first_bytes;
     /// If every separator is a single byte, `separator_first_bytes` is exactly the set of separators.
     bool all_separators_single_byte = false;
+
+    struct ShortSeparator
+    {
+        UInt64 bytes;
+        UInt64 mask;
+        size_t length;
+    };
+    /// Filled only when every separator is at most 8 bytes and not all of them are single bytes.
+    std::vector<ShortSeparator> short_separators;
 };
 
 /// Parser extracting tokens separated by a regular expression, or - in `match_tokens` mode - tokens
@@ -473,6 +516,7 @@ struct ArrayTokenizer final : public ITokenizerHelper<ArrayTokenizer>
     bool nextInStringLike(const char * data, size_t length, size_t & pos, String & token) const override;
 
     [[nodiscard]] bool supportsStringLike() const override { return false; }
+    [[nodiscard]] bool supportsScoring() const override { return false; }
     void substringToBloomFilter(const char * data, size_t length, BloomFilter & bloom_filter, bool is_prefix, bool is_suffix) const override;
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
 };
@@ -521,6 +565,7 @@ struct KeyValuePairsTokenizer final : public ITokenizerHelper<KeyValuePairsToken
     bool nextInStringLike(const char * data, size_t length, size_t & pos, String & token) const override;
 
     [[nodiscard]] bool supportsStringLike() const override { return false; }
+    [[nodiscard]] bool supportsScoring() const override { return false; }
     void substringToBloomFilter(const char * data, size_t length, BloomFilter & bloom_filter, bool is_prefix, bool is_suffix) const override;
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
 };
@@ -541,6 +586,8 @@ struct SparseGramsTokenizer final : public ITokenizerHelper<SparseGramsTokenizer
 
     bool nextInStringLike(const char * data, size_t length, size_t & pos, String & token) const override;
     bool supportsStringLike() const override { return true; }
+    bool supportsScoring() const override { return false; }
+    bool requiresValidUTF8() const override { return true; }
     bool isStateful() const override { return true; }
     void substringToBloomFilter(const char * data, size_t length, BloomFilter & bloom_filter, bool is_prefix, bool is_suffix) const override;
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
@@ -641,6 +688,7 @@ struct AsciiCJKTokenizer final : public ITokenizerHelper<AsciiCJKTokenizer>
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
 
     [[nodiscard]] bool supportsStringLike() const override { return true; }
+    [[nodiscard]] bool requiresValidUTF8() const override { return true; }
 };
 
 #if USE_JIEBA
@@ -826,6 +874,12 @@ void forEachToken(const ITokenizer & tokenizer, const char * __restrict data, si
 void forEachTokenToBloomFilter(const ITokenizer & tokenizer, const char * data, size_t length, BloomFilter & bloom_filter);
 
 /// Tokenizes `rows`-many rows of `input`, starting at offset `from`. Returns a ColumnArray(String) with one array per row, containing the tokens.
-ColumnPtr tokenizeToArray(const ITokenizer & tokenizer, const IColumn & input, size_t from, size_t rows);
+/// For an Array `input`, `element_token_offsets` receives where the tokens of each non-NULL element end.
+ColumnPtr tokenizeToArray(
+    const ITokenizer & tokenizer,
+    const IColumn & input,
+    size_t from,
+    size_t rows,
+    PaddedPODArray<UInt64> * element_token_offsets = nullptr);
 
 }

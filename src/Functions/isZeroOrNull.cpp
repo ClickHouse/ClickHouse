@@ -60,7 +60,7 @@ public:
         ColumnPtr res;
         if (const ColumnNullable * input_column_nullable = checkAndGetColumn<ColumnNullable>(input_column.get()))
         {
-            const NullMap & null_map = input_column_nullable->getNullMapData();
+            std::optional<NullMapView> null_map = input_column_nullable->tryGetNullMapData();
             const IColumn * nested_column = &input_column_nullable->getNestedColumn();
 
             if (!castTypeToEither<
@@ -70,7 +70,10 @@ public:
                 nested_column, [&](const auto & column)
                 {
                     auto col = ColumnUInt8::create(input_rows_count);
-                    processNullable(column.getData(), null_map, col->getData(), input_rows_count);
+                    if (null_map)
+                        processNullable(column.getData(), *null_map, col->getData(), input_rows_count);
+                    else
+                        processNotNullable(column.getData(), col->getData(), input_rows_count);
                     res = std::move(col);
                     return true;
                 }))
@@ -114,7 +117,7 @@ private:
     }
 
     template <typename InputData>
-    void processNullable(const InputData & input_data, const NullMap & input_null_map,
+    void processNullable(const InputData & input_data, NullMapView input_null_map,
         ColumnUInt8::Container & result_data, size_t input_rows_count) const
     {
         for (size_t i = 0; i < input_rows_count; ++i)
@@ -131,9 +134,9 @@ Checks if the argument is either zero (`0`) or `NULL`.
     )";
     FunctionDocumentation::Syntax syntax = "isZeroOrNull(x)";
     FunctionDocumentation::Arguments arguments = {
-        {"x", "A numeric value.", {"UInt"}}
+        {"x", "A numeric value, possibly `Nullable`, or `NULL`.", {"(U)Int8/16/32/64", "Float32/Float64"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value = {"Returns `1` if `x` is `NULL` or equal to zero, otherwise `0`.", {"UInt8/16/32/64", "Float32/Float64"}};
+    FunctionDocumentation::ReturnedValue returned_value = {"Returns `1` if `x` is `NULL` or equal to zero, otherwise `0`.", {"UInt8"}};
     FunctionDocumentation::Examples examples = {
     {
         "Usage example",
