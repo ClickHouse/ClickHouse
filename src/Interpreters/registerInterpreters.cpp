@@ -13,6 +13,7 @@ void registerInterpreterShowTablesQuery(InterpreterFactory & factory);
 void registerInterpreterShowColumnsQuery(InterpreterFactory & factory);
 void registerInterpreterShowIndexesQuery(InterpreterFactory & factory);
 void registerInterpreterShowSettingQuery(InterpreterFactory & factory);
+void registerInterpreterRunPlanQuery(InterpreterFactory & factory);
 void registerInterpreterShowEnginesQuery(InterpreterFactory & factory);
 void registerInterpreterIcebergWarehouseQueries(InterpreterFactory & factory);
 void registerInterpreterShowFunctionsQuery(InterpreterFactory & factory);
@@ -82,6 +83,7 @@ void registerInterpreters()
     registerInterpreterShowColumnsQuery(factory);
     registerInterpreterShowIndexesQuery(factory);
     registerInterpreterShowSettingQuery(factory);
+    registerInterpreterRunPlanQuery(factory);
     registerInterpreterShowEnginesQuery(factory);
     registerInterpreterIcebergWarehouseQueries(factory);
     registerInterpreterShowFunctionsQuery(factory);

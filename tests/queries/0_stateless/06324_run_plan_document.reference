@@ -1,0 +1,89 @@
+-- a plan for one node
+r4	40005.987	3998
+r3	40001.989	3998
+r2	39997.991	3998
+-- the same in SQL
+r4	40005.987	3998
+r3	40001.989	3998
+r2	39997.991	3998
+-- documents that are not correct
+-- shuffle join, aggregation in two phases
+r4	40005987	3998
+r3	40001989	3998
+r2	39997991	3998
+Output: c_region, sum(o_total), count()
+
+Expression (Project names)
+└──Limit (preliminary LIMIT)
+   └──Sorting
+      └──Expression (Before ORDER BY)
+         └──Expression (Projection)
+            └──Expression (Change column names to column identifiers)
+               └──Expression (Project names)
+                  └──Expression (Projection)
+                     └──MergingAggregated
+                        └──GatherExchange
+                           └──Aggregating
+                              └──Expression (Before GROUP BY)
+                                 └──Expression (Change column names to column identifiers)
+                                    └──Expression
+                                       └──Expression (Project names)
+                                          └──Expression (Projection)
+                                             └──JoinLogical (Shuffle HashJoin )
+                                                ├──Expression (Change column names to column identifiers)
+                                                │  └──ShuffleExchange
+                                                │     └──Expression (Project names)
+                                                │        └──Expression (Projection)
+                                                │           └──Filter (WHERE)
+                                                │              └──Expression (Change column names to column identifiers)
+                                                │                 └──ReadFromMergeTree (ParallelRead default.t_plan_orders)
+                                                └──Expression (Change column names to column identifiers)
+                                                   └──ShuffleExchange
+                                                      └──Expression (Project names)
+                                                         └──Expression (Projection)
+                                                            └──Expression (Change column names to column identifiers)
+                                                               └──ReadFromMergeTree (ParallelRead default.t_plan_customers)
+-- broadcast join, partial aggregation, shuffle of the states, a projection after the gather
+r4	40005.987	3998
+r3	40001.989	3998
+r2	39997.991	3998
+Output: c_region, sum(o_total) / 1000, count()
+
+Expression (Project names)
+└──Limit (preliminary LIMIT)
+   └──Sorting
+      └──Expression (Before ORDER BY)
+         └──Expression (Projection)
+            └──Expression (Change column names to column identifiers)
+               └──Expression (Project names)
+                  └──Expression (Projection)
+                     └──Expression (Change column names to column identifiers)
+                        └──GatherExchange
+                           └──Expression (Project names)
+                              └──Expression (Projection)
+                                 └──MergingAggregated
+                                    └──ShuffleExchange
+                                       └──Aggregating
+                                          └──Expression (Before GROUP BY)
+                                             └──Expression (Change column names to column identifiers)
+                                                └──Expression
+                                                   └──Expression (Project names)
+                                                      └──Expression (Projection)
+                                                         └──JoinLogical (Broadcast HashJoin )
+                                                            ├──Expression (Change column names to column identifiers)
+                                                            │  └──Expression (Project names)
+                                                            │     └──Expression (Projection)
+                                                            │        └──Filter (WHERE)
+                                                            │           └──Expression (Change column names to column identifiers)
+                                                            │              └──ReadFromMergeTree (ParallelRead default.t_plan_orders)
+                                                            └──Expression (Change column names to column identifiers)
+                                                               └──BroadcastExchange
+                                                                  └──Expression (Project names)
+                                                                     └──Expression (Projection)
+                                                                        └──Expression (Change column names to column identifiers)
+                                                                           └──ReadFromMergeTree (default.t_plan_customers)
+-- the same in SQL on one node
+r4	40005987	3998
+r3	40001989	3998
+r2	39997991	3998
+-- distributed plans that are not correct

@@ -1,0 +1,157 @@
+#include <Interpreters/InterpreterRunPlanQuery.h>
+
+#include <Common/Exception.h>
+#include <Core/Field.h>
+#include <Core/Settings.h>
+#include <Interpreters/Context.h>
+#include <Interpreters/InterpreterFactory.h>
+#include <Interpreters/PlanDocument.h>
+#include <Interpreters/PlanDocumentImporter.h>
+#include <Parsers/ASTRunPlanQuery.h>
+#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
+#include <QueryPipeline/QueryPipelineBuilder.h>
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int SUPPORT_IS_DISABLED;
+}
+
+namespace Setting
+{
+    extern const SettingsBool allow_experimental_query_plan_document;
+    extern const SettingsBool use_concurrency_control;
+}
+
+namespace
+{
+
+/// The passes that move, join, add or remove operators. A plan document gives the operators and their order, so
+/// these passes are off for it. The passes that only choose how one operator works stay as the session has them:
+/// the move of conditions to `PREWHERE`, the use of indexes, reading in the order of the table.
+constexpr std::pair<std::string_view, bool> settings_that_keep_plan_as_written[] = {
+    {"query_plan_remove_redundant_sorting", false},
+    {"query_plan_remove_redundant_distinct", false},
+    {"query_plan_lift_up_array_join", false},
+    {"query_plan_lift_up_union", false},
+    {"query_plan_push_down_limit", false},
+    {"query_plan_push_limit_by_into_sort", false},
+    {"query_plan_split_filter", false},
+    {"query_plan_merge_filters", false},
+    {"query_plan_filter_push_down", false},
+    {"query_plan_propagate_predicate_across_join", false},
+    {"query_plan_fuse_filter_into_array_join", false},
+    {"query_plan_push_down_volume_reducing_functions", false},
+    {"query_plan_execute_functions_after_sorting", false},
+    {"query_plan_reuse_storage_ordering_for_window_functions", false},
+    {"query_plan_convert_outer_join_to_inner_join", false},
+    {"query_plan_convert_join_to_in", false},
+    {"query_plan_convert_any_join_to_semi_or_anti_join", false},
+    {"query_plan_short_circuit_constant_false_join", false},
+    {"query_plan_remove_unused_joins", false},
+    {"query_plan_merge_filter_into_join_condition", false},
+    {"query_plan_merge_expression_into_join", false},
+    {"query_plan_replace_always_true_filter", false},
+    {"use_join_disjunctions_push_down", false},
+    {"enable_join_runtime_filters", false},
+    {"query_plan_aggregation_bucket_top_k", false},
+    {"query_plan_aggregation_having_prefilter", false},
+    {"enable_group_by_top_k_optimization", false},
+    {"query_plan_top_k_through_join", false},
+    {"query_plan_top_k_through_array_join", false},
+    {"query_plan_try_use_vector_search", false},
+    {"query_plan_use_shuffle_for_order_by_rand", false},
+    {"query_plan_optimize_lazy_materialization", false},
+    {"query_plan_optimize_lazy_final", false},
+    {"optimize_min_max_from_files", false},
+    {"optimize_use_projections", false},
+    {"optimize_trivial_count_query", false},
+};
+
+void keepPlanAsWritten(const ContextMutablePtr & context, bool is_distributed)
+{
+    for (const auto & [name, value] : settings_that_keep_plan_as_written)
+        context->setSetting(name, Field(value));
+
+    /// The order of the joins and the side of each input are the ones of the document.
+    context->setSetting("query_plan_optimize_join_order_limit", Field(UInt64(0)));
+    context->setSetting("query_plan_join_swap_table", Field("false"));
+
+    /// A document without exchanges is a plan for one node. A document with exchanges runs as a distributed plan
+    /// or not at all: a silent run on one node would not be the plan of the document.
+    context->setSetting("make_distributed_plan", Field(is_distributed));
+    if (is_distributed)
+    {
+        context->setSetting("enable_cascades_optimizer", Field(true));
+        context->setSetting("distributed_plan_fallback_to_local_execution", Field(false));
+        /// This pass moves and removes exchanges after the optimizer has put them where the document has them.
+        context->setSetting("distributed_plan_optimize_exchanges", Field(false));
+    }
+}
+
+}
+
+InterpreterRunPlanQuery::InterpreterRunPlanQuery(const ASTPtr & query_ptr_, ContextMutablePtr context_)
+    : WithMutableContext(context_)
+    , query_ptr(query_ptr_)
+{
+}
+
+PlanDocumentQueryPlan InterpreterRunPlanQuery::buildPlan(const ASTRunPlanQuery & query, const ContextMutablePtr & query_context)
+{
+    if (!query_context->getSettingsRef()[Setting::allow_experimental_query_plan_document])
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "The `RUN PLAN` query is experimental. Set `allow_experimental_query_plan_document` to use it");
+
+    const auto document = PlanDocument::parse(query.getPlanDocument());
+    const bool is_distributed = document.hasExchange();
+    keepPlanAsWritten(query_context, is_distributed);
+
+    auto imported = importPlanDocument(document, query_context);
+
+    PlanDocumentQueryPlan result{.plan = std::move(imported.plan), .optimization_settings = QueryPlanOptimizationSettings(query_context)};
+    if (is_distributed)
+    {
+        /// The optimizer finds the nodes of the document by the steps of this plan, so on this server no pass
+        /// may replace a step before the optimizer runs. The workers apply these passes to their parts of the plan.
+        auto & optimization_settings = result.optimization_settings;
+        optimization_settings.plan_shape = std::move(imported.shape);
+        optimization_settings.optimize_plan = false;
+        optimization_settings.merge_expressions = false;
+        optimization_settings.remove_unused_columns = false;
+        optimization_settings.optimize_prewhere = false;
+        optimization_settings.optimize_prewhere_after_pushdown = false;
+        optimization_settings.try_use_top_k_optimization = false;
+        optimization_settings.direct_read_from_text_index = false;
+    }
+    return result;
+}
+
+BlockIO InterpreterRunPlanQuery::execute()
+{
+    const auto context = getContext();
+    document_plan.emplace(buildPlan(query_ptr->as<ASTRunPlanQuery &>(), context));
+
+    auto & plan = document_plan->plan;
+    plan.setConcurrencyControl(context->getSettingsRef()[Setting::use_concurrency_control]);
+    auto pipeline_builder = plan.buildQueryPipeline(document_plan->optimization_settings, BuildQueryPipelineSettings(context));
+
+    BlockIO result;
+    result.pipeline = QueryPipelineBuilder::getPipeline(std::move(*pipeline_builder));
+    result.pipeline.setQuota(context->getQuota());
+    return result;
+}
+
+void registerInterpreterRunPlanQuery(InterpreterFactory & factory);
+void registerInterpreterRunPlanQuery(InterpreterFactory & factory)
+{
+    auto create_fn = [] (const InterpreterFactory::Arguments & args)
+    {
+        return std::make_unique<InterpreterRunPlanQuery>(args.query, args.context);
+    };
+    factory.registerInterpreter("InterpreterRunPlanQuery", create_fn);
+}
+
+}

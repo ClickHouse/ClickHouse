@@ -12413,6 +12413,19 @@ SET dialect = 'clickhouse_json';
 ```
 )", EXPERIMENTAL, \
         {"26.8", false, false, "New setting to enable the `clickhouse_json` value of the `dialect` setting, which interprets queries as JSON ASTs (the output of `parseQueryToJSON`) instead of SQL text."}) \
+    DECLARE(Bool, allow_experimental_query_plan_document, false, R"(
+Allows the `RUN PLAN` query. Its argument is a plan document: a JSON text that describes a query plan as a list of operators with their inputs.
+
+The server checks the plan and runs it as it is written. It does not apply the optimizations that change the order or the place of the operators.
+
+Example:
+```sql
+SET allow_experimental_query_plan_document = 1;
+
+RUN PLAN '{"version": 1, "result": "r", "nodes": [{"id": "r", "op": "read", "table": "system.one", "columns": ["dummy"]}]}';
+```
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New setting to allow the `RUN PLAN` query, which runs a query plan that the client gives as a JSON document."}) \
     DECLARE(String, polyglot_dialect, "", R"(
 Source SQL dialect for the polyglot transpiler (e.g. 'sqlite', 'mysql', 'postgresql', 'snowflake', 'duckdb').
 )", EXPERIMENTAL, \

@@ -9,6 +9,7 @@
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <DataTypes/DataTypeString.h>
 #include <Interpreters/InDepthNodeVisitor.h>
+#include <Interpreters/InterpreterRunPlanQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -22,6 +23,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTRunPlanQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTSubquery.h>
@@ -1226,8 +1228,9 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
         }
         case ASTExplainQuery::QueryPlan:
         {
-            if (!dynamic_cast<const ASTSelectWithUnionQuery *>(ast.getExplainedQuery().get()))
-                throw Exception(ErrorCodes::INCORRECT_QUERY, "Only SELECT is supported for EXPLAIN query");
+            const auto * run_plan_query = ast.getExplainedQuery()->as<ASTRunPlanQuery>();
+            if (!run_plan_query && !dynamic_cast<const ASTSelectWithUnionQuery *>(ast.getExplainedQuery().get()))
+                throw Exception(ErrorCodes::INCORRECT_QUERY, "Only SELECT and RUN PLAN are supported for EXPLAIN query");
 
             bool pretty_version = query_context->getSettingsRef()[Setting::explain_query_plan_default] == ExplainQueryPlanDefault::PRETTY;
 
@@ -1288,6 +1291,20 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
             ContextPtr context;
 
+            /// The plan of a plan document has its own settings of the passes: they keep the plan as the document has it.
+            std::optional<QueryPlanOptimizationSettings> plan_document_optimization_settings;
+
+            if (run_plan_query)
+            {
+                auto plan_document_context = Context::createCopy(query_context);
+                auto document_plan = InterpreterRunPlanQuery::buildPlan(*run_plan_query, plan_document_context);
+                plan = std::move(document_plan.plan);
+                plan_document_optimization_settings.emplace(std::move(document_plan.optimization_settings));
+                if (settings.optimize)
+                    plan.applyDistributedPlanFallbackToLocal(*plan_document_optimization_settings);
+                context = plan_document_context;
+            }
+            else
             {
                 InterpreterSelectQueryAnalyzer interpreter(ast.getExplainedQuery(), query_context, options);
                 /// Decide the distributed-to-local fallback the same way execution does, so the
@@ -1301,7 +1318,9 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
             if (settings.optimize)
             {
-                auto optimization_settings = QueryPlanOptimizationSettings(context);
+                auto optimization_settings = plan_document_optimization_settings
+                    ? std::move(*plan_document_optimization_settings)
+                    : QueryPlanOptimizationSettings(context);
                 optimization_settings.keep_logical_steps = settings.keep_logical_steps;
                 optimization_settings.is_explain = true;
                 optimization_settings.use_skip_indexes_on_data_read_at_execution = getContext()->getSettingsRef()[Setting::use_skip_indexes_on_data_read];

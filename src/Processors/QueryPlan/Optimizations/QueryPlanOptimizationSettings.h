@@ -32,6 +32,7 @@ struct DistributedPlanLocalObject;
 class QueryFoldedConstantsCache;
 
 struct TableOccurrences;
+struct PlanShape;
 
 /// The read of the single-node plan that a read of the plan with parallel replicas stands for, or nullptr.
 using FindSingleNodeRead = std::function<const ReadFromMergeTree *(const ReadFromMergeTree &)>;
@@ -368,6 +369,11 @@ struct QueryPlanOptimizationSettings
     };
     UInt64 cascades_choices_level = 0;
     std::shared_ptr<CascadesChoicesReport> cascades_choices_report;
+
+    /// Set for the plan of a plan document that has exchanges: the tree of the document's operators with the
+    /// exchanges between them. Cascades then builds the plan that has this tree instead of the cheapest plan,
+    /// and throws when the search did not find such a plan.
+    std::shared_ptr<const PlanShape> plan_shape;
 
     /// Assigns a unique id to each join cluster during reordering so EXPLAIN ANALYZE scopes actual cost
     /// per cluster like the optimizer scopes the estimated cost

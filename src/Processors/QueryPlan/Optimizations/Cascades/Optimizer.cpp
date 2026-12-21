@@ -11,6 +11,8 @@
 #include <Processors/QueryPlan/Optimizations/Cascades/Statistics.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/ImplementationStrategy.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/PlanChoices.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/PlanShape.h>
+#include <Processors/QueryPlan/Optimizations/Cascades/PlanShapeMatcher.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/StatisticsBundle.h>
 #include <Common/ProfileEvents.h>
 #include <Processors/QueryPlan/CommonSubplanReferenceStep.h>
@@ -341,6 +343,57 @@ void CascadesOptimizer::scheduleCosting(GroupExpressionPtr expression)
         pushTask(std::make_unique<OptimizeInputsTask>(expression, 0));
 }
 
+void CascadesOptimizer::runTasks()
+{
+    for (; !tasks.empty() && executed_tasks_count < executed_tasks_limit; ++executed_tasks_count)
+    {
+        auto task = std::move(tasks.top());
+        tasks.pop();
+        task->execute(*this);
+    }
+}
+
+void CascadesOptimizer::throwIfTasksLeft(const String & what) const
+{
+    if (!tasks.empty())
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "Cascades optimizer did not finish within the task budget of {} tasks "
+            "({}, {} groups in memo, {} tasks left, next: {}). "
+            "The distributed Cascades optimizer is experimental; set enable_cascades_optimizer = 0 "
+            "or simplify the query.",
+            executed_tasks_limit, what, memo.getGroupCount(), tasks.size(), tasks.top()->describe());
+}
+
+void CascadesOptimizer::enforceOverSource(
+    GroupId group_id, const ExpressionProperties & required_properties, const ExpressionProperties & source_properties)
+{
+    pushTask(std::make_unique<OptimizeGroupTask>(group_id, source_properties));
+    runTasks();
+
+    /// Copy the list because the enforcer rules add physical expressions to the group.
+    const auto physical_expressions = memo.getGroup(group_id)->physical_expressions;
+    for (const auto & expression : physical_expressions)
+    {
+        if (required_properties.isSatisfiedBy(expression->properties))
+            continue;
+
+        for (const auto & enforcer : enforcer_rules)
+        {
+            if (!enforcer->checkPattern(expression, required_properties, memo))
+                continue;
+            for (const auto & new_expression : enforcer->apply(expression, required_properties, memo))
+            {
+                LOG_TEST(log, "Enforcer '{}' on group #{} expression '{}' -> '{}', made again for {}",
+                    enforcer->getName(), group_id, expression->getDescription(), new_expression->getDescription(), required_properties.dump());
+                scheduleCosting(new_expression);
+            }
+        }
+    }
+    runTasks();
+
+    throwIfTasksLeft(fmt::format("group #{}, required properties {}", group_id, required_properties.dump()));
+}
+
 void CascadesOptimizer::optimize()
 {
     if (optimize_was_called)
@@ -362,30 +415,15 @@ void CascadesOptimizer::optimize()
 
     pushTask(std::make_unique<OptimizeGroupTask>(root_group_id, root_required_properties));
 
-    /// Limit the time in terms of optimization tasks instead of wall clock time. This is done for stability of generated plans regardless of system load.
-    /// Microsoft SQL Server's optimizer team describes this in Andy Pavlo's seminar: https://www.youtube.com/watch?v=pQe1LQJiXN0
-    const size_t executed_tasks_limit = getCascadesTaskLimitParam(query_context, CascadesDefaults::DEFAULT_TASK_LIMIT);
-    size_t executed_tasks_count = 0;
-    for (; !tasks.empty() && executed_tasks_count < executed_tasks_limit; ++executed_tasks_count)
-    {
-        auto task = std::move(tasks.top());
-        tasks.pop();
-        task->execute(*this);
-    }
+    executed_tasks_limit = getCascadesTaskLimitParam(query_context, CascadesDefaults::DEFAULT_TASK_LIMIT);
+    runTasks();
 
     LOG_TEST(log, "Executed {} tasks, Memo after:\n{}", executed_tasks_count, memo.dump());
 
     /// Fail closed if the search did not finish within the task budget: building a plan from a
     /// partial memo can yield a non-minimal plan or a confusing failure deep inside buildBestPlan.
     /// Surface a clear error instead and point at the knob to raise the limit.
-    if (!tasks.empty())
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "Cascades optimizer did not finish within the task budget of {} tasks "
-            "(root group #{}, required properties {}, {} groups in memo, {} tasks left, next: {}). "
-            "The distributed Cascades optimizer is experimental; set enable_cascades_optimizer = 0 "
-            "or simplify the query.",
-            executed_tasks_limit, root_group_id, root_required_properties.dump(),
-            memo.getGroupCount(), tasks.size(), tasks.top()->describe());
+    throwIfTasksLeft(fmt::format("root group #{}, required properties {}", root_group_id, root_required_properties.dump()));
 
     auto best_plan = buildBestPlan(root_group_id, root_required_properties);
     if (imported_statistics)
@@ -472,10 +510,19 @@ QueryPlanPtr CascadesOptimizer::buildBestPlan(GroupId subtree_root_group_id, Exp
     const UInt64 report_level = optimization_settings.cascades_choices_report ? optimization_settings.cascades_choices_level : 0;
     const bool has_pins_parameter = query_parameters.contains(CascadesParams::CHOOSE);
     const DecisionKey root_key{subtree_root_group_id, required_properties};
+    std::optional<PlanPins> pins;
+    /// The plan of a plan document: the choices come from the document, not from the costs. This can add exchanges to
+    /// the memo, so it runs before the keys get their labels.
+    if (optimization_settings.plan_shape)
+    {
+        if (has_pins_parameter)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "A plan document cannot be used with the pins of the optimizer's choices");
+        pins = pinPlanShape(*this, *optimization_settings.plan_shape, root_key);
+        LOG_DEBUG(log, "Cascades plan of a plan document has {} choices", pins->alternative_of_key.size());
+    }
     std::optional<DecisionLabels> labels;
     Fingerprints * fingerprints = nullptr;
     String plan_fingerprint;
-    std::optional<PlanPins> pins;
     if (report_level > 0 || has_pins_parameter)
     {
         labels.emplace(memo, root_key);

@@ -515,6 +515,7 @@ namespace DB
     MR_MACROS(ROLLUP, "ROLLUP") \
     MR_MACROS(ROW, "ROW") \
     MR_MACROS(ROWS, "ROWS") \
+    MR_MACROS(RUN_PLAN, "RUN PLAN") \
     MR_MACROS(S, "S") \
     MR_MACROS(S3, "S3") \
     MR_MACROS(SALT, "SALT") \

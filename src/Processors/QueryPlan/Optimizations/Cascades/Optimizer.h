@@ -49,6 +49,11 @@ public:
     /// whole `OptimizeInputsTask` chain), otherwise schedule input optimization.
     void scheduleCosting(GroupExpressionPtr expression);
 
+    /// Makes the exchanges and sorts that give `required_properties` to the group from its implementations with
+    /// `source_properties`, after it makes those implementations. The search applies the enforcer rules for a key
+    /// once, to the implementations that the group has at that time, so the memo can lack an exchange that is correct.
+    void enforceOverSource(GroupId group_id, const ExpressionProperties & required_properties, const ExpressionProperties & source_properties);
+
     LoggerPtr log = getLogger("CascadesOptimizer");
 
     [[nodiscard]] const VectorWithMemoryTracking<OptimizationRulePtr> & getTransformationRules() const { return transformation_rules; }
@@ -61,6 +66,10 @@ public:
 private:
     void addRule(OptimizationRulePtr rule);
     void addEnforcerRule(OptimizationRulePtr rule);
+
+    /// Runs the tasks until none is left or the task budget of the query is used.
+    void runTasks();
+    void throwIfTasksLeft(const String & what) const;
 
     QueryPlanPtr buildBestPlan(GroupId subtree_root_group_id, ExpressionProperties required_properties);
 
@@ -77,6 +86,11 @@ private:
     OptimizerStatisticsPtr statistics;
     Memo memo{log};
     StackWithMemoryTracking<OptimizationTaskPtr> tasks;
+    /// Limit the work in terms of optimization tasks instead of wall clock time, so that the plans do not depend on the
+    /// system load. Microsoft SQL Server's optimizer team describes this in Andy Pavlo's seminar:
+    /// https://www.youtube.com/watch?v=pQe1LQJiXN0
+    size_t executed_tasks_limit = 0;
+    size_t executed_tasks_count = 0;
     CostEstimator cost_estimator;
     StatisticsDerivation statistics_derivation;
     /// The statistics of `_internal_cascades_statistics`, and the identities of the groups, which name the groups for the

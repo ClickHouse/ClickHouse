@@ -13,6 +13,7 @@
 #include <Parsers/ParserOptimizeQuery.h>
 #include <Parsers/ParserQueryWithOutput.h>
 #include <Parsers/ParserRenameQuery.h>
+#include <Parsers/ParserRunPlanQuery.h>
 #include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/ParserShowProcesslistQuery.h>
@@ -103,6 +104,7 @@ bool ParserQueryWithOutput::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     ParserExplainQuery explain_p(end, allow_settings_after_format_in_insert);
     ParserBackupQuery backup_p;
     ParserSnapshotQuery snapshot_p;
+    ParserRunPlanQuery run_plan_p;
 
     ASTPtr query;
 
@@ -131,7 +133,8 @@ bool ParserQueryWithOutput::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
         || optimize_p.parse(pos, query, expected)
         || parseShowAccessQuery(pos, query, expected)
         || backup_p.parse(pos, query, expected)
-        || snapshot_p.parse(pos, query, expected);
+        || snapshot_p.parse(pos, query, expected)
+        || run_plan_p.parse(pos, query, expected);
 
     if (!parsed)
         return false;
