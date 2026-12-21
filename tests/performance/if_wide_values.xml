@@ -1,7 +1,9 @@
-<test>
+<test iceberg="0">
     <!-- The function `if` over values of 128 bits and wider with a condition that cannot be predicted,
          and what is built on it: `sum(if(cond, x, 0))`, which is calculated as `sumIf` over `x` converted
-         to the type of `if`. For a decimal this conversion changes only the precision of the type. -->
+         to the type of `if`. For a decimal this conversion changes only the precision of the type.
+         Not on Iceberg tables: they store 128-bit and 256-bit integers as `Decimal(38, 0)`,
+         and have no decimals of more than 38 digits, so the values of the test do not fit. -->
     <settings>
         <max_memory_usage>15G</max_memory_usage>
     </settings>
