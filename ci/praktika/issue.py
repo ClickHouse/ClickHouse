@@ -293,8 +293,20 @@ class Issue:
         """SQL `LIKE` with `%` only. An empty pattern matches any name."""
         if not pattern:
             return True
-        regex = ".*".join(re.escape(part) for part in pattern.split("%"))
-        return re.fullmatch(regex, name, re.DOTALL) is not None
+        # Not a regex: a `.*` for each `%` backtracks without a bound
+        first, *rest = pattern.split("%")
+        if not rest:
+            return name == first
+        *middle, last = rest
+        if not name.startswith(first):
+            return False
+        pos = len(first)
+        for part in middle:
+            pos = name.find(part, pos)
+            if pos < 0:
+                return False
+            pos += len(part)
+        return len(name) - pos >= len(last) and name.endswith(last)
 
     def _check_infrastructure_match(
         self, result: Result, top_level_result_name: str
