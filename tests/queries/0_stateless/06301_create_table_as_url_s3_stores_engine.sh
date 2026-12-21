@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-replicated-database
-# Tag no-fasttest: needs MinIO; S3 and HDFS are not in the fast test build
+# Tag no-fasttest: needs MinIO; S3, HDFS and SFTP are not in the fast test build
 # Tag no-replicated-database: a named collection exists only on the server that created it, so other replicas cannot create the tables
 
-# A new `CREATE TABLE ... AS f(...)` without a column list, where `f` is `url`, `s3`, `gcs`, `cosn`, `oss` or `hdfs`,
-# is stored as a table of the engine of the function (`URL`, `S3`, `GCS`, `COSN`, `OSS`, `HDFS`), with the same
-# arguments without `structure`.
+# A new `CREATE TABLE ... AS f(...)` without a column list, where `f` is `url`, `s3`, `gcs`, `cosn`, `oss`, `hdfs` or
+# `sftp`, is stored as a table of the engine of the function (`URL`, `S3`, `GCS`, `COSN`, `OSS`, `HDFS`, `SFTP`), with
+# the same arguments without `structure`.
 # A query with a column list, a call with `SETTINGS`, a relative URL (also one from a named collection), a `url`
 # with a `Range` header (also one from a named collection) and a `url` of another backend keep the function.
 
@@ -33,7 +33,7 @@ function cleanup()
         DROP TABLE IF EXISTS t_url, t_url_inferred, t_url_headers, t_url_password, t_url_collection, t_url_list, t_url_file, t_url_relative;
         DROP TABLE IF EXISTS t_url_range, t_url_collection_range;
         DROP TABLE IF EXISTS t_s3, t_s3_inferred, t_s3_keys, t_s3_partition, t_s3_kv, t_s3_collection, t_s3_list, t_s3_settings;
-        DROP TABLE IF EXISTS t_s3_relative, t_s3_collection_relative, t_gcs, t_cosn, t_oss, t_hdfs" \
+        DROP TABLE IF EXISTS t_s3_relative, t_s3_collection_relative, t_gcs, t_cosn, t_oss, t_hdfs, t_sftp, t_sftp_password" \
         && $CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS ${collection}; DROP NAMED COLLECTION IF EXISTS ${collection}_relative"
     rm -rf "${CLICKHOUSE_USER_FILES_UNIQUE}"
 }
@@ -64,6 +64,9 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE t_oss AS oss('${s3_url}', 'CSV', 'x UInt32, s String');
 
     CREATE TABLE t_hdfs AS hdfs('hdfs://localhost:12222/a.tsv', 'TSV', 'x UInt32');
+
+    CREATE TABLE t_sftp AS sftp('sftp://user@127.0.0.1:1/a.csv', 'CSV', 'x UInt32');
+    CREATE TABLE t_sftp_password AS sftp('sftp://user@127.0.0.1:1/a.csv', 'CSV', 'x UInt32', 'none', password = 'secret_password');
 "
 
 # These keep the table function.

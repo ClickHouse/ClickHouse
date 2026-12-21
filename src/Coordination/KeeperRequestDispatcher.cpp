@@ -467,19 +467,23 @@ void KeeperRequestDispatcher::onResponse(KeeperResponseForSession response) noex
 
 void KeeperRequestDispatcher::registerSession(int64_t session_id, ZooKeeperResponseCallback callback)
 {
+    std::shared_ptr<const ZooKeeperResponseCallback> response_callback;
+    if (callback)
+        response_callback = std::make_shared<const ZooKeeperResponseCallback>(std::move(callback));
+
     std::lock_guard sessions_lock(sessions_mutex);
 
     auto [it, inserted] = sessions.try_emplace(session_id);
     if (!inserted)
         throw Exception(DB::ErrorCodes::LOGICAL_ERROR, "Session with id {} already registered in dispatcher", session_id);
 
-    it->second.response_callback = std::move(callback);
+    it->second.response_callback = std::move(response_callback);
     CurrentMetrics::add(CurrentMetrics::KeeperAliveConnections);
 }
 
 void KeeperRequestDispatcher::finishSession(int64_t session_id)
 {
-    ZooKeeperResponseCallback callback;
+    std::shared_ptr<const ZooKeeperResponseCallback> callback;
     {
         std::lock_guard sessions_lock(sessions_mutex);
 
@@ -505,7 +509,7 @@ void KeeperRequestDispatcher::finishSession(int64_t session_id)
         bool deferred_deallocation = false;
         try
         {
-            deferred_deallocation = callback(close_response, nullptr);
+            deferred_deallocation = (*callback)(close_response, nullptr);
         }
         catch (...)
         {
@@ -1221,7 +1225,7 @@ void KeeperRequestDispatcher::responseThread()
 
             const UInt64 dequeue_time_us = ZooKeeperOpentelemetrySpans::now();
 
-            ZooKeeperResponseCallback callback;
+            std::shared_ptr<const ZooKeeperResponseCallback> callback;
             {
                 std::shared_lock sessions_lock(sessions_mutex);
 
@@ -1236,7 +1240,7 @@ void KeeperRequestDispatcher::responseThread()
             {
                 try
                 {
-                    deferred_deallocation = callback(response_for_session.response, response_for_session.request);
+                    deferred_deallocation = (*callback)(response_for_session.response, response_for_session.request);
                     response_was_sent = true;
                 }
                 catch (...)
