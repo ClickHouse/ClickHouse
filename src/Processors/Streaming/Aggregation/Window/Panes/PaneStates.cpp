@@ -1,4 +1,4 @@
-#include <Processors/Streaming/Aggregation/Windows/Panes/PaneStates.h>
+#include <Processors/Streaming/Aggregation/Window/Panes/PaneStates.h>
 
 namespace DB
 {
@@ -52,7 +52,7 @@ size_t PaneStates::getNumKeys() const
 {
     size_t num_keys = 0;
     for (const auto & [pane, table] : panes)
-        num_keys += table->size();
+        num_keys += table->getNumKeys();
 
     return num_keys;
 }
