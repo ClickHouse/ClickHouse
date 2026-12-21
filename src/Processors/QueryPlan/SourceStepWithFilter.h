@@ -80,9 +80,10 @@ public:
     /// True only if the source honors `FormatTopKFilterInfo::filter_rows = false` (no per-row filter).
     [[nodiscard]] virtual bool supportsTopKStatisticsOnlyFilter() const { return false; }
 
-    /// The whole output is consumed only by `min` / `max` (see `FormatFilterInfo::min_max_from_statistics`).
-    [[nodiscard]] virtual bool supportsMinMaxFromStatistics() const { return false; }
-    virtual void setMinMaxFromStatistics() {}
+    /// The whole output is consumed only by `min` / `max`, and by grouping and filtering by `columns_constant_in_file`, which
+    /// are not arguments of `min` / `max` unless they are constant (see `FormatFilterInfo::min_max_from_statistics`).
+    [[nodiscard]] virtual bool supportsMinMaxFromStatistics(const NameSet & /*columns_constant_in_file*/) const { return false; }
+    virtual void setMinMaxFromStatistics(const NameSet & /*columns_constant_in_file*/) {}
 
     /// Whether a filter on `column` lets the source skip data by statistics without dropping rows that pass it.
     [[nodiscard]] virtual bool canSkipDataByFilterOn(const ColumnWithTypeAndName & /*column*/) const { return false; }

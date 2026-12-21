@@ -51,6 +51,7 @@ private:
 
 #if USE_AVRO
 
+#include <Storages/MinMaxCountStatistics.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h>
 #include <base/defines.h>
 
@@ -59,6 +60,11 @@ namespace DB
 {
 
 class ISimpleTransform;
+struct IcebergNameMapping;
+namespace Iceberg
+{
+class IcebergSchemaProcessor;
+}
 
 struct FormatParserSharedResources;
 using FormatParserSharedResourcesPtr = std::shared_ptr<FormatParserSharedResources>;
@@ -119,9 +125,21 @@ struct IcebergDataObjectInfo : public ObjectInfo, std::enable_shared_from_this<I
     void addDeletionVector(const Iceberg::ProcessedManifestFileEntryPtr & deletion_vector, const String & resolved_storage_path);
 
     void addEqualityDeleteObject(const Iceberg::ProcessedManifestFileEntryPtr & equality_delete_object, const String & resolved_storage_path);
+    void setManifestEntryForStatistics(
+        Iceberg::ProcessedManifestFileEntryPtr manifest_entry_,
+        std::shared_ptr<Iceberg::IcebergSchemaProcessor> schema_processor_,
+        std::shared_ptr<const IcebergNameMapping> name_mapping_);
+
+    std::optional<MinMaxCountStatistics> getMinMaxCountStatisticsFromManifest(const MinMaxCountColumns & columns) const;
+
     Iceberg::IcebergObjectSerializableInfo info;
 
     VectorWithMemoryTracking<UInt64> split_offsets;
+
+private:
+    Iceberg::ProcessedManifestFileEntryPtr manifest_entry;
+    std::shared_ptr<Iceberg::IcebergSchemaProcessor> schema_processor;
+    std::shared_ptr<const IcebergNameMapping> name_mapping;
 };
 
 using IcebergDataObjectInfoPtr = std::shared_ptr<IcebergDataObjectInfo>;

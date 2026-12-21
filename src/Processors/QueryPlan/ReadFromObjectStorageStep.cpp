@@ -58,6 +58,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool parallelize_output_from_storages;
+    extern const SettingsBool optimize_trivial_min_max_query;
     extern const SettingsBool s3_validate_etag_on_read;
     extern const SettingsBool azure_validate_etag_on_read;
     extern const SettingsBool use_query_condition_cache;
@@ -135,6 +136,11 @@ void ReadFromObjectStorageStep::applyFilters(ActionDAGNodes added_filter_nodes)
     // at this stage enables the KeyCondition class to apply more efficient optimizations than for unordered sets.
     /// Idempotent — sets already built above are skipped via !future_set->get() check.
     VirtualColumnUtils::buildSetsForDAGExcludingGlobalIn(*filter_actions_dag, getContext());
+}
+
+bool ReadFromObjectStorageStep::supportsMinMaxFromStatistics(const NameSet &) const
+{
+    return configuration->isIcebergConfiguration() && !need_only_count && context->getSettingsRef()[Setting::optimize_trivial_min_max_query];
 }
 
 bool ReadFromObjectStorageStep::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
@@ -347,6 +353,7 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
         /// `StorageObjectStorageSource::createReader` asks for them per file in that case.
         result->need_row_numbers = lazy_row_index_registry != nullptr
             || VirtualColumnUtils::hasRowDependentVirtualColumns(info.requested_virtual_columns);
+        result->min_max_from_data_lake_metadata = min_max_columns_constant_in_file;
         return result;
     };
     auto format_filter_info = make_format_filter_info();

@@ -1,0 +1,72 @@
+only partition columns
+0	300
+1	300
+2	300
+3	300
+4	300
+0
+1
+2
+300
+400
+3	0	100	1
+3	1	100	1
+3	2	100	1
+4	0	100	1
+4	1	100	1
+4	2	100	1
+the files are read with the setting disabled
+0	300
+1	300
+2	300
+3	300
+4	300
+other columns
+280
+66
+a file with deletes
+0	300
+1	300
+2	300
+3	300
+4	298
+min and max from the bounds
+0	0	1495
+1	1	1496
+2	2	1497
+3	3	1498
+4	14	1499
+1	1498
+0	1497
+1	1498
+0	1497
+1	1492
+2	1487
+996
+1496
+1496
+0	\N	\N	2020-01-01	2020-01-05
+1	-5	10	2019-12-31	2022-01-01
+0	b
+1	e
+0	\N	2020-01-05
+1	100	2023-01-01
+q06186_group_by	0
+q06186_distinct	0
+q06186_where	0
+q06186_prewhere	0
+q06186_virtual	0
+q06186_disabled	1
+q06186_other_column	1
+q06186_row_number	1
+q06186_deletes	1
+q06186_minmax_group_by_with_deletes	1
+q06186_minmax_where	0
+q06186_minmax_key_expression	0
+q06186_minmax_prewhere	0
+q06186_minmax_filter_on_other_column	1
+q06186_minmax_disabled	1
+q06186_minmax_bounds_not_trusted	1
+q06186_minmax_nullable	0
+q06186_minmax_string	1
+q06186_minmax_schema_evolution	1
