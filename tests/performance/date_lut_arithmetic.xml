@@ -8,4 +8,7 @@
     <query>SELECT count() FROM numbers(50000000) WHERE NOT ignore(toDate32('1900-01-01') + (number * 2654435761) % 146097 AS d, toMonday(d))</query>
     <query>SELECT count() FROM numbers(50000000) WHERE NOT ignore(toDate32('1900-01-01') + (number * 2654435761) % 146097 AS d, toLastDayOfWeek(d))</query>
     <query>SELECT count() FROM numbers(50000000) WHERE NOT ignore(toDate32('1900-01-01') + (number * 2654435761) % 146097 AS d, toRelativeWeekNum(d))</query>
+
+    <query>SELECT count() FROM numbers(50000000) WHERE NOT ignore(toDateTime('2017-01-01 00:00:00') + number % 100000000 AS t, toString(t, 'UTC'))</query>
+    <query>SELECT count() FROM numbers(10000000) WHERE NOT ignore(fromUnixTimestamp64Milli(1483228800123 + toInt64(number) * 1001) AS t, toString(t))</query>
 </test>
