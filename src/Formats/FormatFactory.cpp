@@ -34,7 +34,6 @@
 #include <boost/algorithm/string/case_conv.hpp>
 #include <algorithm>
 #include <set>
-#include <unordered_set>
 
 namespace DB
 {
@@ -84,14 +83,14 @@ namespace
 /// own conversion makes of a `NULL` array.
 bool formatSupportsNullableArray(const String & name)
 {
-    static const std::unordered_set<std::string_view> supported_formats{
+    static constexpr std::string_view supported_formats[]{
         "native", "rowbinary", "rowbinarywithnames", "rowbinarywithnamesandtypes", "rowbinarywithdefaults",
         "values", "vertical", "null", "ndjson",
     };
     static constexpr std::string_view supported_families[]{"tabseparated", "tsv", "csv", "json", "pretty"};
 
     const String lower_case_name = boost::to_lower_copy(name);
-    if (supported_formats.contains(lower_case_name))
+    if (std::ranges::find(supported_formats, lower_case_name) != std::end(supported_formats))
         return true;
     return std::ranges::any_of(supported_families, [&](std::string_view family) { return lower_case_name.starts_with(family); });
 }

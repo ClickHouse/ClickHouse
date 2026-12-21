@@ -31,7 +31,6 @@
 #include <cstdlib>
 #include <memory>
 #include <algorithm>
-#include <unordered_set>
 
 #if USE_EMBEDDED_COMPILER
 #    include <llvm/IR/IRBuilder.h>
@@ -918,13 +917,13 @@ namespace
 /// implementation for nulls. The function framework for `Nullable(Array)` is to replace this list.
 bool functionSupportsNullableArray(std::string_view function_name)
 {
-    static const std::unordered_set<std::string_view> supported_functions{
+    static constexpr std::string_view supported_functions[]{
         "CAST", "_CAST", "toNullable",
         "isNull", "isNotNull", "isNullable", "assumeNotNull", "ifNull",
         "toTypeName", "toColumnTypeName", "dumpColumnStructure",
         "materialize", "identity", "ignore",
     };
-    return supported_functions.contains(function_name);
+    return std::ranges::find(supported_functions, function_name) != std::end(supported_functions);
 }
 
 /// The types are checked first: the list is only consulted when a type holds the experimental type.

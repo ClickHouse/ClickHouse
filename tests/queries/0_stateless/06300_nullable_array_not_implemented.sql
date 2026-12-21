@@ -56,16 +56,16 @@ SELECT accurateCastOrNull([1], 'Nullable(Array(UInt8))'); -- { serverError NOT_I
 SELECT accurateCastOrDefault([1], 'Nullable(Array(UInt8))'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
 SELECT '-- Formats other than Native, RowBinary and the text formats';
+-- Formats that every build has; the ones from external libraries, such as Parquet, go through the same check.
 -- The client creates the output format of a query.
-SELECT a FROM t_nullable_array FORMAT Parquet; -- { clientError NOT_IMPLEMENTED }
-SELECT a FROM t_nullable_array FORMAT Arrow; -- { clientError NOT_IMPLEMENTED }
-SELECT a FROM t_nullable_array FORMAT ORC; -- { clientError NOT_IMPLEMENTED }
-SELECT a FROM t_nullable_array FORMAT Avro; -- { clientError NOT_IMPLEMENTED }
-SELECT a FROM t_nullable_array FORMAT MsgPack; -- { clientError NOT_IMPLEMENTED }
+SELECT a FROM t_nullable_array FORMAT Markdown; -- { clientError NOT_IMPLEMENTED }
+SELECT a FROM t_nullable_array FORMAT XML; -- { clientError NOT_IMPLEMENTED }
+SELECT a FROM t_nullable_array FORMAT TSKV; -- { clientError NOT_IMPLEMENTED }
 SELECT a FROM t_nullable_array FORMAT BSONEachRow; -- { clientError NOT_IMPLEMENTED }
+SELECT a FROM t_nullable_array FORMAT SQLInsert; -- { clientError NOT_IMPLEMENTED }
 -- The server creates the format of a file.
-INSERT INTO FUNCTION file(currentDatabase() || '_nullable_array.parquet', Parquet) SELECT a FROM t_nullable_array; -- { serverError NOT_IMPLEMENTED }
-SELECT * FROM format(Parquet, 'a Nullable(Array(UInt8))', ''); -- { serverError NOT_IMPLEMENTED }
+INSERT INTO FUNCTION file(currentDatabase() || '_nullable_array.bson', BSONEachRow) SELECT a FROM t_nullable_array; -- { serverError NOT_IMPLEMENTED }
+SELECT * FROM format(BSONEachRow, 'a Nullable(Array(UInt8))', ''); -- { serverError NOT_IMPLEMENTED }
 
 SELECT '-- Query parameters';
 SET param_x = '[1]';
