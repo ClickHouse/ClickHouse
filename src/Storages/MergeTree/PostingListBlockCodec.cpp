@@ -115,8 +115,9 @@ namespace
     };
 
     /// One PFor block. It encodes the deltas `SegmentedPostingListCodec` already computed with `Delta::none`, and decodes
-    /// them with `Delta::d0` from `base`, which gives the same bytes and restores the row ids inside PFor's decode.
-    /// The decode also checks the order of the row ids, at the cost of a few vector instructions per block.
+    /// them with `DecodeMode::d0_strict` from `base`, as the gaps of `d0` give the same bytes, which restores the row ids
+    /// inside PFor's decode. The decode also checks the order of the row ids, at the cost of a few vector instructions
+    /// per block.
     class PForPostingListBlockCodec : public IPostingListBlockCodec
     {
     public:
@@ -141,12 +142,13 @@ namespace
             chassert(count > 0 && count <= out.size());
             const auto * data = reinterpret_cast<const uint8_t *>(in.data());
 
-            /// The first row id of a posting list may equal `base`, the row ids after it strictly increase.
-            const auto order = is_first_block ? PFor::Order::strict_first_block : PFor::Order::strict;
             /// `count` is never zero here, so a zero return means malformed input or row ids out of order, not an empty block.
-            const size_t consumed = PFor::decodeBlocks<uint32_t>(data, count, PFor::Delta::d0, out.data(), data + in.size(), base, order);
+            const size_t consumed
+                = PFor::decodeBlocks<uint32_t>(data, count, PFor::DecodeMode::d0_strict, out.data(), data + in.size(), base);
 
-            if (consumed == 0)
+            /// The decode lets the first row id equal `base`, which only the first block of a segment does: a later block
+            /// continues the strictly increasing row ids of the block before it.
+            if (consumed == 0 || (!is_first_block && out[0] == base))
                 throw Exception(ErrorCodes::CORRUPTED_DATA,
                     "Corrupted data: malformed PFor block of {} values in {} available bytes, "
                     "or its row ids do not strictly increase from {}", count, in.size(), base);

@@ -35,7 +35,7 @@ void checkBlocksRoundTrip(const std::vector<T> & in, PFor::Delta mode)
     EXPECT_EQ(std::memcmp(a.data(), b.data(), sa), 0) << "encoding must be deterministic (n=" << n << ")";
 
     std::vector<T> decoded(n + 64, 0);
-    const size_t consumed = PFor::decodeBlocks<T>(a.data(), n, mode, decoded.data());
+    const size_t consumed = PFor::decodeBlocks<T>(a.data(), n, PFor::decodeModeOf(mode), decoded.data());
 
     EXPECT_EQ(consumed, sa) << "decode must consume exactly what encode produced (n=" << n << ")";
     for (size_t i = 0; i < n; ++i)
@@ -353,16 +353,16 @@ TEST(PForBlockDecode, RejectsImpossibleExceptionHeader)
     std::vector<uint8_t> enc(PFor::maxCompressedBytes<uint32_t>(v.size()));
     const size_t sz = PFor::encodeBlocks<uint32_t>(std::span<const uint32_t>(v), PFor::Delta::none, enc.data());
     std::vector<uint32_t> dec(v.size() + 64, 0);
-    EXPECT_EQ(PFor::decodeBlocks<uint32_t>(enc.data(), v.size(), PFor::Delta::none, dec.data(), enc.data() + sz), sz);
+    EXPECT_EQ(PFor::decodeBlocks<uint32_t>(enc.data(), v.size(), PFor::DecodeMode::none, dec.data(), enc.data() + sz), sz);
     for (size_t i = 0; i < v.size(); ++i)
         ASSERT_EQ(dec[i], v[i]) << "at " << i;
 
     /// Hand-built single normal block: byte0 = b, byte1 = e, byte2 = hb. Here b = 4, e = 1.
     uint32_t out = 0;
     const std::vector<uint8_t> hb_zero = {4, 1, 0};   // hb == 0: patch would be a silent no-op
-    EXPECT_EQ(PFor::decodeBlocks<uint32_t>(hb_zero.data(), 1, PFor::Delta::none, &out, hb_zero.data() + hb_zero.size()), 0u);
+    EXPECT_EQ(PFor::decodeBlocks<uint32_t>(hb_zero.data(), 1, PFor::DecodeMode::none, &out, hb_zero.data() + hb_zero.size()), 0u);
     const std::vector<uint8_t> hb_over = {4, 1, 29};  // hb > typeBits(32) - b(4): patch shifts out of range
-    EXPECT_EQ(PFor::decodeBlocks<uint32_t>(hb_over.data(), 1, PFor::Delta::none, &out, hb_over.data() + hb_over.size()), 0u);
+    EXPECT_EQ(PFor::decodeBlocks<uint32_t>(hb_over.data(), 1, PFor::DecodeMode::none, &out, hb_over.data() + hb_over.size()), 0u);
 
     /// Skipping validates the same header fields.
     EXPECT_EQ(PFor::skipBlocks<uint32_t>(hb_zero.data(), 1, hb_zero.data() + hb_zero.size()), 0u);
@@ -377,7 +377,7 @@ TEST(PForBlockDecode, RejectsUnorderedExceptionPositions)
     constexpr size_t position_of_first = 7;
     std::vector<uint32_t> out(8 + 64, 0);
     auto decode = [&](const std::vector<uint8_t> & in)
-    { return PFor::decodeBlocks<uint32_t>(in.data(), 8, PFor::Delta::none, out.data(), in.data() + in.size()); };
+    { return PFor::decodeBlocks<uint32_t>(in.data(), 8, PFor::DecodeMode::none, out.data(), in.data() + in.size()); };
 
     /// Sanity: increasing positions decode and consume the whole block.
     EXPECT_EQ(decode(block), block.size());
@@ -420,32 +420,25 @@ TEST(PForVarint, RejectsOverlong)
 namespace
 {
 
-/// Encodes `residuals` as they are (`Delta::none`), then decodes them in `mode` from `prev` with the check of `order`.
+/// Encodes `residuals` as they are (`Delta::none`), then decodes them in `mode` from `prev`, with the check of its order.
 /// Returns whether the decode accepted the stream, and checks that it consumed the whole stream if it did.
 template <typename T>
-bool decodeResiduals(const std::vector<T> & residuals, PFor::Delta mode, T prev, PFor::Order order, std::vector<T> & out)
+bool decodeResiduals(const std::vector<T> & residuals, PFor::DecodeMode mode, T prev, std::vector<T> & out)
 {
     std::vector<uint8_t> encoded(PFor::maxCompressedBytes<T>(residuals.size()) + 64, 0);
     const size_t size = PFor::encodeBlocks<T>(std::span<const T>(residuals), PFor::Delta::none, encoded.data());
     out.assign(residuals.size() + 64, 0);
-    const size_t consumed = PFor::decodeBlocks<T>(encoded.data(), residuals.size(), mode, out.data(), encoded.data() + size, prev, order);
+    const size_t consumed = PFor::decodeBlocks<T>(encoded.data(), residuals.size(), mode, out.data(), encoded.data() + size, prev);
     EXPECT_TRUE(consumed == 0 || consumed == size);
     out.resize(residuals.size());
     return consumed != 0;
 }
 
-/// Decodes the deltas of a stream as the text index does: they are encoded with `Delta::none` and decoded in mode `d0`, as
-/// the first block of a stream with `first_block`.
-bool decodeDeltasStrictlyIncreasing(const std::vector<uint32_t> & deltas, uint32_t prev, bool first_block, std::vector<uint32_t> & out)
+/// Decodes the deltas of a stream as the text index does: they are encoded with `Delta::none` and decoded in mode
+/// `d0_strict`.
+bool decodeDeltasStrictlyIncreasing(const std::vector<uint32_t> & deltas, uint32_t prev, std::vector<uint32_t> & out)
 {
-    const auto order = first_block ? PFor::Order::strict_first_block : PFor::Order::strict;
-    return decodeResiduals<uint32_t>(deltas, PFor::Delta::d0, prev, order, out);
-}
-
-template <typename T>
-bool decodeMonotonic(const std::vector<T> & residuals, PFor::Delta mode, T prev, std::vector<T> & out)
-{
-    return decodeResiduals<T>(residuals, mode, prev, PFor::Order::monotonic, out);
+    return decodeResiduals<uint32_t>(deltas, PFor::DecodeMode::d0_strict, prev, out);
 }
 
 }
@@ -473,13 +466,13 @@ TEST(PForStrictlyIncreasing, DecodesValidStreams)
 
         for (auto deltas : cases)
         {
-            for (const bool first_block : {false, true})
+            for (const bool leading_zero_delta : {false, true})
             {
-                if (first_block)
+                if (leading_zero_delta)
                     deltas[0] = 0;
 
                 std::vector<uint32_t> out;
-                ASSERT_TRUE(decodeDeltasStrictlyIncreasing(deltas, 1000, first_block, out)) << "n = " << n;
+                ASSERT_TRUE(decodeDeltasStrictlyIncreasing(deltas, 1000, out)) << "n = " << n;
                 uint32_t expected = 1000;
                 for (size_t i = 0; i < n; ++i)
                 {
@@ -491,8 +484,8 @@ TEST(PForStrictlyIncreasing, DecodesValidStreams)
     }
 }
 
-/// A zero delta, and deltas whose sum overflows UInt32, break the order. Only the first value of the stream
-/// may equal `prev`, and only in the first block of a stream.
+/// A zero delta, and deltas whose sum overflows UInt32, break the order. Only the first value of the stream may equal
+/// `prev`: the first value of a later block may not repeat the last value of the block before it.
 TEST(PForStrictlyIncreasing, RejectsValuesOutOfOrder)
 {
     std::vector<uint32_t> out;
@@ -506,9 +499,7 @@ TEST(PForStrictlyIncreasing, RejectsValuesOutOfOrder)
         {
             std::vector<uint32_t> deltas(n, 3);
             deltas[pos] = 0;
-            for (const bool first_block : {false, true})
-                EXPECT_EQ(decodeDeltasStrictlyIncreasing(deltas, 1000, first_block, out), pos == 0 && first_block)
-                    << "n = " << n << ", zero delta at " << pos;
+            EXPECT_EQ(decodeDeltasStrictlyIncreasing(deltas, 1000, out), pos == 0) << "n = " << n << ", zero delta at " << pos;
         }
 
         /// The values end exactly at the largest UInt32, or overflow it at the last value.
@@ -517,33 +508,33 @@ TEST(PForStrictlyIncreasing, RejectsValuesOutOfOrder)
         {
             const std::vector<uint32_t> deltas(n, delta);
             const auto last_fits = static_cast<uint32_t>(max - delta * n);
-            EXPECT_TRUE(decodeDeltasStrictlyIncreasing(deltas, last_fits, false, out)) << "n = " << n;
-            EXPECT_FALSE(decodeDeltasStrictlyIncreasing(deltas, last_fits + 1, false, out)) << "n = " << n;
+            EXPECT_TRUE(decodeDeltasStrictlyIncreasing(deltas, last_fits, out)) << "n = " << n;
+            EXPECT_FALSE(decodeDeltasStrictlyIncreasing(deltas, last_fits + 1, out)) << "n = " << n;
 
             std::vector<uint32_t> irregular(n, delta);
             irregular[0] = 2;
-            EXPECT_FALSE(decodeDeltasStrictlyIncreasing(irregular, static_cast<uint32_t>(max - delta * (n - 1)), false, out)) << "n = " << n;
+            EXPECT_FALSE(decodeDeltasStrictlyIncreasing(irregular, static_cast<uint32_t>(max - delta * (n - 1)), out)) << "n = " << n;
         }
     }
 
     /// The sum of wide deltas overflows twice and ends above `prev`: such blocks are compared value by value. The deltas
     /// differ, so that the block is not a constant one, whose sum is known exactly.
     const std::vector<uint32_t> overflows_twice = {(1u << 31) + 1, (1u << 31) + 2, (1u << 31) + 3};
-    EXPECT_FALSE(decodeDeltasStrictlyIncreasing(overflows_twice, 0, false, out));
-    EXPECT_TRUE(decodeDeltasStrictlyIncreasing({(1u << 31) + 1, (1u << 30)}, 0, false, out));
+    EXPECT_FALSE(decodeDeltasStrictlyIncreasing(overflows_twice, 0, out));
+    EXPECT_TRUE(decodeDeltasStrictlyIncreasing({(1u << 31) + 1, (1u << 30)}, 0, out));
 
-    /// Two deltas {0, 5} packed at width 32, which the encoder would not choose. The bound of the block exceeds UInt32, so
-    /// its values are compared one by one, and its first value equals `prev`, which only the first block of a stream allows.
-    std::vector<uint8_t> full_width = {32, 0, 0, 0, 0, 0, 5, 0, 0, 0};
-    const size_t full_width_bytes = full_width.size();
-    full_width.resize(full_width_bytes + 64, 0);
-    for (const bool first_block : {false, true})
+    /// Two deltas packed at width 32, which the encoder would not choose. The bound of the block exceeds UInt32, so its
+    /// values are compared one by one: the first value may equal `prev`, the second one may not repeat the first one.
+    for (const bool zero_first : {true, false})
     {
+        std::vector<uint8_t> full_width = {32, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        full_width[zero_first ? 6 : 2] = 5;
+        const size_t full_width_bytes = full_width.size();
+        full_width.resize(full_width_bytes + 64, 0);
         out.assign(2 + 64, 0);
-        const auto order = first_block ? PFor::Order::strict_first_block : PFor::Order::strict;
-        const size_t consumed
-            = PFor::decodeBlocks<uint32_t>(full_width.data(), 2, PFor::Delta::d0, out.data(), full_width.data() + full_width_bytes, 7, order);
-        EXPECT_EQ(consumed, first_block ? full_width_bytes : 0);
+        const size_t consumed = PFor::decodeBlocks<uint32_t>(
+            full_width.data(), 2, PFor::DecodeMode::d0_strict, out.data(), full_width.data() + full_width_bytes, 7);
+        EXPECT_EQ(consumed, zero_first ? full_width_bytes : 0);
     }
 }
 
@@ -553,7 +544,7 @@ class PForMonotonic : public ::testing::Test
 };
 TYPED_TEST_SUITE(PForMonotonic, ElementTypes);
 
-/// In mode `d0`, `Order::monotonic` accepts zero deltas, so equal values, in constant and packed blocks. It rejects a prefix
+/// In mode `d0`, the decode accepts zero deltas, so equal values, in constant and packed blocks. It rejects a prefix
 /// sum that overflows T: through the bound of a block, and value by value for deltas so wide that the sum may overflow twice.
 TYPED_TEST(PForMonotonic, NonDecreasingInD0)
 {
@@ -562,34 +553,34 @@ TYPED_TEST(PForMonotonic, NonDecreasingInD0)
     std::vector<T> out;
     for (const size_t n : {1, 7, 128, 300})
     {
-        EXPECT_TRUE(decodeMonotonic<T>(std::vector<T>(n, 0), PFor::Delta::d0, 5, out)) << "n = " << n;
+        EXPECT_TRUE(decodeResiduals<T>(std::vector<T>(n, 0), PFor::DecodeMode::d0, 5, out)) << "n = " << n;
         EXPECT_EQ(out, std::vector<T>(n, 5));
 
         std::vector<T> some_zeros(n, 2);
         for (size_t i = 0; i < n; i += 3)
             some_zeros[i] = 0;
-        EXPECT_TRUE(decodeMonotonic<T>(some_zeros, PFor::Delta::d0, 5, out)) << "n = " << n;
+        EXPECT_TRUE(decodeResiduals<T>(some_zeros, PFor::DecodeMode::d0, 5, out)) << "n = " << n;
         EXPECT_EQ(out.back(), 5 + 2 * (n - (n + 2) / 3));
 
         /// The values end exactly at the largest T, or overflow it at the last value.
         const auto last_fits = static_cast<T>(max - 3 * n);
-        EXPECT_TRUE(decodeMonotonic<T>(std::vector<T>(n, 3), PFor::Delta::d0, last_fits, out)) << "n = " << n;
-        EXPECT_FALSE(decodeMonotonic<T>(std::vector<T>(n, 3), PFor::Delta::d0, static_cast<T>(last_fits + 1), out)) << "n = " << n;
+        EXPECT_TRUE(decodeResiduals<T>(std::vector<T>(n, 3), PFor::DecodeMode::d0, last_fits, out)) << "n = " << n;
+        EXPECT_FALSE(decodeResiduals<T>(std::vector<T>(n, 3), PFor::DecodeMode::d0, static_cast<T>(last_fits + 1), out)) << "n = " << n;
 
         /// The same in a packed block.
         std::vector<T> irregular(n, 3);
         irregular[0] = 2;
         const auto irregular_fits = static_cast<T>(max - 3 * (n - 1) - 2);
-        EXPECT_TRUE(decodeMonotonic<T>(irregular, PFor::Delta::d0, irregular_fits, out)) << "n = " << n;
-        EXPECT_FALSE(decodeMonotonic<T>(irregular, PFor::Delta::d0, static_cast<T>(irregular_fits + 1), out)) << "n = " << n;
+        EXPECT_TRUE(decodeResiduals<T>(irregular, PFor::DecodeMode::d0, irregular_fits, out)) << "n = " << n;
+        EXPECT_FALSE(decodeResiduals<T>(irregular, PFor::DecodeMode::d0, static_cast<T>(irregular_fits + 1), out)) << "n = " << n;
     }
 
     const T half = T(1) << (8 * sizeof(T) - 1);
-    EXPECT_FALSE(decodeMonotonic<T>({half + 1, half + 2, half + 3}, PFor::Delta::d0, 0, out));
-    EXPECT_TRUE(decodeMonotonic<T>({half + 1, half / 2}, PFor::Delta::d0, 0, out));
+    EXPECT_FALSE(decodeResiduals<T>({half + 1, half + 2, half + 3}, PFor::DecodeMode::d0, 0, out));
+    EXPECT_TRUE(decodeResiduals<T>({half + 1, half / 2}, PFor::DecodeMode::d0, 0, out));
 }
 
-/// In mode `d1`, `Order::monotonic` accepts strictly increasing values only. A residual of the largest T restores a zero
+/// In mode `d1`, the decode accepts strictly increasing values only. A residual of the largest T restores a zero
 /// delta, which repeats a value, and the prefix sum must not overflow T.
 TYPED_TEST(PForMonotonic, StrictlyIncreasingInD1)
 {
@@ -598,29 +589,29 @@ TYPED_TEST(PForMonotonic, StrictlyIncreasingInD1)
     std::vector<T> out;
     for (const size_t n : {1, 7, 128, 300})
     {
-        EXPECT_TRUE(decodeMonotonic<T>(std::vector<T>(n, 0), PFor::Delta::d1, 5, out)) << "n = " << n;
+        EXPECT_TRUE(decodeResiduals<T>(std::vector<T>(n, 0), PFor::DecodeMode::d1, 5, out)) << "n = " << n;
         EXPECT_EQ(out.back(), 5 + n);
 
         /// The values end exactly at the largest T, or overflow it at the last value.
         const auto last_fits = static_cast<T>(max - 3 * n);
-        EXPECT_TRUE(decodeMonotonic<T>(std::vector<T>(n, 2), PFor::Delta::d1, last_fits, out)) << "n = " << n;
-        EXPECT_FALSE(decodeMonotonic<T>(std::vector<T>(n, 2), PFor::Delta::d1, static_cast<T>(last_fits + 1), out)) << "n = " << n;
+        EXPECT_TRUE(decodeResiduals<T>(std::vector<T>(n, 2), PFor::DecodeMode::d1, last_fits, out)) << "n = " << n;
+        EXPECT_FALSE(decodeResiduals<T>(std::vector<T>(n, 2), PFor::DecodeMode::d1, static_cast<T>(last_fits + 1), out)) << "n = " << n;
 
         /// The same in a packed block.
         std::vector<T> irregular(n, 2);
         irregular[0] = 1;
         const auto irregular_fits = static_cast<T>(max - 3 * (n - 1) - 2);
-        EXPECT_TRUE(decodeMonotonic<T>(irregular, PFor::Delta::d1, irregular_fits, out)) << "n = " << n;
-        EXPECT_FALSE(decodeMonotonic<T>(irregular, PFor::Delta::d1, static_cast<T>(irregular_fits + 1), out)) << "n = " << n;
+        EXPECT_TRUE(decodeResiduals<T>(irregular, PFor::DecodeMode::d1, irregular_fits, out)) << "n = " << n;
+        EXPECT_FALSE(decodeResiduals<T>(irregular, PFor::DecodeMode::d1, static_cast<T>(irregular_fits + 1), out)) << "n = " << n;
 
         std::vector<T> repeats(n, 1);
         repeats[n / 2] = max;
-        EXPECT_FALSE(decodeMonotonic<T>(repeats, PFor::Delta::d1, 0, out)) << "n = " << n;
+        EXPECT_FALSE(decodeResiduals<T>(repeats, PFor::DecodeMode::d1, 0, out)) << "n = " << n;
 
-        /// The first block of a stream does not let its first value equal `prev` in `d1`, where the zero delta is an overflow.
+        /// Nor may the first value equal `prev`, unlike in `d0_strict`: the zero delta is an overflow.
         std::vector<T> repeats_first(n, 1);
         repeats_first[0] = max;
-        EXPECT_FALSE(decodeResiduals<T>(repeats_first, PFor::Delta::d1, 5, PFor::Order::strict_first_block, out)) << "n = " << n;
+        EXPECT_FALSE(decodeResiduals<T>(repeats_first, PFor::DecodeMode::d1, 5, out)) << "n = " << n;
     }
 
     /// A packed block of 128 residuals of width `typeBits - 7` with all bits set, which the encoder writes as a constant
@@ -632,7 +623,7 @@ TYPED_TEST(PForMonotonic, StrictlyIncreasingInD1)
     block[0] = static_cast<uint8_t>(width);
     block[1] = 0;
     out.assign(128 + 64, 0);
-    EXPECT_EQ(PFor::decodeBlocks<T>(block.data(), 128, PFor::Delta::d1, out.data(), block.data() + block_bytes), 0u);
+    EXPECT_EQ(PFor::decodeBlocks<T>(block.data(), 128, PFor::DecodeMode::d1, out.data(), block.data() + block_bytes), 0u);
 }
 
 /// `decompress` checks the order of the delta mode in its header. `compress` takes only values in that order, so a

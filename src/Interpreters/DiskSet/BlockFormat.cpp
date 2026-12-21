@@ -181,7 +181,7 @@ void DiskSetBlockFormat<Key>::Decoder::decodePackedGaps(size_t payload_bytes, Re
     /// `decodeBlocks` returns 0 for malformed offsets, for offsets that do not strictly increase (the order of `offsets_delta`),
     /// and for the block of one key, which has none.
     const size_t decoded_bytes
-        = PFor::decodeBlocks<Offset>(payload.data(), offsets.size(), offsets_delta, offsets.data(), payload.data() + payload_bytes);
+        = PFor::decodeBlocks<Offset>(payload.data(), offsets.size(), PFor::decodeModeOf(offsets_delta), offsets.data(), payload.data() + payload_bytes);
     if (decoded_bytes != payload_bytes || (decoded_bytes == 0 && !offsets.empty()))
         throw Exception(
             ErrorCodes::CORRUPTED_DATA,

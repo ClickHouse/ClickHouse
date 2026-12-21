@@ -11,23 +11,38 @@
 namespace DB::PFor
 {
 
-/// Delta mode applied before block encoding: none = as-is, d0 = gaps v[i]-v[i-1] (non-decreasing), d1 = gaps-1 (strictly increasing).
+/// Delta mode applied before block encoding, which `compress` stores in its header: none = as-is, d0 = gaps v[i]-v[i-1]
+/// (non-decreasing), d1 = gaps-1 (strictly increasing).
 enum class Delta : uint8_t { none = 0, d0 = 1, d1 = 2 };
 
-/// The order of the decoded values that the decoder checks, besides well-formed bytes: a corrupted stream out of order is
-/// rejected instead of being decoded. The prefix sum of the deltas restores the values, and it breaks the order if it
-/// overflows T, or if a delta is zero in a strictly increasing stream.
-enum class Order : uint8_t
+/// How `decodeBlocks` restores the values from the residuals, and the order of the values that it checks besides
+/// well-formed bytes: a corrupted stream out of order is rejected instead of being decoded. The prefix sum of the deltas
+/// restores the values, and it breaks the order if it overflows T, or if a delta is zero in strictly increasing values.
+/// A stream is written in a `Delta` mode, never in `d0_strict`, which reads a stream of `d0` whose values the caller
+/// knows to strictly increase.
+enum class DecodeMode : uint8_t
 {
-    /// The order of the delta mode: non-decreasing values in `d0`, strictly increasing in `d1`, no order in `none`.
-    /// Costs a bound on the sum of the deltas from the block header and a comparison of the last value per block.
-    monotonic,
-    /// Strictly increasing values in `d0` too, which also costs a vector minimum of the deltas.
-    strict,
-    /// `strict` for the first block of a stream decoded block by block: in mode `d0`, its first value may equal
-    /// `prev`, which suits a stream with a leading zero delta. In `d1`, a zero delta is an overflow and stays rejected.
-    strict_first_block,
+    /// The residuals as they are, in no order.
+    none = 0,
+    /// The gaps of `d0`: `prev <= v[0] <= v[1] <= ...`. The check of the order in `d0` and `d1` costs a bound on the sum of
+    /// the deltas from the block header and a comparison of the last value per block.
+    d0 = 1,
+    /// The gaps minus one of `d1`: `prev < v[0] < v[1] < ...`.
+    d1 = 2,
+    /// The gaps of `d0`, of strictly increasing values: `prev <= v[0] < v[1] < ...`, which also costs a vector minimum of
+    /// the deltas. The first value may equal `prev`, which suits a stream with a leading zero delta.
+    d0_strict = 3,
 };
+
+/// The decode of a stream written in `mode`.
+constexpr DecodeMode decodeModeOf(Delta mode) noexcept
+{
+    return static_cast<DecodeMode>(mode);
+}
+
+static_assert(decodeModeOf(Delta::none) == DecodeMode::none);
+static_assert(decodeModeOf(Delta::d0) == DecodeMode::d0);
+static_assert(decodeModeOf(Delta::d1) == DecodeMode::d1);
 
 namespace detail
 {

@@ -28,34 +28,25 @@ inline size_t encodeBlocks(std::span<const T> in, Delta mode, uint8_t * out) noe
     return detail::bulkEncode<T>(in.data(), in.size(), mode, out);
 }
 
-/// Inverse of encodeBlocks; returns bytes consumed. Pass `end` to decode fail-closed (reads bounded, returns 0 on corrupt input); nullptr keeps the unchecked fast path.
+/// Inverse of encodeBlocks for a stream written in a `Delta` mode that `mode` reads (see `decodeModeOf`); returns bytes consumed. Pass `end` to decode fail-closed (reads bounded, returns 0 on corrupt input); nullptr keeps the unchecked fast path.
 /// With a delta mode, `prev` is the value before the stream: the first residual is a delta from it. The values must keep
-/// `order` from `prev`, or the decode returns 0, with or without `end`: `prev < out[0] < out[1] < ...` in
-/// `Order::strict`, or `prev <= out[0] < out[1] < ...` in `Order::strict_first_block` in mode `d0`.
+/// the order of `mode` from `prev` (see `DecodeMode`), or the decode returns 0, with or without `end`.
 template <typename T>
-inline ALWAYS_INLINE size_t decodeBlocks(const uint8_t * in, size_t count, Delta mode, T * out, const uint8_t * end = nullptr, T prev = 0, Order order = Order::monotonic) noexcept
+inline ALWAYS_INLINE size_t decodeBlocks(const uint8_t * in, size_t count, DecodeMode mode, T * out, const uint8_t * end = nullptr, T prev = 0) noexcept
 {
-    /// The mode and the order are template parameters of the decode, so that a caller with constant ones compiles only its
-    /// own one: always inlined, as the switch is too large for the compiler to inline it on its own, which would cost a
-    /// call and the dispatch per block. The order matters only in mode `d0`: `none` has no order, and `d1` is strictly
-    /// increasing anyway.
+    /// The mode is a template parameter of the decode, so that a caller with a constant one compiles only its own one:
+    /// always inlined, as the switch is too large for the compiler to inline it on its own, which would cost a call and the
+    /// dispatch per block.
     switch (mode)
     {
-        case Delta::none:
-            return detail::bulkDecode<T, Delta::none, Order::monotonic>(in, count, out, end, prev);
-        case Delta::d0:
-            switch (order)
-            {
-                case Order::monotonic:
-                    return detail::bulkDecode<T, Delta::d0, Order::monotonic>(in, count, out, end, prev);
-                case Order::strict:
-                    return detail::bulkDecode<T, Delta::d0, Order::strict>(in, count, out, end, prev);
-                case Order::strict_first_block:
-                    return detail::bulkDecode<T, Delta::d0, Order::strict_first_block>(in, count, out, end, prev);
-            }
-            return 0;
-        case Delta::d1:
-            return detail::bulkDecode<T, Delta::d1, Order::monotonic>(in, count, out, end, prev);
+        case DecodeMode::none:
+            return detail::bulkDecode<T, DecodeMode::none>(in, count, out, end, prev);
+        case DecodeMode::d0:
+            return detail::bulkDecode<T, DecodeMode::d0>(in, count, out, end, prev);
+        case DecodeMode::d1:
+            return detail::bulkDecode<T, DecodeMode::d1>(in, count, out, end, prev);
+        case DecodeMode::d0_strict:
+            return detail::bulkDecode<T, DecodeMode::d0_strict>(in, count, out, end, prev);
     }
     return 0;
 }
@@ -185,7 +176,7 @@ inline size_t decompressInto(std::span<const uint8_t> in, T * out) noexcept
     const std::optional<Header> h = parseHeader<T>(in);
     if (!h || h->count == 0)
         return 0;
-    if (decodeBlocks<T>(h->body, static_cast<size_t>(h->count), h->mode, out, h->end) == 0)
+    if (decodeBlocks<T>(h->body, static_cast<size_t>(h->count), decodeModeOf(h->mode), out, h->end) == 0)
         return 0;
     return static_cast<size_t>(h->count);
 }
@@ -214,7 +205,7 @@ inline std::vector<T> decompress(std::span<const uint8_t> in) // STYLE_CHECK_ALL
     if (!h)
         return {};
     std::vector<T> out(static_cast<size_t>(h->count)); // STYLE_CHECK_ALLOW_STD_CONTAINERS
-    if (h->count && decodeBlocks<T>(h->body, static_cast<size_t>(h->count), h->mode, out.data(), h->end) == 0)
+    if (h->count && decodeBlocks<T>(h->body, static_cast<size_t>(h->count), decodeModeOf(h->mode), out.data(), h->end) == 0)
         return {};
     return out;
 }

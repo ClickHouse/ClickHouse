@@ -108,25 +108,30 @@ inline size_t bulkEncode(const T * in, size_t n, Delta mode, uint8_t * out) noex
 }
 
 // With non-null `end`, a corrupt block makes blockDecode return 0, propagated as a 0 return here so the caller can report CORRUPTED_DATA.
-// So does a block out of `order`, with or without `end`.
-template <typename T, Delta mode, Order order>
+// So does a block out of the order of `mode`, with or without `end`.
+template <typename T, DecodeMode mode>
 inline size_t bulkDecode(const uint8_t * in, size_t count, T * out, const uint8_t * end, T prev) noexcept
 {
     if (count == 0)
         return 0;
 
-    /// `Order::strict_first_block` decodes the blocks as `Order::strict` does, with a flag that lets the first value of the
-    /// stream equal `prev`, so that both orders share one decode of a block.
-    constexpr bool first_may_equal_prev = order == Order::strict_first_block;
-    constexpr Order block_order = first_may_equal_prev ? Order::strict : order;
     const uint8_t * p = in;
     for (size_t s = 0; s < count; s += BLOCK)
     {
         const unsigned cnt = static_cast<unsigned>((count - s < BLOCK) ? (count - s) : BLOCK);
         // blockDecode reconstructs delta in-place, threading the running carry through `prev`.
-        const size_t bytes = blockDecode<T, mode, block_order>(p, cnt, out + s, prev, end, first_may_equal_prev && s == 0);
+        const size_t bytes = blockDecode<T, mode>(p, cnt, out + s, prev, end);
         if (bytes == 0)
             return 0;
+
+        /// A block of `d0_strict` lets its first value equal the last value of the block before it, which only the first
+        /// block of the stream may do.
+        if constexpr (mode == DecodeMode::d0_strict)
+        {
+            if (s != 0 && out[s] == out[s - 1])
+                return 0;
+        }
+
         p += bytes;
     }
     return static_cast<size_t>(p - in);
