@@ -913,6 +913,7 @@ def test_rabbitmq_insert_large_message(rabbitmq_cluster, db, unique):
         CREATE TABLE {db}.rabbitmq (s String)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{unique}',
                      rabbitmq_exchange_type = 'direct',
                      rabbitmq_routing_key_list = 'large',
