@@ -14,6 +14,8 @@ SET query_plan_join_swap_table = 0;
 SET query_plan_optimize_join_order_limit = 0;
 SET cross_to_inner_join_rewrite = 0;
 SET enable_parallel_replicas = 0;
+-- a top-k pushed below the join would take over the lazy read of its left side
+SET query_plan_top_k_through_join = 0;
 
 DROP TABLE IF EXISTS l;
 DROP TABLE IF EXISTS r;
