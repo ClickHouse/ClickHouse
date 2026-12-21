@@ -61,4 +61,11 @@ public:
     [[nodiscard]] String namesToString() const;
 };
 
+/// The part of a nested `SETTINGS` clause that took effect, as the query node records it.
+struct NestedQuerySettings
+{
+    SettingsChanges changes;
+    std::vector<String> default_settings;
+};
+
 }

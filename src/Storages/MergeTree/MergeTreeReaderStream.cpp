@@ -7,7 +7,6 @@
 
 #include <base/getThreadId.h>
 #include <base/range.h>
-#include <Common/SipHash.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <algorithm>
 #include <utility>
@@ -135,11 +134,6 @@ void MergeTreeReaderStream::init()
         return buffer;
     };
 
-    /// The same for every part of the table, so that the read streams of a column share decoder statistics: a view is
-    /// named by its key, as its range differs from part to part.
-    const String statistics_name = file_view ? data_file_name + ":" + file_view->key : data_file_name;
-    const UInt64 statistics_hint = sipHash64((fs::path(data_part_storage->getFullRootPath()) / statistics_name).string()) | 1;
-
     /// Initialize the objects that shall be used to perform read operations.
     if (!settings.is_compressed)
     {
@@ -182,7 +176,6 @@ void MergeTreeReaderStream::init()
 
         if (!settings.checksum_on_read)
             buffer->disableChecksumming();
-        buffer->setStatisticsHint(statistics_hint);
 
         read_buffer_holder = std::move(buffer);
         data_buffer = read_buffer_holder.get();
@@ -198,7 +191,6 @@ void MergeTreeReaderStream::init()
 
         if (!settings.checksum_on_read)
             buffer->disableChecksumming();
-        buffer->setStatisticsHint(statistics_hint);
 
         read_buffer_holder = std::move(buffer);
         data_buffer = read_buffer_holder.get();

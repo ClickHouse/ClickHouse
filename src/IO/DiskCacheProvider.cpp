@@ -468,7 +468,7 @@ bool DiskCacheWriter::tryWriteToSegment(FileSegment & file_segment, char * data,
     catch (ErrnoException & e)
     {
         const int code = e.getErrno();
-        const bool is_no_space_left = code == 28 || code == 122;
+        const bool is_no_space_left = isNoSpaceLeftOnDevice(code);
         chassert(file_segment.state() == FileSegmentState::PARTIALLY_DOWNLOADED_NO_CONTINUATION);
         if (is_no_space_left)
         {
@@ -619,10 +619,7 @@ VectorWithMemoryTracking<ICacheProvider::CacheResolution> DiskCacheProvider::res
         return out;
     }
 
-    /// One transaction over the (object-clamped) ask: existing segments come
-    /// back whole, virgin territory comes back as demand-shaped segments cut by
-    /// the cache's `splitRange` on its own grid - the edge overhang is the
-    /// grid rounding `getOrSet` itself applies.
+    /// One transaction over the (object-clamped) ask: existing segments come back whole, new ones at most one cell each.
     CreateFileSegmentSettings create_settings;
     create_settings.temporary = cache_settings.cache_temporarily;
 
@@ -646,6 +643,7 @@ VectorWithMemoryTracking<ICacheProvider::CacheResolution> DiskCacheProvider::res
         /*file_segments_limit=*/0,
         resolved_origin,
         cache_settings.boundary_alignment,
+        /*split_into_cells=*/true,
         alignment_bounds);
 
     /// A miss over the segment's WHOLE extent, carrying an OPEN writer on the same single-segment
