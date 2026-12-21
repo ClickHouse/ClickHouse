@@ -2,6 +2,7 @@
 
 #include <Columns/IColumn_fwd.h>
 #include <Interpreters/ContextTimeSeriesTagsCollector.h>
+#include <Interpreters/Context_fwd.h>
 #include <base/types.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -18,6 +19,9 @@ namespace DB::TimeSeriesTagsFunctionHelpers
 using TagNamesAndValues = ContextTimeSeriesTagsCollector::TagNamesAndValues;
 using TagNamesAndValuesPtr = ContextTimeSeriesTagsCollector::TagNamesAndValuesPtr;
 using Group = ContextTimeSeriesTagsCollector::Group;
+
+/// Returns the tags collector of the query and records its use in the record of `context` (see `DistributedPlanLocalObject`).
+std::shared_ptr<ContextTimeSeriesTagsCollector> getQueryTagsCollector(const ContextPtr & context);
 
 /// Checks the types of specified function arguments containing names and values of tags.
 /// The first of these arguments is an argument containing an array of tuples Array(Tuple(String, String)),

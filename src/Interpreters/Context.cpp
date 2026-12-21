@@ -3442,8 +3442,6 @@ void Context::addQueryAccessInfo(
 
 std::shared_ptr<ContextTimeSeriesTagsCollector> Context::getTimeSeriesTagsCollector()
 {
-    /// The functions over time series tags take the collector here when they are created, i.e. while the query is analyzed.
-    addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind::TimeSeriesTagsCollector, "");
     {
         SharedLockGuard lock(mutex);
         if (time_series_tags_collector)

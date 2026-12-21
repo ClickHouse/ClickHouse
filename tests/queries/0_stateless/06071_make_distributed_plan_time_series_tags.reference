@@ -9,5 +9,9 @@
 {'__name__':'m','k':'0'}
 {'__name__':'m','k':'1'}
 {'__name__':'m','k':'2'}
+-- a child of a Merge read decides on its own record
+{'k':'v'}
+{'k':'v'}
+{'k':'v'}
 -- a query without the functions is still distributed
 3

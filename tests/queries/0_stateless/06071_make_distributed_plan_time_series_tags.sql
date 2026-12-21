@@ -10,6 +10,7 @@ SET enable_time_series_table = 1;
 
 DROP TABLE IF EXISTS ts_tags;
 DROP VIEW IF EXISTS v_tags;
+DROP VIEW IF EXISTS v_tags_child;
 
 CREATE TABLE ts_tags ENGINE = TimeSeries;
 INSERT INTO ts_tags (metric_name, tags, samples) VALUES
@@ -43,10 +44,17 @@ SELECT tags FROM v_tags ORDER BY toString(tags)
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_rows_to_group_by = 0,
     distributed_plan_fallback_to_local_execution = 0; -- { serverError SUPPORT_IS_DISABLED }
 
+SELECT '-- a child of a Merge read decides on its own record';
+CREATE VIEW v_tags_child SQL SECURITY INVOKER AS
+    WITH (SELECT timeSeriesTagsToGroup([('k', 'v')])) AS g SELECT timeSeriesGroupToTags(g) AS tags FROM numbers(3);
+SELECT tags FROM merge(currentDatabase(), '^v_tags_child$')
+SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_rows_to_group_by = 0;
+
 SELECT '-- a query without the functions is still distributed';
 SELECT count() FROM numbers(3)
 SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, max_rows_to_group_by = 0,
     distributed_plan_fallback_to_local_execution = 0;
 
+DROP VIEW v_tags_child;
 DROP VIEW v_tags;
 DROP TABLE ts_tags;
