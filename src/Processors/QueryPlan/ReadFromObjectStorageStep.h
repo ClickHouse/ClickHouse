@@ -48,7 +48,7 @@ public:
     void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;
     bool canUpdatePrewhereInfoMultipleTimes() const override { return false; }
 
-    /// Only removes PREWHERE inputs that the steps above do not use (see `removeUnusedPrewhereInputsFromFormatInfo`), and not for a data lake.
+    /// Removes only the PREWHERE inputs that the steps above do not use, and never for a data lake.
     /// A file that gets its PREWHERE after the format (a format without PREWHERE) still reads them:
     /// `StorageObjectStorageSource::createReader` adds the inputs of such a PREWHERE to the header of the format.
     bool canRemoveUnusedColumns() const override;
