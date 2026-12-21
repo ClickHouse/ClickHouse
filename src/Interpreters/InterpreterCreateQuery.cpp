@@ -1841,6 +1841,24 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             throwUnreplicatedTableDataNotAllowed();
 
         properties.columns = table_function->getActualTableStructureWithAccess(getContext(), /*is_insert_query*/ true);
+
+        /// A table function's structure string is a user-written declaration list as well; with the feature
+        /// disabled it must not introduce identities the server does not admit to support. Checked before
+        /// normalization clears the columns for a database without UUIDs (e.g. `Memory`). Replays of stored
+        /// definitions (metadata loading, DDL, backups) and internal recreations keep their identities.
+        if (!create.isTemporary() && isFreshDefinition(mode) && !is_restore_from_backup
+            && !getContext()->isDDLOrOnClusterInternal() && !internal && !isColumnUUIDsEnabled())
+        {
+            for (const auto & column : properties.columns)
+            {
+                if (properties.columns.getUUID(column.name) != UUIDHelpers::Nil)
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Column UUIDs are disabled on this server by the `enable_uuids_for_columns` setting, "
+                        "cannot specify `COLUMN_UUID` for column {}",
+                        backQuote(column.name));
+            }
+        }
     }
     else if (create.is_dictionary)
     {
