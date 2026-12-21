@@ -103,7 +103,8 @@ void configureMemoryTrackerFromSettings(bool has_trace_collector, MemoryTracker 
     if (settings[Setting::memory_tracker_fault_probability] > 0.0f)
         memory_tracker.setFaultProbability(static_cast<double>(settings[Setting::memory_tracker_fault_probability]));
 
-    memory_tracker.setSoftLimit(settings[Setting::memory_overcommit_ratio_denominator]);
+    memory_tracker.setSoftLimit(static_cast<Int64>(
+        std::min<UInt64>(settings[Setting::memory_overcommit_ratio_denominator], std::numeric_limits<Int64>::max())));
 }
 
 ThreadGroup::ThreadGroup(ContextPtr query_context_, Int32 os_threads_nice_value_, FatalErrorCallback fatal_error_callback_)
@@ -321,6 +322,11 @@ ThreadGroupPtr ThreadGroup::createWithoutQueryContext(ContextPtr global_context_
 ThreadGroupPtr ThreadGroup::createForExplainAnalyze(ThreadGroupPtr parent_thread_group)
 {
     return ThreadGroupPtr(new ThreadGroup(parent_thread_group));
+}
+
+ThreadGroupPtr ThreadGroup::createWithQueryContext(ContextPtr query_context_, ThreadGroupPtr parent_thread_group)
+{
+    return ThreadGroupPtr(new ThreadGroup(query_context_, std::move(parent_thread_group)));
 }
 
 ThreadGroupPtr ThreadGroup::createForFlushAsyncInsertQueue(ContextPtr context, ThreadGroupPtr parent_thread_group)
