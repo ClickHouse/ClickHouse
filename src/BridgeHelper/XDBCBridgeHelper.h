@@ -65,7 +65,7 @@ public:
         , connection_string(connection_string_)
         , use_connection_pooling(use_connection_pooling_)
         , http_timeout(http_timeout_)
-        , config(context_->getGlobalContext()->getConfigRef())
+        , config(context_->getGlobalContext()->getConfigRefSlow())
     {
         bridge_host = config.getString(BridgeHelperMixin::configPrefix() + ".host", DEFAULT_HOST);
         bridge_port = config.getUInt(BridgeHelperMixin::configPrefix() + ".port", DEFAULT_PORT);
