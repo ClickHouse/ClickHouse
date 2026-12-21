@@ -148,9 +148,6 @@ void HiddenSecretsCollector::addIdentifier(const ASTIdentifier & identifier)
     WriteBufferFromOwnString text;
     identifier.format(text, IAST::FormatSettings(/*one_line=*/ true));
     addValue(text.str());
-    /// A placeholder of the identifier, like `{name:Identifier}`, that is not substituted yet.
-    if (identifier.isParam() && identifier.name().empty())
-        hidden_parameters.insert(identifier.getParam()->as<ASTQueryParameter &>().name);
 }
 
 void HiddenSecretsCollector::add(const IAST & hidden)
@@ -163,6 +160,12 @@ void HiddenSecretsCollector::add(const IAST & hidden)
     if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&hidden))
     {
         addIdentifier(*identifier);
+        /// The placeholders of the identifier, like `{name:Identifier}`, that are not substituted yet.
+        for (const auto & child : hidden.children)
+        {
+            if (const auto * parameter = child->as<ASTQueryParameter>())
+                hidden_parameters.insert(parameter->name);
+        }
         return;
     }
 

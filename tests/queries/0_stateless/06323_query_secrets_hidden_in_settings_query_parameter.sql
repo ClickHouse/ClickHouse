@@ -27,6 +27,7 @@ SELECT length(encrypt('aes-128-ecb', {s:FixedString(32)}, '0123456789abcdef')) S
 
 -- An `Identifier` placeholder, in a query that fails before it is substituted.
 SELECT {missing:UInt64}, encrypt('aes-128-ecb', 'x', {k:Identifier}) SETTINGS param_k = 'K06323_IDENTIFY'; -- { serverError UNKNOWN_QUERY_PARAMETER }
+SELECT {missing:UInt64}, encrypt('aes-128-ecb', 'x', {k1:Identifier}.{k2:Identifier}) SETTINGS param_k1 = 'K06323_COMPOUND1', param_k2 = 'K06323_COMPOUND2'; -- { serverError UNKNOWN_QUERY_PARAMETER }
 
 SYSTEM FLUSH LOGS query_log;
 

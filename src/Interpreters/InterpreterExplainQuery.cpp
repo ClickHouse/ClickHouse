@@ -1205,6 +1205,8 @@ QueryPipeline InterpreterExplainQuery::executeImpl()
 
             IAST::FormatSettings format_settings(settings.oneline);
             format_settings.show_secrets = canDisplaySecrets(query_context);
+            HiddenSecretsCollector hidden_secrets;
+            format_settings.hidden_secrets = &hidden_secrets;
             IAST::FormatState format_state;
             IAST::FormatStateStacked format_frame;
             format_frame.allow_operators = false;
