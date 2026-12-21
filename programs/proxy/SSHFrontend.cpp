@@ -551,7 +551,7 @@ void runSSHSession(int owned_fd, const FrontendContext & ctx)
 
     ssh::SSHBind bind;
     bind.disableDefaultConfig();
-    bind.setHostKey(ctx.config.ssh.host_key_file);
+    bind.setHostKey("proxy.ssh.host_key_file", ctx.config.ssh.host_key_file);
     bind.setBanner(ctx.config.ssh.banner);
 
     ssh::SSHSession session;

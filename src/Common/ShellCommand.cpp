@@ -95,7 +95,9 @@ UInt64 ShellCommand::getChildSystemTimeMicroseconds() const noexcept
 #include <unistd.h>
 
 #if defined(OS_DARWIN)
-#    include <dlfcn.h>
+#    include <spawn.h>
+#    include <base/scope_guard.h>
+extern char ** environ;
 #endif
 
 #include <algorithm>
@@ -116,6 +118,7 @@ UInt64 ShellCommand::getChildSystemTimeMicroseconds() const noexcept
 #include <Common/Stopwatch.h>
 
 
+#if !defined(OS_DARWIN)
 namespace
 {
     /// What the child writes to the parent if it cannot run the program.
@@ -137,38 +140,35 @@ namespace
         while (-1 == ::write(pipe_fd, &failure, sizeof(failure)) && errno == EINTR) {}
         _exit(127);
     }
-}
 
-namespace
-{
-
-/// Closes every descriptor from @p first on, except @p keep (which must not be less than @p first).
-/// Called in the child after `vfork`, so it uses only system calls.
-int closeDescriptorsExcept(int first, int keep)
-{
+    /// Closes every descriptor from @p first on, except @p keep (which must not be less than @p first).
+    /// Called in the child after `vfork`, so it uses only system calls.
+    int closeDescriptorsExcept(int first, int keep)
+    {
 #if defined(OS_LINUX)
 #if !defined(SYS_close_range)
 #define SYS_close_range 436
 #endif
-    if ((keep == first || 0 == syscall(SYS_close_range, first, keep - 1, 0))
-        && 0 == syscall(SYS_close_range, keep + 1, ~0U, 0))
-        return 0;
-    if (errno != ENOSYS)
-        return -1;
+        if ((keep == first || 0 == syscall(SYS_close_range, first, keep - 1, 0))
+            && 0 == syscall(SYS_close_range, keep + 1, ~0U, 0))
+            return 0;
+        if (errno != ENOSYS)
+            return -1;
 #endif
-    /// Kernels without `close_range` (Linux before 5.9).
-    rlimit limit{};
-    if (0 != getrlimit(RLIMIT_NOFILE, &limit))
-        return -1;
-    const rlim_t end = std::min<rlim_t>(limit.rlim_cur, 1 << 20);
-    /// Most of the descriptors are not open, so the errors are expected.
-    for (rlim_t fd = first; fd < end; ++fd)
-        if (static_cast<int>(fd) != keep)
-            [[maybe_unused]] int err = close(static_cast<int>(fd));
-    return 0;
-}
+        /// Kernels without `close_range` (Linux before 5.9).
+        rlimit limit{};
+        if (0 != getrlimit(RLIMIT_NOFILE, &limit))
+            return -1;
+        const rlim_t end = std::min<rlim_t>(limit.rlim_cur, 1 << 20);
+        /// Most of the descriptors are not open, so the errors are expected.
+        for (rlim_t fd = first; fd < end; ++fd)
+            if (static_cast<int>(fd) != keep)
+                [[maybe_unused]] int err = close(static_cast<int>(fd));
+        return 0;
+    }
 
 }
+#endif
 
 namespace ProfileEvents
 {
@@ -181,7 +181,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CANNOT_FORK;
-    extern const int CANNOT_DLSYM;
     extern const int CANNOT_WAITPID;
     extern const int CHILD_WAS_NOT_EXITED_NORMALLY;
     extern const int CANNOT_CREATE_CHILD_PROCESS;
@@ -371,6 +370,66 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
         res->write_fds.emplace(fd, fds.fds_rw[1]);
     }
 
+#if defined(OS_DARWIN)
+    /// macOS has no `SOCK_CLOEXEC`, so another thread may hold a descriptor whose `FD_CLOEXEC` is not set yet.
+    /// `POSIX_SPAWN_CLOEXEC_DEFAULT` closes in the child every descriptor the file actions do not set up.
+    auto check_spawn_setup = [&](int error)
+    {
+        if (error)
+            ErrnoException::throwWithErrno(
+                ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, error, "Cannot set up child process for {}", filename);
+    };
+
+    posix_spawn_file_actions_t file_actions;
+    check_spawn_setup(posix_spawn_file_actions_init(&file_actions));
+    SCOPE_EXIT({ posix_spawn_file_actions_destroy(&file_actions); });
+
+    posix_spawnattr_t attributes;
+    check_spawn_setup(posix_spawnattr_init(&attributes));
+    SCOPE_EXIT({ posix_spawnattr_destroy(&attributes); });
+
+    check_spawn_setup(posix_spawn_file_actions_adddup2(&file_actions, pipe_stdin.fds_rw[0], STDIN_FILENO));
+    if (!config.pipe_stdin_only)
+    {
+        check_spawn_setup(posix_spawn_file_actions_adddup2(&file_actions, pipe_stdout.fds_rw[1], STDOUT_FILENO));
+        check_spawn_setup(posix_spawn_file_actions_adddup2(&file_actions, pipe_stderr.fds_rw[1], STDERR_FILENO));
+    }
+    else
+    {
+        for (int fd : {STDOUT_FILENO, STDERR_FILENO})
+        {
+            if (fcntl(fd, F_GETFD) != -1)
+                check_spawn_setup(posix_spawn_file_actions_addinherit_np(&file_actions, fd));
+        }
+    }
+
+    for (size_t i = 0; i < config.read_fds.size(); ++i)
+        check_spawn_setup(posix_spawn_file_actions_adddup2(&file_actions, read_pipe_fds[i]->fds_rw[1], config.read_fds[i]));
+
+    for (size_t i = 0; i < config.write_fds.size(); ++i)
+        check_spawn_setup(posix_spawn_file_actions_adddup2(&file_actions, write_pipe_fds[i]->fds_rw[0], config.write_fds[i]));
+
+    /// The signal mask may be non-empty, and the child might not expect it.
+    sigset_t empty_mask;
+    sigemptyset(&empty_mask);
+    check_spawn_setup(posix_spawnattr_setsigmask(&attributes, &empty_mask));
+
+    /// `POSIX_SPAWN_CLOEXEC_DEFAULT` already gives `close_inherited_descriptors`.
+    int spawn_flags = POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK;
+    if (config.new_process_group)
+    {
+        /// Process group 0 means a new group with the ID equal to the pid of the child.
+        check_spawn_setup(posix_spawnattr_setpgroup(&attributes, 0));
+        spawn_flags |= POSIX_SPAWN_SETPGROUP;
+    }
+    check_spawn_setup(posix_spawnattr_setflags(&attributes, static_cast<short>(spawn_flags)));
+
+    pid_t pid = -1;
+    if (int error = posix_spawn(&pid, filename, &file_actions, &attributes, argv, environ))
+        ErrnoException::throwWithErrno(ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, error, "Cannot execute {}", filename);
+
+    res->pid = pid;
+#else
     /// The child reports through this pipe why it could not run the program; no `dup2` in the child may replace its write end.
     PipeFDs pipe_child_failure;
     int lowest_fd = STDERR_FILENO + 1;
@@ -387,16 +446,7 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
         pipe_child_failure.fds_rw[1] = fd;
     }
 
-#if defined(OS_DARWIN)
-    /// x86_64 macOS binds library symbols lazily (there is no `-z now` there), and binding `vfork` in the call itself
-    /// can deadlock in a multithreaded program. So resolve it before the call. Elsewhere everything is bound at startup.
-    static void * real_vfork = dlsym(RTLD_DEFAULT, "vfork");
-    if (!real_vfork)
-        throw ErrnoException(ErrorCodes::CANNOT_DLSYM, "Cannot find symbol vfork in myself");
-    pid_t pid = reinterpret_cast<pid_t (*)()>(real_vfork)();
-#else
     pid_t pid = vfork(); // NOLINT(bugprone-unsafe-functions,cert-msc24-c,cert-msc33-c,clang-analyzer-security.insecureAPI.vfork)
-#endif
 
     if (pid == -1)
         throw ErrnoException(ErrorCodes::CANNOT_FORK, "Cannot vfork");
@@ -493,6 +543,7 @@ std::unique_ptr<ShellCommand> ShellCommand::executeImpl(
         ErrnoException::throwWithErrno(
             ErrorCodes::CANNOT_CREATE_CHILD_PROCESS, failure.error, "Cannot set up file descriptor {} of child process", failure.fd);
     }
+#endif
 
     if (config.register_in_udf_process_registry)
         res->udf_registry_generation = UDFProcessRegistry::instance().add(pid);
