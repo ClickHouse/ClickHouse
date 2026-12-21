@@ -576,6 +576,8 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
 
     ObjectStorageType storage_type = engine_name == "S3Queue" ? ObjectStorageType::S3 : ObjectStorageType::Azure;
 
+    const size_t task_count = parallel_inserts ? table_metadata.processing_threads_num.load() : 1;
+
     temp_metadata = std::make_unique<ObjectStorageQueueMetadata>(
         storage_type,
         zookeeper_name,
@@ -1309,13 +1311,11 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
     const auto & table_metadata = metadata->getTableMetadata();
     const size_t processing_threads_num = table_metadata.processing_threads_num;
-    const bool use_parallel_inserts = parallel_inserts;
-    const size_t threads = use_parallel_inserts ? 1 : processing_threads_num;
     const bool use_parallel_inserts = parallel_inserts && !isOrderedWithoutBuckets(*metadata);
     const size_t threads = use_parallel_inserts ? 1 : processing_threads_num;
 
     LOG_TRACE(log, "Using {} processing threads (processing_threads_num: {}, parallel_inserts: {}, async deduplicate: {})",
-        threads, processing_threads_num, runs_parallel_inserts, is_deduplication_v2);
+        threads, processing_threads_num, use_parallel_inserts, is_deduplication_v2);
 
     while (!shutdown_called && !file_iterator->isFinished() && !stream_control.isCancelRequested(cycle_epoch) && !restarting_streaming_tasks)
     {
