@@ -4122,7 +4122,7 @@ std::vector<uint32_t> linearOrConsecutiveWindows(PostingListCursorPtr cursor, si
 
 TEST(PostingListCursorTest, CoarseIterationAndCardinality)
 {
-    std::mt19937 rng(42);
+    std::mt19937 rng(42); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     for (const UInt8 shift : coarse_shifts_to_test)
     {
         auto block_ids = generateCoarseBlocks(rng, 700, 30);
@@ -4136,7 +4136,7 @@ TEST(PostingListCursorTest, CoarseIterationAndCardinality)
 
 TEST(PostingListCursorTest, CoarseAdvanceMatchesLowerBound)
 {
-    std::mt19937 rng(7);
+    std::mt19937 rng(7); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     for (const UInt8 shift : coarse_shifts_to_test)
     {
         auto block_ids = generateCoarseBlocks(rng, 900, 50);
@@ -4147,7 +4147,7 @@ TEST(PostingListCursorTest, CoarseAdvanceMatchesLowerBound)
 
 TEST(PostingListCursorTest, CoarseLinearOrConsecutiveWindows)
 {
-    std::mt19937 rng(123);
+    std::mt19937 rng(123); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     for (const UInt8 shift : coarse_shifts_to_test)
     {
         auto block_ids = generateCoarseBlocks(rng, 1000, 40);
@@ -4165,7 +4165,7 @@ TEST(PostingListCursorTest, CoarseLinearOrConsecutiveWindows)
 
 TEST(PostingListCursorTest, CoarseSharedArrayIterationAndAdvance)
 {
-    std::mt19937 rng(17);
+    std::mt19937 rng(17); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     for (const UInt8 shift : coarse_shifts_to_test)
     {
         const auto block_ids = generateCoarseBlocks(rng, 700, 30);
@@ -4181,7 +4181,7 @@ TEST(PostingListCursorTest, CoarseSharedArrayIterationAndAdvance)
 
 TEST(PostingListCursorTest, CoarseSharedArrayLinearOrConsecutiveWindows)
 {
-    std::mt19937 rng(31);
+    std::mt19937 rng(31); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     for (const UInt8 shift : coarse_shifts_to_test)
     {
         /// Sparse blocks, and consecutive blocks for the dense shortcut.
@@ -4202,7 +4202,7 @@ TEST(PostingListCursorTest, CoarseSharedArrayLinearOrConsecutiveWindows)
 
 TEST(PostingListCursorTest, CoarseIntersectAndUnionWithSharedArray)
 {
-    std::mt19937 rng(99);
+    std::mt19937 rng(99); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     for (const UInt8 shift : coarse_shifts_to_test)
     {
         auto coarse_a = makeCoarseMultiBlockData(splitIntoSegments(generateCoarseBlocks(rng, 600, 10), {200}), shift);
@@ -4258,7 +4258,7 @@ TEST(PostingListCursorTest, CoarseIntersectAndUnionWithSharedArray)
 /// The analyzer folds the postings of a coarse index as block ids: a segment is read without expanding them into rows.
 TEST(PostingListCursorTest, CoarseSegmentDeserializesToBlockIds)
 {
-    std::mt19937 rng(5);
+    std::mt19937 rng(5); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     for (const UInt8 shift : {UInt8(1), UInt8(4), UInt8(7), UInt8(16)})
     {
         const auto segments = splitIntoSegments(generateCoarseBlocks(rng, 1000, 9), {300, 400});
