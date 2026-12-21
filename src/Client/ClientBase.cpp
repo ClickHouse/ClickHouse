@@ -4360,7 +4360,6 @@ bool ClientBase::executeMultiQuery(const String & all_queries_text)
             }
             case MultiQueryProcessingStage::EXECUTE_QUERY:
             {
-                /// A Ctrl+C during a `/watch` ends the watch: no later statement of the run is started.
                 if (watch_in_progress && watch_interrupted)
                     return true;
 
@@ -4746,8 +4745,7 @@ bool ClientBase::processQueryText(const String & text)
         }
     }
 
-    /// Interactive `/watch [<seconds>] [<query>]` command, also `\watch` as in `psql`.
-    /// Keep it in sync with `clientSlashCommands`.
+    /// `/watch [<seconds>] [<query>]`, also `\watch` as in `psql`. Keep it in sync with `clientSlashCommands`.
     if (is_interactive)
     {
         for (const std::string_view prefix : {"/watch", "\\watch"})
@@ -7457,8 +7455,7 @@ bool ClientBase::processHelpCommand(const String & word_arg)
 
 bool ClientBase::processWatchCommand(const String & arguments)
 {
-    /// Ctrl+C reaches an embedded client only through the keystroke interceptor, which runs only
-    /// during a query, so nothing could end the wait between the runs.
+    /// An embedded client gets Ctrl+C only from its keystroke interceptor during a query: nothing could end the wait.
     if (isEmbeeddedClient())
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The `/watch` command is not supported for an embedded client");
 
@@ -7467,7 +7464,6 @@ bool ClientBase::processWatchCommand(const String & arguments)
     /// Only the leading whitespace is removed: the trailing bytes can be the inline data of an `INSERT`.
     String query(std::find_if_not(arguments.begin(), arguments.end(), is_whitespace), arguments.end());
 
-    /// The first word is the interval when it is a number, otherwise it starts the query.
     Float64 interval_seconds = 2;
     const auto first_word_end = std::find_if(query.begin(), query.end(), is_whitespace_or_semicolon);
     const String first_word(query.begin(), first_word_end);
@@ -7497,7 +7493,6 @@ bool ClientBase::processWatchCommand(const String & arguments)
             return false;
 
 #if USE_CLIENT_AI
-        /// Like the separate inputs of the interactive loop, each run is a separate entry.
         if (ai_query_context)
             ai_query_context->closeEntry();
 #endif
@@ -8492,8 +8487,7 @@ void ClientBase::runInteractive()
     };
 #endif
 
-    /// A query-less `/watch` reruns only the queries typed at the prompt, not the `--query` of `--interactive`
-    /// or the table that `clickhouse-local` creates for its input.
+    /// A query-less `/watch` reruns only queries typed at the prompt, not `--query` or the input table of `clickhouse-local`.
     last_query_text.clear();
     String last_input;
 
