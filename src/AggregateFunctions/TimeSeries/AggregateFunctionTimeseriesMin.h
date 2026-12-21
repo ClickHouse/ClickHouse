@@ -17,7 +17,7 @@ namespace DB
 
 /// Traits of timeSeriesMinToGrid (PromQL min_over_time) and timeSeriesTimestampOfMinToGrid (PromQL ts_of_min_over_time).
 ///
-/// The state keeps the raw samples because the duplicate-timestamp rule keeps the greatest value at a timestamp,
+/// The bucket keeps the raw samples because the duplicate-timestamp rule keeps the greatest value at a timestamp,
 /// which may raise the minimum, and a preaggregated minimum could not undo a smaller value it has already taken.
 template <typename TimestampType_, typename ValueType_, bool return_timestamp_>
 struct AggregateFunctionTimeseriesMinTraits
@@ -38,10 +38,6 @@ struct AggregateFunctionTimeseriesMinTraits
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
 
-    /// The state keeps raw samples; the aggregator's `add` gets the samples of a bucket and preaggregates them into a `Summary`.
-    using Bucket = typename Samples::Bucket;
-    using Sample = typename Samples::Sample;
-
     /// The minimum and the timestamp of the sample holding it. It only sees samples at distinct timestamps (buckets
     /// are deduplicated and cover disjoint time ranges). A real value beats a NaN, and among equal values (or NaNs)
     /// the latest timestamp wins, like in Prometheus. The order is total, so `merge` is commutative and associative.
@@ -51,7 +47,7 @@ struct AggregateFunctionTimeseriesMinTraits
         ValueType value{};
         bool has_value = false;
 
-        [[nodiscard]] bool empty() const { return !has_value; }
+        bool empty() const { return !has_value; }
 
         void add(TimestampType sample_timestamp, ValueType sample_value)
         {
@@ -70,7 +66,7 @@ struct AggregateFunctionTimeseriesMinTraits
         }
 
     private:
-        [[nodiscard]] bool shouldReplace(TimestampType candidate_timestamp, ValueType candidate_value) const
+        bool shouldReplace(TimestampType candidate_timestamp, ValueType candidate_value) const
         {
             if (!has_value)
                 return true;
@@ -97,13 +93,12 @@ struct AggregateFunctionTimeseriesMinTraits
         {
         }
 
-        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary summary;
-            bucket.forEachChunk([&summary](std::span<const Sample> samples)
+            samples.forEachSample([&summary](TimestampType timestamp, ValueType value)
             {
-                for (const auto & [timestamp, value] : samples)
-                    summary.add(timestamp, value);
+                summary.add(timestamp, value);
             });
             if (!summary.empty())
                 sliding_sum.add(std::move(summary), bucket_end_timestamp);
@@ -126,7 +121,10 @@ struct AggregateFunctionTimeseriesMinTraits
         }
     };
 
-    static constexpr UInt16 FORMAT_VERSION = 3;
+    /// Raw samples, preaggregated by the aggregator's `add`.
+    using Bucket = Samples;
+
+    static constexpr UInt16 FORMAT_VERSION = 2;
 
     /// Two-stacks thresholds, measured by the `timeseries_to_grid_two_stack_vs_recompute` example:
     /// two-stacks first wins at 4 buckets per window and is 2x faster from 18.

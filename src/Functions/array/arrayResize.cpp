@@ -63,7 +63,7 @@ DataTypePtr FunctionArrayResize::getReturnTypeImpl(const ColumnsWithTypeAndName 
     {
         const auto * array_type = typeid_cast<const DataTypeArray *>(arguments[0].type.get());
         auto data_types = {array_type->getNestedType(), arguments[2].type};
-        return make_intrusive<DataTypeArray>(getLeastSupertype(data_types));
+        return std::make_shared<DataTypeArray>(getLeastSupertype(data_types));
     }
 }
 
@@ -79,9 +79,7 @@ ColumnPtr FunctionArrayResize::executeImpl(const ColumnsWithTypeAndName & argume
     /// `arrayResize([1, 2, 3], 1.5::Decimal(2, 1))` would resize to 15 elements. Convert the size to a
     /// plain integer to use its real value (rounded towards zero), consistent with Float and integer sizes.
     if (isDecimal(arguments[1].type))
-        size_column = castColumn(arguments[1], make_intrusive<DataTypeInt64>());
-    else
-        checkIntegerArgumentFitsInt64(*size_column, getName(), "size");
+        size_column = castColumn(arguments[1], std::make_shared<DataTypeInt64>());
 
     if (!arguments[0].type->equals(*return_type))
         array_column = castColumn(arguments[0], return_type);
@@ -118,11 +116,7 @@ ColumnPtr FunctionArrayResize::executeImpl(const ColumnsWithTypeAndName & argume
     else
     {
         auto default_column = result_array.getData().cloneEmpty();
-        /// `Nothing` has a trivial default, but its `insertDefaultInto` throws.
-        if (return_nested_type->isDefaultInsertTrivial())
-            default_column->insertDefault();
-        else
-            return_nested_type->insertDefaultInto(*default_column);
+        default_column->insertDefault();
         appended_column = ColumnConst::create(std::move(default_column), size);
     }
 

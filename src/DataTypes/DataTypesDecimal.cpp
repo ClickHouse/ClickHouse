@@ -44,10 +44,8 @@ template <is_decimal T>
 DataTypePtr DataTypeDecimal<T>::promoteNumericType() const
 {
     if (sizeof(T) <= sizeof(Decimal128))
-        return make_intrusive<DataTypeDecimal<Decimal128>>(static_cast<UInt32>(DataTypeDecimal<Decimal128>::maxPrecision()), this->scale);
-    if (sizeof(T) <= sizeof(Decimal256))
-        return make_intrusive<DataTypeDecimal<Decimal256>>(static_cast<UInt32>(DataTypeDecimal<Decimal256>::maxPrecision()), this->scale);
-    return make_intrusive<DataTypeDecimal<Decimal512>>(static_cast<UInt32>(DataTypeDecimal<Decimal512>::maxPrecision()), this->scale);
+        return std::make_shared<DataTypeDecimal<Decimal128>>(DataTypeDecimal<Decimal128>::maxPrecision(), this->scale);
+    return std::make_shared<DataTypeDecimal<Decimal256>>(DataTypeDecimal<Decimal256>::maxPrecision(), this->scale);
 }
 
 template <is_decimal T>
@@ -104,12 +102,12 @@ static DataTypePtr createExact(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.size() != 1)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
-        "Decimal32 | Decimal64 | Decimal128 | Decimal256 | Decimal512 data type family must have exactly one arguments: scale");
+        "Decimal32 | Decimal64 | Decimal128 | Decimal256 data type family must have exactly one arguments: scale");
     const auto * scale_arg = arguments->children[0]->as<ASTLiteral>();
 
     if (!scale_arg || !(scale_arg->value.getType() == Field::Types::Int64 || scale_arg->value.getType() == Field::Types::UInt64))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
-        "Decimal32 | Decimal64 | Decimal128 | Decimal256 | Decimal512 data type family must have a one number as its argument");
+        "Decimal32 | Decimal64 | Decimal128 | Decimal256 data type family must have a one number as its argument");
 
     UInt64 precision = DecimalUtils::max_precision<T>;
     UInt64 scale = scale_arg->value.safeGet<UInt64>();
@@ -192,11 +190,11 @@ ReturnType convertDecimalsImpl(const typename FromDataType::FieldType & value, U
     MaxNativeType converted_value;
     if (scale_to > scale_from)
     {
-        const auto & bounds = DecimalScaleBounds<MaxNativeType>::ofScale(scale_to - scale_from);
-        if (bounds.mulOverflow(static_cast<MaxNativeType>(value.value), converted_value))
+        const MaxNativeType multiplier = DecimalUtils::scaleMultiplier<MaxNativeType>(scale_to - scale_from);
+        if (DecimalScaleBounds<MaxNativeType>(multiplier).mulOverflow(static_cast<MaxNativeType>(value.value), converted_value))
         {
             if constexpr (throw_exception)
-                throwDecimalScaleOverflow(ToDataType::family_name, value.value, bounds.multiplier);
+                throwDecimalScaleOverflow(ToDataType::family_name, value.value, multiplier);
             else
                 return ReturnType(false);
         }
@@ -252,8 +250,8 @@ NO_SANITIZE_UNDEFINED void convertDecimalsBatch(
 
     if (scale_to > scale_from)
     {
-        const DecimalScaleBounds<MaxNativeType> bounds = DecimalScaleBounds<MaxNativeType>::ofScale(scale_to - scale_from);
-        const MaxNativeType multiplier = bounds.multiplier;
+        const MaxNativeType multiplier = DecimalUtils::scaleMultiplier<MaxNativeType>(scale_to - scale_from);
+        const DecimalScaleBounds<MaxNativeType> bounds(multiplier);
         for (size_t i = 0; i < size; ++i)
         {
             MaxNativeType converted_value;
@@ -457,56 +455,6 @@ FOR_EACH_ARITHMETIC_TYPE(INVOKE);
 #undef DISPATCH
 
 
-template <typename FromDataType, typename ToDataType>
-requires (IsDataTypeDecimal<FromDataType> && is_arithmetic_v<typename ToDataType::FieldType>)
-void convertFromDecimalBatch(
-    const typename FromDataType::FieldType * __restrict from,
-    typename ToDataType::FieldType * __restrict to,
-    size_t size,
-    UInt32 scale)
-{
-    using FromFieldType = typename FromDataType::FieldType;
-    using NativeType = typename FromFieldType::NativeType;
-    using ToFieldType = typename ToDataType::FieldType;
-
-    /// `convertToImpl`'s formula with the multiplier converted once.
-    if constexpr (std::is_same_v<NativeType, Int256> && is_floating_point<ToFieldType>)
-    {
-        const Float64 divisor = static_cast<Float64>(DecimalUtils::scaleMultiplier<NativeType>(scale));
-        for (size_t i = 0; i < size; ++i)
-            to[i] = static_cast<ToFieldType>(static_cast<Float64>(from[i].value) / divisor);
-        return;
-    }
-
-    /// A wide value that fits into Int64 has the same whole part in 64 bits.
-    if constexpr (is_big_int_v<NativeType> && !is_floating_point<ToFieldType>)
-    {
-        if (scale <= DecimalUtils::max_precision<Decimal64>)
-        {
-            for (size_t i = 0; i < size; ++i)
-            {
-                const auto value64 = static_cast<Int64>(from[i].value);
-                if (NativeType(value64) == from[i].value)
-                    [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, Decimal64, void>(Decimal64(value64), scale, to[i]);
-                else
-                    [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, FromFieldType, void>(from[i], scale, to[i]);
-            }
-            return;
-        }
-    }
-
-    for (size_t i = 0; i < size; ++i)
-        [[clang::always_inline]] DecimalUtils::convertToImpl<ToFieldType, FromFieldType, void>(from[i], scale, to[i]);
-}
-
-#define DISPATCH(FROM_DATA_TYPE, TO_DATA_TYPE) \
-    template void convertFromDecimalBatch<FROM_DATA_TYPE, TO_DATA_TYPE>(const typename FROM_DATA_TYPE::FieldType * __restrict, typename TO_DATA_TYPE::FieldType * __restrict, size_t, UInt32);
-#define INVOKE(X) FOR_EACH_DECIMAL_TYPE_PASS(DISPATCH, X)
-FOR_EACH_ARITHMETIC_TYPE(INVOKE);
-#undef INVOKE
-#undef DISPATCH
-
-
 template <typename FromDataType, typename ToDataType, typename ReturnType>
 requires (is_arithmetic_v<typename FromDataType::FieldType> && IsDataTypeDecimal<ToDataType>)
 ReturnType convertToDecimalImpl(const typename FromDataType::FieldType & value, UInt32 scale, typename ToDataType::FieldType & result)
@@ -549,11 +497,7 @@ ReturnType convertToDecimalImpl(const typename FromDataType::FieldType & value, 
     {
         if constexpr (is_big_int_v<FromFieldType>)
         {
-            /// The 512-bit integers need an intermediate of their own width, the rest fit into 256 bits.
-            using Intermediate = std::conditional_t<(sizeof(FromFieldType) > sizeof(Int256)), Int512, Int256>;
-            using IntermediateDecimal = Decimal<Intermediate>;
-
-            if (!fitsIntermediate<Intermediate>(value))
+            if (!fitsIntermediate<Int256>(value))
             {
                 if constexpr (throw_exception)
                     throwDecimalRangeOverflow(
@@ -561,7 +505,7 @@ ReturnType convertToDecimalImpl(const typename FromDataType::FieldType & value, 
                 else
                     return ReturnType(false);
             }
-            return ReturnType(convertDecimalsImpl<DataTypeDecimal<IntermediateDecimal>, ToDataType, ReturnType>(static_cast<Intermediate>(value), 0, scale, result));
+            return ReturnType(convertDecimalsImpl<DataTypeDecimal<Decimal256>, ToDataType, ReturnType>(static_cast<Int256>(value), 0, scale, result));
         }
         else if constexpr (std::is_same_v<FromFieldType, UInt64>)
             return ReturnType(convertDecimalsImpl<DataTypeDecimal<Decimal128>, ToDataType, ReturnType>(static_cast<Int128>(value), 0, scale, result));
@@ -625,12 +569,11 @@ NO_SANITIZE_UNDEFINED void convertToDecimalBatch(
     {
         /// For integer types, widen to match convertToDecimalImpl which delegates to
         /// convertDecimalsImpl. The intermediate type must be at least as wide as both:
-        ///   1. The source intermediate: 512-bit ints → Int512, other big ints → Int256, UInt64 → Int128, else → Int64
+        ///   1. The source intermediate: big ints → Int256, UInt64 → Int128, else → Int64
         ///   2. The target ToNativeType (e.g. Int128 for Decimal128)
         /// convertDecimalsImpl picks MaxNativeType = max(sizeof(From), sizeof(To)).
-        using FromIntermediate = std::conditional_t<(sizeof(FromFieldType) > sizeof(Int256)), Int512,
-                                 std::conditional_t<is_big_int_v<FromFieldType>, Int256,
-                                 std::conditional_t<std::is_same_v<FromFieldType, UInt64>, Int128, Int64>>>;
+        using FromIntermediate = std::conditional_t<is_big_int_v<FromFieldType>, Int256,
+                                 std::conditional_t<std::is_same_v<FromFieldType, UInt64>, Int128, Int64>>;
         using WideType = std::conditional_t<(sizeof(FromIntermediate) > sizeof(ToNativeType)),
                                             FromIntermediate, ToNativeType>;
 
@@ -745,35 +688,19 @@ FOR_EACH_DECIMAL_TYPE(INVOKE);
 template <typename T>
 DataTypePtr createDecimalMaxPrecision(UInt64 scale)
 {
-    return make_intrusive<DataTypeDecimal<T>>(static_cast<UInt32>(DecimalUtils::max_precision<T>), static_cast<UInt32>(scale));
+    return std::make_shared<DataTypeDecimal<T>>(DecimalUtils::max_precision<T>, scale);
 }
 
 template DataTypePtr createDecimalMaxPrecision<Decimal32>(UInt64 scale);
 template DataTypePtr createDecimalMaxPrecision<Decimal64>(UInt64 scale);
 template DataTypePtr createDecimalMaxPrecision<Decimal128>(UInt64 scale);
 template DataTypePtr createDecimalMaxPrecision<Decimal256>(UInt64 scale);
-template DataTypePtr createDecimalMaxPrecision<Decimal512>(UInt64 scale);
-
-size_t getDecimalMinimalByteSize(UInt32 precision)
-{
-    UInt512 max_value = 1;
-    for (UInt32 i = 0; i < precision; ++i)
-        max_value *= 10;
-    max_value -= 1;
-
-    /// One bit is taken by the sign, hence `8 * bytes - 1`.
-    size_t bytes = 1;
-    while (bytes < sizeof(UInt512) && (max_value >> (8 * bytes - 1)) != 0)
-        ++bytes;
-    return bytes;
-}
 
 /// Explicit template instantiations.
 template class DataTypeDecimal<Decimal32>;
 template class DataTypeDecimal<Decimal64>;
 template class DataTypeDecimal<Decimal128>;
 template class DataTypeDecimal<Decimal256>;
-template class DataTypeDecimal<Decimal512>;
 
 void registerDataTypeDecimal(DataTypeFactory & factory)
 {
@@ -801,12 +728,6 @@ void registerDataTypeDecimal(DataTypeFactory & factory)
             .syntax = "Decimal256(S)",
             .related = {"Decimal"},
         });
-    factory.registerDataType("Decimal512", createExact<Decimal512>, DataTypeFactory::Case::Insensitive,
-        Documentation{
-            .description = "A fixed-point decimal with a fixed bit width; equivalent to `Decimal(P, S)` with a fixed precision range. See the `Decimal` entry for full documentation.",
-            .syntax = "Decimal512(S)",
-            .related = {"Decimal"},
-        });
 
     factory.registerDataType("Decimal", create, DataTypeFactory::Case::Insensitive,
         Documentation{
@@ -815,7 +736,7 @@ Signed fixed-point numbers that keep precision during add, subtract and multiply
 
 ## Parameters {#parameters}
 
-- P - precision. Valid range: \[ 1 : 153 \]. Determines how many decimal digits number can have (including fraction). By default, the precision is 10.
+- P - precision. Valid range: \[ 1 : 76 \]. Determines how many decimal digits number can have (including fraction). By default, the precision is 10.
 - S - scale. Valid range: \[ 0 : P \]. Determines how many decimal digits fraction can have.
 
 Decimal(P) is equivalent to Decimal(P, 0). Similarly, the syntax Decimal is equivalent to Decimal(10, 0).
@@ -825,7 +746,6 @@ Depending on P parameter value Decimal(P, S) is a synonym for:
 - P from \[ 10 : 18 \] - for Decimal64(S)
 - P from \[ 19 : 38 \] - for Decimal128(S)
 - P from \[ 39 : 76 \] - for Decimal256(S)
-- P from \[ 77 : 153 \] - for Decimal512(S)
 
 ## Decimal Value Ranges {#decimal-value-ranges}
 
@@ -834,7 +754,6 @@ Depending on P parameter value Decimal(P, S) is a synonym for:
 - Decimal64(S) - (-1 \* 10^(18 - S), 1 \* 10^(18 - S))
 - Decimal128(S) - (-1 \* 10^(38 - S), 1 \* 10^(38 - S))
 - Decimal256(S) - (-1 \* 10^(76 - S), 1 \* 10^(76 - S))
-- Decimal512(S) - (-1 \* 10^(153 - S), 1 \* 10^(153 - S))
 
 For example, Decimal32(4) can contain numbers from -99999.9999 to 99999.9999 with 0.0001 step.
 
@@ -842,7 +761,7 @@ For example, Decimal32(4) can contain numbers from -99999.9999 to 99999.9999 wit
 
 Internally data is represented as normal signed integers with respective bit width. Real value ranges that can be stored in memory are a bit larger than specified above, which are checked only on conversion from a string.
 
-Modern CPUs have no arithmetic on 256-bit and 512-bit integers, so the operations on `Decimal256` and `Decimal512` are emulated, and these types work significantly slower than `Decimal32` and `Decimal64`. 128-bit arithmetic is often supported in part (addition with carry, multiplication of 64-bit numbers with a 128-bit result), so `Decimal128` is slower than `Decimal64`, but not by as much.
+Because modern CPUs do not support 128-bit and 256-bit integers natively, operations on Decimal128 and Decimal256 are emulated. Thus, Decimal128 and Decimal256 work significantly slower than Decimal32/Decimal64.
 
 ## Operations and Result Type {#operations-and-result-type}
 
@@ -852,7 +771,6 @@ Binary operations on Decimal result in wider result type (with any order of argu
 - `Decimal128(S1) <op> Decimal32(S2) -> Decimal128(S)`
 - `Decimal128(S1) <op> Decimal64(S2) -> Decimal128(S)`
 - `Decimal256(S1) <op> Decimal<32|64|128>(S2) -> Decimal256(S)`
-- `Decimal512(S1) <op> Decimal<32|64|128|256>(S2) -> Decimal512(S)`
 
 Rules for scale:
 
@@ -862,7 +780,7 @@ Rules for scale:
 
 For similar operations between Decimal and integers, the result is Decimal of the same size as an argument.
 
-Operations between Decimal and Float32/Float64 are not defined. If you need them, you can explicitly cast one of argument using toDecimal32, toDecimal64, toDecimal128, toDecimal256, toDecimal512 or toFloat32, toFloat64 builtins. Keep in mind that the result will lose precision and type conversion is a computationally expensive operation.
+Operations between Decimal and Float32/Float64 are not defined. If you need them, you can explicitly cast one of argument using toDecimal32, toDecimal64, toDecimal128 or toFloat32, toFloat64 builtins. Keep in mind that the result will lose precision and type conversion is a computationally expensive operation.
 
 Some functions on Decimal return result as Float64 (for example, var or stddev). Intermediate calculations might still be performed in Decimal, which might lead to different results between Float64 and Decimal inputs with the same values.
 
@@ -871,7 +789,7 @@ Some functions on Decimal return result as Float64 (for example, var or stddev).
 During calculations on Decimal, integer overflows might happen. Excessive digits in a fraction are discarded (not rounded). Excessive digits in integer part will lead to an exception.
 
 <Warning>
-For Decimal128, Decimal256 and Decimal512, the overflow is not checked in multiplication and division, and in the multiplication that brings the operands of an addition or a subtraction to a common scale: an incorrect result is returned, and no exception is thrown. The addition and the subtraction of operands of the same scale are checked.
+Overflow check is not implemented for Decimal128 and Decimal256. In case of overflow incorrect result is returned, no exception is thrown.
 </Warning>
 
 ```sql
@@ -928,7 +846,7 @@ SELECT toDecimal32(1, 8) < 100
 - [countDigits](/reference/functions/regular-functions/other-functions#countDigits)
 )DOCS_MD",
             .syntax = "Decimal(P, S)",
-            .related = {"Decimal32", "Decimal64", "Decimal128", "Decimal256", "Decimal512"},
+            .related = {"Decimal32", "Decimal64", "Decimal128", "Decimal256"},
         });
     factory.registerAlias("DEC", "Decimal", DataTypeFactory::Case::Insensitive);
     factory.registerAlias("NUMERIC", "Decimal", DataTypeFactory::Case::Insensitive);
