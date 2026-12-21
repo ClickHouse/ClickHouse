@@ -10947,6 +10947,7 @@ void StorageReplicatedMergeTree::movePartitionToTableImpl(
         {
             auto current_metadata = getInMemoryMetadataPtr(query_context, false);
             if (parts_mover.moves_blocker.isCancelled() || !isTTLToTableDestination(*current_metadata, dest_table->getStorageID())
+                || !areAllRowsExpiredForTTLToTable(src_all_parts, *current_metadata, time(nullptr))
                 || hasUnappliedDataMutationsForParts(src_all_parts, metadata_snapshot))
                 return;
         }

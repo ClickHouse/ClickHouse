@@ -7,7 +7,8 @@
 
 # A move of `TTL ... TO TABLE` that is stopped by `SYSTEM STOP MOVES` before its commit does not commit. On
 # `ReplicatedMergeTree`, a replica without the executor node does not move. A row that has not expired, inserted into a
-# partition after its move was scheduled, stops the move. So do a mutation started and a rule removed then.
+# partition after its move was scheduled, stops the move. So do a mutation started and a rule removed or
+# extended then.
 # A move of `TTL ... TO TABLE` that fails after the destination got the rows leaves them in both tables. The rule does
 # not move that partition again, so the destination has one copy, and it keeps moving the other partitions.
 
@@ -206,6 +207,26 @@ $CLICKHOUSE_CLIENT -q "
     SELECT 'dst', groupArraySorted(10)(x) FROM dst_rm;
     DROP TABLE src_rm SYNC;
     DROP TABLE dst_rm SYNC;
+"
+
+echo "a TTL extended while the move waits before its commit stops it (MergeTree)"
+$CLIENT -q "
+    CREATE TABLE dst_ext (d Date, x UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x;
+    CREATE TABLE src_ext (d Date, x UInt64) ENGINE = MergeTree PARTITION BY d ORDER BY x TTL d + INTERVAL 1 DAY TO TABLE dst_ext;
+    SYSTEM STOP MOVES src_ext;
+    INSERT INTO src_ext VALUES ('2020-01-01', 1);
+    SYSTEM ENABLE FAILPOINT mt_move_partition_pause_before_commit;
+    SYSTEM START MOVES src_ext;
+    SYSTEM WAIT FAILPOINT mt_move_partition_pause_before_commit PAUSE;
+    ALTER TABLE src_ext MODIFY TTL d + INTERVAL 100000 DAY TO TABLE dst_ext SETTINGS materialize_ttl_after_modify = 0;
+    SYSTEM NOTIFY FAILPOINT mt_move_partition_pause_before_commit;
+"
+wait_for_moves_to_finish
+$CLICKHOUSE_CLIENT -q "
+    SELECT 'src', groupArraySorted(10)(x) FROM src_ext;
+    SELECT 'dst', groupArraySorted(10)(x) FROM dst_ext;
+    DROP TABLE src_ext SYNC;
+    DROP TABLE dst_ext SYNC;
 "
 
 echo "a row that has not expired, inserted after the move was scheduled, stops it (ReplicatedMergeTree)"

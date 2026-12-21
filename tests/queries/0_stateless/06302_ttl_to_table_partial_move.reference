@@ -15,6 +15,9 @@ dst after the mutation	[(1,42),(3,0)]
 a rule removed while the move waits before its commit stops it (MergeTree)
 src	[1]
 dst	[]
+a TTL extended while the move waits before its commit stops it (MergeTree)
+src	[1]
+dst	[]
 a row that has not expired, inserted after the move was scheduled, stops it (ReplicatedMergeTree)
 src of the executor	[1,2]
 src of the other replica	[1,2]

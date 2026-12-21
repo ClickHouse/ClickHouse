@@ -4865,7 +4865,9 @@ void StorageMergeTree::movePartitionToTableImpl(
     if (ttl_move)
     {
         auto current_metadata = getInMemoryMetadataPtr(local_context, false);
-        if (!isTTLToTableDestination(*current_metadata, dest_table->getStorageID()) || hasUnappliedDataMutationsForParts(src_parts, metadata_snapshot))
+        if (!isTTLToTableDestination(*current_metadata, dest_table->getStorageID())
+            || !areAllRowsExpiredForTTLToTable(src_parts, *current_metadata, time(nullptr))
+            || hasUnappliedDataMutationsForParts(src_parts, metadata_snapshot))
             return;
     }
 
