@@ -31,14 +31,14 @@ NO_INLINE const typename JoinMapOf<TYPE, Maps>::key_type * prepareKeys(const Fin
     static_assert(BuildsKeys<KeyGetter>);
     static_assert(std::is_trivially_copyable_v<Key> && alignof(Key) <= alignof(UInt64));
 
-    KeyGetter & key_getter = keptKeyGetter<KeyGetter, is_asof_join>(args);
+    KeyGetter & key_getter = keptKeyGetter<KeyGetter, is_asof_join>(args, /*prefetches=*/ false);
     const size_t first = args.rows.first;
     const size_t size = args.rows.size;
 
     if constexpr (detail::PacksKeysIntoBlob<KeyGetter>)
     {
-        if (!key_getter.prepared_keys.empty())
-            return key_getter.prepared_keys.data() + first;
+        if (const Key * packed = key_getter.preparedKeysForRange(first, size))
+            return packed;
     }
 
     auto & buffer = args.disjunct.ready_keys_buffer;
@@ -47,13 +47,11 @@ NO_INLINE const typename JoinMapOf<TYPE, Maps>::key_type * prepareKeys(const Fin
     Key * const keys = reinterpret_cast<Key *>(buffer.data());
     if constexpr (detail::PacksKeysIntoBlob<KeyGetter>)
     {
-        Arena pool;
         for (size_t i = 0; i < size; ++i)
         {
             if (skip && skip[first + i])
                 continue;
-            auto key_holder = key_getter.getKeyHolder(first + i, pool);
-            keys[i] = keyHolderGetKey(key_holder);
+            keys[i] = key_getter.packRow(first + i);
         }
     }
     else
@@ -407,7 +405,7 @@ struct AmacLookup
         if constexpr (Policy::reads_ready_keys)
             return typename Policy::NoKeyGetter{};
         else
-            return keyGetterOf<KeyGetter, is_asof_join>(args);
+            return keyGetterOf<KeyGetter, is_asof_join>(args, /*prefetches=*/ false);
     }
 
     template <HashJoin::Type TYPE, typename Maps, bool fast_path, typename OnRow>
