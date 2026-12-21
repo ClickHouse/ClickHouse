@@ -19,9 +19,11 @@
 #include <thrift/protocol/TCompactProtocol.h>
 #include <thrift/transport/TBufferTransports.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <random>
 #include <thread>
@@ -1154,5 +1156,67 @@ TEST(ParquetLazyColumnChunks, KeptOffsetIndexesAddGrowsGeometrically)
     EXPECT_NE(kept.get(total_entries - 1, 1), nullptr);
 }
 #endif
+
+TEST(ParquetLazyColumnChunks, RowGroupIndexSelectsLikeLinearScan)
+{
+    constexpr size_t num_row_groups = 1000;
+    constexpr int64_t max_offset = 100000;
+    auto metadata = makeFileMetaData(num_row_groups, 2);
+    std::mt19937_64 rng(42); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp): deterministic seed for reproducible test
+    int64_t num_rows = 0;
+    for (size_t i = 0; i < num_row_groups; ++i)
+    {
+        /// Start offsets out of order, with duplicates, from the data page or from the dictionary page before it.
+        auto & meta = metadata.row_groups[i].columns[0].meta_data;
+        meta.__set_data_page_offset(int64_t(rng() % max_offset));
+        if (i % 2 == 0)
+            meta.__set_dictionary_page_offset(int64_t(rng() % max_offset) + 1);
+        else
+            meta.__isset.dictionary_page_offset = false;
+        metadata.row_groups[i].__set_num_rows(int64_t(rng() % 5));
+        num_rows += metadata.row_groups[i].num_rows;
+    }
+    metadata.__set_num_rows(num_rows);
+    const auto footer = makeFooter(metadata);
+    const auto first_column = parseColumns(*footer, {0})[0];
+
+    const auto starts = Reader::buildRowGroupStarts(*footer, *first_column);
+    const auto offsets = Reader::getRowGroupStartOffsets(*footer, first_column.get());
+    ASSERT_EQ(starts->size(), num_row_groups);
+    ASSERT_TRUE(std::is_sorted(starts->begin(), starts->end()));
+    for (const auto & [offset, row_group_idx] : *starts)
+        EXPECT_EQ(offset, offsets.at(row_group_idx));
+
+    std::vector<RowGroupByteRange> ranges = {
+        {0, 0}, {0, std::numeric_limits<UInt64>::max()}, {UInt64(max_offset) * 2, 10}, {50000, std::numeric_limits<UInt64>::max()}};
+    for (size_t i = 0; i < 200; ++i)
+        ranges.push_back({rng() % (max_offset + 1000), i % 10 == 0 ? std::numeric_limits<UInt64>::max() : rng() % 5000});
+    for (const auto & range : ranges)
+        EXPECT_EQ(Reader::selectByteRange(*starts, range), Reader::selectRowGroupsStartingInRange(offsets, range))
+            << range.offset << " " << range.length;
+
+    const auto first_rows = Reader::buildFirstRows(*footer);
+    ASSERT_EQ(first_rows->size(), num_row_groups + 1);
+    size_t rows = 0;
+    for (size_t i = 0; i < num_row_groups; ++i)
+    {
+        EXPECT_EQ((*first_rows)[i], rows);
+        rows += size_t(metadata.row_groups[i].num_rows);
+    }
+    EXPECT_EQ(first_rows->back(), size_t(num_rows));
+
+    /// Built once per shared file, from the same start rule.
+    SharedFileColumnChunks shared;
+    const auto shared_starts = Reader::getRowGroupStarts(*footer, shared);
+    EXPECT_EQ(*shared_starts, *starts);
+    EXPECT_EQ(Reader::getRowGroupStarts(*footer, shared), shared_starts);
+    const auto shared_first_rows = Reader::getFirstRows(*footer, shared);
+    EXPECT_EQ(*shared_first_rows, *first_rows);
+    EXPECT_EQ(Reader::getFirstRows(*footer, shared), shared_first_rows);
+
+    auto negative = metadata;
+    negative.row_groups[7].__set_num_rows(-1);
+    EXPECT_EQ(errorCode([&] { Reader::buildFirstRows(*makeFooter(negative)); }), ErrorCodes::INCORRECT_DATA);
+}
 
 #endif
