@@ -20,6 +20,12 @@
 
 #include <algorithm>
 
+#include "config.h"
+
+#if CLICKHOUSE_CLOUD
+#include <Interpreters/SharedDatabaseCatalog.h>
+#endif
+
 namespace DB
 {
 
@@ -33,6 +39,19 @@ namespace ErrorCodes
 
 namespace
 {
+
+/// whether the query re-executes a DDL that its initiator already validated and committed
+bool isSecondaryDDLReplay(const ContextPtr & context)
+{
+    const auto txn = context->getZooKeeperMetadataTransaction();
+    if (txn && !txn->isInitialQuery())
+        return true;
+#if CLICKHOUSE_CLOUD
+    return context->getClientInfo().is_shared_catalog_internal && !SharedDatabaseCatalog::isInitialQuery(context);
+#else
+    return false;
+#endif
+}
 
 /// if exists on a missing column is a no-op, clear column keeps the column
 bool removesColumn(const AlterCommand & command)

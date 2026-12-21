@@ -47,14 +47,12 @@ namespace
             return ObjectStorageQueueMode::ORDERED;
         if (mode == "unordered")
             return ObjectStorageQueueMode::UNORDERED;
-        if (mode == "exclusive")
-            return ObjectStorageQueueMode::EXCLUSIVE;
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected ObjectStorageQueue mode: {}", mode);
     }
 
     void validateMode(const std::string & mode)
     {
-        if (mode != "ordered" && mode != "unordered" && mode != "exclusive")
+        if (mode != "ordered" && mode != "unordered")
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected ObjectStorageQueue mode: {}", mode);
     }
 }
@@ -126,7 +124,10 @@ String ObjectStorageQueueTableMetadata::toString() const
     json.set("partition_component", partition_component);
     json.set("source_hash", source_hash);
 
-    return Poco::JSON::Stringifier::stringify(json);
+    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    oss.exceptions(std::ios::failbit);
+    Poco::JSON::Stringifier::stringify(json, oss);
+    return oss.str();
 }
 
 ObjectStorageQueueAction ObjectStorageQueueTableMetadata::actionFromString(const std::string & action)
@@ -242,27 +243,19 @@ String ObjectStorageQueueTableMetadata::Source::getHash() const
 
 void ObjectStorageQueueTableMetadata::adjustFromKeeper(const ObjectStorageQueueTableMetadata & from_zk)
 {
-    auto log = getLogger("ObjectStorageQueueTableMetadata");
     if (processing_threads_num != from_zk.processing_threads_num)
     {
-        const auto message = PreformattedMessage::create(
+        auto log = getLogger("ObjectStorageQueueTableMetadata");
+        const std::string message = fmt::format(
             "Using `processing_threads_num` from keeper: {} (local: {})",
             from_zk.processing_threads_num.load(), processing_threads_num.load());
 
         if (processing_threads_num_changed)
-            LOG_WARNING(log, message);
+            LOG_WARNING(log, "{}", message);
         else
-            LOG_TRACE(log, message);
+            LOG_TRACE(log, "{}", message);
 
         processing_threads_num = from_zk.processing_threads_num.load();
-    }
-
-    /// `ALTER TABLE ... MODIFY SETTING buckets` of any table on the `keeper_path` migrates a queue with at most one
-    /// bucket in Keeper, so the definition of such a queue may lag the `buckets` stored in Keeper.
-    if (modeFromString(mode) == ObjectStorageQueueMode::ORDERED && buckets != from_zk.buckets && getBucketsNum() <= 1)
-    {
-        LOG_WARNING(log, "Using `buckets` from keeper: {} (local: {})", from_zk.buckets.load(), buckets.load());
-        buckets = from_zk.buckets.load();
     }
 }
 
