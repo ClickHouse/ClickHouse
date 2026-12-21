@@ -23,6 +23,9 @@ workflow = Workflow.Config(
             for job in JobConfigs.release_build_jobs
             if job.name == "Build (amd_release)"
         ],
+        *JobConfigs.functional_tests_full_mq_jobs,
+        # TODO: once there is enough statistics, check whether this adds coverage on
+        # top of the full suite in the queue and drop it if it does not.
         *JobConfigs.stateless_tests_targeted_mq_jobs,
         *JobConfigs.integration_test_targeted_mq_jobs,
         # Reruns the documentation examples against the merge group state, so a
@@ -55,6 +58,11 @@ workflow = Workflow.Config(
     enable_report=True,
     enable_cidb=True,
     enable_merge_ready_status=True,
+    # GitHub removes a failing pull request from the queue only when its group is the
+    # first one. Until then every group built on top of it is lost. A failed job
+    # that passed in the group below shows that the pull request of the group is the
+    # one to remove, so it is removed at once. See `ci/praktika/merge_queue.py`.
+    enable_merge_queue_culprit_removal=True,
     enable_commit_status_on_failure=True,
     enable_job_filtering_by_changes=True,
     # The Config Workflow stores the PR diff once for the jobs that select tests by it.
