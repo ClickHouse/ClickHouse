@@ -77,6 +77,8 @@
 #include <Common/FailPoint.h>
 #include <Common/CPUID.h>
 #include <Common/HTTPConnectionPool.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Server/DistributedQuery/StreamingExchangeProtocol.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/SQLDefinedHandlers/SQLDefinedHandlersFactory.h>
@@ -636,8 +638,12 @@ int mainEntryClickHouseServer(int argc, char ** argv)
 
             /// Other values disable watchdog explicitly.
         }
+#if !defined(OS_WINDOWS)
+        /// The watchdog is a process that forks the server and waits for it. Windows has no `fork`, so there it is
+        /// not set up by default, and asking for it explicitly is an error (see `BaseDaemon::setupWatchdog`).
         else if (!isatty(STDIN_FILENO) && !isatty(STDOUT_FILENO) && !isatty(STDERR_FILENO))
             app.shouldSetupWatchdog(argv[0]);
+#endif
     }
 
     try
@@ -686,8 +692,8 @@ std::string getCanonicalPath(std::string && path, const std::string & base = {})
     Poco::trimInPlace(path);
     if (path.empty())
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "path configuration parameter is empty");
-    if (!base.empty() && fs::path(path).is_relative())
-        path = pathToGenericString(fs::weakly_canonical(fs::path(base) / path));
+    if (!base.empty() && pathFromString(path).is_relative())
+        path = pathToGenericString(fs::weakly_canonical(pathFromString(base) / pathFromString(path)));
     if (path.back() != '/')
         path += '/';
     return std::move(path);
@@ -931,7 +937,7 @@ void Server::beforeStartingThreads()
     /// right after this, starts them again.
     Jemalloc::setBackgroundThreads(false);
 #endif
-    const std::string startup_directory = fs::current_path().string();
+    const std::string startup_directory = pathToString(fs::current_path());
     isolateFilesystem(
         mode,
         [&](bool with_supervisor)
@@ -1807,10 +1813,10 @@ try
                 LOG_INFO(log, "Closed Keeper TCP connections.");
         }
 
-        global_context->shutdownKeeperDispatcherAfterConnectionsFinish(keeper_tcp_connections == 0);
-
-        /// Wait server pool to avoid use-after-free of destroyed context in the handlers
+        /// The handlers can read the RAFT state and the context, so wait for them before the dispatcher stops RAFT.
         server_pool.wait();
+
+        global_context->shutdownKeeperDispatcherAfterConnectionsFinish(keeper_tcp_connections == 0);
 
         /** Explicitly destroy Context. It is more convenient than in destructor of Server, because logger is still available.
           * At this moment, no one could own shared part of Context.
@@ -1918,7 +1924,7 @@ try
         server_settings[ServerSetting::ai_function_thread_pool_queue_size]);
 
     std::string path_str = getCanonicalPath(String(server_settings[ServerSetting::path]), original_working_directory);
-    fs::path path = path_str;
+    fs::path path = pathFromString(path_str);
 
     /// Check that the process user id matches the owner of the data.
     assertProcessUserMatchesDataOwner(
@@ -2265,7 +2271,7 @@ try
         std::string user_files_path = user_files_path_setting.changed
             ? getCanonicalPath(String(user_files_path_setting.value), path_str) : pathToGenericString(path / "user_files/");
         global_context->setUserFilesPath(user_files_path);
-        fs::create_directories(user_files_path);
+        fs::create_directories(pathFromString(user_files_path));
     }
 
     {
@@ -2280,7 +2286,7 @@ try
         std::string dynamic_udf_path = dynamic_udf_path_setting.changed
             ? getCanonicalPath(String(dynamic_udf_path_setting.value), path_str) : pathToGenericString(path / "dynamic_user_defined_executable_functions/");
         global_context->setDynamicUserDefinedExecutableFunctionsPath(dynamic_udf_path);
-        fs::create_directories(dynamic_udf_path);
+        fs::create_directories(pathFromString(dynamic_udf_path));
     }
 
     /// top_level_domains_lists
@@ -2288,7 +2294,7 @@ try
         const auto & top_level_domains_path_setting = server_settings[ServerSetting::top_level_domains_path];
         std::string top_level_domains_path = top_level_domains_path_setting.changed
             ? getCanonicalPath(String(top_level_domains_path_setting.value), path_str) : pathToGenericString(path / "top_level_domains/");
-        TLDListsHolder::getInstance().parseConfig(pathToGenericString(fs::path(top_level_domains_path) / ""), config());
+        TLDListsHolder::getInstance().parseConfig(pathToGenericString(pathFromString(top_level_domains_path) / ""), config());
     }
 
     {
@@ -3770,14 +3776,14 @@ try
     /// Set path for format schema files
     const auto & format_schema_path_setting = server_settings[ServerSetting::format_schema_path];
     fs::path format_schema_path(format_schema_path_setting.changed
-        ? fs::path(getCanonicalPath(String(format_schema_path_setting.value), path_str)) : path / "format_schemas/");
+        ? pathFromString(getCanonicalPath(String(format_schema_path_setting.value), path_str)) : path / "format_schemas/");
     global_context->setFormatSchemaPath(pathToGenericString(format_schema_path));
     fs::create_directories(format_schema_path);
     FormatSchemaInfo::setCacheMaxEntries(server_settings[ServerSetting::format_schema_cache_max_entries]);
 
     /// Set the path for google proto files
     if (server_settings[ServerSetting::google_protos_path].changed)
-        global_context->setGoogleProtosPath(pathToGenericString(fs::weakly_canonical(server_settings[ServerSetting::google_protos_path].value)));
+        global_context->setGoogleProtosPath(pathToGenericString(fs::weakly_canonical(pathFromString(server_settings[ServerSetting::google_protos_path].value))));
 
     /// Set path for filesystem caches
     {
@@ -4493,6 +4499,32 @@ std::optional<String> resolveHTTPHandlersKey(const Poco::Util::AbstractConfigura
         /// A malformed loop is rejected when the stack is built; here we just stop to avoid spinning.
         if (!pset.insert(conf_name).second)
             return {};
+    }
+}
+
+/// The layers `buildProtocolStackFromConfig` builds for an endpoint, in order: the module and the `type` of every
+/// module of the `impl` chain that has a `type`.
+VectorWithMemoryTracking<std::pair<String, String>> resolveProtocolStackLayers(
+    const Poco::Util::AbstractConfiguration & config, const std::string & protocol)
+{
+    VectorWithMemoryTracking<std::pair<String, String>> layers;
+    std::string conf_name = protocol;
+    std::string prefix = protocol + ".";
+    UnorderedSetWithMemoryTracking<std::string> pset {conf_name};
+    while (true)
+    {
+        if (config.has(prefix + "type"))
+            layers.emplace_back(conf_name, config.getString(prefix + "type"));
+
+        if (!config.has(prefix + "impl"))
+            return layers;
+
+        conf_name = "protocols." + config.getString(prefix + "impl");
+        prefix = conf_name + ".";
+
+        /// A malformed loop is rejected when the stack is built; here we just stop to avoid spinning.
+        if (!pset.insert(conf_name).second)
+            return layers;
     }
 }
 
@@ -5387,6 +5419,7 @@ void Server::updateServers(
             bool is_non_keeper_prometheus = false;
             bool is_prometheus = false;
             bool default_session_user_changed = false;
+            bool protocol_stack_changed = false;
             String handlers_key = "http_handlers";
             String previous_handlers_key = handlers_key;
             if (port_name.starts_with("protocols."))
@@ -5471,6 +5504,10 @@ void Server::updateServers(
                 default_session_user_changed = consumes_default_session_user
                     && getEffectiveDefaultSessionUser(previous_config, protocol)
                         != getEffectiveDefaultSessionUser(config, protocol);
+
+                /// The protocol stack is built once, when the listener is created.
+                protocol_stack_changed
+                    = resolveProtocolStackLayers(previous_config, protocol) != resolveProtocolStackLayers(config, protocol);
             }
             else
             {
@@ -5564,6 +5601,11 @@ void Server::updateServers(
             {
                 force_restart = true;
                 LOG_TRACE(log, "<default_session_user> had been changed, will reload {}", server->getDescription());
+            }
+            if (protocol_stack_changed)
+            {
+                force_restart = true;
+                LOG_TRACE(log, "The protocol stack had been changed, will reload {}", server->getDescription());
             }
 
             if (!has_host || !has_port || config.getInt(server->getPortName()) != server->portNumber() || force_restart)

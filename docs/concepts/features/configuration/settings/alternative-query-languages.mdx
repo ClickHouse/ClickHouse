@@ -145,8 +145,10 @@ any JSON text.
 
 Some Trino semantics are not expressible in the translated query text; they are applied to the query context
 instead: outer joins produce `NULL` (`join_use_nulls`), set operations use the numeric supertype rather than
-`Variant` (`use_variant_as_common_type`), and the query analyzer is required (`enable_analyzer`). An explicit
-`SETTINGS` clause in the query still takes precedence over these.
+`Variant` (`use_variant_as_common_type`), and the query analyzer is required (`enable_analyzer`). Since version
+26.12, the subtotal rows of `ROLLUP`, `CUBE` and `GROUPING SETS` have `NULL`, not the type default, in the keys they
+do not group by (`group_by_use_nulls`). Keys of a type that cannot be `Nullable`, such as `Array`, keep the type
+default. An explicit `SETTINGS` clause in the query still takes precedence over these settings.
 
 Since version 27.1, the dialect also turns on `sql_compatible_division_for_integers`. The division operator `/`
 with two integer operands then returns the quotient truncated toward zero, as in Trino: `SELECT 5 / 2, -7 / 2`
