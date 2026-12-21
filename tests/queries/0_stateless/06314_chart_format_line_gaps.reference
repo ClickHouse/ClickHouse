@@ -27,7 +27,7 @@ value
   2025              2026
 -- two gaps, and a single point between them
 <svg xmlns="http://www.w3.org/2000/svg" width="240" height="122" viewBox="0 0 240 122" role="img">
-<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
 <rect class="bg" width="100%" height="100%"/>
 <path class="grid" d="M25 72H228M25 40H228"/>
 <polyline class="line l0 m0" points="25,72 54,56 83,40"/>
@@ -49,7 +49,7 @@ value
 </svg>
 -- the distances are not about the same: there are no gaps
 <svg xmlns="http://www.w3.org/2000/svg" width="240" height="122" viewBox="0 0 240 122" role="img">
-<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
 <rect class="bg" width="100%" height="100%"/>
 <path class="grid" d="M32 72H228M32 40H228"/>
 <polyline class="line l0 m0" points="32,72 55.16,68.8 69.42,65.6 113.96,62.4 124.65,59.2 172.76,56 181.67,52.8 228,49.6"/>
