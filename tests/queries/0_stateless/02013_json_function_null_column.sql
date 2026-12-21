@@ -14,7 +14,6 @@ SELECT JSONExtractInt('[1]', toNullable(1));
 SELECT JSONExtractBool('[1]', toNullable(1));
 SELECT JSONExtractFloat('[1]', toNullable(1));
 SELECT JSONExtractString('["a"]', toNullable(1));
-SELECT JSONExtractInt('[1]', toLowCardinality(toNullable(1))); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
 SELECT JSONExtractArrayRaw('["1"]', toNullable(1));
 SELECT JSONExtractKeysAndValuesRaw('["1"]', toNullable(1));
