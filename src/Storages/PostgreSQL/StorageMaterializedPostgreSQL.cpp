@@ -281,8 +281,12 @@ void StorageMaterializedPostgreSQL::dropInnerTableIfAny(bool sync, ContextPtr lo
 
     {
         std::lock_guard lock(replication_handler_mutex);
-        replication_handler->shutdownFinal();
-        replication_handler.reset();
+        /// Already reset if an earlier drop of this table failed while it dropped the nested table.
+        if (replication_handler)
+        {
+            replication_handler->shutdownFinal();
+            replication_handler.reset();
+        }
     }
 
     auto nested_table = tryGetNested() != nullptr;
