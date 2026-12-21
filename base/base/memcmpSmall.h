@@ -692,11 +692,13 @@ inline bool memoryIsZeroSmallAllowOverflow15(const void * data, size_t size)
 
 #include <cstring>
 
+/// The functions return -1, 0 or 1, as the variants above do: `memcmp` returns any negative or positive number.
+
 template <typename Char>
 inline int memcmpSmallAllowOverflow15(const Char * a, size_t a_size, const Char * b, size_t b_size)
 {
     if (auto res = memcmp(a, b, std::min(a_size, b_size)))
-        return res;
+        return detail::cmp(res, 0);
     else
         return detail::cmp(a_size, b_size);
 }
@@ -732,7 +734,7 @@ inline int memcmpSmallLikeZeroPaddedAllowOverflow15(const Char * a, size_t a_siz
     }
 
     if (auto res = memcmp(a, b, min_size))
-        return res;
+        return detail::cmp(res, 0);
 
     for (size_t i = min_size; i < max_size; ++i)
         if (longest[i] != 0)
@@ -744,7 +746,7 @@ inline int memcmpSmallLikeZeroPaddedAllowOverflow15(const Char * a, size_t a_siz
 template <typename Char>
 inline int memcmpSmallAllowOverflow15(const Char * a, const Char * b, size_t size)
 {
-    return memcmp(a, b, size);
+    return detail::cmp(memcmp(a, b, size), 0);
 }
 
 template <typename Char>
@@ -756,7 +758,7 @@ inline bool memequalSmallAllowOverflow15(const Char * a, size_t a_size, const Ch
 template <typename Char>
 inline int memcmpSmallMultipleOf16(const Char * a, const Char * b, size_t size)
 {
-    return memcmp(a, b, size);
+    return detail::cmp(memcmp(a, b, size), 0);
 }
 
 inline bool memequal16(const void * a, const void * b)
