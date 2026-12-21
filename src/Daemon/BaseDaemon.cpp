@@ -1,5 +1,8 @@
 #pragma clang diagnostic ignored "-Wreserved-identifier"
 
+#include <base/clickhouseGetEnv.h>
+#include <base/time.h>
+#include <base/pathToString.h>
 #include <base/defines.h>
 #include <base/errnoToString.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -9,8 +12,10 @@
 
 #include <sys/stat.h>
 #include <sys/types.h>
+#if !defined(OS_WINDOWS)
 #include <sys/wait.h>
 #include <sys/resource.h>
+#endif
 
 #if defined(OS_LINUX)
 #include <sys/prctl.h>
@@ -37,6 +42,7 @@
 #include <IO/ReadHelpers.h>
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
+#include <Common/FilesystemIsolation.h>
 #include <Common/Jemalloc.h>
 #include <Common/getMultipleKeysFromConfig.h>
 #include <Common/CoverageCollection.h>
@@ -63,7 +69,15 @@
 // NOLINTNEXTLINE(bugprone-reserved-identifier)
 #   define _XOPEN_SOURCE 700  // ucontext is not available without _XOPEN_SOURCE
 #endif
+#if !defined(OS_WINDOWS)
 #include <ucontext.h>
+#endif
+
+#if defined(OS_WINDOWS)
+#include <base/safeExit.h>
+#include <csignal>
+#include <Poco/UnWindows.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -74,16 +88,113 @@ namespace DB
         extern const int SYSTEM_ERROR;
         extern const int LOGICAL_ERROR;
         extern const int NOT_IMPLEMENTED;
+        extern const int CANNOT_SET_SIGNAL_HANDLER;
     }
 }
 
 using namespace DB;
 
 
-static bool getenvBool(const char * name)
+#if defined(OS_WINDOWS)
+
+/// Windows has no signals to ask a process to terminate with. What it has instead:
+///  - The events of the console: Ctrl+C, Ctrl+Break and the console being closed. The system reports an event by
+///    calling a handler on a thread that it creates for that.
+///  - `raise(SIGTERM)` of the C runtime, which is what `SYSTEM SHUTDOWN` and `BaseDaemon::terminate` do. It calls
+///    the function set with `signal`, on the thread that calls `raise`.
+/// Neither interrupts a thread, so, unlike a signal handler, what runs on a request is ordinary code: it locks
+/// a mutex and writes to the log itself, and it needs neither the pipe nor the thread of `SignalListener`.
+namespace
+{
+
+std::mutex termination_request_mutex;
+std::condition_variable termination_request_cv;
+/// The daemon to terminate. A request can come at any time and on any thread, so the daemon puts itself here when
+/// it has set the handlers, and its destructor removes it under the mutex: a request that is being processed
+/// finishes before the daemon is destroyed, and a later one finds no daemon.
+BaseDaemon * termination_request_daemon = nullptr;
+size_t termination_requests = 0;
+/// The daemon is destroyed: whoever has asked it to terminate has nothing more to wait for.
+bool termination_finished = false;
+
+/// (`Poco/UnWindows.h` undefines `TRUE` and `FALSE`, hence the bare 0 and 1.)
+BOOL WINAPI consoleControlHandler(DWORD control_type)
+{
+    switch (control_type)
+    {
+        case CTRL_C_EVENT:
+            return BaseDaemon::requestTermination(SIGINT, "Ctrl+C") ? 1 : 0;
+        case CTRL_BREAK_EVENT:
+            return BaseDaemon::requestTermination(SIGBREAK, "Ctrl+Break") ? 1 : 0;
+        case CTRL_CLOSE_EVENT:
+        case CTRL_SHUTDOWN_EVENT:
+        {
+            /// The shutdown of the system is here for the rare case when it is reported, see below.
+            const bool closed = control_type == CTRL_CLOSE_EVENT;
+            if (!BaseDaemon::requestTermination(SIGTERM, closed ? "the console is closed" : "the system shuts down"))
+                return 0;
+
+            /// After these events the system terminates the process as soon as the handler returns, and also when
+            /// the handler has not returned in a few seconds. So wait until the main thread has shut the server
+            /// down and has destroyed the daemon: the server has all of that time to do it.
+            ///
+            /// The system calls the handler under the lock of its list of handlers. So this must not wait for the
+            /// process to exit, and the main thread must not touch that list (`SetConsoleCtrlHandler`) before it
+            /// has let this thread go: it would wait for the lock, and the two would wait for each other until
+            /// the system terminates the process.
+            std::unique_lock lock(termination_request_mutex);
+            termination_request_cv.wait(lock, [] { return termination_finished; });
+            return 1;
+        }
+        default:
+            /// `CTRL_LOGOFF_EVENT` is not a request to terminate. A process outside of the session of the user who
+            /// logs off gets it as well, such as a server that a service has started, and it has to keep running.
+            /// A process of that session is terminated by the system anyway.
+            ///
+            /// In fact neither that event nor `CTRL_SHUTDOWN_EVENT` is reported to this program in a session of
+            /// a user: they are not for a process that has loaded `user32.dll`, which this one has. So a logoff
+            /// and a shutdown of the system end the server the way they end any program, without a request.
+            return 0;
+    }
+}
+
+void terminateSignalHandler(int sig)
+{
+    /// The C runtime resets the action of the signal to the default one, which is to exit, before it calls this.
+    signal(sig, terminateSignalHandler);
+    BaseDaemon::requestTermination(sig, "SIGTERM");
+}
+
+}
+
+bool BaseDaemon::requestTermination(int sig, std::string_view description)
+{
+    std::lock_guard lock(termination_request_mutex);
+    if (!termination_request_daemon)
+        return false;
+
+    auto * log = &termination_request_daemon->logger();
+    ++termination_requests;
+    if (termination_requests > 1)
+    {
+        LOG_INFO(log, "Received second termination request ({}). Immediately terminate.", description);
+        /// Not `_exit`: `safeExit` gives the console back as it was (see `setSafeExitCallback` in programs/main.cpp).
+        safeExit(128 + sig);
+    }
+
+    LOG_INFO(log, "Received termination request ({})", description);
+    termination_request_daemon->onTerminateRequestSignal();
+    termination_request_cv.notify_all();
+    return true;
+}
+
+#endif
+
+
+[[maybe_unused]] static bool getenvBool(const char * name)
 {
     bool res = false;
-    const char * env_var = getenv(name); // NOLINT(concurrency-mt-unsafe)
+    const char * env_var = clickhouseGetEnv(name);
     if (env_var && 0 == strcmp(env_var, "1"))
         res = true;
     return res;
@@ -92,19 +203,30 @@ static bool getenvBool(const char * name)
 
 static std::string createDirectory(const std::string & file)
 {
-    fs::path path = fs::path(file).parent_path();
+    fs::path path = pathFromString(file).parent_path();
     if (path.empty())
         return "";
     fs::create_directories(path);
-    return path;
+    return pathToGenericString(path);
 }
 
 
-static bool tryCreateDirectories(Poco::Logger * logger, const std::string & path)
+/// `chdir`. On Windows the path is in UTF-8, and `chdir` takes it in the active code page.
+static void changeDirectory(const std::string & path)
+{
+    std::error_code ec;
+    fs::current_path(pathFromString(path), ec);
+    if (ec)
+        throw Poco::Exception("Cannot change directory to " + path);
+}
+
+
+/// Used for the directory of core dumps, which Windows does not have.
+[[maybe_unused]] static bool tryCreateDirectories(Poco::Logger * logger, const std::string & path)
 {
     try
     {
-        fs::create_directories(path);
+        fs::create_directories(pathFromString(path));
         return true;
     }
     catch (...)
@@ -112,6 +234,42 @@ static bool tryCreateDirectories(Poco::Logger * logger, const std::string & path
         LOG_WARNING(logger, "{}: when creating {}, {}", __PRETTY_FUNCTION__, path, getCurrentExceptionMessage(true));
     }
     return false;
+}
+
+
+/// The functions of the C runtime that take a path take it in the active code page on Windows, and the paths of
+/// ClickHouse are in UTF-8 there as everywhere (see base/base/pathToString.h). The two below are what `initialize`
+/// does with the files of stderr and stdout, for a path in UTF-8.
+
+/// Checks that the file can be written, and creates it if it does not exist.
+static bool makeFileWritable(const std::string & path)
+{
+#if defined(OS_WINDOWS)
+    const fs::path wide_path = pathFromString(path);
+    if (0 == _waccess(wide_path.c_str(), W_OK))
+        return true;
+    int fd = _wcreat(wide_path.c_str(), _S_IREAD | _S_IWRITE);
+#else
+    if (0 == access(path.c_str(), W_OK))
+        return true;
+    int fd = creat(path.c_str(), 0600);
+#endif
+    if (fd == -1)
+        return errno == EEXIST;
+    [[maybe_unused]] int err = ::close(fd);
+    chassert(!err || errno == EINTR);
+    return true;
+}
+
+
+/// `freopen` of a standard stream, to append to the file.
+static bool reopenToAppend(FILE * stream, const std::string & path)
+{
+#if defined(OS_WINDOWS)
+    return nullptr != _wfreopen(pathFromString(path).c_str(), L"a+", stream);
+#else
+    return nullptr != freopen(path.c_str(), "a+", stream);
+#endif
 }
 
 
@@ -137,24 +295,42 @@ void BaseDaemon::loadConfiguration()
     }
 
     ConfigProcessor config_processor(config_path, false, true);
-    ConfigProcessor::setConfigPath(fs::path(config_path).parent_path());
+    ConfigProcessor::setConfigPath(pathToGenericString(pathFromString(config_path).parent_path()));
     loaded_config = config_processor.loadConfig(/* allow_zk_includes = */ true);
     config().add(loaded_config.configuration.duplicate(), "default", PRIO_DEFAULT, false);
 }
 
 
 BaseDaemon::BaseDaemon()
-    : original_working_directory(fs::current_path())
+    : original_working_directory(pathToGenericString(fs::current_path()))
 {
 }
 
 
 BaseDaemon::~BaseDaemon()
 {
+#if defined(OS_WINDOWS)
+    bool handlers_are_set = false;
+#endif
+
     try
     {
+#if defined(OS_WINDOWS)
+        {
+            /// Waits for a request that is being processed. A later one finds no daemon.
+            std::lock_guard lock(termination_request_mutex);
+            if (termination_request_daemon == this)
+            {
+                termination_request_daemon = nullptr;
+                handlers_are_set = true;
+            }
+        }
+        if (handlers_are_set)
+            signal(SIGTERM, SIG_DFL);
+#else
         stopSignalListener();
         HandledSignals::instance().reset();
+#endif
     }
     catch (...)
     {
@@ -162,6 +338,21 @@ BaseDaemon::~BaseDaemon()
     }
 
     stopLogging();
+
+#if defined(OS_WINDOWS)
+    if (handlers_are_set)
+    {
+        /// The handler of the console that waits for the server to shut down (see `consoleControlHandler`) can
+        /// return now, after which the system terminates the process: the log is flushed by this point. Only
+        /// then the handler is removed, see there.
+        {
+            std::lock_guard lock(termination_request_mutex);
+            termination_finished = true;
+        }
+        termination_request_cv.notify_all();
+        SetConsoleCtrlHandler(consoleControlHandler, 0);
+    }
+#endif
 }
 
 
@@ -177,7 +368,12 @@ void BaseDaemon::kill()
     pid_file.reset();
     /// Exit with the same code as it is usually set by shell when process is terminated by SIGKILL.
     /// It's better than doing 'raise' or 'kill', because they have no effect for 'init' process (with pid = 0, usually in Docker).
+#if defined(OS_WINDOWS)
+    /// There is no `SIGKILL` on Windows; 9 is the number it has everywhere else.
+    _exit(128 + 9);
+#else
     _exit(128 + SIGKILL);
+#endif
 }
 
 std::string BaseDaemon::getDefaultCorePath() const
@@ -192,6 +388,12 @@ std::string BaseDaemon::getDefaultConfigFileName() const
 
 void BaseDaemon::closeFDs()
 {
+#if defined(OS_WINDOWS)
+    /// Nothing to close. On POSIX a process gets every descriptor that the process that started it has not marked
+    /// as close-on-exec. On Windows it gets only the handles that were made inheritable on purpose, which in
+    /// practice are the standard ones, and it has no supported way to list its handles to close the others.
+#else
+
 #if !defined(USE_XRAY)
     /// NOTE: may benefit from close_range() (linux 5.9+)
 #if defined(OS_FREEBSD) || defined(OS_DARWIN)
@@ -201,6 +403,8 @@ void BaseDaemon::closeFDs()
 #endif
 
     const auto & signal_pipe = HandledSignals::instance().signal_pipe;
+    /// With `--daemon`, the process that was started waits on it until the initialization is done.
+    const int daemon_launcher_fd = getDaemonLauncherDescriptor();
     if (fs::is_directory(proc_path)) /// Hooray, proc exists
     {
         /// in /proc/self/fd directory filenames are numeric file descriptors.
@@ -211,7 +415,7 @@ void BaseDaemon::closeFDs()
 
         for (const auto & fd : fds)
         {
-            if (fd > 2 && fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1])
+            if (fd > 2 && fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1] && fd != daemon_launcher_fd)
             {
                 int err = ::close(fd);
                 /// NOTE: it is OK to ignore error here since at least one fd
@@ -232,7 +436,7 @@ void BaseDaemon::closeFDs()
             max_fd = 256; /// bad fallback
         for (int fd = 3; fd < max_fd; ++fd)
         {
-            if (fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1])
+            if (fd != signal_pipe.fds_rw[0] && fd != signal_pipe.fds_rw[1] && fd != daemon_launcher_fd)
             {
                 int err = ::close(fd);
                 /// NOTE: it is OK to get EBADF here, since it is simply
@@ -243,10 +447,26 @@ void BaseDaemon::closeFDs()
         }
     }
 #endif
+#endif
 }
 
 
 void BaseDaemon::initialize(Application & self)
+{
+    try
+    {
+        initializeImpl(self);
+    }
+    catch (...)
+    {
+        /// With `--daemon`, the process that was started shows what the daemon writes to stderr until the initialization
+        /// is done, but stderr may be already redirected to a log file at this point.
+        reportErrorToDaemonLauncher(getCurrentExceptionMessage(false));
+        throw;
+    }
+}
+
+void BaseDaemon::initializeImpl(Application & self)
 {
     closeFDs();
     ServerApplication::initialize(self);
@@ -259,9 +479,7 @@ void BaseDaemon::initialize(Application & self)
     {
         /** When creating pid file and looking for config, will search for paths relative to the working path of the program when started.
           */
-        std::string path = fs::path(config().getString("application.path")).replace_filename("");
-        if (0 != chdir(path.c_str()))
-            throw Poco::Exception("Cannot change directory to " + path);
+        changeDirectory(pathToGenericString(pathFromString(config().getString("application.path")).replace_filename("")));
     }
 
     loadConfiguration();
@@ -271,16 +489,10 @@ void BaseDaemon::initialize(Application & self)
     initCoverageFromEnvironment(config().getString("logger.log", ""));
 #endif
 
-#if USE_JEMALLOC
-    Jemalloc::setup(
-        config().getBool(Jemalloc::config_enable_global_profiler, Jemalloc::default_enable_global_profiler),
-        config().getBool(Jemalloc::config_enable_background_threads, Jemalloc::default_enable_background_threads),
-        config().getUInt64(Jemalloc::config_max_background_threads_num, Jemalloc::default_max_background_threads_num),
-        config().getBool(Jemalloc::config_collect_global_profile_samples_in_trace_log, Jemalloc::default_collect_global_profile_samples_in_trace_log),
-        config().getUInt64(Jemalloc::config_profiler_sampling_rate, Jemalloc::default_profiler_sampling_rate));
-#endif
-
     /// This must be done before creation of any files (including logs).
+#if !defined(OS_WINDOWS)
+    /// Windows has no umask: permissions on a created file come from the parent directory's ACL,
+    /// and there is no process-wide mask to subtract from them.
     mode_t umask_num = 0027;
     if (config().has("umask"))
     {
@@ -290,13 +502,29 @@ void BaseDaemon::initialize(Application & self)
         stream >> std::oct >> umask_num;
     }
     umask(umask_num);
+#endif
 
+    /// It decrypts the encrypted elements of the configuration, so that the values read from `config` below are
+    /// plain. It also writes the preprocessed configuration into the `path` of the configuration file, which may be
+    /// hidden by the isolation of the filesystem in `beforeStartingThreads`.
     ConfigProcessor(config_path).savePreprocessedConfig(loaded_config, ""
 #if USE_SSL
     , true // skip loading encryption keys from ZK
 #endif
     );
 
+    /// No thread but the background threads of jemalloc has been started up to this point, and `Jemalloc::setup`
+    /// below configures them.
+    beforeStartingThreads();
+
+#if USE_JEMALLOC
+    Jemalloc::setup(
+        config().getBool(Jemalloc::config_enable_global_profiler, Jemalloc::default_enable_global_profiler),
+        config().getBool(Jemalloc::config_enable_background_threads, Jemalloc::default_enable_background_threads),
+        config().getUInt64(Jemalloc::config_max_background_threads_num, Jemalloc::default_max_background_threads_num),
+        config().getBool(Jemalloc::config_collect_global_profile_samples_in_trace_log, Jemalloc::default_collect_global_profile_samples_in_trace_log),
+        config().getUInt64(Jemalloc::config_profiler_sampling_rate, Jemalloc::default_profiler_sampling_rate));
+#endif
 
 #if defined(OS_LINUX)
     /// Configure RLIMIT_SIGPENDING
@@ -340,7 +568,7 @@ void BaseDaemon::initialize(Application & self)
 
     std::string log_path = config().getString("logger.log", "");
     if (!log_path.empty())
-        log_path = fs::path(log_path).replace_filename("");
+        log_path = pathToGenericString(pathFromString(log_path).replace_filename(""));
 
     /** Redirect stdout, stderr to separate files in the log directory (or in the specified file).
       * Some libraries write to stderr in case of errors in debug mode,
@@ -370,23 +598,17 @@ void BaseDaemon::initialize(Application & self)
         ///             return 1;
         ///         }
         ///     }
-        if (access(stderr_path.c_str(), W_OK))
-        {
-            int fd = creat(stderr_path.c_str(), 0600);
-            if (fd == -1 && errno != EEXIST)
-                throw Poco::OpenFileException("File " + stderr_path + " (logger.stderr) is not writable");
-            if (fd != -1)
-            {
-                [[maybe_unused]] int err = ::close(fd);
-                chassert(!err || errno == EINTR);
-            }
-        }
+        if (!makeFileWritable(stderr_path))
+            throw Poco::OpenFileException("File " + stderr_path + " (logger.stderr) is not writable");
+
+        /// With `--daemon`, to show an error in the rest of the initialization to the user.
+        preserveStderrForDaemonLauncher();
 
         /// musl defines `stderr` and `stdout` as recursive macros `(stderr)` / `(stdout)`,
         /// which trigger `-Wdisabled-macro-expansion` when used as function arguments.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
-        if (!freopen(stderr_path.c_str(), "a+", stderr))
+        if (!reopenToAppend(stderr, stderr_path))
             throw Poco::OpenFileException("Cannot attach stderr to " + stderr_path);
 
         /// Disable buffering for stderr
@@ -399,7 +621,7 @@ void BaseDaemon::initialize(Application & self)
         std::string stdout_path = config().getString("logger.stdout", log_path + "/stdout.log");
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
-        if (!freopen(stdout_path.c_str(), "a+", stdout))
+        if (!reopenToAppend(stdout, stdout_path))
             throw Poco::OpenFileException("Cannot attach stdout to " + stdout_path);
 #pragma clang diagnostic pop
     }
@@ -408,15 +630,17 @@ void BaseDaemon::initialize(Application & self)
     if (!log_path.empty())
     {
         std::string path = createDirectory(log_path);
-        if (is_daemon
-            && chdir(path.c_str()) != 0)
-            throw Poco::Exception("Cannot change directory to " + path);
+        if (is_daemon)
+            changeDirectory(path);
     }
-    else
+    else if (is_daemon)
     {
-        if (is_daemon
-            && chdir("/tmp") != 0)
-            throw Poco::Exception("Cannot change directory to /tmp");
+#if defined(OS_WINDOWS)
+        /// There is no `/tmp` there: the directory for temporary files is per user.
+        changeDirectory(pathToGenericString(fs::temp_directory_path()));
+#else
+        changeDirectory("/tmp");
+#endif
     }
 
     /// sensitive data masking rules are not used here
@@ -426,10 +650,18 @@ void BaseDaemon::initialize(Application & self)
     if (should_setup_watchdog)
         setupWatchdog();
 
-    /// Create pid file.
-    if (config().has("pid"))
+    /// Create pid file. With the filesystem isolation, the supervisor outside of it has created it, with its own PID,
+    /// and it sends the signals it gets to this process from now on.
+    const auto filesystem_isolation = getFilesystemIsolationStatus();
+    if (filesystem_isolation && filesystem_isolation->created_pid_namespace)
+        registerFilesystemIsolationServingProcess();
+    else if (config().has("pid"))
         pid_file.emplace(config().getString("pid"), StatusFile::write_pid);
 
+#if !defined(OS_WINDOWS)
+    /// Windows writes no core dump into the working directory: what it has instead are the minidumps of
+    /// Windows Error Reporting, and their directory is a setting of the system. So the working directory
+    /// of a daemon stays the one that it has changed to above there: the directory of its log.
     if (is_daemon)
     {
         /** Change working directory to the directory to write core dumps.
@@ -451,6 +683,7 @@ void BaseDaemon::initialize(Application & self)
         if (0 != chdir(core_path.c_str()))
             throw Poco::Exception("Cannot change directory to " + core_path);
     }
+#endif
 
     initializeTerminationAndSignalProcessing();
     logRevision();
@@ -459,6 +692,11 @@ void BaseDaemon::initialize(Application & self)
     {
         graphite_writers.emplace(key, std::make_unique<GraphiteWriter>(key));
     }
+
+    /// With `--daemon`, the process that was started waits until here, and shows what the daemon writes to stdout and
+    /// stderr until then, so that an error in the configuration, or a log or pid file that cannot be opened, is seen.
+    /// After that, the errors go to the logs.
+    detachFromDaemonLauncher(true);
 }
 
 
@@ -484,8 +722,24 @@ void BaseDaemon::initializeTerminationAndSignalProcessing()
         };
     }
 
+#if defined(OS_WINDOWS)
+    /// Only the requests to terminate are handled, see `requestTermination`. A fault is reported by Structured
+    /// Exception Handling there, and nothing is set up for it: the process ends the way the system ends it.
+    {
+        std::lock_guard lock(termination_request_mutex);
+        termination_request_daemon = this;
+        termination_requests = 0;
+        termination_finished = false;
+    }
+    if (!SetConsoleCtrlHandler(consoleControlHandler, 1))
+        throw Exception(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set the console control handler, error code: {}", GetLastError());
+    if (SIG_ERR == signal(SIGTERM, terminateSignalHandler))
+        throw ErrnoException(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set the handler of SIGTERM");
+#else
     /// We want to avoid SIGPIPE when working with sockets and pipes, and just handle return value/errno instead.
     blockSignals({SIGPIPE});
+    /// Inherited by every thread created from here on: only the signal listener unblocks them (see `SignalListener::run`).
+    blockSignals(processDirectedHandledSignals());
 
     /// Setup signal handlers.
     HandledSignals::instance().setupTerminateHandler();
@@ -493,6 +747,7 @@ void BaseDaemon::initializeTerminationAndSignalProcessing()
     HandledSignals::instance().setupCommonTerminateRequestSignalHandlers();
     HandledSignals::instance().addSignalHandler({SIGHUP}, closeLogsSignalHandler, true);
     HandledSignals::instance().addSignalHandler({SIGCHLD}, childSignalHandler, true);
+#endif
 
     /// Set up Poco ErrorHandler for Poco Threads.
     static KillingErrorHandler killing_error_handler;
@@ -505,7 +760,8 @@ void BaseDaemon::initializeTerminationAndSignalProcessing()
 #endif
 
 #if (defined(__ELF__) && !defined(OS_FREEBSD)) || defined(OS_DARWIN)
-    build_id = SymbolIndex::instance().getBuildIDHex();
+    /// Without building the symbol index: the signal listener builds it in the background (see `SignalListener::run`).
+    build_id = SymbolIndex::getSelfBuildIDHex();
 #endif
 
     startSignalListener();
@@ -521,7 +777,7 @@ void BaseDaemon::initializeTerminationAndSignalProcessing()
 void BaseDaemon::startSignalListener()
 {
 #if defined(OS_HAS_SIGNAL_HANDLERS)
-    /// The signal listener thread only drains the signal pipe; it must never run a signal handler itself.
+    /// The signal listener thread drains the signal pipe; it unblocks the process-directed signals only while it waits.
     /// Poco already blocks `SIGQUIT`, `SIGTERM` and `SIGPIPE` in every thread it starts, but not the rest
     /// of the asynchronously delivered handled signals. Block them here, so that the thread inherits the
     /// mask at creation (doing it inside `SignalListener::run` would leave a window right after the start),
@@ -601,8 +857,10 @@ void BaseDaemon::onTerminateRequestSignal()
 void BaseDaemon::waitForTerminationRequest()
 {
 #if defined(OS_HAS_SIGNAL_HANDLERS)
-    /// NOTE: as we already process signals via pipe, we don't have to block them with sigprocmask in threads
     signal_listener->waitForTerminationRequest();
+#elif defined(OS_WINDOWS)
+    std::unique_lock lock(termination_request_mutex);
+    termination_request_cv.wait(lock, [] { return termination_requests > 0; });
 #else
     /// There is no listener without signals, and nothing could deliver a termination request to it
     /// anyway: waiting here would block forever. Daemon-style entry points are not supported on
@@ -622,6 +880,10 @@ void BaseDaemon::shouldSetupWatchdog(char * argv0_)
 
 void BaseDaemon::setupWatchdog()
 {
+#if defined(OS_WINDOWS)
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The watchdog is not implemented on Windows");
+#else
+
     /// Initialize in advance to avoid double initialization in forked processes.
     DateLUT::serverTimezoneInstance();
 
@@ -639,7 +901,7 @@ void BaseDaemon::setupWatchdog()
         Poco::Pipe notify_sync;
 
         static pid_t pid = -1;
-        /// Temporarily close the logging thread and open it in each process later
+        /// Temporarily close the logging thread and reopen it in the child process later
         auto * async_channel = dynamic_cast<OwnAsyncSplitChannel *>(logger().getChannel());
         if (async_channel)
             async_channel->closeAndJoinThreads();
@@ -659,7 +921,8 @@ void BaseDaemon::setupWatchdog()
         }
 #endif
 
-        if (async_channel)
+        /// The watchdog logs synchronously: it calls `_exit` right after logging how the child ended.
+        if (async_channel && pid == 0)
             async_channel->open();
 
         if (-1 == pid)
@@ -699,6 +962,12 @@ void BaseDaemon::setupWatchdog()
         /// The child process is waiting for the pipe to be closed.
         notify_sync.close();
 
+        /// With `--daemon`, the child process tells the process that was started when it has initialized,
+        /// and the watchdog, which stays in the background, must not hold the terminal of the user. It keeps the socket
+        /// that the process that was started waits on: if the child dies before it has initialized and the watchdog
+        /// restarts it, the new child tells it instead.
+        releaseDaemonLauncherStreams();
+
         /// Change short thread name and process name.
         DB::setThreadName(ThreadName::CLICKHOUSE_WATCH);
 
@@ -710,10 +979,10 @@ void BaseDaemon::setupWatchdog()
         }
 
         /// If streaming compression of logs is used then we write watchdog logs to cerr
-        if (config().getRawString("logger.stream_compress", "false") == "true")
+        if (config().getString("logger.stream_compress", "false") == "true")
         {
             Poco::AutoPtr<OwnPatternFormatter> pf = getFormatForChannel(config(), "console");
-            Poco::AutoPtr<OwnFormattingChannel> log = new OwnFormattingChannel(pf, new Poco::ConsoleChannel(std::cerr));
+            Poco::AutoPtr<OwnFormattingChannel> log = new OwnFormattingChannel(pf, new Poco::ConsoleChannel);
             logger().setChannel(log);
         }
 
@@ -830,6 +1099,7 @@ void BaseDaemon::setupWatchdog()
         else
             _exit(exit_code);
     }
+#endif
 }
 
 
@@ -841,7 +1111,11 @@ String BaseDaemon::getStoredBinaryHash() const
 #if defined(OS_LINUX)
 void systemdNotify(const std::string_view & command)
 {
-    const char * path = getenv("NOTIFY_SOCKET");  // NOLINT(concurrency-mt-unsafe)
+    /// With the filesystem isolation, through the supervisor outside of it, which is the main process for systemd.
+    if (notifyFilesystemIsolationSupervisor(command))
+        return;
+
+    const char * path = clickhouseGetEnv("NOTIFY_SOCKET");
 
     if (path == nullptr)
         return; /// not using systemd

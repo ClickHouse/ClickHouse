@@ -1,6 +1,6 @@
 #include <Storages/MergeTree/UniqueKey/DeleteBitmap.h>
 
-#include <Columns/ColumnsCommon.h>
+#include <Common/PODArray.h>
 #include <Common/StringUtils.h>
 
 #include <IO/ReadBuffer.h>
@@ -12,7 +12,7 @@
 
 #include <roaring/roaring.hh>
 #include <roaring/roaring64map.hh>
-#include <zlib.h>
+#include <IO/Deflate/Checksums.h>
 
 #include <algorithm>
 #include <cstring>
@@ -44,14 +44,16 @@ namespace
     /// Reject implausibly large declared payloads before allocating.
     constexpr UInt32 MAX_SERIALIZED_BODY_SIZE = 256U * 1024U * 1024U;
 
+    /// Rows per roaring container: the low 16 bits of a row. CRoaring keeps this internal.
+    constexpr UInt64 CONTAINER_ROWS = 1 << 16;
+
     /// CRC over (magic, version, body_size, body); the trailing crc itself is not covered.
     UInt32 computeCRC32(const char * header, size_t header_size, const char * body, size_t body_size)
     {
-        uLong crc = crc32(0L, Z_NULL, 0);
-        crc = crc32(crc, reinterpret_cast<const Bytef *>(header), static_cast<uInt>(header_size));
+        UInt32 crc = Deflate::crc32(0, header, header_size);
         if (body_size)
-            crc = crc32(crc, reinterpret_cast<const Bytef *>(body), static_cast<uInt>(body_size));
-        return static_cast<UInt32>(crc);
+            crc = Deflate::crc32(crc, body, body_size);
+        return crc;
     }
 
     /// Pack/unpack a UInt32 to/from a little-endian byte sequence. The
@@ -129,62 +131,29 @@ namespace
         return r.contains(row);
     }
 
-    void containsBulkAny(const roaring::Roaring & r, const UInt64 * rows, size_t n, uint8_t * out_keep)
+    /// Walks only the set rows from the first one >= `begin`, so a sparse bitmap costs its rows, not `n`.
+    template <typename Bitmap>
+    size_t clearInFilterAny(const Bitmap & r, UInt64 begin, size_t n, UInt8 * filter)
     {
-        if (r.isEmpty())
-        {
-            std::memset(out_keep, 1, n);
-            return;
-        }
-        constexpr UInt64 max_row = std::numeric_limits<UInt32>::max();
-        roaring::BulkContext ctx;
-        for (size_t i = 0; i < n; ++i)
-        {
-            const UInt64 v = rows[i];
-            if (v > max_row)
-                out_keep[i] = 1;
-            else
-                out_keep[i] = r.containsBulk(ctx, static_cast<UInt32>(v)) ? 0 : 1;
-        }
-    }
-    void containsBulkAny(const roaring::Roaring64Map & r, const UInt64 * rows, size_t n, uint8_t * out_keep)
-    {
-        if (r.isEmpty())
-        {
-            std::memset(out_keep, 1, n);
-            return;
-        }
-        for (size_t i = 0; i < n; ++i)
-            out_keep[i] = r.contains(rows[i]) ? 0 : 1;
-    }
+        using Row = typename Bitmap::const_iterator::value_type;
+        /// A narrower bitmap holds no row this high, and the cast below would wrap it.
+        if constexpr (sizeof(Row) < sizeof(UInt64))
+            if (begin > std::numeric_limits<Row>::max())
+                return 0;
 
-    void containsBulkRangeAny(const roaring::Roaring & r, UInt64 begin, size_t n, uint8_t * out_keep)
-    {
-        if (r.isEmpty())
+        /// A miss leaves the iterator at `end()`.
+        auto it = r.begin();
+        it.move_equalorlarger(static_cast<Row>(begin));
+
+        const UInt64 end = begin + n;
+        size_t cleared = 0;
+        for (; it != r.end() && *it < end; ++it)
         {
-            std::memset(out_keep, 1, n);
-            return;
+            const UInt64 row = *it;
+            filter[row - begin] = 0;
+            ++cleared;
         }
-        constexpr UInt64 max_row = std::numeric_limits<UInt32>::max();
-        roaring::BulkContext ctx;
-        for (size_t i = 0; i < n; ++i)
-        {
-            const UInt64 v = begin + i;
-            if (v > max_row)
-                out_keep[i] = 1;
-            else
-                out_keep[i] = r.containsBulk(ctx, static_cast<UInt32>(v)) ? 0 : 1;
-        }
-    }
-    void containsBulkRangeAny(const roaring::Roaring64Map & r, UInt64 begin, size_t n, uint8_t * out_keep)
-    {
-        if (r.isEmpty())
-        {
-            std::memset(out_keep, 1, n);
-            return;
-        }
-        for (size_t i = 0; i < n; ++i)
-            out_keep[i] = r.contains(begin + i) ? 0 : 1;
+        return cleared;
     }
 
     void addAny(roaring::Roaring & r, UInt64 row)
@@ -253,9 +222,8 @@ namespace
         const UInt64 hi_inclusive = std::min(end - 1, max_row);
         if (hi_inclusive < begin)
             return 0;
-        const uint64_t upper = r.rank(static_cast<uint32_t>(hi_inclusive));
-        const uint64_t lower = (begin == 0) ? 0 : r.rank(static_cast<uint32_t>(begin - 1));
-        return static_cast<size_t>(upper - lower);
+        return static_cast<size_t>(roaring::api::roaring_bitmap_range_cardinality_closed(
+            &r.roaring, static_cast<uint32_t>(begin), static_cast<uint32_t>(hi_inclusive)));
     }
     size_t rangeCardinalityAny(const roaring::Roaring64Map & r, UInt64 begin, UInt64 end)
     {
@@ -323,26 +291,12 @@ bool DeleteBitmap::contains(UInt64 row) const
     return std::visit([row](const auto & p) { return containsAny(*p, row); }, bitmap);
 }
 
-void DeleteBitmap::containsBulk(const UInt64 * rows, size_t n, uint8_t * out_keep) const
+size_t DeleteBitmap::clearInFilter(UInt64 begin, size_t n, UInt8 * filter) const
 {
-    if (n == 0)
-        return;
-    std::visit([&](const auto & p) { containsBulkAny(*p, rows, n, out_keep); }, bitmap);
-}
-
-size_t DeleteBitmap::buildKeepFilter(const UInt64 * rows, size_t n, UInt8 * out_keep) const
-{
-    containsBulk(rows, n, reinterpret_cast<uint8_t *>(out_keep));
-    return countBytesInFilter(out_keep, 0, n);
-}
-
-size_t DeleteBitmap::buildKeepFilterRange(UInt64 begin, size_t n, UInt8 * out_keep) const
-{
+    chassert(n <= std::numeric_limits<UInt64>::max() - begin, fmt::format("range of {} row(s) from {} wraps around", n, begin));
     if (n == 0)
         return 0;
-    auto * keep = reinterpret_cast<uint8_t *>(out_keep);
-    std::visit([&](const auto & p) { containsBulkRangeAny(*p, begin, n, keep); }, bitmap);
-    return countBytesInFilter(out_keep, 0, n);
+    return std::visit([&](const auto & p) { return clearInFilterAny(*p, begin, n, filter); }, bitmap);
 }
 
 void DeleteBitmap::add(UInt64 row)
@@ -411,7 +365,6 @@ bool DeleteBitmap::empty() const
 
 size_t DeleteBitmap::rangeCardinality(UInt64 begin, UInt64 end) const
 {
-    /// |bitmap ∩ [begin, end)| = rank(end-1) - rank(begin-1).
     if (end <= begin || empty())
         return 0;
     return std::visit([&](const auto & p) { return rangeCardinalityAny(*p, begin, end); }, bitmap);
@@ -426,6 +379,12 @@ std::vector<UInt64> DeleteBitmap::toVector() const
     out.resize(card);
     std::visit([&](const auto & p) { toVectorAny(*p, out); }, bitmap);
     return out;
+}
+
+void DeleteBitmap::forEach(const std::function<void(UInt64)> & visit) const
+{
+    /// Not the C-callback `Roaring::iterate`: `visit` may throw, and an exception must not unwind through CRoaring's C frames.
+    std::visit([&](const auto & p) { for (const auto row : *p) visit(row); }, bitmap);
 }
 
 IColumn::Permutation DeleteBitmap::toPermutation() const
@@ -559,6 +518,29 @@ std::unique_ptr<DeleteBitmap> DeleteBitmap::deserialize(ReadBuffer & in)
         *std::get<R32Ptr>(result->bitmap) = roaring::Roaring::readSafe(body.get(), body_size_u32);
     }
     return result;
+}
+
+DeleteBitmapPrefixCounts::DeleteBitmapPrefixCounts(const DeleteBitmap & bitmap_, UInt64 rows_count)
+    : bitmap(bitmap_)
+{
+    if (bitmap.empty())
+        return;
+    before_container.reserve(rows_count / CONTAINER_ROWS + 1);
+    UInt64 count = 0;
+    for (UInt64 container_start = 0; container_start < rows_count; container_start += CONTAINER_ROWS)
+    {
+        before_container.push_back(count);
+        count += bitmap.rangeCardinality(container_start, container_start + CONTAINER_ROWS);
+    }
+}
+
+UInt64 DeleteBitmapPrefixCounts::countBefore(UInt64 row) const
+{
+    if (before_container.empty())
+        return 0;
+    const UInt64 container = row / CONTAINER_ROWS;
+    chassert(container < before_container.size(), fmt::format("row {} is past the bitmap's {} container(s)", row, before_container.size()));
+    return before_container[container] + bitmap.rangeCardinality(container * CONTAINER_ROWS, row);
 }
 
 DeleteBitmapInspection inspectDeleteBitmap(ReadBuffer & in, bool collect_values)
