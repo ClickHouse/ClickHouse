@@ -31,11 +31,13 @@ from ci.jobs.scripts.buildx import (
     with_timeout,
 )
 from ci.jobs.scripts.create_release import (
+    GITHUB_REPOSITORY,
     PackageDownloader,
     ReleaseContextManager,
     ReleaseInfo,
     ReleaseProgress,
 )
+from ci.jobs.scripts.release_changelog import add_changelogs_to_merge_queue
 
 _GH_TOKEN_SECRET = Secret.Config(
     name="/github-tokens/robot-1",
@@ -138,8 +140,11 @@ RELEASE_INFO_FILE = "/tmp/release_info.json"
 # The `timeout` of the `Create Release` job in `ci/workflows/create_release.py`.
 RELEASE_JOB_TIMEOUT = 2 * 3600
 # Kept back from the job's cap for the steps after the image builds: checking out back,
-# the deferred version bump and recording the result.
-RELEASE_DOCKER_RESERVE = 600
+# the deferred version bump, the pull request with the changelog and recording the
+# result. The changelog of a patch release takes under a minute to generate and the
+# one of the first release of a version took 15 (888 seconds for 26.12); adding the
+# pull request to the merge queue can wait up to 5 minutes for GitHub.
+RELEASE_DOCKER_RESERVE = 1800
 
 
 def main():
@@ -205,8 +210,8 @@ def main():
         name="Fetch Repository History (treeless)",
         command=[
             # This job only needs full commit history - for the version tweak
-            # (commit count since the previous tag) and the all-time
-            # contributors `git shortlog` - not the file contents of that
+            # (commit count since the previous tag), changelog.py, and the
+            # all-time contributors `git shortlog` - not the file contents of that
             # history. A treeless partial clone (`--filter=tree:0`) fetches every
             # commit but no trees/blobs, so the unshallow is far cheaper than a
             # full one; any tree/blob a later step actually reads is fetched
@@ -233,7 +238,7 @@ def main():
         command=[
             # The checkout step authenticates `origin` with the default
             # GITHUB_TOKEN through an http extraheader. Release pushes (the tag,
-            # the version-bump commit) must use the robot token instead
+            # the changelog branch, the version-bump commit) must use the robot token instead
             # so they carry the right permissions and trigger downstream workflows
             # such as ReleaseBranchCI. Drop the extraheader and let gh's
             # credential helper supply $GH_TOKEN.
@@ -404,8 +409,8 @@ def main():
     # The changelog of the release, with the list of versions and the files derived
     # from it, is not pushed to master here: a push to master makes the merge queue
     # throw away every merge group it is building, and the releases of a day come one
-    # after another in the afternoon. `ci/jobs/release_changelogs_job.py` pushes one
-    # commit a day for all the releases that have no changelog on master yet.
+    # after another in the afternoon. It goes to master through the merge queue, as
+    # a pull request, see the last release step below.
 
     if not args.skip_repo:
         # Restore the working tree after the steps above, in case they dirty it.
@@ -642,6 +647,27 @@ def main():
         command=_bump_version,
         workdir=REPO_PATH,
     )
+
+    # The last release action, when everything is published: nothing of the release
+    # waits for the changelog, and a failure here must not stop a release halfway. It
+    # opens the pull request with the changelog and adds it to the merge queue, and
+    # does the same for an earlier release of the last days whose changelog is neither
+    # on master nor in the queue, see `ci/jobs/scripts/release_changelog.py`.
+    def _add_changelogs_to_merge_queue():
+        add_changelogs_to_merge_queue(
+            repo=GITHUB_REPOSITORY,
+            repo_path=REPO_PATH,
+            dry_run=args.dry_run,
+            release_tag=release_info.release_tag,
+        )
+
+    # A private repository releases during an embargo; the changelog goes to public master after it.
+    if GITHUB_REPOSITORY == "ClickHouse/ClickHouse":
+        step(
+            name="Add Changelog to the Merge Queue",
+            command=_add_changelogs_to_merge_queue,
+            workdir=REPO_PATH,
+        )
 
     # Always remove the publishing credentials and the signing-key home so they
     # do not persist for a later job on a reused self-hosted runner.
