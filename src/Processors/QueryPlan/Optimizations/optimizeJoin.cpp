@@ -402,10 +402,10 @@ static bool conflictDetectorReordersSemiAnti(const QueryPlanOptimizationSettings
         && dpsubLeadsJoinOrderChain(optimization_settings);
 }
 
-/// `mergeInplace` binds a merged expression's inputs to the graph's outputs by `result_name`, and it
-/// installs only the expression's outputs. An output named like one of its own inputs therefore
-/// leaves a computed node over an input of that name, and resolving the name again applies the
-/// expression a second time, so such an expression must not be merged into a join graph.
+/// The joins rebuilt after the reordering find their inputs by `result_name`. An output of a merged
+/// expression named like one of its own inputs leaves a computed node over an input of that name,
+/// and resolving the name again applies the expression a second time, so such an expression must
+/// not be merged into a join graph.
 static bool hasOutputShadowingInputName(const ActionsDAG & dag)
 {
     UnorderedSetWithMemoryTracking<std::string_view> input_names;
@@ -513,24 +513,67 @@ static bool canFlattenThroughExpression(const ActionsDAG & dag, bool merge_expre
     return canMergeExpressionIntoJoinGraph(dag, merge_expression_into_join);
 }
 
+/// Throws unless `outputs` has one node for each column of `header`, with the name of the column.
+static void checkGraphOutputsMatchHeader(std::span<const ActionsDAG::Node * const> outputs, const Block & header)
+{
+    bool matches = outputs.size() == header.columns();
+    for (size_t position = 0; matches && position < outputs.size(); ++position)
+        matches = outputs[position]->result_name == header.getByPosition(position).name;
+
+    if (!matches)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The outputs [{}] of a join graph do not match the header [{}]",
+            fmt::join(outputs | std::views::transform([](const auto * output) { return output->result_name; }), ", "), header.dumpNames());
+}
+
+/// Appends the expression of a step above the top join of `graph`. An input of the expression takes the output
+/// of the join at the position that `ActionsDAG::updateHeader` gives it. The outputs follow the header of the
+/// step: the outputs of the expression, then the columns of the join that the expression does not read.
+static void appendExpressionToGraph(QueryGraphBuilder & graph, ExpressionStep & expression_step)
+{
+    auto & dag = *graph.expression_actions.getActionsDAG();
+    const auto & join_outputs = dag.getOutputs();
+    const auto & input_header = *expression_step.getInputHeaders().front();
+    checkGraphOutputsMatchHeader(join_outputs, input_header);
+
+    auto & expression = expression_step.getExpression();
+    const auto & inputs = expression.getInputs();
+    const auto header_columns = mapHeaderColumnsToInputs(inputs, input_header);
+
+    ActionsDAG::NodeMapping substitutions;
+    auto outputs = expression.getOutputs();
+    for (size_t position = 0; position < header_columns.size(); ++position)
+    {
+        if (header_columns.passesThrough(position))
+            outputs.push_back(join_outputs[position]);
+        else
+            substitutions.emplace(inputs[header_columns.read_by[position]], join_outputs[position]);
+    }
+
+    dag.splice(std::move(expression), substitutions, std::move(outputs));
+}
+
 static size_t addChildQueryGraph(
     QueryGraphBuilder & graph, QueryPlan::Node * node, QueryPlan::Nodes & nodes, const String & label, int join_steps_limit,
     bool below_null_supplying)
 {
     auto * join_node = node;
+    /// The expression between a flattened join and the join above it.
+    ExpressionStep * expression_above_join = nullptr;
     auto * expression_step = typeid_cast<ExpressionStep *>(node->step.get());
     if (expression_step && node->children.size() == 1  && !expression_step->getExpression().hasArrayJoin())
     {
         if (isPassthroughActions(expression_step->getExpression()))
         {
-            /// Just skip trivial expression step, it doesn't change any columns
-            expression_step = nullptr;
+            /// Skip a trivial expression step: it changes only the order of the columns.
+            expression_above_join = expression_step;
             join_node = node->children[0];
             node = node->children[0];
         }
         else if (canFlattenThroughExpression(
                      expression_step->getExpression(), graph.context->optimization_settings.merge_expression_into_join, below_null_supplying))
         {
+            expression_above_join = expression_step;
             join_node = node->children[0];
         }
     }
@@ -556,11 +599,8 @@ static size_t addChildQueryGraph(
                 child_graph.below_null_supplying = below_null_supplying;
                 buildQueryGraph(child_graph, *join_node, nodes, join_steps_limit);
 
-                if (expression_step)
-                {
-                    ActionsDAG::NodeMapping node_mapping;
-                    child_graph.expression_actions.getActionsDAG()->mergeInplace(std::move(expression_step->getExpression()), node_mapping, true);
-                }
+                if (expression_above_join)
+                    appendExpressionToGraph(child_graph, *expression_above_join);
 
                 size_t count = child_graph.inputs.size();
                 uniteGraphs(graph, std::move(child_graph));
@@ -751,9 +791,9 @@ static VectorWithMemoryTracking<size_t> getLeafPositions(const QueryPlan::Node &
     return positions;
 }
 
-/// `buildQueryGraph` binds the inputs of a join to the outputs of the graph by name. A left side that stays one relation
-/// has no output there, so its input would take the output of the same name of a flattened right side.
-/// Such a right side is not flattened.
+/// The reordering does not support two relations with a column of the same name, see `joinGraphHasOverlappingColumnNames`.
+/// That check reads the headers of the relations. A flattened right side hides its own output of such a name from
+/// the check, so it is not flattened when the left side stays one relation.
 static bool inputHeadersShareColumnName(const JoinStepLogical & join_step)
 {
     const auto & left_header = *join_step.getInputHeaders().front();
@@ -829,6 +869,7 @@ void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, Qu
 
     size_t lhs_count = addChildQueryGraph(
         query_graph, lhs_plan, nodes, lhs_label, allow_left_subgraph ? join_steps_limit - 1 : 0, lhs_below_null_supplying);
+    const size_t lhs_outputs_count = query_graph.expression_actions.getActionsDAG()->getOutputs().size();
 
     if (lhs_count == 1 && inputHeadersShareColumnName(*join_step))
         allow_right_subgraph = false;
@@ -848,31 +889,38 @@ void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, Qu
 
     auto detached = expression_actions.detach();
 
-    auto existing_outputs = std::ranges::to<std::unordered_set>(query_graph.expression_actions.getActionsDAG()->getOutputs());
+    auto & graph_dag = *query_graph.expression_actions.getActionsDAG();
+    auto existing_outputs = std::ranges::to<std::unordered_set>(graph_dag.getOutputs());
 
-    ActionsDAG::NodeMapping node_mapping;
-    query_graph.expression_actions.getActionsDAG()->mergeInplace(std::move(detached.actions_dag), node_mapping, true);
-
-    ActionsDAG::NodeRawConstPtrs join_outputs = query_graph.expression_actions.getActionsDAG()->getOutputs();
-
-    /// A side that is one relation of the graph has no nodes in it. The inputs of the join for that side stay
-    /// inputs of the graph and read the relation. The other inputs took an output of the graph.
+    /// A flattened side has one output in the graph for each column of its header, in the order of the header.
+    /// A side that is one relation of the graph has no nodes in it.
     const std::array side_counts{lhs_count, rhs_count};
     const std::array side_relations{size_t(0), total_inputs - 1};
     const std::array side_plans{lhs_plan, rhs_plan};
+    const std::span<const ActionsDAG::Node * const> graph_outputs(graph_dag.getOutputs());
+    const std::array side_outputs{graph_outputs.first(lhs_outputs_count), graph_outputs.subspan(lhs_outputs_count)};
+    for (size_t side = 0; side < 2; ++side)
+        if (side_counts[side] != 1)
+            checkGraphOutputsMatchHeader(side_outputs[side], *join_step->getInputHeaders()[side]);
 
+    /// An input of the join takes the output of its flattened side at its position.
+    /// An input for a side that is one relation stays an input of the graph and reads the relation.
+    ActionsDAG::NodeMapping node_mapping;
     auto input_slots = query_graph.expression_actions.getInputSlots();
     std::array<VectorWithMemoryTracking<size_t>, 2> leaf_positions;
     for (const auto & [input, slot] : detached.input_slots)
     {
-        if (node_mapping.contains(input))
-            continue;
-
         if (slot.relation > 1)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Input {} is not of a binary join: relation {}", input->result_name, slot.relation);
+
         if (side_counts[slot.relation] != 1)
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "Input {} of a join found no output of its {} side in the join graph", input->result_name, slot.relation == 0 ? "left" : "right");
+        {
+            if (slot.position >= side_outputs[slot.relation].size())
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Input {} of a join reads position {} of a side with {} columns",
+                    input->result_name, slot.position, side_outputs[slot.relation].size());
+            node_mapping.emplace(input, side_outputs[slot.relation][slot.position]);
+            continue;
+        }
 
         const size_t relation = side_relations[slot.relation];
         auto & positions = leaf_positions[slot.relation];
@@ -880,6 +928,11 @@ void buildQueryGraph(QueryGraphBuilder & query_graph, QueryPlan::Node & node, Qu
             positions = getLeafPositions(*side_plans[slot.relation], *query_graph.inputs[relation]);
         input_slots[input] = {relation, positions.at(slot.position)};
     }
+
+    auto join_outputs = detached.actions_dag.getOutputs();
+    graph_dag.splice(std::move(detached.actions_dag), node_mapping, std::move(join_outputs));
+    join_outputs = graph_dag.getOutputs();
+
     query_graph.expression_actions.rebindInputs(std::move(input_slots));
 
     /// An assignment moves with its node only when the side is one relation.

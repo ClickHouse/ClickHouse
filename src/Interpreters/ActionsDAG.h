@@ -535,6 +535,13 @@ public:
     void mergeInplace(ActionsDAG && second);
     void mergeInplace(ActionsDAG && second, NodeMapping & inputs_map, bool remove_dangling_inputs);
 
+    /// Appends `second` after this DAG like `mergeInplace`, but compares no names of inputs and outputs.
+    /// `substitutions` gives the node of this DAG that replaces an input of `second`.
+    /// The other inputs of `second` become inputs of this DAG, in their order.
+    /// The outputs become `new_outputs`; a replaced input there means its replacement.
+    /// The nodes of both DAGs keep their addresses. The replaced inputs are removed.
+    void splice(ActionsDAG && second, const NodeMapping & substitutions, NodeRawConstPtrs new_outputs);
+
     /// Merge current nodes with specified dag nodes.
     /// *out_outputs is filled with pointers to the nodes corresponding to second.getOutputs().
     void mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs = nullptr);

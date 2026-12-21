@@ -3075,21 +3075,38 @@ static void remapNodes(ActionsDAG::NodeRawConstPtrs & keys, const ActionsDAG::No
     }
 }
 
-static ActionsDAG cloneSubdagWithInputs(const SharedHeader & stream_header, ActionsDAG::NodeRawConstPtrs & keys)
+/// The DAG that calculates `keys` of one side from the columns of that side: the columns of `stream_header`, then
+/// the calculated keys. An input of a key reads the column at its slot. `keys` become nodes of the result.
+static ActionsDAG cloneSubdagWithInputs(
+    const SharedHeader & stream_header, ActionsDAG::NodeRawConstPtrs & keys, const JoinExpressionActions & expression_actions, size_t side)
 {
     ActionsDAG dag(stream_header->getColumnsWithTypeAndName(), /* duplicate_const_columns */ false);
+    const auto & header_inputs = dag.getInputs();
 
     ActionsDAG::NodeMapping node_map;
     auto second_dag = ActionsDAG::cloneSubDAG(keys, node_map, false);
-
-    remapNodes(keys, node_map);
-    node_map.clear();
-
-    dag.mergeInplace(std::move(second_dag), node_map, true);
     remapNodes(keys, node_map);
 
-    dag.getOutputs() = dag.getInputs();
-    dag.getOutputs().append_range(keys | std::views::filter([&](const auto * node) { return node->type != ActionsDAG::ActionType::INPUT; }));
+    ActionsDAG::NodeMapping substitutions;
+    for (const auto & [original, cloned] : node_map)
+    {
+        if (original->type != ActionsDAG::ActionType::INPUT)
+            continue;
+
+        const auto slot = expression_actions.getInputSlot(original);
+        if (slot.relation != side || slot.position >= header_inputs.size())
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "Input {} of a join key reads position {} of relation {}, expected a column of relation {} with the header [{}]",
+                original->result_name, slot.position, slot.relation, side, stream_header->dumpNames());
+
+        substitutions.emplace(cloned, header_inputs[slot.position]);
+    }
+
+    remapNodes(keys, substitutions);
+
+    auto outputs = header_inputs;
+    outputs.append_range(keys | std::views::filter([&](const auto * node) { return node->type != ActionsDAG::ActionType::INPUT; }));
+    dag.splice(std::move(second_dag), substitutions, std::move(outputs));
 
     return dag;
 }
@@ -3174,8 +3191,8 @@ JoinStepLogical::preCalculateKeys(const SharedHeader & left_header, const Shared
     if (left_keys.empty() || right_keys.empty())
         return {};
 
-    auto left_dag = cloneSubdagWithInputs(left_header, left_keys);
-    auto right_dag = cloneSubdagWithInputs(right_header, right_keys);
+    auto left_dag = cloneSubdagWithInputs(left_header, left_keys, expression_actions, 0);
+    auto right_dag = cloneSubdagWithInputs(right_header, right_keys, expression_actions, 1);
 
     /// Both headers change together: the inputs of the calculated keys of both sides are in the DAG already.
     updateInputHeaders({std::make_shared<Block>(left_dag.getResultColumns()), std::make_shared<Block>(right_dag.getResultColumns())});
