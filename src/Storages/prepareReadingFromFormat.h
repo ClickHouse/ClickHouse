@@ -1,4 +1,5 @@
 #pragma once
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block.h>
 #include <Storages/StorageSnapshot.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
@@ -152,6 +153,14 @@ namespace DB
     Names filterTupleColumnsToRead(NamesAndTypesList & requested_columns);
 
     ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, const PrewhereInfoPtr & prewhere_info);
+
+    /// Removes the PREWHERE inputs at `unneeded_output_positions` from the output. The format still reads them for PREWHERE.
+    /// Only for a source that gives PREWHERE to the format of every file unchanged.
+    /// Returns the removed positions, or nullopt if nothing is removed.
+    std::optional<VectorWithMemoryTracking<size_t>> removeUnusedPrewhereInputsFromFormatInfo(
+        ReadFromFormatInfo & info, const FilterDAGInfoPtr & row_level_filter, const VectorWithMemoryTracking<size_t> & unneeded_output_positions);
+
+    bool canRemoveUnusedPrewhereInputsFromFormatInfo(const ReadFromFormatInfo & info, const FilterDAGInfoPtr & row_level_filter);
 
     /// Lazy materialization (see optimizeLazyMaterialization2): split `info` into the info for the
     /// main reading pass and the info for the lazy reading pass. The physical columns that the
