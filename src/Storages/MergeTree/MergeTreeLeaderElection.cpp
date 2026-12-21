@@ -222,21 +222,37 @@ void MergeTreeLeaderElection::assertIsLeaderAndWritable() const
             "or the post-failover sync is still in progress");
 }
 
-void MergeTreeLeaderElection::assertBlockNumberIsReserved(UInt64 block_number) const
+UInt64 MergeTreeLeaderElection::getBlockNumberFloor() const
 {
-    /// The reservation is read first. An acquisition of the lease stores the floor before the
-    /// reservation and both only grow, so the floor read here is not older than the reservation:
-    /// a number that passes is within the range of one lease of this node. The other order could
-    /// pass a number between the floors of two leases, which another leader may have assigned.
-    const UInt64 reservation = block_number_reservation.load(std::memory_order_acquire);
-    const UInt64 floor = block_number_floor.load(std::memory_order_acquire);
+    std::lock_guard lock(block_numbers_mutex);
+    return block_number_floor;
+}
 
-    if (block_number <= floor || block_number > reservation)
+void MergeTreeLeaderElection::reserveBlockNumber(UInt64 block_number)
+{
+    std::unique_lock lock(block_numbers_mutex);
+
+    /// Renew the lease ahead of its schedule once half of the reservation is used, so that the
+    /// writes do not have to wait for it.
+    if (task && block_number + BLOCK_NUMBER_RESERVATION_STEP / 2 > block_number_reservation)
+        task->schedule();
+
+    /// A number at or below the floor is never reserved: the counter of this node is behind the
+    /// previous leaders until the takeover sync advances it. A follower does not renew its lease.
+    auto no_reason_to_wait = [&]
+    {
+        return block_number <= block_number_reservation
+            || block_number <= block_number_floor
+            || leadership_state.load(std::memory_order_acquire) == LeadershipState::Follower;
+    };
+    block_numbers_extended.wait_for(lock, std::chrono::milliseconds(heartbeat_interval_ms), no_reason_to_wait);
+
+    if (block_number <= block_number_floor || block_number > block_number_reservation)
         throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
             "Block number {} is not among the block numbers reserved in the leader lease of this instance "
             "(above {}, up to {}): it is not the leader, has not finished the post-failover sync, "
-            "or has used up the reservation, which the next renewal of the lease extends",
-            block_number, floor, reservation);
+            "or could not renew the lease in time to extend the reservation",
+            block_number, block_number_floor, block_number_reservation);
 }
 
 void MergeTreeLeaderElection::run()
@@ -565,7 +581,10 @@ bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const Strin
         /// See `setBlockNumberCounter`. The write is conditional on the ETag of the lease that
         /// `previous_reservation` was read from, so no reservation is written in between. What this
         /// node has reserved itself stays known to it also when the lease is lost.
-        previous_reservation = std::max(previous_reservation, block_number_reservation.load(std::memory_order_acquire));
+        {
+            std::lock_guard lock(block_numbers_mutex);
+            previous_reservation = std::max(previous_reservation, block_number_reservation);
+        }
         UInt64 counter = block_number_counter ? block_number_counter() : 0;
         if (!is_renewal)
             counter = std::max(counter, previous_reservation);
@@ -606,10 +625,13 @@ bool MergeTreeLeaderElection::tryWriteLease(const String & if_match, const Strin
         /// without providing any value to subsequent renewals.
         last_renewal_time.store(renewal_anchor, std::memory_order_release);
 
-        /// The floor before the reservation, see `assertBlockNumberIsReserved`.
-        if (!is_renewal)
-            block_number_floor.store(previous_reservation, std::memory_order_release);
-        block_number_reservation.store(reservation, std::memory_order_release);
+        {
+            std::lock_guard lock(block_numbers_mutex);
+            if (!is_renewal)
+                block_number_floor = previous_reservation;
+            block_number_reservation = reservation;
+        }
+        block_numbers_extended.notify_all();
 
         return true;
     }

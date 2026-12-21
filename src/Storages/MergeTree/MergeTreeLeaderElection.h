@@ -2,6 +2,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <functional>
 #include <mutex>
 #include <string_view>
 
@@ -93,6 +95,12 @@ public:
     /// progress. Used by user-facing write entry points (`assertNotReadonly`).
     void assertIsLeaderAndWritable() const;
 
+    using CallbackOnLeadershipChange = std::function<void(bool /* is_leader */)>;
+
+    /// Set a callback to be invoked when leadership status changes.
+    /// Used by StorageMergeTree to start/stop background threads.
+    void setOnLeadershipChangeCallback(CallbackOnLeadershipChange callback) { on_leadership_change = std::move(callback); }
+
     /// Block numbers, and with them the names of parts, are never assigned twice, also not by
     /// another leader and not after every part that had them is removed. The name of a part
     /// identifies its data on every node: in the caches (marks, the query condition cache and
@@ -103,14 +111,17 @@ public:
     /// The counter of block numbers lives in the memory of the leader, and the parts left in the
     /// storage do not tell how far it went. So the lease records `block_number_reservation`: a
     /// leader assigns only the block numbers up to the reservation of a lease that it has written
-    /// (`assertBlockNumberIsReserved`), and every write of the lease extends the reservation to
+    /// (`reserveBlockNumber`), and every write of the lease extends the reservation to
     /// `BLOCK_NUMBER_RESERVATION_STEP` above the counter. A node that acquires the lease continues
     /// above the reservation of the lease that it replaces (`getBlockNumberFloor`), so the numbers
-    /// of two leaders never intersect. An acquisition therefore skips up to one step of numbers.
+    /// of two leaders never intersect. An acquisition therefore skips at most one step of numbers.
+    /// The step is small, because the block numbers of a table are not unlimited
+    /// (`MergeTreePartInfo::MAX_BLOCK_NUMBER`) and a lease can change hands often when the storage
+    /// is unstable; the lease is renewed ahead of its schedule when half of the step is used.
     ///
     /// A lease that does not exist or cannot be parsed records nothing: the table then continues
     /// from the parts in the storage, like a table without `leader_election`.
-    static constexpr UInt64 BLOCK_NUMBER_RESERVATION_STEP = 1000000;
+    static constexpr UInt64 BLOCK_NUMBER_RESERVATION_STEP = 1000;
 
     /// The current value of the counter of block numbers of the table, see above.
     using BlockNumberCounter = std::function<UInt64()>;
@@ -118,17 +129,13 @@ public:
 
     /// The block numbers up to this one may have been assigned by the leaders before the last
     /// acquisition of the lease by this node. The takeover-sync callback advances the counter to it.
-    UInt64 getBlockNumberFloor() const { return block_number_floor.load(std::memory_order_acquire); }
+    UInt64 getBlockNumberFloor() const;
 
-    /// Throw `TABLE_IS_READ_ONLY` if `block_number` is not among the block numbers that a lease of
-    /// this node has reserved. Checked for every block number that the table assigns.
-    void assertBlockNumberIsReserved(UInt64 block_number) const;
-
-    using CallbackOnLeadershipChange = std::function<void(bool /* is_leader */)>;
-
-    /// Set a callback to be invoked when leadership status changes.
-    /// Used by StorageMergeTree to start/stop background threads.
-    void setOnLeadershipChangeCallback(CallbackOnLeadershipChange callback) { on_leadership_change = std::move(callback); }
+    /// Called for every block number that the table assigns. Returns once a lease of this node
+    /// has reserved `block_number`. If the reservation is used up, waits for the renewal of the
+    /// lease that extends it, for at most `heartbeat_interval`. Throws `TABLE_IS_READ_ONLY` if the
+    /// number is not reserved: this node is not the leader or the lease was not renewed in time.
+    void reserveBlockNumber(UInt64 block_number);
 
     /// RAII scope that relaxes the `isLeader` freshness threshold while a synchronous
     /// takeover-sync callback (e.g. `loadNewlyAppearedParts`) is running. The heartbeat
@@ -258,10 +265,13 @@ private:
     String incarnation;
 
     /// See `setBlockNumberCounter`. The floor and the reservation are of the lease that this node
-    /// acquired last, and both only grow. An acquisition stores the floor before the reservation.
+    /// acquired last: an acquisition changes both at once, a renewal extends the reservation.
+    /// Both are guarded by `block_numbers_mutex`.
     BlockNumberCounter block_number_counter;
-    std::atomic<UInt64> block_number_floor{0};
-    std::atomic<UInt64> block_number_reservation{0};
+    mutable std::mutex block_numbers_mutex;
+    std::condition_variable block_numbers_extended;
+    UInt64 block_number_floor = 0;
+    UInt64 block_number_reservation = 0;
 
     CallbackOnLeadershipChange on_leadership_change;
 

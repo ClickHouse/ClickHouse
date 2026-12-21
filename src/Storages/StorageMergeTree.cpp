@@ -636,11 +636,12 @@ void StorageMergeTree::startup()
                         size_t newly_loaded = loadNewlyAppearedParts(/* strict_takeover = */ true);
 
                         Int64 max_block_number = getMaxBlockNumber();
-                        const UInt64 block_number_floor = leader_election_ptr->getBlockNumberFloor();
-                        UInt64 next_block = std::max({increment.value.load(), static_cast<UInt64>(std::max<Int64>(0, max_block_number)), block_number_floor});
+                        UInt64 next_block = std::max<UInt64>(increment.value.load(), static_cast<UInt64>(std::max<Int64>(0, max_block_number)));
+                        /// The block numbers that the previous leaders reserved in the lease.
+                        next_block = std::max(next_block, leader_election_ptr->getBlockNumberFloor());
                         increment.set(next_block);
-                        LOG_INFO(log, "Synced from shared storage: loaded {} new parts, max block {}, block numbers reserved by the previous leaders up to {}, advanced counter to {}",
-                            newly_loaded, max_block_number, block_number_floor, increment.value.load());
+                        LOG_INFO(log, "Synced from shared storage: loaded {} new parts, max block {}, advanced counter to {}",
+                            newly_loaded, max_block_number, increment.value.load());
                     }
                     catch (...)
                     {
@@ -6033,7 +6034,7 @@ std::unique_ptr<PlainCommittingBlockHolder> StorageMergeTree::allocateBlockNumbe
 
     /// See `MergeTreeLeaderElection::setBlockNumberCounter`.
     if (leader_election_ptr)
-        leader_election_ptr->assertBlockNumberIsReserved(static_cast<UInt64>(block.number));
+        leader_election_ptr->reserveBlockNumber(static_cast<UInt64>(block.number));
 
     auto block_holder = std::make_unique<PlainCommittingBlockHolder>(std::move(block), *this);
     committing_blocks.insert(block_holder->block);
