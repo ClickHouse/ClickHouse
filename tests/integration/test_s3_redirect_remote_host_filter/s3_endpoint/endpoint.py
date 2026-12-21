@@ -12,6 +12,8 @@
 # `virtual` allow-lists the attacker-provided host but not the different bucket host
 # that the AWS SDK constructs for the retry. `path_style` is not a valid host label, so
 # the AWS SDK sends its retry path-style to the redirect endpoint without the bucket prefix.
+# `region` also sends `x-amz-bucket-region`, which makes the AWS SDK retry the request itself
+# with the authority taken from `Location`, keeping the original path and port.
 import socket
 
 from bottle import request, response, route, run
@@ -67,7 +69,7 @@ def server(_bucket, _path=""):
             response.set_header("ETag", '"etag"')
             return ""
 
-    if request.urlparts.netloc in (VIRTUAL_HOSTED_RETRY_TARGET, PATH_STYLE_RETRY_TARGET):
+    if request.urlparts.netloc in (VIRTUAL_HOSTED_RETRY_TARGET, PATH_STYLE_RETRY_TARGET, REDIRECT_TARGET):
         followed_redirect["hit"] = True
         return "followed"
 
@@ -93,6 +95,8 @@ def server(_bucket, _path=""):
     else:
         target = REDIRECT_TARGET
         target_path = "forbidden_hit/" + suffix
+    if _bucket == "region":
+        response.set_header("x-amz-bucket-region", "eu-west-1")
     response.set_header("Location", "http://" + target + "/" + target_path)
     response.status = 301
     response.content_type = "application/xml"

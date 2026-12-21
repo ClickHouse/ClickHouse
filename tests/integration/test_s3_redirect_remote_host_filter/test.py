@@ -103,7 +103,7 @@ def _initial_requests(cluster, bucket):
     )
 
 
-@pytest.mark.parametrize("bucket", ["bucket", "virtual", "path_style"])
+@pytest.mark.parametrize("bucket", ["bucket", "virtual", "path_style", "region"])
 def test_301_redirect_target_is_host_filtered(cluster, bucket):
     node = cluster.instances["node"]
 
@@ -111,7 +111,8 @@ def test_301_redirect_target_is_host_filtered(cluster, bucket):
     # virtual-hosted case, the attacker-controlled redirect host is allow-listed while
     # the AWS SDK rebuilds the actual retry host from the original request bucket. For a
     # bucket that is not a valid host label, the bucket-prefixed host is allow-listed, while
-    # the AWS SDK sends the retry path-style to the denied redirect endpoint.
+    # the AWS SDK sends the retry path-style to the denied redirect endpoint. With a region
+    # hint in the 301 response, the AWS SDK retries to the denied host on its own.
     # NOSIGN keeps the request anonymous so it reaches the redirect rather than being refused by the
     # server-managed S3 credential restriction (this test is about the host filter, not credentials).
     error = node.query_and_get_error(

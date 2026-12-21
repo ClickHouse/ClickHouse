@@ -39,7 +39,6 @@
 
 #include <Poco/Net/NetException.h>
 #include <Poco/Exception.h>
-#include <Poco/URI.h>
 
 #include <IO/Expect404ResponseScope.h>
 #include <IO/S3/Requests.h>
@@ -1215,6 +1214,8 @@ void Client::BuildHttpRequest(const Aws::AmazonWebServiceRequest& request,
 {
     Aws::S3::S3Client::BuildHttpRequest(request, httpRequest);
 
+    checkHttpRequestDestination(request, *httpRequest);
+
     if (api_mode == ApiMode::GCS)
         translateHeadersToGCS(*httpRequest);
 }
@@ -1335,6 +1336,58 @@ void Client::checkURIForBucket(
         return;
 
     client_configuration.remote_host_filter.checkURL(Poco::URI(resolved_endpoint.GetResult().GetURL().c_str()));
+}
+
+void Client::checkHttpRequestDestination(const Aws::AmazonWebServiceRequest & request, const Aws::Http::HttpRequest & http_request) const
+{
+    const auto & remote_host_filter = client_configuration.remote_host_filter;
+    const auto & uri = http_request.GetUri();
+    const String host(uri.GetAuthority());
+    const UInt16 port = uri.GetPort();
+
+    Poco::URI destination;
+    destination.setScheme(String(Aws::Http::SchemeMapper::ToString(uri.GetScheme())));
+    destination.setHost(host);
+    destination.setPort(port);
+
+    if (remote_host_filter.checkURL(destination, /*throw_on_error*/ false))
+        return;
+
+    const auto endpoint_params = request.GetEndpointContextParams();
+
+    String bucket;
+    for (const auto & param : endpoint_params)
+    {
+        if (param.GetName() == "Bucket")
+        {
+            Aws::String value;
+            param.GetString(value);
+            bucket = value;
+            break;
+        }
+    }
+
+    if (!bucket.empty())
+    {
+        if (remote_host_filter.isBucketAllowed(host, port, bucket))
+            return;
+
+        /// A virtual-hosted style request goes to `<bucket>.<endpoint host>`.
+        if (host.starts_with(bucket + ".") && remote_host_filter.isBucketAllowed(host.substr(bucket.size() + 1), port, bucket))
+            return;
+    }
+
+    /// The endpoint resolved for the request is either the configured one or a redirect target
+    /// that `doRequest` has already validated. The SDK rewrites the authority of a retry itself
+    /// when it follows a 301 response with a region hint (`AWSClient::AttemptExhaustively`),
+    /// taking the new authority from an attacker-controllable `Location` header or `<Endpoint>`,
+    /// so any other destination must pass `RemoteHostFilter` before the request is sent.
+    auto & endpoint_provider = const_cast<Client &>(*this).accessEndpointProvider();
+    auto resolved_endpoint = endpoint_provider->ResolveEndpoint(endpoint_params);
+    if (resolved_endpoint.IsSuccess() && resolved_endpoint.GetResult().GetURI().GetAuthority() == uri.GetAuthority())
+        return;
+
+    remote_host_filter.checkURL(destination);
 }
 
 void Client::updateURIForBucket(std::string_view bucket, S3::URI new_uri) const
