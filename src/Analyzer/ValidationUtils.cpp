@@ -142,7 +142,7 @@ public:
             return;
 
         auto * function_node = node->as<FunctionNode>();
-        if (function_node && function_node->getFunctionName() == getUnregisteredFunctionName(UnregisteredFunction::Grouping))
+        if (function_node && function_node->getFunctionName() == UnregisteredFunctionName::grouping)
         {
             auto & grouping_function_arguments_nodes = function_node->getArguments().getNodes();
             for (auto & grouping_function_arguments_node : grouping_function_arguments_nodes)
@@ -198,7 +198,7 @@ public:
         /// `group_by_use_nulls` is enabled, they are not converted to Nullable and would not
         /// match the converted GROUP BY keys.
         if (auto * parent_function_node = parent_node->as<FunctionNode>())
-            if (parent_function_node->getFunctionName() == getUnregisteredFunctionName(UnregisteredFunction::Grouping))
+            if (parent_function_node->getFunctionName() == UnregisteredFunctionName::grouping)
                 return false;
 
         if (nodeIsAggregateFunctionOrInGroupByKeys(parent_node))

@@ -25,7 +25,7 @@ void ExpressionInfoMatcher::visit(const ASTFunction & ast_function, const ASTPtr
     {
         data.is_array_join = true;
     }
-    else if (ast_function.name == getUnregisteredFunctionName(UnregisteredFunction::Untuple))
+    else if (ast_function.name == UnregisteredFunctionName::untuple)
     {
         data.is_untuple = true;
     }

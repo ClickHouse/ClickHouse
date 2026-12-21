@@ -402,7 +402,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTFunction & func, ASTPtr & as
                         out.push_back(&func.arguments->children[i]);
         }
     }
-    else if (func.name == getUnregisteredFunctionName(UnregisteredFunction::Exists))
+    else if (func.name == UnregisteredFunctionName::exists)
     {
         /// Since exists does not use parameters, and the only
         /// argument to exists function is a subquery, out

@@ -502,7 +502,7 @@ bool isKnownBuiltinFunction(const String & name)
 {
     /// Constructs that are represented as functions in the AST but are resolved specially
     /// and are not registered in the factories.
-    if (tryGetUnregisteredFunction(name))
+    if (isUnregisteredFunctionName(name))
         return true;
 
     return FunctionFactory::instance().hasNameOrAlias(name)

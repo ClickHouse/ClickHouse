@@ -58,8 +58,7 @@ void throwIfUnknownTableFunction(const ASTPtr & ast, const ContextPtr & context)
         return;
     const String & name = function->name;
     /// `untuple` and `grouping` are implemented by the analyzer and registered in no factory.
-    if (name == getUnregisteredFunctionName(UnregisteredFunction::Untuple)
-        || name == getUnregisteredFunctionName(UnregisteredFunction::Grouping))
+    if (name == UnregisteredFunctionName::untuple || name == UnregisteredFunctionName::grouping)
         return;
     if (TableFunctionFactory::instance().isTableFunctionName(name) || FunctionFactory::instance().has(name)
         || AggregateFunctionFactory::instance().isAggregateFunctionName(name)

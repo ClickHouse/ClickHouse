@@ -248,7 +248,7 @@ public:
                         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function __actionName is internal nad should not be used directly");
                     break;
                 }
-                else if (function_node.getFunctionName() == getUnregisteredFunctionName(UnregisteredFunction::Exists))
+                else if (function_node.getFunctionName() == UnregisteredFunctionName::exists)
                 {
                     const auto & arguments = function_node.getArguments().getNodes();
                     chassert(arguments.size() == 1);
@@ -1275,7 +1275,7 @@ PlannerActionsVisitorImpl::NodeNameAndNodeMinLevel PlannerActionsVisitorImpl::vi
 
     if (function_node.getFunctionName() == "indexHint")
         return visitIndexHintFunction(node);
-    if (function_node.getFunctionName() == getUnregisteredFunctionName(UnregisteredFunction::Exists))
+    if (function_node.getFunctionName() == UnregisteredFunctionName::exists)
         return visitExistsFunction(node);
     if (const auto stream_column = tryGetStreamColumnOfFunctionNode(node))
         return visitStreamColumnAccessorFunction(node, *stream_column);

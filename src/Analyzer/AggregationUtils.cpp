@@ -112,12 +112,7 @@ void assertNoAggregateFunctionNodes(const QueryTreeNodePtr & node, const String 
 
 void assertNoGroupingFunctionNodes(const QueryTreeNodePtr & node, const String & assert_no_grouping_function_place_message)
 {
-    assertNoFunctionNodes(
-        node,
-        getUnregisteredFunctionName(UnregisteredFunction::Grouping),
-        ErrorCodes::ILLEGAL_AGGREGATION,
-        "GROUPING",
-        assert_no_grouping_function_place_message);
+    assertNoFunctionNodes(node, UnregisteredFunctionName::grouping, ErrorCodes::ILLEGAL_AGGREGATION, "GROUPING", assert_no_grouping_function_place_message);
 }
 
 }

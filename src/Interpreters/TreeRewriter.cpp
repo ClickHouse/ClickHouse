@@ -258,7 +258,7 @@ struct ExistsExpressionData
 
     static void visit(ASTFunction & func, ASTPtr)
     {
-        bool exists_expression = func.name == getUnregisteredFunctionName(UnregisteredFunction::Exists)
+        bool exists_expression = func.name == UnregisteredFunctionName::exists
             && func.arguments && func.arguments->children.size() == 1
             && typeid_cast<const ASTSubquery *>(func.arguments->children[0].get());
 
@@ -486,7 +486,7 @@ void removeUnneededColumnsFromSelectClause(ASTSelectQuery * select_query, const 
 
             /// Never remove untuple. It's result column may be in required columns.
             /// It is not easy to analyze untuple here, because types were not calculated yet.
-            if (func && func->name == getUnregisteredFunctionName(UnregisteredFunction::Untuple))
+            if (func && func->name == UnregisteredFunctionName::untuple)
                 new_elements.push_back(elem);
 
             /// removing aggregation can change number of rows, so `count()` result in outer sub-query would be wrong

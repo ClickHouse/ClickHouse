@@ -90,7 +90,7 @@ public:
         : FunctionGroupingBase(ColumnNumbers(), force_compatibility_)
     {}
 
-    [[nodiscard]] String getName() const override { return String{getUnregisteredFunctionName(UnregisteredFunction::Grouping)}; }
+    [[nodiscard]] String getName() const override { return String{UnregisteredFunctionName::grouping}; }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t) const override
     {

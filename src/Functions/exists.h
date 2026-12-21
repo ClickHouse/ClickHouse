@@ -22,7 +22,7 @@ extern const int LOGICAL_ERROR;
 class FunctionExists final : public IFunction
 {
 public:
-    [[nodiscard]] String getName() const override { return String{getUnregisteredFunctionName(UnregisteredFunction::Exists)}; }
+    [[nodiscard]] String getName() const override { return String{UnregisteredFunctionName::exists}; }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr & /*result_type*/, size_t  /*input_rows_count*/) const override
     {

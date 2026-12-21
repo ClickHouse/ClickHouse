@@ -939,7 +939,7 @@ void ActionsMatcher::visit(ASTExpressionList & expression_list, const ASTPtr &, 
     {
         if (const auto * function = expression_list.children[i]->as<ASTFunction>())
         {
-            if (function->name == getUnregisteredFunctionName(UnregisteredFunction::Untuple))
+            if (function->name == UnregisteredFunctionName::untuple)
             {
                 auto columns = doUntuple(function, data);
 
@@ -1024,7 +1024,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
         return;
     }
 
-    if (node.name == getUnregisteredFunctionName(UnregisteredFunction::Grouping))
+    if (node.name == UnregisteredFunctionName::grouping)
     {
         checkFunctionHasEmptyNullsAction(node);
         if (data.only_consts)
@@ -1496,7 +1496,7 @@ void ActionsMatcher::visit(const ASTFunction & node, const ASTPtr & ast, Data & 
                 /// Select the name in the next cycle.
                 argument_names.emplace_back();
             }
-            else if (function && function->name == getUnregisteredFunctionName(UnregisteredFunction::Untuple))
+            else if (function && function->name == UnregisteredFunctionName::untuple)
             {
                 auto columns = doUntuple(function, data);
 

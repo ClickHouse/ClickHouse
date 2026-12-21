@@ -29,7 +29,7 @@ size_t getGroupingFunctionSpecializationStateArgumentsCount(const FunctionNode &
     if (const auto & original_ast = function.getOriginalAST())
     {
         const auto * original_function = original_ast->as<ASTFunction>();
-        if (!original_function || original_function->name != getUnregisteredFunctionName(UnregisteredFunction::Grouping))
+        if (!original_function || original_function->name != UnregisteredFunctionName::grouping)
             return 0;
     }
 

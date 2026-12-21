@@ -122,7 +122,7 @@ private:
         if (isNameOfInFunction(function->getFunctionName()))
             return;
 
-        if (function->getFunctionName() == getUnregisteredFunctionName(UnregisteredFunction::Exists))
+        if (function->getFunctionName() == UnregisteredFunctionName::exists)
             return;
 
         const auto & expected_argument_types = function->getArgumentTypes();

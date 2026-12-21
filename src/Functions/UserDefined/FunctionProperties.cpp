@@ -19,7 +19,7 @@ namespace
 std::optional<FunctionProperties> getFunctionPropertiesImpl(
     const String & function_name, const ContextPtr & context, bool throw_if_unknown, bool can_be_user_defined_sql_function_call)
 {
-    if (tryGetUnregisteredFunction(function_name))
+    if (isUnregisteredFunctionName(function_name))
         return FunctionProperties{.name = function_name};
 
     /// An `EXECUTABLE` UDF is not stateful, so only its `deterministic` flag matters. Read it from the

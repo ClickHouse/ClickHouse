@@ -160,7 +160,7 @@ public:
         /// in `ExpressionListParsers.cpp`), so the exact comparison is enough.
         return (AggregateFunctionFactory::instance().isAggregateFunctionName(function.getFunctionName())
                 && !function.isWindowCall())
-            || function.getFunctionName() == getUnregisteredFunctionName(UnregisteredFunction::Grouping);
+            || function.getFunctionName() == UnregisteredFunctionName::grouping;
     }
 
 private:

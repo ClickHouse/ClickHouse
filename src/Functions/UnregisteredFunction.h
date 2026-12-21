@@ -1,47 +1,30 @@
 #pragma once
 
-#include <cstdint>
-#include <initializer_list>
-#include <optional>
+#include <algorithm>
+#include <array>
 #include <string_view>
 
 
 namespace DB
 {
 
-/// The functions that are valid in a query but are registered in no factory, because the analyzer or the interpreter
-/// replaces them before a function is looked up. Code that looks every function of an expression up in a factory
-/// has to step around them, and recognizes them through here.
-enum class UnregisteredFunction : uint8_t
+/// The names of the functions that are valid in a query but are registered in no factory, because the analyzer or
+/// the interpreter replaces them before a function is looked up. Code that looks every function of an expression up
+/// in a factory has to step around them, and recognizes them through here.
+namespace UnregisteredFunctionName
 {
-    Lambda,
-    Exists,
-    Untuple,
-    Grouping,
-};
+inline constexpr std::string_view lambda = "lambda";
+inline constexpr std::string_view exists = "exists";
+inline constexpr std::string_view untuple = "untuple";
+inline constexpr std::string_view grouping = "grouping";
 
-/// The name of the function as it is written in a query.
-constexpr std::string_view getUnregisteredFunctionName(UnregisteredFunction function)
-{
-    switch (function)
-    {
-        case UnregisteredFunction::Lambda: return "lambda";
-        case UnregisteredFunction::Exists: return "exists";
-        case UnregisteredFunction::Untuple: return "untuple";
-        case UnregisteredFunction::Grouping: return "grouping";
-    }
+inline constexpr std::array all = {lambda, exists, untuple, grouping};
 }
 
-/// Which of these functions has this name. Returns `std::nullopt` for the name of any other function.
-constexpr std::optional<UnregisteredFunction> tryGetUnregisteredFunction(std::string_view function_name)
+/// Whether this is the name of one of these functions.
+constexpr bool isUnregisteredFunctionName(std::string_view function_name)
 {
-    for (auto function :
-        {UnregisteredFunction::Lambda, UnregisteredFunction::Exists, UnregisteredFunction::Untuple, UnregisteredFunction::Grouping})
-    {
-        if (function_name == getUnregisteredFunctionName(function))
-            return function;
-    }
-    return std::nullopt;
+    return std::ranges::contains(UnregisteredFunctionName::all, function_name);
 }
 
 }

@@ -340,8 +340,7 @@ std::optional<String> findNonRepeatableExpression(const IAST & ast, const Contex
 
         /// `lambda` and `untuple` are not registered in `FunctionFactory`, their arguments are visited below.
         /// Aggregate functions are verified by their finalized values, see `ProjectionDigest`.
-        if (function->name != getUnregisteredFunctionName(UnregisteredFunction::Lambda)
-            && function->name != getUnregisteredFunctionName(UnregisteredFunction::Untuple)
+        if (function->name != UnregisteredFunctionName::lambda && function->name != UnregisteredFunctionName::untuple
             && !AggregateFunctionFactory::instance().isAggregateFunctionName(function->name))
         {
             auto builder = FunctionFactory::instance().tryGet(function->name, context);
