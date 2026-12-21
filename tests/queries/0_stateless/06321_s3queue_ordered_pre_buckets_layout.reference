@@ -22,7 +22,16 @@ zero / pointers	0	06321_zero/q.csv
 zero / pointers	1	06321_zero/q.csv
 zero / pointers	2	06321_zero/q.csv
 zero / pointers	3	06321_zero/q.csv
+empty / buckets	0
+empty / buckets	1
+empty / buckets	2
+empty / buckets	3
+empty / pointers	0
+empty / processed	1
 definition / bucket 0	1	06321_definition/a.csv
 definition / bucket 1	0
 unknown / buckets	0
 unknown / stored table loaded	1
+one / processed	06321_one/a.csv
+one / buckets	0
+one sparse / processed is empty	1

@@ -78,10 +78,12 @@ SELECT 'ids / read is expected', groupArraySorted(12)(a) = (
 FROM q_ids SETTINGS stream_like_engine_allow_direct_select = 1;
 
 -- 2. `s3queue_total_shards_num = 2`, `s3queue_processing_threads_num = 2`: bucket `b` has the files of ids `b` and
--- `b + 2`, so it gets the smaller of their pointers, and none when one of them has processed nothing.
+-- `b + 2`, so it gets the smaller of their pointers, and none when one of them has processed nothing. The number of
+-- shards in the metadata wins over the one of the table (those versions refused a table with another number).
 CREATE TABLE q_shards (a UInt32)
 ENGINE = S3Queue('http://localhost:11111/test/06321_shards/*.csv', NOSIGN, CSV)
-SETTINGS mode = 'ordered', processing_threads_num = 1, keeper_path = '/clickhouse/{database}/q_shards';
+SETTINGS mode = 'ordered', processing_threads_num = 1, keeper_path = '/clickhouse/{database}/q_shards',
+         s3queue_current_shard_num = 0, s3queue_total_shards_num = 1;
 
 DETACH TABLE q_shards;
 
@@ -127,6 +129,31 @@ WHERE path IN ('/clickhouse/' || currentDatabase() || '/q_zero/buckets/0', '/cli
     AND name = 'processed'
 ORDER BY bucket;
 
+-- A queue that has processed nothing yet has only the empty `processed`, where a server of those versions still
+-- creates the pointers of its ids: the buckets are created, with no pointer, and `processed` is kept.
+CREATE TABLE q_empty (a UInt32)
+ENGINE = S3Queue('http://localhost:11111/test/06321_empty/*.csv', NOSIGN, CSV)
+SETTINGS mode = 'ordered', processing_threads_num = 1, keeper_path = '/clickhouse/{database}/q_empty';
+
+DETACH TABLE q_empty;
+
+INSERT INTO system.zookeeper (path, name, value)
+SELECT '/clickhouse/' || currentDatabase() || '/q_empty', 'metadata',
+       '{"after_processing":"keep","columns":"columns format version: 1\\n1 columns:\\n`a` UInt32\\n","format_name":"CSV","mode":"ordered","s3queue_processing_threads_num":4,"s3queue_total_shards_num":1,"s3queue_tracked_file_ttl_sec":0,"s3queue_tracked_files_limit":1000}';
+INSERT INTO system.zookeeper (path, name, value)
+SELECT '/clickhouse/' || currentDatabase() || '/q_empty', 'processed', '';
+
+ATTACH TABLE q_empty;
+
+SELECT 'empty / buckets', name FROM system.zookeeper
+WHERE path = '/clickhouse/' || currentDatabase() || '/q_empty/buckets' ORDER BY name;
+SELECT 'empty / pointers', count() FROM system.zookeeper
+WHERE path IN ('/clickhouse/' || currentDatabase() || '/q_empty/buckets/0', '/clickhouse/' || currentDatabase() || '/q_empty/buckets/1',
+               '/clickhouse/' || currentDatabase() || '/q_empty/buckets/2', '/clickhouse/' || currentDatabase() || '/q_empty/buckets/3')
+    AND name = 'processed';
+SELECT 'empty / processed', count() FROM system.zookeeper
+WHERE path = '/clickhouse/' || currentDatabase() || '/q_empty' AND name = 'processed';
+
 -- 4. A later version rewrote the metadata (it has `buckets` and no `s3queue_total_shards_num`), so only a table that
 -- 24.2-24.5 created knows the number of shards: they wrote `s3queue_current_shard_num` into its definition.
 CREATE TABLE q_definition (a UInt32)
@@ -171,6 +198,12 @@ CREATE TABLE q_unknown (a UInt32)
 ENGINE = S3Queue('http://localhost:11111/test/06321_unknown/*.csv', NOSIGN, CSV)
 SETTINGS mode = 'ordered', processing_threads_num = 2, keeper_path = '/clickhouse/{database}/q_unknown'; -- { serverError METADATA_MISMATCH }
 
+-- A new table is not one of those versions, whatever number of shards it names.
+CREATE TABLE q_unknown_spoof (a UInt32)
+ENGINE = S3Queue('http://localhost:11111/test/06321_unknown/*.csv', NOSIGN, CSV)
+SETTINGS mode = 'ordered', processing_threads_num = 2, keeper_path = '/clickhouse/{database}/q_unknown',
+         s3queue_current_shard_num = 0, s3queue_total_shards_num = 1; -- { serverError METADATA_MISMATCH }
+
 SELECT 'unknown / buckets', count() FROM system.zookeeper
 WHERE path = '/clickhouse/' || currentDatabase() || '/q_unknown' AND name = 'buckets';
 
@@ -178,8 +211,45 @@ WHERE path = '/clickhouse/' || currentDatabase() || '/q_unknown' AND name = 'buc
 ATTACH TABLE q_unknown_holder;
 SELECT 'unknown / stored table loaded', count() FROM system.tables WHERE database = currentDatabase() AND name = 'q_unknown_holder';
 
+-- 5. `s3queue_total_shards_num = 2` with one processing thread is one bucket, which keeps its pointer in `processed`:
+-- it gets the smaller pointer of the two ids, and none when one of them has processed nothing.
+CREATE TABLE q_one (a UInt32)
+ENGINE = S3Queue('http://localhost:11111/test/06321_one/*.csv', NOSIGN, CSV)
+SETTINGS mode = 'ordered', processing_threads_num = 1, keeper_path = '/clickhouse/{database}/q_one';
+CREATE TABLE q_one_sparse (a UInt32)
+ENGINE = S3Queue('http://localhost:11111/test/06321_one_sparse/*.csv', NOSIGN, CSV)
+SETTINGS mode = 'ordered', processing_threads_num = 1, keeper_path = '/clickhouse/{database}/q_one_sparse';
+
+DETACH TABLE q_one;
+DETACH TABLE q_one_sparse;
+
+INSERT INTO system.zookeeper (path, name, value)
+SELECT '/clickhouse/' || currentDatabase() || '/' || queue, 'metadata',
+       '{"after_processing":"keep","columns":"columns format version: 1\\n1 columns:\\n`a` UInt32\\n","format_name":"CSV","mode":"ordered","s3queue_processing_threads_num":1,"s3queue_total_shards_num":2,"s3queue_tracked_file_ttl_sec":0,"s3queue_tracked_files_limit":1000}'
+FROM values('queue String', 'q_one', 'q_one_sparse');
+INSERT INTO system.zookeeper (path, name, value)
+SELECT '/clickhouse/' || currentDatabase() || '/' || queue, 'processed', '' FROM values('queue String', 'q_one', 'q_one_sparse');
+INSERT INTO system.zookeeper (path, name, value)
+SELECT '/clickhouse/' || currentDatabase() || '/' || queue || '/processed', toString(id),
+       '{"file_path":"' || file_path || '","last_exception":"","last_processed_timestamp":0,"processing_id":"","retries":0}'
+FROM values('queue String, id UInt8, file_path String',
+    ('q_one', 0, '06321_one/b.csv'), ('q_one', 1, '06321_one/a.csv'), ('q_one_sparse', 0, '06321_one_sparse/b.csv'));
+
+ATTACH TABLE q_one;
+ATTACH TABLE q_one_sparse;
+
+SELECT 'one / processed', JSONExtractString(value, 'file_path') FROM system.zookeeper
+WHERE path = '/clickhouse/' || currentDatabase() || '/q_one' AND name = 'processed';
+SELECT 'one / buckets', count() FROM system.zookeeper
+WHERE path = '/clickhouse/' || currentDatabase() || '/q_one' AND name = 'buckets';
+SELECT 'one sparse / processed is empty', value = '' FROM system.zookeeper
+WHERE path = '/clickhouse/' || currentDatabase() || '/q_one_sparse' AND name = 'processed';
+
 DROP TABLE q_ids;
 DROP TABLE q_shards;
 DROP TABLE q_zero;
+DROP TABLE q_empty;
 DROP TABLE q_definition;
 DROP TABLE q_unknown_holder;
+DROP TABLE q_one;
+DROP TABLE q_one_sparse;

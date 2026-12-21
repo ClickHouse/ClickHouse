@@ -634,7 +634,7 @@ ObjectStorageQueueTableMetadata ObjectStorageQueueMetadata::syncWithKeeper(
                         "Existing table metadata in ZooKeeper has no source, as an older version wrote it. "
                         "Attach the main table (following the same `keeper_path`) of this queue on an upgraded server, or use another `keeper_path`");
 
-                if (metadata_from_zk->getMode() == ObjectStorageQueueMode::ORDERED && metadata_from_zk->getBucketsNum() > 1
+                if (metadata_from_zk->getMode() == ObjectStorageQueueMode::ORDERED && metadata_from_zk->getBucketsNum() >= 1
                     && metadata_from_zk->getBucketingMode() == ObjectStorageQueueBucketingMode::PATH
                     && metadata_from_zk->getPartitioningMode() == ObjectStorageQueuePartitioningMode::NONE
                     && !ObjectStorageQueueOrderedFileMetadata::migrateFromProcessingIds(

@@ -509,8 +509,10 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         {
             shards_num_from_definition = 1;
             for (const auto & change : changes)
+            {
                 if (change.name == "total_shards_num")
                     shards_num_from_definition = applyVisitor(FieldVisitorConvertToNumber<UInt64>(), change.value);
+            }
         }
     }
 
