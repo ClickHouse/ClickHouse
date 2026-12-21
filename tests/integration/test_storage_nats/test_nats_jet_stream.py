@@ -1,7 +1,6 @@
 import asyncio
 import json
 import logging
-import random
 import threading
 import time
 import nats
@@ -555,7 +554,6 @@ def test_nats_mv_combo(nats_cluster):
     for _ in range(threads_num):
         threads.append(threading.Thread(target=produce))
     for thread in threads:
-        time.sleep(random.uniform(0, 1))
         thread.start()
 
     for thread in threads:
@@ -611,7 +609,7 @@ def test_nats_insert(nats_cluster):
 
     instance.query_with_retry("INSERT INTO test.nats VALUES {}".format(values))
 
-    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject"))
+    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject", expected_count=50))
 
     result = "\n".join(insert_messages)
     nats_helpers.check_result(result, True)
@@ -711,7 +709,7 @@ def test_fetching_messages_without_mv(nats_cluster):
 
     instance.query_with_retry("INSERT INTO test.nats VALUES {}".format(values))
 
-    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject"))
+    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject", expected_count=50))
     result = "\n".join(insert_messages)
     nats_helpers.check_result(result, True)
 
@@ -789,7 +787,7 @@ def test_nats_many_subjects_insert_right(nats_cluster):
 
     instance.query_with_retry("INSERT INTO test.nats SETTINGS stream_like_engine_insert_queue='right_insert1' VALUES {}".format(values))
 
-    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "right_insert1"))
+    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "right_insert1", expected_count=50))
     result = "\n".join(insert_messages)
     nats_helpers.check_result(result, True)
 
@@ -834,7 +832,6 @@ def test_nats_many_inserts(nats_cluster):
     for _ in range(threads_num):
         threads.append(threading.Thread(target = lambda: instance.query_with_retry("INSERT INTO test.nats_many VALUES {}".format(values))))
     for thread in threads:
-        time.sleep(random.uniform(0, 1))
         thread.start()
 
     for thread in threads:
@@ -904,7 +901,6 @@ def test_nats_overloaded_insert(nats_cluster):
     for _ in range(threads_num):
         threads.append(threading.Thread(target=insert))
     for thread in threads:
-        time.sleep(random.uniform(0, 1))
         thread.start()
 
     result = instance.query_with_retry(
@@ -1110,7 +1106,6 @@ def test_nats_many_consumers_to_each_queue(nats_cluster):
     for _ in range(threads_num):
         threads.append(threading.Thread(target=produce))
     for thread in threads:
-        time.sleep(random.uniform(0, 1))
         thread.start()
     for thread in threads:
         thread.join()
@@ -1155,6 +1150,7 @@ def test_nats_no_connection_at_startup_2(nats_cluster):
                      nats_subjects = 'test_subject',
                      nats_format = 'JSONEachRow',
                      nats_num_consumers = '5',
+                     nats_startup_connect_tries = 1,
                      nats_row_delimiter = '\\n';
         CREATE TABLE test.view (key UInt64, value UInt64)
             ENGINE = MergeTree
@@ -1368,7 +1364,7 @@ def test_format_with_prefix_and_suffix(nats_cluster):
         "INSERT INTO test.nats select number*10 as key, number*100 as value from numbers(2) settings format_custom_result_before_delimiter='<prefix>\n', format_custom_result_after_delimiter='<suffix>\n'"
     )
 
-    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject"))
+    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject", expected_count=2))
     assert (
         "".join(insert_messages)
         == "<prefix>\n0\t0\n<suffix>\n<prefix>\n10\t100\n<suffix>\n"
@@ -1402,7 +1398,7 @@ def test_max_rows_per_message(nats_cluster):
         f"INSERT INTO test.nats select number*10 as key, number*100 as value from numbers({num_rows}) settings format_custom_result_before_delimiter='<prefix>\n', format_custom_result_after_delimiter='<suffix>\n'"
     )
 
-    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "external_consumer", "test_subject"))
+    insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "external_consumer", "test_subject", expected_count=2))
     assert (
         "".join(insert_messages)
         == "<prefix>\n0\t0\n10\t100\n20\t200\n<suffix>\n<prefix>\n30\t300\n40\t400\n<suffix>\n"
@@ -1498,7 +1494,7 @@ def test_block_based_formats_1(nats_cluster):
         retry_count=100)
 
     data = []
-    for message in asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject")):
+    for message in asyncio.run(receive_messages(nats_cluster, "test_stream", "test_consumer", "test_subject", expected_count=3)):
         splitted = message.split("\n")
 
         assert len(splitted) >= 3
@@ -1558,7 +1554,7 @@ def test_block_based_formats_2(nats_cluster):
             f"INSERT INTO test.nats SELECT number * 10 as key, number * 100 as value FROM numbers({num_rows}) settings max_block_size=12, optimize_trivial_insert_select=0;"
         )
 
-        insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "external_consumer", "test_subject", decode_data=False))
+        insert_messages = asyncio.run(receive_messages(nats_cluster, "test_stream", "external_consumer", "test_subject", decode_data=False, expected_count=9))
         assert len(insert_messages) == 9
 
         rows = instance.query_with_retry("SELECT count() FROM test.view", retry_count = 100, check_callback = lambda result: int(result) == num_rows)
