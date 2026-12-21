@@ -1,0 +1,64 @@
+---
+title: 'Chiffrement des données (BYOC)'
+sidebarTitle: 'Chiffrement des données'
+keywords: ['BYOC', 'encryption', 'TDE', 'transparent data encryption', 'CMEK', 'customer-managed encryption keys', 'KMS']
+description: "Comment BYOC chiffre les données au repos, et comment utiliser le chiffrement transparent des données (TDE) et les clés de chiffrement gérées par le client (CMEK) avec des clés hébergées dans votre propre compte cloud"
+doc_type: 'reference'
+---
+
+BYOC chiffre les données au repos à deux niveaux. Le chiffrement au niveau du stockage est toujours activé. Le chiffrement transparent des données (TDE) y ajoute un chiffrement au niveau de la base de données, dont vous pouvez remplacer la clé par la vôtre (CMEK). Les clés comme les données chiffrées restent dans votre compte cloud.
+
+## Chiffrement au niveau du stockage {#storage-encryption}
+
+Les buckets qui contiennent les données des tables et les sauvegardes sont chiffrés au repos à l&#39;aide de clés AES-256 gérées par le fournisseur de services cloud : chiffrement côté serveur S3 sur AWS, chiffrement par défaut de Google sur GCP et chiffrement côté service d&#39;Azure Storage sur Azure. Aucune configuration n&#39;est nécessaire.
+
+## Chiffrement transparent des données (TDE) {#tde}
+
+Le TDE est disponible sur AWS, GCP et Azure. Chaque service TDE dispose de sa propre clé de chiffrement des données (DEK). ClickHouse chiffre les données des tables avec la DEK, à l&#39;aide de `AES_256_CTR`, avant de les écrire dans le stockage (voir [performance](/fr/products/cloud/guides/security/cmek#performance)). La DEK n&#39;est stockée que sous forme encapsulée, chiffrée par une clé de chiffrement de clé (KEK) située dans votre compte cloud. Le serveur ClickHouse désencapsule la DEK au démarrage et la conserve uniquement en mémoire.
+
+Lorsque le TDE est activé pour votre infrastructure BYOC, ClickHouse crée dans votre compte une KEK par défaut ainsi qu&#39;une identité autorisée à l&#39;utiliser, le délégué TDE :
+
+|                | AWS                                      | GCP                                                                     | Azure                                                 |
+| -------------- | ---------------------------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------- |
+| KEK par défaut | Une clé KMS                              | Clé `tde-default-kek` dans le trousseau de clés Cloud KMS `<infra>-tde` | Clé `tde-default-kek` dans le Key Vault `<infra>-tde` |
+| Délégué TDE    | Rôle IAM `<infra>-<region>-tde-delegate` | Compte de service `<infra>-tde-delegate`                                | Identité managée `<infra>-tde-delegate`               |
+
+Le serveur ClickHouse et le service d&#39;administration ClickHouse n&#39;utilisent la KEK que par l&#39;intermédiaire du délégué TDE. La KEK elle-même ne quitte jamais votre service de gestion des clés.
+
+Le TDE chiffre les données des tables ainsi que les sauvegardes qui en sont issues. Les métadonnées de la base de données, telles que les définitions de table, et l&#39;état de ClickHouse Keeper ne sont pas couverts par le TDE.
+
+### Activer le TDE {#enable-tde}
+
+1. **Activez le TDE pour votre infrastructure BYOC.** Contactez ClickHouse Support. Votre pile technologique de configuration initiale doit inclure les autorisations TDE : définissez `include_tde_permissions` dans le module Terraform ou `IncludeTDEPermissions` dans le modèle CloudFormation AWS. Si la configuration initiale de votre infrastructure a déjà été effectuée, commencez par mettre à jour la pile technologique avec ce paramètre. ClickHouse crée ensuite la KEK par défaut et le délégué TDE.
+2. **Créez le service avec le TDE.** Dans la Console ClickHouse Cloud, ouvrez **Enterprise features** lors de la création du service et activez **Enable Chiffrement transparent des données (TDE)**. Avec l&#39;API cloud, définissez `hasTransparentDataEncryption` sur `true` lors de la création du service.
+
+Sur AWS, le TDE nécessite ClickHouse 26.8 ou une version ultérieure.
+
+Le TDE ne peut être activé qu&#39;à la création d&#39;un service et ne peut pas être désactivé par la suite. Pour chiffrer les données d&#39;un service existant, créez un nouveau service avec le TDE, puis copiez-y les données.
+
+## Clés de chiffrement gérées par le client (CMEK) {#cmek}
+
+Un nouveau service TDE utilise la KEK par défaut de son infrastructure. Pour utiliser votre propre clé à la place :
+
+1. **Créez une clé** dans le compte AWS, le projet GCP ou le locataire Azure de votre infrastructure BYOC. Sur GCP, utilisez la clé elle-même, et non une version de clé. Sur Azure, utilisez une clé RSA.
+2. **Accordez au délégué TDE l’accès à la clé :**
+   * AWS : ajoutez à la politique de clé un statement qui autorise le principal de sécurité `arn:aws:iam::<account-id>:role/<infra>-<region>-tde-delegate` à effectuer les actions `kms:Encrypt`, `kms:Decrypt`, `kms:ReEncrypt*` et `kms:DescribeKey`.
+   * GCP : attribuez à `<infra>-tde-delegate@<project-id>.iam.gserviceaccount.com` les rôles **Cloud KMS CryptoKey Encrypter/Decrypter** et **Cloud KMS Viewer** sur la clé.
+   * Azure : affectez à l’identité managée `<infra>-tde-delegate` le rôle **Key Vault Crypto User** sur la clé.
+3. **Configurez la clé sur le service.** Dans la console, ouvrez les **Paramètres** du service. Dans la section **Chiffrement transparent des données**, saisissez l’ARN de la clé (AWS), le chemin de la ressource de clé (GCP), ou le nom de la clé, l’URI du Key Vault et l’identifiant du locataire (Azure), puis enregistrez. Sur AWS et GCP, vous pouvez également définir `transparentDataEncryptionKeyId` via l’API cloud.
+
+Le service redémarre pour appliquer la clé. Pendant l’opération, la clé actuelle désencapsule la DEK, puis votre clé la réencapsule. Les données elles-mêmes ne sont pas rechiffrées.
+
+Pour effectuer une rotation de la clé, répétez ces étapes avec une nouvelle clé. Les services restaurés à partir des sauvegardes de ce service conservent la clé avec laquelle ils ont été restaurés : changez donc également leur clé. Ne supprimez l’ancienne clé qu’une fois qu’aucun service ne l’utilise plus et que chaque service a redémarré avec sa nouvelle clé.
+
+<Warning>
+  La suppression définitive de la clé rend irrécupérables les données du service et ses sauvegardes. Chaque service de gestion de clés permet de récupérer une clé supprimée pendant un délai de grâce. Consultez [Module d’interrogation périodique des clés KMS](/fr/products/cloud/guides/security/cmek#kms-key-poller) pour connaître ces délais et la procédure de récupération d’une clé.
+</Warning>
+
+## Vérifications de l&#39;accès à la clé {#key-access-checks}
+
+Toutes les 10 minutes, ClickHouse vérifie que le délégué TDE peut toujours utiliser la clé. Si la clé est désactivée ou supprimée, ou si l&#39;accès du délégué à celle-ci est révoqué, ClickHouse arrête le service. Le service et ses données sont conservés. Pour reprendre l&#39;activité, rétablissez l&#39;accès à la clé, puis redémarrez le service.
+
+## Sauvegarde et restauration {#backup-and-restore}
+
+Les sauvegardes d&#39;un service TDE restent chiffrées. La restauration de l&#39;une d&#39;elles crée un service TDE qui utilise la clé actuelle du service source ; vous pouvez ensuite [modifier la clé](#cmek).

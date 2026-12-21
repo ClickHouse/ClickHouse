@@ -533,6 +533,43 @@ def test_doget_multiple_chunks():
     assert actual[1].column("name").equals(pa.chunked_array([pa.array(["cde"], type=pa.string())]))
 
 
+# A result is split across several Arrow arrays only when it exceeds the 32-bit offsets of the
+# String/Binary/List buffers, so a small one must arrive as a single chunk per column for every type.
+def test_doget_single_chunk_per_column():
+    node.query(
+        """
+        CREATE TABLE mytable (
+            id Int64,
+            s String,
+            ns Nullable(String),
+            lc LowCardinality(String),
+            arr Array(String),
+            m Map(String, String),
+            t Tuple(String, String),
+            fs FixedString(3)
+        ) ORDER BY id
+        """
+    )
+    node.query(
+        """
+        INSERT INTO mytable SELECT
+            number, toString(number), if(number % 2, NULL, toString(number)), toString(number % 2),
+            [toString(number)], map('k', toString(number)), (toString(number), 'x'), toFixedString('abc', 3)
+        FROM numbers(4)
+        """
+    )
+
+    client, options = get_client()
+
+    descriptor = flight.FlightDescriptor.for_command("SELECT * FROM mytable ORDER BY id")
+    flight_info = client.get_flight_info(descriptor, options)
+    table = client.do_get(flight_info.endpoints[0].ticket, options).read_all()
+
+    assert table.num_rows == 4
+    for name, column in zip(table.schema.names, table.columns):
+        assert column.num_chunks == 1, f"column {name} was split into {column.num_chunks} chunks"
+
+
 # We don't support any formats different from "Arrow".
 def test_doget_cmd_select_invalid_format():
     node.query("CREATE TABLE mytable (id Int64, name String) ORDER BY id")
@@ -955,3 +992,21 @@ def test_table_function():
     assert node.query(
         "SELECT * FROM arrowFlight(flight1, dataset = 'mytable') ORDER BY id"
     ) == TSV([[1, "a"], [2, "b"], [3, "c"]])
+
+
+def test_table_function_enum_check():
+    node.query("CREATE TABLE mytable (x Int8) ENGINE = MergeTree ORDER BY x")
+    node.query("INSERT INTO mytable VALUES (5), (7)")
+    node.query(
+        "CREATE TABLE enum_flight (x Enum8('a' = 5, 'b' = 6)) ENGINE = ArrowFlight(flight1, dataset = 'mytable')"
+    )
+    try:
+        assert "UNKNOWN_ELEMENT_OF_ENUM" in node.query_and_get_error(
+            "SELECT CAST(x, 'Int8') FROM enum_flight"
+        )
+        assert node.query(
+            "SELECT CAST(x, 'Int8') AS v FROM enum_flight ORDER BY v",
+            settings={"check_conversion_from_numbers_to_enum": 0},
+        ) == TSV([[5], [7]])
+    finally:
+        node.query("DROP TABLE enum_flight")

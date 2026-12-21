@@ -6,7 +6,6 @@
 #include <IO/copyData.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/ProfileEvents.h>
-#include <Common/escapeForFileName.h>
 
 #include <algorithm>
 
@@ -132,6 +131,16 @@ static UInt64 getLengthOfSerializedString(const String & str)
     return getLengthOfVarUInt(str.size()) + str.size();
 }
 
+UInt64 PackedFilesWriter::getSerializedIndexSize(const Strings & file_names, UInt8 version)
+{
+    /// Per-file fields: file_name, offset, size [, uncompressed_size in v1+].
+    const UInt64 num_size_fields = version >= PackedFilesIO::VERSION_WITH_UNCOMPRESSED_SIZE ? 3 : 2;
+    UInt64 index_size = getSizeOfHeader();
+    for (const auto & name : file_names)
+        index_size += getLengthOfSerializedString(name) + sizeof(UInt64) * num_size_fields;
+    return index_size;
+}
+
 void PackedFilesWriter::applyMetadataChanges(PackedFilesIO::Index & index)
 {
     for (auto & change : metadata_changes)
@@ -198,7 +207,6 @@ void PackedFilesWriter::writePackedIndex(WriteBuffer & out, const PackedFilesIO:
 
 PackedFilesWriter::FinalizePlan PackedFilesWriter::prepareFinalize(const Strings & files_order_hint, UInt8 version) const
 {
-    const bool with_uncompressed_size = version >= PackedFilesIO::VERSION_WITH_UNCOMPRESSED_SIZE;
     for (const auto & change : metadata_changes)
     {
         if (!change.is_applied)
@@ -219,44 +227,30 @@ PackedFilesWriter::FinalizePlan PackedFilesWriter::prepareFinalize(const Strings
     ordered_file_names.reserve(num_files);
     /// Order files according to the hint.
     {
-        UnorderedSetWithMemoryTracking<String> already_added_files;
+        /// The hint names the files as they are stored, so it is looked up as is.
+        /// The keys of `written_files` are not moved, so the set refers to them.
+        UnorderedSetWithMemoryTracking<std::string_view> already_added_files;
+        already_added_files.reserve(num_files);
         for (const auto & hinted_name : files_order_hint)
         {
-            std::string found_file_name;
-            bool found = false;
-            for (const auto & [key, _] : written_files)
-            {
-                if (unescapeForFileName(key) == hinted_name)
-                {
-                    found_file_name = key;
-                    found = true;
-                    break;
-                }
-            }
+            auto it = written_files.find(hinted_name);
+            if (it == written_files.end())
+                continue;
 
-            if (found && !already_added_files.contains(found_file_name))
-            {
-                ordered_file_names.push_back(found_file_name);
-                already_added_files.insert(found_file_name);
-            }
+            if (already_added_files.insert(it->first).second)
+                ordered_file_names.push_back(it->first);
         }
+
         for (const auto & [name, _] : written_files)
         {
             if (!already_added_files.contains(name))
-            {
                 ordered_file_names.push_back(name);
-                already_added_files.insert(name);
-            }
         }
     }
     chassert(ordered_file_names.size() == num_files, "Number of files in ordered list doesn't match the number of written files");
 
     /// Calculate the size of index.
-    /// Per-file fields: file_name, offset, size [, uncompressed_size in v1+].
-    const UInt64 num_size_fields = with_uncompressed_size ? 3 : 2;
-    UInt64 data_offset = getSizeOfHeader();
-    for (const auto & name : ordered_file_names)
-        data_offset += getLengthOfSerializedString(name) + sizeof(UInt64) * num_size_fields;
+    UInt64 data_offset = getSerializedIndexSize(ordered_file_names, version);
 
     PackedFilesIO::Index index;
     bool need_sync = false;

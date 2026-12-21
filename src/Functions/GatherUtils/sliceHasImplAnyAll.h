@@ -4,6 +4,7 @@
 #include <Functions/GatherUtils/Slices.h>
 #include <Functions/GatherUtils/sliceEqualElements.h>
 #include <base/defines.h>
+#include <base/simd.h>
 
 #include <cstring>
 #include <type_traits>
@@ -23,33 +24,34 @@ constexpr bool is_integral_slice<NumericArraySlice<T>> = true;
 /// on x86. Other spellings were slower: `reduce_and` over 1-byte lanes is a shuffle tree, and `reduce_max` over 4-byte
 /// lanes narrows 8-byte masks with extra shuffles and blends in every test.
 template <size_t bytes>
-using SearchMask = UInt64 __attribute__((vector_size(bytes)));
+using SearchMask = UInt64VectorType<bytes / sizeof(UInt64)>;
 
 template <typename Mask>
-ALWAYS_INLINE bool anyLaneSet(Mask mask)
+ALWAYS_INLINE bool anyLaneSet(const Mask & mask)
 {
     return __builtin_reduce_or(mask) != 0;
 }
 
 template <typename Mask>
-ALWAYS_INLINE bool allLanesSet(Mask mask)
+ALWAYS_INLINE bool allLanesSet(const Mask & mask)
 {
     return __builtin_reduce_and(mask) == ~0ULL;
 }
 
-/// All ones in the lanes that are not zero. Converting to `bool` lanes is `!= 0`; a comparison would depend on
-/// `-faltivec-src-compat` on PowerPC.
+/// All ones in the lanes that are not zero. Not `SIMD::nonZero`: its `bool` lanes, returned from a function, made x86 rebuild
+/// them from a bit mask (`vmovmskpd`, then `vpinsrb` per lane).
 template <typename Vector>
-ALWAYS_INLINE Vector nonZeroLanes(Vector vector)
+ALWAYS_INLINE Vector nonZeroLanes(const Vector & vector)
 {
-    using Lanes = bool __attribute__((ext_vector_type(__builtin_vectorelements(Vector))));
-    return -__builtin_convertvector(__builtin_convertvector(vector, Lanes), Vector);
+    Vector lanes;
+    SIMD::maskToLanes(__builtin_convertvector(vector, BoolVectorType<SIMD::lanes<Vector>>), lanes);
+    return lanes;
 }
 
 template <typename Vector>
-ALWAYS_INLINE Vector equalLanes(Vector lhs, Vector rhs)
+ALWAYS_INLINE Vector equalLanes(const Vector & lhs, const Vector & rhs)
 {
-    return ~nonZeroLanes(lhs ^ rhs);
+    return ~nonZeroLanes(Vector(lhs ^ rhs));
 }
 
 inline ALWAYS_INLINE bool hasNull(const UInt8 * null_map, size_t null_map_size)
@@ -65,8 +67,8 @@ inline ALWAYS_INLINE bool hasNull(const UInt8 * null_map, size_t null_map_size)
     {
         SearchMask<32> low;
         SearchMask<32> high;
-        memcpy(&low, null_map + i, sizeof(low));
-        memcpy(&high, null_map + i + sizeof(low), sizeof(high));
+        SIMD::load(low, null_map + i);
+        SIMD::load(high, null_map + i + sizeof(low));
         if (anyLaneSet(low | high))
             return true;
     }
@@ -79,12 +81,15 @@ inline ALWAYS_INLINE bool hasNull(const UInt8 * null_map, size_t null_map_size)
 
 /// Searches `value` in blocks of 128 bytes. A block is a few whole-vector comparisons and one test of the combined mask,
 /// so the search exits early without a branch per element. A 32-byte vector is one AVX2 register or two NEON registers.
+///
+/// On AArch64, long slices of 4 and 8-byte elements are searched in chunks of 512 bytes by a plain loop instead, which the
+/// compiler unrolls to 8 or 16 NEON comparisons per iteration.
 template <bool has_null_map, typename T>
 ALWAYS_INLINE bool sliceContains(const NumericArraySlice<T> & slice, const UInt8 * null_map, T value)
 {
-    using Vector = T __attribute__((vector_size(32)));
-    using NullBytes = UInt8 __attribute__((vector_size(32 / sizeof(T))));
     static constexpr size_t lanes = 32 / sizeof(T);
+    using Vector = VectorType<T, lanes>;
+    using NullBytes = UInt8VectorType<lanes>;
     static constexpr size_t block_size = 4 * lanes;
 
     /// Filled lane by lane because comparing with the scalar directly is an implicit conversion that `-Wcharacter-conversion`
@@ -96,27 +101,29 @@ ALWAYS_INLINE bool sliceContains(const NumericArraySlice<T> & slice, const UInt8
         needle[lane] = value;
         significant_lanes[lane] = static_cast<T>(sizeof(T) == 1 ? ~0ULL : ~0xFFULL);
     }
-    const auto significant = reinterpret_cast<SearchMask<32>>(significant_lanes);
+    const auto significant = __builtin_bit_cast(SearchMask<32>, significant_lanes);
 
     /// Without `ALWAYS_INLINE` the lambdas can stay a call in the probe of `sliceHasAllBytes`.
     auto vector_matches = [&](size_t begin) ALWAYS_INLINE
     {
         Vector elements;
+        /// `memcpy` from `const T *` rather than `SIMD::load`: it keeps the alignment of `T` for targets without fast
+        /// unaligned loads.
         memcpy(&elements, slice.data + begin, sizeof(elements));
         auto equal = equalLanes(elements, needle);
         if constexpr (has_null_map)
         {
             NullBytes nulls;
-            memcpy(&nulls, null_map + begin, sizeof(nulls));
+            SIMD::load(nulls, null_map + begin);
             /// Subtracting one turns the flags into masks; comparing them with zero instead made x86 narrow the 8-byte
             /// comparison results to 4 bytes with two extra shuffles per vector. A null-map byte can be any nonzero value
             /// (`if` uses its condition), so a null lane keeps at most its low byte, which `significant` excludes.
             if constexpr (sizeof(T) == 1)
-                equal &= ~reinterpret_cast<Vector>(nonZeroLanes(nulls));
+                equal &= ~__builtin_bit_cast(Vector, nonZeroLanes(nulls));
             else
                 equal &= __builtin_convertvector(nulls, decltype(equal)) - 1;
         }
-        return reinterpret_cast<SearchMask<32>>(equal);
+        return __builtin_bit_cast(SearchMask<32>, equal);
     };
 
     auto vector_contains = [&](size_t begin) ALWAYS_INLINE { return anyLaneSet(vector_matches(begin) & significant); };
@@ -130,6 +137,42 @@ ALWAYS_INLINE bool sliceContains(const NumericArraySlice<T> & slice, const UInt8
             found |= vector_matches(begin + offset);
         return anyLaneSet(found & significant);
     };
+
+#if CH_SIMD_ARM
+    if constexpr (sizeof(T) >= 4)
+    {
+        /// Larger chunks were not faster and do more work when the value is near the front.
+        static constexpr size_t chunk = 512 / sizeof(T);
+        auto chunk_contains = [&](size_t begin) ALWAYS_INLINE
+        {
+            bool found = false;
+            /// Debug builds and sanitizer instrumentation of the loads prevent vectorization, and a requested but failed one is
+            /// an error (`-Wpass-failed`).
+#if !defined(DEBUG_OR_SANITIZER_BUILD)
+#pragma clang loop vectorize(enable) vectorize_width(16) interleave_count(2)
+#endif
+            for (size_t i = begin; i < begin + chunk; ++i)
+                found |= (slice.data[i] == value) & (!has_null_map || !null_map[i]);
+            return found;
+        };
+
+        if (slice.size >= lanes + chunk)
+        {
+            if (vector_contains(0))
+                return true;
+
+            size_t i = lanes;
+            for (; i + chunk <= slice.size; i += chunk)
+            {
+                if (chunk_contains(i))
+                    return true;
+            }
+
+            /// The last chunk overlaps the previous one.
+            return i < slice.size && chunk_contains(slice.size - chunk);
+        }
+    }
+#endif
 
     if (slice.size < lanes)
     {
@@ -155,7 +198,7 @@ ALWAYS_INLINE bool sliceContains(const NumericArraySlice<T> & slice, const UInt8
         return i < slice.size && vector_contains(slice.size - lanes);
     }
 
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
     /// Opaque start: otherwise the index reuses the register of the test above and every block load waits for that test.
     __asm__("" : "+r"(i));
 #endif
@@ -190,7 +233,7 @@ bool sliceHasIntegralImpl(const NumericArraySlice<T> & first, const NumericArray
 }
 
 template <size_t shift, typename Vector, size_t... lane>
-ALWAYS_INLINE Vector rotateLanes(Vector vector, std::index_sequence<lane...>)
+ALWAYS_INLINE Vector rotateLanes(const Vector & vector, std::index_sequence<lane...>)
 {
     return __builtin_shufflevector(vector, vector, ((lane + shift) % sizeof...(lane))...);
 }
@@ -203,9 +246,9 @@ template <bool has_first_null_map, typename T>
 requires (sizeof(T) == 1)
 bool sliceHasAllBytes(const NumericArraySlice<T> & first, const NumericArraySlice<T> & second, const UInt8 * first_null_map, const UInt8 * second_null_map)
 {
-    using Vector = T __attribute__((vector_size(16)));
-    using NullBytes = UInt8 __attribute__((vector_size(16)));
     static constexpr size_t lanes = 16;
+    using Vector = VectorType<T, lanes>;
+    using NullBytes = UInt8x16;
     static constexpr auto lane_indices = std::make_index_sequence<lanes>{};
 
     chassert(first.size >= lanes && second.size >= lanes);
@@ -229,18 +272,18 @@ bool sliceHasAllBytes(const NumericArraySlice<T> & first, const NumericArraySlic
         if constexpr (has_first_null_map)
         {
             NullBytes nulls;
-            memcpy(&nulls, first_null_map + begin, sizeof(nulls));
-            const auto null_lanes = reinterpret_cast<Vector>(nonZeroLanes(nulls));
+            SIMD::load(nulls, first_null_map + begin);
+            const auto null_lanes = __builtin_bit_cast(Vector, nonZeroLanes(nulls));
             elements = (elements & ~null_lanes) | (fillers & null_lanes);
         }
         /// The comparison masks are combined with an unsigned maximum, which is an OR for lanes that are 0 or 0xFF. With
         /// `|`, LLVM merged the 16 masks into booleans and rebuilt the bytes from them in every iteration (`psllw` and
         /// `pcmpgtb` on x86).
-        using Bytes = UInt8 __attribute__((vector_size(16)));
+        using Bytes = UInt8x16;
         Bytes hits[lanes];
         [&]<size_t... shift>(std::index_sequence<shift...>) ALWAYS_INLINE
         {
-            ((hits[shift] = reinterpret_cast<Bytes>(equalLanes(values, rotateLanes<shift>(elements, lane_indices)))), ...);
+            ((hits[shift] = __builtin_bit_cast(Bytes, equalLanes(values, rotateLanes<shift>(elements, lane_indices)))), ...);
         }(lane_indices);
         /// Combined as a tree: a chain of 16 dependent maximums limited AArch64 to one per `umax` latency.
         for (size_t width = lanes / 2; width > 0; width /= 2)
@@ -248,7 +291,7 @@ bool sliceHasAllBytes(const NumericArraySlice<T> & first, const NumericArraySlic
             for (size_t i = 0; i < width; ++i)
                 hits[i] = __builtin_elementwise_max(hits[i], hits[i + width]);
         }
-        found = reinterpret_cast<SearchMask<16>>(__builtin_elementwise_max(reinterpret_cast<Bytes>(found), hits[0]));
+        found = __builtin_bit_cast(SearchMask<16>, __builtin_elementwise_max(__builtin_bit_cast(Bytes, found), hits[0]));
     };
 
     auto group_found = [&](size_t begin) ALWAYS_INLINE
@@ -261,8 +304,8 @@ bool sliceHasAllBytes(const NumericArraySlice<T> & first, const NumericArraySlic
         if (second_null_map)
         {
             NullBytes nulls;
-            memcpy(&nulls, second_null_map + begin, sizeof(nulls));
-            found = reinterpret_cast<SearchMask<16>>(nonZeroLanes(nulls));
+            SIMD::load(nulls, second_null_map + begin);
+            found = __builtin_bit_cast(SearchMask<16>, nonZeroLanes(nulls));
         }
 
         size_t i = 0;
@@ -311,7 +354,7 @@ template <
     ArraySearchType search_type,
     typename FirstSliceType,
     typename SecondSliceType,
-    bool (*isEqual)(const FirstSliceType &, const SecondSliceType &, size_t, size_t)>
+    typename IsEqual>
 bool sliceHasImplAnyAll(const FirstSliceType & first, const SecondSliceType & second, const UInt8 * first_null_map, const UInt8 * second_null_map)
 {
     const bool has_first_null_map = first_null_map != nullptr;
@@ -348,7 +391,7 @@ bool sliceHasImplAnyAll(const FirstSliceType & first, const SecondSliceType & se
             if (has_first_null_map && first_null_map[j])
                 continue;
 
-            if (isEqual(first, second, j, i))
+            if (IsEqual{}(first, second, j, i))
             {
                 has = true;
                 break;

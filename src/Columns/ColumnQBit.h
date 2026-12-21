@@ -67,7 +67,9 @@ public:
       */
     using Base = COWHelper<IColumnHelper<ColumnQBit>, ColumnQBit>;
 
-    static Ptr create(const ColumnPtr & column, size_t dimension, size_t stride) { return Base::create(column->assumeMutable(), dimension, stride); }
+    /// Borrow the input for an immutable result instead of `assumeMutable`, which would
+    /// `chassert(use_count() == 1)` and fire for valid callers that keep the shared `ColumnPtr` alive.
+    static Ptr create(const ColumnPtr & column, size_t dimension, size_t stride) { return Base::create(const_cast<IColumn *>(column.get())->getPtr(), dimension, stride); }
     static MutablePtr create(MutableColumnPtr && tuple_, size_t dimension, size_t stride) { return Base::create(std::move(tuple_), dimension, stride); }
 
     const char * getFamilyName() const override { return "QBit"; }
@@ -140,12 +142,12 @@ public:
         tuple->computeHashInto(row_begin, row_end, hash_out, initial);
     }
 
-    void expand(const Filter & mask, bool inverted) override;
-    ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override;
-    void filter(const Filter & filt) override;
-    ColumnPtr permute(const Permutation & perm, size_t limit) const override;
+    void expand(FilterView mask, bool inverted) override;
+    ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override;
+    void filter(FilterView filt) override;
+    ColumnPtr permute(PermutationView perm, size_t limit) const override;
     ColumnPtr index(const IColumn & indexes, size_t limit) const override;
-    ColumnPtr replicate(const Offsets & offsets) const override;
+    ColumnPtr replicate(OffsetsView offsets) const override;
     ColumnPtr compress(bool force_compression) const override;
 
     void getExtremes(Field & min, Field & max, size_t start, size_t end) const override { tuple->getExtremes(min, max, start, end); }
