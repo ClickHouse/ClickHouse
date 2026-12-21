@@ -6,7 +6,8 @@ SET cast_string_to_date_time_mode = 'basic';
 SELECT s, toUnixTimestamp64Milli(toDateTime64(s, 3, 'UTC')) AS throwing, toUnixTimestamp64Milli(toDateTime64OrNull(s, 3, 'UTC')) AS non_throwing
 FROM (SELECT arrayJoin(['0.5', '1.500', '999.5', '99999.5', '-1.5', '-0.5', '-0.123']) AS s);
 
--- Without a fractional part a short number is still not a timestamp, and four digits followed by a delimiter are a year.
+-- A short number is a `DateTime64` timestamp even without a fractional part, and so are four digits followed by a fraction,
+-- but plain `DateTime` still rejects short numbers.
 SELECT toDateTime64OrNull('1', 3, 'UTC'), toDateTimeOrNull('1', 'UTC'), toDateTime64OrNull('9999.5', 3, 'UTC');
 
 -- A typed path of the JSON type uses the non-throwing parser.
