@@ -255,13 +255,14 @@ private:
         bool should_backup_data = true;
     };
 
-    struct InnerTableOwner
+    struct DataOwner
     {
         QualifiedTableName name;
-        ViewTarget::Kind kind;
+        std::optional<ViewTarget::Kind> inner_kind;
     };
 
-    std::unordered_map<StoragePtr, InnerTableOwner> inner_table_owners;
+    /// Only for storage names which differ from the collected table name.
+    std::unordered_map<StoragePtr, DataOwner> data_owners;
     String current_stage;
 
     std::chrono::steady_clock::time_point collect_metadata_end_time;

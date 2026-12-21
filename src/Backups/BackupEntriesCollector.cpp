@@ -295,7 +295,7 @@ void BackupEntriesCollector::tryGatherMetadataAndCompareWithPrevious(int attempt
     try
     {
         /// Collect information about databases and tables specified in the BACKUP query.
-        inner_table_owners.clear();
+        data_owners.clear();
         database_infos.clear();
         table_infos.clear();
         gatherDatabasesMetadata();
@@ -802,13 +802,18 @@ void BackupEntriesCollector::lockTablesForReading()
         if (!table_info.table_lock || !table_info.should_backup_data)
             continue;
 
+        /// DatabaseMemory collects temporary tables by their session names, but their
+        /// storage IDs contain internal names. Never infer the session name from the ID.
+        if (table_name.database == DatabaseCatalog::TEMPORARY_DATABASE)
+            data_owners.emplace(storage, DataOwner{table_name, std::nullopt});
+
         /// Inner tables have no independent archive definition. Remember the actual storage
         /// selected by the owner, irrespective of renames or a target-specific subdirectory.
         auto remember_inner = [&](ViewTarget::Kind kind)
         {
             auto inner = getInnerTableForBackup(*storage, kind, context);
             if (inner && inner->isMergeTree())
-                inner_table_owners.emplace(std::move(inner), InnerTableOwner{table_name, kind});
+                data_owners.emplace(std::move(inner), DataOwner{table_name, kind});
         };
         const auto & create = table_info.create_table_query->as<const ASTCreateQuery &>();
         if (create.is_materialized_view_with_inner_table())
@@ -1121,9 +1126,9 @@ bool BackupEntriesCollector::DatabaseInfo::isTableSelectedByAnyElement(const Str
 TableLockHolder BackupEntriesCollector::getLockForUnchangedTable(IStorage & storage) const
 {
     const auto name = storage.getStorageID().getQualifiedName();
-    auto owner = inner_table_owners.find(storage.shared_from_this());
-    const bool is_inner = owner != inner_table_owners.end();
-    auto table = table_infos.find(is_inner ? owner->second.name : name);
+    auto owner = data_owners.find(storage.shared_from_this());
+    const bool is_inner = owner != data_owners.end() && owner->second.inner_kind.has_value();
+    auto table = table_infos.find(owner == data_owners.end() ? name : owner->second.name);
     if (table == table_infos.end() || !table->second.storage || (!is_inner && table->second.storage.get() != &storage))
         throw Exception(ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP, "Cannot verify the original definition of {} for backup", name.getFullName());
 
@@ -1133,17 +1138,32 @@ TableLockHolder BackupEntriesCollector::getLockForUnchangedTable(IStorage & stor
 
     /// Do not wait for ALTER under a share lock or hold an ALTER lock during the merge.
     auto owner_alter_lock = info.storage->tryLockForAlter(Poco::Timespan(0));
-    if (!owner_alter_lock || info.storage->getStorageID().getQualifiedName() != owner_name)
+    const bool is_temporary = owner_name.database == DatabaseCatalog::TEMPORARY_DATABASE;
+    if (!owner_alter_lock || (!is_temporary && info.storage->getStorageID().getQualifiedName() != owner_name))
         throw Exception(ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP, "Concurrent DDL on {} during backup", owner_name.getFullName());
 
-    auto current = info.database->getCreateTableQuery(owner_name.table, context);
-    info.storage->applyMetadataChangesToCreateQueryForBackup(current);
+    ASTPtr current;
+    if (is_temporary)
+    {
+        /// Use the same session lookup and name adjustment as the metadata pass. A
+        /// dropped and recreated table with an identical definition must not match.
+        auto matches = info.database->getTablesForBackup([&](const String & session_name) { return session_name == owner_name.table; }, context);
+        if (matches.size() != 1 || matches.front().second != info.storage)
+            throw Exception(ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP, "Temporary table {} changed during backup", owner_name.table);
+        current = matches.front().first;
+    }
+    else
+    {
+        current = info.database->getCreateTableQuery(owner_name.table, context);
+        info.storage->applyMetadataChangesToCreateQueryForBackup(current);
+    }
+
     if (current->formatWithSecretsOneLine() != info.create_table_query->formatWithSecretsOneLine())
         throw Exception(ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP, "Definition of {} changed during backup", owner_name.getFullName());
 
     if (is_inner)
     {
-        const auto kind = owner->second.kind;
+        const auto kind = *owner->second.inner_kind;
         auto inner_alter_lock = storage.tryLockForAlter(Poco::Timespan(0));
         if (!inner_alter_lock || owner_name.database != name.database || storage.getStorageID().getQualifiedName() != name
             || getInnerTableForBackup(*info.storage, kind, context).get() != &storage)
