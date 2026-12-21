@@ -1,6 +1,8 @@
 -- An always-false condition on a key column that is not loaded in the in-memory primary index
 -- must prune every granule with `use_lightweight_primary_key_index_analysis = 1`, as with 0.
 -- The unique leading `id` keeps only `id` in memory, so `c` has no per-mark values.
+-- `optimize_move_to_prewhere = 0` keeps the condition in `WHERE`: an always-false `PREWHERE` skips the
+-- primary key analysis altogether, so `EXPLAIN` would print no `Granules` line.
 
 DROP TABLE IF EXISTS t_unloaded;
 DROP TABLE IF EXISTS t_loaded;
@@ -23,18 +25,18 @@ SELECT (SELECT sum(primary_key_bytes_in_memory) FROM system.parts WHERE database
      < (SELECT sum(primary_key_bytes_in_memory) FROM system.parts WHERE database = currentDatabase() AND table = 't_loaded' AND active);
 
 SELECT 'empty set, lw 0', trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT id FROM t_unloaded WHERE c IN (SELECT c FROM t_empty)
-    SETTINGS use_lightweight_primary_key_index_analysis = 0, use_statistics_for_part_pruning = 0, enable_parallel_replicas = 0)
+    SETTINGS optimize_move_to_prewhere = 0, use_lightweight_primary_key_index_analysis = 0, use_statistics_for_part_pruning = 0, enable_parallel_replicas = 0)
 WHERE explain ILIKE '%Granules: %/%';
 SELECT 'empty set, lw 1', trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT id FROM t_unloaded WHERE c IN (SELECT c FROM t_empty)
-    SETTINGS use_lightweight_primary_key_index_analysis = 1, use_statistics_for_part_pruning = 0, enable_parallel_replicas = 0)
+    SETTINGS optimize_move_to_prewhere = 0, use_lightweight_primary_key_index_analysis = 1, use_statistics_for_part_pruning = 0, enable_parallel_replicas = 0)
 WHERE explain ILIKE '%Granules: %/%';
 
 -- A set built from NULL only is empty.
 SELECT 'NULL-only set, lw 0', trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT id FROM t_unloaded WHERE c IN (SELECT c FROM t_null)
-    SETTINGS use_lightweight_primary_key_index_analysis = 0, use_statistics_for_part_pruning = 0, enable_parallel_replicas = 0, transform_null_in = 0)
+    SETTINGS optimize_move_to_prewhere = 0, use_lightweight_primary_key_index_analysis = 0, use_statistics_for_part_pruning = 0, enable_parallel_replicas = 0, transform_null_in = 0)
 WHERE explain ILIKE '%Granules: %/%';
 SELECT 'NULL-only set, lw 1', trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT id FROM t_unloaded WHERE c IN (SELECT c FROM t_null)
-    SETTINGS use_lightweight_primary_key_index_analysis = 1, use_statistics_for_part_pruning = 0, enable_parallel_replicas = 0, transform_null_in = 0)
+    SETTINGS optimize_move_to_prewhere = 0, use_lightweight_primary_key_index_analysis = 1, use_statistics_for_part_pruning = 0, enable_parallel_replicas = 0, transform_null_in = 0)
 WHERE explain ILIKE '%Granules: %/%';
 
 SELECT count() FROM t_unloaded WHERE c IN (SELECT c FROM t_empty) SETTINGS use_lightweight_primary_key_index_analysis = 1;
