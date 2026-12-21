@@ -19,6 +19,7 @@ from minio import Minio
 from minio.error import S3Error
 from pyiceberg.catalog import load_catalog
 from pyiceberg.schema import Schema
+from pyiceberg.transforms import IdentityTransform
 from pyiceberg.types import ListType, LongType, NestedField, StringType
 
 from helpers.cluster import ClickHouseCluster
@@ -1002,6 +1003,10 @@ def test_table_ddl_rejects_readonly(started_cluster):
     commit_table(ns, "existing", [], schema_update, auth=("no_ddl_user", ""), expected_code=403)
     change = [table_change(ns, "existing", [], schema_update)]
     commit_transaction(change, auth=("no_ddl_user", ""), expected_code=403)
+
+    # Partition spec and sort order updates change the table structure too.
+    for update in [{"action": "set-default-spec", "spec-id": 0}, {"action": "set-default-sort-order", "sort-order-id": 0}]:
+        commit_table(ns, "existing", [], [update], auth=("no_ddl_user", ""), expected_code=403)
 
     assert list_tables(ns) == ["existing"]
 
@@ -2337,7 +2342,7 @@ def test_commit_rejected(started_cluster):
 
     bad_updates = [
         ({"action": "no-such-action"}, "BadRequestException"),
-        ({"action": "add-spec", "spec": {"fields": []}}, "UnsupportedOperationException"),
+        ({"action": "set-location", "location": location}, "UnsupportedOperationException"),
         # Snapshot id 100 is taken.
         ({"action": "add-snapshot", "snapshot": fake_snapshot(100, 2)}, "BadRequestException"),
         # Optional snapshot fields keep their spec types.
@@ -2557,6 +2562,20 @@ def test_pyiceberg_append(started_cluster):
     table.append(pa.Table.from_pylist([{"id": 3, "name": "c", "age": 30}], schema=table.schema().as_arrow()))
     ages = table.scan().to_arrow().sort_by("id").column("age").to_pylist()
     assert ages == [None, None, None, None, 30]
+
+    # Partition by `id`, then add a row. The table has data files of two partition specs.
+    with table.update_spec() as update:
+        update.add_field("id", IdentityTransform(), "id_p")
+    assert catalog.load_table(f"{ns}.events").metadata.default_spec_id == 1
+    table.append(pa.Table.from_pylist([{"id": 4, "name": "d", "age": 40}], schema=table.schema().as_arrow()))
+    assert table.scan().to_arrow().num_rows == 6
+
+    # ClickHouse reads data files of both partition specs.
+    node.query(create_database_query())
+    try:
+        assert node.query(f"SELECT count() FROM rest_tables_db.`{ns}.events`") == "6\n"
+    finally:
+        node.query("DROP DATABASE IF EXISTS rest_tables_db")
 
     # A list column has two field ids: one for the column, and one for its element. PyIceberg assigns 4 and 5.
     with table.update_schema() as update:
@@ -2817,6 +2836,145 @@ def test_commit_schema_evolution(started_cluster):
     assert_schema_rejected(schema_of(name_column), "sorted")
 
 
+def assert_commit_rejected(ns, table, updates):
+    response = commit_table(ns, table, [], updates, expected_code=400)
+    assert_error_shape(response, "BadRequestException")
+
+
+def test_commit_partition_spec_evolution(started_cluster):
+    ns = f"commit_spec_{uuid.uuid4().hex[:8]}"
+    create_namespace([ns])
+    create_table(ns, "events")
+
+    # Columns `id` and `name` have field ids 1 and 2.
+    def partition_field(source_id, field_id, name, transform="identity"):
+        return {"source-id": source_id, "field-id": field_id, "name": name, "transform": transform}
+
+    def add_spec(*fields):
+        return {"action": "add-spec", "spec": {"spec-id": 7, "fields": list(fields)}}
+
+    def set_default_spec(spec_id):
+        return {"action": "set-default-spec", "spec-id": spec_id}
+
+    # Returns (default-spec-id, ids of all specs, last-partition-id).
+    def spec_state():
+        metadata = load_table(ns, "events")["metadata"]
+        spec_ids = [spec["spec-id"] for spec in metadata["partition-specs"]]
+        return metadata["default-spec-id"], spec_ids, metadata["last-partition-id"]
+
+    # The table starts with spec 0, which has no fields.
+    assert spec_state() == (0, [0], 999)
+
+    # Partition by `id`. The catalog assigns spec id 1 and ignores the id from the client.
+    by_id = partition_field(1, 1000, "id_p")
+    commit_table(ns, "events", [], [add_spec(by_id), set_default_spec(-1)])
+    assert spec_state() == (1, [0, 1], 1000)
+
+    # Send the empty spec again. The table already has it, so `-1` has no spec to refer to.
+    assert_commit_rejected(ns, "events", [add_spec(), set_default_spec(-1)])
+
+    # Select the empty spec by its id. `last-partition-id` does not decrease.
+    commit_table(ns, "events", [], [set_default_spec(0)])
+    assert spec_state() == (0, [0, 1], 1000)
+
+    # Partition by `id` and `name`. `id_p` keeps field id 1000 from spec 1.
+    by_name = partition_field(2, 1001, "name_p")
+    commit_table(ns, "events", [], [add_spec(by_id, by_name), set_default_spec(-1)])
+    assert spec_state() == (2, [0, 1, 2], 1001)
+    fields = load_table(ns, "events")["metadata"]["partition-specs"][2]["fields"]
+    assert [field["field-id"] for field in fields] == [1000, 1001]
+
+    # A field without `field-id` gets the next free id, which is 1002.
+    by_bucket = {"source-id": 1, "name": "id_bucket", "transform": "bucket[4]"}
+    commit_table(ns, "events", [], [add_spec(by_bucket)])
+    assert spec_state() == (2, [0, 1, 2, 3], 1002)
+
+    # Invalid spec ids. `-1` needs a spec added in the same commit, and spec 5 does not exist.
+    assert_commit_rejected(ns, "events", [set_default_spec(-1)])
+    assert_commit_rejected(ns, "events", [set_default_spec(5)])
+    # Field id 1002 is used twice.
+    assert_commit_rejected(ns, "events", [add_spec(partition_field(1, 1002, "a_p"), partition_field(2, 1002, "b_p"))])
+    # `name` is a string, and `day` needs a date or a timestamp.
+    assert_commit_rejected(ns, "events", [add_spec(partition_field(2, 1002, "x_p", transform="day"))])
+    # The name `a_p` is used twice.
+    assert_commit_rejected(ns, "events", [add_spec(partition_field(1, 1002, "a_p"), partition_field(2, 1003, "a_p"))])
+    # `name` is a column, and it is not the source of this field.
+    assert_commit_rejected(ns, "events", [add_spec(partition_field(1, 1002, "name"))])
+    # Field id 1000 belongs to the identity transform of `id`.
+    assert_commit_rejected(ns, "events", [add_spec(partition_field(2, 1000, "x_p"))])
+    # A field id is a 32-bit integer. After id 2147483647, `by_bucket` has no free id.
+    assert_commit_rejected(ns, "events", [add_spec(partition_field(2, 2**31, "x_p", transform="truncate[4]"))])
+    assert_commit_rejected(ns, "events", [add_spec(partition_field(2, 2**31 - 1, "x_p", transform="truncate[4]"), by_bucket)])
+
+    # Stale requirements. The default spec is 2, and `last-partition-id` is 1002.
+    stale_requirements = [
+        {"type": "assert-default-spec-id", "default-spec-id": 0},
+        {"type": "assert-last-assigned-partition-id", "last-assigned-partition-id": 999},
+    ]
+    for requirement in stale_requirements:
+        response = commit_table(ns, "events", [requirement], [set_default_spec(1)], expected_code=409)
+        assert_error_shape(response, "CommitFailedException")
+
+    assert spec_state() == (2, [0, 1, 2, 3], 1002)
+
+    # Add two specs, then send the first one again. This commit added it, so `-1` refers to it.
+    commit_table(ns, "events", [], [add_spec(by_name), add_spec(by_name, by_id), add_spec(by_name), set_default_spec(-1)])
+    assert spec_state() == (4, [0, 1, 2, 3, 4, 5], 1002)
+
+
+def test_commit_sort_order_evolution(started_cluster):
+    ns = f"commit_sort_{uuid.uuid4().hex[:8]}"
+    create_namespace([ns])
+    create_table(ns, "events")
+
+    # Column `id` has field id 1.
+    def sort_field(direction="asc", null_order="nulls-first", transform="identity"):
+        return {"source-id": 1, "transform": transform, "direction": direction, "null-order": null_order}
+
+    def add_sort_order(*fields):
+        return {"action": "add-sort-order", "sort-order": {"order-id": 7, "fields": list(fields)}}
+
+    def set_default_sort_order(order_id):
+        return {"action": "set-default-sort-order", "sort-order-id": order_id}
+
+    # Returns (default-sort-order-id, ids of all sort orders).
+    def sort_order_state():
+        metadata = load_table(ns, "events")["metadata"]
+        return metadata["default-sort-order-id"], [order["order-id"] for order in metadata["sort-orders"]]
+
+    # The table starts with order 0, which is the unsorted order.
+    assert sort_order_state() == (0, [0])
+
+    # Sort by `id`. The catalog assigns order id 1 and ignores the id from the client.
+    commit_table(ns, "events", [], [add_sort_order(sort_field()), set_default_sort_order(-1)])
+    assert sort_order_state() == (1, [0, 1])
+
+    # Send the same order again. The catalog does not add a duplicate.
+    commit_table(ns, "events", [], [add_sort_order(sort_field())])
+    assert sort_order_state() == (1, [0, 1])
+
+    # Send the unsorted order. The table already has it, so `-1` has no order to refer to.
+    assert_commit_rejected(ns, "events", [add_sort_order(), set_default_sort_order(-1)])
+
+    # Select the unsorted order by its id.
+    commit_table(ns, "events", [], [set_default_sort_order(0)])
+    assert sort_order_state() == (0, [0, 1])
+
+    # A descending order is a new order.
+    commit_table(ns, "events", [], [add_sort_order(sort_field(direction="desc")), set_default_sort_order(-1)])
+    assert sort_order_state() == (2, [0, 1, 2])
+
+    # `id` is a long, and `day` needs a date or a timestamp.
+    assert_commit_rejected(ns, "events", [add_sort_order(sort_field(transform="day"))])
+
+    # Stale requirement. The default order is 2.
+    stale_requirement = {"type": "assert-default-sort-order-id", "default-sort-order-id": 0}
+    response = commit_table(ns, "events", [stale_requirement], [set_default_sort_order(1)], expected_code=409)
+    assert_error_shape(response, "CommitFailedException")
+
+    assert sort_order_state() == (2, [0, 1, 2])
+
+
 def test_clickhouse_add_column(started_cluster):
     ns = f"chalter_{uuid.uuid4().hex[:8]}"
     create_namespace([ns])
@@ -3005,10 +3163,6 @@ def test_stage_create_conflicts(started_cluster):
     for updates in unsupported_updates:
         response = commit_table(ns, "t", ASSERT_CREATE, updates, expected_code=400)
         assert_error_shape(response, "UnsupportedOperationException")
-
-    # The partition spec and sort order updates still apply only to a create.
-    response = commit_table(ns, "existing", [], create_updates[4:6], expected_code=400)
-    assert_error_shape(response, "UnsupportedOperationException")
 
     # Access.
 
