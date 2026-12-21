@@ -227,6 +227,7 @@ def test_nats_select_empty(nats_cluster):
         """
     )
 
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
     assert int(instance.query("SELECT count() FROM test.nats")) == 0
 
 
@@ -612,6 +613,42 @@ def test_nats_big_message(nats_cluster):
     asyncio.run(publish_messages(nats_cluster, "test_stream", "test_subject", messages))
 
     nats_helpers.wait_query_result(instance, "SELECT count() FROM test.view", batch_messages * nats_messages)
+
+
+def test_nats_jet_stream_message_with_malformed_headers(nats_cluster):
+
+    asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
+
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64, value UInt64)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_stream = 'test_stream',
+                     nats_consumer_name = 'test_consumer',
+                     nats_subjects = 'test_subject',
+                     nats_format = 'JSONEachRow';
+        CREATE TABLE test.view (key UInt64, value UInt64)
+            ENGINE = MergeTree
+            ORDER BY key;
+        CREATE MATERIALIZED VIEW test.consumer TO test.view AS
+            SELECT * FROM test.nats;
+        """
+    )
+
+    asyncio.run(nats_helpers.publish_with_malformed_headers(nats_cluster, "test_subject", 20, 10))
+
+    expected = "[{}]".format(",".join(str(key) for key in range(1, 21)))
+    result = instance.query_with_retry(
+        "SELECT groupArray(key) FROM (SELECT key FROM test.view ORDER BY key)",
+        retry_count = 60,
+        sleep_time = 1,
+        check_callback = lambda keys: keys.strip() == expected)
+    assert result.strip() == expected
+
+    # The message without payload is acknowledged as well, so nothing is left to be delivered again.
+    _wait_for_ack_pending(0)
+
 
 def test_nats_mv_combo(nats_cluster):
 
@@ -1133,6 +1170,41 @@ def test_nats_virtual_column_with_materialized_view(nats_cluster):
 """
 
     assert TSV(result) == TSV(expected)
+
+
+def test_nats_jet_stream_physical_column_overrides_virtual_column(nats_cluster):
+
+    asyncio.run(add_durable_consumer(cluster, "test_stream", "test_consumer"))
+
+    instance.query(
+        """
+        CREATE TABLE test.nats (key UInt64, _subject UInt64)
+            ENGINE = NATS
+            SETTINGS nats_url = 'nats1:4444',
+                     nats_stream = 'test_stream',
+                     nats_consumer_name = 'test_consumer',
+                     nats_subjects = 'test_subject',
+                     nats_format = 'JSONEachRow',
+                     nats_commit_on_select = 1;
+        CREATE TABLE test.view (key UInt64, subject UInt64)
+            ENGINE = MergeTree()
+            ORDER BY key;
+        """
+    )
+    nats_helpers.wait_for_table_is_ready(instance, "test.nats")
+
+    asyncio.run(publish_messages(nats_cluster, "test_stream", "test_subject", [json.dumps({"key": 1, "_subject": 101})]))
+    assert TSV(instance.query("SELECT key, _subject FROM test.nats SETTINGS rabbitmq_max_wait_ms = 60000")) == TSV("1\t101")
+
+    instance.query(
+        """
+        CREATE MATERIALIZED VIEW test.refresh REFRESH EVERY 1 YEAR APPEND TO test.view EMPTY AS
+            SELECT key, _subject AS subject FROM test.nats SETTINGS rabbitmq_max_wait_ms = 60000;
+        """
+    )
+    asyncio.run(publish_messages(nats_cluster, "test_stream", "test_subject", [json.dumps({"key": 2, "_subject": 102})]))
+    instance.query("SYSTEM REFRESH VIEW test.refresh; SYSTEM WAIT VIEW test.refresh;")
+    assert TSV(instance.query("SELECT key, subject FROM test.view")) == TSV("2\t102")
 
 
 def test_nats_many_consumers_to_each_queue(nats_cluster):
