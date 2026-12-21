@@ -47,6 +47,8 @@ const VersionToSettingsChangesMap & getSettingsChangesHistory()
         });
         addSettingsChanges(settings_changes_history, "26.8",
         {
+            {"check_query_verify_projection_deleted_rows", false, false, "New setting to find projection parts which hold lightweight-deleted rows with `CHECK TABLE`."},
+            {"check_query_verify_projection_max_aggregate_groups", 1'000'000, 1'000'000, "New setting to limit the memory of `CHECK TABLE` with `check_query_verify_projection_deleted_rows` for aggregate projections with many groups."},
             {"async_insert_use_deduplication_cache", true, true, "New setting to disable the deduplication cache for asynchronous inserts."},
             {"json_extract_use_cast_string_to_date_time_mode", false, true, "`JSONExtract` parses `DateTime` values according to `cast_string_to_date_time_mode` instead of `date_time_input_format`. `compatibility` with versions before 26.8 restores the previous behavior."},
             {"backup_s3_expired_token_retry_timeout_ms", 0, 120000, "Retry S3 backup and restore requests after an expired token; 0 restores the previous behavior."},

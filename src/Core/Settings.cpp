@@ -4726,8 +4726,7 @@ Possible values:
 
 - 0 — the projections are not verified against the rows of the part.
 - 1 — the projections of the parts with a lightweight delete mask are verified against the rows of the part.
-)", 0, \
-        {"26.8", false, false, "New setting to find projection parts which hold lightweight-deleted rows with `CHECK TABLE`."}) \
+)", 0) \
     DECLARE(UInt64, check_query_verify_projection_max_aggregate_groups, 1'000'000, R"(
 The maximum number of groups of an aggregate projection part which the [CHECK TABLE](/reference/statements/check-table) query verifies with the setting `check_query_verify_projection_deleted_rows`.
 
@@ -4737,8 +4736,7 @@ Possible values:
 
 - Positive integer — the maximum number of groups.
 - 0 — no limit.
-)", 0, \
-        {"26.8", 1'000'000, 1'000'000, "New setting to limit the memory of `CHECK TABLE` with `check_query_verify_projection_deleted_rows` for aggregate projections with many groups."}) \
+)", 0) \
     DECLARE(Bool, allow_drop_detached, false, R"(
 Allow ALTER TABLE ... DROP DETACHED PART[ITION] ... queries
 )", 0) \
