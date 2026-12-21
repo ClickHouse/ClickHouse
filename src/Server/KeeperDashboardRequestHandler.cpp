@@ -6,7 +6,6 @@
 #include <Server/HTTP/HTTPResponseHelpers.h>
 #include <Server/HTTP/WriteBufferFromHTTPServerResponse.h>
 
-#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/Util/LayeredConfiguration.h>
 #include <Poco/Dynamic/Var.h>
 #include <Poco/JSON/Array.h>
@@ -129,12 +128,10 @@ try
 
     finish_four_letter_command.reset();
 
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    oss.exceptions(std::ios::failbit);
-    Poco::JSON::Stringifier::stringify(response_json, oss);
+    const String response_body = Poco::JSON::Stringifier::stringify(response_json);
 
     response.setContentType("application/json");
-    *response.send() << oss.str();
+    *response.send() << response_body;
 }
 catch (...)
 {

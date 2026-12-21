@@ -59,8 +59,8 @@ namespace DB::Parquet
 ///  * ReadManager drives the Reader. Responsible for scheduling work to threads, thread safety,
 ///    limiting memory usage, and delivering output.
 
-/// Column chunks of one file, parsed by any of the readers that read parts of this file within one
-/// query (see `ParquetBucketSplitter::splitForParallelReading`). Each column is parsed only once and
+/// Column chunks of one file, parsed by any of the readers that read parts of this file at the same time
+/// (see `ParquetBucketSplitter::splitForParallelReading` and `SharedFileFooter`). Each column is parsed only once and
 /// kept in memory once, regardless of the number of readers, even without `ParquetMetadataCache`.
 struct SharedFileColumnChunks
 {
@@ -74,8 +74,25 @@ struct SharedFileColumnChunks
     /// taken before `mutex`.
     std::mutex bloom_filter_bounds_mutex;
     std::shared_ptr<const VectorWithMemoryTracking<size_t>> bloom_filter_bounds TSA_GUARDED_BY(bloom_filter_bounds_mutex);
+
+    /// The row group index of the file (see `Reader::getFirstRows`, `Reader::getRowGroupStarts`), built once by the first
+    /// reader that needs each part. Protected by `row_group_index_mutex`, never held together with `mutex`.
+    std::mutex row_group_index_mutex;
+    std::shared_ptr<const VectorWithMemoryTracking<size_t>> first_rows TSA_GUARDED_BY(row_group_index_mutex);
+    std::shared_ptr<const VectorWithMemoryTracking<std::pair<UInt64, size_t>>> row_group_starts TSA_GUARDED_BY(row_group_index_mutex);
 };
 using SharedFileColumnChunksPtr = std::shared_ptr<SharedFileColumnChunks>;
+
+/// The footer of one version of a file with its column chunks and row group index, shared by the readers of the
+/// file that run on the server at the same time (see `ParquetMetadataCache::getOrSetSharedFooter`).
+struct SharedFileFooter
+{
+    explicit SharedFileFooter(std::shared_ptr<const FileFooter> footer_);
+
+    const std::shared_ptr<const FileFooter> footer;
+    const SharedFileColumnChunksPtr column_chunks;
+};
+using SharedFileFooterPtr = std::shared_ptr<const SharedFileFooter>;
 
 struct RowGroupByteRange
 {
@@ -473,11 +490,16 @@ struct Reader
 
         /// Initially `filter` is based only on column index, then it's updated after running prewhere.
         RowSet filter;
+        /// `filter.rows_pass` before the filter steps (the TopN filter, the row-level filter and `PREWHERE`): the rows
+        /// that are read, reported as read even if these steps filter them out (see
+        /// `ReadManager::ReadResult::virtual_rows_read`). Fewer than `filter.rows_total` with lazy materialization,
+        /// which reads only the requested rows.
+        size_t rows_pass_before_prewhere = 0;
 
         VectorWithMemoryTracking<ColumnSubchunk> columns;
         BlockMissingValues block_missing_values;
 
-        VectorWithMemoryTracking<OutputColumnState> output; // parallel to extended_sample_block
+        VectorWithMemoryTracking<OutputColumnState> output; // parallel to extended_sample_block, followed by prewhere_intermediates
 
         std::atomic<ReadStage> stage {ReadStage::NotStarted};
         std::atomic<size_t> stage_tasks_remaining {0};
@@ -571,7 +593,7 @@ struct Reader
     {
         ExpressionActions actions;
         std::optional<String> filter_column_name {};
-        VectorWithMemoryTracking<size_t> input_idxs {}; // indices in extended_sample_block
+        VectorWithMemoryTracking<size_t> input_idxs {}; // indices in extended_sample_block, or past its end for prewhere_intermediates
         VectorWithMemoryTracking<std::pair<String, size_t>> idxs_in_output_block {};
         /// A step of PREWHERE, as opposed to the row-level filter and the TopN filter.
         /// Not run in a row group with `filter_passes_all_rows`.
@@ -623,6 +645,9 @@ struct Reader
     Block extended_sample_block;
     DataTypes extended_sample_block_data_types; // = extended_sample_block.getDataTypes()
     VectorWithMemoryTracking<Step> steps;
+    /// Columns that a PREWHERE step computes only for a later step. Row subgroups keep them in the `output`
+    /// slots after the columns of `extended_sample_block`, in this order.
+    VectorWithMemoryTracking<NameAndTypePair> prewhere_intermediates;
 
     /// Per-column KeyConditions for page-level filter push-down (column index).
     /// Stored here to keep the shared_ptrs alive, since raw pointers from them
@@ -723,6 +748,28 @@ struct Reader
     std::optional<UnorderedSetWithMemoryTracking<UInt64>> selectRowGroups(const RowGroupSelection & row_group_selection);
     static std::optional<UnorderedSetWithMemoryTracking<UInt64>> selectRowGroups(
         const FileFooter & footer, const RowGroupSelection & row_group_selection, const FileColumnChunks * first_column);
+    /// The offset of the first page (dictionary or data) of the first column chunk of each row group, by row group
+    /// index. Parses `first_column` if it is null.
+    static VectorWithMemoryTracking<UInt64> getRowGroupStartOffsets(const FileFooter & footer, const FileColumnChunks * first_column);
+    /// The row groups that start in `range`, the ones a reader of a byte range reads.
+    static UnorderedSetWithMemoryTracking<UInt64> selectRowGroupsStartingInRange(
+        const VectorWithMemoryTracking<UInt64> & row_group_start_offsets, const RowGroupByteRange & range);
+
+    /// The number of rows before each row group, and the number of rows of the file at the end.
+    static std::shared_ptr<const VectorWithMemoryTracking<size_t>> buildFirstRows(const FileFooter & footer);
+    /// The start offsets of `getRowGroupStartOffsets` with their row group indices, sorted.
+    static std::shared_ptr<const VectorWithMemoryTracking<std::pair<UInt64, size_t>>> buildRowGroupStarts(
+        const FileFooter & footer, const FileColumnChunks & first_column);
+    /// `selectRowGroupsStartingInRange` over the sorted starts of `buildRowGroupStarts`.
+    static UnorderedSetWithMemoryTracking<UInt64> selectByteRange(
+        const VectorWithMemoryTracking<std::pair<UInt64, size_t>> & row_group_starts, const RowGroupByteRange & range);
+    /// The parts of the row group index of `shared`, built from `footer` if absent.
+    static std::shared_ptr<const VectorWithMemoryTracking<size_t>> getFirstRows(const FileFooter & footer, SharedFileColumnChunks & shared);
+    static std::shared_ptr<const VectorWithMemoryTracking<std::pair<UInt64, size_t>>> getRowGroupStarts(
+        const FileFooter & footer, SharedFileColumnChunks & shared);
+    /// The row group index of `shared_column_chunks`; nullptr without them.
+    const VectorWithMemoryTracking<size_t> * getFirstRows();
+    const VectorWithMemoryTracking<std::pair<UInt64, size_t>> * getRowGroupStarts();
 
     struct KeyConditionColumnRanges
     {
@@ -864,10 +911,21 @@ struct Reader
     /// is not called again for the moved-out columns.
     MutableColumnPtr formOutputColumn(RowSubgroup & row_subgroup, size_t output_column_idx, size_t num_rows);
     ColumnPtr & getOrFormOutputColumn(const RowGroup & row_group, RowSubgroup & row_subgroup, size_t idx_in_output_block);
+    /// Whether `getOrFormOutputColumn` would copy rows out of a chunk of the columns cache to form the column:
+    /// the column is served from the cache, is not formed yet, and the rows of the subgroup that passed the
+    /// filters are not a whole chunk, which is shared with the cache instead.
+    bool copiesOutputColumnFromColumnsCache(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t idx_in_output_block) const;
+    /// How much memory the rows of the subgroup that passed the filters take in a column served from the columns
+    /// cache: by the size of the cached chunk that holds them, which, unlike `estimateColumnMemoryBytesPerRow`,
+    /// does not depend on what the metadata of the file tells.
+    double estimateCachedColumnMemoryBytes(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t idx_in_output_block) const;
     /// The columns of `sample_block` for the rows of the subgroup that passed.
     Chunk formChunk(const RowGroup & row_group, RowSubgroup & row_subgroup);
     /// The compressed bytes of the columns read, for `num_rows` rows of the row group.
     size_t approxBytesRead(const RowGroup & row_group, size_t num_rows) const;
+    /// The same, but only for the columns that the filter steps up to `last_step` (counted from 1) read: what a row
+    /// subgroup in which these steps dropped every row has read.
+    size_t approxBytesReadByFilterSteps(const RowGroup & row_group, size_t num_rows, size_t last_step) const;
 
     /// Serves every column of `sample_block` read from the file from the columns cache in every row group; false if a chunk is missing.
     bool serveFromColumnsCacheOnly();
