@@ -1,0 +1,12 @@
+-- after CREATE VIEW
+reader.j: ['owner.v']
+current.unused: []
+-- after RENAME TABLE to another database
+reader.j: ['moved.v']
+current.unused: []
+a reader in the reader database: reader
+drop of reader.j: blocked
+-- after RENAME DATABASE
+reader.j: ['renamed.v']
+current.unused: []
+drop of reader.j: blocked

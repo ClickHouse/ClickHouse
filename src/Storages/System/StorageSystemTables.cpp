@@ -238,7 +238,7 @@ StorageSystemTables::StorageSystemTables(const StorageID & table_id_)
         {"metadata_modification_time", make_intrusive<DataTypeDateTime>(), "Time of latest modification of the table metadata."},
         {"metadata_version", make_intrusive<DataTypeInt32>(), "Metadata version for ReplicatedMergeTree table, 0 for non ReplicatedMergeTree table."},
         {"dependencies_database", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Database dependencies."},
-        {"dependencies_table", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Table dependencies (materialized views the current table)."},
+        {"dependencies_table", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Table dependencies (views, both regular and materialized)."},
         {"create_table_query", make_intrusive<DataTypeString>(), "The query that was used to create the table."},
         {"engine_full", make_intrusive<DataTypeString>(), "Parameters of the table engine."},
         {"as_select", make_intrusive<DataTypeString>(), "SELECT query for view."},
@@ -787,7 +787,8 @@ protected:
                     Array views_database_name_array;
                     if (columns_mask[src_index] || columns_mask[src_index + 1])
                     {
-                        const auto view_ids = DatabaseCatalog::instance().getDependentViews(StorageID(database_name, table_name));
+                        /// Materialized views for triggering, plain views for display only
+                        const auto view_ids = DatabaseCatalog::instance().getAllDependentViews(StorageID(database_name, table_name));
 
                         views_table_name_array.reserve(view_ids.size());
                         views_database_name_array.reserve(view_ids.size());

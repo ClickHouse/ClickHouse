@@ -1,0 +1,28 @@
+r	[]
+v_setting	1
+v_setting	2
+v_setting	3
+v_enclosing_setting	1
+v_enclosing_setting	2
+v_enclosing_setting	3
+v_body_setting	1
+v_body_setting	2
+v_body_setting	3
+v_member_subquery	1
+v_member_subquery	2
+v_member_subquery	3
+v_nested	1
+v_nested	2
+v_nested	3
+v_nested, disabled	1
+v_nested, disabled	2
+v_nested, disabled	3
+v_session	1
+v_session	2
+v_session	3
+v_session, disabled	1
+v_session, disabled	2
+v_session, disabled	3
+v_created_without_global_with	1
+v_created_without_global_with	2
+v_created_without_global_with	3
