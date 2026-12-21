@@ -547,13 +547,13 @@ public:
             return false;
 
         /// Parameters of other Prometheus-compatible servers; `nocache` and `partial_response=false` are mapped in getSettingsFromParams.
-        static const NameSet ignored_param_names{"nocache", "trace", "round_digits", "partial_response", "dedup"};
+        static const NameSet ignored_param_names{"nocache", "trace", "partial_response", "dedup"};
         if (ignored_param_names.contains(name) || unsupported_param_names.contains(name))
             return false;
 
         /// Some parameters (default_format, everything used in the code above) do not belong to the
         /// Settings class. `limit` is defined by Prometheus on these endpoints, so it must not fall through to the ClickHouse setting.
-        static const NameSet reserved_param_names{"user", "password", "query", "time", "start", "end", "step", "match[]", "limit", "limit_per_metric", "metric", "lookback_delta", "database", "table"};
+        static const NameSet reserved_param_names{"user", "password", "query", "time", "start", "end", "step", "match[]", "limit", "limit_per_metric", "metric", "lookback_delta", "round_digits", "database", "table"};
         return !reserved_param_names.contains(name);
     }
 
@@ -656,6 +656,7 @@ public:
                 String end = params->get("end", "");
                 String step = params->get("step", "");
                 String lookback_delta = params->get("lookback_delta", "");
+                std::optional<Int64> round_digits = getRoundDigitsParam();
 
                 /// TODO: Support the following **optional** query parameters:
                 /// - timeout=<duration>: Evaluation timeout
@@ -670,6 +671,7 @@ public:
                     .end_param = end,
                     .step_param = step,
                     .lookback_delta_param = lookback_delta,
+                    .round_digits = round_digits,
                 };
 
                 protocol.executePromQLQuery(getOutputStream(response), params, query_finish_callback);
@@ -680,6 +682,7 @@ public:
                 setLogCommentToPromQL(query);
                 String time = params->get("time", "");
                 String lookback_delta = params->get("lookback_delta", "");
+                std::optional<Int64> round_digits = getRoundDigitsParam();
 
                 /// TODO: Support optional parameters same as for the range query.
 
@@ -692,6 +695,7 @@ public:
                     .end_param = "",
                     .step_param = "",
                     .lookback_delta_param = lookback_delta,
+                    .round_digits = round_digits,
                 };
 
                 protocol.executePromQLQuery(getOutputStream(response), params, query_finish_callback);
@@ -908,6 +912,27 @@ private:
         if (!tryParse(result, value.data(), value.size()))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                             "Invalid value of the '{}' parameter: '{}', expected an integer", name, value);
+        return result;
+    }
+
+    [[nodiscard]] std::optional<Int64> getRoundDigitsParam() const
+    {
+        std::optional<Int64> result;
+        for (const auto & value : params->getAll("round_digits"))
+        {
+            if (value.empty())
+            {
+                result.reset();
+                continue;
+            }
+
+            Int64 parsed = 0;
+            if (!tryParse(parsed, value.data(), value.size()))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                "Invalid value of the 'round_digits' parameter: '{}', expected an integer",
+                                value);
+            result = parsed;
+        }
         return result;
     }
 
