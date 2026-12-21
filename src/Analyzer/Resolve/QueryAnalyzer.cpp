@@ -6730,18 +6730,18 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
                     if (table_function_argument_function_name == "timeSeriesSelector")
                     {
                         /// Bind aliases before forwarding the selector without its outer `WITH` clause. Leave source
-                        /// expressions such as `currentDatabase()` for the shard.
+                        /// expressions without identifiers, such as `currentDatabase()`, for the shard.
                         /// `[database, ] table, selector, min_time, max_time, return_columns`.
                         auto & selector_arguments = table_function_argument_function->getArguments().getNodes();
                         const size_t table_arguments = selector_arguments.size() >= 6 ? 2 : 1;
                         for (size_t i = 0; i < selector_arguments.size(); ++i)
                         {
                             auto & argument = selector_arguments[i];
-                            if (i >= table_arguments)
+                            if (i < table_arguments && argument->as<IdentifierNode>())
+                                argument = resolve_identifier_argument(argument);
+                            else if (i >= table_arguments || !collectIdentifiersFullNames(argument).empty())
                                 resolveExpressionNode(argument, scope, false /*allow_lambda_expression*/,
                                     false /*allow_table_expression*/, false /*ignore_alias*/, false /*allow_niladic_functions*/);
-                            else if (argument->as<IdentifierNode>())
-                                argument = resolve_identifier_argument(argument);
                         }
                     }
                     skip_analysis_arguments_indexes.push_back(table_function_argument_index);

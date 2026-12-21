@@ -19,6 +19,10 @@ SETTINGS prefer_localhost_replica = 0;
 -- Use the local replica so that unqualified names refer to the test database.
 SET prefer_localhost_replica = 1;
 
+-- A source expression can also use a constant from the outer `WITH` clause.
+WITH 'selector' AS source_prefix
+SELECT value FROM cluster('test_shard_localhost', timeSeriesSelector(concat(source_prefix, '_source'), 'm', 0, 140, 'timestamp_and_value'));
+
 -- The alias takes precedence even when a table with the same name exists.
 WITH 'selector_source' AS selector_alias
 SELECT value FROM cluster('test_shard_localhost', timeSeriesSelector(selector_alias, 'm', 0, 140, 'timestamp_and_value'));
