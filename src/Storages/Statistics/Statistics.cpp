@@ -356,9 +356,8 @@ void ColumnStatistics::build(const ColumnPtr & column)
 {
     rows += column->size();
 
-    /// `basic` and `uniq_v2` statistics read only the values of a sparse column, and they are the same as for a full column
-    /// with the same rows. So a non-empty column of type defaults is given to them as a sparse column without values.
-    /// Not an empty one: the values of a sparse column always hold the default, which `uniq_v2` would count.
+    /// `basic` and `uniq_v2` read only the values of a sparse column, so for a non-empty column of type defaults a sparse
+    /// column without values gives the same statistics. Not for an empty one: sparse values always hold the default.
     ColumnPtr type_defaults;
     if (!column->empty() && (stats.contains(StatisticsType::Basic) || stats.contains(StatisticsType::UniqV2))
         && isFullColumnOfTypeDefaults(*column))
