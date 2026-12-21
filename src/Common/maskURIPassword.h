@@ -2,6 +2,7 @@
 
 #include <Core/Types.h>
 
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -78,7 +79,8 @@ bool maskURICredentials(String & url);
 ///     `.`, `:` or `'`. The escapes `\'` and `\\` do not end it. A URL inside it, like a failover option, is masked too;
 ///   - the values of Azure `AccountKey=` and `SharedAccessSignature=`, up to `;` or the same terminators;
 ///   - the values the query of the current thread hides in its text (`CurrentThread::attachQuerySecrets`), where they
-///     are not part of a longer word.
+///     are not part of a longer word. A URL or an Azure key with its value that overlaps such a value is hidden together
+///     with it.
 /// Returns the masked text, or nothing when there was nothing to mask. Costs a few substring searches otherwise.
 std::optional<String> maskSecretsInText(std::string_view text);
 bool maskSecretsInText(String & text);
@@ -92,6 +94,31 @@ std::optional<String> maskSecretValuesInText(
 /// query or the output of `EXPLAIN`, where the same value can be shown elsewhere, like as a table name.
 std::optional<String> maskCredentialsInText(std::string_view text);
 bool maskCredentialsInText(String & text);
+
+/// The values the query of a thread hides in its messages (`CurrentThread::attachQuerySecrets`), found in one pass over
+/// a message: there can be one for every function call of a long query.
+class QuerySecrets
+{
+public:
+    explicit QuerySecrets(Strings values_);
+    ~QuerySecrets();
+
+    [[nodiscard]] const Strings & getValues() const { return values; }
+
+    /// Adds ranges of `text` that cover every place where a value is, not as part of a longer word. Does not allocate but
+    /// in `ranges`.
+    void find(std::string_view text, std::vector<std::pair<size_t, size_t>> & ranges) const;
+
+private:
+    /// Looking for the values one by one takes the size of the message times their total size.
+    static constexpr size_t MAX_TOTAL_SIZE_TO_FIND_ONE_BY_ONE = 256;
+
+    /// Sorted, without duplicates.
+    Strings values;
+    /// The Aho-Corasick automaton of `values`, when they are larger than `MAX_TOTAL_SIZE_TO_FIND_ONE_BY_ONE`.
+    struct Automaton;
+    std::unique_ptr<const Automaton> automaton;
+};
 
 /// The values that `masked` hides with `[HIDDEN]` in `unmasked`, two formats of the same query that differ only there.
 /// Stops at the first other difference. Values shorter than 8 bytes are left out.

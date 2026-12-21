@@ -221,15 +221,12 @@ try
     if (errors.size() > 0)
         json.set("errors", errors);
 
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    oss.exceptions(std::ios::failbit);
-    Poco::JSON::Stringifier::stringify(json, oss);
+    const String str = Poco::JSON::Stringifier::stringify(json);
 
     setResponseDefaultHeaders(response);
     response.setContentType("application/json");
     response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_OK);
     auto wb = WriteBufferFromHTTPServerResponse(response, request.getMethod() == HTTPRequest::HTTP_HEAD);
-    auto str = oss.str();
     wb.write(str.data(), str.size());
     wb.finalize();
 }

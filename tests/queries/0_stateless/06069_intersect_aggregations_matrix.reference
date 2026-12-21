@@ -1,0 +1,251 @@
+-- combinators
+uniqExact	ArgMax	AggregateFunction(uniqExactArgMax, UInt64, UInt64)	rejected
+uniqExact	ArgMin	AggregateFunction(uniqExactArgMin, UInt64, UInt64)	rejected
+uniqExact	Array	AggregateFunction(uniqExactArray, Array(UInt64))	4	1
+uniqExact	Distinct	AggregateFunction(uniqExactDistinct, UInt64)	rejected
+uniqExact	ForEach	AggregateFunction(uniqExactForEach, Array(UInt64))	rejected
+uniqExact	If	AggregateFunction(uniqExactIf, UInt64, UInt8)	4	1
+uniqExact	Map	AggregateFunction(uniqExactMap, Map(UInt8, UInt64))	rejected
+uniqExact	Merge	AggregateFunction(uniqExactMerge, AggregateFunction(uniqExact, UInt64))	4	1
+uniqExact	OrDefault	AggregateFunction(uniqExactOrDefault, UInt64)	rejected
+uniqExact	OrNull	AggregateFunction(uniqExactOrNull, UInt64)	rejected
+uniqExact	Resample	AggregateFunction(uniqExactResample(0, 20, 10), UInt64, UInt64)	rejected
+uniqExact	SimpleState	not constructible
+uniqExact	State	AggregateFunction(uniqExactState, UInt64)	4	1
+uniqExact	Tuple	AggregateFunction(uniqExactTuple, Tuple(UInt64))	rejected
+uniq	ArgMax	AggregateFunction(1, uniqArgMax, UInt64, UInt64)	rejected
+uniq	ArgMin	AggregateFunction(1, uniqArgMin, UInt64, UInt64)	rejected
+uniq	Array	AggregateFunction(1, uniqArray, Array(UInt64))	4	1
+uniq	Distinct	AggregateFunction(1, uniqDistinct, UInt64)	rejected
+uniq	ForEach	AggregateFunction(1, uniqForEach, Array(UInt64))	rejected
+uniq	If	AggregateFunction(1, uniqIf, UInt64, UInt8)	4	1
+uniq	Map	AggregateFunction(1, uniqMap, Map(UInt8, UInt64))	rejected
+uniq	Merge	AggregateFunction(uniqMerge, AggregateFunction(uniq, UInt64))	4	1
+uniq	OrDefault	AggregateFunction(1, uniqOrDefault, UInt64)	rejected
+uniq	OrNull	AggregateFunction(1, uniqOrNull, UInt64)	rejected
+uniq	Resample	AggregateFunction(1, uniqResample(0, 20, 10), UInt64, UInt64)	rejected
+uniq	SimpleState	not constructible
+uniq	State	AggregateFunction(uniqState, UInt64)	4	1
+uniq	Tuple	AggregateFunction(1, uniqTuple, Tuple(UInt64))	rejected
+uniqTheta	ArgMax	AggregateFunction(uniqThetaArgMax, UInt64, UInt64)	rejected
+uniqTheta	ArgMin	AggregateFunction(uniqThetaArgMin, UInt64, UInt64)	rejected
+uniqTheta	Array	AggregateFunction(uniqThetaArray, Array(UInt64))	4	1
+uniqTheta	Distinct	AggregateFunction(uniqThetaDistinct, UInt64)	rejected
+uniqTheta	ForEach	AggregateFunction(uniqThetaForEach, Array(UInt64))	rejected
+uniqTheta	If	AggregateFunction(uniqThetaIf, UInt64, UInt8)	4	1
+uniqTheta	Map	AggregateFunction(uniqThetaMap, Map(UInt8, UInt64))	rejected
+uniqTheta	Merge	AggregateFunction(uniqThetaMerge, AggregateFunction(uniqTheta, UInt64))	4	1
+uniqTheta	OrDefault	AggregateFunction(uniqThetaOrDefault, UInt64)	rejected
+uniqTheta	OrNull	AggregateFunction(uniqThetaOrNull, UInt64)	rejected
+uniqTheta	Resample	AggregateFunction(uniqThetaResample(0, 20, 10), UInt64, UInt64)	rejected
+uniqTheta	SimpleState	not constructible
+uniqTheta	State	AggregateFunction(uniqThetaState, UInt64)	4	1
+uniqTheta	Tuple	AggregateFunction(uniqThetaTuple, Tuple(UInt64))	rejected
+groupUniqArray	ArgMax	AggregateFunction(groupUniqArrayArgMax, UInt64, UInt64)	rejected
+groupUniqArray	ArgMin	AggregateFunction(groupUniqArrayArgMin, UInt64, UInt64)	rejected
+groupUniqArray	Array	AggregateFunction(groupUniqArrayArray, Array(UInt64))	['10','11','8','9']	1
+groupUniqArray	Distinct	AggregateFunction(groupUniqArrayDistinct, UInt64)	rejected
+groupUniqArray	ForEach	AggregateFunction(groupUniqArrayForEach, Array(UInt64))	rejected
+groupUniqArray	If	AggregateFunction(groupUniqArrayIf, UInt64, UInt8)	['10','11','8','9']	1
+groupUniqArray	Map	AggregateFunction(groupUniqArrayMap, Map(UInt8, UInt64))	rejected
+groupUniqArray	Merge	AggregateFunction(groupUniqArrayMerge, AggregateFunction(groupUniqArray, UInt64))	['10','11','8','9']	1
+groupUniqArray	OrDefault	AggregateFunction(groupUniqArrayOrDefault, UInt64)	rejected
+groupUniqArray	OrNull	AggregateFunction(groupUniqArrayOrNull, UInt64)	rejected
+groupUniqArray	Resample	AggregateFunction(groupUniqArrayResample(0, 20, 10), UInt64, UInt64)	rejected
+groupUniqArray	SimpleState	SimpleAggregateFunction(groupUniqArrayArray, Array(UInt64))	rejected
+groupUniqArray	State	AggregateFunction(groupUniqArrayState, UInt64)	['10','11','8','9']	1
+groupUniqArray	Tuple	AggregateFunction(groupUniqArrayTuple, Tuple(UInt64))	rejected
+groupBitmap	ArgMax	AggregateFunction(groupBitmapArgMax, UInt64, UInt64)	rejected
+groupBitmap	ArgMin	AggregateFunction(groupBitmapArgMin, UInt64, UInt64)	rejected
+groupBitmap	Array	AggregateFunction(groupBitmapArray, Array(UInt64))	4	1
+groupBitmap	Distinct	AggregateFunction(groupBitmapDistinct, UInt64)	rejected
+groupBitmap	ForEach	AggregateFunction(groupBitmapForEach, Array(UInt64))	rejected
+groupBitmap	If	AggregateFunction(groupBitmapIf, UInt64, UInt8)	4	1
+groupBitmap	Map	AggregateFunction(groupBitmapMap, Map(UInt8, UInt64))	rejected
+groupBitmap	Merge	AggregateFunction(groupBitmapMerge, AggregateFunction(groupBitmap, UInt64))	4	1
+groupBitmap	OrDefault	AggregateFunction(groupBitmapOrDefault, UInt64)	rejected
+groupBitmap	OrNull	AggregateFunction(groupBitmapOrNull, UInt64)	rejected
+groupBitmap	Resample	AggregateFunction(groupBitmapResample(0, 20, 10), UInt64, UInt64)	rejected
+groupBitmap	SimpleState	not constructible
+groupBitmap	State	AggregateFunction(groupBitmapState, UInt64)	4	1
+groupBitmap	Tuple	AggregateFunction(groupBitmapTuple, Tuple(UInt64))	rejected
+-- mixed representations
+uniqExact	StateIf	AggregateFunction(uniqExact, UInt64)	4	1
+uniqExact	IfState	AggregateFunction(uniqExactIf, UInt64, UInt8)	4	1
+uniqExact	ArrayState	AggregateFunction(uniqExactArray, Array(UInt64))	4	1
+uniqExact	MergeStateIf	AggregateFunction(uniqExact, UInt64)	4	1
+uniqExact	State type	AggregateFunction(uniqExactState, UInt64)	4	1
+uniqExact	Merge type	AggregateFunction(uniqExactMerge, AggregateFunction(uniqExact, UInt64))	4	1
+uniq	StateIf	AggregateFunction(1, uniq, UInt64)	4	1
+uniq	IfState	AggregateFunction(1, uniqIf, UInt64, UInt8)	4	1
+uniq	ArrayState	AggregateFunction(1, uniqArray, Array(UInt64))	4	1
+uniq	MergeStateIf	AggregateFunction(1, uniq, UInt64)	4	1
+uniq	State type	AggregateFunction(uniqState, UInt64)	4	1
+uniq	Merge type	AggregateFunction(uniqMerge, AggregateFunction(uniq, UInt64))	4	1
+uniqTheta	StateIf	AggregateFunction(uniqTheta, UInt64)	4	1
+uniqTheta	IfState	AggregateFunction(uniqThetaIf, UInt64, UInt8)	4	1
+uniqTheta	ArrayState	AggregateFunction(uniqThetaArray, Array(UInt64))	4	1
+uniqTheta	MergeStateIf	AggregateFunction(uniqTheta, UInt64)	4	1
+uniqTheta	State type	AggregateFunction(uniqThetaState, UInt64)	4	1
+uniqTheta	Merge type	AggregateFunction(uniqThetaMerge, AggregateFunction(uniqTheta, UInt64))	4	1
+groupUniqArray	StateIf	AggregateFunction(groupUniqArray, UInt64)	['10','11','8','9']	1
+groupUniqArray	IfState	AggregateFunction(groupUniqArrayIf, UInt64, UInt8)	['10','11','8','9']	1
+groupUniqArray	ArrayState	AggregateFunction(groupUniqArrayArray, Array(UInt64))	['10','11','8','9']	1
+groupUniqArray	MergeStateIf	AggregateFunction(groupUniqArray, UInt64)	['10','11','8','9']	1
+groupUniqArray	State type	AggregateFunction(groupUniqArrayState, UInt64)	['10','11','8','9']	1
+groupUniqArray	Merge type	AggregateFunction(groupUniqArrayMerge, AggregateFunction(groupUniqArray, UInt64))	['10','11','8','9']	1
+groupBitmap	StateIf	AggregateFunction(groupBitmap, UInt64)	4	1
+groupBitmap	IfState	AggregateFunction(groupBitmapIf, UInt64, UInt8)	4	1
+groupBitmap	ArrayState	AggregateFunction(groupBitmapArray, Array(UInt64))	4	1
+groupBitmap	MergeStateIf	AggregateFunction(groupBitmap, UInt64)	4	1
+groupBitmap	State type	AggregateFunction(groupBitmapState, UInt64)	4	1
+groupBitmap	Merge type	AggregateFunction(groupBitmapMerge, AggregateFunction(groupBitmap, UInt64))	4	1
+-- data types
+UInt8	uniqExact	4	[1,1,1]
+UInt8	uniq	4	[1,1,1]
+UInt8	uniqTheta	4	[1,1,1]
+UInt8	groupUniqArray	4	[1,1,1]
+Bool	uniqExact	2	[1,1,1]
+Bool	uniq	2	[1,1,1]
+Bool	uniqTheta	2	[1,1,1]
+Bool	groupUniqArray	2	[1,1,1]
+Int8	uniqExact	4	[1,1,1]
+Int8	uniq	4	[1,1,1]
+Int8	uniqTheta	4	[1,1,1]
+Int8	groupUniqArray	4	[1,1,1]
+Enum8	uniqExact	4	[1,1,1]
+Enum8	uniq	4	[1,1,1]
+Enum8	uniqTheta	4	[1,1,1]
+Enum8	groupUniqArray	4	[1,1,1]
+Int16	uniqExact	4	[1,1,1]
+Int16	uniq	4	[1,1,1]
+Int16	uniqTheta	4	[1,1,1]
+Int16	groupUniqArray	4	[1,1,1]
+Enum16	uniqExact	4	[1,1,1]
+Enum16	uniq	4	[1,1,1]
+Enum16	uniqTheta	4	[1,1,1]
+Enum16	groupUniqArray	4	[1,1,1]
+UInt64	uniqExact	4	[1,1,1]
+UInt64	uniq	4	[1,1,1]
+UInt64	uniqTheta	4	[1,1,1]
+UInt64	groupUniqArray	4	[1,1,1]
+Int64	uniqExact	4	[1,1,1]
+Int64	uniq	4	[1,1,1]
+Int64	uniqTheta	4	[1,1,1]
+Int64	groupUniqArray	4	[1,1,1]
+UInt128	uniqExact	4	[1,1,1]
+UInt128	uniq	4	[1,1,1]
+UInt128	uniqTheta	4	[1,1,1]
+UInt128	groupUniqArray	4	[1,1,1]
+Int256	uniqExact	4	[1,1,1]
+Int256	uniq	4	[1,1,1]
+Int256	uniqTheta	4	[1,1,1]
+Int256	groupUniqArray	4	[1,1,1]
+UInt512	uniqExact	4	[1,1,1]
+UInt512	uniq	4	[1,1,1]
+UInt512	uniqTheta	4	[1,1,1]
+UInt512	groupUniqArray	4	[1,1,1]
+Int512	uniqExact	4	[1,1,1]
+Int512	uniq	4	[1,1,1]
+Int512	uniqTheta	4	[1,1,1]
+Int512	groupUniqArray	4	[1,1,1]
+BFloat16	uniqExact	4	[1,1,1]
+BFloat16	uniq	4	[1,1,1]
+BFloat16	uniqTheta	4	[1,1,1]
+BFloat16	groupUniqArray	4	[1,1,1]
+Float32	uniqExact	4	[1,1,1]
+Float32	uniq	4	[1,1,1]
+Float32	uniqTheta	4	[1,1,1]
+Float32	groupUniqArray	4	[1,1,1]
+Float64	uniqExact	4	[1,1,1]
+Float64	uniq	4	[1,1,1]
+Float64	uniqTheta	4	[1,1,1]
+Float64	groupUniqArray	4	[1,1,1]
+Decimal64	uniqExact	4	[1,1,1]
+Decimal64	uniq	4	[1,1,1]
+Decimal64	uniqTheta	4	[1,1,1]
+Decimal64	groupUniqArray	4	[1,1,1]
+Date	uniqExact	4	[1,1,1]
+Date	uniq	4	[1,1,1]
+Date	uniqTheta	4	[1,1,1]
+Date	groupUniqArray	4	[1,1,1]
+Date32	uniqExact	4	[1,1,1]
+Date32	uniq	4	[1,1,1]
+Date32	uniqTheta	4	[1,1,1]
+Date32	groupUniqArray	4	[1,1,1]
+DateTime	uniqExact	4	[1,1,1]
+DateTime	uniq	4	[1,1,1]
+DateTime	uniqTheta	4	[1,1,1]
+DateTime	groupUniqArray	4	[1,1,1]
+DateTime64	uniqExact	4	[1,1,1]
+DateTime64	uniq	4	[1,1,1]
+DateTime64	uniqTheta	4	[1,1,1]
+DateTime64	groupUniqArray	4	[1,1,1]
+String	uniqExact	4	[1,1,1]
+String	uniq	4	[1,1,1]
+String	uniqTheta	4	[1,1,1]
+String	groupUniqArray	4	[1,1,1]
+FixedString(4)	uniqExact	4	[1,1,1]
+FixedString(4)	uniq	4	[1,1,1]
+FixedString(4)	uniqTheta	4	[1,1,1]
+FixedString(4)	groupUniqArray	4	[1,1,1]
+UUID	uniqExact	4	[1,1,1]
+UUID	uniq	4	[1,1,1]
+UUID	uniqTheta	4	[1,1,1]
+UUID	groupUniqArray	4	[1,1,1]
+IPv4	uniqExact	4	[1,1,1]
+IPv4	uniq	4	[1,1,1]
+IPv4	uniqTheta	4	[1,1,1]
+IPv4	groupUniqArray	4	[1,1,1]
+IPv6	uniqExact	4	[1,1,1]
+IPv6	uniq	4	[1,1,1]
+IPv6	uniqTheta	4	[1,1,1]
+IPv6	groupUniqArray	4	[1,1,1]
+Array(UInt64)	uniqExact	4	[1,1,1]
+Array(UInt64)	uniq	4	[1,1,1]
+Array(UInt64)	uniqTheta	4	[1,1,1]
+Array(UInt64)	groupUniqArray	4	[1,1,1]
+Tuple(UInt64, UInt64)	uniqExact	4	[1,1,1]
+Tuple(UInt64, UInt64)	uniq	4	[1,1,1]
+Tuple(UInt64, UInt64)	uniqTheta	4	[1,1,1]
+Tuple(UInt64, UInt64)	groupUniqArray	4	[1,1,1]
+Tuple(UInt64, String)	uniqExact	4	[1,1,1]
+Tuple(UInt64, String)	uniq	4	[1,1,1]
+Tuple(UInt64, String)	uniqTheta	4	[1,1,1]
+Tuple(UInt64, String)	groupUniqArray	4	[1,1,1]
+Map(String, UInt64)	uniqExact	4	[1,1,1]
+Map(String, UInt64)	uniq	4	[1,1,1]
+Map(String, UInt64)	uniqTheta	4	[1,1,1]
+Map(String, UInt64)	groupUniqArray	4	[1,1,1]
+Variant(String, UInt64)	uniqExact	4	[1,1,1]
+Variant(String, UInt64)	uniq	4	[1,1,1]
+Variant(String, UInt64)	uniqTheta	4	[1,1,1]
+Variant(String, UInt64)	groupUniqArray	4	[1,1,1]
+Dynamic	uniqExact	4	[1,1,1]
+Dynamic	uniq	4	[1,1,1]
+Dynamic	uniqTheta	4	[1,1,1]
+Dynamic	groupUniqArray	4	[1,1,1]
+Nullable(UInt64)	uniqExact	3	[1,1,1]
+Nullable(UInt64)	uniq	3	[1,1,1]
+Nullable(UInt64)	uniqTheta	3	[1,1,1]
+Nullable(UInt64)	groupUniqArray	3	[1,1,1]
+Nullable(String)	uniqExact	3	[1,1,1]
+Nullable(String)	uniq	3	[1,1,1]
+Nullable(String)	uniqTheta	3	[1,1,1]
+Nullable(String)	groupUniqArray	3	[1,1,1]
+LowCardinality(String)	uniqExact	4	[1,1,1]
+LowCardinality(String)	uniq	4	[1,1,1]
+LowCardinality(String)	uniqTheta	4	[1,1,1]
+LowCardinality(String)	groupUniqArray	4	[1,1,1]
+LowCardinality(Nullable(String))	uniqExact	3	[1,1,1]
+LowCardinality(Nullable(String))	uniq	3	[1,1,1]
+LowCardinality(Nullable(String))	uniqTheta	3	[1,1,1]
+LowCardinality(Nullable(String))	groupUniqArray	3	[1,1,1]
+UInt8	groupBitmap	4	[1,1,1]
+Int8	groupBitmap	4	[1,1,1]
+UInt32	groupBitmap	4	[1,1,1]
+Int32	groupBitmap	4	[1,1,1]
+UInt64	groupBitmap	4	[1,1,1]
+Int64	groupBitmap	4	[1,1,1]
+Nullable(UInt32)	groupBitmap	3	[1,1,1]
+LowCardinality(UInt64)	groupBitmap	4	[1,1,1]
