@@ -17,12 +17,11 @@ class WindowAggregationStep final : public ITransformingStep
     void describeActions(JSONBuilder::JSONMap & map) const override;
 
 public:
-    WindowAggregationStep(SharedHeader input_header_, StreamingAggregationParams params_, PaneGrid grid_, String time_attribute_column_, size_t partitions_);
+    WindowAggregationStep(SharedHeader input_header_, StreamingAggregationParams params_, PaneGrid grid_, size_t partitions_);
 
 private:
     const StreamingAggregationParams params;
     const PaneGrid grid;
-    const String time_attribute_column;
     const size_t partitions;
 };
 

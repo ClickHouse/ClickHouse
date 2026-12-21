@@ -14,7 +14,7 @@ class AssignPanesTransform final : public ISimpleTransform
     [[nodiscard]] String getName() const override;
 
 public:
-    AssignPanesTransform(SharedHeader input_header_, SharedHeader output_header_, const PaneGrid & grid_, const String & time_attribute_column_);
+    AssignPanesTransform(SharedHeader input_header_, SharedHeader output_header_, const PaneGrid & grid_);
 
     static Block transformHeader(Block input_header);
 

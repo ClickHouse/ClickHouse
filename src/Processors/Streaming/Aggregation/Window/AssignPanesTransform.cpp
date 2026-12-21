@@ -1,6 +1,8 @@
 #include <Processors/Streaming/Aggregation/Window/AssignPanesTransform.h>
 #include <Processors/Streaming/Aggregation/Window/Panes/PaneStartColumn.h>
 
+#include <Core/Streaming/StreamColumns.h>
+
 #include <DataTypes/IDataType.h>
 
 #include <Columns/ColumnDecimal.h>
@@ -63,11 +65,11 @@ void AssignPanesTransform::transform(Chunk & chunk)
     chunk.addColumn(calculatePaneStarts(*time_attribute_type, *times, grid));
 }
 
-AssignPanesTransform::AssignPanesTransform(SharedHeader input_header_, SharedHeader output_header_, const PaneGrid & grid_, const String & time_attribute_column_)
+AssignPanesTransform::AssignPanesTransform(SharedHeader input_header_, SharedHeader output_header_, const PaneGrid & grid_)
     : ISimpleTransform(input_header_, output_header_, /*skip_empty_chunks_=*/false)
     , grid(grid_)
-    , time_attribute_type(input_header_->getByName(time_attribute_column_).type)
-    , time_attribute_position(input_header_->getPositionByName(time_attribute_column_))
+    , time_attribute_type(input_header_->getByName(getStreamColumnName(StreamColumn::TimeAttribute)).type)
+    , time_attribute_position(input_header_->getPositionByName(getStreamColumnName(StreamColumn::TimeAttribute)))
 {
 }
 

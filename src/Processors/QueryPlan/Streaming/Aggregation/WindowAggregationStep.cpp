@@ -7,6 +7,8 @@
 
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
+#include <Core/Streaming/StreamColumns.h>
+
 #include <IO/Operators.h>
 
 #include <Common/JSONBuilder.h>
@@ -32,9 +34,10 @@ ITransformingStep::Traits getTraits()
     };
 }
 
-SharedHeader makeOutputHeader(const Block & input_header, const StreamingAggregationParams & params, const String & time_attribute_column)
+SharedHeader makeOutputHeader(const Block & input_header, const StreamingAggregationParams & params)
 {
-    return std::make_shared<const Block>(WindowAggregationTransform::transformHeader(params, input_header.getByName(time_attribute_column).type));
+    const auto & time_attribute_type = input_header.getByName(getStreamColumnName(StreamColumn::TimeAttribute)).type;
+    return std::make_shared<const Block>(WindowAggregationTransform::transformHeader(params, time_attribute_type));
 }
 
 void describeKeys(const Names & keys, IQueryPlanStep::FormatSettings & settings)
@@ -84,7 +87,7 @@ void describeAggregates(const AggregateDescriptions & aggregates, JSONBuilder::J
 
 void WindowAggregationStep::updateOutputHeader()
 {
-    output_header = makeOutputHeader(*input_headers.front(), params, time_attribute_column);
+    output_header = makeOutputHeader(*input_headers.front(), params);
 }
 
 String WindowAggregationStep::getName() const
@@ -99,7 +102,7 @@ void WindowAggregationStep::transformPipeline(QueryPipelineBuilder & pipeline, c
 
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<AssignPanesTransform>(header, rows_header, grid, time_attribute_column);
+        return std::make_shared<AssignPanesTransform>(header, rows_header, grid);
     });
 
     pipeline.addSimpleTransform([&](const SharedHeader & header)
@@ -134,11 +137,10 @@ void WindowAggregationStep::describeActions(JSONBuilder::JSONMap & map) const
     map.add("Partitions", partitions);
 }
 
-WindowAggregationStep::WindowAggregationStep(SharedHeader input_header_, StreamingAggregationParams params_, PaneGrid grid_, String time_attribute_column_, size_t partitions_)
-    : ITransformingStep(input_header_, makeOutputHeader(*input_header_, params_, time_attribute_column_), getTraits())
+WindowAggregationStep::WindowAggregationStep(SharedHeader input_header_, StreamingAggregationParams params_, PaneGrid grid_, size_t partitions_)
+    : ITransformingStep(input_header_, makeOutputHeader(*input_header_, params_), getTraits())
     , params(std::move(params_))
     , grid(grid_)
-    , time_attribute_column(std::move(time_attribute_column_))
     , partitions(partitions_)
 {
 }

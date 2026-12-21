@@ -82,7 +82,7 @@ void addStreamingAggregationStep(
     const auto num_partitions = getNumPartitions(aggregation.aggregation_keys, settings);
     auto params = StreamingAggregationParams::create(*header, aggregation.aggregation_keys, aggregation.aggregate_descriptions, settings);
 
-    query_plan.addStep(std::make_unique<WindowAggregationStep>(header, std::move(params), *grid, getStreamColumnName(StreamColumn::TimeAttribute), num_partitions));
+    query_plan.addStep(std::make_unique<WindowAggregationStep>(header, std::move(params), *grid, num_partitions));
 }
 
 }
