@@ -218,6 +218,7 @@ enum class URLSchemeTarget : uint8_t
     S3,     /// s3, gs, gcs, oss
     Azure,  /// az, azure, abfss, abfs
     HDFS,   /// hdfs
+    SFTP,   /// sftp
 };
 
 /// Classify a (already `url_base`-resolved) URL by its scheme to choose the dispatch target.
@@ -332,6 +333,8 @@ private:
     bool need_headers_virtual_column;
     NamesAndTypesList requested_virtual_columns;
     Block block_for_format;
+    /// See `getColumnNamesHashForNumRowsCache`, computed once since the header and the format do not change between URLs.
+    std::optional<UInt128> num_rows_cache_header_hash;
     std::shared_ptr<IteratorWrapper> uri_iterator;
     Poco::URI curr_uri;
     std::optional<size_t> current_file_size;

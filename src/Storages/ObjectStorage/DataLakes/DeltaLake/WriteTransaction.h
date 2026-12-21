@@ -74,6 +74,9 @@ private:
 
     void assertTransactionCreated() const;
     void commitImpl(const std::vector<CommitFile> & files, const std::optional<String> & statistics_configuration);
+
+    /// Writes a checkpoint when `version` is a multiple of the table's `delta.checkpointInterval`. Never throws.
+    void writeCheckpointIfDue(::ExclusiveCommittedTransaction * committed, UInt64 version) const;
 };
 
 using WriteTransactionPtr = std::shared_ptr<WriteTransaction>;
