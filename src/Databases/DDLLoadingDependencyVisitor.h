@@ -52,7 +52,9 @@ private:
     static void visit(const ASTFunctionWithKeyValueArguments & dict_source, Data & data);
     static void visit(const ASTStorage & storage, Data & data);
 
-    static void extractTableNameFromArgument(const ASTFunction & function, Data & data, size_t arg_idx);
+    /// `database_for_unqualified_name` is used when the argument does not specify a database.
+    static void
+    extractTableNameFromArgument(const ASTFunction & function, Data & data, size_t arg_idx, const String & database_for_unqualified_name);
 };
 
 }

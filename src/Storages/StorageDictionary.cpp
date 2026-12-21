@@ -24,6 +24,7 @@
 #include <Dictionaries/getDictionaryConfigurationFromAST.h>
 #include <IO/WriteHelpers.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTLiteral.h>
 #if CLICKHOUSE_CLOUD
 #include <Dictionaries/SystemDictionaryUUIDs.h>
 #endif
@@ -527,6 +528,16 @@ void registerStorageDictionary(StorageFactory & factory)
             const auto & dictionary = external_loader.getDictionary(resolved_dictionary, local_context);
             const DictionaryStructure & dictionary_structure = dictionary->getStructure();
             checkNamesAndTypesCompatibleWithDictionary(dictionary_name, args.columns, dictionary_structure);
+
+            /// Keep the dictionary that the name resolved to: an unqualified name of a DDL dictionary is stored with its database,
+            /// like the name in `dictGet`, so that the table reads the same dictionary in any current database and its loading
+            /// dependency is on that dictionary. An unqualified name of an XML dictionary is kept as is.
+            auto qualified_name = external_loader.qualifyDictionaryNameWithDatabase(dictionary_name, local_context->getCurrentDatabase());
+            if (!qualified_name.database.empty() && qualified_name.getFullName() != dictionary_name)
+            {
+                dictionary_name = qualified_name.getFullName();
+                args.engine_args[0] = make_intrusive<ASTLiteral>(dictionary_name);
+            }
         }
 
         return std::make_shared<StorageDictionary>(
