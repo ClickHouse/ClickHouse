@@ -61,6 +61,11 @@ DataTypeValidationSettings::DataTypeValidationSettings(const DB::Settings & sett
 {
 }
 
+bool DataTypeValidationSettings::refusesNestedVersion0LostByName() const
+{
+    return !allow_suspicious_aggregate_function_version_0 && validate_nested_types;
+}
+
 namespace
 {
 

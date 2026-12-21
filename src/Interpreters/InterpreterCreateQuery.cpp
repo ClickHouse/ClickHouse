@@ -674,7 +674,10 @@ ASTPtr InterpreterCreateQuery::formatProjections(const ProjectionsDescription & 
 }
 
 DataTypePtr InterpreterCreateQuery::getColumnType(
-    const ASTColumnDeclaration & col_decl, const bool make_columns_nullable, const bool pin_current_state_version)
+    const ASTColumnDeclaration & col_decl,
+    const bool make_columns_nullable,
+    const bool pin_current_state_version,
+    const bool keep_version_0_lost_by_name)
 {
     auto col_type = col_decl.getType();
     if (!col_type)
@@ -690,7 +693,7 @@ DataTypePtr InterpreterCreateQuery::getColumnType(
         /// it gets into the table metadata and the data stays readable when a newer server changes
         /// the default: an unversioned name in stored metadata denotes the layout from before the
         /// function became versioned (the branch below pins it to 0).
-        pinCurrentStateVersionToAggregateFunctions(column_type);
+        pinCurrentStateVersionToAggregateFunctions(column_type, keep_version_0_lost_by_name);
     else
         /// The query replays formatted metadata rather than a user-written definition: an `ATTACH`
         /// reads the stored `.sql` file, a DDL worker (`ON CLUSTER` / `Replicated` database -
@@ -824,7 +827,12 @@ void applyCodecDeclarations(
 }
 
 ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
-    const ASTColumns & columns_list, ContextPtr context_, LoadingStrictnessLevel mode, bool is_restore_from_backup, bool check_defaults_over_virtual_columns)
+    const ASTColumns & columns_list,
+    ContextPtr context_,
+    LoadingStrictnessLevel mode,
+    bool is_restore_from_backup,
+    bool check_defaults_over_virtual_columns,
+    bool is_view)
 {
     if (!columns_list.columns)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Column list is empty");
@@ -854,6 +862,8 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
     bool pin_current_state_version = mode == LoadingStrictnessLevel::CREATE
         && !already_normalized_on_initiator
         && !is_restore_from_backup;
+    const bool keep_version_0_lost_by_name
+        = !is_view && DataTypeValidationSettings(context_->getSettingsRef()).refusesNestedVersion0LostByName();
 
     for (const auto & ast : columns_ast.children)
     {
@@ -866,7 +876,8 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
         }
 
 
-        column_names_and_types.emplace_back(col_decl.name, getColumnType(col_decl, make_columns_nullable, pin_current_state_version));
+        column_names_and_types.emplace_back(
+            col_decl.name, getColumnType(col_decl, make_columns_nullable, pin_current_state_version, keep_version_0_lost_by_name));
 
         /// add column to postprocessing if there is a default_expression specified
         getDefaultExpressionInfoInto(col_decl, column_names_and_types.back().type, default_expr_info);
@@ -1513,7 +1524,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             const bool check_defaults_over_virtual_columns
                 = !(create.is_ordinary_view || create.is_materialized_view_with_external_target());
             properties.columns = getColumnsDescription(
-                *create.columns_list, getContext(), mode, is_restore_from_backup, check_defaults_over_virtual_columns);
+                *create.columns_list, getContext(), mode, is_restore_from_backup, check_defaults_over_virtual_columns, create.isView());
         }
         else if (create.columns_list->codec_declarations)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Codec declarations require a list of columns");
@@ -1831,8 +1842,10 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             /// is pinned into explicitly declared ones (see `getColumnType`) for it to reach the
             /// stored metadata. On ATTACH the types are re-inferred rather than read from legacy
             /// metadata, so they keep denoting the default version, as before.
+            const bool keep_version_0_lost_by_name
+                = !create.isView() && DataTypeValidationSettings(getContext()->getSettingsRef()).refusesNestedVersion0LostByName();
             for (auto & column : columns_from_select)
-                pinCurrentStateVersionToAggregateFunctions(column.type);
+                pinCurrentStateVersionToAggregateFunctions(column.type, keep_version_0_lost_by_name);
         }
         properties.columns = ColumnsDescription(std::move(columns_from_select));
         properties.columns_inferred_from_select_query = true;

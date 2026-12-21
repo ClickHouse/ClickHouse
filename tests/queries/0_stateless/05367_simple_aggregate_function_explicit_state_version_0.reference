@@ -6,11 +6,15 @@ saf_v0	a0	Array(SimpleAggregateFunction(anyLast, AggregateFunction(quantileDeter
 saf_v0	n0	Nested(s SimpleAggregateFunction(anyLast, AggregateFunction(quantileDeterministic, UInt64, UInt64)))
 saf_v0	q0	AggregateFunction(uniq, UInt64)
 saf_v0	u0	SimpleAggregateFunction(any, AggregateFunction(uniq, UInt64))
-saf_v0	m0	SimpleAggregateFunction(anyLast, AggregateFunction(1, sumMap, Array(UInt8), Array(Decimal(9, 2))))
 saf_v0	ns0	SimpleAggregateFunction(anyLast, SimpleAggregateFunction(anyLast, AggregateFunction(quantileDeterministic, UInt64, UInt64)))
 saf_v0	c0	SimpleAggregateFunction(anyLast, AggregateFunction(quantileDeterministic, UInt64, UInt64))
 saf_v0_ctas	s0	SimpleAggregateFunction(anyLast, AggregateFunction(quantileDeterministic, UInt64, UInt64))
+saf_v0_suspicious	m0	SimpleAggregateFunction(anyLast, AggregateFunction(1, sumMap, Array(UInt8), Array(Decimal(9, 2))))
+saf_v0_suspicious	x0	SimpleAggregateFunction(anyLast, Tuple(AggregateFunction(quantileDeterministic, UInt64, UInt64), AggregateFunction(sumMap, Array(UInt8), Array(Decimal(9, 2)))))
+saf_v0_suspicious	c1	SimpleAggregateFunction(anyLast, Tuple(AggregateFunction(quantileDeterministic, UInt64, UInt64), AggregateFunction(sumMap, Array(UInt8), Array(Decimal(9, 2)))))
+saf_v0_unvalidated	x0	SimpleAggregateFunction(anyLast, Tuple(AggregateFunction(quantileDeterministic, UInt64, UInt64), AggregateFunction(sumMap, Array(UInt8), Array(Decimal(9, 2)))))
 saf_v0_variant	v	SimpleAggregateFunction(anyLast, Variant(AggregateFunction(1, quantileDeterministic, UInt64, UInt64), AggregateFunction(quantileDeterministic, UInt64, UInt64)))
+saf_v0_view	x0	SimpleAggregateFunction(anyLast, Tuple(AggregateFunction(quantileDeterministic, UInt64, UInt64), AggregateFunction(sumMap, Array(UInt8), Array(Decimal(9, 2)))))
 0	1	1	1	1	1	1	1	1	1
 1	1	1	1	1	1	1	1	1	1
 2	1	1	1	1	1	1	1	1	1
@@ -22,19 +26,32 @@ saf_v0	a0	Array(SimpleAggregateFunction(anyLast, AggregateFunction(quantileDeter
 saf_v0	n0	Nested(s SimpleAggregateFunction(anyLast, AggregateFunction(quantileDeterministic, UInt64, UInt64)))
 saf_v0	q0	AggregateFunction(uniq, UInt64)
 saf_v0	u0	SimpleAggregateFunction(any, AggregateFunction(uniq, UInt64))
-saf_v0	m0	SimpleAggregateFunction(anyLast, AggregateFunction(1, sumMap, Array(UInt8), Array(Decimal(9, 2))))
 saf_v0	ns0	SimpleAggregateFunction(anyLast, SimpleAggregateFunction(anyLast, AggregateFunction(quantileDeterministic, UInt64, UInt64)))
 saf_v0	c0	SimpleAggregateFunction(anyLast, AggregateFunction(quantileDeterministic, UInt64, UInt64))
 saf_v0_ctas	s0	SimpleAggregateFunction(anyLast, AggregateFunction(quantileDeterministic, UInt64, UInt64))
+saf_v0_suspicious	m0	SimpleAggregateFunction(anyLast, AggregateFunction(1, sumMap, Array(UInt8), Array(Decimal(9, 2))))
+saf_v0_suspicious	x0	SimpleAggregateFunction(anyLast, Tuple(AggregateFunction(quantileDeterministic, UInt64, UInt64), AggregateFunction(sumMap, Array(UInt8), Array(Decimal(9, 2)))))
+saf_v0_suspicious	c1	SimpleAggregateFunction(anyLast, Tuple(AggregateFunction(quantileDeterministic, UInt64, UInt64), AggregateFunction(sumMap, Array(UInt8), Array(Decimal(9, 2)))))
+saf_v0_unvalidated	x0	SimpleAggregateFunction(anyLast, Tuple(AggregateFunction(quantileDeterministic, UInt64, UInt64), AggregateFunction(sumMap, Array(UInt8), Array(Decimal(9, 2)))))
 saf_v0_variant	v	SimpleAggregateFunction(anyLast, Variant(AggregateFunction(1, quantileDeterministic, UInt64, UInt64), AggregateFunction(quantileDeterministic, UInt64, UInt64)))
-0	13.5	13.5	13.5	13.5	13.5	13.5	13.5	10	([0,1],[60,75])	13.5
-1	14.5	14.5	14.5	14.5	14.5	14.5	14.5	10	([0,1],[80,65])	14.5
-2	15.5	15.5	15.5	15.5	15.5	15.5	15.5	10	([0,1],[70,85])	15.5
+saf_v0_view	x0	SimpleAggregateFunction(anyLast, Tuple(AggregateFunction(quantileDeterministic, UInt64, UInt64), AggregateFunction(sumMap, Array(UInt8), Array(Decimal(9, 2)))))
+0	13.5	13.5	13.5	13.5	13.5	13.5	13.5	10	13.5
+1	14.5	14.5	14.5	14.5	14.5	14.5	14.5	10	14.5
+2	15.5	15.5	15.5	15.5	15.5	15.5	15.5	10	15.5
 0	13.5
 1	14.5
 2	15.5
 0	AggregateFunction(quantileDeterministic, UInt64, UInt64)	14.5
 1	AggregateFunction(1, quantileDeterministic, UInt64, UInt64)	14.5
+0	([0,1],[60,75])	13.5	([0,1],[60,75])	13.5	([0,1],[60,75])
+1	([0,1],[80,65])	14.5	([0,1],[80,65])	14.5	([0,1],[80,65])
+2	([0,1],[70,85])	15.5	([0,1],[70,85])	15.5	([0,1],[70,85])
+0	13.5	([0,1],[60,75])
+1	14.5	([0,1],[80,65])
+2	15.5	([0,1],[70,85])
+0	13.5	([0,1],[60,75])
+1	14.5	([0,1],[80,65])
+2	15.5	([0,1],[70,85])
 0	1	1	1	1	1	1	1	1	1
 1	1	1	1	1	1	1	1	1	1
 2	1	1	1	1	1	1	1	1	1

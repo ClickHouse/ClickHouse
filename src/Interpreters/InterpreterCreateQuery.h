@@ -87,7 +87,8 @@ public:
         is_system_log_table = is_system_log_table_;
     }
 
-    static DataTypePtr getColumnType(const ASTColumnDeclaration & col_decl, bool make_columns_nullable, bool pin_current_state_version);
+    static DataTypePtr getColumnType(
+        const ASTColumnDeclaration & col_decl, bool make_columns_nullable, bool pin_current_state_version, bool keep_version_0_lost_by_name);
 
     /// Obtain information about columns, their types, default values and column comments,
     ///  for case when columns in CREATE query is specified explicitly.
@@ -95,7 +96,8 @@ public:
     /// pass false for objects that never evaluate their own column defaults over an insert block
     /// (ordinary views and external-target materialized views).
     /// The codecs declared with `CODEC name (...)` in the list are applied to the columns. `columns_list.columns` must not be null.
-    static ColumnsDescription getColumnsDescription(const ASTColumns & columns_list, ContextPtr context, LoadingStrictnessLevel mode, bool is_restore_from_backup = false, bool check_defaults_over_virtual_columns = true);
+    /// `is_view`: the columns of a view, which the check of a state version 0 does not cover.
+    static ColumnsDescription getColumnsDescription(const ASTColumns & columns_list, ContextPtr context, LoadingStrictnessLevel mode, bool is_restore_from_backup = false, bool check_defaults_over_virtual_columns = true, bool is_view = false);
     static ConstraintsDescription
     getConstraintsDescription(
         const ASTExpressionList * constraints,

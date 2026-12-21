@@ -411,19 +411,37 @@ static bool hasExplicitStateVersionZero(const DataTypePtr & type)
     });
 }
 
-void pinCurrentStateVersionToAggregateFunctions(DataTypePtr & type)
+/// Whether `type` spells state version 0 of a function whose default version is not 0, which its printed name reads back as the default version.
+static bool hasStateVersionZeroLostByName(const DataTypePtr & type)
+{
+    return anyInTypeTree(*type, [](const IDataType & child)
+    {
+        if (const auto * aggregate_function_type = typeid_cast<const DataTypeAggregateFunction *>(&child))
+        {
+            if (aggregate_function_type->getVersionIfExplicit() == 0 && aggregate_function_type->getFunction()->getDefaultVersion() != 0)
+                return true;
+            if (std::ranges::any_of(aggregate_function_type->getArgumentsDataTypes(), hasStateVersionZeroLostByName))
+                return true;
+        }
+        const auto * simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(child.getCustomName());
+        return simple && std::ranges::any_of(simple->getArgumentsDataTypes(), hasStateVersionZeroLostByName);
+    });
+}
+
+void pinCurrentStateVersionToAggregateFunctions(DataTypePtr & type, bool keep_version_0_lost_by_name)
 {
     /// A `SimpleAggregateFunction` parses its storage type from the name of its value type, which does not print version 0,
     /// so an explicit 0 survives only in the value type. Pin it there and rebuild the node from its name, as loading does.
-    auto pin_simple_aggregate_function = [](const DataTypePtr & node) -> DataTypePtr
+    auto pin_simple_aggregate_function = [keep_version_0_lost_by_name](const DataTypePtr & node) -> DataTypePtr
     {
         const auto * simple = typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(node->getCustomName());
-        if (!simple || !std::ranges::any_of(simple->getArgumentsDataTypes(), hasExplicitStateVersionZero))
+        if (!simple || !std::ranges::any_of(simple->getArgumentsDataTypes(), hasExplicitStateVersionZero)
+            || (keep_version_0_lost_by_name && std::ranges::any_of(simple->getArgumentsDataTypes(), hasStateVersionZeroLostByName)))
             return node;
 
         DataTypes argument_types = simple->getArgumentsDataTypes();
         for (auto & argument_type : argument_types)
-            pinCurrentStateVersionToAggregateFunctions(argument_type);
+            pinCurrentStateVersionToAggregateFunctions(argument_type, keep_version_0_lost_by_name);
 
         auto pinned = DataTypeFactory::instance().get(
             DataTypeCustomSimpleAggregateFunction(simple->getFunction(), argument_types, simple->getParameters()).getName());

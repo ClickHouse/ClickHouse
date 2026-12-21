@@ -18,6 +18,9 @@ struct DataTypeValidationSettings
 
     explicit DataTypeValidationSettings(const Settings & settings);
 
+    /// Whether a state version 0 that a type name cannot keep is refused inside a nested type, such as the value type of a SimpleAggregateFunction.
+    bool refusesNestedVersion0LostByName() const;
+
     bool allow_suspicious_low_cardinality_types = true;
     bool allow_suspicious_fixed_string_types = true;
     bool allow_suspicious_variant_types = true;

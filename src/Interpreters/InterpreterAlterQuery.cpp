@@ -36,6 +36,7 @@
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTIdentifier.h>
@@ -336,7 +337,7 @@ void normalizeLegacyToTimeInAlterMetadataDefinitions(ASTAlterQuery & alter)
 }
 
 /// The resolved type is spelled out in the query, so the hosts that replay it do not depend on the setting.
-void applyDataTypeDefaultNullableToColumnDeclarations(ASTAlterQuery & alter)
+void applyDataTypeDefaultNullableToColumnDeclarations(ASTAlterQuery & alter, bool keep_version_0_lost_by_name)
 {
     for (const auto & child : alter.command_list->children)
     {
@@ -351,7 +352,8 @@ void applyDataTypeDefaultNullableToColumnDeclarations(ASTAlterQuery & alter)
 
         /// Like `AlterCommand::parse`, only `ADD COLUMN` pins the current aggregate function state version.
         DataTypePtr type = is_add
-            ? InterpreterCreateQuery::getColumnType(col_decl, /*make_columns_nullable=*/ true, /*pin_current_state_version=*/ true)
+            ? InterpreterCreateQuery::getColumnType(
+                col_decl, /*make_columns_nullable=*/ true, /*pin_current_state_version=*/ true, keep_version_0_lost_by_name)
             : makeNullable(DataTypeFactory::instance().get(col_decl.getType()));
         col_decl.setType(dataTypeToAST(type));
     }
@@ -401,7 +403,7 @@ CommandSegments parseAlterCommandSegments(const ASTAlterQuery & alter, const Sto
         {
             segments_holder.take<ExecuteCommands>().push_back(command_ast);
         }
-        else if (auto alter_command = AlterCommand::parse(command_ast))
+        else if (auto alter_command = AlterCommand::parse(command_ast, DataTypeValidationSettings(settings).refusesNestedVersion0LostByName()))
         {
             auto reset_command = alter_command->extractSettingsResets();
             auto & alter_commands = segments_holder.takeAlterCommands(alter_command->on_local_group);
@@ -872,7 +874,8 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
     if (settings[Setting::data_type_default_nullable] && !getContext()->isDDLOrOnClusterInternal()
         && !getContext()->getClientInfo().is_shared_catalog_internal)
-        applyDataTypeDefaultNullableToColumnDeclarations(query_ptr->as<ASTAlterQuery &>());
+        applyDataTypeDefaultNullableToColumnDeclarations(
+            query_ptr->as<ASTAlterQuery &>(), DataTypeValidationSettings(settings).refusesNestedVersion0LostByName());
 
     auto table_id = getContext()->tryResolveStorageID(alter);
     StoragePtr table;
