@@ -1385,7 +1385,8 @@ private:
         std::optional<WriteBufferFromOwnString> buf;
         if (!contiguous)
             buf.emplace();
-        constexpr size_t max_number_size = 32;
+        /// The widest number has 64 bytes.
+        constexpr size_t max_number_size = 64;
         const bool reverse_bytes = contiguous && isNumberInBigEndianByteOrder(*type);
         for (size_t i = 0, size = column->size(); i < size; ++i)
         {
