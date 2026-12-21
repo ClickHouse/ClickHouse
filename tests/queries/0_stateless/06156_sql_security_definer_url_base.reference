@@ -1,0 +1,13 @@
+--- DEFINER view, read by a user who may only read the view ---
+BENIGN_FILE
+ACCESS_DENIED
+BENIGN_FILE
+--- INVOKER view: the url_base of the user who reads it applies ---
+PROTECTED_FILE
+--- url_base and s3_base in the body of a view ---
+definer	[http://definer.example/]	[s3://definer-bucket/]
+none	[]	[]
+invoker	[http://invoker.example/]	[s3://invoker-bucket/]
+--- a dictionary keeps the url_base and s3_base of its own SETTINGS ---
+d_base	http://dictionary.example/	s3://dictionary-bucket/
+d_base_none	http://dictionary.example/	s3://dictionary-bucket/

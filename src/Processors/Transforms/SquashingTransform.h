@@ -42,9 +42,11 @@ public:
     /// The byte bound is an estimate: it sums the input chunks, and concatenation can change a column's representation.
     /// With `grow_min_block_size_rows_`, the rows minimum starts at one row and follows the rows released so far up to
     /// `min_block_size_rows`, so a consumer that may stop early never waits for more rows than it has got.
+    /// With `pass_first_rows_` the first chunk with rows passes at once, for a consumer that waits for a row before it starts.
     explicit SimpleSquashingChunksTransform(
         SharedHeader header, size_t min_block_size_rows, size_t min_block_size_bytes,
-        size_t max_block_size_rows_ = 0, size_t max_block_size_bytes_ = 0, bool grow_min_block_size_rows_ = false);
+        size_t max_block_size_rows_ = 0, size_t max_block_size_bytes_ = 0, bool grow_min_block_size_rows_ = false,
+        bool pass_first_rows_ = false);
 
     String getName() const override { return "SimpleSquashingTransform"; }
 
@@ -62,8 +64,9 @@ private:
     const size_t max_block_size_bytes;
     /// `squashedBytes` of the chunks buffered in `squashing`; valid only while it is non-empty.
     size_t buffered_bytes = 0;
-    /// Buffered data emitted ahead of a chunk that would overflow a max bound.
+    /// Buffered data emitted ahead of a chunk that would overflow a max bound, or the first chunk with rows.
     Chunk flushed_chunk;
+    bool pass_first_rows;
 
     const size_t target_min_block_size_rows;
     size_t released_rows = 0;
