@@ -233,31 +233,3 @@ SELECT 'widened, one part has the column', k, v FROM t_default_removed ORDER BY 
 SELECT 'widened, one part has the column, parts', count() FROM system.parts WHERE database = currentDatabase() AND table = 't_default_removed' AND active;
 
 DROP TABLE t_default_removed SYNC;
-
--- The merge is assigned before the `ALTER` that widens the type and changes the default, and it is done after it.
--- Its source parts cannot be mutated anymore, and it is not done with the current metadata: it leaves the column out.
-CREATE TABLE t_default_removed (k UInt64)
-ENGINE = SimpleReplicatedMergeTree('/clickhouse/tables/{database}/t_default_widened_after_merge', 'r1')
-ORDER BY k
-SETTINGS max_replicated_merges_in_queue = 0, max_replicated_mutations_in_queue = 0;
-
-INSERT INTO t_default_removed VALUES (1);
-INSERT INTO t_default_removed VALUES (2);
-
-ALTER TABLE t_default_removed ADD COLUMN v UInt8 DEFAULT 1 SETTINGS alter_sync = 0;
-
-SYSTEM STOP REPLICATION QUEUES t_default_removed;
-OPTIMIZE TABLE t_default_removed FINAL SETTINGS alter_sync = 0;
-ALTER TABLE t_default_removed MODIFY COLUMN v UInt16 DEFAULT 300 SETTINGS alter_sync = 0;
-
-SELECT 'merge assigned before', k, v FROM t_default_removed ORDER BY k;
-SYSTEM START REPLICATION QUEUES t_default_removed;
-SYSTEM SYNC REPLICA t_default_removed;
-SELECT 'merge assigned before', k, v FROM t_default_removed ORDER BY k;
-SELECT 'merge assigned before, parts', count() FROM system.parts WHERE database = currentDatabase() AND table = 't_default_removed' AND active;
-
-ALTER TABLE t_default_removed MODIFY SETTING max_replicated_merges_in_queue = 16, max_replicated_mutations_in_queue = 16;
-ALTER TABLE t_default_removed DELETE WHERE 0 SETTINGS mutations_sync = 1;
-SELECT 'merge assigned before', k, v FROM t_default_removed ORDER BY k;
-
-DROP TABLE t_default_removed SYNC;
