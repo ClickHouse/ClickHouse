@@ -1,7 +1,8 @@
 """Fails the merge group of a pull request whose PR CI run that ran last on its head
 commit was created more than `MAX_PR_CI_AGE_DAYS` ago, or that has no PR CI run on its
-head commit, or whose head's `Mergeable Check` status is older than that (a reopened PR
-keeps the status of its earlier run).
+head commit, or whose head has a PR CI run created more than that ago that ran again
+within it (a re-run tests the old merge), or whose head's `Mergeable Check` status is
+older than that (a reopened PR keeps the status of its earlier run).
 
 A PR CI run tests the pull request merged with the master of the day the run was
 created, with the jobs of that day. The merge queue runs only a subset of them.
@@ -53,8 +54,9 @@ def _parse_time(value):
 
 def last_pr_run(pr_number, repo):
     """The head sha of the pull request, the PR workflow run on that sha that ran last
-    (`None` if there is none), and when the `Mergeable Check` status of that sha was
-    posted (`None` if it has none)."""
+    (`None` if there is none), a PR workflow run on that sha created more than
+    `MAX_PR_CI_AGE_DAYS` ago that ran within them (`None` if there is none), and when
+    the `Mergeable Check` status of that sha was posted (`None` if it has none)."""
     owner, name = repo.split("/", 1)
     data = GH._gh_graphql_json(
         _HEAD_QUERY, {"owner": owner, "name": name, "number": int(pr_number)}
@@ -95,10 +97,19 @@ def last_pr_run(pr_number, repo):
             active = now
         runs.append((active, _parse_time(run["createdAt"]), run))
     if not runs:
-        return head_sha, None, mergeable_check_time
+        return head_sha, None, None, mergeable_check_time
+    # A run created before the limit that ran after it was re-run: it tested the old merge,
+    # and its end may have posted the `Mergeable Check` of the head.
+    limit = now - timedelta(days=MAX_PR_CI_AGE_DAYS)
+    rerun = next((r for active, created, r in runs if created < limit <= active), None)
     # The run that ran last posted the statuses of the head. It is not always the newest one:
     # `can be tested` re-runs the first run of a head.
-    return head_sha, max(runs, key=lambda r: (r[0], r[1]))[2], mergeable_check_time
+    return (
+        head_sha,
+        max(runs, key=lambda r: (r[0], r[1]))[2],
+        rerun,
+        mergeable_check_time,
+    )
 
 
 def check(pr_number, repo):
@@ -106,7 +117,7 @@ def check(pr_number, repo):
         print(f"ERROR: unknown pull request number: {pr_number}")
         return False
 
-    head_sha, run, mergeable_check_time = last_pr_run(pr_number, repo)
+    head_sha, run, rerun, mergeable_check_time = last_pr_run(pr_number, repo)
     if run is None:
         print(
             f"ERROR: No CI run found on the head {head_sha} of PR #{pr_number}. "
@@ -126,6 +137,18 @@ def check(pr_number, repo):
             f"of that day, without the checks added since. Merge master into the pull "
             f"request to run CI again (a re-run of the old run tests the old merge), then "
             f"add it to the merge queue again."
+        )
+        return False
+
+    if rerun:
+        rerun_days = (
+            datetime.now(timezone.utc) - _parse_time(rerun["createdAt"])
+        ).total_seconds() / 86400
+        print(
+            f"ERROR: The CI run {rerun['url']} on the head {head_sha} of PR #{pr_number} was created "
+            f"{rerun_days:.1f} days ago and ran again in the last {MAX_PR_CI_AGE_DAYS} days. A re-run "
+            f"tests the old merge, and its end may have posted the `{MERGEABLE_CHECK_STATUS}` status. "
+            f"Merge master into the pull request to run CI again, then add it to the merge queue again."
         )
         return False
 
