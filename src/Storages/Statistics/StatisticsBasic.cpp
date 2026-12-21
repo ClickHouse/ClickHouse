@@ -70,6 +70,16 @@ bool countsSignedZero(const DataTypePtr & type)
 
 UInt64 countZeros(const IColumn & column)
 {
+    /// The implicit rows of a sparse column are `+0`, so only its explicit values are scanned.
+    if (const auto * sparse = typeid_cast<const ColumnSparse *>(&column))
+    {
+        const auto values = sparse->getValuesColumn().convertToFullColumnIfLowCardinality();
+        UInt64 zeros = sparse->getNumberOfDefaultRows();
+        for (size_t i = 1; i < values->size(); ++i)
+            zeros += values->getFloat64(i) == 0;
+        return zeros;
+    }
+
     UInt64 zeros = 0;
     for (size_t i = 0; i < column.size(); ++i)
         zeros += column.getFloat64(i) == 0;
@@ -229,7 +239,7 @@ void StatisticsBasic::build(const ColumnPtr & column)
     UInt64 defaults_in_block = column->getNumberOfDefaultRows();
     if (!is_nullable && countsSignedZero(data_type))
     {
-        const auto full_column = column->convertToFullColumnIfConst()->convertToFullColumnIfSparse()->convertToFullColumnIfLowCardinality();
+        const auto full_column = column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality();
         defaults_in_block = countZeros(*full_column);
     }
     default_count += defaults_in_block;
