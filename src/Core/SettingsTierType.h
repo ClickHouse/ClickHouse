@@ -2,8 +2,9 @@
 
 #include <Core/Types.h>
 
+#include <boost/smart_ptr/intrusive_ptr.hpp>
+
 #include <cstdint>
-#include <memory>
 
 namespace DB
 {
@@ -23,6 +24,6 @@ enum SettingsTierType : int8_t
     BETA = 0b01100
 };
 
-std::shared_ptr<DataTypeEnum8> getSettingsTierEnum();
+boost::intrusive_ptr<DataTypeEnum8> getSettingsTierEnum();
 
 }
