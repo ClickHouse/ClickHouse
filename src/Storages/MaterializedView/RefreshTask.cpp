@@ -352,7 +352,6 @@ RefreshTask::CoordinationState::CreatedZnodes RefreshTask::createCoordinationZno
     bool root_existed = zookeeper.exists(coordination.path);
     if (fresh_definition && !attach && root_existed)
     {
-        /// A new view never joins the coordination of another view: every replica znode of the root must be ours.
         Strings replicas;
         zookeeper.tryGetChildren(coordination.path + "/replicas", replicas);
         for (const auto & replica : replicas)
@@ -648,8 +647,6 @@ void RefreshTask::shutdown()
         created_znodes = std::exchange(coordination.created_by_unstarted_view, CoordinationState::CreatedZnodes::None);
     }
 
-    /// The CREATE or RESTORE failed after the znodes were created: remove them, so that a retry neither is refused
-    /// nor gets the refresh state of this attempt.
     if (context)
         removeZnodesOfUnstartedView(context, created_znodes);
 
@@ -782,7 +779,6 @@ void RefreshTask::checkAlterIsPossible(const DB::ASTRefreshStrategy & new_strate
         s.applyChanges(new_strategy.settings->changes);
     if (s[RefreshSetting::all_replicas] != refresh_settings[RefreshSetting::all_replicas])
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Altering setting 'all_replicas' is not supported.");
-    /// Omitted ones are kept, see `keepStoredKeeperPath`.
     for (const auto & [name, setting] : {std::pair{"keeper_path", RefreshSetting::keeper_path}, std::pair{"replica_name", RefreshSetting::replica_name}})
     {
         if (new_strategy.settings && new_strategy.settings->changes.tryGet(name) && s[setting].value != refresh_settings[setting].value)

@@ -164,9 +164,8 @@ public:
         bool start_paused,
         bool is_restore_from_backup);
 
-    /// For a new definition of a coordinated view: stores `default_replica_path` and `default_replica_name` (or the
-    /// `keeper_path` and `replica_name` of the definition) with `{database}` and `{table}` expanded into the
-    /// definition's refresh settings, if they contain these macros.
+    /// For a new definition of a coordinated view: stores the coordination path and replica name templates that
+    /// contain `{database}` or `{table}`, with these macros expanded, as its `keeper_path` and `replica_name`.
     static void storeKeeperPathInDefinition(ASTRefreshStrategy & strategy, const StorageID & view_id, const ContextPtr & context);
     /// For `MODIFY REFRESH`: adds the `keeper_path` and `replica_name` of the old definition that the new one omits.
     static void keepStoredKeeperPath(const ASTRefreshStrategy & old_strategy, ASTPtr & new_refresh);
@@ -314,8 +313,7 @@ private:
         /// The data of our znode in "replicas": the view's UUID. Empty in a znode created by an older version.
         String replica_owner;
 
-        /// Znodes created by a CREATE or RESTORE whose view was not started yet. If the view is shut down
-        /// before startup() (the CREATE failed), shutdown() removes them.
+        /// Znodes created by a CREATE or RESTORE whose view did not start yet; shutdown() before startup() removes them.
         enum class CreatedZnodes : uint8_t
         {
             None,
@@ -540,16 +538,13 @@ private:
     void markCoordinationUnavailable();
 
     /// Creates the coordination znodes of this replica unless its replica znode exists, and returns what it created.
-    /// With `fresh_definition && !attach`, a replica znode of the root that another view created (another owner, or
-    /// none) is refused. `attempted` is set to what the final multi request creates, before it is sent.
+    /// Refuses as `create` does. Sets `attempted` to what the final multi request creates, before sending it.
     CoordinationState::CreatedZnodes createCoordinationZnodesIfNeeded(
         zkutil::ZooKeeper & zookeeper, const String & root_znode_data, bool is_restore_from_backup, bool attach, bool fresh_definition,
         CoordinationState::CreatedZnodes & attempted) const;
 
-    /// Best effort, never throws: removes the znodes `created` of a view whose CREATE or RESTORE failed. The replica
-    /// znode is removed only if it is ours.
+    /// Never throws: removes the znodes `created` by a failed CREATE or RESTORE, the replica znode only if it is ours.
     void removeZnodesOfUnstartedView(const ContextPtr & context, CoordinationState::CreatedZnodes created);
-    /// Removes the coordination znode if it has no replica znodes left.
     void removeCoordinationRootIfUnused(zkutil::ZooKeeper & zookeeper);
 
     /// Children of the coordination znode, one per replica with a pending `SYSTEM REFRESH VIEW`, see `run`.
