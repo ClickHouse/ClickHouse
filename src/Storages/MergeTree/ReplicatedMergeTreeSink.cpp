@@ -1,4 +1,7 @@
+#include <Common/timespanFromSeconds.h>
+#include <base/pathToString.h>
 #include <Storages/StorageReplicatedMergeTree.h>
+#include <Storages/MergeTree/ReplicatedMergeTreeQuorumAddedParts.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeQuorumEntry.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeSink.h>
 #include <Storages/MergeTree/InsertBlockInfo.h>
@@ -50,6 +53,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool async_insert_use_deduplication_cache;
     extern const SettingsFloat insert_keeper_fault_injection_probability;
     extern const SettingsUInt64 insert_keeper_fault_injection_seed;
     extern const SettingsUInt64 insert_keeper_max_retries;
@@ -74,7 +78,11 @@ namespace FailPoints
     extern const char replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault[];
     extern const char replicated_merge_tree_insert_retry_pause[];
     extern const char replicated_merge_tree_restore_attach_retry[];
+    extern const char rmt_commit_part_pause_before_multi[];
     extern const char rmt_delay_commit_part[];
+    extern const char rmt_delay_dedup_conflict_resolution[];
+    extern const char rmt_dedup_cache_keeps_vanished_hash[];
+    extern const char rmt_dedup_conflict_node_missing[];
     extern const char rmt_dedup_conflict_part_name_missing[];
     extern const char merge_tree_sink_on_start_random_sleep[];
 }
@@ -92,6 +100,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int TABLE_IS_READ_ONLY;
     extern const int QUERY_WAS_CANCELLED;
+    extern const int UNFINISHED;
 }
 
 namespace
@@ -151,6 +160,9 @@ ReplicatedMergeTreeSink::ReplicatedMergeTreeSink(
             ErrorCodes::LOGICAL_ERROR,
             "Should be checked earlier: async inserts with quorum only make sense with enabled insert_quorum_parallel setting");
 
+    defer_fsync = DeferredPartsSync::isEnabled(storage, metadata_snapshot);
+    sync_existing_parts = DeferredPartsSync::shouldSyncExistingParts(storage);
+
     LOG_TEST(log, "Create ReplicatedMergeTreeSink {} async_insert={}, deduplicate={}, quorum_size={}, max_parts_per_block={}, quorum_parallel={}, is_attach={}",
         storage.getStorageID().getNameForLogs(),
         is_async_insert,
@@ -200,6 +212,11 @@ void ReplicatedMergeTreeSink::setHasDependentMaterializedViews(bool has_dependen
         = has_dependent_views && context->getSettingsRef()[Setting::wait_for_part_commit_in_dependent_materialized_views];
 }
 
+void ReplicatedMergeTreeSink::setCheckPreconditionsOnStart(bool value)
+{
+    check_preconditions_on_start = value;
+}
+
 size_t ReplicatedMergeTreeSink::checkQuorumPrecondition(const ZooKeeperWithFaultInjectionPtr & zookeeper)
 {
     if (!isQuorumEnabled())
@@ -230,15 +247,15 @@ size_t ReplicatedMergeTreeSink::checkQuorumPrecondition(const ZooKeeperWithFault
             if (storage.is_readonly && storage.shutdown_prepared_called)
                 throw Exception(ErrorCodes::TABLE_IS_READ_ONLY, "Table is in readonly mode due to shutdown: replica_path={}", storage.replica_path);
 
-            quorum_info.status_path = fs::path(storage.zookeeper_path) / "quorum" / "status";
+            quorum_info.status_path = zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "status");
 
-            Strings replicas = zookeeper->getChildren(fs::path(storage.zookeeper_path) / "replicas");
+            Strings replicas = zookeeper->getChildren(zkutil::joinZooKeeperPath(storage.zookeeper_path, "replicas"));
 
             Strings exists_paths;
             exists_paths.reserve(replicas.size());
             for (const auto & replica : replicas)
                 if (replica != storage.replica_name)
-                    exists_paths.emplace_back(fs::path(storage.zookeeper_path) / "replicas" / replica / "is_active");
+                    exists_paths.emplace_back(zkutil::joinZooKeeperPath(storage.zookeeper_path, "replicas", replica, "is_active"));
 
             auto exists_result = zookeeper->exists(exists_paths);
             auto get_results = zookeeper->get(Strings{storage.replica_path + "/is_active", storage.replica_path + "/host"});
@@ -311,6 +328,18 @@ void ReplicatedMergeTreeSink::consume(Chunk & chunk)
     const auto & settings = context->getSettingsRef();
 
     ZooKeeperWithFaultInjectionPtr zookeeper = createKeeper("ReplicatedMergeTreeSink::consume");
+
+    /** If write is with quorum, then we check that the required number of replicas is now alive,
+    *  and also that for all previous parts for which quorum is required, this quorum is reached.
+    * And also check that during the insertion, the replica was not reinitialized or disabled (by the value of `is_active` node).
+    * TODO Too complex logic, you can do better.
+    */
+    /// Only the sinks that receive rows check it, so the idle sinks of a parallel INSERT do not access Keeper.
+    if (!quorum_precondition_checked && chunk.getNumRows() != 0)
+    {
+        total_replicas_count = checkQuorumPrecondition(zookeeper);
+        quorum_precondition_checked = true;
+    }
 
     auto deduplication_info = chunk.getChunkInfos().getSafe<DeduplicationInfo>();
 
@@ -447,7 +476,7 @@ void ReplicatedMergeTreeSink::consume(Chunk & chunk)
 
 MergeTreeTemporaryPartPtr ReplicatedMergeTreeSink::writeNewTempPart(BlockWithPartition & block)
 {
-    return storage.writer.writeTempPart(block, metadata_snapshot, context);
+    return storage.writer.writeTempPart(block, metadata_snapshot, context, /*may_have_leftover=*/ true, defer_fsync);
 }
 
 void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr & zookeeper)
@@ -468,6 +497,7 @@ void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr
             auto profile_events_scope = std::make_unique<ProfileEventsScope>(&partition.part_counters);
 
             std::set<std::string> parts_to_wait_for_quorum;
+            bool has_unresolved_quorum_conflict = false;
 
             size_t retry_times = 0;
             UInt64 deduplication_cache_min_version = 0;
@@ -492,15 +522,31 @@ void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr
                         for (const auto & hash : conflicts)
                             if (hash.hasConflictPartName())
                                 parts_to_wait_for_quorum.insert(hash.getConflictPartName());
+                            else
+                                has_unresolved_quorum_conflict = true;
                     }
                 }
 
                 if (conflicts.empty())
                 {
                     // Successfully committed
+                    if (defer_fsync)
+                        parts_to_sync.add(partition.temp_part->part);
+
                     block_ids_for_log = deduplication_blocks_ids;
                     partition.temp_part->prewarmCaches();
                     break;
+                }
+
+                /// The existing local part may be committed by another insert that has not synced it yet,
+                /// or its sync may have failed. This insert relies on it, so it must not be acknowledged
+                /// before the part is durable, even if this insert syncs its own parts inline.
+                if (sync_existing_parts)
+                {
+                    for (const auto & hash : conflicts)
+                        if (hash.hasConflictPartName())
+                            if (auto existing_part = storage.getActiveContainingPart(hash.getConflictPartName()))
+                                parts_to_sync.add(existing_part);
                 }
 
                 ++retry_times;
@@ -547,8 +593,8 @@ void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr
                     {
                         chassert(conflicts.size() == 1);
                         auto block_id = conflicts.front().getBlockId();
-                        /// The conflicting part name may be unresolved (see ZNONODE skip in
-                        /// resolve_duplicate_stage), same guard as the quorum collection above.
+                        /// Every surviving conflict carries a part name; only the test failpoint in
+                        /// resolve_duplicate_stage leaves it unresolved.
                         if (conflicts.front().hasConflictPartName())
                         {
                             auto actual_part_name = conflicts.front().getConflictPartName();
@@ -584,6 +630,12 @@ void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr
             // Do it before logging part to have correct elapsed time and profile events in PartLog
             if (isQuorumEnabled())
             {
+                if (has_unresolved_quorum_conflict)
+                    throw Exception(
+                        ErrorCodes::UNKNOWN_STATUS_OF_INSERT,
+                        "Unknown quorum status. A block was deduplicated against a part whose deduplication hash was removed in "
+                        "the meantime, so its quorum cannot be verified. Retry the insert");
+
                 for (const auto & part : parts_to_wait_for_quorum)
                     resolveQuorum(zookeeper, part);
             }
@@ -603,6 +655,8 @@ void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr
     }
 
     delayed_parts.clear();
+
+    parts_to_sync.syncOld();
 }
 
 bool ReplicatedMergeTreeSink::writeExistingPart(MergeTreeData::MutableDataPartPtr & part, bool deduplicate_part)
@@ -635,8 +689,6 @@ bool ReplicatedMergeTreeSink::writeExistingPart(MergeTreeData::MutableDataPartPt
         }
     };
 
-    bool keep_non_zero_level = storage.merging_params.mode != MergeTreeData::MergingParams::Ordinary;
-    part->info.level = (keep_non_zero_level && part->info.level > 0) ? 1 : 0;
     part->info.mutation = 0;
     part->version->setAndStoreCreationTID(Tx::NonTransactionalTID, nullptr);
     std::vector<DeduplicationHash> deduplication_hashes;
@@ -665,7 +717,7 @@ bool ReplicatedMergeTreeSink::writeExistingPart(MergeTreeData::MutableDataPartPt
             {
                 /// Part came from ATTACH PART - rename back to detached/ (remove attaching_ prefix)
                 fs::path new_relative_path = fs::path("detached") / part->getNewName(part->info);
-                part->renameTo(new_relative_path, false);
+                part->renameTo(pathToGenericString(new_relative_path), false);
             }
             else if (part_dir.starts_with("tmp_restore_" + part->name))
             {
@@ -713,12 +765,14 @@ struct CommitRetryContext
     /// LOCK_AND_COMMIT -> ERROR
 
     /// RESOLVE_CONFLICTS -> FILTER_CONFLICTS_AND_RETRY
+    /// RESOLVE_CONFLICTS -> LOCK_AND_COMMIT
     /// RESOLVE_CONFLICTS -> ERROR
 
     Stages stage = LOCK_AND_COMMIT;
 
     String actual_part_name;
     std::vector<DeduplicationHash> conflict_deduplication_hashes;
+    bool skip_cache_prefilter = false;
 };
 
 
@@ -755,23 +809,54 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
     {
         chassert(!retry_context.conflict_deduplication_hashes.empty());
 
+        fiu_do_on(FailPoints::rmt_delay_dedup_conflict_resolution, { sleepForSeconds(5); });
+
         /// This block was already written to some replica. Get the part name for it.
-        /// Note: race condition with DROP PARTITION operation is possible. User will get "No node" exception and it is Ok.
-        auto response = zookeeper->tryGet(getDeduplicationPaths(storage.zookeeper_path, retry_context.conflict_deduplication_hashes));
+        auto deduplication_paths = getDeduplicationPaths(storage.zookeeper_path, retry_context.conflict_deduplication_hashes);
+        auto response = zookeeper->tryGet(deduplication_paths);
+
+        /// Keeper is the authority for deduplication: a conflict whose node is already gone
+        /// (concurrent DROP PARTITION/TRUNCATE, or dedup window expiry) must not suppress rows.
+        std::vector<DeduplicationHash> surviving_hashes;
+        surviving_hashes.reserve(retry_context.conflict_deduplication_hashes.size());
+
         for (size_t i = 0; i < retry_context.conflict_deduplication_hashes.size(); ++i)
         {
             auto & deduplication_hash = retry_context.conflict_deduplication_hashes[i];
             const auto & resp = response[i];
 
             bool simulate_missing_node = false;
-            fiu_do_on(FailPoints::rmt_dedup_conflict_part_name_missing, { simulate_missing_node = true; });
+            fiu_do_on(FailPoints::rmt_dedup_conflict_node_missing, { simulate_missing_node = true; });
 
-            /// If we cannot get the node, then probably it was removed in the meantime. Just skip it then.
             if (resp.error == Coordination::Error::ZNONODE || simulate_missing_node)
                 continue;
 
-            const String & part_name = resp.data;
-            deduplication_hash.setConflictPartName(part_name);
+            /// tryGet does not check per-item errors on the MULTI_READ transport.
+            if (resp.error != Coordination::Error::ZOK)
+                throw zkutil::KeeperException::fromPath(resp.error, deduplication_paths[i]);
+
+            bool simulate_missing_part_name = false;
+            fiu_do_on(FailPoints::rmt_dedup_conflict_part_name_missing, { simulate_missing_part_name = true; });
+
+            if (!simulate_missing_part_name)
+                deduplication_hash.setConflictPartName(resp.data);
+
+            surviving_hashes.push_back(deduplication_hash);
+        }
+
+        retry_context.conflict_deduplication_hashes = std::move(surviving_hashes);
+
+        if (retry_context.conflict_deduplication_hashes.empty())
+        {
+            /// truncate() spares later inserts the vanished hash, but an in-flight cache update can still
+            /// republish it, so this retry skips the cache and asks Keeper.
+            bool simulate_republished_hash = false;
+            fiu_do_on(FailPoints::rmt_dedup_cache_keeps_vanished_hash, { simulate_republished_hash = true; });
+
+            if (!simulate_republished_hash)
+                storage.deduplication_hashes_cache.truncate();
+            retry_context.skip_cache_prefilter = true;
+            return CommitRetryContext::LOCK_AND_COMMIT;
         }
 
         return CommitRetryContext::FILTER_CONFLICTS_AND_RETRY;
@@ -779,34 +864,49 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
 
     auto get_quorum_ops = [&] (Coordination::Requests & ops)
     {
-        /** If we need a quorum - create a node in which the quorum is monitored.
-         * (If such a node already exists, then someone has managed to make another quorum record at the same time,
-         *  but for it the quorum has not yet been reached.
-         *  You can not do the next quorum record at this time.)
-         */
         if (isQuorumEnabled())
         {
-            ReplicatedMergeTreeQuorumEntry quorum_entry;
-            quorum_entry.part_name = part->name;
-            quorum_entry.required_number_of_replicas = getQuorumSize(total_replicas_count);
-            quorum_entry.replicas.insert(storage.replica_name);
-
-            /** At this point, this node will contain information that the current replica received a part.
-                * When other replicas will receive this part (in the usual way, processing the replication log),
-                *  they will add themselves to the contents of this node.
-                * When it contains information about `quorum` number of replicas, this node is deleted,
-                *  which indicates that the quorum has been reached.
-                */
-
-            quorum_info.status_path = fs::path(storage.zookeeper_path) / "quorum" / "status";
+            quorum_info.status_path = zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "status");
             if (quorum_parallel)
-                quorum_info.status_path = fs::path(storage.zookeeper_path) / "quorum" / "parallel" / retry_context.actual_part_name;
+                quorum_info.status_path = zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "parallel", retry_context.actual_part_name);
 
-            ops.emplace_back(
-                    zkutil::makeCreateRequest(
-                            quorum_info.status_path,
-                            quorum_entry.toString(),
-                            zkutil::CreateMode::Persistent));
+            if (!required_quorum_size && total_replicas_count == 1)
+            {
+                /// The writer already satisfies the quorum. Publish the sequential watermark
+                /// in the part commit so an interrupted insert cannot leave a pending quorum.
+                if (!quorum_parallel)
+                {
+                    zkutil::addCheckNotExistsRequest(ops, *zookeeper, quorum_info.status_path);
+
+                    const auto last_part_path = zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "last_part");
+                    Coordination::Stat stat;
+                    const auto value = zookeeper->get(last_part_path, &stat);
+                    ReplicatedMergeTreeQuorumAddedParts parts(storage.format_version);
+                    if (!value.empty())
+                        parts.fromString(value);
+
+                    /// Concurrent writers can commit out of block number order.
+                    const auto & partition_id = part->info.getPartitionId();
+                    auto it = parts.added_parts.find(partition_id);
+                    if (it == parts.added_parts.end()
+                        || MergeTreePartInfo::fromPartName(it->second, storage.format_version).max_block < part->info.max_block)
+                    {
+                        parts.added_parts[partition_id] = part->name;
+                        ops.emplace_back(zkutil::makeSetRequest(last_part_path, parts.toString(), stat.version));
+                    }
+                    else
+                        ops.emplace_back(zkutil::makeCheckRequest(last_part_path, stat.version));
+                }
+            }
+            else
+            {
+                /// Other replicas add their acknowledgements and remove the node once quorum is reached.
+                ReplicatedMergeTreeQuorumEntry quorum_entry;
+                quorum_entry.part_name = part->name;
+                quorum_entry.required_number_of_replicas = getQuorumSize(total_replicas_count);
+                quorum_entry.replicas.insert(storage.replica_name);
+                ops.emplace_back(zkutil::makeCreateRequest(quorum_info.status_path, quorum_entry.toString(), zkutil::CreateMode::Persistent));
+            }
 
             /// Make sure that during the insertion time, the replica was not reinitialized or disabled (when the server is finished).
             ops.emplace_back(
@@ -848,9 +948,10 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         log_entry.quorum = getQuorumSize(total_replicas_count);
         log_entry.new_part_format = part->getFormat();
 
-        if (!is_async_insert && !deduplication_hashes.empty() && deduplicate)
+        /// An async part has one id per squashed insert; only a failed quorum reads them.
+        if (!deduplication_hashes.empty() && deduplicate && (!is_async_insert || log_entry.quorum))
         {
-            chassert(deduplication_hashes.size() == 1);
+            chassert(is_async_insert || deduplication_hashes.size() == 1);
             log_entry.deduplication_block_ids = deduplication_block_ids;
         }
 
@@ -863,13 +964,13 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
 
     auto sleep_before_commit_for_tests = [&] ()
     {
-        auto sleep_before_commit_local_part_in_replicated_table_ms = (*storage.getSettings())[MergeTreeSetting::sleep_before_commit_local_part_in_replicated_table_ms];
-        if (sleep_before_commit_local_part_in_replicated_table_ms.totalMilliseconds())
-        {
-            LOG_INFO(log, "committing part {}, triggered sleep_before_commit_local_part_in_replicated_table_ms {}",
-                     part->name, sleep_before_commit_local_part_in_replicated_table_ms.totalMilliseconds());
-            sleepForMilliseconds(sleep_before_commit_local_part_in_replicated_table_ms.totalMilliseconds());
-        }
+        const UInt64 sleep_ms = (*storage.getSettings())[MergeTreeSetting::sleep_before_commit_local_part_in_replicated_table_ms].totalMilliseconds();
+        if (!sleep_ms)
+            return;
+        LOG_INFO(log, "committing part {}, triggered sleep_before_commit_local_part_in_replicated_table_ms {}", part->name, sleep_ms);
+        /// Ends at server shutdown, which waits for asynchronous inserts before it shuts down the tables.
+        for (UInt64 slept_ms = 0; slept_ms < sleep_ms && !context->isShutdownCalled(); slept_ms += 100)
+            sleepForMilliseconds(std::min<UInt64>(100, sleep_ms - slept_ms));
     };
 
     auto commit_new_part_stage = [&]() -> CommitRetryContext::Stages
@@ -902,7 +1003,7 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         }
 
         UInt64 checked_cache_version = 0;
-        if (is_async_insert)
+        if (is_async_insert && settings[Setting::async_insert_use_deduplication_cache] && !retry_context.skip_cache_prefilter)
         {
             /// prefilter by cache
             auto cache_conflicts = storage.deduplication_hashes_cache.detectConflicts(deduplication_hashes, deduplication_cache_min_version);
@@ -1007,6 +1108,8 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
 
         fiu_do_on(FailPoints::rmt_delay_commit_part, { sleepForSeconds(5); });
 
+        FailPointInjection::pauseFailPoint(FailPoints::rmt_commit_part_pause_before_multi);
+
         Coordination::Responses responses;
         Coordination::Error multi_code = zookeeper->tryMultiNoThrow(ops, responses, /* check_session_valid */ true); /// 1 RTT
         if (multi_code == Coordination::Error::ZOK)
@@ -1052,6 +1155,9 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
                         /// The Keeper commit may have succeeded, so `writeExistingPart` must not
                         /// move the locally committed part back to its original directory.
                         part->new_part_was_committed_to_zookeeper_after_rename_on_disk = true;
+                        /// The part stays in the table, so it is synced when the sink is destroyed.
+                        if (defer_fsync)
+                            parts_to_sync.add(part);
                     }
                     else
                     {
@@ -1085,10 +1191,10 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
                     fiu_do_on(FailPoints::replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault, { zookeeper->forceFailureBeforeOperation(); });
                     FailPointInjection::pauseFailPoint(FailPoints::replicated_merge_tree_insert_retry_pause);
                     zookeeper->setKeeper(storage.getZooKeeper());
-                    node_exists = zookeeper->exists(fs::path(storage.replica_path) / "parts" / part->name);
+                    node_exists = zookeeper->exists(zkutil::joinZooKeeperPath(storage.replica_path, "parts", part->name));
                     quorum_fail_exists
                         = isQuorumEnabled()
-                        && zookeeper->exists(fs::path(storage.zookeeper_path) / "quorum" / "failed_parts" / part->name);
+                        && zookeeper->exists(zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "failed_parts", part->name));
                 });
             }
             catch (...)
@@ -1130,6 +1236,17 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
             zkutil::KeeperMultiException::check(multi_code, ops, responses);
         }
 
+        if (!Coordination::isUserError(multi_code))
+        {
+            transaction.rollback();
+            throw Exception(
+                    ErrorCodes::UNEXPECTED_ZOOKEEPER_ERROR,
+                    "Unexpected ZooKeeper error while adding block {} with ID '{}': {}",
+                    block_number,
+                    fmt::join(deduplication_block_ids, ", "),
+                    multi_code);
+        }
+
         auto failed_op_idx = zkutil::getFailedOpIndex(multi_code, responses);
         std::filesystem::path failed_op_path = ops[failed_op_idx]->getPath();
 
@@ -1160,15 +1277,20 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
             return CommitRetryContext::RESOLVE_CONFLICTS;
         }
 
-        transaction.rollback();
+        if (multi_code == Coordination::Error::ZBADVERSION
+            && failed_op_path == zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "last_part"))
+        {
+            /// Retry the uncommitted part with a fresh block number and watermark.
+            transaction.rollbackPartsToTemporaryState();
+            part->is_temp = true;
+            part->setName(initial_part_name);
+            part->renameTo(temporary_part_relative_path, false);
+            retries_ctl.setUserError(
+                Exception(ErrorCodes::UNEXPECTED_ZOOKEEPER_ERROR, "Quorum watermark changed while committing block {}", block_number));
+            return CommitRetryContext::LOCK_AND_COMMIT;
+        }
 
-        if (!Coordination::isUserError(multi_code))
-            throw Exception(
-                    ErrorCodes::UNEXPECTED_ZOOKEEPER_ERROR,
-                    "Unexpected ZooKeeper error while adding block {} with ID '{}': {}",
-                    block_number,
-                    fmt::join(deduplication_block_ids, ", "),
-                    multi_code);
+        transaction.rollback();
 
         if (multi_code == Coordination::Error::ZNONODE && failed_op_idx == block_unlock_op_idx)
             throw Exception(ErrorCodes::QUERY_WAS_CANCELLED,
@@ -1229,6 +1351,8 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
         return retry_context.stage;
     };
 
+    size_t vanished_conflict_resolutions = 0;
+
     retries_ctl.retryLoop([&]()
     {
         zookeeper->setKeeper(storage.getZooKeeper());
@@ -1250,6 +1374,22 @@ ReplicatedMergeTreeSink::CommitPartResult ReplicatedMergeTreeSink::commitPart(
             {
                 /// operation is done
                 return;
+            }
+
+            /// A concurrent insert can re-create the node a resolution has just found gone, so
+            /// RESOLVE_CONFLICTS -> LOCK_AND_COMMIT is the only edge here that can repeat.
+            if (prev_stage == CommitRetryContext::RESOLVE_CONFLICTS)
+            {
+                ++vanished_conflict_resolutions;
+                if (vanished_conflict_resolutions > 1)
+                {
+                    /// retries_ctl counts the attempt against insert_keeper_max_retries and backs off.
+                    retries_ctl.setUserError(Exception(
+                        ErrorCodes::UNFINISHED,
+                        "Deduplication nodes for block IDs '{}' keep being created and removed by concurrent queries",
+                        fmt::join(deduplication_block_ids, ", ")));
+                    return;
+                }
             }
         }
     });
@@ -1283,14 +1423,14 @@ void ReplicatedMergeTreeSink::onStart()
     /// here would include the parts committed by the sibling sinks of this very insert.
     storage.delayInsertOrThrowIfNeeded(&storage.partial_shutdown_event, context, /*allow_throw=*/ false);
 
-    auto component_guard = Coordination::setCurrentComponent("ReplicatedMergeTreeSink::onStart");
-    ZooKeeperWithFaultInjectionPtr zookeeper = createKeeper("ReplicatedMergeTreeSink::onStart");
-    /** If write is with quorum, then we check that the required number of replicas is now alive,
-    *  and also that for all previous parts for which quorum is required, this quorum is reached.
-    * And also check that during the insertion, the replica was not reinitialized or disabled (by the value of `is_active` node).
-    * TODO Too complex logic, you can do better.
-    */
-    total_replicas_count = checkQuorumPrecondition(zookeeper);
+    /// When another table of the same INSERT can be written first (a materialized view or TimeSeries target), check before any data flows.
+    if (check_preconditions_on_start && isQuorumEnabled())
+    {
+        auto component_guard = Coordination::setCurrentComponent("ReplicatedMergeTreeSink::onStart");
+        ZooKeeperWithFaultInjectionPtr zookeeper = createKeeper("ReplicatedMergeTreeSink::onStart");
+        total_replicas_count = checkQuorumPrecondition(zookeeper);
+        quorum_precondition_checked = true;
+    }
 }
 
 void ReplicatedMergeTreeSink::onFinish()
@@ -1301,6 +1441,7 @@ void ReplicatedMergeTreeSink::onFinish()
     ZooKeeperWithFaultInjectionPtr zookeeper = createKeeper("ReplicatedMergeTreeSink::onFinish");
     auto component_guard = Coordination::setCurrentComponent("ReplicatedMergeTreeSink::onFinish");
     finishDelayed(zookeeper);
+    parts_to_sync.syncAll();
 }
 
 void ReplicatedMergeTreeSink::waitForQuorum(
@@ -1352,7 +1493,7 @@ void ReplicatedMergeTreeSink::waitForQuorum(
             if (elapsed_ms >= quorum_timeout_ms)
                 break;
 
-            if (event->tryWait(std::min<UInt64>(quorum_wait_step_ms, quorum_timeout_ms - elapsed_ms)))
+            if (event->tryWait(toPocoMilliseconds(std::min<UInt64>(quorum_wait_step_ms, quorum_timeout_ms - elapsed_ms))))
             {
                 quorum_updated = true;
                 break;
@@ -1377,13 +1518,23 @@ void ReplicatedMergeTreeSink::waitForQuorum(
         LOG_TRACE(log, "Quorum {} for part {} updated, will check quorum node still exists", quorum_path, part_name);
     }
 
-    /// And what if it is possible that the current replica at this time has ceased to be active
-    /// and the quorum is marked as failed and deleted?
+    /// The quorum node is removed both when the quorum is reached and when it is marked as failed, and a deduplicated
+    /// insert waits for a part of another replica, so its own `is_active` does not tell the two apart.
     /// Note: checking is_active is not enough since it's ephemeral, and the version can be the same after recreation,
     /// so need to check host node as well
-    auto get_results = zookeeper->tryGet(Strings{storage.replica_path + "/is_active", storage.replica_path + "/host"});
+    auto get_results = zookeeper->tryGet(Strings{
+        storage.replica_path + "/is_active",
+        storage.replica_path + "/host",
+        zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "failed_parts", part_name)});
     const auto & is_active = get_results[0];
     const auto & host = get_results[1];
+    const auto & failed_part = get_results[2];
+    if (failed_part.error == Coordination::Error::ZOK)
+        throw Exception(
+            ErrorCodes::UNKNOWN_STATUS_OF_INSERT,
+            "Unknown quorum status. The quorum for part {} was marked as failed while waiting for it, "
+            "so the data may be stored on no replica. Retry the insert",
+            part_name);
     if ((is_active.error == Coordination::Error::ZNONODE || is_active.stat.version != is_active_node_version)
         || (host.error == Coordination::Error::ZNONODE || host.stat.version != host_node_version))
         throw Exception(
@@ -1428,9 +1579,9 @@ void ReplicatedMergeTreeSink::resolveQuorum(const ZooKeeperWithFaultInjectionPtr
     ProfileEvents::increment(ProfileEvents::QuorumParts);
     ProfileEventTimeIncrement<Microseconds> duplication_elapsed(ProfileEvents::QuorumWaitMicroseconds);
 
-    quorum_info.status_path = fs::path(storage.zookeeper_path) / "quorum" / "status";
+    quorum_info.status_path = zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "status");
     if (quorum_parallel)
-        quorum_info.status_path = fs::path(storage.zookeeper_path) / "quorum" / "parallel" / actual_part_name;
+        quorum_info.status_path = zkutil::joinZooKeeperPath(storage.zookeeper_path, "quorum", "parallel", actual_part_name);
 
     const auto & settings = context->getSettingsRef();
     ZooKeeperRetriesControl quorum_retries_ctl(

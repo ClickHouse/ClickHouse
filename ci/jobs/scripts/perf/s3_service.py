@@ -33,6 +33,8 @@ PUBLIC_PREFIXES = ("lakes/uk_price_paid_iceberg/", "lakes/uk_price_paid_delta/",
 CATALOG_PORT = 8181  # `weed server` default
 CATALOG_BUCKET = "perf-catalog"
 CATALOG_TABLES = 200
+# Both servers' memory trackers count this job's whole cgroup, so the upload data SeaweedFS buffers counts against their limit.
+SEAWEEDFS_S3_UPLOAD_LIMIT_MB = 1024
 
 
 def endpoint_url(namespace):
@@ -107,7 +109,7 @@ def seed_public_data(local_dir):
     return Shell.check(" && ".join(copies) + f" && rm -rf {local_dir}", verbose=True)
 
 
-def seed_catalog(clickhouse):
+def seed_catalog(clickhouse_local):
     """For `requires_s3_catalog="1"`: table bucket `perf-catalog`, namespace `many`, tables t1..t200 with one row (id = n); idempotent."""
     catalog = f"http://localhost:{CATALOG_PORT}/v1"
     queries = [
@@ -132,7 +134,7 @@ def seed_catalog(clickhouse):
         f"timeout 60 sh -c 'until curl -sf -o /dev/null {catalog}/config; do sleep 1; done'"
         f" && (echo 's3tables.bucket -list -account {S3_ACCESS_KEY}' | {shell} | grep -q '{CATALOG_BUCKET}'"
         f" || echo 's3tables.bucket -create -name {CATALOG_BUCKET} -account {S3_ACCESS_KEY}' | {shell})"
-        f" && {clickhouse} local --queries-file {temp_dir}/perf_catalog_seed.sql",
+        f" && {clickhouse_local} --queries-file {temp_dir}/perf_catalog_seed.sql",
         verbose=True,
     )
 
@@ -199,6 +201,7 @@ def ensure(log_path):
         temp_dir,
         pid_file=f"{temp_dir}/seaweedfs.pid",
         disable_cache=True,
+        upload_limit_mb=SEAWEEDFS_S3_UPLOAD_LIMIT_MB,
         access_key=S3_ACCESS_KEY,
         secret_key=S3_SECRET_KEY,
     ):
