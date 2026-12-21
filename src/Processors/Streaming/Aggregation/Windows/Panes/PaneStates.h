@@ -7,6 +7,7 @@
 #include <Core/Streaming/PaneGrid.h>
 
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <memory>
 #include <optional>
@@ -25,9 +26,12 @@ class PaneStates
 public:
     PaneStates(const StreamingAggregationParams & params_, const PaneGrid & grid_);
 
-    [[nodiscard]] bool isPaneClosed(Int64 pane, Int64 watermark) const;
     StatesTable & getOrCreatePane(Int64 pane);
     std::optional<ClosedPane> tryCloseOldestPane(Int64 watermark);
+    VectorWithMemoryTracking<ClosedPane> closeAllPanes();
+
+    [[nodiscard]] bool isPaneClosed(Int64 pane, Int64 watermark) const;
+    [[nodiscard]] size_t getNumKeys() const;
 
 private:
     const StreamingAggregationParams params;

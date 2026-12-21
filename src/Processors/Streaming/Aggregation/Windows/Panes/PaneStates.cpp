@@ -1,4 +1,4 @@
-#include <Processors/Streaming/Aggregation/Panes/PaneStates.h>
+#include <Processors/Streaming/Aggregation/Windows/Panes/PaneStates.h>
 
 namespace DB
 {
@@ -7,11 +7,6 @@ PaneStates::PaneStates(const StreamingAggregationParams & params_, const PaneGri
     : params(params_)
     , grid(grid_)
 {
-}
-
-bool PaneStates::isPaneClosed(Int64 pane, Int64 watermark) const
-{
-    return addTimeUnits(pane, grid.pane) <= watermark;
 }
 
 StatesTable & PaneStates::getOrCreatePane(Int64 pane)
@@ -34,6 +29,32 @@ std::optional<ClosedPane> PaneStates::tryCloseOldestPane(Int64 watermark)
     }
 
     return std::nullopt;
+}
+
+VectorWithMemoryTracking<ClosedPane> PaneStates::closeAllPanes()
+{
+    VectorWithMemoryTracking<ClosedPane> closed_panes;
+    closed_panes.reserve(panes.size());
+
+    for (auto & [pane, table] : panes)
+        closed_panes.push_back(ClosedPane{pane, table->convertToChunks()});
+
+    panes.clear();
+    return closed_panes;
+}
+
+bool PaneStates::isPaneClosed(Int64 pane, Int64 watermark) const
+{
+    return addTimeUnits(pane, grid.pane) <= watermark;
+}
+
+size_t PaneStates::getNumKeys() const
+{
+    size_t num_keys = 0;
+    for (const auto & [pane, table] : panes)
+        num_keys += table->size();
+
+    return num_keys;
 }
 
 }

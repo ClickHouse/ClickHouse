@@ -1,4 +1,4 @@
-#include <Processors/Streaming/Aggregation/Panes/PaneStartColumn.h>
+#include <Processors/Streaming/Aggregation/Windows/Panes/PaneStartColumn.h>
 
 #include <Columns/ColumnsNumber.h>
 
