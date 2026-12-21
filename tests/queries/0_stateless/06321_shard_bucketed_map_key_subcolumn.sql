@@ -103,10 +103,10 @@ HAVING v = 'val_400'
 ORDER BY v
 SETTINGS prefer_localhost_replica = 0, log_comment = 'shard_map_groupby_alias';
 
-SELECT id, string_params['k_400'], row_number() OVER (ORDER BY id)
+SELECT id, string_params['k_400'], row_number() OVER (ORDER BY id) AS rn
 FROM t_shard_map_dist
 WHERE string_params['k_400'] = 'val_400'
-ORDER BY id
+ORDER BY id, rn
 LIMIT 4
 SETTINGS prefer_localhost_replica = 0;
 
