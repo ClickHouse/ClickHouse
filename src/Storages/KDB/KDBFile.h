@@ -109,6 +109,7 @@ public:
     /// Asks for the size of a plain file again. The size is of the time when the file was opened, and what is read
     /// from the file later can be of another time, if an `INSERT` appends to the file: see `countRows`.
     /// A compressed file tells the size of its content itself, at its end, which is read when the file is opened.
+    /// Nothing changes for an object of a storage: see `IReadableFile::refreshSize`.
     void refreshSize();
 
 private:

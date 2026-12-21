@@ -3,12 +3,21 @@
 necessary to have the grant READ ON S3
 necessary to have the grant READ ON S3
 300
+--- Without the grant for the storage: a table is not created, with the columns of the files or with the ones of the query
+necessary to have the grant READ ON S3
+necessary to have the grant READ ON S3
+0
 --- With the grant for another place of the bucket
 necessary to have the grant READ ON S3
 --- With the grant for the segment
 200
 200
 300
+--- With the grant for the segment: the table is created, and what is wrong with the columns of a query is told
+200
+date	Date32
+id	Nullable(Int64)
+(NO_SUCH_COLUMN_IN_TABLE)
 --- A database with two segments in the storage: the grant for one of them is not enough, also for its partitions
 necessary to have the grant READ ON S3
 100

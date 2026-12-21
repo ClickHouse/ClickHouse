@@ -77,6 +77,11 @@ public:
         readFileExact(fd, path, offset, to, size);
     }
 
+    void refreshSize() override
+    {
+        file_size = getSizeOfRegularFile(fd, path);
+    }
+
 private:
     String path;
     int fd = -1;

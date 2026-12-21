@@ -687,7 +687,8 @@ void FileReader::refreshSize()
     if (compressed)
         return;
 
-    file_size = getRegularFileSize(fd, path);
+    file->refreshSize();
+    file_size = file->size();
     content_size = file_size;
     /// The pages have the bytes of the file up to its previous size.
     for (auto & page : pages)

@@ -21,6 +21,10 @@ public:
 
     /// Reads exactly `size` bytes from `offset`. Throws if the file does not have them.
     virtual void read(UInt64 offset, char * to, size_t size) = 0;
+
+    /// Asks for the size of the file again, where it can change while the file is open: a local file,
+    /// which an `INSERT` appends to. An object of a storage is read as the object that was listed.
+    virtual void refreshSize() {}
 };
 
 /** Where the files of tables are. The local file system is one such place. An object storage is another one:

@@ -1463,6 +1463,12 @@ void registerStorageKDB(StorageFactory & factory)
         if (isFreshDefinition(args.mode))
             configuration.policy.check(configuration.path);
 
+        /// The files are looked at with the rights of the query that creates the table, which is its local context:
+        /// the columns of a table without a list of them are taken from the files, and the definition of a new table
+        /// is checked against the files. A segment of the database in an object storage is read only with the grant
+        /// for it, and `args.getContext` is the global context, which has every grant: with it, the one who creates
+        /// a table would learn the columns of a segment that they cannot read. When the server loads a table,
+        /// its columns are known, and the files are not looked at.
         auto storage = std::make_shared<StorageKDB>(
             args.table_id,
             configuration,
@@ -1471,11 +1477,11 @@ void registerStorageKDB(StorageFactory & factory)
             args.comment,
             args.storage_def->partition_by ? args.storage_def->partition_by->ptr() : nullptr,
             args.storage_def->order_by ? args.storage_def->order_by->ptr() : nullptr,
-            args.getContext());
+            args.getLocalContext());
 
         /// Like the check of the path: a table that exists is loaded anyway, and its queries tell what is wrong with it.
         if (isFreshDefinition(args.mode))
-            storage->checkDefinitionOfNewTable(args.getContext());
+            storage->checkDefinitionOfNewTable(args.getLocalContext());
 
         return storage;
     },
@@ -1613,7 +1619,7 @@ Such a table is read as any other table of the database: by `KDB('db', 'trade')`
 
 - The storages with the interface of S3 are supported. The scheme of a URL tells the storage as it does for the [URL](/reference/engines/table-engines/special/url) table engine: `s3://`, `gs://`, `gcs://` and `oss://`. The endpoint of a scheme is told by [url_scheme_mappers](/reference/settings/server-settings/settings/other#url_scheme_mappers) in the configuration of the server, and `s3://bucket` is `https://bucket.s3.amazonaws.com` without it: this is where the endpoint of another storage with the interface of S3 is set, which kdb+ takes from the environment variable `KX_S3_ENDPOINT`. A line with `http://` or `https://` is the URL of such an endpoint with the bucket and the path, as the [s3](/reference/functions/table-functions/s3) table function takes it; the documentation of kdb+ does not describe such a line. A URL with user information, with a query or with a fragment is refused: a segment is told by the scheme, the bucket or the host of the endpoint, and the path. Azure Blob Storage (`ms://` in kdb+) and other storages are not supported yet.
 - The storage is used as the `s3` table function with the URL as its only argument uses it. A line of `par.txt` has no place for credentials: they are set in the configuration of the server, see [Credentials of a segment](#segments-in-object-storage-credentials).
-- Everyone who can write to the directory of the database can write `par.txt`, so a query reads such a segment with its own rights: it needs the grant to read from the source `S3` for the URL of the segment with a slash at its end (see [SOURCES](/reference/statements/grant#sources)). It needs the grant for every segment of the database that is in an object storage, whatever partitions it reads: the partitions of a table are found by listing all segments, and without a segment that the query must not read, its result could lack rows with nothing to tell it. The host has to be allowed by [remote_url_allow_hosts](/reference/settings/server-settings/settings/remote#remote_url_allow_hosts).
+- Everyone who can write to the directory of the database can write `par.txt`, so a query reads such a segment with its own rights: it needs the grant to read from the source `S3` for the URL of the segment with a slash at its end (see [SOURCES](/reference/statements/grant#sources)). It needs the grant for every segment of the database that is in an object storage, whatever partitions it reads: the partitions of a table are found by listing all segments, and without a segment that the query must not read, its result could lack rows with nothing to tell it. A query that creates a `KDB` table needs the grant as well: it looks at the files to take the columns from them or to check the columns that it lists, so without the grant the table is not created, and nothing about the files of the segment is told. The host has to be allowed by [remote_url_allow_hosts](/reference/settings/server-settings/settings/remote#remote_url_allow_hosts).
 - The partitions of such a segment are only read. An `INSERT` into a table of a database that has such a segment fails, and a table that such a database does not have is not created by `CREATE TABLE` either: no `INSERT` could write it. kdb+ does not write its tables to an object storage either: by its documentation, a database is written to local files, which are then copied to the storage.
 - The names of the partitions are listed by a query, a thousand of them by one request. What tells if a partition has the table is asked when the partition is read, and a partition without the table is passed by: so a query asks about the partitions that the conditions on the column of the partitions leave, and not about every partition. Only the latest partition is asked about by every query, because it tells the columns of the table, as in kdb+.
 - For every partition that a query reads, the files of the table are listed by one request, which tells their sizes. Of every file of a column that the query reads, the first 128 KiB are read by one request: they are all that is needed of a small file, and they tell the number of the rows. A file of up to 8 MiB is brought whole, by one or two more requests. A larger file is read by pieces: its last 64 KiB tell where the blocks of a compressed file are, the rows that are read one after another are brought by pieces of 1 MiB to 4 MiB, and a place that is searched for, such as the rows of a key of a sorted table, by a piece of 256 KiB. The requests for the files of the columns of a partition are made at the same time, and the sources of a query do this for different partitions at the same time, so more threads read a table faster than they would read local files.
