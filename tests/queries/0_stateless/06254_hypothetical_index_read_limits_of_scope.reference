@@ -1,3 +1,8 @@
 status:       applicable
 empirical_status: unsupported
 1
+status:       applicable
+empirical_status: unsupported
+1
+empirical_status: unsupported
+empirical_reason: The scan hit `max_rows_to_read` or `max_bytes_to_read` before finishing, so the partial result is discarded

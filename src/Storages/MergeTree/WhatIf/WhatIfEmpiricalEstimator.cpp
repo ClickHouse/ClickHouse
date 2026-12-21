@@ -7,6 +7,7 @@
 #include <Processors/IProcessor.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/SizeLimits.h>
+#include <QueryPipeline/StreamLocalLimits.h>
 #include <Storages/MergeTree/AlterConversions.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSequentialSource.h>
@@ -121,6 +122,20 @@ MarkRanges windowsToScan(
     return ranges;
 }
 
+/// the read limits of every scope around the read, which a real read checks against the reads of the whole query
+std::vector<SizeLimits> readLimitsOfScopes(const ReadFromMergeTree & read_step, const Settings & settings)
+{
+    const auto & scopes = read_step.getQueryInfo().storage_limits;
+    if (!scopes)
+        return {SizeLimits(settings[Setting::max_rows_to_read], settings[Setting::max_bytes_to_read], settings[Setting::read_overflow_mode])};
+
+    std::vector<SizeLimits> limits;
+    for (const auto & scope : *scopes)
+        if (scope.local_limits.mode == LimitsMode::LIMITS_TOTAL && scope.local_limits.size_limits.hasLimits())
+            limits.push_back(scope.local_limits.size_limits);
+    return limits;
+}
+
 }
 
 bool tryEstimateEmpirical(
@@ -134,7 +149,7 @@ bool tryEstimateEmpirical(
     UInt64 index_scan_budget_rows,
     WhatIfScanBudget & budget)
 {
-    /// the scan obeys the read limits of the scope that reads the table
+    /// the scan runs with the settings of the scope that reads the table
     const auto context = read_step->getContext();
     const auto & data = read_step->getMergeTreeData();
     const auto & storage_snapshot = read_step->getStorageSnapshot();
@@ -160,11 +175,7 @@ bool tryEstimateEmpirical(
 
     /// The whole-part scan is not the normal read pipeline, so enforce the query's
     /// read limits explicitly (max_execution_time is handled by the process-list element)
-    const auto & limit_settings = context->getSettingsRef();
-    const SizeLimits read_limits(
-        limit_settings[Setting::max_rows_to_read],
-        limit_settings[Setting::max_bytes_to_read],
-        limit_settings[Setting::read_overflow_mode]);
+    const auto read_limits = readLimitsOfScopes(*read_step, context->getSettingsRef());
     UInt64 & total_rows_read = budget.rows_read;
     UInt64 & total_bytes_read = budget.bytes_read;
 
@@ -187,7 +198,11 @@ bool tryEstimateEmpirical(
         windows_to_scan += part_windows[i];
         marks_to_scan += saved_parts[i].ranges.getNumberOfMarks();
     }
-    const UInt64 read_limit = limit_settings[Setting::max_rows_to_read];
+    /// the tightest row limit of the scopes
+    UInt64 read_limit = 0;
+    for (const auto & limits : read_limits)
+        if (limits.max_rows != 0 && (read_limit == 0 || limits.max_rows < read_limit))
+            read_limit = limits.max_rows;
     const size_t step = samplingStep(rows_to_scan, windows_to_scan, index_scan_budget_rows, budget.rowsShare(read_limit));
     /// the baseline marks of `step` windows on average, so the sample reads about one window of every `step`
     const size_t run = step <= 1 ? 0 : (marks_to_scan * step + windows_to_scan - 1) / windows_to_scan;
@@ -216,7 +231,7 @@ bool tryEstimateEmpirical(
             ++budget.scans;
         return false;
     }
-    if (budget.reachedLimit(read_limits.max_rows, read_limits.max_bytes))
+    if (std::ranges::any_of(read_limits, [&](const SizeLimits & limits) { return budget.reachedLimit(limits.max_rows, limits.max_bytes); }))
     {
         result.empirical_unsupported_reason = "The statement already reached `max_rows_to_read` or "
             "`max_bytes_to_read`, so the index is not scanned";
@@ -382,18 +397,21 @@ bool tryEstimateEmpirical(
 
                 total_rows_read += block.rows();
                 total_bytes_read += block.bytes();
-                /// a scan that ends exactly at a limit is complete. Past it throw mode raises here, and break mode returns false,
-                /// as at it with rows left, so we don't pass off a partial scan as done
-                const bool past_limit = (read_limits.max_rows && total_rows_read > read_limits.max_rows)
-                    || (read_limits.max_bytes && total_bytes_read > read_limits.max_bytes);
                 const bool rows_left = total_rows_read - rows_before_scan < rows_planned;
-                if (!read_limits.check(
-                        total_rows_read, total_bytes_read, "rows or bytes to read", ErrorCodes::TOO_MANY_ROWS, ErrorCodes::TOO_MANY_BYTES)
-                    && (past_limit || rows_left))
+                for (const auto & limits : read_limits)
                 {
-                    result.empirical_unsupported_reason = "The scan hit `max_rows_to_read` or "
-                        "`max_bytes_to_read` before finishing, so the partial result is discarded";
-                    return false;
+                    /// a scan that ends exactly at a limit is complete. Past it throw mode raises here, and break mode returns false,
+                    /// as at it with rows left, so we don't pass off a partial scan as done
+                    const bool past_limit = (limits.max_rows && total_rows_read > limits.max_rows)
+                        || (limits.max_bytes && total_bytes_read > limits.max_bytes);
+                    if (!limits.check(
+                            total_rows_read, total_bytes_read, "rows or bytes to read", ErrorCodes::TOO_MANY_ROWS, ErrorCodes::TOO_MANY_BYTES)
+                        && (past_limit || rows_left))
+                    {
+                        result.empirical_unsupported_reason = "The scan hit `max_rows_to_read` or "
+                            "`max_bytes_to_read` before finishing, so the partial result is discarded";
+                        return false;
+                    }
                 }
 
                 /// Evaluate the index expression so the aggregator sees what a real
