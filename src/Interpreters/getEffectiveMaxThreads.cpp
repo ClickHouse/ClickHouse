@@ -22,7 +22,6 @@ namespace Setting
 
 QueryMaxThreadsSnapshot::Values QueryMaxThreadsSnapshot::take(const Context & context)
 {
-    /// Only the queries of the same workload planned for more than one thread compete for its slots.
     /// The parts of a query (e.g. a subquery with its own settings) are scheduled in the workload of its query context.
     ContextPtr query_context;
     if (context.hasQueryContext())
