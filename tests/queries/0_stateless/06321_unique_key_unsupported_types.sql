@@ -2,7 +2,7 @@
 -- no-fasttest: a UNIQUE KEY insert writes the dense-index SST, which needs RocksDB.
 -- no-ordinary-database, no-replicated-database, no-shared-merge-tree: UNIQUE KEY is only supported on plain MergeTree.
 -- CREATE TABLE rejects a UNIQUE KEY column whose type the unique key cannot encode,
--- and accepts every type it can encode.
+-- and accepts the types it can encode.
 
 SET enable_unique_key = 1;
 
