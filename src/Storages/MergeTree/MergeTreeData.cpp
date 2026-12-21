@@ -6596,6 +6596,30 @@ static void checkUniqueKeyMutationCommands(const MutationCommands & commands)
     }
 }
 
+namespace
+{
+
+/// Whether a projection expression built before the ALTER (`old_ast`) and after it (`new_ast`) is the same, apart from
+/// the values that differ in `old_again`, another build of the old one.
+bool isSameApartFromChangingValues(const IAST & old_ast, const IAST & old_again, const IAST & new_ast)
+{
+    const auto old_hash = old_ast.getTreeHash(/*ignore_aliases=*/ true);
+    if (old_hash == old_again.getTreeHash(/*ignore_aliases=*/ true))
+        return old_hash == new_ast.getTreeHash(/*ignore_aliases=*/ true);
+    if (old_ast.as<ASTLiteral>() && old_again.as<ASTLiteral>())
+        return new_ast.as<ASTLiteral>() != nullptr;
+    if (old_ast.getID() != old_again.getID() || old_ast.children.size() != old_again.children.size())
+        return true;
+    if (old_ast.getID() != new_ast.getID() || old_ast.children.size() != new_ast.children.size())
+        return false;
+    for (size_t i = 0; i < old_ast.children.size(); ++i)
+        if (!isSameApartFromChangingValues(*old_ast.children[i], *old_again.children[i], *new_ast.children[i]))
+            return false;
+    return true;
+}
+
+}
+
 void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, ContextPtr local_context) const
 {
     /// Check that needed transformations can be applied to the list of columns without considering type conversions.
@@ -7925,26 +7949,20 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                 continue;
 
             /// A scalar subquery or `now` takes its current value at every build, so both definitions are built again here, the
-            /// old one before and after the new one: when those two builds differ, a change made by the ALTER cannot be told.
+            /// old one before and after the new one: the values that differ between those two builds are not compared.
             const auto build = [&](const ProjectionDescription & projection, const StorageInMemoryMetadata & metadata)
             {
                 return ProjectionDescription::getProjectionFromAST(
                     projection.definition_ast, metadata.columns, &metadata.partition_key, apply_context);
-            };
-            const auto where_hash = [](const ProjectionDescription & projection)
-            {
-                return projection.where_clause_ast ? projection.where_clause_ast->getTreeHash(/*ignore_aliases=*/ true) : IASTHash{};
             };
             const auto rebuilt_old = build(old_projection, old_metadata);
             const auto rebuilt_new = build(new_projection, new_metadata);
             const auto rebuilt_old_again = build(old_projection, old_metadata);
             const auto & rebuilt_old_key = rebuilt_old.metadata->getSortingKey();
             const auto & rebuilt_new_key = rebuilt_new.metadata->getSortingKey();
-            if (rebuilt_old_key.column_names != rebuilt_old_again.metadata->getSortingKey().column_names
-                || where_hash(rebuilt_old) != where_hash(rebuilt_old_again))
-                continue;
 
-            if (rebuilt_old_key.column_names != rebuilt_new_key.column_names)
+            if (!isSameApartFromChangingValues(*rebuilt_old_key.expression_list_ast,
+                    *rebuilt_old_again.metadata->getSortingKey().expression_list_ast, *rebuilt_new_key.expression_list_ast))
                 throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                     "Cannot ALTER table {}: it changes the sorting key of projection {} from ({}) to ({}), "
                     "while the existing parts of the projection are sorted by the old key. Drop the projection first",
@@ -7952,7 +7970,9 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                     rebuilt_old_key.expression_list_ast->formatForErrorMessage(),
                     rebuilt_new_key.expression_list_ast->formatForErrorMessage());
 
-            if (rebuilt_old.where_clause_ast && rebuilt_new.where_clause_ast && where_hash(rebuilt_old) != where_hash(rebuilt_new))
+            if (rebuilt_old.where_clause_ast && rebuilt_new.where_clause_ast && rebuilt_old_again.where_clause_ast
+                && !isSameApartFromChangingValues(*rebuilt_old.where_clause_ast, *rebuilt_old_again.where_clause_ast,
+                    *rebuilt_new.where_clause_ast))
                 throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
                     "Cannot ALTER table {}: it changes the WHERE of projection {} from ({}) to ({}), "
                     "while the existing parts of the projection hold only the rows of the old WHERE. Drop the projection first",

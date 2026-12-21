@@ -152,3 +152,30 @@ DROP TABLE t_projection_scalar_alias;
 DROP TABLE t_projection_scalar_alias_key;
 DROP TABLE t_projection_now_where;
 DROP TABLE t_projection_scalar_source;
+
+-- A value that changes at every build is not compared, the rest of the expression is: with `now64` in the WHERE or the
+-- sorting key, directly or in a scalar subquery, a change of the alias is rejected and an ALTER that changes nothing is not.
+DROP TABLE IF EXISTS t_projection_now_alias_where;
+DROP TABLE IF EXISTS t_projection_now_alias_key;
+DROP TABLE IF EXISTS t_projection_now_scalar_alias_key;
+CREATE TABLE t_projection_now_alias_where (a UInt64, b UInt64, d UInt64, c UInt64 ALIAS b,
+    PROJECTION p (SELECT a, count() WHERE c = 1 AND toDateTime64(a, 3) < now64() GROUP BY a)) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t_projection_now_alias_key (a UInt64, b UInt64, d UInt64, c UInt64 ALIAS b,
+    PROJECTION p (SELECT a, b, d ORDER BY (c, a + toUnixTimestamp64Nano(now64(9))))) ENGINE = MergeTree ORDER BY a;
+CREATE TABLE t_projection_now_scalar_alias_key (a UInt64, b UInt64, d UInt64, c UInt64 ALIAS b + 1,
+    PROJECTION p (SELECT a, b, d ORDER BY (c, a + (SELECT toUnixTimestamp64Nano(now64(9)))))) ENGINE = MergeTree ORDER BY a;
+INSERT INTO t_projection_now_alias_key (a, b, d) SELECT number, number % 100, number FROM numbers(1000);
+INSERT INTO t_projection_now_scalar_alias_key (a, b, d) SELECT number, number % 100, number FROM numbers(1000);
+ALTER TABLE t_projection_now_alias_where MODIFY COLUMN c UInt64 ALIAS d; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_now_alias_key MODIFY COLUMN c UInt64 ALIAS d; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_now_scalar_alias_key MODIFY COLUMN c UInt64 ALIAS d; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_now_scalar_alias_key MODIFY COLUMN c UInt64 ALIAS b + 2; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_projection_now_alias_where ADD COLUMN z UInt64;
+ALTER TABLE t_projection_now_alias_key ADD COLUMN z UInt64;
+ALTER TABLE t_projection_now_scalar_alias_key ADD COLUMN z UInt64;
+SELECT count() FROM t_projection_now_alias_key WHERE c = 5 SETTINGS optimize_use_projections = 1;
+SELECT count() FROM t_projection_now_scalar_alias_key WHERE c = 6 SETTINGS optimize_use_projections = 1;
+
+DROP TABLE t_projection_now_alias_where;
+DROP TABLE t_projection_now_alias_key;
+DROP TABLE t_projection_now_scalar_alias_key;
