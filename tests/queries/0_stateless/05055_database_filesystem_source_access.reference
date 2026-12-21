@@ -17,6 +17,6 @@ ACCESS_DENIED
 --- EXISTS answers the file system again with the read source grant
 1
 0
---- INSERT with the write source grant
+--- INSERT with the write source grant is refused as well
+readonly mode
 1
-2

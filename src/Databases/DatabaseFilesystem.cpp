@@ -7,6 +7,7 @@
 #include <Common/Logger.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
+#include <Common/typeid_cast.h>
 #include <Core/Settings.h>
 #include <Disks/DiskType.h>
 #include <Disks/IVolume.h>
@@ -22,7 +23,6 @@
 #include <Storages/IStorage.h>
 #include <Storages/StorageFile.h>
 #include <Storages/StorageProxy.h>
-#include <TableFunctions/ITableFunction.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/parseGlobs.h>
@@ -50,6 +50,7 @@ namespace ErrorCodes
     extern const int PATH_ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
     extern const int FILE_DOESNT_EXIST;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace
@@ -73,26 +74,33 @@ void checkFileReadGranted(const ContextPtr & context)
     context->getAccess()->checkAccessWithFilter(AccessType::READ, toStringSource(AccessTypeObjects::Source::FILE), /* filter */ "");
 }
 
+/// The engine only reads files, and its tables are shared with every later caller.
+void setReadOnly(const StoragePtr & storage)
+{
+    if (!storage)
+        return;
+    auto * file = typeid_cast<StorageFile *>(storage.get());
+    if (!file)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "A table of a Filesystem database is not a File storage: {}", storage->getName());
+    file->setReadOnly();
+}
+
 /// A table of a `Filesystem` database is resolved into a `StorageFile` created by the `file` table
-/// function, and the resolved storage is cached under the logical table name. The `file` delegate
-/// is constructed identically for reads and writes (`TableFunctionFile::getStorage` ignores
-/// `is_insert_query`), so a single cached delegate serves both - but the source access it checks
-/// once, during its own construction, is the READ grant only, and a cache hit skips that check
-/// altogether. The proxy restores the contract: the read grant is checked on every resolution (see
-/// `DatabaseFilesystem::getTableImpl`) and the WRITE grant is checked here, on every write entry
-/// point (INSERT, asynchronous insert, a materialized view target, `TRUNCATE`), which the
-/// underlying `StorageFile` does not check on its own.
+/// function, and the resolved storage is cached under the logical table name. A cache hit skips the
+/// read source access check that the `file` delegate does once, during its own construction, so the
+/// read grant is checked on every resolution instead (see `DatabaseFilesystem::getTableImpl`). Writes
+/// are refused by the delegate itself, which is switched into the readonly mode (see `setReadOnly`);
+/// `StorageProxy` forwards every write entry point to it.
 ///
-/// The proxy also carries the logical storage ID (`db`.`name`): the table function creates the
-/// nested storage under the internal `_table_function` database, and privilege checks against the
-/// storage ID must see the name the user's grants refer to.
+/// The proxy carries the logical storage ID (`db`.`name`): the table function creates the nested
+/// storage under the internal `_table_function` database, and privilege checks against the storage ID
+/// must see the name the user's grants refer to.
 class StorageFilesystemDatabaseTable final : public StorageProxy
 {
 public:
-    StorageFilesystemDatabaseTable(const StorageID & storage_id_, StoragePtr nested_, TableFunctionPtr table_function_)
+    StorageFilesystemDatabaseTable(const StorageID & storage_id_, StoragePtr nested_)
         : StorageProxy(storage_id_)
         , nested(std::move(nested_))
-        , table_function(std::move(table_function_))
     {
         const auto nested_metadata = nested->getInMemoryMetadataPtr(nullptr, false);
         setInMemoryMetadata(*nested_metadata);
@@ -130,42 +138,8 @@ public:
         nested->read(query_plan, column_names, nested_snapshot, query_info, context, processed_stage, max_block_size, num_streams);
     }
 
-    /// Checked on the initiator, before the query is executed or queued for asynchronous insertion:
-    /// with `async_insert = 1` the sink below is created in a background flush, after the query has
-    /// already reported success to the user (`wait_for_async_insert = 0`) and possibly with
-    /// different privileges than the ones the user had when the query was issued.
-    void checkInsertIsAllowed(ContextPtr context) const override
-    {
-        table_function->checkSourceAccess(context, /* is_insert_query */ true);
-    }
-
-    SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & metadata_snapshot, ContextPtr context, bool async_insert) override
-    {
-        table_function->checkSourceAccess(context, /* is_insert_query */ true);
-        return nested->write(query, metadata_snapshot, context, async_insert);
-    }
-
-    /// The write path of a materialized view fanout (`InsertDependenciesBuilder`) goes through a
-    /// write session instead of `write`, so it has to check the access to the source as well.
-    StorageWriteSessionPtr beginWrite(const ASTPtr & query, const StorageMetadataPtr & metadata_snapshot, ContextPtr context, bool async_insert) override
-    {
-        table_function->checkSourceAccess(context, /* is_insert_query */ true);
-        return nested->beginWrite(query, metadata_snapshot, context, async_insert);
-    }
-
-    void truncate(
-        const ASTPtr & query,
-        const StorageMetadataPtr & metadata_snapshot,
-        ContextPtr context,
-        TableExclusiveLockHolder & lock) override
-    {
-        table_function->checkSourceAccess(context, /* is_insert_query */ true);
-        nested->truncate(query, metadata_snapshot, context, lock);
-    }
-
 private:
     StoragePtr nested;
-    TableFunctionPtr table_function;
 };
 
 /// The archive and the path inside it a name resolves to through the archive path syntax
@@ -534,22 +508,19 @@ StoragePtr DatabaseFilesystem::getTableImpl(const String & name, ContextPtr cont
             ast_function_ptr, table_function, rule_is_the_query_setting ? ContextPtr(query_context) : context_);
         if (!memoised_storage)
             return memoised_storage;
+        setReadOnly(memoised_storage);
 
-        /// Wrapped like the cached table below: the proxy is what re-checks the WRITE source grant on
-        /// every write entry point, so the memoised path must not hand out the bare storage.
-        return std::make_shared<StorageFilesystemDatabaseTable>(
-            StorageID(getDatabaseName(), name), std::move(memoised_storage), table_function);
+        /// Wrapped like the cached table below, so that it carries the logical storage ID.
+        return std::make_shared<StorageFilesystemDatabaseTable>(StorageID(getDatabaseName(), name), std::move(memoised_storage));
     }
 
     /// TableFunctionFile throws exceptions, if table cannot be created.
     auto table_storage = table_function->execute(ast_function_ptr, context_, name);
     if (!table_storage)
         return table_storage;
+    setReadOnly(table_storage);
 
-    /// Cache the proxy, not the raw `StorageFile`: the proxy re-checks the WRITE source grant on
-    /// every write entry point, which neither the cached storage nor `StorageFile` itself does.
-    auto proxy = std::make_shared<StorageFilesystemDatabaseTable>(
-        StorageID(getDatabaseName(), name), std::move(table_storage), std::move(table_function));
+    auto proxy = std::make_shared<StorageFilesystemDatabaseTable>(StorageID(getDatabaseName(), name), std::move(table_storage));
 
     /// A table built under a renaming rule stays out of the cache, where it would rename for an
     /// unrelated later query.

@@ -1162,6 +1162,8 @@ public:
     std::shared_ptr<const ContextAccessWrapper> getAccess() const;
 
     RowPolicyFilterPtr getRowPolicyFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type) const;
+    /// Whether a row policy filter of the specified type restricts the rows of some table for the current user.
+    bool hasRestrictingRowPolicyFilter(RowPolicyFilterType filter_type) const;
 
     std::shared_ptr<const EnabledQuota> getQuota() const;
     std::vector<QuotaUsage> getQuotaUsages() const;
