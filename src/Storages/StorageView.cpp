@@ -413,7 +413,10 @@ ContextMutablePtr getViewContext(
     view_settings[Setting::max_result_rows] = 0;
     view_settings[Setting::max_result_bytes] = 0;
     view_settings[Setting::extremes] = false;
-    view_settings[Setting::additional_result_filter] = "";
+    /// Only the caller's filter: a `DEFINER` or `NONE` body has dropped it and keeps the value of its own settings.
+    if (storage_snapshot->metadata->sql_security_type != SQLSecurityType::DEFINER
+        && storage_snapshot->metadata->sql_security_type != SQLSecurityType::NONE)
+        view_settings[Setting::additional_result_filter] = "";
     if (apply_final)
         view_settings[Setting::final] = true;
     view_context->setSettings(view_settings);
