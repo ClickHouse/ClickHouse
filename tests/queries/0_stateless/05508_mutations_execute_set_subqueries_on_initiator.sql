@@ -220,6 +220,28 @@ ALTER TABLE t_decimal UPDATE v = v WHERE 1 SETTINGS mutations_sync = 2;
 SELECT k, d, t, x, v FROM t_decimal ORDER BY k;
 SELECT countIf(command LIKE '%t_decimal_src%'), countIf(is_done) FROM system.mutations WHERE database = currentDatabase() AND table = 't_decimal';
 
+SELECT '-- Decimal512 results keep their values, and one of more than 153 digits keeps the subquery';
+DROP TABLE IF EXISTS t_decimal512;
+DROP TABLE IF EXISTS t_decimal512_src;
+CREATE TABLE t_decimal512 (k UInt64, x Decimal512(100), y Decimal(153, 0), v UInt64) ENGINE = MergeTree ORDER BY k;
+-- The product keeps the type `Decimal(153, 0)`, but has more digits than its precision.
+INSERT INTO t_decimal512 SELECT 1, toDecimal512(concat('0.', repeat('0', 99), '1'), 100), toDecimal512(concat('1', repeat('0', 90)), 0), 0;
+INSERT INTO t_decimal512 SELECT 2, toDecimal512('-1.5', 100), toDecimal512(concat('5', repeat('0', 152)), 0) * 2, 0;
+INSERT INTO t_decimal512 VALUES (3, 2.5, 3, 0);
+CREATE TABLE t_decimal512_src AS t_decimal512;
+INSERT INTO t_decimal512_src SELECT * FROM t_decimal512 WHERE k < 3;
+
+ALTER TABLE t_decimal512 UPDATE v = v + 100 WHERE y IN (SELECT y FROM t_decimal512_src) SETTINGS mutations_sync = 2;
+SYSTEM STOP MERGES t_decimal512;
+ALTER TABLE t_decimal512 UPDATE v = v + 1 WHERE x IN (SELECT x FROM t_decimal512_src WHERE k = 1);
+ALTER TABLE t_decimal512 UPDATE v = v + 10 WHERE (k, y) IN (SELECT k, y FROM t_decimal512_src WHERE k = 1);
+DROP TABLE t_decimal512_src;
+SYSTEM START MERGES t_decimal512;
+ALTER TABLE t_decimal512 UPDATE v = v WHERE 1 SETTINGS mutations_sync = 2;
+
+SELECT k, v FROM t_decimal512 ORDER BY k;
+SELECT replaceAll(command, currentDatabase(), 'default'), is_done FROM system.mutations WHERE database = currentDatabase() AND table = 't_decimal512' ORDER BY length(mutation_id), mutation_id;
+
 SELECT '-- Subqueries that name an alias defined outside them are kept';
 DROP TABLE IF EXISTS t_outer_alias;
 CREATE TABLE t_outer_alias (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
@@ -266,6 +288,7 @@ DROP TABLE t_alias;
 DROP TABLE t_alias_kept;
 DROP TABLE t_array;
 DROP TABLE t_decimal;
+DROP TABLE t_decimal512;
 DROP TABLE t_outer_alias;
 DROP TABLE t_replicated SYNC;
 DROP TABLE t_replicated_src;

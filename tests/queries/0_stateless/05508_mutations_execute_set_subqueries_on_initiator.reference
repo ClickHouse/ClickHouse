@@ -94,6 +94,14 @@
 2	1950-01-01 00:00:00.000000000	100:00:00.125	1.5	111
 3	\N	00:00:01.000	2.5	0
 0	5
+-- Decimal512 results keep their values, and one of more than 153 digits keeps the subquery
+1	111
+2	100
+3	0
+(UPDATE v = v + 100 WHERE y IN (SELECT y FROM default.t_decimal512_src))	1
+(UPDATE v = v + 1 WHERE x IN (SELECT arrayJoin(_CAST([\'0.0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001\'], \'Array(Decimal(153, 100))\'))))	1
+(UPDATE v = v + 10 WHERE (k, y) IN (SELECT untuple(arrayJoin(_CAST([(1, \'1000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\')], \'Array(Tuple(UInt64, Decimal(153, 0)))\')))))	1
+(UPDATE v = v WHERE 1)	1
 -- Subqueries that name an alias defined outside them are kept
 1	11
 2	110

@@ -242,11 +242,12 @@ private:
         return floats && std::ranges::any_of(floats->getData(), [](T x) { return isNaN(x); });
     }
 
+    template <typename T>
     static bool hasLongDecimal(const IColumn & column)
     {
-        const auto * decimals = typeid_cast<const ColumnDecimal<Decimal256> *>(&column);
-        const auto bound = DecimalUtils::scaleMultiplier<Int256>(DecimalUtils::max_precision<Decimal256>);
-        return decimals && std::ranges::any_of(decimals->getData(), [&](const Decimal256 & x) { return x.value <= -bound || x.value >= bound; });
+        const auto * decimals = typeid_cast<const ColumnDecimal<T> *>(&column);
+        const auto bound = DecimalUtils::scaleMultiplier<typename T::NativeType>(DecimalUtils::max_precision<T>);
+        return decimals && std::ranges::any_of(decimals->getData(), [&](const T & x) { return x.value <= -bound || x.value >= bound; });
     }
 
     static ASTPtr getResult(const ASTPtr & subquery, bool is_exists, Data & data)
@@ -357,7 +358,7 @@ private:
             return nullptr;
 
         /// `ColumnArray::get` refuses nested arrays of more than `max_array_size_as_field` elements too. The text of a NaN
-        /// loses its payload, which `IN` compares, and no decimal type reads back a value of more than 76 digits.
+        /// loses its payload, which `IN` compares, and a decimal beyond the maximum precision of its type fits no literal type below.
         bool round_trips = true;
         auto check_values = [&](const IColumn & column)
         {
@@ -366,7 +367,8 @@ private:
                 for (size_t i = 0; i < nested->size() && round_trips; ++i)
                     round_trips = nested->getSize(i) <= max_array_size_as_field;
             }
-            else if (hasNaN<BFloat16>(column) || hasNaN<Float32>(column) || hasNaN<Float64>(column) || hasLongDecimal(column))
+            else if (hasNaN<BFloat16>(column) || hasNaN<Float32>(column) || hasNaN<Float64>(column)
+                || hasLongDecimal<Decimal256>(column) || hasLongDecimal<Decimal512>(column))
                 round_trips = false;
         };
         for (const auto & column : columns)
@@ -399,12 +401,16 @@ private:
         if (!worthConvertingScalarToLiteral(array, data.max_literal_size))
             return nullptr;
 
-        /// The text of a `Decimal`, `DateTime64` or `Time64` value is not always read back by its own type,
-        /// while `Decimal(76, S)` reads back any value of up to 76 digits.
+        /// The text of a `Decimal`, `DateTime64` or `Time64` value is not always read back by its own type, while
+        /// `Decimal(76, S)` reads back any value of up to 76 digits, and `Decimal(153, S)` any `Decimal512` value of up to 153.
         auto literal_type = rewriteTypeTree(array_type, [](const DataTypePtr & node) -> DataTypePtr
         {
             if (auto scale = tryGetDecimalScale(*node))
-                return make_intrusive<DataTypeDecimal256>(DecimalUtils::max_precision<Decimal256>, *scale);
+            {
+                if (checkDecimal<Decimal512>(*node))
+                    return createDecimalMaxPrecision<Decimal512>(*scale);
+                return createDecimalMaxPrecision<Decimal256>(*scale);
+            }
             return node;
         }, CustomizationPolicy::Keep);
 
