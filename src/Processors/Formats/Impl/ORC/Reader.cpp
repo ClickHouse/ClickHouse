@@ -629,6 +629,8 @@ void RowReader::pickRowGroups()
     VectorWithMemoryTracking<TruthValue> values(leaves.size(), TruthValue::YES_NO_NULL);
     const UInt32 writer_version = reader.getPostScript().writer_version;
     const Proto::ColumnStatistics empty_statistics;
+    const bool timestamps_comparable = options.row_group_filter && writer_version >= WRITER_VERSION_ORC_135
+        && !areTimestampsShifted(stripe_streams->getWriterTimezone());
 
     UInt64 next_skipped_group = groups;
     for (UInt64 group = groups; group > 0;)
@@ -663,7 +665,7 @@ void RowReader::pickRowGroups()
                 if (it == row_indexes.end() || group >= it->second.entry.size() || !it->second.entry[group].statistics)
                     return nullptr;
                 return &*it->second.entry[group].statistics;
-            });
+            }, timestamps_comparable);
         if (!needed)
         {
             next_skipped_rows[group] = 0;

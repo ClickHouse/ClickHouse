@@ -297,7 +297,7 @@ namespace
         };
 
         write_file(info.data_file_name);
-        for (const auto & data_file_copy : info.data_file_copies)
+        for (const auto & data_file_copy : info.dataFileCopies())
             write_file(data_file_copy);
     }
 }
@@ -824,9 +824,9 @@ void BackupImpl::writeBackupMetadata()
         *out << "<name>" << xml << xml_string("name", info.file_name) << "</name>";
         *out << "<size>" << info.size << "</size>";
 
-        if (!info.object_key.empty())
+        if (info.hasObjectKey())
         {
-            *out << "<object_key>" << xml << xml_string("object_key", info.object_key) << "</object_key>";
+            *out << "<object_key>" << xml << xml_string("object_key", info.objectKey()) << "</object_key>";
             if (original_endpoint.empty())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "In lightweight snapshot backup, the endpoint should not be empty. Do not run this command with `ON CLUSTER`");
         }
@@ -1063,7 +1063,7 @@ void BackupImpl::readBackupMetadata()
         BackupFileInfo info;
         info.file_name = req("name");
         validateFileNameFromBackup(info.file_name, "name", backup_name_for_logging);
-        info.object_key = opt("object_key", "");
+        info.setObjectKey(opt("object_key", ""));
         info.size = to_uint64(req("size"), "size");
         if (info.size)
         {
@@ -1130,7 +1130,7 @@ void BackupImpl::readBackupMetadata()
         if (open_mode != OpenMode::UNLOCK)
             BackupUtils::checkMemoryLimitPeriodically(num_files);
 
-        if (!info.object_key.empty())
+        if (info.hasObjectKey())
         {
             if (original_endpoint.empty() || original_namespace.empty())
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "In lightweight snapshot backup, the endpoint or namespace should be not empty. We cannot restore this file.");
@@ -1144,9 +1144,9 @@ void BackupImpl::readBackupMetadata()
                     lightweight_snapshot_reader = lightweight_snapshot_reader_creator(original_endpoint, original_namespace);
 
                 add_file_name(info.file_name, size_and_checksum);
-                file_object_keys.emplace(info.file_name, info.object_key);
-                /// The key is copied from `info.object_key` before `info` is moved into the value.
-                lightweight_snapshot_file_infos.try_emplace(info.object_key, std::move(info));
+                file_object_keys.emplace(info.file_name, info.objectKey());
+                /// The key is copied from `info.objectKey()` before `info` is moved into the value.
+                lightweight_snapshot_file_infos.try_emplace(info.objectKey(), std::move(info));
             }
         }
         else
@@ -1692,10 +1692,10 @@ std::unique_ptr<ReadBufferFromFileBase> BackupImpl::readFileByObjectKey(const Ba
     if (open_mode == OpenMode::WRITE)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The backup file should not be opened for writing. Something is wrong internally");
 
-    if (info.object_key.empty())
+    if (!info.hasObjectKey())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Object key of {} is empty string", info.data_file_name);
 
-    return lightweight_snapshot_reader->readFile(info.object_key);
+    return lightweight_snapshot_reader->readFile(info.objectKey());
 }
 
 void BackupImpl::loadPackIndexes()
@@ -2114,7 +2114,16 @@ size_t BackupImpl::copyFileToDisk(const SizeAndChecksum & size_and_checksum,
         /// entries, so forward the copy (and the `sync` request) there. Going through the generic
         /// branch below instead would read the base via the public readFile(), which always requests
         /// unencrypted data and would fail on an encrypted entry (CANNOT_RESTORE_TO_NONENCRYPTED_DISK).
-        getBaseBackup()->copyFileToDisk(std::pair{info.base_size, info.base_checksum}, destination_disk, destination_path, write_mode, sync);
+        auto base = getBaseBackup();
+        if (!base)
+        {
+            throw Exception(
+                ErrorCodes::NO_BASE_BACKUP,
+                "Backup {}: Entry {} is marked to be read from a base backup, but there is no base backup specified",
+                backup_name_for_logging, formatSizeAndChecksum(size_and_checksum));
+        }
+
+        base->copyFileToDisk(std::pair{info.base_size, info.base_checksum}, destination_disk, destination_path, write_mode, sync);
         file_copied = true;
     }
 
@@ -2159,11 +2168,11 @@ void BackupImpl::checkDataFileNamesDoNotCollideIgnoringCase()
     coordination->forEachFileInfoForAllHosts([&](const BackupFileInfo & info)
     {
         /// Files with an object key are not written to the destination.
-        if (!info.object_key.empty())
+        if (info.hasObjectKey())
             return;
         if (!info.data_file_name.empty())
             names.emplace_back(info.data_file_name);
-        for (const auto & data_file_copy : info.data_file_copies)
+        for (const auto & data_file_copy : info.dataFileCopies())
             names.emplace_back(data_file_copy);
     });
 
@@ -2264,7 +2273,7 @@ void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
             writer->copyDataToFile(info.data_file_name, create_read_buffer, info.base_size, info.size - info.base_size);
         }
 
-        for (const auto & data_file_copy : info.data_file_copies)
+        for (const auto & data_file_copy : info.dataFileCopies())
             writer->copyFile(data_file_copy, info.data_file_name, info.size - info.base_size);
     }
 
@@ -2273,7 +2282,7 @@ void BackupImpl::writeFile(const BackupFileInfo & info, BackupEntryPtr entry)
     if (params.fsync_backup_files && !isArchive())
     {
         writer->syncFileToDisk(info.data_file_name);
-        for (const auto & data_file_copy : info.data_file_copies)
+        for (const auto & data_file_copy : info.dataFileCopies())
             writer->syncFileToDisk(data_file_copy);
     }
 
@@ -2529,7 +2538,7 @@ bool BackupImpl::tryRemoveAllFiles() noexcept
                     files_to_remove.push_back(file_info.data_file_name);
                 /// Copies are materialized next to the data file, so a failure after copying
                 /// (e.g. in a durability fsync) must not leave them behind.
-                for (const auto & data_file_copy : file_info.data_file_copies)
+                for (const auto & data_file_copy : file_info.dataFileCopies())
                     files_to_remove.push_back(data_file_copy);
             });
             for (size_t pack_id : pack_ids)
