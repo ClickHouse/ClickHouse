@@ -14,6 +14,7 @@
 #include <Parsers/ParserStringAndSubstitution.h>
 #include <Parsers/parseDatabaseAndTableName.h>
 #include <Common/typeid_cast.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -47,6 +48,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     ParserKeyword s_modify_setting(Keyword::MODIFY_SETTING);
     ParserKeyword s_add_enum_values(Keyword::ADD_ENUM_VALUES);
     ParserKeyword s_reset_setting(Keyword::RESET_SETTING);
+    ParserKeyword s_on_local_group(Keyword::ON_LOCAL_GROUP);
     ParserKeyword s_modify_query(Keyword::MODIFY_QUERY);
     ParserKeyword s_modify_sql_security(Keyword::MODIFY_SQL_SECURITY);
     ParserKeyword s_modify_definer(Keyword::MODIFY_DEFINER);
@@ -89,6 +91,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     ParserKeyword s_move_part(Keyword::MOVE_PART);
     ParserKeyword s_drop_detached_partition(Keyword::DROP_DETACHED_PARTITION);
     ParserKeyword s_drop_detached_part(Keyword::DROP_DETACHED_PART);
+    ParserKeyword s_like(Keyword::LIKE);
     ParserKeyword s_fetch_partition(Keyword::FETCH_PARTITION);
     ParserKeyword s_fetch_part(Keyword::FETCH_PART);
     ParserKeyword s_replace_partition(Keyword::REPLACE_PARTITION);
@@ -295,6 +298,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
             }
             else if (s_drop_detached_part.ignore(pos, expected))
             {
+                command->part_like = s_like.ignore(pos, expected);
                 if (!parser_string_and_substituion.parse(pos, command_partition, expected))
                     return false;
 
@@ -1039,12 +1043,16 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
                 if (!parser_settings.parse(pos, command_settings_changes, expected))
                     return false;
                 command->type = ASTAlterCommand::MODIFY_SETTING;
+                if (s_on_local_group.ignore(pos, expected))
+                    command->on_local_group = true;
             }
             else if (s_reset_setting.ignore(pos, expected))
             {
                 if (!parser_reset_setting.parse(pos, command_settings_resets, expected))
                     return false;
                 command->type = ASTAlterCommand::RESET_SETTING;
+                if (s_on_local_group.ignore(pos, expected))
+                    command->on_local_group = true;
             }
             else if (s_modify_query.ignore(pos, expected))
             {
@@ -1285,9 +1293,9 @@ bool ParserAlterQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-std::map<String, Documentation> ParserAlterQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserAlterQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["ALTER"] =
     {
@@ -1930,6 +1938,29 @@ ALTER TABLE table_name [ON CLUSTER cluster] DROP DETACHED PARTITION|PART ALL|par
 ```
 
 Removes the specified part or all parts of the specified partition from `detached`.
+
+To remove detached parts whose full directory names match a case-sensitive SQL `LIKE` pattern, use:
+
+```sql
+ALTER TABLE table_name [ON CLUSTER cluster] DROP DETACHED PART LIKE 'pattern'
+    SETTINGS allow_drop_detached = 1;
+```
+
+For example, remove parts with the `ignored_` prefix:
+
+```sql
+ALTER TABLE mt DROP DETACHED PART LIKE 'ignored\\_%'
+    SETTINGS allow_drop_detached = 1;
+```
+
+`%` matches any sequence of characters and `_` matches one character. Use backslash to escape
+literal `%`, `_`, or backslash characters; backslashes must also be escaped in SQL string literals.
+The pattern matches the name including any detachment reason prefix and retry suffix. No matches
+is a no-op. Entries starting with `attaching_` or `deleting_` are skipped because another operation
+may be using them. Other matching detached entries, including malformed part names, can be removed.
+This operation is local to the executing server unless `ON CLUSTER` is specified, and requires
+`allow_drop_detached = 1`, like the exact-name form.
+
 Read more about setting the partition expression in a section [How to set the partition expression](#how-to-set-partition-expression).
 
 ## FORGET PARTITION {#forget-partition}
@@ -2037,6 +2068,10 @@ For the query to run successfully, the following conditions must be met:
 - Both tables must have the same storage policy.
 - If the source part has non-adaptive index granularity, both tables must have the same `index_granularity`: such a part stores no per-mark row counts, so the destination table's value is used to interpret its marks.
 - The destination table must include all indices and projections from the source table. If the `enforce_index_structure_match_on_partition_manipulation` setting is enabled in destination table, the indices and projections must be identical. Otherwise, the destination table can have a superset of the source table's indices and projections.
+
+<Note>
+On `SharedMergeTree`, `REPLACE PARTITION`, `ATTACH PARTITION ... FROM` and `MOVE PARTITION ... TO TABLE` don't wait for other replicas, whatever the [`alter_sync`](/reference/settings/session-settings/alter#alter_sync) value. A read on another replica right after the statement can miss the new parts. See [`ALTER` and mutation visibility](/products/cloud/features/infrastructure/shared-merge-tree#alter-and-mutation-visibility).
+</Note>
 
 ## MOVE PARTITION TO TABLE {#move-partition-to-table}
 
@@ -2321,6 +2356,7 @@ The examples of `ALTER ... PARTITION` queries are demonstrated in the tests [`00
 ALTER TABLE table_name [ON CLUSTER cluster] DETACH PARTITION|PART partition_expr
 ALTER TABLE table_name [ON CLUSTER cluster] DROP PARTITION|PART partition_expr
 ALTER TABLE table_name [ON CLUSTER cluster] DROP DETACHED PARTITION|PART ALL|partition_expr
+ALTER TABLE table_name [ON CLUSTER cluster] DROP DETACHED PART LIKE 'pattern'
 ALTER TABLE table_name [ON CLUSTER cluster] FORGET PARTITION partition_expr
 ALTER TABLE table_name [ON CLUSTER cluster] ATTACH PARTITION|PART partition_expr
 ALTER TABLE table2 [ON CLUSTER cluster] ATTACH PARTITION partition_expr FROM table1
@@ -2614,6 +2650,8 @@ ALTER TABLE [db.]table_name [ON CLUSTER cluster] REMOVE TTL
     documentation["ALTER TABLE ... MODIFY SETTING"] =
     {
         .description = R"DOCS_MD(
+import { CloudOnlyBadge } from "/snippets/components/CloudOnlyBadge/CloudOnlyBadge.jsx";
+
 There is a set of queries to change table settings. You can modify settings or reset them to default values. A single query can change several settings at once.
 If a setting with the specified name does not exist, then the query raises an exception.
 
@@ -2664,6 +2702,35 @@ CREATE TABLE example_table (id UInt32, data String) ENGINE=MergeTree() ORDER BY 
 ALTER TABLE example_table RESET SETTING max_part_loading_threads;
 ```
 
+## ON LOCAL GROUP {#on-local-group}
+
+<CloudOnlyBadge/>
+
+Changes table settings only for the service you run the query on, when several services share data in a [warehouse](/products/cloud/features/infrastructure/warehouses). Other services keep using the table's own settings.
+
+**Syntax**
+
+```sql
+MODIFY SETTING setting_name=value [, ...] ON LOCAL GROUP
+RESET SETTING setting_name [, ...] ON LOCAL GROUP
+```
+
+The service's value takes priority over the table's own value, even after a regular `MODIFY SETTING`. `RESET SETTING ... ON LOCAL GROUP` brings back the table's own value. The values apply to all replicas of the service, including new ones, and stay after restarts. They are removed when the last replica of the service is removed. `SHOW CREATE TABLE` does not show them, use the `local_group_settings` column of `system.tables` instead.
+
+This works for `SharedMergeTree` tables and refreshable materialized views. For materialized views, only refresh settings can be changed. Settings that affect how data is stored, such as `storage_policy`, `disk` and `enable_block_number_column`, cannot be changed this way. A regular `ALTER` fails if its result would not work with the settings of some service.
+
+The values belong to the table. A refresh of a materialized view keeps the values of its target table, but `CREATE OR REPLACE TABLE` creates a new table without them.
+
+It requires the `ALTER SETTINGS` privilege for a table and the `ALTER VIEW MODIFY REFRESH` privilege for a materialized view. Reading `local_group_settings` requires `SHOW COLUMNS`.
+
+**Example**
+
+```sql
+ALTER TABLE example_table MODIFY SETTING parts_to_throw_insert = 1000 ON LOCAL GROUP;
+
+ALTER TABLE example_table RESET SETTING parts_to_throw_insert ON LOCAL GROUP;
+```
+
 **See Also**
 
 - [MergeTree settings](/reference/settings/merge-tree-settings)
@@ -2671,6 +2738,8 @@ ALTER TABLE example_table RESET SETTING max_part_loading_threads;
         .syntax = R"(
 ALTER TABLE [db].name [ON CLUSTER cluster] MODIFY SETTING setting_name = value [, ...]
 ALTER TABLE [db].name [ON CLUSTER cluster] RESET SETTING setting_name [, ...]
+ALTER TABLE [db].name MODIFY SETTING setting_name = value [, ...] ON LOCAL GROUP
+ALTER TABLE [db].name RESET SETTING setting_name [, ...] ON LOCAL GROUP
 )",
         .parent = "ALTER",
         .related = {"ALTER", "CREATE TABLE", "SET"},
@@ -3717,11 +3786,16 @@ ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR DEPENDS ON other_rmv;
 
 -- Drop the dependency by omitting `DEPENDS ON`.
 ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR;
+
+-- Do not refresh the view on any replica.
+ALTER TABLE rmv MODIFY REFRESH EVERY 6 HOUR SETTINGS allow_refresh = 0;
 ```
+
+A later `MODIFY REFRESH` without `SETTINGS allow_refresh = 0` resets the setting to its default, so every replica refreshes the view again.
 
 Limitations:
 
-- `ALTER TABLE ... MODIFY SETTING` is not supported on materialized views; refresh settings can only be changed via `MODIFY REFRESH`.
+- `ALTER TABLE ... MODIFY SETTING` is not supported on materialized views, except [`MODIFY SETTING ... ON LOCAL GROUP`](/reference/statements/alter/setting#on-local-group) in ClickHouse Cloud. Otherwise refresh settings can only be changed via `MODIFY REFRESH`.
 - Adding or removing `APPEND` is not supported.
 - The `all_replicas` refresh setting cannot be changed after the view is created.
 

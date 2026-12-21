@@ -10,6 +10,8 @@ SELECT count() FROM (SELECT DISTINCT toString(number % 1000) AS k FROM numbers(1
 SELECT count() FROM (SELECT DISTINCT toFixedString(toString(number % 100), 8) AS k FROM numbers(10000)) SETTINGS log_comment = '04494_external_distinct_key_types/fixed_string';
 SELECT count() FROM (SELECT DISTINCT if(number % 10 = 0, NULL, toString(number % 100)) AS k FROM numbers(10000)) SETTINGS log_comment = '04494_external_distinct_key_types/nullable_string';
 SELECT count() FROM (SELECT DISTINCT if(number % 10 = 0, NULL, number % 100) AS k FROM numbers(10000)) SETTINGS log_comment = '04494_external_distinct_key_types/nullable_number';
+SELECT count() FROM (SELECT DISTINCT materialize(NULL) AS n, number % 100 AS k FROM numbers(10000)) SETTINGS log_comment = '04494_external_distinct_key_types/nullable_nothing';
+SELECT count() FROM (SELECT DISTINCT tuple(materialize(NULL)) AS t, number % 100 AS k FROM numbers(10000)) SETTINGS log_comment = '04494_external_distinct_key_types/tuple_nothing';
 SELECT count() FROM (SELECT DISTINCT toInt128(number % 50) AS k FROM numbers(1000)) SETTINGS log_comment = '04494_external_distinct_key_types/int128';
 SELECT count() FROM (SELECT DISTINCT toLowCardinality(toString(number % 100)) AS k FROM numbers(10000)) SETTINGS log_comment = '04494_external_distinct_key_types/low_cardinality';
 SELECT count() FROM (SELECT DISTINCT number % 10 AS a, number % 7 AS b FROM numbers(10000)) SETTINGS log_comment = '04494_external_distinct_key_types/multiple_keys';
