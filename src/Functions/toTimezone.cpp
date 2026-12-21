@@ -56,11 +56,15 @@ public:
             /// constant afterwards (e.g. when the arguments come from a single-row subquery),
             /// and such a folded constant would silently show values in the wrong time zone.
             /// Reject the mismatched result type at execution for the same reason.
-            /// An empty time zone name selects the default (session) time zone, so it has to
-            /// match as well.
             std::string expected_tz_name = extractTimeZoneNameFromColumn(tz_column.get(), arguments[1].name);
+            /// The result type stores the canonical name of a time zone, while the argument may
+            /// be an alias of it, such as `PST` or `UTC+3`. Resolve the alias to the same
+            /// canonical name before comparing. An empty time zone name selects the default
+            /// (session) time zone, so it has to match as well.
             if (expected_tz_name.empty())
                 expected_tz_name = DateLUT::instance().getTimeZone();
+            else
+                expected_tz_name = DateLUT::instance(expected_tz_name).getTimeZone();
 
             const auto * timezone_mixin = dynamic_cast<const TimezoneMixin *>(result_type.get());
             if (timezone_mixin && timezone_mixin->getTimeZone().getTimeZone() != expected_tz_name)
