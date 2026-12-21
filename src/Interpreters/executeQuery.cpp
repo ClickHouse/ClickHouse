@@ -4327,8 +4327,7 @@ static VectorWithMemoryTracking<UUID> assignUUIDsToFuzzedCreates(const ASTPtr & 
 /// Drops the database or table the fuzzer created with this UUID, if it still exists, under its current name.
 static void dropFuzzedCopy(const UUID & uuid, const ContextPtr & context)
 {
-    /// The waiting drop ends on the seed query's KILL or at server shutdown, which can stop it before the copy itself
-    /// (after the inner table of a view, before the tables of a database), so a copy still there is dropped without waiting.
+    /// A killed waiting drop can stop part way (e.g. after a view's inner table), so a copy still there is dropped without waiting.
     for (const bool wait : {true, false})
     {
         try
