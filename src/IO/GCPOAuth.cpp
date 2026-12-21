@@ -3,7 +3,6 @@
 #include "config.h"
 
 #include <chrono>
-#include <sstream>
 #include <fmt/format.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/Net/HTTPRequest.h>
@@ -211,14 +210,11 @@ GCPServiceAccountAssertion makeGCPServiceAccountAssertion(
     claims.set("iat", now);
     claims.set("exp", now + 3600);
 
-    std::ostringstream claims_stream;  // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    claims.stringify(claims_stream);
-
     static constexpr auto header = R"({"alg":"RS256","typ":"JWT"})";
     String to_sign = fmt::format(
         "{}.{}",
         base64Encode(header, /*url_encoding*/ true, /*no_padding*/ true),
-        base64Encode(claims_stream.str(), /*url_encoding*/ true, /*no_padding*/ true));
+        base64Encode(claims.stringify(), /*url_encoding*/ true, /*no_padding*/ true));
 
     auto key_pair = KeyPair::fromPEMString(private_key);
     String signature = rsaSHA256Sign(static_cast<EVP_PKEY *>(key_pair), to_sign);
