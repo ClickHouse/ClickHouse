@@ -90,6 +90,7 @@ namespace ProfileEvents
     extern const Event FilesystemCacheEvictionReusedIterator;
     extern const Event FilesystemCacheSkippedBusyPriorityLock;
     extern const Event ExternalProcessingFilesFallbackFromCache;
+    extern const Event FilesystemCacheLoadMetadataMicroseconds;
     extern const Event FilesystemCacheFreeSpaceKeepingThreadRun;
     extern const Event FilesystemCacheFreeSpaceKeepingThreadNothingToEvict;
     extern const Event FilesystemCacheFreeSpaceKeepingThreadNoCandidates;
@@ -119,6 +120,7 @@ namespace DB::ErrorCodes
 {
     extern const int FILECACHE_ACCESS_DENIED;
     extern const int CANNOT_READ_ALL_DATA;
+    extern const int CANNOT_SCHEDULE_TASK;
 }
 namespace DB::FileCacheSetting
 {
@@ -2902,6 +2904,61 @@ TEST_F(FileCacheTest, FileCacheGetOrSet)
     {
         auto holder = cache.getOrSet(key, 0, 25, /* file_size */20, {}, 0, user, /* boundary_alignment */30);
         assertEqual(holder, { Range(0, 19) }, { State::EMPTY });
+    }
+}
+
+TEST_F(FileCacheTest, GetOrSetSplitIntoCells)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    DB::FileCacheSettings settings;
+    settings[FileCacheSetting::path] = cache_base_path;
+    settings[FileCacheSetting::max_size] = 1_GiB;
+    settings[FileCacheSetting::max_elements] = 100;
+    settings[FileCacheSetting::max_file_segment_size] = 32_MiB;
+    settings[FileCacheSetting::boundary_alignment] = 1_MiB;
+    settings[FileCacheSetting::load_metadata_asynchronously] = false;
+
+    const auto & origin = FileCache::getCommonOrigin();
+    const size_t file_size = 10_MiB;
+
+    auto cache = DB::FileCache("split_into_cells", settings);
+    cache.initialize();
+
+    {
+        /// A hole that starts off the grid ends at the next cell line (cell = 4 MiB over the 1 MiB alignment).
+        const auto key = DB::FileCacheKey::fromPath("key1");
+        auto first = cache.getOrSet(key, 0, 100, file_size, {}, 0, origin, /* boundary_alignment */0);
+        assertEqual(first, { Range(0, 99) }, { State::EMPTY });
+
+        auto holder = cache.getOrSet(key, 0, file_size, file_size, {}, 0, origin, std::nullopt, /* split_into_cells */true);
+        assertEqual(
+            holder,
+            { Range(0, 99), Range(100, 4_MiB - 1), Range(4_MiB, 8_MiB - 1), Range(8_MiB, file_size - 1) },
+            { State::EMPTY, State::EMPTY, State::EMPTY, State::EMPTY });
+    }
+    {
+        const auto key = DB::FileCacheKey::fromPath("key2");
+        auto holder = cache.getOrSet(key, 0, file_size, file_size, {}, 0, origin, std::nullopt, /* split_into_cells */true);
+        assertEqual(
+            holder,
+            { Range(0, 4_MiB - 1), Range(4_MiB, 8_MiB - 1), Range(8_MiB, file_size - 1) },
+            { State::EMPTY, State::EMPTY, State::EMPTY });
+    }
+    {
+        const auto key = DB::FileCacheKey::fromPath("key3");
+        auto first = cache.getOrSet(key, 0, 100, file_size, {}, 0, origin, /* boundary_alignment */0);
+        assertEqual(first, { Range(0, 99) }, { State::EMPTY });
+
+        auto holder = cache.getOrSet(key, 0, file_size, file_size, {}, 0, origin);
+        assertEqual(holder, { Range(0, 99), Range(100, file_size - 1) }, { State::EMPTY, State::EMPTY });
+    }
+    {
+        /// An alignment of at least 4 MiB is the cell itself.
+        const auto key = DB::FileCacheKey::fromPath("key4");
+        auto holder = cache.getOrSet(key, 0, file_size, file_size, {}, 0, origin, 8_MiB, /* split_into_cells */true);
+        assertEqual(holder, { Range(0, 8_MiB - 1), Range(8_MiB, file_size - 1) }, { State::EMPTY, State::EMPTY });
     }
 }
 
@@ -6304,6 +6361,63 @@ TEST_F(FileCacheTest, FailedLoadDoesNotLeaveEmptyKeyDirectoriesInCleanupQueue)
     cache.reset();
     for (const auto & directory : empty_key_directories)
         ASSERT_FALSE(fs::exists(directory)) << directory;
+}
+
+TEST_F(FileCacheTest, FailedAsynchronousLoadDoesNotLeakIntoGlobalThreadPool)
+{
+    ServerUUID::setRandomForUnitTests();
+    DB::ThreadStatus thread_status;
+
+    /// A directory which is not empty and not named by a key fails the load.
+    const auto bad_directory = getKeyDirectory(FileCacheKey::fromPath("key")).parent_path() / "not_a_key";
+    fs::create_directories(bad_directory);
+    std::ofstream(bad_directory / "0").close();
+
+    /// Take an error which an earlier test may have left in the global thread pool.
+    {
+        CannotAllocateThreadFaultInjector::setFaultProbability(1.0);
+        SCOPE_EXIT({ CannotAllocateThreadFaultInjector::setFaultProbability(0.0); });
+        try
+        {
+            ThreadFromGlobalPool([] {}).join();
+        }
+        catch (...) // NOLINT(bugprone-empty-catch) Ok: only the error of the failed load below is checked
+        {
+        }
+    }
+
+    auto settings = getSettingsForLoadTests(/* max_size */ 1000);
+    settings[FileCacheSetting::load_metadata_asynchronously] = true;
+    const auto load_metadata_microseconds_before = ProfileEvents::global_counters[ProfileEvents::FilesystemCacheLoadMetadataMicroseconds];
+    {
+        auto cache = DB::FileCache("FailedAsynchronousLoad", settings);
+        cache.initialize();
+
+        /// The cache shutdown stops the load, so it must fail before the cache is destroyed.
+        Stopwatch watch;
+        while (ProfileEvents::global_counters[ProfileEvents::FilesystemCacheLoadMetadataMicroseconds] == load_metadata_microseconds_before)
+        {
+            ASSERT_LT(watch.elapsedSeconds(), 60) << "The metadata load did not finish";
+            sleepForMilliseconds(10);
+        }
+        ASSERT_THROW(cache.getEvictionPolicyType(), DB::Exception);
+    }
+
+    /// The pool worker keeps the error of a finished job only after `join` returns.
+    sleepForMilliseconds(100);
+
+    /// A thread which fails to start must report its own error and not the one of the failed load.
+    CannotAllocateThreadFaultInjector::setFaultProbability(1.0);
+    SCOPE_EXIT({ CannotAllocateThreadFaultInjector::setFaultProbability(0.0); });
+    try
+    {
+        ThreadFromGlobalPool([] {}).join();
+        FAIL() << "Expected CANNOT_SCHEDULE_TASK";
+    }
+    catch (const DB::Exception & e)
+    {
+        ASSERT_EQ(e.code(), DB::ErrorCodes::CANNOT_SCHEDULE_TASK) << e.displayText();
+    }
 }
 
 TEST_F(FileCacheTest, LoadMetadataCountsKeysWithoutFileSegments)
