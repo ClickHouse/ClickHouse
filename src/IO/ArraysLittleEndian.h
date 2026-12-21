@@ -41,4 +41,26 @@ void readArrayLittleEndian(T * data, size_t size, ReadBuffer & buf)
     }
 }
 
+/// A vector of numbers in the layout of `writeVectorBinary` and `readVectorBinary` (the number of elements as
+/// a variable-length integer, then the elements), with the elements little-endian on every platform.
+
+template <StdVector V>
+void writeVectorLittleEndian(const V & v, WriteBuffer & buf)
+{
+    writeVarUInt(v.size(), buf);
+    writeArrayLittleEndian(v.data(), v.size(), buf);
+}
+
+template <StdVector V>
+void readVectorLittleEndian(V & v, ReadBuffer & buf, size_t max_size)
+{
+    readVectorBinary(v, buf, max_size);
+
+    if constexpr (std::endian::native != std::endian::little)
+    {
+        for (auto & element : v)
+            transformEndianness<std::endian::native, std::endian::little>(element);
+    }
+}
+
 }

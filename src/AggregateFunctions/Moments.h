@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <numeric>
+#include <IO/ArraysLittleEndian.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <boost/math/distributions/fisher_f.hpp>
@@ -955,9 +956,9 @@ struct AnalysisOfVarianceMoments
 
     void write(WriteBuffer & buf) const
     {
-        writeVectorBinary(xs1, buf);
-        writeVectorBinary(xs2, buf);
-        writeVectorBinary(ns, buf);
+        writeVectorLittleEndian(xs1, buf);
+        writeVectorLittleEndian(xs2, buf);
+        writeVectorLittleEndian(ns, buf);
     }
 
     void read(ReadBuffer & buf)
@@ -965,9 +966,9 @@ struct AnalysisOfVarianceMoments
         /// add and merge cap the group count at MAX_GROUPS_NUMBER via resizeIfNeeded, but read
         /// trusts the serialized lengths. Enforce the same bound here, before the vectors are
         /// resized, so a crafted state cannot exceed the aggregate's own invariant.
-        readVectorBinary(xs1, buf, MAX_GROUPS_NUMBER);
-        readVectorBinary(xs2, buf, MAX_GROUPS_NUMBER);
-        readVectorBinary(ns, buf, MAX_GROUPS_NUMBER);
+        readVectorLittleEndian(xs1, buf, MAX_GROUPS_NUMBER);
+        readVectorLittleEndian(xs2, buf, MAX_GROUPS_NUMBER);
+        readVectorLittleEndian(ns, buf, MAX_GROUPS_NUMBER);
 
         /// The three vectors hold one entry per group and must stay equal in length.
         /// The finalize path iterates up to xs1.size() and indexes xs2 and ns with the

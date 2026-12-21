@@ -64,3 +64,30 @@ varPopStable	1
 varSamp	1
 varSampStable	1
 welchTTest	1
+stochasticLinearRegression	1
+stochasticLinearRegression, Momentum	1
+stochasticLinearRegression, Nesterov	1
+stochasticLogisticRegression	1
+analysisOfVariance	1
+categoricalInformationValue	1
+windowFunnel	1
+windowFunnel, strict_once	1
+groupNumericIndexedVector	1
+hierarchicalKMeans	1
+sequenceMatch	1
+sequenceCount	1
+sequenceNextNode	1
+retention	1
+sparkbar	1
+sparkbar with bounds	1
+groupArrayIntersect	1
+cramersV, merged	1
+contingency, merged	1
+theilsU, merged	1
+uniq of two numbers, merged	1
+uniqCombined of two numbers, merged	1
+uniqHLL12 of two numbers, merged	1
+uniqUpTo of two numbers, merged	1
+uniq of a tuple of numbers, merged	1
+uniqUpTo, merged	1
+uniqUpTo of Int64, merged	1
