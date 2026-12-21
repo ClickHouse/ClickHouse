@@ -101,7 +101,14 @@ ${CLICKHOUSE_CLIENT} --allow_database_iceberg=1 --query "
 ${CLICKHOUSE_CLIENT} --query "SHOW TABLES FROM ${DB}"
 ${CLICKHOUSE_CLIENT} --query "SHOW TABLES FROM ${DB} LIKE 'a.%'"
 
-# Selecting `engine` resolves the storage of every listed table.
-${CLICKHOUSE_CLIENT} --show_data_lake_catalogs_in_system_tables=1 --query "
-    SELECT name, engine FROM system.tables WHERE database = '${DB}' ORDER BY name FORMAT CSV"
-echo "loads: $(${CLICKHOUSE_CURL} -s "http://127.0.0.1:${HTTP_PORT}/loads")"
+# Selecting `engine` resolves the storage of every listed table. Any query that lists this database does that too,
+# e.g. `merge(REGEXP('^\w+$'), '^')` of another test, so count from a reset and repeat until no other query interfered.
+for _ in {1..10}; do
+    ${CLICKHOUSE_CURL} -s -o /dev/null "http://127.0.0.1:${HTTP_PORT}/loads"
+    tables=$(${CLICKHOUSE_CLIENT} --show_data_lake_catalogs_in_system_tables=1 --query "
+        SELECT name, engine FROM system.tables WHERE database = '${DB}' ORDER BY name FORMAT CSV")
+    loads=$(${CLICKHOUSE_CURL} -s "http://127.0.0.1:${HTTP_PORT}/loads")
+    [ "$loads" = "a.x:1 b.y:1 b.z:1" ] && break
+done
+echo "$tables"
+echo "loads: $loads"
