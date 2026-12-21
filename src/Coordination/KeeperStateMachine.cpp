@@ -1851,13 +1851,7 @@ SnapshotFileInfoPtr KeeperStateMachine::writeSnapshotToDisk(const KeeperStorageS
 {
     Stopwatch watch;
     SCOPE_EXIT({ ProfileEvents::increment(ProfileEvents::KeeperSnapshotWriteMicroseconds, watch.elapsedMicroseconds()); });
-
-    /// Streaming serialization for local disks; buffer-then-write for remote disks.
-    if (isLocalDisk(*keeper_context->getLatestSnapshotDisk()))
-        return snapshot_manager.writeSnapshotFile(snapshot);
-
-    auto snapshot_buf = snapshot_manager.serializeSnapshotToBuffer(snapshot);
-    return snapshot_manager.writeSnapshotBufferToFile(*snapshot_buf, snapshot.snapshot_meta->get_last_log_idx());
+    return snapshot_manager.writeSnapshotFile(snapshot);
 }
 
 typename KeeperStateMachine::LocalSnapshotPublishOutcome KeeperStateMachine::publishWrittenSnapshot(
@@ -2260,8 +2254,8 @@ void KeeperStateMachine::save_logical_snp_obj(
         cancelIfHasUnfinishedSnapshotReceive();
         tryLogCurrentException(log);
         ProfileEvents::increment(ProfileEvents::KeeperSaveSnapshotFailed);
-        if (is_last_obj)
-            throw; /// NuRaft would call apply_snapshot regardless of obj_id; re-throw so it aborts instead.
+        if (is_first_obj && is_last_obj)
+            throw; /// NuRaft applies a single-object snapshot regardless of obj_id; re-throw so it aborts instead.
         obj_id = 0; /// Ask leader to restart the transfer from the beginning.
     }
 }
