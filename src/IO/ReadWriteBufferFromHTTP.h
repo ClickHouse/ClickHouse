@@ -207,6 +207,8 @@ private:
     /// than the one that the caller has seen (and e.g. keys a cache on). An `ETag` identifies a generation only of
     /// one resource, so it cannot validate the bytes of another resource that a redirect leads to.
     String expected_etag;
+    std::optional<size_t> expected_range_object_size = std::nullopt;
+    bool require_exact_range = false;
 
     size_t offset_from_begin_pos = 0;
     HTTPRange read_range;
@@ -263,7 +265,7 @@ private:
         const String & method_,
         const std::optional<HTTPRange> & range);
 
-    std::unique_ptr<ReadBuffer> initialize();
+    [[nodiscard]] std::unique_ptr<ReadBuffer> initialize();
 
     std::optional<size_t> tryGetFileSize() override;
 
@@ -310,6 +312,14 @@ private:
 
 public:
     bool nextImpl() override;
+
+    /// Validate `Content-Range` on every `206` response, including retries. A server may ignore a range
+    /// starting at zero unless the caller requires exactly the requested bytes.
+    void setExpectedRangeObjectSize(size_t size, bool require_exact_range_)
+    {
+        expected_range_object_size = size;
+        require_exact_range = require_exact_range_;
+    }
 
     size_t readBigAt(char * to, size_t n, size_t offset, const std::function<bool(size_t)> & progress_callback) const override;
 
