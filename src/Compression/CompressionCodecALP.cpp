@@ -839,6 +839,9 @@ private:
         Int64 max = std::numeric_limits<Int64>::min();
         UInt32 exception_count = 0;
 
+#if defined(__aarch64__) && !defined(DEBUG_OR_SANITIZER_BUILD)
+#pragma clang loop vectorize(enable)
+#endif
         for (UInt32 i = 0; i < float_count; ++i)
         {
             const T value = source[i];
