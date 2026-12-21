@@ -15,9 +15,6 @@
 #include <Core/MergeTreeSerializationEnums.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeVariant.h>
-#include <DataTypes/DataTypesBinaryEncoding.h>
-#include <DataTypes/DataTypesCache.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
@@ -1416,50 +1413,18 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
 
     size_t number_of_paths = 0;
     readVarUInt(number_of_paths, istr);
-    /// Shared-data values of this row, encoded like the values in the shared variant of `Dynamic`; an empty value is a null.
-    ColumnString::MutablePtr values_of_row;
-    std::unordered_map<String, std::pair<SerializationPtr, MutableColumnPtr>> value_columns;
-    auto read_value = [&](bool keep)
+    std::vector<std::pair<String, String>> paths_and_values_for_shared_data;
+    /// Values of shared data and skipped paths are read one at a time with the column decoder, like values of dynamic paths.
+    /// With no variants every value goes to the shared variant, so a value of a new type does not change the variant type.
+    MutableColumnPtr tmp_dynamic_column;
+    auto read_value_into_tmp_dynamic_column = [&](ReadBuffer & buf)
     {
-        checkStackSize();
-        if (keep && !values_of_row)
-            values_of_row = ColumnString::create();
-
-        auto type = decodeDataType(istr, settings.binary.max_binary_type_complexity);
-        if (isNothing(type))
-        {
-            if (keep)
-                values_of_row->insertDefault();
-            return;
-        }
-        /// A value in shared data must be readable into any `Dynamic`, so its type must be allowed inside `Variant`.
-        if (keep)
-            DataTypeVariant::checkAllowedInsideVariant(type);
-
-        auto type_name = type->getName();
-        auto it = value_columns.find(type_name);
-        if (it == value_columns.end())
-        {
-            if (value_columns.size() >= 256)
-                value_columns.clear();
-            MutableColumnPtr column_to_reuse;
-            /// Not for dynamic structure: the paths and variants of earlier values would change how a later value is read.
-            if (!type->hasDynamicStructure())
-                column_to_reuse = type->createColumn();
-            it = value_columns.emplace(type_name, std::pair{getDataTypesCache().getSerialization(type_name, type), std::move(column_to_reuse)}).first;
-        }
-        auto & [serialization, reused_column] = it->second;
-
-        MutableColumnPtr fresh_column;
-        IColumn & column = reused_column ? *reused_column : *(fresh_column = type->createColumn());
-        serialization->deserializeBinary(column, istr, settings);
-        if (keep)
-            ColumnDynamic::serializeValueIntoSharedVariant(*values_of_row, column, type, serialization, column.size() - 1);
-        if (reused_column)
-            reused_column->popBack(1);
+        if (!tmp_dynamic_column)
+            tmp_dynamic_column = ColumnDynamic::create(0);
+        else
+            tmp_dynamic_column->popBack(tmp_dynamic_column->size());
+        dynamic_serialization->deserializeBinary(*tmp_dynamic_column, buf, settings);
     };
-    /// Pairs (path, row of its value in values_of_row).
-    std::vector<std::pair<String, size_t>> paths_and_values_for_shared_data;
     size_t prev_size = column_object.size();
     try
     {
@@ -1515,15 +1480,28 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
                 /// Otherwise this path should go to shared data.
                 else
                 {
-                    /// A null is kept as an empty value too, so a later duplicate of this path is skipped.
-                    read_value(true);
-                    paths_and_values_for_shared_data.emplace_back(std::move(path), values_of_row->size() - 1);
+                    String value;
+                    readParsedValueIntoString(value, istr, read_value_into_tmp_dynamic_column);
+                    /// Keep nulls as empty values, so a later duplicate of this path is skipped too.
+                    if (tmp_dynamic_column->isNullAt(0))
+                    {
+                        value.clear();
+                    }
+                    /// The decoder drops repeated paths of a nested JSON value, while the input still has them.
+                    else if (settings.json.type_json_skip_duplicated_paths)
+                    {
+                        value.clear();
+                        WriteBufferFromString buf(value);
+                        dynamic_serialization->serializeBinary(*tmp_dynamic_column, 0, buf, getDefaultFormatSettings());
+                        buf.finalize();
+                    }
+                    paths_and_values_for_shared_data.emplace_back(std::move(path), std::move(value));
                 }
             }
             else
             {
                 /// Skip value of this path.
-                read_value(false);
+                read_value_into_tmp_dynamic_column(istr);
             }
         }
 
@@ -1534,14 +1512,14 @@ void SerializationObject::deserializeBinary(IColumn & col, ReadBuffer & istr, co
             [](const auto & lhs, const auto & rhs) { return lhs.first < rhs.first; });
         for (size_t i = 0; i != paths_and_values_for_shared_data.size(); ++i)
         {
-            const auto & [path, value_row] = paths_and_values_for_shared_data[i];
+            const auto & [path, value] = paths_and_values_for_shared_data[i];
             if (i != 0 && path == paths_and_values_for_shared_data[i - 1].first)
             {
                 if (!settings.json.type_json_skip_duplicated_paths)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Found duplicated path during binary deserialization of JSON type: {}. You can enable setting type_json_skip_duplicated_paths to skip duplicated paths during insert", path);
             }
             /// Don't write nulls into shared data.
-            else if (auto value = values_of_row->getDataAt(value_row); !value.empty())
+            else if (!value.empty())
             {
                 shared_data_paths->insertData(path.data(), path.size());
                 shared_data_values->insertData(value.data(), value.size());

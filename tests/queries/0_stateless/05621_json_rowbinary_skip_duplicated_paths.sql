@@ -22,7 +22,8 @@ SELECT x FROM format(RowBinary, 'x JSON', unhex('0201611501310161150132')); -- {
 SELECT x FROM format(RowBinary, 'x JSON(max_dynamic_paths=0)', unhex('020161000161150139')); -- { serverError INCORRECT_DATA }
 
 -- A value of a path in shared data or of a skipped path is read like a value of a dynamic path:
--- a nested `JSON` value follows type_json_skip_duplicated_paths, and a `Variant` value can be read.
+-- a nested `JSON` value follows type_json_skip_duplicated_paths, values with a nested `Variant` and
+-- `AggregateFunction` states can be read, and a root type not allowed inside `Variant` is rejected.
 SELECT JSONAllPaths(x) FROM format(RowBinary, 'x JSON(max_dynamic_paths=0)', unhex('0101613000800820000000' || '0201621501310162150132')); -- { serverError INCORRECT_DATA }
 SELECT x FROM format(RowBinary, 'x JSON(SKIP a)', unhex('0101613000800820000000' || '0201621501310162150132')); -- { serverError INCORRECT_DATA }
 SELECT x FROM format(RowBinary, 'x JSON(max_dynamic_paths=0)', unhex('0101612315000131')); -- { serverError BAD_ARGUMENTS }
