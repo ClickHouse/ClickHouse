@@ -75,12 +75,12 @@ void MergeTreeIndexGranuleSet::serializeBinary(WriteBuffer & ostr) const
     if (max_rows != 0 && size() > max_rows)
     {
         UInt64 rows = 0;
-        writeBinary(rows, ostr);
+        writeBinaryLittleEndian(rows, ostr);
         return;
     }
 
     UInt64 rows = size();
-    writeBinary(rows, ostr);
+    writeBinaryLittleEndian(rows, ostr);
     size_t num_columns = block.columns();
 
     for (size_t i = 0; i < num_columns; ++i)
@@ -107,7 +107,7 @@ void MergeTreeIndexGranuleSet::deserializeBinary(ReadBuffer & istr, MergeTreeInd
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown index version {}.", version);
 
     UInt64 rows_to_read = 0;
-    readBinary(rows_to_read, istr);
+    readBinaryLittleEndian(rows_to_read, istr);
     if (rows_to_read == 0)
     {
         /// Keep the columns: the reader reuses this object for the next granule of the part.
@@ -188,7 +188,7 @@ void MergeTreeIndexBulkGranulesSet::deserializeBinary(size_t granule_num, ReadBu
     max_granule = granule_num;
 
     UInt64 rows_to_read = 0;
-    readBinary(rows_to_read, istr);
+    readBinaryLittleEndian(rows_to_read, istr);
     if (rows_to_read == 0)
         return;
 
