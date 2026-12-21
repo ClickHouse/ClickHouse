@@ -451,6 +451,10 @@ public:
         /// Contains columns that are not included into result but might be needed for default values calculation.
         Block additional_columns;
 
+        /// Contains injected-only altered `Map` owner columns in their physical on-disk type so later
+        /// steps in the chain can extract requested `key_<k>` subcolumns without converting unrequested entries.
+        Block raw_map_key_owners;
+
         /// Contains virtual columns from original block required for applying patch parts.
         Block columns_for_patches;
 

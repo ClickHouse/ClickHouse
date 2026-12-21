@@ -807,3 +807,109 @@ ALTER TABLE t_basic_unparseable_compact MODIFY COLUMN m Map(String, String) SETT
 SELECT id, m.key_abc, m.key_1, m.key_01 FROM t_basic_unparseable_compact ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
 SELECT id, m['abc'], m['1'], m['01'] FROM t_basic_unparseable_compact ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
 DROP TABLE t_basic_unparseable_compact;
+
+SELECT '=== 16. Convertible Map entry alongside unconvertible unrequested entry (Memory, Wide/Compact, PREWHERE, Tuple, Nested, LWU) ===';
+
+DROP TABLE IF EXISTS t_unconv_mem;
+CREATE TABLE t_unconv_mem (id UInt64, m Map(String, String), t Tuple(m Map(String, String), bad String), am Array(Map(String, String))) ENGINE = Memory;
+INSERT INTO t_unconv_mem VALUES (1, {'a': '10', 'b': 'bad'}, ({'a': '11', 'b': 'bad'}, 'bad2'), [{'a': '12', 'b': 'bad'}, {}]), (2, {'b': 'bad'}, ({'b': 'bad'}, 'bad2'), [{}]);
+ALTER TABLE t_unconv_mem
+    MODIFY COLUMN m Map(String, UInt64),
+    MODIFY COLUMN t Tuple(m Map(String, UInt64), bad UInt64),
+    MODIFY COLUMN am Array(Map(String, UInt64));
+
+SELECT id, m.key_a, m.key_absent, t.m.key_a, t.m.key_absent, am.key_a, am.key_absent FROM t_unconv_mem ORDER BY id;
+SELECT m FROM t_unconv_mem; -- { serverError CANNOT_PARSE_TEXT }
+DROP TABLE t_unconv_mem;
+
+DROP TABLE IF EXISTS t_unconv_wide_lwu;
+CREATE TABLE t_unconv_wide_lwu (id UInt64, m Map(String, String))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0,
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1;
+
+SYSTEM STOP MERGES t_unconv_wide_lwu;
+INSERT INTO t_unconv_wide_lwu VALUES
+    (1, {'a': 'bad', 'b': 'bad', 'c': '20'}),
+    (2, {'a': '20', 'b': 'bad', 'c': 'bad'}),
+    (3, {'a': '30', 'b': 'bad', 'c': '30'});
+-- Pre-ALTER LWU fixes row 1's 'a' while keeping 'b' unconvertible:
+UPDATE t_unconv_wide_lwu SET m = map('a', '10', 'b', 'still_bad', 'c', '20') WHERE id = 1;
+ALTER TABLE t_unconv_wide_lwu MODIFY COLUMN m Map(String, UInt64) SETTINGS alter_sync = 0;
+-- Post-ALTER LWU updates row 3:
+UPDATE t_unconv_wide_lwu SET m = map('a', 300, 'c', 300) WHERE id = 3;
+
+SELECT id, m.key_a, m.key_absent FROM t_unconv_wide_lwu ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+-- Multi-step PREWHERE: row 2 has unconvertible 'c': 'bad' and is filtered out by PREWHERE m.key_a != 20.
+SELECT id, m.key_c, m.key_absent FROM t_unconv_wide_lwu PREWHERE m.key_a != 20 ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+-- Explicitly selecting `m` still casts all entries and throws on `'b': 'bad'`.
+SELECT id, m, m.key_a FROM t_unconv_wide_lwu ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1; -- { serverError CANNOT_PARSE_TEXT }
+DROP TABLE t_unconv_wide_lwu;
+
+DROP TABLE IF EXISTS t_unconv_wide_containers;
+CREATE TABLE t_unconv_wide_containers (
+    id UInt64,
+    t Tuple(m Map(String, String), bad String),
+    n Nested(m Map(String, String))
+)
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0;
+
+SYSTEM STOP MERGES t_unconv_wide_containers;
+INSERT INTO t_unconv_wide_containers VALUES
+    (1, ({'a': '11', 'b': 'bad'}, 'bad2'), [{'a': '12', 'b': 'bad'}, {}]),
+    (2, ({'b': 'bad'}, 'bad2'), [{}]);
+ALTER TABLE t_unconv_wide_containers
+    MODIFY COLUMN t Tuple(m Map(String, UInt64), bad UInt64),
+    MODIFY COLUMN `n.m` Array(Map(String, UInt64))
+SETTINGS alter_sync = 0;
+
+SELECT id, t.m.key_a, t.m.key_absent, n.m.key_a, n.m.key_absent
+FROM t_unconv_wide_containers ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+DROP TABLE t_unconv_wide_containers;
+
+DROP TABLE IF EXISTS t_unconv_compact;
+CREATE TABLE t_unconv_compact (id UInt64, m Map(String, String))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 100000000,
+    min_rows_for_wide_part = 100000000;
+
+SYSTEM STOP MERGES t_unconv_compact;
+INSERT INTO t_unconv_compact VALUES (1, {'a': '10', 'b': 'bad', 'c': '20'}), (2, {'a': '20', 'b': 'bad', 'c': 'bad'});
+ALTER TABLE t_unconv_compact MODIFY COLUMN m Map(String, UInt64) SETTINGS alter_sync = 0;
+
+SELECT id, m.key_a, m.key_absent FROM t_unconv_compact ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id, m.key_c FROM t_unconv_compact PREWHERE m.key_a = 10 ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+DROP TABLE t_unconv_compact;
+
+DROP TABLE IF EXISTS t_unconv_basic_wide;
+CREATE TABLE t_unconv_basic_wide (id UInt64, m Map(UInt32, String))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'basic',
+    map_serialization_version_for_zero_level_parts = 'basic',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0;
+
+SYSTEM STOP MERGES t_unconv_basic_wide;
+INSERT INTO t_unconv_basic_wide VALUES (1, {1: '10', 2: 'bad'}), (2, {2: 'bad'});
+ALTER TABLE t_unconv_basic_wide MODIFY COLUMN m Map(String, UInt64) SETTINGS alter_sync = 0;
+
+SELECT id, m.key_1, m.key_01, m.key_abc FROM t_unconv_basic_wide ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+DROP TABLE t_unconv_basic_wide;

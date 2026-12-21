@@ -101,6 +101,19 @@ public:
     /// before `performRequiredConversions` is applied.
     [[nodiscard]] const NamesAndTypes & getColumnsToRead() const { return columns_to_read; }
 
+    /// Returns true if the column at position @pos in columns_to_read was dropped
+    /// by a pending mutation that hasn't been applied to this part yet.
+    /// Such columns should not be read from the part; defaults should be used instead.
+    [[nodiscard]] bool isColumnDroppedByPendingMutation(size_t pos) const;
+
+    /// Returns true if the column at position @pos in `columns_to_read` is an altered `Map`
+    /// dynamic key subcolumn whose enclosing `Map` has an older type in this part and must be
+    /// extracted from the injected parent column instead of read directly from disk.
+    [[nodiscard]] bool isAlteredMapKeySubcolumn(size_t pos) const
+    {
+        return pos < altered_map_key_columns.size() && altered_map_key_columns[pos] != 0;
+    }
+
     /// Columns for which only a part of the streams is read (e.g. only the offsets of an array
     /// whose data is missing from the part). Such columns are not fully populated until
     /// `fillMissingColumns` runs and must not be consumed as regular columns before that.
@@ -253,21 +266,8 @@ protected:
     /// Alter conversions, which must be applied on fly if required
     AlterConversionsPtr alter_conversions;
 
-    /// Returns true if the column at position @pos in columns_to_read was dropped
-    /// by a pending mutation that hasn't been applied to this part yet.
-    /// Such columns should not be read from the part; defaults should be used instead.
-    [[nodiscard]] bool isColumnDroppedByPendingMutation(size_t pos) const;
-
     /// Returns true if the column at position @pos in columns_to_read is a system column that was invalidated.
     [[nodiscard]] bool isSystemColumnInvalidated(size_t pos) const;
-
-    /// Returns true if the column at position @pos in `columns_to_read` is an altered `Map`
-    /// dynamic key subcolumn whose enclosing `Map` has an older type in this part and must be
-    /// extracted from the injected parent column in `evaluateMissingDefaults`.
-    [[nodiscard]] bool isAlteredMapKeySubcolumn(size_t pos) const
-    {
-        return pos < altered_map_key_columns.size() && altered_map_key_columns[pos] != 0;
-    }
 
     /// Same as `IDataType::hasSubcolumn` for the column @name_in_part of the part, but without
     /// building a serialization of it when the part already holds one.

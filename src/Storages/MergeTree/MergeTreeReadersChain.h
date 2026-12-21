@@ -38,7 +38,10 @@ class MergeTreeReadersChain
 {
 public:
     MergeTreeReadersChain() = default;
-    MergeTreeReadersChain(RangeReaders range_readers_, MergeTreePatchReaders patch_readers_);
+    MergeTreeReadersChain(
+        RangeReaders range_readers_,
+        MergeTreePatchReaders patch_readers_,
+        NameSet injected_only_map_key_owners_ = {});
     [[nodiscard]] bool isInitialized() const { return is_initialized; }
 
     using ReadResult = MergeTreeRangeReader::ReadResult;
@@ -65,7 +68,8 @@ private:
         MergeTreeRangeReader & range_reader,
         const Block & previous_header,
         const NameSet & previous_step_columns,
-        size_t num_read_rows) const;
+        size_t num_read_rows,
+        bool save_raw_map_key_owners) const;
 
     /// Evaluates default expressions for columns that are absent in part.
     void evaluateMissingDefaults(
@@ -127,6 +131,9 @@ private:
     /// at their own turn).
     /// See `collectColumnsConsumedByChainActions` and `executeActionsBeforePrewhere`.
     NameSet columns_consumed_by_chain_actions;
+
+    /// Columns injected solely as physical helpers for altered `Map` dynamic key subcolumns.
+    NameSet injected_only_map_key_owners;
 
     /// PREWHERE granule ProfileEvents (GranulesReadByPrewhereReaders / GranulesSkippedByPrewhereReaders).
     /// Each granule is fed in mark order from each block with three flags: `was_read` (rows reached the user

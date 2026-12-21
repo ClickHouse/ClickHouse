@@ -104,12 +104,18 @@ bool injectRequiredColumnsRecursively(
     const GetColumnsOptions & options,
     Names & columns,
     NameSet & required_columns,
-    NameSet & injected_columns)
+    NameSet & injected_columns,
+    NameSet * injected_only_map_key_owners,
+    NameSet * non_map_key_required_columns,
+    bool from_default_expression = false)
 {
     /// This is needed to prevent stack overflow in case of cyclic defaults or
     /// huge AST which for some reason was not validated on parsing/interpreter
     /// stages.
     checkStackSize();
+
+    if (from_default_expression && non_map_key_required_columns)
+        non_map_key_required_columns->emplace(column_name);
 
     auto add_column = [&](const String & name)
     {
@@ -170,12 +176,18 @@ bool injectRequiredColumnsRecursively(
             /// converting unrelated sibling `Tuple` elements.
             if (is_altered_map_key_subcolumn)
             {
-                add_column(getColumnToInjectForAlteredMapKey(
-                    *column_in_storage, *column_in_part->type, data_part_info_for_reader.getSerialization(*column_in_part)));
+                auto owner_name = getColumnToInjectForAlteredMapKey(
+                    *column_in_storage, *column_in_part->type, data_part_info_for_reader.getSerialization(*column_in_part));
+                if (injected_only_map_key_owners)
+                    injected_only_map_key_owners->emplace(owner_name);
+                add_column(owner_name);
             }
             else
             {
-                add_column(column_in_storage->getNameInStorage());
+                const auto & parent_name = column_in_storage->getNameInStorage();
+                if (non_map_key_required_columns)
+                    non_map_key_required_columns->emplace(parent_name);
+                add_column(parent_name);
             }
             return true;
         }
@@ -199,7 +211,19 @@ bool injectRequiredColumnsRecursively(
                     data_part_info_for_reader, column_name_in_part, column_in_storage->getSubcolumnName(), column_in_storage->getTypeInStorage()))
             {
                 auto marker_type = DataTypeFactory::instance().get(missing->type_name);
-                add_column(getColumnToInjectForAlteredMapKey(*column_in_storage, *marker_type));
+                auto owner_name = getColumnToInjectForAlteredMapKey(*column_in_storage, *marker_type);
+                const bool is_altered_map_key_marker = isAlteredMapKeyValueSubcolumn(
+                    *marker_type, *column_in_storage->getTypeInStorage(), column_in_storage->getSubcolumnName());
+                if (is_altered_map_key_marker)
+                {
+                    if (injected_only_map_key_owners)
+                        injected_only_map_key_owners->emplace(owner_name);
+                }
+                else if (non_map_key_required_columns)
+                {
+                    non_map_key_required_columns->emplace(owner_name);
+                }
+                add_column(owner_name);
             }
             else
             {
@@ -236,7 +260,8 @@ bool injectRequiredColumnsRecursively(
     for (const auto & identifier : identifiers)
         result |= injectRequiredColumnsRecursively(
             identifier, storage_snapshot, alter_conversions, data_part_info_for_reader, index_read_tasks,
-            options, columns, required_columns, injected_columns);
+            options, columns, required_columns, injected_columns,
+            injected_only_map_key_owners, non_map_key_required_columns, /*from_default_expression=*/ true);
 
     return result;
 }
@@ -287,10 +312,14 @@ NameSet injectRequiredColumns(
     const StorageSnapshotPtr & storage_snapshot,
     const IndexReadTasks & index_read_tasks,
     bool with_subcolumns,
-    Names & columns)
+    Names & columns,
+    NameSet * injected_only_map_key_owners,
+    NameSet * non_map_key_required_columns)
 {
     NameSet required_columns{std::begin(columns), std::end(columns)};
     NameSet injected_columns;
+    if (non_map_key_required_columns)
+        non_map_key_required_columns->insert(columns.begin(), columns.end());
 
     bool have_at_least_one_physical_column = false;
     AlterConversionsPtr alter_conversions;
@@ -319,7 +348,9 @@ NameSet injectRequiredColumns(
             options,
             columns,
             required_columns,
-            injected_columns);
+            injected_columns,
+            injected_only_map_key_owners,
+            non_map_key_required_columns);
     }
 
     /** Add a column of the minimum size.
@@ -723,10 +754,19 @@ MergeTreeReadTaskColumns getReadTaskColumns(
 {
     MergeTreeReadTaskColumns result;
     NameSet columns_from_previous_steps;
+    NameSet injected_only_map_key_owners;
+    NameSet non_map_key_required_columns;
     Names column_to_read_after_prewhere = required_columns;
 
     /// Inject columns required for defaults evaluation
-    injectRequiredColumns(data_part_info_for_reader, storage_snapshot, index_read_tasks, with_subcolumns, column_to_read_after_prewhere);
+    injectRequiredColumns(
+        data_part_info_for_reader,
+        storage_snapshot,
+        index_read_tasks,
+        with_subcolumns,
+        column_to_read_after_prewhere,
+        &injected_only_map_key_owners,
+        &non_map_key_required_columns);
 
     const auto options = getReadTaskColumnsOptions(with_subcolumns);
 
@@ -749,6 +789,7 @@ MergeTreeReadTaskColumns getReadTaskColumns(
         Names step_column_names;
         for (const auto & name : required_source_columns)
         {
+            non_map_key_required_columns.insert(name);
             if (!columns_from_previous_steps.contains(name))
                 step_column_names.push_back(name);
         }
@@ -761,7 +802,8 @@ MergeTreeReadTaskColumns getReadTaskColumns(
         {
             injectRequiredColumns(
                 data_part_info_for_reader, storage_snapshot,
-                index_read_tasks, with_subcolumns, step_column_names);
+                index_read_tasks, with_subcolumns, step_column_names,
+                &injected_only_map_key_owners, &non_map_key_required_columns);
         }
 
         /// More columns could have been added, filter them as well by the list of columns from previous steps.
@@ -809,6 +851,9 @@ MergeTreeReadTaskColumns getReadTaskColumns(
     }
 
     result.columns = storage_snapshot->getColumnsByNames(options, post_column_names);
+    for (const auto & owner : injected_only_map_key_owners)
+        if (!non_map_key_required_columns.contains(owner))
+            result.injected_only_map_key_owners.insert(owner);
     return result;
 }
 

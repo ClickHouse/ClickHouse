@@ -229,7 +229,8 @@ MergeTreeSequentialSource::MergeTreeSequentialSource(
     auto counters = std::make_shared<ReadStepPerformanceCounters>();
 
     MergeTreeRangeReader range_reader(readers.main.get(), {}, nullptr, counters, true, readers.main->canReadIncompleteGranules());
-    readers_chain = MergeTreeReadersChain{{std::move(range_reader)}, readers.patches};
+    readers_chain = MergeTreeReadersChain{
+        {std::move(range_reader)}, readers.patches, read_task_info->task_columns.injected_only_map_key_owners};
 
     /// Reading may start at a non-zero mark, so track the actual first mark
     if (!mark_ranges.empty())

@@ -10,6 +10,7 @@
 #include <Columns/ColumnVector.h>
 #include <Columns/LowCardinalityValueIndex.h>
 #include <Core/CompareHelper.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationMap.h>
@@ -24,7 +25,7 @@ namespace
 {
 
 /// A sentinel value meaning "key not found in this row".
-constexpr size_t KEY_NOT_FOUND = std::numeric_limits<size_t>::max();
+constexpr size_t KEY_NOT_FOUND = MAP_KEY_NOT_FOUND;
 
 /// ---------------------------------------------------------------------------
 /// Phase 1: Find the position of the requested key in each row.
@@ -546,6 +547,25 @@ void extractValuesDispatch(
     }
 }
 
+}
+
+void findKeyPositionsInMap(
+    const IColumn & keys_column,
+    ColumnArray::OffsetsView offsets,
+    const IColumn & key,
+    size_t start,
+    size_t end,
+    PaddedPODArray<size_t> & matched_positions)
+{
+    findKeyPositionsDispatch(keys_column, offsets, key, start, end, matched_positions);
+}
+
+bool isMapOrArrayOfMap(const IDataType & type)
+{
+    const IDataType * cur = &type;
+    while (const auto * arr = typeid_cast<const DataTypeArray *>(cur))
+        cur = arr->getNestedType().get();
+    return typeid_cast<const DataTypeMap *>(cur) != nullptr;
 }
 
 void extractKeyValueFromMap(

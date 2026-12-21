@@ -106,6 +106,12 @@ struct MergeTreeReadTaskColumns
     NamesAndTypesLists pre_columns;
     /// Column names to read from patch parts.
     NamesAndTypesLists patch_columns;
+    /// Columns injected solely to serve altered `Map` dynamic key subcolumns (not explicitly
+    /// requested by the query, PREWHERE/mutation steps, or default expressions).
+    /// `MergeTreeReadersChain` extracts the requested key subcolumns directly from their
+    /// physical on-disk type before `performRequiredConversions`, avoiding conversion of
+    /// unrequested map entries.
+    NameSet injected_only_map_key_owners;
 
     [[nodiscard]] String dump() const;
     [[nodiscard]] Names getAllColumnNames() const;
@@ -274,7 +280,8 @@ public:
         const Readers & readers,
         const PrewhereExprInfo & prewhere_actions,
         const ReadStepsPerformanceCounters & read_steps_performance_counters,
-        bool collect_predicate_statistics);
+        bool collect_predicate_statistics,
+        NameSet injected_only_map_key_owners = {});
 
 private:
     [[nodiscard]] UInt64 estimateNumRows() const;

@@ -19,7 +19,9 @@ NameSet injectRequiredColumns(
     const StorageSnapshotPtr & storage_snapshot,
     const IndexReadTasks & index_read_tasks,
     bool with_subcolumns,
-    Names & columns);
+    Names & columns,
+    NameSet * injected_only_map_key_owners = nullptr,
+    NameSet * non_map_key_required_columns = nullptr);
 
 /// Whether the virtual columns of a text index can be read from the index in a part (direct read).
 /// Otherwise they are computed by their default expressions from the column data.

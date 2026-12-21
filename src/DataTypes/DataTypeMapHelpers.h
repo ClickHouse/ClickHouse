@@ -1,16 +1,35 @@
 #pragma once
 
+#include <Columns/ColumnArray.h>
 #include <Columns/IColumn.h>
 #include <Core/Names.h>
 #include <DataTypes/IDataType.h>
+#include <Common/PODArray.h>
 #include <base/types.h>
 
 #include <functional>
+#include <limits>
 #include <optional>
 #include <utility>
 
 namespace DB
 {
+
+/// Sentinel position returned by `findKeyPositionsInMap` when the key is absent from a row.
+inline constexpr size_t MAP_KEY_NOT_FOUND = std::numeric_limits<size_t>::max();
+
+/// For each row in `[start, end)`, finds the flat index into `keys_column` of the first
+/// key matching `key[0]`, or `MAP_KEY_NOT_FOUND` if absent.
+void findKeyPositionsInMap(
+    const IColumn & keys_column,
+    ColumnArray::OffsetsView offsets,
+    const IColumn & key,
+    size_t start,
+    size_t end,
+    PaddedPODArray<size_t> & matched_positions);
+
+/// Returns true if `type` is a `Map` or nested `Array(...Array(Map)...)`.
+bool isMapOrArrayOfMap(const IDataType & type);
 
 /// Optimized extraction of values for a given constant key from a Map column
 /// stored as Array(Tuple(K, V)).
