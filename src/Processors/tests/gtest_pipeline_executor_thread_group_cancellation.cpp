@@ -87,7 +87,7 @@ void checkCancellationIsThrown()
             });
         ThreadGroupSwitcher switcher(thread_group, ThreadName::MERGE_MUTATE);
 
-        auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName(std::make_shared<DataTypeUInt8>(), "x")});
+        auto header = std::make_shared<const Block>(Block{ColumnWithTypeAndName(make_intrusive<DataTypeUInt8>(), "x")});
         Pipe pipe(std::make_shared<CancellingSource>(header, cancelled));
         pipe.addSimpleTransform([](const SharedHeader & input_header) { return std::make_shared<DropAllTransform>(input_header); });
         QueryPipeline pipeline(std::move(pipe));
