@@ -65,8 +65,7 @@ void buildQueryPlanForCorrelatedSubquery(
     const CorrelatedSubquery & correlated_subquery,
     const SelectQueryOptions & select_query_options);
 
-/// Whether decorrelating a correlated subquery of the query planned with `context` always reads the outer input
-/// from an in-memory buffer. Otherwise the input plan may be cloned.
+/// Whether decorrelation in the query planned with `context` always buffers the outer input instead of cloning its plan.
 bool correlatedSubqueryInputIsAlwaysBuffered(const ContextPtr & context);
 
 }

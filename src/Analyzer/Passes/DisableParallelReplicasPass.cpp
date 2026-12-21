@@ -95,7 +95,6 @@ public:
     }
 
 private:
-    /// Whether one of the query's own expressions or table expressions is a correlated subquery.
     static bool evaluatesCorrelatedSubquery(const QueryNode & query_node)
     {
         VectorWithMemoryTracking<const IQueryTreeNode *> nodes;
@@ -129,7 +128,6 @@ private:
         return false;
     }
 
-    /// Each node is judged by its own context, which a nested `SETTINGS` clause can change.
     void disable(const ContextMutablePtr & context) const
     {
         /// A follower must keep reading the ranges it was assigned.
