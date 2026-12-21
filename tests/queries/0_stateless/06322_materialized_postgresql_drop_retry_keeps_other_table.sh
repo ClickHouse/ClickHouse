@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Tags: no-fasttest
+# depends on libpq
+
+CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CURDIR"/../shell_config.sh
+
+# A failed DROP of a MaterializedPostgreSQL table, then the same DROP again, must neither crash
+# nor drop another table that took the name of its nested table in between.
+
+DB="${CLICKHOUSE_DATABASE}_1"
+UUID=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
+NESTED="${UUID}_nested"
+
+$CLICKHOUSE_CLIENT -nm -q "
+SET enable_materialized_postgresql_table = 1, check_referential_table_dependencies = 1, database_atomic_wait_for_drop_and_detach_synchronously = 0;
+DROP DATABASE IF EXISTS $DB;
+CREATE DATABASE $DB ENGINE = Atomic;
+CREATE TABLE $DB.\`$NESTED\` (key Int32, value Int32, _sign Int8, _version UInt64) ENGINE = ReplacingMergeTree(_version) ORDER BY key;
+ATTACH TABLE $DB.a UUID '$UUID' (key Int32, value Int32) ENGINE = MaterializedPostgreSQL('127.0.0.1:1', 'x', 'y', 'u', 'p') ORDER BY key;
+CREATE VIEW $DB.v AS SELECT * FROM $DB.\`$NESTED\`;
+DROP TABLE $DB.a SYNC; -- { serverError HAVE_DEPENDENT_OBJECTS }
+DROP VIEW $DB.v;
+DROP TABLE $DB.\`$NESTED\` SYNC;
+CREATE TABLE $DB.\`$NESTED\` (x String) ENGINE = Memory;
+INSERT INTO $DB.\`$NESTED\` VALUES ('replacement');
+DROP TABLE $DB.a;
+SELECT * FROM $DB.\`$NESTED\`;
+SELECT count() FROM system.tables WHERE database = '$DB' AND name = 'a';
+DROP DATABASE $DB;
+"
