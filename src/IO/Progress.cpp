@@ -125,9 +125,9 @@ void ProgressValues::writeJSON(WriteBuffer & out, bool verbose) const
     write("\"read_bytes\"", read_bytes);
     write("\"written_rows\"", written_rows);
     write("\"written_bytes\"", written_bytes);
-    if (write_zero_values && async_accepted_rows)
+    if (verbose && async_accepted_rows)
         write("\"async_accepted_rows\"", async_accepted_rows);
-    if (write_zero_values && async_accepted_bytes)
+    if (verbose && async_accepted_bytes)
         write("\"async_accepted_bytes\"", async_accepted_bytes);
     write("\"total_rows_to_read\"", total_rows_to_read);
     write("\"result_rows\"", result_rows);
