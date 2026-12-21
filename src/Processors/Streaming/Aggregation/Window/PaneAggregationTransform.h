@@ -13,14 +13,14 @@
 namespace DB
 {
 
-class PartialWindowAggregationTransform final : public IProcessor
+class PaneAggregationTransform final : public IProcessor
 {
     [[nodiscard]] String getName() const override;
     Status prepare() override;
     void work() override;
 
 public:
-    PartialWindowAggregationTransform(SharedHeader input_header_, SharedHeader output_header_, const StreamingAggregationParams & params_, const PaneGrid & grid_);
+    PaneAggregationTransform(SharedHeader input_header_, SharedHeader output_header_, const StreamingAggregationParams & params_, const PaneGrid & grid_);
 
     static Block transformHeader(const StreamingAggregationParams & params);
 

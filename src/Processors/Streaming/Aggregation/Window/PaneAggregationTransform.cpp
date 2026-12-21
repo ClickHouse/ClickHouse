@@ -1,4 +1,4 @@
-#include <Processors/Streaming/Aggregation/Window/PartialWindowAggregationTransform.h>
+#include <Processors/Streaming/Aggregation/Window/PaneAggregationTransform.h>
 #include <Processors/Streaming/Aggregation/Window/Panes/PaneStartColumn.h>
 #include <Processors/Streaming/Markers.h>
 
@@ -91,12 +91,12 @@ Chunk convertMarker(Chunk marker, const Block & output_header)
 
 }
 
-String PartialWindowAggregationTransform::getName() const
+String PaneAggregationTransform::getName() const
 {
-    return "PartialWindowAggregationTransform";
+    return "PaneAggregationTransform";
 }
 
-IProcessor::Status PartialWindowAggregationTransform::prepare()
+IProcessor::Status PaneAggregationTransform::prepare()
 {
     auto & input = inputs.front();
     auto & output = outputs.front();
@@ -137,7 +137,7 @@ IProcessor::Status PartialWindowAggregationTransform::prepare()
     return Status::Ready;
 }
 
-void PartialWindowAggregationTransform::work()
+void PaneAggregationTransform::work()
 {
     if (const auto marker = pending_input->getChunkInfos().get<WatermarkMarker>())
     {
@@ -164,7 +164,7 @@ void PartialWindowAggregationTransform::work()
     }
 }
 
-PartialWindowAggregationTransform::PartialWindowAggregationTransform(SharedHeader input_header_, SharedHeader output_header_, const StreamingAggregationParams & params_, const PaneGrid & grid_)
+PaneAggregationTransform::PaneAggregationTransform(SharedHeader input_header_, SharedHeader output_header_, const StreamingAggregationParams & params_, const PaneGrid & grid_)
     : IProcessor({input_header_}, {output_header_})
     , time_attribute_type(input_header_->getByName(getStreamColumnName(StreamColumn::TimeAttribute)).type)
     , max_buffered_keys(params_.max_block_size)
@@ -174,7 +174,7 @@ PartialWindowAggregationTransform::PartialWindowAggregationTransform(SharedHeade
     validateHeaderHasPaneStartColumn(*output_header_);
 }
 
-Block PartialWindowAggregationTransform::transformHeader(const StreamingAggregationParams & params)
+Block PaneAggregationTransform::transformHeader(const StreamingAggregationParams & params)
 {
     return makeHeaderWithPaneStart(params.states_header);
 }

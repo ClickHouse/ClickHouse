@@ -1,7 +1,7 @@
 #include <Processors/QueryPlan/Streaming/Aggregation/WindowAggregationStep.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/Streaming/Aggregation/Window/AssignPanesTransform.h>
-#include <Processors/Streaming/Aggregation/Window/PartialWindowAggregationTransform.h>
+#include <Processors/Streaming/Aggregation/Window/PaneAggregationTransform.h>
 #include <Processors/Streaming/Aggregation/Window/WindowAggregationTransform.h>
 #include <Processors/Streaming/scatterByKeys.h>
 
@@ -98,7 +98,7 @@ String WindowAggregationStep::getName() const
 void WindowAggregationStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & /*settings*/)
 {
     const auto rows_header = std::make_shared<const Block>(AssignPanesTransform::transformHeader(*input_headers.front()));
-    const auto panes_header = std::make_shared<const Block>(PartialWindowAggregationTransform::transformHeader(params));
+    const auto panes_header = std::make_shared<const Block>(PaneAggregationTransform::transformHeader(params));
 
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
@@ -107,7 +107,7 @@ void WindowAggregationStep::transformPipeline(QueryPipelineBuilder & pipeline, c
 
     pipeline.addSimpleTransform([&](const SharedHeader & header)
     {
-        return std::make_shared<PartialWindowAggregationTransform>(header, panes_header, params, grid);
+        return std::make_shared<PaneAggregationTransform>(header, panes_header, params, grid);
     });
 
     scatterByKeys(pipeline, params.keys, partitions);
