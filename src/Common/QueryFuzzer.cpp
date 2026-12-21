@@ -2913,8 +2913,9 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
         /// without either, this hits the "ORDER BY or PRIMARY KEY required" rejection
         if (fuzz_rand() % 100 == 0)
             drop_storage_clause(create.storage->order_by);
-        /// No ENGINE clause falls back to the `default_table_engine` setting
-        if (fuzz_rand() % 100 == 0)
+        /// No ENGINE clause falls back to the `default_table_engine` setting. A copy `AS <table>` would get the source's
+        /// engine with its arguments and settings instead, its Keeper path included
+        if (fuzz_rand() % 100 == 0 && create.as_table.empty())
             drop_storage_clause(create.storage->engine);
 
         /// TTL rules are applied in the order they are declared, so permuting them changes
