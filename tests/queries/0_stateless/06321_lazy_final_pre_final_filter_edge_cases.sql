@@ -27,8 +27,13 @@ SELECT 'rand split', count() > 0
 FROM (EXPLAIN indexes = 1 SELECT arraySort(groupArray(k)) FROM t_mix FINAL PREWHERE flag = 0 AND rand() % 1 = 0)
 WHERE explain ILIKE '%NonIntersectingSplit%';
 
--- The condition is a column that the second read needs too.
+-- The condition is a column that the second read, or the key of the read that collects the keys, needs too.
 SELECT 'bare prewhere', arraySort(groupArray((k, version))) FROM t_mix FINAL PREWHERE version;
+SELECT 'bare prewhere on the key', arraySort(groupArray((k, version))) FROM t_mix FINAL PREWHERE k;
+
+CREATE ROW POLICY p ON t_mix AS RESTRICTIVE FOR SELECT USING k TO ALL;
+SELECT 'bare row policy on the key', arraySort(groupArray((k, version))) FROM t_mix FINAL;
+DROP ROW POLICY p ON t_mix;
 
 -- The PREWHERE reads the column that is the row policy's whole condition.
 CREATE ROW POLICY p ON t_mix AS RESTRICTIVE FOR SELECT USING flag TO ALL;

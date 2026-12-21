@@ -770,6 +770,11 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
         }
     }
 
+    /// The primary key projection after the read needs these too, so a bare filter column among them is kept.
+    NameSet primary_key_inputs;
+    for (const auto * input : primary_key_dag.getInputs())
+        primary_key_inputs.insert(input->result_name);
+
     QueryPlan set_plan;
 
     {
@@ -795,7 +800,8 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
             /// ALL of the WHERE's inputs, not only derived ones: the pushed predicate can be a plain
             /// storage column (e.g. `WHERE flag AND value != 7`), which is not in `filter_derived_inputs`.
             set_query_info.prewhere_info->remove_prewhere_column
-                = !filter_all_inputs.contains(set_query_info.prewhere_info->prewhere_column_name);
+                = !filter_all_inputs.contains(set_query_info.prewhere_info->prewhere_column_name)
+                && !primary_key_inputs.contains(set_query_info.prewhere_info->prewhere_column_name);
         }
         if (set_query_info.row_level_filter)
         {
@@ -810,7 +816,8 @@ void optimizeLazyFinal(const Stack & stack, QueryPlan & query_plan, QueryPlan::N
                 && std::ranges::any_of(
                     set_query_info.prewhere_info->prewhere_actions.getInputs(),
                     [&](const auto * input) { return input->result_name == fixed->column_name; });
-            fixed->do_remove_column = !filter_all_inputs.contains(fixed->column_name) && !prewhere_reads_column;
+            fixed->do_remove_column = !filter_all_inputs.contains(fixed->column_name) && !prewhere_reads_column
+                && !primary_key_inputs.contains(fixed->column_name);
             set_query_info.row_level_filter = std::move(fixed);
         }
 
