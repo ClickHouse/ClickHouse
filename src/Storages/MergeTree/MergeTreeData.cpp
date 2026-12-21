@@ -11727,6 +11727,18 @@ Pipe MergeTreeData::alterPartition(
     return {};
 }
 
+MergeTreeData::DataPartsVector MergeTreeData::PartsForBackup::getApplicablePatches(const DataPartPtr & part) const
+{
+    DataPartsVector applicable;
+    if (auto it = patches.find(part->info.getPartitionId()); it != patches.end())
+    {
+        for (const auto & patch : it->second)
+            if (!getPatchesForPart(part->info, patch).empty())
+                applicable.push_back(patch);
+    }
+    return applicable;
+}
+
 MergeTreeData::PartsForBackup MergeTreeData::getPartsForBackup(const std::optional<ASTs> & partitions, const ContextPtr & local_context) const
 {
     PartsForBackup selection;
@@ -11760,6 +11772,13 @@ MergeTreeData::PartsForBackup MergeTreeData::getPartsForBackup(const std::option
     if (partitions)
         std::erase_if(patches, [&](const auto & patch) { return !partition_ids.contains(patch->info.getOriginalPartitionId()); });
     selection.patches = getPatchPartsByPartition(patches);
+
+    /// With `remove_unused_patch_parts = 0` even a fully applied patch can still be active.
+    /// Only restrict concurrent mutations if at least one selected part needs a rewrite.
+    if (!selection.patches.empty()
+        && std::ranges::all_of(selection.parts, [&](const auto & part) { return selection.getApplicablePatches(part).empty(); }))
+        selection.patches.clear();
+
     return selection;
 }
 
@@ -11921,14 +11940,7 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
     const auto & metadata_snapshot = selection.metadata_snapshot;
     for (const auto & part : selection.parts)
     {
-        DataPartsVector applicable;
-        if (auto it = selection.patches.find(part->info.getPartitionId()); it != selection.patches.end())
-        {
-            for (const auto & patch : it->second)
-                if (!getPatchesForPart(part->info, patch).empty())
-                    applicable.push_back(patch);
-        }
-
+        auto applicable = selection.getApplicablePatches(part);
         if (applicable.empty())
         {
             add_part(part, false);

@@ -899,7 +899,9 @@ void BackupEntriesCollector::makeBackupEntriesForTablesDefs()
         LOG_TRACE(log, "Adding the definition of {} to backup", tableNameWithTypeToString(table_name.database, table_name.table, false));
         checkIsQueryCancelled();
 
-        ASTPtr new_create_query = table_info.create_table_query;
+        /// Adjustments and renames mutate the AST. Keep the collected definition for
+        /// the data phase even when the optional second metadata pass is disabled.
+        ASTPtr new_create_query = table_info.should_backup_data ? table_info.create_table_query->clone() : table_info.create_table_query;
         table_info.replicated_table_zk_path = extractZooKeeperPathFromReplicatedTableDef(new_create_query->as<const ASTCreateQuery &>(), context);
         adjustCreateQueryForBackup(new_create_query, context->getGlobalContext());
         renameDatabaseAndTableNameInCreateQuery(new_create_query, renaming_map, context->getGlobalContext());
@@ -1079,13 +1081,9 @@ TableLockHolder BackupEntriesCollector::getLockForUnchangedTable(const IStorage 
     if (table == table_infos.end() || table->second.storage.get() != &storage)
         throw Exception(ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP, "Cannot verify the original definition of {} for backup", name.getFullName());
 
-    /// `makeBackupEntriesForTablesDefs` has already adjusted and renamed the AST. Compare
-    /// against the sorted, unmodified definitions retained by `compareWithPrevious`.
-    auto original = std::lower_bound(previous_tables_metadata.begin(), previous_tables_metadata.end(), name,
-        [](const auto & entry, const QualifiedTableName & key) { return entry.first < key; });
     auto current = table->second.database->getCreateTableQuery(name.table, context);
     storage.applyMetadataChangesToCreateQueryForBackup(current);
-    if (original == previous_tables_metadata.end() || original->first != name || current->formatWithSecretsOneLine() != original->second)
+    if (current->formatWithSecretsOneLine() != table->second.create_table_query->formatWithSecretsOneLine())
         throw Exception(ErrorCodes::INCONSISTENT_METADATA_FOR_BACKUP, "Definition of {} changed during backup", name.getFullName());
 
     return table->second.table_lock;

@@ -2358,6 +2358,8 @@ protected:
         StorageMetadataPtr metadata_snapshot;
         DataPartsVector parts;
         PatchesByPartition patches;
+
+        DataPartsVector getApplicablePatches(const DataPartPtr & part) const;
     };
 
     PartsForBackup getPartsForBackup(const std::optional<ASTs> & partitions, const ContextPtr & local_context) const;
