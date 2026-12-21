@@ -1490,13 +1490,16 @@ ColumnPtr JoinBloomFilter::find(const ColumnWithTypeAndName & values, std::optio
 
 PaddedPODArray<UInt64> JoinBloomFilter::hashKeys(const IColumn & keys)
 {
-    /// Hashing the nested value under `NULL` can only add false positives.
-    const ColumnPtr column = removeNullable(keys.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality());
+    const auto internals = getColumnInternals(keys.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality());
     PaddedPODArray<UInt64> hashes;
-    hashes.reserve(column->size());
+    hashes.reserve(internals.keys->size());
     forEachColumnHashBatch<SingleHashPolicy>(
-        *column,
-        [&](const UInt64 * batch, size_t count, size_t /*start_row*/) { hashes.insert(batch, batch + count); });
+        *internals.keys,
+        [&](UInt64 * batch, size_t count, size_t start_row)
+        {
+            const size_t kept = keepHashesOfNonNullRows(batch, count, start_row, internals.null_map);
+            hashes.insert(batch, batch + kept);
+        });
     return hashes;
 }
 
