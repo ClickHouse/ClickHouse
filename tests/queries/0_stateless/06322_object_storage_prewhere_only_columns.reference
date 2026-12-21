@@ -1,7 +1,7 @@
 moved WHERE	1	0
 explicit PREWHERE	1	0
 bare PREWHERE	1	0
-used above	0	1
+used above	1	1
 azure	1	0
 results
 0	1429	707420
@@ -21,6 +21,7 @@ results
 1715	854285
 1000
 1000	497500
+14286	155557
 14286	155557
 13334	6660333
 33334	16650333

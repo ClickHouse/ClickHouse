@@ -1,5 +1,6 @@
 -- Tags: no-fasttest
 -- Tag no-fasttest: Parquet, S3, Azure
+-- Random settings limits: optimize_move_to_prewhere=(1, 1); query_plan_remove_unused_columns=(1, 1)
 
 -- An s3() / azureBlobStorage() read with a PREWHERE does not return the columns that only the PREWHERE uses.
 
@@ -50,7 +51,7 @@ FROM (EXPLAIN header = 1 SELECT count() FROM s3(s3_conn, filename = '06322/' || 
     SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, query_plan_remove_unused_columns = 1);
 
 SELECT 'used above', countIf(explain ILIKE '%Prewhere filter column%'), countIf(explain ILIKE '% s String') > 0
-FROM (EXPLAIN header = 1 SELECT count(), sum(length(s)) FROM s3(s3_conn, filename = '06322/' || currentDatabase() || '.parquet') WHERE s != ''
+FROM (EXPLAIN header = 1 SELECT count(), sum(length(s)) FROM s3(s3_conn, filename = '06322/' || currentDatabase() || '.parquet') PREWHERE s != ''
     SETTINGS optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, query_plan_remove_unused_columns = 1);
 
 SELECT 'azure', countIf(explain ILIKE '%Prewhere filter column%'), countIf(explain ILIKE '% s String')
@@ -69,6 +70,7 @@ SELECT count(), sum(w) FROM s3(s3_conn, filename = '06322/' || currentDatabase()
 SELECT count() FROM s3(s3_conn, filename = '06322/' || currentDatabase() || '_first_{1,2}.parquet') WHERE s != '' SETTINGS max_threads = 1;
 SELECT count(), sum(w) FROM s3(s3_conn, filename = '06322/' || currentDatabase() || '_first_{1,2}.parquet') WHERE s != '' SETTINGS max_threads = 1;
 SELECT count(), sum(length(s)) FROM s3(s3_conn, filename = '06322/' || currentDatabase() || '.parquet') WHERE s != '';
+SELECT count(), sum(length(s)) FROM s3(s3_conn, filename = '06322/' || currentDatabase() || '.parquet') PREWHERE s != '';
 SELECT count(), sum(w) FROM s3(s3_conn, filename = '06322/' || currentDatabase() || '.parquet') WHERE n = '2';
 SELECT count(), sum(w) FROM s3(s3_conn, filename = '06322/' || currentDatabase() || '.parquet') WHERE n IS NULL;
 -- `n` leaves the output, but the format still returns it: `n.null` is extracted from it.
