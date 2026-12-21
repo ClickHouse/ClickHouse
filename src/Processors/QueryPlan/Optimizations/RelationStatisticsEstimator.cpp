@@ -297,7 +297,7 @@ std::optional<RelationStats> estimateUnaryStepStats(const IQueryPlanStep & step,
             UInt64 distinct_keys = 0;
             for (const auto & column : limit_step.getTiesDescription())
                 if (const auto it = input_stats.column_stats.find(column.column_name); it != input_stats.column_stats.end())
-                    distinct_keys = std::max(distinct_keys, it->second.num_distinct_values);
+                    distinct_keys = std::max(distinct_keys, it->second.distinctCount(DistinctCountGuarantee::UpperBound).value_or(0));
 
             if (applyRowLimit(input_stats, limit_step.getLimit(), limit_step.getOffset(), limit_step.withTies()))
                 input_stats.addTransformation(RowSubset);
