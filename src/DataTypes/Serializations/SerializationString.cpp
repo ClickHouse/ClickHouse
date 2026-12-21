@@ -768,7 +768,9 @@ bool SerializationString::tryDeserializeTextEscaped(IColumn & column, ReadBuffer
 
 void SerializationString::serializeTextQuoted(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const
 {
-    if (settings.values.escape_quote_with_quote)
+    if (settings.values.mysql_string_literals)
+        writeQuotedStringMySQL(assert_cast<const ColumnString &>(column).getDataAt(row_num), ostr);
+    else if (settings.values.escape_quote_with_quote)
         writeQuotedStringPostgreSQL(assert_cast<const ColumnString &>(column).getDataAt(row_num), ostr);
     else
         writeQuotedString(assert_cast<const ColumnString &>(column).getDataAt(row_num), ostr);
@@ -1226,7 +1228,8 @@ void SerializationString::deserializeBinaryBulkWithSizeStream(
     else
     {
         data.resize(initial_size + bytes_to_read);
-        stream->readBigStrict(reinterpret_cast<char*>(&data[initial_size]), bytes_to_read);
+        stream->readBigStrict(
+            reinterpret_cast<char*>(&data[initial_size]), bytes_to_read, data.capacity() - data.size() + ColumnString::Chars::pad_right);
     }
 
     /// Nothing is shared across reads, so the rows read equal the growth of the offsets column.
