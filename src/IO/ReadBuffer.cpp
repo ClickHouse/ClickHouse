@@ -73,9 +73,9 @@ void ReadBufferFastPath::readStrict(char * to, size_t n)
                         "Cannot read all data. Bytes read: {}. Bytes expected: {}.", read_bytes, std::to_string(n));
 }
 
-void ReadBuffer::readBigStrict(char * to, size_t n)
+void ReadBuffer::readBigStrict(char * to, size_t n, size_t padding)
 {
-    size_t read_bytes = readBig(to, n);
+    size_t read_bytes = readBigWithPadding(to, n, padding);
     if (n != read_bytes)
         throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA,
                         "Cannot read all data. Bytes read: {}. Bytes expected: {}.", read_bytes, std::to_string(n));
@@ -83,6 +83,16 @@ void ReadBuffer::readBigStrict(char * to, size_t n)
 
 NO_INLINE bool ReadBufferFastPath::refill()
 {
+    if (never_refills)
+    {
+        chassert(!hasPendingData());
+        chassert(!canceled, "ReadBuffer is canceled. Can't read from it.");
+
+        bytes += offset();
+        working_buffer = Buffer(pos, pos);
+        return false;
+    }
+
     return static_cast<ReadBuffer &>(*this).next();
 }
 
