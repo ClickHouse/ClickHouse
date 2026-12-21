@@ -3354,20 +3354,31 @@ void ActionsDAG::mergeInplace(ActionsDAG && second, UnorderedMapWithMemoryTracki
 
 void ActionsDAG::splice(ActionsDAG && second, const NodeMapping & substitutions, NodeRawConstPtrs new_outputs)
 {
-    size_t replaced_inputs = 0;
+    NodeRawConstPtrs imported_inputs;
     for (const auto * input : second.inputs)
-    {
-        if (substitutions.contains(input))
-            ++replaced_inputs;
-        else
-            inputs.push_back(input);
-    }
+        if (!substitutions.contains(input))
+            imported_inputs.push_back(input);
 
+    const size_t replaced_inputs = second.inputs.size() - imported_inputs.size();
     if (replaced_inputs != substitutions.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
             "Cannot splice actions: {} of {} substitutions replace an input of the second DAG", replaced_inputs, substitutions.size());
 
+#ifndef NDEBUG
+    {
+        std::unordered_set<const Node *> own_nodes;
+        for (const auto & node : nodes)
+            own_nodes.insert(&node);
+        for (const auto & [input, replacement] : substitutions)
+            chassert(own_nodes.contains(replacement));
+    }
+#endif
+
     rebindImpliedIndexHints(second.nodes, outputs);
+    inputs.reserve(inputs.size() + imported_inputs.size());
+
+    /// Nothing below throws, so this DAG never refers to a node that `second` still owns.
+    inputs.insert(inputs.end(), imported_inputs.begin(), imported_inputs.end());
 
     for (auto & node : second.nodes)
     {

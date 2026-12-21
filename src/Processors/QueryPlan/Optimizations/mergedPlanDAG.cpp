@@ -200,13 +200,13 @@ bool mergeStepExpressions(
         if (!is_read[position])
             outputs.push_back(below[position]);
 
-    dag.splice(std::move(cloned_dag), substitutions, std::move(outputs));
-
     /// The step's own nodes are spliced in rather than copied again, so a node of the clone is a node of
-    /// the merged DAG now - except for the inputs, which stand for the nodes below.
+    /// the merged DAG - except for the inputs, which stand for the nodes below.
     for (auto & [original, cloned] : clone_mapping)
         if (auto it = substitutions.find(cloned); it != substitutions.end())
             cloned = it->second;
+
+    dag.splice(std::move(cloned_dag), substitutions, std::move(outputs));
 
     return true;
 }
