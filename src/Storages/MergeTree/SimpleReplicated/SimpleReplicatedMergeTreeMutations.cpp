@@ -26,6 +26,7 @@
 #include <Common/FailPoint.h>
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -1528,7 +1529,8 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
     /// would change. So such a column gets the current default (or no default, if the column does not have it anymore).
     ///
     /// It is correct only if the current default gives the same values with the previous metadata: the column and the columns
-    /// of the expression have the same types as now, and the expression does not refer to a column that was added later.
+    /// of the expression have the same types and (if their values are calculated) the same expressions as now,
+    /// and the expression does not refer to a column that was added later, see `gives_same_values`.
     /// Otherwise the merge cannot write what the queries read now (for example, the type of the column was widened and the new default
     /// does not fit into the previous type), and the name of the column is returned in `unfillable_column`: a merge of such parts
     /// is not assigned until the mutations are applied to them, see `selectAndAssignMerge`.
@@ -1538,6 +1540,84 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
             if (name == from)
                 name = to;
         return name;
+    };
+
+    /// The expression of the current metadata with the previous names of the columns.
+    auto rename_to_previous_names = [&](const ASTPtr & current_expression)
+    {
+        ASTPtr expression = current_expression->clone();
+        for (const auto & [from, to] : renames_since_previous_metadata | std::views::reverse)
+        {
+            RenameColumnData rename_data{.column_name = to, .rename_to = from};
+            RenameColumnVisitor(rename_data).visit(expression);
+        }
+        return expression;
+    };
+
+    auto format_expression = [](const ASTPtr & ast) { return ast ? ast->formatIgnoringRedundantParentheses() : String{}; };
+
+    /// Whether the expression (with the previous names of the columns) gives the same values with the previous metadata
+    /// as with the current one. Every column that it refers to must be in both of them with the same type: otherwise the column
+    /// was added later, or its values are read with another type than the queries read them now. And if the values of the column
+    /// are calculated (it is an `ALIAS`, or some of the source parts do not have the column), they must be calculated
+    /// by the same expression, whose columns are checked in the same way.
+    std::function<bool(const ASTPtr &)> gives_same_values;
+
+    /// The same for a column of the previous metadata. The results are remembered: a column can be used by many expressions.
+    UnorderedMapWithMemoryTracking<String, bool> columns_with_same_values;
+    auto column_has_same_values = [&](const String & previous_name) -> bool
+    {
+        const String current_name = get_current_name(previous_name);
+        if (!metadata_as_of_data_version.columns.has(previous_name) || !current_metadata->columns.has(current_name))
+            return false;
+
+        const auto & previous_column = metadata_as_of_data_version.columns.get(previous_name);
+        const auto & current_column = current_metadata->columns.get(current_name);
+
+        if (!previous_column.type->equals(*current_column.type))
+            return false;
+
+        const bool is_stored = previous_column.default_desc.kind != ColumnDefaultKind::Alias
+            && current_column.default_desc.kind != ColumnDefaultKind::Alias
+            && std::ranges::all_of(source_parts, [&](const auto & part) { return part->getColumns().contains(previous_name); });
+
+        if (is_stored)
+            return true;
+
+        if (previous_column.default_desc.kind != current_column.default_desc.kind
+            || (previous_column.default_desc.expression == nullptr) != (current_column.default_desc.expression == nullptr))
+            return false;
+
+        if (!current_column.default_desc.expression)
+            return true;
+
+        const ASTPtr current_expression = rename_to_previous_names(current_column.default_desc.expression);
+        return format_expression(current_expression) == format_expression(previous_column.default_desc.expression)
+            && gives_same_values(current_expression);
+    };
+
+    gives_same_values = [&](const ASTPtr & ast) -> bool
+    {
+        if (const auto * identifier = ast->as<ASTIdentifier>())
+        {
+            const auto argument = metadata_as_of_data_version.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, identifier->name());
+            if (!argument)
+                return false;
+
+            const String previous_name = argument->getNameInStorage();
+
+            /// The expressions of the columns do not refer to each other in a cycle, and a column that is being checked
+            /// is found here only if they do: then nothing is known about its values.
+            auto [it, inserted] = columns_with_same_values.emplace(previous_name, false);
+            if (!inserted)
+                return it->second;
+
+            const bool res = column_has_same_values(previous_name);
+            columns_with_same_values[previous_name] = res;
+            return res;
+        }
+
+        return std::ranges::all_of(ast->children, gives_same_values);
     };
 
     for (const auto & column : metadata_as_of_data_version.columns.getAllPhysical())
@@ -1596,46 +1676,23 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
             continue;
         }
 
-        /// The current default refers to the columns by their current names, so it is renamed back to the previous names.
-        ASTPtr expression = current_default.expression->clone();
-        for (const auto & [from, to] : renames_since_previous_metadata | std::views::reverse)
-        {
-            RenameColumnData rename_data{.column_name = to, .rename_to = from};
-            RenameColumnVisitor(rename_data).visit(expression);
-        }
-
-        if (has_previous_default && previous_column.default_desc.kind == current_default.kind
-            && expression->formatIgnoringRedundantParentheses() == previous_column.default_desc.expression->formatIgnoringRedundantParentheses())
-            continue;
-
         /// The column has got its first default, and the merge does not write the column: the queries keep reading the current default.
         if (!is_written)
             continue;
 
-        /// The expression must refer only to the columns that the previous metadata has (a column that was added later is not there),
-        /// and these columns must have the same types as now (otherwise the expression can give another value).
-        bool can_be_evaluated = true;
-        std::function<void(const ASTPtr &)> check_identifiers = [&](const ASTPtr & ast)
-        {
-            if (const auto * identifier = ast->as<ASTIdentifier>())
-            {
-                const auto previous_argument = metadata_as_of_data_version.columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, identifier->name());
-                const auto current_argument = current_metadata->columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, get_current_name(identifier->name()));
+        /// The current default refers to the columns by their current names, so it is renamed back to the previous names.
+        const ASTPtr expression = rename_to_previous_names(current_default.expression);
 
-                if (!previous_argument || !current_argument || !previous_argument->type->equals(*current_argument->type))
-                    can_be_evaluated = false;
-                return;
-            }
-            for (const auto & child : ast->children)
-                check_identifiers(child);
-        };
-        check_identifiers(expression);
-
-        if (!can_be_evaluated)
+        /// The same expression can give other values as well: for example, if the type of a column that it refers to was changed.
+        if (!gives_same_values(expression))
         {
             cannot_fill();
             continue;
         }
+
+        if (has_previous_default && previous_column.default_desc.kind == current_default.kind
+            && format_expression(expression) == format_expression(previous_column.default_desc.expression))
+            continue;
 
         /// The kind is taken as well: `DEFAULT` can be changed to `MATERIALIZED` and back.
         metadata_as_of_data_version.columns.modify(column.name, [&](ColumnDescription & description)

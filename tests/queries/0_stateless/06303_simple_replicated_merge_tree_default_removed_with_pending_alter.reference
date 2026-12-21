@@ -36,3 +36,17 @@ later column	2	18
 later column	1	16
 later column	2	18
 later column, parts	1
+argument of another type	1	65534
+argument of another type	2	65534
+argument of another type	1	65534
+argument of another type	2	65534
+argument of another type	1	65534
+argument of another type	2	65534
+argument of another type, parts	1
+argument with another expression	1	3
+argument with another expression	2	4
+argument with another expression	1	3
+argument with another expression	2	4
+argument with another expression	1	3
+argument with another expression	2	4
+argument with another expression, parts	1

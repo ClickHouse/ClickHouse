@@ -2385,6 +2385,57 @@ bool StorageSimpleReplicatedMergeTree::registerReplicaForPart(
         zkutil::KeeperMultiException::check(code, ops, responses);
     }
 
+    if (!header_to_check.empty())
+    {
+        /// The usual case: the entry already has the header of the part of this replica (the part is fetched, or another replica
+        /// has produced the same part first). Then the entry is not changed, and it does not matter which replicas are registered,
+        /// so they are not read: the replica creates the node of its registration, if the entry is still the same.
+        /// The version of the entry is checked, because the header can be replaced in the meantime: if the replicas that had the part
+        /// are removed while this replica is obtaining it, another replica can become the first one that has produced the part,
+        /// with other data.
+        String data;
+        Coordination::Stat stat;
+        if (!zookeeper->tryGet(path, data, &stat))
+            return false;
+
+        const auto entry = PartEntry::parse(data);
+        if (entry.type != PartEntry::Type::Drop && !entry.part_header.empty() && arePartHeadersEqual(entry.part_header, header_to_check))
+        {
+            if (may_be_registered)
+            {
+                *may_be_registered = true;
+
+                /// The fault is injected only for the callers that make the part visible after the request.
+                fiu_do_on(FailPoints::simple_replicated_merge_tree_keeper_error_on_registering_replica,
+                {
+                    throw Coordination::Exception::fromMessage(Coordination::Error::ZCONNECTIONLOSS,
+                        "Injected fault: the connection with Keeper is lost while the replica registers itself for a part");
+                });
+            }
+
+            Coordination::Requests ops;
+            ops.emplace_back(zkutil::makeCheckRequest(path, stat.version));
+            ops.emplace_back(zkutil::makeCreateRequest(zkutil::joinZooKeeperPath(replicas_path, replica_name), "", zkutil::CreateMode::Persistent));
+            /// Every change of the registrations changes the version of their node, see `PartEntryInKeeper::replicas_version`.
+            ops.emplace_back(zkutil::makeSetRequest(replicas_path, "", -1));
+
+            Coordination::Responses responses;
+            auto code = zookeeper->tryMulti(ops, responses);
+
+            /// The replica is already registered: for example, by a request whose result was not known.
+            if (code == Coordination::Error::ZOK || code == Coordination::Error::ZNODEEXISTS)
+                return true;
+
+            /// The request is not done for sure.
+            if (may_be_registered)
+                *may_be_registered = false;
+
+            /// The entry was changed or removed in the meantime: it is read again below.
+            if (code != Coordination::Error::ZBADVERSION && code != Coordination::Error::ZNONODE)
+                zkutil::KeeperMultiException::check(code, ops, responses);
+        }
+    }
+
     ConflictBackoff backoff;
 
     while (true)
@@ -3836,7 +3887,11 @@ bool StorageSimpleReplicatedMergeTree::fetchPart(const String & part_name, const
         /// are removed, the part is removed from the common set as lost, see `removeLostInsertedPart`.
         FailPointInjection::pauseFailPoint(FailPoints::simple_replicated_merge_tree_pause_before_registering_fetched_part);
 
-        registerReplicaForObtainedPart(zookeeper, part_info, part_name);
+        /// The header is checked once more by the registration: the replicas that had the part can be removed while the part
+        /// was being fetched, and then another replica can become the first one that has produced the part, with other data
+        /// (for example, a merge has written a default that is not deterministic). The part of this replica is not that part:
+        /// the request fails, and the part is removed and obtained again, see `registerReplicaForObtainedParts`.
+        registerReplicaForObtainedPart(zookeeper, part_info, part_name, getPartHeader(part));
 
         prewarmCachesForObtainedPart(part);
 
@@ -4020,7 +4075,8 @@ bool StorageSimpleReplicatedMergeTree::tryUseExistingLocalPart(
         return false;
     }
 
-    registerReplicaForObtainedPart(zookeeper, part_info, part_name);
+    /// The header is checked once more by the registration, as in `fetchPart`: the entry can be changed after the comparison above.
+    registerReplicaForObtainedPart(zookeeper, part_info, part_name, getPartHeader(part));
 
     prewarmCachesForObtainedPart(part);
 
