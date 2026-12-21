@@ -433,7 +433,7 @@ struct AggregateFunctionTimeseriesExtrapolatedValueTraits
     /// The bucket is a view over the sorted chunks of the raw samples; the aggregator's `add` preaggregates its samples into a `Summary`.
     using Bucket = typename Samples::Bucket;
 
-    static constexpr UInt16 FORMAT_VERSION = 5;
+    static constexpr UInt16 FORMAT_VERSION = 6;
 };
 
 
