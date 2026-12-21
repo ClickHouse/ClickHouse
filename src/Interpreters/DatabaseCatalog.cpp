@@ -50,7 +50,7 @@
 #endif
 
 #include <base/isSharedPtrUnique.h>
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 #include <fmt/ranges.h>
 
 #include <config.h>
@@ -141,7 +141,7 @@ public:
 
         VectorWithMemoryTracking<String> result;
         auto databases_list = database_catalog.getDatabases(GetDatabasesOptions{.with_datalake_catalogs = true, .with_remote_databases = true});
-        for (const auto & database_name : databases_list | boost::adaptors::map_keys)
+        for (const auto & database_name : databases_list | std::views::keys)
         {
             if (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, database_name))
                 continue;
@@ -1197,10 +1197,21 @@ Databases DatabaseCatalog::getDatabases(GetDatabasesOptions options) const
     return res;
 }
 
+void DatabaseCatalog::assertNotTemporaryDatabase(std::string_view database_name)
+{
+    if (database_name == TEMPORARY_DATABASE)
+        throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED, "Direct access to `{}` database is not allowed", TEMPORARY_DATABASE);
+}
+
 bool DatabaseCatalog::isTableExist(const DB::StorageID & table_id, ContextPtr context_) const
 {
     if (table_id.hasUUID())
         return tryGetByUUID(table_id.uuid).second != nullptr;
+
+    /// A name in the database of temporary tables is not resolved, the same way as in `getTableImpl`:
+    /// it is the name of a temporary table of some session, not necessarily of this one.
+    if (table_id.database_name == TEMPORARY_DATABASE)
+        return false;
 
     DatabasePtr db;
     {
