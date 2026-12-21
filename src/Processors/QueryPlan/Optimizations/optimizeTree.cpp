@@ -595,13 +595,10 @@ void optimizeTreeSecondPass(
         {
             auto & frame = stack.back();
 
+            /// the walk goes on below a rewritten node: a plain limit there bounds rows of its own
             if (frame.next_child == 0
                 && optimizeLazyMaterialization3(*frame.node, query_plan, nodes, optimization_settings))
-            {
                 lazy_materialization_applied = true;
-                stack.pop_back();
-                continue;
-            }
 
             if (frame.next_child < frame.node->children.size())
             {
