@@ -5,6 +5,7 @@
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
+#include <Parsers/CommonParsers.h>
 #include <Parsers/TokenIterator.h>
 #include <Processors/Formats/Impl/ValuesBlockInputFormat.h>
 #include <Formats/FormatFactory.h>
@@ -70,6 +71,9 @@ ValuesBlockInputFormat::ValuesBlockInputFormat(
         types(header_->getDataTypes()), serializations(header_->getSerializations())
     , block_missing_values(getPort().getHeader().columns())
 {
+    null_as_default_for_column.resize(num_columns);
+    for (size_t i = 0; i < num_columns; ++i)
+        null_as_default_for_column[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i]);
 }
 
 /// Can be used in fileSegmentationEngine for parallel parsing of Values
@@ -348,7 +352,7 @@ bool ValuesBlockInputFormat::tryReadValue(IColumn & column, size_t column_idx)
         else
         {
             const auto & serialization = serializations[column_idx];
-            if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type))
+            if (null_as_default_for_column[column_idx])
                 read = SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(column, *buf, format_settings, serialization, type.get());
             else
                 serialization->deserializeTextQuoted(column, *buf, format_settings);
@@ -497,6 +501,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
 
     bool expression_parsed = false;
     bool delimiter_found = false;
+    bool is_default = false;
     ASTPtr ast;
     std::optional<IParser::Pos> ti_start;
     LiteralTokenMap literal_token_map;
@@ -512,7 +517,16 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
         ti_start = IParser::Pos(
             *token_iterator, static_cast<unsigned>(settings[Setting::max_parser_depth]), static_cast<unsigned>(settings[Setting::max_parser_backtracks]));
 
-        expression_parsed = parser.parse(*token_iterator, ast, expected);
+        IParser::Pos after_default = *token_iterator;
+        if (ParserKeyword{Keyword::DEFAULT}.ignore(after_default, expected)
+            && (after_default->type == TokenType::Comma || after_default->type == TokenType::ClosingRoundBracket))
+        {
+            *token_iterator = after_default;
+            expression_parsed = true;
+            is_default = true;
+        }
+        else
+            expression_parsed = parser.parse(*token_iterator, ast, expected);
 
         /// The delimiter after the value ( ',' or ')' ) is considered part of the expression.
         if (is_last_column)
@@ -568,6 +582,14 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
 
     ++(*token_iterator);
 
+    if (is_default)
+    {
+        buf->position() = const_cast<char *>((*token_iterator)->begin);
+        type.insertDefaultInto(column);
+        parser_type_for_column[column_idx] = ParserType::Streaming;
+        return false;
+    }
+
     /** The data may be read with a context that has no user, so that nothing in it is checked against access rights:
       * this is how a streaming table engine consumes on its own and how a dictionary is loaded
       * (see `Context::areExpressionsInInputDataAllowed`).
@@ -602,7 +624,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
             Exception::SuppressErrorCodesScope suppress_error_codes;
             const auto & serialization = serializations[column_idx];
             const auto & column_type = types[column_idx];
-            if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(column_type))
+            if (null_as_default_for_column[column_idx])
                 read = SerializationNullable::deserializeNullAsDefaultOrNestedTextQuoted(column, *buf, format_settings, serialization, column_type.get());
             else
                 serialization->deserializeTextQuoted(column, *buf, format_settings);
@@ -648,7 +670,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
             const char * delimiter = (column_idx + 1 == num_columns) ? ")" : ",";
             auto structure = templates_cache.getFromCacheOrConstruct(
                 result_type,
-                !result_type->isNullable() && format_settings.null_as_default,
+                format_settings.null_as_default,
                 *ti_start,
                 *token_iterator,
                 ast,
