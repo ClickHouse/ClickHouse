@@ -113,18 +113,12 @@ public:
         const StorageMetadataPtr & /*metadata_snapshot*/,
         ContextPtr context,
         bool async_insert) override;
-    bool locksTableUntilSinkFinishes() const override { return true; }
 
     void truncate(
         const ASTPtr & /*query*/,
         const StorageMetadataPtr & /* metadata_snapshot */,
         ContextPtr /* context */,
         TableExclusiveLockHolder &) override;
-
-    /// Puts the table in readonly mode: `INSERT` and `TRUNCATE` are refused, as for a path with globs.
-    void setReadOnly() { read_only = true; }
-
-    void checkInsertIsAllowed(ContextPtr context) const override;
 
     void rename(const String & new_path_to_table_data, const StorageID & new_table_id) override;
 
@@ -216,8 +210,6 @@ private:
 
     Strings getPathsSnapshot() const;
 
-    void throwIfReadOnly() const;
-
     std::string format_name;
     // We use format settings from global context + CREATE query for File table
     // function -- in this case, format_settings is set.
@@ -268,7 +260,6 @@ private:
     // Counts the number of readers
     std::atomic<int32_t> readers_counter = 0;
     FileRenamer file_renamer;
-    std::atomic<bool> read_only = false;
     bool was_renamed = false;
     bool distributed_processing = false;
     NamesAndTypesList file_columns;
@@ -398,7 +389,6 @@ private:
         FilesIteratorPtr files_iterator_,
         std::unique_ptr<ReadBuffer> read_buf_,
         bool need_only_count_,
-        bool count_in_one_chunk_,
         FormatParserSharedResourcesPtr parser_shared_resources_,
         FormatFilterInfoPtr format_filter_info_,
         LazyFileRegistryPtr lazy_row_index_registry_ = nullptr,
@@ -508,19 +498,15 @@ private:
     NamesAndTypesList requested_columns;
     NamesAndTypesList requested_virtual_columns;
     Block block_for_format;
-    /// See `getColumnNamesHashForNumRowsCache`, computed once since the header and the format do not change between files.
-    std::optional<UInt128> num_rows_cache_header_hash;
     SerializationInfoByName serialization_hints;
     NameSet map_columns_read_by_keys;
     NameSet map_columns_read_by_values;
     NamesAndTypesList hive_partition_columns_to_read_from_file_path;
-    NamesAndTypesList hive_partition_columns_read_by_defaults;
 
     UInt64 max_block_size;
 
     bool finished_generate = false;
     bool need_only_count = false;
-    const bool count_in_one_chunk = false;
     size_t total_rows_in_file = 0;
 
     /// Lazy materialization: when set, a `__global_row_index` column is appended to every chunk

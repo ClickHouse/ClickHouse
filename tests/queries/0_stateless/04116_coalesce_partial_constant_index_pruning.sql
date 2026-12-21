@@ -3,8 +3,6 @@
 -- no-parallel-replicas: EXPLAIN output differs for parallel replicas.
 -- `coalesce(...) <op> const` with partial-constant arguments (NULL literals, middle/trailing constants).
 -- See `src/Storages/MergeTree/KeyCondition.cpp::tryRewriteCoalesceComparison`.
--- Disable force_primary_key_reverse_order: Test output depends on the physical sort order or on index analysis of an ascending key
-SET force_primary_key_reverse_order = 0;
 
 SET explain_query_plan_default = 'legacy';
 SET parallel_replicas_local_plan = 1;
@@ -32,8 +30,7 @@ SETTINGS index_granularity = 64, index_granularity_bytes = 0,
     min_bytes_for_wide_part = 0,
     min_bytes_for_full_part_storage = 0,
     max_bytes_to_merge_at_max_space_in_pool = 1,
-    add_minmax_index_for_numeric_columns = 0,
-    default_compression_codec = 'ZSTD(1)'; -- `EXPLAIN` lists `a_idx` and `b_idx` in the order of their sizes; with `LZ4` the two differ by one byte, with `ZSTD(1)` by 16
+    add_minmax_index_for_numeric_columns = 0;
 
 INSERT INTO tab
 SELECT number,
@@ -114,8 +111,7 @@ SETTINGS index_granularity = 64, index_granularity_bytes = 0,
     min_bytes_for_wide_part = 0,
     min_bytes_for_full_part_storage = 0,
     max_bytes_to_merge_at_max_space_in_pool = 1,
-    add_minmax_index_for_numeric_columns = 0,
-    default_compression_codec = 'ZSTD(1)'; -- `EXPLAIN` lists `a_idx` and `b_idx` in the order of their sizes; with `LZ4` the two differ by one byte, with `ZSTD(1)` by 16
+    add_minmax_index_for_numeric_columns = 0;
 
 INSERT INTO tab4
 SELECT number,

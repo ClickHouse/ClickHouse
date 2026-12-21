@@ -1,2 +1,0 @@
-clickhouse_add_executable (mysql_client_fuzzer mysql_client_fuzzer.cpp)
-target_link_libraries (mysql_client_fuzzer PRIVATE dbms)

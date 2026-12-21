@@ -142,9 +142,6 @@ public:
 
     [[nodiscard]] bool IsClientForDisk() const;
     [[nodiscard]] BlobClient GetBlobClient(const String & blob_name) const;
-    /// A client for the version `version_id` of the blob, or for its current version if `version_id` is empty.
-    /// It is for reading only: a `Delete` through it would remove that version permanently.
-    [[nodiscard]] BlobClient GetBlobClient(const String & blob_name, const String & version_id) const;
     [[nodiscard]] BlockBlobClient GetBlockBlobClient(const String & blob_name) const;
     [[nodiscard]] BlobContainerPropertiesRespones GetProperties() const;
     [[nodiscard]] ListBlobsPagedResponse ListBlobs(const ListBlobsOptions & options) const;
@@ -167,7 +164,6 @@ struct ConnectionParams
     Endpoint endpoint;
     AuthMethod auth_method;
     BlobClientOptions client_options;
-    std::map<String, String> blob_metadata;
 
     /// When true, the client must not authenticate with the AKS workload identity or the machine's managed identity.
     bool forbid_implicit_credentials = true;
@@ -208,10 +204,6 @@ struct ConnectionParams
     /// Throws `ACCESS_DENIED` if a storage defined in user SQL uses the server's own identity and the accessing session
     /// is restricted. Does not change the parameters, so a client kept for others is not affected.
     void checkSessionMayUseServerIdentity(bool restrict_server_credentials) const;
-
-    /// Like `checkSessionMayUseServerIdentity`, but does not read `forbid_implicit_credentials`, which every session
-    /// overwrites in `applyNewSettings`. For delta-kernel, which builds its credentials from these parameters.
-    void checkSessionMayUseServerIdentityIgnoringSharedFlag(bool restrict_server_credentials) const;
 };
 
 void processURL(const String & url, const String & container_name, Endpoint & endpoint, AuthMethod & auth_method);

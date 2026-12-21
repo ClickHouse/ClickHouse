@@ -518,12 +518,7 @@ public:
     /// and will fall back to recursive removal if it gets ZNOTEMPTY for some child.
     /// Returns true if no kind of fallback happened.
     /// Node defined as RemoveException will not be deleted.
-    /// throw_if_cancelled is called before each batch of removals and stops them by throwing.
-    bool tryRemoveChildrenRecursive(
-        const std::string & path,
-        bool probably_flat = false,
-        RemoveException keep_child = RemoveException{},
-        const std::function<void()> & throw_if_cancelled = {});
+    bool tryRemoveChildrenRecursive(const std::string & path, bool probably_flat = false, RemoveException keep_child= RemoveException{});
 
     /// Remove all children nodes (non recursive).
     void removeChildren(const std::string & path);

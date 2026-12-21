@@ -1,6 +1,4 @@
 -- Tags: no-parallel, no-fasttest, no-object-storage, no-random-settings
--- min_bytes_for_full_part_storage = 0: the test checks the file segments of the separate files of a part,
--- and on object storage a small part is in packed storage by default.
 
 -- { echo }
 
@@ -12,7 +10,6 @@ CREATE TABLE test (key UInt32, value String)
 Engine=MergeTree()
 ORDER BY key
 SETTINGS min_bytes_for_wide_part = 10485760,
-         min_bytes_for_full_part_storage = 0,
          compress_marks=false,
          compress_primary_key=false,
          serialization_info_version='basic',
@@ -24,8 +21,6 @@ SETTINGS min_bytes_for_wide_part = 10485760,
             enable_bypass_cache_with_threshold = 1,
             bypass_cache_threshold = 100,
             disk = 's3_disk');
-
-SYSTEM WAIT BLOBS CLEANUP '02240_bypass_cache_threshold';
 
 INSERT INTO test SELECT number, toString(number) FROM numbers(100);
 

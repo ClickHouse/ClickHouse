@@ -221,27 +221,9 @@ void AllocationQueue::removeAllocation(ResourceAllocation & allocation)
     // freed object.
     if (!allocation.pending_hook.is_linked() && !allocation.running_hook.is_linked())
         return;
-    // A cancellation of this allocation is not processed yet: turn it into a full removal
-    allocation.cancel_only_if_pending = false;
     ResourceCost previous_available = getAvailableReclaimable(allocation);
     allocation.reclaimable = 0;
     applyReclaimable(allocation, previous_available);
-    if (allocation.removing_hook.is_linked())
-        return;
-    removing_allocations.push_back(allocation);
-    if (&allocation == &*removing_allocations.begin())
-        scheduleActivation();
-}
-
-void AllocationQueue::cancelPendingAllocation(ResourceAllocation & allocation)
-{
-    std::lock_guard lock(mutex);
-    if (is_not_usable)
-        return; // Queue has been purged — `allocationFailed` has already notified the owner.
-    // Not pending: it has been admitted (`increaseApproved` was called under this mutex) or failed.
-    if (!allocation.pending_hook.is_linked() || allocation.removing_hook.is_linked())
-        return;
-    allocation.cancel_only_if_pending = true;
     removing_allocations.push_back(allocation);
     if (&allocation == &*removing_allocations.begin())
         scheduleActivation();
@@ -313,7 +295,7 @@ void AllocationQueue::propagateUpdate(ISpaceSharedNode &, Update &&)
 
 void AllocationQueue::updateMinMaxAllocated(ResourceCost new_value)
 {
-    std::unique_lock lock(mutex);
+    std::lock_guard lock(mutex);
     min_max_allocated = new_value;
 
     // Reject pending allocations that can never succeed because they exceed the new limit.
@@ -339,22 +321,9 @@ void AllocationQueue::updateMinMaxAllocated(ResourceCost new_value)
         }
     }
 
-    propagateAfterSettingsUpdate(lock);
-}
-
-void AllocationQueue::propagateAfterSettingsUpdate(std::unique_lock<std::mutex> & lock) // TSA_REQUIRES(mutex)
-{
-    // Publish both pointers whenever they change, so the limit does not evict for a grow that a queued release satisfies
-    Update update;
-    if (setIncrease())
-        update.setIncrease(increase);
-    if (setDecrease())
-        update.setDecrease(decrease);
-
-    // Propagate outside the lock, see `mutex`.
-    lock.unlock();
-    if (parent && update)
-        propagate(std::move(update));
+    // Update increase pointer in case the removed allocation was the current one
+    if (setIncrease() && parent)
+        propagate(Update().setIncrease(increase));
 }
 
 void AllocationQueue::approveIncrease()
@@ -398,27 +367,16 @@ void AllocationQueue::approveIncrease(IncreaseRequest & request) // TSA_REQUIRES
 
 void AllocationQueue::approveDecrease()
 {
-    std::unique_lock lock(mutex);
+    std::lock_guard lock(mutex);
 
     chassert(decrease);
-    Update update;
-    if (approveDecrease(*decrease))
-        update.setIncrease(increase);
+    approveDecrease(*decrease);
     decrease = nullptr;
 
     setDecrease();
-
-    // Ancestors cleared their decrease while descending here: publish the next one with the reselected increase.
-    if (update)
-        update.setDecrease(decrease);
-
-    // Propagate outside the lock, see `mutex`.
-    lock.unlock();
-    if (update)
-        propagate(std::move(update));
 }
 
-bool AllocationQueue::approveDecrease(DecreaseRequest & request) // TSA_REQUIRES(mutex)
+void AllocationQueue::approveDecrease(DecreaseRequest & request) // TSA_REQUIRES(mutex)
 {
     ResourceAllocation & allocation = request.allocation;
     SCHED_DBG("{} -- approveDecrease(id={}, size={}, allocated={})", getPath(), allocation.id, request.size, allocated);
@@ -447,13 +405,12 @@ bool AllocationQueue::approveDecrease(DecreaseRequest & request) // TSA_REQUIRES
             increasing_allocations.insert(allocation);
     }
 
-    // Ordering of increasing allocations is changed - update the next increase request if needed.
-    // The caller propagates it after releasing `mutex`.
-    bool increase_changed = is_increasing && setIncrease();
+    // Ordering of increasing allocations is changed - update the next increase request if needed and propagate the update
+    if (is_increasing && setIncrease())
+        propagate(Update().setIncrease(increase));
 
     // Notify allocation
     allocation.decreaseApproved(request);
-    return increase_changed;
 }
 
 ResourceAllocation * AllocationQueue::selectAllocationToKill(IncreaseRequest & killer, ResourceCost limit, String & details)
@@ -514,9 +471,6 @@ void AllocationQueue::processActivation()
         {
             ResourceAllocation & allocation = removing_allocations.front();
             removing_allocations.pop_front(); // Unlink before calling allocationFailed() to avoid use-after-free race
-            // Admitted before the cancellation was processed - keep it untouched
-            if (std::exchange(allocation.cancel_only_if_pending, false) && !allocation.pending_hook.is_linked())
-                continue;
 
             ResourceCost previous_available = getAvailableReclaimable(allocation);
             allocation.reclaimable = 0;
@@ -602,7 +556,7 @@ std::pair<UInt64, Int64> AllocationQueue::getQueueLengthAndSize()
 
 void AllocationQueue::updateQueueLimit(Int64 value)
 {
-    std::unique_lock lock(mutex);
+    std::lock_guard lock(mutex);
     max_queued = value;
 
     // See `updateMinMaxAllocated` for the rationale on unlinking `removing_hook` before
@@ -621,7 +575,9 @@ void AllocationQueue::updateQueueLimit(Int64 value)
         ++rejects;
     }
 
-    propagateAfterSettingsUpdate(lock);
+    // Update increase pointer in case the removed allocation was the current one
+    if (setIncrease() && parent)
+        propagate(Update().setIncrease(increase));
 }
 
 bool AllocationQueue::setIncrease() // TSA_REQUIRES(mutex)

@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Processors/Formats/InputFormatErrorsLogger.h>
 #include <Processors/Formats/IRowOutputFormat.h>
 #include <Processors/Port.h>
@@ -25,7 +24,6 @@ namespace Setting
 
 namespace ErrorCodes
 {
-    extern const int ACCESS_DENIED;
     extern const int DATABASE_ACCESS_DENIED;
 }
 
@@ -50,42 +48,30 @@ InputFormatErrorsLogger::InputFormatErrorsLogger(const ContextPtr & context) : m
     {
         StorageFile::checkAccessForWritingFiles(context);
         auto user_files_path = context->getUserFilesPath();
-        errors_file_path = pathToGenericString(pathFromString(user_files_path) / pathFromString(path_in_setting));
+        errors_file_path = fs::path(user_files_path) / path_in_setting;
         if (!fileOrSymlinkPathStartsWith(errors_file_path, user_files_path))
             throw Exception(ErrorCodes::DATABASE_ACCESS_DENIED,
                             "Cannot log errors in path `{}`, because it is not inside `{}`",
                             errors_file_path, user_files_path);
-
-        /// A context without a user has full access, so nothing could authorize writing this file.
-        if (!context->getUserID())
-            throw Exception(ErrorCodes::ACCESS_DENIED,
-                            "Cannot record input format errors into `{}` (input_format_record_errors_file_path): "
-                            "it can be done only on behalf of a user, and this data is read without one, as by streaming "
-                            "engines consuming in the background, by the sources of dictionaries and by queries replayed "
-                            "by ON CLUSTER",
-                            errors_file_path);
     }
     else
     {
         errors_file_path = path_in_setting;
     }
 
-    /// Through `pathFromString`: the narrow `fs::path` constructor decodes through the active code
-    /// page on Windows, so it would probe another name than the one `WriteBufferFromFile` opens - and
-    /// truncate an existing log instead of writing next to it.
-    while (fs::exists(pathFromString(errors_file_path)))
+    while (fs::exists(errors_file_path))
     {
         errors_file_path += "_new";
     }
     write_buf = std::make_shared<WriteBufferFromFile>(errors_file_path);
 
     header = Block{
-        {make_intrusive<DataTypeDateTime>(), "time"},
-        {make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "database"},
-        {make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "table"},
-        {make_intrusive<DataTypeUInt32>(), "offset"},
-        {make_intrusive<DataTypeString>(), "reason"},
-        {make_intrusive<DataTypeString>(), "raw_data"}};
+        {std::make_shared<DataTypeDateTime>(), "time"},
+        {std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "database"},
+        {std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "table"},
+        {std::make_shared<DataTypeUInt32>(), "offset"},
+        {std::make_shared<DataTypeString>(), "reason"},
+        {std::make_shared<DataTypeString>(), "raw_data"}};
     errors_columns = header.cloneEmptyColumns();
 
     writer = context->getOutputFormat(output_format, *write_buf, header);

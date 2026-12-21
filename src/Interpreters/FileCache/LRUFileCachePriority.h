@@ -275,17 +275,10 @@ private:
 
     void iterate(IterateFunc func, FileCacheReserveStat & stat) override;
 
-    enum class LockedKeyPolicy : uint8_t
-    {
-        Wait,
-        Skip,
-    };
-
     LRUQueue::iterator iterateImpl(
         LRUQueue::iterator start_pos,
         IterateFunc func,
         FileCacheReserveStat & stat,
-        LockedKeyPolicy locked_key_policy,
         const CachePriorityGuard::ReadLock &);
 
     LRUIterator add(

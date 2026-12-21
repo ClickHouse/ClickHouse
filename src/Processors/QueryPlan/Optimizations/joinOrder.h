@@ -45,14 +45,10 @@ struct DPJoinEntry
     double selectivity = 0.0;
     std::optional<UInt64> estimated_rows = {};
     UnorderedMapWithMemoryTracking<String, ColumnStats> column_stats = {};
-    bool selectivity_assumes_unique_key = false;
 
     /// For join nodes
     JoinOperator join_operator;
     JoinMethod join_method = JoinMethod::None;
-    /// For a merge join: the column its result is sorted by (the key of its left input), and whether it is sharded.
-    String merge_order_column;
-    bool sharded = false;
 
     /// For leaf nodes
     int relation_id = -1;
@@ -120,7 +116,7 @@ struct QueryGraph
     bool semi_anti_flattened = false;
 
     /// `query_plan_join_swap_table`: empty when the planner may pick the build side itself, set when
-    /// the query or `chooseJoinOrder` pins it. Only when it is empty may a join's inputs be put round the cheaper way.
+    /// the query pinned it. Only when it is empty may a join's inputs be put round the cheaper way.
     std::optional<bool> join_swap_table;
 
     /// The strictness `chooseJoinOrder` stamps onto every join of this graph (unless a conflict
@@ -187,7 +183,6 @@ struct QueryGraph
     {
         Names prefix;
         size_t primary_key_prefix = 0;
-        bool from_join = false;
     };
     /// Per relation. Called by DPsub only when it uses interesting orders, since it probes the storage order of every input.
     std::function<VectorWithMemoryTracking<ReadInOrder>(const VectorWithMemoryTracking<NameSet> & candidates)> find_read_in_order_prefixes;

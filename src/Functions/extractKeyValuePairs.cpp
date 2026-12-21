@@ -407,7 +407,7 @@ KeyValuePairExtractor::~KeyValuePairExtractor() = default;
 
 size_t KeyValuePairExtractor::extract(std::string_view data, ColumnString & keys, ColumnString & values) const
 {
-    return impl->extract(data, [&](std::string_view key, std::string_view value) ALWAYS_INLINE
+    return impl->extract(data, [&](std::string_view key, std::string_view value)
     {
         keys.insertData(key.data(), key.size());
         values.insertData(value.data(), value.size());
@@ -465,7 +465,7 @@ public:
                     "Illegal type {} of argument {}. Must be String.", arguments[i].type, ARGUMENT_NAMES[i]);
         }
 
-        return make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>());
+        return std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

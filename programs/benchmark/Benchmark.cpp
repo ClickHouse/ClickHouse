@@ -18,7 +18,6 @@
 #include <AggregateFunctions/ReservoirSampler.h>
 #include <AggregateFunctions/registerAggregateFunctions.h>
 #include <Client/ClientBaseHelpers.h>
-#include <base/clickhouseGetEnv.h>
 #include <base/defines.h>
 #include <boost/program_options.hpp>
 #include <Common/ConcurrentBoundedQueue.h>
@@ -40,7 +39,6 @@
 #include <Common/InterruptListener.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/Config/getClientConfigPath.h>
-#include <Common/getUserHomePath.h>
 #include <Common/TerminalSize.h>
 #include <Common/StudentTTest.h>
 #include <Common/CurrentMetrics.h>
@@ -206,7 +204,10 @@ public:
 
     void initialize(Poco::Util::Application & self [[maybe_unused]]) override
     {
-        const String home_path = getUserHomePath();
+        std::string home_path;
+        const char * home_path_cstr = getenv("HOME"); // NOLINT(concurrency-mt-unsafe)
+        if (home_path_cstr)
+            home_path = home_path_cstr;
 
         std::optional<std::string> config_path;
         if (config().has("config-file"))
@@ -225,7 +226,7 @@ public:
             std::string default_host;
             if (connection_arguments.hosts.has_value())
                 default_host = connection_arguments.hosts->front();
-            else if (const char * env_host = clickhouseGetEnv("CLICKHOUSE_HOST"))
+            else if (const char * env_host = getenv("CLICKHOUSE_HOST")) // NOLINT(concurrency-mt-unsafe)
                 default_host = env_host;
             else
                 default_host = "localhost";
@@ -300,7 +301,6 @@ private:
     std::optional<String> connection_name;
 
     bool round_robin;
-    bool comparison_mode = false;
     /// Empty in the closed-loop mode. Otherwise the arrival rates (queries per second) to run one after another.
     std::vector<double> arrival_rates;
     UInt64 seed;
@@ -520,19 +520,19 @@ private:
         std::optional<std::string> env_host_str;
         std::optional<std::string> env_quota_key_str;
 
-        const char * env_user = clickhouseGetEnv("CLICKHOUSE_USER");
+        const char * env_user = getenv("CLICKHOUSE_USER"); // NOLINT(concurrency-mt-unsafe)
         if (env_user != nullptr)
             env_user_str.emplace(std::string(env_user));
 
-        const char * env_password = clickhouseGetEnv("CLICKHOUSE_PASSWORD");
+        const char * env_password = getenv("CLICKHOUSE_PASSWORD"); // NOLINT(concurrency-mt-unsafe)
         if (env_password != nullptr)
             env_password_str.emplace(std::string(env_password));
 
-        const char * env_host = clickhouseGetEnv("CLICKHOUSE_HOST");
+        const char * env_host = getenv("CLICKHOUSE_HOST"); // NOLINT(concurrency-mt-unsafe)
         if (env_host != nullptr)
             env_host_str.emplace(std::string(env_host));
 
-        const char * env_quota_key = clickhouseGetEnv("CLICKHOUSE_QUOTA_KEY");
+        const char * env_quota_key = getenv("CLICKHOUSE_QUOTA_KEY"); // NOLINT(concurrency-mt-unsafe)
         if (env_quota_key != nullptr)
             env_quota_key_str.emplace(std::string(env_quota_key));
 
@@ -575,10 +575,6 @@ private:
             std::lock_guard lock(queries_per_connection_mutex);
             queries_per_connection.resize(connections.size(), 0);
         }
-
-        /// Student's T-test compares exactly two distributions, so enable the comparison
-        /// report only for two non-round-robin endpoints.
-        comparison_mode = !round_robin && connections.size() == 2;
     }
 
     void readQueries()
@@ -1099,9 +1095,6 @@ private:
     /// In the worker threads we do not accept INT signal.
     static void blockSigint()
     {
-#if !defined(OS_WINDOWS)
-        /// Nothing to do on Windows: a console control event is delivered to a thread the OS
-        /// creates for the purpose, never to one of these, so there is no per-thread mask to set.
         sigset_t sig_set;
         if (sigemptyset(&sig_set)
             || sigaddset(&sig_set, SIGINT)
@@ -1109,7 +1102,6 @@ private:
         {
             throw ErrnoException(ErrorCodes::CANNOT_BLOCK_SIGNAL, "Cannot block signal");
         }
-#endif
     }
 
     void thread()
@@ -1196,8 +1188,7 @@ private:
         if (should_reconnect)
             entry->disconnect();
 
-        /// No header: the structure of the result is not known, and the blocks are taken as the server sends them.
-        RemoteQueryExecutor executor(*entry, query, SharedHeader{}, global_context, nullptr, Scalars(), Tables(), query_processing_stage);
+        RemoteQueryExecutor executor(*entry, query, std::make_shared<const Block>(), global_context, nullptr, Scalars(), Tables(), query_processing_stage);
 
         if (!query_id.empty())
             executor.setQueryId(query_id);
@@ -1279,8 +1270,7 @@ private:
         total_stats[info_index]->add(duration, progress.read_rows, progress.read_bytes, info.rows, info.bytes, cpu_seconds);
         if (per_query)
             per_query_stats[task.query_index]->add(duration, progress.read_rows, progress.read_bytes, info.rows, info.bytes, cpu_seconds);
-        if (comparison_mode)
-            t_test.add(info_index, duration);
+        t_test.add(info_index, duration);
     }
 
     void addFailedQueryCPU(
@@ -1360,11 +1350,7 @@ private:
             if (0 == info->finished_queries)
             {
                 if (arrival_rates.empty())
-                {
-                    if (comparison_mode)
-                        return;
-                    continue;
-                }
+                    return;
                 if (!info->errors && info->cpu_queries == 0)
                     continue;
             }
@@ -1421,8 +1407,6 @@ private:
             log << percent << "%\t\t";
             for (const auto & info : infos)
             {
-                if (0 == info->finished_queries)
-                    continue;
                 log << fmt::format("{:.3f}", info->sampler.quantileNearest(percent / 100.0)) << " sec.\t";
             }
             log << "\n";
@@ -1436,8 +1420,7 @@ private:
         print_percentile(99.9);
         print_percentile(99.99);
 
-        if (comparison_mode)
-            log << "\n" << t_test.compareAndReport(confidence).second << "\n";
+        log << "\n" << t_test.compareAndReport(confidence).second << "\n";
 
         log.next();
     }

@@ -24,12 +24,12 @@ void TableFunctionFuzzJSON::parseArguments(const ASTPtr & ast_function, ContextP
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' must have arguments", getName());
 
     auto args = args_func.at(0)->children;
-    configuration = StorageFuzzJSON::getConfiguration(args, context, nullptr, arguments_from_stored_definition);
+    configuration = StorageFuzzJSON::getConfiguration(args, context);
 }
 
 ColumnsDescription TableFunctionFuzzJSON::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
 {
-    return ColumnsDescription{{"json", make_intrusive<DataTypeString>()}};
+    return ColumnsDescription{{"json", std::make_shared<DataTypeString>()}};
 }
 
 StoragePtr TableFunctionFuzzJSON::executeImpl(
@@ -78,7 +78,7 @@ fuzzJSON({ named_collection [, option=value [,..]] | json_str[, random_seed] })
 | `max_array_size` (UInt64)          | The maximum allowed size of a JSON array.                                                   |
 | `max_object_size` (UInt64)         | The maximum allowed number of fields on a single level of a JSON object.                    |
 | `max_string_value_length` (UInt64) | The maximum length of a String value.                                                       |
-| `min_key_length` (UInt64)          | The minimum key length. Must be within [1, 65536] range.                                    |
+| `min_key_length` (UInt64)          | The minimum key length. Should be at least 1.                                               |
 | `max_key_length` (UInt64)          | The maximum key length. Should be greater or equal than the `min_key_length`, if specified. |
 
 ## Returned value {#returned-value}
@@ -148,7 +148,7 @@ U"name":"FuzzJSON*"SpByjZKtr2VAyHCO"falseh
 {"DBhz":YFuzzJSON5}
 ```
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction}, SecretArgumentsSpec{},
-        {.allow_readonly = true, .named_collection_argument = 0});
+        {.allow_readonly = true});
 }
 
 }
