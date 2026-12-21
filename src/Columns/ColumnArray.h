@@ -245,6 +245,9 @@ public:
 
     bool isCollationSupported() const override { return getData().isCollationSupported(); }
 
+    /// Together with `DataTypeArray::canBeInsideNullable`, see the comment there.
+    bool canBeInsideNullable() const override { return true; }
+
     size_t getNumberOfDimensions() const;
 
     bool hasDynamicStructure() const override { return getData().hasDynamicStructure(); }
