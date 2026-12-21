@@ -117,7 +117,6 @@ add_contrib (llvm-project-cmake llvm-project)
 enable_dummy_launchers_if_needed()
 enable_heavy_build_check_if_needed()
 
-add_contrib (miniselect-cmake miniselect)
 add_contrib (pdqsort-cmake pdqsort)
 add_contrib (ipnsort-cmake ipnsort)
 add_contrib (driftsort-cmake driftsort)
@@ -136,7 +135,6 @@ add_contrib (libmetrohash)
 add_contrib (lz4-cmake lz4)
 add_contrib (gdeflate-cmake gdeflate)
 add_contrib (murmurhash)
-add_contrib (capnproto-cmake capnproto)
 add_contrib (yaml-cpp-cmake yaml-cpp)
 add_contrib (re2-cmake re2)
 add_contrib (brotli-cmake brotli)
@@ -145,7 +143,6 @@ add_contrib (croaring-cmake croaring)
 add_contrib (zstd-cmake zstd)
 add_contrib (zxc-cmake zxc)
 add_contrib (misa77-cmake misa77)
-add_contrib (bzip2-cmake bzip2)
 add_contrib (snappy-cmake snappy)
 add_contrib (thrift-cmake thrift)
 add_contrib (StringZilla-cmake StringZilla)
@@ -189,7 +186,6 @@ if (ENABLE_FUZZING)
     add_contrib (libprotobuf-mutator-cmake libprotobuf-mutator)
 endif()
 
-add_contrib (wyhash-cmake wyhash)
 add_contrib (cityhash102)
 add_contrib (libfarmhash)
 add_contrib (icu-cmake icu)
@@ -201,7 +197,6 @@ if (ENABLE_TESTS)
 endif()
 
 add_contrib (libfuzzer-cmake llvm-project)
-add_contrib (libxml2-cmake libxml2)
 
 add_contrib (aws-cmake
     aws
@@ -221,7 +216,6 @@ add_contrib (aws-cmake
 )
 
 add_contrib (simdjson-cmake simdjson)
-add_contrib (simdutf-cmake simdutf)
 add_contrib (rapidjson-cmake rapidjson)
 add_contrib (fastops-cmake fastops)
 add_contrib (liburing-cmake liburing)
@@ -283,11 +277,10 @@ endif ()
 
 option(ENABLE_USEARCH "Enable USearch" ${ENABLE_LIBRARIES})
 if (ENABLE_USEARCH)
-    add_contrib (FP16-cmake FP16)
     if (NOT ENABLE_SIMSIMD)
         add_contrib (SimSIMD-cmake SimSIMD)
     endif()
-    add_contrib (usearch-cmake usearch) # requires: FP16, SimdSIMD
+    add_contrib (usearch-cmake usearch) # requires: SimdSIMD
 else ()
     message(STATUS "Not using USearch")
 endif ()
@@ -297,7 +290,6 @@ add_contrib (xxHash-cmake xxHash)
 if (ENABLE_TESTS OR ENABLE_BENCHMARKS)
     add_contrib (google-benchmark-cmake google-benchmark)
 endif ()
-add_contrib (ulid-c-cmake ulid-c)
 
 add_contrib (libssh-cmake libssh)
 

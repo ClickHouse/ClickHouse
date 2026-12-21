@@ -28,6 +28,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_database_overlay;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
 }
@@ -40,6 +41,7 @@ namespace ErrorCodes
     extern const int UNKNOWN_DATABASE;
     extern const int UNKNOWN_TABLE;
     extern const int NOT_IMPLEMENTED;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 DatabaseOverlay::DatabaseOverlay(const String & name_, ContextPtr context_)
@@ -831,6 +833,12 @@ void registerDatabaseOverlay(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args)
     {
+        /// A database that is loaded from stored metadata was accepted when it was created, and it must load without the setting.
+        if (isFreshDefinition(args.mode) && !args.context->getSettingsRef()[Setting::enable_database_overlay])
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "The `Overlay` database engine is disabled. Enable the setting `enable_database_overlay` to use it");
+
         Strings sources;
         for (auto & arg : args.engine_args)
         {
@@ -841,9 +849,16 @@ void registerDatabaseOverlay(DatabaseFactory & factory)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Overlay database requires at least one source database");
 
         if (isFreshDefinition(args.mode))
+        {
             for (const auto & source : sources)
+            {
+                /// `DatabaseCatalog::tryGetDatabase` does not accept an empty name.
+                if (source.empty())
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `Overlay` requires a non-empty source database name");
                 if (!tryGetOverlaySource(source))
                     throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} doesn't exist", backQuoteIfNeed(source));
+            }
+        }
 
         return std::make_shared<DatabaseOverlayReadOnly>(args.database_name, std::move(sources), args.context);
     };

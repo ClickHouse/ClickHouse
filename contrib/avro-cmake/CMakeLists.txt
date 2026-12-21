@@ -64,11 +64,10 @@ target_link_libraries (_avrocpp PRIVATE ch_contrib::snappy)
 # because Boost is added before the compression libraries.
 set (BOOST_IOSTREAMS_SOURCE_DIR "${PROJECT_SOURCE_DIR}/contrib/boost/libs/iostreams/src")
 
-if (TARGET ch_contrib::bzip2)
-    target_sources (_avrocpp PRIVATE "${BOOST_IOSTREAMS_SOURCE_DIR}/bzip2.cpp")
-    target_compile_definitions (_avrocpp PUBLIC BZIP2_CODEC_AVAILABLE)
-    target_link_libraries (_avrocpp PRIVATE ch_contrib::bzip2)
-endif ()
+# bzip2 is implemented in ClickHouse itself (see `src/IO/Bzip2`), with the API of libbzip2 for the libraries like this one.
+target_sources (_avrocpp PRIVATE "${BOOST_IOSTREAMS_SOURCE_DIR}/bzip2.cpp")
+target_compile_definitions (_avrocpp PUBLIC BZIP2_CODEC_AVAILABLE)
+target_link_libraries (_avrocpp PRIVATE clickhouse_bzip2_compat)
 
 # LZMA is implemented in ClickHouse itself (see `src/IO/LZMA`), with the API of liblzma for the libraries like this one.
 target_sources (_avrocpp PRIVATE "${BOOST_IOSTREAMS_SOURCE_DIR}/lzma.cpp")
