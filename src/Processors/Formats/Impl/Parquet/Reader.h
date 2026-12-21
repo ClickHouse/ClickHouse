@@ -59,8 +59,8 @@ namespace DB::Parquet
 ///  * ReadManager drives the Reader. Responsible for scheduling work to threads, thread safety,
 ///    limiting memory usage, and delivering output.
 
-/// Column chunks of one file, parsed by any of the readers that read parts of this file within one
-/// query (see `ParquetBucketSplitter::splitForParallelReading`). Each column is parsed only once and
+/// Column chunks of one file, parsed by any of the readers that read parts of this file at the same time
+/// (see `ParquetBucketSplitter::splitForParallelReading` and `SharedFileFooter`). Each column is parsed only once and
 /// kept in memory once, regardless of the number of readers, even without `ParquetMetadataCache`.
 struct SharedFileColumnChunks
 {
@@ -74,8 +74,25 @@ struct SharedFileColumnChunks
     /// taken before `mutex`.
     std::mutex bloom_filter_bounds_mutex;
     std::shared_ptr<const VectorWithMemoryTracking<size_t>> bloom_filter_bounds TSA_GUARDED_BY(bloom_filter_bounds_mutex);
+
+    /// The row group index of the file (see `Reader::getFirstRows`, `Reader::getRowGroupStarts`), built once by the first
+    /// reader that needs each part. Protected by `row_group_index_mutex`, never held together with `mutex`.
+    std::mutex row_group_index_mutex;
+    std::shared_ptr<const VectorWithMemoryTracking<size_t>> first_rows TSA_GUARDED_BY(row_group_index_mutex);
+    std::shared_ptr<const VectorWithMemoryTracking<std::pair<UInt64, size_t>>> row_group_starts TSA_GUARDED_BY(row_group_index_mutex);
 };
 using SharedFileColumnChunksPtr = std::shared_ptr<SharedFileColumnChunks>;
+
+/// The footer of one version of a file with its column chunks and row group index, shared by the readers of the
+/// file that run on the server at the same time (see `ParquetMetadataCache::getOrSetSharedFooter`).
+struct SharedFileFooter
+{
+    explicit SharedFileFooter(std::shared_ptr<const FileFooter> footer_);
+
+    const std::shared_ptr<const FileFooter> footer;
+    const SharedFileColumnChunksPtr column_chunks;
+};
+using SharedFileFooterPtr = std::shared_ptr<const SharedFileFooter>;
 
 struct RowGroupByteRange
 {
@@ -731,6 +748,28 @@ struct Reader
     std::optional<UnorderedSetWithMemoryTracking<UInt64>> selectRowGroups(const RowGroupSelection & row_group_selection);
     static std::optional<UnorderedSetWithMemoryTracking<UInt64>> selectRowGroups(
         const FileFooter & footer, const RowGroupSelection & row_group_selection, const FileColumnChunks * first_column);
+    /// The offset of the first page (dictionary or data) of the first column chunk of each row group, by row group
+    /// index. Parses `first_column` if it is null.
+    static VectorWithMemoryTracking<UInt64> getRowGroupStartOffsets(const FileFooter & footer, const FileColumnChunks * first_column);
+    /// The row groups that start in `range`, the ones a reader of a byte range reads.
+    static UnorderedSetWithMemoryTracking<UInt64> selectRowGroupsStartingInRange(
+        const VectorWithMemoryTracking<UInt64> & row_group_start_offsets, const RowGroupByteRange & range);
+
+    /// The number of rows before each row group, and the number of rows of the file at the end.
+    static std::shared_ptr<const VectorWithMemoryTracking<size_t>> buildFirstRows(const FileFooter & footer);
+    /// The start offsets of `getRowGroupStartOffsets` with their row group indices, sorted.
+    static std::shared_ptr<const VectorWithMemoryTracking<std::pair<UInt64, size_t>>> buildRowGroupStarts(
+        const FileFooter & footer, const FileColumnChunks & first_column);
+    /// `selectRowGroupsStartingInRange` over the sorted starts of `buildRowGroupStarts`.
+    static UnorderedSetWithMemoryTracking<UInt64> selectByteRange(
+        const VectorWithMemoryTracking<std::pair<UInt64, size_t>> & row_group_starts, const RowGroupByteRange & range);
+    /// The parts of the row group index of `shared`, built from `footer` if absent.
+    static std::shared_ptr<const VectorWithMemoryTracking<size_t>> getFirstRows(const FileFooter & footer, SharedFileColumnChunks & shared);
+    static std::shared_ptr<const VectorWithMemoryTracking<std::pair<UInt64, size_t>>> getRowGroupStarts(
+        const FileFooter & footer, SharedFileColumnChunks & shared);
+    /// The row group index of `shared_column_chunks`; nullptr without them.
+    const VectorWithMemoryTracking<size_t> * getFirstRows();
+    const VectorWithMemoryTracking<std::pair<UInt64, size_t>> * getRowGroupStarts();
 
     struct KeyConditionColumnRanges
     {
