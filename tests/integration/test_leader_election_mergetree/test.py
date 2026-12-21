@@ -50,6 +50,20 @@ node5_no_keeper = cluster.add_instance(
     stay_alive=True,
 )
 
+# `test_global_leader_election_default_does_not_load_lazy_replicated` needs a node whose
+# server-wide `merge_tree` defaults turn `leader_election` on, and a table created *before* that
+# default exists (`ReplicatedMergeTree` rejects the setting at create/attach). That means a restart
+# with a new config file, so the node must be its own: a restart under such a default would fail to
+# attach any eagerly loaded `MergeTree` table another test left behind. No object storage is needed
+# either - the scenario is about a table that must never be loaded.
+node6_global_leader_election_default = cluster.add_instance(
+    "node6_global_leader_election_default",
+    main_configs=["configs/config.d/no_system_logs.xml"],
+    with_minio=False,
+    with_zookeeper=True,
+    stay_alive=True,
+)
+
 
 @pytest.fixture(scope="module")
 def started_cluster():
@@ -699,6 +713,128 @@ def test_follower_drop_table_keeps_shared_data(started_cluster):
                 node.query(f"DROP TABLE IF EXISTS {table} SYNC")
             except Exception:
                 pass
+
+
+SHARED_UUID_LAZY_FOLLOWER_DROP = "12345678-abcd-abcd-abcd-12345678ab49"
+
+
+def attach_lazy_database_with_table(node, database, table, uuid):
+    """Attach `table` in a fresh `lazy_load_tables = 1` database and leave it unloaded.
+
+    Returns with the table present in the catalog as an unloaded `StorageTableProxy`:
+    the database is detached and re-attached after the `ATTACH TABLE`, so the table is
+    only known from its metadata file and its real `StorageMergeTree` has never been
+    constructed. That is the shape in which `DROP TABLE` reaches
+    `StorageTableProxy::drop` rather than `StorageMergeTree::drop`.
+    """
+    node.query(f"DROP DATABASE IF EXISTS {database} SYNC")
+    node.query(f"CREATE DATABASE {database} ENGINE = Atomic SETTINGS lazy_load_tables = 1")
+    node.query(
+        f"""
+        ATTACH TABLE {database}.{table} UUID '{uuid}' (x UInt64)
+        ENGINE = MergeTree ORDER BY x
+        SETTINGS {TABLE_SETTINGS}
+        """
+    )
+    node.query(f"DETACH DATABASE {database}")
+    node.query(f"ATTACH DATABASE {database}")
+    engine = node.query(
+        f"SELECT engine FROM system.tables WHERE database = '{database}' AND name = '{table}'"
+    ).strip()
+    assert engine == "TableProxy", (
+        f"The table is not an unloaded lazy proxy (engine = {engine!r}), "
+        "so the scenario under test was not reached"
+    )
+
+
+def test_follower_lazy_drop_table_keeps_shared_data(started_cluster):
+    """
+    The lazy sibling of `test_follower_drop_table_keeps_shared_data`. That test drops an
+    already-loaded table, which goes through `StorageMergeTree::drop` and asks the
+    `StorageMergeTree` itself whether the per-disk cleanup must be skipped. A table in a
+    `lazy_load_tables = 1` database that has never been accessed is a `StorageTableProxy`
+    instead, and the drop goes through `StorageTableProxy::drop`: it must materialize the
+    nested storage, delegate the drop to it, and — crucially — keep the materialized
+    storage around, because `DatabaseCatalog::dropTableFinally` queries
+    `dropSkipsDataDirectoryCleanup` right after `drop()` returns. A proxy that dropped its
+    reference (or never took one) falls back to the unsafe default of `false`, and the
+    catalog then runs `removeRecursive` over `store/<uuid>` on the shared `plain_rewritable`
+    disk — destroying the data of a live leader from a follower's local drop.
+    """
+    ensure_node_up(node1)
+    ensure_node_up(node2)
+    table = "test_lazy_follower_drop"
+    database = "lazy_follower_drop_db"
+    try:
+        create_table_on_first_node(node1, table, SHARED_UUID_LAZY_FOLLOWER_DROP)
+        wait_for_leader([node1], table_name=table)
+        node1.query(f"INSERT INTO {table} VALUES (1), (2), (3)")
+
+        part_name = node1.query(
+            f"SELECT name FROM system.parts WHERE database = currentDatabase()"
+            f" AND table = '{table}' AND active AND rows > 1 LIMIT 1"
+        ).strip()
+        assert part_name
+        part_prefix = find_part_object_key_prefix(SHARED_UUID_LAZY_FOLLOWER_DROP, part_name)
+        assert part_prefix, "Could not locate the part's S3 prefix before the drop"
+
+        # The second node attaches the same table into a lazy database and never touches it,
+        # so it stays an unloaded proxy. It is a follower by construction: node1 holds the
+        # lease and the proxy has not even constructed a `MergeTree` to contend for it.
+        attach_lazy_database_with_table(
+            node2, database, table, SHARED_UUID_LAZY_FOLLOWER_DROP
+        )
+        node2.query(f"DROP TABLE {database}.{table} SYNC")
+
+        # The proxy must have answered `dropSkipsDataDirectoryCleanup` on behalf of the
+        # nested `MergeTree`. The check is anchored to this table's UUID so an earlier
+        # (eagerly loaded) drop in the same session cannot satisfy it.
+        skip_lines = node2.grep_in_log("Skipping per-disk data cleanup of dropped table")
+        assert SHARED_UUID_LAZY_FOLLOWER_DROP in skip_lines, (
+            "The catalog did not skip the per-disk cleanup for the dropped lazy proxy, "
+            f"so the shared data was only saved by chance. Matching log lines: {skip_lines!r}"
+        )
+
+        objects_after_drop = list(
+            cluster.minio_client.list_objects(
+                cluster.minio_bucket, part_prefix, recursive=True
+            )
+        )
+        assert objects_after_drop, (
+            "DROP TABLE of an unloaded lazy proxy on the follower removed shared S3 data "
+            "owned by the leader"
+        )
+
+        # The leader is untouched: it still reads the data and accepts writes.
+        rows = node1.query(f"SELECT x FROM {table} WHERE x > 0 ORDER BY x").strip()
+        assert rows == "1\n2\n3", (
+            f"Leader lost data after a follower-side lazy DROP TABLE, got: {rows!r}"
+        )
+        node1.query(f"INSERT INTO {table} VALUES (10)")
+
+        # And a freshly attached follower still sees all of it.
+        attach_table_on_second_node(node2, table, SHARED_UUID_LAZY_FOLLOWER_DROP)
+        expected = "1\n2\n3\n10"
+        deadline = time.monotonic() + 60
+        rows = ""
+        while time.monotonic() < deadline:
+            rows = node2.query(f"SELECT x FROM {table} WHERE x > 0 ORDER BY x").strip()
+            if rows == expected:
+                break
+            time.sleep(1)
+        assert rows == expected, (
+            f"Re-attached follower does not see the shared data, got: {rows!r}"
+        )
+    finally:
+        for node in (node1, node2):
+            try:
+                node.query(f"DROP TABLE IF EXISTS {table} SYNC")
+            except Exception:
+                pass
+        try:
+            node2.query(f"DROP DATABASE IF EXISTS {database} SYNC")
+        except Exception:
+            pass
 
 
 SHARED_UUID_LEADER_DROP = "12345678-abcd-abcd-abcd-12345678ab33"
@@ -1355,6 +1491,199 @@ def test_backup_rejected_on_follower(started_cluster):
                     node.query(f"DROP TABLE IF EXISTS {name} SYNC")
                 except Exception:
                     pass
+
+
+GLOBAL_LEADER_ELECTION_CONFIG_PATH = (
+    "/etc/clickhouse-server/config.d/zz_global_leader_election_default.xml"
+)
+GLOBAL_LEADER_ELECTION_CONFIG = (
+    "<clickhouse><merge_tree><leader_election>1</leader_election></merge_tree></clickhouse>"
+)
+
+
+def test_global_leader_election_default_does_not_load_lazy_replicated(started_cluster):
+    """
+    Regression for the lazy `RENAME DATABASE` fast path.
+
+    `DatabaseAtomic::renameDatabase` asks every table it holds whether the rename is allowed, via
+    `IStorage::checkTableCanBeRenamedByDatabaseRename`. For an unloaded table that question is
+    answered by `StorageTableProxy` without materializing the storage, from the `CREATE` query and
+    the server-wide `merge_tree` defaults. Deciding it from the effective value of `leader_election`
+    alone is not enough: only `StorageMergeTree` overrides the hook, so for any other engine the
+    value says nothing at all.
+
+    A `ReplicatedMergeTree` cannot carry `leader_election` in its own `CREATE` query — that is
+    rejected at create/attach — and under a server-wide `merge_tree.leader_election = 1` default
+    its stored definition, which does not state the setting, cannot be loaded. Under such a default
+    the effective-value-only predicate materialized a lazy `ReplicatedMergeTree` on
+    `RENAME DATABASE`, and materializing it throws, so a metadata-only rename failed because of an
+    unrelated dormant table. `04339_leader_election_rename_database.sh` and `05099`/`05100` cover
+    the `MergeTree` directions of the same hook.
+    """
+    node = node6_global_leader_election_default
+    ensure_node_up(node)
+    database = "lazy_global_le_db"
+    try:
+        node.query(f"DROP DATABASE IF EXISTS {database} SYNC")
+        node.query(f"DROP DATABASE IF EXISTS {database}_new SYNC")
+        node.query(f"CREATE DATABASE {database} ENGINE = Atomic SETTINGS lazy_load_tables = 1")
+        # Created while the server-wide default is still off - the only order in which this
+        # scenario is reachable, since `StorageReplicatedMergeTree` rejects `leader_election`.
+        node.query(
+            f"CREATE TABLE {database}.rmt (x UInt64) "
+            "ENGINE = ReplicatedMergeTree('/clickhouse/tables/lazy_global_le', 'r1') ORDER BY x"
+        )
+        node.query(f"INSERT INTO {database}.rmt VALUES (42)")
+        # A second engine that cannot carry the guard either, and whose materialization would
+        # succeed: it pins the "was not loaded at all" half of the contract, which the
+        # `ReplicatedMergeTree` above can only show by failing the rename.
+        node.query(f"CREATE TABLE {database}.lg (x UInt64) ENGINE = Log")
+        node.query(f"INSERT INTO {database}.lg VALUES (42)")
+
+        # Turn the default on. `Context::getMergeTreeSettings` reads the `merge_tree` config
+        # section once per process, so this needs a restart, not `SYSTEM RELOAD CONFIG`.
+        node.replace_config(GLOBAL_LEADER_ELECTION_CONFIG_PATH, GLOBAL_LEADER_ELECTION_CONFIG)
+        node.restart_clickhouse()
+
+        # Both tables come back unloaded: a lazy database attaches nothing by itself.
+        engines = node.query(
+            f"SELECT name, engine FROM system.tables WHERE database = '{database}' ORDER BY name"
+        )
+        assert engines == "lg\tTableProxy\nrmt\tTableProxy\n", (
+            f"The tables were not lazy after the restart, got: {engines}"
+        )
+
+        # The rename must not depend on those dormant tables: answering the guard for an engine
+        # that does not implement it needs no storage.
+        node.query(f"RENAME DATABASE {database} TO {database}_new")
+
+        engines = node.query(
+            f"SELECT name, engine FROM system.tables WHERE database = '{database}_new' ORDER BY name"
+        )
+        assert engines == "lg\tTableProxy\nrmt\tTableProxy\n", (
+            f"`RENAME DATABASE` materialized a lazy table that cannot carry the guard, got: {engines}"
+        )
+
+        # And materializing it really would have failed the rename: an existing table does not
+        # take the setting from the server-wide default, and its definition does not state it.
+        # That is the table's own problem, not the rename's.
+        error = node.query_and_get_error(f"SELECT x FROM {database}_new.rmt")
+        assert "leader_election" in error, (
+            f"Expected the `leader_election` rejection on materialization, got: {error}"
+        )
+    finally:
+        node.remove_file_from_container(GLOBAL_LEADER_ELECTION_CONFIG_PATH)
+        try:
+            node.restart_clickhouse()
+        except Exception:
+            ensure_node_up(node)
+        for name in (database, f"{database}_new"):
+            try:
+                node.query(f"DROP DATABASE IF EXISTS {name} SYNC")
+            except Exception:
+                pass
+
+
+def test_global_leader_election_default_and_detached_tables_on_rename(started_cluster):
+    """
+    Regression for `RENAME DATABASE` with permanently detached tables, under a server-wide
+    `merge_tree.leader_election = 1` default.
+
+    `DETACH TABLE ... PERMANENTLY` moves a table out of the database's `tables` map into
+    `snapshot_detached_tables` and keeps its metadata, which `RENAME DATABASE` renames along with
+    the database. The guard that asks every attached storage saw nothing to reject, so
+    `DETACH TABLE` -> `RENAME DATABASE` -> `ATTACH TABLE` brought the same shared-storage table back
+    under a new database name while the peers kept tracking the old one. The detached tables are now
+    answered for from their own metadata, by the same predicate the lazy-table proxy uses.
+
+    That predicate must keep looking at the query shape, not only at the engine name: a view has no
+    engine of its own (a materialized view names the engine of its inner table, which is a table of
+    its own), and the storage of a view never implements the hook, so a detached view must not block
+    the rename just because the server-wide default is on.
+    `05136_leader_election_rename_database_detached.sh` covers the directions that do not need such
+    a default.
+
+    The same table shows what the server-wide default means for a table that already exists: the
+    table does not take `leader_election` from it. A stored definition is not written again, so the
+    inherited value would not be recorded, and the table would write to the shared data without the
+    lease after the default is removed. Such a definition is refused while the default enables the
+    setting, and the table is the same as before when the default is removed.
+    """
+    node = node6_global_leader_election_default
+    ensure_node_up(node)
+    table_db = "detached_table_le_db"
+    view_db = "detached_view_le_db"
+    databases = (table_db, f"{table_db}_new", view_db, f"{view_db}_new")
+    default_is_on = False
+    try:
+        for name in databases:
+            node.query(f"DROP DATABASE IF EXISTS {name} SYNC")
+        # Created while the server-wide default is still off: a `MergeTree` table on a local disk
+        # cannot be created (nor attached) once it is on, and the tables must survive the restart
+        # below as metadata only, which is what `PERMANENTLY` gives.
+        node.query(f"CREATE DATABASE {table_db} ENGINE = Atomic SETTINGS lazy_load_tables = 1")
+        node.query(f"CREATE TABLE {table_db}.mt (x UInt64) ENGINE = MergeTree ORDER BY x")
+        node.query(f"INSERT INTO {table_db}.mt VALUES (42)")
+        node.query(f"DETACH TABLE {table_db}.mt PERMANENTLY")
+
+        node.query(f"CREATE DATABASE {view_db} ENGINE = Atomic SETTINGS lazy_load_tables = 1")
+        node.query(f"CREATE VIEW {view_db}.v AS SELECT 1 AS x")
+        node.query(f"DETACH VIEW {view_db}.v PERMANENTLY")
+
+        # Turn the default on. `Context::getMergeTreeSettings` reads the `merge_tree` config section
+        # once per process, so this needs a restart, not `SYSTEM RELOAD CONFIG`.
+        node.replace_config(GLOBAL_LEADER_ELECTION_CONFIG_PATH, GLOBAL_LEADER_ELECTION_CONFIG)
+        default_is_on = True
+        node.restart_clickhouse()
+
+        # The definition of the detached `MergeTree` table does not state the setting, and the
+        # default enables it: the table cannot be attached until its definition says whether it
+        # uses `leader_election`, so it may carry the guard: reject.
+        error = node.query_and_get_error(f"RENAME DATABASE {table_db} TO {table_db}_new")
+        assert "SUPPORT_IS_DISABLED" in error and "mt" in error, (
+            f"The rename was not rejected because of the detached `leader_election` table: {error}"
+        )
+        assert (
+            node.query(f"SELECT count() FROM system.databases WHERE name = '{table_db}_new'").strip()
+            == "0"
+        ), "The database was renamed despite the rejection"
+
+        # The detached view cannot carry the guard, whatever the default is: rename it.
+        node.query(f"RENAME DATABASE {view_db} TO {view_db}_new")
+        detached = node.query(
+            f"SELECT table FROM system.detached_tables WHERE database = '{view_db}_new'"
+        ).strip()
+        assert detached == "v", (
+            f"The renamed database did not keep its detached view, got: {detached}"
+        )
+
+        # The existing table does not take the setting from the default: its stored definition
+        # is refused, and not because of its disk, which is what a table with the setting would
+        # be refused for.
+        error = node.query_and_get_error(f"ATTACH TABLE {table_db}.mt")
+        assert "does not state the `leader_election` setting" in error, (
+            f"The stored definition was not refused under the server-wide default: {error}"
+        )
+
+        # Without the default the table is what it was: it never used `leader_election`.
+        node.remove_file_from_container(GLOBAL_LEADER_ELECTION_CONFIG_PATH)
+        node.restart_clickhouse()
+        default_is_on = False
+        node.query(f"ATTACH TABLE {table_db}.mt")
+        assert node.query(f"SELECT x FROM {table_db}.mt").strip() == "42"
+        assert "leader_election" not in node.query(f"SHOW CREATE TABLE {table_db}.mt")
+    finally:
+        if default_is_on:
+            node.remove_file_from_container(GLOBAL_LEADER_ELECTION_CONFIG_PATH)
+            try:
+                node.restart_clickhouse()
+            except Exception:
+                ensure_node_up(node)
+        for name in databases:
+            try:
+                node.query(f"DROP DATABASE IF EXISTS {name} SYNC")
+            except Exception:
+                pass
 
 
 SHARED_UUID_FOLLOWER_QUERY_KEEPS_PARTS = "12345678-abcd-abcd-abcd-12345678ab67"

@@ -308,6 +308,11 @@ LeaseLocation chooseLeaseLocation(const Disks & disks, const String & relative_d
         /// disk are: otherwise a disk configured with an endpoint like `.../bucket/team-a/data/`
         /// would keep its lease at the bucket root, outside the prefix its credentials may be
         /// restricted to, and disks with different prefixes would share one lease namespace.
+        /// The root is the key prefix of the object storage and, for an `encrypted` disk, the path of
+        /// the disk inside the disk under it (see `getDiskRoot`): the object storage of an `encrypted` disk
+        /// is the one of the disk under it, so with its key prefix alone two tables with `table_disk` on
+        /// encrypted disks with different paths over one disk would share one lease, and only one of them
+        /// would ever be writable.
         auto disk_root = getDiskRoot(disk);
         if (!disk_root)
             throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -478,7 +483,14 @@ StorageMergeTree::StorageMergeTree(
         /// (`LeaderElectionState::storage_policy`), so a configuration reload cannot add a disk to it later.
         for (const auto & disk : getDisks())
         {
+            /// An `encrypted` disk has the description of the disk under it, so it is accepted on top of a disk that
+            /// is: its files are in the object storage of that disk, inside the path of the encrypted disk.
             auto description = disk->getDataSourceDescription();
+            /// `Azure` is intentionally not accepted yet: the lease protocol's conditional-write
+            /// and error-mapping behavior is backend-specific and is currently only covered by
+            /// `S3` (Minio) integration tests. Restrict to `S3` until an Azurite two-node failover
+            /// test exists. The lease code already maps `AZURE_BLOB_STORAGE_ERROR`, so re-enabling
+            /// `Azure` here is a one-line change once it is covered.
             /// A read-only disk still lets the lease be written (the lease goes to the object storage directly,
             /// not through the disk), while the table on it is permanently read-only. Such a node would take the
             /// lease, keep renewing it and reject every write, and the writable nodes would stay followers of it
@@ -526,15 +538,34 @@ StorageMergeTree::StorageMergeTree(
                     disk->getName());
             }
 
-            /// An `encrypted` disk passes the checks above with the description of the disk under it, but it is not
-            /// supported: it keeps its files inside a path of its own in the object storage of that disk, while the
-            /// lease is written to the object storage directly, not through the disk.
-            if (description.is_encrypted)
+            /// An `encrypted` disk takes a path that starts with its own path for a path that is already inside it
+            /// (see `MetadataStorageWithPathWrapperTransaction::wrappedPath`). The directory of such a table is then
+            /// not the path of the table inside the root of the disk, where the lease of the table is kept (see
+            /// `chooseLeaseLocation`). A table that reaches the same directory in another way, e.g. with `table_disk`
+            /// on a disk whose root is that directory, would keep its lease in another place, and the nodes of both
+            /// tables would write to the directory.
+            String path_in_layer = relative_data_path_for_lease;
+            for (DiskPtr layer = disk; layer;)
             {
-                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "The `leader_election` setting is not supported on an `encrypted` disk, but disk '{}' is encrypted."
-                    " The lease of the table is written to the object storage directly, not through the disk.",
-                    disk->getName());
+                DiskPtr delegate = layer->getDelegateDiskIfExists();
+                if (!delegate)
+                    break;
+
+                const String & layer_path = layer->getPath();
+                const String & delegate_path = delegate->getPath();
+                String path_of_layer = layer_path.starts_with(delegate_path) ? layer_path.substr(delegate_path.size()) : String();
+                if (!path_of_layer.empty() && path_in_layer.starts_with(path_of_layer))
+                {
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "The `leader_election` setting cannot be used on disk '{}': the path '{}' of the table starts with"
+                        " the path '{}' that the disk adds to the disk under it, so the disk takes it for a path that"
+                        " is already inside it, and the directory of the table is not where its lease is kept."
+                        " Give the disk a path that the paths of the tables do not start with.",
+                        disk->getName(), path_in_layer, path_of_layer);
+                }
+
+                path_in_layer = path_of_layer + path_in_layer;
+                layer = std::move(delegate);
             }
         }
 

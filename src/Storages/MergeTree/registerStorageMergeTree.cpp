@@ -75,6 +75,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool allow_suspicious_indices;
     extern const MergeTreeSettingsDeduplicateMergeProjectionMode deduplicate_merge_projection_mode;
     extern const MergeTreeSettingsUInt64 index_granularity;
+    extern const MergeTreeSettingsBool leader_election;
     extern const MergeTreeSettingsBool add_minmax_index_for_numeric_columns;
     extern const MergeTreeSettingsBool add_minmax_index_for_string_columns;
     extern const MergeTreeSettingsBool add_minmax_index_for_temporal_columns;
@@ -1275,6 +1276,20 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     }
     else
     {
+        /// A definition in the old syntax has no `SETTINGS` clause: the table takes every setting from the server-wide
+        /// `merge_tree` section, and there is nowhere to record `leader_election`, as `loadFromQuery` does for a
+        /// definition in the new syntax. A table that took the setting from there would use leader election only
+        /// until the section changes, and after that it would write to the data that another node leads. So such a
+        /// definition is refused, a new one and a stored one alike.
+        if ((*storage_settings)[MergeTreeSetting::leader_election])
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The definition of the table uses the deprecated syntax of the MergeTree engine, which has no `SETTINGS` "
+                "clause to state the `leader_election` setting, while the server-wide default (the `merge_tree` section "
+                "of the configuration) enables it. A table does not take this setting from the server-wide default "
+                "without stating it in its definition, because the ownership of its data must not change with the "
+                "configuration of the server. Remove the setting from the server-wide default, or define the table "
+                "with the `ORDER BY` syntax and state `leader_election` in its `SETTINGS`");
+
         /// Syntax: *MergeTree(..., date, [sample_key], primary_key, index_granularity, ...)
         /// Get date:
         if (!tryGetIdentifierNameInto(engine_args[arg_num], date_column_name))
@@ -2701,7 +2716,7 @@ Requirements and constraints:
 
 - Supported backend: `S3` (which exposes the conditional writes the lease protocol needs). `Azure` is implemented but not yet covered by tests, so it is currently rejected at table creation; it will be enabled once an Azure failover test is in place.
 - Shared metadata: every disk in the storage policy must use `metadata_type = plain_rewritable`. It is a metadata layout where the directory of parts is visible to every participating instance, so the next leader after a failover sees all parts written by the previous leader. Every other metadata layout is rejected at table creation, including the default `metadata_type = local`, under which each replica's part list would be invisible to its peers. The disks need no other settings; the defaults of `enable_hard_links` and `metadata_snapshot_enabled` are supported (see "Hard links and the metadata snapshot" below).
-- Shared storage: every participating instance must read and write the same bucket and prefix.
+- Shared storage: every participating instance must read and write the same bucket and prefix. An `encrypted` disk on top of such a disk is supported: then every instance must also use the same path and the same keys of the encrypted disk, and the lease is kept inside that path.
 - Clocks: wall-clock synchronization between the nodes is not required. A follower considers the lease expired only after it has observed the same version of the lease file for `leader_election_session_timeout` on its own monotonic clock, and the leader stops accepting writes no later than that, measured on its own monotonic clock from the moment before it wrote the lease. Only the rates of the clocks are assumed to be equal. As a consequence, a node that has just started waits a full `leader_election_session_timeout` before it can take over an orphaned lease.
 
 Behavior on the leader vs. on followers:

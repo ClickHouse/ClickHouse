@@ -229,6 +229,16 @@ BlockIO Unfreezer::systemUnfreeze(const String & backup_name)
                     if ((!merge_tree || cannot_fence_by_name())
                         && disk->existsFile(pathToGenericString(table_directory / MergeTreeData::LEADER_ELECTION_SNAPSHOT_MARKER_FILE_NAME)))
                     {
+                        /// A lazily loaded table (`lazy_load_tables = 1`) is attached, but the
+                        /// catalog hands out a `StorageTableProxy` until something touches it; the
+                        /// cast above does not load it, so the table would be misread as unattached.
+                        /// Materialize the real storage and retry — the snapshot belongs to a
+                        /// `leader_election` table whose lease this node can, in fact, check.
+                        /// Restricting this to marker-bearing snapshots keeps an ordinary
+                        /// `SYSTEM UNFREEZE` from starting every lazy table in the server.
+                        if (!merge_tree)
+                            merge_tree = castStorage<MergeTreeData>(storage, DeferredTable::Load);
+
                         if (cannot_fence_by_name())
                         {
                             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
