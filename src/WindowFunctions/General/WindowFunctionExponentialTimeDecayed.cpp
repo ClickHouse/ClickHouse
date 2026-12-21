@@ -1,4 +1,5 @@
 #include <Columns/ColumnsNumber.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <WindowFunctions/Common/WindowArguments.h>
 #include <WindowFunctions/Common/WindowBounds.h>
@@ -7,6 +8,7 @@
 #include <Common/Exception.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/assert_cast.h>
+#include <Common/intExp10.h>
 
 #include <cmath>
 #include <limits>
@@ -26,15 +28,76 @@ namespace
 constexpr size_t ARGUMENT_VALUE = 0;
 constexpr size_t ARGUMENT_TIME = 1;
 
+/// Float64 seconds since the epoch cannot hold sub-microsecond differences, so two `DateTime64` values are subtracted as ticks.
+class TimeArgument
+{
+public:
+    /// A time read once from the argument column: seconds for numbers and `DateTime`, ticks for `DateTime64`.
+    struct Time
+    {
+        Float64 seconds = 0;
+        Int64 ticks = 0;
+    };
+
+    TimeArgument(const DataTypes & argument_types, size_t argument_)
+        : argument(argument_)
+    {
+        /// The arguments are checked after this.
+        if (argument < argument_types.size() && isDateTime64(argument_types[argument]))
+        {
+            const auto scale = assert_cast<const DataTypeDateTime64 &>(*argument_types[argument]).getScale();
+            ticks_per_second = intExp10(static_cast<int>(scale));
+        }
+    }
+
+    /// Whether the times are `DateTime64` ticks. The functions are instantiated for both cases to keep the check out of the loops.
+    [[nodiscard]] bool isTicks() const { return ticks_per_second != 0; }
+
+    template <bool is_ticks>
+    [[nodiscard]] Time at(const WindowArguments & arguments, Int64 row) const
+    {
+        const auto value = arguments.at(argument, row);
+        if constexpr (is_ticks)
+            return {.ticks = value.getInt()};
+        else
+            return {.seconds = value.getFloat64()};
+    }
+
+    /// `time` minus `back_time`, in seconds.
+    template <bool is_ticks>
+    [[nodiscard]] Float64 difference(const Time & time, const Time & back_time) const
+    {
+        if constexpr (is_ticks)
+        {
+            /// The difference of two `DateTime64(9)` values can overflow Int64.
+            const Int128 ticks = static_cast<Int128>(time.ticks) - back_time.ticks;
+            return static_cast<Float64>(ticks) / static_cast<Float64>(ticks_per_second);
+        }
+        else
+            return time.seconds - back_time.seconds;
+    }
+
+    /// The time of `row` minus `back_time`, in seconds.
+    template <bool is_ticks>
+    [[nodiscard]] Float64 difference(const WindowArguments & arguments, Int64 row, const Time & back_time) const
+    {
+        return difference<is_ticks>(at<is_ticks>(arguments, row), back_time);
+    }
+
+private:
+    const size_t argument;
+    UInt64 ticks_per_second = 0;
+};
+
 struct DecayedSumState
 {
     Int64 covered_start = 0;
     Int64 covered_end = 0;
     Float64 previous_sum = 0;
-    Float64 previous_time = 0;
+    TimeArgument::Time previous_time;
     bool rows_left = false;
     Float64 later_sum = 0;
-    Float64 later_time = 0;
+    TimeArgument::Time later_time;
 };
 
 struct DecayedAvgState
@@ -43,11 +106,11 @@ struct DecayedAvgState
     Int64 covered_end = 0;
     Float64 previous_sum = 0;
     Float64 previous_count = 0;
-    Float64 previous_time = 0;
+    TimeArgument::Time previous_time;
     bool rows_left = false;
     Float64 later_sum = 0;
     Float64 later_count = 0;
-    Float64 later_time = 0;
+    TimeArgument::Time later_time;
 };
 
 Float64 getDecayLength(const Array & parameters, const String & name)
@@ -86,9 +149,12 @@ bool framesOverlap(Int64 covered_start, Int64 covered_end, Int64 start, Int64 en
 }
 
 /// The later time in the direction of decay: weights relative to it are at most 1.
-Float64 laterTime(Float64 time, Float64 other, Float64 decay_length)
+template <bool is_ticks>
+TimeArgument::Time laterTime(const TimeArgument & time_argument, const TimeArgument::Time & time, const TimeArgument::Time & other, Float64 decay_length)
 {
-    return std::isfinite(other) && (other - time) / decay_length > 0 ? other : time;
+    /// `DateTime64` ticks are always finite.
+    const bool finite = is_ticks || std::isfinite(other.seconds);
+    return finite && time_argument.difference<is_ticks>(other, time) / decay_length > 0 ? other : time;
 }
 
 /// `decay` is exp() of a time difference, a positive number even when it rounds to 0 or to infinity.
@@ -106,6 +172,7 @@ public:
     WindowFunctionExponentialTimeDecayedSum(const String & name_, const DataTypes & argument_types_, const Array & parameters_)
         : IGeneralWindowFunction(name_, argument_types_, parameters_, make_intrusive<DataTypeFloat64>())
         , decay_length(getDecayLength(parameters_, name_))
+        , time_argument(argument_types_, ARGUMENT_TIME)
     {
         checkValueAndTimeArguments(name_, argument_types);
     }
@@ -122,6 +189,15 @@ public:
 
     Int64 evaluate(char * place, const WindowBounds & bounds, const WindowArguments & arguments, IColumn & result) const override
     {
+        if (time_argument.isTicks())
+            return evaluateImpl<true>(place, bounds, arguments, result);
+        return evaluateImpl<false>(place, bounds, arguments, result);
+    }
+
+private:
+    template <bool is_ticks>
+    Int64 evaluateImpl(char * place, const WindowBounds & bounds, const WindowArguments & arguments, IColumn & result) const
+    {
         DecayedSumState & state = *reinterpret_cast<DecayedSumState *>(place);
         auto & data = assert_cast<ColumnFloat64 &>(result).getData();
         for (Int64 i = 0; i < bounds.rows; ++i)
@@ -131,19 +207,19 @@ public:
             Float64 sum = 0;
             if (start < end)
             {
-                const Float64 back_time = argumentAt(arguments, ARGUMENT_TIME, end - 1);
+                const TimeArgument::Time back_time = time_argument.at<is_ticks>(arguments, end - 1);
                 if (framesOverlap(state.covered_start, state.covered_end, start, end))
                 {
                     for (Int64 row = state.covered_start; row < start; ++row)
-                        sum -= applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length));
-                    sum += applyDecay(state.previous_sum, std::exp((state.previous_time - back_time) / decay_length));
+                        sum -= applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), std::exp(time_argument.difference<is_ticks>(arguments, row, back_time) / decay_length));
+                    sum += applyDecay(state.previous_sum, std::exp(time_argument.difference<is_ticks>(state.previous_time, back_time) / decay_length));
                     for (Int64 row = state.covered_end; row < end; ++row)
-                        sum += applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length));
+                        sum += applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), std::exp(time_argument.difference<is_ticks>(arguments, row, back_time) / decay_length));
                 }
                 else
                 {
                     for (Int64 row = start; row < end; ++row)
-                        sum += applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length));
+                        sum += applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), std::exp(time_argument.difference<is_ticks>(arguments, row, back_time) / decay_length));
                 }
                 state.previous_sum = sum;
                 state.previous_time = back_time;
@@ -155,8 +231,8 @@ public:
         return state.covered_start;
     }
 
-private:
     const Float64 decay_length;
+    const TimeArgument time_argument;
 };
 
 class WindowFunctionExponentialTimeDecayedMax final : public IGeneralWindowFunction
@@ -165,6 +241,7 @@ public:
     WindowFunctionExponentialTimeDecayedMax(const String & name_, const DataTypes & argument_types_, const Array & parameters_)
         : IGeneralWindowFunction(name_, argument_types_, parameters_, make_intrusive<DataTypeFloat64>())
         , decay_length(getDecayLength(parameters_, name_))
+        , time_argument(argument_types_, ARGUMENT_TIME)
     {
         checkValueAndTimeArguments(name_, argument_types);
     }
@@ -176,6 +253,15 @@ public:
 
     Int64 evaluate(char *, const WindowBounds & bounds, const WindowArguments & arguments, IColumn & result) const override
     {
+        if (time_argument.isTicks())
+            return evaluateImpl<true>(bounds, arguments, result);
+        return evaluateImpl<false>(bounds, arguments, result);
+    }
+
+private:
+    template <bool is_ticks>
+    Int64 evaluateImpl(const WindowBounds & bounds, const WindowArguments & arguments, IColumn & result) const
+    {
         auto & data = assert_cast<ColumnFloat64 &>(result).getData();
         for (Int64 i = 0; i < bounds.rows; ++i)
         {
@@ -185,13 +271,13 @@ public:
             if (start < end)
             {
                 max = -std::numeric_limits<Float64>::infinity();
-                const Float64 back_time = argumentAt(arguments, ARGUMENT_TIME, end - 1);
+                const TimeArgument::Time back_time = time_argument.at<is_ticks>(arguments, end - 1);
                 for (Int64 row = start; row < end; ++row)
                 {
                     const Float64 value = argumentAt(arguments, ARGUMENT_VALUE, row);
-                    const Float64 time = argumentAt(arguments, ARGUMENT_TIME, row);
-                    if (value > max || time > back_time || max < 0)
-                        max = std::max(applyDecay(value, std::exp((time - back_time) / decay_length)), max);
+                    const Float64 time = time_argument.difference<is_ticks>(arguments, row, back_time);
+                    if (value > max || time > 0 || max < 0)
+                        max = std::max(applyDecay(value, std::exp(time / decay_length)), max);
                 }
             }
             data.push_back(max);
@@ -199,8 +285,8 @@ public:
         return bounds.frame_start.back();
     }
 
-private:
     const Float64 decay_length;
+    const TimeArgument time_argument;
 };
 
 class WindowFunctionExponentialTimeDecayedCount final : public IGeneralWindowFunction
@@ -209,6 +295,7 @@ public:
     WindowFunctionExponentialTimeDecayedCount(const String & name_, const DataTypes & argument_types_, const Array & parameters_)
         : IGeneralWindowFunction(name_, argument_types_, parameters_, make_intrusive<DataTypeFloat64>())
         , decay_length(getDecayLength(parameters_, name_))
+        , time_argument(argument_types_, 0)
     {
         if (argument_types.size() != 1)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Function {} takes exactly one argument", name_);
@@ -228,6 +315,15 @@ public:
 
     Int64 evaluate(char * place, const WindowBounds & bounds, const WindowArguments & arguments, IColumn & result) const override
     {
+        if (time_argument.isTicks())
+            return evaluateImpl<true>(place, bounds, arguments, result);
+        return evaluateImpl<false>(place, bounds, arguments, result);
+    }
+
+private:
+    template <bool is_ticks>
+    Int64 evaluateImpl(char * place, const WindowBounds & bounds, const WindowArguments & arguments, IColumn & result) const
+    {
         DecayedSumState & state = *reinterpret_cast<DecayedSumState *>(place);
         auto & data = assert_cast<ColumnFloat64 &>(result).getData();
         for (Int64 i = 0; i < bounds.rows; ++i)
@@ -237,22 +333,22 @@ public:
             Float64 count = 0;
             if (start < end)
             {
-                const Float64 back_time = argumentAt(arguments, 0, end - 1);
+                const TimeArgument::Time back_time = time_argument.at<is_ticks>(arguments, end - 1);
                 const bool overlap = framesOverlap(state.covered_start, state.covered_end, start, end);
                 if (overlap)
                 {
                     state.rows_left = state.rows_left || start != state.covered_start;
                     for (Int64 row = state.covered_start; row < start; ++row)
-                        count -= std::exp((argumentAt(arguments, 0, row) - back_time) / decay_length);
-                    count += std::exp((state.previous_time - back_time) / decay_length) * state.previous_sum;
+                        count -= std::exp(time_argument.difference<is_ticks>(arguments, row, back_time) / decay_length);
+                    count += std::exp(time_argument.difference<is_ticks>(state.previous_time, back_time) / decay_length) * state.previous_sum;
                     for (Int64 row = state.covered_end; row < end; ++row)
-                        count += std::exp((argumentAt(arguments, 0, row) - back_time) / decay_length);
+                        count += std::exp(time_argument.difference<is_ticks>(arguments, row, back_time) / decay_length);
                 }
                 else
                 {
                     state.rows_left = false;
                     for (Int64 row = start; row < end; ++row)
-                        count += std::exp((argumentAt(arguments, 0, row) - back_time) / decay_length);
+                        count += std::exp(time_argument.difference<is_ticks>(arguments, row, back_time) / decay_length);
                 }
                 /// Until a row leaves the frame, a count that overflows is also kept relative to the latest time of its rows.
                 const bool later = !std::isfinite(count) && !state.rows_left;
@@ -261,19 +357,19 @@ public:
                     /// The later count is up to date when the previous count overflowed too.
                     const bool incremental = overlap && !std::isfinite(state.previous_sum);
                     const Int64 first_row = incremental ? state.covered_end : start;
-                    Float64 later_time = incremental ? laterTime(back_time, state.later_time, decay_length) : back_time;
+                    TimeArgument::Time later_time = incremental ? laterTime<is_ticks>(time_argument, back_time, state.later_time, decay_length) : back_time;
                     for (Int64 row = first_row; row < end; ++row)
-                        later_time = laterTime(later_time, argumentAt(arguments, 0, row), decay_length);
-                    Float64 later_count = incremental ? std::exp((state.later_time - later_time) / decay_length) * state.later_sum : 0;
+                        later_time = laterTime<is_ticks>(time_argument, later_time, time_argument.at<is_ticks>(arguments, row), decay_length);
+                    Float64 later_count = incremental ? std::exp(time_argument.difference<is_ticks>(state.later_time, later_time) / decay_length) * state.later_sum : 0;
                     for (Int64 row = first_row; row < end; ++row)
-                        later_count += std::exp((argumentAt(arguments, 0, row) - later_time) / decay_length);
+                        later_count += std::exp(time_argument.difference<is_ticks>(arguments, row, later_time) / decay_length);
                     state.later_sum = later_count;
                     state.later_time = later_time;
                 }
                 state.previous_sum = count;
                 state.previous_time = back_time;
                 if (later)
-                    count = state.later_sum * std::exp((state.later_time - back_time) / decay_length);
+                    count = state.later_sum * std::exp(time_argument.difference<is_ticks>(state.later_time, back_time) / decay_length);
             }
             state.covered_start = start;
             state.covered_end = end;
@@ -282,8 +378,8 @@ public:
         return state.covered_start;
     }
 
-private:
     const Float64 decay_length;
+    const TimeArgument time_argument;
 };
 
 class WindowFunctionExponentialTimeDecayedAvg final : public IGeneralWindowFunction
@@ -292,6 +388,7 @@ public:
     WindowFunctionExponentialTimeDecayedAvg(const String & name_, const DataTypes & argument_types_, const Array & parameters_)
         : IGeneralWindowFunction(name_, argument_types_, parameters_, make_intrusive<DataTypeFloat64>())
         , decay_length(getDecayLength(parameters_, name_))
+        , time_argument(argument_types_, ARGUMENT_TIME)
     {
         checkValueAndTimeArguments(name_, argument_types);
     }
@@ -308,6 +405,15 @@ public:
 
     Int64 evaluate(char * place, const WindowBounds & bounds, const WindowArguments & arguments, IColumn & result) const override
     {
+        if (time_argument.isTicks())
+            return evaluateImpl<true>(place, bounds, arguments, result);
+        return evaluateImpl<false>(place, bounds, arguments, result);
+    }
+
+private:
+    template <bool is_ticks>
+    Int64 evaluateImpl(char * place, const WindowBounds & bounds, const WindowArguments & arguments, IColumn & result) const
+    {
         DecayedAvgState & state = *reinterpret_cast<DecayedAvgState *>(place);
         auto & data = assert_cast<ColumnFloat64 &>(result).getData();
         for (Int64 i = 0; i < bounds.rows; ++i)
@@ -319,23 +425,23 @@ public:
             {
                 Float64 sum = 0;
                 Float64 count = 0;
-                const Float64 back_time = argumentAt(arguments, ARGUMENT_TIME, end - 1);
+                const TimeArgument::Time back_time = time_argument.at<is_ticks>(arguments, end - 1);
                 const bool overlap = framesOverlap(state.covered_start, state.covered_end, start, end);
                 if (overlap)
                 {
                     state.rows_left = state.rows_left || start != state.covered_start;
                     for (Int64 row = state.covered_start; row < start; ++row)
                     {
-                        const Float64 decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length);
+                        const Float64 decay = std::exp(time_argument.difference<is_ticks>(arguments, row, back_time) / decay_length);
                         sum -= applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), decay);
                         count -= decay;
                     }
-                    const Float64 decay = std::exp((state.previous_time - back_time) / decay_length);
+                    const Float64 decay = std::exp(time_argument.difference<is_ticks>(state.previous_time, back_time) / decay_length);
                     sum += applyDecay(state.previous_sum, decay);
                     count += decay * state.previous_count;
                     for (Int64 row = state.covered_end; row < end; ++row)
                     {
-                        const Float64 row_decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length);
+                        const Float64 row_decay = std::exp(time_argument.difference<is_ticks>(arguments, row, back_time) / decay_length);
                         sum += applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), row_decay);
                         count += row_decay;
                     }
@@ -345,7 +451,7 @@ public:
                     state.rows_left = false;
                     for (Int64 row = start; row < end; ++row)
                     {
-                        const Float64 decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length);
+                        const Float64 decay = std::exp(time_argument.difference<is_ticks>(arguments, row, back_time) / decay_length);
                         sum += applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), decay);
                         count += decay;
                     }
@@ -357,20 +463,20 @@ public:
                     /// The later totals are up to date when the previous totals overflowed too.
                     const bool incremental = overlap && !(std::isfinite(state.previous_sum) && std::isfinite(state.previous_count));
                     const Int64 first_row = incremental ? state.covered_end : start;
-                    Float64 later_time = incremental ? laterTime(back_time, state.later_time, decay_length) : back_time;
+                    TimeArgument::Time later_time = incremental ? laterTime<is_ticks>(time_argument, back_time, state.later_time, decay_length) : back_time;
                     for (Int64 row = first_row; row < end; ++row)
-                        later_time = laterTime(later_time, argumentAt(arguments, ARGUMENT_TIME, row), decay_length);
+                        later_time = laterTime<is_ticks>(time_argument, later_time, time_argument.at<is_ticks>(arguments, row), decay_length);
                     Float64 later_sum = 0;
                     Float64 later_count = 0;
                     if (incremental)
                     {
-                        const Float64 decay = std::exp((state.later_time - later_time) / decay_length);
+                        const Float64 decay = std::exp(time_argument.difference<is_ticks>(state.later_time, later_time) / decay_length);
                         later_sum = applyDecay(state.later_sum, decay);
                         later_count = decay * state.later_count;
                     }
                     for (Int64 row = first_row; row < end; ++row)
                     {
-                        const Float64 decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - later_time) / decay_length);
+                        const Float64 decay = std::exp(time_argument.difference<is_ticks>(arguments, row, later_time) / decay_length);
                         later_sum += applyDecay(argumentAt(arguments, ARGUMENT_VALUE, row), decay);
                         later_count += decay;
                     }
@@ -393,8 +499,8 @@ public:
         return state.covered_start;
     }
 
-private:
     const Float64 decay_length;
+    const TimeArgument time_argument;
 };
 
 }

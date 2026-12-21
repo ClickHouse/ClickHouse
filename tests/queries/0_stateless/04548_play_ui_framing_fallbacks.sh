@@ -47,7 +47,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 #    (`src/Parsers/tests/gtest_play_detect_explicit_format.cpp`); the served page wires it into the
 #    download handler, which is checked here.
 # 10. A successful user-chosen `JSONEachPacket*` query whose underlying output format has its own
-#    restore path (a `default_format` table or a `JSONCompactColumns` chart) is streamed as NDJSON
+#    restore path (a `default_format` table) is streamed as NDJSON
 #    packets, so the saved snapshot's bytes are a packet stream while its `format` is that special
 #    format. Both restore paths must replay any `ndjson_packets` snapshot as raw text (`updateRaw`),
 #    keyed off the persisted framing kind, not the format - otherwise the saved packet stream would
@@ -73,8 +73,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 #    packet) and the served-page detector are checked here.
 # 13. Every request that expects an unframed response pins `framing_output_format=None` instead of
 #    merely omitting the setting: a framing carried by the connection URL or by the HTTP session
-#    behind it would otherwise frame the response of the chart path, of the compatibility retry, and
-#    of the download. A query-level `SETTINGS framing_output_format = ...` clause is applied after the
+#    behind it would otherwise frame the response of the compatibility retry and of the download. A query-level `SETTINGS framing_output_format = ...` clause is applied after the
 #    URL parameters, so a query that intentionally chooses a framing still overrides that pin. Both
 #    the server contract (session setting vs URL pin vs query clause) and the pinned URLs on the
 #    served page are checked here.
@@ -189,8 +188,8 @@ echo "$page" | grep -q -F 'inband_tail = appendBoundedTail(inband_tail, new_cont
 echo "$page" | grep -q -F 'function formatMayWriteInBandException(' && echo 'in-band exception detector present: OK'
 # Format names are case-insensitive in ClickHouse, while `X-ClickHouse-Format` echoes the query's own
 # spelling (pinned on the wire at the end of this test), so every dispatch on the response format
-# compares a lowercased copy (`formatKey` / `formatIs`): otherwise `FORMAT jsoncompactcolumns` would
-# lose the chart renderer, and a late in-band exception of `FORMAT xml` / `FORMAT json` /
+# compares a lowercased copy (`formatKey` / `formatIs`): otherwise `FORMAT png` would lose the image
+# renderer, and a late in-band exception of `FORMAT xml` / `FORMAT json` /
 # `FORMAT jsoneachrowwithprogress` would be missed entirely - letting "Run all" continue past a
 # failed statement. The format-name sets are therefore lowercased, and no dispatch compares the raw
 # header value against a canonically spelled name any more.
@@ -200,12 +199,11 @@ echo "$page" | grep -q -F "'jsoneachrowwithprogress'," && echo 'in-band format l
 echo "$page" | grep -q -F "'json', 'jsonstrings', 'jsoncompact', 'jsoncompactstrings'," && echo 'single-document format list lowercased: OK'
 echo "$page" | grep -q -F "if (format_key === 'xml')" && echo 'xml probe case-insensitive: OK'
 [ "$(echo "$page" | grep -c -F "format_key.includes('withprogress')")" -eq 2 ] && echo 'withprogress probe case-insensitive: OK'
-[ "$(echo "$page" | grep -c -F "formatIs(format, 'JSONCompactColumns')")" -eq 3 ] && echo 'chart dispatch case-insensitive: OK'
 [ "$(echo "$page" | grep -c -F 'formatIs(format, default_format)')" -eq 6 ] && echo 'table dispatch case-insensitive: OK'
-[ "$(echo "$page" | grep -c -E "format ===? '(XML|PNG|GeoJSON|JSONCompactColumns)'|format ===? default_format|format ===? framed_default_format")" -eq 0 ] && echo 'no case-sensitive format dispatch left: OK'
+[ "$(echo "$page" | grep -c -E "format ===? '(XML|PNG|GeoJSON)'|format ===? default_format|format ===? framed_default_format")" -eq 0 ] && echo 'no case-sensitive format dispatch left: OK'
 # Every URL that expects an unframed response pins `framing_output_format=None`, so a framing left in
-# the connection URL or in the HTTP session cannot leak into the plain path (the chart request, the
-# compatibility retry) or into the download.
+# the connection URL or in the HTTP session cannot leak into the plain path (the compatibility
+# retry) or into the download.
 echo "$page" | grep -q -F "url += '&framing_output_format=None&default_format=' + (user_framing ? framed_default_format : default_format);" && echo 'plain request pins framing off: OK'
 [ "$(echo "$page" | grep -c -F "'&framing_output_format=None' +")" -ge 1 ] && echo 'download pins framing off: OK'
 [ "$(echo "$page" | grep -c -F "&framing_output_format=None&default_format=")" -ge 3 ] && echo 'auxiliary requests pin framing off: OK'
@@ -451,9 +449,9 @@ grep -o -m1 'application/x-ndjson' "$header_file"
 grep -o -m1 '"packet":"data"' "$result_file"
 
 echo '--- a successful user-framed query whose format has a special restore path streams NDJSON packets'
-# A successful `JSONEachPacketString` query with `FORMAT JSONCompactColumns` (a format the page would
-# otherwise restore as a chart via `JSON.parse`) streams NDJSON packets as `application/x-ndjson`, so
-# the saved snapshot's bytes are a packet stream while its recorded `format` is `JSONCompactColumns`.
+# A successful `JSONEachPacketString` query with `FORMAT JSONCompactColumns` streams NDJSON packets as
+# `application/x-ndjson`, so the saved snapshot's bytes are a packet stream while its recorded `format`
+# is `JSONCompactColumns`.
 # The restore paths must therefore replay it as raw text keyed off the framing kind (checked on the
 # served page above), not reparse it as the underlying format's JSON.
 ${CLICKHOUSE_CURL} -sS -D "$header_file" \
@@ -528,7 +526,7 @@ echo '--- X-ClickHouse-Format echoes the query spelling, and a lowercased FORMAT
 # The premise of the page's case-insensitive format dispatch: format names are case-insensitive
 # (`FormatFactory` looks them up lowercased), but `X-ClickHouse-Format` reports the identifier exactly
 # as the `FORMAT` clause spelled it. So a valid non-canonical spelling reaches the page as-is, and
-# every dispatch on that header must lowercase it - otherwise the chart path, the table path and the
+# every dispatch on that header must lowercase it - otherwise the image path, the table path and the
 # in-band exception probes silently take the wrong branch for a perfectly valid query.
 ${CLICKHOUSE_CURL} -sS -D "$header_file" "${URL}&framing_output_format=None" \
     -d "SELECT 1 FORMAT jsoncompactcolumns" > "$result_file"
