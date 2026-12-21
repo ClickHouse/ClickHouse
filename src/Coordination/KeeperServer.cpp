@@ -696,9 +696,7 @@ void KeeperServer::launchRaftServer(const Poco::Util::AbstractConfiguration & co
     /// At least 16 threads for network communication in asio.
     /// asio is async framework, so even with 1 thread it should be ok, but
     /// still as safeguard it's better to have some redundant capacity here
-    /// `nuraft_thread_pool_size` replaces this default. The workers also run the handlers of the incoming
-    /// Raft messages, so the best size depends on the number of servers (see the description of the setting).
-    /// 0 is resolved here and never passed to NuRaft, which would take `std::thread::hardware_concurrency()`.
+    /// Never pass 0 to NuRaft: it would use `std::thread::hardware_concurrency()` instead.
     const UInt64 configured_pool_size = coordination_settings[CoordinationSetting::nuraft_thread_pool_size];
     asio_opts.thread_pool_size_ = configured_pool_size ? configured_pool_size : std::max(16U, getNumberOfCPUCoresToUse());
     LOG_INFO(

@@ -201,8 +201,7 @@ void CoordinationSettingsImpl::loadFromConfig(const String & config_elem, const 
             ErrorCodes::INVALID_CONFIG_PARAMETER,
             "The Keeper setting `snapshot_transfer_remote_disk_streaming` requires a nonzero `snapshot_transfer_chunk_size`");
 
-    /// Each worker is a thread, and NuRaft keeps the pool size in an `unsigned int`: a huge value would exhaust the
-    /// thread limit at startup or wrap to 0, which NuRaft turns into `std::thread::hardware_concurrency()`.
+    /// NuRaft starts one thread per worker and keeps their number in an `unsigned int`.
     if (const UInt64 pool_size = (*this)[CoordinationSetting::nuraft_thread_pool_size]; pool_size > 256)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The Keeper setting `nuraft_thread_pool_size` must be at most 256, got {}", pool_size);
 
