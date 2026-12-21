@@ -8,8 +8,9 @@
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
 #include <Poco/String.h>
+#include <Common/Exception.h>
 #include <Common/quoteString.h>
-#include <Common/ZooKeeper/ZooKeeper.h>
+#include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Interpreters/InstrumentationManager.h>
 #include <IO/WriteBuffer.h>
 #include <IO/Operators.h>
@@ -83,6 +84,24 @@ void ASTSystemQuery::setTable(const String & name)
     reset(table);
     if (!name.empty())
         set(table, make_intrusive<ASTIdentifier>(name));
+}
+
+void ASTSystemQuery::setReplicaZKPath(String path)
+{
+    /// Reject empty and root-only paths, including those with an auxiliary ZooKeeper name (#109217).
+    if (path.empty()
+        || zkutil::extractZooKeeperPathAndCollapseTrailingSlashes(path, /*check_starts_with_slash*/ false).find_first_not_of('/') == String::npos)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "ZooKeeper path in DROP REPLICA is empty or refers to the root");
+
+    zk_name = zkutil::extractZooKeeperName(path);
+
+    /// Keep the literal for formatting. The drop path must match the legacy normalization in
+    /// `TableZnodeInfo::resolve` and `DatabaseReplicated`: strip one slash here and one more in
+    /// `extractZooKeeperPath`. Collapsing all trailing slashes could target a different znode.
+    full_replica_zk_path = path;
+    if (path.back() == '/')
+        path.pop_back();
+    replica_zk_path = zkutil::extractZooKeeperPath(path, /*check_starts_with_slash*/ false);
 }
 
 void ASTSystemQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
@@ -937,25 +956,19 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
     target_function = r.getString("target_function");
     replica = r.getString("replica");
     shard = r.getString("shard");
-    zk_name = r.getString("zk_name");
-    full_replica_zk_path = r.getString("full_replica_zk_path");
-    replica_zk_path = r.getString("replica_zk_path");
-    /// For `SYSTEM DROP REPLICA ... FROM ZKPATH` the parser derives `zk_name` and `replica_zk_path`
-    /// from `full_replica_zk_path`; they are a single invariant, not three independent inputs.
-    /// `formatImpl` prints `full_replica_zk_path`, while `DropReplicaCommands::dropReplica` /
-    /// `dropDatabaseReplica` operate on `replica_zk_path`/`zk_name`. Restoring them independently
-    /// would let `clickhouse_json` display one ZooKeeper path and execute against another, so
-    /// reject payloads where the derived fields disagree with (or appear without)
-    /// `full_replica_zk_path`.
-    if (!full_replica_zk_path.empty())
+    /// `formatImpl` prints the literal, while the interpreter uses the derived fields.
+    /// Recompute them as in the SQL parser so the displayed and executed targets cannot disagree.
+    const auto json_zk_name = r.getString("zk_name");
+    const auto json_replica_zk_path = r.getString("replica_zk_path");
+    if (auto path = r.getString("full_replica_zk_path"); !path.empty())
     {
-        if (zk_name != zkutil::extractZooKeeperName(full_replica_zk_path)
-            || replica_zk_path != zkutil::extractZooKeeperPath(full_replica_zk_path, /*check_starts_with_slash*/ false))
+        setReplicaZKPath(std::move(path));
+        if (zk_name != json_zk_name || replica_zk_path != json_replica_zk_path)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Inconsistent ZooKeeper path fields in `SystemQuery` during AST JSON deserialization: "
                 "'zk_name' and 'replica_zk_path' must be derived from 'full_replica_zk_path'");
     }
-    else if (!zk_name.empty() || !replica_zk_path.empty())
+    else if (!json_zk_name.empty() || !json_replica_zk_path.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "`SystemQuery` carries 'zk_name'/'replica_zk_path' without 'full_replica_zk_path' during AST JSON deserialization");
     is_drop_whole_replica = r.getBool("is_drop_whole_replica");
